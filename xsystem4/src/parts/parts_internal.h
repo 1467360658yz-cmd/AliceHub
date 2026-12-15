@@ -109,6 +109,8 @@ struct parts_text_line {
 	int cap_chars;
 	unsigned height;
 	float width;
+	unsigned orig_height;
+	float orig_width;
 	int line_space;
 };
 
@@ -155,6 +157,8 @@ struct parts_cg {
 
 struct parts_text {
 	struct parts_common common;
+	int orig_w;
+	int orig_h;
 	unsigned nr_lines;
 	struct parts_text_line *lines;
 	int line_space;
@@ -696,6 +700,10 @@ struct parts {
 	mat4 committed_matrix;
 	uint64_t world_matrix_gen;
 	struct parts *world_matrix_self;
+	SDL_FPoint font_scale_offset;
+	float font_scale_fit_x;
+	float font_scale_fit_y;
+	uint64_t font_scale_layout_gen;
 };
 
 #define PARTS_LIST_FOREACH(iter) TAILQ_FOREACH(iter, &parts_list, parts_list_entry)

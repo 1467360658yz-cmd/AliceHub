@@ -96,8 +96,10 @@ static int s_applied_scrollbar_scale_pct = 100;
 static int g_pending_lock_streamer_mode = -1;
 
 static int stub_parts_font = 100;
+static int stub_gfx_font = 100;
 static int stub_parts_sb = 100;
 static void parts_set_modifier_font_scale(int pct) { stub_parts_font = pct; }
+static void gfx_set_modifier_font_scale(int pct) { stub_gfx_font = pct; }
 static void parts_set_modifier_scrollbar_scale(int pct) { stub_parts_sb = pct; }
 
 static bool file_exists(const char *path)
@@ -166,6 +168,7 @@ static void reset_state(const char *cfg_path, const char *game_key)
 	s_applied_font_scale_pct = 100;
 	s_applied_scrollbar_scale_pct = 100;
 	stub_parts_font = 100;
+	stub_gfx_font = 100;
 	stub_parts_sb = 100;
 }
 
@@ -196,25 +199,25 @@ int main(int argc, char **argv)
 	/* 2. Rance10 loads its own per-game scales. */
 	reset_state(cfg_path, "Rance10");
 	maybe_load_initial_modifier_config();
-	assert(g_font_scale_pct == 135 && stub_parts_font == 135);
+	assert(g_font_scale_pct == 135 && stub_parts_font == 135 && stub_gfx_font == 135);
 	assert(g_scrollbar_scale_pct == 210 && stub_parts_sb == 210);
 
 	/* 3. DohnaDohna loads its own font scale and default 100 scrollbar (NOT legacy 260!). */
 	reset_state(cfg_path, "DohnaDohna");
 	maybe_load_initial_modifier_config();
-	assert(g_font_scale_pct == 85 && stub_parts_font == 85);
+	assert(g_font_scale_pct == 85 && stub_parts_font == 85 && stub_gfx_font == 85);
 	assert(g_scrollbar_scale_pct == 100 && stub_parts_sb == 100);
 
 	/* 4. Unconfigured Evenicle gets 100/100 (legacy global keys must NOT leak!). */
 	reset_state(cfg_path, "Evenicle");
 	maybe_load_initial_modifier_config();
-	assert(g_font_scale_pct == 100 && stub_parts_font == 100);
+	assert(g_font_scale_pct == 100 && stub_parts_font == 100 && stub_gfx_font == 100);
 	assert(g_scrollbar_scale_pct == 100 && stub_parts_sb == 100);
 
 	/* 5. NULL game key gets 100/100 (legacy global keys must NOT leak!). */
 	reset_state(cfg_path, NULL);
 	maybe_load_initial_modifier_config();
-	assert(g_font_scale_pct == 100 && stub_parts_font == 100);
+	assert(g_font_scale_pct == 100 && stub_parts_font == 100 && stub_gfx_font == 100);
 	assert(g_scrollbar_scale_pct == 100 && stub_parts_sb == 100);
 
 	/* 6. Persisting Rance10 scale updates only Rance10, keeps DohnaDohna, strips legacy global keys. */

@@ -1,7 +1,8 @@
 #import <AppKit/AppKit.h>
 #include "../../xsystem4/include/modifier_api.h"
 #include <string.h>
-static int mask, speed = 100, actions;
+static int mask, speed = 100, actions, mixMaster = 100, mixBgm = 100, mixSe = 100, mixVoice = 100;
+static unsigned mixMute = 0;
 static bool skip;
 const char *modifier_api_current_game(void) { return "rance03"; }
 char *modifier_api_get_live_state_json(void) { return strdup([[NSString stringWithFormat:@"{\"game\":\"rance03\",\"actions\":%d}", actions] UTF8String]); }
@@ -17,6 +18,12 @@ int modifier_api_get_game_speed(void) { return speed; }
 void modifier_api_set_ctrl_skip(bool value) { skip = value; }
 bool modifier_api_get_ctrl_skip(void) { return skip; }
 void input_set_gamepad_config_json(const char *json) { (void)json; }
+void modifier_api_set_audio_mixer(int m, int b, int s, int v, unsigned mute) { mixMaster = m; mixBgm = b; mixSe = s; mixVoice = v; mixMute = mute; }
+char *modifier_api_get_audio_mixer_json(void) { return strdup([[NSString stringWithFormat:@"{\"supported\":true,\"initialized\":true,\"hasVoice\":true,\"master\":%d,\"bgm\":%d,\"se\":%d,\"voice\":%d,\"muteMask\":%u}", mixMaster, mixBgm, mixSe, mixVoice, mixMute] UTF8String]); }
+char *modifier_api_quicksave_save(int slot) { return strdup([[NSString stringWithFormat:@"{\"ok\":true,\"slot\":%d,\"timestampMs\":1700000000000}", slot] UTF8String]); }
+char *modifier_api_quicksave_load(int slot) { return strdup([[NSString stringWithFormat:@"{\"ok\":true,\"slot\":%d}", slot] UTF8String]); }
+char *modifier_api_quicksave_list_json(void) { return strdup("{\"supported\":true,\"maxSlots\":4,\"slots\":[]}"); }
+char *modifier_api_quicksave_delete(int slot) { return strdup([[NSString stringWithFormat:@"{\"ok\":true,\"slot\":%d}", slot] UTF8String]); }
 char *xsystem35_modifier_live_state(void) { return modifier_api_get_live_state_json(); }
 int xsystem35_modifier_get_locks(void) { return mask; }
 void xsystem35_modifier_set_locks(int value) { mask = value; }
@@ -26,6 +33,8 @@ int xsystem35_get_game_speed(void) { return speed; }
 void xsystem35_set_ctrl_skip(bool value) { skip = value; }
 bool xsystem35_get_ctrl_skip(void) { return skip; }
 void xsystem35_set_gamepad_config_json(const char *json) { (void)json; }
+void xsystem35_set_audio_mixer(int m, int b, int s, int v, unsigned mute) { modifier_api_set_audio_mixer(m, b, s, v, mute); }
+char *xsystem35_get_audio_mixer_json(void) { return modifier_api_get_audio_mixer_json(); }
 const char *alicehub_s3_current_game(void) { return "rance41"; }
 char *alicehub_s3_live_state_json(void) { return strdup([[NSString stringWithFormat:@"{\"game\":\"rance41\",\"actions\":%d}", actions] UTF8String]); }
 void alicehub_s3_set_game_locks(const char *game_id, int value) { (void)game_id; mask = value; }

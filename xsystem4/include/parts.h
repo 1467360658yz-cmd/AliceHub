@@ -48,6 +48,9 @@ void PE_GetPartsTextFontProperty(int no, int *face, int *size, int *r, int *g, i
 void PE_enable_multi_controller(void);
 bool PE_Init(void);
 void PE_Reset(void);
+bool parts_is_initialized(void);
+bool parts_has_back_scene(void);
+void parts_engine_dirty(void);
 void PE_Update(int passed_time, bool message_window_show);
 void PE_UpdateWithTimeScale(int passed_time, int scaled_time, bool message_window_show);
 void PE_UpdateComponent(int passed_time);

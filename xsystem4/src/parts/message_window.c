@@ -233,7 +233,7 @@ void parts_message_window_rebuild_text(struct parts *parts)
 				sum_h += t->lines[i].height;
 			int gaps = (int)t->nr_lines - 1;
 			int target_space = (avail_h - sum_h) / gaps;
-			int min_space = min(-2, line_space);
+			int min_space = min(0, line_space);
 			if (target_space < min_space)
 				target_space = min_space;
 			for (unsigned i = 0; i + 1 < t->nr_lines; i++) {

@@ -19,10 +19,94 @@ Kirigami.ScrollablePage {
         fontScale.value = session ? session.fontScale : 100
         sbScale.value = session ? session.scrollbarScale : 100
     }
+    readonly property var audioMixer: session ? session.audioMixer : ({})
+    readonly property var quickSave: session ? session.quickSave : ({})
+    readonly property bool quickSaveBusy: !!session && session.quickSaveBusy
+    readonly property var quickSaveSlots: {
+        if (!quickSave || !quickSave.supported) return []
+        const s = quickSave.slots || []
+        if (s.length > 0) return s
+        const max = quickSave.maxSlots > 0 ? quickSave.maxSlots : 4
+        const arr = []
+        for (let i = 1; i <= max; ++i) arr.push({ slot: i, exists: false, compatible: false, timestampMs: 0, sizeBytes: 0, thumbnailPath: "" })
+        return arr
+    }
+    property int syncedMaster: 100
+    property int syncedBgm: 100
+    property int syncedSe: 100
+    property int syncedVoice: 100
+    property int syncedMuteMask: 0
     function loc(o, base) { const k = base || ""; return I18n.tr(o[k + "zh"] || o.zh, o[k + "en"] || o.en, o[k + "ja"] || o.ja) }
+    function formatBytes(bytes) {
+        const n = Number(bytes || 0)
+        if (n <= 0) return ""
+        if (n >= 1048576) return (n / 1048576).toFixed(2) + " MiB"
+        if (n >= 1024) return (n / 1024).toFixed(1) + " KiB"
+        return n + " B"
+    }
+    function formatQuickSaveMeta(slot) {
+        if (!slot || !slot.exists) return I18n.tr("空槽位", "Empty", "空き")
+        const parts = []
+        if (!slot.compatible) parts.push(I18n.tr("版本不兼容", "Incompatible", "バージョン不一致"))
+        const ts = Number(slot.timestampMs || 0)
+        if (ts > 0) parts.push(Qt.formatDateTime(new Date(ts), "yyyy-MM-dd HH:mm:ss"))
+        else if (slot.compatible) parts.push(I18n.tr("已保存", "Saved", "保存済み"))
+        const sz = formatBytes(slot.sizeBytes)
+        if (sz.length > 0) parts.push(sz)
+        return parts.join(" · ")
+    }
+    function syncMixer(force) {
+        const m = page.audioMixer || {}
+        const nm = m.master !== undefined ? Number(m.master) : 100
+        const nb = m.bgm !== undefined ? Number(m.bgm) : 100
+        const ns = m.se !== undefined ? Number(m.se) : 100
+        const nv = m.voice !== undefined ? Number(m.voice) : 100
+        const nk = m.muteMask !== undefined ? Number(m.muteMask) : 0
+        if (!force && mixerTimer.running) return
+        if (force || nm !== page.syncedMaster) {
+            if (!masterSlider.pressed) masterSlider.value = nm
+            page.syncedMaster = nm
+        }
+        if (force || nb !== page.syncedBgm) {
+            if (!bgmSlider.pressed) bgmSlider.value = nb
+            page.syncedBgm = nb
+        }
+        if (force || ns !== page.syncedSe) {
+            if (!seSlider.pressed) seSlider.value = ns
+            page.syncedSe = ns
+        }
+        if (force || nv !== page.syncedVoice) {
+            if (!voiceSlider.pressed) voiceSlider.value = nv
+            page.syncedVoice = nv
+        }
+        if (force || nk !== page.syncedMuteMask) {
+            masterMute.checked = (nk & 1) !== 0
+            bgmMute.checked = (nk & 2) !== 0
+            seMute.checked = (nk & 4) !== 0
+            voiceMute.checked = (nk & 8) !== 0
+            page.syncedMuteMask = nk
+        }
+    }
+    function applyMixerNow() {
+        mixerTimer.stop()
+        if (!page.session) return
+        const mask = (masterMute.checked ? 1 : 0)
+                   | (bgmMute.checked ? 2 : 0)
+                   | (seMute.checked ? 4 : 0)
+                   | (voiceMute.checked ? 8 : 0)
+        page.session.setAudioMixer(
+            Math.round(masterSlider.value),
+            Math.round(bgmSlider.value),
+            Math.round(seSlider.value),
+            Math.round(voiceSlider.value),
+            mask
+        )
+    }
+
     title: session ? I18n.tr("运行时控制", "Runtime controls", "ランタイム制御") + " · " + session.title : ""
     Component.onCompleted: {
         syncUiScale()
+        syncMixer(true)
         if (session) session.active = true
     }
     Component.onDestruction: if (session) session.active = false
@@ -31,9 +115,30 @@ Kirigami.ScrollablePage {
         function onUiScaleChanged() { page.syncUiScale() }
     }
 
+    Timer {
+        id: mixerTimer
+        interval: 150
+        onTriggered: page.applyMixerNow()
+    }
+    Connections {
+        target: page.session
+        function onChanged() { page.syncMixer(false) }
+    }
+
     actions: [
         Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
-        Kirigami.Action { text: I18n.tr("刷新", "Refresh", "更新"); icon.name: "view-refresh"; enabled: !!page.session; onTriggered: page.session.refresh() },
+        Kirigami.Action {
+            text: I18n.tr("刷新", "Refresh", "更新")
+            icon.name: "view-refresh"
+            enabled: !!page.session
+            onTriggered: {
+                page.session.refresh()
+                if (page.session.connected) {
+                    page.session.refreshAudioMixer()
+                    page.session.refreshQuickSaves()
+                }
+            }
+        },
         Kirigami.Action {
             text: page.session && page.session.hidden ? I18n.tr("显示并继续", "Show & resume", "表示して再開") : I18n.tr("隐藏并暂停", "Hide & pause", "隠して一時停止")
             icon.name: page.session && page.session.hidden ? "view-visible" : "view-hidden"
@@ -78,6 +183,133 @@ Kirigami.ScrollablePage {
             }
         }
         PerfHud { Layout.fillWidth: true; perf: page.session ? page.session.perf : ({}) ; visible: !!page.session && page.session.perf.fps !== undefined }
+
+        // ---- quick save (System 4, 4 slots)
+        Kirigami.AbstractCard {
+            Layout.fillWidth: true
+            visible: !!page.quickSave.supported
+            enabled: !!page.session && page.session.connected
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Heading { level: 4; text: I18n.tr("即时存档", "Quick Save", "クイックセーブ"); Layout.fillWidth: true }
+                    QQC2.BusyIndicator { running: page.quickSaveBusy; visible: running; implicitWidth: Kirigami.Units.iconSizes.medium; implicitHeight: implicitWidth }
+                    QQC2.Button {
+                        icon.name: "view-refresh"; flat: true; enabled: !page.quickSaveBusy
+                        QQC2.ToolTip.text: I18n.tr("刷新槽位", "Refresh slots", "スロットを更新")
+                        QQC2.ToolTip.visible: hovered
+                        onClicked: if (page.session) page.session.refreshQuickSaves()
+                    }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7
+                    text: I18n.tr("4 个独立即时存档槽位（保存当前进度、画面与音频，不影响游戏自带存档）",
+                                  "4 instant save-state slots separate from in-game saves (progress, visuals & audio)",
+                                  "ゲーム内セーブとは独立した 4 つのクイックセーブスロット（進行・画面・音声）")
+                }
+                Repeater {
+                    model: page.quickSaveSlots
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Label {
+                            text: I18n.tr("槽位 ", "Slot ", "スロット ") + (modelData.slot || 0)
+                            font.bold: true
+                            Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                        }
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: page.formatQuickSaveMeta(modelData)
+                            opacity: modelData.exists ? (modelData.compatible ? 0.9 : 1.0) : 0.6
+                            color: modelData.exists && !modelData.compatible ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                        }
+                        QQC2.Button {
+                            text: I18n.tr("保存", "Save", "保存")
+                            icon.name: "document-save"
+                            enabled: !page.quickSaveBusy
+                            onClicked: if (page.session) page.session.quickSaveSlot(modelData.slot)
+                        }
+                        QQC2.Button {
+                            text: I18n.tr("读取", "Load", "読込")
+                            icon.name: "document-open"
+                            enabled: !page.quickSaveBusy && !!modelData.exists && !!modelData.compatible
+                            onClicked: if (page.session) page.session.quickLoadSlot(modelData.slot)
+                        }
+                        QQC2.Button {
+                            text: I18n.tr("删除", "Delete", "削除")
+                            icon.name: "edit-delete"
+                            enabled: !page.quickSaveBusy && !!modelData.exists
+                            onClicked: if (page.session) page.session.deleteQuickSaveSlot(modelData.slot)
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- independent audio mixer (System 4 & System 3.5)
+        Kirigami.AbstractCard {
+            Layout.fillWidth: true
+            visible: !!page.audioMixer.supported
+            enabled: !!page.session && page.session.connected
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Heading { level: 4; text: I18n.tr("独立混音器", "Independent Audio Mixer", "オーディオミキサー"); Layout.fillWidth: true }
+                    QQC2.Button {
+                        text: I18n.tr("重置", "Reset", "リセット")
+                        icon.name: "document-revert"
+                        onClicked: {
+                            mixerTimer.stop()
+                            masterSlider.value = 100
+                            bgmSlider.value = 100
+                            seSlider.value = 100
+                            voiceSlider.value = 100
+                            masterMute.checked = false
+                            bgmMute.checked = false
+                            seMute.checked = false
+                            voiceMute.checked = false
+                            if (page.session) page.session.resetAudioMixer()
+                        }
+                    }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7
+                    text: I18n.tr("实时调节主音量 / BGM / SE / 语音增益与静音，不修改游戏内音量设置",
+                                  "Adjust Master / BGM / SE / Voice gain and mute live without changing in-game volume settings",
+                                  "ゲーム内音量設定を変更せず、各チャンネルの音量とミュートをリアルタイム調整")
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 4
+                    columnSpacing: Kirigami.Units.largeSpacing
+                    rowSpacing: Kirigami.Units.smallSpacing
+
+                    QQC2.Label { text: I18n.tr("主音量", "Master", "マスター") }
+                    QQC2.Slider { id: masterSlider; from: 0; to: 150; stepSize: 5; value: 100; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 8; opacity: masterMute.checked ? 0.5 : 1.0; onMoved: mixerTimer.restart() }
+                    QQC2.Label { text: masterMute.checked ? I18n.tr("静音", "Muted", "消音") : Math.round(masterSlider.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 4; horizontalAlignment: Text.AlignRight }
+                    QQC2.CheckBox { id: masterMute; text: I18n.tr("静音", "Mute", "ミュート"); onToggled: page.applyMixerNow() }
+
+                    QQC2.Label { text: I18n.tr("背景音乐 (BGM)", "BGM", "BGM") }
+                    QQC2.Slider { id: bgmSlider; from: 0; to: 200; stepSize: 5; value: 100; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 8; opacity: bgmMute.checked ? 0.5 : 1.0; onMoved: mixerTimer.restart() }
+                    QQC2.Label { text: bgmMute.checked ? I18n.tr("静音", "Muted", "消音") : Math.round(bgmSlider.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 4; horizontalAlignment: Text.AlignRight }
+                    QQC2.CheckBox { id: bgmMute; text: I18n.tr("静音", "Mute", "ミュート"); onToggled: page.applyMixerNow() }
+
+                    QQC2.Label { text: !!page.audioMixer.hasVoice ? I18n.tr("音效 (SE)", "SE", "効果音 (SE)") : I18n.tr("音效与语音", "SE & Voice", "効果音・音声") }
+                    QQC2.Slider { id: seSlider; from: 0; to: 200; stepSize: 5; value: 100; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 8; opacity: seMute.checked ? 0.5 : 1.0; onMoved: mixerTimer.restart() }
+                    QQC2.Label { text: seMute.checked ? I18n.tr("静音", "Muted", "消音") : Math.round(seSlider.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 4; horizontalAlignment: Text.AlignRight }
+                    QQC2.CheckBox { id: seMute; text: I18n.tr("静音", "Mute", "ミュート"); onToggled: page.applyMixerNow() }
+
+                    QQC2.Label { visible: !!page.audioMixer.hasVoice; text: I18n.tr("角色语音", "Voice", "音声") }
+                    QQC2.Slider { id: voiceSlider; visible: !!page.audioMixer.hasVoice; from: 0; to: 200; stepSize: 5; value: 100; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 8; opacity: voiceMute.checked ? 0.5 : 1.0; onMoved: mixerTimer.restart() }
+                    QQC2.Label { visible: !!page.audioMixer.hasVoice; text: voiceMute.checked ? I18n.tr("静音", "Muted", "消音") : Math.round(voiceSlider.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 4; horizontalAlignment: Text.AlignRight }
+                    QQC2.CheckBox { id: voiceMute; visible: !!page.audioMixer.hasVoice; text: I18n.tr("静音", "Mute", "ミュート"); onToggled: page.applyMixerNow() }
+                }
+            }
+        }
 
         Kirigami.FormLayout {
             Layout.fillWidth: true

@@ -994,6 +994,33 @@ static struct font_metrics font_metrics = {
 	}
 };
 
+static int s_modifier_font_scale_pct = 100;
+
+#define MAX_FONT_SCALE_REFRESH_CBS 8
+static void (*s_font_scale_refresh_cbs[MAX_FONT_SCALE_REFRESH_CBS])(void);
+static int s_nr_font_scale_refresh_cbs = 0;
+
+#define DRAW_TEXT_TRACK_SLOTS 8
+struct draw_text_track_entry {
+	const Texture *dst;
+	GLuint handle;
+	uint32_t ctx_gen;
+	enum text_render_mode mode;
+	int raw_x;
+	int raw_y;
+	int eff_y;
+	int eff_x_end;
+	int eff_bottom;
+	float base_size;
+	float eff_size;
+	float eff_scale_x;
+	uint32_t text_hash;
+	bool valid;
+};
+
+static struct draw_text_track_entry draw_text_track[DRAW_TEXT_TRACK_SLOTS];
+static int draw_text_track_next = 0;
+
 #ifdef ALICEHUB_IOS
 void gfx_font_size_fini(struct font_size *size)
 {
@@ -1028,6 +1055,9 @@ void gfx_font_fini(void)
 	gfx_text_advance_edges = false;
 	font_metrics = (struct font_metrics){ .size = 16, .face = FONT_GOTHIC, .weight = FW_BOLD,
 		.color = { 255, 255, 255, 255 } };
+	s_modifier_font_scale_pct = 100;
+	memset(draw_text_track, 0, sizeof(draw_text_track));
+	draw_text_track_next = 0;
 	user_font_loaded[FONT_GOTHIC] = false;
 	user_font_loaded[FONT_MINCHO] = false;
 	__atomic_store_n(&user_font_failed, false, __ATOMIC_RELEASE);
@@ -1035,23 +1065,204 @@ void gfx_font_fini(void)
 }
 #endif
 
+void gfx_set_modifier_font_scale(int pct)
+{
+	if (pct < 70)
+		pct = 70;
+	if (pct > 180)
+		pct = 180;
+	if (s_modifier_font_scale_pct != pct) {
+		s_modifier_font_scale_pct = pct;
+		memset(draw_text_track, 0, sizeof(draw_text_track));
+		draw_text_track_next = 0;
+	}
+}
+
+int gfx_get_modifier_font_scale(void)
+{
+	return s_modifier_font_scale_pct;
+}
+
+void gfx_register_font_scale_refresh_callback(void (*cb)(void))
+{
+	if (!cb)
+		return;
+	for (int i = 0; i < s_nr_font_scale_refresh_cbs; i++) {
+		if (s_font_scale_refresh_cbs[i] == cb)
+			return;
+	}
+	if (s_nr_font_scale_refresh_cbs < MAX_FONT_SCALE_REFRESH_CBS) {
+		s_font_scale_refresh_cbs[s_nr_font_scale_refresh_cbs++] = cb;
+	}
+}
+
+void gfx_refresh_live_font_scale(void)
+{
+	for (int i = 0; i < s_nr_font_scale_refresh_cbs; i++) {
+		s_font_scale_refresh_cbs[i]();
+	}
+}
+
+static uint32_t draw_text_hash(const char *s)
+{
+	uint32_t h = 2166136261u;
+	if (!s)
+		return h;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		h ^= *p;
+		h *= 16777619u;
+	}
+	return h;
+}
+
 static void gfx_draw_text(Texture *dst, int x, int y, char *text, enum text_render_mode mode)
 {
-	struct font_size *font_size = gfx_font_get_size(font_metrics.face, font_metrics.size);
+	int pct = s_modifier_font_scale_pct;
+	float base_size = (float)font_metrics.size;
+	float eff_size = gfx_scale_modifier_font_size_pct(base_size, pct);
+	float eff_scale_x = 1.0f;
+	int eff_y = y;
+	bool paired_match = false;
+	uint32_t hash = draw_text_hash(text);
+
+	if (pct > 100 && dst && base_size > 0.0f) {
+		// 1. Reuse layout for paired PMAP/AMAP or small drop-shadow offset draws of the same string.
+		for (int i = 0; i < DRAW_TEXT_TRACK_SLOTS; i++) {
+			struct draw_text_track_entry *e = &draw_text_track[i];
+			if (!e->valid || e->dst != dst || e->handle != dst->handle || e->ctx_gen != dst->ctx_gen)
+				continue;
+			int dx = x - e->raw_x;
+			int dy = y - e->raw_y;
+			if (abs(dx) <= 3 && abs(dy) <= 3 && e->text_hash == hash
+					&& (e->mode != mode || dx != 0 || dy != 0)) {
+				eff_y = e->eff_y + dy;
+				eff_size = e->eff_size;
+				eff_scale_x = e->eff_scale_x;
+				paired_match = true;
+				break;
+			}
+		}
+
+		// 2. Multi-line overlap guard: when a script loops with hardcoded y += step on the same texture,
+		//    shift subsequent rows down below the previous scaled row's bottom edge.
+		if (!paired_match) {
+			struct draw_text_track_entry *best_prev = NULL;
+			for (int i = 0; i < DRAW_TEXT_TRACK_SLOTS; i++) {
+				struct draw_text_track_entry *e = &draw_text_track[i];
+				if (!e->valid || e->dst != dst || e->handle != dst->handle || e->ctx_gen != dst->ctx_gen)
+					continue;
+				int min_step = max(4, (int)(e->base_size * 0.5f));
+				if (y >= e->raw_y + min_step && (abs(x - e->raw_x) <= 64 || (x >= e->raw_x && x < e->eff_x_end))) {
+					if (!best_prev || e->raw_y > best_prev->raw_y)
+						best_prev = e;
+				}
+			}
+			if (best_prev) {
+				int orig_gap = max(0, (y - best_prev->raw_y) - (int)ceilf(best_prev->base_size));
+				int min_y = best_prev->eff_bottom + orig_gap;
+				if (eff_y < min_y) {
+					if (dst->h <= 0 || min_y + (int)ceilf(eff_size) <= dst->h) {
+						eff_y = min_y;
+					} else if (best_prev->eff_bottom < dst->h) {
+						eff_y = max(y, best_prev->eff_bottom);
+						int rem_h = dst->h - eff_y;
+						if (rem_h > 0 && eff_size > (float)rem_h)
+							eff_size = max(8.0f, (float)rem_h);
+					}
+				}
+			}
+
+			// 3. Canvas boundary fit (vertical & horizontal) so fixed-size buttons/labels don't clip.
+			if (dst->h > 0 && eff_y >= 0) {
+				int avail_h = dst->h - eff_y;
+				if (avail_h > 0 && eff_size > (float)avail_h) {
+					eff_size = max(8.0f, min(eff_size, (float)avail_h));
+				}
+			}
+			if (dst->w > 0 && x >= 0 && text && text[0]) {
+				int avail_w = dst->w - x;
+				if (avail_w > 0) {
+					struct text_style measure_ts = {
+						.face = font_metrics.face,
+						.size = eff_size,
+						.weight = font_metrics.weight,
+						.scale_x = 1.0f,
+						.space_scale_x = 1.0f,
+						.font_spacing = (float)font_metrics.space,
+						.font_size = NULL,
+					};
+					float w = gfx_size_text(&measure_ts, text);
+					if (w > (float)avail_w) {
+						float target_size = floorf(eff_size * ((float)avail_w / w));
+						if (target_size < base_size)
+							target_size = base_size;
+						if (target_size < 8.0f)
+							target_size = 8.0f;
+						eff_size = target_size;
+						measure_ts.size = eff_size;
+						measure_ts.font_size = NULL;
+						w = gfx_size_text(&measure_ts, text);
+						while (w > (float)avail_w && eff_size > base_size && eff_size > 8.0f) {
+							eff_size -= 1.0f;
+							measure_ts.size = eff_size;
+							measure_ts.font_size = NULL;
+							w = gfx_size_text(&measure_ts, text);
+						}
+						if (w > (float)avail_w && eff_size > base_size) {
+							float sx = (float)avail_w / w;
+							if (sx >= 0.78f)
+								eff_scale_x = sx;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	struct font_size *font_size = gfx_font_get_size(font_metrics.face, eff_size);
 	struct text_render_metrics metrics = {
 		.x = x,
-		.y = y + gfx_get_fnl_substitute_y_pad(font_metrics.face, font_metrics.size),
+		.y = eff_y + gfx_get_fnl_substitute_y_pad(font_metrics.face, eff_size),
 		.color = font_metrics.color,
 		.weight = gfx_int_to_font_weight(font_metrics.weight),
 		.edge_width = 0.0f,
-		.scale_x = 1.0f,
+		.scale_x = eff_scale_x,
 		.space_scale_x = 1.0f,
 		.font_spacing = font_metrics.space,
 		.mode = mode,
 		.font_size = font_size,
 	};
 	// TODO: underline and strikethrough
-	_gfx_render_text(dst, text, &metrics);
+	float adv = _gfx_render_text(dst, text, &metrics);
+
+	if (pct > 100 && dst && base_size > 0.0f && !paired_match) {
+		// Invalidate stale entries on the same texture if cursor jumped back to top.
+		for (int i = 0; i < DRAW_TEXT_TRACK_SLOTS; i++) {
+			struct draw_text_track_entry *e = &draw_text_track[i];
+			if (e->valid && e->dst == dst && e->handle == dst->handle && e->ctx_gen == dst->ctx_gen
+					&& y < e->raw_y - 3 && abs(x - e->raw_x) <= 64) {
+				e->valid = false;
+			}
+		}
+		struct draw_text_track_entry *slot = &draw_text_track[draw_text_track_next];
+		draw_text_track_next = (draw_text_track_next + 1) % DRAW_TEXT_TRACK_SLOTS;
+		*slot = (struct draw_text_track_entry) {
+			.dst = dst,
+			.handle = dst->handle,
+			.ctx_gen = dst->ctx_gen,
+			.mode = mode,
+			.raw_x = x,
+			.raw_y = y,
+			.eff_y = eff_y,
+			.eff_x_end = x + (int)ceilf(adv),
+			.eff_bottom = eff_y + (int)ceilf(eff_size),
+			.base_size = base_size,
+			.eff_size = eff_size,
+			.eff_scale_x = eff_scale_x,
+			.text_hash = hash,
+			.valid = true,
+		};
+	}
 }
 
 void gfx_draw_text_to_amap(Texture *dst, int x, int y, char *text)

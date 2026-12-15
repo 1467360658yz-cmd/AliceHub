@@ -159,7 +159,7 @@ void RuntimeClient::next()
     QJsonObject req = m_cur.params;
     req["id"] = m_id;
     req["op"] = m_cur.op;
-    req["expires"] = QDateTime::currentMSecsSinceEpoch() / 1000.0 + std::max(1.0, m_cur.timeoutMs / 1000.0);
+    req["expires"] = QDateTime::currentMSecsSinceEpoch() / 1000.0 + qMax(2.0, m_cur.timeoutMs / 1000.0 + 1.0);
     QSaveFile f(m_dir + QStringLiteral("/modifier-request.json"));   // atomic rename, like write_file_atomic
     if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(req).toJson(QJsonDocument::Compact)) < 0 || !f.commit()) {
         auto cb = m_cur.cb;
@@ -206,8 +206,17 @@ RuntimeSession::RuntimeSession(const QString &title, int engine, const QString &
     m_locks = engine == 1 ? prefs.system35Locks : engine == 0 ? prefs.system3Locks : 0;
     m_fontScale = prefs.fontScale;
     m_scrollbarScale = prefs.scrollbarScale;
+    m_audioMixer = QVariantMap{
+        {"supported", false}, {"initialized", false}, {"hasVoice", false},
+        {"master", 100}, {"bgm", 100}, {"se", 100}, {"voice", 100}, {"muteMask", 0},
+    };
+    m_quickSave = QVariantMap{
+        {"supported", false}, {"maxSlots", 0}, {"ainSig", QString()}, {"slots", QVariantList{}},
+    };
     m_poll.setInterval(1000);
-    connect(&m_poll, &QTimer::timeout, this, &RuntimeSession::refresh);
+    connect(&m_poll, &QTimer::timeout, this, [this] {
+        if (!m_quickSaveBusy && m_client.pending() == 0) refresh();
+    });
     m_perfTimer.setInterval(500);
     connect(&m_perfTimer, &QTimer::timeout, this, &RuntimeSession::readPerf);
     if (!m_perfFile.isEmpty()) m_perfTimer.start();
@@ -232,7 +241,16 @@ void RuntimeSession::setActive(bool a)
 {
     if (m_active == a) return;
     m_active = a;
-    if (a) { refresh(); m_poll.start(); } else m_poll.stop();
+    if (a) {
+        refresh();
+        if (m_connected) {
+            refreshAudioMixer();
+            refreshQuickSaves();
+        }
+        m_poll.start();
+    } else {
+        m_poll.stop();
+    }
     emit changed();
 }
 
@@ -292,7 +310,16 @@ void RuntimeSession::refresh()
             if (++self->m_failures >= 3 && self->m_connected) { self->m_connected = false; emit self->changed(); }
             return;
         }
+        const bool wasConnected = self->m_connected;
+        const bool hadLiveGame = !self->m_liveGame.isEmpty();
         self->applySnapshot(o);
+        const bool becameReady = !wasConnected || (!hadLiveGame && !self->m_liveGame.isEmpty());
+        if (becameReady) {
+            self->refreshAudioMixer();
+            self->refreshQuickSaves();
+        } else if (self->m_audioMixer.value("supported").toBool() && !self->m_audioMixer.value("initialized").toBool()) {
+            self->refreshAudioMixer();
+        }
     });
 }
 
@@ -462,6 +489,245 @@ void RuntimeSession::setHidden(bool hidden)
     m_client.send(hidden ? "hide" : "show", {}, [self, hidden](const QJsonObject &o, const QString &err) {
         if (!self) return;
         if (err.isEmpty() && o.value("value").toBool()) { self->m_hidden = hidden; emit self->changed(); }
+    });
+}
+
+void RuntimeSession::sayQuickSaveError(const QString &code)
+{
+    if (code == QStringLiteral("movie_playing"))
+        say(false, QStringLiteral("视频播放期间无法即时存档"),
+            QStringLiteral("Unavailable during movie playback"),
+            QStringLiteral("動画再生中はクイックセーブできません"));
+    else if (code == QStringLiteral("ain_mismatch"))
+        say(false, QStringLiteral("该存档与当前游戏版本不匹配"),
+            QStringLiteral("Incompatible with current game version"),
+            QStringLiteral("現在のゲームとバージョンが一致しません"));
+    else if (code == QStringLiteral("slot_empty"))
+        say(false, QStringLiteral("该槽位为空"),
+            QStringLiteral("Slot is empty"),
+            QStringLiteral("スロットが空です"));
+    else if (code == QStringLiteral("invalid_slot"))
+        say(false, QStringLiteral("无效的槽位编号"),
+            QStringLiteral("Invalid slot number"),
+            QStringLiteral("無効なスロット番号です"));
+    else if (code == QStringLiteral("timeout"))
+        say(false, QStringLiteral("游戏正忙，请稍后重试"),
+            QStringLiteral("Game is busy, please try again"),
+            QStringLiteral("ゲームがビジー状態です。再試行してください"));
+    else if (code == QStringLiteral("busy"))
+        say(false, QStringLiteral("操作进行中，请稍候"),
+            QStringLiteral("Operation in progress"),
+            QStringLiteral("処理中です"));
+    else if (code == QStringLiteral("unsupported"))
+        say(false, QStringLiteral("当前引擎不支持即时存档"),
+            QStringLiteral("Quick save is not supported by this engine"),
+            QStringLiteral("このエンジンではクイックセーブに未対応です"));
+    else if (code == QStringLiteral("no_save_dir"))
+        say(false, QStringLiteral("未找到存档目录"),
+            QStringLiteral("Save directory unavailable"),
+            QStringLiteral("セーブフォルダが見つかりません"));
+    else if (code == QStringLiteral("not_ready"))
+        say(false, QStringLiteral("游戏尚未就绪"),
+            QStringLiteral("Game is not ready"),
+            QStringLiteral("ゲームの準備ができていません"));
+    else {
+        const QString detail = code.isEmpty() ? QStringLiteral("unknown") : code;
+        say(false, QStringLiteral("即时存档操作失败：") + detail,
+            QStringLiteral("Quick save failed: ") + detail,
+            QStringLiteral("クイックセーブ操作に失敗：") + detail);
+    }
+}
+
+void RuntimeSession::applyAudioMixerJson(const QString &raw)
+{
+    const QJsonObject j = QJsonDocument::fromJson(raw.toUtf8()).object();
+    if (j.isEmpty()) return;
+    QVariantMap m = m_audioMixer;
+    m["supported"] = j.value("supported").toBool(false);
+    if (j.contains("initialized")) m["initialized"] = j.value("initialized").toBool(false);
+    if (j.contains("hasVoice")) m["hasVoice"] = j.value("hasVoice").toBool(false);
+    if (j.contains("master")) m["master"] = std::clamp(j.value("master").toInt(100), 0, 150);
+    if (j.contains("bgm")) m["bgm"] = std::clamp(j.value("bgm").toInt(100), 0, 200);
+    if (j.contains("se")) m["se"] = std::clamp(j.value("se").toInt(100), 0, 200);
+    if (j.contains("voice")) m["voice"] = std::clamp(j.value("voice").toInt(100), 0, 200);
+    if (j.contains("muteMask")) m["muteMask"] = j.value("muteMask").toInt(0) & 0x0f;
+    m_audioMixer = m;
+    emit changed();
+}
+
+void RuntimeSession::applyQuickSaveJson(const QString &raw)
+{
+    const QJsonObject j = QJsonDocument::fromJson(raw.toUtf8()).object();
+    if (j.isEmpty()) return;
+    const bool supported = j.value("supported").toBool(false);
+    const int maxSlots = j.value("maxSlots").toInt(supported ? 4 : 0);
+    QVariantList slotsList;
+    for (const QJsonValue &v : j.value("slots").toArray()) {
+        const QJsonObject s = v.toObject();
+        slotsList << QVariantMap{
+            {"slot", s.value("slot").toInt()},
+            {"exists", s.value("exists").toBool(false)},
+            {"compatible", s.value("compatible").toBool(false)},
+            {"timestampMs", static_cast<qint64>(s.value("timestampMs").toDouble(0))},
+            {"sizeBytes", static_cast<qint64>(s.value("sizeBytes").toDouble(0))},
+            {"thumbnailPath", s.value("thumbnailPath").toString()},
+        };
+    }
+    m_quickSave = QVariantMap{
+        {"supported", supported},
+        {"maxSlots", maxSlots},
+        {"ainSig", j.value("ainSig").toString()},
+        {"slots", slotsList},
+    };
+    emit changed();
+}
+
+void RuntimeSession::refreshAudioMixer()
+{
+    QPointer<RuntimeSession> self(this);
+    m_client.send("getAudioMixer", {}, [self](const QJsonObject &o, const QString &err) {
+        if (!self || !err.isEmpty()) return;
+        const QString raw = o.value("json").toString();
+        if (!raw.isEmpty()) self->applyAudioMixerJson(raw);
+    });
+}
+
+void RuntimeSession::setAudioMixer(int master, int bgm, int se, int voice, int muteMask)
+{
+    const int cMaster = std::clamp(master, 0, 150);
+    const int cBgm = std::clamp(bgm, 0, 200);
+    const int cSe = std::clamp(se, 0, 200);
+    const int cVoice = std::clamp(voice, 0, 200);
+    const int cMute = muteMask & 0x0f;
+    QPointer<RuntimeSession> self(this);
+    m_client.send("setAudioMixer",
+                  {{"master", cMaster}, {"bgm", cBgm}, {"se", cSe}, {"voice", cVoice}, {"muteMask", cMute}},
+                  [self, cMaster, cBgm, cSe, cVoice, cMute](const QJsonObject &o, const QString &err) {
+                      if (!self) return;
+                      if (!err.isEmpty()) {
+                          self->say(false, QStringLiteral("混音器设置失败：") + err,
+                                    QStringLiteral("Audio mixer update failed: ") + err,
+                                    QStringLiteral("ミキサーの設定に失敗：") + err);
+                          return;
+                      }
+                      const QString raw = o.value("json").toString();
+                      if (!raw.isEmpty()) {
+                          self->applyAudioMixerJson(raw);
+                      } else {
+                          self->m_audioMixer["master"] = cMaster;
+                          self->m_audioMixer["bgm"] = cBgm;
+                          self->m_audioMixer["se"] = cSe;
+                          self->m_audioMixer["voice"] = cVoice;
+                          self->m_audioMixer["muteMask"] = cMute;
+                          emit self->changed();
+                          self->refreshAudioMixer();
+                      }
+                      if (!o.value("value").toBool(true)) {
+                          self->say(false, QStringLiteral("当前引擎不支持独立混音器"),
+                                    QStringLiteral("Audio mixer is not supported by this engine"),
+                                    QStringLiteral("このエンジンではミキサーに未対応です"));
+                      }
+                  });
+}
+
+void RuntimeSession::resetAudioMixer()
+{
+    setAudioMixer(100, 100, 100, 100, 0);
+}
+
+void RuntimeSession::refreshQuickSaves()
+{
+    QPointer<RuntimeSession> self(this);
+    m_client.send("quicksaveList", {}, [self](const QJsonObject &o, const QString &err) {
+        if (!self || !err.isEmpty()) return;
+        const QString raw = o.value("json").toString();
+        if (!raw.isEmpty()) self->applyQuickSaveJson(raw);
+    });
+}
+
+void RuntimeSession::quickSaveSlot(int slot)
+{
+    if (m_quickSaveBusy) return;
+    m_quickSaveBusy = true;
+    emit changed();
+    QPointer<RuntimeSession> self(this);
+    m_client.send("quicksaveSave", {{"slot", slot}}, [self, slot](const QJsonObject &o, const QString &err) {
+        if (!self) return;
+        self->m_quickSaveBusy = false;
+        if (!err.isEmpty()) {
+            self->sayQuickSaveError(err);
+            emit self->changed();
+            return;
+        }
+        const QJsonObject j = QJsonDocument::fromJson(o.value("json").toString().toUtf8()).object();
+        if (j.value("ok").toBool()) {
+            self->say(true, QStringLiteral("已即时保存到槽位 %1").arg(slot),
+                      QStringLiteral("Saved to Quick Save Slot %1").arg(slot),
+                      QStringLiteral("スロット %1 にクイックセーブしました").arg(slot));
+        } else {
+            self->sayQuickSaveError(j.value("error").toString(QStringLiteral("failed")));
+        }
+        emit self->changed();
+        self->refreshQuickSaves();
+    }, 12000);
+}
+
+void RuntimeSession::quickLoadSlot(int slot)
+{
+    if (m_quickSaveBusy) return;
+    m_quickSaveBusy = true;
+    emit changed();
+    QPointer<RuntimeSession> self(this);
+    m_client.send("quicksaveLoad", {{"slot", slot}}, [self, slot](const QJsonObject &o, const QString &err) {
+        if (!self) return;
+        self->m_quickSaveBusy = false;
+        if (!err.isEmpty()) {
+            self->sayQuickSaveError(err);
+            emit self->changed();
+            return;
+        }
+        const QJsonObject j = QJsonDocument::fromJson(o.value("json").toString().toUtf8()).object();
+        const bool ok = j.value("ok").toBool();
+        if (ok) {
+            self->say(true, QStringLiteral("已读取槽位 %1").arg(slot),
+                      QStringLiteral("Loaded Quick Save Slot %1").arg(slot),
+                      QStringLiteral("スロット %1 をロードしました").arg(slot));
+        } else {
+            self->sayQuickSaveError(j.value("error").toString(QStringLiteral("failed")));
+        }
+        emit self->changed();
+        if (ok) {
+            self->refresh();
+            self->refreshAudioMixer();
+        }
+        self->refreshQuickSaves();
+    }, 12000);
+}
+
+void RuntimeSession::deleteQuickSaveSlot(int slot)
+{
+    if (m_quickSaveBusy) return;
+    m_quickSaveBusy = true;
+    emit changed();
+    QPointer<RuntimeSession> self(this);
+    m_client.send("quicksaveDelete", {{"slot", slot}}, [self, slot](const QJsonObject &o, const QString &err) {
+        if (!self) return;
+        self->m_quickSaveBusy = false;
+        if (!err.isEmpty()) {
+            self->sayQuickSaveError(err);
+            emit self->changed();
+            return;
+        }
+        const QJsonObject j = QJsonDocument::fromJson(o.value("json").toString().toUtf8()).object();
+        if (j.value("ok").toBool()) {
+            self->say(true, QStringLiteral("已删除槽位 %1").arg(slot),
+                      QStringLiteral("Deleted Quick Save Slot %1").arg(slot),
+                      QStringLiteral("スロット %1 を削除しました").arg(slot));
+        } else {
+            self->sayQuickSaveError(j.value("error").toString(QStringLiteral("failed")));
+        }
+        emit self->changed();
+        self->refreshQuickSaves();
     });
 }
 

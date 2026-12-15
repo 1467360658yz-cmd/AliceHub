@@ -55,6 +55,147 @@ struct ModifierField: Identifiable {
     }
 }
 
+struct AudioMixerState: Equatable, Sendable {
+    static let muteMaster: UInt32 = 1 << 0
+    static let muteBgm: UInt32 = 1 << 1
+    static let muteSe: UInt32 = 1 << 2
+    static let muteVoice: UInt32 = 1 << 3
+
+    var supported: Bool = false
+    var initialized: Bool = false
+    var hasVoice: Bool = false
+    var master: Int = 100
+    var bgm: Int = 100
+    var se: Int = 100
+    var voice: Int = 100
+    var muteMask: UInt32 = 0
+
+    var isDefault: Bool {
+        master == 100 && bgm == 100 && se == 100 && voice == 100 && (muteMask & 0x0F) == 0
+    }
+
+    func isMuted(_ flag: UInt32) -> Bool {
+        (muteMask & flag) != 0
+    }
+
+    mutating func toggleMute(_ flag: UInt32) {
+        muteMask = (muteMask ^ flag) & 0x0F
+    }
+
+    mutating func setMuted(_ flag: UInt32, _ muted: Bool) {
+        if muted {
+            muteMask = (muteMask | flag) & 0x0F
+        } else {
+            muteMask = (muteMask & ~flag) & 0x0F
+        }
+    }
+
+    func clamped() -> AudioMixerState {
+        AudioMixerState(
+            supported: supported,
+            initialized: initialized,
+            hasVoice: hasVoice,
+            master: min(150, max(0, master)),
+            bgm: min(200, max(0, bgm)),
+            se: min(200, max(0, se)),
+            voice: min(200, max(0, voice)),
+            muteMask: muteMask & 0x0F
+        )
+    }
+
+    static func parse(_ json: String?) -> AudioMixerState {
+        guard let json, !json.isEmpty else { return AudioMixerState() }
+        let obj = ModifierBridge.parse(json)
+        let supported = ModifierBridge.boolean(obj["supported"]) ?? false
+        let initialized = ModifierBridge.boolean(obj["initialized"]) ?? false
+        let hasVoice = ModifierBridge.boolean(obj["hasVoice"]) ?? false
+        let master = ModifierBridge.integer(obj["master"]) ?? 100
+        let bgm = ModifierBridge.integer(obj["bgm"]) ?? 100
+        let se = ModifierBridge.integer(obj["se"]) ?? 100
+        let voice = ModifierBridge.integer(obj["voice"]) ?? 100
+        let muteMask = UInt32(max(0, ModifierBridge.integer(obj["muteMask"]) ?? 0)) & 0x0F
+        return AudioMixerState(
+            supported: supported,
+            initialized: initialized,
+            hasVoice: hasVoice,
+            master: master,
+            bgm: bgm,
+            se: se,
+            voice: voice,
+            muteMask: muteMask
+        ).clamped()
+    }
+}
+
+struct QuickSaveSlot: Identifiable, Equatable, Sendable {
+    let slot: Int
+    let exists: Bool
+    let compatible: Bool
+    let timestampMs: Int64
+    let sizeBytes: Int64
+    let thumbnailPath: String?
+    var id: Int { slot }
+}
+
+struct QuickSaveList: Equatable, Sendable {
+    let supported: Bool
+    let maxSlots: Int
+    let slots: [QuickSaveSlot]
+
+    static let unsupported = QuickSaveList(supported: false, maxSlots: 0, slots: [])
+
+    static func parse(_ json: String?) -> QuickSaveList {
+        guard let json, !json.isEmpty else { return .unsupported }
+        let obj = ModifierBridge.parse(json)
+        let supported = ModifierBridge.boolean(obj["supported"]) ?? false
+        let maxSlots = ModifierBridge.integer(obj["maxSlots"]) ?? 0
+        var slots: [QuickSaveSlot] = []
+        if let rawSlots = obj["slots"] as? [[String: Any]] {
+            for (index, item) in rawSlots.enumerated() {
+                let slotNum = ModifierBridge.integer(item["slot"]) ?? (index + 1)
+                let exists = ModifierBridge.boolean(item["exists"]) ?? false
+                let compatible = ModifierBridge.boolean(item["compatible"]) ?? false
+                let timestampMs = ModifierBridge.int64(item["timestampMs"]) ?? 0
+                let sizeBytes = ModifierBridge.int64(item["sizeBytes"]) ?? 0
+                let rawThumb = (item["thumbnailPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let thumb = (rawThumb?.isEmpty == false) ? rawThumb : nil
+                slots.append(QuickSaveSlot(
+                    slot: slotNum,
+                    exists: exists,
+                    compatible: compatible,
+                    timestampMs: timestampMs,
+                    sizeBytes: sizeBytes,
+                    thumbnailPath: thumb
+                ))
+            }
+        }
+        return QuickSaveList(supported: supported, maxSlots: maxSlots, slots: slots)
+    }
+}
+
+struct QuickSaveResult: Equatable, Sendable {
+    let ok: Bool
+    let slot: Int
+    let timestampMs: Int64
+    let thumbnailPath: String?
+    let error: String?
+
+    static func parse(_ json: String?, fallbackSlot: Int) -> QuickSaveResult {
+        guard let json, !json.isEmpty else {
+            return QuickSaveResult(ok: false, slot: fallbackSlot, timestampMs: 0, thumbnailPath: nil, error: "failed")
+        }
+        let obj = ModifierBridge.parse(json)
+        let ok = ModifierBridge.boolean(obj["ok"]) ?? false
+        let slot = ModifierBridge.integer(obj["slot"]) ?? fallbackSlot
+        let timestampMs = ModifierBridge.int64(obj["timestampMs"]) ?? 0
+        let rawThumb = (obj["thumbnailPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let thumb = (rawThumb?.isEmpty == false) ? rawThumb : nil
+        let rawErr = (obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let err = (rawErr?.isEmpty == false) ? rawErr : nil
+        return QuickSaveResult(ok: ok, slot: slot, timestampMs: timestampMs, thumbnailPath: thumb, error: err)
+    }
+}
+
 enum ModifierBridge {
     static let rance10StreamerModeBit: Int32 = 1 << 11
     static let rance10TreasureBit: Int32 = 1 << 10
@@ -356,6 +497,90 @@ enum ModifierBridge {
         }
     }
 
+    static func audioMixerState(isSystem35: Bool) -> AudioMixerState {
+        let raw = isSystem35 ? xsystem35_get_audio_mixer_json() : modifier_api_get_audio_mixer_json()
+        guard let raw else { return AudioMixerState() }
+        defer { free(raw) }
+        return AudioMixerState.parse(String(cString: raw))
+    }
+
+    static func audioMixerStateAsync(isSystem35: Bool) async -> AudioMixerState {
+        await withCheckedContinuation { continuation in
+            liveStateQueue.async {
+                continuation.resume(returning: audioMixerState(isSystem35: isSystem35))
+            }
+        }
+    }
+
+    static func setAudioMixer(isSystem35: Bool, master: Int, bgm: Int, se: Int, voice: Int, muteMask: UInt32) {
+        let m = Int32(min(150, max(0, master)))
+        let b = Int32(min(200, max(0, bgm)))
+        let s = Int32(min(200, max(0, se)))
+        let v = Int32(min(200, max(0, voice)))
+        let mask = muteMask & 0x0F
+        if isSystem35 {
+            xsystem35_set_audio_mixer(m, b, s, v, mask)
+        } else {
+            modifier_api_set_audio_mixer(m, b, s, v, mask)
+        }
+    }
+
+    static func quickSaveList() -> QuickSaveList {
+        guard let raw = modifier_api_quicksave_list_json() else { return .unsupported }
+        defer { free(raw) }
+        return QuickSaveList.parse(String(cString: raw))
+    }
+
+    static func quickSaveListAsync() async -> QuickSaveList {
+        await withCheckedContinuation { continuation in
+            liveStateQueue.async {
+                continuation.resume(returning: quickSaveList())
+            }
+        }
+    }
+
+    static func quickSave(slot: Int) async -> QuickSaveResult {
+        await withCheckedContinuation { continuation in
+            liveStateQueue.async {
+                guard let raw = modifier_api_quicksave_save(Int32(slot)) else {
+                    continuation.resume(returning: QuickSaveResult.parse(nil, fallbackSlot: slot))
+                    return
+                }
+                defer { free(raw) }
+                continuation.resume(returning: QuickSaveResult.parse(String(cString: raw), fallbackSlot: slot))
+            }
+        }
+    }
+
+    static func quickLoad(slot: Int) async -> QuickSaveResult {
+        await withCheckedContinuation { continuation in
+            liveStateQueue.async {
+                guard let raw = modifier_api_quicksave_load(Int32(slot)) else {
+                    continuation.resume(returning: QuickSaveResult.parse(nil, fallbackSlot: slot))
+                    return
+                }
+                defer { free(raw) }
+                continuation.resume(returning: QuickSaveResult.parse(String(cString: raw), fallbackSlot: slot))
+            }
+        }
+    }
+
+    static func deleteQuickSave(slot: Int) -> QuickSaveResult {
+        guard let raw = modifier_api_quicksave_delete(Int32(slot)) else {
+            return QuickSaveResult.parse(nil, fallbackSlot: slot)
+        }
+        defer { free(raw) }
+        return QuickSaveResult.parse(String(cString: raw), fallbackSlot: slot)
+    }
+
+    static func deleteQuickSaveAsync(slot: Int) async -> QuickSaveResult {
+        await withCheckedContinuation { continuation in
+            liveStateQueue.async {
+                continuation.resume(returning: deleteQuickSave(slot: slot))
+            }
+        }
+    }
+
     /// Mirrors the Android overlay: streamer-mode codes toggle the lock bit, everything else goes to the MOD.
     static func cheatAction(for rawCode: String) -> [String: Any]? {
         let code = normalizeCheatCode(rawCode)
@@ -377,6 +602,18 @@ enum ModifierBridge {
     static func integer(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         return number as? Int
+    }
+
+    static func boolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
+    static func int64(_ value: Any?) -> Int64? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite else { return nil }
+        return number.int64Value
     }
 
     static func streamerMode(in state: [String: Any], mask: Int32) -> Bool {

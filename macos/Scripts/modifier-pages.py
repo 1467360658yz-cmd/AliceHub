@@ -23,6 +23,23 @@ def adapt_modifier(s, block):
  '    static func setLockMask(gameID:': '    static func setLockMask(gameID: String, _ mask: Int32) { MacModifierClient.sendAsync("setGameLocks", ["gameID": gameID, "mask": mask]) }',
  '    static func send(': '    static func send(_ action: [String: Any]) { MacModifierClient.sendAsync("action", ["action": action]) }',
  '    static func restartGame(engine:': '    static func restartGame(engine: ModifierEngine) { MacModifierClient.sendAsync("restart") }',
+ '    static func audioMixerState(': '    static func audioMixerState(isSystem35: Bool) -> AudioMixerState { AudioMixerState.parse(MacModifierClient.readJSON("getAudioMixer")) }',
+ '    static func audioMixerStateAsync(': '    static func audioMixerStateAsync(isSystem35: Bool) async -> AudioMixerState { AudioMixerState.parse(await MacModifierClient.readJSONAsync("getAudioMixer")) }',
+ '    static func setAudioMixer(': '''    static func setAudioMixer(isSystem35: Bool, master: Int, bgm: Int, se: Int, voice: Int, muteMask: UInt32) {
+        MacModifierClient.setAudioMixer(
+            master: min(150, max(0, master)),
+            bgm: min(200, max(0, bgm)),
+            se: min(200, max(0, se)),
+            voice: min(200, max(0, voice)),
+            muteMask: muteMask & 0x0F
+        )
+    }''',
+ '    static func quickSaveList(': '    static func quickSaveList() -> QuickSaveList { QuickSaveList.parse(MacModifierClient.readJSON("quicksaveList")) }',
+ '    static func quickSaveListAsync(': '    static func quickSaveListAsync() async -> QuickSaveList { QuickSaveList.parse(await MacModifierClient.readJSONAsync("quicksaveList")) }',
+ '    static func quickSave(': '    static func quickSave(slot: Int) async -> QuickSaveResult { QuickSaveResult.parse(await MacModifierClient.quickSaveOp("quicksaveSave", slot: slot, timeout: 12.0), fallbackSlot: slot) }',
+ '    static func quickLoad(': '    static func quickLoad(slot: Int) async -> QuickSaveResult { QuickSaveResult.parse(await MacModifierClient.quickSaveOp("quicksaveLoad", slot: slot, timeout: 12.0), fallbackSlot: slot) }',
+ '    static func deleteQuickSave(': '    static func deleteQuickSave(slot: Int) -> QuickSaveResult { QuickSaveResult.parse(MacModifierClient.readJSON("quicksaveDelete", ["slot": slot]), fallbackSlot: slot) }',
+ '    static func deleteQuickSaveAsync(': '    static func deleteQuickSaveAsync(slot: Int) async -> QuickSaveResult { QuickSaveResult.parse(await MacModifierClient.quickSaveOp("quicksaveDelete", slot: slot, timeout: 3.0), fallbackSlot: slot) }',
  '    static func setStreamerMode(': '''    static func setStreamerModeAsync(_ enabled: Bool) async -> Int32? {
         guard let client = MacModifierClient.current else { MacModifierClient.postFailure(); return nil }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Int32?, Never>) in

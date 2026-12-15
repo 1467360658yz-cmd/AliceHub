@@ -18,6 +18,8 @@
 #define SYSTEM4_AUDIO_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #define AUDIO_NO_METADATA -1
 
@@ -94,5 +96,10 @@ int wav_get_group_num_from_data_num(int no);
 // Takes ownership of dfile.
 int wav_prepare_from_archive_data(int id, int metadata_no, struct archive_data *dfile);
 int bgm_prepare_from_archive_data(int id, int metadata_no, struct archive_data *dfile);
+
+uint8_t *audio_quicksave_bgm(size_t *len_out);
+bool audio_quickload_bgm(const uint8_t *data, size_t len);
+uint8_t *kiwi_v12_quicksave_sounds(size_t *len_out);
+bool kiwi_v12_quickload_sounds(const uint8_t *data, size_t len);
 
 #endif /* SYSTEM4_AUDIO_H */

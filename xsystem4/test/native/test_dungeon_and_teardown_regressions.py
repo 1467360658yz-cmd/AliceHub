@@ -1352,6 +1352,8 @@ float _gfx_render_text(Texture *t, char *msg, struct text_render_metrics *tm) { 
 int gfx_render_text(Texture *t, float x, int y, char *msg, struct text_style *ts, bool b) { (void)t; (void)x; (void)y; (void)msg; (void)ts; (void)b; return 0; }
 float gfx_size_text(struct text_style *ts, const char *s) { (void)ts; (void)s; return 0.f; }
 float gfx_size_char(struct text_style *ts, const char *c) { (void)ts; (void)c; return 8.f; }
+int gfx_get_modifier_font_scale(void) { return 100; }
+void gfx_register_font_scale_refresh_callback(void (*cb)(void)) { (void)cb; }
 float gfx_get_actual_font_size(unsigned f, float s) { (void)f; return s; }
 float gfx_get_actual_font_size_round_down(unsigned f, float s) { (void)f; return s; }
 void gfx_init_texture_rgba(struct texture *t, int w, int h, SDL_Color c) { (void)t; (void)w; (void)h; (void)c; }
@@ -1669,6 +1671,10 @@ void gfx_copy_reverse_amap_LR(Texture *d, int dx, int dy, Texture *s, int sx, in
 void gfx_draw_text_to_pmap(Texture *d, int x, int y, char *m) { (void)d; (void)x; (void)y; (void)m; }
 void gfx_draw_text_to_amap(Texture *d, int x, int y, char *m) { (void)d; (void)x; (void)y; (void)m; }
 int gfx_render_text(Texture *d, float x, int y, char *m, struct text_style *ts, bool b) { (void)d; (void)x; (void)y; (void)m; (void)ts; (void)b; return 0; }
+float gfx_size_text(struct text_style *ts, const char *s) { (void)ts; (void)s; return 0.f; }
+float gfx_size_char(struct text_style *ts, const char *c) { (void)ts; (void)c; return 8.f; }
+int gfx_get_modifier_font_scale(void) { return 100; }
+void gfx_register_font_scale_refresh_callback(void (*cb)(void)) { (void)cb; }
 bool gfx_set_font_size(unsigned int s) { (void)s; return true; }
 int gfx_get_font_size(void) { return 16; }
 bool gfx_set_font_face(enum font_face f) { (void)f; return true; }

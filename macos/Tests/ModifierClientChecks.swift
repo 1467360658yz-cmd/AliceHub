@@ -1,6 +1,12 @@
 import Foundation
 @main struct ModifierClientChecks {
-    static func main() throws {
+    private static func parseJSON(_ raw: String?) -> [String: Any] {
+        guard let raw, let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return obj
+    }
+
+    static func main() async throws {
         let first = try MacModifierClient.connect(directory: URL(fileURLWithPath: CommandLine.arguments[1]))
         let second = try MacModifierClient.connect(directory: URL(fileURLWithPath: CommandLine.arguments[2]))
         precondition(first.engine == "system4" && second.engine == "system35")
@@ -18,12 +24,35 @@ import Foundation
             if let controls = try? first.request("getControls"), let s = controls["speed"] as? Int, s == 300 {
                 observedSpeed = s; break
             }
-            Thread.sleep(forTimeInterval: 0.02)
+            try await Task.sleep(nanoseconds: 20_000_000)
         }
         precondition(observedSpeed == 300, "Coalesced speed update did not reach final value (got \(observedSpeed))")
         MacModifierClient.hotReloadGamepad(json: "{\"physical\":{\"enabled\":true}}")
         let gp4Reply = try first.request("gamepad", ["json": "{\"physical\":{\"enabled\":true}}"])
         precondition((gp4Reply["value"] as? NSNumber)?.boolValue == true)
+
+        let initialMix4 = parseJSON(await MacModifierClient.readJSONAsync("getAudioMixer"))
+        precondition(initialMix4["supported"] as? Bool == true)
+        MacModifierClient.setAudioMixer(master: 90, bgm: 120, se: 80, voice: 110, muteMask: 2)
+        let mix4Deadline = Date().addingTimeInterval(2.0)
+        var mix4Reached = false
+        while Date() < mix4Deadline {
+            let cur = parseJSON((try? first.request("getAudioMixer"))?["json"] as? String)
+            if cur["master"] as? Int == 90 && cur["bgm"] as? Int == 120 && cur["se"] as? Int == 80 && cur["voice"] as? Int == 110 && cur["muteMask"] as? Int == 2 {
+                mix4Reached = true; break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(mix4Reached, "Coalesced System 4 audio mixer update did not reach final value")
+
+        let qsList4 = parseJSON(await MacModifierClient.readJSONAsync("quicksaveList"))
+        precondition(qsList4["supported"] as? Bool == true && qsList4["maxSlots"] as? Int == 4)
+        let qsSave4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveSave", slot: 2, timeout: 12.0))
+        precondition(qsSave4["ok"] as? Bool == true && qsSave4["slot"] as? Int == 2)
+        let qsLoad4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveLoad", slot: 2, timeout: 12.0))
+        precondition(qsLoad4["ok"] as? Bool == true && qsLoad4["slot"] as? Int == 2)
+        let qsDel4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveDelete", slot: 2, timeout: 3.0))
+        precondition(qsDel4["ok"] as? Bool == true && qsDel4["slot"] as? Int == 2)
 
         MacModifierClient.current = second
         MacModifierClient.send("setLocks", ["mask": 12])
@@ -41,12 +70,30 @@ import Foundation
                let sk = controls["skip"] as? Bool, sk {
                 s35Speed = s; s35Skip = sk; break
             }
-            Thread.sleep(forTimeInterval: 0.02)
+            try await Task.sleep(nanoseconds: 20_000_000)
         }
         precondition(s35Speed == 250 && s35Skip, "System 3.5 speed/skip IPC did not converge (speed=\(s35Speed), skip=\(s35Skip))")
         MacModifierClient.hotReloadGamepad(json: "{\"physical\":{\"enabled\":true}}")
         let gp35Reply = try second.request("gamepad", ["json": "{\"physical\":{\"enabled\":true}}"])
         precondition((gp35Reply["value"] as? NSNumber)?.boolValue == true)
+
+        let initialMix35 = parseJSON(await MacModifierClient.readJSONAsync("getAudioMixer"))
+        precondition(initialMix35["supported"] as? Bool == true)
+        MacModifierClient.setAudioMixer(master: 75, bgm: 50, se: 100, voice: 100, muteMask: 1)
+        let mix35Deadline = Date().addingTimeInterval(2.0)
+        var mix35Reached = false
+        while Date() < mix35Deadline {
+            let cur = parseJSON((try? second.request("getAudioMixer"))?["json"] as? String)
+            if cur["master"] as? Int == 75 && cur["bgm"] as? Int == 50 && cur["muteMask"] as? Int == 1 {
+                mix35Reached = true; break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(mix35Reached, "Coalesced System 3.5 audio mixer update did not reach final value")
+        let qsList35 = parseJSON(await MacModifierClient.readJSONAsync("quicksaveList"))
+        precondition(qsList35["supported"] as? Bool == false)
+        let qsSave35 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveSave", slot: 1, timeout: 12.0))
+        precondition(qsSave35["ok"] as? Bool == false && qsSave35["error"] as? String == "unsupported")
 
         if CommandLine.arguments.count > 3 {
             let third = try MacModifierClient.connect(directory: URL(fileURLWithPath: CommandLine.arguments[3]))
@@ -64,6 +111,9 @@ import Foundation
         MacModifierClient.current = nil
         precondition(MacModifierClient.state() == nil)
         precondition(MacModifierClient.readNumber("getLocks") == nil)
-        print("PASS: Swift client routing, System 3.5 speed/skip, System 3 modifiers, gamepad hot-reload, retained endpoint isolation, and closed selection")
+        precondition(MacModifierClient.readJSON("getAudioMixer") == nil)
+        let nilAsyncMix = await MacModifierClient.readJSONAsync("getAudioMixer")
+        precondition(nilAsyncMix == nil)
+        print("PASS: Swift client routing, System 3.5 speed/skip, System 3 modifiers, gamepad hot-reload, audio mixer & quicksave IPC, retained endpoint isolation, and closed selection")
     }
 }

@@ -34,6 +34,7 @@
 #include "system.h"
 #include "texthook.h"
 #include "variable.h"
+#include "volume.h"
 #include "alicehub_bridge.h"
 #include "escalayer_modifier.h"
 #include "xsystem35_main.h"
@@ -1254,6 +1255,56 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetGameSpeed(
 	JNIEnv *env, jclass clazz) {
 	(void)env; (void)clazz;
 	return (jint)sys_get_game_speed_percent();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetAudioMixer(
+	JNIEnv *env, jclass clazz, jint masterPct, jint bgmPct, jint sePct, jint voicePct, jint muteMask) {
+	(void)env; (void)clazz;
+	volume_set_user_overrides((int)masterPct, (int)bgmPct, (int)sePct, (int)voicePct, (unsigned)muteMask);
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetAudioMixerJson(
+	JNIEnv *env, jclass clazz) {
+	(void)clazz;
+	struct volume_user_state st;
+	volume_get_user_overrides(&st);
+	char buf[256];
+	snprintf(buf, sizeof(buf),
+		"{\"supported\":true,\"initialized\":%s,\"hasVoice\":%s,\"master\":%d,\"bgm\":%d,\"se\":%d,\"voice\":%d,\"muteMask\":%u}",
+		st.initialized ? "true" : "false",
+		st.has_voice ? "true" : "false",
+		st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
+	return (*env)->NewStringUTF(env, buf);
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSave(
+	JNIEnv *env, jclass clazz, jint slot) {
+	(void)clazz; (void)slot;
+	return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"unsupported\"}");
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickLoad(
+	JNIEnv *env, jclass clazz, jint slot) {
+	(void)clazz; (void)slot;
+	return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"unsupported\"}");
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSaveListJson(
+	JNIEnv *env, jclass clazz) {
+	(void)clazz;
+	return (*env)->NewStringUTF(env, "{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSaveDelete(
+	JNIEnv *env, jclass clazz, jint slot) {
+	(void)clazz; (void)slot;
+	return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"unsupported\"}");
 }
 
 JNIEXPORT jboolean JNICALL

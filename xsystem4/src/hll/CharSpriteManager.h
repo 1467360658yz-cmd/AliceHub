@@ -26,6 +26,7 @@ int CharSpriteManager_CreateHandle(void);
 bool CharSpriteManager_ReleaseHandle(int handle);
 void CharSpriteManager_Clear(void);
 void CharSpriteManager_Rebuild(void);
+bool CharSpriteManager_HasActive(void);
 bool CharSpriteManager_Save(struct page **iarray);
 bool CharSpriteManager_Load(struct page **iarray);
 void CharSprite_Release(int nHandle);
@@ -36,5 +37,6 @@ void CharSprite_SetAlphaRate(int handle, int rate);
 void CharSprite_SetShow(int handle, bool show);
 void CharSprite_GetChar(int handle, struct string **ch);
 int CharSprite_GetAlphaRate(int handle);
+void CharSpriteManager_RefreshFontScale(void);
 
 #endif /* SYSTEM4_HLL_CHARSPRITE_MANAGER_H */

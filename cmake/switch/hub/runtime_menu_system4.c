@@ -4,12 +4,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "cJSON.h"
+#include "mixer.h"
 #include "modifier_api.h"
+#include "quicksave.h"
 #include "savedata.h"
 
 enum { CTRL_SKIP, GAME_SPEED, FONT_SCALE, SCROLLBAR_SCALE, RESTART_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
 enum { STREAMER_BIT = 11 };
+enum {
+    QS_SAVE_BASE = 300,
+    QS_LOAD_BASE = 320,
+    QS_DELETE_BASE = 340,
+    MIXER_MASTER = 400,
+    MIXER_MUTE_MASTER = 401,
+    MIXER_BGM = 402,
+    MIXER_MUTE_BGM = 403,
+    MIXER_SE = 404,
+    MIXER_MUTE_SE = 405,
+    MIXER_VOICE = 406,
+    MIXER_MUTE_VOICE = 407,
+    MIXER_RESET = 408,
+};
 
 typedef struct {
     const char *label;
@@ -338,6 +355,187 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     return count;
 }
 
+static int step_mixer_pct(int current, int direction, int max_pct)
+{
+    int next = current + (direction < 0 ? -10 : 10);
+    if (next < 0)
+        next = 0;
+    if (next > max_pct)
+        next = max_pct;
+    return next;
+}
+
+static void format_slot_time(double ts_ms, char out[24])
+{
+    if (ts_ms <= 0.0) {
+        SDL_strlcpy(out, "Saved", 24);
+        return;
+    }
+    time_t secs = (time_t)(ts_ms / 1000.0);
+    struct tm tm_buf;
+    bool ok = false;
+#ifdef _WIN32
+    ok = (localtime_s(&tm_buf, &secs) == 0);
+#else
+    ok = (localtime_r(&secs, &tm_buf) != NULL);
+#endif
+    if (!ok || strftime(out, 24, "%m-%d %H:%M", &tm_buf) == 0)
+        SDL_strlcpy(out, "Saved", 24);
+}
+
+typedef struct {
+    bool exists;
+    bool compatible;
+    double timestamp_ms;
+} QuickSaveSlotInfo;
+
+static bool load_quicksave_slots(QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS])
+{
+    memset(slots, 0, sizeof(QuickSaveSlotInfo) * QUICKSAVE_MAX_SLOTS);
+    char *json = quicksave_list_json();
+    if (!json)
+        return false;
+    cJSON *root = cJSON_Parse(json);
+    free(json);
+    if (!root)
+        return false;
+    const cJSON *supported = cJSON_GetObjectItemCaseSensitive(root, "supported");
+    bool ok = cJSON_IsTrue(supported);
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "slots");
+    if (ok && cJSON_IsArray(arr)) {
+        const cJSON *item = NULL;
+        cJSON_ArrayForEach(item, arr) {
+            const cJSON *slot_j = cJSON_GetObjectItemCaseSensitive(item, "slot");
+            if (!cJSON_IsNumber(slot_j))
+                continue;
+            int slot = slot_j->valueint;
+            if (slot < 1 || slot > QUICKSAVE_MAX_SLOTS)
+                continue;
+            QuickSaveSlotInfo *info = &slots[slot - 1];
+            info->exists = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "exists"));
+            info->compatible = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "compatible"));
+            const cJSON *ts = cJSON_GetObjectItemCaseSensitive(item, "timestampMs");
+            info->timestamp_ms = cJSON_IsNumber(ts) ? ts->valuedouble : 0.0;
+        }
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *rows)
+{
+    (void)context;
+    if (page == SWITCH_MENU_PAGE_QUICKSAVE) {
+        static const char *const save_labels[QUICKSAVE_MAX_SLOTS] = {
+            "Save slot 1", "Save slot 2", "Save slot 3", "Save slot 4"
+        };
+        static const char *const load_labels[QUICKSAVE_MAX_SLOTS] = {
+            "Load slot 1", "Load slot 2", "Load slot 3", "Load slot 4"
+        };
+        static const char *const del_labels[QUICKSAVE_MAX_SLOTS] = {
+            "Delete slot 1", "Delete slot 2", "Delete slot 3", "Delete slot 4"
+        };
+        QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS];
+        if (!load_quicksave_slots(slots))
+            return 0;
+        bool movie = modifier_api_is_movie_playing();
+        size_t n = 0;
+        for (int i = 0; i < QUICKSAVE_MAX_SLOTS && n + 3 <= SWITCH_MENU_ROWS; ++i) {
+            int slot = i + 1;
+            const QuickSaveSlotInfo *info = &slots[i];
+            char ts[24];
+            if (info->exists)
+                format_slot_time(info->timestamp_ms, ts);
+            else
+                SDL_strlcpy(ts, "Empty", sizeof(ts));
+
+            rows[n] = (SwitchMenuRow){
+                .label = save_labels[i],
+                .action = QS_SAVE_BASE + slot,
+                .confirm = !movie && info->exists,
+                .close_after = !movie,
+            };
+            SDL_strlcpy(rows[n].value, movie ? "Movie" : ts, sizeof(rows[n].value));
+            ++n;
+
+            bool loadable = !movie && info->exists && info->compatible;
+            rows[n] = (SwitchMenuRow){
+                .label = load_labels[i],
+                .action = QS_LOAD_BASE + slot,
+                .confirm = loadable,
+                .close_after = loadable,
+            };
+            if (movie)
+                SDL_strlcpy(rows[n].value, "Movie", sizeof(rows[n].value));
+            else if (!info->exists)
+                SDL_strlcpy(rows[n].value, "Empty", sizeof(rows[n].value));
+            else if (!info->compatible)
+                SDL_strlcpy(rows[n].value, "Mismatch", sizeof(rows[n].value));
+            else
+                SDL_strlcpy(rows[n].value, ts, sizeof(rows[n].value));
+            ++n;
+
+            rows[n] = (SwitchMenuRow){
+                .label = del_labels[i],
+                .action = QS_DELETE_BASE + slot,
+                .confirm = info->exists,
+                .close_after = false,
+            };
+            SDL_strlcpy(rows[n].value, info->exists ? "Clear" : "Empty", sizeof(rows[n].value));
+            ++n;
+        }
+        return n;
+    }
+
+    if (page == SWITCH_MENU_PAGE_AUDIO_MIXER) {
+        struct mixer_user_state st;
+        memset(&st, 0, sizeof(st));
+        mixer_get_user_volumes(&st);
+        size_t n = 0;
+
+        rows[n] = (SwitchMenuRow){.label = "Master volume", .action = MIXER_MASTER, .adjustable = true};
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.master_pct);
+        ++n;
+
+        rows[n] = (SwitchMenuRow){.label = "Mute master", .action = MIXER_MUTE_MASTER, .adjustable = true};
+        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_MASTER) ? "On" : "Off", sizeof(rows[n].value));
+        ++n;
+
+        rows[n] = (SwitchMenuRow){.label = "BGM volume", .action = MIXER_BGM, .adjustable = true};
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.bgm_pct);
+        ++n;
+
+        rows[n] = (SwitchMenuRow){.label = "Mute BGM", .action = MIXER_MUTE_BGM, .adjustable = true};
+        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_BGM) ? "On" : "Off", sizeof(rows[n].value));
+        ++n;
+
+        rows[n] = (SwitchMenuRow){.label = "SE volume", .action = MIXER_SE, .adjustable = true};
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.se_pct);
+        ++n;
+
+        rows[n] = (SwitchMenuRow){.label = "Mute SE", .action = MIXER_MUTE_SE, .adjustable = true};
+        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_SE) ? "On" : "Off", sizeof(rows[n].value));
+        ++n;
+
+        if (st.has_voice) {
+            rows[n] = (SwitchMenuRow){.label = "Voice volume", .action = MIXER_VOICE, .adjustable = true};
+            snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.voice_pct);
+            ++n;
+
+            rows[n] = (SwitchMenuRow){.label = "Mute voice", .action = MIXER_MUTE_VOICE, .adjustable = true};
+            SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_VOICE) ? "On" : "Off", sizeof(rows[n].value));
+            ++n;
+        }
+
+        rows[n] = (SwitchMenuRow){.label = "Reset audio mixer", .action = MIXER_RESET};
+        SDL_strlcpy(rows[n].value, "100%", sizeof(rows[n].value));
+        ++n;
+        return n;
+    }
+
+    return 0;
+}
+
 static void activate(void *context, int action, int direction, char *status)
 {
     (void)context;
@@ -365,6 +563,78 @@ static void activate(void *context, int action, int direction, char *status)
 #else
             snprintf(status, SWITCH_MENU_STATUS, "Applied for this session; couldn't save to SD.");
 #endif
+    } else if (action >= MIXER_MASTER && action <= MIXER_RESET) {
+        struct mixer_user_state st;
+        memset(&st, 0, sizeof(st));
+        mixer_get_user_volumes(&st);
+        if (action == MIXER_MASTER)
+            st.master_pct = step_mixer_pct(st.master_pct, direction, 150);
+        else if (action == MIXER_MUTE_MASTER)
+            st.mute_mask ^= MIXER_USER_MUTE_MASTER;
+        else if (action == MIXER_BGM)
+            st.bgm_pct = step_mixer_pct(st.bgm_pct, direction, 200);
+        else if (action == MIXER_MUTE_BGM)
+            st.mute_mask ^= MIXER_USER_MUTE_BGM;
+        else if (action == MIXER_SE)
+            st.se_pct = step_mixer_pct(st.se_pct, direction, 200);
+        else if (action == MIXER_MUTE_SE)
+            st.mute_mask ^= MIXER_USER_MUTE_SE;
+        else if (action == MIXER_VOICE)
+            st.voice_pct = step_mixer_pct(st.voice_pct, direction, 200);
+        else if (action == MIXER_MUTE_VOICE)
+            st.mute_mask ^= MIXER_USER_MUTE_VOICE;
+        else if (action == MIXER_RESET) {
+            st.master_pct = 100;
+            st.bgm_pct = 100;
+            st.se_pct = 100;
+            st.voice_pct = 100;
+            st.mute_mask = 0;
+            snprintf(status, SWITCH_MENU_STATUS, "Audio mixer reset to 100%%.");
+        }
+        mixer_set_user_volumes(st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
+    } else if (action > QS_DELETE_BASE && action <= QS_DELETE_BASE + QUICKSAVE_MAX_SLOTS) {
+        int slot = action - QS_DELETE_BASE;
+        char *res = quicksave_delete_json(slot);
+        bool ok = false;
+        if (res) {
+            cJSON *root = cJSON_Parse(res);
+            ok = root && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"));
+            cJSON_Delete(root);
+            free(res);
+        }
+        snprintf(status, SWITCH_MENU_STATUS,
+                 ok ? "Deleted quick save slot %d." : "Couldn't delete slot %d.", slot);
+    } else if (action > QS_LOAD_BASE && action <= QS_LOAD_BASE + QUICKSAVE_MAX_SLOTS) {
+        int slot = action - QS_LOAD_BASE;
+        if (modifier_api_is_movie_playing()) {
+            snprintf(status, SWITCH_MENU_STATUS, "Unavailable during movie playback.");
+            return;
+        }
+        QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS];
+        if (!load_quicksave_slots(slots) || !slots[slot - 1].exists) {
+            snprintf(status, SWITCH_MENU_STATUS, "Slot %d is empty.", slot);
+            return;
+        }
+        if (!slots[slot - 1].compatible) {
+            snprintf(status, SWITCH_MENU_STATUS, "Slot %d does not match this game build.", slot);
+            return;
+        }
+        char err[64] = {0};
+        if (quicksave_enqueue_async(true, slot, err, sizeof(err)))
+            snprintf(status, SWITCH_MENU_STATUS, "Loading quick save slot %d...", slot);
+        else
+            snprintf(status, SWITCH_MENU_STATUS, "Quick load failed: %s", err[0] ? err : "busy");
+    } else if (action > QS_SAVE_BASE && action <= QS_SAVE_BASE + QUICKSAVE_MAX_SLOTS) {
+        int slot = action - QS_SAVE_BASE;
+        if (modifier_api_is_movie_playing()) {
+            snprintf(status, SWITCH_MENU_STATUS, "Unavailable during movie playback.");
+            return;
+        }
+        char err[64] = {0};
+        if (quicksave_enqueue_async(false, slot, err, sizeof(err)))
+            snprintf(status, SWITCH_MENU_STATUS, "Saving quick save slot %d...", slot);
+        else
+            snprintf(status, SWITCH_MENU_STATUS, "Quick save failed: %s", err[0] ? err : "busy");
     } else if (action >= ACTION_BASE) {
         const LiveLocks *locks = current_locks();
         const LiveGameActions *acts = locks ? find_actions(locks->game) : NULL;
@@ -374,7 +644,7 @@ static void activate(void *context, int action, int direction, char *status)
             if (acts->actions[idx].status)
                 snprintf(status, SWITCH_MENU_STATUS, "%s", acts->actions[idx].status);
         }
-    } else {
+    } else if (action >= LOCK_BASE) {
         const LiveLocks *locks = current_locks();
         if (locks) {
             int mask = modifier_api_get_game_lock_mask(locks->game) ^ (1 << (action - LOCK_BASE));
@@ -390,7 +660,7 @@ static const SwitchMenu menu = {
     "romfs:/fonts/VL-Gothic-Regular.ttf",
 #endif
     "png", gfx_switch_menu_present,
-    gfx_switch_menu_capture, options, activate
+    gfx_switch_menu_capture, options, activate, page_options
 };
 
 bool switch_menu4_poll(void)

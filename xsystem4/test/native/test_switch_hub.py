@@ -723,6 +723,28 @@ void xsystem35_modifier_apply_action(const char *spec);
                 "#pragma once\nvoid xsystem35_set_game_speed(int speed_pct);\nint xsystem35_get_game_speed(void);\n",
                 encoding="utf-8",
             )
+            (mock / "volume.h").write_text(
+                r"""#pragma once
+#include <stdbool.h>
+#define VOLUME_USER_MUTE_MASTER (1u << 0)
+#define VOLUME_USER_MUTE_BGM    (1u << 1)
+#define VOLUME_USER_MUTE_SE     (1u << 2)
+#define VOLUME_USER_MUTE_VOICE  (1u << 3)
+struct volume_user_state {
+    int master_pct;
+    int bgm_pct;
+    int se_pct;
+    int voice_pct;
+    unsigned mute_mask;
+    bool has_voice;
+    bool initialized;
+};
+void volume_set_user_overrides(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask);
+void volume_get_user_overrides(struct volume_user_state *out);
+void volume_apply_user_overrides(void);
+""",
+                encoding="utf-8",
+            )
             (mock / "savedata.h").write_text(
                 r"""#pragma once
 #include <stdbool.h>
@@ -898,10 +920,14 @@ int main()
                 input=r"""
 #include "runtime_menu.h"
 #include "runtime_menu_engines.h"
+#include "mixer.h"
 #include "modifier_api.h"
+#include "quicksave.h"
 #include "escalayer_modifier.h"
 #include "savedata.h"
+#include "volume.h"
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const SwitchMenu *captured_menu;
@@ -927,16 +953,51 @@ static int s4_restart_calls = 0;
 static int s4_speed = 100;
 static int s35_speed = 100;
 static char s35_last_action[64];
+static bool s4_movie_playing = false;
+static struct mixer_user_state s4_mixer = {100, 100, 100, 100, 0, true, true};
+static struct volume_user_state s35_mixer = {100, 100, 100, 100, 0, true, true};
+static int s35_mixer_apply_calls = 0;
+static int s4_qs_last_slot = 0;
+static int s4_qs_last_is_load = -1;
+static int s4_qs_deleted_slot = 0;
 const char *modifier_api_current_game(void) { return s4_game; }
 bool modifier_api_has_streamer_mode(void) { return s4_streamer; }
 bool modifier_api_get_ctrl_skip(void) { return false; }
 void modifier_api_set_ctrl_skip(bool v) { (void)v; }
+bool modifier_api_is_movie_playing(void) { return s4_movie_playing; }
 void modifier_api_restart_game(void) { s4_restart_calls++; }
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
 void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
 int modifier_api_get_game_speed(void) { return s4_speed; }
 void modifier_api_set_game_speed(int pct) { s4_speed = pct; }
+void mixer_get_user_volumes(struct mixer_user_state *out) { *out = s4_mixer; }
+void mixer_set_user_volumes(int m, int b, int s, int v, unsigned mask) {
+    s4_mixer.master_pct = m; s4_mixer.bgm_pct = b; s4_mixer.se_pct = s; s4_mixer.voice_pct = v; s4_mixer.mute_mask = mask;
+}
+char *quicksave_list_json(void) {
+    const char *js = "{\"supported\":true,\"maxSlots\":4,\"slots\":["
+        "{\"slot\":1,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000},"
+        "{\"slot\":2,\"exists\":true,\"compatible\":false,\"timestampMs\":1700000000000},"
+        "{\"slot\":3,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
+        "{\"slot\":4,\"exists\":false,\"compatible\":false,\"timestampMs\":0}]}";
+    char *copy = malloc(strlen(js) + 1);
+    strcpy(copy, js);
+    return copy;
+}
+bool quicksave_enqueue_async(bool is_load, int slot, char *err_buf, size_t err_size) {
+    (void)err_buf; (void)err_size;
+    s4_qs_last_is_load = is_load ? 1 : 0;
+    s4_qs_last_slot = slot;
+    return true;
+}
+char *quicksave_delete_json(int slot) {
+    s4_qs_deleted_slot = slot;
+    const char *js = "{\"ok\":true}";
+    char *copy = malloc(strlen(js) + 1);
+    strcpy(copy, js);
+    return copy;
+}
 static char s4_last_action[128];
 int modifier_api_get_game_lock_mask(const char *g) { assert(!strcmp(g, s4_game)); return s4_mask; }
 void modifier_api_set_game_lock_mask(const char *g, int m) { assert(!strcmp(g, s4_game)); s4_mask = m; }
@@ -948,6 +1009,11 @@ void xsystem35_modifier_set_locks(int m) { s35_locks = m; }
 void xsystem35_modifier_apply_action(const char *s) { snprintf(s35_last_action, sizeof(s35_last_action), "%s", s ? s : ""); }
 int xsystem35_get_game_speed(void) { return s35_speed; }
 void xsystem35_set_game_speed(int pct) { s35_speed = pct; }
+void volume_get_user_overrides(struct volume_user_state *out) { *out = s35_mixer; }
+void volume_set_user_overrides(int m, int b, int s, int v, unsigned mask) {
+    s35_mixer.master_pct = m; s35_mixer.bgm_pct = b; s35_mixer.se_pct = s; s35_mixer.voice_pct = v; s35_mixer.mute_mask = mask;
+}
+void volume_apply_user_overrides(void) { s35_mixer_apply_calls++; }
 
 static void check_sys4_game(const SwitchMenu *m, const char *game, unsigned expected_high_risk,
                             unsigned expected_action_confirm_mask)
@@ -1156,6 +1222,40 @@ int main(void)
         assert(strstr(status, "CG") != NULL);
     }
 
+    /* Verify System 4 Quick Save and Audio Mixer subpages. */
+    {
+        assert(s4->page_options != NULL);
+        SwitchMenuRow qs_rows[SWITCH_MENU_ROWS] = {0};
+        size_t qn = s4->page_options(NULL, SWITCH_MENU_PAGE_QUICKSAVE, qs_rows);
+        assert(qn == 12);
+        /* Slot 1 exists + compatible: Save confirms overwrite, Load confirms & closes, Delete confirms. */
+        assert(qs_rows[0].confirm && qs_rows[0].close_after);
+        assert(qs_rows[1].confirm && qs_rows[1].close_after);
+        assert(qs_rows[2].confirm && !qs_rows[2].close_after);
+        /* Slot 2 exists + incompatible: Load does NOT close or confirm and shows Mismatch. */
+        assert(!qs_rows[4].confirm && !qs_rows[4].close_after && !strcmp(qs_rows[4].value, "Mismatch"));
+        /* Slot 3 empty: Save does NOT require overwrite confirm, Load is empty. */
+        assert(!qs_rows[6].confirm && qs_rows[6].close_after);
+        assert(!qs_rows[7].confirm && !qs_rows[7].close_after && !strcmp(qs_rows[7].value, "Empty"));
+        char status[SWITCH_MENU_STATUS] = {0};
+        s4->activate(NULL, qs_rows[6].action, 0, status);
+        assert(s4_qs_last_is_load == 0 && s4_qs_last_slot == 3);
+        s4->activate(NULL, qs_rows[1].action, 0, status);
+        assert(s4_qs_last_is_load == 1 && s4_qs_last_slot == 1);
+        s4->activate(NULL, qs_rows[2].action, 0, status);
+        assert(s4_qs_deleted_slot == 1);
+
+        SwitchMenuRow mx_rows[SWITCH_MENU_ROWS] = {0};
+        size_t mn = s4->page_options(NULL, SWITCH_MENU_PAGE_AUDIO_MIXER, mx_rows);
+        assert(mn == 9);
+        s4->activate(NULL, mx_rows[0].action, 1, status);
+        assert(s4_mixer.master_pct == 110);
+        s4->activate(NULL, mx_rows[3].action, 1, status);
+        assert((s4_mixer.mute_mask & MIXER_USER_MUTE_BGM) != 0);
+        s4->activate(NULL, mx_rows[8].action, 1, status);
+        assert(s4_mixer.master_pct == 100 && s4_mixer.mute_mask == 0);
+    }
+
     /* Capture System 3.5 menu */
     captured_menu = NULL;
     assert(switch_menu35_poll((SDL_Renderer *)1));
@@ -1185,6 +1285,20 @@ int main(void)
         s35_last_action[0] = 0;
         s35->activate(NULL, base[2].action, 0, rstatus);
         assert(!strcmp(s35_last_action, "sys35_restart_game"));
+    }
+    /* Verify System 3.5 Audio Mixer subpage (and no Quick Save). */
+    {
+        assert(s35->page_options != NULL);
+        SwitchMenuRow mx_rows[SWITCH_MENU_ROWS] = {0};
+        assert(s35->page_options(NULL, SWITCH_MENU_PAGE_QUICKSAVE, mx_rows) == 0);
+        size_t mn = s35->page_options(NULL, SWITCH_MENU_PAGE_AUDIO_MIXER, mx_rows);
+        assert(mn == 9);
+        char status[SWITCH_MENU_STATUS] = {0};
+        s35_mixer_apply_calls = 0;
+        s35->activate(NULL, mx_rows[2].action, -1, status);
+        assert(s35_mixer.bgm_pct == 90 && s35_mixer_apply_calls == 1);
+        s35->activate(NULL, mx_rows[8].action, 1, status);
+        assert(s35_mixer.bgm_pct == 100 && s35_mixer.mute_mask == 0 && s35_mixer_apply_calls == 2);
     }
 
     check_sys35_game(s35, "escalayer", 7, (1u << 4) | (1u << 5) | (1u << 6), 4, (1u << 3));

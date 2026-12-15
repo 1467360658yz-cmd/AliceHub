@@ -746,6 +746,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val uiScaleGameKey = currentUiScaleGameKey()
         val speedPct = GameModifierBridge.getGameSpeedPercent(activity, uiScaleGameKey)
         val speedLabel = GameModifierBridge.formatGameSpeed(speedPct)
+        val audioMixerCfg = GameModifierBridge.getAudioMixerConfig(activity, uiScaleGameKey)
+        val audioMixerBadge = GameModifierBridge.formatAudioMixerBadge(audioMixerCfg, ::tr)
         val fontPct = GameModifierBridge.getFontScalePercent(activity, uiScaleGameKey)
         val sbPct = GameModifierBridge.getScrollbarScalePercent(activity, uiScaleGameKey)
 
@@ -753,6 +755,16 @@ class FloatingModifierOverlay(private val activity: Activity) {
         if (!isLegacySystem3) {
             menuEntries.add(
                 tr("游戏倍速 · $speedLabel…", "ゲーム速度 · $speedLabel…", "Game Speed · $speedLabel…") to { showGameSpeedDialog() }
+            )
+            if (!isSys3x) {
+                menuEntries.add(
+                    tr("即时存档…", "クイックセーブ…", "Quick Save / Load…") to { showQuickSaveDialog() }
+                )
+            }
+            menuEntries.add(
+                tr("独立混音器 · $audioMixerBadge…", "オーディオミキサー · $audioMixerBadge…", "Audio Mixer · $audioMixerBadge…") to {
+                    showAudioMixerDialog(isSys3x)
+                }
             )
         }
         if (isRance10) {
@@ -3779,6 +3791,45 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     tr("已恢复默认 100%", "100% に戻しました", "Reset to 100%")
                 } else {
                     tr("已设为 $pct%", "$pct% に設定しました", "Set to $pct%")
+                }
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    private fun showQuickSaveDialog() {
+        val xsAct = activity as? XSystem4Activity
+        QuickSaveDialog.show(
+            activity = activity,
+            accentColor = currentGameAccentColor(),
+            dialogBuilder = ::dialogBuilder,
+            onLoaded = {
+                xsAct?.setCtrlSkipLatched(false)
+            }
+        )
+    }
+
+    private fun showAudioMixerDialog(isSys3x: Boolean) {
+        val gameKey = currentUiScaleGameKey()
+        val initialCfg = GameModifierBridge.getAudioMixerConfig(activity, gameKey)
+        val nativeState = GameModifierBridge.getNativeAudioMixerState()
+        val hasVoice = if (nativeState.initialized) nativeState.hasVoice else !isSys3x
+        AudioMixerDialog.show(
+            activity = activity,
+            accentColor = currentGameAccentColor(),
+            initialConfig = initialCfg,
+            hasVoice = hasVoice,
+            isLiveSession = true,
+            dialogBuilder = ::dialogBuilder,
+            onLivePreview = { preview ->
+                GameModifierBridge.applyLiveAudioMixerPreview(preview)
+            },
+            onSave = { saved, isReset ->
+                GameModifierBridge.setAudioMixerConfig(activity, gameKey, saved)
+                val msg = if (isReset) {
+                    tr("独立混音器已恢复默认", "オーディオミキサーを標準に戻しました", "Audio mixer reset to default")
+                } else {
+                    tr("独立混音器设置已保存", "オーディオミキサー設定を保存しました", "Audio mixer settings saved")
                 }
                 Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
             }

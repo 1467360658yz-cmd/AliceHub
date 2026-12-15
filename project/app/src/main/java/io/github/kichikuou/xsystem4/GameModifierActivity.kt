@@ -280,6 +280,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         findViewById<View>(R.id.btn_mod_floating_cfg).setOnClickListener { showFloatingLocksDialog() }
         findViewById<View>(R.id.btn_mod_font_size).setOnClickListener { showFontScaleDialog() }
         findViewById<View>(R.id.btn_mod_scrollbar).setOnClickListener { showScrollbarScaleDialog() }
+        findViewById<View>(R.id.btn_mod_audio_mixer)?.setOnClickListener { showAudioMixerDialog() }
         findViewById<View>(R.id.btn_mod_gamepad)?.setOnClickListener { openGamepadSettings() }
 
         listView.setOnItemClickListener { _, _, pos, _ ->
@@ -666,7 +667,11 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     private fun currentUiScaleGameKey(target: SaveTarget = currentTarget): String? =
         GameModifierBridge.normalizeUiScaleGameKey(currentInstallDirName(target))
 
-    private fun renderUiScaleButtons(fontPct: Int, sbPct: Int) {
+    private fun renderUiScaleButtons(
+        fontPct: Int,
+        sbPct: Int,
+        audioMixerCfg: GameModifierBridge.AudioMixerConfig
+    ) {
         findViewById<Button>(R.id.btn_mod_font_size).text = tr(
             "字体大小 · $fontPct%",
             "文字サイズ · $fontPct%",
@@ -677,13 +682,20 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             "スクロールバー · $sbPct%",
             "Scrollbar · $sbPct%"
         )
+        findViewById<Button>(R.id.btn_mod_audio_mixer)?.text = if (audioMixerCfg.isDefault) {
+            tr("独立混音器", "ミキサー", "Audio Mixer")
+        } else {
+            val badge = GameModifierBridge.formatAudioMixerBadge(audioMixerCfg, ::tr)
+            tr("混音 · $badge", "ミキサー · $badge", "Mixer · $badge")
+        }
     }
 
     private data class ModifierSummary(
         val text: String,
         val isRance10: Boolean,
         val showLocks: Boolean,
-        val isSystem3x: Boolean
+        val isSystem3x: Boolean,
+        val isLegacySystem3: Boolean
     )
 
     private fun readSummary(target: SaveTarget, entryCount: Int): ModifierSummary {
@@ -703,12 +715,13 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             isRance01 || isRance02 || isRance03 || isRance08 || isRance09 || isEscalayer ||
             (genericSpec != null && genericSpec.locks.isNotEmpty())
         val resolvedGameId = resolvedGameIdForCurrentTarget(target)
+        val isLegacySystem3 = GameCatalog.isLegacySystem3GameDir(target.externalGameDir)
         val isSystem3x = isEscalayer ||
             genericSpec?.usesStringActions == true ||
             resolvedGameId == GameCatalog.ID_KICHIKUOU ||
             resolvedGameId == GameCatalog.ID_DAIAKUJI ||
             GameCatalog.isSystem3xGameDir(target.externalGameDir) ||
-            GameCatalog.isLegacySystem3GameDir(target.externalGameDir)
+            isLegacySystem3
 
         val summary = if (isRance10) {
             val hasGlobal = GameModifierBridge.hasGlobalSaveFiles(saveDir)
@@ -747,14 +760,25 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 )
             }
         }
-        return ModifierSummary(summary, isRance10, showLocks, isSystem3x)
+        return ModifierSummary(summary, isRance10, showLocks, isSystem3x, isLegacySystem3)
     }
 
+    private var lastSummary: ModifierSummary? = null
+
     private fun renderSummary(summary: ModifierSummary) {
+        lastSummary = summary
         val fullUnlockBtn = findViewById<View>(R.id.btn_mod_full_unlock)
         (fullUnlockBtn.parent as? View)?.visibility = if (summary.isRance10) View.VISIBLE else View.GONE
         val scaleBtn = findViewById<View>(R.id.btn_mod_font_size)
         (scaleBtn.parent as? View)?.visibility = if (summary.isSystem3x) View.GONE else View.VISIBLE
+        val audioBtn = findViewById<View>(R.id.btn_mod_audio_mixer)
+        audioBtn?.visibility = if (summary.isLegacySystem3) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.btn_mod_gamepad)?.let { gamepadBtn ->
+            (gamepadBtn.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.marginStart = if (summary.isLegacySystem3) 0 else dp(4)
+                gamepadBtn.layoutParams = lp
+            }
+        }
         findViewById<View>(R.id.btn_mod_floating_cfg).visibility =
             if (summary.showLocks) View.VISIBLE else View.GONE
         val switchDirBtn = findViewById<View>(R.id.btn_mod_switch_dir)
@@ -789,6 +813,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             R.id.btn_mod_switch_dir,
             R.id.btn_mod_font_size,
             R.id.btn_mod_scrollbar,
+            R.id.btn_mod_audio_mixer,
             R.id.btn_mod_gamepad
         ).forEach { id ->
             findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, accent) }
@@ -815,6 +840,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val ctrlEnabled: Boolean,
         val fontPercent: Int,
         val scrollbarPercent: Int,
+        val audioMixerConfig: GameModifierBridge.AudioMixerConfig,
         val targetChoices: List<Pair<SaveTarget, String>>?
     )
 
@@ -866,6 +892,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                     GameModifierBridge.isCtrlOverlayEnabled(this),
                     GameModifierBridge.getFontScalePercent(this, key),
                     GameModifierBridge.getScrollbarScalePercent(this, key),
+                    GameModifierBridge.getAudioMixerConfig(this, key),
                     choices
                 )
             },
@@ -874,7 +901,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                     currentTarget = snapshot.target
                     applyThemeAccent(snapshot.accentColor)
                     syncTopSwitches(snapshot.floatingEnabled, snapshot.ctrlEnabled)
-                    renderUiScaleButtons(snapshot.fontPercent, snapshot.scrollbarPercent)
+                    renderUiScaleButtons(snapshot.fontPercent, snapshot.scrollbarPercent, snapshot.audioMixerConfig)
                     renderSummary(snapshot.summary)
                     renderSlots(snapshot.slots)
                     setModifierActionsEnabled(true)
@@ -895,7 +922,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         listOf(
             R.id.switch_floating_modifier, R.id.switch_ctrl_overlay, R.id.btn_mod_switch_dir,
             R.id.btn_mod_full_unlock, R.id.btn_mod_global_save, R.id.btn_mod_floating_cfg,
-            R.id.btn_mod_font_size, R.id.btn_mod_scrollbar, R.id.btn_mod_gamepad
+            R.id.btn_mod_font_size, R.id.btn_mod_scrollbar, R.id.btn_mod_audio_mixer, R.id.btn_mod_gamepad
         ).forEach { findViewById<View>(it)?.isEnabled = enabled }
     }
 
@@ -2008,6 +2035,32 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 onConfirm(mod)
             }
         }
+    }
+
+    private fun showAudioMixerDialog() {
+        val gameKey = currentUiScaleGameKey() ?: return
+        val summary = lastSummary ?: return
+        if (summary.isLegacySystem3) return
+        val initialCfg = GameModifierBridge.getAudioMixerConfig(this, gameKey)
+        AudioMixerDialog.show(
+            activity = this,
+            accentColor = resolveActiveAccent(),
+            initialConfig = initialCfg,
+            hasVoice = !summary.isSystem3x,
+            isLiveSession = false,
+            dialogBuilder = ::dialogBuilder,
+            onLivePreview = null,
+            onSave = { saved, isReset ->
+                GameModifierBridge.setAudioMixerConfig(this, gameKey, saved)
+                refreshList()
+                val msg = if (isReset) {
+                    tr("独立混音器已恢复默认", "オーディオミキサーを標準に戻しました", "Audio mixer reset to default")
+                } else {
+                    tr("独立混音器设置已保存", "オーディオミキサー設定を保存しました", "Audio mixer settings saved")
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        )
     }
 
     // =========================================================================

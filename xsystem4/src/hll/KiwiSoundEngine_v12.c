@@ -9,6 +9,7 @@
 #include "system4.h"
 #include "system4/ain.h"
 #include "system4/archive.h"
+#include "system4/buffer.h"
 #include "system4/ex.h"
 #include "system4/file.h"
 #include "system4/hashtable.h"
@@ -33,6 +34,7 @@ struct sound_row_entry {
 };
 
 static struct id_pool sounds, sound_names, sound_file_names, effects;
+static bool kiwi_v12_active = false;
 static struct sound_meta *sound_metas;
 static size_t nr_sound_metas;
 static struct sound_row_entry *sound_row_entries;
@@ -568,6 +570,7 @@ static void kiwi_init(void)
 	id_pool_init(&sound_names, 0);
 	id_pool_init(&sound_file_names, 0);
 	id_pool_init(&effects, 0);
+	kiwi_v12_active = true;
 	sound_file_names_loaded = false;
 	kiwi_clear_timemaps();
 	SDL_InitSubSystem(SDL_INIT_AUDIO);
@@ -616,6 +619,7 @@ static void kiwi_fini(void)
 	id_pool_delete(&sound_names);
 	id_pool_delete(&sound_file_names);
 	id_pool_delete(&effects);
+	kiwi_v12_active = false;
 	sound_file_names_loaded = false;
 	kiwi_clear_timemaps();
 }
@@ -980,6 +984,138 @@ static bool kiwi_mixer_default(int index, int *volume)
 {
 	if (!volume || index < 0 || (unsigned)index >= config.mixer_nr_channels) return false;
 	*volume = config.mixer_volumes[index];
+	return true;
+}
+
+uint8_t *kiwi_v12_quicksave_sounds(size_t *len_out)
+{
+	if (!len_out)
+		return NULL;
+	*len_out = 0;
+	if (!kiwi_v12_active)
+		return NULL;
+
+	struct buffer w;
+	buffer_init(&w, NULL, 0);
+	buffer_write_int32(&w, 1); // version
+	size_t count_pos = w.index;
+	buffer_write_int32(&w, 0);
+
+	int count = 0;
+	for (int id = id_pool_get_first(&sounds); id >= 0; id = id_pool_get_next(&sounds, id)) {
+		struct channel *ch = id_pool_get(&sounds, id);
+		struct string *name = id_pool_get(&sound_names, id);
+		if (!ch || !name || name->size <= 0)
+			continue;
+		buffer_write_int32(&w, id);
+		buffer_write_int32(&w, (uint32_t)name->size);
+		buffer_write_bytes(&w, (const uint8_t *)name->text, (size_t)name->size);
+		buffer_write_int32(&w, channel_get_group(ch));
+		buffer_write_int32(&w, channel_is_playing(ch) ? 1 : 0);
+		buffer_write_int32(&w, channel_is_paused(ch) ? 1 : 0);
+		buffer_write_int32(&w, channel_get_volume(ch));
+		buffer_write_int32(&w, channel_get_loop_count(ch));
+		buffer_write_int32(&w, channel_get_loop_start_pos(ch));
+		buffer_write_int32(&w, channel_get_loop_end_pos(ch));
+		buffer_write_int32(&w, channel_get_sample_pos(ch));
+		count++;
+	}
+	if (count == 0) {
+		free(w.buf);
+		return NULL;
+	}
+	buffer_write_int32_at(&w, count_pos, (uint32_t)count);
+	*len_out = w.index;
+	return w.buf;
+}
+
+bool kiwi_v12_quickload_sounds(const uint8_t *data, size_t len)
+{
+	if (!kiwi_v12_active)
+		return true;
+
+	// Validate before mutating live sound channels
+	if (data && len > 0) {
+		struct buffer vr;
+		buffer_init(&vr, (uint8_t *)data, len);
+		if (buffer_remaining(&vr) < 8)
+			return false;
+		int32_t ver = buffer_read_int32(&vr);
+		int32_t count = buffer_read_int32(&vr);
+		if (ver != 1 || count < 0 || count > 4096)
+			return false;
+		for (int i = 0; i < count; i++) {
+			if (buffer_remaining(&vr) < 8)
+				return false;
+			(void)buffer_read_int32(&vr);
+			int32_t nlen = buffer_read_int32(&vr);
+			if (nlen <= 0 || nlen > 4096 || buffer_remaining(&vr) < (size_t)nlen + 32)
+				return false;
+			buffer_skip(&vr, (size_t)nlen + 32);
+		}
+		if (buffer_remaining(&vr) != 0)
+			return false;
+	}
+
+	// Stop all active SE effects and clear existing prepared sounds
+	stop_effect(&system_effect);
+	for (int i = id_pool_get_first(&effects); i >= 0; i = id_pool_get_next(&effects, i)) {
+		struct effect *effect = id_pool_get(&effects, i);
+		if (effect)
+			stop_effect(effect);
+	}
+	for (int id = id_pool_get_first(&sounds); id >= 0; id = id_pool_get_next(&sounds, id)) {
+		struct channel *ch = id_pool_release(&sounds, id);
+		if (ch)
+			channel_close(ch);
+		struct string *old_name = id_pool_release(&sound_names, id);
+		if (old_name)
+			free_string(old_name);
+	}
+
+	if (!data || len == 0)
+		return true;
+
+	struct buffer r;
+	buffer_init(&r, (uint8_t *)data, len);
+	(void)buffer_read_int32(&r);
+	int32_t count = buffer_read_int32(&r);
+	for (int i = 0; i < count; i++) {
+		int32_t id = buffer_read_int32(&r);
+		int32_t nlen = buffer_read_int32(&r);
+		struct string *name = make_string((const char *)buffer_data(&r), (size_t)nlen);
+		buffer_skip(&r, (size_t)nlen);
+		int32_t group = buffer_read_int32(&r);
+		int32_t playing = buffer_read_int32(&r);
+		int32_t paused = buffer_read_int32(&r);
+		int32_t volume = buffer_read_int32(&r);
+		int32_t loop_count = buffer_read_int32(&r);
+		int32_t loop_start = buffer_read_int32(&r);
+		int32_t loop_end = buffer_read_int32(&r);
+		int32_t sample_pos = buffer_read_int32(&r);
+
+		if (id >= 0 && kiwi_prepare(id, name, NULL, true)) {
+			struct channel *ch = id_pool_get(&sounds, id);
+			if (ch) {
+				if (group >= 0)
+					channel_set_group(ch, group);
+				channel_set_loop_count(ch, loop_count);
+				if (loop_end > loop_start) {
+					channel_set_loop_start_pos(ch, loop_start);
+					channel_set_loop_end_pos(ch, loop_end);
+				}
+				channel_fade(ch, 0, volume, false);
+				if (sample_pos > 0)
+					channel_seek_sample(ch, sample_pos);
+				if (playing) {
+					channel_play(ch);
+					if (paused)
+						channel_pause(ch);
+				}
+			}
+		}
+		free_string(name);
+	}
 	return true;
 }
 

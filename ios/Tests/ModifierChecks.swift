@@ -29,6 +29,9 @@ var sys3RestartCount = 0
 var writes: [String] = []
 var liveReplies = ["{\"inGame\":true,\"money\":5}"]
 var system35Reply: String?
+var sys4Mixer = (master: Int32(100), bgm: Int32(100), se: Int32(100), voice: Int32(100), mute: UInt32(0))
+var sys35Mixer = (master: Int32(100), bgm: Int32(100), se: Int32(100), voice: Int32(100), mute: UInt32(0))
+var quickSaveOps: [String] = []
 func xsystem35_modifier_live_state() -> UnsafeMutablePointer<CChar>? { system35Reply.flatMap { strdup($0) } }
 func xsystem35_modifier_apply_action(_ action: UnsafePointer<CChar>!) { sys35Actions.append(String(cString: action)) }
 func xsystem35_clear_virtual_inputs() { sys35ClearedInputs += 1 }
@@ -36,11 +39,38 @@ func xsystem35_set_game_speed(_ speed: Int32) { sys35Speed = speed }
 func xsystem35_get_game_speed() -> Int32 { sys35Speed }
 func xsystem35_set_ctrl_skip(_ enabled: Bool) { sys35Skip = enabled }
 func xsystem35_get_ctrl_skip() -> Bool { sys35Skip }
+func xsystem35_set_audio_mixer(_ master: Int32, _ bgm: Int32, _ se: Int32, _ voice: Int32, _ muteMask: UInt32) {
+    sys35Mixer = (master, bgm, se, voice, muteMask)
+}
+func xsystem35_get_audio_mixer_json() -> UnsafeMutablePointer<CChar>? {
+    strdup("{\"supported\":true,\"initialized\":true,\"hasVoice\":false,\"master\":\(sys35Mixer.master),\"bgm\":\(sys35Mixer.bgm),\"se\":\(sys35Mixer.se),\"voice\":\(sys35Mixer.voice),\"muteMask\":\(sys35Mixer.mute)}")
+}
 func modifier_api_restart_game() { sys4RestartCount += 1 }
 func modifier_api_set_game_speed(_ speed: Int32) { sys4Speed = speed }
 func modifier_api_get_game_speed() -> Int32 { sys4Speed }
 func modifier_api_set_ctrl_skip(_ enabled: Bool) { sys4Skip = enabled }
 func modifier_api_get_ctrl_skip() -> Bool { sys4Skip }
+func modifier_api_set_audio_mixer(_ master: Int32, _ bgm: Int32, _ se: Int32, _ voice: Int32, _ muteMask: UInt32) {
+    sys4Mixer = (master, bgm, se, voice, muteMask)
+}
+func modifier_api_get_audio_mixer_json() -> UnsafeMutablePointer<CChar>? {
+    strdup("{\"supported\":true,\"initialized\":true,\"hasVoice\":true,\"master\":\(sys4Mixer.master),\"bgm\":\(sys4Mixer.bgm),\"se\":\(sys4Mixer.se),\"voice\":\(sys4Mixer.voice),\"muteMask\":\(sys4Mixer.mute)}")
+}
+func modifier_api_quicksave_list_json() -> UnsafeMutablePointer<CChar>? {
+    strdup("{\"supported\":true,\"maxSlots\":4,\"slots\":[{\"slot\":1,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000,\"sizeBytes\":4096},{\"slot\":2,\"exists\":false,\"compatible\":false,\"timestampMs\":0}]}")
+}
+func modifier_api_quicksave_save(_ slot: Int32) -> UnsafeMutablePointer<CChar>? {
+    quickSaveOps.append("save:\(slot)")
+    return strdup("{\"ok\":true,\"slot\":\(slot),\"timestampMs\":1700000001234}")
+}
+func modifier_api_quicksave_load(_ slot: Int32) -> UnsafeMutablePointer<CChar>? {
+    quickSaveOps.append("load:\(slot)")
+    return strdup("{\"ok\":true,\"slot\":\(slot)}")
+}
+func modifier_api_quicksave_delete(_ slot: Int32) -> UnsafeMutablePointer<CChar>? {
+    quickSaveOps.append("delete:\(slot)")
+    return strdup("{\"ok\":true,\"slot\":\(slot)}")
+}
 func alicehub_s3_current_game() -> UnsafePointer<CChar>! { (sys3CurrentGame as NSString).utf8String }
 func alicehub_s3_live_state_json() -> UnsafeMutablePointer<CChar>? { sys3Reply.flatMap { strdup($0) } }
 func alicehub_s3_set_game_locks(_ gameID: UnsafePointer<CChar>!, _ mask: Int32) { sys3Locks[String(cString: gameID)] = mask }
@@ -513,6 +543,35 @@ struct ModifierChecks {
         precondition(ModifierBridge.system3LockMask(gameID: "rance41") == 3)
         ModifierBridge.applySystem3Action("r41_heal")
         precondition(sys3Actions == ["r41_heal"])
+
+        let s4MixerInit = await ModifierBridge.audioMixerStateAsync(isSystem35: false)
+        precondition(s4MixerInit.supported && s4MixerInit.initialized && s4MixerInit.hasVoice && s4MixerInit.isDefault)
+        ModifierBridge.setAudioMixer(isSystem35: false, master: 200, bgm: 140, se: -5, voice: 250, muteMask: 0xFF)
+        precondition(sys4Mixer.master == 150 && sys4Mixer.bgm == 140 && sys4Mixer.se == 0 && sys4Mixer.voice == 200 && sys4Mixer.mute == 0x0F)
+        let s4MixerUpdated = ModifierBridge.audioMixerState(isSystem35: false)
+        precondition(s4MixerUpdated.master == 150 && s4MixerUpdated.bgm == 140 && s4MixerUpdated.se == 0 && s4MixerUpdated.voice == 200 && s4MixerUpdated.muteMask == 0x0F)
+        precondition(s4MixerUpdated.isMuted(AudioMixerState.muteMaster) && !s4MixerUpdated.isDefault)
+
+        let s35MixerInit = await ModifierBridge.audioMixerStateAsync(isSystem35: true)
+        precondition(s35MixerInit.supported && !s35MixerInit.hasVoice && s35MixerInit.isDefault)
+        ModifierBridge.setAudioMixer(isSystem35: true, master: 80, bgm: 70, se: 60, voice: 50, muteMask: AudioMixerState.muteBgm)
+        precondition(sys35Mixer.master == 80 && sys35Mixer.bgm == 70 && sys35Mixer.se == 60 && sys35Mixer.voice == 50 && sys35Mixer.mute == AudioMixerState.muteBgm)
+        let s35MixerUpdated = ModifierBridge.audioMixerState(isSystem35: true)
+        precondition(s35MixerUpdated.master == 80 && s35MixerUpdated.isMuted(AudioMixerState.muteBgm) && !s35MixerUpdated.isMuted(AudioMixerState.muteSe))
+
+        let qsList = await ModifierBridge.quickSaveListAsync()
+        precondition(qsList.supported && qsList.maxSlots == 4 && qsList.slots.count == 2)
+        precondition(qsList.slots[0].slot == 1 && qsList.slots[0].exists && qsList.slots[0].compatible && qsList.slots[0].timestampMs == 1700000000000 && qsList.slots[0].sizeBytes == 4096)
+        precondition(qsList.slots[1].slot == 2 && !qsList.slots[1].exists)
+        let saved = await ModifierBridge.quickSave(slot: 2)
+        precondition(saved.ok && saved.slot == 2 && saved.timestampMs == 1700000001234 && saved.error == nil)
+        let loaded = await ModifierBridge.quickLoad(slot: 2)
+        precondition(loaded.ok && loaded.slot == 2 && loaded.error == nil)
+        let deleted = await ModifierBridge.deleteQuickSaveAsync(slot: 2)
+        precondition(deleted.ok && deleted.slot == 2 && deleted.error == nil)
+        precondition(quickSaveOps == ["save:2", "load:2", "delete:2"])
+        let failed = QuickSaveResult.parse("{\"ok\":false,\"slot\":3,\"error\":\"movie_playing\"}", fallbackSlot: 3)
+        precondition(!failed.ok && failed.slot == 3 && failed.error == "movie_playing")
 
         print("ModifierChecks passed")
     }

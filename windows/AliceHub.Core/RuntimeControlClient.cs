@@ -23,6 +23,50 @@ public sealed record RuntimeControlsState(
 
 public sealed record MovieSkipResult(bool Requested, bool MovieActive);
 
+public sealed record AudioMixerState(
+    bool Supported,
+    bool Initialized,
+    bool HasVoice,
+    int Master,
+    int Bgm,
+    int Se,
+    int Voice,
+    int MuteMask)
+{
+    public const int MuteMaster = 1 << 0;
+    public const int MuteBgm = 1 << 1;
+    public const int MuteSe = 1 << 2;
+    public const int MuteVoice = 1 << 3;
+    public const int MuteAllMask = MuteMaster | MuteBgm | MuteSe | MuteVoice;
+
+    public const int DefaultVolume = 100;
+    public const int MasterMax = 150;
+    public const int ChannelMax = 200;
+
+    public bool IsMuted(int flag) => (MuteMask & flag) != 0;
+}
+
+public sealed record QuickSaveSlotInfo(
+    int Slot,
+    bool Exists,
+    bool Compatible,
+    long TimestampMs,
+    long SizeBytes,
+    string? ThumbnailPath);
+
+public sealed record QuickSaveListState(
+    bool Supported,
+    int MaxSlots,
+    string AinSignature,
+    IReadOnlyList<QuickSaveSlotInfo> Slots);
+
+public sealed record QuickSaveOpResult(
+    bool Ok,
+    int Slot,
+    long TimestampMs,
+    string? ThumbnailPath,
+    string? Error);
+
 /// <summary>
 /// File-based mailbox IPC client matching cmake/windows/game_modifier_win32.c
 /// and macos/App/MacModifierClient.swift.
@@ -42,6 +86,7 @@ public sealed class RuntimeControlClient : IDisposable
 
     public static int ClampScrollbarScale(int scrollbarPercent) =>
         Math.Clamp(scrollbarPercent, MinScrollbarScalePercent, MaxScrollbarScalePercent);
+    public static readonly TimeSpan QuickSaveTimeout = TimeSpan.FromSeconds(12);
 
     private readonly string _ipcDirectory;
     private readonly string _requestPath;
@@ -196,10 +241,98 @@ public sealed class RuntimeControlClient : IDisposable
         return doc is not null && GetBool(doc.RootElement, "value");
     }
 
+    public async Task<AudioMixerState?> GetAudioMixerAsync(CancellationToken ct = default)
+    {
+        using var doc = await SendRequestAsync("getAudioMixer", null, ct).ConfigureAwait(false);
+        if (doc is null)
+            return null;
+        return ParseAudioMixerState(doc.RootElement);
+    }
+
+    public async Task<AudioMixerState?> SetAudioMixerAsync(
+        int master,
+        int bgm,
+        int se,
+        int voice,
+        int muteMask,
+        CancellationToken ct = default)
+    {
+        int clampedMaster = Math.Clamp(master, 0, AudioMixerState.MasterMax);
+        int clampedBgm = Math.Clamp(bgm, 0, AudioMixerState.ChannelMax);
+        int clampedSe = Math.Clamp(se, 0, AudioMixerState.ChannelMax);
+        int clampedVoice = Math.Clamp(voice, 0, AudioMixerState.ChannelMax);
+        int clampedMute = muteMask & AudioMixerState.MuteAllMask;
+
+        using var doc = await SendRequestAsync(
+            "setAudioMixer",
+            new Dictionary<string, object?>
+            {
+                ["master"] = clampedMaster,
+                ["bgm"] = clampedBgm,
+                ["se"] = clampedSe,
+                ["voice"] = clampedVoice,
+                ["muteMask"] = clampedMute,
+            },
+            ct).ConfigureAwait(false);
+        if (doc is null)
+            return null;
+        return ParseAudioMixerState(
+            doc.RootElement,
+            clampedMaster,
+            clampedBgm,
+            clampedSe,
+            clampedVoice,
+            clampedMute);
+    }
+
+    public async Task<QuickSaveListState?> GetQuickSaveListAsync(CancellationToken ct = default)
+    {
+        using var doc = await SendRequestAsync("quicksaveList", null, ct).ConfigureAwait(false);
+        if (doc is null)
+            return null;
+        return ParseQuickSaveListState(doc.RootElement);
+    }
+
+    public async Task<QuickSaveOpResult?> QuickSaveAsync(int slot, CancellationToken ct = default)
+    {
+        using var doc = await SendRequestAsync(
+            "quicksaveSave",
+            new Dictionary<string, object?> { ["slot"] = slot },
+            ct,
+            QuickSaveTimeout).ConfigureAwait(false);
+        if (doc is null)
+            return null;
+        return ParseQuickSaveOpResult(doc.RootElement, slot);
+    }
+
+    public async Task<QuickSaveOpResult?> QuickLoadAsync(int slot, CancellationToken ct = default)
+    {
+        using var doc = await SendRequestAsync(
+            "quicksaveLoad",
+            new Dictionary<string, object?> { ["slot"] = slot },
+            ct,
+            QuickSaveTimeout).ConfigureAwait(false);
+        if (doc is null)
+            return null;
+        return ParseQuickSaveOpResult(doc.RootElement, slot);
+    }
+
+    public async Task<QuickSaveOpResult?> DeleteQuickSaveAsync(int slot, CancellationToken ct = default)
+    {
+        using var doc = await SendRequestAsync(
+            "quicksaveDelete",
+            new Dictionary<string, object?> { ["slot"] = slot },
+            ct).ConfigureAwait(false);
+        if (doc is null)
+            return null;
+        return ParseQuickSaveOpResult(doc.RootElement, slot);
+    }
+
     private async Task<JsonDocument?> SendRequestAsync(
         string op,
         Dictionary<string, object?>? extraFields,
-        CancellationToken ct)
+        CancellationToken ct,
+        TimeSpan? timeoutOverride = null)
     {
         lock (_lifetimeLock)
         {
@@ -219,12 +352,13 @@ public sealed class RuntimeControlClient : IDisposable
             if (!Directory.Exists(_ipcDirectory))
                 return null;
 
+            var effectiveTimeout = timeoutOverride is { } ov && ov > TimeSpan.Zero ? ov : _timeout;
             var id = Guid.NewGuid().ToString("N");
             var payload = new Dictionary<string, object?>
             {
                 ["id"] = id,
                 ["op"] = op,
-                ["expires"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 + Math.Max(1.0, _timeout.TotalSeconds),
+                ["expires"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 + Math.Max(1.0, effectiveTimeout.TotalSeconds),
             };
             if (extraFields is not null)
             {
@@ -235,7 +369,7 @@ public sealed class RuntimeControlClient : IDisposable
             var json = JsonSerializer.Serialize(payload);
             WriteFileAtomic(_requestPath, json);
 
-            var deadline = DateTime.UtcNow + _timeout;
+            var deadline = DateTime.UtcNow + effectiveTimeout;
             while (DateTime.UtcNow < deadline)
             {
                 ct.ThrowIfCancellationRequested();
@@ -327,10 +461,115 @@ public sealed class RuntimeControlClient : IDisposable
         }
     }
 
+    private static AudioMixerState? ParseAudioMixerState(
+        JsonElement outer,
+        int fallbackMaster = AudioMixerState.DefaultVolume,
+        int fallbackBgm = AudioMixerState.DefaultVolume,
+        int fallbackSe = AudioMixerState.DefaultVolume,
+        int fallbackVoice = AudioMixerState.DefaultVolume,
+        int fallbackMuteMask = 0)
+    {
+        using var innerDoc = TryParseInnerJson(outer);
+        if (innerDoc is null)
+            return null;
+
+        var inner = innerDoc.RootElement;
+        return new AudioMixerState(
+            Supported: GetBool(inner, "supported"),
+            Initialized: GetBool(inner, "initialized"),
+            HasVoice: GetBool(inner, "hasVoice"),
+            Master: Math.Clamp(GetInt(inner, "master", fallbackMaster), 0, AudioMixerState.MasterMax),
+            Bgm: Math.Clamp(GetInt(inner, "bgm", fallbackBgm), 0, AudioMixerState.ChannelMax),
+            Se: Math.Clamp(GetInt(inner, "se", fallbackSe), 0, AudioMixerState.ChannelMax),
+            Voice: Math.Clamp(GetInt(inner, "voice", fallbackVoice), 0, AudioMixerState.ChannelMax),
+            MuteMask: GetInt(inner, "muteMask", fallbackMuteMask) & AudioMixerState.MuteAllMask);
+    }
+
+    private static QuickSaveListState? ParseQuickSaveListState(JsonElement outer)
+    {
+        using var innerDoc = TryParseInnerJson(outer);
+        if (innerDoc is null)
+            return null;
+
+        var inner = innerDoc.RootElement;
+        var slots = new List<QuickSaveSlotInfo>();
+        if (inner.TryGetProperty("slots", out var slotsProp) && slotsProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in slotsProp.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+                int slot = GetInt(item, "slot");
+                if (slot <= 0)
+                    continue;
+                slots.Add(new QuickSaveSlotInfo(
+                    Slot: slot,
+                    Exists: GetBool(item, "exists"),
+                    Compatible: GetBool(item, "compatible"),
+                    TimestampMs: Math.Max(0L, GetInt64(item, "timestampMs")),
+                    SizeBytes: Math.Max(0L, GetInt64(item, "sizeBytes")),
+                    ThumbnailPath: GetNullableString(item, "thumbnailPath")));
+            }
+        }
+
+        return new QuickSaveListState(
+            Supported: GetBool(inner, "supported"),
+            MaxSlots: Math.Max(0, GetInt(inner, "maxSlots")),
+            AinSignature: GetString(inner, "ainSig"),
+            Slots: slots.AsReadOnly());
+    }
+
+    private static QuickSaveOpResult? ParseQuickSaveOpResult(JsonElement outer, int fallbackSlot)
+    {
+        using var innerDoc = TryParseInnerJson(outer);
+        if (innerDoc is null)
+            return null;
+
+        var inner = innerDoc.RootElement;
+        bool ok = GetBool(inner, "ok");
+        return new QuickSaveOpResult(
+            Ok: ok,
+            Slot: GetInt(inner, "slot", fallbackSlot),
+            TimestampMs: Math.Max(0L, GetInt64(inner, "timestampMs")),
+            ThumbnailPath: GetNullableString(inner, "thumbnailPath"),
+            Error: ok ? null : GetNullableString(inner, "error"));
+    }
+
+    private static JsonDocument? TryParseInnerJson(JsonElement outer)
+    {
+        if (!outer.TryGetProperty("json", out var jsonProp) || jsonProp.ValueKind != JsonValueKind.String)
+            return null;
+        var raw = jsonProp.GetString();
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        try
+        {
+            var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                doc.Dispose();
+                return null;
+            }
+            return doc;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static string GetString(JsonElement root, string key, string fallback = "") =>
         root.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.String
             ? prop.GetString() ?? fallback
             : fallback;
+
+    private static string? GetNullableString(JsonElement root, string key)
+    {
+        if (!root.TryGetProperty(key, out var prop) || prop.ValueKind != JsonValueKind.String)
+            return null;
+        var value = prop.GetString();
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
 
     private static int GetInt(JsonElement root, string key, int fallback = 0)
     {
@@ -340,6 +579,17 @@ public sealed class RuntimeControlClient : IDisposable
             return v;
         if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDouble(out var d))
             return (int)Math.Round(d);
+        return fallback;
+    }
+
+    private static long GetInt64(JsonElement root, string key, long fallback = 0)
+    {
+        if (!root.TryGetProperty(key, out var prop) || prop.ValueKind != JsonValueKind.Number)
+            return fallback;
+        if (prop.TryGetInt64(out var v))
+            return v;
+        if (prop.TryGetDouble(out var d) && double.IsFinite(d))
+            return (long)Math.Round(d);
         return fallback;
     }
 
