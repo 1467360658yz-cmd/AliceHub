@@ -28,6 +28,12 @@ struct ModifierView: View {
     @State private var quickSaveBusy = false
     @State private var quickSaveStatus: String?
     @State private var quickSaveIsError = false
+    @State private var screenshotBusy = false
+    @State private var screenshotStatus: String?
+    @State private var screenshotIsError = false
+#if os(iOS)
+    @State private var screenshotOverlayEnabled = ModifierBridge.isScreenshotOverlayEnabled()
+#endif
 
     private static let quickSaveDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -87,6 +93,34 @@ struct ModifierView: View {
                     HubSectionHeader(title: "局内修改器", subtitle: game.map { localized($0.name) } ?? localized("当前游戏"), symbol: "slider.horizontal.3")
                 }.listRowBackground(HubTheme.surface)
                 Section {
+                    Button {
+                        performCleanScreenshot()
+                    } label: {
+                        HStack {
+                            Label("一键纯净截图", systemImage: "camera.fill")
+                            if screenshotBusy {
+                                Spacer()
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(screenshotBusy)
+                    if let screenshotStatus {
+                        Text(screenshotStatus)
+                            .font(.footnote)
+                            .foregroundColor(screenshotIsError ? .red : .secondary)
+                    }
+#if os(iOS)
+                    Toggle(isOn: Binding(
+                        get: { screenshotOverlayEnabled },
+                        set: { enabled in
+                            screenshotOverlayEnabled = enabled
+                            ModifierBridge.setScreenshotOverlayEnabled(enabled)
+                        }
+                    )) {
+                        Label("纯净截图悬浮窗", systemImage: "camera.viewfinder")
+                    }
+#endif
                     NavigationLink {
                         TouchControlsGuideView(initialEngine: touchGuideEngine)
                     } label: {
@@ -232,6 +266,9 @@ struct ModifierView: View {
 
     @MainActor
     private func loadAuxModifierState() async {
+#if os(iOS)
+        screenshotOverlayEnabled = ModifierBridge.isScreenshotOverlayEnabled()
+#endif
         if engine == .system4 || engine == .system35 {
             audioMixer = await ModifierBridge.audioMixerStateAsync(isSystem35: engine == .system35)
         } else {
@@ -395,6 +432,49 @@ struct ModifierView: View {
                 quickSaveIsError = true
             }
             quickSaveBusy = false
+        }
+    }
+
+    private var screenshotGameTitle: String {
+        if let activeID = ModifierBridge.activeGameID, !activeID.isEmpty {
+            return URL(fileURLWithPath: activeID).lastPathComponent
+        }
+        if let name = game?.name, !name.isEmpty {
+            return name
+        }
+        return "Game"
+    }
+
+    private func screenshotErrorMessage(_ error: String?) -> String {
+        switch error {
+        case "timeout": return localized("游戏正忙，请稍后重试")
+        case "busy": return localized("操作进行中，请稍候")
+        case "vm_stopped": return localized("游戏已退出")
+        case "no_dir", "mkdir_failed": return localized("无法创建截图目录")
+        default: return localized("纯净截图失败（%@）", error ?? localized("未知错误"))
+        }
+    }
+
+    private func performCleanScreenshot() {
+        guard !screenshotBusy else { return }
+        screenshotBusy = true
+        screenshotIsError = false
+        screenshotStatus = localized("正在保存纯净截图…")
+        let targetEngine = engine
+        let targetTitle = screenshotGameTitle
+        Task { @MainActor in
+            let result = await ModifierBridge.captureCleanScreenshotAsync(engine: targetEngine, gameTitle: targetTitle)
+            if result.ok {
+                let fileName = result.fileName ?? ""
+                screenshotStatus = fileName.isEmpty
+                    ? localized("纯净截图已保存")
+                    : localized("纯净截图已保存：%@", fileName)
+                screenshotIsError = false
+            } else {
+                screenshotStatus = screenshotErrorMessage(result.error)
+                screenshotIsError = true
+            }
+            screenshotBusy = false
         }
     }
 

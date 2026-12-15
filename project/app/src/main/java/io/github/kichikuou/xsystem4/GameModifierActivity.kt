@@ -245,14 +245,17 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
         findViewById<TextView>(R.id.label_floating_modifier).text = tr("悬浮窗修改器", "フローティング改造", "Floating Modifier")
         findViewById<TextView>(R.id.label_ctrl_overlay).text = tr("Ctrl 快进键", "Ctrl 早送りキー", "Ctrl Skip Key")
+        findViewById<TextView>(R.id.label_screenshot_overlay).text = tr("纯净截图悬浮窗", "スクショ浮遊ボタン", "Clean Screenshot Overlay")
         findViewById<Button>(R.id.btn_mod_full_unlock).text = tr("全解锁存档", "全解放セーブ", "Full Unlock")
         findViewById<Button>(R.id.btn_mod_global_save).text = tr("全局存档", "全体セーブ", "Global Save")
         findViewById<Button>(R.id.btn_mod_floating_cfg).text = tr("实时锁定", "リアルタイムロック", "Live Locks")
 
         val floatingSwitch = findViewById<Switch>(R.id.switch_floating_modifier)
         val ctrlOverlaySwitch = findViewById<Switch>(R.id.switch_ctrl_overlay)
+        val screenshotOverlaySwitch = findViewById<Switch>(R.id.switch_screenshot_overlay)
         floatingSwitch.isSaveEnabled = false
         ctrlOverlaySwitch.isSaveEnabled = false
+        screenshotOverlaySwitch.isSaveEnabled = false
 
         floatingSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (updatingSwitches) return@setOnCheckedChangeListener
@@ -263,6 +266,13 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         ctrlOverlaySwitch.setOnCheckedChangeListener { _, isChecked ->
             if (updatingSwitches) return@setOnCheckedChangeListener
             GameModifierBridge.setCtrlOverlayEnabled(this, isChecked)
+            refreshList()
+        }
+
+        screenshotOverlaySwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingSwitches) return@setOnCheckedChangeListener
+            val key = if (::currentTarget.isInitialized) currentUiScaleGameKey() else null
+            GameModifierBridge.setScreenshotOverlayEnabled(this, key, isChecked)
             refreshList()
         }
 
@@ -306,13 +316,19 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         super.onDestroy()
     }
 
-    private fun syncTopSwitches(floatingEnabled: Boolean, ctrlEnabled: Boolean) {
+    private fun syncTopSwitches(
+        floatingEnabled: Boolean,
+        ctrlEnabled: Boolean,
+        screenshotEnabled: Boolean
+    ) {
         updatingSwitches = true
         try {
             findViewById<Switch>(R.id.switch_floating_modifier)?.isChecked =
                 floatingEnabled
             findViewById<Switch>(R.id.switch_ctrl_overlay)?.isChecked =
                 ctrlEnabled
+            findViewById<Switch>(R.id.switch_screenshot_overlay)?.isChecked =
+                screenshotEnabled
         } finally {
             updatingSwitches = false
         }
@@ -812,6 +828,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             UiKit.accentCard(this, accent, R.dimen.ui_radius_card, clickable = false)
         findViewById<Switch>(R.id.switch_floating_modifier)?.let { UiKit.tintSwitch(it, accent) }
         findViewById<Switch>(R.id.switch_ctrl_overlay)?.let { UiKit.tintSwitch(it, accent) }
+        findViewById<Switch>(R.id.switch_screenshot_overlay)?.let { UiKit.tintSwitch(it, accent) }
         listOf(
             R.id.btn_mod_full_unlock,
             R.id.btn_mod_global_save,
@@ -844,6 +861,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val accentColor: Int,
         val floatingEnabled: Boolean,
         val ctrlEnabled: Boolean,
+        val screenshotEnabled: Boolean,
         val fontPercent: Int,
         val scrollbarPercent: Int,
         val audioMixerConfig: GameModifierBridge.AudioMixerConfig,
@@ -896,6 +914,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                     selected, slots, readSummary(selected, slots?.size ?: 0), accent,
                     GameModifierBridge.isFloatingEnabled(this),
                     GameModifierBridge.isCtrlOverlayEnabled(this),
+                    GameModifierBridge.isScreenshotOverlayEnabled(this, key),
                     GameModifierBridge.getFontScalePercent(this, key),
                     GameModifierBridge.getScrollbarScalePercent(this, key),
                     GameModifierBridge.getAudioMixerConfig(this, key),
@@ -906,7 +925,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 if (!isFinishing && !isDestroyed) {
                     currentTarget = snapshot.target
                     applyThemeAccent(snapshot.accentColor)
-                    syncTopSwitches(snapshot.floatingEnabled, snapshot.ctrlEnabled)
+                    syncTopSwitches(snapshot.floatingEnabled, snapshot.ctrlEnabled, snapshot.screenshotEnabled)
                     renderUiScaleButtons(snapshot.fontPercent, snapshot.scrollbarPercent, snapshot.audioMixerConfig)
                     renderSummary(snapshot.summary)
                     renderSlots(snapshot.slots)
@@ -926,7 +945,8 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
     private fun setModifierActionsEnabled(enabled: Boolean) {
         listOf(
-            R.id.switch_floating_modifier, R.id.switch_ctrl_overlay, R.id.btn_mod_switch_dir,
+            R.id.switch_floating_modifier, R.id.switch_ctrl_overlay, R.id.switch_screenshot_overlay,
+            R.id.btn_mod_switch_dir,
             R.id.btn_mod_full_unlock, R.id.btn_mod_global_save, R.id.btn_mod_floating_cfg,
             R.id.btn_mod_font_size, R.id.btn_mod_scrollbar, R.id.btn_mod_audio_mixer, R.id.btn_mod_gamepad
         ).forEach { findViewById<View>(it)?.isEnabled = enabled }

@@ -45,4 +45,23 @@ void alicehub_s3_set_game_locks(const char *game_id, int value) { (void)game_id;
 int alicehub_s3_get_game_locks(const char *game_id) { (void)game_id; return mask; }
 void alicehub_s3_apply_action(const char *action_spec) { (void)action_spec; actions++; }
 void alicehub_s3_request_restart(void) { actions++; }
+static bool writeStubScreenshot(const char *path, const void *bytes, size_t len) {
+    if (!path || !*path) return false;
+    NSString *nsPath = [NSString stringWithUTF8String:path];
+    if (!nsPath.length) return false;
+    NSData *data = [NSData dataWithBytes:bytes length:len];
+    return [data writeToFile:nsPath atomically:YES];
+}
+char *modifier_api_save_screenshot(const char *path) {
+    static const unsigned char pngSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    bool ok = writeStubScreenshot(path, pngSig, sizeof(pngSig));
+    NSDictionary *payload = ok
+        ? @{@"ok": @YES, @"path": [NSString stringWithUTF8String:path]}
+        : @{@"ok": @NO, @"error": @"capture_failed"};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{\"ok\":false,\"error\":\"capture_failed\"}";
+    return strdup(json.UTF8String);
+}
+bool xsystem35_save_screenshot(const char *path) { return writeStubScreenshot(path, "BM", 2); }
+bool alicehub_s3_save_screenshot(const char *path) { return writeStubScreenshot(path, "BM", 2); }
 int main(void) { @autoreleasepool { [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]; [NSApp run]; } }

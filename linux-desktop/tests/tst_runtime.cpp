@@ -39,6 +39,11 @@ public:
     QuickSaveSlot quickSaves[4];
     QString quickSaveError;
     int quickSaveLoadCount = 0;
+    QString lastScreenshotPath;
+    bool lastScreenshotParentExisted = false;
+    QString screenshotError;
+    QString screenshotTopLevelError;
+    int screenshotCount = 0;
 private:
     void poll()
     {
@@ -173,6 +178,22 @@ private:
             }
             quickSaves[slot - 1] = QuickSaveSlot{};
             QJsonObject res{{"ok", true}, {"slot", slot}};
+            return {{"json", QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact))}};
+        }
+        if (op == "screenshot") {
+            ++screenshotCount;
+            if (!screenshotTopLevelError.isEmpty())
+                return {{"error", screenshotTopLevelError}};
+            const QString path = q.value("path").toString();
+            if (path.isEmpty())
+                return {{"error", QStringLiteral("Missing path")}};
+            lastScreenshotPath = path;
+            lastScreenshotParentExisted = QDir(QFileInfo(path).absolutePath()).exists();
+            if (!screenshotError.isEmpty()) {
+                QJsonObject errObj{{"ok", false}, {"error", screenshotError}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            QJsonObject res{{"ok", true}, {"path", path}};
             return {{"json", QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact))}};
         }
         return {{"error", "unknown op"}};
@@ -622,6 +643,103 @@ private slots:
         QCOMPARE(slotAt(3).value("sizeBytes").toLongLong(), 8192LL);
 
         QDir(dir).removeRecursively();
+    }
+
+    void cleanScreenshotAllEnginesAndErrors()
+    {
+        const QDateTime ts(QDate(2026, 12, 15), QTime(18, 30, 45, 123));
+        QCOMPARE(Runtime::screenshotExtension(2), QStringLiteral(".png"));
+        QCOMPARE(Runtime::screenshotExtension(1), QStringLiteral(".bmp"));
+        QCOMPARE(Runtime::screenshotExtension(0), QStringLiteral(".bmp"));
+        QCOMPARE(Runtime::sanitizeScreenshotTitle(QStringLiteral("Rance 10: Kessen / Act?")),
+                 QStringLiteral("Rance_10_Kessen_Act"));
+        QCOMPARE(Runtime::sanitizeScreenshotTitle(QStringLiteral("鬼畜王ランス")),
+                 QStringLiteral("鬼畜王ランス"));
+        QCOMPARE(Runtime::sanitizeScreenshotTitle(QStringLiteral("   ")),
+                 QStringLiteral("Game"));
+
+        QTemporaryDir picsDir;
+        const QString dataRoot = TestUtil::root() + QStringLiteral("/shot-test-root");
+        const QString blockedPics = TestUtil::root() + QStringLiteral("/blocked-pics-file");
+        QVERIFY(TestUtil::put(blockedPics, "not-a-dir"));
+
+        const QString p4 = Runtime::screenshotOutputPath(QStringLiteral("Rance X"), 2, dataRoot, picsDir.path(), ts);
+        QCOMPARE(QFileInfo(p4).absolutePath(), picsDir.path() + QStringLiteral("/AliceHub"));
+        QCOMPARE(QFileInfo(p4).fileName(), QStringLiteral("AliceHub_Rance_X_20261215_183045_123.png"));
+
+        const QString p35 = Runtime::screenshotOutputPath(QStringLiteral("鬼畜王ランス"), 1, dataRoot, QStringLiteral(""), ts);
+        QCOMPARE(QFileInfo(p35).absolutePath(), dataRoot + QStringLiteral("/screenshots"));
+        QCOMPARE(QFileInfo(p35).fileName(), QStringLiteral("AliceHub_鬼畜王ランス_20261215_183045_123.bmp"));
+
+        const QString p3 = Runtime::screenshotOutputPath(QStringLiteral("Rance 1"), 0, dataRoot, blockedPics, ts);
+        QCOMPARE(QFileInfo(p3).absolutePath(), dataRoot + QStringLiteral("/screenshots"));
+        QCOMPARE(QFileInfo(p3).fileName(), QStringLiteral("AliceHub_Rance_1_20261215_183045_123.bmp"));
+
+        // Verify op="screenshot" across all 3 engines (System 4 -> .png, System 3.5 -> .bmp, System 3 -> .bmp)
+        struct Case { int engine; QString title; QString ext; };
+        const QList<Case> cases = {
+            {2, QStringLiteral("Rance X"), QStringLiteral(".png")},
+            {1, QStringLiteral("鬼畜王ランス"), QStringLiteral(".bmp")},
+            {0, QStringLiteral("Rance 1"), QStringLiteral(".bmp")},
+        };
+        for (const Case &c : cases) {
+            const QString dir = Runtime::createIpcDir();
+            FakeEngine eng(dir, c.engine);
+            RuntimeSession s(c.title, c.engine, QStringLiteral("/games/g"), QStringLiteral("inst"), dataRoot, dir, QString());
+            QSignalSpy busySpy(&s, &RuntimeSession::screenshotBusyChanged);
+            QSignalSpy statusSpy(&s, &RuntimeSession::screenshotStatusChanged);
+            QSignalSpy doneSpy(&s, &RuntimeSession::screenshotCompleted);
+
+            s.takeScreenshotWithPicturesDir(picsDir.path());
+            // Second tap while busy must be ignored (debounced)
+            QVERIFY(s.screenshotBusy());
+            s.takeScreenshotWithPicturesDir(picsDir.path());
+
+            QVERIFY(waitFor([&] { return doneSpy.count() == 1 && !s.screenshotBusy(); }));
+            QCOMPARE(eng.screenshotCount, 1);
+            QVERIFY(eng.lastScreenshotParentExisted);
+            QVERIFY(eng.lastScreenshotPath.startsWith(picsDir.path() + QStringLiteral("/AliceHub/AliceHub_")));
+            QVERIFY(eng.lastScreenshotPath.endsWith(c.ext));
+            QCOMPARE(doneSpy.at(0).at(0).toBool(), true);
+            const QString msg = doneSpy.at(0).at(1).toString();
+            QVERIFY(msg.contains(QFileInfo(eng.lastScreenshotPath).fileName()));
+            QCOMPARE(s.screenshotStatus(), msg);
+            QVERIFY(s.feedbackOk());
+            QVERIFY(busySpy.count() >= 2);
+            QVERIFY(statusSpy.count() >= 2);
+
+            double margin = 0.0;
+            for (int i = 0; i < eng.requests.size(); ++i)
+                if (eng.requests[i].value("op").toString() == "screenshot") margin = eng.expiresMargins[i];
+            QVERIFY(margin >= 8.0);
+            QDir(dir).removeRecursively();
+        }
+
+        // Verify inner JSON error and top-level IPC error propagation
+        {
+            const QString dir = Runtime::createIpcDir();
+            FakeEngine eng(dir, 2);
+            RuntimeSession s(QStringLiteral("Rance X"), 2, QStringLiteral("/games/r10"), QStringLiteral("inst"), dataRoot, dir, QString());
+            QSignalSpy doneSpy(&s, &RuntimeSession::screenshotCompleted);
+
+            eng.screenshotError = QStringLiteral("capture_failed");
+            s.takeScreenshotWithPicturesDir(QStringLiteral(""));
+            QVERIFY(waitFor([&] { return doneSpy.count() == 1 && !s.screenshotBusy(); }));
+            QCOMPARE(doneSpy.at(0).at(0).toBool(), false);
+            QVERIFY(!doneSpy.at(0).at(1).toString().isEmpty());
+            QVERIFY(!s.feedbackOk());
+
+            doneSpy.clear();
+            eng.screenshotError.clear();
+            eng.screenshotTopLevelError = QStringLiteral("Missing path");
+            s.takeScreenshotWithPicturesDir(QStringLiteral(""));
+            QVERIFY(waitFor([&] { return doneSpy.count() == 1 && !s.screenshotBusy(); }));
+            QCOMPARE(doneSpy.at(0).at(0).toBool(), false);
+            QVERIFY(!doneSpy.at(0).at(1).toString().isEmpty());
+            QVERIFY(!s.feedbackOk());
+
+            QDir(dir).removeRecursively();
+        }
     }
 };
 

@@ -25,7 +25,7 @@ EXPORTS = {
     'system3': {'_system3_main', '_alicehub_s3_current_game',
                 '_alicehub_s3_live_state_json', '_alicehub_s3_set_game_locks',
                 '_alicehub_s3_get_game_locks', '_alicehub_s3_apply_action',
-                '_alicehub_s3_request_restart'},
+                '_alicehub_s3_request_restart', '_alicehub_s3_save_screenshot'},
 }
 
 

@@ -95,6 +95,8 @@ void gfx_FlipSurfaceHorizontal(SDL_Surface *s);
 void gfx_FlipSurfaceVertical(SDL_Surface *s);
 
 bool save_screenshot(const char* path);
+void gfx_servicePendingScreenshot(void);
+void gfx_cancelPendingScreenshot(void);
 
 void gfx_android_on_background(void);
 void gfx_android_on_foreground(void);

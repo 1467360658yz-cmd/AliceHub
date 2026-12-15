@@ -142,6 +142,7 @@ uint64_t gfx_android_get_rendered_frame_count(void) {
 #endif
 
 void gfx_updateScreen(void) {
+	gfx_servicePendingScreenshot();
 #ifdef ALICEHUB_SDL_UPSCALER
 	if (__atomic_exchange_n(&upscaler_reload_requested, false, __ATOMIC_ACQ_REL)) {
 		if (gfx_texture)

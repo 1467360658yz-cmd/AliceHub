@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -67,6 +68,11 @@ public sealed record QuickSaveOpResult(
     string? ThumbnailPath,
     string? Error);
 
+public sealed record ScreenshotResult(
+    bool Ok,
+    string Path,
+    string Error);
+
 /// <summary>
 /// File-based mailbox IPC client matching cmake/windows/game_modifier_win32.c
 /// and macos/App/MacModifierClient.swift.
@@ -87,6 +93,134 @@ public sealed class RuntimeControlClient : IDisposable
     public static int ClampScrollbarScale(int scrollbarPercent) =>
         Math.Clamp(scrollbarPercent, MinScrollbarScalePercent, MaxScrollbarScalePercent);
     public static readonly TimeSpan QuickSaveTimeout = TimeSpan.FromSeconds(12);
+    public static readonly TimeSpan ScreenshotTimeout = TimeSpan.FromSeconds(10);
+
+    private static readonly HashSet<string> ReservedWindowsFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    public static string GetScreenshotExtension(GameEngine engine) =>
+        engine == GameEngine.System4 ? ".png" : ".bmp";
+
+    public static string SanitizeScreenshotTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return "Game";
+
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(title.Length);
+        bool prevUnderscore = false;
+        foreach (char ch in title.Trim())
+        {
+            bool replace = char.IsWhiteSpace(ch) ||
+                           char.IsControl(ch) ||
+                           ch is '/' or '\\' or ':' or '*' or '?' or '"' or '<' or '>' or '|' ||
+                           Array.IndexOf(invalid, ch) >= 0;
+            if (replace)
+            {
+                if (!prevUnderscore && sb.Length > 0)
+                {
+                    sb.Append('_');
+                    prevUnderscore = true;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+                prevUnderscore = false;
+            }
+        }
+
+        string safe = sb.ToString().Trim('_', '.');
+        if (safe.Length > 48)
+            safe = safe[..48].TrimEnd('_', '.');
+        if (string.IsNullOrWhiteSpace(safe) || ReservedWindowsFileNames.Contains(safe))
+            return "Game";
+        return safe;
+    }
+
+    public static string BuildScreenshotFileName(
+        string? gameTitle,
+        GameEngine engine,
+        DateTimeOffset? timestamp = null)
+    {
+        string safeTitle = SanitizeScreenshotTitle(gameTitle);
+        string stamp = (timestamp ?? DateTimeOffset.Now).ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
+        return $"AliceHub_{safeTitle}_{stamp}{GetScreenshotExtension(engine)}";
+    }
+
+    public static string ResolveScreenshotDirectory(string? dataRoot, string? preferredPicturesDir = null)
+    {
+        string picturesRoot = preferredPicturesDir is not null
+            ? preferredPicturesDir
+            : TryGetPicturesFolder();
+        if (!string.IsNullOrWhiteSpace(picturesRoot))
+        {
+            string picturesTarget = Path.Combine(picturesRoot, "AliceHub");
+            if (TryEnsureWritableDirectory(picturesTarget))
+                return picturesTarget;
+        }
+
+        if (!string.IsNullOrWhiteSpace(dataRoot))
+        {
+            string fallbackTarget = Path.Combine(dataRoot, "screenshots");
+            if (TryEnsureWritableDirectory(fallbackTarget))
+                return fallbackTarget;
+            return fallbackTarget;
+        }
+
+        string tempTarget = Path.Combine(Path.GetTempPath(), "AliceHub", "screenshots");
+        TryEnsureWritableDirectory(tempTarget);
+        return tempTarget;
+    }
+
+    public static string PickScreenshotFilePath(
+        string? gameTitle,
+        GameEngine engine,
+        string? dataRoot,
+        DateTimeOffset? timestamp = null,
+        string? preferredPicturesDir = null)
+    {
+        string dir = ResolveScreenshotDirectory(dataRoot, preferredPicturesDir);
+        return Path.Combine(dir, BuildScreenshotFileName(gameTitle, engine, timestamp));
+    }
+
+    private static string TryGetPicturesFolder()
+    {
+        try
+        {
+            return Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static bool TryEnsureWritableDirectory(string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir))
+            return false;
+        try
+        {
+            if (File.Exists(dir))
+                return false;
+            Directory.CreateDirectory(dir);
+            string probe = Path.Combine(dir, $".alicehub-write-test-{Environment.ProcessId}-{Guid.NewGuid():N}.tmp");
+            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+            }
+            try { File.Delete(probe); } catch { }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private readonly string _ipcDirectory;
     private readonly string _requestPath;
@@ -328,11 +462,28 @@ public sealed class RuntimeControlClient : IDisposable
         return ParseQuickSaveOpResult(doc.RootElement, slot);
     }
 
+    public async Task<ScreenshotResult> TakeScreenshotAsync(string path, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return new ScreenshotResult(false, string.Empty, "invalid_path");
+
+        using var doc = await SendRequestAsync(
+            "screenshot",
+            new Dictionary<string, object?> { ["path"] = path },
+            ct,
+            ScreenshotTimeout,
+            allowTopLevelError: true).ConfigureAwait(false);
+        if (doc is null)
+            return new ScreenshotResult(false, string.Empty, "timeout");
+        return ParseScreenshotResult(doc.RootElement, path);
+    }
+
     private async Task<JsonDocument?> SendRequestAsync(
         string op,
         Dictionary<string, object?>? extraFields,
         CancellationToken ct,
-        TimeSpan? timeoutOverride = null)
+        TimeSpan? timeoutOverride = null,
+        bool allowTopLevelError = false)
     {
         lock (_lifetimeLock)
         {
@@ -383,7 +534,7 @@ public sealed class RuntimeControlClient : IDisposable
                             doc.RootElement.TryGetProperty("id", out var idProp) &&
                             string.Equals(idProp.GetString(), id, StringComparison.Ordinal))
                         {
-                            if (doc.RootElement.TryGetProperty("error", out _))
+                            if (!allowTopLevelError && doc.RootElement.TryGetProperty("error", out _))
                             {
                                 doc.Dispose();
                                 return null;
@@ -533,6 +684,23 @@ public sealed class RuntimeControlClient : IDisposable
             TimestampMs: Math.Max(0L, GetInt64(inner, "timestampMs")),
             ThumbnailPath: GetNullableString(inner, "thumbnailPath"),
             Error: ok ? null : GetNullableString(inner, "error"));
+    }
+
+    private static ScreenshotResult ParseScreenshotResult(JsonElement outer, string requestedPath)
+    {
+        if (outer.TryGetProperty("error", out _))
+            return new ScreenshotResult(false, string.Empty, GetString(outer, "error", "failed"));
+
+        using var innerDoc = TryParseInnerJson(outer);
+        if (innerDoc is null)
+            return new ScreenshotResult(false, string.Empty, "invalid_response");
+
+        var inner = innerDoc.RootElement;
+        bool ok = GetBool(inner, "ok");
+        return new ScreenshotResult(
+            Ok: ok,
+            Path: ok ? GetString(inner, "path", requestedPath) : string.Empty,
+            Error: ok ? string.Empty : GetString(inner, "error", "failed"));
     }
 
     private static JsonDocument? TryParseInnerJson(JsonElement outer)

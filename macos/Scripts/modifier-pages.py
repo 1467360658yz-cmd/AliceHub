@@ -41,6 +41,15 @@ def adapt_modifier(s, block):
  '    static func quickLoad(': '    static func quickLoad(slot: Int) async -> QuickSaveResult { QuickSaveResult.parse(await MacModifierClient.quickSaveOp("quicksaveLoad", slot: slot, timeout: 12.0), fallbackSlot: slot) }',
  '    static func deleteQuickSave(': '    static func deleteQuickSave(slot: Int) -> QuickSaveResult { QuickSaveResult.parse(MacModifierClient.readJSON("quicksaveDelete", ["slot": slot]), fallbackSlot: slot) }',
  '    static func deleteQuickSaveAsync(': '    static func deleteQuickSaveAsync(slot: Int) async -> QuickSaveResult { QuickSaveResult.parse(await MacModifierClient.quickSaveOp("quicksaveDelete", slot: slot, timeout: 3.0), fallbackSlot: slot) }',
+ '    static func defaultScreenshotsDirectory(': '    static func defaultScreenshotsDirectory() -> URL? { MacModifierClient.defaultScreenshotsDirectory() }',
+ '    static func captureCleanScreenshot(': '''    static func captureCleanScreenshot(engine: ModifierEngine, gameTitle: String, directory: URL? = nil) -> CleanScreenshotResult {
+        let res = MacModifierClient.takeCleanScreenshotSync(engine: engine.rawValue, gameTitle: gameTitle, directory: directory)
+        return CleanScreenshotResult(ok: res.ok, path: res.path, error: res.error)
+    }''',
+ '    static func captureCleanScreenshotAsync(': '''    static func captureCleanScreenshotAsync(engine: ModifierEngine, gameTitle: String, directory: URL? = nil) async -> CleanScreenshotResult {
+        let res = await MacModifierClient.takeCleanScreenshot(engine: engine.rawValue, gameTitle: gameTitle, directory: directory)
+        return CleanScreenshotResult(ok: res.ok, path: res.path, error: res.error)
+    }''',
  '    static func setStreamerMode(': '''    static func setStreamerModeAsync(_ enabled: Bool) async -> Int32? {
         guard let client = MacModifierClient.current else { MacModifierClient.postFailure(); return nil }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Int32?, Never>) in

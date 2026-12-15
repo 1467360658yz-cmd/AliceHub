@@ -28,6 +28,7 @@ public sealed partial class RuntimeControlWindow : Window
 
     private readonly RuntimeGameSession _session;
     private readonly DispatcherTimer _pollTimer;
+    private readonly DispatcherTimer _compactStatusTimer;
     private readonly QuickSaveSlotRow[] _quickSaveSlotRows;
     private readonly Dictionary<int, ToggleSwitch> _lockToggles = new();
     private readonly Dictionary<string, TextBox> _resourceInputs = new(StringComparer.Ordinal);
@@ -42,6 +43,7 @@ public sealed partial class RuntimeControlWindow : Window
     private int _pollTickCount;
     private bool _quickSaveLoaded;
     private bool _quickSaveBusy;
+    private bool _screenshotInFlight;
     private QuickSaveListState? _quickSaveList;
     private bool _audioMixerLoaded;
     private bool _audioMixerSupported;
@@ -127,6 +129,17 @@ public sealed partial class RuntimeControlWindow : Window
             Interval = TimeSpan.FromMilliseconds(500),
         };
         _pollTimer.Tick += async (_, _) => await PollLiveStateAsync();
+
+        _compactStatusTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(4),
+        };
+        _compactStatusTimer.Tick += (_, _) =>
+        {
+            _compactStatusTimer.Stop();
+            if (!_screenshotInFlight)
+                SetCompactStatus(null);
+        };
 
         Closed += OnWindowClosed;
     }
@@ -237,6 +250,8 @@ public sealed partial class RuntimeControlWindow : Window
         FeedbackBar.IsOpen = false;
         if (!_quickSaveBusy)
             SetQuickSaveStatus(null);
+        if (!_screenshotInFlight)
+            SetCompactStatus(null);
         RebuildGameSpecificControls(ModifierGameCatalog.FindByGameId(_renderedGameId));
         _ = PollLiveStateAsync();
     }
@@ -253,6 +268,17 @@ public sealed partial class RuntimeControlWindow : Window
             ? Strings.T(lang, "展开", "Expand", "展開")
             : Strings.T(lang, "收起", "Compact", "折りたたむ");
         CloseOverlayButton.Content = Strings.T(lang, "关闭", "Close", "閉じる");
+
+        string screenshotLabel = Strings.T(lang, "纯净截图", "Clean Shot", "クリーン撮影");
+        string screenshotTooltip = Strings.T(
+            lang,
+            "一键纯净截图（仅截取游戏画面，不含浮窗）",
+            "One-tap clean screenshot (game frame only, no overlays)",
+            "ワンタップでゲーム画面のみをクリーン撮影");
+        HeaderScreenshotButtonText.Text = screenshotLabel;
+        CompactScreenshotButtonText.Text = screenshotLabel;
+        ToolTipService.SetToolTip(HeaderScreenshotButton, screenshotTooltip);
+        ToolTipService.SetToolTip(CompactScreenshotButton, screenshotTooltip);
 
         PlaybackSectionTitle.Text = Strings.T(lang, "快进与跳片", "Fast-Forward & Movie Skip", "早送りと動画スキップ");
         CtrlSkipTitle.Text = Strings.T(lang, "Ctrl 快进", "Ctrl Fast-Forward", "Ctrl 早送り");
@@ -339,6 +365,7 @@ public sealed partial class RuntimeControlWindow : Window
             UiScaleCard.Visibility = _session.SupportsFontScale ? Visibility.Visible : Visibility.Collapsed;
             ScrollbarScalePanel.Visibility = _session.SupportsScrollbarScale ? Visibility.Visible : Visibility.Collapsed;
             RestartGameButton.IsEnabled = _session.SupportsRuntimeIpc;
+            UpdateScreenshotButtonState();
 
             if (_session.SupportsFontScale)
             {
@@ -384,7 +411,7 @@ public sealed partial class RuntimeControlWindow : Window
             return;
         }
 
-        if (_pollInFlight || _quickSaveBusy)
+        if (_pollInFlight || _quickSaveBusy || _screenshotInFlight)
             return;
 
         _pollInFlight = true;
@@ -919,6 +946,98 @@ public sealed partial class RuntimeControlWindow : Window
         FeedbackBar.Message = message;
         FeedbackBar.Severity = severity;
         FeedbackBar.IsOpen = true;
+    }
+
+    private void SetCompactStatus(string? message, bool autoHide = false)
+    {
+        _compactStatusTimer.Stop();
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            CompactStatusText.Text = string.Empty;
+            CompactStatusText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        CompactStatusText.Text = message;
+        CompactStatusText.Visibility = Visibility.Visible;
+        if (autoHide)
+            _compactStatusTimer.Start();
+    }
+
+    private void UpdateScreenshotButtonState()
+    {
+        bool supported = _session.SupportsScreenshot;
+        bool enabled = supported && !_screenshotInFlight && !_isClosed;
+        HeaderScreenshotButton.Visibility = supported && !_isCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        CompactScreenshotButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        HeaderScreenshotButton.IsEnabled = enabled;
+        CompactScreenshotButton.IsEnabled = enabled;
+    }
+
+    private static string FormatScreenshotError(string lang, string? error) => error switch
+    {
+        "busy" => Strings.T(lang, "正在截图中，请稍候", "Screenshot already in progress", "撮影処理中です"),
+        "timeout" => Strings.T(lang, "截图超时，请确认游戏画面正在渲染", "Screenshot timed out — check that the game is rendering", "タイムアウトしました。ゲームが描画中か確認してください"),
+        "mkdir_failed" => Strings.T(lang, "无法创建截图保存目录", "Could not create screenshot directory", "保存先フォルダーを作成できませんでした"),
+        "invalid_path" or "Missing path" => Strings.T(lang, "无效的截图保存路径", "Invalid screenshot path", "無効な保存先パスです"),
+        "vm_stopped" or "not_running" => Strings.T(lang, "游戏进程已停止", "Game process has stopped", "ゲームプロセスが停止しました"),
+        "unsupported" => Strings.T(lang, "当前引擎不支持纯净截图", "Clean screenshot is not supported by this engine", "このエンジンはクリーン撮影に対応していません"),
+        "capture_failed" or "failed" or null or "" => Strings.T(lang, "纯净截图失败，请稍后重试", "Clean screenshot failed", "クリーン撮影に失敗しました"),
+        _ => Strings.T(lang, $"纯净截图失败（{error}）", $"Clean screenshot failed ({error})", $"クリーン撮影に失敗しました（{error}）"),
+    };
+
+    private async void ScreenshotButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_screenshotInFlight || _isClosed || !_session.SupportsScreenshot)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        _screenshotInFlight = true;
+        UpdateScreenshotButtonState();
+        SetCompactStatus(
+            Strings.T(lang, "正在截取纯净画面...", "Capturing clean screenshot...", "クリーン撮影中…"),
+            autoHide: false);
+        try
+        {
+            var result = await _session.TakeCleanScreenshotAsync();
+            if (_isClosed)
+                return;
+
+            if (result.Ok)
+            {
+                string fileName = Path.GetFileName(result.Path);
+                if (string.IsNullOrWhiteSpace(fileName))
+                    fileName = result.Path;
+                string msg = Strings.T(
+                    lang,
+                    $"纯净截图已保存：{fileName}",
+                    $"Clean screenshot saved: {fileName}",
+                    $"スクリーンショットを保存しました：{fileName}");
+                ShowFeedback(msg, InfoBarSeverity.Success);
+                SetCompactStatus(msg, autoHide: true);
+            }
+            else
+            {
+                string errMsg = FormatScreenshotError(lang, result.Error);
+                ShowFeedback(errMsg, InfoBarSeverity.Warning);
+                SetCompactStatus(errMsg, autoHide: true);
+            }
+        }
+        catch
+        {
+            if (!_isClosed)
+            {
+                string errMsg = FormatScreenshotError(lang, null);
+                ShowFeedback(errMsg, InfoBarSeverity.Warning);
+                SetCompactStatus(errMsg, autoHide: true);
+            }
+        }
+        finally
+        {
+            _screenshotInFlight = false;
+            if (!_isClosed)
+                UpdateScreenshotButtonState();
+        }
     }
 
     private void ApplyQuickSaveList(QuickSaveListState list)
@@ -1722,6 +1841,7 @@ public sealed partial class RuntimeControlWindow : Window
 
         CompactPillPanel.Visibility = _isCollapsed ? Visibility.Visible : Visibility.Collapsed;
         ExpandedScrollViewer.Visibility = _isCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        UpdateScreenshotButtonState();
 
         FitWindow();
     }
@@ -1735,6 +1855,7 @@ public sealed partial class RuntimeControlWindow : Window
     {
         _isClosed = true;
         _pollTimer.Stop();
+        _compactStatusTimer.Stop();
         try
         {
             var pos = AppWindow.Position;

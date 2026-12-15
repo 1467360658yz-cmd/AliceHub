@@ -29,6 +29,7 @@ extern void alicehub_s3_set_game_locks(const char *game_id, int mask);
 extern int alicehub_s3_get_game_locks(const char *game_id);
 extern void alicehub_s3_apply_action(const char *action_spec);
 extern void alicehub_s3_request_restart(void);
+extern bool alicehub_s3_save_screenshot(const char *path);
 #else
 #error "game_modifier_win32.c requires ALICEHUB_MODIFIER_SYSTEM4, ALICEHUB_MODIFIER_SYSTEM35, or ALICEHUB_MODIFIER_SYSTEM3"
 #endif
@@ -221,6 +222,21 @@ static cJSON *make_json_payload(char *raw, const char *fallback)
 	return res;
 }
 
+#if !defined(ALICEHUB_MODIFIER_SYSTEM4)
+static cJSON *make_screenshot_payload(bool ok, const char *path)
+{
+	cJSON *payload = cJSON_CreateObject();
+	cJSON_AddBoolToObject(payload, "ok", ok);
+	if (ok && path && path[0])
+		cJSON_AddStringToObject(payload, "path", path);
+	else if (!ok)
+		cJSON_AddStringToObject(payload, "error", "capture_failed");
+	char *raw = cJSON_PrintUnformatted(payload);
+	cJSON_Delete(payload);
+	return make_json_payload(raw, "{\"ok\":false,\"error\":\"capture_failed\"}");
+}
+#endif
+
 static cJSON *handle_request(const cJSON *q)
 {
 	const cJSON *j_op = cJSON_GetObjectItemCaseSensitive(q, "op");
@@ -361,6 +377,12 @@ static cJSON *handle_request(const cJSON *q)
 		return make_json_payload(modifier_api_quicksave_load(get_optional_int(q, "slot", 0)), "{\"ok\":false,\"error\":\"failed\"}");
 	if (strcmp(op, "quicksaveDelete") == 0)
 		return make_json_payload(modifier_api_quicksave_delete(get_optional_int(q, "slot", 0)), "{\"ok\":false,\"error\":\"failed\"}");
+	if (strcmp(op, "screenshot") == 0) {
+		const cJSON *j_path = cJSON_GetObjectItemCaseSensitive(q, "path");
+		if (!j_path || !cJSON_IsString(j_path) || !j_path->valuestring || !j_path->valuestring[0])
+			return make_error("Missing path");
+		return make_json_payload(modifier_api_save_screenshot(j_path->valuestring), "{\"ok\":false,\"error\":\"failed\"}");
+	}
 	if (strcmp(op, "restart") == 0) {
 		modifier_api_restart_game();
 		cJSON *res = cJSON_CreateObject();
@@ -447,6 +469,12 @@ static cJSON *handle_request(const cJSON *q)
 		return make_json_payload(NULL, "{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
 	if (strcmp(op, "quicksaveSave") == 0 || strcmp(op, "quicksaveLoad") == 0 || strcmp(op, "quicksaveDelete") == 0)
 		return make_json_payload(NULL, "{\"ok\":false,\"error\":\"unsupported\"}");
+	if (strcmp(op, "screenshot") == 0) {
+		const cJSON *j_path = cJSON_GetObjectItemCaseSensitive(q, "path");
+		if (!j_path || !cJSON_IsString(j_path) || !j_path->valuestring || !j_path->valuestring[0])
+			return make_error("Missing path");
+		return make_screenshot_payload(xsystem35_save_screenshot(j_path->valuestring), j_path->valuestring);
+	}
 	if (strcmp(op, "restart") == 0) {
 		xsystem35_modifier_apply_action("sys35_restart_game");
 		cJSON *res = cJSON_CreateObject();
@@ -506,6 +534,12 @@ static cJSON *handle_request(const cJSON *q)
 		return make_json_payload(NULL, "{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
 	if (strcmp(op, "quicksaveSave") == 0 || strcmp(op, "quicksaveLoad") == 0 || strcmp(op, "quicksaveDelete") == 0)
 		return make_json_payload(NULL, "{\"ok\":false,\"error\":\"unsupported\"}");
+	if (strcmp(op, "screenshot") == 0) {
+		const cJSON *j_path = cJSON_GetObjectItemCaseSensitive(q, "path");
+		if (!j_path || !cJSON_IsString(j_path) || !j_path->valuestring || !j_path->valuestring[0])
+			return make_error("Missing path");
+		return make_screenshot_payload(alicehub_s3_save_screenshot(j_path->valuestring), j_path->valuestring);
+	}
 	if (strcmp(op, "restart") == 0) {
 		alicehub_s3_request_restart();
 		cJSON *res = cJSON_CreateObject();

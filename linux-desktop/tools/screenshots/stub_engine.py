@@ -44,6 +44,10 @@ def handle(q):
     if op in ("setGameLocks", "setLocks"): locks = int(q.get("mask", 0)); return {"value": locks}
     if op in ("hide", "show"): hidden = op == "hide"; return {"value": True}
     if op == "visibility": return {"value": not hidden}
+    if op == "screenshot":
+        path = q.get("path", "")
+        if not path: return {"error": "Missing path"}
+        return {"json": json.dumps({"ok": True, "path": path}, ensure_ascii=False)}
     if op in ("skipMovie", "restart", "action", "action35", "scale"): return {"value": True}
     return {"error": "unknown op"}
 

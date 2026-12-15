@@ -50,6 +50,11 @@ ALICEHUB_S3_EXPORT void alicehub_s3_request_restart(void)
 	system3_modifier_request_restart();
 }
 
+ALICEHUB_S3_EXPORT bool alicehub_s3_save_screenshot(const char *path)
+{
+	return system3_modifier_save_screenshot(path);
+}
+
 } // extern "C"
 
 #endif /* _WIN32 || ALICEHUB_DESKTOP_POSIX */

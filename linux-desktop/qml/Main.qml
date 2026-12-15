@@ -91,12 +91,30 @@ Kirigami.ApplicationWindow {
                 text: I18n.tr("运行中：", "Running: ", "実行中：") }
             Repeater {
                 model: Launcher.sessions
-                QQC2.ToolButton {
+                RowLayout {
                     required property var modelData
-                    text: modelData.title + (modelData.perf.fps !== undefined ? " · " + modelData.perf.fps.toFixed(0) + " FPS" : "")
-                    icon.name: "configure"
-                    QQC2.ToolTip.text: I18n.tr("运行时控制", "Runtime controls", "ランタイム制御"); QQC2.ToolTip.visible: hovered
-                    onClicked: root.openRuntime(modelData)
+                    spacing: 0
+                    QQC2.ToolButton {
+                        text: modelData.title + (modelData.perf.fps !== undefined ? " · " + modelData.perf.fps.toFixed(0) + " FPS" : "")
+                        icon.name: "configure"
+                        QQC2.ToolTip.text: I18n.tr("运行时控制", "Runtime controls", "ランタイム制御"); QQC2.ToolTip.visible: hovered
+                        onClicked: root.openRuntime(modelData)
+                    }
+                    QQC2.ToolButton {
+                        icon.name: "camera-photo-symbolic"
+                        display: QQC2.AbstractButton.IconOnly
+                        enabled: !modelData.screenshotBusy
+                        QQC2.ToolTip.text: I18n.tr("纯净截图", "Clean Screenshot", "クリーン撮影"); QQC2.ToolTip.visible: hovered
+                        onClicked: modelData.takeScreenshot()
+                    }
+                    Connections {
+                        target: modelData
+                        function onScreenshotCompleted(ok, message) {
+                            const layer = root.pageStack.layers.depth > 1 ? root.pageStack.layers.currentItem : null
+                            if (message && message.length > 0 && (!layer || layer.session !== modelData))
+                                root.showMessage(message)
+                        }
+                    }
                 }
             }
             QQC2.ToolButton {

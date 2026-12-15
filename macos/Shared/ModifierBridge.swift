@@ -197,6 +197,35 @@ struct QuickSaveResult: Equatable, Sendable {
     }
 }
 
+struct CleanScreenshotResult: Equatable, Sendable {
+    let ok: Bool
+    let path: String?
+    let error: String?
+
+    var fileName: String? {
+        guard let path, !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    static func parse(_ json: String?, fallbackPath: String? = nil) -> CleanScreenshotResult {
+        guard let json, !json.isEmpty else {
+            return CleanScreenshotResult(ok: false, path: nil, error: "failed")
+        }
+        let obj = ModifierBridge.parse(json)
+        let ok = ModifierBridge.boolean(obj["ok"]) ?? false
+        let rawPath = (obj["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedPath = (rawPath?.isEmpty == false) ? rawPath : (ok ? fallbackPath : nil)
+        let rawErr = (obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let err = (rawErr?.isEmpty == false) ? rawErr : (ok ? nil : "failed")
+        return CleanScreenshotResult(ok: ok, path: resolvedPath, error: err)
+    }
+}
+
+extension Notification.Name {
+    static let aliceHubScreenshotOverlayChanged = Notification.Name("AliceHubScreenshotOverlayChanged")
+    static let aliceHubSessionEnded = Notification.Name("AliceHubSessionEnded")
+}
+
 enum ModifierBridge {
     static let rance10StreamerModeBit: Int32 = 1 << 11
     static let rance10TreasureBit: Int32 = 1 << 10
@@ -331,6 +360,7 @@ enum ModifierBridge {
         activeEngine = nil
         displayScaleGame = nil
         displayScaleEngine = nil
+        NotificationCenter.default.post(name: .aliceHubSessionEnded, object: nil)
     }
 
     static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4 }
@@ -386,6 +416,7 @@ enum ModifierBridge {
     }
 
     private static let liveStateQueue = DispatchQueue(label: "AliceHub.Modifier.LiveState", qos: .userInitiated)
+    private static let screenshotQueue = DispatchQueue(label: "AliceHub.Modifier.Screenshot", qos: .userInitiated)
 
     private static func liveStateJSON() -> String? { MacModifierClient.state() }
 
@@ -456,6 +487,86 @@ enum ModifierBridge {
     static func deleteQuickSave(slot: Int) -> QuickSaveResult { QuickSaveResult.parse(MacModifierClient.readJSON("quicksaveDelete", ["slot": slot]), fallbackSlot: slot) }
 
     static func deleteQuickSaveAsync(slot: Int) async -> QuickSaveResult { QuickSaveResult.parse(await MacModifierClient.quickSaveOp("quicksaveDelete", slot: slot, timeout: 3.0), fallbackSlot: slot) }
+
+    static let screenshotOverlayEnabledKey = "alicehub.screenshotOverlayEnabled"
+    static let screenshotOverlayXKey = "alicehub.screenshotOverlayX"
+    static let screenshotOverlayYKey = "alicehub.screenshotOverlayY"
+    static var onCleanScreenshotSaved: ((String) -> Void)?
+
+    static func isScreenshotOverlayEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: screenshotOverlayEnabledKey)
+    }
+
+    static func setScreenshotOverlayEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: screenshotOverlayEnabledKey)
+        NotificationCenter.default.post(name: .aliceHubScreenshotOverlayChanged, object: nil)
+    }
+
+    static func screenshotOverlayPosition(defaults: UserDefaults = .standard) -> (x: Double, y: Double)? {
+        guard let rawX = defaults.object(forKey: screenshotOverlayXKey) as? NSNumber,
+              let rawY = defaults.object(forKey: screenshotOverlayYKey) as? NSNumber else {
+            return nil
+        }
+        let x = rawX.doubleValue
+        let y = rawY.doubleValue
+        guard x.isFinite, y.isFinite else { return nil }
+        return (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+    }
+
+    static func saveScreenshotOverlayPosition(x: Double, y: Double, defaults: UserDefaults = .standard) {
+        guard x.isFinite, y.isFinite else { return }
+        defaults.set(min(max(x, 0.0), 1.0), forKey: screenshotOverlayXKey)
+        defaults.set(min(max(y, 0.0), 1.0), forKey: screenshotOverlayYKey)
+    }
+
+    static func screenshotFileExtension(for engine: ModifierEngine) -> String {
+        engine == .system4 ? "png" : "bmp"
+    }
+
+    static func sanitizeScreenshotTitle(_ rawTitle: String) -> String {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let forbidden = CharacterSet.whitespacesAndNewlines
+            .union(.controlCharacters)
+            .union(CharacterSet(charactersIn: "/\\:*?\"<>|"))
+        var out = ""
+        var lastWasUnderscore = false
+        for scalar in trimmed.unicodeScalars {
+            if forbidden.contains(scalar) {
+                if !out.isEmpty && !lastWasUnderscore {
+                    out.append("_")
+                    lastWasUnderscore = true
+                }
+            } else {
+                out.unicodeScalars.append(scalar)
+                lastWasUnderscore = false
+            }
+            if out.count >= 48 { break }
+        }
+        let cleaned = out.trimmingCharacters(in: CharacterSet(charactersIn: "_."))
+        return cleaned.isEmpty ? "Game" : cleaned
+    }
+
+    static func makeScreenshotFileName(engine: ModifierEngine, gameTitle: String, date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss_SSS"
+        let stamp = formatter.string(from: date)
+        let title = sanitizeScreenshotTitle(gameTitle)
+        let ext = screenshotFileExtension(for: engine)
+        return "AliceHub_\(title)_\(stamp).\(ext)"
+    }
+
+    static func defaultScreenshotsDirectory() -> URL? { MacModifierClient.defaultScreenshotsDirectory() }
+
+    static func captureCleanScreenshot(engine: ModifierEngine, gameTitle: String, directory: URL? = nil) -> CleanScreenshotResult {
+        let res = MacModifierClient.takeCleanScreenshotSync(engine: engine.rawValue, gameTitle: gameTitle, directory: directory)
+        return CleanScreenshotResult(ok: res.ok, path: res.path, error: res.error)
+    }
+
+    static func captureCleanScreenshotAsync(engine: ModifierEngine, gameTitle: String, directory: URL? = nil) async -> CleanScreenshotResult {
+        let res = await MacModifierClient.takeCleanScreenshot(engine: engine.rawValue, gameTitle: gameTitle, directory: directory)
+        return CleanScreenshotResult(ok: res.ok, path: res.path, error: res.error)
+    }
 
     /// Mirrors the Android overlay: streamer-mode codes toggle the lock bit, everything else goes to the MOD.
     static func cheatAction(for rawCode: String) -> [String: Any]? {

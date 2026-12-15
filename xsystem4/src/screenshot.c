@@ -19,13 +19,19 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <SDL.h>
 
+#include "cJSON.h"
 #include "system4.h"
 #include "system4/cg.h"
 #include "system4/file.h"
 #include "xsystem4.h"
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 // XXX: can't include gfx/gfx.h because windows.h redefines Rectangle
 typedef struct texture Texture;
@@ -234,3 +240,161 @@ void screenshot_save(void)
 
 #endif // __ANDROID__ || ALICEHUB_RUNTIME_MENU || __SWITCH__
 #endif // _WIN32
+
+static SDL_SpinLock sc_init_spin = 0;
+static SDL_mutex *sc_mutex = NULL;
+static SDL_cond *sc_cond = NULL;
+static atomic_bool sc_pending = false;
+static bool sc_busy = false;
+static bool sc_done = false;
+static bool sc_ok = false;
+static char sc_req_path[PATH_MAX] = {0};
+static char sc_req_err[128] = {0};
+
+static void sc_ensure_sync(void)
+{
+	if (sc_mutex && sc_cond)
+		return;
+	SDL_AtomicLock(&sc_init_spin);
+	if (!sc_mutex)
+		sc_mutex = SDL_CreateMutex();
+	if (!sc_cond)
+		sc_cond = SDL_CreateCond();
+	SDL_AtomicUnlock(&sc_init_spin);
+}
+
+static char *sc_make_result_json(bool ok, const char *path, const char *err)
+{
+	cJSON *root = cJSON_CreateObject();
+	cJSON_AddBoolToObject(root, "ok", ok);
+	if (ok && path && path[0])
+		cJSON_AddStringToObject(root, "path", path);
+	if (!ok && err && err[0])
+		cJSON_AddStringToObject(root, "error", err);
+	char *out = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	return out ? out : xstrdup("{\"ok\":false,\"error\":\"oom\"}");
+}
+
+static bool sc_save_on_gl_thread(const char *path, char *err_buf, size_t err_size)
+{
+	char *dir = path_dirname(path);
+	if (dir && dir[0] && strcmp(dir, ".") != 0 && mkdir_p(dir) != 0) {
+		if (err_buf && err_size > 0)
+			snprintf(err_buf, err_size, "mkdir_failed");
+		return false;
+	}
+	if (!gfx_save_clean_screenshot(path)) {
+		if (err_buf && err_size > 0)
+			snprintf(err_buf, err_size, "capture_failed");
+		return false;
+	}
+	return true;
+}
+
+bool screenshot_has_pending_request(void)
+{
+	return atomic_load_explicit(&sc_pending, memory_order_acquire);
+}
+
+void screenshot_service_pending(void)
+{
+	if (!atomic_load_explicit(&sc_pending, memory_order_acquire))
+		return;
+	if (!sc_mutex || !sc_cond) {
+		atomic_store_explicit(&sc_pending, false, memory_order_release);
+		return;
+	}
+	char path[PATH_MAX];
+	SDL_LockMutex(sc_mutex);
+	if (!atomic_exchange_explicit(&sc_pending, false, memory_order_acq_rel)) {
+		SDL_UnlockMutex(sc_mutex);
+		return;
+	}
+	snprintf(path, sizeof(path), "%s", sc_req_path);
+	SDL_UnlockMutex(sc_mutex);
+
+	char err[128] = {0};
+	bool ok = sc_save_on_gl_thread(path, err, sizeof(err));
+
+	SDL_LockMutex(sc_mutex);
+	sc_ok = ok;
+	snprintf(sc_req_err, sizeof(sc_req_err), "%s", err);
+	sc_done = true;
+	SDL_CondBroadcast(sc_cond);
+	SDL_UnlockMutex(sc_mutex);
+}
+
+void screenshot_cancel_pending(void)
+{
+	if (!sc_mutex || !sc_cond) {
+		atomic_store_explicit(&sc_pending, false, memory_order_release);
+		return;
+	}
+	SDL_LockMutex(sc_mutex);
+	atomic_store_explicit(&sc_pending, false, memory_order_release);
+	if (sc_busy && !sc_done) {
+		sc_ok = false;
+		snprintf(sc_req_err, sizeof(sc_req_err), "%s", "vm_stopped");
+		sc_done = true;
+		SDL_CondBroadcast(sc_cond);
+	}
+	SDL_UnlockMutex(sc_mutex);
+}
+
+char *screenshot_request_clean_json(const char *path)
+{
+	if (!path || !path[0] || strlen(path) >= sizeof(sc_req_path))
+		return sc_make_result_json(false, NULL, "invalid_path");
+
+	if (SDL_GL_GetCurrentContext() != NULL) {
+		char err[128] = {0};
+		bool ok = sc_save_on_gl_thread(path, err, sizeof(err));
+		return sc_make_result_json(ok, path, ok ? NULL : err);
+	}
+
+	sc_ensure_sync();
+	if (!sc_mutex || !sc_cond)
+		return sc_make_result_json(false, NULL, "sync_init_failed");
+
+	SDL_LockMutex(sc_mutex);
+	if (sc_busy) {
+		SDL_UnlockMutex(sc_mutex);
+		return sc_make_result_json(false, NULL, "busy");
+	}
+	sc_busy = true;
+	sc_done = false;
+	sc_ok = false;
+	snprintf(sc_req_path, sizeof(sc_req_path), "%s", path);
+	sc_req_err[0] = '\0';
+	atomic_store_explicit(&sc_pending, true, memory_order_release);
+
+	Uint64 deadline = SDL_GetTicks64() + 5000ULL;
+	while (!sc_done) {
+		Uint64 now = SDL_GetTicks64();
+		if (now >= deadline) {
+			if (atomic_exchange_explicit(&sc_pending, false, memory_order_acq_rel)) {
+				sc_busy = false;
+				SDL_UnlockMutex(sc_mutex);
+				return sc_make_result_json(false, NULL, "timeout");
+			}
+			deadline = now + 5000ULL;
+			while (!sc_done) {
+				Uint64 n2 = SDL_GetTicks64();
+				if (n2 >= deadline)
+					break;
+				SDL_CondWaitTimeout(sc_cond, sc_mutex, (Uint32)(deadline - n2));
+			}
+			break;
+		}
+		SDL_CondWaitTimeout(sc_cond, sc_mutex, (Uint32)(deadline - now));
+	}
+
+	bool ok = sc_done && sc_ok;
+	char err[128];
+	snprintf(err, sizeof(err), "%s", sc_done ? sc_req_err : "timeout");
+	sc_busy = false;
+	SDL_UnlockMutex(sc_mutex);
+
+	return sc_make_result_json(ok, path, ok ? NULL : err);
+}

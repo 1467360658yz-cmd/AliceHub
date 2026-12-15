@@ -44,25 +44,29 @@ internal static class RuntimeControlChecks
         using var unknownSession = CreateDummySession(root, GameEngine.Unknown);
         check(s4Session.SupportsRuntimeIpc && s4Session.SupportsSpeedAndSkip && s4Session.SupportsMovieSkip &&
               s4Session.SupportsFontScale && s4Session.SupportsScrollbarScale && s4Session.SupportsUiScale &&
+              s4Session.SupportsScreenshot &&
               GameTextEncoding.SupportsFontScale(GameEngine.System4) &&
               GameTextEncoding.SupportsScrollbarScale(GameEngine.System4) &&
               GameTextEncoding.SupportsUiScale(GameEngine.System4),
-            "System 4 session supports runtime IPC, speed/skip, movie skip, font scale, and scrollbar scale");
+            "System 4 session supports runtime IPC, speed/skip, movie skip, font scale, scrollbar scale, and screenshot");
         check(s35Session.SupportsRuntimeIpc && s35Session.SupportsSpeedAndSkip && !s35Session.SupportsMovieSkip &&
               s35Session.SupportsFontScale && !s35Session.SupportsScrollbarScale && s35Session.SupportsUiScale &&
+              s35Session.SupportsScreenshot &&
               GameTextEncoding.SupportsFontScale(GameEngine.System35) &&
               !GameTextEncoding.SupportsScrollbarScale(GameEngine.System35) &&
               GameTextEncoding.SupportsUiScale(GameEngine.System35),
-            "System 3.5 session supports runtime IPC, speed/skip, and live font scale without movie skip or scrollbar scale");
+            "System 3.5 session supports runtime IPC, speed/skip, live font scale, and screenshot without movie skip or scrollbar scale");
         check(s3Session.SupportsRuntimeIpc && !s3Session.SupportsSpeedAndSkip && !s3Session.SupportsMovieSkip &&
               !s3Session.SupportsFontScale && !s3Session.SupportsScrollbarScale && !s3Session.SupportsUiScale &&
+              s3Session.SupportsScreenshot &&
               !GameTextEncoding.SupportsFontScale(GameEngine.System3) &&
               !GameTextEncoding.SupportsScrollbarScale(GameEngine.System3) &&
               !GameTextEncoding.SupportsUiScale(GameEngine.System3),
-            "System 3 session supports runtime IPC without speed/skip, movie skip, or UI scale");
+            "System 3 session supports runtime IPC and screenshot without speed/skip, movie skip, or UI scale");
         check(!unknownSession.SupportsRuntimeIpc && !unknownSession.SupportsSpeedAndSkip && !unknownSession.SupportsMovieSkip &&
-              !unknownSession.SupportsFontScale && !unknownSession.SupportsScrollbarScale && !unknownSession.SupportsUiScale,
-            "Unknown engine session disables all live runtime IPC capabilities");
+              !unknownSession.SupportsFontScale && !unknownSession.SupportsScrollbarScale && !unknownSession.SupportsUiScale &&
+              !unknownSession.SupportsScreenshot,
+            "Unknown engine session disables all live runtime IPC capabilities including screenshot");
 
         // Target FPS 144 Hz support across DeveloperConfig, DisplayAudioSettings, and EngineLauncher
         check(DeveloperConfig.TargetFpsOptions.SequenceEqual(new[] { 30, 60, 90, 120, 144 }) &&
@@ -738,6 +742,143 @@ internal static class RuntimeControlChecks
             int? readMask = await client.GetGameLocksAsync("rance41");
             check(setMask == 3 && readMask == 3 && s3ObservedGameId == "rance41",
                 "System 3 RuntimeControlClient sends gameID and reads/writes live lock mask");
+
+            await cts.CancelAsync();
+            try { await worker; } catch { }
+        }
+
+        // 4. Clean Screenshot naming, directory fallback, IPC protocol, and RuntimeSessionManager across all 3 engines
+        var fixedTimestamp = new DateTimeOffset(2026, 12, 15, 18, 30, 45, 123, TimeSpan.Zero);
+        check(RuntimeControlClient.GetScreenshotExtension(GameEngine.System4) == ".png" &&
+              RuntimeControlClient.GetScreenshotExtension(GameEngine.System35) == ".bmp" &&
+              RuntimeControlClient.GetScreenshotExtension(GameEngine.System3) == ".bmp",
+            "Screenshot extension selects .png for System 4 and .bmp for System 3.5 / System 3");
+
+        check(RuntimeControlClient.BuildScreenshotFileName("Rance 10: Kessen / Act?", GameEngine.System4, fixedTimestamp) ==
+              "AliceHub_Rance_10_Kessen_Act_20261215_183045_123.png" &&
+              RuntimeControlClient.BuildScreenshotFileName("鬼畜王ランス", GameEngine.System35, fixedTimestamp) ==
+              "AliceHub_鬼畜王ランス_20261215_183045_123.bmp" &&
+              RuntimeControlClient.BuildScreenshotFileName("CON", GameEngine.System3, fixedTimestamp) ==
+              "AliceHub_Game_20261215_183045_123.bmp",
+            "BuildScreenshotFileName sanitizes titles, preserves Unicode, handles reserved names, and formats timestamps");
+
+        string shotDataRoot = Path.Combine(root, "shot-data");
+        string shotPictures = Path.Combine(root, "shot-pictures");
+        string blockedPictures = Path.Combine(root, "shot-pictures-blocked");
+        Directory.CreateDirectory(shotPictures);
+        File.WriteAllText(blockedPictures, "blocking file");
+
+        string preferredShotPath = RuntimeControlClient.PickScreenshotFilePath(
+            "Rance X", GameEngine.System4, shotDataRoot, fixedTimestamp, preferredPicturesDir: shotPictures);
+        string fallbackEmptyPath = RuntimeControlClient.PickScreenshotFilePath(
+            "Kichikuou", GameEngine.System35, shotDataRoot, fixedTimestamp, preferredPicturesDir: "");
+        string fallbackBlockedPath = RuntimeControlClient.PickScreenshotFilePath(
+            "Rance 1", GameEngine.System3, shotDataRoot, fixedTimestamp, preferredPicturesDir: blockedPictures);
+        check(Path.GetDirectoryName(preferredShotPath) == Path.Combine(shotPictures, "AliceHub") &&
+              Directory.Exists(Path.Combine(shotPictures, "AliceHub")) &&
+              preferredShotPath.EndsWith(".png", StringComparison.Ordinal) &&
+              Path.GetDirectoryName(fallbackEmptyPath) == Path.Combine(shotDataRoot, "screenshots") &&
+              fallbackEmptyPath.EndsWith(".bmp", StringComparison.Ordinal) &&
+              Path.GetDirectoryName(fallbackBlockedPath) == Path.Combine(shotDataRoot, "screenshots") &&
+              fallbackBlockedPath.EndsWith(".bmp", StringComparison.Ordinal),
+            "PickScreenshotFilePath prefers Pictures/AliceHub and falls back to <dataRoot>/screenshots when empty or unwritable");
+
+        string shotIpc = Directory.CreateDirectory(Path.Combine(root, "ipc-screenshot")).FullName;
+        string? observedShotPath = null;
+        double observedShotTtl = 0;
+        int shotMode = 0; // 0=ok, 1=inner error, 2=top-level error
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var worker = RunMailboxWorkerAsync(shotIpc, (op, r, id) =>
+            {
+                if (op == "screenshot")
+                {
+                    observedShotPath = r.TryGetProperty("path", out var p) ? p.GetString() : null;
+                    if (r.TryGetProperty("expires", out var exp) && exp.TryGetDouble(out double expSec))
+                        observedShotTtl = expSec - (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
+                    int mode = Volatile.Read(ref shotMode);
+                    if (mode == 2)
+                        return new { id, error = "Missing path" };
+                    if (mode == 1)
+                        return new { id, json = JsonSerializer.Serialize(new { ok = false, error = "capture_failed" }) };
+                    return new { id, json = JsonSerializer.Serialize(new { ok = true, path = observedShotPath }) };
+                }
+                return new { id, error = "Unsupported" };
+            }, cts.Token);
+
+            using var client = new RuntimeControlClient(shotIpc, TimeSpan.FromSeconds(2));
+            string samplePath = Path.Combine(shotPictures, "AliceHub", "sample.png");
+            ScreenshotResult shotOk = await client.TakeScreenshotAsync(samplePath);
+            check(shotOk.Ok && shotOk.Path == samplePath && string.IsNullOrEmpty(shotOk.Error) &&
+                  observedShotPath == samplePath && observedShotTtl is >= 7.5 and <= 12.5,
+                "RuntimeControlClient.TakeScreenshotAsync sends op=\"screenshot\" with path and parses success payload");
+
+            Volatile.Write(ref shotMode, 1);
+            ScreenshotResult shotFail = await client.TakeScreenshotAsync(samplePath);
+            check(!shotFail.Ok && string.IsNullOrEmpty(shotFail.Path) && shotFail.Error == "capture_failed",
+                "RuntimeControlClient.TakeScreenshotAsync parses inner failure payload");
+
+            Volatile.Write(ref shotMode, 2);
+            ScreenshotResult shotTopErr = await client.TakeScreenshotAsync(samplePath);
+            check(!shotTopErr.Ok && string.IsNullOrEmpty(shotTopErr.Path) && shotTopErr.Error == "Missing path",
+                "RuntimeControlClient.TakeScreenshotAsync propagates top-level mailbox errors");
+
+            ScreenshotResult shotBlank = await client.TakeScreenshotAsync("   ");
+            check(!shotBlank.Ok && shotBlank.Error == "invalid_path",
+                "RuntimeControlClient.TakeScreenshotAsync rejects blank output paths");
+
+            // RuntimeGameSession + RuntimeSessionManager across System 4 (.png), System 3.5 (.bmp), System 3 (.bmp)
+            Volatile.Write(ref shotMode, 0);
+            var manager = new RuntimeSessionManager();
+            ScreenshotResult noSessionRes = await manager.TakeCleanScreenshotAsync();
+            check(!noSessionRes.Ok && noSessionRes.Error == "no_active_session",
+                "RuntimeSessionManager.TakeCleanScreenshotAsync reports no_active_session when idle");
+
+            foreach (var (eng, expectedExt) in new[]
+            {
+                (GameEngine.System4, ".png"),
+                (GameEngine.System35, ".bmp"),
+                (GameEngine.System3, ".bmp"),
+            })
+            {
+                string engDataRoot = Path.Combine(root, $"shot-session-{eng}");
+                string engIpc = Directory.CreateDirectory(Path.Combine(root, $"shot-session-ipc-{eng}")).FullName;
+                string? capturedPath = null;
+                bool parentExistedAtIpc = false;
+                using var engCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var engWorker = RunMailboxWorkerAsync(engIpc, (op, r, id) =>
+                {
+                    if (op == "screenshot")
+                    {
+                        capturedPath = r.GetProperty("path").GetString();
+                        string? dir = capturedPath is not null ? Path.GetDirectoryName(capturedPath) : null;
+                        parentExistedAtIpc = !string.IsNullOrEmpty(dir) && Directory.Exists(dir);
+                        return new { id, json = JsonSerializer.Serialize(new { ok = true, path = capturedPath }) };
+                    }
+                    return new { id, error = "Unsupported" };
+                }, engCts.Token);
+
+                using var session = new RuntimeGameSession(
+                    launchId: $"launch-{eng}",
+                    instanceId: $"inst-{eng}",
+                    game: new GameEntry { Id = eng.ToString(), Title = $"Title {eng}", FolderPath = engDataRoot, Engine = eng },
+                    dataRoot: engDataRoot,
+                    ipcDirectory: engIpc,
+                    modifierConfigPath: Path.Combine(engDataRoot, "mod.json"),
+                    preferences: new RuntimeControlPreferences(),
+                    process: null);
+
+                ScreenshotResult res = await session.TakeCleanScreenshotAsync(preferredPicturesDir: "");
+                check(res.Ok && parentExistedAtIpc &&
+                      res.Path == capturedPath &&
+                      res.Path.StartsWith(Path.Combine(engDataRoot, "screenshots"), StringComparison.Ordinal) &&
+                      Path.GetFileName(res.Path).StartsWith($"AliceHub_Title_{eng}_", StringComparison.Ordinal) &&
+                      res.Path.EndsWith(expectedExt, StringComparison.Ordinal),
+                    $"RuntimeGameSession.TakeCleanScreenshotAsync creates parent dir and writes {expectedExt} for {eng}");
+
+                await engCts.CancelAsync();
+                try { await engWorker; } catch { }
+            }
 
             await cts.CancelAsync();
             try { await worker; } catch { }

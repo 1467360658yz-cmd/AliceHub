@@ -77,3 +77,7 @@
 "遊戲倍速" = "Game Speed";
 
 "遊戲已退出或暫停，請恢復遊戲後重新開啟修改器。" = "The game exited or is paused. Resume it and reopen the modifier.";
+"一鍵純淨截圖" = "Clean Screenshot";
+"正在截圖…" = "Capturing…";
+"純淨截圖已儲存" = "Clean screenshot saved";
+"純淨截圖失敗" = "Clean screenshot failed";

@@ -10714,6 +10714,11 @@ char *modifier_api_quicksave_delete(int slot)
 	return quicksave_delete_json(slot);
 }
 
+char *modifier_api_save_screenshot(const char *path)
+{
+	return screenshot_request_clean_json(path);
+}
+
 bool modifier_api_export_pc_save_file(const char *src_path, const char *dst_path)
 {
 	return (src_path && dst_path) ? savedata_export_pc_file(src_path, dst_path) : false;

@@ -443,6 +443,41 @@ class FloatingModifierOverlay(private val activity: Activity) {
             ).show()
         }
 
+        val screenshotActionLabel = tr("一键纯净截图", "ワンタップクリーンショット", "One-Tap Clean Screenshot")
+        val screenshotAction: () -> Unit = {
+            dismissTrackedDialogs()
+            if (xsAct != null) {
+                val decor = xsAct.window?.decorView
+                if (decor != null) {
+                    decor.postDelayed({
+                        if (!xsAct.isFinishing && !xsAct.isDestroyed) {
+                            xsAct.captureCleanScreenshot()
+                        }
+                    }, 120L)
+                } else {
+                    xsAct.captureCleanScreenshot()
+                }
+            }
+        }
+        val screenshotOverlayKey = currentUiScaleGameKey()
+        val screenshotOverlayEnabled = GameModifierBridge.isScreenshotOverlayEnabled(activity, screenshotOverlayKey)
+        val screenshotOverlayLabel = if (screenshotOverlayEnabled) {
+            tr("纯净截图悬浮窗 · 开", "スクショ浮遊ボタン · ON", "Screenshot Overlay · ON")
+        } else {
+            tr("纯净截图悬浮窗 · 关", "スクショ浮遊ボタン · OFF", "Screenshot Overlay · OFF")
+        }
+        val screenshotOverlayAction: () -> Unit = {
+            val next = !GameModifierBridge.isScreenshotOverlayEnabled(activity, screenshotOverlayKey)
+            GameModifierBridge.setScreenshotOverlayEnabled(activity, screenshotOverlayKey, next)
+            xsAct?.setScreenshotOverlayVisible(next)
+            Toast.makeText(
+                activity,
+                if (next) tr("纯净截图悬浮窗已开启", "スクショ浮遊ボタンを表示しました", "Screenshot Overlay ON")
+                else tr("纯净截图悬浮窗已关闭", "スクショ浮遊ボタンを非表示にしました", "Screenshot Overlay OFF"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
         val legacySys3CatalogSpec = if (isLegacySystem3) {
             xsAct?.currentGenericModifierGameId()
                 ?.let { GenericModifierRegistry.find(it) }
@@ -468,6 +503,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
             if (showTransparentToggle || aiCfg.overlayLocked) {
                 sys3Entries.add(lockItemLabel to lockItemAction)
             }
+            sys3Entries.add(screenshotActionLabel to screenshotAction)
+            sys3Entries.add(screenshotOverlayLabel to screenshotOverlayAction)
             sys3Entries.addAll(
                 listOf(
                     tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
@@ -928,6 +965,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
         if (showTransparentToggle || aiCfg.overlayLocked) {
             menuEntries.add(lockItemLabel to lockItemAction)
         }
+        menuEntries.add(screenshotActionLabel to screenshotAction)
+        menuEntries.add(screenshotOverlayLabel to screenshotOverlayAction)
         if (!isLegacySystem3) {
             menuEntries.add(
                 ctrlItemLabel to {

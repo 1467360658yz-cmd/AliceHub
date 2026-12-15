@@ -29,6 +29,9 @@ object GameModifierBridge {
     private const val KEY_CTRL_DEFAULT_ON_V1 = "ctrl_default_on_v1"
     private const val KEY_CTRL_DEFAULT_OFF_V2 = "ctrl_default_off_v2"
     private const val KEY_CTRL_OVERLAY_VISIBLE = "ctrl_overlay_visible"
+    private const val KEY_SCREENSHOT_OVERLAY_ENABLED = "screenshot_overlay_enabled"
+    private const val KEY_SCREENSHOT_OVERLAY_X = "screenshot_overlay_x"
+    private const val KEY_SCREENSHOT_OVERLAY_Y = "screenshot_overlay_y"
     private const val KEY_DISABLE_STREAMER_MODE = "disable_streamer_mode"
     private const val KEY_LOCK_MASK = "lock_mask"
     private const val KEY_DOHNA_LOCK_MASK = "dohna_lock_mask"
@@ -68,6 +71,7 @@ object GameModifierBridge {
     const val AUDIO_MIXER_CH_MIN = 0
     const val AUDIO_MIXER_CH_MAX = 200
     const val AUDIO_MIXER_DEFAULT_PCT = 100
+    const val SCREENSHOT_OVERLAY_POS_UNSET = -1f
 
     data class AudioMixerConfig @JvmOverloads constructor(
         val masterPct: Int = AUDIO_MIXER_DEFAULT_PCT,
@@ -1915,6 +1919,14 @@ object GameModifierBridge {
                             json.put(KEY_CTRL_OVERLAY_VISIBLE, false)
                         }
                     }
+                    val screenshotEnabled = json.optBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
+                    val (screenshotX, screenshotY) = sanitizeScreenshotOverlayPos(
+                        json.optDouble(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble()),
+                        json.optDouble(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
+                    )
+                    json.put(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
+                    json.put(KEY_SCREENSHOT_OVERLAY_X, screenshotX.toDouble())
+                    json.put(KEY_SCREENSHOT_OVERLAY_Y, screenshotY.toDouble())
                     if (needsSave) {
                         writeConfigJson(context, json)
                     }
@@ -1928,6 +1940,11 @@ object GameModifierBridge {
             val floatingEnabled = if (!migratedV1) true else prefs.getBoolean(KEY_FLOATING_ENABLED, true)
             val ctrlEnabled = if (!ctrlDefaultOffV2) false else prefs.getBoolean(KEY_CTRL_OVERLAY_ENABLED, false)
             val ctrlVisible = if (!ctrlDefaultOffV2) false else (ctrlEnabled && prefs.getBoolean(KEY_CTRL_OVERLAY_VISIBLE, false))
+            val screenshotEnabled = prefs.getBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
+            val (screenshotX, screenshotY) = sanitizeScreenshotOverlayPos(
+                prefs.getFloat(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET).toDouble(),
+                prefs.getFloat(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET).toDouble()
+            )
             val disableStreamer = if (prefs.contains(KEY_DISABLE_STREAMER_MODE)) {
                 prefs.getBoolean(KEY_DISABLE_STREAMER_MODE, false)
             } else {
@@ -1972,6 +1989,9 @@ object GameModifierBridge {
                 put(KEY_CTRL_DEFAULT_ON_V1, true)
                 put(KEY_CTRL_DEFAULT_OFF_V2, true)
                 put(KEY_CTRL_OVERLAY_VISIBLE, ctrlVisible)
+                put(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
+                put(KEY_SCREENSHOT_OVERLAY_X, screenshotX.toDouble())
+                put(KEY_SCREENSHOT_OVERLAY_Y, screenshotY.toDouble())
                 put(KEY_DISABLE_STREAMER_MODE, disableStreamer)
                 put(KEY_LOCK_MASK, mask)
                 put(KEY_DOHNA_LOCK_MASK, dohnaMask)
@@ -2004,6 +2024,11 @@ object GameModifierBridge {
             val floatingEnabled = json.optBoolean(KEY_FLOATING_ENABLED, true)
             val ctrlEnabled = json.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false)
             val ctrlVisible = ctrlEnabled && json.optBoolean(KEY_CTRL_OVERLAY_VISIBLE, false)
+            val screenshotEnabled = json.optBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
+            val (screenshotX, screenshotY) = sanitizeScreenshotOverlayPos(
+                json.optDouble(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble()),
+                json.optDouble(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
+            )
             val disableStreamer = if (json.has(KEY_DISABLE_STREAMER_MODE)) {
                 json.optBoolean(KEY_DISABLE_STREAMER_MODE, false)
             } else {
@@ -2047,6 +2072,9 @@ object GameModifierBridge {
             json.put(KEY_CTRL_DEFAULT_ON_V1, true)
             json.put(KEY_CTRL_DEFAULT_OFF_V2, true)
             json.put(KEY_CTRL_OVERLAY_VISIBLE, ctrlVisible)
+            json.put(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
+            json.put(KEY_SCREENSHOT_OVERLAY_X, screenshotX.toDouble())
+            json.put(KEY_SCREENSHOT_OVERLAY_Y, screenshotY.toDouble())
             json.put(KEY_DISABLE_STREAMER_MODE, disableStreamer)
             json.put(KEY_LOCK_MASK, mask)
             json.put(KEY_DOHNA_LOCK_MASK, dohnaMask)
@@ -2091,6 +2119,9 @@ object GameModifierBridge {
                 .putBoolean(KEY_CTRL_DEFAULT_ON_V1, true)
                 .putBoolean(KEY_CTRL_DEFAULT_OFF_V2, true)
                 .putBoolean(KEY_CTRL_OVERLAY_VISIBLE, ctrlVisible)
+                .putBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
+                .putFloat(KEY_SCREENSHOT_OVERLAY_X, screenshotX)
+                .putFloat(KEY_SCREENSHOT_OVERLAY_Y, screenshotY)
                 .putBoolean(KEY_DISABLE_STREAMER_MODE, disableStreamer)
                 .putInt(KEY_LOCK_MASK, mask)
                 .putInt(KEY_DOHNA_LOCK_MASK, dohnaMask)
@@ -2675,6 +2706,82 @@ object GameModifierBridge {
             val json = readConfigJson(context)
             val enabled = json.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false)
             json.put(KEY_CTRL_OVERLAY_VISIBLE, enabled && visible)
+            writeConfigJson(context, json)
+        }
+    }
+
+    private fun sanitizeScreenshotOverlayPos(rawX: Double, rawY: Double): Pair<Float, Float> {
+        if (!rawX.isFinite() || !rawY.isFinite() || rawX < 0.0 || rawY < 0.0) {
+            return SCREENSHOT_OVERLAY_POS_UNSET to SCREENSHOT_OVERLAY_POS_UNSET
+        }
+        return rawX.toFloat().coerceIn(0f, 1f) to rawY.toFloat().coerceIn(0f, 1f)
+    }
+
+    fun hasCustomScreenshotOverlayPosition(pos: Pair<Float, Float>): Boolean =
+        pos.first.isFinite() && pos.second.isFinite() && pos.first in 0f..1f && pos.second in 0f..1f
+
+    @JvmOverloads
+    fun isScreenshotOverlayEnabled(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") dir: String? = null
+    ): Boolean {
+        return readConfigJson(context).optBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
+    }
+
+    fun setScreenshotOverlayEnabled(context: Context, enabled: Boolean) {
+        setScreenshotOverlayEnabled(context, null, enabled)
+    }
+
+    fun setScreenshotOverlayEnabled(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") dir: String?,
+        enabled: Boolean
+    ) {
+        synchronized(configLock) {
+            val json = readConfigJson(context)
+            json.put(KEY_SCREENSHOT_OVERLAY_ENABLED, enabled)
+            writeConfigJson(context, json)
+        }
+    }
+
+    @JvmOverloads
+    fun getScreenshotOverlayPosition(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") dir: String? = null
+    ): Pair<Float, Float> {
+        val json = readConfigJson(context)
+        return sanitizeScreenshotOverlayPos(
+            json.optDouble(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble()),
+            json.optDouble(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
+        )
+    }
+
+    fun setScreenshotOverlayPosition(context: Context, nx: Float, ny: Float) {
+        setScreenshotOverlayPosition(context, null, nx, ny)
+    }
+
+    fun setScreenshotOverlayPosition(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") dir: String?,
+        nx: Float,
+        ny: Float
+    ) {
+        if (!nx.isFinite() || !ny.isFinite()) return
+        val cx = nx.coerceIn(0f, 1f)
+        val cy = ny.coerceIn(0f, 1f)
+        synchronized(configLock) {
+            val json = readConfigJson(context)
+            json.put(KEY_SCREENSHOT_OVERLAY_X, cx.toDouble())
+            json.put(KEY_SCREENSHOT_OVERLAY_Y, cy.toDouble())
+            writeConfigJson(context, json)
+        }
+    }
+
+    fun resetScreenshotOverlayPosition(context: Context) {
+        synchronized(configLock) {
+            val json = readConfigJson(context)
+            json.put(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
+            json.put(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
             writeConfigJson(context, json)
         }
     }

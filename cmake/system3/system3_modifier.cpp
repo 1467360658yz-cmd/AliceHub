@@ -1,16 +1,20 @@
 #include "system3_modifier.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <SDL.h>
 
+#include "ags.h"
 #include "nact.h"
 
 #ifdef __ANDROID__
@@ -63,7 +67,10 @@ constexpr int kR42EnemyBases[4] = {100, 136, 172, 208};
 constexpr int kR42BattlePage = 7; // 0-based scenario page (p7)
 
 std::mutex g_mod_mutex;
+std::condition_variable g_screenshot_cv;
 Sys3ModGame g_active_game = SYS3_MOD_NONE;
+NACT *g_active_nact = nullptr;
+std::thread::id g_owner_thread{};
 bool g_session_active = false;
 int g_game_locks[SYS3_MOD_COUNT] = {};
 bool g_pre_init_locks_set[SYS3_MOD_COUNT] = {};
@@ -71,6 +78,11 @@ bool g_preserve_locks_on_restart = false;
 int g_last_applied_locks = -1;
 std::vector<std::string> g_pending_actions;
 bool g_pending_restart = false;
+bool g_screenshot_pending = false;
+bool g_screenshot_busy = false;
+bool g_screenshot_done = false;
+bool g_screenshot_ok = false;
+std::string g_screenshot_path;
 std::string g_live_state_json = "{}";
 bool g_published = false;
 Uint32 g_last_publish_tick = 0;
@@ -81,7 +93,7 @@ void update_active_work_flag_locked()
 {
 	const int cur_locks = (g_active_game != SYS3_MOD_NONE) ? g_game_locks[g_active_game] : 0;
 	const bool locks_dirty = (g_active_game != SYS3_MOD_NONE) && (cur_locks != g_last_applied_locks);
-	const bool work = g_pending_restart || !g_pending_actions.empty() || cur_locks != 0 || locks_dirty || !g_published;
+	const bool work = g_pending_restart || g_screenshot_pending || !g_pending_actions.empty() || cur_locks != 0 || locks_dirty || !g_published;
 	g_has_active_work.store(work, std::memory_order_release);
 }
 
@@ -477,7 +489,15 @@ void system3_modifier_reset(NACT *nact)
 		if (!nact) {
 			const Sys3ModGame prev_game = g_active_game;
 			g_active_game = SYS3_MOD_NONE;
+			g_active_nact = nullptr;
+			g_owner_thread = std::thread::id{};
 			g_session_active = false;
+			if (g_screenshot_pending || (g_screenshot_busy && !g_screenshot_done)) {
+				g_screenshot_pending = false;
+				g_screenshot_ok = false;
+				g_screenshot_done = true;
+				g_screenshot_cv.notify_all();
+			}
 			if (!g_preserve_locks_on_restart) {
 				for (int i = 0; i < SYS3_MOD_COUNT; ++i) {
 					g_game_locks[i] = 0;
@@ -514,6 +534,8 @@ void system3_modifier_reset(NACT *nact)
 			g_pre_init_locks_set[i] = false;
 		}
 		g_active_game = next_game;
+		g_active_nact = nact;
+		g_owner_thread = std::this_thread::get_id();
 		g_session_active = true;
 
 		if (next_game != SYS3_MOD_NONE) {
@@ -558,8 +580,16 @@ void system3_modifier_tick(NACT *nact)
 	Uint32 prev_tick = 0;
 
 	bool restart_now = false;
+	bool capture_now = false;
+	std::string capture_path;
 	{
 		std::lock_guard<std::mutex> lock(g_mod_mutex);
+		if (g_screenshot_pending) {
+			g_screenshot_pending = false;
+			capture_now = true;
+			capture_path = g_screenshot_path;
+			update_active_work_flag_locked();
+		}
 		if (g_pending_restart) {
 			g_pending_restart = false;
 			g_preserve_locks_on_restart = true;
@@ -577,6 +607,15 @@ void system3_modifier_tick(NACT *nact)
 			prev_tick = g_last_publish_tick;
 			update_active_work_flag_locked();
 		}
+	}
+	if (capture_now) {
+		bool ok = (nact->ags != nullptr) && nact->ags->save_screenshot(capture_path.c_str());
+		{
+			std::lock_guard<std::mutex> lock(g_mod_mutex);
+			g_screenshot_ok = ok;
+			g_screenshot_done = true;
+		}
+		g_screenshot_cv.notify_all();
 	}
 	if (restart_now) {
 		nact->quit(NACT_RESTART);
@@ -671,6 +710,44 @@ void system3_modifier_request_restart()
 	g_pending_restart = true;
 	g_pending_actions.clear();
 	update_active_work_flag_locked();
+}
+
+bool system3_modifier_save_screenshot(const char *path)
+{
+	if (!path || !path[0])
+		return false;
+	std::unique_lock<std::mutex> lock(g_mod_mutex);
+	if (!g_session_active || !g_active_nact)
+		return false;
+	if (g_owner_thread != std::thread::id{} && std::this_thread::get_id() == g_owner_thread) {
+		NACT *nact = g_active_nact;
+		lock.unlock();
+		return (nact->ags != nullptr) && nact->ags->save_screenshot(path);
+	}
+	if (g_screenshot_busy)
+		return false;
+	g_screenshot_busy = true;
+	g_screenshot_done = false;
+	g_screenshot_ok = false;
+	g_screenshot_path.assign(path);
+	g_screenshot_pending = true;
+	update_active_work_flag_locked();
+
+	const bool finished = g_screenshot_cv.wait_for(
+		lock, std::chrono::seconds(5), [] { return g_screenshot_done; });
+	if (!finished) {
+		if (g_screenshot_pending) {
+			g_screenshot_pending = false;
+			g_screenshot_busy = false;
+			update_active_work_flag_locked();
+			return false;
+		}
+		g_screenshot_cv.wait_for(
+			lock, std::chrono::seconds(5), [] { return g_screenshot_done; });
+	}
+	const bool ok = g_screenshot_done && g_screenshot_ok;
+	g_screenshot_busy = false;
+	return ok;
 }
 
 #ifdef __ANDROID__

@@ -1,7 +1,10 @@
 package io.github.kichikuou.xsystem4
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -15,6 +18,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -22,6 +26,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.text.InputType
 import android.util.Log
 import android.util.SparseArray
@@ -33,12 +38,14 @@ import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.NumberPicker
 import android.widget.ScrollView
@@ -48,7 +55,11 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.libsdl.app.SDLActivity
 import org.libsdl.app.SDLSurface
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // Intent for this activity must have the following extras:
 // - EXTRA_GAME_ROOT (string): A path to the game installation.
@@ -161,6 +172,34 @@ class XSystem4Activity : SDLActivity() {
             Thread(r, "XSystem4Screenshot").apply { isDaemon = true }
         }
 
+        private val INVALID_FILENAME_CHARS = Regex("[/\\\\:*?\"<>|\\x00-\\x1F]+")
+        private val WHITESPACE_RUN = Regex("\\s+")
+
+        @JvmStatic
+        @JvmName("sanitizeScreenshotGameName")
+        internal fun sanitizeScreenshotGameName(raw: String?): String {
+            if (raw.isNullOrBlank()) return "Game"
+            val cleaned = raw
+                .trim()
+                .replace(INVALID_FILENAME_CHARS, "_")
+                .replace(WHITESPACE_RUN, "_")
+                .replace(Regex("_+"), "_")
+                .trim('_', '.')
+            if (cleaned.isEmpty()) return "Game"
+            return if (cleaned.length > 48) cleaned.substring(0, 48).trimEnd('_', '.') else cleaned
+        }
+
+        @JvmStatic
+        @JvmName("buildCleanScreenshotFileName")
+        internal fun buildCleanScreenshotFileName(
+            gameName: String?,
+            timestampMs: Long = System.currentTimeMillis()
+        ): String {
+            val safeName = sanitizeScreenshotGameName(gameName)
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(timestampMs))
+            return "AliceHub_${safeName}_${stamp}.png"
+        }
+
         @JvmStatic
         @JvmName("releaseActiveInputsInternal")
         internal fun releaseActiveInputsInternal(
@@ -229,6 +268,13 @@ class XSystem4Activity : SDLActivity() {
     private var isActivityResumed = false
     private var ctrlOverlayContainer: FrameLayout? = null
     private var ctrlPill: TextView? = null
+    private var screenshotOverlayContainer: FrameLayout? = null
+    private var screenshotOverlayBtn: ImageView? = null
+    private var screenshotOverlayDragging: Boolean = false
+    private var screenshotOverlayLastLayoutW: Int = 0
+    private var screenshotOverlayLastLayoutH: Int = 0
+    @Volatile
+    private var screenshotInFlight: Boolean = false
     @Volatile
     private var ctrlSkipLatched: Boolean = false
     @Volatile
@@ -594,6 +640,7 @@ class XSystem4Activity : SDLActivity() {
             } catch (_: Throwable) {
             }
             ensureAiTranslatorAttached()
+            ensureScreenshotOverlayAttached()
             if (modifierOverlay == null) {
                 modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
             }
@@ -891,58 +938,245 @@ class XSystem4Activity : SDLActivity() {
         return null
     }
 
-    private fun captureGameScreenshot() {
-        val surfaceView = findGameSurfaceView()
-        val targetW = (surfaceView?.width?.takeIf { it > 0 } ?: window.decorView.width).coerceAtLeast(1)
-        val targetH = (surfaceView?.height?.takeIf { it > 0 } ?: window.decorView.height).coerceAtLeast(1)
-        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        val handler = Handler(Looper.getMainLooper())
+    private data class SavedScreenshotResult(
+        val displayName: String,
+        val savedToGallery: Boolean
+    )
+
+    private fun saveCleanScreenshotBitmap(
+        appCtx: Context,
+        bmp: Bitmap,
+        fileName: String
+    ): SavedScreenshotResult? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val resolver = appCtx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AliceHub")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    val compressed = try {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            val ok = bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            out.flush()
+                            ok
+                        } ?: false
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (compressed) {
+                        try {
+                            val publish = ContentValues().apply {
+                                put(MediaStore.Images.Media.IS_PENDING, 0)
+                            }
+                            resolver.update(uri, publish, null, null)
+                        } catch (_: Throwable) {
+                        }
+                        return SavedScreenshotResult(displayName = fileName, savedToGallery = true)
+                    } else {
+                        try {
+                            resolver.delete(uri, null, null)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        // API < 29 or fallback if MediaStore insert/write failed: try public Pictures/AliceHub first.
+        try {
+            @Suppress("DEPRECATION")
+            val publicPictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            if (publicPictures != null) {
+                val publicDir = java.io.File(publicPictures, "AliceHub")
+                if (publicDir.isDirectory || publicDir.mkdirs()) {
+                    val outFile = java.io.File(publicDir, fileName)
+                    val ok = java.io.FileOutputStream(outFile).use { fos ->
+                        val c = bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                        fos.flush()
+                        c
+                    }
+                    if (ok) {
+                        try {
+                            MediaScannerConnection.scanFile(
+                                appCtx,
+                                arrayOf(outFile.absolutePath),
+                                arrayOf("image/png"),
+                                null
+                            )
+                        } catch (_: Throwable) {
+                        }
+                        return SavedScreenshotResult(displayName = outFile.name, savedToGallery = true)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // Final fallback: app-private pictures/screenshots directory.
+        try {
+            val fallbackDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                ?: java.io.File(appCtx.filesDir, "screenshots")
+            if (fallbackDir.isDirectory || fallbackDir.mkdirs()) {
+                val outFile = java.io.File(fallbackDir, fileName)
+                val ok = java.io.FileOutputStream(outFile).use { fos ->
+                    val c = bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    fos.flush()
+                    c
+                }
+                if (ok) {
+                    return SavedScreenshotResult(displayName = outFile.name, savedToGallery = false)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        return null
+    }
+
+    private fun playScreenshotShutterFlash() {
+        if (isFinishing || isDestroyed) return
+        val decor = window?.decorView as? ViewGroup ?: return
+        val flashView = View(this).apply {
+            setBackgroundColor(Color.WHITE)
+            alpha = 0.42f
+            isClickable = false
+            isFocusable = false
+            isFocusableInTouchMode = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        decor.addView(
+            flashView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        flashView.animate()
+            .alpha(0f)
+            .setDuration(180L)
+            .setListener(object : AnimatorListenerAdapter() {
+                private var removed = false
+                private fun cleanup() {
+                    if (removed) return
+                    removed = true
+                    try {
+                        (flashView.parent as? ViewGroup)?.removeView(flashView)
+                    } catch (_: Throwable) {
+                    }
+                }
+                override fun onAnimationEnd(animation: Animator) = cleanup()
+                override fun onAnimationCancel(animation: Animator) = cleanup()
+            })
+            .start()
+    }
+
+    private fun showScreenshotErrorToast(appCtx: Context) {
+        Toast.makeText(
+            appCtx,
+            GamepadBridge.tr(
+                appCtx,
+                "纯净截图失败，请重试",
+                "スクリーンショットの保存に失敗しました",
+                "Clean screenshot failed"
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun captureCleanScreenshot() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { captureCleanScreenshot() }
+            return
+        }
+        if (isFinishing || isDestroyed) return
+        if (screenshotInFlight) return
+        screenshotInFlight = true
+
         val appCtx = applicationContext
-        val picturesDir = getExternalFilesDir(Environment.DIRECTORY_PICTURES)
-            ?: java.io.File(filesDir, "screenshots")
+        val surfaceView = findGameSurfaceView() ?: mSurface
+        if (surfaceView == null ||
+            !surfaceView.holder.surface.isValid ||
+            surfaceView.width <= 0 ||
+            surfaceView.height <= 0
+        ) {
+            screenshotInFlight = false
+            showScreenshotErrorToast(appCtx)
+            return
+        }
+
+        val bmp = try {
+            Bitmap.createBitmap(surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+            screenshotInFlight = false
+            showScreenshotErrorToast(appCtx)
+            return
+        }
+
+        val handler = Handler(Looper.getMainLooper())
+        val gameName = effectiveGameRootFile()?.name
+            ?: effectiveSaveDirFile()?.name
+            ?: launchedInstanceKey
+        val fileName = buildCleanScreenshotFileName(gameName)
+
         val onCopied = PixelCopy.OnPixelCopyFinishedListener { copyResult ->
             if (copyResult == PixelCopy.SUCCESS) {
+                playScreenshotShutterFlash()
                 try {
                     screenshotExecutor.execute {
                         try {
-                            picturesDir.mkdirs()
-                            val name = "screenshot_${System.currentTimeMillis()}.png"
-                            val outFile = java.io.File(picturesDir, name)
-                            java.io.FileOutputStream(outFile).use { fos ->
-                                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
-                            }
+                            val result = saveCleanScreenshotBitmap(appCtx, bmp, fileName)
                             handler.post {
-                                Toast.makeText(
-                                    appCtx,
-                                    GamepadBridge.tr(
-                                        appCtx,
-                                        "截图已保存: ${outFile.name}",
-                                        "スクショ保存: ${outFile.name}",
-                                        "Saved: ${outFile.name}"
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                if (result != null) {
+                                    val msg = if (result.savedToGallery) {
+                                        GamepadBridge.tr(
+                                            appCtx,
+                                            "纯净截图已保存至相册：${result.displayName}",
+                                            "クリーンショットをアルバムに保存：${result.displayName}",
+                                            "Clean screenshot saved to Gallery: ${result.displayName}"
+                                        )
+                                    } else {
+                                        GamepadBridge.tr(
+                                            appCtx,
+                                            "纯净截图已保存：${result.displayName}",
+                                            "クリーンショットを保存：${result.displayName}",
+                                            "Clean screenshot saved: ${result.displayName}"
+                                        )
+                                    }
+                                    Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    showScreenshotErrorToast(appCtx)
+                                }
                             }
                         } catch (_: Throwable) {
+                            handler.post { showScreenshotErrorToast(appCtx) }
                         } finally {
                             bmp.recycle()
+                            screenshotInFlight = false
                         }
                     }
                 } catch (_: Throwable) {
                     bmp.recycle()
+                    screenshotInFlight = false
+                    showScreenshotErrorToast(appCtx)
                 }
             } else {
                 bmp.recycle()
+                screenshotInFlight = false
+                showScreenshotErrorToast(appCtx)
             }
         }
         try {
-            if (surfaceView != null && surfaceView.holder.surface.isValid) {
-                PixelCopy.request(surfaceView, bmp, onCopied, handler)
-            } else {
-                PixelCopy.request(window, bmp, onCopied, handler)
-            }
+            PixelCopy.request(surfaceView, bmp, onCopied, handler)
         } catch (_: Throwable) {
             bmp.recycle()
+            screenshotInFlight = false
+            showScreenshotErrorToast(appCtx)
         }
     }
 
@@ -1006,11 +1240,227 @@ class XSystem4Activity : SDLActivity() {
         if (ctrlOverlayContainer == null) {
             attachCtrlOverlay()
         }
+        ensureScreenshotOverlayAttached()
         if (modifierOverlay == null) {
             modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
         }
         ensureDeveloperHudAttached()
         ensureAiTranslatorAttached()
+    }
+
+    private fun ensureScreenshotOverlayAttached() {
+        if (isFinishing || isDestroyed) return
+        if (screenshotOverlayContainer == null) {
+            attachScreenshotOverlay()
+        } else {
+            syncScreenshotOverlayVisibility()
+        }
+    }
+
+    private fun applyScreenshotOverlayPosition() {
+        val container = screenshotOverlayContainer ?: return
+        val btn = screenshotOverlayBtn ?: return
+        if (screenshotOverlayDragging) return
+        val btnSizePx = dp(44)
+        val parentW = container.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val parentH = container.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val btnW = btn.width.takeIf { it > 0 } ?: btnSizePx
+        val btnH = btn.height.takeIf { it > 0 } ?: btnSizePx
+        val maxLeft = (parentW - btnW).coerceAtLeast(0)
+        val maxTop = (parentH - btnH).coerceAtLeast(0)
+        val pos = GameModifierBridge.getScreenshotOverlayPosition(this, currentUiScaleGameKey())
+        val targetLeft: Int
+        val targetTop: Int
+        if (GameModifierBridge.hasCustomScreenshotOverlayPosition(pos)) {
+            targetLeft = (pos.first * maxLeft).roundToInt().coerceIn(0, maxLeft)
+            targetTop = (pos.second * maxTop).roundToInt().coerceIn(0, maxTop)
+        } else {
+            // Default upper-right anchor, safely clear of top-left modifier ball and Ctrl pill.
+            targetLeft = (parentW - btnW - dp(16)).coerceIn(0, maxLeft)
+            targetTop = dp(16).coerceIn(0, maxTop)
+        }
+        val lp = btn.layoutParams as FrameLayout.LayoutParams
+        if (lp.leftMargin != targetLeft || lp.topMargin != targetTop) {
+            lp.leftMargin = targetLeft
+            lp.topMargin = targetTop
+            btn.layoutParams = lp
+        }
+    }
+
+    private fun attachScreenshotOverlay() {
+        val container = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            isClickable = false
+            isFocusable = false
+        }
+        val btnSizePx = dp(44)
+        val iconPadPx = dp(11)
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val enabled = GameModifierBridge.isScreenshotOverlayEnabled(this, currentUiScaleGameKey())
+
+        val btn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_camera)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(iconPadPx, iconPadPx, iconPadPx, iconPadPx)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x8C000000.toInt())
+                setStroke(dp(1).coerceAtLeast(1), 0x66FFFFFF)
+            }
+            alpha = 0.85f
+            contentDescription = GamepadBridge.tr(
+                this@XSystem4Activity,
+                "一键纯净截图",
+                "ワンタップクリーンショット",
+                "One-Tap Clean Screenshot"
+            )
+            visibility = if (enabled) View.VISIBLE else View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                btnSizePx,
+                btnSizePx,
+                Gravity.TOP or Gravity.START
+            )
+        }
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var startLeft = 0
+        var startTop = 0
+
+        btn.setOnTouchListener { v, event ->
+            val params = v.layoutParams as FrameLayout.LayoutParams
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startLeft = params.leftMargin
+                    startTop = params.topMargin
+                    screenshotOverlayDragging = false
+                    v.animate().cancel()
+                    v.animate().scaleX(0.90f).scaleY(0.90f).alpha(1.0f).setDuration(80L).start()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!screenshotOverlayDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        screenshotOverlayDragging = true
+                    }
+                    if (screenshotOverlayDragging) {
+                        val parentW = container.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                        val parentH = container.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+                        val btnW = v.width.takeIf { it > 0 } ?: btnSizePx
+                        val btnH = v.height.takeIf { it > 0 } ?: btnSizePx
+                        val targetLeft = (startLeft + dx.roundToInt()).coerceIn(0, (parentW - btnW).coerceAtLeast(0))
+                        val targetTop = (startTop + dy.roundToInt()).coerceIn(0, (parentH - btnH).coerceAtLeast(0))
+                        v.translationX = (targetLeft - startLeft).toFloat()
+                        v.translationY = (targetTop - startTop).toFloat()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val wasDragging = screenshotOverlayDragging
+                    screenshotOverlayDragging = false
+                    v.animate().cancel()
+                    if (!wasDragging) {
+                        v.animate()
+                            .scaleX(1.06f)
+                            .scaleY(1.06f)
+                            .alpha(0.85f)
+                            .setDuration(70L)
+                            .withEndAction {
+                                v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(90L).start()
+                            }
+                            .start()
+                        captureCleanScreenshot()
+                    } else {
+                        v.animate().scaleX(1.0f).scaleY(1.0f).alpha(0.85f).setDuration(100L).start()
+                        val parentW = container.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                        val parentH = container.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+                        val btnW = v.width.takeIf { it > 0 } ?: btnSizePx
+                        val btnH = v.height.takeIf { it > 0 } ?: btnSizePx
+                        val maxLeft = (parentW - btnW).coerceAtLeast(0)
+                        val maxTop = (parentH - btnH).coerceAtLeast(0)
+                        val finalLeft = (startLeft + v.translationX.roundToInt()).coerceIn(0, maxLeft)
+                        val finalTop = (startTop + v.translationY.roundToInt()).coerceIn(0, maxTop)
+                        params.leftMargin = finalLeft
+                        params.topMargin = finalTop
+                        v.translationX = 0f
+                        v.translationY = 0f
+                        v.layoutParams = params
+                        val nx = if (maxLeft > 0) (finalLeft.toFloat() / maxLeft.toFloat()).coerceIn(0f, 1f) else 0f
+                        val ny = if (maxTop > 0) (finalTop.toFloat() / maxTop.toFloat()).coerceIn(0f, 1f) else 0f
+                        GameModifierBridge.setScreenshotOverlayPosition(
+                            this@XSystem4Activity,
+                            currentUiScaleGameKey(),
+                            nx,
+                            ny
+                        )
+                        lastSyncedConfigSeq = GameModifierBridge.getConfigSeq(this@XSystem4Activity)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    screenshotOverlayDragging = false
+                    v.animate().cancel()
+                    v.animate().scaleX(1.0f).scaleY(1.0f).alpha(0.85f).setDuration(100L).start()
+                    v.translationX = 0f
+                    v.translationY = 0f
+                    true
+                }
+                else -> false
+            }
+        }
+
+        container.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0 && (w != screenshotOverlayLastLayoutW || h != screenshotOverlayLastLayoutH)) {
+                screenshotOverlayLastLayoutW = w
+                screenshotOverlayLastLayoutH = h
+                container.post { applyScreenshotOverlayPosition() }
+            }
+        }
+
+        screenshotOverlayContainer = container
+        screenshotOverlayBtn = btn
+        screenshotOverlayLastLayoutW = 0
+        screenshotOverlayLastLayoutH = 0
+        applyScreenshotOverlayPosition()
+        container.addView(btn)
+        addContentView(
+            container,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    fun setScreenshotOverlayVisible(enabled: Boolean) {
+        if (isFinishing || isDestroyed) return
+        if (enabled && screenshotOverlayContainer == null) {
+            ensureScreenshotOverlayAttached()
+        }
+        screenshotOverlayBtn?.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (enabled) {
+            applyScreenshotOverlayPosition()
+        }
+        lastSyncedConfigSeq = GameModifierBridge.getConfigSeq(this)
+    }
+
+    private fun syncScreenshotOverlayVisibility() {
+        val enabled = GameModifierBridge.isScreenshotOverlayEnabled(this, currentUiScaleGameKey())
+        if (enabled && screenshotOverlayContainer == null) {
+            ensureScreenshotOverlayAttached()
+        }
+        screenshotOverlayBtn?.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (enabled) {
+            applyScreenshotOverlayPosition()
+        }
     }
 
     private fun attachCtrlOverlay() {
@@ -1176,6 +1626,7 @@ class XSystem4Activity : SDLActivity() {
             setCtrlSkipLatched(false)
         }
         ctrlPill?.visibility = if (ctrlVisible) View.VISIBLE else View.GONE
+        syncScreenshotOverlayVisibility()
         modifierOverlay?.syncVisibility()
     }
 
@@ -1214,6 +1665,7 @@ class XSystem4Activity : SDLActivity() {
                 if (curSeq != lastSyncedConfigSeq) {
                     syncAllLocksToNative()
                     modifierOverlay?.syncVisibility()
+                    syncScreenshotOverlayVisibility()
                     lastSyncedConfigSeq = curSeq
                 }
             } catch (_: Throwable) {
@@ -1300,6 +1752,7 @@ class XSystem4Activity : SDLActivity() {
                 if (curSeq != lastSyncedConfigSeq) {
                     syncAllLocksToNative()
                     modifierOverlay?.syncVisibility()
+                    syncScreenshotOverlayVisibility()
                     lastSyncedConfigSeq = curSeq
                 }
             } catch (_: Throwable) {
@@ -2118,6 +2571,8 @@ class XSystem4Activity : SDLActivity() {
         virtualCursorView = null
         ctrlPill = null
         ctrlOverlayContainer = null
+        screenshotOverlayBtn = null
+        screenshotOverlayContainer = null
         modifierOverlay?.detach()
         try {
             // Let SDL stop and join its native thread before terminating the game process.
@@ -2180,7 +2635,7 @@ class XSystem4Activity : SDLActivity() {
                             ensureOverlaysAttached()
                             modifierOverlay?.openMainMenu()
                         }
-                        GamepadBridge.EMU_SCREENSHOT -> captureGameScreenshot()
+                        GamepadBridge.EMU_SCREENSHOT -> captureCleanScreenshot()
                         GamepadBridge.EMU_OPEN_EDITOR -> enterLayoutEditorMode()
                     }
                     GAMEPAD_UI_CONTROLLER_COUNT -> {
