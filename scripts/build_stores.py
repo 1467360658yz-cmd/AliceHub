@@ -68,6 +68,40 @@ def find_aapt2() -> str | None:
     return None
 
 
+def version_tag(version_name: str) -> str:
+    """Release tag of an APK versionName. Old builds published "main-<sha>", new ones plain "<sha>"."""
+    return re.sub(r"^main-", "", version_name.strip(), flags=re.I).lower()
+
+
+def check_version_code_monotonic(apk_info: dict[str, Any], tag: str, live_index_url: str) -> None:
+    """F-Droid clients only offer an APK whose versionCode is higher than the installed one, so a new
+    release must never publish a lower versionCode than the live repo (re-syncing the same tag is fine,
+    and "main-<sha>" / "<sha>" count as the same tag)."""
+    try:
+        req = urllib.request.Request(live_index_url, headers={"User-Agent": "AliceHub-CI/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            live = json.load(r)
+        pkgs = live["packages"][apk_info["packageName"]]
+    except Exception as exc:  # first release, repo offline: nothing to compare with
+        print(f"::warning::cannot compare versionCode with live repo ({exc}); skipping monotonic check")
+        return
+    live_code = max((int(p.get("versionCode", 0)) for p in pkgs), default=0)
+    live_tags = {version_tag(p.get("versionName", "")) for p in pkgs if int(p.get("versionCode", 0)) == live_code}
+    new_code = int(apk_info["versionCode"])
+    same_release = tag.lower() in live_tags or version_tag(apk_info["versionName"]) in live_tags
+    if same_release:
+        if new_code != live_code:
+            print(f"::warning::re-publishing {tag} with versionCode {new_code} (live: {live_code})")
+        return
+    if new_code <= live_code:
+        raise SystemExit(
+            f"APK versionCode {new_code} for {tag} is not higher than the live F-Droid repo ({live_code}); "
+            "F-Droid clients would never offer this update. versionCode = 100 + GITHUB_RUN_NUMBER of build.yml: "
+            "do not rename/recreate the workflow."
+        )
+    print(f"versionCode {new_code} > live {live_code}: ok")
+
+
 def inspect_apk(apk_path: Path) -> dict[str, Any]:
     aapt2 = find_aapt2()
     if not aapt2:
@@ -1054,6 +1088,8 @@ def main() -> int:
                     help="Optional Steam Deck (SDL / gamepad) x86_64 AppImage; --appimage is the pre-rename alias")
     ap.add_argument("--linux-flatpak", type=Path, default=None,
                     help="Optional Linux (KDE desktop client) x86_64 Flatpak bundle")
+    ap.add_argument("--live-fdroid-index", default="",
+                    help="URL of the live F-Droid index-v1.json: fail if the APK versionCode would go backwards")
     ap.add_argument("--out", required=True, type=Path, help="Output staging directory")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL, help="Public HTTPS base URL of the store")
     ap.add_argument("--github-repo", default=DEFAULT_GITHUB_REPO)
@@ -1073,6 +1109,9 @@ def main() -> int:
 
     published_dt = datetime.datetime.fromisoformat(args.published.replace("Z", "+00:00"))
     published_ms = int(published_dt.timestamp() * 1000)
+
+    if args.live_fdroid_index:
+        check_version_code_monotonic(inspect_apk(args.apk), args.tag, args.live_fdroid_index)
 
     if args.out.exists():
         shutil.rmtree(args.out)

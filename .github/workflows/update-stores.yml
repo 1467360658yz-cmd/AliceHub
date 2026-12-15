@@ -9,6 +9,14 @@ on:
         description: 'Release tag to publish (leave empty for latest release)'
         required: false
         default: ''
+  # Called by the "release" job of build.yml: releases created with GITHUB_TOKEN do not fire the
+  # "release" event above, so the release job runs this workflow itself.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to publish'
+        type: string
+        required: true
 
 concurrency:
   group: update-self-hosted-stores
@@ -186,6 +194,7 @@ jobs:
             --switch-zip "${SWITCH_ZIP_PATH}" \
             "${EXTRA_ARGS[@]}" \
             --fdroid-keystore "${KS_PATH}" \
+            --live-fdroid-index "https://store.000.moe/fdroid/repo/index-v1.json" \
             --out "${RUNNER_TEMP}/store_out"
 
           rm -f "${KS_PATH}"

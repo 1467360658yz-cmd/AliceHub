@@ -3,17 +3,34 @@ name: Build
 on:
   push:
     branches: [ main, master, macos ]
-    tags: [ 'v*' ]
+    # Release tags are the 7-character commit SHA of the released commit (e.g. 5690699), the same
+    # convention every client's updater relies on. Pushing such a tag builds + publishes that commit
+    # (job "release"); the usual way is the workflow_dispatch input below. See RELEASING.md.
+    tags: [ '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' ]
     paths-ignore:
       - '**/*.md'
   pull_request:
     paths-ignore:
       - '**/*.md'
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish a release of this commit (GitHub Release, self-hosted stores, website). Must be run on main.'
+        type: boolean
+        required: false
+        default: false
+      notes:
+        description: 'Release notes: change list (markdown bullets) to use instead of the auto-generated one'
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -92,13 +109,9 @@ jobs:
             exit 1
           fi
           SHORT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${REF_NAME:-}" ]; then
-            APP_VER="${REF_NAME}"
-          elif [ -n "${REF_NAME:-}" ]; then
-            APP_VER="${REF_NAME}-${SHORT_SHA}"
-          else
-            APP_VER="${SHORT_SHA}"
-          fi
+          # Version = plain short commit hash (no "main-" / ref prefix): it is what the updaters,
+          # F-Droid versionName and the release tag all use.
+          APP_VER="${SHORT_SHA}"
           ./gradlew assembleRelease \
             "-PAPP_VERSION_NAME=${APP_VER}" \
             "${SIGN_PROP}"
@@ -299,13 +312,9 @@ jobs:
           if [ -z "${SHORT_SHA}" ]; then
             SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
           fi
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${REF_NAME:-}" ]; then
-            APP_VER="${REF_NAME}"
-          elif [ -n "${REF_NAME:-}" ]; then
-            APP_VER="${REF_NAME}-${SHORT_SHA}"
-          else
-            APP_VER="${SHORT_SHA}"
-          fi
+          # Version = plain short commit hash (no "main-" / ref prefix): it is what the updaters,
+          # F-Droid versionName and the release tag all use.
+          APP_VER="${SHORT_SHA}"
           cmake -G Ninja -S cmake/linux -B build-linux \
             -DCMAKE_BUILD_TYPE=Release \
             -DALICEHUB_APP_VERSION="${APP_VER}"
@@ -529,13 +538,9 @@ jobs:
           if [ -z "${SHORT_SHA}" ]; then
             SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
           fi
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${REF_NAME:-}" ]; then
-            APP_VER="${REF_NAME}"
-          elif [ -n "${REF_NAME:-}" ]; then
-            APP_VER="${REF_NAME}-${SHORT_SHA}"
-          else
-            APP_VER="${SHORT_SHA}"
-          fi
+          # Version = plain short commit hash (no "main-" / ref prefix): it is what the updaters,
+          # F-Droid versionName and the release tag all use.
+          APP_VER="${SHORT_SHA}"
           cmake -G Ninja -S cmake/windows -B build-windows \
             -DCMAKE_BUILD_TYPE=Release \
             -DPython3_EXECUTABLE="$(cygpath -m "$(command -v python3)")" \
@@ -632,7 +637,7 @@ jobs:
           if-no-files-found: error
 
   # Path filter for the KDE desktop client ("Linux" version): linux-test / linux-flatpak only run when the
-  # client, the shared C core, the engine POSIX glue or this workflow change, and always for v* tags and
+  # client, the shared C core, the engine POSIX glue or this workflow change, and always for release tags and
   # manual runs. Nothing depends on them, so a skip never blocks other jobs.
   changes:
     name: Detect Linux desktop changes
@@ -665,7 +670,7 @@ jobs:
   # ===== Linux (KDE desktop client): see linux-desktop/DESIGN.md =====
   linux-test:
     needs: changes
-    if: needs.changes.outputs.linux == 'true' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: needs.changes.outputs.linux == 'true' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     name: "Build + test (KDE SDK 6.11, Qt 6.11 / KF6 6.32)"
     runs-on: ubuntu-latest
     # Built and tested inside the org.kde.Sdk//6.11 Flatpak SDK, i.e. against the very Qt / KF6 the shipped
@@ -728,7 +733,7 @@ jobs:
   # "Steam Deck" build in build.yml.
   linux-flatpak:
     needs: changes
-    if: needs.changes.outputs.linux == 'true' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: needs.changes.outputs.linux == 'true' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     name: Build Linux Flatpak (KDE 6.11 runtime)
     runs-on: ubuntu-latest
     container:
@@ -782,3 +787,190 @@ jobs:
           name: AliceHub-linux-x86_64
           path: AliceHub-*-linux-x86_64.flatpak
           if-no-files-found: error
+
+  # ===== Release: GitHub Release -> self-hosted stores -> website (see RELEASING.md) =====
+  # Runs only when cutting a release:
+  #   gh workflow run build.yml --ref main -f release=true     (or push a 7-character commit-SHA tag)
+  # Releases are tagged with the 7-character commit SHA (e.g. 5690699): every client's updater requires
+  # a SHA tag and compares it with its own commit. Pull requests and ordinary pushes skip this job.
+  # Releases/tags created with GITHUB_TOKEN do not trigger other workflows, so the store sync
+  # (update-stores.yml, via workflow_call) and the website deploy (pages.yml, via workflow_dispatch)
+  # are wired up explicitly below.
+  release:
+    name: Publish GitHub Release
+    needs: [build, switch, ios, steamdeck, macos, windows, linux-test, linux-flatpak]
+    if: >-
+      always() && !cancelled() &&
+      ((github.event_name == 'workflow_dispatch' && inputs.release) ||
+       (github.event_name == 'push' && github.ref_type == 'tag'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: alicehub-release
+      cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require every platform job to have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          for name, info in needs.items():
+              print(f"{name}: {info['result']}")
+          bad = {n: i["result"] for n, i in needs.items() if i["result"] != "success"}
+          if bad:
+              sys.exit(f"::error::not releasing, these jobs did not succeed: {bad}")
+          PY
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag (7-character commit SHA)
+        id: tag
+        run: |
+          set -euo pipefail
+          TAG=$(git rev-parse --short=7 "$GITHUB_SHA")
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the commit's 7-character SHA ($TAG)"
+            exit 1
+          fi
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::releases are cut from main: $GITHUB_SHA is not on origin/main"
+            exit 1
+          fi
+          if EXISTING=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}") && [ "$EXISTING" != "$GITHUB_SHA" ]; then
+            echo "::error::tag $TAG already exists on a different commit ($EXISTING)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG ($GITHUB_SHA)"
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: AliceHub-*
+          path: artifacts
+
+      - name: Stage release assets (existing names) + SHA256SUMS.txt
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python3 scripts/release_assets.py --artifacts artifacts --tag "$TAG" --out release-assets
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+
+      - name: Generate release notes (previous format)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          NOTES_OVERRIDE: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          PREV=""
+          for t in $(gh release list --exclude-drafts --limit 10 --json tagName --jq '.[].tagName'); do
+            if [ "$t" != "$TAG" ] && git rev-parse -q --verify "refs/tags/$t^{commit}" >/dev/null; then PREV="$t"; break; fi
+          done
+          echo "Previous release: ${PREV:-none}"
+          python3 scripts/release_notes.py --tag "$TAG" --prev-tag "$PREV" --head "$GITHUB_SHA" \
+            --assets-dir release-assets --changes "$NOTES_OVERRIDE" --out release-notes.md
+
+      - name: Create or update the GitHub Release (draft until all assets are uploaded)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists: updating assets and notes"
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "AliceHub $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-assets/* --draft --target "$GITHUB_SHA" \
+              --title "AliceHub $TAG" --notes-file release-notes.md
+          fi
+          gh release edit "$TAG" --draft=false --latest
+
+      - name: Verify the published release
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,tagName,url,assets > published.json
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          rel = json.load(open("published.json"))
+          assert not rel["isDraft"] and rel["tagName"] == os.environ["TAG"], rel["tagName"]
+          remote = {a["name"]: a["size"] for a in rel["assets"]}
+          for p in sorted(Path("release-assets").iterdir()):
+              assert remote.get(p.name) == p.stat().st_size, f"asset missing or wrong size: {p.name}"
+          print("published", rel["url"], f"({len(remote)} assets)")
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(f"Released [{rel['tagName']}]({rel['url']})\n")
+          PY
+
+  # Self-hosted store mirror (store.000.moe: F-Droid, SideStore/AltStore, HBAS, Steam Deck, Linux Flatpak,
+  # macOS, Windows, and the legacy linux/latest.json alias). Idempotent: rebuilds and re-uploads everything.
+  stores:
+    name: Sync self-hosted stores
+    needs: release
+    if: needs.release.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/update-stores.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets: inherit
+
+  # Website (alice.000.moe): the download links / shown version come from the latest GitHub Release at
+  # page load (docs/site.js), so the release itself updates them; this job redeploys docs/ from main
+  # through pages.yml and checks that the site's asset matching finds every platform in the new release.
+  site:
+    name: Deploy website
+    needs: [release, stores]
+    if: always() && !cancelled() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Run pages.yml on main and wait for it
+        run: |
+          set -euo pipefail
+          START=$(date -u -d '-30 seconds' +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run pages.yml --ref main
+          RUN_ID=""
+          for _ in $(seq 1 30); do
+            RUN_ID=$(gh run list --workflow pages.yml --branch main --event workflow_dispatch --limit 10 \
+              --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$START\")][0].databaseId // empty")
+            [ -n "$RUN_ID" ] && break
+            sleep 5
+          done
+          [ -n "$RUN_ID" ] || { echo "::error::pages.yml run did not start"; exit 1; }
+          echo "Pages run: $RUN_ID"
+          gh run watch "$RUN_ID" --exit-status
+
+      - name: Verify the website resolves the new release
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if python3 scripts/verify_site.py --tag "$TAG" --live-url https://alice.000.moe/site.js; then exit 0; fi
+            sleep 20
+          done
+          exit 1

@@ -47,6 +47,12 @@ gcc -std=gnu11 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -DUSE_GLES -D_D
   ./cmake/linux/build-appimage.sh build-linux AliceHub-steamdeck-x86_64.AppImage
   ```
 
+## Releasing
+
+- One command: `gh workflow run build.yml --ref main -f release=true` (details, secrets and the job structure: `RELEASING.md`). The `release` job in `.github/workflows/build.yml` renames every platform artifact to the existing asset names (`AliceHub-<sha>-…`), writes `SHA256SUMS.txt`, publishes the GitHub Release, then `stores` calls `update-stores.yml` (self-hosted store, incl. the `linux/latest.json` alias) and `site` redeploys the website via `pages.yml`. Pull requests skip all three jobs.
+- Release tags are the 7-character commit SHA (e.g. `5690699`), never `v*`: every updater requires a hex SHA tag and compares it with its own commit. Versions are the plain short SHA (no `main-` prefix); old `main-<sha>` and new `<sha>` versionNames are equivalent for the Android F-Droid matching (`UpdateCheck.kt`, `UpdateCheckTest`).
+- Android `versionCode = 100 + GITHUB_RUN_NUMBER` of `build.yml`: keep the workflow file/name so it stays monotonic (`build_stores.py --live-fdroid-index` rejects a lower code).
+
 ## Cross-Platform & Engine Invariants
 
 1. **CJK Encoding & PC Save Interop (`xsystem4/src/savedata.c`, `resume.c`, `hll/VSFile.c`, `hll/PassRegister.c`)**:

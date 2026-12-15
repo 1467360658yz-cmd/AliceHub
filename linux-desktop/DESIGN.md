@@ -401,3 +401,9 @@ linux-desktop/
 | 界面标识 | KDE 应用 “AliceHub” | 窗口标题 “AliceHub Steam Deck”、徽标 “STEAM DECK HUB”、平台名 “Steam Deck” |
 
 兼容性：旧版 Steam Deck（当时叫 Linux）客户端按“第一个 `.AppImage` 资产”和 `linux/latest.json` 更新，因此 Linux 版刻意不用 AppImage 格式，且 `linux/latest.json` 继续指向 Steam Deck AppImage；数据目录（`~/.local/share/AliceHub`）与 `ALICEHUB_DATA_DIR` 不变。
+
+### 发版与版本号
+
+- 发版由 `.github/workflows/build.yml` 的 `release` → `stores` → `site` 作业完成（见仓库根目录 `RELEASING.md`）：一条命令 `gh workflow run build.yml --ref main -f release=true`，所有平台产物（含本客户端的 `AliceHub-<sha>-linux-x86_64.flatpak`）会被改成既有资产名、生成 `SHA256SUMS.txt` 后发布到 GitHub Release，随后同步自建软件源（`linux-flatpak/latest.json`、`steamdeck/latest.json` 及兼容别名 `linux/latest.json` 等）并重新部署官网。
+- Release 标签是 7 位提交 SHA（各客户端更新检查的既有约定）；本客户端的更新检查按提交比较，不读版本字符串。版本号不再带 `main-` 前缀（Android 的 `main-<sha>` 与 `<sha>` 视为同一版本）。
+- `build.yml` 的 `linux-test` / `linux-flatpak` 在发版（手动触发或 SHA 标签）时总会运行；发版作业要求它们成功。
