@@ -14,14 +14,17 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <string.h>
 #include <cglm/cglm.h>
 
 #include "system4.h"
 #include "system4/cg.h"
 #include "system4/hashtable.h"
 
+#include "gfx/shader_cache.h"
 #include "3d_internal.h"
 #include "asset_manager.h"
 #include "reign.h"
@@ -74,6 +77,20 @@ static int active_re_renderers = 0;
 
 static GLuint load_shader(const char *vertex_shader_path, const char *fragment_shader_path, enum RE_plugin_version version)
 {
+	static const struct gfx_shader_attrib reign_attribs[] = {
+		{ VATTR_POS, "vertex_pos" },
+		{ VATTR_NORMAL, "vertex_normal" },
+		{ VATTR_UV, "vertex_uv" },
+		{ VATTR_BONE_INDEX, "vertex_bone_index" },
+		{ VATTR_BONE_WEIGHT, "vertex_bone_weight" },
+		{ VATTR_LIGHT_UV, "vertex_light_uv" },
+		{ VATTR_COLOR, "vertex_color" },
+		{ VATTR_TANGENT, "vertex_tangent" },
+		{ VATTR_BLEND_WEIGHT, "vertex_blend_weight" },
+		{ VATTR_BLEND_UV, "vertex_blend_uv" },
+	};
+	const size_t nr_reign_attribs = sizeof(reign_attribs) / sizeof(reign_attribs[0]);
+
 	char defines[256];
 	snprintf(defines, sizeof(defines),
 			 "#define REIGN_ENGINE %d\n"
@@ -84,41 +101,74 @@ static GLuint load_shader(const char *vertex_shader_path, const char *fragment_s
 			 RE_TAPIR_PLUGIN,
 			 RE_SEAL_PLUGIN,
 			 version);
-	GLuint program = glCreateProgram();
-	GLuint vertex_shader = gfx_load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, defines);
-	GLuint fragment_shader = gfx_load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, defines);
 
-	glAttachShader(program, vertex_shader);
-	glAttachShader(program, fragment_shader);
+	GLuint program = 0;
+	char cache_key[33] = { 0 };
+	bool have_key = false;
+	char *vs_body = NULL;
+	char *fs_body = NULL;
 
-	// Bind vertex attributes to fixed locations, so that common VAO can be used
-	// by multiple programs.
-	glBindAttribLocation(program, VATTR_POS, "vertex_pos");
-	glBindAttribLocation(program, VATTR_NORMAL, "vertex_normal");
-	glBindAttribLocation(program, VATTR_UV, "vertex_uv");
-	glBindAttribLocation(program, VATTR_BONE_INDEX, "vertex_bone_index");
-	glBindAttribLocation(program, VATTR_BONE_WEIGHT, "vertex_bone_weight");
-	glBindAttribLocation(program, VATTR_LIGHT_UV, "vertex_light_uv");
-	glBindAttribLocation(program, VATTR_COLOR, "vertex_color");
-	glBindAttribLocation(program, VATTR_TANGENT, "vertex_tangent");
-	glBindAttribLocation(program, VATTR_BLEND_WEIGHT, "vertex_blend_weight");
-	glBindAttribLocation(program, VATTR_BLEND_UV, "vertex_blend_uv");
-
-	glLinkProgram(program);
-	glDetachShader(program, vertex_shader);
-	glDetachShader(program, fragment_shader);
-	glDeleteShader(vertex_shader);
-	glDeleteShader(fragment_shader);
-
-	GLint link_success;
-	glGetProgramiv(program, GL_LINK_STATUS, &link_success);
-	if (!link_success) {
-		GLint len;
-		glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
-		char *infolog = xmalloc(len + 1);
-		glGetProgramInfoLog(program, len, NULL, infolog);
-		ERROR("Failed to link shader %s, %s: %s", vertex_shader_path, fragment_shader_path, infolog);
+	if (gfx_shader_cache_is_enabled()) {
+		vs_body = gfx_read_shader_source(vertex_shader_path);
+		if (!vs_body)
+			ERROR("Failed to load shader file %s: %s", vertex_shader_path, strerror(errno));
+		fs_body = gfx_read_shader_source(fragment_shader_path);
+		if (!fs_body) {
+			SDL_free(vs_body);
+			ERROR("Failed to load shader file %s: %s", fragment_shader_path, strerror(errno));
+		}
+		const char *preamble = gfx_glsl_preamble();
+		const char *vs_parts[3] = { preamble, defines, vs_body };
+		const char *fs_parts[3] = { preamble, defines, fs_body };
+		have_key = gfx_shader_cache_compute_key(
+			vs_parts, 3, fs_parts, 3, reign_attribs, nr_reign_attribs, cache_key);
+		if (have_key)
+			program = gfx_shader_cache_load_program(cache_key);
 	}
+
+	if (!program) {
+		program = glCreateProgram();
+		GLuint vertex_shader = vs_body
+			? gfx_compile_shader_source(vertex_shader_path, GL_VERTEX_SHADER, defines, vs_body, false)
+			: gfx_load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, defines);
+		GLuint fragment_shader = fs_body
+			? gfx_compile_shader_source(fragment_shader_path, GL_FRAGMENT_SHADER, defines, fs_body, false)
+			: gfx_load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, defines);
+
+		glAttachShader(program, vertex_shader);
+		glAttachShader(program, fragment_shader);
+
+		// Bind vertex attributes to fixed locations, so that common VAO can be used
+		// by multiple programs.
+		for (size_t i = 0; i < nr_reign_attribs; i++)
+			glBindAttribLocation(program, reign_attribs[i].index, reign_attribs[i].name);
+
+		if (have_key)
+			gfx_shader_cache_prepare_program(program);
+		glLinkProgram(program);
+		glDetachShader(program, vertex_shader);
+		glDetachShader(program, fragment_shader);
+		glDeleteShader(vertex_shader);
+		glDeleteShader(fragment_shader);
+
+		GLint link_success;
+		glGetProgramiv(program, GL_LINK_STATUS, &link_success);
+		if (!link_success) {
+			GLint len;
+			glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
+			char *infolog = xmalloc(len + 1);
+			glGetProgramInfoLog(program, len, NULL, infolog);
+			SDL_free(vs_body);
+			SDL_free(fs_body);
+			ERROR("Failed to link shader %s, %s: %s", vertex_shader_path, fragment_shader_path, infolog);
+		}
+		if (have_key)
+			gfx_shader_cache_store_program(cache_key, program);
+	}
+
+	SDL_free(vs_body);
+	SDL_free(fs_body);
+
 	GLint bone_texture = glGetUniformLocation(program, "bone_texture");
 	if (bone_texture >= 0) {
 		glUseProgram(program);

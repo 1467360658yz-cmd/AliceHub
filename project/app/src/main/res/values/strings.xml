@@ -144,6 +144,14 @@
     <string name="dev_touch_debug_title">Touch Overlay</string>
     <string name="dev_touch_debug_desc">Draw touch crosshairs and coordinates</string>
     <string name="dev_section_engine">Engine Overrides</string>
+    <string name="dev_shader_cache_title">OpenGL ES Shader Binary Cache</string>
+    <string name="dev_shader_cache_desc">Cache compiled GLES shader binaries to speed up launch and resume</string>
+    <string name="dev_clear_shader_cache_title">Clear Shader Cache</string>
+    <string name="dev_shader_cache_stats_fmt">%1$d shaders · %2$s</string>
+    <string name="dev_shader_cache_empty">Empty</string>
+    <string name="dev_clear_shader_cache_msg">Remove %1$d cached shader binary(s) (%2$s)? They will be rebuilt automatically on next launch.</string>
+    <string name="dev_clear_shader_cache_done">Cleared %1$d cached shader(s)</string>
+    <string name="dev_clear_shader_cache_empty_toast">Shader cache is empty</string>
     <string name="dev_force_rgba_title">Force RGBA FBO</string>
     <string name="dev_force_rgba_desc">Workaround for broken RGB render targets</string>
     <string name="target_fps_title">Frame rate limit</string>

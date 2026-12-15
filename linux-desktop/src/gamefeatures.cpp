@@ -600,6 +600,40 @@ QVariantMap Maintenance::clearCache()
     return {{"freedBytes", double(before - after)}, {"skipped", skipped}};
 }
 
+QVariantMap Maintenance::shaderCacheStats() const
+{
+    const QString dirPath = Paths::dataRoot() + QStringLiteral("/.cache/shader_cache");
+    const QDir dir(dirPath);
+    int count = 0;
+    qint64 bytes = 0;
+    if (dir.exists()) {
+        for (const QFileInfo &fi : dir.entryInfoList(QStringList{QStringLiteral("*.bin")}, QDir::Files)) {
+            ++count;
+            bytes += fi.size();
+        }
+    }
+    return {{"dir", dirPath}, {"fileCount", count}, {"totalBytes", double(bytes)}};
+}
+
+int Maintenance::clearShaderCache()
+{
+    const QString dirPath = Paths::dataRoot() + QStringLiteral("/.cache/shader_cache");
+    const QDir dir(dirPath);
+    int removed = 0;
+    if (dir.exists()) {
+        for (const QFileInfo &fi : dir.entryInfoList(QDir::Files | QDir::Hidden)) {
+            const QString name = fi.fileName();
+            const bool isBin = name.endsWith(QStringLiteral(".bin"));
+            if (!isBin && name != QStringLiteral("driver.sig") && !name.contains(QStringLiteral(".tmp.")))
+                continue;
+            if (QFile::remove(fi.absoluteFilePath()) && isBin)
+                ++removed;
+        }
+    }
+    emit changed();
+    return removed;
+}
+
 QString Maintenance::validateTarget(const QString &target) const
 {
     const QString t = QDir::cleanPath(target.startsWith("file:") ? QUrl(target).toLocalFile() : target);
@@ -684,7 +718,7 @@ QString Maintenance::environmentReport() const
         l << QStringLiteral("Engine %1: %2").arg(Paths::engineId(e), p.isEmpty() ? QStringLiteral("(missing)") : p);
     }
     if (m_settings) {
-        l << QStringLiteral("Display: fullscreen=%1 fps=%2 vsync=%3 renderer2D=%4").arg(m_settings->fullscreen()).arg(m_settings->targetFps()).arg(m_settings->vsyncMode(), m_settings->renderer2D());
+        l << QStringLiteral("Display: fullscreen=%1 fps=%2 vsync=%3 renderer2D=%4 shaderCache=%5").arg(m_settings->fullscreen()).arg(m_settings->targetFps()).arg(m_settings->vsyncMode(), m_settings->renderer2D()).arg(m_settings->shaderCacheEnabled());
         l << QStringLiteral("Audio: driver=%1 dummyFallback=%2 midi=%3").arg(m_settings->audioDriver()).arg(m_settings->autoFallbackToDummyAudio()).arg(m_settings->midiMode());
         l << "Language: " + m_settings->effectiveLanguage();
     }

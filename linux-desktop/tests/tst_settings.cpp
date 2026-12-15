@@ -24,6 +24,7 @@ private slots:
         AppSettings s;
         QCOMPARE(s.language(), QString("auto"));
         QCOMPARE(s.targetFps(), 60);
+        QVERIFY(s.shaderCacheEnabled());
         QVERIFY(!s.onlineFeaturesEnabled());
     }
     void roundTrip()
@@ -32,7 +33,7 @@ private slots:
         {
             AppSettings s;
             s.setLanguage("ja"); s.setFullscreen(true); s.setTargetFps(120); s.setVsyncMode("off");
-            s.setAudioDriver("pipewire"); s.setOnlineFeaturesEnabled(true); s.toggleFavorite("custom:xsystem4/A");
+            s.setAudioDriver("pipewire"); s.setOnlineFeaturesEnabled(true); s.setShaderCacheEnabled(false); s.toggleFavorite("custom:xsystem4/A");
         }
         AppSettings r;
         QCOMPARE(r.language(), QString("ja"));
@@ -41,6 +42,7 @@ private slots:
         QCOMPARE(r.vsyncMode(), QString("off"));
         QCOMPARE(r.audioDriver(), QString("pipewire"));
         QVERIFY(r.onlineFeaturesEnabled());
+        QVERIFY(!r.shaderCacheEnabled());
         QVERIFY(r.isFavorite("custom:xsystem4/A"));
         r.toggleFavorite("custom:xsystem4/A");
         QVERIFY(!AppSettings().isFavorite("custom:xsystem4/A"));

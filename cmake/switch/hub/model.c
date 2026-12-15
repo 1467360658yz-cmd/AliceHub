@@ -1247,7 +1247,7 @@ static bool parse_settings_language(const char *text, HubLanguage *out)
 
 bool hub_settings_load(const char *root, HubSettings *settings)
 {
-    char path[HUB_PATH_SIZE], header[24], sort[16], lang[16];
+    char path[HUB_PATH_SIZE], header[24], sort[16], lang[16], opt[32];
     *settings = (HubSettings){0};
     if (!storage_path(path, root, "settings", ""))
         return false;
@@ -1269,9 +1269,25 @@ bool hub_settings_load(const char *root, HubSettings *settings)
         int next = fgetc(file);
         if (next != EOF) {
             if (ungetc(next, file) == EOF || !read_line(file, lang, sizeof(lang)) ||
-                !parse_settings_language(lang, &parsed.language) ||
-                fgetc(file) != EOF || ferror(file))
+                !parse_settings_language(lang, &parsed.language) || ferror(file)) {
                 ok = false;
+            } else {
+                int more = fgetc(file);
+                if (more != EOF) {
+                    if (ungetc(more, file) == EOF || !read_line(file, opt, sizeof(opt)) ||
+                        fgetc(file) != EOF || ferror(file)) {
+                        ok = false;
+                    } else if (!strcmp(opt, "shader_cache=0")) {
+                        parsed.shader_cache_disabled = true;
+                    } else if (!strcmp(opt, "shader_cache=1")) {
+                        parsed.shader_cache_disabled = false;
+                    } else {
+                        ok = false;
+                    }
+                } else if (ferror(file)) {
+                    ok = false;
+                }
+            }
         } else if (ferror(file)) {
             ok = false;
         }
@@ -1299,11 +1315,25 @@ bool hub_settings_save(const char *root, const HubSettings *settings)
     case HUB_LANG_EN: lang = "en"; break;
     default: return false;
     }
-    char record[64];
-    int n = lang
-        ? snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n%s\n", sort, lang)
-        : snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n", sort);
+    char record[96];
+    int n;
+    if (settings->shader_cache_disabled) {
+        n = snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n%s\nshader_cache=0\n",
+                     sort, lang ? lang : "auto");
+    } else if (lang) {
+        n = snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n%s\n", sort, lang);
+    } else {
+        n = snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n", sort);
+    }
     return n > 0 && (size_t)n < sizeof(record) && publish(root, "settings", record);
+}
+
+bool hub_shader_cache_dir(const char *root, char path[HUB_PATH_SIZE])
+{
+    if (!root || !*root)
+        return false;
+    int n = snprintf(path, HUB_PATH_SIZE, "%s/cache/shader_cache", root);
+    return n > 0 && n < HUB_PATH_SIZE;
 }
 
 bool hub_handoff_parse(FILE *file, HubHandoff *handoff)

@@ -277,6 +277,9 @@ void glAttachShader(GLuint program, GLuint shader);
 void glDetachShader(GLuint program, GLuint shader);
 void glBindAttribLocation(GLuint program, GLuint index, const GLchar *name);
 void glLinkProgram(GLuint program);
+void glProgramParameteri(GLuint program, GLenum pname, GLint value);
+void glGetProgramBinary(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, void *binary);
+void glProgramBinary(GLuint program, GLenum binaryFormat, const void *binary, GLsizei length);
 void glGetProgramiv(GLuint program, GLenum pname, GLint *params);
 void glGetProgramInfoLog(GLuint program, GLsizei maxLength, GLsizei *length, GLchar *infoLog);
 void glUseProgram(GLuint program);
@@ -602,6 +605,9 @@ void glAttachShader(GLuint p, GLuint s) { (void)p; (void)s; }
 void glDetachShader(GLuint p, GLuint s) { (void)p; (void)s; }
 void glBindAttribLocation(GLuint p, GLuint i, const GLchar *n) { (void)p; (void)i; (void)n; }
 void glLinkProgram(GLuint p) { (void)p; }
+void glProgramParameteri(GLuint p, GLenum pname, GLint v) { (void)p; (void)pname; (void)v; }
+void glGetProgramBinary(GLuint p, GLsizei b, GLsizei *l, GLenum *f, void *d) { (void)p; (void)b; (void)f; (void)d; if (l) *l = 0; }
+void glProgramBinary(GLuint p, GLenum f, const void *d, GLsizei l) { (void)p; (void)f; (void)d; (void)l; }
 void glGetProgramiv(GLuint p, GLenum pn, GLint *out) { (void)p; *out = (pn == GL_LINK_STATUS) ? GL_TRUE : 0; }
 void glGetProgramInfoLog(GLuint p, GLsizei m, GLsizei *l, GLchar *b) { (void)p; (void)m; if (l) *l = 0; if (b && m > 0) b[0] = 0; }
 void glUseProgram(GLuint p) {
@@ -914,6 +920,7 @@ void gfx_copy_stretch_with_alpha_map(Texture *dst, int dx, int dy, int dw, int d
 }
 struct cg *cg_load_file(const char *filename) { (void)filename; return NULL; }
 
+#include "shader_cache.c"
 #include "video.c"
 #include "sprite.c"
 
@@ -1344,6 +1351,7 @@ static void mock_SDL_GL_GetDrawableSize(SDL_Window *w, int *dw, int *dh) { (void
 #define SDL_GL_SwapWindow mock_SDL_GL_SwapWindow
 #define SDL_GL_GetDrawableSize mock_SDL_GL_GetDrawableSize
 
+#include "shader_cache.c"
 #include "video.c"
 
 int main(void) {

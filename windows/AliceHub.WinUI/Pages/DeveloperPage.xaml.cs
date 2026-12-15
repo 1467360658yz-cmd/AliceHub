@@ -74,6 +74,8 @@ public sealed partial class DeveloperPage : Page
         RunButton.Content = L("运行基准测试", "Run Benchmark", "ベンチマークを実行");
         ChartTitle.Text = L("帧时间 (ms) · 虚线为目标", "Frame Time (ms) · dashed line is the target", "フレーム時間 (ms) · 破線は目標");
         OverridesTitle.Text = L("引擎调试覆盖", "Engine Debug Overrides", "エンジンのデバッグ設定");
+        ShaderCacheToggle.Header = L("OpenGL 着色器二进制缓存", "OpenGL Shader Binary Cache", "OpenGL シェーダーキャッシュ");
+        ClearShaderCacheButton.Content = L("清空着色器缓存", "Clear Shader Cache", "シェーダーキャッシュを消去");
         RgbaToggle.Header = L("强制 RGBA FBO", "Force RGBA FBO", "RGBA FBO を強制");
         VsyncCombo.Header = L("垂直同步", "VSync", "垂直同期");
         VsyncCombo.ItemsSource = new[] { L("自动", "Auto", "自動"), L("开启", "On", "オン"), L("关闭", "Off", "オフ") };
@@ -102,6 +104,7 @@ public sealed partial class DeveloperPage : Page
         LogLevelCombo.SelectedIndex = config.EngineLogLevel;
         HudToggle.IsOn = config.ShowPerfHud;
         FpsCombo.SelectedItem = config.TargetFps;
+        ShaderCacheToggle.IsOn = config.GlesShaderCacheEnabled;
         RgbaToggle.IsOn = config.ForceRgbaFbo;
         VsyncCombo.SelectedIndex = DeveloperConfig.VsyncOptions.ToList().IndexOf(config.VsyncOverride);
         AudioCombo.SelectedItem = config.AudioDriverOverride;
@@ -111,6 +114,7 @@ public sealed partial class DeveloperPage : Page
         _loading = false;
         RefreshArgsPreview();
         RefreshOverrideTags();
+        RefreshShaderCacheSummary();
     }
 
     private void Option_Changed(object sender, RoutedEventArgs e)
@@ -129,6 +133,7 @@ public sealed partial class DeveloperPage : Page
                 EngineLogLevel = LogLevelCombo.SelectedIndex,
                 ShowPerfHud = HudToggle.IsOn,
                 TargetFps = FpsCombo.SelectedItem is int fps ? fps : DeveloperConfig.DefaultTargetFps,
+                GlesShaderCacheEnabled = ShaderCacheToggle.IsOn,
                 ForceRgbaFbo = RgbaToggle.IsOn,
                 VsyncOverride = DeveloperConfig.VsyncOptions[Math.Max(0, VsyncCombo.SelectedIndex)],
                 AudioDriverOverride = AudioCombo.SelectedItem as string ?? "auto",
@@ -206,6 +211,15 @@ public sealed partial class DeveloperPage : Page
             LogSummaryText.Text = ex.Message;
         }
 
+        try
+        {
+            RefreshShaderCacheSummary();
+        }
+        catch (Exception ex)
+        {
+            ShaderCacheSummaryText.Text = ex.Message;
+        }
+
         if (!App.DevConfig.ShowPerfHud)
         {
             ProcessText.Text = L("性能监视已关闭", "Performance HUD is off", "パフォーマンス表示はオフです");
@@ -261,6 +275,29 @@ public sealed partial class DeveloperPage : Page
         }
         catch (Exception ex) { ReportFailure(ex); }
         finally { ExportButton.IsEnabled = true; }
+    }
+
+    private void RefreshShaderCacheSummary()
+    {
+        ShaderCacheStats stats = DeveloperConfig.GetShaderCacheStats(App.DataRoot);
+        ShaderCacheSummaryText.Text = stats.FileCount > 0
+            ? L($"{stats.FileCount} 项着色器缓存 · {stats.TotalBytes:N0} 字节",
+                $"{stats.FileCount} cached shaders · {stats.TotalBytes:N0} bytes",
+                $"{stats.FileCount} 件のシェーダーキャッシュ · {stats.TotalBytes:N0} バイト")
+            : L("着色器缓存为空", "Shader cache is empty", "シェーダーキャッシュは空です");
+    }
+
+    private void ClearShaderCache_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            int removed = DeveloperConfig.ClearShaderCache(App.DataRoot);
+            RefreshShaderCacheSummary();
+            App.MainAppWindow?.ShowBanner(removed > 0
+                ? L($"已清空 {removed} 项着色器缓存", $"Cleared {removed} cached shader(s)", $"シェーダーキャッシュを {removed} 件削除しました")
+                : L("着色器缓存为空", "Shader cache is empty", "シェーダーキャッシュは空です"));
+        }
+        catch (Exception ex) { ReportFailure(ex); }
     }
 
     private void ClearLogs_Click(object sender, RoutedEventArgs e)

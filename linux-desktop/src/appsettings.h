@@ -28,6 +28,7 @@ class AppSettings : public QObject
     Q_PROPERTY(bool onboardingCompleted READ onboardingCompleted WRITE setOnboardingCompleted NOTIFY changed)
     Q_PROPERTY(bool closeToTray READ closeToTray WRITE setCloseToTray NOTIFY changed)
     Q_PROPERTY(bool perfOverlay READ perfOverlay WRITE setPerfOverlay NOTIFY changed)
+    Q_PROPERTY(bool shaderCacheEnabled READ shaderCacheEnabled WRITE setShaderCacheEnabled NOTIFY changed)
     Q_PROPERTY(QString privacyShortcut READ privacyShortcut WRITE setPrivacyShortcut NOTIFY changed)
     Q_PROPERTY(QString librarySortMode READ librarySortMode WRITE setLibrarySortMode NOTIFY changed)
     Q_PROPERTY(QString dataRoot READ dataRoot CONSTANT)
@@ -51,6 +52,7 @@ public:
     bool onboardingCompleted() const { return m_onboarded; }
     bool closeToTray() const { return m_closeToTray; }
     bool perfOverlay() const { return m_perf; }
+    bool shaderCacheEnabled() const { return m_shaderCache; }
     QString privacyShortcut() const { return m_privacyKey; }
     QString librarySortMode() const { return m_sort; }
     QString dataRoot() const;
@@ -71,6 +73,7 @@ public:
     void setOnboardingCompleted(bool v) { set(m_onboarded, v); }
     void setCloseToTray(bool v) { set(m_closeToTray, v); }
     void setPerfOverlay(bool v) { set(m_perf, v); }
+    void setShaderCacheEnabled(bool v) { set(m_shaderCache, v); }
     void setPrivacyShortcut(const QString &v) { set(m_privacyKey, v); }
     void setLibrarySortMode(const QString &v) { set(m_sort, v); }
 
@@ -110,7 +113,7 @@ private:
             m_midi = "auto", m_soundFont, m_encoding = "auto", m_sort = "catalog",
             m_privacyKey = "Ctrl+Alt+Shift+H";
     bool m_fullscreen = false, m_online = false, m_autoUpdate = true, m_closeToTray = false,
-         m_dummyFallback = true, m_onboarded = false, m_perf = false;
+         m_dummyFallback = true, m_onboarded = false, m_perf = false, m_shaderCache = true;
     int m_targetFps = 60;
     QStringList m_favorites;
     QJsonObject m_overrides;
