@@ -38,7 +38,7 @@ class System4RenderActivity : SDLActivity() {
     override fun getLibraries() = arrayOf("SDL2", "xsystem4")
 
     override fun getArguments(): Array<String> {
-        config.applyRenderSettings(SDLActivity::nativeSetenv)
+        config.applyRenderSettings(SDLActivity::nativeSetenv, DeveloperConfig.shaderCacheDir(this))
         return arrayOf("--render-test", height.toString(), sprites.toString())
     }
 

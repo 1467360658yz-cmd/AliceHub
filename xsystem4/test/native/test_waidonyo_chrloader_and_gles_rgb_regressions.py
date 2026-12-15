@@ -960,6 +960,9 @@ void glAttachShader(GLuint p, GLuint s) { (void)p;(void)s; }
 void glDetachShader(GLuint p, GLuint s) { (void)p;(void)s; }
 void glBindAttribLocation(GLuint p, GLuint i, const GLchar *n) { (void)p;(void)i;(void)n; }
 void glLinkProgram(GLuint p) { (void)p; }
+void glProgramParameteri(GLuint p, GLenum pname, GLint v) { (void)p;(void)pname;(void)v; }
+void glGetProgramBinary(GLuint p, GLsizei b, GLsizei *l, GLenum *f, void *d) { (void)p;(void)b;(void)f;(void)d; if (l) *l = 0; }
+void glProgramBinary(GLuint p, GLenum f, const void *d, GLsizei l) { (void)p;(void)f;(void)d;(void)l; }
 void glGetProgramiv(GLuint p, GLenum pname, GLint *v) { (void)p; *v = (pname == GL_LINK_STATUS) ? GL_TRUE : 0; }
 void glGetProgramInfoLog(GLuint p, GLsizei m, GLsizei *l, GLchar *i) { (void)p;(void)m;(void)l; if (i) i[0] = 0; }
 void glUseProgram(GLuint p) { (void)p; }
@@ -993,6 +996,7 @@ static void mock_SDL_GL_SwapWindow(SDL_Window *w) { (void)w; }
 #define SDL_GL_MakeCurrent mock_SDL_GL_MakeCurrent
 #define SDL_GL_GetDrawableSize mock_SDL_GL_GetDrawableSize
 #define SDL_GL_SwapWindow mock_SDL_GL_SwapWindow
+#include "shader_cache.c"
 #include "video.c"
 #undef SDL_GL_GetCurrentContext
 #undef SDL_GL_MakeCurrent

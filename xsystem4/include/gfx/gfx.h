@@ -99,6 +99,9 @@ float gfx_get_frame_rate(void);
 
 void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const char *fragment_shader_path);
 GLuint gfx_load_shader_file(const char *path, GLenum type, const char *defines);
+const char *gfx_glsl_preamble(void);
+char *gfx_read_shader_source(const char *path);
+GLuint gfx_compile_shader_source(const char *label, GLenum type, const char *defines, const char *body, bool optional);
 
 // rendering
 void gfx_set_clear_color(int r, int g, int b, int a);

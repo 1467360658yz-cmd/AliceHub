@@ -373,4 +373,81 @@ public class DeveloperSettingsTest {
                     activity.<TextView>findViewById(R.id.render_test_memory).getText().toString());
         }
     }
+
+    @Test
+    public void shaderBinaryCacheConfigEnvStatsAndActivityToggle() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        DeveloperConfig.INSTANCE.reset(context);
+        DeveloperConfig.INSTANCE.clearShaderCache(context);
+
+        DeveloperConfig.Config defaults = DeveloperConfig.INSTANCE.load(context);
+        assertTrue(defaults.getGlesShaderCacheEnabled());
+        assertFalse(defaults.hasAnyNonDefaultOption());
+        assertFalse(defaults.activeOverrideTags().contains("NO_SHADER_CACHE"));
+
+        java.io.File cacheDir = DeveloperConfig.INSTANCE.shaderCacheDir(context);
+        java.util.Map<String, String> enabledEnv = defaults.toRenderEnvMap(cacheDir);
+        assertEquals("1", enabledEnv.get("ALICEHUB_SHADER_CACHE"));
+        assertEquals(cacheDir.getAbsolutePath(), enabledEnv.get("ALICEHUB_SHADER_CACHE_DIR"));
+
+        DeveloperConfig.Config disabled = DeveloperConfig.INSTANCE.save(
+                context,
+                new DeveloperConfig.Config(
+                        false, false, false, false, false, 0,
+                        false, false, false,
+                        DeveloperConfig.VSYNC_AUTO, DeveloperConfig.AUDIO_AUTO,
+                        DeveloperConfig.RENDERER_AUTO, DeveloperConfig.SAVE_FORMAT_RSM,
+                        "", DeveloperConfig.DEFAULT_TARGET_FPS, false
+                )
+        );
+        assertFalse(disabled.getGlesShaderCacheEnabled());
+        assertTrue(disabled.hasAnyNonDefaultOption());
+        assertTrue(disabled.activeOverrideTags().contains("NO_SHADER_CACHE"));
+        java.util.Map<String, String> disabledEnv = disabled.toRenderEnvMap(cacheDir);
+        assertEquals("0", disabledEnv.get("ALICEHUB_SHADER_CACHE"));
+        assertFalse(disabledEnv.containsKey("ALICEHUB_SHADER_CACHE_DIR"));
+
+        DeveloperConfig.Config reloaded = DeveloperConfig.INSTANCE.load(context);
+        assertFalse(reloaded.getGlesShaderCacheEnabled());
+
+        // Populate mock binary entries, driver.sig, and a leftover temp file, then verify stats & cleanup.
+        assertTrue(cacheDir.isDirectory() || cacheDir.mkdirs());
+        java.io.File binA = new java.io.File(cacheDir, "0123456789abcdef0123456789abcdef.bin");
+        java.io.File binB = new java.io.File(cacheDir, "fedcba9876543210fedcba9876543210.bin");
+        java.io.File sig = new java.io.File(cacheDir, "driver.sig");
+        java.io.File tmp = new java.io.File(cacheDir, "deadbeef.bin.tmp.123");
+        java.nio.file.Files.write(binA.toPath(), new byte[128]);
+        java.nio.file.Files.write(binB.toPath(), new byte[256]);
+        java.nio.file.Files.write(sig.toPath(), "0123456789abcdef\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(tmp.toPath(), new byte[32]);
+
+        DeveloperConfig.ShaderCacheStats stats = DeveloperConfig.INSTANCE.shaderCacheStats(context);
+        assertEquals(2, stats.getFileCount());
+        assertEquals(384L, stats.getTotalBytes());
+
+        int cleared = DeveloperConfig.INSTANCE.clearShaderCache(context);
+        assertEquals(2, cleared);
+        assertFalse(binA.exists());
+        assertFalse(binB.exists());
+        assertFalse(sig.exists());
+        assertFalse(tmp.exists());
+        assertEquals(0, DeveloperConfig.INSTANCE.shaderCacheStats(context).getFileCount());
+
+        // Activity toggle defaults to checked (after reset) and persists toggling off.
+        DeveloperConfig.INSTANCE.reset(context);
+        try (ActivityController<DeveloperSettingsActivity> controller =
+                     Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
+            DeveloperSettingsActivity activity = controller.get();
+            Switch shaderSwitch = activity.findViewById(R.id.switch_dev_shader_cache);
+            assertNotNull(shaderSwitch);
+            assertTrue(shaderSwitch.isChecked());
+
+            activity.findViewById(R.id.row_dev_shader_cache).performClick();
+            assertFalse(shaderSwitch.isChecked());
+            assertFalse(DeveloperConfig.INSTANCE.load(context).getGlesShaderCacheEnabled());
+        } finally {
+            DeveloperConfig.INSTANCE.reset(context);
+            DeveloperConfig.INSTANCE.clearShaderCache(context);
+        }
+    }
 }

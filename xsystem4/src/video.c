@@ -57,6 +57,7 @@ static bool effective_wait_vsync(bool requested);
 
 #include "gfx/gfx.h"
 #include "gfx/private.h"
+#include "gfx/shader_cache.h"
 #include "icon.h"
 #include "modifier.h"
 #include "xsystem4.h"
@@ -1192,34 +1193,56 @@ static GLchar *read_shader_file(const char *path)
 	return source;
 }
 
-static GLuint load_shader_file(const char *path, GLenum type, const char *defines, bool optional)
+const char *gfx_glsl_preamble(void)
 {
-	const GLchar *source[3] = { glsl_preamble, defines ? defines : "", read_shader_file(path) };
-	if (!source[2]) {
+	return glsl_preamble;
+}
+
+char *gfx_read_shader_source(const char *path)
+{
+	return read_shader_file(path);
+}
+
+GLuint gfx_compile_shader_source(const char *label, GLenum type, const char *defines, const char *body, bool optional)
+{
+	if (!body) {
 		if (!optional)
-			ERROR("Failed to load shader file %s: %s", path, strerror(errno));
-		WARNING("Failed to load optional shader file %s", path);
+			ERROR("Failed to load shader file %s: %s", label, strerror(errno));
+		WARNING("Failed to load optional shader file %s", label);
 		return 0;
 	}
+	const GLchar *source[3] = { glsl_preamble, defines ? defines : "", body };
 	GLint shader_compiled;
-	GLuint shader;
-	shader = glCreateShader(type);
+	GLuint shader = glCreateShader(type);
 	glShaderSource(shader, 3, source, NULL);
 	glCompileShader(shader);
 	glGetShaderiv(shader, GL_COMPILE_STATUS, &shader_compiled);
-	SDL_free((char*)source[2]);
 	if (!shader_compiled) {
 		GLint len;
 		glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &len);
 		char *infolog = xcalloc(len + 1, 1);
 		glGetShaderInfoLog(shader, len, NULL, infolog);
 		if (!optional)
-			ERROR("Failed to compile shader %s: %s", path, infolog);
-		WARNING("Failed to compile optional shader %s: %s", path, infolog);
+			ERROR("Failed to compile shader %s: %s", label, infolog);
+		WARNING("Failed to compile optional shader %s: %s", label, infolog);
 		free(infolog);
 		glDeleteShader(shader);
 		return 0;
 	}
+	return shader;
+}
+
+static GLuint load_shader_file(const char *path, GLenum type, const char *defines, bool optional)
+{
+	GLchar *body = read_shader_file(path);
+	if (!body) {
+		if (!optional)
+			ERROR("Failed to load shader file %s: %s", path, strerror(errno));
+		WARNING("Failed to load optional shader file %s", path);
+		return 0;
+	}
+	GLuint shader = gfx_compile_shader_source(path, type, defines, body, optional);
+	SDL_free(body);
 	return shader;
 }
 
@@ -1231,40 +1254,95 @@ GLuint gfx_load_shader_file(const char *path, GLenum type, const char *defines)
 static bool load_shader_program(struct shader *dst, const char *vertex_shader_path,
 		const char *fragment_shader_path, const char *defines, bool optional)
 {
-	GLuint vertex_shader = load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, NULL, optional);
-	if (!vertex_shader)
-		return false;
-	GLuint fragment_shader = load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, defines, optional);
-	if (!fragment_shader) {
+	static const struct gfx_shader_attrib default_attribs[] = {
+		{ 0, "vertex_pos" },
+		{ 1, "vertex_uv" },
+	};
+
+	GLuint program = 0;
+	char cache_key[33] = { 0 };
+	bool have_key = false;
+	GLchar *vs_body = NULL;
+	GLchar *fs_body = NULL;
+
+	if (gfx_shader_cache_is_enabled()) {
+		vs_body = read_shader_file(vertex_shader_path);
+		if (!vs_body) {
+			if (!optional)
+				ERROR("Failed to load shader file %s: %s", vertex_shader_path, strerror(errno));
+			WARNING("Failed to load optional shader file %s", vertex_shader_path);
+			return false;
+		}
+		fs_body = read_shader_file(fragment_shader_path);
+		if (!fs_body) {
+			SDL_free(vs_body);
+			if (!optional)
+				ERROR("Failed to load shader file %s: %s", fragment_shader_path, strerror(errno));
+			WARNING("Failed to load optional shader file %s", fragment_shader_path);
+			return false;
+		}
+		const char *vs_parts[3] = { glsl_preamble, "", vs_body };
+		const char *fs_parts[3] = { glsl_preamble, defines ? defines : "", fs_body };
+		have_key = gfx_shader_cache_compute_key(
+			vs_parts, 3, fs_parts, 3, default_attribs, 2, cache_key);
+		if (have_key)
+			program = gfx_shader_cache_load_program(cache_key);
+	}
+
+	if (!program) {
+		GLuint vertex_shader = vs_body
+			? gfx_compile_shader_source(vertex_shader_path, GL_VERTEX_SHADER, NULL, vs_body, optional)
+			: load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, NULL, optional);
+		if (!vertex_shader) {
+			SDL_free(vs_body);
+			SDL_free(fs_body);
+			return false;
+		}
+		GLuint fragment_shader = fs_body
+			? gfx_compile_shader_source(fragment_shader_path, GL_FRAGMENT_SHADER, defines, fs_body, optional)
+			: load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, defines, optional);
+		if (!fragment_shader) {
+			glDeleteShader(vertex_shader);
+			SDL_free(vs_body);
+			SDL_free(fs_body);
+			return false;
+		}
+		program = glCreateProgram();
+
+		glAttachShader(program, vertex_shader);
+		glAttachShader(program, fragment_shader);
+		glBindAttribLocation(program, 0, "vertex_pos");
+		glBindAttribLocation(program, 1, "vertex_uv");
+		if (have_key)
+			gfx_shader_cache_prepare_program(program);
+		glLinkProgram(program);
+		glDetachShader(program, vertex_shader);
+		glDetachShader(program, fragment_shader);
 		glDeleteShader(vertex_shader);
-		return false;
-	}
-	GLuint program = glCreateProgram();
+		glDeleteShader(fragment_shader);
 
-	glAttachShader(program, vertex_shader);
-	glAttachShader(program, fragment_shader);
-	glBindAttribLocation(program, 0, "vertex_pos");
-	glBindAttribLocation(program, 1, "vertex_uv");
-	glLinkProgram(program);
-	glDetachShader(program, vertex_shader);
-	glDetachShader(program, fragment_shader);
-	glDeleteShader(vertex_shader);
-	glDeleteShader(fragment_shader);
-
-	GLint link_success;
-	glGetProgramiv(program, GL_LINK_STATUS, &link_success);
-	if (!link_success) {
-		GLint len;
-		glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
-		char *infolog = xcalloc(len + 1, 1);
-		glGetProgramInfoLog(program, len, NULL, infolog);
-		if (!optional)
-			ERROR("Failed to link shader %s, %s: %s", vertex_shader_path, fragment_shader_path, infolog);
-		WARNING("Failed to link optional shader %s: %s", fragment_shader_path, infolog);
-		free(infolog);
-		glDeleteProgram(program);
-		return false;
+		GLint link_success;
+		glGetProgramiv(program, GL_LINK_STATUS, &link_success);
+		if (!link_success) {
+			GLint len;
+			glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
+			char *infolog = xcalloc(len + 1, 1);
+			glGetProgramInfoLog(program, len, NULL, infolog);
+			if (!optional)
+				ERROR("Failed to link shader %s, %s: %s", vertex_shader_path, fragment_shader_path, infolog);
+			WARNING("Failed to link optional shader %s: %s", fragment_shader_path, infolog);
+			free(infolog);
+			glDeleteProgram(program);
+			SDL_free(vs_body);
+			SDL_free(fs_body);
+			return false;
+		}
+		if (have_key)
+			gfx_shader_cache_store_program(cache_key, program);
 	}
+
+	SDL_free(vs_body);
+	SDL_free(fs_body);
 
 	dst->program = program;
 	dst->world_transform = glGetUniformLocation(program, "world_transform");
@@ -1652,6 +1730,7 @@ static int gl_initialize(void)
 #if defined(USE_GLES) && defined(__linux__)
 	gl_enable_diagnostics();
 #endif
+	gfx_shader_cache_init();
 	gfx_load_shader(&default_shader, "shaders/render.v.glsl", "shaders/render.f.glsl");
 	init_upscaler();
 
@@ -2307,6 +2386,7 @@ void gfx_fini(void)
 #ifdef ALICEHUB_IOS
 close_sdl:
 #endif
+	gfx_shader_cache_fini();
 	icon_fini();
 	if (sdl.window) {
 		SDL_DestroyWindow(sdl.window);

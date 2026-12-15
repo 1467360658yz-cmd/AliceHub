@@ -143,6 +143,14 @@
     <string name="dev_touch_debug_title">タッチ座標表示</string>
     <string name="dev_touch_debug_desc">タッチ位置の十字線と座標を表示</string>
     <string name="dev_section_engine">エンジン上書き</string>
+    <string name="dev_shader_cache_title">OpenGL ES シェーダーキャッシュ</string>
+    <string name="dev_shader_cache_desc">コンパイル済みシェーダーをキャッシュし起動と復帰を高速化</string>
+    <string name="dev_clear_shader_cache_title">シェーダーキャッシュを消去</string>
+    <string name="dev_shader_cache_stats_fmt">%1$d 件 · %2$s</string>
+    <string name="dev_shader_cache_empty">なし</string>
+    <string name="dev_clear_shader_cache_msg">キャッシュ済みのシェーダー %1$d 件（%2$s）を削除しますか？次回起動時に自動で再生成されます。</string>
+    <string name="dev_clear_shader_cache_done">シェーダーキャッシュを %1$d 件削除しました</string>
+    <string name="dev_clear_shader_cache_empty_toast">シェーダーキャッシュは空です</string>
     <string name="dev_force_rgba_title">RGBA FBO 強制</string>
     <string name="dev_force_rgba_desc">一部 GPU の RGB 描画不具合を回避</string>
     <string name="target_fps_title">フレームレート上限</string>

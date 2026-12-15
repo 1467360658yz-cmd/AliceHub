@@ -143,6 +143,14 @@
     <string name="dev_touch_debug_title">触摸坐标叠加</string>
     <string name="dev_touch_debug_desc">显示触摸准星与坐标位置</string>
     <string name="dev_section_engine">引擎覆写</string>
+    <string name="dev_shader_cache_title">OpenGL ES 着色器二进制缓存</string>
+    <string name="dev_shader_cache_desc">缓存已编译的着色器二进制以加速启动与切后台恢复</string>
+    <string name="dev_clear_shader_cache_title">清空着色器缓存</string>
+    <string name="dev_shader_cache_stats_fmt">%1$d 项 · %2$s</string>
+    <string name="dev_shader_cache_empty">空</string>
+    <string name="dev_clear_shader_cache_msg">确定清空 %1$d 项已缓存的着色器二进制（共 %2$s）？下次启动游戏时会自动重建。</string>
+    <string name="dev_clear_shader_cache_done">已清空 %1$d 项着色器缓存</string>
+    <string name="dev_clear_shader_cache_empty_toast">着色器缓存为空</string>
     <string name="dev_force_rgba_title">强制 RGBA 帧缓冲</string>
     <string name="dev_force_rgba_desc">兼容部分手机 RGB 渲染异常</string>
     <string name="target_fps_title">全局帧率上限</string>

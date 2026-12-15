@@ -59,6 +59,8 @@ class DeveloperSettingsActivity : ThemedActivity() {
     private lateinit var switchPerfHud: Switch
     private lateinit var switchTouchDebug: Switch
 
+    private lateinit var switchShaderCache: Switch
+    private lateinit var valueShaderCacheStats: TextView
     private lateinit var switchForceRgba: Switch
     private lateinit var valueVsync: TextView
     private lateinit var valueAudioDriver: TextView
@@ -147,6 +149,8 @@ class DeveloperSettingsActivity : ThemedActivity() {
         switchPerfHud = findViewById(R.id.switch_dev_perf_hud)
         switchTouchDebug = findViewById(R.id.switch_dev_touch_debug)
 
+        switchShaderCache = findViewById(R.id.switch_dev_shader_cache)
+        valueShaderCacheStats = findViewById(R.id.value_dev_shader_cache_stats)
         switchForceRgba = findViewById(R.id.switch_dev_force_rgba)
         valueVsync = findViewById(R.id.value_dev_vsync)
         valueAudioDriver = findViewById(R.id.value_dev_audio_driver)
@@ -170,6 +174,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
             switchSys4Echo,
             switchPerfHud,
             switchTouchDebug,
+            switchShaderCache,
             switchForceRgba
         ).forEach { UiKit.tintSwitch(it, accent) }
 
@@ -223,6 +228,12 @@ class DeveloperSettingsActivity : ThemedActivity() {
             updateConfig { it.copy(showTouchDebug = !it.showTouchDebug) }
         }
 
+        findViewById<View>(R.id.row_dev_shader_cache).setOnClickListener {
+            updateConfig { it.copy(glesShaderCacheEnabled = !it.glesShaderCacheEnabled) }
+        }
+        findViewById<View>(R.id.row_dev_clear_shader_cache).setOnClickListener {
+            confirmClearShaderCache()
+        }
         findViewById<View>(R.id.row_dev_force_rgba).setOnClickListener {
             updateConfig { it.copy(forceRgbaFbo = !it.forceRgbaFbo) }
         }
@@ -249,6 +260,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
         config = DeveloperConfig.load(this)
         bindConfigToUi()
         refreshLogStatusAsync()
+        refreshShaderCacheStatsAsync()
         refreshEnvSnapshot()
     }
 
@@ -263,6 +275,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
         switchPerfHud.isChecked = config.showPerfHud
         switchTouchDebug.isChecked = config.showTouchDebug
 
+        switchShaderCache.isChecked = config.glesShaderCacheEnabled
         switchForceRgba.isChecked = config.forceRgbaFbo
         valueVsync.text = vsyncLabel(config.vsyncOverride)
         valueAudioDriver.text = audioDriverLabel(config.audioDriverOverride)
@@ -288,6 +301,65 @@ class DeveloperSettingsActivity : ThemedActivity() {
                 logStatusView.text = getString(R.string.dev_log_status_empty)
                 UiKit.styleChip(logStatusView, UiKit.Tone.NEUTRAL)
             }
+        }
+    }
+
+    private fun refreshShaderCacheStatsAsync() {
+        val appCtx = applicationContext
+        scope.launch {
+            val stats = withContext(Dispatchers.IO) { DeveloperConfig.shaderCacheStats(appCtx) }
+            if (isFinishing || isDestroyed) return@launch
+            valueShaderCacheStats.text = if (stats.fileCount > 0) {
+                getString(
+                    R.string.dev_shader_cache_stats_fmt,
+                    stats.fileCount,
+                    DeveloperLogger.formatBytes(stats.totalBytes)
+                )
+            } else {
+                getString(R.string.dev_shader_cache_empty)
+            }
+        }
+    }
+
+    private fun confirmClearShaderCache() {
+        val appCtx = applicationContext
+        scope.launch {
+            val stats = withContext(Dispatchers.IO) { DeveloperConfig.shaderCacheStats(appCtx) }
+            if (isFinishing || isDestroyed) return@launch
+            if (stats.fileCount == 0 && stats.totalBytes == 0L) {
+                Toast.makeText(
+                    this@DeveloperSettingsActivity,
+                    R.string.dev_clear_shader_cache_empty_toast,
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            showTrackedDialog(
+                AlertDialog.Builder(this@DeveloperSettingsActivity)
+                    .setTitle(R.string.dev_clear_shader_cache_title)
+                    .setMessage(
+                        getString(
+                            R.string.dev_clear_shader_cache_msg,
+                            stats.fileCount,
+                            DeveloperLogger.formatBytes(stats.totalBytes)
+                        )
+                    )
+                    .setPositiveButton(R.string.ok) { _, _ ->
+                        scope.launch {
+                            val removed = withContext(Dispatchers.IO) {
+                                DeveloperConfig.clearShaderCache(appCtx)
+                            }
+                            if (isFinishing || isDestroyed) return@launch
+                            Toast.makeText(
+                                this@DeveloperSettingsActivity,
+                                getString(R.string.dev_clear_shader_cache_done, removed),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            refreshShaderCacheStatsAsync()
+                        }
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+            )
         }
     }
 

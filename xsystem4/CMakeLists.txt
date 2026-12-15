@@ -233,6 +233,7 @@ target_sources(xsystem4 PRIVATE
   src/savedata.c
   src/scene.c
   src/screenshot.c
+  src/shader_cache.c
   src/sprite.c
   src/swf.c
   src/system4.c
