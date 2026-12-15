@@ -229,11 +229,130 @@ private slots:
         LaunchRequest d = req(2, "Four");             // defaults export nothing
         d.system35Locks = 3;                           // lock mask is System 3.5 only
         const LaunchPlan q = Launch::plan(d);
-        for (const char *k : {"ALICEHUB_GAME_SPEED", "ALICEHUB_CTRL_SKIP", "ALICEHUB_S35_LOCK_MASK", "ALICEHUB_RUNTIME_IPC_DIR",
-                              "ALICEHUB_TRANSLATION_PIPE", "ALICEHUB_PERF_TELEMETRY_FILE"})
+        for (const char *k : {"ALICEHUB_GAME_SPEED", "ALICEHUB_CTRL_SKIP", "ALICEHUB_S35_LOCK_MASK", "ALICEHUB_SYS3_MODIFIER_LOCKS",
+                              "ALICEHUB_RUNTIME_IPC_DIR", "ALICEHUB_TRANSLATION_PIPE", "ALICEHUB_PERF_TELEMETRY_FILE"})
             QVERIFY2(!q.env.contains(k), k);
         d.gameSpeed = 900;                             // out of range -> ignored
         QVERIFY(!Launch::plan(d).env.contains("ALICEHUB_GAME_SPEED"));
+
+        // System 3 locks export ALICEHUB_SYS3_MODIFIER_LOCKS and never export speed / skip.
+        LaunchRequest s3 = req(0, "Three");
+        s3.gameSpeed = 200;
+        s3.ctrlSkip = true;
+        s3.system3Locks = 0x0b;
+        const LaunchPlan p3 = Launch::plan(s3);
+        QVERIFY2(p3.ok(), qPrintable(p3.error));
+        QCOMPARE(p3.env.value("ALICEHUB_SYS3_MODIFIER_LOCKS"), QString("11"));
+        QVERIFY(!p3.env.contains("ALICEHUB_GAME_SPEED"));
+        QVERIFY(!p3.env.contains("ALICEHUB_CTRL_SKIP"));
+        QVERIFY(!p3.env.contains("ALICEHUB_S35_LOCK_MASK"));
+    }
+
+    void planUpscalerEnvVars()
+    {
+        const QString dir = TestUtil::gameDir(2, "Four");
+        QVERIFY(Core::setUpscalerConfig(dir, Core::upscalerDefaults(0)));
+        const LaunchPlan off = Launch::plan(req(2, "Four"));
+        QVERIFY2(off.ok(), qPrintable(off.error));
+        QCOMPARE(off.env.value("ALICEHUB_UPSCALER"), QString("default"));
+        for (const char *k : {"ALICEHUB_UPSCALER_STRENGTH", "ALICEHUB_UPSCALER_DEBLUR",
+                              "ALICEHUB_UPSCALER_EDGE_THRESHOLD", "ALICEHUB_UPSCALER_SOFTNESS",
+                              "ALICEHUB_UPSCALER_ANTI_RING", "ALICEHUB_UPSCALER_VIBRANCE",
+                              "ALICEHUB_UPSCALER_GAMMA", "ALICEHUB_UPSCALER_MIN_SCALE"})
+            QVERIFY2(!off.env.contains(k), k);
+
+        QVERIFY(Core::setUpscalerConfig(dir, QVariantMap{
+            {"mode", 1}, {"strength", 130}, {"deblur", 45}, {"edgeThreshold", 20},
+            {"softness", 10}, {"antiRing", true}, {"vibrance", 15}, {"gamma", 105}, {"minScale", 140}
+        }));
+        const LaunchPlan on = Launch::plan(req(2, "Four"));
+        QVERIFY2(on.ok(), qPrintable(on.error));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER"), QString("anime4k"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_STRENGTH"), QString("130"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_DEBLUR"), QString("45"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_EDGE_THRESHOLD"), QString("20"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_SOFTNESS"), QString("10"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_ANTI_RING"), QString("1"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_VIBRANCE"), QString("15"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_GAMMA"), QString("105"));
+        QCOMPARE(on.env.value("ALICEHUB_UPSCALER_MIN_SCALE"), QString("140"));
+        QVERIFY(Core::setUpscalerConfig(dir, Core::upscalerDefaults(0)));
+    }
+
+    void planSystem4UiScaleEnvVars()
+    {
+        LaunchRequest r = req(2, "Four");
+        r.instanceId = "local:xsystem4:Four";
+        r.fontScale = 135;
+        r.scrollbarScale = 220;
+        const LaunchPlan p = Launch::plan(r);
+        QVERIFY2(p.ok(), qPrintable(p.error));
+        QCOMPARE(p.env.value("XSYS4_MOD_GAME_KEY"), QString("local:xsystem4:Four"));
+        QCOMPARE(p.env.value("XSYS4_FONT_SCALE"), QString("135"));
+        QCOMPARE(p.env.value("XSYS4_SCROLLBAR_SCALE"), QString("220"));
+        QCOMPARE(p.env.value("XSYS4_LAUNCHER_UI_SCALE"), QString("1"));
+
+        // Clamping + fallback to folder name when instanceId is empty.
+        LaunchRequest clamped = req(2, "Four");
+        clamped.fontScale = 999;
+        clamped.scrollbarScale = 10;
+        const LaunchPlan pc = Launch::plan(clamped);
+        QCOMPARE(pc.env.value("XSYS4_MOD_GAME_KEY"), QString("Four"));
+        QCOMPARE(pc.env.value("XSYS4_FONT_SCALE"), QString("160"));
+        QCOMPARE(pc.env.value("XSYS4_SCROLLBAR_SCALE"), QString("75"));
+
+        // Non-System 4 engines do not emit XSYS4 UI scale vars.
+        const LaunchPlan p35 = Launch::plan(req(1, "ThreeFive"));
+        QVERIFY(!p35.env.contains("XSYS4_LAUNCHER_UI_SCALE"));
+        QVERIFY(!p35.env.contains("XSYS4_FONT_SCALE"));
+        QVERIFY(!p35.env.contains("XSYS4_SCROLLBAR_SCALE"));
+    }
+
+    void planDeveloperSettingsAndExtraArgs()
+    {
+        QCOMPARE(Launch::splitExtraArgs("  --flag \"two words\" 'single\\quote' a\\ b "),
+                 (QStringList{"--flag", "two words", "single\\quote", "a b"}));
+        QVERIFY(Launch::splitExtraArgs("   ").isEmpty());
+
+        LaunchRequest s4 = req(2, "Four");
+        s4.targetFps = 0;
+        s4.fullLog = true;
+        s4.sdlVerbose = true;
+        s4.glesDebug = true;
+        s4.resumeTrace = true;
+        s4.forceRgbaFbo = true;
+        s4.sys4Echo = true;
+        s4.sys4SaveFormat = "json";
+        s4.extraArgs = "--debug \"--name=Rance X\"";
+        const LaunchPlan p4 = Launch::plan(s4);
+        QVERIFY2(p4.ok(), qPrintable(p4.error));
+        QVERIFY(!p4.env.contains("ALICEHUB_TARGET_FPS"));
+        QCOMPARE(p4.env.value("ALICEHUB_FULL_LOG_PATH"), Paths::dataRoot() + "/logs/full_debug.log");
+        QCOMPARE(p4.env.value("ALICEHUB_VERBOSE_LOG"), QString("1"));
+        QCOMPARE(p4.env.value("ALICEHUB_SDL_VERBOSE"), QString("1"));
+        QCOMPARE(p4.env.value("ALICEHUB_GLES_DEBUG"), QString("1"));
+        QCOMPARE(p4.env.value("ALICEHUB_RESUME_TRACE"), QString("1"));
+        QCOMPARE(p4.env.value("ALICEHUB_FORCE_RGBA_FBO"), QString("1"));
+        QVERIFY(p4.args.contains("--save-format=json"));
+        QVERIFY(!p4.args.contains("--save-format=rsm"));
+        QVERIFY(p4.args.contains("--echo-message"));
+        QVERIFY(p4.args.indexOf("--debug") >= 0 && p4.args.indexOf("--debug") < p4.args.indexOf(p4.target));
+        QVERIFY(p4.args.contains("--name=Rance X"));
+        QCOMPARE(p4.args.last(), p4.target);
+
+        LaunchRequest s35 = req(1, "ThreeFive");
+        s35.fullscreen = true;
+        s35.targetFps = 144;
+        s35.sys35LogLevel = 4;
+        s35.extraArgs = "-noantialias";
+        const LaunchPlan p35 = Launch::plan(s35);
+        QVERIFY2(p35.ok(), qPrintable(p35.error));
+        QCOMPARE(p35.env.value("ALICEHUB_FULLSCREEN"), QString("1"));
+        QCOMPARE(p35.env.value("ALICEHUB_TARGET_FPS"), QString("144"));
+        QCOMPARE(p35.env.value("ALICEHUB_ENGINE_LOG_LEVEL"), QString("4"));
+        QVERIFY(p35.args.contains("-fullscreen"));
+        QCOMPARE(p35.args.mid(p35.args.indexOf("-debuglv"), 2), (QStringList{"-debuglv", "4"}));
+        QVERIFY(p35.args.contains("-noantialias"));
     }
 
     // Per-game overrides + persisted runtime prefs reach the real process through EngineLauncher.

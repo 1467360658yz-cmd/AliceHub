@@ -94,15 +94,41 @@ private slots:
     void prefsRoundTrip()
     {
         const QString id = "local:xsystem35:Kichikuou Rance";
-        QCOMPARE(Runtime::loadPrefs(TestUtil::root(), id).speed, 100);
-        QVERIFY(Runtime::savePrefs(TestUtil::root(), id, Runtime::Prefs{300, 5}));
+        const Runtime::Prefs def = Runtime::loadPrefs(TestUtil::root(), id);
+        QCOMPARE(def.speed, 100);
+        QCOMPARE(def.system35Locks, 0);
+        QCOMPARE(def.system3Locks, 0);
+        QCOMPARE(def.fontScale, 100);
+        QCOMPARE(def.scrollbarScale, 100);
+        QVERIFY(Runtime::savePrefs(TestUtil::root(), id, Runtime::Prefs{300, 5, 11, 130, 210}));
         const Runtime::Prefs p = Runtime::loadPrefs(TestUtil::root(), id);
         QCOMPARE(p.speed, 300);
         QCOMPARE(p.system35Locks, 5);
+        QCOMPARE(p.system3Locks, 11);
+        QCOMPARE(p.fontScale, 130);
+        QCOMPARE(p.scrollbarScale, 210);
         QVERIFY(Runtime::prefsPath(TestUtil::root(), id).startsWith(TestUtil::root() + "/runtime-prefs/"));
         QVERIFY(!Runtime::prefsPath(TestUtil::root(), id).contains(':'));       // safe file name
         QCOMPARE(Runtime::clampSpeed(10), 50);
         QCOMPARE(Runtime::clampSpeed(9999), 500);
+        QCOMPARE(Runtime::clampFontScale(10), 75);
+        QCOMPARE(Runtime::clampFontScale(999), 160);
+        QCOMPARE(Runtime::clampScrollbarScale(10), 75);
+        QCOMPARE(Runtime::clampScrollbarScale(999), 300);
+
+        // System 4 modifier_config.json UI scale sync preserves existing keys and removes 100% defaults.
+        const QString modCfg = TestUtil::root() + "/xsystem4/modifier_config.json";
+        QVERIFY(TestUtil::put(modCfg, R"({"lock_mask":7})"));
+        QVERIFY(Runtime::syncSystem4UiScale(TestUtil::root(), "local:xsystem4:Rance10", 125, 180));
+        QJsonObject doc = QJsonDocument::fromJson(TestUtil::slurp(modCfg)).object();
+        QCOMPARE(doc.value("lock_mask").toInt(), 7);
+        QCOMPARE(doc.value("game_font_scale_pct").toObject().value("local:xsystem4:Rance10").toInt(), 125);
+        QCOMPARE(doc.value("game_scrollbar_scale_pct").toObject().value("local:xsystem4:Rance10").toInt(), 180);
+        QVERIFY(Runtime::syncSystem4UiScale(TestUtil::root(), "local:xsystem4:Rance10", 100, 100));
+        doc = QJsonDocument::fromJson(TestUtil::slurp(modCfg)).object();
+        QCOMPARE(doc.value("lock_mask").toInt(), 7);
+        QVERIFY(!doc.contains("game_font_scale_pct"));
+        QVERIFY(!doc.contains("game_scrollbar_scale_pct"));
     }
 
     void catalogMatchesWindows()
@@ -174,6 +200,16 @@ private slots:
         s.setUiScale(125, 150);
         QVERIFY(waitFor([&] { return eng.requests.last().value("op").toString() == "scale"; }));
         QCOMPARE(eng.requests.last().value("font").toInt(), 125);
+        QCOMPARE(eng.requests.last().value("scrollbar").toInt(), 150);
+        QCOMPARE(s.fontScale(), 125);
+        QCOMPARE(s.scrollbarScale(), 150);
+        const Runtime::Prefs savedScale = Runtime::loadPrefs(TestUtil::root(), "local:xsystem4:Rance10");
+        QCOMPARE(savedScale.fontScale, 125);
+        QCOMPARE(savedScale.scrollbarScale, 150);
+        // A new session initializes fontScale / scrollbarScale from persisted prefs.
+        RuntimeSession s2("Rance X", 2, "/games/r10", "local:xsystem4:Rance10", TestUtil::root(), QString(), QString());
+        QCOMPARE(s2.fontScale(), 125);
+        QCOMPARE(s2.scrollbarScale(), 150);
         s.restartGame();
         QVERIFY(waitFor([&] { return eng.requests.last().value("op").toString() == "restart"; }));
         s.setHidden(true);
@@ -196,6 +232,12 @@ private slots:
         s.setLocks(9);
         QVERIFY(waitFor([&] { return Runtime::loadPrefs(TestUtil::root(), id).system35Locks == 9; }));
         QCOMPARE(eng.requests.last().value("op").toString(), QString("setLocks"));
+        // System 3.5 supports live speed & Ctrl-skip IPC.
+        s.setSpeed(220);
+        QVERIFY(waitFor([&] { return eng.speed == 220; }));
+        QCOMPARE(Runtime::loadPrefs(TestUtil::root(), id).speed, 220);
+        s.setCtrlSkip(true);
+        QVERIFY(waitFor([&] { return eng.skip && s.ctrlSkip(); }));
         const QVariantList acts = s.definition().value("actions").toList();
         int idx = -1;
         for (int i = 0; i < acts.size(); ++i) if (!acts[i].toMap().value("system35").toString().isEmpty()) { idx = i; break; }
@@ -203,6 +245,21 @@ private slots:
             s.applyQuickAction(idx);
             QVERIFY(waitFor([&] { return eng.requests.last().value("op").toString() == "action35"; }));
         }
+        QDir(dir).removeRecursively();
+    }
+
+    void system3LocksArePersisted()
+    {
+        const QString dir = Runtime::createIpcDir();
+        FakeEngine eng(dir, 0);
+        eng.game = "rance1";
+        const QString id = "local:system3:Rance1";
+        RuntimeSession s("Rance", 0, "/games/r1", id, TestUtil::root(), dir, QString());
+        s.refresh();
+        QVERIFY(waitFor([&] { return s.connected(); }));
+        s.setLocks(7);
+        QVERIFY(waitFor([&] { return Runtime::loadPrefs(TestUtil::root(), id).system3Locks == 7; }));
+        QCOMPARE(eng.requests.last().value("op").toString(), QString("setLocks"));
         QDir(dir).removeRecursively();
     }
 

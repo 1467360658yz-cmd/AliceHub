@@ -931,6 +931,20 @@ int main(int argc, char **argv) {
 	builtin_nls_init();
 #endif
 
+	{
+		const char *fs_env = getenv("ALICEHUB_FULLSCREEN");
+		if (fs_env && (!strcmp(fs_env, "1") || !strcmp(fs_env, "true") || !strcmp(fs_env, "on")))
+			fs_on = true;
+		const char *spd_env = getenv("ALICEHUB_GAME_SPEED");
+		if (spd_env && spd_env[0])
+			sys_set_game_speed_percent(atoi(spd_env));
+#if defined(ALICEHUB_MACOS) || defined(ALICEHUB_IOS)
+		const char *gp_env = getenv("ALICEHUB_GAMEPAD_JSON");
+		if (gp_env && gp_env[0])
+			xsystem35_set_gamepad_config_json(gp_env);
+#endif
+	}
+
 	sys35_init();
 	if (integer_scaling)
 		gfx_setIntegerScaling(true);
@@ -962,6 +976,22 @@ int main(int argc, char **argv) {
 #endif
 	
 	return 0;
+}
+
+void xsystem35_set_game_speed(int speed_pct) {
+	sys_set_game_speed_percent(speed_pct);
+}
+
+int xsystem35_get_game_speed(void) {
+	return sys_get_game_speed_percent();
+}
+
+void xsystem35_set_ctrl_skip(bool enabled) {
+	msgskip_activate(enabled);
+}
+
+bool xsystem35_get_ctrl_skip(void) {
+	return msgskip_isActivated();
 }
 
 #ifdef ALICEHUB_IOS

@@ -300,6 +300,7 @@ typedef struct { const char *label; int action; bool adjustable; char value[24];
 static bool supported;
 bool modifier_api_has_streamer_mode(void) { return supported; }
 bool modifier_api_get_ctrl_skip(void) { return false; }
+int modifier_api_get_game_speed(void) { return 100; }
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
 int modifier_api_get_game_lock_mask(const char *game)
@@ -718,6 +719,10 @@ void xsystem35_modifier_apply_action(const char *spec);
                 encoding="utf-8",
             )
             (mock / "gfx.h").write_text("#pragma once\n#include <stdbool.h>\nbool save_screenshot(const char *p);\n", encoding="utf-8")
+            (mock / "xsystem35_main.h").write_text(
+                "#pragma once\nvoid xsystem35_set_game_speed(int speed_pct);\nint xsystem35_get_game_speed(void);\n",
+                encoding="utf-8",
+            )
             (mock / "savedata.h").write_text(
                 r"""#pragma once
 #include <stdbool.h>
@@ -728,7 +733,8 @@ void atomic_save_abort(FILE *fp, char *tmp);
 """,
                 encoding="utf-8",
             )
-            # Also verify runtime_menu_system3.cpp still compiles cleanly against runtime_menu.h.
+            # Compile, link, and run real C++ tests for runtime_menu_system3.cpp
+            # (Restart game + live locks & actions for rance41, rance42, gakuenking).
             (mock / "ags.h").write_text(
                 "#pragma once\nclass AGS { public: bool save_screenshot(const char *); void update_screen(); };\n",
                 encoding="utf-8",
@@ -737,11 +743,149 @@ void atomic_save_abort(FILE *fp, char *tmp);
                 "#pragma once\nclass MsgSkip { public: bool is_activated() const; void activate(bool); };\n",
                 encoding="utf-8",
             )
+            sys3_exe = root / "test_sys3_menu"
             subprocess.run(
-                ["c++", "-std=c++17", "-Wall", "-I", str(mock), "-I", str(HUB),
-                 "-c", str(HUB / "runtime_menu_system3.cpp"), "-o", str(root / "sys3.o")],
-                check=True,
+                ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(mock), "-I", str(HUB),
+                 str(HUB / "runtime_menu_system3.cpp"),
+                 "-x", "c++", "-", "-o", str(sys3_exe)],
+                input=r"""
+#include "runtime_menu.h"
+#include "ags.h"
+#include "msgskip.h"
+#include "../../system3/system3_modifier.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+SDL_Renderer *g_renderer = reinterpret_cast<SDL_Renderer *>(1);
+static int g_present_calls = 0;
+void ags_request_present() { g_present_calls++; }
+
+static bool g_skip_active = false;
+bool AGS::save_screenshot(const char *) { return true; }
+void AGS::update_screen() {}
+bool MsgSkip::is_activated() const { return g_skip_active; }
+void MsgSkip::activate(bool enabled) { g_skip_active = enabled; }
+
+static const SwitchMenu *g_menu = nullptr;
+static void *g_menu_ctx = nullptr;
+bool switch_menu_poll(const SwitchMenu *menu, void *context) { g_menu = menu; g_menu_ctx = context; return true; }
+bool switch_menu_lifecycle_pending(void) { return false; }
+bool switch_menu_present_sdl(SDL_Renderer *, SDL_Surface *) { return true; }
+
+static const char *g_sys3_game = "";
+static int g_sys3_locks = 0;
+static std::string g_sys3_last_action;
+static int g_sys3_restarts = 0;
+
+const char *system3_modifier_current_game() { return g_sys3_game; }
+std::string system3_modifier_get_live_state_json() { return "{}"; }
+void system3_modifier_set_game_locks(const char *game_id, int mask)
+{
+    assert(std::strcmp(game_id, g_sys3_game) == 0);
+    g_sys3_locks = mask;
+}
+int system3_modifier_get_game_locks(const char *game_id)
+{
+    assert(std::strcmp(game_id, g_sys3_game) == 0);
+    return g_sys3_locks;
+}
+void system3_modifier_apply_action(const char *action_spec)
+{
+    g_sys3_last_action = action_spec ? action_spec : "";
+}
+void system3_modifier_request_restart() { g_sys3_restarts++; }
+
+static void check_sys3_game(const char *game, size_t n_actions, unsigned action_confirm_mask,
+                            size_t n_locks, unsigned lock_confirm_mask)
+{
+    SwitchMenuRow rows[SWITCH_MENU_ROWS];
+    g_sys3_game = game;
+    g_sys3_locks = 0;
+    size_t n = g_menu->options(g_menu_ctx, true, rows);
+    assert(n == n_actions + n_locks);
+    for (size_t i = 0; i < n_actions; ++i) {
+        assert(!rows[i].adjustable);
+        assert(rows[i].confirm == ((action_confirm_mask & (1u << i)) != 0));
+    }
+    for (size_t i = 0; i < n_locks; ++i) {
+        assert(rows[n_actions + i].adjustable);
+        assert(std::strcmp(rows[n_actions + i].value, "Off") == 0);
+        assert(rows[n_actions + i].confirm == ((lock_confirm_mask & (1u << i)) != 0));
+    }
+    /* Toggle lock 0 ON and verify it flips to On and clears high-risk confirm when ON. */
+    char status[SWITCH_MENU_STATUS] = {};
+    g_menu->activate(g_menu_ctx, rows[n_actions].action, 1, status);
+    assert(g_sys3_locks == 1);
+    g_sys3_locks = static_cast<int>(lock_confirm_mask);
+    assert(g_menu->options(g_menu_ctx, true, rows) == n);
+    for (size_t i = 0; i < n_locks; ++i)
+        assert(!rows[n_actions + i].confirm);
+}
+
+bool switch_menu_system3_poll(AGS *ags, MsgSkip *skip);
+
+int main()
+{
+    AGS ags;
+    MsgSkip skip;
+    assert(switch_menu_system3_poll(&ags, &skip));
+    assert(g_menu != nullptr);
+    /* Reconstruct local context matching Game{&ags, &skip} */
+    struct { AGS *a; MsgSkip *s; } ctx{&ags, &skip};
+    g_menu_ctx = &ctx;
+
+    SwitchMenuRow base[SWITCH_MENU_ROWS];
+    size_t bn = g_menu->options(g_menu_ctx, false, base);
+    assert(bn == 2);
+    assert(std::strcmp(base[0].label, "Skip read text") == 0 && base[0].adjustable && !base[0].confirm);
+    assert(std::strcmp(base[0].value, "Off") == 0);
+    assert(std::strcmp(base[1].label, "Restart game") == 0 && base[1].confirm && base[1].close_after);
+
+    char status[SWITCH_MENU_STATUS] = {};
+    g_menu->activate(g_menu_ctx, base[0].action, 1, status);
+    assert(g_skip_active);
+    assert(g_menu->options(g_menu_ctx, false, base) == 2 && std::strcmp(base[0].value, "On") == 0);
+
+    g_menu->activate(g_menu_ctx, base[1].action, 1, status);
+    assert(g_sys3_restarts == 1);
+    assert(!g_skip_active);
+
+    /* Unknown / unsupported System 3 game exposes 0 modifier rows. */
+    g_sys3_game = "";
+    assert(g_menu->options(g_menu_ctx, true, base) == 0);
+    g_sys3_game = "dps";
+    assert(g_menu->options(g_menu_ctx, true, base) == 0);
+
+    /* Verify all 3 supported System 3 modifier games. */
+    check_sys3_game("rance41", 5, (1u << 2) | (1u << 3) | (1u << 4), 2, 0u);
+    check_sys3_game("rance42", 5, (1u << 2) | (1u << 3) | (1u << 4), 2, 0u);
+    check_sys3_game("gakuenking", 7, (1u << 1) | (1u << 5) | (1u << 6), 3, (1u << 2));
+
+    /* Verify one-shot action dispatch & status message for gakuenking and rance41. */
+    SwitchMenuRow rows[SWITCH_MENU_ROWS];
+    g_sys3_game = "gakuenking";
+    g_sys3_locks = 0;
+    assert(g_menu->options(g_menu_ctx, true, rows) == 10);
+    g_sys3_last_action.clear();
+    status[0] = 0;
+    g_menu->activate(g_menu_ctx, rows[0].action, 1, status);
+    assert(g_sys3_last_action == "gk_money_add=10000");
+    assert(std::strstr(status, "Queued") != nullptr);
+
+    g_sys3_game = "rance41";
+    assert(g_menu->options(g_menu_ctx, true, rows) == 7);
+    g_sys3_last_action.clear();
+    g_menu->activate(g_menu_ctx, rows[4].action, 1, status);
+    assert(g_sys3_last_action == "r41_stats_boost");
+    return 0;
+}
+""",
+                text=True, check=True,
             )
+            subprocess.run([str(sys3_exe)], cwd=root, check=True)
 
             exe = root / "test_high_risk_flags"
             subprocess.run(
@@ -780,6 +924,8 @@ bool atomic_save_commit(FILE *fp, const char *p, char *t, bool b) { (void)fp;(vo
 void atomic_save_abort(FILE *fp, char *t) { (void)fp;(void)t; }
 
 static int s4_restart_calls = 0;
+static int s4_speed = 100;
+static int s35_speed = 100;
 static char s35_last_action[64];
 const char *modifier_api_current_game(void) { return s4_game; }
 bool modifier_api_has_streamer_mode(void) { return s4_streamer; }
@@ -789,6 +935,8 @@ void modifier_api_restart_game(void) { s4_restart_calls++; }
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
 void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
+int modifier_api_get_game_speed(void) { return s4_speed; }
+void modifier_api_set_game_speed(int pct) { s4_speed = pct; }
 static char s4_last_action[128];
 int modifier_api_get_game_lock_mask(const char *g) { assert(!strcmp(g, s4_game)); return s4_mask; }
 void modifier_api_set_game_lock_mask(const char *g, int m) { assert(!strcmp(g, s4_game)); s4_mask = m; }
@@ -798,6 +946,8 @@ const char *xsystem35_modifier_current_game(void) { return s35_game; }
 int xsystem35_modifier_get_locks(void) { return s35_locks; }
 void xsystem35_modifier_set_locks(int m) { s35_locks = m; }
 void xsystem35_modifier_apply_action(const char *s) { snprintf(s35_last_action, sizeof(s35_last_action), "%s", s ? s : ""); }
+int xsystem35_get_game_speed(void) { return s35_speed; }
+void xsystem35_set_game_speed(int pct) { s35_speed = pct; }
 
 static void check_sys4_game(const SwitchMenu *m, const char *game, unsigned expected_high_risk,
                             unsigned expected_action_confirm_mask)
@@ -866,14 +1016,30 @@ int main(void)
     assert(s4);
     SwitchMenuRow base[SWITCH_MENU_ROWS] = {0};
     size_t bn = s4->options(NULL, false, base);
-    assert(bn == 4);
-    for (size_t i = 0; i < 3; ++i)
+    assert(bn == 5);
+    for (size_t i = 0; i < 4; ++i)
         assert(!base[i].confirm);
-    assert(!strcmp(base[3].label, "Restart game") && base[3].confirm && base[3].close_after);
+    assert(!strcmp(base[1].label, "Game speed") && base[1].adjustable && !strcmp(base[1].value, "100%"));
+    {
+        char gstatus[SWITCH_MENU_STATUS] = {0};
+        const int up_seq[] = {125, 150, 200, 300, 400, 500, 500};
+        for (size_t i = 0; i < SDL_arraysize(up_seq); ++i) {
+            s4->activate(NULL, base[1].action, 1, gstatus);
+            assert(s4_speed == up_seq[i]);
+        }
+        const int dn_seq[] = {400, 300, 200, 150, 125, 100, 75, 50, 50};
+        for (size_t i = 0; i < SDL_arraysize(dn_seq); ++i) {
+            s4->activate(NULL, base[1].action, -1, gstatus);
+            assert(s4_speed == dn_seq[i]);
+        }
+        assert(s4->options(NULL, false, base) == 5 && !strcmp(base[1].value, "50%"));
+        s4_speed = 100;
+    }
+    assert(!strcmp(base[4].label, "Restart game") && base[4].confirm && base[4].close_after);
     {
         char rstatus[SWITCH_MENU_STATUS] = {0};
         s4_restart_calls = 0;
-        s4->activate(NULL, base[3].action, 0, rstatus);
+        s4->activate(NULL, base[4].action, 0, rstatus);
         assert(s4_restart_calls == 1);
     }
 
@@ -913,9 +1079,36 @@ int main(void)
         {"tsumamigui3", (1u << 0) | (1u << 3), 0},
         {"maman", (1u << 0) | (1u << 2), 0},
         {"haruka", (1u << 3) | (1u << 4) | (1u << 5), 0},
+        {"pastelchime2", 0, 0},
+        {"paschacpp", 0, 0},
+        {"dalkgaiden", 0, 0},
+        {"dungeonsdolls", 0, 0},
+        {"shamanssanctuary", 0, 0},
+        {"harukaninja", 0, 0},
     };
     for (size_t i = 0; i < SDL_arraysize(sys4_cases); ++i)
         check_sys4_game(s4, sys4_cases[i].game, sys4_cases[i].high_risk, sys4_cases[i].action_confirm);
+
+    /* Verify exact lock counts for the 6 newly added System 4 games. */
+    {
+        static const struct { const char *game; size_t expected_locks; } new_s4[] = {
+            {"pastelchime2", 3},
+            {"paschacpp", 2},
+            {"dalkgaiden", 2},
+            {"dungeonsdolls", 3},
+            {"shamanssanctuary", 2},
+            {"harukaninja", 2},
+        };
+        for (size_t i = 0; i < SDL_arraysize(new_s4); ++i) {
+            SwitchMenuRow rows[SWITCH_MENU_ROWS];
+            s4_game = new_s4[i].game;
+            s4_mask = 0;
+            assert(s4->options(NULL, true, rows) == new_s4[i].expected_locks);
+            char st[SWITCH_MENU_STATUS] = {0};
+            s4->activate(NULL, rows[0].action, 1, st);
+            assert(s4_mask == 1);
+        }
+    }
 
     /* Verify Dohna Dohna exposes 8 locks + 4 non-destructive battle/money actions. */
     {
@@ -969,12 +1162,28 @@ int main(void)
     const SwitchMenu *s35 = captured_menu;
     assert(s35);
     memset(base, 0, sizeof(base));
-    assert(s35->options(NULL, false, base) == 2 && !base[0].confirm);
-    assert(!strcmp(base[1].label, "Restart game") && base[1].confirm && base[1].close_after);
+    assert(s35->options(NULL, false, base) == 3 && !base[0].confirm && !base[1].confirm);
+    assert(!strcmp(base[1].label, "Game speed") && base[1].adjustable && !strcmp(base[1].value, "100%"));
+    {
+        char gstatus[SWITCH_MENU_STATUS] = {0};
+        const int up_seq[] = {125, 150, 200, 300, 400, 500, 500};
+        for (size_t i = 0; i < SDL_arraysize(up_seq); ++i) {
+            s35->activate(NULL, base[1].action, 1, gstatus);
+            assert(s35_speed == up_seq[i]);
+        }
+        const int dn_seq[] = {400, 300, 200, 150, 125, 100, 75, 50, 50};
+        for (size_t i = 0; i < SDL_arraysize(dn_seq); ++i) {
+            s35->activate(NULL, base[1].action, -1, gstatus);
+            assert(s35_speed == dn_seq[i]);
+        }
+        assert(s35->options(NULL, false, base) == 3 && !strcmp(base[1].value, "50%"));
+        s35_speed = 100;
+    }
+    assert(!strcmp(base[2].label, "Restart game") && base[2].confirm && base[2].close_after);
     {
         char rstatus[SWITCH_MENU_STATUS] = {0};
         s35_last_action[0] = 0;
-        s35->activate(NULL, base[1].action, 0, rstatus);
+        s35->activate(NULL, base[2].action, 0, rstatus);
         assert(!strcmp(s35_last_action, "sys35_restart_game"));
     }
 
@@ -984,6 +1193,28 @@ int main(void)
     check_sys35_game(s35, "tsumamigui", 4, (1u << 1) | (1u << 2) | (1u << 3), 2, (1u << 0) | (1u << 1));
     check_sys35_game(s35, "kichikuou", 3, (1u << 1), 2, (1u << 0));
     check_sys35_game(s35, "kaerunyo", 3, (1u << 1) | (1u << 2), 2, (1u << 0) | (1u << 1));
+    check_sys35_game(s35, "rance04", 7, (1u << 1) | (1u << 5) | (1u << 6), 3, (1u << 2));
+    check_sys35_game(s35, "tsumamigui2", 7, (1u << 2) | (1u << 3) | (1u << 4) | (1u << 6), 3, (1u << 1));
+    check_sys35_game(s35, "toushin1", 7, (1u << 1) | (1u << 4) | (1u << 5) | (1u << 6), 3, (1u << 2));
+    check_sys35_game(s35, "toushin2", 6, (1u << 1) | (1u << 4) | (1u << 5), 3, (1u << 2));
+    check_sys35_game(s35, "onlyyourecross", 7, (1u << 4) | (1u << 5) | (1u << 6), 4, (1u << 3));
+    check_sys35_game(s35, "pastelchime", 8, (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7), 3, (1u << 2));
+    check_sys35_game(s35, "dalk", 8, (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7), 3, (1u << 2));
+    check_sys35_game(s35, "oudouyuusha", 8, (1u << 1) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7), 3, (1u << 2));
+
+    /* Verify action dispatch & lock toggle on newly added System 3.5 games. */
+    {
+        SwitchMenuRow rows[SWITCH_MENU_ROWS];
+        char st[SWITCH_MENU_STATUS] = {0};
+        s35_game = "oudouyuusha";
+        s35_locks = 0;
+        assert(s35->options(NULL, true, rows) == 11);
+        s35_last_action[0] = 0;
+        s35->activate(NULL, rows[5].action, 1, st);
+        assert(!strcmp(s35_last_action, "oy_skills_unlock"));
+        s35->activate(NULL, rows[10].action, 1, st);
+        assert(s35_locks == (1 << 2));
+    }
     return 0;
 }
 """,
@@ -2353,6 +2584,56 @@ int main(void)
     assert(controller_profile_load(".", &system3, &profile) == CP_GLOBAL);
     assert(controller_profile_reset(".", NULL));
     assert(controller_profile_load(".", &system3, &profile) == CP_DEFAULTS);
+    assert(profile.deadzone_pct == CP_DEADZONE_DEFAULT && profile.sensitivity_pct == CP_SENSITIVITY_DEFAULT);
+
+    /* Deadzone & sensitivity tuning round-trip and validation */
+    profile.deadzone_pct = 0;
+    profile.sensitivity_pct = 300;
+    assert(controller_profile_save(".", NULL, &profile));
+    assert(controller_profile_load(".", &system3, &profile) == CP_GLOBAL);
+    assert(profile.deadzone_pct == 0 && profile.sensitivity_pct == 300);
+
+    profile.deadzone_pct = 90;
+    profile.sensitivity_pct = 25;
+    assert(controller_profile_save(".", &system3, &profile));
+    assert(controller_profile_load(".", &system3, &profile) == CP_GAME);
+    assert(profile.deadzone_pct == 90 && profile.sensitivity_pct == 25);
+
+    /* Out-of-range tuning rejected by save */
+    ControllerProfile bad_prof = profile;
+    bad_prof.deadzone_pct = 91;
+    assert(!controller_profile_save(".", &system3, &bad_prof));
+    bad_prof = profile;
+    bad_prof.sensitivity_pct = 24;
+    assert(!controller_profile_save(".", &system3, &bad_prof));
+    bad_prof.sensitivity_pct = 301;
+    assert(!controller_profile_save(".", &system3, &bad_prof));
+
+    /* Malformed / out-of-range tuning lines rejected by load */
+    const char *base_text =
+        "alicehub-controller 1\n0\n"
+        "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\n"
+        "0 2 5\n1 2 7\n2 1 6\n3 3 6\n4 14 6\n5 13 7\n6 13 5\n7 12 6\n";
+    const char *bad_tuning[] = {
+        "tuning 91 100\n",
+        "tuning 20 24\n",
+        "tuning 20 301\n",
+        "tuning 20 100 extra\n",
+        "extra\n",
+        "tuning 20 100\nextra\n",
+    };
+    for (size_t i = 0; i < sizeof(bad_tuning) / sizeof(*bad_tuning); ++i) {
+        FILE *fp = fopen("controller-profiles/system3/ランス/profile", "wb");
+        assert(fp && fputs(base_text, fp) >= 0 && fputs(bad_tuning[i], fp) >= 0 && !fclose(fp));
+        assert(controller_profile_load(".", &system3, &profile) == CP_UNREADABLE);
+        /* Falls back to global profile values */
+        assert(profile.deadzone_pct == 0 && profile.sensitivity_pct == 300);
+    }
+    /* Legacy profile without tuning line loads defaults (20, 100) */
+    FILE *leg = fopen("controller-profiles/system3/ランス/profile", "wb");
+    assert(leg && fputs(base_text, leg) >= 0 && !fclose(leg));
+    assert(controller_profile_load(".", &system3, &profile) == CP_GAME);
+    assert(profile.deadzone_pct == CP_DEADZONE_DEFAULT && profile.sensitivity_pct == CP_SENSITIVITY_DEFAULT);
 }
 """,
                 text=True,
@@ -4390,5 +4671,410 @@ int main(void)
                 check=True,
             )
             subprocess.run([str(exe)], cwd=tmp, check=True)
+
+    def test_settings_fps_vsync_persistence_and_screen_controls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_fps_vsync_settings"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB), str(HUB / "settings.c"), str(HUB / "model.c"),
+                 "-x", "c", "-", "-o", str(exe)],
+                input=r"""
+#include "hub.h"
+#include "platform.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+struct HubApp {
+    HubSettings settings;
+    const HubScreen *screens[8];
+    size_t screen_count;
+    const HubActionEntry *action;
+    char row_titles[16][128];
+    char row_subtitles[16][128];
+    size_t row_count;
+};
+
+int hub_system_language(void) { return 0; }
+const char *hub_storage_label(void) { return "Local storage"; }
+bool hub_register_screen(HubApp *app, const HubScreen *s) { app->screens[app->screen_count++] = s; return true; }
+const HubActionEntry *hub_action_entry(const HubApp *app, HubActionGroup g, const HubGame *game, size_t idx)
+{
+    (void)g; (void)game;
+    return idx == 0 ? app->action : NULL;
+}
+bool hub_push(HubApp *app, const char *id, const HubGame *g) { (void)app; (void)id; (void)g; return true; }
+bool hub_pop(HubApp *app) { (void)app; return true; }
+void hub_dialog(HubApp *app, const char *t, const char *d) { (void)app; (void)t; (void)d; assert(0); }
+void hub_toast(HubApp *app, const char *m) { (void)app; (void)m; }
+bool hub_refresh_library(HubApp *app) { (void)app; return true; }
+HubSettings *hub_settings(HubApp *app) { return &app->settings; }
+bool hub_apply_settings(HubApp *app, const HubSettings *s)
+{
+    if (!hub_settings_save(".", s)) return false;
+    app->settings = *s;
+    hub_language_apply(s->language, hub_system_language());
+    return true;
+}
+bool hub_move_focus(size_t *f, size_t count, size_t cols, size_t page, HubInput ev)
+{
+    (void)cols; (void)page;
+    if (ev == HUB_DOWN && *f + 1 < count) { ++*f; return true; }
+    if (ev == HUB_UP && *f > 0) { --*f; return true; }
+    return false;
+}
+void hub_heading(HubApp *app, const char *title, const char *sub) { (void)app; (void)title; (void)sub; }
+void hub_list(HubApp *app, size_t count, size_t focus, HubItems items, const void *data)
+{
+    (void)focus;
+    app->row_count = count;
+    for (size_t i = 0; i < count && i < 16; ++i) {
+        HubItem it = items(data, i);
+        snprintf(app->row_titles[i], sizeof(app->row_titles[i]), "%s", it.title ? it.title : "");
+        snprintf(app->row_subtitles[i], sizeof(app->row_subtitles[i]), "%s", it.subtitle ? it.subtitle : "");
+    }
+}
+void hub_hints_extra(HubApp *app, const char *c, const char *b, const char *a, const char *s, bool p)
+{
+    (void)app; (void)c; (void)b; (void)a; (void)s; (void)p;
+}
+
+static const char *sample_action(void) { return "Import local game"; }
+
+static void write_file(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fputs(text, fp) >= 0 && !fclose(fp));
+}
+
+int main(void)
+{
+    /* 1. Model round-trip for all valid Target FPS & VSync combinations */
+    const int valid_fps[] = {0, 30, 60, 90, 120, 144};
+    for (size_t fi = 0; fi < sizeof(valid_fps) / sizeof(*valid_fps); ++fi) {
+        for (int vs = 0; vs < HUB_VSYNC_COUNT; ++vs) {
+            HubSettings s = {
+                .sort = HUB_SORT_ENGINE,
+                .language = (fi % 2) ? HUB_LANG_ZH : HUB_LANG_AUTO,
+                .target_fps = valid_fps[fi],
+                .vsync_mode = vs,
+            };
+            assert(hub_settings_save(".", &s));
+            HubSettings loaded;
+            assert(hub_settings_load(".", &loaded));
+            assert(loaded.sort == s.sort && loaded.language == s.language &&
+                   loaded.target_fps == s.target_fps && loaded.vsync_mode == s.vsync_mode);
+        }
+    }
+
+    /* 2. Reject invalid values on save */
+    HubSettings bad = {.sort = HUB_SORT_NAME, .language = HUB_LANG_EN, .target_fps = 45, .vsync_mode = 0};
+    assert(!hub_settings_save(".", &bad));
+    bad.target_fps = 60;
+    bad.vsync_mode = 3;
+    assert(!hub_settings_save(".", &bad));
+
+    /* 3. Strict parser rejects unknown lines (including "extra"), bad values, and duplicates */
+    const char *bad_files[] = {
+        "alicehub-settings 1\nname\nzh\nextra\n",
+        "alicehub-settings 1\nname\nzh\ntarget_fps=45\n",
+        "alicehub-settings 1\nname\nzh\ntarget_fps=144x\n",
+        "alicehub-settings 1\nname\nzh\nvsync=maybe\n",
+        "alicehub-settings 1\nname\nzh\nvsync=1\n",
+        "alicehub-settings 1\nname\nzh\ntarget_fps=60\nextra\n",
+        "alicehub-settings 1\nname\nzh\ntarget_fps=60\ntarget_fps=120\n",
+        "alicehub-settings 1\nname\nzh\nvsync=on\nvsync=off\n",
+    };
+    for (size_t i = 0; i < sizeof(bad_files) / sizeof(*bad_files); ++i) {
+        HubSettings s = {.sort = HUB_SORT_ENGINE, .language = HUB_LANG_ZH, .target_fps = 144, .vsync_mode = 2};
+        write_file("settings", bad_files[i]);
+        assert(!hub_settings_load(".", &s));
+        assert(s.sort == HUB_SORT_NAME && s.language == HUB_LANG_AUTO && s.target_fps == 0 && s.vsync_mode == 0);
+    }
+
+    /* 4. Settings screen keeps row 3 = Import local game, rows 4..5 = Target FPS & VSync */
+    remove("settings");
+    static const HubActionEntry dyn = {.screen_id = "local-import.files", .label_fn = sample_action};
+    HubApp app = {.action = &dyn};
+    assert(hub_register_settings_screen(&app));
+    const HubScreen *screen = app.screens[0];
+    hub_language_apply(HUB_LANG_EN, 0);
+
+    size_t focus = 0;
+    screen->draw(&app, &focus, NULL);
+    assert(app.row_count == 6);
+    assert(!strcmp(app.row_titles[3], "Import local game"));
+    assert(!strcmp(app.row_titles[4], "Target FPS") && !strcmp(app.row_subtitles[4], "Auto"));
+    assert(!strcmp(app.row_titles[5], "VSync") && !strcmp(app.row_subtitles[5], "Auto"));
+
+    /* Cycle Target FPS forward through 30 -> 60 -> 90 -> 120 -> 144 -> Auto and backward */
+    focus = 4;
+    const int expected_fps[] = {30, 60, 90, 120, 144, 0};
+    for (size_t i = 0; i < sizeof(expected_fps) / sizeof(*expected_fps); ++i) {
+        assert(screen->input(&app, &focus, NULL, HUB_RIGHT));
+        assert(app.settings.target_fps == expected_fps[i]);
+    }
+    assert(screen->input(&app, &focus, NULL, HUB_LEFT));
+    assert(app.settings.target_fps == 144);
+    screen->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[4], "144 FPS"));
+
+    /* Cycle VSync Auto -> On -> Off -> Auto and verify persistence */
+    focus = 5;
+    assert(screen->input(&app, &focus, NULL, HUB_CONFIRM));
+    assert(app.settings.vsync_mode == HUB_VSYNC_ON);
+    assert(screen->input(&app, &focus, NULL, HUB_RIGHT));
+    assert(app.settings.vsync_mode == HUB_VSYNC_OFF);
+    screen->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[5], "Off"));
+
+    HubSettings reloaded;
+    assert(hub_settings_load(".", &reloaded));
+    assert(reloaded.target_fps == 144 && reloaded.vsync_mode == HUB_VSYNC_OFF);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=tmp, check=True)
+
+    def test_controller_editor_deadzone_and_sensitivity_controls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_controller_editor"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB),
+                 str(HUB / "controller_editor.c"),
+                 str(HUB / "controller_profile.c"),
+                 str(HUB / "model.c"),
+                 "-x", "c", "-", "-o", str(exe)],
+                input=r"""
+#include "controller_profile.h"
+#include "hub.h"
+#include "platform.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+struct HubApp {
+    const HubScreen *screens[8];
+    size_t screen_count;
+    char row_titles[32][128];
+    char row_subtitles[32][128];
+    size_t row_count;
+};
+
+const char *hub_root(void) { return "."; }
+bool hub_register_screen(HubApp *app, const HubScreen *s) { app->screens[app->screen_count++] = s; return true; }
+bool hub_register_action(HubApp *app, HubActionGroup g, const HubActionEntry *e) { (void)app; (void)g; (void)e; return true; }
+bool hub_push(HubApp *app, const char *id, const HubGame *g) { (void)app; (void)id; (void)g; return true; }
+void hub_dialog(HubApp *app, const char *t, const char *d) { (void)app; (void)t; (void)d; assert(0); }
+void hub_toast(HubApp *app, const char *m) { (void)app; (void)m; }
+bool hub_move_focus(size_t *f, size_t count, size_t cols, size_t page, HubInput ev)
+{
+    (void)cols; (void)page;
+    if (ev == HUB_DOWN && *f + 1 < count) { ++*f; return true; }
+    if (ev == HUB_UP && *f > 0) { --*f; return true; }
+    return false;
+}
+void hub_heading(HubApp *app, const char *title, const char *sub) { (void)app; (void)title; (void)sub; }
+void hub_list(HubApp *app, size_t count, size_t focus, HubItems items, const void *data)
+{
+    (void)focus;
+    app->row_count = count;
+    for (size_t i = 0; i < count && i < 32; ++i) {
+        HubItem it = items(data, i);
+        snprintf(app->row_titles[i], sizeof(app->row_titles[i]), "%s", it.title ? it.title : "");
+        snprintf(app->row_subtitles[i], sizeof(app->row_subtitles[i]), "%s", it.subtitle ? it.subtitle : "");
+    }
+}
+void hub_hints(HubApp *app, const char *c, const char *b, const char *a) { (void)app; (void)c; (void)b; (void)a; }
+void hub_register_controller_profiles(HubApp *app);
+
+int main(void)
+{
+    HubApp app = {0};
+    hub_register_controller_profiles(&app);
+    assert(app.screen_count == 3);
+    const HubScreen *editor = app.screens[0];
+    hub_language_apply(HUB_LANG_EN, 0);
+
+    size_t focus = (size_t)-1;
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_titles[1], "Stick deadzone") && !strcmp(app.row_subtitles[1], "20%"));
+    assert(!strcmp(app.row_titles[2], "Cursor sensitivity") && !strcmp(app.row_subtitles[2], "100%"));
+
+    /* Adjust deadzone: step +5 up to 90 (clamp on RIGHT), wrap to 0 on CONFIRM, clamp at 0 on LEFT */
+    focus = 1;
+    for (int i = 0; i < 16; ++i)
+        assert(editor->input(&app, &focus, NULL, HUB_RIGHT));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[1], "90%"));
+    assert(editor->input(&app, &focus, NULL, HUB_CONFIRM));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[1], "0%"));
+    assert(editor->input(&app, &focus, NULL, HUB_LEFT));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[1], "0%"));
+    assert(editor->input(&app, &focus, NULL, HUB_RIGHT));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[1], "5%"));
+
+    /* Adjust cursor sensitivity: step +25 up to 300 (clamp on RIGHT), wrap to 25 on CONFIRM, clamp at 25 on LEFT */
+    focus = 2;
+    for (int i = 0; i < 10; ++i)
+        assert(editor->input(&app, &focus, NULL, HUB_RIGHT));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[2], "300%"));
+    assert(editor->input(&app, &focus, NULL, HUB_CONFIRM));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[2], "25%"));
+    assert(editor->input(&app, &focus, NULL, HUB_LEFT));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[2], "25%"));
+    assert(editor->input(&app, &focus, NULL, HUB_RIGHT));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[2], "50%"));
+
+    /* Reload from disk verifies persistence */
+    ControllerProfile loaded;
+    assert(controller_profile_load(".", NULL, &loaded) == CP_GLOBAL);
+    assert(loaded.deadzone_pct == 5 && loaded.sensitivity_pct == 50);
+
+    /* Verify localized Chinese & Japanese labels */
+    hub_language_apply(HUB_LANG_ZH, 0);
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_titles[1], "摇杆死区") && !strcmp(app.row_titles[2], "光标灵敏度"));
+    hub_language_apply(HUB_LANG_JA, 0);
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_titles[1], "スティックデッドゾーン") && !strcmp(app.row_titles[2], "カーソル感度"));
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=tmp, check=True)
+
+    def test_xsystem35_modifier_game_detection_and_fps_vsync_env_wiring(self):
+        launcher = (HUB.parent / "launcher.c").read_text(encoding="utf-8")
+        plat_linux = (HUB / "platform_linux.c").read_text(encoding="utf-8")
+
+        # Verify FPS / VSync env wiring in both Switch launcher and Linux/Steam Deck platform
+        for src in (launcher, plat_linux):
+            self.assertIn("ALICEHUB_TARGET_FPS", src)
+            self.assertIn("ALICEHUB_FORCE_VSYNC", src)
+            self.assertIn("hub_settings_load(", src)
+        # Keep LD_PRELOAD last in platform_linux.c overrides[] because override_count subtracts 1
+        ov_block = plat_linux.split("const EnvOverride overrides[] = {", 1)[1].split("};", 1)[0]
+        last_line = [ln.strip() for ln in ov_block.splitlines() if ln.strip()][-1]
+        self.assertTrue(last_line.startswith('{"LD_PRELOAD"'), f"LD_PRELOAD must remain last: {last_line}")
+
+        # Compile and run match_xsystem35_modifier_game from both launcher.c and platform_linux.c
+        launcher_block = launcher.split("#if defined(ALICEHUB_SWITCH_XSYSTEM35)\nstatic bool contains_icase", 1)[1]
+        launcher_block = "static bool contains_icase" + launcher_block.split("\n#endif\n", 1)[0]
+        linux_block = plat_linux.split("static bool contains_icase(", 1)[1]
+        linux_block = "static bool contains_icase(" + linux_block.split("\ntypedef struct {\n    const char *key;", 1)[0]
+
+        for label, block in (("launcher", launcher_block), ("platform_linux", linux_block)):
+            with tempfile.TemporaryDirectory() as tmp:
+                exe = Path(tmp) / f"test_s35_detect_{label}"
+                subprocess.run(
+                    ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", str(exe)],
+                    input=r"""
+#include <assert.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#define HUB_PATH_SIZE 512
+""" + block + r"""
+static void check_eq(const char *input, const char *expected)
+{
+    const char *got = match_xsystem35_modifier_game(input);
+    if (!expected) {
+        assert(got == NULL);
+    } else {
+        assert(got != NULL && strcmp(got, expected) == 0);
+    }
+}
+static void put_file(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fputs(text, fp) >= 0 && !fclose(fp));
+}
+int main(void)
+{
+    /* Exercise resolve_xsystem35_modifier_game via marker, folder name, and ALD scan */
+    char buf[64];
+    assert(!mkdir("Marked", 0700));
+    put_file("Marked/.alicehub-online-v1", "oudouyuusha\n");
+    assert(!strcmp(resolve_xsystem35_modifier_game("Marked", buf), "oudouyuusha"));
+    assert(!mkdir("ScanDir", 0700));
+    put_file("ScanDir/DALK_SA.ALD", "");
+    assert(!strcmp(resolve_xsystem35_modifier_game("ScanDir", buf), "dalk"));
+    assert(!mkdir("Toushin2SP", 0700));
+    assert(resolve_xsystem35_modifier_game("Toushin2SP", buf) == NULL);
+
+    /* All 14 supported System 3.5 modifier games */
+    check_eq("KichikuouRance", "kichikuou");
+    check_eq("鬼畜王SA.ALD", "kichikuou");
+    check_eq("Kaerunyo_Panyon", "kaerunyo");
+    check_eq("Escalayer", "escalayer");
+    check_eq("DOKI_SA.ALD", "escalayer");
+    check_eq("Daiakuji", "daiakuji");
+    check_eq("大恶司", "daiakuji");
+    check_eq("Rance5D", "rance5d");
+    check_eq("Tsumamigui", "tsumamigui");
+    check_eq("妻みぐい", "tsumamigui");
+    check_eq("Rance04", "rance04");
+    check_eq("Rance4SA.ALD", "rance04");
+    check_eq("兰斯4", "rance04");
+    check_eq("Tsumamigui2", "tsumamigui2");
+    check_eq("妻中蜜2", "tsumamigui2");
+    check_eq("Toushin1", "toushin1");
+    check_eq("TOUSHINSA.ALD", "toushin1");
+    check_eq("闘神都市", "toushin1");
+    check_eq("Toushin2", "toushin2");
+    check_eq("TT2SA.ALD", "toushin2");
+    check_eq("斗神都市II", "toushin2");
+    check_eq("OnlyYouReCross", "onlyyourecross");
+    check_eq("オンリーSA.ALD", "onlyyourecross");
+    check_eq("PastelChime", "pastelchime");
+    check_eq("ぱすてるSA.ALD", "pastelchime");
+    check_eq("DALK", "dalk");
+    check_eq("DALK_SA.ALD", "dalk");
+    check_eq("OudouYuusha", "oudouyuusha");
+    check_eq("王道勇者", "oudouyuusha");
+
+    /* Sequels / spinoffs / unrelated titles MUST NOT false-match */
+    check_eq("Rance41", NULL);
+    check_eq("Rance 4.1", NULL);
+    check_eq("兰斯4.2", NULL);
+    check_eq("Rance4Opt", NULL);
+    check_eq("Toushin2SP", NULL);
+    check_eq("闘神都市II そして、それから", NULL);
+    check_eq("闘神都市III", NULL);
+    check_eq("PastelChimeContinue", NULL);
+    check_eq("PastelChime3", NULL);
+    check_eq("PaschaC++", NULL);
+    check_eq("DALKGaiden", NULL);
+    check_eq("DALK外伝", NULL);
+    check_eq("KaeruAlice", NULL);
+    check_eq("EscalayerReboot", NULL);
+    check_eq("Tsumamigui3", NULL);
+    check_eq("妻中蜜3", NULL);
+    return 0;
+}
+""",
+                    text=True,
+                    check=True,
+                )
+                subprocess.run([str(exe)], cwd=tmp, check=True)
+
 
 

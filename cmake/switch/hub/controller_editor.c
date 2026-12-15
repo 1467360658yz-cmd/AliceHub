@@ -6,13 +6,21 @@
 #define TOUCH_SCREEN "controller.touch"
 #define POSITION_SCREEN "controller.position"
 
-enum { EDIT_TOUCH, FIRST_BINDING, RESET_PROFILE = FIRST_BINDING + CP_BUTTONS, PROFILE_ITEMS };
+enum {
+    EDIT_TOUCH,
+    STICK_DEADZONE,
+    CURSOR_SENSITIVITY,
+    FIRST_BINDING,
+    RESET_PROFILE = FIRST_BINDING + CP_BUTTONS,
+    PROFILE_ITEMS
+};
 enum { TOGGLE_TOUCH = CP_TOUCH_BUTTONS, TOUCH_ITEMS };
 
 static ControllerProfile profile;
 static ControllerProfileScope scope;
 static size_t touch_slot;
 static char labels[CP_TOUCH_BUTTONS][24], positions[CP_TOUCH_BUTTONS][48];
+static char deadzone_value[16], sensitivity_value[16];
 static const ControllerButton display_order[CP_BUTTONS] = {
     CP_A, CP_B, CP_X, CP_Y, CP_UP, CP_DOWN, CP_LEFT, CP_RIGHT,
     CP_L, CP_R, CP_ZL, CP_ZR, CP_MINUS, CP_PLUS, CP_LSTICK, CP_RSTICK
@@ -53,6 +61,20 @@ static HubItem profile_item(const void *context, size_t index)
             hub_tr("触控布局", "タッチレイアウト", "Touch layout"),
             profile.touch_enabled ? hub_tr("已开启", "有効", "Enabled") : hub_tr("已关闭", "無効", "Disabled")
         };
+    if (index == STICK_DEADZONE) {
+        snprintf(deadzone_value, sizeof(deadzone_value), "%u%%", (unsigned)profile.deadzone_pct);
+        return (HubItem){
+            hub_tr("摇杆死区", "スティックデッドゾーン", "Stick deadzone"),
+            deadzone_value
+        };
+    }
+    if (index == CURSOR_SENSITIVITY) {
+        snprintf(sensitivity_value, sizeof(sensitivity_value), "%u%%", (unsigned)profile.sensitivity_pct);
+        return (HubItem){
+            hub_tr("光标灵敏度", "カーソル感度", "Cursor sensitivity"),
+            sensitivity_value
+        };
+    }
     if (index == RESET_PROFILE)
         return (HubItem){
             game ? hub_tr("恢复使用全局配置", "全体設定を使用", "Use global profile")
@@ -74,9 +96,11 @@ static void profile_draw(HubApp *app, size_t *focus, const HubGame *game)
                 game ? game->name : hub_tr("全局控制", "全体操作", "Global controls"));
     hub_list(app, PROFILE_ITEMS, *focus, profile_item, game);
     hub_hints(app,
-              *focus >= FIRST_BINDING && *focus < RESET_PROFILE
-                  ? hub_tr("改键", "変更", "Remap")
-                  : hub_tr("选择", "決定", "Select"),
+              (*focus == STICK_DEADZONE || *focus == CURSOR_SENSITIVITY)
+                  ? hub_tr("调整", "調整", "Adjust")
+                  : (*focus >= FIRST_BINDING && *focus < RESET_PROFILE)
+                      ? hub_tr("改键", "変更", "Remap")
+                      : hub_tr("选择", "決定", "Select"),
               hub_tr("返回", "戻る", "Back"),
               hub_tr("触控布局", "タッチ配置", "Touch layout"));
 }
@@ -103,6 +127,38 @@ static bool profile_input(HubApp *app, size_t *focus, const HubGame *game, HubIn
             hub_dialog(app,
                        hub_tr("无法重置按键配置", "操作設定をリセットできません", "Could not reset controls"),
                        hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
+        }
+        return true;
+    }
+    if (*focus == STICK_DEADZONE && (input == HUB_LEFT || input == HUB_RIGHT || input == HUB_CONFIRM)) {
+        int delta = input == HUB_LEFT ? -5 : 5;
+        int dz = (int)profile.deadzone_pct + delta;
+        if (input == HUB_CONFIRM && dz > CP_DEADZONE_MAX)
+            dz = 0;
+        if (dz < 0)
+            dz = 0;
+        if (dz > CP_DEADZONE_MAX)
+            dz = CP_DEADZONE_MAX;
+        if (dz != (int)profile.deadzone_pct) {
+            ControllerProfile next = profile;
+            next.deadzone_pct = (uint8_t)dz;
+            save(app, game, next);
+        }
+        return true;
+    }
+    if (*focus == CURSOR_SENSITIVITY && (input == HUB_LEFT || input == HUB_RIGHT || input == HUB_CONFIRM)) {
+        int delta = input == HUB_LEFT ? -25 : 25;
+        int sens = (int)profile.sensitivity_pct + delta;
+        if (input == HUB_CONFIRM && sens > CP_SENSITIVITY_MAX)
+            sens = CP_SENSITIVITY_MIN;
+        if (sens < CP_SENSITIVITY_MIN)
+            sens = CP_SENSITIVITY_MIN;
+        if (sens > CP_SENSITIVITY_MAX)
+            sens = CP_SENSITIVITY_MAX;
+        if (sens != (int)profile.sensitivity_pct) {
+            ControllerProfile next = profile;
+            next.sensitivity_pct = (uint16_t)sens;
+            save(app, game, next);
         }
         return true;
     }

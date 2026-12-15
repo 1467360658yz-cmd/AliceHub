@@ -25,13 +25,13 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include "../../cmake/android/frame_pacer.h"
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 #include "hub/controller_runtime.h"
 #endif
 #ifdef __ANDROID__
 #include <SDL_syswm.h>
 #include <dlfcn.h>
-#include "../../cmake/android/frame_pacer.h"
 #include "../../cmake/android/frame_stats.h"
 #include <time.h>
 #include <unistd.h>
@@ -845,6 +845,10 @@ static float frame_rate;
 static bool in_gfx_swap = false;
 static bool last_swap_succeeded = false;
 static bool frame_presented_for_update_view = false;
+#ifndef __ANDROID__
+static struct android_frame_pacer s_desktop_pacer;
+static bool s_desktop_pacer_active = false;
+#endif
 #ifdef __ANDROID__
 static bool wait_vsync = true;
 
@@ -2017,6 +2021,16 @@ int gfx_init(void)
 	SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #ifdef __ANDROID__
 	android_perf_pacing_init();
+#else
+	{
+		const char *target_fps = SDL_getenv("ALICEHUB_TARGET_FPS");
+		if (target_fps && target_fps[0]) {
+			frame_pacer_init(&s_desktop_pacer, target_fps);
+			s_desktop_pacer_active = true;
+		} else {
+			s_desktop_pacer_active = false;
+		}
+	}
 #endif
 	gl_initialize();
 	gfx_draw_init();
@@ -2517,6 +2531,11 @@ void gfx_reset_frame_pacer(void)
 	android_apply_render_thread_sched();
 	if (!s_android_in_background && !s_adpf_session)
 		android_adpf_open_session();
+#else
+	s_desktop_pacer.last_end_ns = 0;
+	wait_vsync = effective_wait_vsync(wait_vsync);
+	if (gfx_initialized)
+		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #endif
 }
 
@@ -3096,11 +3115,15 @@ void gfx_swap(void)
 	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
 		gfx_release_context_backup();
 #else
+	if (s_desktop_pacer_active)
+		frame_pacer_before_swap(&s_desktop_pacer, wait_vsync);
 	SDL_GL_SwapWindow(sdl.window);
 #ifdef ALICEHUB_LINUX
 	if (SDL_getenv("ALICEHUB_PERF_TELEMETRY_FILE"))
 		perf_record_present("xsystem4", (const char *)glGetString(GL_RENDERER));
 #endif
+	if (s_desktop_pacer_active)
+		frame_pacer_after_swap(&s_desktop_pacer, wait_vsync, android_monotonic_ns());
 	last_swap_succeeded = true;
 	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
 		gfx_release_context_backup();

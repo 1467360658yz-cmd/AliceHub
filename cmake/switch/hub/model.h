@@ -68,9 +68,17 @@ typedef enum {
     HUB_LANG_EN,
     HUB_LANG_COUNT
 } HubLanguage;
+typedef enum {
+    HUB_VSYNC_AUTO,
+    HUB_VSYNC_ON,
+    HUB_VSYNC_OFF,
+    HUB_VSYNC_COUNT
+} HubVsyncMode;
 typedef struct {
     HubSort sort;
     HubLanguage language;
+    int target_fps; /* 0 = Auto, or 30 / 60 / 90 / 120 / 144 */
+    int vsync_mode; /* 0 = Auto, 1 = On, 2 = Off */
 } HubSettings;
 
 typedef enum {

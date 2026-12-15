@@ -10,6 +10,7 @@ final class MacModifierClient: @unchecked Sendable {
     }
     static let failure = Notification.Name("AliceHub.ModifierFailure")
     static let ioQueue = DispatchQueue(label: "AliceHub.Modifier.IO", qos: .userInitiated)
+    static var reloadGamepadHandler: ((String?) -> Void)?
     private static let coalesceLock = NSLock()
     private static var coalescedPending: [String: (client: MacModifierClient, op: String, args: [String: Any])] = [:]
     private static var coalescedScheduled: Set<String> = []
@@ -134,5 +135,10 @@ final class MacModifierClient: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    static func hotReloadGamepad(json: String) {
+        guard let client = current, client.engine == "system4" || client.engine == "system35" else { return }
+        sendCoalesced(key: "gamepad", op: "gamepad", ["json": json])
     }
 }

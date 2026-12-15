@@ -87,7 +87,60 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             panel.isModalInPresentation = true
             host.present(panel, animated: true)
         })
+        observers.append(NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self,
+                  ModifierBridge.activeEngine == .system3,
+                  let window = note.object as? UIWindow,
+                  window.windowLevel > .normal,
+                  let root = window.rootViewController else { return }
+            self.attachSystem3ModifierButton(to: root)
+        })
         return true
+    }
+
+    private func attachSystem3ModifierButton(to root: UIViewController) {
+        guard let view = root.view, view.viewWithTag(0x4D4F44) == nil else { return }
+        let button = UIButton(type: .system)
+        button.tag = 0x4D4F44
+        button.frame = CGRect(x: 12, y: 60, width: 44, height: 44)
+        button.layer.cornerRadius = 22
+        button.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        button.tintColor = .white
+        button.accessibilityLabel = hubText("修改器")
+        button.setImage(UIImage(systemName: "wand.and.stars"), for: .normal)
+        button.addAction(UIAction { [weak root] _ in
+            guard let root else { return }
+            NotificationCenter.default.post(name: Notification.Name("AliceHubOpenModifier"), object: root)
+        }, for: .touchUpInside)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(dragSystem3ModifierButton(_:)))
+        button.addGestureRecognizer(pan)
+        view.addSubview(button)
+        let clamp: () -> Void = { [weak view] in
+            guard let view, let wand = view.viewWithTag(0x4D4F44) else { return }
+            let bounds = view.bounds.inset(by: view.safeAreaInsets)
+            let halfW = wand.bounds.width / 2
+            let halfH = wand.bounds.height / 2
+            guard bounds.width > wand.bounds.width, bounds.height > wand.bounds.height else { return }
+            wand.center = CGPoint(
+                x: min(max(wand.center.x, bounds.minX + halfW), bounds.maxX - halfW),
+                y: min(max(wand.center.y, bounds.minY + halfH), bounds.maxY - halfH)
+            )
+            view.bringSubviewToFront(wand)
+        }
+        DispatchQueue.main.async(execute: clamp)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: clamp)
+    }
+
+    @objc private func dragSystem3ModifierButton(_ pan: UIPanGestureRecognizer) {
+        guard let button = pan.view, let superview = button.superview else { return }
+        let delta = pan.translation(in: superview)
+        let bounds = superview.bounds.inset(by: superview.safeAreaInsets)
+        let half = button.bounds.width / 2
+        button.center = CGPoint(
+            x: min(max(button.center.x + delta.x, bounds.minX + half), bounds.maxX - half),
+            y: min(max(button.center.y + delta.y, bounds.minY + half), bounds.maxY - half)
+        )
+        pan.setTranslation(.zero, in: superview)
     }
 
     private static func presentScalePreview(on engine: UIViewController, gameID: String, scale: GameDisplayScale,

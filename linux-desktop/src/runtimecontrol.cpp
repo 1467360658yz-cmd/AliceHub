@@ -1,4 +1,5 @@
 #include "runtimecontrol.h"
+#include <algorithm>
 #include <unistd.h>
 #include "paths.h"
 #include <QCoreApplication>
@@ -37,6 +38,38 @@ QString Runtime::createIpcDir()
 }
 
 int Runtime::clampSpeed(int s) { return std::clamp(s, 50, 500); }
+int Runtime::clampFontScale(int pct) { return std::clamp(pct, 75, 160); }
+int Runtime::clampScrollbarScale(int pct) { return std::clamp(pct, 75, 300); }
+
+bool Runtime::syncSystem4UiScale(const QString &root, const QString &gameKey, int fontScale, int scrollbarScale)
+{
+    if (root.isEmpty() || gameKey.isEmpty()) return false;
+    const int fp = clampFontScale(fontScale);
+    const int sp = clampScrollbarScale(scrollbarScale);
+    const QString cfgPath = root + QStringLiteral("/xsystem4/modifier_config.json");
+    QJsonObject obj;
+    {
+        QFile in(cfgPath);
+        if (in.open(QIODevice::ReadOnly)) {
+            const QJsonDocument d = QJsonDocument::fromJson(in.readAll());
+            if (d.isObject()) obj = d.object();
+        }
+    }
+    auto applyMap = [&](const QString &mapKey, int val) {
+        QJsonObject m = obj.value(mapKey).toObject();
+        if (val == 100) m.remove(gameKey);
+        else m[gameKey] = val;
+        if (m.isEmpty()) obj.remove(mapKey);
+        else obj[mapKey] = m;
+    };
+    applyMap(QStringLiteral("game_font_scale_pct"), fp);
+    applyMap(QStringLiteral("game_scrollbar_scale_pct"), sp);
+    QDir().mkpath(QFileInfo(cfgPath).absolutePath());
+    QSaveFile out(cfgPath);
+    if (!out.open(QIODevice::WriteOnly)) return false;
+    out.write(QJsonDocument(obj).toJson());
+    return out.commit();
+}
 
 QString Runtime::prefsPath(const QString &root, const QString &instanceId)
 {
@@ -53,6 +86,9 @@ Runtime::Prefs Runtime::loadPrefs(const QString &root, const QString &instanceId
         const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
         p.speed = clampSpeed(o.value("gameSpeedPercent").toInt(100));        // RuntimeControlPreferences.cs names
         p.system35Locks = o.value("system35LockMask").toInt(0);
+        p.system3Locks = o.value("system3LockMask").toInt(0);
+        p.fontScale = clampFontScale(o.value("fontScalePercent").toInt(100));
+        p.scrollbarScale = clampScrollbarScale(o.value("scrollbarScalePercent").toInt(100));
     }
     return p;
 }
@@ -63,7 +99,13 @@ bool Runtime::savePrefs(const QString &root, const QString &instanceId, const Pr
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) return false;
-    QJsonObject o{{"gameSpeedPercent", clampSpeed(p.speed)}, {"system35LockMask", p.system35Locks}};
+    QJsonObject o{
+        {"gameSpeedPercent", clampSpeed(p.speed)},
+        {"system35LockMask", p.system35Locks},
+        {"system3LockMask", p.system3Locks},
+        {"fontScalePercent", clampFontScale(p.fontScale)},
+        {"scrollbarScalePercent", clampScrollbarScale(p.scrollbarScale)}
+    };
     f.write(QJsonDocument(o).toJson());
     return f.commit();
 }
@@ -159,7 +201,11 @@ RuntimeSession::RuntimeSession(const QString &title, int engine, const QString &
     : QObject(parent), m_title(title), m_gameDir(gameDir), m_instance(instanceId), m_root(root), m_perfFile(perfFile),
       m_engine(engine), m_client(ipcDir)
 {
-    m_speed = Runtime::loadPrefs(root, instanceId).speed;
+    const Runtime::Prefs prefs = Runtime::loadPrefs(root, instanceId);
+    m_speed = prefs.speed;
+    m_locks = engine == 1 ? prefs.system35Locks : engine == 0 ? prefs.system3Locks : 0;
+    m_fontScale = prefs.fontScale;
+    m_scrollbarScale = prefs.scrollbarScale;
     m_poll.setInterval(1000);
     connect(&m_poll, &QTimer::timeout, this, &RuntimeSession::refresh);
     m_perfTimer.setInterval(500);
@@ -296,9 +342,10 @@ void RuntimeSession::setLocks(int mask)
         if (!self) return;
         if (!err.isEmpty()) { self->say(false, "锁定设置失败：" + err, "Lock change failed: " + err, "ロックの変更に失敗：" + err); return; }
         self->m_locks = o.value("value").toInt(mask);
-        if (self->m_engine == 1) {   // System 3.5 lock masks are persisted by the launcher (ALICEHUB_S35_LOCK_MASK)
+        if (self->m_engine == 1 || self->m_engine == 0) {   // System 3.5 / System 3 lock masks are persisted by the launcher
             Runtime::Prefs p = Runtime::loadPrefs(self->m_root, self->m_instance);
-            p.system35Locks = self->m_locks;
+            if (self->m_engine == 1) p.system35Locks = self->m_locks;
+            else p.system3Locks = self->m_locks;
             Runtime::savePrefs(self->m_root, self->m_instance, p);
         }
         emit self->changed();
@@ -378,8 +425,20 @@ void RuntimeSession::boostCharacter(int target)
 
 void RuntimeSession::setUiScale(int fontPercent, int scrollbarPercent)
 {
+    const int fp = Runtime::clampFontScale(fontPercent);
+    const int sp = Runtime::clampScrollbarScale(scrollbarPercent);
+    Runtime::Prefs p = Runtime::loadPrefs(m_root, m_instance);
+    p.fontScale = fp;
+    p.scrollbarScale = sp;
+    Runtime::savePrefs(m_root, m_instance, p);
+    if (m_engine == 2) Runtime::syncSystem4UiScale(m_root, m_instance, fp, sp);
+    if (m_fontScale != fp || m_scrollbarScale != sp) {
+        m_fontScale = fp;
+        m_scrollbarScale = sp;
+        emit uiScaleChanged();
+    }
     QPointer<RuntimeSession> self(this);
-    m_client.send("scale", {{"font", fontPercent}, {"scrollbar", scrollbarPercent}}, [self](const QJsonObject &, const QString &err) {
+    m_client.send("scale", {{"font", fp}, {"scrollbar", sp}}, [self](const QJsonObject &, const QString &err) {
         if (!self) return;
         self->say(err.isEmpty(), err.isEmpty() ? "界面缩放已应用" : "缩放失败：" + err, err.isEmpty() ? "UI scale applied" : "Scale failed: " + err,
                   err.isEmpty() ? "UI スケールを適用しました" : "スケール変更に失敗：" + err);

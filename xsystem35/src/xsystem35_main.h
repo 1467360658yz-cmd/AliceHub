@@ -17,6 +17,10 @@ void xsystem35_set_virtual_dpad(int mode, bool left, bool right, bool up, bool d
 void xsystem35_set_virtual_button(int slot, int type, int code, int code2, bool toggle, bool pressed);
 void xsystem35_clear_virtual_inputs(void);
 bool xsystem35_save_screenshot(const char *path);
+void xsystem35_set_game_speed(int speed_pct);
+int xsystem35_get_game_speed(void);
+void xsystem35_set_ctrl_skip(bool enabled);
+bool xsystem35_get_ctrl_skip(void);
 #ifdef __cplusplus
 }
 #endif

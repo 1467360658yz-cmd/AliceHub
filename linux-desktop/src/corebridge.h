@@ -45,6 +45,9 @@ bool setBootEntry(const QString &gameDir, const QString &entry);
 int encoding(const QString &gameDir);              // HubTextEncoding
 bool setEncoding(const QString &gameDir, int encoding);
 QString encodingCli(int encoding);                 // hub_text_encoding_cli (null -> empty)
+QVariantMap upscalerConfig(const QString &gameDir);
+QVariantMap upscalerDefaults(int mode);
+bool setUpscalerConfig(const QString &gameDir, const QVariantMap &cfg);
 
 // ---- instances ----
 QString suggestInstance(const QString &root, int engine, const QString &name);
@@ -90,7 +93,7 @@ bool modsApply(const QString &root, int engine, const QString &name, int kind, c
                const ModRelease *base, const QString &localArchive, const StepFn &step, const StopFn &stop, QString *error);
 
 // ---- controller profile (controller_profile.c; read by the engines' controller_runtime) ----
-struct InputProfile { int scope = 0; bool touchEnabled = false; QList<int> binding; QList<QList<int>> touch; };  // touch: [button,column,row]
+struct InputProfile { int scope = 0; bool touchEnabled = false; int deadzone = 20; int sensitivity = 100; QList<int> binding; QList<QList<int>> touch; };  // touch: [button,column,row]
 QStringList controllerButtonNames();
 InputProfile loadInputProfile(const QString &root, int engine, const QString &name);   // engine < 0 -> global profile
 bool saveInputProfile(const QString &root, int engine, const QString &name, const InputProfile &p);

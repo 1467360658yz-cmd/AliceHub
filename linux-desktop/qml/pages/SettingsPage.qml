@@ -28,7 +28,10 @@ Kirigami.ScrollablePage {
 
         Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("显示与音频（全局默认）", "Display & audio (global default)", "表示とオーディオ（全体既定）") }
         QQC2.CheckBox { Kirigami.FormData.label: I18n.tr("全屏启动", "Fullscreen", "フルスクリーン"); checked: Prefs.fullscreen; onToggled: Prefs.fullscreen = checked }
-        QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("目标帧率", "Target FPS", "目標 FPS"); model: [30, 60, 90, 120]; currentIndex: Math.max(0, model.indexOf(Prefs.targetFps)); onActivated: Prefs.targetFps = model[currentIndex] }
+        QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("目标帧率", "Target FPS", "目標 FPS")
+            readonly property var fpsValues: [0, 30, 60, 90, 120, 144]
+            model: [I18n.tr("自动", "Auto", "自動"), "30", "60", "90", "120", "144"]
+            currentIndex: Math.max(0, fpsValues.indexOf(Prefs.targetFps)); onActivated: Prefs.targetFps = fpsValues[currentIndex] }
         QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("垂直同步", "VSync", "垂直同期"); model: ["auto", "on", "off"]; currentIndex: Math.max(0, model.indexOf(Prefs.vsyncMode)); onActivated: Prefs.vsyncMode = currentText }
         QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("2D 渲染器", "2D renderer", "2D レンダラー"); model: ["auto", "opengl", "opengles2", "software"]; currentIndex: Math.max(0, model.indexOf(Prefs.renderer2D)); onActivated: Prefs.renderer2D = currentText }
         QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("音频驱动", "Audio driver", "オーディオドライバー"); model: ["auto", "pipewire", "pulseaudio", "alsa", "jack", "dummy"]; currentIndex: Math.max(0, model.indexOf(Prefs.audioDriver)); onActivated: Prefs.audioDriver = currentText }

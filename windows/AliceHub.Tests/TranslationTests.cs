@@ -88,11 +88,135 @@ internal static class TranslationTests
         using var last = JsonDocument.Parse(requests[2].Content);
         var messages = last.RootElement.GetProperty("messages");
         check(last.RootElement.GetProperty("model").GetString() == "local-model" &&
+              Math.Abs(last.RootElement.GetProperty("temperature").GetDouble() - 0.2) < 0.001 &&
               messages[0].GetProperty("content").GetString()!.Contains("ランス=兰斯") &&
               messages[1].GetProperty("content").GetString() == "ランス" &&
               messages[2].GetProperty("content").GetString() == "兰斯",
-            "request contains model, per-game glossary and session history");
-        Console.WriteLine("Translation loopback exercised: endpoint, settings, cache, injection IPC and subtitle IPC.");
+            "request contains model, temperature, per-game glossary and session history");
+
+        // Rolling prefetch ('P') batch over Named Pipe: non-blocking return, PrefetchCount cap,
+        // deduplication across duplicate/overlapping lines, custom temperature, and instant 'C'/'I' cache hits.
+        using var prefetchListener = new TcpListener(IPAddress.Loopback, 0);
+        prefetchListener.Start();
+        int prefetchPort = ((IPEndPoint)prefetchListener.LocalEndpoint).Port;
+        var prefetchBodies = new List<string>();
+        var prefetchBodyLock = new object();
+        int prefetchHits = 0;
+        using var prefetchServerCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var prefetchServer = ServePrefetchAsync(prefetchListener, prefetchBodies, prefetchBodyLock, () => Interlocked.Increment(ref prefetchHits), prefetchServerCts.Token);
+
+        var prefetchSettings = new TranslationSettings
+        {
+            Endpoint = $"http://127.0.0.1:{prefetchPort}/v1/",
+            Model = "local-model",
+            Temperature = 0.35,
+            PrefetchCount = 2,
+        };
+        var prefetchClient = new TranslationClient(data, "prefetch-inst", prefetchSettings, game, "mock-key");
+        using var prefetchLifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var prefetchSession = new TranslationSession();
+        var prefetchLaunch = new ProcessStartInfo();
+        prefetchSession.ConfigureLaunch(prefetchLaunch, TranslationMode.InGame, 20);
+        var servePrefetchPipe = prefetchSession.RunAsync(prefetchClient, TranslationMode.InGame, null, prefetchLifetime.Token);
+
+        string batchPayload = "P" + string.Join(TranslationClient.PrefetchSeparator, new[] { "先読み1", "先読み1", "先読み2", "先読み3" });
+        await SendAsync(prefetchLaunch, batchPayload, false);
+        await SendAsync(prefetchLaunch, batchPayload, false);
+
+        string hit1 = "";
+        string hit2 = "";
+        var waitUntil = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < waitUntil && (hit1.Length == 0 || hit2.Length == 0))
+        {
+            if (hit1.Length == 0)
+                hit1 = await SendAsync(prefetchLaunch, "C先読み1", true);
+            if (hit2.Length == 0)
+                hit2 = await SendAsync(prefetchLaunch, "C先読み2", true);
+            if (hit1.Length == 0 || hit2.Length == 0)
+                await Task.Delay(25, token);
+        }
+        string hit3Cached = await SendAsync(prefetchLaunch, "C先読み3", true);
+        string hit2Inject = await SendAsync(prefetchLaunch, "I先読み2", true);
+
+        await prefetchLifetime.CancelAsync();
+        await servePrefetchPipe;
+        await prefetchServerCts.CancelAsync();
+        prefetchListener.Stop();
+        try { await prefetchServer; } catch { }
+
+        bool allPrefetchTempsMatch;
+        lock (prefetchBodyLock)
+        {
+            allPrefetchTempsMatch = prefetchBodies.Count == 2 && prefetchBodies.All(body =>
+            {
+                using var doc = JsonDocument.Parse(body);
+                return Math.Abs(doc.RootElement.GetProperty("temperature").GetDouble() - 0.35) < 0.001;
+            });
+        }
+        check(hit1 == "预读1" && hit2 == "预读2" && hit2Inject == "预读2" && hit3Cached == "" &&
+              Volatile.Read(ref prefetchHits) == 2 && allPrefetchTempsMatch,
+            "prefetch 'P' batch populates cache asynchronously with deduplication, PrefetchCount limit, and temperature");
+
+        Console.WriteLine("Translation loopback exercised: endpoint, settings, cache, injection IPC, prefetch 'P', and subtitle IPC.");
+
+        static async Task ServePrefetchAsync(
+            TcpListener tcp,
+            List<string> bodies,
+            object bodyLock,
+            Action onHit,
+            CancellationToken ct)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["先読み1"] = "预读1",
+                ["先読み2"] = "预读2",
+                ["先読み3"] = "预读3",
+            };
+            var workers = new List<Task>();
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    TcpClient socket = await tcp.AcceptTcpClientAsync(ct);
+                    workers.Add(Task.Run(async () =>
+                    {
+                        using (socket)
+                        using (var stream = socket.GetStream())
+                        using (var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true))
+                        {
+                            _ = await reader.ReadLineAsync(ct);
+                            int length = 0;
+                            while (await reader.ReadLineAsync(ct) is { Length: > 0 } header)
+                            {
+                                if (header.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                                    length = int.Parse(header["Content-Length:".Length..]);
+                            }
+                            var bodyChars = new char[length];
+                            int read = await reader.ReadBlockAsync(bodyChars, ct);
+                            string body = new(bodyChars, 0, read);
+                            lock (bodyLock)
+                                bodies.Add(body);
+                            onHit();
+
+                            using var reqDoc = JsonDocument.Parse(body);
+                            var msgs = reqDoc.RootElement.GetProperty("messages");
+                            string userText = msgs[msgs.GetArrayLength() - 1].GetProperty("content").GetString() ?? "";
+                            string translated = map.TryGetValue(userText, out var t) ? t : "未知";
+                            var output = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = translated } } } });
+                            await stream.WriteAsync(Encoding.UTF8.GetBytes(
+                                $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {Encoding.UTF8.GetByteCount(output)}\r\n\r\n{output}"), ct);
+                        }
+                    }, CancellationToken.None));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                try { await Task.WhenAll(workers); } catch { }
+            }
+        }
 
         async Task<string> SendAsync(ProcessStartInfo info, string line, bool readReply)
         {

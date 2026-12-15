@@ -7891,7 +7891,9 @@ alicehub_patch_replace(patched_sdlmain_cpp
   [=[#ifdef __ANDROID__
 	g_renderer = alicehub_sys3_create_android_renderer(g_window);
 #else
-	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+	extern bool alicehub_sys3_init_pacing();
+	bool sys3_vsync = alicehub_sys3_init_pacing();
+	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | (sys3_vsync ? SDL_RENDERER_PRESENTVSYNC : 0));
 	if (!g_renderer)
 		g_renderer = SDL_CreateRenderer(g_window, -1, 0);
 #if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
@@ -7913,16 +7915,14 @@ alicehub_patch_replace(patched_sdlmain_cpp
 	}]=]
   "sdlmain.cpp reset FILEIO::savedir when save_dir is empty")
 
-if(ANDROID)
-  alicehub_patch_replace(patched_ags_cpp
-    [=[	SDL_RenderPresent(g_renderer);]=]
-    [=[	extern void alicehub_sys3_before_present();
+alicehub_patch_replace(patched_ags_cpp
+  [=[	SDL_RenderPresent(g_renderer);]=]
+  [=[	extern void alicehub_sys3_before_present();
 	alicehub_sys3_before_present();
 	SDL_RenderPresent(g_renderer);
 	extern void alicehub_sys3_frame_presented();
 	alicehub_sys3_frame_presented();]=]
-    "ags.cpp Android frame pacing and HUD sampling around a dirty present")
-endif()
+  "ags.cpp frame pacing and HUD sampling around a dirty present")
 
 if(NOT NINTENDO_SWITCH AND NOT ALICEHUB_LINUX)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp" CONTENT "${patched_ags_cpp}" @ONLY)
@@ -8388,6 +8388,10 @@ void texthook_keywait(void) {
 }]=]
   "texthook.cpp Android AI translation text capture hooks")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/texthook.cpp" CONTENT "${patched_texthook_cpp}" @ONLY)
+
+if(ALICEHUB_IOS)
+  target_sources(system3 PRIVATE ../windows/game_modifier_system3_bridge.cpp)
+endif()
 
 target_sources(system3 PRIVATE
   ../sdl_upscaler.c

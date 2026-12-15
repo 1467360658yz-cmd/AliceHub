@@ -461,7 +461,9 @@ static inline SDL_Renderer *sdl_CreateRenderer(SDL_Window *window) {
 #ifdef __ANDROID__
 	return SDL_CreateRenderer(window, -1, SDL_RENDERER_PRESENTVSYNC);
 #else
-	return SDL_CreateRenderer(window, -1, 0);
+	const char *vsync = SDL_GetHint(SDL_HINT_RENDER_VSYNC);
+	Uint32 rflags = (vsync && !strcmp(vsync, "1")) ? SDL_RENDERER_PRESENTVSYNC : 0;
+	return SDL_CreateRenderer(window, -1, rflags);
 #endif
 #else
 	return SDL_CreateRenderer(window, NULL);

@@ -25,6 +25,70 @@ private slots:
         QCOMPARE(s.language(), QString("auto"));
         QCOMPARE(s.targetFps(), 60);
         QVERIFY(!s.onlineFeaturesEnabled());
+        QVERIFY(!s.devFullLog());
+        QVERIFY(!s.devSdlVerbose());
+        QVERIFY(!s.devGlesDebug());
+        QVERIFY(!s.devResumeTrace());
+        QVERIFY(!s.devSys4Echo());
+        QCOMPARE(s.devSys35LogLevel(), 0);
+        QVERIFY(!s.devForceRgbaFbo());
+        QCOMPARE(s.devSys4SaveFormat(), QString("rsm"));
+        QVERIFY(s.devExtraArgs().isEmpty());
+    }
+    void targetFpsNormalization()
+    {
+        QCOMPARE(AppSettings::normalizeFps(0), 0);
+        QCOMPARE(AppSettings::normalizeFps(30), 30);
+        QCOMPARE(AppSettings::normalizeFps(60), 60);
+        QCOMPARE(AppSettings::normalizeFps(90), 90);
+        QCOMPARE(AppSettings::normalizeFps(120), 120);
+        QCOMPARE(AppSettings::normalizeFps(144), 144);
+        QCOMPARE(AppSettings::normalizeFps(75), 60);
+        QCOMPARE(AppSettings::normalizeFps(-1), 60);
+    }
+    void developerSettingsRoundTripAndReset()
+    {
+        QFile::remove(Paths::settingsFile());
+        {
+            AppSettings s;
+            s.setTargetFps(144);
+            s.setLanguage("en");
+            s.setDevFullLog(true);
+            s.setDevSdlVerbose(true);
+            s.setDevGlesDebug(true);
+            s.setDevResumeTrace(true);
+            s.setDevSys4Echo(true);
+            s.setDevSys35LogLevel(99);
+            s.setDevForceRgbaFbo(true);
+            s.setDevSys4SaveFormat("JSON");
+            s.setDevExtraArgs("  --foo \"bar baz\"  ");
+        }
+        AppSettings r;
+        QCOMPARE(r.targetFps(), 144);
+        QCOMPARE(r.language(), QString("en"));
+        QVERIFY(r.devFullLog());
+        QVERIFY(r.devSdlVerbose());
+        QVERIFY(r.devGlesDebug());
+        QVERIFY(r.devResumeTrace());
+        QVERIFY(r.devSys4Echo());
+        QCOMPARE(r.devSys35LogLevel(), 5);
+        QVERIFY(r.devForceRgbaFbo());
+        QCOMPARE(r.devSys4SaveFormat(), QString("json"));
+        QCOMPARE(r.devExtraArgs(), QString("--foo \"bar baz\""));
+
+        r.resetDeveloperSettings();
+        AppSettings after;
+        QCOMPARE(after.targetFps(), 144);
+        QCOMPARE(after.language(), QString("en"));
+        QVERIFY(!after.devFullLog());
+        QVERIFY(!after.devSdlVerbose());
+        QVERIFY(!after.devGlesDebug());
+        QVERIFY(!after.devResumeTrace());
+        QVERIFY(!after.devSys4Echo());
+        QCOMPARE(after.devSys35LogLevel(), 0);
+        QVERIFY(!after.devForceRgbaFbo());
+        QCOMPARE(after.devSys4SaveFormat(), QString("rsm"));
+        QVERIFY(after.devExtraArgs().isEmpty());
     }
     void roundTrip()
     {

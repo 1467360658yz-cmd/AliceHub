@@ -1,5 +1,6 @@
 #include "appsettings.h"
 #include "paths.h"
+#include <algorithm>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -27,8 +28,27 @@ void AppSettings::toggleFavorite(const QString &k)
     emit favoritesChanged();
 }
 
-// ---- normalisation: same accepted aliases as Windows DisplayAudioSettings.cs ----
-int AppSettings::normalizeFps(int fps) { return (fps == 30 || fps == 60 || fps == 90 || fps == 120) ? fps : 60; }
+// ---- normalisation: same accepted aliases as Windows DisplayAudioSettings.cs / Android DeveloperConfig.kt ----
+int AppSettings::normalizeFps(int fps) { return (fps == 0 || fps == 30 || fps == 60 || fps == 90 || fps == 120 || fps == 144) ? fps : 60; }
+int AppSettings::normalizeSys35LogLevel(int lv) { return std::clamp(lv, 0, 5); }
+QString AppSettings::normalizeSys4SaveFormat(const QString &raw)
+{
+    return raw.trimmed().toLower() == QLatin1String("json") ? QStringLiteral("json") : QStringLiteral("rsm");
+}
+void AppSettings::resetDeveloperSettings()
+{
+    m_devFullLog = false;
+    m_devSdlVerbose = false;
+    m_devGlesDebug = false;
+    m_devResumeTrace = false;
+    m_devSys4Echo = false;
+    m_devSys35LogLevel = 0;
+    m_devForceRgbaFbo = false;
+    m_devSys4SaveFormat = QStringLiteral("rsm");
+    m_devExtraArgs.clear();
+    save();
+    emit changed();
+}
 QString AppSettings::normalizeVsync(const QString &raw)
 {
     const QString v = raw.trimmed().toLower();
@@ -138,6 +158,15 @@ void AppSettings::load()
     m_closeToTray = o.value("LinuxCloseToTray").toBool(m_closeToTray);   // Linux-only extra keys
     m_perf = o.value("LinuxPerformanceOverlay").toBool(m_perf);
     m_privacyKey = o.value("LinuxPrivacyShortcut").toString(m_privacyKey);
+    m_devFullLog = o.value("DevFullLogEnabled").toBool(m_devFullLog);
+    m_devSdlVerbose = o.value("DevSdlVerboseLog").toBool(m_devSdlVerbose);
+    m_devGlesDebug = o.value("DevGlesDebugEnabled").toBool(m_devGlesDebug);
+    m_devResumeTrace = o.value("DevResumeTraceEnabled").toBool(m_devResumeTrace);
+    m_devSys4Echo = o.value("DevSys4EchoMessages").toBool(m_devSys4Echo);
+    m_devSys35LogLevel = normalizeSys35LogLevel(o.value("DevSys35LogLevel").toInt(m_devSys35LogLevel));
+    m_devForceRgbaFbo = o.value("DevForceRgbaFbo").toBool(m_devForceRgbaFbo);
+    m_devSys4SaveFormat = normalizeSys4SaveFormat(o.value("DevSys4SaveFormat").toString(m_devSys4SaveFormat));
+    m_devExtraArgs = o.value("DevExtraEngineArgs").toString(m_devExtraArgs).trimmed();
     m_overrides = o.value("GameDisplayAudioOverrides").toObject();
     m_fonts = o.value("PerGameFonts").toObject();
     m_favorites.clear();
@@ -165,6 +194,11 @@ void AppSettings::save() const
     o["AutoCheckUpdates"] = m_autoUpdate; o["LibrarySortMode"] = m_sort;
     o["LinuxCloseToTray"] = m_closeToTray; o["LinuxPerformanceOverlay"] = m_perf;
     o["LinuxPrivacyShortcut"] = m_privacyKey;
+    o["DevFullLogEnabled"] = m_devFullLog; o["DevSdlVerboseLog"] = m_devSdlVerbose;
+    o["DevGlesDebugEnabled"] = m_devGlesDebug; o["DevResumeTraceEnabled"] = m_devResumeTrace;
+    o["DevSys4EchoMessages"] = m_devSys4Echo; o["DevSys35LogLevel"] = m_devSys35LogLevel;
+    o["DevForceRgbaFbo"] = m_devForceRgbaFbo; o["DevSys4SaveFormat"] = m_devSys4SaveFormat;
+    if (m_devExtraArgs.isEmpty()) o.remove("DevExtraEngineArgs"); else o["DevExtraEngineArgs"] = m_devExtraArgs;
     o["GameDisplayAudioOverrides"] = m_overrides;
     o["PerGameFonts"] = m_fonts;
     o["FavoriteTitleKeys"] = QJsonArray::fromStringList(m_favorites);

@@ -241,6 +241,9 @@ elseif (ALICEHUB_LINUX)
     target_sources(xsystem35 PRIVATE ../../cmake/switch/hub/platform_win32.c)
   else()
     target_sources(xsystem35 PRIVATE ../../cmake/switch/hub/platform_linux.c)
+    if (ALICEHUB_MACOS)
+      target_sources(xsystem35 PRIVATE alicehub_bridge.c)
+    endif()
   endif()
   target_include_directories(xsystem35 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"

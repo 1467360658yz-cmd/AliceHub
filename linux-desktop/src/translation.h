@@ -2,7 +2,8 @@
 // Live translation for running games — the Linux side of windows/AliceHub.Core/GameTranslation.cs.
 // Engines built with ALICEHUB_DESKTOP_POSIX send captured text over an AF_UNIX socket
 // (cmake/windows/game_translation.h, POSIX branch): frame = u32le length + kind + UTF-8 text,
-// kind 'S' = subtitle (no reply), 'I' = translate for injection, 'C' = cache-only lookup.
+// kind 'S' = subtitle (no reply), 'I' = translate for injection, 'C' = cache-only lookup,
+// 'P' = prefetch batch (0x1e-delimited UTF-8 lines, no reply).
 // The reply is u32le length + translated text (length 0 = no translation).
 // Translations come from an OpenAI-compatible chat/completions endpoint; settings use the
 // Windows translation.json schema; the API key lives in the Secret Service.
@@ -11,9 +12,14 @@
 #include <QLocalServer>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPair>
 #include <QPointer>
 #include <QQueue>
+#include <QSet>
+#include <QVariantList>
 #include <QVariantMap>
+#include <algorithm>
+#include <cmath>
 #include <functional>
 
 class SecretStore;
@@ -30,7 +36,10 @@ class TranslationManager : public QObject
     Q_PROPERTY(QString target READ target WRITE setTarget NOTIFY changed)
     Q_PROPERTY(int timeoutSeconds READ timeoutSeconds WRITE setTimeoutSeconds NOTIFY changed)
     Q_PROPERTY(int contextTurns READ contextTurns WRITE setContextTurns NOTIFY changed)
+    Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY changed)
+    Q_PROPERTY(int prefetchCount READ prefetchCount WRITE setPrefetchCount NOTIFY changed)
     Q_PROPERTY(bool showOriginal READ showOriginal WRITE setShowOriginal NOTIFY changed)
+    Q_PROPERTY(bool transparentSubtitle READ transparentSubtitle WRITE setTransparentSubtitle NOTIFY changed)
     Q_PROPERTY(int opacity READ opacity WRITE setOpacity NOTIFY changed)
     Q_PROPERTY(bool locked READ locked WRITE setLocked NOTIFY changed)
     Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY changed)
@@ -38,6 +47,7 @@ class TranslationManager : public QObject
     Q_PROPERTY(bool testing READ testing NOTIFY testChanged)
     Q_PROPERTY(QString testResult READ testResult NOTIFY testChanged)
     Q_PROPERTY(QString endpointError READ endpointError NOTIFY changed)
+    Q_PROPERTY(QVariantList providerPresets READ providerPresets CONSTANT)
     Q_PROPERTY(QVariantList subtitles READ subtitles NOTIFY subtitlesChanged)   // [{instanceId,title,source,text,paused}]
 public:
     explicit TranslationManager(SecretStore *secrets, QObject *parent = nullptr);
@@ -47,7 +57,10 @@ public:
     QString target() const { return m_target; }
     int timeoutSeconds() const { return m_timeout; }
     int contextTurns() const { return m_context; }
+    double temperature() const { return m_temperature; }
+    int prefetchCount() const { return m_prefetchCount; }
     bool showOriginal() const { return m_showOriginal; }
+    bool transparentSubtitle() const { return m_transparentSubtitle; }
     int opacity() const { return m_opacity; }
     bool locked() const { return m_locked; }
     int fontSize() const { return m_fontSize; }
@@ -55,16 +68,22 @@ public:
     bool testing() const { return m_testing; }
     QString testResult() const { return m_testResult; }
     QString endpointError() const;
+    QVariantList providerPresets() const;
     QVariantList subtitles() const;
     void setEndpoint(const QString &v) { setField(m_endpoint, v.trimmed()); }
     void setModel(const QString &v) { setField(m_model, v.trimmed()); }
     void setTarget(const QString &v) { setField(m_target, v.trimmed()); }
     void setTimeoutSeconds(int v) { setField(m_timeout, std::clamp(v, 5, 60)); }
     void setContextTurns(int v) { setField(m_context, std::clamp(v, 0, 10)); }
+    void setTemperature(double v) { setField(m_temperature, std::round(std::clamp(v, 0.0, 1.0) * 100.0) / 100.0); }
+    void setPrefetchCount(int v) { setField(m_prefetchCount, std::clamp(v, 0, 32)); }
     void setShowOriginal(bool v) { setField(m_showOriginal, v); }
+    void setTransparentSubtitle(bool v) { setField(m_transparentSubtitle, v); }
     void setOpacity(int v) { setField(m_opacity, std::clamp(v, 20, 100)); }
     void setLocked(bool v) { setField(m_locked, v); }
     void setFontSize(int v) { setField(m_fontSize, std::clamp(v, 10, 40)); }
+
+    Q_INVOKABLE void applyPreset(const QString &presetId);
 
     Q_INVOKABLE QVariantMap gameConfig(const QString &instanceId) const;
     Q_INVOKABLE void setGameConfig(const QString &instanceId, const QVariantMap &cfg);
@@ -98,8 +117,9 @@ private:
     SecretStore *m_secrets;
     QNetworkAccessManager m_net;
     QString m_endpoint = "https://api.deepseek.com/v1", m_model = "deepseek-flash", m_target = QStringLiteral("简体中文"), m_testResult;
-    int m_timeout = 20, m_context = 4, m_opacity = 78, m_fontSize = 15;
-    bool m_showOriginal = true, m_locked = false, m_testing = false;
+    int m_timeout = 20, m_context = 4, m_prefetchCount = 16, m_opacity = 78, m_fontSize = 15;
+    double m_temperature = 0.2;
+    bool m_showOriginal = true, m_transparentSubtitle = false, m_locked = false, m_testing = false;
     QJsonObject *m_games;
     QList<QPointer<TranslationSession>> m_sessions;
 };
@@ -121,19 +141,29 @@ public:
     bool paused() const { return m_paused; }
     void setPaused(bool p);
     void retranslate();
-    // cache-aware translation used for both socket kinds; public for tests
+    void clearMemoryCache();
+    // cache-aware translation used for socket kinds; public for tests
     void translate(const QString &source, bool cacheOnly, bool forceRefresh, const TranslationManager::Done &done);
+    void prefetchBatch(const QString &payload);
 signals:
     void subtitle(const QString &source, const QString &text);
 private:
     void onConnection();
     void showSubtitle(const QString &source, bool force);
+    void pumpPrefetch();
+    void storeCache(const QString &key, const QString &text);
+    void appendHistory(const QString &source, const QString &text);
     QString cacheKey(const QString &source) const;
     TranslationManager *m_mgr;
     QString m_instance, m_title, m_path, m_source, m_text;
     TranslationGameConfig m_cfg;
     QLocalServer m_server;
     QList<QPair<QString, QString>> m_history;
+    QHash<QString, QString> m_memCache;
+    QHash<QString, QList<TranslationManager::Done>> m_inFlight;
+    QQueue<QPair<QString, QString>> m_prefetchQueue;
+    QSet<QString> m_prefetchQueuedKeys;
+    int m_prefetchActive = 0;
     bool m_paused = false;
     int m_generation = 0;
 };

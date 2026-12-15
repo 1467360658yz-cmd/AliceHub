@@ -7,11 +7,11 @@
 
 #include "config.h"
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS)
 
 #ifdef __ANDROID__
 #include <jni.h>
-#else
+#elif defined(ALICEHUB_IOS)
 #include "EnginePlatform.h"
 #endif
 #include <math.h>
@@ -298,7 +298,7 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 		last_param = param;
 		SDL_AndroidSendMessage(COMMAND_CURSOR_STATE, param);
 	}
-#else
+#elif defined(ALICEHUB_IOS)
 	if (force || !s_ios_valid || cur_flags != s_ios_last_flags ||
 	    (cursor_visible && (ix != s_ios_last_ix || iy != s_ios_last_iy))) {
 		s_ios_valid = true;
@@ -307,6 +307,11 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 		s_ios_last_iy = iy;
 		alicehub_ios_gamepad_frame(nx, ny, cursor_visible, false, false, ctrl_applied);
 	}
+#else
+	(void)force;
+	(void)cursor_visible;
+	(void)ix;
+	(void)iy;
 #endif
 }
 

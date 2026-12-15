@@ -72,7 +72,7 @@ static inline char *alicehub_translation_request(char kind, const char *text, bo
 		ok = GetOverlappedResult(pipe, &io, &count, TRUE);
 	}
 	char *result = NULL;
-	if (ok && kind != 'S') {
+	if (ok && kind != 'S' && kind != 'P') {
 		ResetEvent(io.hEvent);
 		ok = ReadFile(pipe, buffer, ALICEHUB_TRANSLATION_MAX, &count, &io);
 		if (!ok && GetLastError() == ERROR_IO_PENDING) {
@@ -186,7 +186,7 @@ static inline char *alicehub_translation_request(char kind, const char *text, bo
 	buffer[4] = kind;
 	memcpy(buffer + 5, text, len);
 	char *result = NULL;
-	if (alicehub_translation_io(fd, buffer, len + 5, true, start + 200, NULL) && kind != 'S') {
+	if (alicehub_translation_io(fd, buffer, len + 5, true, start + 200, NULL) && kind != 'S' && kind != 'P') {
 		const char *timeout = getenv("ALICEHUB_TRANSLATION_TIMEOUT");
 		int seconds = timeout ? atoi(timeout) : 20;
 		uint64_t budget = kind == 'C' ? 100 : (uint64_t)(seconds >= 5 && seconds <= 60 ? seconds + 1 : 21) * 1000u;

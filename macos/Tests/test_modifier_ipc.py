@@ -8,9 +8,13 @@ class ModifierIPC(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp); procs=[]
             try:
-                for engine in ['system4','system35']:
+                engine_flags = [
+                    ('system4', ['-DALICEHUB_MODIFIER_SYSTEM4']),
+                    ('system35', []),
+                    ('system3', ['-DALICEHUB_MODIFIER_SYSTEM3']),
+                ]
+                for engine, flags in engine_flags:
                     binary=base/engine
-                    flags=['-DALICEHUB_MODIFIER_SYSTEM4'] if engine=='system4' else []
                     subprocess.run(['clang','-fobjc-arc',*flags,str(ROOT/'macos/Tests/modifier-host.m'),str(ROOT/'cmake/macos/game_modifier.m'),'-framework','AppKit','-o',str(binary)],check=True)
                     directory=base/(engine+'-ipc');directory.mkdir(mode=0o700)
                     procs.append(subprocess.Popen([str(binary)],env={**os.environ,'ALICEHUB_VISIBILITY_DIR':str(directory)},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
@@ -24,16 +28,20 @@ class ModifierIPC(unittest.TestCase):
                         if result.get('id')==q['id']:return result
                         time.sleep(.02)
                     self.fail('No reply: '+op)
-                for engine in ['system4','system35']:
+                for engine in ['system4','system35','system3']:
                     self.assertEqual(send(engine,'state')['engine'],engine)
                     self.assertEqual(send(engine,'getLocks')['value'],0)
+                self.assertEqual(send('system3','state')['game'],'rance41')
                 send('system4','setLocks',game=6,mask=17)
                 self.assertEqual(send('system4','getLocks',game=6)['value'],17)
                 self.assertEqual(send('system35','getLocks')['value'],0)
                 send('system35','setLocks',mask=9)
                 self.assertEqual(send('system35','getLocks')['value'],9)
+                send('system3','setGameLocks',gameID='rance41',mask=3)
+                self.assertEqual(send('system3','getGameLocks',gameID='rance41')['value'],3)
                 self.assertIn('error',send('system4','setLocks',mask={},game=6))
                 self.assertIn('error',send('system4','setGameLocks'))
+                self.assertIn('error',send('system3','setGameLocks'))
                 self.assertIn('error',send('system4','setLocks',mask=999,expires=0))
                 self.assertEqual(send('system4','getLocks',game=6)['value'],17)
                 send('system4','action',action={'test':1})
@@ -41,9 +49,16 @@ class ModifierIPC(unittest.TestCase):
                 self.assertEqual(json.loads(send('system4','state')['state'])['actions'],1)
                 send('system35','action35',action='test')
                 self.assertEqual(json.loads(send('system35','state')['state'])['actions'],1)
+                send('system3','action3',action='r41_heal')
+                self.assertEqual(json.loads(send('system3','state')['state'])['actions'],1)
+                send('system3','restart')
+                self.assertEqual(json.loads(send('system3','state')['state'])['actions'],2)
+                self.assertTrue(send('system4','gamepad',json='{"physical":{"enabled":true}}')['value'])
+                self.assertTrue(send('system35','gamepad',json='{"physical":{"enabled":true}}')['value'])
+                self.assertIn('error',send('system3','gamepad',json='{}'))
                 swift=base/'client-checks'
                 subprocess.run(['xcrun','swiftc',str(ROOT/'macos/App/MacModifierClient.swift'),str(ROOT/'macos/Tests/ModifierClientChecks.swift'),'-o',str(swift)],check=True)
-                subprocess.run([str(swift),str(base/'system4-ipc'),str(base/'system35-ipc')],check=True)
+                subprocess.run([str(swift),str(base/'system4-ipc'),str(base/'system35-ipc'),str(base/'system3-ipc')],check=True)
                 send('system4','setLocks',game=6,mask=17)
                 for _ in range(2):
                     os.kill(procs[0].pid,signal.SIGSTOP);time.sleep(.05);os.kill(procs[0].pid,signal.SIGCONT)
@@ -53,9 +68,10 @@ class ModifierIPC(unittest.TestCase):
                 self.assertIn('error',send('system4','setLocks',mask=999,expires=time.time()+.1))
                 resume.join()
                 self.assertEqual(send('system4','getLocks',game=6)['value'],17)
-                send('system4','speed',speed=200);send('system4','skip',enabled=True)
-                self.assertEqual(send('system4','getControls')['speed'],200)
-                self.assertTrue(send('system4','getControls')['skip'])
+                for engine in ['system4','system35']:
+                    send(engine,'speed',speed=200);send(engine,'skip',enabled=True)
+                    self.assertEqual(send(engine,'getControls')['speed'],200)
+                    self.assertTrue(send(engine,'getControls')['skip'])
             finally:
                 for p in procs:
                     if p.poll() is None: os.kill(p.pid,signal.SIGCONT);p.terminate()

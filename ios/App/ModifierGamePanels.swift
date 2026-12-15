@@ -767,4 +767,49 @@ struct ModifierGamePanel {
             ]
         ),
     ]
+
+    static let system3Panels: [System35ModifierPanel] = [
+        System35ModifierPanel(
+            game: ModifierGame(id: "rance41", name: "兰斯 4.1", lockGame: nil,
+                locks: locks(["全员满体力/生命/气力", "敌方 1 HP 秒杀"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("life", "生命"), ("lifeMax", "最大生命"), ("spirit", "气力")],
+            actions: [
+                .init("全员回满体力/生命/气力", "r41_heal"),
+                .init("敌方 HP 设为 1", "r41_enemy_onehit"),
+                .init("道具补满", "r41_items_max", highRisk: true),
+                .init("经验值拉满", "r41_exp_max", highRisk: true),
+                .init("全员属性强化", "r41_stats_boost", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "rance42", name: "兰斯 4.2", lockGame: nil,
+                locks: locks(["全员满体力/生命/气力", "敌方 1 HP 秒杀"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("life", "生命"), ("lifeMax", "最大生命"), ("medals", "勋章")],
+            actions: [
+                .init("全员回满体力/生命/气力", "r42_heal"),
+                .init("敌方 HP 设为 1", "r42_enemy_onehit"),
+                .init("道具补满", "r42_items_max", highRisk: true),
+                .init("经验值拉满", "r42_exp_max", highRisk: true),
+                .init("全员属性强化", "r42_stats_boost", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "gakuenking", name: "学园 KING", lockGame: nil,
+                locks: locks(["满兵力与必杀槽", "敌方 1 兵力秒杀", "无限资金"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("money", "资金"), ("troops", "兵力"), ("troopsMax", "最大兵力"),
+                     ("reserve", "预备兵"), ("loyalty", "忠诚度"), ("enemyTroops", "敌方兵力")],
+            actions: [
+                .init("资金 +10000", "gk_money_add=10000"),
+                .init("资金拉满", "gk_money_max", highRisk: true),
+                .init("补满兵力与必杀槽", "gk_troops_fill"),
+                .init("预备兵 +5000", "gk_reserve_add=5000"),
+                .init("敌方兵力设为 1", "gk_enemy_onehit"),
+                .init("道具补满", "gk_items_max", highRisk: true),
+                .init("全员属性强化", "gk_stats_boost", highRisk: true),
+            ]
+        ),
+    ]
 }

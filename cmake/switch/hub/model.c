@@ -1245,9 +1245,45 @@ static bool parse_settings_language(const char *text, HubLanguage *out)
     return false;
 }
 
+static bool valid_target_fps(int fps)
+{
+    return fps == 0 || fps == 30 || fps == 60 || fps == 90 || fps == 120 || fps == 144;
+}
+
+static bool parse_settings_kv(const char *line, HubSettings *parsed,
+                              bool *seen_fps, bool *seen_vsync)
+{
+    if (!strncmp(line, "target_fps=", 11)) {
+        if (*seen_fps)
+            return false;
+        const char *val = line + 11;
+        if (!strcmp(val, "0")) parsed->target_fps = 0;
+        else if (!strcmp(val, "30")) parsed->target_fps = 30;
+        else if (!strcmp(val, "60")) parsed->target_fps = 60;
+        else if (!strcmp(val, "90")) parsed->target_fps = 90;
+        else if (!strcmp(val, "120")) parsed->target_fps = 120;
+        else if (!strcmp(val, "144")) parsed->target_fps = 144;
+        else return false;
+        *seen_fps = true;
+        return true;
+    }
+    if (!strncmp(line, "vsync=", 6)) {
+        if (*seen_vsync)
+            return false;
+        const char *val = line + 6;
+        if (!strcmp(val, "auto")) parsed->vsync_mode = HUB_VSYNC_AUTO;
+        else if (!strcmp(val, "on")) parsed->vsync_mode = HUB_VSYNC_ON;
+        else if (!strcmp(val, "off")) parsed->vsync_mode = HUB_VSYNC_OFF;
+        else return false;
+        *seen_vsync = true;
+        return true;
+    }
+    return false;
+}
+
 bool hub_settings_load(const char *root, HubSettings *settings)
 {
-    char path[HUB_PATH_SIZE], header[24], sort[16], lang[16];
+    char path[HUB_PATH_SIZE], header[24], sort[16], line[64];
     *settings = (HubSettings){0};
     if (!storage_path(path, root, "settings", ""))
         return false;
@@ -1266,12 +1302,26 @@ bool hub_settings_load(const char *root, HubSettings *settings)
             ok = false;
     }
     if (ok) {
+        bool seen_fps = false, seen_vsync = false;
         int next = fgetc(file);
         if (next != EOF) {
-            if (ungetc(next, file) == EOF || !read_line(file, lang, sizeof(lang)) ||
-                !parse_settings_language(lang, &parsed.language) ||
-                fgetc(file) != EOF || ferror(file))
+            if (ungetc(next, file) == EOF || !read_line(file, line, sizeof(line))) {
                 ok = false;
+            } else if (!parse_settings_language(line, &parsed.language) &&
+                       !parse_settings_kv(line, &parsed, &seen_fps, &seen_vsync)) {
+                ok = false;
+            }
+            while (ok) {
+                next = fgetc(file);
+                if (next == EOF) {
+                    if (ferror(file))
+                        ok = false;
+                    break;
+                }
+                if (ungetc(next, file) == EOF || !read_line(file, line, sizeof(line)) ||
+                    !parse_settings_kv(line, &parsed, &seen_fps, &seen_vsync))
+                    ok = false;
+            }
         } else if (ferror(file)) {
             ok = false;
         }
@@ -1293,17 +1343,46 @@ bool hub_settings_save(const char *root, const HubSettings *settings)
     }
     const char *lang;
     switch (settings->language) {
-    case HUB_LANG_AUTO: lang = NULL; break;
+    case HUB_LANG_AUTO: lang = "auto"; break;
     case HUB_LANG_ZH: lang = "zh"; break;
     case HUB_LANG_JA: lang = "ja"; break;
     case HUB_LANG_EN: lang = "en"; break;
     default: return false;
     }
-    char record[64];
-    int n = lang
-        ? snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n%s\n", sort, lang)
-        : snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n", sort);
-    return n > 0 && (size_t)n < sizeof(record) && publish(root, "settings", record);
+    if (!valid_target_fps(settings->target_fps))
+        return false;
+    const char *vsync;
+    switch (settings->vsync_mode) {
+    case HUB_VSYNC_AUTO: vsync = NULL; break;
+    case HUB_VSYNC_ON: vsync = "on"; break;
+    case HUB_VSYNC_OFF: vsync = "off"; break;
+    default: return false;
+    }
+    char record[128];
+    size_t pos = 0;
+    int n = snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n", sort);
+    if (n <= 0 || (size_t)n >= sizeof(record))
+        return false;
+    pos = (size_t)n;
+    if (settings->language != HUB_LANG_AUTO || settings->target_fps != 0 || vsync) {
+        n = snprintf(record + pos, sizeof(record) - pos, "%s\n", lang);
+        if (n <= 0 || pos + (size_t)n >= sizeof(record))
+            return false;
+        pos += (size_t)n;
+    }
+    if (settings->target_fps != 0) {
+        n = snprintf(record + pos, sizeof(record) - pos, "target_fps=%d\n", settings->target_fps);
+        if (n <= 0 || pos + (size_t)n >= sizeof(record))
+            return false;
+        pos += (size_t)n;
+    }
+    if (vsync) {
+        n = snprintf(record + pos, sizeof(record) - pos, "vsync=%s\n", vsync);
+        if (n <= 0 || pos + (size_t)n >= sizeof(record))
+            return false;
+        pos += (size_t)n;
+    }
+    return publish(root, "settings", record);
 }
 
 bool hub_handoff_parse(FILE *file, HubHandoff *handoff)

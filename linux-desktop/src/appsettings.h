@@ -30,6 +30,15 @@ class AppSettings : public QObject
     Q_PROPERTY(bool perfOverlay READ perfOverlay WRITE setPerfOverlay NOTIFY changed)
     Q_PROPERTY(QString privacyShortcut READ privacyShortcut WRITE setPrivacyShortcut NOTIFY changed)
     Q_PROPERTY(QString librarySortMode READ librarySortMode WRITE setLibrarySortMode NOTIFY changed)
+    Q_PROPERTY(bool devFullLog READ devFullLog WRITE setDevFullLog NOTIFY changed)
+    Q_PROPERTY(bool devSdlVerbose READ devSdlVerbose WRITE setDevSdlVerbose NOTIFY changed)
+    Q_PROPERTY(bool devGlesDebug READ devGlesDebug WRITE setDevGlesDebug NOTIFY changed)
+    Q_PROPERTY(bool devResumeTrace READ devResumeTrace WRITE setDevResumeTrace NOTIFY changed)
+    Q_PROPERTY(bool devSys4Echo READ devSys4Echo WRITE setDevSys4Echo NOTIFY changed)
+    Q_PROPERTY(int devSys35LogLevel READ devSys35LogLevel WRITE setDevSys35LogLevel NOTIFY changed)
+    Q_PROPERTY(bool devForceRgbaFbo READ devForceRgbaFbo WRITE setDevForceRgbaFbo NOTIFY changed)
+    Q_PROPERTY(QString devSys4SaveFormat READ devSys4SaveFormat WRITE setDevSys4SaveFormat NOTIFY changed)
+    Q_PROPERTY(QString devExtraArgs READ devExtraArgs WRITE setDevExtraArgs NOTIFY changed)
     Q_PROPERTY(QString dataRoot READ dataRoot CONSTANT)
 public:
     explicit AppSettings(QObject *parent = nullptr);
@@ -53,6 +62,15 @@ public:
     bool perfOverlay() const { return m_perf; }
     QString privacyShortcut() const { return m_privacyKey; }
     QString librarySortMode() const { return m_sort; }
+    bool devFullLog() const { return m_devFullLog; }
+    bool devSdlVerbose() const { return m_devSdlVerbose; }
+    bool devGlesDebug() const { return m_devGlesDebug; }
+    bool devResumeTrace() const { return m_devResumeTrace; }
+    bool devSys4Echo() const { return m_devSys4Echo; }
+    int devSys35LogLevel() const { return m_devSys35LogLevel; }
+    bool devForceRgbaFbo() const { return m_devForceRgbaFbo; }
+    QString devSys4SaveFormat() const { return m_devSys4SaveFormat; }
+    QString devExtraArgs() const { return m_devExtraArgs; }
     QString dataRoot() const;
 
     void setLanguage(const QString &v) { set(m_language, v); }
@@ -73,6 +91,16 @@ public:
     void setPerfOverlay(bool v) { set(m_perf, v); }
     void setPrivacyShortcut(const QString &v) { set(m_privacyKey, v); }
     void setLibrarySortMode(const QString &v) { set(m_sort, v); }
+    void setDevFullLog(bool v) { set(m_devFullLog, v); }
+    void setDevSdlVerbose(bool v) { set(m_devSdlVerbose, v); }
+    void setDevGlesDebug(bool v) { set(m_devGlesDebug, v); }
+    void setDevResumeTrace(bool v) { set(m_devResumeTrace, v); }
+    void setDevSys4Echo(bool v) { set(m_devSys4Echo, v); }
+    void setDevSys35LogLevel(int v) { set(m_devSys35LogLevel, normalizeSys35LogLevel(v)); }
+    void setDevForceRgbaFbo(bool v) { set(m_devForceRgbaFbo, v); }
+    void setDevSys4SaveFormat(const QString &v) { set(m_devSys4SaveFormat, normalizeSys4SaveFormat(v)); }
+    void setDevExtraArgs(const QString &v) { set(m_devExtraArgs, v.trimmed()); }
+    Q_INVOKABLE void resetDeveloperSettings();
 
     Q_INVOKABLE bool isFavorite(const QString &titleKey) const { return m_favorites.contains(titleKey); }
     Q_INVOKABLE void toggleFavorite(const QString &titleKey);
@@ -94,6 +122,8 @@ public:
     static QString normalizeRenderer(const QString &v);
     static QString normalizeAudio(const QString &v);
     static QString normalizeMidi(const QString &v);
+    static int normalizeSys35LogLevel(int lv);
+    static QString normalizeSys4SaveFormat(const QString &v);
 
     void load();
     void save() const;
@@ -108,10 +138,12 @@ private:
     template<typename T> void set(T &field, const T &v) { if (field != v) { field = v; save(); emit changed(); } }
     QString m_language = "auto", m_theme = "system", m_vsync = "auto", m_audio = "auto", m_renderer = "auto",
             m_midi = "auto", m_soundFont, m_encoding = "auto", m_sort = "catalog",
-            m_privacyKey = "Ctrl+Alt+Shift+H";
+            m_privacyKey = "Ctrl+Alt+Shift+H", m_devSys4SaveFormat = "rsm", m_devExtraArgs;
     bool m_fullscreen = false, m_online = false, m_autoUpdate = true, m_closeToTray = false,
-         m_dummyFallback = true, m_onboarded = false, m_perf = false;
-    int m_targetFps = 60;
+         m_dummyFallback = true, m_onboarded = false, m_perf = false,
+         m_devFullLog = false, m_devSdlVerbose = false, m_devGlesDebug = false,
+         m_devResumeTrace = false, m_devSys4Echo = false, m_devForceRgbaFbo = false;
+    int m_targetFps = 60, m_devSys35LogLevel = 0;
     QStringList m_favorites;
     QJsonObject m_overrides;
     QJsonObject m_fonts;

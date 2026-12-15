@@ -1,6 +1,10 @@
 #include "runtime_menu.h"
 #include "ags.h"
 #include "msgskip.h"
+#include "../../system3/system3_modifier.h"
+
+#include <cstdio>
+#include <cstring>
 
 extern SDL_Renderer *g_renderer;
 extern void ags_request_present();
@@ -10,6 +14,63 @@ struct Game {
     AGS *ags;
     MsgSkip *skip;
 };
+
+enum {
+    SKIP_READ_TEXT = 0,
+    RESTART_GAME = 1,
+    ACT_BASE = 10,
+    LOCK_BASE = 30,
+    SYS3_MAX_ACTIONS = 8,
+    SYS3_MAX_LOCKS = 4
+};
+
+struct Sys3GameSpec {
+    const char *game;
+    const char *action_labels[SYS3_MAX_ACTIONS];
+    const char *action_specs[SYS3_MAX_ACTIONS];
+    unsigned action_confirm_mask;
+    const char *lock_labels[SYS3_MAX_LOCKS];
+    unsigned lock_confirm_mask;
+};
+
+constexpr Sys3GameSpec sys3_specs[] = {
+    {"rance41",
+     {"Full heal party", "Set enemy HP to 1", "Max items", "Max EXP",
+      "Boost party stats", nullptr, nullptr, nullptr},
+     {"r41_heal", "r41_enemy_onehit", "r41_items_max", "r41_exp_max",
+      "r41_stats_boost", nullptr, nullptr, nullptr},
+     (1u << 2) | (1u << 3) | (1u << 4),
+     {"Lock HP, Life & Spirit", "One-hit defeats", nullptr, nullptr},
+     0u},
+    {"rance42",
+     {"Full heal party", "Set enemy HP to 1", "Max items", "Max EXP",
+      "Boost party stats", nullptr, nullptr, nullptr},
+     {"r42_heal", "r42_enemy_onehit", "r42_items_max", "r42_exp_max",
+      "r42_stats_boost", nullptr, nullptr, nullptr},
+     (1u << 2) | (1u << 3) | (1u << 4),
+     {"Lock HP, Life & Spirit", "One-hit defeats", nullptr, nullptr},
+     0u},
+    {"gakuenking",
+     {"Money +10000", "Max money", "Fill troops & special", "Reserve +5000",
+      "Set enemy troops to 1", "Max items", "Boost stats", nullptr},
+     {"gk_money_add=10000", "gk_money_max", "gk_troops_fill", "gk_reserve_add=5000",
+      "gk_enemy_onehit", "gk_items_max", "gk_stats_boost", nullptr},
+     (1u << 1) | (1u << 5) | (1u << 6),
+     {"Lock troops & special", "One-hit defeats", "Infinite money", nullptr},
+     (1u << 2)},
+};
+
+const Sys3GameSpec *current_spec()
+{
+    const char *game = system3_modifier_current_game();
+    if (!game || !*game)
+        return nullptr;
+    for (const auto &spec : sys3_specs) {
+        if (std::strcmp(game, spec.game) == 0)
+            return &spec;
+    }
+    return nullptr;
+}
 
 bool present(void *, SDL_Surface *panel)
 {
@@ -23,21 +84,77 @@ bool capture(void *context, const char *path)
 
 size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 {
-    if (modifiers)
+    if (!modifiers) {
+        rows[0] = SwitchMenuRow{};
+        rows[0].label = "Skip read text";
+        rows[0].action = SKIP_READ_TEXT;
+        rows[0].adjustable = true;
+        SDL_strlcpy(rows[0].value, static_cast<Game *>(context)->skip->is_activated() ? "On" : "Off",
+                    sizeof(rows[0].value));
+
+        rows[1] = SwitchMenuRow{};
+        rows[1].label = "Restart game";
+        rows[1].action = RESTART_GAME;
+        rows[1].confirm = true;
+        rows[1].close_after = true;
+        SDL_strlcpy(rows[1].value, "Reset", sizeof(rows[1].value));
+        return 2;
+    }
+    const Sys3GameSpec *spec = current_spec();
+    if (!spec)
         return 0;
-    rows[0] = {"Skip read text", 0, true, {}};
-    SDL_strlcpy(rows[0].value, static_cast<Game *>(context)->skip->is_activated() ? "On" : "Off",
-                sizeof(rows[0].value));
-    return 1;
+
+    size_t n = 0;
+    for (size_t i = 0; i < SYS3_MAX_ACTIONS && spec->action_labels[i] && n < SWITCH_MENU_ROWS; ++i) {
+        rows[n] = SwitchMenuRow{};
+        rows[n].label = spec->action_labels[i];
+        rows[n].action = ACT_BASE + static_cast<int>(i);
+        rows[n].confirm = (spec->action_confirm_mask & (1u << i)) != 0;
+        SDL_strlcpy(rows[n].value, "Run", sizeof(rows[n].value));
+        ++n;
+    }
+    int locks = system3_modifier_get_game_locks(spec->game);
+    for (size_t i = 0; i < SYS3_MAX_LOCKS && spec->lock_labels[i] && n < SWITCH_MENU_ROWS; ++i) {
+        bool enabled = (locks & (1 << i)) != 0;
+        bool high_risk = (spec->lock_confirm_mask & (1u << i)) != 0;
+        rows[n] = SwitchMenuRow{};
+        rows[n].label = spec->lock_labels[i];
+        rows[n].action = LOCK_BASE + static_cast<int>(i);
+        rows[n].adjustable = true;
+        rows[n].confirm = high_risk && !enabled;
+        SDL_strlcpy(rows[n].value, enabled ? "On" : "Off", sizeof(rows[n].value));
+        ++n;
+    }
+    return n;
 }
 
 void activate(void *context, int action, int direction, char *status)
 {
-    (void)action;
     (void)direction;
-    (void)status;
-    MsgSkip *skip = static_cast<Game *>(context)->skip;
-    skip->activate(!skip->is_activated());
+    if (action == SKIP_READ_TEXT) {
+        MsgSkip *skip = static_cast<Game *>(context)->skip;
+        skip->activate(!skip->is_activated());
+        return;
+    }
+    if (action == RESTART_GAME) {
+        static_cast<Game *>(context)->skip->activate(false);
+        system3_modifier_request_restart();
+        return;
+    }
+    const Sys3GameSpec *spec = current_spec();
+    if (!spec)
+        return;
+    if (action >= ACT_BASE && action < ACT_BASE + SYS3_MAX_ACTIONS) {
+        int idx = action - ACT_BASE;
+        if (spec->action_specs[idx]) {
+            system3_modifier_apply_action(spec->action_specs[idx]);
+            std::snprintf(status, SWITCH_MENU_STATUS, "Queued for when the game resumes.");
+        }
+    } else if (action >= LOCK_BASE && action < LOCK_BASE + SYS3_MAX_LOCKS) {
+        int bit = action - LOCK_BASE;
+        int next = system3_modifier_get_game_locks(spec->game) ^ (1 << bit);
+        system3_modifier_set_game_locks(spec->game, next);
+    }
 }
 
 #ifdef ALICEHUB_LINUX

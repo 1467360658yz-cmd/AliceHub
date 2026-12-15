@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Drawing;
+using System.Text;
+using System.Text.Json;
 using AliceHub.Core;
 
 internal static class RuntimeControlChecks
@@ -10,12 +13,14 @@ internal static class RuntimeControlChecks
             "A new instance leaves the runtime window closed");
         File.WriteAllText(path, """{"gameSpeedPercent":150}""");
         var prefs = RuntimeControlPreferences.LoadFromPath(path);
-        check(!prefs.FloatingControlsEnabled && prefs.GameSpeedPercent == 150,
+        check(!prefs.FloatingControlsEnabled && prefs.GameSpeedPercent == 150 && prefs.System3LockMask == 0,
             "Older preferences without an auto-open setting keep their speed and default to closed");
         prefs.FloatingControlsEnabled = true;
+        prefs.System3LockMask = 0b101;
         prefs.SaveToPath(path);
-        check(RuntimeControlPreferences.LoadFromPath(path).FloatingControlsEnabled,
-            "An existing auto-open selection is preserved");
+        var reloaded = RuntimeControlPreferences.LoadFromPath(path);
+        check(reloaded.FloatingControlsEnabled && reloaded.System3LockMask == 0b101,
+            "An existing auto-open selection and System 3 lock mask are preserved");
         File.WriteAllText(path, "{");
         check(!RuntimeControlPreferences.LoadFromPath(path).FloatingControlsEnabled,
             "Corrupt preferences do not cause a window to open");
@@ -30,5 +35,274 @@ internal static class RuntimeControlChecks
             "Compact mode scales and keeps signed secondary-display coordinates");
         check(RuntimeControlLayout.Fit(leftDisplay, -810, 808, 192, compact: false) == new Rectangle(-960, 40, 960, 1040),
             "Expanding near the bottom edge stays on the same display");
+
+        // RuntimeGameSession capability parity across System 4 / 3.5 / 3 / Unknown
+        using var s4Session = CreateDummySession(root, GameEngine.System4);
+        using var s35Session = CreateDummySession(root, GameEngine.System35);
+        using var s3Session = CreateDummySession(root, GameEngine.System3);
+        using var unknownSession = CreateDummySession(root, GameEngine.Unknown);
+        check(s4Session.SupportsRuntimeIpc && s4Session.SupportsSpeedAndSkip && s4Session.SupportsMovieSkip && s4Session.SupportsUiScale,
+            "System 4 session supports runtime IPC, speed/skip, movie skip, and live UI scale");
+        check(s35Session.SupportsRuntimeIpc && s35Session.SupportsSpeedAndSkip && !s35Session.SupportsMovieSkip && !s35Session.SupportsUiScale,
+            "System 3.5 session supports runtime IPC and speed/skip without movie skip or UI scale");
+        check(s3Session.SupportsRuntimeIpc && !s3Session.SupportsSpeedAndSkip && !s3Session.SupportsMovieSkip && !s3Session.SupportsUiScale,
+            "System 3 session supports runtime IPC without speed/skip, movie skip, or UI scale");
+        check(!unknownSession.SupportsRuntimeIpc && !unknownSession.SupportsSpeedAndSkip && !unknownSession.SupportsMovieSkip && !unknownSession.SupportsUiScale,
+            "Unknown engine session disables all live runtime IPC capabilities");
+
+        // Target FPS 144 Hz support across DeveloperConfig, DisplayAudioSettings, and EngineLauncher
+        check(DeveloperConfig.TargetFpsOptions.SequenceEqual(new[] { 30, 60, 90, 120, 144 }) &&
+              DisplayAudioSettings.TargetFpsOptions.SequenceEqual(new[] { 30, 60, 90, 120, 144 }) &&
+              DisplayAudioSettings.NormalizeTargetFps(144) == 144 &&
+              DisplayAudioSettings.NormalizeTargetFps(145) == 60,
+            "Target FPS options expose and validate 30, 60, 90, 120, and 144 Hz");
+
+        string fpsRoot = Path.Combine(root, "fps144-and-sys3-locks");
+        string fpsBin = Path.Combine(fpsRoot, "bin");
+        Directory.CreateDirectory(fpsBin);
+        foreach (string exe in new[] { "xsystem4.exe", "xsystem35.exe", "system3.exe" })
+            File.WriteAllBytes(Path.Combine(fpsBin, exe), Array.Empty<byte>());
+
+        string s4Dir = Directory.CreateDirectory(Path.Combine(fpsRoot, "games", "S4")).FullName;
+        File.WriteAllBytes(Path.Combine(s4Dir, "game.ain"), new byte[] { 1, 2, 3, 4 });
+        string s35Dir = Directory.CreateDirectory(Path.Combine(fpsRoot, "games", "S35")).FullName;
+        File.WriteAllBytes(Path.Combine(s35Dir, "gameSA.ALD"), new byte[] { 1, 2, 3, 4 });
+        string s3Dir = Directory.CreateDirectory(Path.Combine(fpsRoot, "games", "S3")).FullName;
+        byte[] adisk = new byte[1024];
+        adisk[0] = 0x01;
+        adisk[2] = 0x02;
+        File.WriteAllBytes(Path.Combine(s3Dir, "ADISK.DAT"), adisk);
+
+        var dev144 = new DeveloperConfig { TargetFps = 144 };
+        dev144.Save(fpsRoot);
+        check(DeveloperConfig.Load(fpsRoot).TargetFps == 144,
+            "DeveloperConfig persists and reloads 144 Hz TargetFps");
+
+        var app144 = new AppSettings { TargetFps = 144 };
+        app144.Save(fpsRoot);
+        check(AppSettings.Load(fpsRoot).TargetFps == 144,
+            "AppSettings persists and reloads 144 Hz TargetFps");
+
+        var s4Game = new GameEntry { Id = "S4", Title = "S4", FolderPath = s4Dir, Engine = GameEngine.System4 };
+        var s35Game = new GameEntry { Id = "S35", Title = "S35", FolderPath = s35Dir, Engine = GameEngine.System35 };
+        var s3Game = new GameEntry { Id = "S3", Title = "S3", FolderPath = s3Dir, Engine = GameEngine.System3 };
+        var lockPrefs = new RuntimeControlPreferences { System35LockMask = 0b1010, System3LockMask = 0b11 };
+
+        ProcessStartInfo psiS4 = EngineLauncher.BuildLaunchInfo(s4Game, app144, fpsRoot, fpsBin, devConfig: null, preferences: lockPrefs);
+        ProcessStartInfo psiS35 = EngineLauncher.BuildLaunchInfo(s35Game, new AppSettings(), fpsRoot, fpsBin, devConfig: dev144, preferences: lockPrefs);
+        ProcessStartInfo psiS3 = EngineLauncher.BuildLaunchInfo(s3Game, new AppSettings(), fpsRoot, fpsBin, devConfig: dev144, preferences: lockPrefs);
+        check(psiS4.Environment["ALICEHUB_TARGET_FPS"] == "144" &&
+              psiS35.Environment["ALICEHUB_TARGET_FPS"] == "144" &&
+              psiS3.Environment["ALICEHUB_TARGET_FPS"] == "144",
+            "EngineLauncher emits ALICEHUB_TARGET_FPS=144 from AppSettings and DeveloperConfig across all engines");
+        check(psiS3.Environment["ALICEHUB_SYS3_MODIFIER_LOCKS"] == "3" &&
+              !psiS4.Environment.ContainsKey("ALICEHUB_SYS3_MODIFIER_LOCKS") &&
+              !psiS35.Environment.ContainsKey("ALICEHUB_SYS3_MODIFIER_LOCKS") &&
+              psiS35.Environment["ALICEHUB_S35_LOCK_MASK"] == "10",
+            "EngineLauncher emits ALICEHUB_SYS3_MODIFIER_LOCKS only for System 3 while keeping ALICEHUB_S35_LOCK_MASK");
+
+        // AI translation 15 provider presets + Temperature + PrefetchCount + TransparentSubtitles + ParsePrefetchLines
+        (string Id, string Label, string Endpoint, string Model, bool RequiresKey)[] expectedPresets =
+        [
+            ("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", true),
+            ("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash", true),
+            ("openai", "OpenAI", "https://api.openai.com/v1", "gpt-6-luna", true),
+            ("claude", "Claude", "https://api.anthropic.com/v1", "claude-haiku-5-5", true),
+            ("qwen", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-flash", true),
+            ("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-5.3-flash", true),
+            ("kimi", "Kimi", "https://api.moonshot.cn/v1", "kimi-k3.1-pro-highspeed", true),
+            ("doubao", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-1-lite-260915", true),
+            ("minimax", "MiniMax", "https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash", true),
+            ("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen3.8-27B", true),
+            ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-3.8-flash", true),
+            ("groq", "Groq", "https://api.groq.com/openai/v1", "qwen/qwen3.8-27b", true),
+            ("xai", "xAI Grok", "https://api.x.ai/v1", "grok-4.7", true),
+            ("sakura", "SakuraLLM", "http://127.0.0.1:8080/v1", "sakura", false),
+            ("ollama", "Ollama", "http://127.0.0.1:11434/v1", "qwen3.5:9b", false),
+        ];
+        bool allPresetsMatch = TranslationProviderPresets.All.Count == expectedPresets.Length;
+        for (int i = 0; allPresetsMatch && i < expectedPresets.Length; i++)
+        {
+            var actual = TranslationProviderPresets.All[i];
+            var exp = expectedPresets[i];
+            var testClient = new TranslationClient(root, "preset-check", new TranslationSettings { Endpoint = actual.Endpoint, Model = actual.DefaultModel }, new(), "");
+            bool validUri = testClient.GetEndpoint().AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal);
+            allPresetsMatch = actual.Id == exp.Id && actual.Label == exp.Label &&
+                actual.Endpoint == exp.Endpoint && actual.DefaultModel == exp.Model &&
+                actual.RequiresApiKey == exp.RequiresKey && validUri &&
+                TranslationProviderPresets.FindById(exp.Id) == actual &&
+                TranslationProviderPresets.MatchEndpoint(exp.Endpoint + "/") == actual;
+        }
+        check(allPresetsMatch, "All 15 Android AI translation provider presets match ID, label, endpoint, model, key requirement, and URI validation");
+
+        var defaultTs = new TranslationSettings();
+        check(defaultTs.Temperature == 0.2 && defaultTs.PrefetchCount == 16 && !defaultTs.TransparentSubtitles &&
+              TranslationSettings.ClampTemperature(-0.5) == 0.0 &&
+              TranslationSettings.ClampTemperature(1.5) == 1.0 &&
+              TranslationSettings.ClampTemperature(double.NaN) == 0.2 &&
+              TranslationSettings.ClampPrefetchCount(-1) == 0 &&
+              TranslationSettings.ClampPrefetchCount(64) == 32,
+            "TranslationSettings defaults and clamping cover Temperature [0.0..1.0], PrefetchCount [0..32], and TransparentSubtitles");
+
+        string tsDir = Path.Combine(root, "translation-settings-roundtrip");
+        new TranslationSettings
+        {
+            Temperature = 0.75,
+            PrefetchCount = 24,
+            TransparentSubtitles = true,
+        }.Save(tsDir);
+        var loadedTs = TranslationSettings.Load(tsDir);
+        check(loadedTs.Temperature == 0.75 && loadedTs.PrefetchCount == 24 && loadedTs.TransparentSubtitles,
+            "TranslationSettings persists Temperature, PrefetchCount, and TransparentSubtitles");
+
+        var parsedPrefetch = TranslationClient.ParsePrefetchLines("line1\u001e  \u001eline2\u001eline1\u001ebad\0line\u001eline3", maxLines: 2);
+        check(parsedPrefetch.SequenceEqual(new[] { "line1", "line2" }),
+            "ParsePrefetchLines splits 0x1e records, drops blank/null lines, deduplicates, and honors maxLines");
     }
+
+    internal static async Task RunAsync(string root, Action<bool, string> check)
+    {
+        // 1. Live UI Scale (op="scale") with clamping [75..160] / [75..300]
+        string s4Ipc = Directory.CreateDirectory(Path.Combine(root, "ipc-scale")).FullName;
+        int lastFont = 0;
+        int lastScrollbar = 0;
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var worker = RunMailboxWorkerAsync(s4Ipc, (op, r, id) =>
+            {
+                if (op == "scale")
+                {
+                    lastFont = r.GetProperty("font").GetInt32();
+                    lastScrollbar = r.GetProperty("scrollbar").GetInt32();
+                    return new { id, value = true };
+                }
+                return new { id, error = "Unsupported" };
+            }, cts.Token);
+
+            using var client = new RuntimeControlClient(s4Ipc, TimeSpan.FromSeconds(2));
+            bool ok1 = await client.SetUiScaleAsync(125, 180);
+            check(ok1 && lastFont == 125 && lastScrollbar == 180,
+                "RuntimeControlClient.SetUiScaleAsync delivers op=\"scale\" font and scrollbar values");
+
+            bool okLow = await client.SetUiScaleAsync(10, 20);
+            check(okLow && lastFont == 75 && lastScrollbar == 75,
+                "RuntimeControlClient.SetUiScaleAsync clamps low values to (75, 75)");
+
+            bool okHigh = await client.SetUiScaleAsync(999, 999);
+            check(okHigh && lastFont == 160 && lastScrollbar == 300,
+                "RuntimeControlClient.SetUiScaleAsync clamps high values to (160, 300)");
+
+            await cts.CancelAsync();
+            try { await worker; } catch { }
+        }
+
+        // 2. System 3.5 speed, Ctrl-skip, and getControls IPC
+        string s35Ipc = Directory.CreateDirectory(Path.Combine(root, "ipc-s35")).FullName;
+        int s35Speed = 100;
+        bool s35Skip = false;
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var worker = RunMailboxWorkerAsync(s35Ipc, (op, r, id) => op switch
+            {
+                "speed" => new { id, value = s35Speed = r.GetProperty("speed").GetInt32() },
+                "skip" => new { id, value = s35Skip = r.GetProperty("enabled").GetBoolean() },
+                "getControls" => new { id, engine = "system35", game = "escalayer", speed = s35Speed, skip = s35Skip, movieActive = false, movieSeq = 0 },
+                _ => new { id, error = "Unsupported" },
+            }, cts.Token);
+
+            using var client = new RuntimeControlClient(s35Ipc, TimeSpan.FromSeconds(2));
+            int? appliedSpeed = await client.SetSpeedAsync(200);
+            bool? appliedSkip = await client.SetCtrlSkipAsync(true);
+            RuntimeControlsState? controls = await client.GetControlsAsync();
+            check(appliedSpeed == 200 && appliedSkip == true &&
+                  controls is { Engine: "system35", GameId: "escalayer", SpeedPercent: 200, CtrlSkipEnabled: true, MovieActive: false },
+                "System 3.5 RuntimeControlClient supports live speed, Ctrl-skip, and getControls");
+
+            await cts.CancelAsync();
+            try { await worker; } catch { }
+        }
+
+        // 3. System 3 live modifier gameID lock IPC
+        string s3Ipc = Directory.CreateDirectory(Path.Combine(root, "ipc-s3")).FullName;
+        int s3Locks = 0;
+        string? s3ObservedGameId = null;
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var worker = RunMailboxWorkerAsync(s3Ipc, (op, r, id) => op switch
+            {
+                "setGameLocks" => SetS3(r, id),
+                "getGameLocks" => new { id, value = s3Locks },
+                _ => new { id, error = "Unsupported" },
+            }, cts.Token);
+
+            object SetS3(JsonElement r, string id)
+            {
+                s3ObservedGameId = r.GetProperty("gameID").GetString();
+                s3Locks = r.GetProperty("mask").GetInt32();
+                return new { id, value = s3Locks };
+            }
+
+            using var client = new RuntimeControlClient(s3Ipc, TimeSpan.FromSeconds(2));
+            int? setMask = await client.SetGameLocksAsync("rance41", 0b11);
+            int? readMask = await client.GetGameLocksAsync("rance41");
+            check(setMask == 3 && readMask == 3 && s3ObservedGameId == "rance41",
+                "System 3 RuntimeControlClient sends gameID and reads/writes live lock mask");
+
+            await cts.CancelAsync();
+            try { await worker; } catch { }
+        }
+    }
+
+    private static RuntimeGameSession CreateDummySession(string root, GameEngine engine) =>
+        new(
+            launchId: $"test-{engine}",
+            instanceId: $"inst-{engine}",
+            game: new GameEntry { Id = engine.ToString(), Title = engine.ToString(), FolderPath = root, Engine = engine },
+            dataRoot: root,
+            ipcDirectory: string.Empty,
+            modifierConfigPath: Path.Combine(root, $"{engine}-mod.json"),
+            preferences: new RuntimeControlPreferences(),
+            process: null);
+
+    private static Task RunMailboxWorkerAsync(
+        string ipcDir,
+        Func<string, JsonElement, string, object> handle,
+        CancellationToken ct) => Task.Run(async () =>
+    {
+        string reqPath = Path.Combine(ipcDir, RuntimeControlClient.RequestFileName);
+        string respPath = Path.Combine(ipcDir, RuntimeControlClient.ResponseFileName);
+        string? lastId = null;
+        while (!ct.IsCancellationRequested)
+        {
+            if (File.Exists(reqPath))
+            {
+                try
+                {
+                    string raw;
+                    using (var fs = new FileStream(reqPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                        raw = sr.ReadToEnd();
+                    using var doc = JsonDocument.Parse(raw);
+                    var r = doc.RootElement;
+                    string id = r.GetProperty("id").GetString() ?? "";
+                    string op = r.GetProperty("op").GetString() ?? "";
+                    if (!string.IsNullOrEmpty(id) && id != lastId)
+                    {
+                        lastId = id;
+                        object reply = handle(op, r, id);
+                        string respJson = JsonSerializer.Serialize(reply);
+                        string tmpResp = respPath + ".tmp";
+                        await File.WriteAllTextAsync(tmpResp, respJson, Encoding.UTF8, ct);
+                        File.Move(tmpResp, respPath, overwrite: true);
+                    }
+                }
+                catch
+                {
+                    // Retry on concurrent write or cancellation.
+                }
+            }
+            try { await Task.Delay(10, ct); }
+            catch (OperationCanceledException) { break; }
+        }
+    }, CancellationToken.None);
 }

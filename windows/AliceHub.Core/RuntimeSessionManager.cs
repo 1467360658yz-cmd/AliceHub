@@ -58,9 +58,12 @@ public sealed class RuntimeGameSession : IDisposable
         Game.Engine is GameEngine.System4 or GameEngine.System35 or GameEngine.System3;
 
     public bool SupportsSpeedAndSkip =>
-        Game.Engine == GameEngine.System4;
+        Game.Engine is GameEngine.System4 or GameEngine.System35;
 
     public bool SupportsMovieSkip =>
+        Game.Engine == GameEngine.System4;
+
+    public bool SupportsUiScale =>
         Game.Engine == GameEngine.System4;
 
     public bool IsAlive

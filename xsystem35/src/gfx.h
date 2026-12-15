@@ -102,6 +102,8 @@ void gfx_android_delay(Uint32 ms);
 void gfx_android_wait_idle(void);
 void gfx_android_on_pre_swap(void);
 void gfx_android_post_present_wait(void);
+void gfx_desktop_on_pre_swap(void);
+void gfx_desktop_post_present_wait(void);
 uint64_t gfx_android_get_rendered_frame_count(void);
 
 #endif /* __GFX_H__ */

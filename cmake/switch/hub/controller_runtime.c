@@ -142,6 +142,50 @@ bool switch_controls_touch_enabled(void)
     return profile.touch_enabled;
 }
 
+bool switch_controls_has_tuning(void)
+{
+#ifdef ALICEHUB_WINDOWS
+    if (windows_profile)
+        return true;
+#endif
+    return profile.deadzone_pct != CP_DEADZONE_DEFAULT ||
+           (profile.sensitivity_pct >= CP_SENSITIVITY_MIN && profile.sensitivity_pct != CP_SENSITIVITY_DEFAULT);
+}
+
+float switch_controls_deadzone(void)
+{
+#ifdef ALICEHUB_WINDOWS
+    if (windows_profile)
+        return deadzone / 100.0f;
+#endif
+    return (float)profile.deadzone_pct / 100.0f;
+}
+
+float switch_controls_sensitivity(void)
+{
+#ifdef ALICEHUB_WINDOWS
+    if (windows_profile)
+        return sensitivity / 100.0f;
+#endif
+    unsigned sens = profile.sensitivity_pct >= CP_SENSITIVITY_MIN ? profile.sensitivity_pct : CP_SENSITIVITY_DEFAULT;
+    return (float)sens / 100.0f;
+}
+
+uint32_t switch_controls_stick(int x, int y)
+{
+#ifdef ALICEHUB_WINDOWS
+    if (windows_profile)
+        return windows_controls_stick(x, y);
+#endif
+    int dz = (int)profile.deadzone_pct;
+    int sens = (int)(profile.sensitivity_pct >= CP_SENSITIVITY_MIN ? profile.sensitivity_pct : CP_SENSITIVITY_DEFAULT);
+    int threshold = 32767 * dz / 100 + 32767 * (100 - dz) / (4 * sens);
+    if (threshold > 32766)
+        threshold = 32766;
+    return (x < -threshold ? 1u << CP_LEFT : x > threshold ? 1u << CP_RIGHT : 0) |
+           (y < -threshold ? 1u << CP_UP : y > threshold ? 1u << CP_DOWN : 0);
+}
+
 static uint32_t held_touch_buttons(void)
 {
     uint32_t held = 0;

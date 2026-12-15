@@ -2,6 +2,7 @@
 #include "corebridge.h"
 #include "desktop_core.h"
 extern "C" bool hub_save_recover(const char *destination);
+#include <algorithm>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -96,6 +97,51 @@ QString Launch::stripSteamOverlay(const QString &preload, bool *changed)
     return keep.join(':');
 }
 
+QStringList Launch::splitExtraArgs(const QString &raw)
+{
+    QStringList out;
+    if (raw.trimmed().isEmpty()) return out;
+    QString cur;
+    QChar quote;
+    bool escaping = false;
+    bool hasToken = false;
+    for (const QChar ch : raw) {
+        if (escaping) {
+            cur.append(ch);
+            escaping = false;
+            hasToken = true;
+            continue;
+        }
+        if (ch == QLatin1Char('\\') && quote != QLatin1Char('\'')) {
+            escaping = true;
+            hasToken = true;
+            continue;
+        }
+        if (!quote.isNull()) {
+            if (ch == quote) quote = QChar();
+            else cur.append(ch);
+            hasToken = true;
+            continue;
+        }
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
+            quote = ch;
+            hasToken = true;
+        } else if (ch.isSpace()) {
+            if (hasToken) {
+                out << cur;
+                cur.clear();
+                hasToken = false;
+            }
+        } else {
+            cur.append(ch);
+            hasToken = true;
+        }
+    }
+    if (escaping) cur.append(QLatin1Char('\\'));
+    if (hasToken) out << cur;
+    return out;
+}
+
 QString Launch::saveDirFor(const QString &root, int engine, const QString &name, const QString &gameDir, const QString &target)
 {
     QString key = name;
@@ -153,11 +199,34 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
     env.insert("ALICEHUB_ROOT", req.root);
     setIf(env, "ALICEHUB_ASSET_DIR", req.assetDir);
     env.insert("ALICEHUB_GAME_DIR", p.gameDir);
-    const int up = hub_game_upscaler_get(b(p.gameDir).constData());
-    if (const char *v = hub_upscaler_value(HubUpscaler(up))) setIf(env, "ALICEHUB_UPSCALER", QString::fromUtf8(v));
+    const HubUpscalingConfig up = hub_game_upscaler_config_get(b(p.gameDir).constData());
+    if (const char *v = hub_upscaler_value(up.mode)) setIf(env, "ALICEHUB_UPSCALER", QString::fromUtf8(v));
+    if (up.mode != HUB_UPSCALER_DEFAULT) {
+        env.insert("ALICEHUB_UPSCALER_STRENGTH", QString::number(up.strength));
+        env.insert("ALICEHUB_UPSCALER_DEBLUR", QString::number(up.deblur));
+        env.insert("ALICEHUB_UPSCALER_EDGE_THRESHOLD", QString::number(up.edge_threshold));
+        env.insert("ALICEHUB_UPSCALER_SOFTNESS", QString::number(up.softness));
+        env.insert("ALICEHUB_UPSCALER_ANTI_RING", up.anti_ring ? QStringLiteral("1") : QStringLiteral("0"));
+        env.insert("ALICEHUB_UPSCALER_VIBRANCE", QString::number(up.vibrance));
+        env.insert("ALICEHUB_UPSCALER_GAMMA", QString::number(up.gamma_pct));
+        env.insert("ALICEHUB_UPSCALER_MIN_SCALE", QString::number(up.min_scale_pct));
+    } else {
+        for (const char *k : {"ALICEHUB_UPSCALER_STRENGTH", "ALICEHUB_UPSCALER_DEBLUR",
+                              "ALICEHUB_UPSCALER_EDGE_THRESHOLD", "ALICEHUB_UPSCALER_SOFTNESS",
+                              "ALICEHUB_UPSCALER_ANTI_RING", "ALICEHUB_UPSCALER_VIBRANCE",
+                              "ALICEHUB_UPSCALER_GAMMA", "ALICEHUB_UPSCALER_MIN_SCALE"})
+            env.remove(QLatin1String(k));
+    }
     env.insert("ALICEHUB_ERROR_FILE", p.errorFile);
     env.insert("XSYSTEM4_HOME", xs4Home);
     env.insert("XSYS4_MOD_CONFIG_FILE", xs4Home + QStringLiteral("/modifier_config.json"));
+    if (req.engine == 2) {
+        const QString modGameKey = !req.instanceId.isEmpty() ? req.instanceId : req.name;
+        setIf(env, "XSYS4_MOD_GAME_KEY", modGameKey);
+        env.insert("XSYS4_FONT_SCALE", QString::number(std::clamp(req.fontScale, 75, 160)));
+        env.insert("XSYS4_SCROLLBAR_SCALE", QString::number(std::clamp(req.scrollbarScale, 75, 300)));
+        env.insert("XSYS4_LAUNCHER_UI_SCALE", QStringLiteral("1"));
+    }
     setIf(env, "XSYS4_DATA_DIR", req.assetDir);
     setIf(env, "XSYSTEM4_FONT_GOTHIC", asset(req.assetDir, "fonts/VL-Gothic-Regular.ttf"));
     setIf(env, "XSYSTEM4_FONT_MINCHO", asset(req.assetDir, "fonts/HanaMinA.ttf", "fonts/HanaMinA.ttf.gz"));
@@ -193,9 +262,22 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
     setIf(env, "ALICEHUB_INSTANCE_ID", req.instanceId);
     setIf(env, "ALICEHUB_RUNTIME_IPC_DIR", req.ipcDir);
     setIf(env, "ALICEHUB_PERF_TELEMETRY_FILE", req.perfFile);
-    if (req.gameSpeed != 100 && req.gameSpeed >= 50 && req.gameSpeed <= 500) env.insert("ALICEHUB_GAME_SPEED", QString::number(req.gameSpeed));
-    if (req.ctrlSkip) env.insert("ALICEHUB_CTRL_SKIP", "1");
+    if (req.engine != 0 && req.gameSpeed != 100 && req.gameSpeed >= 50 && req.gameSpeed <= 500) env.insert("ALICEHUB_GAME_SPEED", QString::number(req.gameSpeed));
+    if (req.engine != 0 && req.ctrlSkip) env.insert("ALICEHUB_CTRL_SKIP", "1");
     if (req.engine == 1 && req.system35Locks) env.insert("ALICEHUB_S35_LOCK_MASK", QString::number(req.system35Locks));
+    if (req.engine == 0 && req.system3Locks) env.insert("ALICEHUB_SYS3_MODIFIER_LOCKS", QString::number(req.system3Locks));
+    // Developer overrides (Android DeveloperConfig parity).
+    if (req.fullLog) {
+        QDir().mkpath(req.root + QStringLiteral("/logs"));
+        env.insert("ALICEHUB_FULL_LOG_PATH", req.root + QStringLiteral("/logs/full_debug.log"));
+        env.insert("ALICEHUB_VERBOSE_LOG", QStringLiteral("1"));
+    }
+    if (req.sdlVerbose) env.insert("ALICEHUB_SDL_VERBOSE", QStringLiteral("1"));
+    if (req.glesDebug) env.insert("ALICEHUB_GLES_DEBUG", QStringLiteral("1"));
+    if (req.resumeTrace) env.insert("ALICEHUB_RESUME_TRACE", QStringLiteral("1"));
+    if (req.forceRgbaFbo) env.insert("ALICEHUB_FORCE_RGBA_FBO", QStringLiteral("1"));
+    const int logLv = std::clamp(req.sys35LogLevel, 0, 5);
+    if (logLv > 0) env.insert("ALICEHUB_ENGINE_LOG_LEVEL", QString::number(logLv));
     if (!req.translationSocket.isEmpty()) {
         env.insert("ALICEHUB_TRANSLATION_PIPE", req.translationSocket);
         env.insert("ALICEHUB_TRANSLATION_MODE", req.translationMode == "inject" ? "inject" : "subtitles");
@@ -204,12 +286,17 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
     p.env = env;
 
     const QString enc = (req.engine == 2 || req.engine == 1) ? Core::encodingCli(Core::encoding(p.gameDir)) : QString();
+    const QStringList extra = splitExtraArgs(req.extraArgs);
     p.program = req.engineBinary;
     if (req.engine == 2) {
-        p.args << "--save-folder" << p.saveDir << "--save-format=rsm" << "--joypad";
+        const QString saveFmt = req.sys4SaveFormat.trimmed().compare(QLatin1String("json"), Qt::CaseInsensitive) == 0
+            ? QStringLiteral("json") : QStringLiteral("rsm");
+        p.args << "--save-folder" << p.saveDir << (QStringLiteral("--save-format=") + saveFmt) << "--joypad";
+        if (req.sys4Echo) p.args << "--echo-message";
         if (!enc.isEmpty()) p.args << "--encoding" << enc;
         if (!req.customFont.isEmpty() && QFileInfo(req.customFont).isFile())
             p.args << "--font-gothic" << req.customFont << "--font-mincho" << req.customFont;
+        if (!extra.isEmpty()) p.args << extra;
         p.args << p.target;
     } else if (req.engine == 1) {
         p.args << "-gamedir" << p.target << "-savedir" << p.saveDir;
@@ -221,8 +308,12 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
         if (rendererOverride) p.args << "-renderer" << req.renderer2D;
         if (req.midiMode == "disabled") p.args << "-M0";
         else if (!env.value("XSYSTEM35_SOUNDFONT").isEmpty()) p.args << "-Me";
+        if (req.fullscreen) p.args << "-fullscreen";
+        if (logLv > 0) p.args << "-debuglv" << QString::number(logLv);
+        if (!extra.isEmpty()) p.args << extra;
     } else {
         p.args << "-gamedir" << p.target << "-savedir" << p.saveDir + '/';
+        if (!extra.isEmpty()) p.args << extra;
     }
     return p;
 }

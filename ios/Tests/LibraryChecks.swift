@@ -10,8 +10,12 @@ func alicehub_ios_end_game() {}
 func input_set_long_press_ctrl(_ enabled: Bool) {}
 enum RuntimeGamepad { static func prepare(for game: String, engine: GameEngine) {} }
 enum ModifierBridge {
+    static func beginSession(gameID: String, engine: String) {}
+    static func endSession() {}
     static func prepareForLaunch(gameID: String) {}
     static func clearDisplayScaleGame() {}
+    static func setGameSpeed(_ speed: Int, system35: Bool) {}
+    static func setCtrlSkip(_ enabled: Bool, system35: Bool) {}
 }
 enum SaveSyncSession {
     static var syncedGames = [String]()
@@ -1697,7 +1701,36 @@ struct LibraryChecks {
         precondition(Array(s35Utf8.suffix(2)) == ["-encoding", "utf8"])
         let s3Gbk = try! GameLibrary.launchArguments(encSys3, saves: encSaves, textEncoding: .gbk)
         precondition(!s3Gbk.contains("-encoding") && !s3Gbk.contains("--encoding"))
-        print("Text encoding checks passed")
+
+        // Target FPS resolution checks
+        precondition(HubTargetFps.resolve(0) == .auto && HubTargetFps.auto.envValue == nil)
+        precondition(HubTargetFps.resolve(60) == .fps60 && HubTargetFps.fps60.envValue == "60")
+        precondition(HubTargetFps.resolve(144) == .fps144 && HubTargetFps.fps144.envValue == "144")
+        precondition(HubTargetFps.resolve(999) == .auto)
+
+        // Custom font store & launch arguments checks
+        let fontDefaults = UserDefaults(suiteName: "AliceHubFontCheck.\(UUID().uuidString)")!
+        let fontStore = CustomFontStore(documents: encTemp, defaults: fontDefaults)
+        precondition(CustomFontStore.sanitizeFontFileName("../evil/MyFont.TTF") == "MyFont.TTF")
+        precondition(CustomFontStore.sanitizeFontFileName(".hidden.ttf") == nil)
+        precondition(CustomFontStore.sanitizeFontFileName("readme.txt") == nil)
+        let sampleFont = encTemp.appendingPathComponent("TestFont.ttf")
+        try! Data([0x00, 0x01, 0x00, 0x00]).write(to: sampleFont)
+        let imported = try! fontStore.importFont(from: sampleFont)
+        precondition(imported.name == "TestFont.ttf" && fontStore.listFonts().map(\.name) == ["TestFont.ttf"])
+        let deduped = try! fontStore.importFont(from: sampleFont)
+        precondition(deduped.name == "TestFont.ttf" && fontStore.listFonts().count == 1)
+        fontStore.setSelectedFont(imported.name, for: "DemoGame")
+        precondition(fontStore.resolveFontURL(for: "DemoGame")?.path == imported.url.path)
+        let s4FontArgs = try! GameLibrary.launchArguments(encSys4, saves: encSaves, customFontPath: imported.url.path)
+        precondition(Array(s4FontArgs.suffix(5)) == ["--font-gothic", imported.url.path, "--font-mincho", imported.url.path, encSys4.path])
+        let s35FontArgs = try! GameLibrary.launchArguments(encSys35, saves: encSaves, customFontPath: imported.url.path)
+        precondition(Array(s35FontArgs.suffix(4)) == ["-ttfont_gothic", imported.url.path, "-ttfont_mincho", imported.url.path])
+        let s3FontArgs = try! GameLibrary.launchArguments(encSys3, saves: encSaves, customFontPath: imported.url.path)
+        precondition(!s3FontArgs.contains("--font-gothic") && !s3FontArgs.contains("-ttfont_gothic"))
+        try! fontStore.deleteFont(named: imported.name)
+        precondition(fontStore.listFonts().isEmpty && fontStore.resolveFontURL(for: "DemoGame") == nil)
+        print("Text encoding, target FPS, and custom font checks passed")
     }
 }
 

@@ -77,6 +77,6 @@ def adapt_review(name, s, block):
                         .id(selectedEngine)
 
 '''+s[b:]
-    for key in ['macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。', '選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。', '拷貝報告']:
+    for key in ['macOS 使用滑鼠、鍵盤與實體手柄；System 4 與 System 3.5 遊戲儲存設定後會即時生效。', '選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。', '拷貝報告']:
         s=s.replace('"'+key+'"', 'macLocalized("'+key+'")')
     return s

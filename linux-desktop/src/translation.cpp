@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,7 +18,36 @@
 #include <QUuid>
 
 static constexpr int kMaxText = 8192;
+static constexpr int kMaxPrefetchConcurrency = 2;
+static constexpr int kMaxMemCacheEntries = 4096;
 static QString apiKeyName(const QString &endpoint) { return QStringLiteral("translation:") + endpoint; }
+
+namespace {
+struct ProviderPreset {
+    const char *id;
+    const char *label;
+    const char *endpoint;
+    const char *model;
+    bool requiresApiKey;
+};
+const ProviderPreset kProviderPresets[] = {
+    {"deepseek",    "DeepSeek",  "https://api.deepseek.com/v1",                               "deepseek-flash",                  true},
+    {"gemini",      "Gemini",    "https://generativelanguage.googleapis.com/v1beta/openai",   "gemini-3.8-flash",                true},
+    {"openai",      "OpenAI",    "https://api.openai.com/v1",                                 "gpt-6-luna",                      true},
+    {"claude",      "Claude",    "https://api.anthropic.com/v1",                              "claude-haiku-5-5",                true},
+    {"qwen",        "通义千问",   "https://dashscope.aliyuncs.com/compatible-mode/v1",         "qwen3.8-flash",                   true},
+    {"zhipu",       "智谱 GLM",   "https://open.bigmodel.cn/api/paas/v4",                      "glm-5.3-flash",                   true},
+    {"kimi",        "Kimi",      "https://api.moonshot.cn/v1",                                "kimi-k3.1-pro-highspeed",         true},
+    {"doubao",      "火山方舟",   "https://ark.cn-beijing.volces.com/api/v3",                  "doubao-seed-2-1-lite-260915",     true},
+    {"minimax",     "MiniMax",   "https://api.minimaxi.com/v1",                               "MiniMax-M3.1-Flash",              true},
+    {"siliconflow", "硅基流动",   "https://api.siliconflow.cn/v1",                             "Qwen/Qwen3.8-27B",                true},
+    {"openrouter",  "OpenRouter","https://openrouter.ai/api/v1",                              "google/gemini-3.8-flash",         true},
+    {"groq",        "Groq",      "https://api.groq.com/openai/v1",                            "qwen/qwen3.8-27b",                true},
+    {"xai",         "xAI Grok",  "https://api.x.ai/v1",                                       "grok-4.7",                        true},
+    {"sakura",      "SakuraLLM", "http://127.0.0.1:8080/v1",                                  "sakura",                          false},
+    {"ollama",      "Ollama",    "http://127.0.0.1:11434/v1",                                 "qwen3.5:9b",                      false},
+};
+}
 
 TranslationManager::TranslationManager(SecretStore *secrets, QObject *parent)
     : QObject(parent), m_secrets(secrets), m_games(new QJsonObject)
@@ -41,7 +71,10 @@ void TranslationManager::load()
     m_target = o.value("Target").toString(m_target);
     m_timeout = std::clamp(o.value("TimeoutSeconds").toInt(m_timeout), 5, 60);
     m_context = std::clamp(o.value("ContextTurns").toInt(m_context), 0, 10);
+    m_temperature = std::round(std::clamp(o.value("Temperature").toDouble(m_temperature), 0.0, 1.0) * 100.0) / 100.0;
+    m_prefetchCount = std::clamp(o.value("PrefetchCount").toInt(m_prefetchCount), 0, 32);
     m_showOriginal = o.value("ShowOriginal").toBool(m_showOriginal);
+    m_transparentSubtitle = o.value("TransparentSubtitle").toBool(m_transparentSubtitle);
     m_opacity = std::clamp(o.value("Opacity").toInt(m_opacity), 20, 100);
     m_locked = o.value("Locked").toBool(m_locked);
     m_fontSize = std::clamp(o.value("FontSize").toInt(m_fontSize), 10, 40);
@@ -56,11 +89,45 @@ void TranslationManager::save() const
         if (in.open(QIODevice::ReadOnly)) o = QJsonDocument::fromJson(in.readAll()).object();
     }
     o["Endpoint"] = m_endpoint; o["Model"] = m_model; o["Target"] = m_target;
-    o["TimeoutSeconds"] = m_timeout; o["ContextTurns"] = m_context; o["ShowOriginal"] = m_showOriginal;
+    o["TimeoutSeconds"] = m_timeout; o["ContextTurns"] = m_context;
+    o["Temperature"] = m_temperature; o["PrefetchCount"] = m_prefetchCount;
+    o["ShowOriginal"] = m_showOriginal; o["TransparentSubtitle"] = m_transparentSubtitle;
     o["Opacity"] = m_opacity; o["Locked"] = m_locked; o["FontSize"] = m_fontSize; o["Games"] = *m_games;
     QDir().mkpath(Paths::dataRoot());
     QSaveFile f(settingsPath());
     if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument(o).toJson()); f.commit(); }
+}
+
+QVariantList TranslationManager::providerPresets() const
+{
+    QVariantList out;
+    for (const ProviderPreset &p : kProviderPresets) {
+        out << QVariantMap{
+            {"id", QString::fromLatin1(p.id)},
+            {"label", QString::fromUtf8(p.label)},
+            {"endpoint", QString::fromLatin1(p.endpoint)},
+            {"model", QString::fromLatin1(p.model)},
+            {"requiresApiKey", p.requiresApiKey},
+        };
+    }
+    return out;
+}
+
+void TranslationManager::applyPreset(const QString &presetId)
+{
+    for (const ProviderPreset &p : kProviderPresets) {
+        if (presetId == QLatin1String(p.id)) {
+            const QString ep = QString::fromLatin1(p.endpoint);
+            const QString mod = QString::fromLatin1(p.model);
+            if (m_endpoint != ep || m_model != mod) {
+                m_endpoint = ep;
+                m_model = mod;
+                save();
+                emit changed();
+            }
+            return;
+        }
+    }
 }
 
 TranslationGameConfig TranslationManager::config(const QString &id) const
@@ -149,7 +216,12 @@ void TranslationManager::request(const QString &, const TranslationGameConfig &g
         messages.append(QJsonObject{{"role", "assistant"}, {"content", t.second}});
     }
     messages.append(QJsonObject{{"role", "user"}, {"content", source}});
-    const QByteArray body = QJsonDocument(QJsonObject{{"model", m_model}, {"messages", messages}, {"stream", false}}).toJson(QJsonDocument::Compact);
+    const QByteArray body = QJsonDocument(QJsonObject{
+        {"model", m_model},
+        {"messages", messages},
+        {"temperature", std::clamp(m_temperature, 0.0, 1.0)},
+        {"stream", false}
+    }).toJson(QJsonDocument::Compact);
     QNetworkReply *reply = m_net.post(req, body);
     connect(reply, &QNetworkReply::finished, this, [reply, done] {
         reply->deleteLater();
@@ -177,7 +249,12 @@ void TranslationManager::test()
     });
 }
 
-void TranslationManager::clearCache() { QDir(cacheRoot()).removeRecursively(); emit changed(); }
+void TranslationManager::clearCache()
+{
+    QDir(cacheRoot()).removeRecursively();
+    for (const auto &s : m_sessions) if (s) s->clearMemoryCache();
+    emit changed();
+}
 qint64 TranslationManager::cacheBytes() const
 {
     qint64 n = 0;
@@ -251,29 +328,141 @@ QString TranslationSession::cacheKey(const QString &source) const
     return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(k).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex().toUpper());
 }
 
+void TranslationSession::clearMemoryCache()
+{
+    m_memCache.clear();
+    m_prefetchQueue.clear();
+    m_prefetchQueuedKeys.clear();
+}
+
+void TranslationSession::storeCache(const QString &key, const QString &text)
+{
+    if (m_memCache.size() >= kMaxMemCacheEntries) m_memCache.clear();
+    m_memCache.insert(key, text);
+    const QString path = m_mgr->cacheRoot() + '/' + key;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile f(path);
+    if (f.open(QIODevice::WriteOnly)) { f.write(text.toUtf8()); f.commit(); }
+}
+
+void TranslationSession::appendHistory(const QString &source, const QString &text)
+{
+    if (m_mgr->m_context <= 0) { m_history.clear(); return; }
+    m_history << qMakePair(source, text);
+    while (m_history.size() > m_mgr->m_context) m_history.removeFirst();
+}
+
 void TranslationSession::translate(const QString &source, bool cacheOnly, bool forceRefresh, const TranslationManager::Done &done)
 {
     if (source.trimmed().isEmpty() || source.toUtf8().size() > kMaxText) { done({}, {}); return; }
-    const QString path = m_mgr->cacheRoot() + '/' + cacheKey(source);
+    const QString key = cacheKey(source);
     if (!forceRefresh) {
-        QFile f(path);
+        const auto mem = m_memCache.constFind(key);
+        if (mem != m_memCache.constEnd() && !mem.value().isEmpty()) {
+            appendHistory(source, mem.value());
+            done(mem.value(), {});
+            return;
+        }
+        QFile f(m_mgr->cacheRoot() + '/' + key);
         if (f.open(QIODevice::ReadOnly)) {
             const QString cached = QString::fromUtf8(f.readAll());
-            if (!cached.isEmpty()) { m_history << qMakePair(source, cached); while (m_history.size() > m_mgr->m_context) m_history.removeFirst(); done(cached, {}); return; }
+            if (!cached.isEmpty()) {
+                if (m_memCache.size() >= kMaxMemCacheEntries) m_memCache.clear();
+                m_memCache.insert(key, cached);
+                appendHistory(source, cached);
+                done(cached, {});
+                return;
+            }
         }
     }
     if (cacheOnly) { done({}, {}); return; }
     QPointer<TranslationSession> self(this);
-    m_mgr->request(m_instance, m_cfg, source, m_history, [self, source, path, done](const QString &text, const QString &err) {
-        if (self && err.isEmpty() && !text.isEmpty()) {
-            QDir().mkpath(QFileInfo(path).absolutePath());
-            QSaveFile f(path);
-            if (f.open(QIODevice::WriteOnly)) { f.write(text.toUtf8()); f.commit(); }
-            self->m_history << qMakePair(source, text);
-            while (self->m_history.size() > self->m_mgr->m_context) self->m_history.removeFirst();
-        }
+    if (forceRefresh) {
+        m_mgr->request(m_instance, m_cfg, source, m_history, [self, source, key, done](const QString &text, const QString &err) {
+            if (self && err.isEmpty() && !text.isEmpty()) {
+                self->storeCache(key, text);
+                self->appendHistory(source, text);
+            }
+            done(text, err);
+        });
+        return;
+    }
+    if (m_inFlight.contains(key)) {
+        m_inFlight[key].append([self, source, done](const QString &text, const QString &err) {
+            if (self && err.isEmpty() && !text.isEmpty()) self->appendHistory(source, text);
+            done(text, err);
+        });
+        return;
+    }
+    m_inFlight[key].append([self, source, done](const QString &text, const QString &err) {
+        if (self && err.isEmpty() && !text.isEmpty()) self->appendHistory(source, text);
         done(text, err);
     });
+    m_mgr->request(m_instance, m_cfg, source, m_history, [self, key](const QString &text, const QString &err) {
+        if (!self) return;
+        const auto waiters = self->m_inFlight.take(key);
+        if (err.isEmpty() && !text.isEmpty()) self->storeCache(key, text);
+        for (const auto &cb : waiters) if (cb) cb(text, err);
+    });
+}
+
+void TranslationSession::prefetchBatch(const QString &payload)
+{
+    const int limit = m_mgr ? m_mgr->prefetchCount() : 0;
+    if (limit <= 0 || payload.isEmpty()) return;
+    const QStringList lines = payload.split(QChar(0x1e), Qt::SkipEmptyParts);
+    QSet<QString> seen;
+    int accepted = 0;
+    for (const QString &line : lines) {
+        if (accepted >= limit) break;
+        if (line.trimmed().isEmpty() || line.toUtf8().size() > kMaxText) continue;
+        const QString key = cacheKey(line);
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        if (m_memCache.contains(key) || m_inFlight.contains(key) || m_prefetchQueuedKeys.contains(key)) continue;
+        const QString diskPath = m_mgr->cacheRoot() + '/' + key;
+        if (QFileInfo::exists(diskPath)) {
+            QFile f(diskPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QString cached = QString::fromUtf8(f.readAll());
+                if (!cached.isEmpty()) {
+                    if (m_memCache.size() >= kMaxMemCacheEntries) m_memCache.clear();
+                    m_memCache.insert(key, cached);
+                    continue;
+                }
+            }
+        }
+        m_prefetchQueue.enqueue(qMakePair(line, key));
+        m_prefetchQueuedKeys.insert(key);
+        ++accepted;
+        while (m_prefetchQueue.size() > limit) {
+            const auto dropped = m_prefetchQueue.dequeue();
+            m_prefetchQueuedKeys.remove(dropped.second);
+        }
+    }
+    pumpPrefetch();
+}
+
+void TranslationSession::pumpPrefetch()
+{
+    while (m_prefetchActive < kMaxPrefetchConcurrency && !m_prefetchQueue.isEmpty()) {
+        const auto item = m_prefetchQueue.dequeue();
+        const QString &source = item.first;
+        const QString &key = item.second;
+        m_prefetchQueuedKeys.remove(key);
+        if (m_memCache.contains(key) || m_inFlight.contains(key)) continue;
+        ++m_prefetchActive;
+        m_inFlight.insert(key, {});
+        QPointer<TranslationSession> self(this);
+        m_mgr->request(m_instance, m_cfg, source, m_history, [self, key](const QString &text, const QString &err) {
+            if (!self) return;
+            --self->m_prefetchActive;
+            const auto waiters = self->m_inFlight.take(key);
+            if (err.isEmpty() && !text.isEmpty()) self->storeCache(key, text);
+            for (const auto &cb : waiters) if (cb) cb(text, err);
+            self->pumpPrefetch();
+        });
+    }
 }
 
 void TranslationSession::onConnection()
@@ -293,7 +482,9 @@ void TranslationSession::onConnection()
             buf->clear();
             const bool subtitles = m_cfg.mode == 1 && kind == 'S';
             const bool inject = m_cfg.mode == 2 && (kind == 'I' || kind == 'C');
+            const bool prefetch = (m_cfg.mode == 1 || m_cfg.mode == 2) && kind == 'P';
             if (subtitles) { showSubtitle(text, false); sock->disconnectFromServer(); return; }
+            if (prefetch) { prefetchBatch(text); sock->disconnectFromServer(); return; }
             if (!inject) { sock->abort(); return; }
             QPointer<QLocalSocket> ps(sock);
             translate(text, kind == 'C', false, [ps](const QString &out, const QString &) {

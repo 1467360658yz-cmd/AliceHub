@@ -55,6 +55,7 @@ try
     InputProfileChecks.Run(root, Check);
     GameFontLaunchChecks.Run(root, Check);
     RuntimeControlChecks.Run(root, Check);
+    await RuntimeControlChecks.RunAsync(root, Check);
     await RuntimeControlShutdownChecks.RunAsync(root, Check);
 
     // GBK System40.ini GameName must not be mangled as Shift-JIS halfwidth-katakana mojibake,

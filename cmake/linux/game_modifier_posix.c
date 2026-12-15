@@ -149,8 +149,8 @@ static cJSON *build_snapshot(void)
 	cJSON_AddStringToObject(obj, "engine", "system35");
 	cJSON_AddStringToObject(obj, "game", game ? game : "");
 	cJSON_AddStringToObject(obj, "state", raw ? raw : "{}");
-	cJSON_AddNumberToObject(obj, "speed", 100);
-	cJSON_AddBoolToObject(obj, "skip", false);
+	cJSON_AddNumberToObject(obj, "speed", xsystem35_get_game_speed());
+	cJSON_AddBoolToObject(obj, "skip", xsystem35_get_ctrl_skip());
 	cJSON_AddBoolToObject(obj, "movieActive", false);
 	cJSON_AddNumberToObject(obj, "movieSeq", 0);
 	cJSON_AddNumberToObject(obj, "locks", xsystem35_modifier_get_locks());
@@ -304,10 +304,26 @@ static cJSON *handle_request(const cJSON *q)
 		const char *game = xsystem35_modifier_current_game();
 		cJSON_AddStringToObject(res, "engine", "system35");
 		cJSON_AddStringToObject(res, "game", game ? game : "");
-		cJSON_AddNumberToObject(res, "speed", 100);
-		cJSON_AddBoolToObject(res, "skip", false);
+		cJSON_AddNumberToObject(res, "speed", xsystem35_get_game_speed());
+		cJSON_AddBoolToObject(res, "skip", xsystem35_get_ctrl_skip());
 		cJSON_AddBoolToObject(res, "movieActive", false);
 		cJSON_AddNumberToObject(res, "movieSeq", 0);
+		return res;
+	}
+	if (strcmp(op, "speed") == 0) {
+		const cJSON *j_speed = cJSON_GetObjectItemCaseSensitive(q, "speed");
+		if (!j_speed || !cJSON_IsNumber(j_speed))
+			return make_error("Missing speed");
+		xsystem35_set_game_speed(j_speed->valueint);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "value", xsystem35_get_game_speed());
+		return res;
+	}
+	if (strcmp(op, "skip") == 0) {
+		bool enabled = j_enabled && (cJSON_IsTrue(j_enabled) || (cJSON_IsNumber(j_enabled) && j_enabled->valueint != 0));
+		xsystem35_set_ctrl_skip(enabled);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", xsystem35_get_ctrl_skip());
 		return res;
 	}
 	if (strcmp(op, "getLocks") == 0 || strcmp(op, "getGameLocks") == 0) {
@@ -350,18 +366,18 @@ static cJSON *handle_request(const cJSON *q)
 		return res;
 	}
 	if (strcmp(op, "getLocks") == 0 || strcmp(op, "getGameLocks") == 0) {
-		const cJSON *j_game_id = cJSON_GetObjectItemCaseSensitive(q, "gameId");
-		const char *gid = (j_game_id && cJSON_IsString(j_game_id) && j_game_id->valuestring && j_game_id->valuestring[0])
-			? j_game_id->valuestring
+		const cJSON *j_gid = j_game_id ? j_game_id : cJSON_GetObjectItemCaseSensitive(q, "gameId");
+		const char *gid = (j_gid && cJSON_IsString(j_gid) && j_gid->valuestring && j_gid->valuestring[0])
+			? j_gid->valuestring
 			: alicehub_s3_current_game();
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddNumberToObject(res, "value", (gid && gid[0]) ? alicehub_s3_get_game_locks(gid) : 0);
 		return res;
 	}
 	if (strcmp(op, "setLocks") == 0 || strcmp(op, "setGameLocks") == 0) {
-		const cJSON *j_game_id = cJSON_GetObjectItemCaseSensitive(q, "gameId");
-		const char *gid = (j_game_id && cJSON_IsString(j_game_id) && j_game_id->valuestring && j_game_id->valuestring[0])
-			? j_game_id->valuestring
+		const cJSON *j_gid = j_game_id ? j_game_id : cJSON_GetObjectItemCaseSensitive(q, "gameId");
+		const char *gid = (j_gid && cJSON_IsString(j_gid) && j_gid->valuestring && j_gid->valuestring[0])
+			? j_gid->valuestring
 			: alicehub_s3_current_game();
 		if (gid && gid[0])
 			alicehub_s3_set_game_locks(gid, mask);
@@ -529,6 +545,12 @@ __attribute__((constructor)) static void start_posix_modifier_ipc(void)
 	if (env_skip && (strcmp(env_skip, "1") == 0 || strcmp(env_skip, "true") == 0))
 		modifier_api_set_ctrl_skip(true);
 #elif defined(ALICEHUB_MODIFIER_SYSTEM35)
+	const char *env_speed = getenv("ALICEHUB_GAME_SPEED");
+	if (env_speed && env_speed[0]) {
+		int speed = atoi(env_speed);
+		if (speed >= 50 && speed <= 500)
+			xsystem35_set_game_speed(speed);
+	}
 	const char *env_s35_locks = getenv("ALICEHUB_S35_LOCK_MASK");
 	if (env_s35_locks && env_s35_locks[0])
 		xsystem35_modifier_set_locks(atoi(env_s35_locks));

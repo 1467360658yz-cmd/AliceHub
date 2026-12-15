@@ -964,6 +964,16 @@ final class GameLibrary: ObservableObject {
     private static let trashLock = NSLock()
     private static var activeTrashNames: Set<String> = []
     var gamesDirectory: URL { documents.appendingPathComponent("Games", isDirectory: true) }
+    var documentsDirectory: URL { documents }
+    var customFonts: CustomFontStore { CustomFontStore(documents: documents) }
+
+    func customFontPath(for game: Game) -> String? {
+        customFonts.resolveFontURL(for: game.id)?.path
+    }
+
+    func selectedCustomFontName(for game: Game) -> String? {
+        customFonts.resolveFontURL(for: game.id)?.lastPathComponent
+    }
 
     init(documents: URL? = nil, preloadSynchronously: Bool? = nil) {
         if let documents {
@@ -1678,12 +1688,17 @@ final class GameLibrary: ObservableObject {
     }
 
     static func launchArguments(_ url: URL, saves: URL, bootEntry: String = "",
-                                textEncoding: GameTextEncoding = .auto) throws -> [String] {
-        launchArguments(url, saves: saves, info: try launchInfo(url, bootEntry: bootEntry), textEncoding: textEncoding)
+                                textEncoding: GameTextEncoding = .auto,
+                                customFontPath: String? = nil) throws -> [String] {
+        launchArguments(url, saves: saves, info: try launchInfo(url, bootEntry: bootEntry),
+                        textEncoding: textEncoding, customFontPath: customFontPath)
     }
 
     private static func launchArguments(_ url: URL, saves: URL, info: GameLaunchInfo,
-                                        textEncoding: GameTextEncoding = .auto) -> [String] {
+                                        textEncoding: GameTextEncoding = .auto,
+                                        customFontPath: String? = nil) -> [String] {
+        let trimmedFont = customFontPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedFont = (trimmedFont?.isEmpty == false) ? trimmedFont : nil
         switch info.engine {
         case .legacySystem3:
             return ["system3", "-gamedir", url.path, "-savedir", saves.path]
@@ -1695,11 +1710,17 @@ final class GameLibrary: ObservableObject {
             if let enc = textEncoding.cliValue {
                 args += ["-encoding", enc]
             }
+            if let resolvedFont {
+                args += ["-ttfont_gothic", resolvedFont, "-ttfont_mincho", resolvedFont]
+            }
             return args
         case .system4:
             var args = ["xsystem4", "--joypad=on", "--save-folder", saves.path, "--save-format=rsm"]
             if let enc = textEncoding.cliValue {
                 args += ["--encoding", enc]
+            }
+            if let resolvedFont {
+                args += ["--font-gothic", resolvedFont, "--font-mincho", resolvedFont]
             }
             args.append(info.target.path)
             return args
@@ -2382,8 +2403,14 @@ final class GameLibrary: ObservableObject {
             guard descriptor >= 0 else { throw LibraryError.logFile }
             let workingDirectory = info.engine == .system4 ? resources.path : game.url.path
             let selectedEncoding: GameTextEncoding = info.engine == .legacySystem3 ? .auto : textEncoding(for: game)
-            let arguments = Self.launchArguments(game.url, saves: saves, info: info, textEncoding: selectedEncoding)
+            let selectedFontPath: String? = info.engine == .legacySystem3 ? nil : customFontPath(for: game)
+            let arguments = Self.launchArguments(
+                game.url, saves: saves, info: info,
+                textEncoding: selectedEncoding, customFontPath: selectedFontPath
+            )
             let selectedUpscaling = upscalingConfig(for: game)
+            let selectedTargetFps = HubTargetFps.current().envValue
+            let savedSpeed = max(50, min(500, UserDefaults.standard.object(forKey: "modifier.speed.\(game.id)") as? Int ?? 100))
             setenv("XSYSTEM4_HOME", home.path, 1)
             setenv("XSYSTEM4_CRASH_LOG_PATH", logs.appendingPathComponent("crash.log").path, 1)
             Self.setSystemSansFontDefaults()
@@ -2422,10 +2449,16 @@ final class GameLibrary: ObservableObject {
                     for (key, value) in selectedUpscaling.environmentVariables {
                         setenv(key, value, 1)
                     }
+                    if let selectedTargetFps {
+                        setenv(HubTargetFps.envKey, selectedTargetFps, 1)
+                    } else {
+                        unsetenv(HubTargetFps.envKey)
+                    }
                     defer {
                         for key in GameUpscaler.allEnvironmentKeys {
                             unsetenv(key)
                         }
+                        unsetenv(HubTargetFps.envKey)
                     }
                     SDL_SetMainReady()
                     alicehub_ios_begin_game()
@@ -2434,28 +2467,50 @@ final class GameLibrary: ObservableObject {
                         RuntimeGamepad.prepare(for: game.id, engine: info.engine)
                     }
                     if info.engine == .system4 {
+                        ModifierBridge.beginSession(gameID: game.id, engine: "system4")
                         ModifierBridge.prepareForLaunch(gameID: game.id)
                         input_set_long_press_ctrl(UserDefaults.standard.bool(forKey: "hub.longPressCtrl"))
+                    } else if info.engine == .system3 {
+                        ModifierBridge.clearDisplayScaleGame()
+                        ModifierBridge.beginSession(gameID: game.id, engine: "system35")
                     } else {
                         ModifierBridge.clearDisplayScaleGame()
+                        ModifierBridge.beginSession(gameID: game.id, engine: "system3")
                     }
+                    defer { ModifierBridge.endSession() }
                     var argv = arguments.map { strdup($0) }
                     argv.append(nil)
                     argv.withUnsafeMutableBufferPointer { buffer in
                         switch info.engine {
                         case .legacySystem3:
+                            let modifierGameID = Self.resolvedCatalogID(for: game) ?? game.artworkKey ?? game.id
+                            let savedS3Locks = UserDefaults.standard.integer(forKey: "modifier.s3.locks.\(modifierGameID)")
+                            setenv("ALICEHUB_SYS3_MODIFIER_LOCKS", String(savedS3Locks), 1)
+                            defer { unsetenv("ALICEHUB_SYS3_MODIFIER_LOCKS") }
                             _ = system3_main(Int32(arguments.count), buffer.baseAddress)
                         case .system3:
                             let modifierGameID = Self.resolvedCatalogID(for: game) ?? game.id
                             let savedS35Locks = UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierGameID)")
                             setenv("XSYSTEM35_MODIFIER_GAME", modifierGameID, 1)
                             setenv("XSYSTEM35_MODIFIER_LOCKS", String(savedS35Locks), 1)
+                            setenv("ALICEHUB_GAME_SPEED", String(savedSpeed), 1)
+                            ModifierBridge.setGameSpeed(savedSpeed, system35: true)
+                            ModifierBridge.setCtrlSkip(false, system35: true)
                             defer {
+                                ModifierBridge.setCtrlSkip(false, system35: true)
+                                unsetenv("ALICEHUB_GAME_SPEED")
                                 unsetenv("XSYSTEM35_MODIFIER_GAME")
                                 unsetenv("XSYSTEM35_MODIFIER_LOCKS")
                             }
                             _ = xsystem35_main(Int32(arguments.count), buffer.baseAddress)
                         case .system4:
+                            setenv("ALICEHUB_GAME_SPEED", String(savedSpeed), 1)
+                            ModifierBridge.setGameSpeed(savedSpeed, system35: false)
+                            ModifierBridge.setCtrlSkip(false, system35: false)
+                            defer {
+                                ModifierBridge.setCtrlSkip(false, system35: false)
+                                unsetenv("ALICEHUB_GAME_SPEED")
+                            }
                             _ = xsystem4_main(Int32(arguments.count), buffer.baseAddress)
                         }
                     }

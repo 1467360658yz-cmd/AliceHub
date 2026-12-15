@@ -5,12 +5,15 @@
 #include <string.h>
 #include "escalayer_modifier.h"
 #include "gfx.h"
+#include "xsystem35_main.h"
 
 static bool ctrl_skip;
+static const int speed_steps[] = {50, 75, 100, 125, 150, 200, 300, 400, 500};
 
 enum {
     CTRL_SKIP = 0,
-    RESTART_GAME = 1,
+    GAME_SPEED = 1,
+    RESTART_GAME = 2,
     ACT_BASE = 10,
     LOCK_BASE = 30,
     SYS35_MAX_ACTIONS = 8,
@@ -75,7 +78,86 @@ static const Sys35GameSpec sys35_specs[] = {
      (1u << 1) | (1u << 2),
      {"Infinite gold", "Infinite capture ropes", NULL, NULL},
      (1u << 0) | (1u << 1)},
+    {"rance04",
+     {"Gold +10000", "Max gold", "Full heal HP & SP", "Set enemy HP to 1",
+      "Reset party actions", "EXP +5000", "Boost party stats", NULL},
+     {"r04_gold_add=10000", "r04_gold_max", "r04_heal", "r04_enemy_onehit",
+      "r04_reset_actions", "r04_exp_add=5000", "r04_stats_boost", NULL},
+     (1u << 1) | (1u << 5) | (1u << 6),
+     {"Lock party HP & SP", "One-hit defeats", "Infinite gold", NULL},
+     (1u << 2)},
+    {"tsumamigui2",
+     {"Refill stamina", "Gold +1000", "Max gold", "Max all stats",
+      "Max heroine affection", "Clear penalty & discontent", "Unlock all recalls", NULL},
+     {"tm2_stamina_max", "tm2_gold_add=1000", "tm2_gold_max", "tm2_stats_max",
+      "tm2_love_max", "tm2_clear_penalty", "tm2_unlock_recall", NULL},
+     (1u << 2) | (1u << 3) | (1u << 4) | (1u << 6),
+     {"Infinite stamina", "Infinite gold", "Zero penalty & discontent", NULL},
+     (1u << 1)},
+    {"toushin1",
+     {"Gold +10000", "Max gold", "Full heal HP & VT", "Set enemy HP to 1",
+      "EXP +5000", "Max consumable items", "Boost stats", NULL},
+     {"t1_gold_add=10000", "t1_gold_max", "t1_heal", "t1_enemy_onehit",
+      "t1_exp_add=5000", "t1_items_max", "t1_stats_boost", NULL},
+     (1u << 1) | (1u << 4) | (1u << 5) | (1u << 6),
+     {"Lock HP & VT", "One-hit defeats", "Infinite gold", NULL},
+     (1u << 2)},
+    {"toushin2",
+     {"Gold +10000", "Max gold", "Full heal HP & SP", "Set enemy HP to 1",
+      "EXP +5000", "Boost stats", NULL, NULL},
+     {"t2_gold_add=10000", "t2_gold_max", "t2_heal", "t2_enemy_onehit",
+      "t2_exp_add=5000", "t2_stats_boost", NULL, NULL},
+     (1u << 1) | (1u << 4) | (1u << 5),
+     {"Lock HP & SP", "One-hit defeats", "Infinite gold", NULL},
+     (1u << 2)},
+    {"onlyyourecross",
+     {"Heal party", "Set enemy HP to 1", "Max timer", "Max Otoko",
+      "Boost party stats", "Unlock all skills", "Unlock gallery", NULL},
+     {"oyr_heal", "oyr_enemy_onehit", "oyr_timer_max", "oyr_otoko_max",
+      "oyr_stats_boost", "oyr_skills_unlock", "oyr_unlock_gallery", NULL},
+     (1u << 4) | (1u << 5) | (1u << 6),
+     {"Lock party HP", "One-hit defeats", "Freeze timer", "Max Otoko"},
+     (1u << 3)},
+    {"pastelchime",
+     {"Gold +10000", "Max gold", "Credits +100", "Full heal HP/MP/CP",
+      "Set enemy HP to 1", "EXP +5000", "Max heroine affection", "Boost party stats"},
+     {"pc1_gold_add=10000", "pc1_gold_max", "pc1_credits_add=100", "pc1_heal",
+      "pc1_enemy_onehit", "pc1_exp_add=5000", "pc1_love_max", "pc1_stats_boost"},
+     (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7),
+     {"Lock party HP/MP/CP", "One-hit defeats", "Infinite gold", NULL},
+     (1u << 2)},
+    {"dalk",
+     {"Gold +10000", "Max gold", "DIP +5000", "Heal party",
+      "Set enemy HP to 1", "Max potions", "EXP +5000", "Boost party stats"},
+     {"dk_gold_add=10000", "dk_gold_max", "dk_dip_add=5000", "dk_heal",
+      "dk_enemy_onehit", "dk_potions_max", "dk_exp_add=5000", "dk_stats_boost"},
+     (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7),
+     {"Lock party HP", "One-hit defeats", "Infinite gold", NULL},
+     (1u << 2)},
+    {"oudouyuusha",
+     {"Gold +10000", "Max gold", "Full heal HP & MP", "Set enemy HP to 1",
+      "EXP +5000", "Unlock all skills", "Max items", "Boost stats"},
+     {"oy_gold_add=10000", "oy_gold_max", "oy_heal", "oy_enemy_onehit",
+      "oy_exp_add=5000", "oy_skills_unlock", "oy_items_max", "oy_stats_boost"},
+     (1u << 1) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7),
+     {"Lock HP & MP", "One-hit defeats", "Infinite gold", NULL},
+     (1u << 2)},
 };
+
+static int next_speed(int current, int direction)
+{
+    size_t count = SDL_arraysize(speed_steps);
+    if (direction > 0) {
+        for (size_t i = 0; i < count; ++i)
+            if (speed_steps[i] > current)
+                return speed_steps[i];
+        return speed_steps[count - 1];
+    }
+    for (size_t i = count; i > 0; --i)
+        if (speed_steps[i - 1] < current)
+            return speed_steps[i - 1];
+    return speed_steps[0];
+}
 
 static const Sys35GameSpec *current_spec(void)
 {
@@ -106,9 +188,11 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     if (!modifiers) {
         rows[0] = (SwitchMenuRow){.label = "Ctrl skip", .action = CTRL_SKIP, .adjustable = true};
         SDL_strlcpy(rows[0].value, ctrl_skip ? "On" : "Off", sizeof(rows[0].value));
-        rows[1] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
-        SDL_strlcpy(rows[1].value, "Reset", sizeof(rows[1].value));
-        return 2;
+        rows[1] = (SwitchMenuRow){.label = "Game speed", .action = GAME_SPEED, .adjustable = true};
+        snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", xsystem35_get_game_speed());
+        rows[2] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
+        SDL_strlcpy(rows[2].value, "Reset", sizeof(rows[2].value));
+        return 3;
     }
     const Sys35GameSpec *spec = current_spec();
     if (!spec)
@@ -141,9 +225,15 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 static void activate(void *context, int action, int direction, char *status)
 {
     (void)context;
-    (void)direction;
     if (action == CTRL_SKIP) {
         ctrl_skip = !ctrl_skip;
+        return;
+    }
+    if (action == GAME_SPEED) {
+        int cur = xsystem35_get_game_speed();
+        int next = next_speed(cur, direction);
+        if (next != cur)
+            xsystem35_set_game_speed(next);
         return;
     }
     if (action == RESTART_GAME) {

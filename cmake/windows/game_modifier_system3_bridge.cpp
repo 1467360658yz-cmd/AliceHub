@@ -1,5 +1,5 @@
-// C ABI bridge from System 1-3 C++ modifier API to game_modifier_win32.c.
-#if defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+// C ABI bridge from System 1-3 C++ modifier API to desktop/mobile modifier hosts.
+#if defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_IOS)
 
 #include <cstdlib>
 #include <cstring>

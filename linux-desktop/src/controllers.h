@@ -79,6 +79,11 @@ public:
     Q_INVOKABLE bool setBootEntry(const QString &gameDir, const QString &entry);
     Q_INVOKABLE int encoding(const QString &gameDir) const;
     Q_INVOKABLE bool setEncoding(const QString &gameDir, int encoding);
+    Q_INVOKABLE QVariantMap upscalerConfig(const QString &gameDir) const;
+    Q_INVOKABLE QVariantMap upscalerDefaults(int mode) const;
+    Q_INVOKABLE bool setUpscalerConfig(const QString &gameDir, const QVariantMap &cfg);
+    Q_INVOKABLE QVariantMap uiScale(const QString &instanceId) const;
+    Q_INVOKABLE bool setUiScale(const QString &instanceId, int fontScale, int scrollbarScale);
     Q_INVOKABLE QVariantMap mods(const QString &gameDir, int engine) const;
     Q_INVOKABLE QString suggestInstance(int engine, const QString &name) const;
     Q_INVOKABLE bool copyInstance(int engine, const QString &name, const QString &newName);

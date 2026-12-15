@@ -42,6 +42,7 @@ public:
     Q_INVOKABLE QString launch(int engine, const QString &name);       // empty string = started (or syncing first)
     Q_INVOKABLE QVariantMap preview(int engine, const QString &name);  // dry-run plan for the UI / diagnostics
     Q_INVOKABLE void stop(const QString &gamePath);
+    Q_INVOKABLE void stopAll();
     Q_INVOKABLE void openFolder(const QString &path);
     Q_INVOKABLE void setPrivacy(bool hidden);                          // hide + pause / restore all games
     Q_INVOKABLE void togglePrivacy() { setPrivacy(!m_privacy); }

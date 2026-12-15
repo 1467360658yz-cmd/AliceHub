@@ -24,6 +24,17 @@ import Foundation
         precondition(game.engine == .system3)
         library.setUpscaler(.nearest, for: game)
         defer { library.setUpscaler(.standard, for: game) }
+        let savedTargetFps = UserDefaults.standard.object(forKey: HubTargetFps.storageKey)
+        UserDefaults.standard.set(120, forKey: HubTargetFps.storageKey)
+        defer {
+            if let savedTargetFps { UserDefaults.standard.set(savedTargetFps, forKey: HubTargetFps.storageKey) }
+            else { UserDefaults.standard.removeObject(forKey: HubTargetFps.storageKey) }
+        }
+        let sampleFontSource = root.appendingPathComponent("CheckFont.ttf")
+        try Data([0x00, 0x01, 0x00, 0x00]).write(to: sampleFontSource)
+        let importedFont = try library.customFonts.importFont(from: sampleFontSource)
+        library.customFonts.setSelectedFont(importedFont.name, for: game.id)
+        defer { try? library.customFonts.deleteFont(named: importedFont.name) }
         let plan = try MacLaunchPlan(game: game, library: library, root: root,
             resources: root.appendingPathComponent("Resources"), binaries: root.appendingPathComponent("MacOS"),
             saves: root.appendingPathComponent("存檔 路徑"), errorFile: root.appendingPathComponent("error.txt"))
@@ -31,6 +42,10 @@ import Foundation
         precondition(plan.workingDirectory == game.url)
         precondition(plan.environment["ALICEHUB_GAME_DIR"] == game.url.path)
         precondition(plan.environment["ALICEHUB_UPSCALER"] == "nearest")
+        precondition(plan.environment["ALICEHUB_TARGET_FPS"] == "120")
+        precondition(plan.environment["ALICEHUB_SYS3_MODIFIER_LOCKS"] != nil)
+        precondition(!(plan.environment["ALICEHUB_GAMEPAD_JSON"] ?? "").isEmpty)
+        precondition(Array(plan.arguments.suffix(4)) == ["-ttfont_gothic", importedFont.url.path, "-ttfont_mincho", importedFont.url.path])
         let bytes = try Data(contentsOf: game.url.appendingPathComponent("testSA.ALD"))
         library.importFolder(source); waitForImport()
         precondition(library.error != nil && library.games.count == 1)

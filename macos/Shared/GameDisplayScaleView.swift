@@ -1,5 +1,6 @@
 // Adapted from ios/App/GameDisplayScaleView.swift by macos/Scripts/port-pages.py
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GameDisplayScaleRows: View {
     let gameID: String
@@ -569,5 +570,200 @@ struct GameUpscalingSettingsView: View {
 #if os(macOS)
         .frame(minWidth: 540, minHeight: 580)
 #endif
+    }
+}
+
+struct CustomFontSettingsView: View {
+    let game: Game?
+    let documents: URL
+    var presentedAsSheet: Bool = true
+    @Environment(\.dismiss) private var dismiss
+    @HubLocalizedText private var localized
+    @State private var fonts: [CustomFontItem] = []
+    @State private var selectedName: String? = nil
+    @State private var importing = false
+    @State private var deletingFont: CustomFontItem? = nil
+    @State private var errorMessage: String? = nil
+
+    private var store: CustomFontStore {
+        CustomFontStore(documents: documents)
+    }
+
+    private static var allowedTypes: [UTType] {
+        var types: [UTType] = [.font]
+        for ext in ["ttf", "otf", "ttc", "otc"] {
+            if let type = UTType(filenameExtension: ext), !types.contains(type) {
+                types.append(type)
+            }
+        }
+        return types
+    }
+
+    var body: some View {
+        Group {
+            if presentedAsSheet {
+                NavigationStack {
+                    content
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { dismiss() }
+                            }
+                        }
+                }
+
+#if os(macOS)
+                .frame(minWidth: 540, minHeight: 520)
+#endif
+            } else {
+                content
+            }
+        }
+    }
+
+    private var content: some View {
+        List {
+            if let game {
+                Section {
+                    Button {
+                        selectFont(nil, for: game)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("跟随系统默认字体").foregroundColor(HubTheme.text)
+                                Text("默认字体").font(.caption).foregroundColor(HubTheme.secondary)
+                            }
+                            Spacer()
+                            if selectedName == nil {
+                                Image(systemName: "checkmark").foregroundColor(HubTheme.primary)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } header: {
+                    Text(verbatim: game.name)
+                }.listRowBackground(HubTheme.surface)
+            }
+
+            Section {
+                Button {
+                    importing = true
+                } label: {
+                    HubActionLabel(title: "导入字体文件", symbol: "plus.circle", navigates: false)
+                }
+                .buttonStyle(.plain)
+
+                if fonts.isEmpty {
+                    Text("暂无自定义字体")
+                        .foregroundColor(HubTheme.secondary)
+                } else {
+                    ForEach(fonts) { item in
+                        HStack(spacing: 12) {
+                            if let game {
+                                Button {
+                                    selectFont(item.name, for: game)
+                                } label: {
+                                    HStack {
+                                        Text(verbatim: item.name)
+                                            .foregroundColor(HubTheme.text)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if selectedName == item.name {
+                                            Image(systemName: "checkmark")
+                                                .foregroundColor(HubTheme.primary)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Text(verbatim: item.name)
+                                    .foregroundColor(HubTheme.text)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            Button(role: .destructive) {
+                                deletingFont = item
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundColor(.red)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(localized("删除字体"))
+                        }
+                    }
+                }
+            } header: {
+                Text("自定义字体")
+            } footer: {
+                Text("支持 TTF / OTF / TTC / OTC 字体文件，重启游戏后生效。")
+            }.listRowBackground(HubTheme.surface)
+        }
+        .listStyle(.inset).modifier(HubListStyle())
+        .navigationTitle(localized(game == nil ? "字体管理" : "字体设置"))
+
+        .onAppear(perform: reload)
+        .fileImporter(isPresented: $importing, allowedContentTypes: Self.allowedTypes, allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                importPickedFont(from: url)
+            case .failure(let error):
+                errorMessage = error.localizedDescription
+            }
+        }
+        .alert(
+            localized("删除字体？"),
+            isPresented: Binding(get: { deletingFont != nil }, set: { if !$0 { deletingFont = nil } }),
+            presenting: deletingFont
+        ) { item in
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                do {
+                    try store.deleteFont(named: item.name)
+                    reload()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        } message: { item in
+            Text(localized("确认删除字体「%@」？", item.name))
+        }
+        .alert(
+            localized("字体设置"),
+            isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+        ) {
+            Button("好", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func reload() {
+        fonts = store.listFonts()
+        if let game {
+            selectedName = store.resolveFontURL(for: game.id)?.lastPathComponent
+        }
+    }
+
+    private func selectFont(_ name: String?, for game: Game) {
+        store.setSelectedFont(name, for: game.id)
+        selectedName = name
+    }
+
+    private func importPickedFont(from url: URL) {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let item = try store.importFont(from: url)
+            if let game {
+                store.setSelectedFont(item.name, for: game.id)
+            }
+            reload()
+        } catch let fontError as CustomFontStore.FontError {
+            errorMessage = localized(fontError.localizationKey)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

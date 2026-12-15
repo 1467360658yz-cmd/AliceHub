@@ -54,13 +54,70 @@ internal static class TranslationUi
     internal static async Task EditGlobalAsync(XamlRoot root)
     {
         TranslationSettings settings = TranslationSettings.Load(App.DataRoot);
+        var presetCombo = new ComboBox
+        {
+            Header = T("服务商预设", "Provider preset", "プロバイダープリセット"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var customPresetItem = new ComboBoxItem { Content = T("自定义", "Custom", "カスタム") };
+        presetCombo.Items.Add(customPresetItem);
+        ComboBoxItem selectedPresetItem = customPresetItem;
+        TranslationProviderPreset? matchedPreset = TranslationProviderPresets.MatchEndpoint(settings.Endpoint);
+        foreach (var preset in TranslationProviderPresets.All)
+        {
+            var item = new ComboBoxItem
+            {
+                Content = preset.RequiresApiKey
+                    ? preset.Label
+                    : $"{preset.Label} ({T("本地 · 免密钥", "Local · no key", "ローカル · キー不要")})",
+                Tag = preset,
+            };
+            presetCombo.Items.Add(item);
+            if (matchedPreset is not null && string.Equals(matchedPreset.Id, preset.Id, StringComparison.OrdinalIgnoreCase))
+                selectedPresetItem = item;
+        }
+        presetCombo.SelectedItem = selectedPresetItem;
+
         var endpoint = Field(T("接口地址", "OpenAI-compatible endpoint", "OpenAI 互換 API の URL"), settings.Endpoint);
         var model = Field(T("模型", "Model", "モデル"), settings.Model);
-        var key = new PasswordBox { Header = T("API 密钥", "API key", "API キー"), Password = ReadKey(), MaxLength = 256 };
+        var key = new PasswordBox
+        {
+            Header = T("API 密钥", "API key", "API キー"),
+            Password = ReadKey(),
+            MaxLength = 256,
+            PlaceholderText = matchedPreset is { RequiresApiKey: false }
+                ? T("本地服务可留空", "Optional for local endpoint", "ローカル API では空欄可")
+                : T("输入 API 密钥", "Enter API key", "API キーを入力"),
+        };
+        presetCombo.SelectionChanged += (_, _) =>
+        {
+            if ((presetCombo.SelectedItem as ComboBoxItem)?.Tag is TranslationProviderPreset preset)
+            {
+                endpoint.Text = preset.Endpoint;
+                model.Text = preset.DefaultModel;
+                key.PlaceholderText = preset.RequiresApiKey
+                    ? T("输入 API 密钥", "Enter API key", "API キーを入力")
+                    : T("本地服务可留空", "Optional for local endpoint", "ローカル API では空欄可");
+            }
+        };
+
         var target = Field(T("目标语言", "Target language", "翻訳先の言語"), settings.Target);
         var timeout = Number(T("超时（秒）", "Timeout (seconds)", "タイムアウト（秒）"), settings.TimeoutSeconds, 5, 60);
         var context = Number(T("上下文轮数", "Context turns", "文脈に含める発言数"), settings.ContextTurns, 0, 10);
+        var temperature = Number(
+            T("温度 (0.0–1.0)", "Temperature (0.0–1.0)", "温度 (0.0–1.0)"),
+            TranslationSettings.ClampTemperature(settings.Temperature),
+            TranslationSettings.MinTemperature,
+            TranslationSettings.MaxTemperature);
+        temperature.SmallChange = 0.1;
+        temperature.LargeChange = 0.2;
+        var prefetch = Number(
+            T("预翻译行数 (0–32)", "Prefetch lookahead lines (0–32)", "先読み翻訳行数 (0–32)"),
+            TranslationSettings.ClampPrefetchCount(settings.PrefetchCount),
+            TranslationSettings.MinPrefetchCount,
+            TranslationSettings.MaxPrefetchCount);
         var original = new CheckBox { Content = T("显示原文", "Show original text", "原文も表示"), IsChecked = settings.ShowOriginal };
+        var transparent = new CheckBox { Content = T("透明字幕模式（仅显示译文）", "Transparent subtitle mode (translated text only)", "透明字幕モード（訳文のみ表示）"), IsChecked = settings.TransparentSubtitles };
         var opacity = Number(T("字幕不透明度 (%)", "Subtitle opacity (%)", "字幕の不透明度 (%)"), settings.Opacity, 35, 100);
         var size = Number(T("字幕字号", "Subtitle font size", "字幕の文字サイズ"), settings.FontSize, 11, 24);
         var locked = new CheckBox { Content = T("锁定字幕（鼠标穿透）", "Lock subtitles (click-through)", "字幕を固定（クリックを透過）"), IsChecked = settings.Locked };
@@ -68,7 +125,11 @@ internal static class TranslationUi
         var clear = new Button { Content = T("清除翻译缓存", "Clear translation cache", "翻訳キャッシュを消去") };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { test, clear } };
-        var controls = new StackPanel { Spacing = 8, Children = { endpoint, model, key, target, timeout, context, original, opacity, size, locked, buttons, status } };
+        var controls = new StackPanel
+        {
+            Spacing = 8,
+            Children = { presetCombo, endpoint, model, key, target, timeout, context, temperature, prefetch, original, transparent, opacity, size, locked, buttons, status },
+        };
         var dialog = Dialog(root, Label, controls);
         using var cancel = new CancellationTokenSource();
 
@@ -77,7 +138,15 @@ internal static class TranslationUi
             Endpoint = endpoint.Text.Trim(), Model = model.Text.Trim(), Target = target.Text.Trim(),
             TimeoutSeconds = double.IsNaN(timeout.Value) ? settings.TimeoutSeconds : (int)timeout.Value,
             ContextTurns = double.IsNaN(context.Value) ? settings.ContextTurns : (int)context.Value,
-            ShowOriginal = original.IsChecked == true, Locked = locked.IsChecked == true,
+            Temperature = double.IsNaN(temperature.Value)
+                ? settings.Temperature
+                : TranslationSettings.ClampTemperature(temperature.Value),
+            PrefetchCount = double.IsNaN(prefetch.Value)
+                ? settings.PrefetchCount
+                : TranslationSettings.ClampPrefetchCount((int)Math.Round(prefetch.Value)),
+            ShowOriginal = original.IsChecked == true,
+            TransparentSubtitles = transparent.IsChecked == true,
+            Locked = locked.IsChecked == true,
             Opacity = double.IsNaN(opacity.Value) ? settings.Opacity : (int)opacity.Value,
             FontSize = double.IsNaN(size.Value) ? settings.FontSize : (int)size.Value,
         };
@@ -224,6 +293,14 @@ internal static class TranslationUi
                         locked =>
                         {
                             try { (TranslationSettings.Load(App.DataRoot) with { Locked = locked }).Save(App.DataRoot); }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+                            }
+                        },
+                        transparent =>
+                        {
+                            try { (TranslationSettings.Load(App.DataRoot) with { TransparentSubtitles = transparent }).Save(App.DataRoot); }
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                             {
                                 App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
