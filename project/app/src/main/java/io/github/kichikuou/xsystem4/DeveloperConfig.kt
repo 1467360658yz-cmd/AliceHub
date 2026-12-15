@@ -14,6 +14,7 @@ import java.util.Locale
  */
 object DeveloperConfig {
     private const val CONFIG_FILE_NAME = "developer_settings.json"
+    const val SHADER_CACHE_DIR_NAME = "gles_shader_cache"
 
     const val VSYNC_AUTO = "auto"
     const val VSYNC_ON = "on"
@@ -58,13 +59,31 @@ object DeveloperConfig {
         val sys4SaveFormatOverride: String = SAVE_FORMAT_RSM,
         val extraEngineArgs: String = "",
         val targetFps: Int = DEFAULT_TARGET_FPS,
+        val glesShaderCacheEnabled: Boolean = true,
     ) {
+        /** Environment variables applied on the SDL thread before gameplay and the System 4 benchmark. */
+        @JvmOverloads
+        fun toRenderEnvMap(shaderCacheDir: File? = null): Map<String, String> {
+            val env = LinkedHashMap<String, String>()
+            env["ALICEHUB_TARGET_FPS"] = targetFps.toString()
+            if (vsyncOverride != VSYNC_AUTO) env["ALICEHUB_FORCE_VSYNC"] = vsyncOverride
+            if (forceRgbaFbo) env["ALICEHUB_FORCE_RGBA_FBO"] = "1"
+            if (glesDebugEnabled) env["ALICEHUB_GLES_DEBUG"] = "1"
+            env["ALICEHUB_SHADER_CACHE"] = if (glesShaderCacheEnabled) "1" else "0"
+            if (glesShaderCacheEnabled && shaderCacheDir != null) {
+                env["ALICEHUB_SHADER_CACHE_DIR"] = shaderCacheDir.absolutePath
+            }
+            return env
+        }
+
         /** Applied on the SDL thread before both gameplay and the System 4 benchmark. */
-        internal fun applyRenderSettings(setEnv: (String, String) -> Unit) {
-            setEnv("ALICEHUB_TARGET_FPS", targetFps.toString())
-            if (vsyncOverride != VSYNC_AUTO) setEnv("ALICEHUB_FORCE_VSYNC", vsyncOverride)
-            if (forceRgbaFbo) setEnv("ALICEHUB_FORCE_RGBA_FBO", "1")
-            if (glesDebugEnabled) setEnv("ALICEHUB_GLES_DEBUG", "1")
+        internal fun applyRenderSettings(
+            setEnv: (String, String) -> Unit,
+            shaderCacheDir: File? = null,
+        ) {
+            for ((key, value) in toRenderEnvMap(shaderCacheDir)) {
+                setEnv(key, value)
+            }
         }
 
         /**
@@ -103,6 +122,7 @@ object DeveloperConfig {
             if (showPerfHud) tags.add("PERF_HUD")
             if (showTouchDebug) tags.add("TOUCH_DEBUG")
             if (forceRgbaFbo) tags.add("FORCE_RGBA_FBO")
+            if (!glesShaderCacheEnabled) tags.add("NO_SHADER_CACHE")
             if (vsyncOverride != VSYNC_AUTO) tags.add("VSYNC=$vsyncOverride")
             if (audioDriverOverride != AUDIO_AUTO) tags.add("AUDIO=$audioDriverOverride")
             if (sys35RendererOverride != RENDERER_AUTO) tags.add("2D_RENDERER=$sys35RendererOverride")
@@ -113,6 +133,44 @@ object DeveloperConfig {
     }
 
     private val fileLock = Any()
+
+    data class ShaderCacheStats(
+        val dir: File,
+        val fileCount: Int,
+        val totalBytes: Long,
+    )
+
+    fun shaderCacheDir(context: Context): File =
+        File((context.applicationContext ?: context).cacheDir, SHADER_CACHE_DIR_NAME)
+
+    fun shaderCacheStats(context: Context): ShaderCacheStats {
+        val dir = shaderCacheDir(context)
+        val files = dir.listFiles() ?: return ShaderCacheStats(dir, 0, 0L)
+        var count = 0
+        var bytes = 0L
+        for (f in files) {
+            if (f.isFile && f.name.endsWith(".bin")) {
+                count++
+                bytes += f.length()
+            }
+        }
+        return ShaderCacheStats(dir, count, bytes)
+    }
+
+    fun clearShaderCache(context: Context): Int {
+        val dir = shaderCacheDir(context)
+        val files = dir.listFiles() ?: return 0
+        var deleted = 0
+        for (f in files) {
+            if (!f.isFile) continue
+            val name = f.name
+            val isBinary = name.endsWith(".bin")
+            if (isBinary || name == "driver.sig" || name.contains(".tmp.")) {
+                if (f.delete() && isBinary) deleted++
+            }
+        }
+        return deleted
+    }
 
     private fun configFile(context: Context): File =
         File((context.applicationContext ?: context).filesDir, CONFIG_FILE_NAME)
@@ -261,6 +319,7 @@ object DeveloperConfig {
         put("show_perf_hud", config.showPerfHud)
         put("show_touch_debug", config.showTouchDebug)
         put("force_rgba_fbo", config.forceRgbaFbo)
+        put("gles_shader_cache_enabled", config.glesShaderCacheEnabled)
         put("target_fps", config.targetFps)
         put("vsync_override", config.vsyncOverride)
         put("audio_driver_override", config.audioDriverOverride)
@@ -280,6 +339,7 @@ object DeveloperConfig {
         showPerfHud = root.optBoolean("show_perf_hud", false),
         showTouchDebug = root.optBoolean("show_touch_debug", false),
         forceRgbaFbo = root.optBoolean("force_rgba_fbo", false),
+        glesShaderCacheEnabled = root.optBoolean("gles_shader_cache_enabled", true),
         targetFps = root.optInt("target_fps").takeIf { it in TARGET_FPS_OPTIONS } ?: DEFAULT_TARGET_FPS,
         vsyncOverride = normalizeVsync(root.optString("vsync_override", VSYNC_AUTO)),
         audioDriverOverride = normalizeAudioDriver(root.optString("audio_driver_override", AUDIO_AUTO)),

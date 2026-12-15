@@ -67,6 +67,7 @@ LaunchRequest EngineLauncher::request(int engine, const QString &name) const
         r.forceRgbaFbo = m_settings->devForceRgbaFbo();
         r.sys4SaveFormat = m_settings->devSys4SaveFormat();
         r.extraArgs = m_settings->devExtraArgs();
+        r.shaderCacheEnabled = m_settings->shaderCacheEnabled();
     }
     const Runtime::Prefs prefs = Runtime::loadPrefs(r.root, g.instanceId);
     r.gameSpeed = prefs.speed;

@@ -332,6 +332,12 @@ public static class EngineLauncher
         switch (game.Engine)
         {
             case GameEngine.System4:
+                bool shaderCacheEnabled = devConfig?.GlesShaderCacheEnabled ?? true;
+                psi.Environment["ALICEHUB_SHADER_CACHE"] = shaderCacheEnabled ? "1" : "0";
+                if (shaderCacheEnabled)
+                    psi.Environment["ALICEHUB_SHADER_CACHE_DIR"] = PortablePaths.GetShaderCacheDirectory(dataRoot);
+                else
+                    psi.Environment.Remove("ALICEHUB_SHADER_CACHE_DIR");
                 psi.Environment.Remove("XSYS4_LAUNCHER_UI_SCALE");
                 if (GameUiScaleSettings.Sync(settings, game, dataRoot, xs4ModCfg))
                     psi.Environment["XSYS4_LAUNCHER_UI_SCALE"] = "1";

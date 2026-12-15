@@ -633,6 +633,14 @@ static int launch_game(const char *game, char *target, char *save)
 #if defined(ALICEHUB_SWITCH_XSYSTEM4)
     setenv("XSYSTEM4_HOME", ROOT, 1);
     setenv("XSYS4_MOD_CONFIG_FILE", ROOT "/modifier_config.json", 1);
+    HubSettings hub_cfg = {0};
+    (void)hub_settings_load(ROOT, &hub_cfg);
+    setenv("ALICEHUB_SHADER_CACHE", hub_cfg.shader_cache_disabled ? "0" : "1", 1);
+    char shader_cache_dir[HUB_PATH_SIZE] = {0};
+    if (!hub_cfg.shader_cache_disabled && hub_shader_cache_dir(ROOT, shader_cache_dir))
+        setenv("ALICEHUB_SHADER_CACHE_DIR", shader_cache_dir, 1);
+    else
+        unsetenv("ALICEHUB_SHADER_CACHE_DIR");
     const char *enc = hub_text_encoding_cli(hub_game_encoding_get(game));
     char *args[10];
     int argc = 0;

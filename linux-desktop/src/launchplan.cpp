@@ -264,6 +264,13 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
     setIf(env, "ALICEHUB_PERF_TELEMETRY_FILE", req.perfFile);
     if (req.engine != 0 && req.gameSpeed != 100 && req.gameSpeed >= 50 && req.gameSpeed <= 500) env.insert("ALICEHUB_GAME_SPEED", QString::number(req.gameSpeed));
     if (req.engine != 0 && req.ctrlSkip) env.insert("ALICEHUB_CTRL_SKIP", "1");
+    if (req.engine == 2) {
+        env.insert("ALICEHUB_SHADER_CACHE", req.shaderCacheEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+        if (req.shaderCacheEnabled)
+            env.insert("ALICEHUB_SHADER_CACHE_DIR", req.root + QStringLiteral("/.cache/shader_cache"));
+        else
+            env.remove("ALICEHUB_SHADER_CACHE_DIR");
+    }
     if (req.engine == 1 && req.system35Locks) env.insert("ALICEHUB_S35_LOCK_MASK", QString::number(req.system35Locks));
     if (req.engine == 0 && req.system3Locks) env.insert("ALICEHUB_SYS3_MODIFIER_LOCKS", QString::number(req.system3Locks));
     // Developer overrides (Android DeveloperConfig parity).

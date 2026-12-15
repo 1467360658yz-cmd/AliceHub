@@ -21,6 +21,7 @@ public sealed class DeveloperConfig
     public bool ShowPerfHud { get; set; }
     public int TargetFps { get; set; } = DefaultTargetFps;
     public bool ForceRgbaFbo { get; set; }
+    public bool GlesShaderCacheEnabled { get; set; } = true;
     public string VsyncOverride { get; set; } = "auto";
     public string AudioDriverOverride { get; set; } = "auto";
     public string Sys35RendererOverride { get; set; } = "auto";
@@ -58,6 +59,7 @@ public sealed class DeveloperConfig
         if (EngineLogLevel > 0) tags.Add($"LOG_LV={Math.Min(5, EngineLogLevel)}");
         if (ShowPerfHud) tags.Add("PERF_HUD");
         if (ForceRgbaFbo) tags.Add("FORCE_RGBA_FBO");
+        if (!GlesShaderCacheEnabled) tags.Add("NO_SHADER_CACHE");
         if (VsyncOverride != "auto") tags.Add($"VSYNC={VsyncOverride}");
         if (AudioDriverOverride != "auto") tags.Add($"AUDIO={AudioDriverOverride}");
         if (Sys35RendererOverride != "auto") tags.Add($"2D_RENDERER={Sys35RendererOverride}");
@@ -153,6 +155,65 @@ public sealed class DeveloperConfig
         return config;
     }
 
+    public static ShaderCacheStats GetShaderCacheStats(string dataRoot)
+    {
+        string dir = PortablePaths.GetShaderCacheDirectory(dataRoot);
+        if (!Directory.Exists(dir))
+            return new(dir, 0, 0);
+        int count = 0;
+        long bytes = 0;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(dir, "*.bin"))
+            {
+                try
+                {
+                    bytes += new FileInfo(file).Length;
+                    count++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return new(dir, count, bytes);
+    }
+
+    public static int ClearShaderCache(string dataRoot)
+    {
+        string dir = PortablePaths.GetShaderCacheDirectory(dataRoot);
+        if (!Directory.Exists(dir))
+            return 0;
+        int removed = 0;
+        try
+        {
+            foreach (string file in Directory.GetFiles(dir))
+            {
+                string name = Path.GetFileName(file);
+                bool isBinary = name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase);
+                if (!isBinary && !string.Equals(name, "driver.sig", StringComparison.OrdinalIgnoreCase) &&
+                    !name.Contains(".tmp.", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try
+                {
+                    File.Delete(file);
+                    if (isBinary)
+                        removed++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return removed;
+    }
+
     private void Normalize()
     {
         EngineLogLevel = Math.Clamp(EngineLogLevel, 0, 5);
@@ -173,3 +234,5 @@ public sealed class DeveloperConfig
     private static string NormalizeOption(string? value, IReadOnlyList<string> options) =>
         options.FirstOrDefault(option => string.Equals(option, value?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? options[0];
 }
+
+public readonly record struct ShaderCacheStats(string DirectoryPath, int FileCount, long TotalBytes);

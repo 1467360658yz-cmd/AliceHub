@@ -100,6 +100,7 @@ public static class PortablePaths
     public static string GetSavesBackupDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, "backups"));
     public static string GetStagingDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, ".staging"));
     public static string GetCacheDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, ".cache"));
+    public static string GetShaderCacheDirectory(string dataRoot) => Path.Combine(dataRoot, ".cache", "shader_cache");
     public static string GetSettingsPath(string dataRoot) => Path.Combine(dataRoot, "settings.json");
     public static string GetDeveloperSettingsPath(string dataRoot) => Path.Combine(dataRoot, "developer_settings.json");
     public static string GetLogsDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, "logs"));

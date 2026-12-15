@@ -136,6 +136,13 @@ private slots:
         QCOMPARE(p.env.value("ALICEHUB_FORCE_VSYNC"), QString("off"));
         QCOMPARE(p.env.value("SDL_AUDIODRIVER"), QString("pipewire"));
         QCOMPARE(p.env.value("LD_PRELOAD"), QString("/y/keep.so"));
+        QCOMPARE(p.env.value("ALICEHUB_SHADER_CACHE"), QString("1"));
+        QCOMPARE(p.env.value("ALICEHUB_SHADER_CACHE_DIR"), Paths::dataRoot() + "/.cache/shader_cache");
+        r.shaderCacheEnabled = false;
+        const LaunchPlan pNoCache = Launch::plan(r);
+        QVERIFY(pNoCache.ok());
+        QCOMPARE(pNoCache.env.value("ALICEHUB_SHADER_CACHE"), QString("0"));
+        QVERIFY(!pNoCache.env.contains("ALICEHUB_SHADER_CACHE_DIR"));
         QVERIFY(Core::setEncoding(TestUtil::gameDir(2, "Four"), 0));
         QVERIFY(!Launch::plan(req(2, "Four")).args.contains("--encoding"));
     }

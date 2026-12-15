@@ -27,6 +27,7 @@ struct LaunchRequest {
     QString perfFile;              // ALICEHUB_PERF_TELEMETRY_FILE
     int gameSpeed = 100;           // ALICEHUB_GAME_SPEED (50..500, 100 = unset)
     bool ctrlSkip = false;         // ALICEHUB_CTRL_SKIP
+    bool shaderCacheEnabled = true; // System 4 ALICEHUB_SHADER_CACHE / ALICEHUB_SHADER_CACHE_DIR
     quint32 system35Locks = 0;     // ALICEHUB_S35_LOCK_MASK
     quint32 system3Locks = 0;      // ALICEHUB_SYS3_MODIFIER_LOCKS
     int fontScale = 100;           // XSYS4_FONT_SCALE (75..160)

@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <string.h>
@@ -23,6 +24,7 @@
 
 #include "gfx/gfx.h"
 #include "gfx/private.h"
+#include "gfx/shader_cache.h"
 #include "system4.h"
 
 #ifndef M_PI
@@ -108,6 +110,17 @@ static void prepare_copy_shader(struct gfx_render_job *job, void *data)
 }
 
 static GLuint shared_render_vs = 0;
+static char *shared_render_vs_src = NULL;
+
+static const char *get_shared_render_vs_src(void)
+{
+	if (!shared_render_vs_src) {
+		shared_render_vs_src = gfx_read_shader_source("shaders/render.v.glsl");
+		if (!shared_render_vs_src)
+			ERROR("Failed to load shader file shaders/render.v.glsl: %s", strerror(errno));
+	}
+	return shared_render_vs_src;
+}
 
 static GLuint get_shared_render_vs(void)
 {
@@ -118,26 +131,55 @@ static GLuint get_shared_render_vs(void)
 
 static void link_shader_with_shared_vs(Shader *dst, const char *f_path)
 {
-	GLuint program = glCreateProgram();
-	GLuint vertex_shader = get_shared_render_vs();
-	GLuint fragment_shader = gfx_load_shader_file(f_path, GL_FRAGMENT_SHADER, NULL);
+	GLuint program = 0;
+	char cache_key[33] = { 0 };
+	bool have_key = false;
+	char *fs_body = NULL;
 
-	glAttachShader(program, vertex_shader);
-	glAttachShader(program, fragment_shader);
-	glLinkProgram(program);
-	glDetachShader(program, vertex_shader);
-	glDetachShader(program, fragment_shader);
-	glDeleteShader(fragment_shader);
-
-	GLint link_success = GL_FALSE;
-	glGetProgramiv(program, GL_LINK_STATUS, &link_success);
-	if (!link_success) {
-		GLint len = 0;
-		glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
-		char *infolog = xcalloc((size_t)len + 1, 1);
-		glGetProgramInfoLog(program, len, NULL, infolog);
-		ERROR("Failed to link shader shaders/render.v.glsl, %s: %s", f_path, infolog);
+	if (gfx_shader_cache_is_enabled()) {
+		const char *vs_body = get_shared_render_vs_src();
+		fs_body = gfx_read_shader_source(f_path);
+		if (!fs_body)
+			ERROR("Failed to load shader file %s: %s", f_path, strerror(errno));
+		const char *preamble = gfx_glsl_preamble();
+		const char *vs_parts[3] = { preamble, "", vs_body };
+		const char *fs_parts[3] = { preamble, "", fs_body };
+		have_key = gfx_shader_cache_compute_key(vs_parts, 3, fs_parts, 3, NULL, 0, cache_key);
+		if (have_key)
+			program = gfx_shader_cache_load_program(cache_key);
 	}
+
+	if (!program) {
+		program = glCreateProgram();
+		GLuint vertex_shader = get_shared_render_vs();
+		GLuint fragment_shader = fs_body
+			? gfx_compile_shader_source(f_path, GL_FRAGMENT_SHADER, NULL, fs_body, false)
+			: gfx_load_shader_file(f_path, GL_FRAGMENT_SHADER, NULL);
+
+		glAttachShader(program, vertex_shader);
+		glAttachShader(program, fragment_shader);
+		if (have_key)
+			gfx_shader_cache_prepare_program(program);
+		glLinkProgram(program);
+		glDetachShader(program, vertex_shader);
+		glDetachShader(program, fragment_shader);
+		glDeleteShader(fragment_shader);
+
+		GLint link_success = GL_FALSE;
+		glGetProgramiv(program, GL_LINK_STATUS, &link_success);
+		if (!link_success) {
+			GLint len = 0;
+			glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
+			char *infolog = xcalloc((size_t)len + 1, 1);
+			glGetProgramInfoLog(program, len, NULL, infolog);
+			SDL_free(fs_body);
+			ERROR("Failed to link shader shaders/render.v.glsl, %s: %s", f_path, infolog);
+		}
+		if (have_key)
+			gfx_shader_cache_store_program(cache_key, program);
+	}
+
+	SDL_free(fs_body);
 
 	dst->program = program;
 	dst->world_transform = glGetUniformLocation(program, "world_transform");
@@ -269,21 +311,40 @@ static void prepare_box_blur_shader(possibly_unused struct gfx_render_job *job, 
 
 static void load_box_blur_shader(void)
 {
-	GLuint program = glCreateProgram();
-	GLuint vs = get_shared_render_vs();
-	GLuint fs = compile_inline_shader("box_blur.f", GL_FRAGMENT_SHADER, box_blur_frag_src);
-	glAttachShader(program, vs);
-	glAttachShader(program, fs);
-	glLinkProgram(program);
-	glDetachShader(program, vs);
-	glDetachShader(program, fs);
-	glDeleteShader(fs);
-	GLint ok = GL_FALSE;
-	glGetProgramiv(program, GL_LINK_STATUS, &ok);
-	if (!ok) {
-		char log[512] = {0};
-		glGetProgramInfoLog(program, sizeof(log) - 1, NULL, log);
-		ERROR("Failed to link inline box_blur shader: %s", log);
+	GLuint program = 0;
+	char cache_key[33] = { 0 };
+	bool have_key = false;
+
+	if (gfx_shader_cache_is_enabled()) {
+		const char *vs_body = get_shared_render_vs_src();
+		const char *vs_parts[3] = { gfx_glsl_preamble(), "", vs_body };
+		const char *fs_parts[2] = { draw_glsl_preamble, box_blur_frag_src };
+		have_key = gfx_shader_cache_compute_key(vs_parts, 3, fs_parts, 2, NULL, 0, cache_key);
+		if (have_key)
+			program = gfx_shader_cache_load_program(cache_key);
+	}
+
+	if (!program) {
+		program = glCreateProgram();
+		GLuint vs = get_shared_render_vs();
+		GLuint fs = compile_inline_shader("box_blur.f", GL_FRAGMENT_SHADER, box_blur_frag_src);
+		glAttachShader(program, vs);
+		glAttachShader(program, fs);
+		if (have_key)
+			gfx_shader_cache_prepare_program(program);
+		glLinkProgram(program);
+		glDetachShader(program, vs);
+		glDetachShader(program, fs);
+		glDeleteShader(fs);
+		GLint ok = GL_FALSE;
+		glGetProgramiv(program, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			char log[512] = {0};
+			glGetProgramInfoLog(program, sizeof(log) - 1, NULL, log);
+			ERROR("Failed to link inline box_blur shader: %s", log);
+		}
+		if (have_key)
+			gfx_shader_cache_store_program(cache_key, program);
 	}
 	box_blur_shader.s.program = program;
 	box_blur_shader.s.world_transform = glGetUniformLocation(program, "world_transform");

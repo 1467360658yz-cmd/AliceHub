@@ -157,6 +157,7 @@ void AppSettings::load()
     m_sort = o.value("LibrarySortMode").toString(m_sort);
     m_closeToTray = o.value("LinuxCloseToTray").toBool(m_closeToTray);   // Linux-only extra keys
     m_perf = o.value("LinuxPerformanceOverlay").toBool(m_perf);
+    m_shaderCache = o.value("ShaderCacheEnabled").toBool(m_shaderCache);
     m_privacyKey = o.value("LinuxPrivacyShortcut").toString(m_privacyKey);
     m_devFullLog = o.value("DevFullLogEnabled").toBool(m_devFullLog);
     m_devSdlVerbose = o.value("DevSdlVerboseLog").toBool(m_devSdlVerbose);
@@ -193,6 +194,7 @@ void AppSettings::save() const
     o["OnlineFeaturesEnabled"] = m_online; o["OnboardingCompleted"] = m_onboarded;
     o["AutoCheckUpdates"] = m_autoUpdate; o["LibrarySortMode"] = m_sort;
     o["LinuxCloseToTray"] = m_closeToTray; o["LinuxPerformanceOverlay"] = m_perf;
+    o["ShaderCacheEnabled"] = m_shaderCache;
     o["LinuxPrivacyShortcut"] = m_privacyKey;
     o["DevFullLogEnabled"] = m_devFullLog; o["DevSdlVerboseLog"] = m_devSdlVerbose;
     o["DevGlesDebugEnabled"] = m_devGlesDebug; o["DevResumeTraceEnabled"] = m_devResumeTrace;

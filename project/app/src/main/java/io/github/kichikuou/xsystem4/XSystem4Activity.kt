@@ -1882,7 +1882,7 @@ class XSystem4Activity : SDLActivity() {
         }
         GameCatalog.writeRunningGameRoot(this, gameRoot)
         val devCfg = launchConfig
-        devCfg.applyRenderSettings(SDLActivity::nativeSetenv)
+        devCfg.applyRenderSettings(SDLActivity::nativeSetenv, DeveloperConfig.shaderCacheDir(this))
         for ((envKey, envValue) in launchedUpscaling.toEnvironmentMap()) {
             SDLActivity.nativeSetenv(envKey, envValue)
         }

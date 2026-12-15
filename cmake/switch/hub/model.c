@@ -1251,7 +1251,7 @@ static bool valid_target_fps(int fps)
 }
 
 static bool parse_settings_kv(const char *line, HubSettings *parsed,
-                              bool *seen_fps, bool *seen_vsync)
+                              bool *seen_fps, bool *seen_vsync, bool *seen_shader_cache)
 {
     if (!strncmp(line, "target_fps=", 11)) {
         if (*seen_fps)
@@ -1278,6 +1278,16 @@ static bool parse_settings_kv(const char *line, HubSettings *parsed,
         *seen_vsync = true;
         return true;
     }
+    if (!strncmp(line, "shader_cache=", 13)) {
+        if (*seen_shader_cache)
+            return false;
+        const char *val = line + 13;
+        if (!strcmp(val, "0")) parsed->shader_cache_disabled = true;
+        else if (!strcmp(val, "1")) parsed->shader_cache_disabled = false;
+        else return false;
+        *seen_shader_cache = true;
+        return true;
+    }
     return false;
 }
 
@@ -1302,13 +1312,13 @@ bool hub_settings_load(const char *root, HubSettings *settings)
             ok = false;
     }
     if (ok) {
-        bool seen_fps = false, seen_vsync = false;
+        bool seen_fps = false, seen_vsync = false, seen_shader_cache = false;
         int next = fgetc(file);
         if (next != EOF) {
             if (ungetc(next, file) == EOF || !read_line(file, line, sizeof(line))) {
                 ok = false;
             } else if (!parse_settings_language(line, &parsed.language) &&
-                       !parse_settings_kv(line, &parsed, &seen_fps, &seen_vsync)) {
+                       !parse_settings_kv(line, &parsed, &seen_fps, &seen_vsync, &seen_shader_cache)) {
                 ok = false;
             }
             while (ok) {
@@ -1319,7 +1329,7 @@ bool hub_settings_load(const char *root, HubSettings *settings)
                     break;
                 }
                 if (ungetc(next, file) == EOF || !read_line(file, line, sizeof(line)) ||
-                    !parse_settings_kv(line, &parsed, &seen_fps, &seen_vsync))
+                    !parse_settings_kv(line, &parsed, &seen_fps, &seen_vsync, &seen_shader_cache))
                     ok = false;
             }
         } else if (ferror(file)) {
@@ -1358,14 +1368,14 @@ bool hub_settings_save(const char *root, const HubSettings *settings)
     case HUB_VSYNC_OFF: vsync = "off"; break;
     default: return false;
     }
-    char record[128];
+    char record[160];
     size_t pos = 0;
     int n = snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n", sort);
     if (n <= 0 || (size_t)n >= sizeof(record))
         return false;
     pos = (size_t)n;
-    if (settings->language != HUB_LANG_AUTO || settings->target_fps != 0 || vsync) {
-        n = snprintf(record + pos, sizeof(record) - pos, "%s\n", lang);
+    if (settings->language != HUB_LANG_AUTO || settings->target_fps != 0 || vsync || settings->shader_cache_disabled) {
+        n = snprintf(record + pos, sizeof(record) - pos, "%s\n", lang ? lang : "auto");
         if (n <= 0 || pos + (size_t)n >= sizeof(record))
             return false;
         pos += (size_t)n;
@@ -1382,7 +1392,21 @@ bool hub_settings_save(const char *root, const HubSettings *settings)
             return false;
         pos += (size_t)n;
     }
+    if (settings->shader_cache_disabled) {
+        n = snprintf(record + pos, sizeof(record) - pos, "shader_cache=0\n");
+        if (n <= 0 || pos + (size_t)n >= sizeof(record))
+            return false;
+        pos += (size_t)n;
+    }
     return publish(root, "settings", record);
+}
+
+bool hub_shader_cache_dir(const char *root, char path[HUB_PATH_SIZE])
+{
+    if (!root || !*root)
+        return false;
+    int n = snprintf(path, HUB_PATH_SIZE, "%s/cache/shader_cache", root);
+    return n > 0 && n < HUB_PATH_SIZE;
 }
 
 bool hub_handoff_parse(FILE *file, HubHandoff *handoff)

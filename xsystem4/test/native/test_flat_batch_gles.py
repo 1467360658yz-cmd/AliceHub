@@ -315,7 +315,7 @@ class FlatBatchTests(unittest.TestCase):
                 "-DUSE_GLES", f'-DXSYS4_DATA_DIR="{ROOT}"',
                 *(f"-I{path}" for path in includes),
                 f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}", f"-I{lib / 'include'}",
-                str(src), str(ROOT / "src/video.c"), str(ROOT / "src/draw.c"),
+                str(src), str(ROOT / "src/video.c"), str(ROOT / "src/draw.c"), str(ROOT / "src/shader_cache.c"),
                 str(ROOT / "src/sprite.c"), str(ROOT / "src/parts/flat.c"),
                 str(lib / "src/system.c"), str(lib / "src/mt19937int.c"),
                 str(lib / "src/hashtable.c"), "-Wl,--gc-sections",

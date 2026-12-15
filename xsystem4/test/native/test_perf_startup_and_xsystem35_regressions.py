@@ -622,7 +622,7 @@ int main(void) {
         env.pop("LIBGL_ALWAYS_SOFTWARE", None)
         res = run_c_binary(
             harness,
-            [ROOT / "src/video.c", ROOT / "src/draw.c"],
+            [ROOT / "src/video.c", ROOT / "src/draw.c", ROOT / "src/shader_cache.c"],
             cflags=[
                 "-ffunction-sections", "-fdata-sections",
                 "-DUSE_GLES", f'-DXSYS4_DATA_DIR="{ROOT}"',

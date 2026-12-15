@@ -908,8 +908,10 @@ try
         Check(extraIndex >= 0 && launch.ArgumentList[extraIndex + 1] == "extra value", $"{engine} launch applies parsed extra args");
         if (engine == GameEngine.System4)
             Check(launch.ArgumentList.Contains("--save-format=json") && !launch.ArgumentList.Contains("--save-format=rsm") &&
-                  launch.ArgumentList.Contains("--echo") && extraIndex == launch.ArgumentList.Count - 3,
-                "System 4 launch applies save format and echo and puts extra arguments before the game target");
+                  launch.ArgumentList.Contains("--echo") && extraIndex == launch.ArgumentList.Count - 3 &&
+                  launch.Environment["ALICEHUB_SHADER_CACHE"] == "1" &&
+                  launch.Environment["ALICEHUB_SHADER_CACHE_DIR"] == PortablePaths.GetShaderCacheDirectory(devRoot),
+                "System 4 launch applies save format, echo, shader cache dir, and puts extra arguments before the game target");
         else if (engine == GameEngine.System35)
         {
             int index = launch.ArgumentList.IndexOf("-debuglv");
@@ -921,8 +923,38 @@ try
                 "System 3 launch appends extra arguments without a System 3.5 debug flag");
     }
     GameEntry system4 = scanned.First(game => game.Engine == GameEngine.System4);
-    Check(EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, devConfig: null).ArgumentList.Contains("--save-format=rsm"),
-        "An explicit null developer config leaves the System 4 save format at its existing default");
+    ProcessStartInfo system4Default = EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, devConfig: null);
+    Check(system4Default.ArgumentList.Contains("--save-format=rsm") &&
+          system4Default.Environment["ALICEHUB_SHADER_CACHE"] == "1" &&
+          system4Default.Environment["ALICEHUB_SHADER_CACHE_DIR"] == PortablePaths.GetShaderCacheDirectory(devRoot),
+        "An explicit null developer config leaves System 4 save format default and shader binary cache enabled");
+
+    DeveloperConfig shaderOff = new() { GlesShaderCacheEnabled = false };
+    shaderOff.Save(devRoot);
+    DeveloperConfig reloadedShaderOff = DeveloperConfig.Load(devRoot);
+    Check(!reloadedShaderOff.GlesShaderCacheEnabled &&
+          reloadedShaderOff.HasAnyNonDefaultOption() &&
+          reloadedShaderOff.ActiveOverrideTags().Contains("NO_SHADER_CACHE"),
+        "Disabling shader binary cache persists and exposes NO_SHADER_CACHE tag");
+    ProcessStartInfo shaderOffLaunch = EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, reloadedShaderOff);
+    Check(shaderOffLaunch.Environment["ALICEHUB_SHADER_CACHE"] == "0" &&
+          !shaderOffLaunch.Environment.ContainsKey("ALICEHUB_SHADER_CACHE_DIR"),
+        "Disabling shader binary cache exports ALICEHUB_SHADER_CACHE=0 without cache dir");
+    string shaderCacheDir = PortablePaths.GetShaderCacheDirectory(devRoot);
+    Directory.CreateDirectory(shaderCacheDir);
+    File.WriteAllBytes(Path.Combine(shaderCacheDir, "0123456789abcdef0123456789abcdef.bin"), new byte[128]);
+    File.WriteAllBytes(Path.Combine(shaderCacheDir, "fedcba9876543210fedcba9876543210.bin"), new byte[256]);
+    File.WriteAllText(Path.Combine(shaderCacheDir, "driver.sig"), "0123456789abcdef\n");
+    File.WriteAllBytes(Path.Combine(shaderCacheDir, "stale.bin.tmp.42"), new byte[16]);
+    ShaderCacheStats scStats = DeveloperConfig.GetShaderCacheStats(devRoot);
+    Check(scStats.FileCount == 2 && scStats.TotalBytes == 384, "Shader cache stats count .bin entries accurately");
+    int scCleared = DeveloperConfig.ClearShaderCache(devRoot);
+    Check(scCleared == 2 && DeveloperConfig.GetShaderCacheStats(devRoot).FileCount == 0 &&
+          !File.Exists(Path.Combine(shaderCacheDir, "driver.sig")) &&
+          !File.Exists(Path.Combine(shaderCacheDir, "stale.bin.tmp.42")),
+        "ClearShaderCache deletes shader binaries, driver.sig, and temp files");
+    Check(DeveloperConfig.Reset(devRoot).GlesShaderCacheEnabled, "DeveloperConfig.Reset restores shader cache enabled");
+    dev.Save(devRoot);
 
     foreach (string mode in new[] { "full", "tracker-full", "verbose", "off", "failed" })
     {
