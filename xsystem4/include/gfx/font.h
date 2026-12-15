@@ -202,6 +202,54 @@ float gfx_size_text(struct text_style *ts, const char *text);
 float gfx_get_actual_font_size(unsigned face, float size);
 float gfx_get_actual_font_size_round_down(unsigned face, float size);
 
+void gfx_set_modifier_font_scale(int pct);
+int gfx_get_modifier_font_scale(void);
+void gfx_register_font_scale_refresh_callback(void (*cb)(void));
+void gfx_refresh_live_font_scale(void);
+
+static inline float gfx_scale_modifier_font_size_pct(float size, int pct)
+{
+	if (pct != 100 && size > 0.0f) {
+		float scaled = roundf(size * ((float)pct / 100.0f));
+		if (scaled < 8.0f)
+			scaled = 8.0f;
+		return scaled;
+	}
+	return size;
+}
+
+static inline float gfx_scale_modifier_font_size(float size)
+{
+	return gfx_scale_modifier_font_size_pct(size, gfx_get_modifier_font_scale());
+}
+
+static inline struct text_style gfx_effective_text_style_pct(const struct text_style *src, int pct)
+{
+	struct text_style eff = *src;
+	if (pct != 100 && eff.size > 0.0f) {
+		float scaled = gfx_scale_modifier_font_size_pct(eff.size, pct);
+		if (fabsf(scaled - eff.size) > 0.01f) {
+			eff.size = scaled;
+			eff.font_size = NULL;
+		}
+	}
+	return eff;
+}
+
+static inline struct text_style gfx_effective_text_style(const struct text_style *src)
+{
+	return gfx_effective_text_style_pct(src, gfx_get_modifier_font_scale());
+}
+
+static inline bool gfx_is_closing_punct(int c)
+{
+	return c == ',' || c == '.' || c == '!' || c == '?' || c == ':' || c == ';' || c == ')'
+		|| c == ']' || c == '}' || c == 0x2019 || c == 0x201d || c == 0x3001 || c == 0x3002
+		|| c == 0x3009 || c == 0x300b || c == 0x300d || c == 0x300f || c == 0x3011
+		|| c == 0xff09 || c == 0xff0c || c == 0xff0e || c == 0xff01 || c == 0xff1f
+		|| c == 0xff1a || c == 0xff1b || c == 0x30fb || c == 0x30fc;
+}
+
 static inline float text_style_height(struct text_style *ts)
 {
 	return ts->size

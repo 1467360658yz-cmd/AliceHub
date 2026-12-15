@@ -16,6 +16,7 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <math.h>
 #include <dirent.h>
 #include <limits.h>
 
@@ -39,6 +40,7 @@ struct sr_text_properties {
 	float home_x;
 	int home_y;
 	int line_space;
+	int current_line_height;
 	int last_char;
 	struct text_style ts;
 };
@@ -134,7 +136,8 @@ static void SengokuRanceFont_SetEdgeWidth(float w)
 
 static float SengokuRanceFont_GetTextWidth(struct string *str)
 {
-	return gfx_size_text(&current_text_properties.ts, str->text);
+	struct text_style eff_ts = gfx_effective_text_style(&current_text_properties.ts);
+	return gfx_size_text(&eff_ts, str->text);
 }
 
 //static float SengokuRanceFont_GetCharacterWidth(int charCode);
@@ -236,6 +239,8 @@ static void SengokuRanceFont_SP_SetTextLineSpace(int sp_no, int space)
 static void SengokuRanceFont_SP_SetTextPos(int sp_no, float x, int y)
 {
 	struct sr_text_properties *p = get_sp_properties(sp_no);
+	if (p->y != y)
+		p->current_line_height = 0;
 	p->x = x;
 	p->y = y;
 }
@@ -266,16 +271,27 @@ static void SengokuRanceFont_SP_TextCopy(int dno, int sno)
 
 static void SengokuRanceFont_SP_TextHome(int sp_no, float size)
 {
+	(void)size;
 	struct sr_text_properties *p = get_sp_properties(sp_no);
 	p->x = p->home_x;
 	p->y = p->home_y;
+	p->current_line_height = 0;
 }
 
 static void SengokuRanceFont_SP_TextNewLine(int sp_no, float font_size)
 {
 	struct sr_text_properties *p = get_sp_properties(sp_no);
+	int pct = gfx_get_modifier_font_scale();
 	p->x = p->home_x;
-	p->y += font_size;
+	if (pct == 100) {
+		p->y += font_size;
+	} else {
+		float base_step = font_size > 0.0f ? font_size : p->ts.size;
+		float scaled_step = gfx_scale_modifier_font_size_pct(base_step, pct);
+		int step = max((int)ceilf(scaled_step), p->current_line_height);
+		p->y += step;
+	}
+	p->current_line_height = 0;
 }
 
 static void SengokuRanceFont_SP_SetTextMetricsClassic(int sp_no, struct page *page)
@@ -321,7 +337,7 @@ static void SengokuRanceFont_SP_SetTextStyle(int sp_no, struct page *page)
 	ts->font_size          = NULL;
 }
 
-static float sp_text_draw(struct sact_sprite *sp, struct sr_text_properties *tp, struct string *text, float x, int y)
+static float sp_text_draw(struct sact_sprite *sp, struct sr_text_properties *tp, struct string *text, float *x_io, int *y_io)
 {
 	if (tp->ts.size < 8) {
 		tp->ts.size = 8;
@@ -338,8 +354,71 @@ static float sp_text_draw(struct sact_sprite *sp, struct sr_text_properties *tp,
 	}
 	tp->last_char = last_char;
 
+	int pct = gfx_get_modifier_font_scale();
+	struct text_style eff_ts = gfx_effective_text_style_pct(&tp->ts, pct);
+	float x = *x_io;
+	int y = *y_io;
+
+	if (pct > 100 && sp->rect.w > 0 && sp->rect.h > 0) {
+		// Vertical boundary clamp
+		if (y >= 0) {
+			int avail_h = sp->rect.h - y;
+			float eff_h = text_style_height(&eff_ts);
+			if (avail_h > 0 && eff_h > (float)avail_h) {
+				float pad = eff_h - eff_ts.size;
+				float target = max(8.0f, (float)avail_h - pad);
+				if (target < eff_ts.size) {
+					eff_ts.size = max(8.0f, min(eff_ts.size, max(min(tp->ts.size, target), target)));
+					eff_ts.font_size = NULL;
+				}
+			}
+		}
+		// Horizontal fit / wrap guard
+		if (x >= 0.0f && text->size > 0) {
+			int avail_w = sp->rect.w - (int)floorf(x);
+			float w = gfx_size_text(&eff_ts, text->text);
+			if (avail_w > 0 && w > (float)avail_w) {
+				int eff_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
+				int line_step = max(eff_h, tp->current_line_height) + max(0, tp->line_space);
+				if (x > tp->home_x && y + line_step + eff_h <= sp->rect.h
+						&& (float)sp->rect.w - tp->home_x >= w) {
+					x = tp->home_x;
+					y += line_step;
+					tp->current_line_height = 0;
+				} else {
+					float base_size = tp->ts.size;
+					float target = floorf(eff_ts.size * ((float)avail_w / w));
+					if (target < base_size)
+						target = base_size;
+					if (target < 8.0f)
+						target = 8.0f;
+					eff_ts.size = target;
+					eff_ts.font_size = NULL;
+					w = gfx_size_text(&eff_ts, text->text);
+					while (w > (float)avail_w && eff_ts.size > base_size && eff_ts.size > 8.0f) {
+						eff_ts.size -= 1.0f;
+						eff_ts.font_size = NULL;
+						w = gfx_size_text(&eff_ts, text->text);
+					}
+					if (w > (float)avail_w && eff_ts.size > base_size) {
+						float sx = (float)avail_w / w;
+						if (sx >= 0.78f)
+							eff_ts.scale_x *= sx;
+					}
+				}
+			}
+		}
+	}
+
+	int rendered_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
+	if (tp->current_line_height < rendered_h)
+		tp->current_line_height = rendered_h;
+
 	sprite_dirty(sp);
-	return gfx_render_text(&sp->text.texture, x, y, text->text, &tp->ts, false);
+	float adv = gfx_render_text(&sp->text.texture, x, y, text->text, &eff_ts, false);
+	*x_io = x + adv;
+	*y_io = y;
+	return adv;
 }
 
 static void SengokuRanceFont_SP_TextDraw(int sp_no, struct string *text)
@@ -351,7 +430,7 @@ static void SengokuRanceFont_SP_TextDraw(int sp_no, struct string *text)
 	}
 
 	struct sr_text_properties *p = get_sp_properties(sp_no);
-	p->x += sp_text_draw(sp, p, text, p->x, p->y);
+	sp_text_draw(sp, p, text, &p->x, &p->y);
 }
 
 // As far as I can tell, this just renders the text slightly higher than
@@ -366,8 +445,7 @@ static void SengokuRanceFont_SP_TextDrawClassic(int sp_no, struct string *text)
 
 	struct sr_text_properties *p = get_sp_properties(sp_no);
 	//int y = p->y - p->ts.size * 0.1875;
-	int y = p->y;
-	p->x += sp_text_draw(sp, p, text, p->x, y);
+	sp_text_draw(sp, p, text, &p->x, &p->y);
 }
 
 HLL_WARN_UNIMPLEMENTED( , void, SengokuRanceFont, SP_TextDrawPreload, int sp_no, struct string *text);
@@ -464,12 +542,12 @@ static float SengokuRanceFont_SP_GetSpaceScaleX(int sp_no)
 
 static float SengokuRanceFont_GetActualFontSize(int face, float font_size)
 {
-	return gfx_get_actual_font_size(face, font_size);
+	return gfx_get_actual_font_size(face, gfx_scale_modifier_font_size(font_size));
 }
 
 static float SengokuRanceFont_GetActualFontSizeRoundDown(int face, float font_size)
 {
-	return gfx_get_actual_font_size_round_down(face, font_size);
+	return gfx_get_actual_font_size_round_down(face, gfx_scale_modifier_font_size(font_size));
 }
 
 static int SengokuRanceFont_SP_GetTextLastCharCode(int sp_no)

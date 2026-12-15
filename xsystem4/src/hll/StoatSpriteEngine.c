@@ -116,8 +116,9 @@ bool StoatSpriteEngine_SP_SetTextSprite(int sp_no, struct string *text)
 
 	char s[3];
 	extract_sjis_char(text->text, s);
-	int w = ceilf(gfx_size_char(&text_sprite_ts, s));
-	int h = text_sprite_ts.size;
+	struct text_style eff_ts = gfx_effective_text_style(&text_sprite_ts);
+	int w = max(1, (int)ceilf(gfx_size_char(&eff_ts, s)));
+	int h = max(1, (int)ceilf(text_style_height(&eff_ts)));
 	// XXX: System40.exe lies about the height of half-width characters.
 	//      E.g. a size 64 letter "H" is reported as 32 pixels tall.
 	//      Probably doesn't matter...?
@@ -125,7 +126,7 @@ bool StoatSpriteEngine_SP_SetTextSprite(int sp_no, struct string *text)
 	if (!sp)
 		return false;
 	sprite_get_texture(sp); // XXX: force initialization of texture
-	gfx_render_text(&sp->texture, 0.0f, 0, s, &text_sprite_ts, false);
+	gfx_render_text(&sp->texture, 0.0f, 0, s, &eff_ts, false);
 	sprite_dirty(sp);
 	return true;
 }
@@ -169,11 +170,19 @@ void StoatSpriteEngine_SP_SetTextSpriteEdgeColor(int r, int g, int b)
 
 bool StoatSpriteEngine_SP_SetDashTextSprite(int sp_no, int width, int height)
 {
-	struct sact_sprite *sp = sact_create_sprite(sp_no, width, height, 0, 0, 0, 0);
+	int pct = gfx_get_modifier_font_scale();
+	int eff_w = width;
+	int eff_h = height;
+	struct text_style eff_ts = gfx_effective_text_style(&text_sprite_ts);
+	if (pct != 100 && width > 0 && height > 0) {
+		eff_w = max(1, (int)lroundf((float)width * ((float)pct / 100.0f)));
+		eff_h = max(1, (int)lroundf((float)height * ((float)pct / 100.0f)));
+	}
+	struct sact_sprite *sp = sact_create_sprite(sp_no, eff_w, eff_h, 0, 0, 0, 0);
 	if (!sp)
 		return false;
 	sprite_get_texture(sp); // XXX: force initialization of texture
-	gfx_render_dash_text(&sp->texture, &text_sprite_ts);
+	gfx_render_dash_text(&sp->texture, &eff_ts);
 	sprite_dirty(sp);
 	return true;
 }
@@ -247,6 +256,7 @@ struct multisprite {
 	bool linked_message_frame;
 	struct sact_sprite sp;
 	struct text_style ts;
+	struct string *text;
 };
 
 struct sp_table {
@@ -323,6 +333,10 @@ static void multisprite_free(struct multisprite *sp)
 	if (sp_types[sp->type].sprites[sp->no] == NULL)
 		VM_ERROR("Double free of multisprite");
 	sp_types[sp->type].sprites[sp->no] = NULL;
+	if (sp->text) {
+		free_string(sp->text);
+		sp->text = NULL;
+	}
 	sprite_free(&sp->sp);
 	free(sp);
 
@@ -499,6 +513,37 @@ static bool StoatSpriteEngine_MultiSprite_SetOriginPosMode(int type, int n, int 
 	return true;
 }
 
+static void multisprite_render_text(struct multisprite *ms)
+{
+	if (!ms || ms->type != 5 || !ms->text)
+		return;
+	struct text_style eff_ts = gfx_effective_text_style(&ms->ts);
+	int w = max(1, (int)ceilf(gfx_size_text(&eff_ts, ms->text->text)));
+	int h = max(1, (int)ceilf(text_style_height(&eff_ts)));
+	if (gfx_get_modifier_font_scale() > 100 && config.view_width > 0 && w > config.view_width) {
+		float ratio = (float)config.view_width / (float)w;
+		eff_ts.scale_x *= ratio;
+		w = config.view_width;
+	}
+	sprite_init_color(&ms->sp, w, h, 0, 0, 0, 0);
+	sprite_get_texture(&ms->sp); // XXX: force initialization of texture
+	gfx_render_text(&ms->sp.texture, 0.0f, 0, ms->text->text, &eff_ts, false);
+	multisprite_update_pos(ms);
+	sprite_dirty(&ms->sp);
+}
+
+static void stoat_refresh_live_font_scale(void)
+{
+	for (int i = 0; i < sp_types[5].nr_sprites; i++) {
+		struct multisprite *ms = sp_types[5].sprites[i];
+		if (ms && ms->cg && ms->text)
+			multisprite_render_text(ms);
+	}
+	scene_dirty();
+}
+
+static bool stoat_refresh_cb_registered = false;
+
 static bool StoatSpriteEngine_MultiSprite_SetText(int type, int n, struct string *text)
 {
 	if (type != 5)
@@ -509,12 +554,14 @@ static bool StoatSpriteEngine_MultiSprite_SetText(int type, int n, struct string
 	struct multisprite *ms = multisprite_get(type, n);
 	if (!ms) return false;
 
-	int w = max(1, (int)(text->size * (ms->ts.size/2)));
-	int h = max(1, (int)ms->ts.size);
-	sprite_init_color(&ms->sp, w, h, 0, 0, 0, 0);
-	sprite_get_texture(&ms->sp); // XXX: force initialization of texture
-	gfx_render_text(&ms->sp.texture, 0.0f, 0, text->text, &ms->ts, false);
-	sprite_dirty(&ms->sp);
+	if (!stoat_refresh_cb_registered) {
+		stoat_refresh_cb_registered = true;
+		gfx_register_font_scale_refresh_callback(stoat_refresh_live_font_scale);
+	}
+	if (ms->text)
+		free_string(ms->text);
+	ms->text = string_dup(text);
+	multisprite_render_text(ms);
 
 	ms->cg = 1;
 	ms->cg_dirty = true;

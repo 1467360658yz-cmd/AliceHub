@@ -27,6 +27,7 @@ struct string;
 struct page;
 union vm_value;
 struct text_style;
+struct sprite_text_op;
 
 struct sact_sprite {
 	struct sprite sp;
@@ -55,6 +56,14 @@ struct sact_sprite {
 		int char_space;
 		int line_space;
 		int current_line_height;
+		struct sprite_text_op *ops;
+		int nr_ops;
+		int cap_ops;
+		int applied_pct;
+		int active_fit_pct;
+		int cur_orig_line_h;
+		int cur_eff_line_h;
+		bool has_multiple_blocks;
 	} text;
 	// The sprite handle
 	int no;
@@ -138,6 +147,7 @@ void sprite_text_clear(struct sact_sprite *sp);
 void sprite_text_home(struct sact_sprite *sp, int size);
 void sprite_text_new_line(struct sact_sprite *sp, int size);
 void sprite_text_copy(struct sact_sprite *dsp, struct sact_sprite *ssp);
+void sprite_text_refresh_font_scale(struct sact_sprite *sp);
 static inline int sprite_get_text_home_x(struct sact_sprite *sp) { return sp->text.home.x; }
 static inline int sprite_get_text_home_y(struct sact_sprite *sp) { return sp->text.home.y; }
 static inline int sprite_get_text_char_space(struct sact_sprite *sp) { return sp->text.char_space; }

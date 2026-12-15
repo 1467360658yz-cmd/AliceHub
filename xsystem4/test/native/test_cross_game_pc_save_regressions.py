@@ -1241,8 +1241,12 @@ enum ain_data_type array_type(enum ain_data_type t) { return t; }
 
 /* Real headers + minimal non-inline sprite stubs for CharSpriteManager & PassRegister */
 #include "sprite.h"
+#include "xsystem4.h"
+struct config config = { .view_width = 800, .view_height = 600 };
 bool scene_is_dirty = false;
 bool game_rance02_mg = false;
+int gfx_get_modifier_font_scale(void) { return 100; }
+void gfx_register_font_scale_refresh_callback(void (*cb)(void)) { (void)cb; }
 const char *display_utf0(const char *s) { return s ? s : ""; }
 bool save_symbols_equal(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }
 void scene_register_sprite(struct sprite *sp) { (void)sp; }
