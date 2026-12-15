@@ -694,8 +694,8 @@ jobs:
       - name: Validate desktop file and AppStream metadata
         run: |
           flatpak build --filesystem="$GITHUB_WORKSPACE" /tmp/alicehub-fb-deps sh -c \
-            'cd "$GITHUB_WORKSPACE" && desktop-file-validate linux-desktop/data/org.alicehub.AliceHub.desktop &&
-             appstreamcli validate --no-net --explain linux-desktop/data/org.alicehub.AliceHub.metainfo.xml'
+            'cd "$1" && desktop-file-validate linux-desktop/data/org.alicehub.AliceHub.desktop &&
+             appstreamcli validate --no-net --explain linux-desktop/data/org.alicehub.AliceHub.metainfo.xml' _ "$GITHUB_WORKSPACE"
 
       - name: Validate Flatpak manifest
         run: |
