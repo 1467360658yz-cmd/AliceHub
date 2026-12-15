@@ -7,14 +7,20 @@
 
 #include "../system3/system3_modifier.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define ALICEHUB_S3_EXPORT __attribute__((visibility("default")))
+#else
+#define ALICEHUB_S3_EXPORT
+#endif
+
 extern "C" {
 
-const char *alicehub_s3_current_game(void)
+ALICEHUB_S3_EXPORT const char *alicehub_s3_current_game(void)
 {
 	return system3_modifier_current_game();
 }
 
-char *alicehub_s3_live_state_json(void)
+ALICEHUB_S3_EXPORT char *alicehub_s3_live_state_json(void)
 {
 	std::string json = system3_modifier_get_live_state_json();
 	char *copy = static_cast<char *>(std::malloc(json.size() + 1));
@@ -24,22 +30,22 @@ char *alicehub_s3_live_state_json(void)
 	return copy;
 }
 
-void alicehub_s3_set_game_locks(const char *game_id, int mask)
+ALICEHUB_S3_EXPORT void alicehub_s3_set_game_locks(const char *game_id, int mask)
 {
 	system3_modifier_set_game_locks(game_id, mask);
 }
 
-int alicehub_s3_get_game_locks(const char *game_id)
+ALICEHUB_S3_EXPORT int alicehub_s3_get_game_locks(const char *game_id)
 {
 	return system3_modifier_get_game_locks(game_id);
 }
 
-void alicehub_s3_apply_action(const char *action_spec)
+ALICEHUB_S3_EXPORT void alicehub_s3_apply_action(const char *action_spec)
 {
 	system3_modifier_apply_action(action_spec);
 }
 
-void alicehub_s3_request_restart(void)
+ALICEHUB_S3_EXPORT void alicehub_s3_request_restart(void)
 {
 	system3_modifier_request_restart();
 }

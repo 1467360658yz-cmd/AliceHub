@@ -253,6 +253,11 @@ static int vk_to_sdl_mouse_button(int vk) {
 }
 
 static void send_cursor_ui_state(bool force, bool ctrl_applied) {
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+	(void)force;
+	(void)ctrl_applied;
+	return;
+#else
 #ifdef __ANDROID__
 	static int last_param = -1;
 	(void)ctrl_applied;
@@ -307,11 +312,7 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 		s_ios_last_iy = iy;
 		alicehub_ios_gamepad_frame(nx, ny, cursor_visible, false, false, ctrl_applied);
 	}
-#else
-	(void)force;
-	(void)cursor_visible;
-	(void)ix;
-	(void)iy;
+#endif
 #endif
 }
 
@@ -346,7 +347,7 @@ static void dispatch_emu_cmd(int cmd) {
 	} else if (cmd > 0) {
 #ifdef __ANDROID__
 		SDL_AndroidSendMessage(COMMAND_GAMEPAD_UI_EVENT, GAMEPAD_UI_EMU_CMD | ((cmd & 0xFF) << 8));
-#else
+#elif defined(ALICEHUB_IOS)
 		if (cmd <= EMU_OPEN_EDITOR)
 			pending_commands |= 1u << cmd;
 #endif
