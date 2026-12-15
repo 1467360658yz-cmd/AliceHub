@@ -78,7 +78,8 @@ import Foundation
         precondition(MacModifierClient.state() == nil)
         precondition(MacModifierClient.readNumber("getLocks") == nil)
         precondition(MacModifierClient.readJSON("getAudioMixer") == nil)
-        precondition(await MacModifierClient.readJSONAsync("getAudioMixer") == nil)
+        let nilAsyncMix = await MacModifierClient.readJSONAsync("getAudioMixer")
+        precondition(nilAsyncMix == nil)
         print("PASS: Swift client routing, retained endpoint isolation, coalesced async writes, audio mixer & quicksave IPC, nil-on-error reads, and closed selection")
     }
 }
