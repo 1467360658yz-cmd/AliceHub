@@ -22,9 +22,12 @@
 #include <initializer_list>
 #include <utime.h>
 #include <archive_entry.h>
+#pragma push_macro("slots")
+#undef slots
 extern "C" {
 #include "system4/savefile.h"
 }
+#pragma pop_macro("slots")
 
 namespace {
 bool writeSyntheticGlobalSaves(const QString &saveDir)
