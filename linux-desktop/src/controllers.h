@@ -3,12 +3,14 @@
 #include <functional>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <atomic>
 #include <memory>
 
 class AppSettings;
+class EngineLauncher;
 class SecretStore;
 
 // ---------------------------------------------------------------- import
@@ -54,7 +56,8 @@ class SaveController : public QObject
     Q_PROPERTY(QString allCgSource READ allCgSource NOTIFY allCgChanged)
     Q_PROPERTY(bool allCgBusy READ allCgBusy NOTIFY allCgChanged)
 public:
-    explicit SaveController(AppSettings *settings = nullptr, QObject *parent = nullptr);
+    explicit SaveController(AppSettings *settings = nullptr, EngineLauncher *launcher = nullptr, QObject *parent = nullptr);
+    ~SaveController() override;
     bool busy() const { return m_busy; }
     QString status() const { return m_status; }
     bool allCgAvailable() const { return m_allCgAvailable; }
@@ -79,7 +82,10 @@ signals:
 private:
     bool onlineAllowed() const;
     void clearAllCg();
+    void releaseGameLock();
     AppSettings *m_settings = nullptr;
+    QPointer<EngineLauncher> m_launcher;
+    QString m_lockedGamePath;
     bool m_busy = false;
     QString m_status;
     bool m_allCgAvailable = false;

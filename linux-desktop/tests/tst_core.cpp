@@ -2,6 +2,7 @@
 #include "appsettings.h"
 #include "controllers.h"
 #include "corebridge.h"
+#include "enginelauncher.h"
 #include "paths.h"
 #include "secretstore.h"
 #include <QJsonDocument>
@@ -177,6 +178,39 @@ private slots:
         QCOMPARE(done.at(0).at(0).toString(), QStringLiteral("allCg"));
         QCOMPARE(done.at(0).at(1).toBool(), false);
         QVERIFY(!sc.allCgBusy());
+    }
+
+    void allCgSavesLocksInstance()
+    {
+        AppSettings s;
+        EngineLauncher launcher(&s);
+        const QString name = QStringLiteral("AllCgLockTest");
+        const QString dir = TestUtil::gameDir(2, name);
+        QVERIFY(TestUtil::makeSystem4(dir));
+        const QString gamePath = Core::describe(Paths::dataRoot(), 2, name).path;
+        QVERIFY(!gamePath.isEmpty());
+
+        // Holding a save-mutation lock must prevent launching the game and reject concurrent All-CG imports.
+        QVERIFY(launcher.acquireMutationLock(gamePath));
+        QVERIFY(launcher.isLocked(gamePath));
+        QVERIFY(!launcher.acquireMutationLock(gamePath));
+        QCOMPARE(launcher.launch(2, name), QStringLiteral("Save operation in progress"));
+
+        s.setOnlineFeaturesEnabled(true);
+        Core::setOnlineConsent(true);
+        SaveController sc(&s, &launcher);
+        QSignalSpy done(&sc, &SaveController::finished);
+        sc.installAllCgSaves(QStringLiteral("xsystem4"), name);
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.at(0).at(0).toString(), QStringLiteral("allCg"));
+        QCOMPARE(done.at(0).at(1).toBool(), false);
+        QCOMPARE(done.at(0).at(2).toString(), QStringLiteral("Close the running game first."));
+        QVERIFY(!sc.allCgBusy());
+
+        launcher.releaseMutationLock(gamePath);
+        QVERIFY(!launcher.isLocked(gamePath));
+        s.setOnlineFeaturesEnabled(false);
+        Core::setOnlineConsent(false);
     }
 
     void webdavConfigAndSecrets()

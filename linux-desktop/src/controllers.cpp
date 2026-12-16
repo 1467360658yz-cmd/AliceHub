@@ -5,6 +5,7 @@
 #include "async.h"
 #include "corebridge.h"
 #include "covers.h"
+#include "enginelauncher.h"
 #include "launchplan.h"
 #include "paths.h"
 #include "runtimecontrol.h"
@@ -100,8 +101,8 @@ static int parseEngineArg(const QString &engine)
     return -1;
 }
 
-SaveController::SaveController(AppSettings *settings, QObject *parent)
-    : QObject(parent), m_settings(settings)
+SaveController::SaveController(AppSettings *settings, EngineLauncher *launcher, QObject *parent)
+    : QObject(parent), m_settings(settings), m_launcher(launcher)
 {
     if (m_settings) {
         m_lastOnlineEnabled = m_settings->onlineFeaturesEnabled();
@@ -140,15 +141,41 @@ void SaveController::clearAllCg()
         emit allCgChanged();
 }
 
+SaveController::~SaveController()
+{
+    releaseGameLock();
+}
+
+void SaveController::releaseGameLock()
+{
+    if (m_launcher && !m_lockedGamePath.isEmpty())
+        m_launcher->releaseMutationLock(m_lockedGamePath);
+    m_lockedGamePath.clear();
+}
+
 bool SaveController::run(int engine, const QString &name, const QString &op)
 {
     const int o = saveOp(op);
     if (o < 0 || m_busy || m_allCgBusy) return false;
-    m_busy = true; m_status = tr("Working…"); emit changed();
     const QString root = Paths::dataRoot();
+    const bool mutatesLiveSaves = (o == Core::SaveImport || o == Core::SaveRestore || o == Core::SaveSync);
+    if (mutatesLiveSaves && m_launcher) {
+        const CoreGame g = Core::describe(root, engine, name);
+        if (!g.path.isEmpty()) {
+            if (!m_launcher->acquireMutationLock(g.path)) {
+                m_status = tr("Close the running game first.");
+                emit changed();
+                emit finished(op, false, m_status);
+                return false;
+            }
+            m_lockedGamePath = g.path;
+        }
+    }
+    m_busy = true; m_status = tr("Working…"); emit changed();
     runAsync(this, [root, engine, name, o] {
         return Core::runSave(root, engine, name, Core::SaveOp(o));
     }, [this, op](const Core::SaveResult &r) {
+        releaseGameLock();
         m_busy = false;
         m_status = r.ok ? tr("Done: %1 copied, %2 converted, %3 conflicts").arg(r.copied).arg(r.converted).arg(r.conflicts)
                         : (r.error.isEmpty() ? tr("Failed") : r.error);
@@ -256,15 +283,32 @@ void SaveController::installAllCgSaves(const QString &engine, const QString &nam
         emit finished(QStringLiteral("allCg"), false, m_status);
         return;
     }
+    const QString root = Paths::dataRoot();
+    const CoreGame g = Core::describe(root, eng, name);
+    if (g.path.isEmpty()) {
+        m_status = tr("Invalid game");
+        emit changed();
+        emit finished(QStringLiteral("allCg"), false, m_status);
+        return;
+    }
+    if (m_launcher) {
+        if (!m_launcher->acquireMutationLock(g.path)) {
+            m_status = tr("Close the running game first.");
+            emit changed();
+            emit finished(QStringLiteral("allCg"), false, m_status);
+            return;
+        }
+        m_lockedGamePath = g.path;
+    }
     m_busy = true;
     m_allCgBusy = true;
     m_status = tr("Downloading All-CG saves…");
     emit changed();
     emit allCgChanged();
-    const QString root = Paths::dataRoot();
     runAsync(this, [root, eng, name] {
         return Core::allCgInstall(root, eng, name);
     }, [this](const Core::AllCgInstallResult &r) {
+        releaseGameLock();
         m_busy = false;
         m_allCgBusy = false;
         m_status = r.ok

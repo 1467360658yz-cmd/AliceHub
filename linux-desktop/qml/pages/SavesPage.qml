@@ -13,6 +13,7 @@ Kirigami.ScrollablePage {
     property var current: games.length > 0 && gameBox.currentIndex >= 0 ? games[gameBox.currentIndex] : null
     property var files: current ? Saves.saveFiles(current.savePath) : []
     property var backups: current ? Saves.backupDirs(current.engine, current.name) : []
+    property bool currentLocked: !!current && (Launcher.running.indexOf(current.path) >= 0 || Launcher.syncing.indexOf(current.path) >= 0 || Launcher.locked.indexOf(current.path) >= 0)
     property bool lastOk: true
     function refresh() {
         files = current ? Saves.saveFiles(current.savePath) : []
@@ -64,7 +65,7 @@ Kirigami.ScrollablePage {
             Kirigami.Action {
                 text: I18n.tr("下载并写入", "Download & Install", "ダウンロードして適用")
                 icon.name: "download"
-                enabled: !!page.current && !Saves.busy && !Saves.allCgBusy
+                enabled: !!page.current && !Saves.busy && !Saves.allCgBusy && !page.currentLocked
                 onTriggered: {
                     allCgDialog.close()
                     if (page.current)
@@ -100,7 +101,7 @@ Kirigami.ScrollablePage {
                         : I18n.tr("在线全CG存档", "Online All-CG Saves", "オンライン全CGセーブ")
                     icon.name: "download"
                     visible: Prefs.onlineFeaturesEnabled && Saves.allCgAvailable
-                    enabled: !!page.current && !Saves.busy && !Saves.allCgBusy
+                    enabled: !!page.current && !Saves.busy && !Saves.allCgBusy && !page.currentLocked
                     onTriggered: allCgDialog.open()
                 },
                 Kirigami.Action { text: I18n.tr("打开管理目录", "Open manager folder", "管理フォルダーを開く"); icon.name: "folder-open"
