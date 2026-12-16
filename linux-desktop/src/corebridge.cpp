@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 
 static QByteArray b(const QString &s) { return s.toUtf8(); }
@@ -105,6 +106,48 @@ QString Core::saveManagerDir(const QString &root, int engine, const QString &nam
     char path[HUB_PATH_SIZE] = {0};
     if (!makeHub(engine, name, &g) || !hub_game_save_manager_path(b(root).constData(), &g, path)) return {};
     return s(path);
+}
+
+QStringList Core::listBackups(const QString &root, int engine, const QString &name)
+{
+    QStringList out;
+    HubGame g{};
+    if (!makeHub(engine, name, &g)) return out;
+    char **names = nullptr;
+    size_t count = 0;
+    if (!hub_save_list_backups(b(root).constData(), &g, &names, &count)) return out;
+    for (size_t i = 0; i < count; ++i) out << s(names[i]);
+    hub_save_free_backups(names, count);
+    return out;
+}
+
+bool Core::deleteBackup(const QString &root, int engine, const QString &name,
+                        const QString &backupName, QString *error)
+{
+    HubGame g{};
+    if (!makeHub(engine, name, &g)) {
+        if (error) *error = QStringLiteral("Invalid game");
+        return false;
+    }
+    errno = 0;
+    if (!hub_save_delete_backup(b(root).constData(), &g, b(backupName).constData())) {
+        if (error) *error = errno ? s(std::strerror(errno)) : QStringLiteral("Could not delete backup");
+        return false;
+    }
+    return true;
+}
+
+Core::SaveResult Core::restoreBackup(const QString &root, int engine, const QString &name,
+                                     const QString &backupName, const std::atomic_bool *cancelled)
+{
+    SaveResult r;
+    HubGame g{};
+    if (!makeHub(engine, name, &g)) { r.error = QStringLiteral("Invalid game"); return r; }
+    HubSaveResult hr{};
+    r.ok = hub_save_restore_backup(b(root).constData(), &g, b(backupName).constData(), flag(cancelled), &hr);
+    r.copied = hr.copied; r.converted = hr.converted; r.conflicts = hr.conflicts;
+    r.error = s(hr.error);
+    return r;
 }
 
 Core::AllCgInfo Core::allCgLookup(const QString &root, int engine, const QString &name)
@@ -542,6 +585,54 @@ Core::WebDavResult Core::webdavSyncGame(const QString &root, const QVariantMap &
     r.pulled = sum.pulled; r.pushed = sum.pushed; r.conflicts = sum.conflicts; r.skipped = sum.skipped;
     r.error = s(sum.error);
     return r;
+}
+
+QList<Core::WebDavConflict> Core::webdavListConflicts(const QString &root, const QVariantMap &m,
+                                                      int engine, const QString &name)
+{
+    QList<WebDavConflict> out;
+    HubGame g{};
+    char save[HUB_PATH_SIZE] = {0}, key[HUB_WEBDAV_KEY_SIZE] = {0};
+    if (!makeHub(engine, name, &g) ||
+        !hub_game_save_path(b(root).constData(), &g, save) ||
+        !hub_webdav_derive_game_key(save, g.name, key))
+        return out;
+    HubWebDavConfig c = toCfg(m, QString());
+    HubWebDavConflictList list{};
+    if (hub_webdav_list_conflicts(b(root).constData(), &c, key, save, &list)) {
+        for (size_t i = 0; i < list.count; ++i) {
+            const HubWebDavConflict &item = list.items[i];
+            out << WebDavConflict{
+                s(item.rel_path), s(item.conflict_copy),
+                s(item.local_hash), s(item.remote_hash),
+                qint64(item.local_size), qint64(item.cloud_size)
+            };
+        }
+        hub_webdav_conflict_list_free(&list);
+    }
+    return out;
+}
+
+bool Core::webdavResolveConflict(const QString &root, const QVariantMap &m, const QString &password,
+                                 int engine, const QString &name, const QString &relPath,
+                                 bool keepCloud, QString *error, const std::atomic_bool *stop)
+{
+    HubGame g{};
+    char save[HUB_PATH_SIZE] = {0}, key[HUB_WEBDAV_KEY_SIZE] = {0};
+    if (!makeHub(engine, name, &g) ||
+        !hub_game_save_path(b(root).constData(), &g, save) ||
+        !hub_webdav_derive_game_key(save, g.name, key)) {
+        if (error) *error = QStringLiteral("Invalid game");
+        return false;
+    }
+    HubWebDavConfig c = toCfg(m, password);
+    char err[160] = {0};
+    const bool ok = hub_webdav_resolve_conflict(
+        b(root).constData(), &c, key, save, &g, b(relPath).constData(),
+        keepCloud ? HUB_WEBDAV_KEEP_CLOUD : HUB_WEBDAV_KEEP_LOCAL, flag(stop), err);
+    std::memset(c.password, 0, sizeof(c.password));
+    if (!ok && error) *error = err[0] ? s(err) : QStringLiteral("Could not resolve conflict");
+    return ok;
 }
 
 // ---- mods ----

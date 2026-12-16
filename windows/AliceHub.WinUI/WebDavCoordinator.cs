@@ -107,6 +107,33 @@ internal sealed partial class WebDavCoordinator : IDisposable
         return await sync.SyncAsync(endpoint, bridge.OpenTarget(game, GameLibrary.ScanGames(dataRoot)), ct: ct);
     }
 
+    public IReadOnlyList<WebDavConflict> ListConflicts(GameEntry game)
+    {
+        if (integration is null)
+            return [];
+        var config = preferences;
+        if (!config.Enabled || string.IsNullOrWhiteSpace(config.Server))
+            return [];
+        var endpoint = new WebDavEndpoint(config.Server, config.User, "", config.RemotePath);
+        return sync.ListConflicts(endpoint, integration.OpenTarget(game, GameLibrary.ScanGames(dataRoot)));
+    }
+
+    public async Task ResolveConflictKeepLocalAsync(GameEntry game, string relativePath, CancellationToken ct = default)
+    {
+        var bridge = RequireIntegration();
+        using var storage = await AcquireStorageAsync(ct);
+        var endpoint = await GetEndpointAsync(preferences);
+        await sync.ResolveConflictKeepLocalAsync(endpoint, bridge.OpenTarget(game, GameLibrary.ScanGames(dataRoot)), relativePath, ct);
+    }
+
+    public async Task ResolveConflictKeepCloudAsync(GameEntry game, string relativePath, CancellationToken ct = default)
+    {
+        var bridge = RequireIntegration();
+        using var storage = await AcquireStorageAsync(ct);
+        var endpoint = await GetEndpointAsync(preferences);
+        await sync.ResolveConflictKeepCloudAsync(endpoint, bridge.OpenTarget(game, GameLibrary.ScanGames(dataRoot)), relativePath, ct);
+    }
+
     public async Task<WebDavBatchResult> SyncAllAsync(
         IReadOnlyCollection<string>? selectedInstanceIds, CancellationToken ct = default)
     {

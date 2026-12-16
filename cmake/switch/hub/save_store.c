@@ -11,7 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum CopyMode { COPY_ALL, COPY_PUBLIC, COPY_PC, COPY_MISSING };
+enum CopyMode { COPY_ALL, COPY_BACKUP, COPY_PUBLIC, COPY_PC, COPY_MISSING };
 enum { SAVE_PATH_SIZE = 1024, SAVE_TREE_DEPTH = 32 };
 typedef struct {
     const atomic_bool *cancelled;
@@ -181,7 +181,8 @@ static bool copy_tree(Store *store, const char *source, const char *dest,
         }
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..") ||
-            (mode != COPY_ALL && *name == '.'))
+            ((mode == COPY_PUBLIC || mode == COPY_PC || mode == COPY_MISSING) && *name == '.') ||
+            (mode == COPY_BACKUP && !strcmp(name, HUB_SAVE_QUICKSAVE_DIR)))
             continue;
         if (strpbrk(name, "\\:")) {
             errno = EINVAL;
@@ -267,15 +268,47 @@ static bool start_stage(const char *dest, char stage[SAVE_PATH_SIZE], char next[
     return false;
 }
 
+static bool is_valid_backup_name(const char *name)
+{
+    if (!name || strlen(name) != sizeof("SaveData-20260101-000000-0000") - 1)
+        return false;
+    if (strncmp(name, "SaveData-", 9) != 0)
+        return false;
+    for (size_t i = 9; i < 29; ++i) {
+        if (i == 17 || i == 24) {
+            if (name[i] != '-')
+                return false;
+        } else if (name[i] < '0' || name[i] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool backup_path(const char *backups, char path[SAVE_PATH_SIZE])
 {
-    char id[48], stamp[24];
+    char id[48], stamp[24], prefix[36];
     time_t now = time(NULL);
     struct tm tm;
     if (!gmtime_r(&now, &tm) || !strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm))
         strcpy(stamp, "00000000-000000");
-    for (unsigned i = 0; i < 10000; ++i) {
-        snprintf(id, sizeof(id), "SaveData-%s-%04u", stamp, i);
+    snprintf(prefix, sizeof(prefix), "SaveData-%s-", stamp);
+    size_t prefix_len = strlen(prefix);
+    unsigned start = 0;
+    DIR *dir = opendir(backups);
+    if (dir) {
+        for (struct dirent *entry; (entry = readdir(dir)); ) {
+            const char *name = entry->d_name;
+            if (!is_valid_backup_name(name) || strncmp(name, prefix, prefix_len) != 0)
+                continue;
+            unsigned seq = (unsigned)strtoul(name + prefix_len, NULL, 10);
+            if (seq + 1 > start)
+                start = seq + 1;
+        }
+        closedir(dir);
+    }
+    for (unsigned i = start; i < 10000; ++i) {
+        snprintf(id, sizeof(id), "%s%04u", prefix, i);
         mode_t kind;
         if (!path_join(path, backups, id) || !inspect(path, &kind))
             return false;
@@ -286,21 +319,45 @@ static bool backup_path(const char *backups, char path[SAVE_PATH_SIZE])
     return false;
 }
 
-static bool latest_backup(const char *backups, char path[SAVE_PATH_SIZE])
+static int compare_backup_desc(const void *a, const void *b)
 {
-    mode_t kind;
-    if (!check_parents(backups, false) || !inspect(backups, &kind))
+    const char *const *left = a;
+    const char *const *right = b;
+    return strcmp(*right, *left);
+}
+
+void hub_save_free_backups(char **names, size_t count)
+{
+    if (!names)
+        return;
+    for (size_t i = 0; i < count; ++i)
+        free(names[i]);
+    free(names);
+}
+
+static bool collect_backups(const char *backups, char ***out_names, size_t *out_count)
+{
+    *out_names = NULL;
+    *out_count = 0;
+    mode_t kind = 0;
+    if (!check_parents(backups, false)) {
+        if (errno == ENOENT)
+            return true;
         return false;
+    }
+    if (!inspect(backups, &kind))
+        return false;
+    if (!kind)
+        return true;
     if (kind != S_IFDIR) {
-        errno = kind ? ENOTDIR : ENOENT;
+        errno = ENOTDIR;
         return false;
     }
     DIR *dir = opendir(backups);
     if (!dir)
-        return false;
+        return errno == ENOENT;
     char **candidates = NULL;
     size_t count = 0, cap = 0;
-    char latest[sizeof("SaveData-20260101-000000-0000")] = "";
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -310,8 +367,7 @@ static bool latest_backup(const char *backups, char path[SAVE_PATH_SIZE])
             break;
         }
         const char *name = entry->d_name;
-        if (strlen(name) != sizeof(latest) - 1 || strncmp(name, "SaveData-", 9) ||
-            strspn(name + 9, "0123456789-") != sizeof(latest) - 10)
+        if (!is_valid_backup_name(name))
             continue;
         if (count == cap) {
             size_t next = cap ? cap * 2 : 16;
@@ -334,39 +390,89 @@ static bool latest_backup(const char *backups, char path[SAVE_PATH_SIZE])
     }
     int failure = errno;
     closedir(dir);
-    if (ok) {
-        for (size_t i = 0; i < count; ++i) {
-            if (strcmp(candidates[i], latest) <= 0)
-                continue;
-            if (!(ok = path_join(path, backups, candidates[i]))) {
-                failure = errno;
-                break;
-            }
-            if (!hub_save_recover(path))
-                continue;
-            if (!(ok = inspect(path, &kind))) {
-                failure = errno;
-                break;
-            }
-            if (kind == S_IFDIR)
-                strcpy(latest, candidates[i]);
+    if (!ok) {
+        hub_save_free_backups(candidates, count);
+        errno = failure;
+        return false;
+    }
+    if (count > 1)
+        qsort(candidates, count, sizeof(*candidates), compare_backup_desc);
+
+    char path[SAVE_PATH_SIZE];
+    size_t kept = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!(ok = path_join(path, backups, candidates[i]))) {
+            failure = errno;
+            for (size_t j = i; j < count; ++j)
+                free(candidates[j]);
+            break;
+        }
+        if (!hub_save_recover(path)) {
+            free(candidates[i]);
+            continue;
+        }
+        if (!(ok = inspect(path, &kind))) {
+            failure = errno;
+            for (size_t j = i; j < count; ++j)
+                free(candidates[j]);
+            break;
+        }
+        if (kind == S_IFDIR) {
+            candidates[kept++] = candidates[i];
+        } else {
+            free(candidates[i]);
         }
     }
-    for (size_t i = 0; i < count; ++i)
-        free(candidates[i]);
-    free(candidates);
-    errno = failure;
-    if (!ok)
+    if (!ok) {
+        hub_save_free_backups(candidates, kept);
+        errno = failure;
         return false;
-    if (!*latest) {
+    }
+    if (kept == 0) {
+        free(candidates);
+        return true;
+    }
+    *out_names = candidates;
+    *out_count = kept;
+    return true;
+}
+
+static bool prune_backups(const char *backups, size_t max_keep)
+{
+    char **names = NULL;
+    size_t count = 0;
+    if (!collect_backups(backups, &names, &count))
+        return false;
+    bool ok = true;
+    char path[SAVE_PATH_SIZE];
+    for (size_t i = max_keep; i < count; ++i) {
+        if (!path_join(path, backups, names[i]) || !hub_remove_tree(path))
+            ok = false;
+    }
+    hub_save_free_backups(names, count);
+    return ok;
+}
+
+static bool latest_backup(const char *backups, char path[SAVE_PATH_SIZE])
+{
+    char **names = NULL;
+    size_t count = 0;
+    if (!collect_backups(backups, &names, &count))
+        return false;
+    if (count == 0) {
         errno = ENOENT;
         return false;
     }
-    return path_join(path, backups, latest);
+    bool ok = path_join(path, backups, names[0]);
+    int saved = errno;
+    hub_save_free_backups(names, count);
+    errno = saved;
+    return ok;
 }
 
 static bool transfer(Store *store, const char *src, const char *dest, const char *backups,
-                     enum CopyMode mode, bool merge, bool replace_empty, unsigned *copied)
+                     enum CopyMode mode, bool merge, bool replace_empty, bool preserve_quicksave,
+                     unsigned *copied)
 {
     char stage[SAVE_PATH_SIZE] = "", next[SAVE_PATH_SIZE];
     bool pending = false;
@@ -385,19 +491,36 @@ static bool transfer(Store *store, const char *src, const char *dest, const char
     if (ok)
         ok = start_stage(dest, stage, next);
     unsigned old_count = 0;
-    if (ok && merge && kind)
+    if (ok && merge && kind) {
         ok = copy_tree(store, dest, next, COPY_ALL, 0, &old_count);
+    } else if (ok && preserve_quicksave && kind) {
+        char qs_src[SAVE_PATH_SIZE], qs_dst[SAVE_PATH_SIZE];
+        mode_t qs_kind = 0;
+        if (!(ok = path_join(qs_src, dest, HUB_SAVE_QUICKSAVE_DIR) &&
+                   path_join(qs_dst, next, HUB_SAVE_QUICKSAVE_DIR) &&
+                   inspect(qs_src, &qs_kind))) {
+            /* inspect/path_join failed */
+        } else if (qs_kind == S_IFDIR) {
+            unsigned qs_copied = 0;
+            ok = ensure_dir(qs_dst) && copy_tree(store, qs_src, qs_dst, COPY_ALL, 0, &qs_copied);
+        }
+    }
     if (ok)
         ok = copy_tree(store, src, next, mode, 0, copied);
     if (ok && (*copied || replace_empty)) {
+        bool created_backup = false;
         if (backups && kind) {
             char backup[SAVE_PATH_SIZE];
             unsigned count = 0;
             ok = backup_path(backups, backup) &&
-                 transfer(store, dest, backup, NULL, COPY_ALL, false, false, &count);
+                 transfer(store, dest, backup, NULL, COPY_BACKUP, false, false, false, &count);
+            if (ok && count > 0)
+                created_backup = true;
         }
         if (ok)
             ok = should_continue(store) && hub_save_publish(stage, dest, kind != 0, &pending);
+        if (ok && created_backup)
+            (void)prune_backups(backups, HUB_SAVE_MAX_BACKUPS);
     }
     int failure = errno;
     if (pending)
@@ -481,7 +604,7 @@ static bool run(Store *store, const char *root, const HubGame *game, HubSaveOp o
             }
         }
         return transfer(store, src_dir, local, backups,
-                        COPY_PUBLIC, true, false, copied);
+                        COPY_PUBLIC, true, false, false, copied);
     }
     case HUB_SAVE_EXPORT:
     case HUB_SAVE_EXPORT_PC: {
@@ -496,32 +619,36 @@ static bool run(Store *store, const char *root, const HubGame *game, HubSaveOp o
         }
         return path_join(target, game_dir, export_dir) &&
                transfer(store, local, target, NULL,
-                        op == HUB_SAVE_EXPORT_PC ? COPY_PC : COPY_PUBLIC, false, false, copied);
+                        op == HUB_SAVE_EXPORT_PC ? COPY_PC : COPY_PUBLIC, false, false, false, copied);
     }
-    case HUB_SAVE_BACKUP:
-        return backup_path(backups, target) &&
-               transfer(store, local, target, NULL, COPY_ALL, false, false, copied);
+    case HUB_SAVE_BACKUP: {
+        bool ok = backup_path(backups, target) &&
+                  transfer(store, local, target, NULL, COPY_BACKUP, false, false, false, copied);
+        if (ok && *copied > 0)
+            (void)prune_backups(backups, HUB_SAVE_MAX_BACKUPS);
+        return ok;
+    }
     case HUB_SAVE_RESTORE:
         return latest_backup(backups, target) &&
-               transfer(store, target, local, backups, COPY_ALL, false, true, copied);
+               transfer(store, target, local, backups, COPY_BACKUP, false, true, true, copied);
     case HUB_SAVE_SYNC: {
         if (!check_parents(sync, true) || !hub_save_recover(sync) || !ensure_dir(sync) ||
             !hub_save_recover(local) || !inspect(local, &kind) ||
-            !transfer(store, sync, local, backups, COPY_MISSING, true, false, copied))
+            !transfer(store, sync, local, backups, COPY_MISSING, true, false, false, copied))
             return false;
         if (!kind && !*copied)
             return true;
         unsigned conflicts = store->result->conflicts;
         unsigned sent = 0;
-        bool ok = transfer(store, local, sync, NULL, COPY_MISSING, true, false, &sent);
+        bool ok = transfer(store, local, sync, NULL, COPY_MISSING, true, false, false, &sent);
         store->result->conflicts = conflicts;
         *copied += sent;
         return ok;
     }
     case HUB_SAVE_PULL:
-        return transfer(store, sync, local, backups, COPY_PUBLIC, true, false, copied);
+        return transfer(store, sync, local, backups, COPY_PUBLIC, true, false, false, copied);
     case HUB_SAVE_PUSH:
-        return transfer(store, local, sync, NULL, COPY_PUBLIC, true, false, copied);
+        return transfer(store, local, sync, NULL, COPY_PUBLIC, true, false, false, copied);
     case HUB_SAVE_OP_COUNT:
         break;
     }
@@ -579,7 +706,109 @@ bool hub_save_import_from_dir(const char *root, const HubGame *game, const char 
             ok = false;
         } else {
             ok = transfer(store, source_dir, local, backups,
-                          COPY_PUBLIC, true, false, &store->result->copied);
+                          COPY_PUBLIC, true, false, false, &store->result->copied);
+        }
+    }
+    int failure = errno;
+    free(store);
+    if (!ok && !*result->error)
+        snprintf(result->error, sizeof(result->error), "%s",
+                 failure == ECANCELED ? "Cancelled." : strerror(failure ? failure : EIO));
+    return ok;
+}
+
+bool hub_save_list_backups(const char *root, const HubGame *game,
+                           char ***out_names, size_t *out_count)
+{
+    if (!out_names || !out_count) {
+        errno = EINVAL;
+        return false;
+    }
+    *out_names = NULL;
+    *out_count = 0;
+    if (!root || !*root || !game) {
+        errno = EINVAL;
+        return false;
+    }
+    HubGame validated;
+    if (!hub_game_init(&validated, game->engine, game->name)) {
+        errno = EINVAL;
+        return false;
+    }
+    char game_dir[HUB_PATH_SIZE], backups[SAVE_PATH_SIZE];
+    if (!hub_game_save_manager_path(root, &validated, game_dir) ||
+        !path_join(backups, game_dir, "Backups"))
+        return false;
+    return collect_backups(backups, out_names, out_count);
+}
+
+bool hub_save_delete_backup(const char *root, const HubGame *game,
+                            const char *backup_name)
+{
+    if (!root || !*root || !game || !is_valid_backup_name(backup_name)) {
+        errno = EINVAL;
+        return false;
+    }
+    HubGame validated;
+    if (!hub_game_init(&validated, game->engine, game->name)) {
+        errno = EINVAL;
+        return false;
+    }
+    char game_dir[HUB_PATH_SIZE], backups[SAVE_PATH_SIZE], target[SAVE_PATH_SIZE];
+    if (!hub_game_save_manager_path(root, &validated, game_dir) ||
+        !path_join(backups, game_dir, "Backups") ||
+        !path_join(target, backups, backup_name))
+        return false;
+    mode_t kind = 0;
+    if (!check_parents(target, false) || !hub_save_recover(target) || !inspect(target, &kind))
+        return false;
+    if (kind != S_IFDIR) {
+        errno = kind ? ENOTDIR : ENOENT;
+        return false;
+    }
+    return hub_remove_tree(target);
+}
+
+bool hub_save_restore_backup(const char *root, const HubGame *game,
+                             const char *backup_name,
+                             const atomic_bool *cancelled, HubSaveResult *result)
+{
+    if (!result) {
+        errno = EINVAL;
+        return false;
+    }
+    *result = (HubSaveResult){0};
+    if (!root || !*root || !game || !is_valid_backup_name(backup_name)) {
+        snprintf(result->error, sizeof(result->error), "Invalid backup name.");
+        errno = EINVAL;
+        return false;
+    }
+    Store *store = calloc(1, sizeof(*store));
+    if (!store) {
+        snprintf(result->error, sizeof(result->error), "Not enough memory for save transfer.");
+        errno = ENOMEM;
+        return false;
+    }
+    store->cancelled = cancelled;
+    store->result = result;
+    bool ok = should_continue(store);
+    if (ok) {
+        char local[HUB_PATH_SIZE], game_dir[HUB_PATH_SIZE],
+             backups[SAVE_PATH_SIZE], target[SAVE_PATH_SIZE];
+        HubGame validated;
+        if (!hub_game_init(&validated, game->engine, game->name)) {
+            errno = EINVAL;
+            ok = false;
+        } else if (!hub_game_save_path(root, &validated, local)) {
+            errno = ENAMETOOLONG;
+            ok = false;
+        } else if (!hub_game_save_manager_path(root, &validated, game_dir) ||
+                   !path_join(backups, game_dir, "Backups") ||
+                   !path_join(target, backups, backup_name)) {
+            ok = false;
+        } else {
+            ok = transfer(store, target, local, backups,
+                          COPY_BACKUP, false, true, true, &store->result->copied);
         }
     }
     int failure = errno;

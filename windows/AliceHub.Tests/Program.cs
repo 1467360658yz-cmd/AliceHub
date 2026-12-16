@@ -35,7 +35,8 @@ void Check(bool condition, string message)
 }
 
 bool portableChecks = args is ["--portable-checks"];
-string baseTestRoot = !portableChecks && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
+bool saveChecksOnly = args is ["--save-checks"];
+string baseTestRoot = !portableChecks && !saveChecksOnly && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
     ? Path.GetFullPath(args[0])
     : Path.Combine(Path.GetTempPath(), $"alicehub-winui-test-{Guid.NewGuid():N}");
 string root = Path.Combine(baseTestRoot, $"run-{Guid.NewGuid():N}");
@@ -51,6 +52,16 @@ Directory.CreateDirectory(root);
 
 try
 {
+    if (saveChecksOnly)
+    {
+        await WebDavSyncChecks.RunAsync(root, Check);
+        await OfflineSaveEditorCases.RunAsync(root, Check);
+        await AllCgSaveCatalogTests.RunAsync(root, Check);
+        await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
+        Console.WriteLine($"Save workflow checks: {checks - failures}/{checks} passed.");
+        return failures == 0 ? 0 : 1;
+    }
+
     await System4GraphicsChecks.RunAsync(root, packagedAppDir, Check);
     InputProfileChecks.Run(root, Check);
     GameFontLaunchChecks.Run(root, Check);

@@ -6387,9 +6387,11 @@ int main(int argc, char **argv)
     snprintf(path, sizeof(path), "%s/AFCGMode.asd", save_dir); assert_file_eq(path, "ALLCG-NEW-DATA");
     snprintf(path, sizeof(path), "%s/システム共通データ.asd", save_dir); assert_file_eq(path, "JP-UTF8-SAVE-DATA");
 
-    /* Verify temp dir cleaned up completely */
+    /* Verify temp dir cleaned up and disk cache persisted */
     snprintf(path, sizeof(path), "%s/.online-v1", g_root);
-    assert(count_entries(path, NULL) == 0);
+    char cache_name[256] = "";
+    assert(count_entries(path, cache_name) == 1);
+    assert(!strcmp(cache_name, "allcgsaves_manifest.json"));
 
     /* Revoking consent immediately blocks lookup & install even after cache was populated */
     alicehub_desktop_set_online_consent(false);
@@ -6605,33 +6607,37 @@ int main(int argc, char **argv)
     hub_language_apply(HUB_LANG_EN, 0);
     hub_register_save_manager(NULL);
     const HubScreen *mgr = find_screen("saves.manager");
+    const HubScreen *bks = find_screen("saves.backups");
     const HubScreen *cfm = find_screen("saves.confirm");
-    assert(mgr && cfm);
+    assert(mgr && bks && cfm);
 
     HubGame dohna;
     assert(hub_game_init(&dohna, HUB_XSYSTEM4, "DohnaDohna"));
+
+    const size_t base_rows = HUB_SAVE_OP_COUNT + 1; /* + Manage backups */
 
     /* Consent OFF: no All-CG row, zero network calls */
     atomic_store(&g_online_consent, false);
     size_t focus = 0;
     mgr->draw(NULL, &focus, &dohna);
-    assert(g_list_count == HUB_SAVE_OP_COUNT);
+    assert(g_list_count == base_rows);
+    assert(!strcmp(g_titles[HUB_SAVE_OP_COUNT], "Manage backups"));
     assert(atomic_load(&g_fetch_calls) == 0);
 
     /* Consent ON: background lookup discovers pack and adds row */
     atomic_store(&g_online_consent, true);
-    for (int i = 0; i < 100 && g_list_count == HUB_SAVE_OP_COUNT; ++i) {
+    for (int i = 0; i < 100 && g_list_count == base_rows; ++i) {
         mgr->draw(NULL, &focus, &dohna);
-        if (g_list_count == HUB_SAVE_OP_COUNT)
+        if (g_list_count == base_rows)
             usleep(10000);
     }
-    assert(g_list_count == HUB_SAVE_OP_COUNT + 1);
-    assert(!strcmp(g_titles[HUB_SAVE_OP_COUNT], "Online All-CG Saves"));
-    assert(strstr(g_subs[HUB_SAVE_OP_COUNT], "2 files") != NULL);
-    assert(strstr(g_subs[HUB_SAVE_OP_COUNT], "2DFan") != NULL);
+    assert(g_list_count == base_rows + 1);
+    assert(!strcmp(g_titles[base_rows], "Online All-CG Saves"));
+    assert(strstr(g_subs[base_rows], "2 files") != NULL);
+    assert(strstr(g_subs[base_rows], "2DFan") != NULL);
 
     /* Selecting All-CG row pushes saves.confirm with details */
-    focus = HUB_SAVE_OP_COUNT;
+    focus = base_rows;
     g_pushed[0] = '\0';
     assert(mgr->input(NULL, &focus, &dohna, HUB_CONFIRM));
     assert(!strcmp(g_pushed, "saves.confirm"));
@@ -6659,6 +6665,46 @@ int main(int argc, char **argv)
     char *cg = slurp(p, NULL);
     assert(cg && !strcmp(cg, "ALLCG-UI-NEW"));
     free(cg);
+
+    /* Manage backups sub-screen lists auto-created backup, restores it, and deletes a backup */
+    focus = HUB_SAVE_OP_COUNT;
+    g_pushed[0] = '\0';
+    assert(mgr->input(NULL, &focus, &dohna, HUB_CONFIRM));
+    assert(!strcmp(g_pushed, "saves.backups"));
+    size_t bfocus = 0;
+    bks->draw(NULL, &bfocus, &dohna);
+    assert(g_list_count == 1);
+    assert(strncmp(g_titles[0], "SaveData-", 9) == 0);
+
+    /* Restore specific backup via saves.backups -> saves.confirm */
+    g_pushed[0] = '\0';
+    assert(bks->input(NULL, &bfocus, &dohna, HUB_CONFIRM));
+    assert(!strcmp(g_pushed, "saves.confirm"));
+    cfm->draw(NULL, &bfocus, &dohna);
+    assert(strstr(g_empty_detail, "Quick Saves") != NULL);
+    g_dialog_detail[0] = '\0';
+    int pops_before = g_pops;
+    assert(cfm->input(NULL, &bfocus, &dohna, HUB_CONFIRM));
+    assert(g_pops == pops_before + 2);
+    for (int i = 0; i < 200 && !g_dialog_detail[0]; ++i) {
+        mgr->draw(NULL, &focus, &dohna);
+        if (!g_dialog_detail[0])
+            usleep(10000);
+    }
+    assert(strstr(g_dialog_detail, "Restored 1 files") != NULL);
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/AFCGMode.asd", g_root);
+    assert(access(p, F_OK) != 0);
+
+    /* Now there are 2 backups; delete the newest via HUB_ACTION -> saves.confirm */
+    bfocus = 0;
+    bks->draw(NULL, &bfocus, &dohna);
+    assert(g_list_count == 2);
+    g_pushed[0] = '\0';
+    assert(bks->input(NULL, &bfocus, &dohna, HUB_ACTION));
+    assert(!strcmp(g_pushed, "saves.confirm"));
+    assert(cfm->input(NULL, &bfocus, &dohna, HUB_CONFIRM));
+    bks->draw(NULL, &bfocus, &dohna);
+    assert(g_list_count == 1);
     return 0;
 }
 """,
@@ -6666,3 +6712,827 @@ int main(int argc, char **argv)
                 check=True,
             )
             subprocess.run([str(exe), tmp], cwd=tmp, check=True)
+
+    def test_allcg_disk_cache_fallback_and_rance10_savedata_mirror(self):
+        import hashlib
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inc = root / "online_catalog.inc"
+            subprocess.run(
+                ["python3", str(HUB / "generate_online_catalog.py"), str(REPO), str(inc)],
+                check=True,
+            )
+            r10_zip = root / "rance10.zip"
+            with zipfile.ZipFile(r10_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("GlobalSave.asd", b"R10-ALLCG-GLOBAL")
+                zf.writestr("Collection.asd", b"R10-ALLCG-COLLECTION")
+            r10_bytes = r10_zip.read_bytes()
+
+            dohna_zip = root / "dohnadohna.zip"
+            with zipfile.ZipFile(dohna_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Collection.asd", b"DOHNA-ALLCG-COLLECTION")
+            dohna_bytes = dohna_zip.read_bytes()
+
+            manifest = {
+                "version": 1,
+                "count": 2,
+                "packs": [
+                    {
+                        "gameId": "rance10",
+                        "engine": "system4",
+                        "key": "rance10.zip",
+                        "size": len(r10_bytes),
+                        "sha256": hashlib.sha256(r10_bytes).hexdigest(),
+                        "fileCount": 2,
+                        "source": "2DFan",
+                    },
+                    {
+                        "gameId": "dohnadohna",
+                        "engine": "system4",
+                        "key": "dohnadohna.zip",
+                        "size": len(dohna_bytes),
+                        "sha256": hashlib.sha256(dohna_bytes).hexdigest(),
+                        "fileCount": 1,
+                        "source": "2DFan",
+                    },
+                ],
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            pkg = subprocess.run(
+                ["pkg-config", "--cflags", "--libs", "libarchive"],
+                check=True, capture_output=True, text=True,
+            )
+            exe = root / "test_allcg_cache_r10"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(root), "-I", str(HUB),
+                    "-I", str(REPO / "linux-desktop/core"),
+                    "-I", str(ENGINE / "include"), "-I", str(SYS4 / "include"),
+                    str(HUB / "allcg_saves.c"),
+                    str(HUB / "save_store.c"),
+                    str(HUB / "model.c"),
+                    str(HUB / "fs_util.c"),
+                    str(HUB / "mods_catalog.c"),
+                    str(HUB / "install_transaction.c"),
+                    str(HUB / "online_manifest.c"),
+                    str(ENGINE / "src/cJSON.c"),
+                    str(REPO / "linux-desktop/core/desktop_shim.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                    *shlex.split(pkg.stdout), "-lpthread",
+                ],
+                input=r"""
+#include "allcg_saves.h"
+#include "desktop_core.h"
+#include "savedata.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static char g_root[1024], g_tmp[512];
+static bool g_network_down;
+static int g_fetch_calls;
+
+const char *hub_root(void) { return g_root; }
+bool x4ss_is_container_file(const char *p) { (void)p; return false; }
+bool savedata_export_pc_file_with_ain(const char *a, const char *b, const char *c) { (void)a;(void)b;(void)c; return false; }
+
+static char *read_all(const char *path, size_t *out_len)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END); long sz = ftell(fp); fseek(fp, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz + 1);
+    size_t n = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    if (out_len) *out_len = n;
+    return buf;
+}
+
+static void write_str(const char *path, const char *s)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fwrite(s, 1, strlen(s), fp) == strlen(s) && !fclose(fp));
+}
+
+static void expect_str(const char *path, const char *expected)
+{
+    size_t len = 0;
+    char *got = read_all(path, &len);
+    assert(got && len == strlen(expected) && !memcmp(got, expected, len));
+    free(got);
+}
+
+bool online_fetch_json(const char *id, const char *key, size_t limit, char **json, OnlineTransfer *t)
+{
+    (void)id; (void)key; (void)limit;
+    ++g_fetch_calls;
+    if (g_network_down) {
+        if (t) snprintf(t->error, sizeof(t->error), "Network offline");
+        return false;
+    }
+    char p[1024];
+    snprintf(p, sizeof(p), "%s/manifest.json", g_tmp);
+    *json = read_all(p, NULL);
+    return *json != NULL;
+}
+
+bool online_fetch_verified_to(const char *id, const OnlineEntry *entry, const char *path, OnlineTransfer *t)
+{
+    (void)id; (void)t;
+    char src[1024];
+    snprintf(src, sizeof(src), "%s/%s", g_tmp, entry->key);
+    size_t len = 0;
+    char *data = read_all(src, &len);
+    assert(data && len == entry->size);
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fwrite(data, 1, len, fp) == len && !fclose(fp));
+    free(data);
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    snprintf(g_tmp, sizeof(g_tmp), "%s", argv[1]);
+    snprintf(g_root, sizeof(g_root), "%s/sd", g_tmp);
+    assert(!mkdir(g_root, 0700));
+    char p[2048];
+    snprintf(p, sizeof(p), "%s/xsystem4", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/games", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves", g_root); assert(!mkdir(p, 0700));
+
+    HubGame r10, r10_legacy, r10_sym, dohna;
+    assert(hub_game_init(&r10, HUB_XSYSTEM4, "Rance10"));
+    assert(hub_game_init(&r10_legacy, HUB_XSYSTEM4, "Rance10-1"));
+    assert(hub_game_init(&r10_sym, HUB_XSYSTEM4, "Rance10-2"));
+    assert(hub_game_init(&dohna, HUB_XSYSTEM4, "DohnaDohna"));
+
+    /* 1. Disk cache write on live fetch, fallback on offline failure, consent gate */
+    alicehub_desktop_set_online_consent(true);
+    HubAllCgPack pack = {0};
+    OnlineTransfer t = {0};
+    assert(hub_allcg_find_pack_for_game(&r10, g_root, &pack, &t));
+    assert(!strcmp(pack.game_id, "rance10") && g_fetch_calls == 1);
+
+    char cache_path[2048];
+    snprintf(cache_path, sizeof(cache_path), "%s/.online-v1/allcgsaves_manifest.json", g_root);
+    assert(access(cache_path, F_OK) == 0);
+
+    /* Clear memory cache + simulate network outage -> falls back to disk cache */
+    hub_allcg_clear_cache();
+    g_network_down = true;
+    memset(&pack, 0, sizeof(pack));
+    assert(hub_allcg_find_pack_for_game(&r10, g_root, &pack, &t));
+    assert(!strcmp(pack.game_id, "rance10") && g_fetch_calls == 2);
+    assert(t.error[0] == '\0');
+
+    /* Consent disabled must still block even when valid disk cache exists */
+    alicehub_desktop_set_online_consent(false);
+    assert(!hub_allcg_find_pack_for_game(&r10, g_root, &pack, &t));
+
+    /* Corrupt disk cache fails cleanly while offline, then recovers once online */
+    alicehub_desktop_set_online_consent(true);
+    write_str(cache_path, "{corrupt json");
+    hub_allcg_clear_cache();
+    assert(!hub_allcg_find_pack_for_game(&r10, g_root, &pack, &t));
+    g_network_down = false;
+    assert(hub_allcg_find_pack_for_game(&r10, g_root, &pack, &t));
+    assert(!strcmp(pack.game_id, "rance10"));
+
+    /* 2. Rance 10 without SaveData/: installs flat and does NOT create SaveData/ */
+    int installed = 0;
+    char err[160] = "";
+    assert(hub_allcg_install_pack(g_root, &r10, &pack, &t, &installed, err, sizeof(err)));
+    assert(installed == 2);
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10/GlobalSave.asd", g_root);
+    expect_str(p, "R10-ALLCG-GLOBAL");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10/SaveData", g_root);
+    assert(access(p, F_OK) != 0);
+
+    /* 3. Rance 10 with existing real SaveData/: mirrors into SaveData/ & keeps local saves */
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/SaveData", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/SaveData/GlobalSave.asd", g_root); write_str(p, "STALE-GLOBAL");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/SaveData/Collection.asd", g_root); write_str(p, "STALE-COLL");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/SaveData/LocalSave1.asd", g_root); write_str(p, "KEEP-LOCAL");
+
+    assert(hub_allcg_install_pack(g_root, &r10_legacy, &pack, &t, &installed, err, sizeof(err)));
+    assert(installed == 2);
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/GlobalSave.asd", g_root); expect_str(p, "R10-ALLCG-GLOBAL");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/SaveData/GlobalSave.asd", g_root); expect_str(p, "R10-ALLCG-GLOBAL");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/SaveData/Collection.asd", g_root); expect_str(p, "R10-ALLCG-COLLECTION");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-1/SaveData/LocalSave1.asd", g_root); expect_str(p, "KEEP-LOCAL");
+
+    /* 4. Rance 10 with symlinked SaveData/: MUST NOT follow symlink */
+    char outside[1024];
+    snprintf(outside, sizeof(outside), "%s/outside_r10", g_tmp); assert(!mkdir(outside, 0700));
+    snprintf(p, sizeof(p), "%s/GlobalSave.asd", outside); write_str(p, "OUTSIDE-VICTIM");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-2", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/Rance10-2/SaveData", g_root);
+    assert(symlink(outside, p) == 0);
+    /* Save dir symlink makes merge fail-closed or skips mirror; either way OUTSIDE-VICTIM is untouched! */
+    (void)hub_allcg_install_pack(g_root, &r10_sym, &pack, &t, &installed, err, sizeof(err));
+    snprintf(p, sizeof(p), "%s/GlobalSave.asd", outside); expect_str(p, "OUTSIDE-VICTIM");
+
+    /* 5. Non-Rance10 game with SaveData/: MUST NOT mirror into SaveData/ */
+    HubAllCgPack dpack = {0};
+    assert(hub_allcg_find_pack_for_game(&dohna, g_root, &dpack, &t));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/SaveData", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/SaveData/Collection.asd", g_root); write_str(p, "DO-NOT-MIRROR");
+    assert(hub_allcg_install_pack(g_root, &dohna, &dpack, &t, &installed, err, sizeof(err)));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/Collection.asd", g_root); expect_str(p, "DOHNA-ALLCG-COLLECTION");
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/SaveData/Collection.asd", g_root); expect_str(p, "DO-NOT-MIRROR");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe), tmp], cwd=tmp, check=True)
+
+
+class SwitchBackupAndWebDavConflictTest(unittest.TestCase):
+    def test_backup_quicksave_exclusion_pruning_and_management(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / "test_backup_mgmt"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(HUB), "-I", str(ENGINE / "include"), "-I", str(SYS4 / "include"),
+                    str(HUB / "save_store.c"),
+                    str(HUB / "model.c"),
+                    str(HUB / "fs_util.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                ],
+                input=r"""
+#include "save_store.h"
+#include "savedata.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+bool x4ss_is_container_file(const char *p) { (void)p; return false; }
+bool savedata_export_pc_file_with_ain(const char *a, const char *b, const char *c) { (void)a;(void)b;(void)c; return false; }
+
+static void put(const char *path, const char *content)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fwrite(content, 1, strlen(content), fp) == strlen(content) && !fclose(fp));
+}
+
+static void expect(const char *path, const char *expected)
+{
+    FILE *fp = fopen(path, "rb");
+    assert(fp);
+    char buf[128];
+    size_t n = fread(buf, 1, sizeof(buf), fp);
+    fclose(fp);
+    assert(n == strlen(expected) && !memcmp(buf, expected, n));
+}
+
+int main(void)
+{
+    HubGame game;
+    assert(hub_game_init(&game, HUB_XSYSTEM4, "QuickSaveTest"));
+    char live[HUB_PATH_SIZE], mgr[HUB_PATH_SIZE], p[1024];
+    assert(hub_game_save_path(".", &game, live));
+    assert(hub_game_save_manager_path(".", &game, mgr));
+
+    assert(!mkdir("xsystem4", 0700));
+    assert(!mkdir("xsystem4/saves", 0700));
+    assert(!mkdir(live, 0700));
+    snprintf(p, sizeof(p), "%s/%s", live, HUB_SAVE_QUICKSAVE_DIR);
+    assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/%s/slot1.sav", live, HUB_SAVE_QUICKSAVE_DIR);
+    put(p, "HUGE-QUICKSAVE-V1");
+    snprintf(p, sizeof(p), "%s/.internal", live);
+    put(p, "hidden-ok");
+
+    /* Initially 0 backups */
+    char **names = NULL;
+    size_t count = 99;
+    assert(hub_save_list_backups(".", &game, &names, &count));
+    assert(count == 0 && names == NULL);
+
+    /* Create 7 backups -> auto-prune keeps newest 5, none containing .alicehub_quicksave */
+    atomic_bool cancelled = false;
+    HubSaveResult res;
+    for (int i = 0; i < 7; ++i) {
+        char val[16];
+        snprintf(val, sizeof(val), "save-v%d", i);
+        snprintf(p, sizeof(p), "%s/main.asd", live);
+        put(p, val);
+        assert(hub_save_run(".", &game, HUB_SAVE_BACKUP, &cancelled, &res));
+        assert(res.copied == 2); /* main.asd + .internal; .alicehub_quicksave excluded! */
+    }
+
+    assert(hub_save_list_backups(".", &game, &names, &count));
+    assert(count == HUB_SAVE_MAX_BACKUPS && HUB_SAVE_MAX_BACKUPS == 5);
+    for (size_t i = 0; i < count; ++i) {
+        if (i > 0)
+            assert(strcmp(names[i - 1], names[i]) > 0); /* strictly descending newest-first */
+        snprintf(p, sizeof(p), "%s/Backups/%s/%s", mgr, names[i], HUB_SAVE_QUICKSAVE_DIR);
+        assert(access(p, F_OK) != 0);
+        char expected[16];
+        snprintf(expected, sizeof(expected), "save-v%zu", 6 - i);
+        snprintf(p, sizeof(p), "%s/Backups/%s/main.asd", mgr, names[i]);
+        expect(p, expected);
+    }
+
+    /* Simulate legacy backup that contained a stale .alicehub_quicksave, update live quicksave */
+    char target_bak[HUB_SAVE_BACKUP_NAME_SIZE];
+    snprintf(target_bak, sizeof(target_bak), "%s", names[3]); /* save-v3 */
+    snprintf(p, sizeof(p), "%s/Backups/%s/%s", mgr, target_bak, HUB_SAVE_QUICKSAVE_DIR);
+    assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/Backups/%s/%s/stale.sav", mgr, target_bak, HUB_SAVE_QUICKSAVE_DIR);
+    put(p, "STALE-QS");
+    snprintf(p, sizeof(p), "%s/main.asd", live);
+    put(p, "live-before-restore");
+    snprintf(p, sizeof(p), "%s/%s/slot1.sav", live, HUB_SAVE_QUICKSAVE_DIR);
+    put(p, "LIVE-QUICKSAVE-KEEP");
+
+    /* Restore specific older backup: restores save-v3, preserves LIVE-QUICKSAVE-KEEP, ignores STALE-QS */
+    assert(hub_save_restore_backup(".", &game, target_bak, &cancelled, &res));
+    assert(res.copied == 2);
+    snprintf(p, sizeof(p), "%s/main.asd", live);
+    expect(p, "save-v3");
+    snprintf(p, sizeof(p), "%s/%s/slot1.sav", live, HUB_SAVE_QUICKSAVE_DIR);
+    expect(p, "LIVE-QUICKSAVE-KEEP");
+    snprintf(p, sizeof(p), "%s/%s/stale.sav", live, HUB_SAVE_QUICKSAVE_DIR);
+    assert(access(p, F_OK) != 0);
+    hub_save_free_backups(names, count);
+
+    /* Auto-backup of live-before-restore was created and pruned back to 5 */
+    assert(hub_save_list_backups(".", &game, &names, &count));
+    assert(count == HUB_SAVE_MAX_BACKUPS);
+    snprintf(p, sizeof(p), "%s/Backups/%s/main.asd", mgr, names[0]);
+    expect(p, "live-before-restore");
+
+    /* HUB_SAVE_RESTORE (latest) also preserves .alicehub_quicksave */
+    assert(hub_save_run(".", &game, HUB_SAVE_RESTORE, &cancelled, &res));
+    snprintf(p, sizeof(p), "%s/main.asd", live);
+    expect(p, "live-before-restore");
+    snprintf(p, sizeof(p), "%s/%s/slot1.sav", live, HUB_SAVE_QUICKSAVE_DIR);
+    expect(p, "LIVE-QUICKSAVE-KEEP");
+
+    /* Traversal & malformed backup names must be strictly rejected */
+    const char *bad_names[] = {
+        "", ".", "..", "../Backups",
+        "SaveData-20260101-000000-0000/..",
+        "SaveData-20260101-000000-000a",
+        "SaveData-20260101_000000_0000",
+        "other-folder",
+    };
+    for (size_t i = 0; i < sizeof(bad_names) / sizeof(*bad_names); ++i) {
+        assert(!hub_save_delete_backup(".", &game, bad_names[i]));
+        assert(!hub_save_restore_backup(".", &game, bad_names[i], &cancelled, &res));
+    }
+
+    /* Symlink named like a backup must never be followed/deleted */
+    assert(!mkdir("victim_dir", 0700));
+    put("victim_dir/safe.txt", "untouched");
+    snprintf(p, sizeof(p), "%s/Backups/SaveData-19990101-000000-0000", mgr);
+    assert(symlink("../../../victim_dir", p) == 0);
+    assert(!hub_save_delete_backup(".", &game, "SaveData-19990101-000000-0000"));
+    expect("victim_dir/safe.txt", "untouched");
+    assert(!unlink(p));
+
+    /* Deleting a valid backup removes only that backup */
+    hub_save_free_backups(names, count);
+    assert(hub_save_list_backups(".", &game, &names, &count));
+    assert(count == HUB_SAVE_MAX_BACKUPS);
+    assert(hub_save_delete_backup(".", &game, names[2]));
+    hub_save_free_backups(names, count);
+    assert(hub_save_list_backups(".", &game, &names, &count));
+    assert(count == HUB_SAVE_MAX_BACKUPS - 1);
+    hub_save_free_backups(names, count);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=root, check=True)
+
+    def test_webdav_conflict_listing_and_resolution(self):
+        import base64
+        import http.server
+        import threading
+        from urllib.parse import quote, unquote
+
+        class ConflictDavHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _norm(self, raw_path: str) -> str:
+                decoded = unquote(raw_path.split("?", 1)[0].split("#", 1)[0])
+                parts = [p for p in decoded.split("/") if p]
+                return "/" + "/".join(parts)
+
+            def _encode_href(self, path: str, is_dir: bool) -> str:
+                parts = [p for p in path.split("/") if p]
+                joined = "/" + "/".join(quote(p, safe="-._~") for p in parts)
+                if is_dir and not joined.endswith("/"):
+                    joined += "/"
+                return joined
+
+            def _auth(self) -> bool:
+                expected = "Basic " + base64.b64encode(b"alice:pass").decode("ascii")
+                if self.headers.get("Authorization") != expected:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="AliceHubTest"')
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return False
+                return True
+
+            def _body(self) -> bytes:
+                n = int(self.headers.get("Content-Length", "0"))
+                return self.rfile.read(n) if n > 0 else b""
+
+            def do_MKCOL(self):
+                if not self._auth():
+                    return
+                self._body()
+                path = self._norm(self.path)
+                st = self.server.state
+                with st["lock"]:
+                    code = 405 if path in st["dirs"] else 201
+                    st["dirs"].add(path)
+                self.send_response(code)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_PUT(self):
+                if not self._auth():
+                    return
+                body = self._body()
+                path = self._norm(self.path)
+                st = self.server.state
+                with st["lock"]:
+                    if_none = self.headers.get("If-None-Match")
+                    if_match = self.headers.get("If-Match")
+                    if if_none == "*" and path in st["files"]:
+                        self.send_response(412)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    if if_match and (path not in st["files"] or st["files"][path][1] != if_match):
+                        self.send_response(412)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    cur = path.rsplit("/", 1)[0]
+                    while cur:
+                        st["dirs"].add(cur)
+                        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
+                    st["seq"] += 1
+                    etag = f'"e-{st["seq"]}"'
+                    st["files"][path] = (body, etag)
+                self.send_response(201)
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self):
+                if not self._auth():
+                    return
+                path = self._norm(self.path)
+                st = self.server.state
+                with st["lock"]:
+                    entry = st["files"].get(path)
+                if entry is None:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body, etag = entry
+                self.send_response(200)
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_PROPFIND(self):
+                if not self._auth():
+                    return
+                self._body()
+                path = self._norm(self.path)
+                depth = self.headers.get("Depth", "1")
+                st = self.server.state
+                with st["lock"]:
+                    if path not in st["dirs"] and path not in st["files"]:
+                        self.send_response(404)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    parts = ['<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">']
+                    if path in st["dirs"]:
+                        parts.append(
+                            f"<D:response><D:href>{self._encode_href(path, True)}</D:href>"
+                            "<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>"
+                            "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                        )
+                        if depth != "0":
+                            prefix = "/" if path == "/" else path + "/"
+                            for d in sorted(st["dirs"]):
+                                if d != path and d.startswith(prefix) and "/" not in d[len(prefix):]:
+                                    parts.append(
+                                        f"<D:response><D:href>{self._encode_href(d, True)}</D:href>"
+                                        "<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>"
+                                        "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                                    )
+                            for f, (data, etag) in sorted(st["files"].items()):
+                                if f.startswith(prefix) and "/" not in f[len(prefix):]:
+                                    parts.append(
+                                        f"<D:response><D:href>{self._encode_href(f, False)}</D:href>"
+                                        f"<D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{len(data)}</D:getcontentlength>"
+                                        f"<D:getetag>{etag}</D:getetag></D:prop>"
+                                        "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                                    )
+                    parts.append("</D:multistatus>")
+                    xml = "".join(parts).encode("utf-8")
+                self.send_response(207)
+                self.send_header("Content-Type", "application/xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(xml)))
+                self.end_headers()
+                self.wfile.write(xml)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ConflictDavHandler)
+        srv.state = {"lock": threading.Lock(), "dirs": {"/", "/dav"}, "files": {}, "seq": 0}
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            curl_cflags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "libcurl"], text=True))
+            curl_libs = shlex.split(subprocess.check_output(["pkg-config", "--libs", "libcurl"], text=True))
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                exe = root / "test_webdav_conflicts"
+                subprocess.run(
+                    [
+                        "cc", "-std=gnu11", "-DALICEHUB_LINUX", "-Wall", "-Wextra", "-Werror",
+                        *curl_cflags,
+                        "-I", str(HUB), "-I", str(ENGINE / "include"), "-I", str(SYS4 / "include"),
+                        str(HUB / "webdav_sync.c"),
+                        str(HUB / "save_store.c"),
+                        str(HUB / "model.c"),
+                        str(HUB / "fs_util.c"),
+                        str(ENGINE / "src/cJSON.c"),
+                        "-x", "c", "-", *curl_libs, "-lpthread", "-o", str(exe),
+                    ],
+                    input=r"""
+#include "webdav_sync.h"
+#include "platform.h"
+#include "save_store.h"
+#include "savedata.h"
+
+#include <assert.h>
+#include <curl/curl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const uint32_t k256[64] = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+};
+static uint32_t ror32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+static void sha256_blk(HubSha256 *c, const uint8_t b[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i)
+        w[i] = ((uint32_t)b[i*4]<<24)|((uint32_t)b[i*4+1]<<16)|((uint32_t)b[i*4+2]<<8)|b[i*4+3];
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = ror32(w[i-15],7)^ror32(w[i-15],18)^(w[i-15]>>3);
+        uint32_t s1 = ror32(w[i-2],17)^ror32(w[i-2],19)^(w[i-2]>>10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    uint32_t a=c->state[0],b2=c->state[1],cc=c->state[2],d=c->state[3],e=c->state[4],f=c->state[5],g=c->state[6],h=c->state[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t S1 = ror32(e,6)^ror32(e,11)^ror32(e,25), ch = (e&f)^((~e)&g);
+        uint32_t t1 = h + S1 + ch + k256[i] + w[i];
+        uint32_t S0 = ror32(a,2)^ror32(a,13)^ror32(a,22), maj = (a&b2)^(a&cc)^(b2&cc);
+        uint32_t t2 = S0 + maj;
+        h=g; g=f; f=e; e=d+t1; d=cc; cc=b2; b2=a; a=t1+t2;
+    }
+    c->state[0]+=a; c->state[1]+=b2; c->state[2]+=cc; c->state[3]+=d;
+    c->state[4]+=e; c->state[5]+=f; c->state[6]+=g; c->state[7]+=h;
+}
+void hub_sha256_init(HubSha256 *c) {
+    static const uint32_t iv[8] = {0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+    memcpy(c->state, iv, sizeof(iv)); c->count = 0;
+}
+void hub_sha256_update(HubSha256 *c, const void *data, size_t len) {
+    const uint8_t *p = data; size_t idx = (size_t)(c->count & 63u); c->count += len;
+    if (idx && idx + len >= 64) { memcpy(c->buf + idx, p, 64 - idx); sha256_blk(c, c->buf); p += 64 - idx; len -= 64 - idx; idx = 0; }
+    while (len >= 64) { sha256_blk(c, p); p += 64; len -= 64; }
+    if (len) memcpy(c->buf + idx, p, len);
+}
+void hub_sha256_final(HubSha256 *c, uint8_t out[32]) {
+    uint64_t bits = c->count * 8u; uint8_t pad = 0x80; hub_sha256_update(c, &pad, 1);
+    uint8_t z = 0; while ((c->count & 63u) != 56u) hub_sha256_update(c, &z, 1);
+    uint8_t b[8]; for (int i = 0; i < 8; ++i) b[i] = (uint8_t)(bits >> (56 - i * 8));
+    hub_sha256_update(c, b, 8);
+    for (int i = 0; i < 8; ++i) { out[i*4]=(uint8_t)(c->state[i]>>24); out[i*4+1]=(uint8_t)(c->state[i]>>16); out[i*4+2]=(uint8_t)(c->state[i]>>8); out[i*4+3]=(uint8_t)c->state[i]; }
+}
+const char *hub_root(void) { return "."; }
+bool hub_socket_acquire(void) { return true; }
+void hub_socket_release(void) {}
+void hub_curl_apply_ca(void *curl) { (void)curl; }
+bool x4ss_is_container_file(const char *p) { (void)p; return false; }
+bool savedata_export_pc_file_with_ain(const char *a, const char *b, const char *c) { (void)a;(void)b;(void)c; return false; }
+
+static void put(const char *path, const char *s)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fwrite(s, 1, strlen(s), fp) == strlen(s) && !fclose(fp));
+}
+
+static void expect(const char *path, const char *expected)
+{
+    FILE *fp = fopen(path, "rb");
+    assert(fp);
+    char buf[128];
+    size_t n = fread(buf, 1, sizeof(buf), fp);
+    fclose(fp);
+    assert(n == strlen(expected) && !memcmp(buf, expected, n));
+}
+
+static void seed_remote(const char *base_url, const char *rel, const char *body)
+{
+    CURL *c = curl_easy_init();
+    assert(c);
+    char full[512];
+    snprintf(full, sizeof(full), "%s/%s", base_url, rel);
+    curl_easy_setopt(c, CURLOPT_URL, full);
+    curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, "PUT");
+    curl_easy_setopt(c, CURLOPT_USERNAME, "alice");
+    curl_easy_setopt(c, CURLOPT_PASSWORD, "pass");
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
+    assert(curl_easy_perform(c) == CURLE_OK);
+    long code = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    assert(code >= 200 && code < 300);
+    curl_easy_cleanup(c);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    const char *root = argv[1];
+    const char *url = argv[2];
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+
+    HubWebDavConfig cfg;
+    hub_webdav_config_defaults(&cfg);
+    cfg.enabled = true;
+    snprintf(cfg.server_url, sizeof(cfg.server_url), "%s", url);
+    snprintf(cfg.username, sizeof(cfg.username), "alice");
+    snprintf(cfg.password, sizeof(cfg.password), "pass");
+
+    HubGame game;
+    assert(hub_game_init(&game, HUB_XSYSTEM4, "ConflictGame"));
+    char save_dir[HUB_PATH_SIZE], p[1024];
+    assert(hub_game_save_path(root, &game, save_dir));
+    snprintf(p, sizeof(p), "%s/xsystem4", root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves", root); assert(!mkdir(p, 0700));
+    assert(!mkdir(save_dir, 0700));
+    snprintf(p, sizeof(p), "%s/SaveData", save_dir); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/SaveData/slot1.asd", save_dir); put(p, "base-1");
+    snprintf(p, sizeof(p), "%s/SaveData/slot2.asd", save_dir); put(p, "base-2");
+
+    atomic_bool stop = false;
+    HubWebDavSummary sum;
+    assert(hub_webdav_sync_dir(root, &cfg, "ConflictGame", save_dir, &game, HUB_WEBDAV_TWO_WAY, &stop, &sum));
+    assert(sum.pushed == 2 && sum.conflicts == 0);
+
+    /* Diverge both files -> 2 conflicts */
+    snprintf(p, sizeof(p), "%s/SaveData/slot1.asd", save_dir); put(p, "local-wins-1");
+    snprintf(p, sizeof(p), "%s/SaveData/slot2.asd", save_dir); put(p, "local-loses-2");
+    seed_remote(url, "AliceHub/Saves/ConflictGame/SaveData/slot1.asd", "remote-loses-1");
+    seed_remote(url, "AliceHub/Saves/ConflictGame/SaveData/slot2.asd", "cloud-wins-2");
+
+    assert(hub_webdav_sync_dir(root, &cfg, "ConflictGame", save_dir, &game, HUB_WEBDAV_TWO_WAY, &stop, &sum));
+    assert(sum.conflicts == 2 && sum.pulled == 0 && sum.pushed == 0);
+
+    /* List conflicts */
+    HubWebDavConflictList clist = {0};
+    assert(hub_webdav_list_conflicts(root, &cfg, "ConflictGame", save_dir, &clist));
+    assert(clist.count == 2);
+    assert(!strcmp(clist.items[0].rel_path, "SaveData/slot1.asd"));
+    assert(strstr(clist.items[0].conflict_copy, ".conflict-") != NULL);
+    assert(clist.items[0].local_size == (int64_t)strlen("local-wins-1"));
+    assert(clist.items[0].cloud_size == (int64_t)strlen("remote-loses-1"));
+    assert(!strcmp(clist.items[1].rel_path, "SaveData/slot2.asd"));
+    assert(strstr(clist.items[1].conflict_copy, ".conflict-") != NULL);
+    char copy1[1024], copy2[1024];
+    snprintf(copy1, sizeof(copy1), "%s/%s", save_dir, clist.items[0].conflict_copy);
+    snprintf(copy2, sizeof(copy2), "%s/%s", save_dir, clist.items[1].conflict_copy);
+    assert(access(copy1, F_OK) == 0 && access(copy2, F_OK) == 0);
+    hub_webdav_conflict_list_free(&clist);
+
+    /* 1. Resolve Keep Local for slot1.asd */
+    char err[160] = "";
+    assert(hub_webdav_resolve_conflict(root, &cfg, "ConflictGame", save_dir, &game,
+                                       "SaveData/slot1.asd", HUB_WEBDAV_KEEP_LOCAL, &stop, err));
+    assert(access(copy1, F_OK) != 0);
+    assert(access(copy2, F_OK) == 0);
+    assert(hub_webdav_list_conflicts(root, &cfg, "ConflictGame", save_dir, &clist));
+    assert(clist.count == 1 && !strcmp(clist.items[0].rel_path, "SaveData/slot2.asd"));
+    hub_webdav_conflict_list_free(&clist);
+
+    /* 2. Resolve Keep Cloud for slot2.asd -> must back up current saves first! */
+    char **baks = NULL;
+    size_t bcount = 0;
+    assert(hub_save_list_backups(root, &game, &baks, &bcount));
+    assert(bcount == 0);
+    assert(hub_webdav_resolve_conflict(root, &cfg, "ConflictGame", save_dir, &game,
+                                       "SaveData/slot2.asd", HUB_WEBDAV_KEEP_CLOUD, &stop, err));
+    assert(access(copy2, F_OK) != 0);
+    snprintf(p, sizeof(p), "%s/SaveData/slot2.asd", save_dir);
+    expect(p, "cloud-wins-2");
+
+    /* Verify pre-overwrite backup exists and preserved "local-loses-2" */
+    assert(hub_save_list_backups(root, &game, &baks, &bcount));
+    assert(bcount == 1);
+    char mgr[HUB_PATH_SIZE];
+    assert(hub_game_save_manager_path(root, &game, mgr));
+    snprintf(p, sizeof(p), "%s/Backups/%s/SaveData/slot2.asd", mgr, baks[0]);
+    expect(p, "local-loses-2");
+    hub_save_free_backups(baks, bcount);
+
+    /* Conflict list is now empty and re-sync is completely clean (0 pulled, 0 pushed, 0 conflicts) */
+    assert(hub_webdav_list_conflicts(root, &cfg, "ConflictGame", save_dir, &clist));
+    assert(clist.count == 0);
+    hub_webdav_conflict_list_free(&clist);
+    assert(hub_webdav_sync_dir(root, &cfg, "ConflictGame", save_dir, &game, HUB_WEBDAV_TWO_WAY, &stop, &sum));
+    assert(sum.pulled == 0 && sum.pushed == 0 && sum.conflicts == 0);
+
+    /* 3. Offline Keep Cloud fallback via local .conflict-* copy when server is unreachable */
+    snprintf(p, sizeof(p), "%s/SaveData/slot3.asd", save_dir); put(p, "local-offline");
+    snprintf(p, sizeof(p), "%s/SaveData/slot3.conflict-20261216-120000.asd", save_dir); put(p, "cloud-offline-copy");
+    HubWebDavConfig offline_cfg = cfg;
+    snprintf(offline_cfg.server_url, sizeof(offline_cfg.server_url), "http://127.0.0.1:1/dav");
+    assert(hub_webdav_list_conflicts(root, &offline_cfg, "ConflictGame", save_dir, &clist));
+    assert(clist.count == 1 && !strcmp(clist.items[0].rel_path, "SaveData/slot3.asd"));
+    hub_webdav_conflict_list_free(&clist);
+    assert(hub_webdav_resolve_conflict(root, &offline_cfg, "ConflictGame", save_dir, &game,
+                                       "SaveData/slot3.asd", HUB_WEBDAV_KEEP_CLOUD, &stop, err));
+    snprintf(p, sizeof(p), "%s/SaveData/slot3.asd", save_dir);
+    expect(p, "cloud-offline-copy");
+    snprintf(p, sizeof(p), "%s/SaveData/slot3.conflict-20261216-120000.asd", save_dir);
+    assert(access(p, F_OK) != 0);
+
+    /* Traversal rel_path must be rejected */
+    assert(!hub_webdav_resolve_conflict(root, &cfg, "ConflictGame", save_dir, &game,
+                                        "../escape.asd", HUB_WEBDAV_KEEP_LOCAL, &stop, err));
+    assert(!hub_webdav_resolve_conflict(root, &cfg, "ConflictGame", save_dir, &game,
+                                        "../escape.asd", HUB_WEBDAV_KEEP_CLOUD, &stop, err));
+
+    curl_global_cleanup();
+    return 0;
+}
+""",
+                    text=True,
+                    check=True,
+                )
+                hub_root = root / "sd"
+                hub_root.mkdir()
+                subprocess.run([str(exe), str(hub_root), f"http://127.0.0.1:{port}/dav"], check=True)
+                with srv.state["lock"]:
+                    self.assertEqual(
+                        srv.state["files"]["/dav/AliceHub/Saves/ConflictGame/SaveData/slot1.asd"][0],
+                        b"local-wins-1",
+                    )
+                    self.assertEqual(
+                        srv.state["files"]["/dav/AliceHub/Saves/ConflictGame/SaveData/slot2.asd"][0],
+                        b"cloud-wins-2",
+                    )
+        finally:
+            srv.shutdown()
+            srv.server_close()

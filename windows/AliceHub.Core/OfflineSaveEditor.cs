@@ -116,7 +116,7 @@ public sealed class System4OfflineSaveCodec(string? baseDirectory = null) : IOff
 
 public sealed class OfflineSaveEditor(string stagingRoot, IOfflineSaveCodec codec)
 {
-    private static readonly string[] UnlockFiles = ["AFBGMMode.asd", "AFCGMode.asd", "Collection.asd", "GlobalSave.asd"];
+    internal static readonly string[] UnlockFiles = ["AFBGMMode.asd", "AFCGMode.asd", "Collection.asd", "GlobalSave.asd"];
 
     public async Task<JsonElement> InspectAsync(OfflineSaveFormat format, string path, string? collection,
         IReadOnlyDictionary<string, byte[]> originals, string encoding, CancellationToken ct)

@@ -47,14 +47,26 @@ public sealed record AllCgSaveInstallResult(
 public static class AllCgSaveCatalog
 {
     public const string ManifestSlug = "allcgsaves";
+    public const string ManifestCacheFileName = "allcgsaves_manifest.json";
     public const long MaxPackBytes = 64L * 1024 * 1024;
     public const int MaxManifestBytes = 4 * 1024 * 1024;
+    public const int MaxExtractedFiles = 256;
     public static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
+
+    private static readonly HashSet<string> Rance10MirrorFileNames = new(
+        OfflineSaveEditor.UnlockFiles.Append("CommonSystemData.sav"),
+        StringComparer.OrdinalIgnoreCase);
 
     private static readonly object CacheLock = new();
     private static readonly Dictionary<string, CachedManifest> ManifestCache = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record CachedManifest(AllCgSaveManifest Manifest, DateTimeOffset ExpiresUtc);
+
+    public static string GetDefaultManifestCachePath(string dataRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
+        return Path.Combine(PortablePaths.GetCacheDirectory(dataRoot), ManifestCacheFileName);
+    }
 
     public static bool IsOnlineConsentGranted(AppSettings? settings) =>
         settings is { OnlineFeaturesEnabled: true, OnlineInstallAgreementAccepted: true };
@@ -173,14 +185,16 @@ public static class AllCgSaveCatalog
             {
                 if (filesEl.ValueKind != JsonValueKind.Array)
                     throw new InvalidDataException($"Invalid 'files' field for '{gameId}'.");
+                var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (JsonElement fileEl in filesEl.EnumerateArray())
                 {
                     if (fileEl.ValueKind != JsonValueKind.String)
                         throw new InvalidDataException($"Invalid file entry for '{gameId}'.");
-                    string fileName = (fileEl.GetString() ?? string.Empty).Trim();
-                    if (!IsSafeFlatArchiveFileName(fileName))
-                        throw new InvalidDataException($"Unsafe file entry '{fileName}' for '{gameId}'.");
-                    files.Add(fileName);
+                    string rawFileName = (fileEl.GetString() ?? string.Empty).Trim();
+                    string validatedPath = ValidateSafeArchiveRelativePath(rawFileName, allowTrailingSlash: false, out _);
+                    RegisterArchivePath(validatedPath, isDirectory: false, seenFiles, seenDirs);
+                    files.Add(validatedPath);
                 }
             }
 
@@ -228,10 +242,11 @@ public static class AllCgSaveCatalog
         AppSettings settings,
         string? cdnBaseUrl = null,
         bool forceRefresh = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? diskCachePath = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        return FetchManifestAsync(http, IsOnlineConsentGranted(settings), cdnBaseUrl, forceRefresh, ct);
+        return FetchManifestAsync(http, IsOnlineConsentGranted(settings), cdnBaseUrl, forceRefresh, ct, clock: null, diskCachePath: diskCachePath);
     }
 
     public static async Task<AllCgSaveManifest> FetchManifestAsync(
@@ -240,7 +255,8 @@ public static class AllCgSaveCatalog
         string? cdnBaseUrl = null,
         bool forceRefresh = false,
         CancellationToken ct = default,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        string? diskCachePath = null)
     {
         ArgumentNullException.ThrowIfNull(http);
         if (!onlineConsentGranted)
@@ -260,22 +276,38 @@ public static class AllCgSaveCatalog
         }
 
         string url = BuildManifestUrl(normalizedBase);
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.Accept.ParseAdd("application/json");
-        using HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Accept.ParseAdd("application/json");
+            using HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
 
-        if (response.Content.Headers.ContentLength is long contentLength && contentLength > MaxManifestBytes)
-            throw new InvalidDataException($"All-CG save manifest exceeds the maximum allowed size ({MaxManifestBytes} bytes).");
+            if (response.Content.Headers.ContentLength is long contentLength && contentLength > MaxManifestBytes)
+                throw new InvalidDataException($"All-CG save manifest exceeds the maximum allowed size ({MaxManifestBytes} bytes).");
 
-        string json = await ReadCappedUtf8Async(response.Content, MaxManifestBytes, ct).ConfigureAwait(false);
-        AllCgSaveManifest manifest = ParseManifest(json, normalizedBase);
+            string json = await ReadCappedUtf8Async(response.Content, MaxManifestBytes, ct).ConfigureAwait(false);
+            AllCgSaveManifest manifest = ParseManifest(json, normalizedBase);
 
-        DateTimeOffset expires = effectiveClock.GetUtcNow() + CacheTtl;
-        lock (CacheLock)
-            ManifestCache[normalizedBase] = new CachedManifest(manifest, expires);
+            if (!string.IsNullOrWhiteSpace(diskCachePath))
+                TryWriteDiskCacheAtomically(diskCachePath, json);
 
-        return manifest;
+            DateTimeOffset expires = effectiveClock.GetUtcNow() + CacheTtl;
+            lock (CacheLock)
+                ManifestCache[normalizedBase] = new CachedManifest(manifest, expires);
+
+            return manifest;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception) when (!string.IsNullOrWhiteSpace(diskCachePath))
+        {
+            if (TryReadDiskCache(diskCachePath, normalizedBase) is { } fallback)
+                return fallback;
+            throw;
+        }
     }
 
     public static Task DownloadAndVerifyAsync(
@@ -381,11 +413,20 @@ public static class AllCgSaveCatalog
         }
     }
 
+    public static Task<AllCgSaveInstallResult> InstallVerifiedZipAsync(
+        ISaveManagementService saveService,
+        GameEntry game,
+        SaveTarget target,
+        string verifiedZipPath,
+        CancellationToken ct = default) =>
+        InstallVerifiedZipAsync(saveService, game, target, verifiedZipPath, pack: null, ct);
+
     public static async Task<AllCgSaveInstallResult> InstallVerifiedZipAsync(
         ISaveManagementService saveService,
         GameEntry game,
         SaveTarget target,
         string verifiedZipPath,
+        AllCgSavePack? pack,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(saveService);
@@ -404,15 +445,42 @@ public static class AllCgSaveCatalog
 
         try
         {
-            IReadOnlyList<string> stagedFiles = await ValidateAndExtractZipAsync(fullZip, stagingDir, ct).ConfigureAwait(false);
+            IReadOnlyList<string> extractedRelatives = await ValidateAndExtractZipAsync(fullZip, stagingDir, ct).ConfigureAwait(false);
 
             IReadOnlyList<SaveTarget> targets = saveService.ListTargets(game);
             if (!targets.Any(item => item.Id == target.Id))
                 throw new ArgumentException("The selected save target does not belong to this game instance.", nameof(target));
 
+            bool isRance10 =
+                string.Equals(NormalizeGameId(pack?.GameId), "rance10", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ResolveGameId(game), "rance10", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(game.TitleKey, "rance10", StringComparison.OrdinalIgnoreCase);
+
+            if (isRance10 && HasOwnedRealSaveDataSubdir(game, target, targets))
+            {
+                var extractedSet = new HashSet<string>(extractedRelatives, StringComparer.OrdinalIgnoreCase);
+                foreach (string relPath in extractedRelatives)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (relPath.Contains('/') || !Rance10MirrorFileNames.Contains(relPath))
+                        continue;
+                    string mirroredRel = $"SaveData/{relPath}";
+                    if (extractedSet.Contains(mirroredRel) || extractedSet.Contains("SaveData"))
+                        continue;
+                    string srcPath = SaveManager.CheckedPath(stagingDir, relPath);
+                    string mirrorPath = SaveManager.CheckedPath(stagingDir, mirroredRel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(mirrorPath)!);
+                    File.Copy(srcPath, mirrorPath, overwrite: false);
+                }
+            }
+
+            // Preserve validated nested relative paths and non-loose extensions (.qnt, etc.) while
+            // still running SaveManagementService ownership, InGameRoot, and symlink checks.
+            await File.WriteAllBytesAsync(Path.Combine(stagingDir, SaveImportPaths.FolderMarker), [], ct).ConfigureAwait(false);
+
             SaveChangePlan plan = await saveService.PlanImportAsync(
                 target.Id,
-                new SaveImportSource.Files(stagedFiles),
+                new SaveImportSource.Directory(stagingDir),
                 ct).ConfigureAwait(false);
 
             SaveBackup? backup = null;
@@ -441,13 +509,49 @@ public static class AllCgSaveCatalog
         }
     }
 
+    private static bool HasOwnedRealSaveDataSubdir(GameEntry game, SaveTarget target, IReadOnlyList<SaveTarget> targets)
+    {
+        if (SaveManager.InGameRoot(target.Directory, game))
+            return false;
+        string saveDataDir;
+        try
+        {
+            saveDataDir = SaveManager.CheckedPath(target.Directory, "SaveData");
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        if (!Directory.Exists(saveDataDir))
+            return false;
+        try
+        {
+            if ((File.GetAttributes(saveDataDir) & FileAttributes.ReparsePoint) != 0)
+                return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        return !targets.Any(other =>
+            other.Id != target.Id &&
+            !SaveManager.SamePath(other.Directory, target.Directory) &&
+            SaveManager.IsWithin(other.Directory, target.Directory) &&
+            SaveManager.IsWithin(saveDataDir, other.Directory));
+    }
+
     private static async Task<IReadOnlyList<string>> ValidateAndExtractZipAsync(
         string zipPath,
         string stagingDir,
         CancellationToken ct)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var extractedPaths = new List<string>();
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var extractedRelatives = new List<string>();
         long totalUncompressed = 0;
 
         using var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -458,39 +562,34 @@ public static class AllCgSaveCatalog
             ct.ThrowIfCancellationRequested();
 
             string rawName = entry.FullName;
-            if (string.IsNullOrWhiteSpace(rawName))
-                throw new InvalidDataException("All-CG save archive contains an empty entry name.");
-            if (rawName.Contains('\\'))
-                throw new InvalidDataException($"Unsafe all-CG save archive entry (backslash): '{rawName}'.");
-            if (rawName.StartsWith('/') || rawName.Contains(':') || Path.IsPathRooted(rawName))
-                throw new InvalidDataException($"Unsafe all-CG save archive entry (rooted path): '{rawName}'.");
-
-            string[] segments = rawName.Split('/');
-            if (segments.Any(seg => string.IsNullOrEmpty(seg) || seg is "." or ".."))
-                throw new InvalidDataException($"Unsafe all-CG save archive entry path: '{rawName}'.");
-            if (segments.Length != 1)
-                throw new InvalidDataException($"All-CG save archive entries must reside directly at the ZIP root: '{rawName}'.");
-            if (rawName.StartsWith('.'))
-                throw new InvalidDataException($"Hidden file entry is not allowed in all-CG save archive: '{rawName}'.");
-
-            string validated;
-            try
+            string validated = ValidateSafeArchiveRelativePath(rawName, allowTrailingSlash: true, out bool isDirectory);
+            if (isDirectory)
             {
-                validated = SaveManager.ValidateRelative(rawName);
-            }
-            catch (IOException ex)
-            {
-                throw new InvalidDataException($"Invalid all-CG save archive entry '{rawName}': {ex.Message}", ex);
+                if (entry.Length != 0)
+                    throw new InvalidDataException($"All-CG save archive directory entry has unexpected payload: '{rawName}'.");
+                RegisterArchivePath(validated, isDirectory: true, seenFiles, seenDirs);
+                continue;
             }
 
-            if (validated.Contains('/'))
-                throw new InvalidDataException($"All-CG save archive entries must be flat filenames: '{rawName}'.");
-            if (!seen.Add(validated))
-                throw new InvalidDataException($"Duplicate or case-colliding all-CG save archive entry: '{validated}'.");
+            if (extractedRelatives.Count >= MaxExtractedFiles)
+                throw new InvalidDataException($"All-CG save archive exceeds maximum file count ({MaxExtractedFiles}).");
+
+            RegisterArchivePath(validated, isDirectory: false, seenFiles, seenDirs);
+
             if (entry.Length > MaxPackBytes)
                 throw new InvalidDataException($"All-CG save archive entry exceeds maximum size: '{validated}'.");
 
             string destPath = SaveManager.CheckedPath(stagingDir, validated);
+            string? destParent = Path.GetDirectoryName(destPath);
+            if (string.IsNullOrEmpty(destParent))
+                throw new InvalidDataException($"Invalid all-CG save archive entry parent: '{rawName}'.");
+            if (File.Exists(destParent))
+                throw new InvalidDataException($"Path conflict in all-CG save archive: '{validated}'.");
+            Directory.CreateDirectory(destParent);
+            SaveManager.CheckLinks(destPath);
+            if (Directory.Exists(destPath))
+                throw new InvalidDataException($"Path conflict in all-CG save archive: '{validated}'.");
+
             await using Stream entryStream = entry.Open();
             await using var outStream = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
             byte[] buffer = new byte[64 * 1024];
@@ -503,13 +602,146 @@ public static class AllCgSaveCatalog
                 await outStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             }
             await outStream.FlushAsync(ct).ConfigureAwait(false);
-            extractedPaths.Add(destPath);
+            extractedRelatives.Add(validated);
         }
 
-        if (extractedPaths.Count == 0)
+        if (extractedRelatives.Count == 0)
             throw new InvalidDataException("All-CG save archive is empty.");
 
-        return extractedPaths;
+        return extractedRelatives;
+    }
+
+    private static string ValidateSafeArchiveRelativePath(string rawName, bool allowTrailingSlash, out bool isDirectory)
+    {
+        isDirectory = false;
+        if (string.IsNullOrWhiteSpace(rawName))
+            throw new InvalidDataException("All-CG save archive contains an empty entry name.");
+        if (rawName.Contains('\\'))
+            throw new InvalidDataException($"Unsafe all-CG save archive entry (backslash): '{rawName}'.");
+        if (rawName.StartsWith('/') || rawName.Contains(':') || Path.IsPathRooted(rawName))
+            throw new InvalidDataException($"Unsafe all-CG save archive entry (rooted path): '{rawName}'.");
+        if (rawName.Any(char.IsControl))
+            throw new InvalidDataException($"Unsafe all-CG save archive entry (control character): '{rawName}'.");
+
+        string cleaned = rawName;
+        if (cleaned.EndsWith('/'))
+        {
+            if (!allowTrailingSlash)
+                throw new InvalidDataException($"Unsafe all-CG save archive entry (trailing slash): '{rawName}'.");
+            isDirectory = true;
+            cleaned = cleaned[..^1];
+            if (cleaned.Length == 0 || cleaned.EndsWith('/'))
+                throw new InvalidDataException($"Unsafe all-CG save archive entry path: '{rawName}'.");
+        }
+
+        string[] segments = cleaned.Split('/');
+        foreach (string seg in segments)
+        {
+            if (string.IsNullOrEmpty(seg) || seg is "." or ".." || seg.StartsWith('.') ||
+                string.Equals(seg, "__MACOSX", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"Unsafe all-CG save archive entry path: '{rawName}'.");
+            }
+            try
+            {
+                string validatedSeg = SaveManager.ValidateRelative(seg);
+                if (validatedSeg.Contains('/'))
+                    throw new InvalidDataException($"Unsafe all-CG save archive entry segment: '{rawName}'.");
+            }
+            catch (IOException ex)
+            {
+                throw new InvalidDataException($"Invalid all-CG save archive entry '{rawName}': {ex.Message}", ex);
+            }
+        }
+
+        try
+        {
+            return SaveManager.ValidateRelative(cleaned);
+        }
+        catch (IOException ex)
+        {
+            throw new InvalidDataException($"Invalid all-CG save archive entry '{rawName}': {ex.Message}", ex);
+        }
+    }
+
+    private static void RegisterArchivePath(string validatedPath, bool isDirectory,
+        HashSet<string> seenFiles, HashSet<string> seenDirs)
+    {
+        int slash = validatedPath.IndexOf('/');
+        while (slash >= 0)
+        {
+            string prefix = validatedPath[..slash];
+            if (seenFiles.Contains(prefix))
+                throw new InvalidDataException($"Path conflict in all-CG save archive: '{validatedPath}'.");
+            seenDirs.Add(prefix);
+            slash = validatedPath.IndexOf('/', slash + 1);
+        }
+
+        if (isDirectory)
+        {
+            if (seenFiles.Contains(validatedPath))
+                throw new InvalidDataException($"Path conflict in all-CG save archive: '{validatedPath}'.");
+            seenDirs.Add(validatedPath);
+        }
+        else
+        {
+            if (seenDirs.Contains(validatedPath))
+                throw new InvalidDataException($"Path conflict in all-CG save archive: '{validatedPath}'.");
+            if (!seenFiles.Add(validatedPath))
+                throw new InvalidDataException($"Duplicate or case-colliding all-CG save archive entry: '{validatedPath}'.");
+        }
+    }
+
+    private static AllCgSaveManifest? TryReadDiskCache(string cachePath, string normalizedBase)
+    {
+        try
+        {
+            string fullPath = Path.GetFullPath(cachePath);
+            SaveManager.CheckLinks(fullPath);
+            if (!File.Exists(fullPath))
+                return null;
+            FileAttributes attrs = File.GetAttributes(fullPath);
+            if ((attrs & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                return null;
+            var info = new FileInfo(fullPath);
+            if (info.Length <= 0 || info.Length > MaxManifestBytes)
+                return null;
+            string cachedJson = File.ReadAllText(fullPath, Encoding.UTF8);
+            return ParseManifest(cachedJson, normalizedBase);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static void TryWriteDiskCacheAtomically(string cachePath, string json)
+    {
+        try
+        {
+            string fullPath = Path.GetFullPath(cachePath);
+            string? parent = Path.GetDirectoryName(fullPath);
+            if (string.IsNullOrEmpty(parent))
+                return;
+            SaveManager.CheckLinks(parent);
+            Directory.CreateDirectory(parent);
+            if (File.Exists(fullPath) && (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+                return;
+            string tempPath = fullPath + $".{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tempPath, fullPath, overwrite: true);
+            }
+            finally
+            {
+                TryDeleteFile(tempPath);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Disk cache failure must not fail a valid manifest fetch.
+        }
     }
 
     private static async Task<string> ReadCappedUtf8Async(HttpContent content, int maxBytes, CancellationToken ct)
@@ -545,27 +777,6 @@ public static class AllCgSaveCatalog
         !key.Contains(':') &&
         !key.Contains("..", StringComparison.Ordinal) &&
         !key.Any(c => char.IsControl(c) || "<>\"|?*".Contains(c));
-
-    private static bool IsSafeFlatArchiveFileName(string name)
-    {
-        if (string.IsNullOrWhiteSpace(name) ||
-            name.StartsWith('.') ||
-            name.Contains('/') ||
-            name.Contains('\\') ||
-            name.Contains(':'))
-        {
-            return false;
-        }
-        try
-        {
-            string validated = SaveManager.ValidateRelative(name);
-            return !validated.Contains('/');
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-    }
 
     private static bool IsValidSha256(string sha256) =>
         sha256.Length == 64 && sha256.All(char.IsAsciiHexDigit);

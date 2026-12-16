@@ -3,6 +3,8 @@ package io.github.kichikuou.xsystem4;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
+import android.os.Looper;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
@@ -17,6 +19,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.shadows.ShadowAlertDialog;
@@ -43,8 +46,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -54,6 +59,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
+import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33)
@@ -536,6 +542,182 @@ public class WebDavSaveSyncTest {
         toggle.performClick();
         assertTrue(password.getTransformationMethod() instanceof PasswordTransformationMethod);
         dlg.dismiss();
+    }
+
+    @Test
+    public void listAndResolveConflictsKeepLocalAndKeepCloud() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        File gameDir = AppStorage.INSTANCE.saveDir(context, "ConflictGame");
+        File saveDataDir = new File(gameDir, "SaveData");
+        assertTrue(saveDataDir.mkdirs());
+        File rootFile = new File(gameDir, "GlobalSave.asd");
+        File nestedFile = new File(saveDataDir, "LocalSave1.asd");
+        writeBytes(rootFile, "global-v1".getBytes(StandardCharsets.UTF_8));
+        writeBytes(nestedFile, "slot-v1".getBytes(StandardCharsets.UTF_8));
+
+        // Initial push establishes clean baseline
+        assertEquals(2, WebDavSaveSync.INSTANCE.syncGame(context, gameDir, WebDavSaveSync.Mode.TWO_WAY, cfg).getPushed());
+        assertTrue(WebDavSaveSync.INSTANCE.listConflicts(context, gameDir, cfg).isEmpty());
+
+        // Diverge both files locally and remotely
+        byte[] globalLocal = "global-local-v2".getBytes(StandardCharsets.UTF_8);
+        byte[] globalCloud = "global-cloud-v2".getBytes(StandardCharsets.UTF_8);
+        byte[] slotLocal = "slot-local-v2".getBytes(StandardCharsets.UTF_8);
+        byte[] slotCloud = "slot-cloud-v2".getBytes(StandardCharsets.UTF_8);
+        writeBytes(rootFile, globalLocal);
+        writeBytes(nestedFile, slotLocal);
+        server.putFile("/dav/AliceHub/Saves/ConflictGame/GlobalSave.asd", globalCloud);
+        server.putFile("/dav/AliceHub/Saves/ConflictGame/SaveData/LocalSave1.asd", slotCloud);
+
+        WebDavSaveSync.Summary conflictSummary = WebDavSaveSync.INSTANCE.syncGame(
+                context, gameDir, WebDavSaveSync.Mode.TWO_WAY, cfg);
+        assertEquals(2, conflictSummary.getConflicts());
+
+        List<WebDavSaveSync.ConflictEntry> conflicts = WebDavSaveSync.INSTANCE.listConflicts(context, gameDir, cfg);
+        assertEquals(2, conflicts.size());
+        assertEquals("GlobalSave.asd", conflicts.get(0).getRelativePath());
+        assertNotNull(conflicts.get(0).getConflictFile());
+        assertTrue(conflicts.get(0).getConflictFile().isFile());
+        assertEquals("SaveData/LocalSave1.asd", conflicts.get(1).getRelativePath());
+        assertNotNull(conflicts.get(1).getConflictFile());
+        assertTrue(conflicts.get(1).getConflictFile().isFile());
+
+        // 1. Keep Local for GlobalSave.asd -> overwrites cloud, deletes sidecar, clears record
+        File globalSidecar = conflicts.get(0).getConflictFile();
+        WebDavSaveSync.INSTANCE.resolveConflictKeepLocal(context, gameDir, "GlobalSave.asd", cfg);
+        assertArrayEquals(globalLocal, server.getFile("/dav/AliceHub/Saves/ConflictGame/GlobalSave.asd"));
+        assertArrayEquals(globalLocal, Files.readAllBytes(rootFile.toPath()));
+        assertFalse("Sidecar must be deleted after Keep Local", globalSidecar.exists());
+        List<WebDavSaveSync.ConflictEntry> remaining = WebDavSaveSync.INSTANCE.listConflicts(context, gameDir, cfg);
+        assertEquals(1, remaining.size());
+        assertEquals("SaveData/LocalSave1.asd", remaining.get(0).getRelativePath());
+
+        // 2. Keep Cloud for SaveData/LocalSave1.asd -> backs up local first, replaces local with cloud, deletes sidecar
+        File slotSidecar = remaining.get(0).getConflictFile();
+        WebDavSaveSync.INSTANCE.resolveConflictKeepCloud(context, gameDir, "SaveData/LocalSave1.asd", cfg);
+        assertArrayEquals(slotCloud, Files.readAllBytes(nestedFile.toPath()));
+        assertFalse("Sidecar must be deleted after Keep Cloud", slotSidecar.exists());
+        assertTrue(WebDavSaveSync.INSTANCE.listConflicts(context, gameDir, cfg).isEmpty());
+
+        // Verify backup ZIP captured the overwritten local save
+        File[] backups = AppStorage.INSTANCE.backupDir(context, "ConflictGame")
+                .listFiles((dir, name) -> name.startsWith("SaveData_") && name.endsWith(".zip"));
+        assertNotNull(backups);
+        assertTrue("Expected auto-backup ZIP before Keep Cloud overwrite", backups.length >= 1);
+        try (ZipFile zf = new ZipFile(backups[0])) {
+            ZipEntry backedSlot = zf.getEntry("SaveData/SaveData/LocalSave1.asd");
+            assertNotNull(backedSlot);
+            byte[] backedBytes;
+            try (java.io.InputStream in = zf.getInputStream(backedSlot)) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[1024];
+                int n;
+                while ((n = in.read(buf)) >= 0) baos.write(buf, 0, n);
+                backedBytes = baos.toByteArray();
+            }
+            assertArrayEquals(slotLocal, backedBytes);
+        }
+
+        // 3. Subsequent two-way sync fast-path skips cleanly (0 GETs, 0 PUTs, 0 conflicts)
+        int getsBefore = server.getCount.get();
+        int putsBefore = server.putCount.get();
+        WebDavSaveSync.Summary after = WebDavSaveSync.INSTANCE.syncGame(
+                context, gameDir, WebDavSaveSync.Mode.TWO_WAY, cfg);
+        assertEquals(0, after.getPulled());
+        assertEquals(0, after.getPushed());
+        assertEquals(0, after.getConflicts());
+        assertEquals(getsBefore, server.getCount.get());
+        assertEquals(putsBefore, server.putCount.get());
+    }
+
+    @Test
+    public void saveManagerActivityDisplaysAndResolvesWebDavConflicts() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        WebDavSaveSync.INSTANCE.saveConfig(context, cfg);
+
+        File gameDir = AppStorage.INSTANCE.saveDir(context, "Rance10");
+        assertTrue(gameDir.mkdirs() || gameDir.isDirectory());
+        File slot1 = new File(gameDir, "GlobalSave.asd");
+        File slot2 = new File(gameDir, "Collection.asd");
+        writeBytes(slot1, "v1".getBytes(StandardCharsets.UTF_8));
+        writeBytes(slot2, "col-v1".getBytes(StandardCharsets.UTF_8));
+        assertEquals(2, WebDavSaveSync.INSTANCE.syncGame(context, gameDir, WebDavSaveSync.Mode.TWO_WAY, cfg).getPushed());
+
+        byte[] localV2 = "ui-local-v2".getBytes(StandardCharsets.UTF_8);
+        byte[] cloudV2 = "ui-cloud-v2".getBytes(StandardCharsets.UTF_8);
+        byte[] colLocalV2 = "col-local-v2".getBytes(StandardCharsets.UTF_8);
+        byte[] colCloudV2 = "col-cloud-v2".getBytes(StandardCharsets.UTF_8);
+        writeBytes(slot1, localV2);
+        writeBytes(slot2, colLocalV2);
+        server.putFile("/dav/AliceHub/Saves/Rance10/GlobalSave.asd", cloudV2);
+        server.putFile("/dav/AliceHub/Saves/Rance10/Collection.asd", colCloudV2);
+        assertEquals(2, WebDavSaveSync.INSTANCE.syncGame(context, gameDir, WebDavSaveSync.Mode.TWO_WAY, cfg).getConflicts());
+        assertEquals(2, WebDavSaveSync.INSTANCE.listConflicts(context, gameDir).size());
+
+        Intent intent = new Intent(context, SaveManagerActivity.class)
+                .putExtra(SaveManagerActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10)
+                .putExtra(SaveManagerActivity.EXTRA_DIR_NAME, "Rance10");
+        ActivityController<SaveManagerActivity> controller =
+                Robolectric.buildActivity(SaveManagerActivity.class, intent).create().start().resume();
+        try {
+            SaveManagerActivity activity = controller.get();
+            View conflictBanner = activity.findViewById(R.id.btn_webdav_conflicts);
+            awaitCondition(() -> conflictBanner.getVisibility() == View.VISIBLE && conflictBanner.isEnabled());
+
+            // 1. With 2 conflicts, clicking banner opens list picker; select Collection.asd (index 0) -> Keep Cloud
+            conflictBanner.performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog listDlg = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull("Expected conflict list dialog", listDlg);
+            shadowOf(listDlg).clickOnItem(0);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            AlertDialog resolveDlg1 = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull("Expected conflict resolution dialog for Collection.asd", resolveDlg1);
+            Button keepCloudBtn = resolveDlg1.findViewById(R.id.btn_webdav_conflict_keep_cloud);
+            assertNotNull(keepCloudBtn);
+            keepCloudBtn.performClick();
+            awaitCondition(() -> WebDavSaveSync.INSTANCE.listConflicts(context, gameDir).size() == 1
+                    && conflictBanner.isEnabled());
+            assertArrayEquals(colCloudV2, Files.readAllBytes(slot2.toPath()));
+
+            // Dismiss result message dialog if shown
+            AlertDialog resultDlg1 = ShadowAlertDialog.getLatestAlertDialog();
+            if (resultDlg1 != null && resultDlg1.isShowing()) resultDlg1.dismiss();
+
+            // 2. With 1 conflict left (GlobalSave.asd), clicking banner opens resolution dialog directly -> Keep Local
+            conflictBanner.performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog resolveDlg2 = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull("Expected conflict resolution dialog for GlobalSave.asd", resolveDlg2);
+            Button keepLocalBtn = resolveDlg2.findViewById(R.id.btn_webdav_conflict_keep_local);
+            assertNotNull(keepLocalBtn);
+            keepLocalBtn.performClick();
+
+            awaitCondition(() -> WebDavSaveSync.INSTANCE.listConflicts(context, gameDir).isEmpty()
+                    && conflictBanner.getVisibility() == View.GONE);
+            assertArrayEquals(localV2, server.getFile("/dav/AliceHub/Saves/Rance10/GlobalSave.asd"));
+            File[] sidecars = gameDir.listFiles(f -> f.getName().contains(".conflict-"));
+            assertTrue(sidecars == null || sidecars.length == 0);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    private static void awaitCondition(BooleanSupplier condition) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle();
+            if (condition.getAsBoolean()) return;
+            try {
+                Thread.sleep(15);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        shadowOf(Looper.getMainLooper()).idle();
+        assertTrue("Timed out waiting for condition", condition.getAsBoolean());
     }
 
     private static final class MiniWebDavServer {

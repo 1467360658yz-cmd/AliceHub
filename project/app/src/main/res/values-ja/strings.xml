@@ -986,4 +986,14 @@
     <string name="webdav_select_games_title">同期するゲームを選択</string>
     <string name="webdav_no_games_available">同期可能なゲームやセーブがありません</string>
     <string name="webdav_error_no_games_selected">同期するゲームを1つ以上選択してください</string>
+    <string name="webdav_conflicts_banner_title">WebDAV 同期の競合（%1$d 件）</string>
+    <string name="webdav_conflicts_banner_subtitle">タップしてローカル保持またはクラウド採用を選択</string>
+    <string name="webdav_conflicts_dialog_title">WebDAV 同期の競合を解決</string>
+    <string name="webdav_conflict_resolve_msg">「%1$s」のローカル版とクラウド版の両方に異なる変更があります。\n\n・ローカルを保持：ローカル版をアップロードしてクラウドを上書きし、競合コピーを削除します。\n・クラウドを採用：現在のセーブを自動バックアップしてからクラウド版でローカルを上書きし、競合コピーを削除します。</string>
+    <string name="webdav_conflict_keep_local">ローカルを保持（クラウドを上書き）</string>
+    <string name="webdav_conflict_keep_cloud">クラウドを採用（ローカルを上書き）</string>
+    <string name="webdav_conflict_resolving">WebDAV 同期の競合を解決中…</string>
+    <string name="webdav_conflict_resolved_local">ローカル版を保持してクラウドを更新しました：%1$s</string>
+    <string name="webdav_conflict_resolved_cloud">クラウド版を適用しました（元のセーブは自動バックアップ済み）：%1$s</string>
+    <string name="webdav_conflict_resolve_failed">競合の解決に失敗しました：%1$s</string>
 </resources>

@@ -8,18 +8,24 @@ namespace AliceHub.Core;
 
 public sealed partial class SaveManagementService : ISaveManagementService
 {
+    public const int MaxRetainedBackups = 5;
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
     private const string EditorBackupMarker = ".alicehub-offline-edit-absent-v1";
     private readonly string dataRoot;
     private readonly IRunningGameTracker tracker;
     private readonly ISaveCodec codec;
+    private readonly int maxRetainedBackups;
     private readonly ConcurrentDictionary<string, GameEntry> instances = new(Paths);
 
-    public SaveManagementService(string dataRoot, IRunningGameTracker? tracker = null, ISaveCodec? codec = null)
+    public SaveManagementService(string dataRoot, IRunningGameTracker? tracker = null, ISaveCodec? codec = null,
+        int maxRetainedBackups = MaxRetainedBackups)
     {
+        if (maxRetainedBackups < 1)
+            throw new ArgumentOutOfRangeException(nameof(maxRetainedBackups), "Backup retention limit must be at least 1.");
         this.dataRoot = Path.GetFullPath(dataRoot);
         this.tracker = tracker ?? RunningGameTracker.Shared;
         this.codec = codec ?? new System4SaveCodec();
+        this.maxRetainedBackups = maxRetainedBackups;
     }
 
     public IReadOnlyList<SaveTarget> ListTargets(GameEntry instance)
@@ -503,8 +509,74 @@ public sealed partial class SaveManagementService : ISaveManagementService
         ct.ThrowIfCancellationRequested();
         tx.Commit(root, [name], [], false);
         var info = new FileInfo(Path.Combine(root, name));
+        PruneOldBackups(root, name);
         return new SaveBackup(new(entry.Id, name), info.LastWriteTimeUtc, info.Length);
     }
+
+    private void PruneOldBackups(string root, string keepName)
+    {
+        try
+        {
+            var others = SaveManager.Files(root, false)
+                .Where(rel => rel.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !Paths.Equals(rel, keepName))
+                .Select(rel =>
+                {
+                    string full = SaveManager.CheckedPath(root, rel);
+                    var fileInfo = new FileInfo(full);
+                    return (Relative: rel, FullPath: full, ModifiedUtc: fileInfo.LastWriteTimeUtc);
+                })
+                .OrderByDescending(item => item.ModifiedUtc)
+                .ThenByDescending(item => item.Relative, Paths)
+                .Skip(Math.Max(0, maxRetainedBackups - 1))
+                .ToArray();
+
+            foreach (var old in others)
+            {
+                try
+                {
+                    SaveManager.CheckLinks(old.FullPath);
+                    if (!SaveManager.IsWithin(old.FullPath, root) || SaveManager.SamePath(old.FullPath, root))
+                        continue;
+                    FileAttributes attrs = File.GetAttributes(old.FullPath);
+                    if ((attrs & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                        continue;
+                    File.Delete(old.FullPath);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public Task DeleteBackupAsync(SaveTargetId target, SaveBackupId backup, CancellationToken ct = default) => Task.Run(() =>
+    {
+        ct.ThrowIfCancellationRequested();
+        var (game, entry) = Resolve(target);
+        if (!SameId(entry.Id, backup.Target))
+            throw new IOException("This backup belongs to another save target.");
+        if (string.IsNullOrWhiteSpace(backup.Name))
+            throw new ArgumentException("Backup name is required.", nameof(backup));
+        string validated = SaveManager.ValidateRelative(backup.Name);
+        if (validated.Contains('/') || validated.StartsWith('.') ||
+            !validated.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"Unsafe backup filename: {backup.Name}");
+
+        using var guard = tracker.AcquireMutationLock(game.InstanceId, game.FolderPath, entry.Directory, "deleting a save backup");
+        string path = BackupFiles(game, entry).FirstOrDefault(candidate => Paths.Equals(Path.GetFileName(candidate), validated))
+            ?? throw new FileNotFoundException("The backup no longer exists.", validated);
+        string backupsRoot = Path.Combine(dataRoot, "backups");
+        SaveManager.CheckLinks(path);
+        if (!SaveManager.IsWithin(path, backupsRoot) || SaveManager.SamePath(path, backupsRoot))
+            throw new IOException($"Backup path escapes the backups directory: {backup.Name}");
+        FileAttributes attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Save operations do not follow links: {path}");
+        if ((attrs & FileAttributes.Directory) != 0)
+            throw new IOException($"Backup path is a directory: {backup.Name}");
+        File.Delete(path);
+    }, ct);
 
     public Task<SaveChangePlan> PlanRestoreAsync(SaveTargetId target, SaveBackupId backup, CancellationToken ct) => Task.Run(() =>
     {

@@ -580,6 +580,98 @@ public class AllCgSaveManagerTest {
         }
     }
 
+    @Test
+    public void rance10PackMirrorsFlatFilesIntoExistingSaveDataAndIgnoresSymlinkSaveData() throws Exception {
+        AppSettings.INSTANCE.setOnlineInstallEnabled(context, true);
+
+        Map<String, byte[]> packFiles = new LinkedHashMap<>();
+        packFiles.put("GlobalSave.asd", "new-r10-global".getBytes(StandardCharsets.UTF_8));
+        packFiles.put("Collection.asd", "new-r10-collection".getBytes(StandardCharsets.UTF_8));
+        packFiles.put("AFCGMode.asd", "new-r10-cg".getBytes(StandardCharsets.UTF_8));
+        byte[] zipBytes = buildZipBytes(packFiles);
+        AllCgSavePack r10Pack = new AllCgSavePack(
+                GameCatalog.ID_RANCE10,
+                "system4",
+                "rance10.zip",
+                zipBytes.length,
+                sha256Hex(zipBytes),
+                3,
+                Arrays.asList("GlobalSave.asd", "Collection.asd", "AFCGMode.asd"),
+                "2DFan"
+        );
+        AllCgSaveManager.INSTANCE.setPackStreamOpenerOverride(url -> new ByteArrayInputStream(zipBytes));
+
+        // 1. Existing real SaveData/ directory receives mirrored flat files while unrelated slots stay intact
+        String dirWithNested = "Rance10_Nested_" + System.nanoTime();
+        File saveDir1 = AppStorage.INSTANCE.saveDir(context, dirWithNested);
+        File nestedDir = new File(saveDir1, "SaveData");
+        assertTrue(nestedDir.mkdirs());
+        Files.write(new File(saveDir1, "LocalSave01.asd").toPath(), "root-slot".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(nestedDir, "GlobalSave.asd").toPath(), "stale-nested-global".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(nestedDir, "Collection.asd").toPath(), "stale-nested-collection".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(nestedDir, "LocalSave02.asd").toPath(), "nested-slot".getBytes(StandardCharsets.UTF_8));
+
+        SaveManagerActivity.Companion.AllCgImportResult res1 =
+                SaveManagerActivity.importAllCgSaveOnIo(context, r10Pack, saveDir1, dirWithNested);
+        assertEquals(3, res1.getInstalledCount());
+        assertTrue(res1.getBackedUp());
+        assertEquals("new-r10-global", readText(new File(saveDir1, "GlobalSave.asd")));
+        assertEquals("new-r10-collection", readText(new File(saveDir1, "Collection.asd")));
+        assertEquals("new-r10-cg", readText(new File(saveDir1, "AFCGMode.asd")));
+        assertEquals("new-r10-global", readText(new File(nestedDir, "GlobalSave.asd")));
+        assertEquals("new-r10-collection", readText(new File(nestedDir, "Collection.asd")));
+        assertEquals("new-r10-cg", readText(new File(nestedDir, "AFCGMode.asd")));
+        assertEquals("root-slot", readText(new File(saveDir1, "LocalSave01.asd")));
+        assertEquals("nested-slot", readText(new File(nestedDir, "LocalSave02.asd")));
+
+        // 2. When SaveData/ does not exist, installing Rance 10 pack does NOT create SaveData/
+        String dirFlat = "Rance10_Flat_" + System.nanoTime();
+        File saveDir2 = AppStorage.INSTANCE.saveDir(context, dirFlat);
+        assertTrue(saveDir2.mkdirs());
+        SaveManagerActivity.Companion.AllCgImportResult res2 =
+                SaveManagerActivity.importAllCgSaveOnIo(context, r10Pack, saveDir2, dirFlat);
+        assertEquals(3, res2.getInstalledCount());
+        assertEquals("new-r10-global", readText(new File(saveDir2, "GlobalSave.asd")));
+        assertFalse(new File(saveDir2, "SaveData").exists());
+
+        // 3. When SaveData is a symlink to outside, it must NOT be written through
+        String dirSymlink = "Rance10_Symlink_" + System.nanoTime();
+        File saveDir3 = AppStorage.INSTANCE.saveDir(context, dirSymlink);
+        assertTrue(saveDir3.mkdirs());
+        File outsideDir = tmp.newFolder("outside_savedata");
+        File outsideSentinel = new File(outsideDir, "GlobalSave.asd");
+        Files.write(outsideSentinel.toPath(), "outside-untouched".getBytes(StandardCharsets.UTF_8));
+        Files.createSymbolicLink(new File(saveDir3, "SaveData").toPath(), outsideDir.toPath());
+
+        SaveManagerActivity.Companion.AllCgImportResult res3 =
+                SaveManagerActivity.importAllCgSaveOnIo(context, r10Pack, saveDir3, dirSymlink);
+        assertEquals(3, res3.getInstalledCount());
+        assertEquals("new-r10-global", readText(new File(saveDir3, "GlobalSave.asd")));
+        assertEquals("outside-untouched", readText(outsideSentinel));
+        assertFalse(new File(outsideDir, "AFCGMode.asd").exists());
+
+        // 4. Non-Rance10 pack does NOT mirror into an existing SaveData/ directory
+        AllCgSavePack dohnaPack = new AllCgSavePack(
+                GameCatalog.ID_DOHNA_DOHNA,
+                "system4",
+                "dohnadohna.zip",
+                zipBytes.length,
+                sha256Hex(zipBytes),
+                3,
+                Arrays.asList("GlobalSave.asd", "Collection.asd", "AFCGMode.asd"),
+                "2DFan"
+        );
+        String dirOther = "Dohna_Nested_" + System.nanoTime();
+        File saveDir4 = AppStorage.INSTANCE.saveDir(context, dirOther);
+        File nestedOther = new File(saveDir4, "SaveData");
+        assertTrue(nestedOther.mkdirs());
+        Files.write(new File(nestedOther, "GlobalSave.asd").toPath(), "other-nested".getBytes(StandardCharsets.UTF_8));
+        SaveManagerActivity.importAllCgSaveOnIo(context, dohnaPack, saveDir4, dirOther);
+        assertEquals("new-r10-global", readText(new File(saveDir4, "GlobalSave.asd")));
+        assertEquals("other-nested", readText(new File(nestedOther, "GlobalSave.asd")));
+        assertFalse(new File(nestedOther, "AFCGMode.asd").exists());
+    }
+
     private static String readText(File file) throws IOException {
         return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
     }

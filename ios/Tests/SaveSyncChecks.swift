@@ -12,10 +12,39 @@ struct SaveSyncChecks {
         let root = URL(fileURLWithPath: path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path)
         let documents = root.appendingPathComponent("Documents")
         let support = root.appendingPathComponent("Support")
-        if CommandLine.arguments.count == 3 {
+        if CommandLine.arguments.count >= 3 {
             let config = WebDavConfig(enabled: true, serverUrl: CommandLine.arguments[2])
+            let action = CommandLine.arguments.count >= 4 ? CommandLine.arguments[3] : "sync"
             do {
-                try WebDavSaveSync.sync(game: "Test", documents: documents, support: support, configOverride: config)
+                switch action {
+                case "sync":
+                    let summary = try WebDavSaveSync.sync(game: "Test", documents: documents, support: support, configOverride: config)
+                    print("SYNC \(summary.pulled) \(summary.pushed) \(summary.conflicts) \(summary.skipped)")
+                case "list-conflicts":
+                    let list = WebDavSaveSync.listConflicts(game: "Test", documents: documents, support: support, configOverride: config)
+                    for item in list {
+                        print("\(item.relativePath)|\(item.conflictURL?.lastPathComponent ?? "")")
+                    }
+                case "keep-local":
+                    try WebDavSaveSync.resolveConflictKeepLocal(
+                        game: "Test",
+                        path: CommandLine.arguments[4],
+                        documents: documents,
+                        support: support,
+                        configOverride: config
+                    )
+                case "keep-cloud":
+                    try WebDavSaveSync.resolveConflictKeepCloud(
+                        game: "Test",
+                        path: CommandLine.arguments[4],
+                        documents: documents,
+                        support: support,
+                        configOverride: config
+                    )
+                default:
+                    fputs("Unknown action: \(action)\n", stderr)
+                    exit(2)
+                }
             } catch {
                 print(error)
                 exit(1)
@@ -512,6 +541,9 @@ struct SaveSyncChecks {
         check(parsedEntries.contains { $0.isDirectory && $0.name == "兰斯10" })
         check(parsedEntries.contains { !$0.isDirectory && $0.name == "save 1.asd" && $0.size == 128 && $0.etag == "\"v1\"" })
 
-        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback, bookmark capture, read-only check, all-saves zip fallback, webdav config/xml")
+        // Offline WebDAV conflict listing returns empty when unconfigured.
+        check(WebDavSaveSync.listConflicts(game: "Test", documents: documents, support: webdavSupport).isEmpty)
+
+        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback, bookmark capture, read-only check, all-saves zip fallback, webdav config/xml/conflicts")
     }
 }

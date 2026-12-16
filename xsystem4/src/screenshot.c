@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,12 +22,16 @@
 #include <limits.h>
 #include <stdatomic.h>
 #include <time.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include <SDL.h>
 
 #include "cJSON.h"
 #include "system4.h"
 #include "system4/cg.h"
 #include "system4/file.h"
+#include "system4/utfsjis.h"
 #include "vm.h"
 #include "xsystem4.h"
 
@@ -34,77 +39,59 @@
 #define PATH_MAX 4096
 #endif
 
-// XXX: can't include gfx/gfx.h because windows.h redefines Rectangle
-typedef struct texture Texture;
-Texture *gfx_main_surface(void);
-int gfx_save_texture(Texture *t, const char *path, enum cg_type);
-
 #ifdef _WIN32
-#include <windows.h>
-
-static char *default_filename(void)
+static bool sc_mkdir_one(const char *path)
 {
-	time_t t = time(NULL);
-	struct tm *tm = localtime(&t);
-	char datetime[128];
-	strftime(datetime, sizeof(datetime), "%Y%m%d_%H%M%S", tm);
-
-	char *name = xmalloc(PATH_MAX);
-	snprintf(name, PATH_MAX, "%s_%s.png", config.game_name, datetime);
-	return name;
+	if (is_directory(path))
+		return true;
+	wchar_t *wpath = utf8_to_wchar(path);
+	int rc = _wmkdir(wpath);
+	int err = errno;
+	free(wpath);
+	if (rc == 0) {
+		file_note_fs_mutation();
+		return true;
+	}
+	return err == EEXIST && is_directory(path);
 }
+#endif
 
-static char *default_path(void)
+static bool sc_ensure_dir(const char *dir)
 {
-	// FIXME: Earlier games use "[gamedir]/Snapshot/", but later games save under
-	//        "Documents/AliceSoft/[gamename]/Screenshot/"
-	char *path = gamedir_path("Snapshot");
-	if (mkdir_p(path)) {
-		WARNING("mkdir_p: %s", strerror(errno));
-		free(path);
-		return NULL;
+	if (!dir || !dir[0] || strcmp(dir, ".") == 0)
+		return true;
+	if (is_directory(dir))
+		return true;
+#ifdef _WIN32
+	size_t len = strlen(dir);
+	if (len >= PATH_MAX)
+		return false;
+	char buf[PATH_MAX];
+	memcpy(buf, dir, len + 1);
+	while (len > 1 && (buf[len - 1] == '/' || buf[len - 1] == '\\')) {
+		if (len == 3 && buf[1] == ':')
+			break;
+		buf[--len] = '\0';
 	}
-
-	for (int i = 0; path[i]; i++) {
-		if (path[i] == '/')
-			path[i] = '\\';
+	for (size_t i = 1; i < len; i++) {
+		if (buf[i] != '/' && buf[i] != '\\')
+			continue;
+		if (buf[i - 1] == ':')
+			continue;
+		if (i == 1 && buf[0] == '\\' && buf[1] == '\\')
+			continue;
+		char saved = buf[i];
+		buf[i] = '\0';
+		if (!sc_mkdir_one(buf))
+			return false;
+		buf[i] = saved;
 	}
-
-	return path;
-}
-
-void screenshot_save(void)
-{
-	char *name = default_filename();
-	char *path = default_path();
-
-	OPENFILENAME ofn;
-	ZeroMemory(&ofn, sizeof(ofn));
-	ofn.lStructSize = sizeof(ofn);
-	ofn.lpstrFilter = "PNG Files (*.png)\0*.png\0";
-	ofn.lpstrFile = name;
-	ofn.lpstrInitialDir = path;
-	ofn.nMaxFile = MAX_PATH;
-	ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_OVERWRITEPROMPT;
-	ofn.lpstrDefExt = "png";
-
-	if (GetSaveFileName(&ofn))
-	{
-		for (int i = 0; name[i]; i++) {
-			if (name[i] == '\\')
-				name[i] = '/';
-		}
-		gfx_save_texture(gfx_main_surface(), name, ALCG_PNG);
-		char msg[PATH_MAX + 64];
-		snprintf(msg, sizeof(msg), "Screenshot saved to %s", name);
-		SDL_ShowSimpleMessageBox(0, "xsystem4", msg, NULL);
-	}
-
-	free(name);
-	free(path);
-}
-
+	return sc_mkdir_one(buf);
 #else
+	return mkdir_p(dir) == 0 || is_directory(dir);
+#endif
+}
+
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu_engines.h"
 
@@ -113,134 +100,237 @@ void screenshot_save(void)
 	switch_menu4_screenshot();
 }
 
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
 
 void screenshot_save(void)
 {
-
 }
 
 #else
 
-static char *default_filename(void)
+static void desktop_strip_trailing_slashes(char *path)
 {
-	time_t t = time(NULL);
-	struct tm *tm = localtime(&t);
-	char datetime[128];
-	strftime(datetime, sizeof(datetime), "%Y%m%d_%H%M%S", tm);
-
-	// FIXME: Earlier games use "[gamedir]/Snapshot/", but later games save under
-	//        "Documents/AliceSoft/[gamename]/Screenshot/"
-	char name[PATH_MAX];
-	snprintf(name, sizeof(name), "Snapshot/%s_%s.png", config.game_name, datetime);
-	return gamedir_path(name);
+	size_t len = strlen(path);
+	while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\')) {
+#ifdef _WIN32
+		if (len == 3 && path[1] == ':')
+			break;
+#endif
+		path[--len] = '\0';
+	}
 }
 
-static bool have_zenity(void)
+static char *desktop_screenshot_env_dir(void)
 {
-	FILE *fp = popen("zenity --version", "r");
-	if (!fp)
-		return false;
-
-	char line[256];
-	while (fgets(line, sizeof(line), fp))
-		printf("%s", line);
-	if (pclose(fp) != 0)
-		return false;
-	return true;
+#ifdef _WIN32
+	const wchar_t *wenv = _wgetenv(L"ALICEHUB_SCREENSHOT_DIR");
+	if (wenv && wenv[0]) {
+		char *utf8 = wchar_to_utf8(wenv);
+		if (utf8 && utf8[0])
+			return utf8;
+		free(utf8);
+	}
+#endif
+	const char *env = getenv("ALICEHUB_SCREENSHOT_DIR");
+	if (env && env[0])
+		return xstrdup(env);
+	return NULL;
 }
 
-static char *shell_quote_single(const char *s)
+static char *desktop_screenshot_dir(void)
 {
-	size_t n = 2;
-	for (const char *p = s; *p; p++)
-		n += (*p == '\'') ? 4 : 1;
-	char *out = xmalloc(n + 1);
-	char *dst = out;
-	*dst++ = '\'';
-	for (const char *p = s; *p; p++) {
-		if (*p == '\'') {
-			memcpy(dst, "'\\''", 4);
-			dst += 4;
+	char *env = desktop_screenshot_env_dir();
+	if (env) {
+		desktop_strip_trailing_slashes(env);
+		if (env[0])
+			return env;
+		free(env);
+	}
+	const char *base = (config.save_dir && config.save_dir[0])
+		? config.save_dir
+		: ((config.home_dir && config.home_dir[0]) ? config.home_dir : NULL);
+	if (base) {
+		char *copy = xstrdup(base);
+		desktop_strip_trailing_slashes(copy);
+		size_t blen = strlen(copy);
+		const char *sep = (blen == 1 && (copy[0] == '/' || copy[0] == '\\')) ? "" : "/";
+		size_t need = blen + strlen(sep) + sizeof("screenshots");
+		char *out = xmalloc(need);
+		snprintf(out, need, "%s%sscreenshots", copy, sep);
+		free(copy);
+		return out;
+	}
+	char *pref = SDL_GetPrefPath("AliceHub", "screenshots");
+	if (pref) {
+		char *out = xstrdup(pref);
+		SDL_free(pref);
+		desktop_strip_trailing_slashes(out);
+		if (out[0])
+			return out;
+		free(out);
+	}
+	return NULL;
+}
+
+static char *desktop_game_name_utf8(void)
+{
+	if (!config.game_name || !config.game_name[0])
+		return xstrdup("AliceHub");
+	size_t len = strlen(config.game_name);
+	bool has_bom = (len >= 3 &&
+			(uint8_t)config.game_name[0] == 0xef &&
+			(uint8_t)config.game_name[1] == 0xbb &&
+			(uint8_t)config.game_name[2] == 0xbf);
+	if (!has_bom && sys4_bytes_look_utf8((const uint8_t *)config.game_name, len))
+		return xstrdup(config.game_name);
+	return sjis_filename2utf(config.game_name, len);
+}
+
+static bool desktop_ascii_ieq(const char *a, const char *b)
+{
+	while (*a && *b) {
+		if (toupper((unsigned char)*a) != toupper((unsigned char)*b))
+			return false;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+static bool desktop_is_windows_reserved_name(const char *s)
+{
+	if (desktop_ascii_ieq(s, "CON") || desktop_ascii_ieq(s, "PRN") ||
+	    desktop_ascii_ieq(s, "AUX") || desktop_ascii_ieq(s, "NUL"))
+		return true;
+	if ((toupper((unsigned char)s[0]) == 'C' &&
+	     toupper((unsigned char)s[1]) == 'O' &&
+	     toupper((unsigned char)s[2]) == 'M') ||
+	    (toupper((unsigned char)s[0]) == 'L' &&
+	     toupper((unsigned char)s[1]) == 'P' &&
+	     toupper((unsigned char)s[2]) == 'T')) {
+		if (s[3] >= '1' && s[3] <= '9' && s[4] == '\0')
+			return true;
+	}
+	return false;
+}
+
+static void desktop_sanitize_title(const char *utf8, char *out, size_t out_cap)
+{
+	if (!out || out_cap == 0)
+		return;
+	if (!utf8 || !utf8[0]) {
+		snprintf(out, out_cap, "AliceHub");
+		return;
+	}
+	size_t dst = 0;
+	for (size_t i = 0; utf8[i] && dst + 1 < out_cap; ) {
+		unsigned char c = (unsigned char)utf8[i];
+		if (c < 0x80) {
+			if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':' ||
+			    c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+				out[dst++] = '_';
+			} else {
+				out[dst++] = (char)c;
+			}
+			i++;
 		} else {
-			*dst++ = *p;
+			size_t seq = (c >= 0xc2 && c <= 0xdf) ? 2 :
+				     (c >= 0xe0 && c <= 0xef) ? 3 :
+				     (c >= 0xf0 && c <= 0xf4) ? 4 : 1;
+			size_t k = 1;
+			while (k < seq && utf8[i + k])
+				k++;
+			if (k != seq || dst + seq >= out_cap)
+				break;
+			memcpy(out + dst, utf8 + i, seq);
+			dst += seq;
+			i += seq;
 		}
 	}
-	*dst++ = '\'';
-	*dst = '\0';
-	return out;
+	out[dst] = '\0';
+
+	size_t start = 0;
+	while (out[start] == ' ' || out[start] == '.')
+		start++;
+	size_t end = dst;
+	while (end > start && (out[end - 1] == ' ' || out[end - 1] == '.'))
+		end--;
+	size_t trimmed = end - start;
+	if (start > 0 && trimmed > 0)
+		memmove(out, out + start, trimmed);
+	out[trimmed] = '\0';
+
+	if (trimmed == 0 || desktop_is_windows_reserved_name(out))
+		snprintf(out, out_cap, "AliceHub");
 }
 
-static char *zenity_get_filename(const char *dflt)
+static bool desktop_build_screenshot_path(const char *dir, char *out, size_t out_cap)
 {
-	char *quoted = shell_quote_single(dflt ? dflt : "");
-	size_t cmd_len = strlen(quoted) + 64;
-	char *cmd = xmalloc(cmd_len);
-	snprintf(cmd, cmd_len, "zenity --file-selection --filename=%s --save", quoted);
-	free(quoted);
-
-	FILE *fp = popen(cmd, "r");
-	free(cmd);
-	if (!fp)
-		return NULL;
-
-	// read filename
-	char buf[PATH_MAX + 64];
-	char *filename = fgets(buf, sizeof(buf), fp);
-	if (filename && *filename) {
-		filename = xstrdup(filename);
-
-		// delete trailing newline
-		size_t len = strlen(filename);
-		if (filename[len-1] == '\n')
-			filename[len-1] = '\0';
+	time_t now = time(NULL);
+	struct tm tm_val;
+	struct tm *tm = localtime(&now);
+	if (!tm)
+		tm = gmtime(&now);
+	if (tm) {
+		tm_val = *tm;
 	} else {
-		filename = NULL;
+		memset(&tm_val, 0, sizeof(tm_val));
 	}
+	char datetime[32];
+	if (strftime(datetime, sizeof(datetime), "%Y%m%d_%H%M%S", &tm_val) == 0)
+		snprintf(datetime, sizeof(datetime), "00000000_000000");
 
-	// empty pipe and close
-	while (fgets(buf, sizeof(buf), fp))
-		/* nothing */;
-	pclose(fp);
+	char *raw_title = desktop_game_name_utf8();
+	char safe_title[65];
+	desktop_sanitize_title(raw_title, safe_title, sizeof(safe_title));
+	free(raw_title);
 
-	return filename;
+	size_t dlen = strlen(dir);
+	const char *sep = (dlen > 0 && (dir[dlen - 1] == '/' || dir[dlen - 1] == '\\')) ? "" : "/";
+	int n = snprintf(out, out_cap, "%s%s%s_%s.png", dir, sep, safe_title, datetime);
+	if (n <= 0 || (size_t)n >= out_cap)
+		return false;
+	if (!file_exists(out))
+		return true;
+	for (int seq = 1; seq <= 999; seq++) {
+		n = snprintf(out, out_cap, "%s%s%s_%s_%d.png", dir, sep, safe_title, datetime, seq);
+		if (n <= 0 || (size_t)n >= out_cap)
+			return false;
+		if (!file_exists(out))
+			return true;
+	}
+	return false;
 }
 
 void screenshot_save(void)
 {
-	// get filename
-	char *name = default_filename();
-	if (have_zenity()) {
-		char *tmp = zenity_get_filename(name);
-		free(name);
-		name = tmp;
-		if (!name)
-			return;
-	}
-
-	// create directory
-	char *dir = path_dirname(name);
-	if (mkdir_p(dir)) {
-		WARNING("mkdir_p: %s", strerror(errno));
-		free(name);
+	char *dir = desktop_screenshot_dir();
+	if (!dir || !dir[0]) {
+		WARNING("screenshot_save: no writable screenshot directory available");
+		free(dir);
 		return;
 	}
+	if (!sc_ensure_dir(dir)) {
+		WARNING("screenshot_save: failed to create directory %s: %s", dir, strerror(errno));
+		free(dir);
+		return;
+	}
+	char path[PATH_MAX];
+	if (!desktop_build_screenshot_path(dir, path, sizeof(path))) {
+		WARNING("screenshot_save: failed to construct screenshot path in %s", dir);
+		free(dir);
+		return;
+	}
+	free(dir);
 
-	// save screenshot
-	gfx_save_texture(gfx_main_surface(), name, ALCG_PNG);
-
-	// XXX: this uses zenity on wayland, so there is no confirmation
-	//      that anything happened if zenity is not installed
-	char msg[PATH_MAX + 64];
-	snprintf(msg, sizeof(msg), "Screenshot saved to %s", name);
-	SDL_ShowSimpleMessageBox(0, "xsystem4", msg, NULL);
-	NOTICE("%s", msg);
-
-	free(name);
+	if (gfx_save_clean_screenshot(path)) {
+		NOTICE("Screenshot saved to %s", path);
+	} else {
+		WARNING("screenshot_save: failed to capture %s", path);
+	}
 }
 
-#endif // __ANDROID__ || ALICEHUB_RUNTIME_MENU || __SWITCH__
-#endif // _WIN32
+#endif // ALICEHUB_RUNTIME_MENU || __SWITCH__ || __ANDROID__ || ALICEHUB_IOS
 
 static SDL_SpinLock sc_init_spin = 0;
 static SDL_mutex *sc_mutex = NULL;
@@ -280,7 +370,7 @@ static char *sc_make_result_json(bool ok, const char *path, const char *err)
 static bool sc_save_on_gl_thread(const char *path, char *err_buf, size_t err_size)
 {
 	char *dir = path_dirname(path);
-	if (dir && dir[0] && strcmp(dir, ".") != 0 && mkdir_p(dir) != 0) {
+	if (dir && dir[0] && strcmp(dir, ".") != 0 && !sc_ensure_dir(dir)) {
 		if (err_buf && err_size > 0)
 			snprintf(err_buf, err_size, "mkdir_failed");
 		return false;

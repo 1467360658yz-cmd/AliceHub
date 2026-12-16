@@ -70,6 +70,8 @@ public:
     Q_INVOKABLE QString managerDir(int engine, const QString &name) const;
     Q_INVOKABLE QVariantList saveFiles(const QString &saveDir) const;   // files in the live save folder
     Q_INVOKABLE QVariantList backupDirs(int engine, const QString &name) const;
+    Q_INVOKABLE bool restoreBackup(int engine, const QString &name, const QString &backupName);
+    Q_INVOKABLE bool deleteBackup(int engine, const QString &name, const QString &backupName);
     // Copy user-picked files/folders into <manager>/Import and run the core IMPORT step.
     Q_INVOKABLE bool importFiles(int engine, const QString &name, const QStringList &urls);
     // Online All-CG saves (strictly gated on onlineFeaturesEnabled / hub_online_access_enabled).
@@ -197,10 +199,13 @@ public:
     Q_INVOKABLE QString gameKey(int engine, const QString &name) const;
     Q_INVOKABLE bool gameSelected(int engine, const QString &name) const;
     Q_INVOKABLE QString setGameSelected(int engine, const QString &name, bool selected);
+    Q_INVOKABLE QVariantList conflicts(int engine, const QString &name) const;
+    Q_INVOKABLE bool resolveConflict(int engine, const QString &name, const QString &relPath, bool keepCloud);
     using SyncDone = std::function<void(bool ok, const QString &message)>;
     void syncGame(int engine, const QString &name, bool uploadOnly, SyncDone done);
 signals:
     void changed();
+    void conflictsChanged();
     void finished(bool ok, const QString &message);
 private:
     QString password() const;

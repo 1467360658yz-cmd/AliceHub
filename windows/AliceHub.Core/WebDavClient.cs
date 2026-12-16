@@ -11,7 +11,9 @@ public sealed record WebDavEndpoint(string Server, string User, string Password,
     public const string DefaultRemotePath = "/AliceHub/Saves";
 }
 
-internal sealed record WebDavEntry(string Name, bool Directory, long? Size, EntityTagHeaderValue? ETag);
+internal sealed record WebDavEntry(string Name, bool Directory, long? Size, EntityTagHeaderValue? ETag, string? LastModified = null);
+
+internal sealed record WebDavUploadResult(bool Succeeded, string? ETag = null, string? LastModified = null);
 
 internal sealed class WebDavClient : IDisposable
 {
@@ -26,23 +28,49 @@ internal sealed class WebDavClient : IDisposable
 
     public WebDavClient(WebDavEndpoint config)
     {
-        if (!Uri.TryCreate(config.Server.Trim(), UriKind.Absolute, out var uri) ||
-            uri.Scheme is not ("https" or "http") || uri.UserInfo.Length != 0 ||
-            uri.Query.Length != 0 || uri.Fragment.Length != 0)
+        if (!TryParseEndpoint(config, out var normalizedEndpoint, out string root, out string stateScope))
             throw new ArgumentException("Enter an HTTP or HTTPS WebDAV URL without credentials, query, or fragment.");
-        endpoint = new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");
-        Root = string.Join('/', (string.IsNullOrWhiteSpace(config.RemotePath)
-            ? WebDavEndpoint.DefaultRemotePath : config.RemotePath.Trim())
-            .Split('/', StringSplitOptions.RemoveEmptyEntries));
-        if (Root.Length != 0)
-            ValidatePath(Root);
-        StateScope = $"{endpoint.AbsoluteUri}\n{config.User.Trim()}\n{Root}";
+        if (root.Length != 0)
+            ValidatePath(root);
+        endpoint = normalizedEndpoint;
+        Root = root;
+        StateScope = stateScope;
         http = new HttpClient(new HttpClientHandler
         {
             AllowAutoRedirect = false,
             Credentials = config.User.Length == 0 && config.Password.Length == 0
                 ? null : new NetworkCredential(config.User.Trim(), config.Password),
         });
+    }
+
+    internal static bool TryComputeStateScope(WebDavEndpoint config, out string stateScope)
+    {
+        stateScope = "";
+        if (!TryParseEndpoint(config, out _, out string root, out string computed))
+            return false;
+        if (root.Length != 0 && !root.Split('/').All(SafeSegment))
+            return false;
+        stateScope = computed;
+        return true;
+    }
+
+    private static bool TryParseEndpoint(WebDavEndpoint? config, out Uri normalizedEndpoint, out string root, out string stateScope)
+    {
+        normalizedEndpoint = null!;
+        root = "";
+        stateScope = "";
+        if (config is null || string.IsNullOrWhiteSpace(config.Server))
+            return false;
+        if (!Uri.TryCreate(config.Server.Trim(), UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("https" or "http") || uri.UserInfo.Length != 0 ||
+            uri.Query.Length != 0 || uri.Fragment.Length != 0)
+            return false;
+        normalizedEndpoint = new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");
+        root = string.Join('/', (string.IsNullOrWhiteSpace(config.RemotePath)
+            ? WebDavEndpoint.DefaultRemotePath : config.RemotePath.Trim())
+            .Split('/', StringSplitOptions.RemoveEmptyEntries));
+        stateScope = $"{normalizedEndpoint.AbsoluteUri}\n{config.User.Trim()}\n{root}";
+        return true;
     }
 
     internal static bool SafeSegment(string name) =>
@@ -79,7 +107,7 @@ internal sealed class WebDavClient : IDisposable
         using var request = new HttpRequestMessage(PropFind, address);
         request.Headers.Add("Depth", "1");
         request.Content = new StringContent(
-            "<propfind xmlns=\"DAV:\"><prop><resourcetype/><getcontentlength/><getetag/></prop></propfind>",
+            "<propfind xmlns=\"DAV:\"><prop><resourcetype/><getcontentlength/><getetag/><getlastmodified/></prop></propfind>",
             Encoding.UTF8, "application/xml");
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -123,7 +151,10 @@ internal sealed class WebDavClient : IDisposable
             long? size = long.TryParse((string?)props.FirstOrDefault(p => p.Name == Dav + "getcontentlength"),
                 out long n) && n >= 0 ? n : null;
             EntityTagHeaderValue.TryParse((string?)props.FirstOrDefault(p => p.Name == Dav + "getetag"), out var etag);
-            list.Add(new WebDavEntry(name, directory, size, etag?.Tag == "*" ? null : etag));
+            string? lastModified = ((string?)props.FirstOrDefault(p => p.Name == Dav + "getlastmodified"))?.Trim();
+            if (string.IsNullOrEmpty(lastModified))
+                lastModified = null;
+            list.Add(new WebDavEntry(name, directory, size, etag?.Tag == "*" ? null : etag, lastModified));
         }
         if (!listedCollection)
             throw new IOException("WebDAV did not list the requested collection.");
@@ -159,7 +190,8 @@ internal sealed class WebDavClient : IDisposable
         return await ReadBoundedAsync(response.Content, MaxFileBytes, entry.Size, ct);
     }
 
-    public async Task<bool> UploadAsync(string path, byte[] bytes, EntityTagHeaderValue? etag, CancellationToken ct)
+    public async Task<WebDavUploadResult> UploadAsync(string path, byte[] bytes, EntityTagHeaderValue? etag,
+        CancellationToken ct, bool forceOverwrite = false)
     {
         if (bytes.Length > MaxFileBytes)
             throw new IOException("The save exceeds the WebDAV size limit.");
@@ -177,14 +209,23 @@ internal sealed class WebDavClient : IDisposable
 
             using var move = new HttpRequestMessage(new HttpMethod("MOVE"), stage);
             move.Headers.Add("Destination", target.AbsoluteUri);
-            move.Headers.Add("Overwrite", etag is null ? "F" : "T");
-            if (etag is not null)
+            move.Headers.Add("Overwrite", forceOverwrite || etag is not null ? "T" : "F");
+            if (!forceOverwrite && etag is not null)
                 move.Headers.TryAddWithoutValidation("If", $"<{target.AbsoluteUri}> ([{etag}])");
             using var moved = await http.SendAsync(move, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (moved.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict)
-                return false;
+            if (!forceOverwrite && moved.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict)
+                return new(false);
             moved.EnsureSuccessStatusCode();
-            return true;
+            string? resultEtag = moved.Headers.ETag is { IsWeak: false } tag && tag.Tag != "*"
+                ? tag.ToString() : null;
+            string? resultLastModified = null;
+            if (moved.Content.Headers.TryGetValues("Last-Modified", out var contentLm))
+                resultLastModified = contentLm.FirstOrDefault()?.Trim();
+            else if (moved.Headers.TryGetValues("Last-Modified", out var headerLm))
+                resultLastModified = headerLm.FirstOrDefault()?.Trim();
+            if (string.IsNullOrEmpty(resultLastModified))
+                resultLastModified = null;
+            return new(true, resultEtag, resultLastModified);
         }
         finally
         {

@@ -107,10 +107,10 @@ struct ModifierView: View {
     @State private var quickSaveBusy = false
     @State private var quickSaveStatus: String?
     @State private var quickSaveIsError = false
+#if os(iOS)
     @State private var screenshotBusy = false
     @State private var screenshotStatus: String?
     @State private var screenshotIsError = false
-#if os(iOS)
     @State private var screenshotOverlayEnabled = ModifierBridge.isScreenshotOverlayEnabled()
 #endif
 
@@ -160,6 +160,7 @@ struct ModifierView: View {
         }
     }
 
+#if os(iOS)
     private var touchGuideEngine: TouchGuideEngine {
         switch engine {
         case .system35: return .system35
@@ -167,6 +168,7 @@ struct ModifierView: View {
         case .system4: return .system4
         }
     }
+#endif
 
     var body: some View {
         NavigationStack {
@@ -175,6 +177,7 @@ struct ModifierView: View {
                     HubSectionHeader(title: "局内修改器", subtitle: game.map { localized($0.name) } ?? localized("当前游戏"), symbol: "slider.horizontal.3")
                 }.listRowBackground(HubTheme.surface)
                 Section {
+#if os(iOS)
                     Button {
                         performCleanScreenshot()
                     } label: {
@@ -192,7 +195,6 @@ struct ModifierView: View {
                             .font(.footnote)
                             .foregroundColor(screenshotIsError ? .red : .secondary)
                     }
-#if os(iOS)
                     Toggle(isOn: Binding(
                         get: { screenshotOverlayEnabled },
                         set: { enabled in
@@ -202,12 +204,12 @@ struct ModifierView: View {
                     )) {
                         Label("纯净截图悬浮窗", systemImage: "camera.viewfinder")
                     }
-#endif
                     NavigationLink {
                         TouchControlsGuideView(initialEngine: touchGuideEngine)
                     } label: {
                         Label("触屏操作说明", systemImage: "hand.tap")
                     }
+#endif
                     Button(role: .destructive) {
                         pendingConfirmation = PendingModifierConfirmation(
                             title: localized("快速重启游戏"),
@@ -563,6 +565,7 @@ struct ModifierView: View {
         }
     }
 
+#if os(iOS)
     private var screenshotGameTitle: String {
         if let activeID = ModifierBridge.activeGameID, !activeID.isEmpty {
             return URL(fileURLWithPath: activeID).lastPathComponent
@@ -605,6 +608,7 @@ struct ModifierView: View {
             screenshotBusy = false
         }
     }
+#endif
 
     private var audioMixerSection: some View {
         Section {

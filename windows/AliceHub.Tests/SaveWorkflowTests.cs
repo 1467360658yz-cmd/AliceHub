@@ -323,7 +323,117 @@ internal static class SaveWorkflowTests
         check(saves.ListFiles(primary).Count == 0 && saves.ListFiles(alternate.Id).Count == 2 &&
             File.Exists(Path.Combine(gameRoot, "PrinceSA.ald")), "Clear does not delete other targets or game files");
 
+        await CheckBackupRetentionAndDeleteAsync(data, check);
         await CheckSystem4Async(data, engineDirectory, check);
+    }
+
+    private static async Task CheckBackupRetentionAndDeleteAsync(string root, Action<bool, string> check)
+    {
+        string retentionData = Path.Combine(root, "backup-retention");
+        string gameRoot = Path.Combine(retentionData, "games", "retention-game");
+        string saveRoot = Path.Combine(gameRoot, "SaveData");
+        Directory.CreateDirectory(saveRoot);
+        File.WriteAllText(Path.Combine(gameRoot, "retention.ain"), "ain");
+        string slotPath = Path.Combine(saveRoot, "slot01.asd");
+
+        var game = new GameEntry
+        {
+            Id = "retention-game", InstanceId = "games/retention-game", Title = "Retention Game",
+            FolderPath = gameRoot, SaveDirectory = saveRoot, Engine = GameEngine.System4,
+        };
+        var tracker = new TestTracker();
+        var service = new SaveManagementService(retentionData, tracker);
+        var target = service.ListTargets(game).Single();
+        var otherTarget = service.CreateTarget(game, "other");
+        File.WriteAllText(Path.Combine(otherTarget.Directory, "slot01.asd"), "other-target");
+
+        bool invalidCapRejected = false;
+        try { _ = new SaveManagementService(retentionData, tracker, maxRetainedBackups: 0); }
+        catch (ArgumentOutOfRangeException) { invalidCapRejected = true; }
+        check(invalidCapRejected, "SaveManagementService rejects backup retention cap below 1");
+
+        // Default retention cap keeps newest 5 backups per target and prunes oldest.
+        var created = new List<SaveBackup>();
+        DateTime baseTime = new(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc);
+        for (int i = 1; i <= 7; i++)
+        {
+            File.WriteAllText(slotPath, $"version-{i}");
+            var b = await service.CreateBackupAsync(target.Id, default);
+            string zipPath = service.GetBackupPath(b);
+            File.SetLastWriteTimeUtc(zipPath, baseTime.AddMinutes(i));
+            created.Add(b);
+        }
+
+        var remaining = service.ListBackups(target.Id);
+        var keptNames = remaining.Select(b => b.Id.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        check(
+            remaining.Count == SaveManagementService.MaxRetainedBackups &&
+            !keptNames.Contains(created[0].Id.Name) &&
+            !keptNames.Contains(created[1].Id.Name) &&
+            created.Skip(2).All(b => keptNames.Contains(b.Id.Name)) &&
+            !File.Exists(service.GetBackupPath(created[0])) &&
+            !File.Exists(service.GetBackupPath(created[1])),
+            "CreateBackupAsync prunes oldest backups beyond default cap of 5 and keeps newest 5");
+
+        // Custom retention cap override works independently.
+        var cappedService = new SaveManagementService(retentionData, tracker, maxRetainedBackups: 2);
+        cappedService.ListTargets(game);
+        File.WriteAllText(slotPath, "version-8");
+        var newest = await cappedService.CreateBackupAsync(target.Id, default);
+        File.SetLastWriteTimeUtc(cappedService.GetBackupPath(newest), baseTime.AddMinutes(8));
+        var afterCustomCap = cappedService.ListBackups(target.Id);
+        check(afterCustomCap.Count == 2 && afterCustomCap.Any(b => b.Id.Name == newest.Id.Name),
+            "SaveManagementService respects custom maxRetainedBackups cap");
+
+        // DeleteBackupAsync deletes targeted backup and leaves others intact.
+        var toDelete = afterCustomCap.Last();
+        string deletedPath = service.GetBackupPath(toDelete);
+        await service.DeleteBackupAsync(target.Id, toDelete.Id, default);
+        check(!File.Exists(deletedPath) && service.ListBackups(target.Id).Count == 1 &&
+            service.ListBackups(target.Id).Single().Id.Name == newest.Id.Name,
+            "DeleteBackupAsync removes the selected backup and preserves remaining backups");
+
+        // Safety checks: missing, wrong target, traversal, non-zip, running lock, symlink.
+        string outsideZip = Path.Combine(retentionData, "backups", "outside.zip");
+        Directory.CreateDirectory(Path.GetDirectoryName(outsideZip)!);
+        File.WriteAllText(outsideZip, "do-not-delete");
+
+        bool rejectedMissing = await Throws<FileNotFoundException>(() =>
+            service.DeleteBackupAsync(target.Id, toDelete.Id, default));
+        bool rejectedWrongTarget = await Throws<IOException>(() =>
+            service.DeleteBackupAsync(otherTarget.Id, newest.Id, default));
+        bool rejectedTraversal = await Throws<IOException>(() =>
+            service.DeleteBackupAsync(target.Id, new SaveBackupId(target.Id, "../outside.zip"), default));
+        bool rejectedNested = await Throws<IOException>(() =>
+            service.DeleteBackupAsync(target.Id, new SaveBackupId(target.Id, "sub/bad.zip"), default));
+        bool rejectedHidden = await Throws<IOException>(() =>
+            service.DeleteBackupAsync(target.Id, new SaveBackupId(target.Id, ".hidden.zip"), default));
+        bool rejectedNonZip = await Throws<IOException>(() =>
+            service.DeleteBackupAsync(target.Id, new SaveBackupId(target.Id, "notes.txt"), default));
+
+        tracker.Running = true;
+        bool rejectedRunning = await Throws<GameInstanceBusyException>(() =>
+            service.DeleteBackupAsync(target.Id, newest.Id, default));
+        tracker.Running = false;
+
+        bool symlinkSafe = true;
+        if (!OperatingSystem.IsWindows())
+        {
+            string externalVictim = Path.Combine(root, "backup-symlink-victim.zip");
+            File.WriteAllText(externalVictim, "external-victim");
+            string backupDir = Path.GetDirectoryName(service.GetBackupPath(newest))!;
+            string symlinkBackup = Path.Combine(backupDir, "symlink-backup.zip");
+            File.CreateSymbolicLink(symlinkBackup, externalVictim);
+            bool rejectedSymlink = await Throws<IOException>(() =>
+                service.DeleteBackupAsync(target.Id, new SaveBackupId(target.Id, "symlink-backup.zip"), default));
+            symlinkSafe = rejectedSymlink && File.Exists(externalVictim);
+            File.Delete(symlinkBackup);
+        }
+
+        check(rejectedMissing && rejectedWrongTarget && rejectedTraversal && rejectedNested &&
+            rejectedHidden && rejectedNonZip && rejectedRunning && symlinkSafe &&
+            File.Exists(outsideZip) && File.Exists(service.GetBackupPath(newest)),
+            "DeleteBackupAsync enforces missing, target ownership, traversal, hidden, extension, running-game, and symlink guards");
     }
 
     private static async Task CheckSystem4Async(string root, string? engineDirectory, Action<bool, string> check)

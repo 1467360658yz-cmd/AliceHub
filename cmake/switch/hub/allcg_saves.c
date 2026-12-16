@@ -5,6 +5,7 @@
 #include "fs_util.h"
 #include "mods.h"
 #include "online_manifest.h"
+#include "platform.h"
 #include "save_store.h"
 #include "cJSON.h"
 
@@ -41,6 +42,7 @@
 #endif
 
 #define ALLCG_CDN_ID "allcgsaves"
+#define ALLCG_MANIFEST_CACHE_FILE "allcgsaves_manifest.json"
 #define ALLCG_MAX_PACKS 2048
 #define ALLCG_EXTRACT_BUF (64 * 1024)
 #define ALLCG_MAX_DEPTH 8
@@ -49,6 +51,7 @@ typedef struct {
     HubAllCgPack *packs;
     size_t count;
     bool loaded;
+    bool from_disk_fallback;
     uint64_t fetched_sec;
 } AllCgCache;
 
@@ -496,11 +499,120 @@ void hub_allcg_clear_cache(void)
     g_cache.packs = NULL;
     g_cache.count = 0;
     g_cache.loaded = false;
+    g_cache.from_disk_fallback = false;
     g_cache.fetched_sec = 0;
     pthread_mutex_unlock(&g_cache_mutex);
 }
 
-bool hub_allcg_fetch_catalog(OnlineTransfer *transfer, bool force_refresh)
+static bool ensure_dir_exists(const char *path)
+{
+    struct stat st;
+#ifdef __SWITCH__
+    if (stat(path, &st) == 0)
+        return S_ISDIR(st.st_mode);
+#else
+    if (lstat(path, &st) == 0)
+        return !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode);
+#endif
+    return errno == ENOENT && mkdir(path, 0777) == 0;
+}
+
+static bool atomic_replace_file(const char *tmp, const char *dst)
+{
+#ifdef __SWITCH__
+    if (rename(tmp, dst) == 0)
+        return true;
+    char old[HUB_PATH_SIZE * 2];
+    if ((size_t)snprintf(old, sizeof(old), "%s.old", dst) >= sizeof(old))
+        return false;
+    (void)unlink(old);
+    if (rename(dst, old) != 0)
+        return false;
+    if (rename(tmp, dst) == 0) {
+        (void)unlink(old);
+        return true;
+    }
+    (void)rename(old, dst);
+    return false;
+#else
+    return rename(tmp, dst) == 0;
+#endif
+}
+
+static bool manifest_cache_path(const char *root, char out[HUB_PATH_SIZE])
+{
+    if (!root || !*root)
+        return false;
+    return (size_t)snprintf(out, HUB_PATH_SIZE, "%s/.online-v1/%s",
+                            root, ALLCG_MANIFEST_CACHE_FILE) < HUB_PATH_SIZE;
+}
+
+static void write_manifest_disk_cache(const char *root, const char *json, size_t len)
+{
+    if (!root || !*root || !json || len == 0 || len > ONLINE_MANIFEST_LIMIT)
+        return;
+    char cache_dir[HUB_PATH_SIZE];
+    char dst[HUB_PATH_SIZE];
+    char tmp[HUB_PATH_SIZE + 32];
+    if ((size_t)snprintf(cache_dir, sizeof(cache_dir), "%s/.online-v1", root) >= sizeof(cache_dir) ||
+        !ensure_dir_exists(cache_dir) ||
+        !manifest_cache_path(root, dst) ||
+        (size_t)snprintf(tmp, sizeof(tmp), "%s/.%s.tmp", cache_dir, ALLCG_MANIFEST_CACHE_FILE) >= sizeof(tmp))
+        return;
+
+    (void)unlink(tmp);
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp)
+        return;
+    bool ok = fwrite(json, 1, len, fp) == len && fflush(fp) == 0;
+#ifndef __SWITCH__
+    if (ok && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != ENOSYS)
+        ok = false;
+#endif
+    if (fclose(fp) != 0)
+        ok = false;
+    if (!ok || !atomic_replace_file(tmp, dst))
+        (void)unlink(tmp);
+}
+
+static bool load_manifest_disk_cache(const char *root, HubAllCgPack **out_packs, size_t *out_count)
+{
+    char path[HUB_PATH_SIZE];
+    if (!manifest_cache_path(root, path))
+        return false;
+    struct stat st;
+#ifdef __SWITCH__
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return false;
+#else
+    if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode))
+        return false;
+#endif
+    if (st.st_size <= 0 || (uint64_t)st.st_size > ONLINE_MANIFEST_LIMIT)
+        return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return false;
+    size_t sz = (size_t)st.st_size;
+    char *buf = malloc(sz + 1);
+    if (!buf) {
+        fclose(fp);
+        return false;
+    }
+    size_t n = fread(buf, 1, sz, fp);
+    bool err = ferror(fp) != 0;
+    fclose(fp);
+    if (err || n != sz) {
+        free(buf);
+        return false;
+    }
+    buf[n] = '\0';
+    bool parsed = hub_allcg_parse_manifest(buf, out_packs, out_count);
+    free(buf);
+    return parsed;
+}
+
+static bool fetch_catalog_with_root(const char *root, OnlineTransfer *transfer, bool force_refresh)
 {
     if (!hub_online_access_enabled()) {
         if (transfer)
@@ -508,9 +620,10 @@ bool hub_allcg_fetch_catalog(OnlineTransfer *transfer, bool force_refresh)
         return false;
     }
 
+    const char *eff_root = (root && *root) ? root : hub_root();
     uint64_t now = monotonic_sec();
     pthread_mutex_lock(&g_cache_mutex);
-    bool fresh = !force_refresh && g_cache.loaded &&
+    bool fresh = !force_refresh && g_cache.loaded && !g_cache.from_disk_fallback &&
                  now >= g_cache.fetched_sec &&
                  (now - g_cache.fetched_sec) < HUB_ALLCG_CACHE_TTL_SEC;
     pthread_mutex_unlock(&g_cache_mutex);
@@ -522,30 +635,52 @@ bool hub_allcg_fetch_catalog(OnlineTransfer *transfer, bool force_refresh)
     init_transfer_proxy(&local, &proxy, transfer);
 
     char *json = NULL;
-    if (!online_fetch_json(ALLCG_CDN_ID, NULL, ONLINE_MANIFEST_LIMIT, &json, &local)) {
-        sync_transfer_error(transfer, &local);
-        return false;
-    }
-
     HubAllCgPack *packs = NULL;
     size_t count = 0;
-    bool parsed = json && hub_allcg_parse_manifest(json, &packs, &count);
+    bool fetched = online_fetch_json(ALLCG_CDN_ID, NULL, ONLINE_MANIFEST_LIMIT, &json, &local);
+    bool parsed = fetched && json && hub_allcg_parse_manifest(json, &packs, &count);
+    if (parsed) {
+        write_manifest_disk_cache(eff_root, json, strlen(json));
+        free(json);
+        uint64_t fetched_at = monotonic_sec();
+        pthread_mutex_lock(&g_cache_mutex);
+        free(g_cache.packs);
+        g_cache.packs = packs;
+        g_cache.count = count;
+        g_cache.loaded = true;
+        g_cache.from_disk_fallback = false;
+        g_cache.fetched_sec = fetched_at;
+        pthread_mutex_unlock(&g_cache_mutex);
+        return true;
+    }
     free(json);
-    if (!parsed) {
+
+    /* Fall back to cached manifest on disk on network/manifest failure (unless cancelled). */
+    if (!local.stopping(local.context) && load_manifest_disk_cache(eff_root, &packs, &count)) {
+        pthread_mutex_lock(&g_cache_mutex);
+        free(g_cache.packs);
+        g_cache.packs = packs;
+        g_cache.count = count;
+        g_cache.loaded = true;
+        g_cache.from_disk_fallback = true;
+        g_cache.fetched_sec = 0;
+        pthread_mutex_unlock(&g_cache_mutex);
         if (transfer)
-            snprintf(transfer->error, sizeof(transfer->error), "Invalid All-CG saves manifest");
-        return false;
+            transfer->error[0] = '\0';
+        return true;
     }
 
-    uint64_t fetched_at = monotonic_sec();
-    pthread_mutex_lock(&g_cache_mutex);
-    free(g_cache.packs);
-    g_cache.packs = packs;
-    g_cache.count = count;
-    g_cache.loaded = true;
-    g_cache.fetched_sec = fetched_at;
-    pthread_mutex_unlock(&g_cache_mutex);
-    return true;
+    if (!fetched) {
+        sync_transfer_error(transfer, &local);
+    } else if (transfer) {
+        snprintf(transfer->error, sizeof(transfer->error), "Invalid All-CG saves manifest");
+    }
+    return false;
+}
+
+bool hub_allcg_fetch_catalog(OnlineTransfer *transfer, bool force_refresh)
+{
+    return fetch_catalog_with_root(hub_root(), transfer, force_refresh);
 }
 
 bool hub_allcg_find_pack_for_game(const HubGame *game, const char *root,
@@ -565,7 +700,7 @@ bool hub_allcg_find_pack_for_game(const HubGame *game, const char *root,
     if (!hub_allcg_resolve_game_slug(game, root, slug, sizeof(slug)))
         return false;
 
-    if (!hub_allcg_fetch_catalog(transfer, false))
+    if (!fetch_catalog_with_root(root, transfer, false))
         return false;
 
     bool found = false;
@@ -855,14 +990,6 @@ bool hub_allcg_extract_zip_to_dir(const char *zip_path, const char *dest_dir,
     return true;
 }
 
-static bool ensure_dir_exists(const char *path)
-{
-    struct stat st;
-    if (lstat(path, &st) == 0)
-        return S_ISDIR(st.st_mode);
-    return errno == ENOENT && mkdir(path, 0777) == 0;
-}
-
 static bool make_temp_work_dir(const char *root, char out[HUB_PATH_SIZE])
 {
     char cache_root[HUB_PATH_SIZE];
@@ -879,6 +1006,133 @@ static bool make_temp_work_dir(const char *root, char out[HUB_PATH_SIZE])
             return false;
     }
     return false;
+}
+
+static bool copy_file_atomic(const char *src, const char *dst, unsigned char *buf, size_t buf_cap)
+{
+    struct stat st;
+#ifdef __SWITCH__
+    if (stat(dst, &st) == 0 && !S_ISREG(st.st_mode))
+        return false;
+#else
+    if (lstat(dst, &st) == 0 && (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)))
+        return false;
+#endif
+    char tmp[HUB_PATH_SIZE * 2];
+    if ((size_t)snprintf(tmp, sizeof(tmp), "%s.allcg-tmp", dst) >= sizeof(tmp))
+        return false;
+    (void)unlink(tmp);
+    FILE *in = fopen(src, "rb");
+    if (!in)
+        return false;
+    FILE *out = fopen(tmp, "wb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    bool ok = true;
+    size_t n;
+    while ((n = fread(buf, 1, buf_cap, in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+    }
+    if (ferror(in))
+        ok = false;
+    fclose(in);
+    if (ok && fflush(out) != 0)
+        ok = false;
+#ifndef __SWITCH__
+    if (ok && fsync(fileno(out)) != 0 && errno != EINVAL && errno != ENOSYS)
+        ok = false;
+#endif
+    if (fclose(out) != 0)
+        ok = false;
+    if (!ok || !atomic_replace_file(tmp, dst)) {
+        (void)unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
+static bool mirror_dir_atomic(const char *src_dir, const char *dst_dir,
+                              unsigned char *buf, size_t buf_cap, unsigned depth)
+{
+    if (depth > ALLCG_MAX_DEPTH)
+        return false;
+    DIR *dp = opendir(src_dir);
+    if (!dp)
+        return false;
+    char **names = NULL;
+    size_t count = 0, cap = 0;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *ent = readdir(dp);
+        if (!ent) {
+            ok = !errno;
+            break;
+        }
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..") || ent->d_name[0] == '.')
+            continue;
+        if (depth == 0 && !strcasecmp(ent->d_name, "SaveData"))
+            continue;
+        if (count == cap) {
+            size_t next = cap ? cap * 2 : 16;
+            char **grown = realloc(names, next * sizeof(*grown));
+            if (!grown) {
+                ok = false;
+                break;
+            }
+            names = grown;
+            cap = next;
+        }
+        names[count] = strdup(ent->d_name);
+        if (!names[count]) {
+            ok = false;
+            break;
+        }
+        ++count;
+    }
+    closedir(dp);
+
+    for (size_t i = 0; ok && i < count; ++i) {
+        char sfull[HUB_PATH_SIZE * 2], dfull[HUB_PATH_SIZE * 2];
+        if ((size_t)snprintf(sfull, sizeof(sfull), "%s/%s", src_dir, names[i]) >= sizeof(sfull) ||
+            (size_t)snprintf(dfull, sizeof(dfull), "%s/%s", dst_dir, names[i]) >= sizeof(dfull)) {
+            ok = false;
+            break;
+        }
+        struct stat st;
+#ifdef __SWITCH__
+        if (stat(sfull, &st) != 0) {
+            ok = false;
+            break;
+        }
+#else
+        if (lstat(sfull, &st) != 0 || S_ISLNK(st.st_mode)) {
+            ok = false;
+            break;
+        }
+#endif
+        if (S_ISDIR(st.st_mode)) {
+            if (!ensure_dir_exists(dfull) ||
+                !mirror_dir_atomic(sfull, dfull, buf, buf_cap, depth + 1)) {
+                ok = false;
+                break;
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            if (!copy_file_atomic(sfull, dfull, buf, buf_cap)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; ++i)
+        free(names[i]);
+    free(names);
+    return ok;
 }
 
 bool hub_allcg_install_pack(const char *root, const HubGame *game, const HubAllCgPack *pack,
@@ -958,6 +1212,35 @@ bool hub_allcg_install_pack(const char *root, const HubGame *game, const HubAllC
     if (save_res.copied == 0) {
         set_err(err, err_cap, "No save files were imported");
         goto cleanup;
+    }
+
+    /* Rance 10 legacy SaveData/ compatibility: if the game's save directory already has a
+     * real non-symlink SaveData/ subdirectory, mirror extracted files there too so stale
+     * GlobalSave.asd / Collection.asd inside SaveData/ never shadow the newly installed pack. */
+    if (!strcmp(pack->game_id, "rance10")) {
+        char save_dir[HUB_PATH_SIZE];
+        char legacy_dir[HUB_PATH_SIZE * 2];
+        HubGame validated;
+        if (hub_game_init(&validated, game->engine, game->name) &&
+            hub_game_save_path(root, &validated, save_dir) &&
+            (size_t)snprintf(legacy_dir, sizeof(legacy_dir), "%s/SaveData", save_dir) < sizeof(legacy_dir)) {
+            struct stat sd_st;
+#ifdef __SWITCH__
+            bool has_legacy = (stat(legacy_dir, &sd_st) == 0 && S_ISDIR(sd_st.st_mode));
+#else
+            bool has_legacy = (lstat(legacy_dir, &sd_st) == 0 &&
+                               !S_ISLNK(sd_st.st_mode) && S_ISDIR(sd_st.st_mode));
+#endif
+            if (has_legacy) {
+                unsigned char *mbuf = malloc(ALLCG_EXTRACT_BUF);
+                bool mirrored = mbuf && mirror_dir_atomic(staging_dir, legacy_dir, mbuf, ALLCG_EXTRACT_BUF, 0);
+                free(mbuf);
+                if (!mirrored) {
+                    set_err(err, err_cap, "Could not mirror All-CG saves into SaveData/");
+                    goto cleanup;
+                }
+            }
+        }
     }
 
     if (out_files)

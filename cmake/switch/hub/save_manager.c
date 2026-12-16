@@ -4,13 +4,25 @@
 #include "platform.h"
 #include "save_store.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SAVE_SCREEN "saves.manager"
+#define SAVE_BACKUPS "saves.backups"
 #define SAVE_CONFIRM "saves.confirm"
 #define SAVE_PROGRESS "saves.operation"
+
+static const char *backups_action_label(void)
+{
+    return hub_tr("管理备份", "バックアップ管理", "Manage backups");
+}
+
+static const char *backups_title_label(void)
+{
+    return hub_tr("存档备份历史", "バックアップ履歴", "Backup History");
+}
 
 static const char *allcg_action_label(void)
 {
@@ -95,16 +107,37 @@ static const char *save_op_confirmation(HubSaveOp op)
     }
 }
 
+typedef enum {
+    SAVE_JOB_OP = 0,
+    SAVE_JOB_ALLCG,
+    SAVE_JOB_RESTORE_BACKUP,
+} SaveJobKind;
+
+typedef enum {
+    PENDING_OP = 0,
+    PENDING_ALLCG,
+    PENDING_RESTORE_BACKUP,
+    PENDING_DELETE_BACKUP,
+} PendingKind;
+
 static struct {
     HubGame game;
+    SaveJobKind kind;
     HubSaveOp op;
-    bool is_allcg;
     HubAllCgPack allcg_pack;
+    char backup_name[HUB_SAVE_BACKUP_NAME_SIZE];
     pthread_t thread;
     HubLifecycleNode lifecycle;
     atomic_bool cancel, done;
     bool running, exit_locked;
 } job;
+
+static struct {
+    char instance_id[HUB_ID_SIZE];
+    char **names;
+    size_t count;
+    bool dirty;
+} backup_ui;
 
 static struct {
     HubGame game;
@@ -123,13 +156,43 @@ static struct {
     char subtitle[128];
 } allcg_ui;
 
+static PendingKind pending_kind;
 static HubSaveOp pending;
-static bool pending_allcg;
 static HubAllCgPack pending_pack;
+static char pending_backup_name[HUB_SAVE_BACKUP_NAME_SIZE];
 
 static const char *active_job_label(void)
 {
-    return job.is_allcg ? allcg_action_label() : save_op_label(job.op);
+    if (job.kind == SAVE_JOB_ALLCG)
+        return allcg_action_label();
+    if (job.kind == SAVE_JOB_RESTORE_BACKUP)
+        return hub_tr("恢复指定备份", "バックアップを復元", "Restore Backup");
+    return save_op_label(job.op);
+}
+
+static void clear_backup_ui(void)
+{
+    hub_save_free_backups(backup_ui.names, backup_ui.count);
+    backup_ui.names = NULL;
+    backup_ui.count = 0;
+    backup_ui.instance_id[0] = '\0';
+    backup_ui.dirty = true;
+}
+
+static void ensure_backup_ui(const HubGame *game)
+{
+    if (!game) {
+        clear_backup_ui();
+        return;
+    }
+    if (!backup_ui.dirty && !strcmp(backup_ui.instance_id, game->instance_id))
+        return;
+    hub_save_free_backups(backup_ui.names, backup_ui.count);
+    backup_ui.names = NULL;
+    backup_ui.count = 0;
+    (void)hub_save_list_backups(hub_root(), game, &backup_ui.names, &backup_ui.count);
+    snprintf(backup_ui.instance_id, sizeof(backup_ui.instance_id), "%s", game->instance_id);
+    backup_ui.dirty = false;
 }
 
 static bool job_stopping(void *unused)
@@ -169,7 +232,7 @@ static void *work(void *unused)
     (void)unused;
     HubProgress progress = {.id = SAVE_PROGRESS, .state = HUB_PROGRESS_ACTIVE};
     snprintf(progress.title, sizeof(progress.title), "%s", active_job_label());
-    if (job.is_allcg) {
+    if (job.kind == SAVE_JOB_ALLCG) {
         snprintf(progress.detail, sizeof(progress.detail), "%s",
                  hub_tr("正在下载并校验全CG存档…", "全CGセーブをダウンロード・検証中…", "Downloading & verifying All-CG saves..."));
         hub_progress_publish(&progress);
@@ -221,11 +284,19 @@ static void *work(void *unused)
              hub_storage_label());
     hub_progress_publish(&progress);
     HubSaveResult result;
-    bool ok = hub_save_run(hub_root(), &job.game, job.op, &job.cancel, &result);
+    bool ok = job.kind == SAVE_JOB_RESTORE_BACKUP
+        ? hub_save_restore_backup(hub_root(), &job.game, job.backup_name, &job.cancel, &result)
+        : hub_save_run(hub_root(), &job.game, job.op, &job.cancel, &result);
     progress.state = ok ? HUB_PROGRESS_DONE : HUB_PROGRESS_FAILED;
     progress.permille = ok ? 1000 : 0;
     if (!ok)
         snprintf(progress.detail, sizeof(progress.detail), "%s", result.error);
+    else if (job.kind == SAVE_JOB_RESTORE_BACKUP)
+        snprintf(progress.detail, sizeof(progress.detail),
+                 hub_tr("已恢复 %u 个存档文件（%s，Quick Save 已保留）。",
+                        "%u 件のセーブを復元しました（%s・クイックセーブ保持）。",
+                        "Restored %u files (%s, Quick Saves preserved)."),
+                 result.copied, job.backup_name);
     else if (job.op == HUB_SAVE_PREPARE)
         snprintf(progress.detail, sizeof(progress.detail), "%s",
                  hub_tr("Import 与 Sync 目录已就绪。", "Import と Sync フォルダーを準備しました。", "Import and Sync folders are ready."));
@@ -409,21 +480,26 @@ static void save_finish(void)
         join_work();
         hub_progress_remove(SAVE_PROGRESS);
     }
+    clear_backup_ui();
 }
 
-static void start_job_thread(HubApp *app, const HubGame *game, HubSaveOp op,
-                             bool is_allcg, const HubAllCgPack *pack)
+static void start_job_thread(HubApp *app, const HubGame *game, SaveJobKind kind, HubSaveOp op,
+                             const HubAllCgPack *pack, const char *backup_name)
 {
     pthread_attr_t attr;
     int error = pthread_attr_init(&attr);
     if (!error) {
         job.game = *game;
+        job.kind = kind;
         job.op = op;
-        job.is_allcg = is_allcg;
-        if (is_allcg && pack)
+        if (kind == SAVE_JOB_ALLCG && pack)
             job.allcg_pack = *pack;
         else
             memset(&job.allcg_pack, 0, sizeof(job.allcg_pack));
+        if (kind == SAVE_JOB_RESTORE_BACKUP && backup_name)
+            snprintf(job.backup_name, sizeof(job.backup_name), "%s", backup_name);
+        else
+            job.backup_name[0] = '\0';
         atomic_store(&job.cancel, false);
         atomic_store(&job.done, false);
         error = pthread_attr_setstacksize(&attr, 512 * 1024);
@@ -447,7 +523,12 @@ static void start_job_thread(HubApp *app, const HubGame *game, HubSaveOp op,
 
 static void start_work(HubApp *app, const HubGame *game, HubSaveOp op)
 {
-    start_job_thread(app, game, op, false, NULL);
+    start_job_thread(app, game, SAVE_JOB_OP, op, NULL, NULL);
+}
+
+static void start_restore_backup_work(HubApp *app, const HubGame *game, const char *backup_name)
+{
+    start_job_thread(app, game, SAVE_JOB_RESTORE_BACKUP, HUB_SAVE_RESTORE, NULL, backup_name);
 }
 
 static void start_allcg_work(HubApp *app, const HubGame *game, const HubAllCgPack *pack)
@@ -458,7 +539,7 @@ static void start_allcg_work(HubApp *app, const HubGame *game, const HubAllCgPac
                               "Enable Online access in Settings first."));
         return;
     }
-    start_job_thread(app, game, HUB_SAVE_IMPORT, true, pack);
+    start_job_thread(app, game, SAVE_JOB_ALLCG, HUB_SAVE_IMPORT, pack, NULL);
 }
 
 static bool read_progress(HubProgress *progress)
@@ -477,6 +558,12 @@ static HubItem action_item(const void *data, size_t index)
 {
     (void)data;
     if (index == HUB_SAVE_OP_COUNT) {
+        return (HubItem){
+            backups_action_label(),
+            hub_tr("查看、恢复或删除历史备份", "履歴の確認・復元・削除", "View, restore, or delete backups")
+        };
+    }
+    if (index == HUB_SAVE_OP_COUNT + 1) {
         char sz[32];
         format_bytes(sz, allcg_ui.pack.size);
         const char *src = allcg_ui.pack.source[0] ? allcg_ui.pack.source : "2DFan";
@@ -487,6 +574,19 @@ static HubItem action_item(const void *data, size_t index)
     }
     HubSaveOp op = (HubSaveOp)index;
     return (HubItem){save_op_label(op), save_op_folder(op)};
+}
+
+static HubItem backup_item(const void *data, size_t index)
+{
+    (void)data;
+    if (index >= backup_ui.count)
+        return (HubItem){"", NULL};
+    return (HubItem){
+        backup_ui.names[index],
+        index == 0
+            ? hub_tr("最新备份 · 最多保留 5 份", "最新 · 最大5件保持", "Latest · up to 5 kept")
+            : hub_tr("历史备份", "過去のバックアップ", "Saved backup")
+    };
 }
 
 static HubItem game_item(const void *data, size_t index)
@@ -524,6 +624,7 @@ static void draw(HubApp *app, size_t *focus, const HubGame *game)
         bool have_progress = read_progress(&progress);
         if (atomic_load(&job.done)) {
             join_work();
+            backup_ui.dirty = true;
             have_progress = read_progress(&progress);
             hub_progress_remove(SAVE_PROGRESS);
             hub_dialog(app, have_progress && progress.state == HUB_PROGRESS_FAILED
@@ -541,7 +642,7 @@ static void draw(HubApp *app, size_t *focus, const HubGame *game)
         }
     }
     ensure_allcg_lookup(game);
-    size_t count = HUB_SAVE_OP_COUNT + (allcg_available_for(game) ? 1 : 0);
+    size_t count = HUB_SAVE_OP_COUNT + 1 + (allcg_available_for(game) ? 1 : 0);
     if (*focus >= count)
         *focus = count - 1;
     hub_heading(app, save_manager_action_label(), game->name);
@@ -573,16 +674,22 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         return true;
     }
     bool show_allcg = allcg_available_for(game);
-    size_t count = HUB_SAVE_OP_COUNT + (show_allcg ? 1 : 0);
+    size_t count = HUB_SAVE_OP_COUNT + 1 + (show_allcg ? 1 : 0);
     if (event == HUB_CONFIRM && *focus < count) {
-        if (*focus == HUB_SAVE_OP_COUNT && show_allcg) {
-            pending_allcg = true;
+        if (*focus == HUB_SAVE_OP_COUNT) {
+            backup_ui.dirty = true;
+            hub_push(app, SAVE_BACKUPS, game);
+            hub_wait_for_release(app);
+            return true;
+        }
+        if (*focus == HUB_SAVE_OP_COUNT + 1 && show_allcg) {
+            pending_kind = PENDING_ALLCG;
             pending_pack = allcg_ui.pack;
             hub_push(app, SAVE_CONFIRM, game);
             hub_wait_for_release(app);
             return true;
         }
-        pending_allcg = false;
+        pending_kind = PENDING_OP;
         HubSaveOp op = (HubSaveOp)*focus;
         if (save_op_confirmation(op)) {
             pending = op;
@@ -596,10 +703,63 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
     return hub_move_focus(focus, count, 1, 5, event);
 }
 
+static void backups_draw(HubApp *app, size_t *focus, const HubGame *game)
+{
+    if (!game)
+        return;
+    ensure_backup_ui(game);
+    hub_heading(app, backups_title_label(), game->name);
+    if (backup_ui.count == 0) {
+        *focus = 0;
+        hub_empty(app,
+                  hub_tr("暂无本地备份", "バックアップがありません", "No local backups"),
+                  hub_tr("可返回上一页创建备份（最多自动保留最近 5 份）。",
+                         "前の画面でバックアップを作成できます（最大5件自動保持）。",
+                         "Create a backup on the previous screen (up to 5 kept automatically)."));
+        hub_hints_extra(app, NULL, hub_tr("返回", "戻る", "Back"), NULL, NULL, false);
+        return;
+    }
+    if (*focus >= backup_ui.count)
+        *focus = backup_ui.count - 1;
+    hub_list(app, backup_ui.count, *focus, backup_item, NULL);
+    hub_hints_extra(app,
+                    hub_tr("恢复", "復元", "Restore"),
+                    hub_tr("返回", "戻る", "Back"),
+                    hub_tr("删除", "削除", "Delete"),
+                    NULL,
+                    backup_ui.count > 5);
+}
+
+static bool backups_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
+{
+    if (!game)
+        return false;
+    ensure_backup_ui(game);
+    if (backup_ui.count == 0)
+        return false;
+    if (*focus >= backup_ui.count)
+        *focus = backup_ui.count - 1;
+    if (event == HUB_CONFIRM) {
+        pending_kind = PENDING_RESTORE_BACKUP;
+        snprintf(pending_backup_name, sizeof(pending_backup_name), "%s", backup_ui.names[*focus]);
+        hub_push(app, SAVE_CONFIRM, game);
+        hub_wait_for_release(app);
+        return true;
+    }
+    if (event == HUB_ACTION) {
+        pending_kind = PENDING_DELETE_BACKUP;
+        snprintf(pending_backup_name, sizeof(pending_backup_name), "%s", backup_ui.names[*focus]);
+        hub_push(app, SAVE_CONFIRM, game);
+        hub_wait_for_release(app);
+        return true;
+    }
+    return hub_move_focus(focus, backup_ui.count, 1, 5, event);
+}
+
 static void confirm_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
     (void)focus;
-    if (pending_allcg) {
+    if (pending_kind == PENDING_ALLCG) {
         char sz[32], summary[160];
         format_bytes(sz, pending_pack.size);
         const char *src = pending_pack.source[0] ? pending_pack.source : "2DFan";
@@ -616,6 +776,24 @@ static void confirm_draw(HubApp *app, size_t *focus, const HubGame *game)
         hub_hints_extra(app, hub_tr("继续", "続ける", "Continue"), hub_tr("取消", "キャンセル", "Cancel"), NULL, NULL, false);
         return;
     }
+    if (pending_kind == PENDING_RESTORE_BACKUP) {
+        hub_heading(app, hub_tr("恢复指定备份", "バックアップを復元", "Restore Backup"), game ? game->name : "");
+        hub_empty(app, pending_backup_name,
+                  hub_tr("将用此备份替换当前存档（Quick Save 槽位会保留，现有存档会先自动备份）。",
+                         "このバックアップで現在のセーブを置き換えます（クイックセーブは保持され、既存セーブは先に自動バックアップされます）。",
+                         "Replaces active saves with this backup (Quick Saves are preserved and current saves are backed up first)."));
+        hub_hints_extra(app, hub_tr("恢复", "復元", "Restore"), hub_tr("取消", "キャンセル", "Cancel"), NULL, NULL, false);
+        return;
+    }
+    if (pending_kind == PENDING_DELETE_BACKUP) {
+        hub_heading(app, hub_tr("删除存档备份", "バックアップを削除", "Delete Backup"), game ? game->name : "");
+        hub_empty(app, pending_backup_name,
+                  hub_tr("确定永久删除这份备份？此操作不可撤销。",
+                         "このバックアップを完全に削除しますか？元に戻せません。",
+                         "Permanently delete this backup? This cannot be undone."));
+        hub_hints_extra(app, hub_tr("删除", "削除", "Delete"), hub_tr("取消", "キャンセル", "Cancel"), NULL, NULL, false);
+        return;
+    }
     hub_heading(app, save_op_label(pending), save_op_confirmation(pending));
     hub_hints_extra(app, hub_tr("继续", "続ける", "Continue"), hub_tr("取消", "キャンセル", "Cancel"), NULL, NULL, false);
 }
@@ -626,22 +804,42 @@ static bool confirm_input(HubApp *app, size_t *focus, const HubGame *game, HubIn
     if (event != HUB_CONFIRM || !game)
         return false;
     HubGame selected = *game;
-    bool is_allcg = pending_allcg;
+    PendingKind kind = pending_kind;
     HubAllCgPack pack = pending_pack;
+    char bname[HUB_SAVE_BACKUP_NAME_SIZE];
+    snprintf(bname, sizeof(bname), "%s", pending_backup_name);
     hub_pop(app);
-    if (is_allcg)
+    if (kind == PENDING_ALLCG) {
         start_allcg_work(app, &selected, &pack);
-    else
+    } else if (kind == PENDING_RESTORE_BACKUP) {
+        hub_pop(app);
+        start_restore_backup_work(app, &selected, bname);
+    } else if (kind == PENDING_DELETE_BACKUP) {
+        bool ok = hub_save_delete_backup(hub_root(), &selected, bname);
+        int err = errno;
+        backup_ui.dirty = true;
+        if (ok) {
+            hub_toast(app, hub_tr("已删除备份。", "バックアップを削除しました。", "Backup deleted."));
+        } else {
+            hub_dialog(app,
+                       hub_tr("删除备份失败", "バックアップを削除できません", "Could not delete backup"),
+                       strerror(err ? err : EIO));
+        }
+        hub_wait_for_release(app);
+    } else {
         start_work(app, &selected, pending);
+    }
     return true;
 }
 
 void hub_register_save_manager(HubApp *app)
 {
     static const HubScreen screen = {SAVE_SCREEN, draw, input};
+    static const HubScreen backups_screen = {SAVE_BACKUPS, backups_draw, backups_input};
     static const HubScreen confirm = {SAVE_CONFIRM, confirm_draw, confirm_input};
     static const HubActionEntry entry = {.screen_id = SAVE_SCREEN, .label_fn = save_manager_action_label};
     hub_register_screen(app, &screen);
+    hub_register_screen(app, &backups_screen);
     hub_register_screen(app, &confirm);
     hub_register_action(app, HUB_DETAIL_ACTION, &entry);
     hub_register_action(app, HUB_SETTING_ENTRY, &entry);

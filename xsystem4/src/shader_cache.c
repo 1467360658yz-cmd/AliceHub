@@ -29,6 +29,7 @@
 #include <direct.h>
 #include <process.h>
 #include <sys/stat.h>
+#include <wchar.h>
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -38,6 +39,7 @@
 
 #include <SDL.h>
 #include "system4.h"
+#include "system4/file.h"
 #include "gfx/shader_cache.h"
 
 #ifndef PATH_MAX
@@ -350,17 +352,69 @@ static inline uint64_t get_u64_le(const uint8_t *src)
 }
 
 /* --------------------------------------------------------------------------
- * Filesystem helpers (POSIX + Win32)
+ * Filesystem helpers (POSIX + Win32 UTF-8)
  * -------------------------------------------------------------------------- */
+
+#ifdef _WIN32
+static wchar_t *sc_utf8_to_wide(const char *utf8)
+{
+	if (!utf8)
+		return NULL;
+	int need = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (need <= 0)
+		return NULL;
+	wchar_t *w = malloc((size_t)need * sizeof(wchar_t));
+	if (!w)
+		return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, need) <= 0) {
+		free(w);
+		return NULL;
+	}
+	return w;
+}
+
+static bool sc_wide_to_utf8(const wchar_t *wide, char *out, size_t out_cap)
+{
+	if (!wide || !out || out_cap == 0)
+		return false;
+	int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)out_cap, NULL, NULL);
+	if (n <= 0 || (size_t)n > out_cap)
+		return false;
+	return true;
+}
+#endif
+
+static FILE *sc_open_utf8(const char *path, const char *mode)
+{
+#ifdef _WIN32
+	return file_open_utf8(path, mode);
+#else
+	return fopen(path, mode);
+#endif
+}
+
+static int sc_remove_utf8(const char *path)
+{
+#ifdef _WIN32
+	return remove_utf8(path);
+#else
+	return remove(path);
+#endif
+}
 
 static bool sc_is_dir(const char *path)
 {
+#ifdef _WIN32
+	wchar_t *wpath = sc_utf8_to_wide(path);
+	if (!wpath)
+		return false;
+	DWORD attrs = GetFileAttributesW(wpath);
+	free(wpath);
+	return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
 	struct stat st;
 	if (stat(path, &st) != 0)
 		return false;
-#ifdef _WIN32
-	return (st.st_mode & _S_IFDIR) != 0;
-#else
 	return S_ISDIR(st.st_mode);
 #endif
 }
@@ -370,13 +424,20 @@ static bool sc_mkdir_single(const char *path)
 	if (sc_is_dir(path))
 		return true;
 #ifdef _WIN32
-	if (_mkdir(path) == 0)
+	wchar_t *wpath = sc_utf8_to_wide(path);
+	if (!wpath)
+		return false;
+	int rc = _wmkdir(wpath);
+	int err = errno;
+	free(wpath);
+	if (rc == 0)
 		return true;
+	return err == EEXIST && sc_is_dir(path);
 #else
 	if (mkdir(path, 0700) == 0)
 		return true;
-#endif
 	return errno == EEXIST && sc_is_dir(path);
+#endif
 }
 
 static bool sc_mkdir_p(const char *dir)
@@ -414,9 +475,14 @@ static bool sc_mkdir_p(const char *dir)
 static bool sc_rename_replace(const char *tmp_path, const char *dst_path)
 {
 #ifdef _WIN32
-	if (MoveFileExA(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-		return true;
-	return false;
+	wchar_t *wtmp = sc_utf8_to_wide(tmp_path);
+	wchar_t *wdst = sc_utf8_to_wide(dst_path);
+	bool ok = false;
+	if (wtmp && wdst)
+		ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	free(wtmp);
+	free(wdst);
+	return ok;
 #else
 	return rename(tmp_path, dst_path) == 0;
 #endif
@@ -503,7 +569,7 @@ static bool sc_write_file_atomic(const char *dst_path, const void *data, size_t 
 	if (n <= 0 || (size_t)n >= sizeof(tmp_path))
 		return false;
 
-	FILE *f = fopen(tmp_path, "wb");
+	FILE *f = sc_open_utf8(tmp_path, "wb");
 	if (!f)
 		return false;
 	bool ok = true;
@@ -515,11 +581,11 @@ static bool sc_write_file_atomic(const char *dst_path, const void *data, size_t 
 		ok = false;
 
 	if (!ok) {
-		remove(tmp_path);
+		sc_remove_utf8(tmp_path);
 		return false;
 	}
 	if (!sc_rename_replace(tmp_path, dst_path)) {
-		remove(tmp_path);
+		sc_remove_utf8(tmp_path);
 		return false;
 	}
 	return true;
@@ -533,20 +599,27 @@ static uint32_t sc_purge_cache_files(const char *dir)
 	int n = snprintf(pattern, sizeof(pattern), "%s\\*", dir);
 	if (n <= 0 || (size_t)n >= sizeof(pattern))
 		return 0;
-	WIN32_FIND_DATAA fd;
-	HANDLE h = FindFirstFileA(pattern, &fd);
+	wchar_t *wpattern = sc_utf8_to_wide(pattern);
+	if (!wpattern)
+		return 0;
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW(wpattern, &fd);
+	free(wpattern);
 	if (h == INVALID_HANDLE_VALUE)
 		return 0;
 	do {
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 			continue;
-		if (!sc_ends_with(fd.cFileName, ".bin") && !strstr(fd.cFileName, ".tmp."))
+		char fname[PATH_MAX];
+		if (!sc_wide_to_utf8(fd.cFileName, fname, sizeof(fname)))
+			continue;
+		if (!sc_ends_with(fname, ".bin") && !strstr(fname, ".tmp."))
 			continue;
 		char full[PATH_MAX];
-		int pn = snprintf(full, sizeof(full), "%s\\%s", dir, fd.cFileName);
-		if (pn > 0 && (size_t)pn < sizeof(full) && remove(full) == 0)
+		int pn = snprintf(full, sizeof(full), "%s\\%s", dir, fname);
+		if (pn > 0 && (size_t)pn < sizeof(full) && sc_remove_utf8(full) == 0)
 			removed++;
-	} while (FindNextFileA(h, &fd));
+	} while (FindNextFileW(h, &fd));
 	FindClose(h);
 #else
 	DIR *d = opendir(dir);
@@ -583,7 +656,7 @@ static uint32_t sc_purge_cache_files(const char *dir)
 	for (size_t i = 0; i < count; i++) {
 		char full[PATH_MAX];
 		int pn = snprintf(full, sizeof(full), "%s/%s", dir, names[i]);
-		if (pn > 0 && (size_t)pn < sizeof(full) && remove(full) == 0)
+		if (pn > 0 && (size_t)pn < sizeof(full) && sc_remove_utf8(full) == 0)
 			removed++;
 		free(names[i]);
 	}
@@ -624,16 +697,21 @@ static void sc_prune_cache_budget(const char *keep_filename)
 	int pn = snprintf(pattern, sizeof(pattern), "%s\\*.bin", sc.cache_dir);
 	if (pn <= 0 || (size_t)pn >= sizeof(pattern))
 		return;
-	WIN32_FIND_DATAA fd;
-	HANDLE h = FindFirstFileA(pattern, &fd);
+	wchar_t *wpattern = sc_utf8_to_wide(pattern);
+	if (!wpattern)
+		return;
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW(wpattern, &fd);
+	free(wpattern);
 	if (h == INVALID_HANDLE_VALUE)
 		return;
 	do {
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 			continue;
-		size_t name_len = strlen(fd.cFileName);
-		if (name_len >= sizeof(entries[0].name))
+		char fname[sizeof(entries[0].name)];
+		if (!sc_wide_to_utf8(fd.cFileName, fname, sizeof(fname)))
 			continue;
+		size_t name_len = strlen(fname);
 		uint64_t fsz = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
 		ULARGE_INTEGER ft;
 		ft.LowPart = fd.ftLastWriteTime.dwLowDateTime;
@@ -646,12 +724,12 @@ static void sc_prune_cache_budget(const char *keep_filename)
 			entries = nptr;
 			cap = ncap;
 		}
-		memcpy(entries[n_entries].name, fd.cFileName, name_len + 1);
+		memcpy(entries[n_entries].name, fname, name_len + 1);
 		entries[n_entries].size = (size_t)fsz;
 		entries[n_entries].mtime = (int64_t)ft.QuadPart;
 		total_bytes += entries[n_entries].size;
 		n_entries++;
-	} while (FindNextFileA(h, &fd));
+	} while (FindNextFileW(h, &fd));
 	FindClose(h);
 #else
 	DIR *d = opendir(sc.cache_dir);
@@ -707,7 +785,7 @@ static void sc_prune_cache_budget(const char *keep_filename)
 			continue;
 		char full[PATH_MAX];
 		int fn = snprintf(full, sizeof(full), "%s/%s", sc.cache_dir, entries[i].name);
-		if (fn > 0 && (size_t)fn < sizeof(full) && remove(full) == 0) {
+		if (fn > 0 && (size_t)fn < sizeof(full) && sc_remove_utf8(full) == 0) {
 			if (total_bytes >= entries[i].size)
 				total_bytes -= entries[i].size;
 			else
@@ -779,6 +857,22 @@ static uint64_t sc_compute_driver_fingerprint(const GLint *formats, GLint num_fo
 
 static char *sc_resolve_cache_dir(void)
 {
+#ifdef _WIN32
+	const wchar_t *wenv_dir = _wgetenv(L"ALICEHUB_SHADER_CACHE_DIR");
+	if (wenv_dir && *wenv_dir) {
+		char buf[PATH_MAX];
+		if (sc_wide_to_utf8(wenv_dir, buf, sizeof(buf)) && buf[0]) {
+			size_t len = strlen(buf);
+			char *copy = malloc(len + 1);
+			if (!copy)
+				return NULL;
+			memcpy(copy, buf, len + 1);
+			while (len > 1 && (copy[len - 1] == '/' || copy[len - 1] == '\\'))
+				copy[--len] = '\0';
+			return copy;
+		}
+	}
+#endif
 	const char *env_dir = SDL_getenv("ALICEHUB_SHADER_CACHE_DIR");
 	if (env_dir && *env_dir) {
 		size_t len = strlen(env_dir);
@@ -828,7 +922,7 @@ static void sc_check_driver_signature(void)
 	snprintf(expected, sizeof(expected), "%016" PRIx64 "\n", sc.driver_fingerprint);
 
 	bool matches = false;
-	FILE *f = fopen(sig_path, "rb");
+	FILE *f = sc_open_utf8(sig_path, "rb");
 	if (f) {
 		char existing[64];
 		size_t r = fread(existing, 1, sizeof(existing) - 1, f);
@@ -1030,7 +1124,7 @@ GLuint gfx_shader_cache_load_program(const char *key_hex)
 		return 0;
 	}
 
-	FILE *f = fopen(path, "rb");
+	FILE *f = sc_open_utf8(path, "rb");
 	if (!f) {
 		sc.misses++;
 		return 0;
@@ -1039,7 +1133,7 @@ GLuint gfx_shader_cache_load_program(const char *key_hex)
 	uint8_t hdr[SC_HEADER_SIZE];
 	if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
 		fclose(f);
-		remove(path);
+		sc_remove_utf8(path);
 		sc.load_failures++;
 		sc.misses++;
 		return 0;
@@ -1058,7 +1152,7 @@ GLuint gfx_shader_cache_load_program(const char *key_hex)
 	    bin_size == 0 || bin_size > SC_MAX_BINARY_SIZE ||
 	    !sc_is_supported_format((GLenum)bin_fmt)) {
 		fclose(f);
-		remove(path);
+		sc_remove_utf8(path);
 		sc.load_failures++;
 		sc.misses++;
 		return 0;
@@ -1079,7 +1173,7 @@ GLuint gfx_shader_cache_load_program(const char *key_hex)
 	if (nread != bin_size || trailing != EOF ||
 	    sc_crc32(payload, bin_size) != expected_crc) {
 		free(payload);
-		remove(path);
+		sc_remove_utf8(path);
 		sc.load_failures++;
 		sc.misses++;
 		return 0;
@@ -1106,7 +1200,7 @@ GLuint gfx_shader_cache_load_program(const char *key_hex)
 		WARNING("Shader binary cache: driver rejected cached binary %s (err=0x%x linked=%d), recompiling",
 			key_hex, (unsigned)gl_err, (int)linked);
 		glDeleteProgram(program);
-		remove(path);
+		sc_remove_utf8(path);
 		sc.load_failures++;
 		sc.misses++;
 		return 0;

@@ -207,12 +207,64 @@ QVariantList SaveController::backupDirs(int engine, const QString &name) const
     QVariantList out;
     const QString mgr = managerDir(engine, name);
     if (mgr.isEmpty()) return out;
-    const QDir dir(mgr + QStringLiteral("/Backups"));
-    if (!dir.exists()) return out;
-    const QFileInfoList entries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
-    for (const QFileInfo &fi : entries)
-        out << QVariantMap{{"name", fi.fileName()}, {"path", fi.absoluteFilePath()}, {"modified", fi.lastModified()}};
+    const QString backupsRoot = mgr + QStringLiteral("/Backups");
+    for (const QString &bname : Core::listBackups(Paths::dataRoot(), engine, name)) {
+        const QFileInfo fi(backupsRoot + '/' + bname);
+        out << QVariantMap{{"name", bname}, {"path", fi.absoluteFilePath()}, {"modified", fi.lastModified()}};
+    }
     return out;
+}
+
+bool SaveController::restoreBackup(int engine, const QString &name, const QString &backupName)
+{
+    if (m_busy || m_allCgBusy || backupName.isEmpty()) return false;
+    const QString root = Paths::dataRoot();
+    if (m_launcher) {
+        const CoreGame g = Core::describe(root, engine, name);
+        if (!g.path.isEmpty()) {
+            if (!m_launcher->acquireMutationLock(g.path)) {
+                m_status = tr("Close the running game first.");
+                emit changed();
+                emit finished(QStringLiteral("restoreBackup"), false, m_status);
+                return false;
+            }
+            m_lockedGamePath = g.path;
+        }
+    }
+    m_busy = true; m_status = tr("Restoring backup…"); emit changed();
+    runAsync(this, [root, engine, name, backupName] {
+        return Core::restoreBackup(root, engine, name, backupName);
+    }, [this, backupName](const Core::SaveResult &r) {
+        releaseGameLock();
+        m_busy = false;
+        m_status = r.ok
+            ? tr("Restored %1 files from %2 (Quick Saves preserved)").arg(r.copied).arg(backupName)
+            : (r.error.isEmpty() ? tr("Failed to restore backup") : r.error);
+        emit changed();
+        emit finished(QStringLiteral("restoreBackup"), r.ok, m_status);
+    });
+    return true;
+}
+
+bool SaveController::deleteBackup(int engine, const QString &name, const QString &backupName)
+{
+    if (m_busy || m_allCgBusy || backupName.isEmpty()) return false;
+    const QString root = Paths::dataRoot();
+    m_busy = true; m_status = tr("Deleting backup…"); emit changed();
+    struct R { bool ok = false; QString error; };
+    runAsync(this, [root, engine, name, backupName] {
+        R r;
+        r.ok = Core::deleteBackup(root, engine, name, backupName, &r.error);
+        return r;
+    }, [this, backupName](const R &r) {
+        m_busy = false;
+        m_status = r.ok
+            ? tr("Deleted backup %1").arg(backupName)
+            : (r.error.isEmpty() ? tr("Could not delete backup") : r.error);
+        emit changed();
+        emit finished(QStringLiteral("deleteBackup"), r.ok, m_status);
+    });
+    return true;
 }
 
 static bool copyTree(const QString &src, const QString &dst)
@@ -645,6 +697,7 @@ void WebDavController::syncNow(bool uploadOnly)
                             : (r.error.isEmpty() ? tr("Sync failed") : r.error);
             if (r.ok) { m_cfg["lastSyncTime"] = QDateTime::currentSecsSinceEpoch(); Core::webdavSave(Paths::dataRoot(), m_cfg); }
             emit changed();
+            emit conflictsChanged();
             emit finished(r.ok, m_status);
         });
 }
@@ -675,6 +728,52 @@ QString WebDavController::setGameSelected(int engine, const QString &name, bool 
     return save(cfg);
 }
 
+QVariantList WebDavController::conflicts(int engine, const QString &name) const
+{
+    QVariantList out;
+    for (const auto &c : Core::webdavListConflicts(Paths::dataRoot(), m_cfg, engine, name)) {
+        out << QVariantMap{
+            {"relPath", c.relPath},
+            {"conflictCopy", c.conflictCopy},
+            {"localHash", c.localHash},
+            {"remoteHash", c.remoteHash},
+            {"localSize", c.localSize},
+            {"cloudSize", c.cloudSize},
+        };
+    }
+    return out;
+}
+
+bool WebDavController::resolveConflict(int engine, const QString &name, const QString &relPath, bool keepCloud)
+{
+    if (m_busy || relPath.isEmpty()) return false;
+    m_busy = true; m_stop = false;
+    m_status = keepCloud ? tr("Applying cloud save…") : tr("Uploading local save…");
+    emit changed();
+    const QVariantMap cfg = m_cfg;
+    const QString pw = password();
+    const QString root = Paths::dataRoot();
+    struct R { bool ok = false; QString error; };
+    runAsync(this, [this, root, cfg, pw, engine, name, relPath, keepCloud] {
+        R r;
+        r.ok = Core::webdavResolveConflict(root, cfg, pw, engine, name, relPath, keepCloud, &r.error, &m_stop);
+        return r;
+    }, [this, relPath, keepCloud](const R &r) {
+        m_busy = false;
+        if (r.ok) {
+            m_status = keepCloud
+                ? tr("Kept cloud version for %1 (previous saves backed up)").arg(relPath)
+                : tr("Kept local version for %1 and updated cloud").arg(relPath);
+        } else {
+            m_status = r.error.isEmpty() ? tr("Could not resolve conflict") : r.error;
+        }
+        emit changed();
+        emit conflictsChanged();
+        emit finished(r.ok, m_status);
+    });
+    return true;
+}
+
 void WebDavController::syncGame(int engine, const QString &name, bool uploadOnly, SyncDone done)
 {
     const QVariantMap cfg = m_cfg; const QString pw = password(); const QString root = Paths::dataRoot();
@@ -690,6 +789,7 @@ void WebDavController::syncGame(int engine, const QString &name, bool uploadOnly
                 m_status = msg;
                 if (o.r.ok) { m_cfg["lastSyncTime"] = QDateTime::currentSecsSinceEpoch(); Core::webdavSave(Paths::dataRoot(), m_cfg); }
                 emit changed();
+                emit conflictsChanged();
             }
             if (done) done(o.r.ok, msg);
         });
