@@ -140,7 +140,8 @@ bool PE_AddActivityParts(struct string *name, struct string *part_name, int no)
 	p->no = no;
 	p->next = *at;
 	*at = p;
-	parts_get(no);
+	struct parts *part = parts_get(no);
+	parts_activity_bind_part(part, a);
 	return true;
 }
 
@@ -151,6 +152,13 @@ bool PE_RemoveActivityParts(struct string *name, struct string *part_name)
 	for (struct activity_part **at = &a->parts; *at; at = &(*at)->next) {
 		struct activity_part *p = *at;
 		if (!activity_name_eq(p->name->text, part_name->text)) continue;
+		struct parts *part = parts_try_get(p->no);
+		if (part && part->activity_bind_count > 0
+				&& (part->activity_owner == a || part->activity_owner == PARTS_ACTIVITY_MULTI)) {
+			parts_activity_unbind_part(part, a);
+		} else if (parts_current && parts_current->activity_unlinked_binds > 0) {
+			parts_current->activity_unlinked_binds--;
+		}
 		*at = p->next;
 		free_string(p->name);
 		free(p);
@@ -179,10 +187,18 @@ bool PE_ReleaseActivity(struct string *name, struct page **erased)
 			struct parts *part = parts_try_get(p->no);
 			if (part && erased)
 				*erased = array_pushback(*erased, vm_int(part->delegate_index), AIN_ARRAY_INT, -1);
+			if (part && part->activity_bind_count > 0
+					&& (part->activity_owner == a || part->activity_owner == PARTS_ACTIVITY_MULTI)) {
+				parts_activity_unbind_part(part, a);
+			} else if (parts_current && parts_current->activity_unlinked_binds > 0) {
+				parts_current->activity_unlinked_binds--;
+			}
 			parts_release(p->no);
 			free_string(p->name);
 			free(p);
 		}
+		if (!activities && parts_current)
+			parts_current->activity_unlinked_binds = 0;
 		mainex_v12_unregister_activity(a->ex_id);
 		free_activity_intents_and_funcs(a);
 		free_string(a->name);
@@ -204,6 +220,28 @@ void parts_activity_on_part_released(int no)
 {
 	if (!activities)
 		return;
+	struct parts *part = parts_try_get(no);
+	int unlinked = parts_current ? parts_current->activity_unlinked_binds : 0;
+	if (part && part->activity_bind_count == 0 && unlinked == 0)
+		return;
+	if (!part && unlinked == 0)
+		return;
+	if (part && unlinked == 0 && part->activity_owner
+			&& part->activity_owner != PARTS_ACTIVITY_MULTI) {
+		struct activity *a = (struct activity *)part->activity_owner;
+		for (struct activity_part **at = &a->parts; *at; ) {
+			struct activity_part *p = *at;
+			if (p->no == no) {
+				*at = p->next;
+				free_string(p->name);
+				free(p);
+				parts_activity_unbind_part(part, a);
+			} else {
+				at = &p->next;
+			}
+		}
+		return;
+	}
 	for (struct activity *a = activities; a; a = a->next) {
 		for (struct activity_part **at = &a->parts; *at; ) {
 			struct activity_part *p = *at;
@@ -211,6 +249,12 @@ void parts_activity_on_part_released(int no)
 				*at = p->next;
 				free_string(p->name);
 				free(p);
+				if (part && part->activity_bind_count > 0
+						&& (part->activity_owner == a || part->activity_owner == PARTS_ACTIVITY_MULTI)) {
+					parts_activity_unbind_part(part, a);
+				} else if (parts_current && parts_current->activity_unlinked_binds > 0) {
+					parts_current->activity_unlinked_binds--;
+				}
 			} else {
 				at = &p->next;
 			}
@@ -247,7 +291,15 @@ bool PE_IsExistActivityPartsByName(struct string *name, struct string *part_name
 bool PE_IsExistActivityPartsByNumber(struct string *name, int no)
 {
 	struct activity *a = find_activity(name);
-	if (a) for (struct activity_part *p = a->parts; p; p = p->next)
+	if (!a) return false;
+	struct parts *part = parts_try_get(no);
+	if (part && (!parts_current || parts_current->activity_unlinked_binds == 0)) {
+		if (part->activity_bind_count == 0)
+			return false;
+		if (part->activity_owner != PARTS_ACTIVITY_MULTI)
+			return part->activity_owner == a;
+	}
+	for (struct activity_part *p = a->parts; p; p = p->next)
 		if (p->no == no) return true;
 	return false;
 }
@@ -2080,6 +2132,7 @@ static struct parts *find_best_binary_pact_part(const struct pact_bin_part_links
 	struct parts *best = NULL;
 	int best_score = -1;
 	int tie_count = 0;
+	parts_list_ensure_sorted(parts_current);
 	struct parts *p;
 	PARTS_LIST_FOREACH(p) {
 		int score = binary_pact_tree_match_score(plinks, nr_parts, root_idx, p, 0);
@@ -2973,6 +3026,10 @@ static bool parse_binary_pact_stream_impl(struct string *act_name, const uint8_t
 			if (bad) {
 				while (bad->parts) {
 					struct activity_part *next = bad->parts->next;
+					struct parts *part = parts_try_get(bad->parts->no);
+					if (part && part->activity_bind_count > 0
+							&& (part->activity_owner == bad || part->activity_owner == PARTS_ACTIVITY_MULTI))
+						parts_activity_unbind_part(part, bad);
 					free_string(bad->parts->name);
 					free(bad->parts);
 					bad->parts = next;
@@ -3123,6 +3180,10 @@ static void free_activity_metadata(struct activity *a)
 	while (a->parts) {
 		struct activity_part *p = a->parts;
 		a->parts = p->next;
+		struct parts *part = parts_try_get(p->no);
+		if (part && part->activity_bind_count > 0
+				&& (part->activity_owner == a || part->activity_owner == PARTS_ACTIVITY_MULTI))
+			parts_activity_unbind_part(part, a);
 		free_string(p->name);
 		free(p);
 	}
@@ -3142,6 +3203,8 @@ static void clear_activities_metadata(void)
 		activities = a->next;
 		free_activity_metadata(a);
 	}
+	if (parts_current)
+		parts_current->activity_unlinked_binds = 0;
 }
 
 void parts_activities_save(struct iarray_writer *w)
@@ -3202,7 +3265,8 @@ void parts_activities_load(struct iarray_reader *r)
 			int no = iarray_read(r);
 			bool closed = iarray_read(r);
 			bool locked = iarray_read(r);
-			if (parts_try_get(no)) {
+			struct parts *loaded_part = parts_try_get(no);
+			if (loaded_part) {
 				struct activity_part *p = xcalloc(1, sizeof(*p));
 				p->name = pname;
 				p->no = no;
@@ -3210,6 +3274,7 @@ void parts_activities_load(struct iarray_reader *r)
 				p->locked = locked;
 				*ptail = p;
 				ptail = &p->next;
+				parts_activity_bind_part(loaded_part, a);
 			} else {
 				free_string(pname);
 			}
@@ -3226,6 +3291,9 @@ bool parts_has_activities(void)
 
 static bool activity_part_is_bound(int no)
 {
+	struct parts *part = parts_try_get(no);
+	if (part && (!parts_current || parts_current->activity_unlinked_binds == 0))
+		return part->activity_bind_count > 0;
 	for (struct activity *a = activities; a; a = a->next) {
 		for (struct activity_part *p = a->parts; p; p = p->next) {
 			if (p->no == no)
@@ -3266,6 +3334,7 @@ static void bind_legacy_tree(struct activity *a, struct ex_tree *tree, struct pa
 		bp->locked = number(tree, "ロックしている", 0);
 		bp->next = *at;
 		*at = bp;
+		parts_activity_bind_part(part, a);
 	}
 	struct ex_tree *children = child_parts_tree(tree);
 	if (!children)
@@ -3467,6 +3536,7 @@ static struct parts *find_best_legacy_tree_part(struct ex_tree *root_tree)
 	struct parts *best = NULL;
 	int best_score = -1;
 	int tie_count = 0;
+	parts_list_ensure_sorted(parts_current);
 	struct parts *p;
 	PARTS_LIST_FOREACH(p) {
 		int score = legacy_tree_match_score(root_tree, p, 0);
@@ -3549,6 +3619,8 @@ void parts_activities_reconcile_legacy(void)
 				*pt = p->next;
 				free_string(p->name);
 				free(p);
+				if (parts_current && parts_current->activity_unlinked_binds > 0)
+					parts_current->activity_unlinked_binds--;
 			} else {
 				pt = &p->next;
 			}

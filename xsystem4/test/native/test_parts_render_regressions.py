@@ -1155,7 +1155,7 @@ struct pol_material_group { uint32_t nr_children; };
 struct pol_mesh { char *name; uint32_t material; };
 struct pol { uint32_t nr_materials; struct pol_material_group *materials; uint32_t nr_meshes; struct pol_mesh **meshes; };
 struct mesh { char *name; GLuint vao, attr_buffer, index_buffer; int nr_vertices, nr_indices, material; };
-struct material { int nr_color_maps; GLuint *color_maps; GLuint specular_map, alpha_map, light_map, normal_map, blend_texture; };
+struct material { int nr_color_maps; GLuint *color_maps; GLuint specular_map, alpha_map, light_map, normal_map, blend_texture; bool color_maps_opaque, blend_texture_opaque; };
 struct model { char *path; int nr_meshes; struct mesh *meshes; int nr_materials; struct material *materials; int nr_bones; uint8_t sphere_color[4]; };
 struct billboard_texture { GLuint texture; bool has_alpha; };
 struct pae_object { struct model *model; };

@@ -42,6 +42,7 @@
 static struct parts_context live_context = {
 	.list = TAILQ_HEAD_INITIALIZER(live_context.list),
 	.dirty = TAILQ_HEAD_INITIALIZER(live_context.dirty),
+	.scrollbars = TAILQ_HEAD_INITIALIZER(live_context.scrollbars),
 	.next_free_no = 1000010000,
 };
 struct parts_context *parts_current = &live_context;
@@ -101,6 +102,8 @@ static void parts_init(struct parts *parts)
 	parts->linked_from = -1;
 	TAILQ_INIT(&parts->children);
 	TAILQ_INIT(&parts->motion);
+	parts->transform_dirty = true;
+	parts->subtree_dirty = true;
 	glm_mat4_identity(parts->committed_matrix);
 }
 
@@ -115,6 +118,7 @@ static struct parts *parts_alloc(void)
 void parts_component_dirty(struct parts *parts)
 {
 	parts_render_gen++;
+	parts_mark_transform_dirty(parts);
 	if (parts->dirty)
 		return;
 	parts->dirty = true;
@@ -148,17 +152,11 @@ static void parts_list_insert(struct parts *parts)
 	int z2 = parts_get_sprite_z2(parts);
 	parts->sp.z = z;
 	parts->sp.z2 = z2;
-	struct parts *p;
-	PARTS_LIST_FOREACH_REVERSE(p) {
-		int pz = parts_get_sprite_z(p);
-		int pz2 = parts_get_sprite_z2(p);
-		if (pz < z || (pz == z && pz2 <= z2)) {
-			TAILQ_INSERT_AFTER(&parts_list, p, parts, parts_list_entry);
-			goto done;
-		}
-	}
-	TAILQ_INSERT_HEAD(&parts_list, parts, parts_list_entry);
-done:
+	parts->z_seq = ++parts_current->next_z_seq;
+	struct parts *tail = TAILQ_EMPTY(&parts_list) ? NULL : TAILQ_LAST(&parts_list, parts_list_head);
+	TAILQ_INSERT_TAIL(&parts_list, parts, parts_list_entry);
+	if (tail && !parts_current->z_dirty && !parts_list_le(tail, parts))
+		parts_current->z_dirty = true;
 	parts_engine_dirty();
 	if (!parts_current->background)
 		scene_register_sprite(&parts->sp);
@@ -174,19 +172,34 @@ void parts_list_resort(struct parts *parts)
 {
 	int z = parts_get_sprite_z(parts);
 	int z2 = parts_get_sprite_z2(parts);
-	struct parts *prev = TAILQ_PREV(parts, parts_list_head, parts_list_entry);
-	struct parts *next = TAILQ_NEXT(parts, parts_list_entry);
-	bool ok_prev = !prev || prev->sp.z < z || (prev->sp.z == z && prev->sp.z2 <= z2);
-	bool ok_next = !next || next->sp.z > z || (next->sp.z == z && next->sp.z2 >= z2);
-	if (ok_prev && ok_next &&
-			(parts_current->background || scene_sprite_check_z_order(&parts->sp, z, z2))) {
-		parts->sp.z = z;
-		parts->sp.z2 = z2;
+	if (parts->sp.z == z && parts->sp.z2 == z2) {
 		parts_engine_dirty();
 		return;
 	}
-	parts_list_remove(parts);
-	parts_list_insert(parts);
+	if (!parts_current->z_dirty) {
+		struct parts *prev = TAILQ_PREV(parts, parts_list_head, parts_list_entry);
+		struct parts *next = TAILQ_NEXT(parts, parts_list_entry);
+		int old_z = parts->sp.z;
+		int old_z2 = parts->sp.z2;
+		parts->sp.z = z;
+		parts->sp.z2 = z2;
+		bool ok_prev = !prev || parts_list_le(prev, parts);
+		bool ok_next = !next || parts_list_le(parts, next);
+		if (ok_prev && ok_next &&
+				(parts_current->background || scene_sprite_check_z_order(&parts->sp, z, z2))) {
+			parts_engine_dirty();
+			return;
+		}
+		parts->sp.z = old_z;
+		parts->sp.z2 = old_z2;
+	}
+	parts->sp.z = z;
+	parts->sp.z2 = z2;
+	parts->z_seq = ++parts_current->next_z_seq;
+	parts_current->z_dirty = true;
+	if (!parts_current->background)
+		scene_set_sprite_z2(&parts->sp, z, z2);
+	parts_engine_dirty();
 }
 
 struct parts *parts_try_get(int parts_no)
@@ -229,6 +242,7 @@ struct parts *parts_get(int parts_no)
 		if (parent) {
 			parts->parent = parent;
 			TAILQ_INSERT_TAIL(&parent->children, parts, child_list_entry);
+			parts_mark_subtree_dirty(parent);
 			parts_component_dirty(parts);
 		}
 	}
@@ -1813,8 +1827,10 @@ static void parts_common_recalculate_hitbox(struct parts *parts, struct parts_co
 			.h = common->h,
 		};
 	}
-	if (common->origin_offset.x != old_off.x || common->origin_offset.y != old_off.y)
+	if (common->origin_offset.x != old_off.x || common->origin_offset.y != old_off.y) {
+		parts_mark_transform_dirty(parts);
 		parts_render_gen++;
+	}
 }
 
 void parts_recalculate_hitbox(struct parts *parts)
@@ -1995,6 +2011,7 @@ void parts_set_posf(struct parts *parts, SDL_FPoint pos)
 		return;
 	parts->local.pos.x = pos.x;
 	parts->local.pos.y = pos.y;
+	parts_mark_transform_dirty(parts);
 	parts_recalculate_hitbox(parts);
 	parts_dirty(parts);
 	parts_update_global_pos(parts, parts->parent ? parts->parent->global.pos
@@ -2004,6 +2021,7 @@ void parts_set_posf(struct parts *parts, SDL_FPoint pos)
 void parts_set_global_pos(Point pos)
 {
 	root_pos = pos;
+	parts_current->full_tree_dirty = true;
 	parts_engine_dirty();
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
@@ -2029,6 +2047,7 @@ void parts_set_z(struct parts *parts, int z)
 		return;
 
 	parts->local.z = z;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_z(parts, parts->parent ? parts->parent->global.z : 0);
 	parts_dirty(parts);
 }
@@ -2049,6 +2068,7 @@ void parts_set_show(struct parts *parts, bool show)
 		return;
 
 	parts->local.show = show;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_show(parts, parts->parent ? parts->parent->global.show : true);
 	parts_dirty(parts);
 }
@@ -2099,6 +2119,7 @@ void parts_set_alpha(struct parts *parts, int alpha)
 	if (parts->local.alpha == clamped)
 		return;
 	parts->local.alpha = clamped;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_alpha(parts, parts->parent ? parts->parent->global.alpha : 255);
 	parts_dirty(parts);
 }
@@ -2123,6 +2144,7 @@ void parts_set_add_color(struct parts *parts, SDL_Color color)
 	if (!memcmp(&parts->local.add_color, &color, sizeof(SDL_Color)))
 		return;
 	parts->local.add_color = color;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_add_color(parts, parts->parent ? parts->parent->global.add_color
 			: (SDL_Color){0,0,0,0});
 	parts_dirty(parts);
@@ -2148,6 +2170,7 @@ void parts_set_multiply_color(struct parts *parts, SDL_Color color)
 	if (!memcmp(&parts->local.multiply_color, &color, sizeof(SDL_Color)))
 		return;
 	parts->local.multiply_color = color;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_multiply_color(parts, parts->parent ? parts->parent->global.multiply_color
 			: (SDL_Color){255,255,255,255});
 	parts_dirty(parts);
@@ -2156,6 +2179,7 @@ void parts_set_multiply_color(struct parts *parts, SDL_Color color)
 void parts_set_origin_mode(struct parts *parts, int origin_mode)
 {
 	parts->origin_mode = origin_mode;
+	parts_mark_transform_dirty(parts);
 	parts_recalculate_hitbox(parts);
 	parts_dirty(parts);
 	parts_update_global_pos(parts, parts->parent ? parts->parent->global.pos
@@ -2177,6 +2201,7 @@ void parts_set_scale_x(struct parts *parts, float mag)
 	if (parts->local.scale.x == mag)
 		return;
 	parts->local.scale.x = mag;
+	parts_mark_transform_dirty(parts);
 	parts_recalculate_hitbox(parts);
 	parts_update_global_scale_x(parts, parts->parent ? parts->parent->global.scale.x : 1.0f);
 	parts_dirty(parts);
@@ -2197,6 +2222,7 @@ void parts_set_scale_y(struct parts *parts, float mag)
 	if (parts->local.scale.y == mag)
 		return;
 	parts->local.scale.y = mag;
+	parts_mark_transform_dirty(parts);
 	parts_recalculate_hitbox(parts);
 	parts_update_global_scale_y(parts, parts->parent ? parts->parent->global.scale.y : 1.0f);
 	parts_dirty(parts);
@@ -2217,6 +2243,7 @@ void parts_set_rotation_x(struct parts *parts, float rot)
 	if (parts->local.rotation.x == rot)
 		return;
 	parts->local.rotation.x = rot;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_rotate_x(parts, parts->parent ? parts->parent->global.rotation.x : 0.0f);
 	parts_dirty(parts);
 }
@@ -2236,6 +2263,7 @@ void parts_set_rotation_y(struct parts *parts, float rot)
 	if (parts->local.rotation.y == rot)
 		return;
 	parts->local.rotation.y = rot;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_rotate_y(parts, parts->parent ? parts->parent->global.rotation.y : 0.0f);
 	parts_dirty(parts);
 }
@@ -2255,6 +2283,7 @@ void parts_set_rotation_z(struct parts *parts, float rot)
 	if (parts->local.rotation.z == rot)
 		return;
 	parts->local.rotation.z = rot;
+	parts_mark_transform_dirty(parts);
 	parts_update_global_rotate_z(parts, parts->parent ? parts->parent->global.rotation.z : 0.0f);
 	parts_dirty(parts);
 }
@@ -2265,8 +2294,10 @@ void parts_set_dims(struct parts *parts, struct parts_common *common, int w, int
 	common->w = w;
 	common->h = h;
 	parts_common_recalculate_hitbox(parts, common);
-	if (changed)
+	if (changed) {
+		parts_mark_transform_dirty(parts);
 		parts_render_gen++;
+	}
 }
 
 static void parts_cg_attach_asset(struct parts *parts, struct parts_cg *parts_cg,
@@ -2726,6 +2757,7 @@ void parts_set_state(struct parts *parts, enum parts_state_type state)
 	}
 	if (parts->state != state) {
 		parts->state = state;
+		parts_mark_transform_dirty(parts);
 		parts_dirty(parts);
 	}
 }
@@ -2739,8 +2771,10 @@ void parts_set_surface_area(struct parts *parts, struct parts_common *common, in
 		common->surface_area.w != area.w || common->surface_area.h != area.h;
 	common->surface_area = area;
 	parts_common_recalculate_hitbox(parts, common);
-	if (changed)
+	if (changed) {
+		parts_mark_transform_dirty(parts);
 		parts_dirty(parts);
+	}
 }
 
 static bool parts_animation_update(struct parts_animation *anim, int passed_time)
@@ -2811,6 +2845,7 @@ static void parts_update_loop(struct parts *parts, int passed_time, bool occlude
 
 static void parts_update_animation(int passed_time, int scaled_time)
 {
+	parts_list_ensure_sorted(parts_current);
 	struct parts *cover = NULL;
 	struct parts *p;
 	PARTS_LIST_FOREACH_REVERSE(p) {
@@ -2887,13 +2922,16 @@ static void parts_release_internal(int parts_no, bool detach_activity)
 		child->parent = reparent;
 		if (reparent) {
 			TAILQ_INSERT_TAIL(&reparent->children, child, child_list_entry);
-			parts_component_dirty(child);
+			parts_mark_subtree_dirty(reparent);
 			parts_component_dirty(reparent);
 		}
+		parts_component_dirty(child);
 	}
 	if (parts->parent) {
-		TAILQ_REMOVE(&parts->parent->children, parts, child_list_entry);
+		struct parts *old_parent = parts->parent;
+		TAILQ_REMOVE(&old_parent->children, parts, child_list_entry);
 		parts->parent = NULL;
+		parts_mark_transform_dirty(old_parent);
 	}
 
 	parts_list_remove(parts);
@@ -2910,10 +2948,14 @@ static void parts_release_internal(int parts_no, bool detach_activity)
 		free_string(v->value);
 		free(v);
 	}
+	if (!parts_current->background) {
+		if (detach_activity)
+			parts_activity_on_part_released(parts_no);
+		else if (parts->activity_bind_count > 0)
+			parts_current->activity_unlinked_binds += parts->activity_bind_count;
+	}
 	free(parts);
 	ht_remove_int(parts_table, parts_no);
-	if (detach_activity && !parts_current->background)
-		parts_activity_on_part_released(parts_no);
 	parts_engine_dirty();
 }
 
@@ -2933,6 +2975,8 @@ void parts_release_all(void)
 		struct parts *parts = TAILQ_FIRST(&parts_list);
 		parts_release(parts->no);
 	}
+	parts_current->z_dirty = false;
+	parts_current->next_z_seq = 0;
 	parts_current->next_free_no = 1000010000;
 
 	if (!parts_current->background) {
@@ -2964,6 +3008,7 @@ void parts_background_render(struct sprite *sprite)
 {
 	struct parts_context *context = (void*)((char*)sprite - offsetof(struct parts_context, sprite));
 	struct parts_context *previous = parts_context_select(context);
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) parts_render(parts);
 	parts_context_select(previous);
@@ -2974,6 +3019,7 @@ struct parts_context *parts_context_new_background(void)
 	struct parts_context *context = xcalloc(1, sizeof(*context));
 	TAILQ_INIT(&context->list);
 	TAILQ_INIT(&context->dirty);
+	TAILQ_INIT(&context->scrollbars);
 	context->table = ht_create(16384);
 	context->next_free_no = 1000010000;
 	context->origin = root_pos;
@@ -3129,37 +3175,47 @@ static void parts_combine_params(struct parts_params *parent, struct parts_param
 	out->multiply_color.b = parent->multiply_color.b * (child->multiply_color.b / 255.0f);
 }
 
-static void parts_update_component_mat(struct parts *parts, mat4 parent_matrix)
+static void parts_update_component_mat(struct parts *parts, mat4 parent_matrix, bool force)
 {
-	if (parts->parent) {
-		parts_combine_params(&parts->parent->global, &parts->local, &parts->global);
-	}
+	bool need_self = force || parts->transform_dirty || !parts_v2;
+	if (!need_self && !parts->subtree_dirty)
+		return;
+
 	mat4 matrix;
-	if (parts_v2) {
-		glm_mat4_copy(parent_matrix, matrix);
-		parts_apply_local_transform(parts, matrix);
-		parts->global.pos = (SDL_FPoint){matrix[3][0], matrix[3][1]};
-		glm_mat4_copy(matrix, parts->committed_matrix);
-		if (parts->world_matrix_self == parts) {
-			glm_mat4_copy(matrix, parts->world_matrix);
-			parts->world_matrix_gen = parts_render_gen;
+	if (need_self) {
+		if (parts->parent) {
+			parts_combine_params(&parts->parent->global, &parts->local, &parts->global);
 		}
-	}
-	if (parts_get_sprite_z(parts) != parts->sp.z
-			|| parts_get_sprite_z2(parts) != parts->sp.z2) {
-		parts_list_resort(parts);
+		if (parts_v2) {
+			glm_mat4_copy(parent_matrix, matrix);
+			parts_apply_local_transform(parts, matrix);
+			parts->global.pos = (SDL_FPoint){matrix[3][0], matrix[3][1]};
+			glm_mat4_copy(matrix, parts->committed_matrix);
+			if (parts->world_matrix_self == parts) {
+				glm_mat4_copy(matrix, parts->world_matrix);
+				parts->world_matrix_gen = parts_render_gen;
+			}
+		}
+		if (parts_get_sprite_z(parts) != parts->sp.z
+				|| parts_get_sprite_z2(parts) != parts->sp.z2) {
+			parts_list_resort(parts);
+		}
+		if (parts->dirty) {
+			TAILQ_REMOVE(&dirty_list, parts, dirty_list_entry);
+			parts->dirty = false;
+		}
+		if (!parts_v2) parts_do_layout(parts);
+	} else {
+		glm_mat4_copy(parts->committed_matrix, matrix);
 	}
 
-	if (parts->dirty) {
-		TAILQ_REMOVE(&dirty_list, parts, dirty_list_entry);
-		parts->dirty = false;
-	}
-
-	if (!parts_v2) parts_do_layout(parts);
+	parts->transform_dirty = false;
+	parts->subtree_dirty = false;
 
 	struct parts *child;
 	PARTS_FOREACH_CHILD(child, parts) {
-		parts_update_component_mat(child, matrix);
+		if (need_self || child->subtree_dirty || child->transform_dirty)
+			parts_update_component_mat(child, matrix, need_self);
 	}
 }
 
@@ -3173,7 +3229,7 @@ static void parts_update_component(struct parts *parts)
 			glm_translate(parent_matrix, (vec3){root_pos.x, root_pos.y, 0});
 		}
 	}
-	parts_update_component_mat(parts, parent_matrix);
+	parts_update_component_mat(parts, parent_matrix, parts_current->full_tree_dirty);
 }
 
 void PE_UpdateComponent(possibly_unused int passed_time)
@@ -3201,10 +3257,14 @@ void PE_UpdateComponent(possibly_unused int passed_time)
 			}
 			if (!creates_cycle) {
 				if (parts->parent) {
-					TAILQ_REMOVE(&parts->parent->children, parts, child_list_entry);
+					struct parts *old_parent = parts->parent;
+					TAILQ_REMOVE(&old_parent->children, parts, child_list_entry);
+					parts_mark_transform_dirty(old_parent);
 				}
 				parts->parent = parent;
 				TAILQ_INSERT_TAIL(&parent->children, parts, child_list_entry);
+				parts_mark_subtree_dirty(parent);
+				parts_mark_transform_dirty(parts);
 
 				// if parent is layout box, mark it dirty so that it can re-layout its children
 				if (parent->states[0].type == PARTS_LAYOUT_BOX)
@@ -3217,6 +3277,11 @@ void PE_UpdateComponent(possibly_unused int passed_time)
 		//       parent no is given?
 		parts->pending_parent = -1;
 
+		if (parts_v2) {
+			parts_mark_transform_dirty(parts);
+			continue;
+		}
+
 		// don't do anything here if parent is dirty
 		if (parts_has_dirty_parent(parts))
 			continue;
@@ -3225,31 +3290,40 @@ void PE_UpdateComponent(possibly_unused int passed_time)
 		parts_update_component(parts);
 	}
 	if (parts_v2) {
-		bool needs_v2_update = had_dirty_list
+		bool full_update = parts_current->full_tree_dirty
 			|| v2_synced_ctx != parts_current
-			|| v2_synced_render_gen != parts_render_gen
 			|| v2_synced_view_w != config.view_width
 			|| v2_synced_view_h != config.view_height;
+		bool needs_v2_update = had_dirty_list
+			|| full_update
+			|| v2_synced_render_gen != parts_render_gen;
 		if (needs_v2_update) {
+			parts_current->full_tree_dirty = full_update;
 			// Resolve all pending parent links first, then measure children before parents.
 			struct parts *parts;
 			PARTS_LIST_FOREACH(parts) {
-				if (!parts->parent) {
+				if (!parts->parent && (full_update || parts->subtree_dirty || parts->transform_dirty)) {
 					parts_update_layout_tree(parts);
 				}
 			}
 		}
 		parts_scrollbar_update_links();
-		if (!needs_v2_update && v2_synced_render_gen != parts_render_gen)
+		if (parts_current->full_tree_dirty) {
+			full_update = true;
 			needs_v2_update = true;
+		} else if (!needs_v2_update && v2_synced_render_gen != parts_render_gen) {
+			needs_v2_update = true;
+		}
 		if (needs_v2_update) {
+			parts_current->full_tree_dirty = full_update;
 			uint64_t gen_start = ++parts_render_gen;
 			struct parts *parts;
 			PARTS_LIST_FOREACH(parts) {
-				if (!parts->parent) {
+				if (!parts->parent && (full_update || parts->subtree_dirty || parts->transform_dirty)) {
 					parts_update_component(parts);
 				}
 			}
+			parts_current->full_tree_dirty = false;
 			if (parts_render_gen != gen_start) {
 				PARTS_LIST_FOREACH(parts) {
 					if (parts->world_matrix_self == parts && parts->world_matrix_gen >= gen_start)
@@ -3273,6 +3347,7 @@ static void parts_prewarm_offscreen_cproc(void)
 	uint64_t budget = freq ? (freq * 4) / 1000 : 0;
 	uint64_t t_start = SDL_GetPerformanceCounter();
 	int built = 0;
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
 		if (parts->textures_suspended)
@@ -4364,6 +4439,24 @@ void parts_world_matrix(struct parts *parts, mat4 out)
 		glm_mat4_copy(parts->world_matrix, out);
 		return;
 	}
+	if (parts->world_matrix_self == parts && parts->world_matrix_gen > 0
+			&& !parts_current->full_tree_dirty
+			&& v2_synced_ctx == parts_current
+			&& v2_synced_view_w == config.view_width
+			&& v2_synced_view_h == config.view_height) {
+		bool anc_dirty = false;
+		for (struct parts *a = parts; a; a = a->parent) {
+			if (a->transform_dirty) {
+				anc_dirty = true;
+				break;
+			}
+		}
+		if (!anc_dirty) {
+			glm_mat4_copy(parts->world_matrix, out);
+			parts->world_matrix_gen = parts_render_gen;
+			return;
+		}
+	}
 	// Child positions live in their parent's transformed coordinate system.
 	// Multiplying full matrices also retains shear from nonuniform scaling.
 	if (parts->parent) {
@@ -4426,6 +4519,7 @@ void PE_ReleaseAllParts(void)
 void PE_ReleaseAll_list(struct page **erase_number_list)
 {
 	if (erase_number_list) {
+		parts_list_ensure_sorted(parts_current);
 		struct parts *parts;
 		PARTS_LIST_FOREACH(parts) {
 			*erase_number_list = array_pushback(*erase_number_list,
@@ -4454,6 +4548,7 @@ void PE_ReleaseAllPartsWithoutSystem(void)
 void PE_ReleaseAllWithoutSystem(struct page **erase_number_list)
 {
 	// Release all parts not belonging to the system overlay controller
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts = TAILQ_FIRST(&parts_list);
 	while (parts) {
 		struct parts *next = TAILQ_NEXT(parts, parts_list_entry);

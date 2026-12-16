@@ -195,6 +195,7 @@ static void text_box_update_focus(void)
 {
 	if (text_box_can_edit(text_box_focus))
 		return;
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH_REVERSE(parts) {
 		if (text_box_can_edit(parts)) {
@@ -566,6 +567,7 @@ static struct parts *find_swipe_target(Point pos)
 	if (!parts_v2 || !parts_began_click)
 		return NULL;
 	struct parts *first_opaque = NULL;
+	parts_list_ensure_sorted(parts_current);
 	struct parts *p;
 	PARTS_LIST_FOREACH_REVERSE(p) {
 		if (p->controller_no != ctrl_stack.active || !parts_is_visible(p))
@@ -755,6 +757,7 @@ static void parts_update_mouse(struct parts *parts, Point cur_pos, bool cur_clic
 
 static void update_drop_target(Point cur_pos)
 {
+	parts_list_ensure_sorted(parts_current);
 	struct parts *new_drop = NULL;
 	struct parts *parts;
 	PARTS_LIST_FOREACH_REVERSE(parts) {
@@ -930,6 +933,7 @@ void PE_UpdateInputState(int passed_time)
 			}
 		}
 	}
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	// Iterate front-to-back (highest z first) for proper cursor consumption
 	PARTS_LIST_FOREACH_REVERSE(parts) {

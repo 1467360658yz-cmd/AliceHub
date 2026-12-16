@@ -517,6 +517,7 @@ cJSON *parts_engine_to_json(struct sprite *sp, bool verbose)
 	cJSON *a;
 	cJSON_AddItemToObjectCS(obj, "parts", a = cJSON_CreateArray());
 
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
 		if (!parts->parent)
@@ -672,6 +673,7 @@ static void parts_list_print(struct parts *parts, int indent)
 
 static void parts_cmd_parts_list(unsigned nr_args, char **args)
 {
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
 		if (!parts->parent)

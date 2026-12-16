@@ -103,8 +103,25 @@ struct archive_data *RE_get_aar_entry(struct archive *aar, const char *dir, cons
 	return dfile;
 }
 
-GLuint RE_load_aar_texture(struct archive *aar, const char *dir, const char *name, const char **exts, int nr_exts, bool *has_alpha_out)
+static bool cg_is_fully_opaque(const struct cg *cg)
 {
+	if (!cg || !cg->pixels || cg->metrics.w <= 0 || cg->metrics.h <= 0)
+		return false;
+	if ((size_t)cg->metrics.w > SIZE_MAX / (size_t)cg->metrics.h)
+		return false;
+	size_t nr_pixels = (size_t)cg->metrics.w * (size_t)cg->metrics.h;
+	const uint8_t *p = cg->pixels;
+	for (size_t i = 0; i < nr_pixels; i++) {
+		if (p[i * 4 + 3] != 255)
+			return false;
+	}
+	return true;
+}
+
+static GLuint load_aar_texture_ex(struct archive *aar, const char *dir, const char *name, const char **exts, int nr_exts, bool *has_alpha_out, bool *is_opaque_out)
+{
+	if (is_opaque_out)
+		*is_opaque_out = false;
 	struct archive_data *dfile = NULL;
 	for (int i = 0; i < nr_exts; i++) {
 		dfile = RE_get_aar_entry(aar, dir, name, exts[i]);
@@ -121,21 +138,36 @@ GLuint RE_load_aar_texture(struct archive *aar, const char *dir, const char *nam
 	}
 	archive_free_data(dfile);
 
+	if (is_opaque_out)
+		*is_opaque_out = cg_is_fully_opaque(cg);
 	GLuint texture = RE_create_texture_from_cg(cg, GL_REPEAT, has_alpha_out);
 	cg_free(cg);
 	return texture;
 }
 
-static GLuint load_texture(struct archive *aar, const char *path, const char *name, bool *has_alpha_out)
+GLuint RE_load_aar_texture(struct archive *aar, const char *dir, const char *name, const char **exts, int nr_exts, bool *has_alpha_out)
 {
-	static const char *empty_ext[] = { "" };
-	return RE_load_aar_texture(aar, path, name, empty_ext, 1, has_alpha_out);
+	return load_aar_texture_ex(aar, dir, name, exts, nr_exts, has_alpha_out, NULL);
 }
 
-static GLuint *load_texture_list(struct archive *aar, const char *path, const char *name, int *nr_textures_out, bool *has_alpha_out)
+static GLuint load_texture_ex(struct archive *aar, const char *path, const char *name, bool *has_alpha_out, bool *is_opaque_out)
 {
+	static const char *empty_ext[] = { "" };
+	return load_aar_texture_ex(aar, path, name, empty_ext, 1, has_alpha_out, is_opaque_out);
+}
+
+static GLuint load_texture(struct archive *aar, const char *path, const char *name, bool *has_alpha_out)
+{
+	return load_texture_ex(aar, path, name, has_alpha_out, NULL);
+}
+
+static GLuint *load_texture_list(struct archive *aar, const char *path, const char *name, int *nr_textures_out, bool *has_alpha_out, bool *all_opaque_out)
+{
+	if (all_opaque_out)
+		*all_opaque_out = false;
 	// Load the base texture (e.g. face.png)
-	GLuint tex = load_texture(aar, path, name, has_alpha_out);
+	bool all_opaque = false;
+	GLuint tex = load_texture_ex(aar, path, name, has_alpha_out, &all_opaque);
 	if (!tex)
 		return NULL;
 	GLuint *textures = xmalloc(10 * sizeof(GLuint));
@@ -148,9 +180,11 @@ static GLuint *load_texture_list(struct archive *aar, const char *path, const ch
 		for (;;) {
 			char next_name[100];
 			snprintf(next_name, sizeof(next_name), "%.*s[%d]%s", (int)(ext - name), name, nr_textures, ext);
-			tex = load_texture(aar, path, next_name, NULL);
+			bool next_opaque = false;
+			tex = load_texture_ex(aar, path, next_name, NULL, &next_opaque);
 			if (!tex)
 				break;
+			all_opaque = all_opaque && next_opaque;
 			textures[nr_textures++] = tex;
 			if (nr_textures % 10 == 0) {
 				textures = xrealloc(textures, (nr_textures + 10) * sizeof(GLuint));
@@ -158,6 +192,8 @@ static GLuint *load_texture_list(struct archive *aar, const char *path, const ch
 		}
 	}
 	*nr_textures_out = nr_textures;
+	if (all_opaque_out)
+		*all_opaque_out = all_opaque;
 	return textures;
 }
 
@@ -166,11 +202,13 @@ static void clear_material_gl_handles(struct material *material)
 	free(material->color_maps);
 	material->color_maps = NULL;
 	material->nr_color_maps = 0;
+	material->color_maps_opaque = false;
 	material->specular_map = 0;
 	material->alpha_map = 0;
 	material->light_map = 0;
 	material->normal_map = 0;
 	material->blend_texture = 0;
+	material->blend_texture_opaque = false;
 }
 
 static bool reload_material_textures(struct material *material, struct pol_material *m, struct archive *aar, const char *path, bool *has_alpha_out)
@@ -178,7 +216,7 @@ static bool reload_material_textures(struct material *material, struct pol_mater
 	if (!m->textures[COLOR_MAP])
 		return false;
 	bool has_alpha = false;
-	material->color_maps = load_texture_list(aar, path, m->textures[COLOR_MAP], &material->nr_color_maps, &has_alpha);
+	material->color_maps = load_texture_list(aar, path, m->textures[COLOR_MAP], &material->nr_color_maps, &has_alpha, &material->color_maps_opaque);
 	if (has_alpha_out)
 		*has_alpha_out = has_alpha;
 	if (!material->color_maps)
@@ -328,6 +366,7 @@ static void *buf_alloc(uint8_t **ptr, int size)
 struct mesh_vertex_layout {
 	bool has_light_map;
 	bool has_vertex_colors;
+	bool vertex_alpha_opaque;
 	bool has_normal_map;
 	bool has_bones;
 	bool has_blend;
@@ -367,6 +406,7 @@ static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m
 		glm_aabb_invalidate(local_aabb);
 
 	int nr_vertices = 0;
+	bool vertex_alpha_opaque = true;
 	for (uint32_t i = 0; i < m->nr_triangles; i++) {
 		struct pol_triangle *t = &m->triangles[i];
 		if (t->material_group_index != material_group_index)
@@ -394,7 +434,10 @@ static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m
 					glm_vec3_copy(m->colors[t->color_index[j]], v_color->color);
 				else
 					glm_vec3_one(v_color->color);
-				v_color->color[3] = m->nr_alphas > 0 ? m->alphas[t->alpha_index[j]] : 1.f;
+				float va = m->nr_alphas > 0 ? m->alphas[t->alpha_index[j]] : 1.f;
+				v_color->color[3] = va;
+				if (!(va >= 1.0f))
+					vertex_alpha_opaque = false;
 			}
 			if (has_normal_map) {
 				struct vertex_tangent *v_tangent = buf_alloc(&ptr, sizeof(struct vertex_tangent));
@@ -470,6 +513,7 @@ static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m
 	*out = (struct mesh_vertex_layout){
 		.has_light_map = has_light_map,
 		.has_vertex_colors = has_vertex_colors,
+		.vertex_alpha_opaque = vertex_alpha_opaque,
 		.has_normal_map = has_normal_map,
 		.has_bones = has_bones,
 		.has_blend = has_blend,
@@ -484,6 +528,7 @@ static void upload_mesh_vertex_buffer(struct mesh *mesh, const struct mesh_verte
 {
 	mesh->has_light_map = vl->has_light_map;
 	mesh->has_vertex_colors = vl->has_vertex_colors;
+	mesh->vertex_alpha_opaque = vl->vertex_alpha_opaque;
 	mesh->has_normal_map = vl->has_normal_map;
 	mesh->has_bones = vl->has_bones;
 	mesh->has_blend = vl->has_blend;
@@ -691,6 +736,8 @@ static void init_sphere_material_gl(struct material *material, const uint8_t col
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 	glBindTexture(GL_TEXTURE_2D, 0);
+	material->color_maps_opaque = (color[3] == 255);
+	material->blend_texture_opaque = false;
 }
 
 static void load_model_materials_from_pol(struct model *model, struct pol *pol, struct amt *amt, struct archive *aar, const char *path, enum RE_plugin_version version, const int *material_offsets, bool reset_only)
@@ -716,8 +763,10 @@ static void load_model_materials_from_pol(struct model *model, struct pol *pol, 
 					? reload_material_textures(&model->materials[idx], &child->children[0].m, aar, path, NULL)
 					: init_material(&model->materials[idx], &child->children[0].m, amt, aar, path, version);
 				if (ok && child->children[1].m.textures[COLOR_MAP]) {
+					bool blend_opaque = false;
 					model->materials[idx].blend_texture =
-						load_texture(aar, path, child->children[1].m.textures[COLOR_MAP], NULL);
+						load_texture_ex(aar, path, child->children[1].m.textures[COLOR_MAP], NULL, &blend_opaque);
+					model->materials[idx].blend_texture_opaque = blend_opaque;
 					if (!reset_only) {
 						glm_vec2_copy(child->children[1].m.uv_tiling,
 							model->materials[idx].blend_uv_tiling);
@@ -900,6 +949,7 @@ static void init_sphere_mesh(struct mesh *mesh)
 	mesh->flags = MESH_NOLIGHTING;
 	mesh->has_light_map = false;
 	mesh->has_vertex_colors = false;
+	mesh->vertex_alpha_opaque = true;
 	mesh->has_normal_map = false;
 	mesh->has_bones = false;
 	mesh->has_blend = false;

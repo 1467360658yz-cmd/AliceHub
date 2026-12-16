@@ -61,6 +61,7 @@ struct mesh {
 	bool hidden;
 	bool has_light_map;
 	bool has_vertex_colors;
+	bool vertex_alpha_opaque;
 	bool has_normal_map;
 	bool has_bones;
 	bool has_blend;
@@ -81,6 +82,8 @@ struct mesh {
 struct material {
 	uint32_t flags;
 	bool is_transparent;
+	bool color_maps_opaque;
+	bool blend_texture_opaque;
 	vec2 uv_tiling;
 	vec2 blend_uv_tiling;
 	int nr_color_maps;
@@ -180,23 +183,16 @@ struct particle_batch {
 	struct particle_batch_key key;
 };
 
-struct RE_renderer {
-	enum RE_plugin_version version;
-	int viewport_width;
-	int viewport_height;
-	GLuint program;
-	GLuint fbo;
-	GLuint fbo_color_tex;
-	GLuint fbo_depth_rbo;
-	int fbo_w;
-	int fbo_h;
-	GLuint depth_buffer;
-	struct shadow_renderer shadow;
-	struct outline_renderer outline;
-	struct RE_instance **sorted_instances;
-	int sorted_instances_cap;
+enum reign_program_variant {
+	REIGN_PROG_DISCARD = 0,
+	REIGN_PROG_NO_DISCARD = 1,
+	NR_REIGN_PROGRAMS = 2,
+};
 
-	// Uniform variable locations
+#define RE_NR_TEXTURE_UNITS 8
+
+struct reign_program {
+	GLuint program;
 	GLint view_transform;
 	GLint texture;
 	GLint local_transform;
@@ -243,6 +239,7 @@ struct RE_renderer {
 	GLint hemi_ground_color;
 	GLint tonemap_param;
 	GLint tonemap_param2;
+	GLint tonemap_inv_white;
 	GLint nolighting;
 	GLint grayscale_rate;
 	GLint alpha_mode;
@@ -252,6 +249,115 @@ struct RE_renderer {
 	GLint blend_tex;
 	GLint use_blend_texture;
 	GLint use_vertex_color;
+
+	// Persistent cross-frame tonemap cache (reset on GL reset / shader reload)
+	bool tonemap_cached;
+	float cached_tonemap_param[4];
+	float cached_tonemap_param2[4];
+	float cached_tonemap_inv_white;
+};
+
+struct re_frame_uniforms {
+	float view_transform[16];
+	float proj_transform[16];
+	float shadow_transform[16];
+	float shadow_bias;
+	int fog_mode;
+	int fog_type;
+	float fog_near;
+	float fog_far;
+	float fog_color[3];
+	float ls_params[4];
+	float ls_light_dir[3];
+	float ls_light_color[3];
+	float ls_sun_color[3];
+	float camera_pos[3];
+	float global_ambient[3];
+	struct {
+		float dir[3];
+		float diffuse[3];
+		float globe_diffuse[3];
+	} dir_lights[NR_DIR_LIGHTS];
+	float specular_light_dir[3];
+	bool has_specular_light_dir;
+	bool has_hemi_light;
+	float hemi_light_dir[3];
+	float hemi_sky_color[3];
+	float hemi_mid_color[3];
+	float hemi_ground_color[3];
+	bool has_tonemap;
+	float tonemap_param[4];
+	float tonemap_param2[4];
+	float tonemap_inv_white;
+};
+
+struct re_program_uniform_cache {
+	uint32_t valid_mask;
+	int has_bones;
+	int use_vertex_color;
+	float alpha_mod;
+	float instance_ambient[3];
+	float diffuse_mod[3];
+	int fog_type;
+	int nolighting;
+	float grayscale_rate;
+	float specular_color[3];
+	float specular_shininess;
+	int use_specular_map;
+	float rim_exponent;
+	float rim_color[3];
+	float shadow_darkness;
+	int diffuse_type;
+	int use_normal_map;
+	int alpha_mode;
+	int use_blend_texture;
+	float uv_scroll[2];
+	float uv_tiling[4];
+};
+
+struct re_gl_state {
+	int active_program;  // -1 = unknown/none, or enum reign_program_variant
+	bool frame_uniforms_uploaded[NR_REIGN_PROGRAMS];
+	struct re_program_uniform_cache prog_uniforms[NR_REIGN_PROGRAMS];
+	bool vao_valid;
+	GLuint bound_vao;
+	bool blend_enabled_valid;
+	bool blend_enabled;
+	bool blend_additive_valid;
+	bool blend_additive;
+	bool depth_mask_valid;
+	bool depth_mask;
+	bool depth_func_valid;
+	GLenum depth_func;
+	bool cull_face_valid;
+	bool cull_face;
+	bool active_tex_unit_valid;
+	int active_tex_unit;
+	bool tex_valid[RE_NR_TEXTURE_UNITS];
+	GLuint bound_tex[RE_NR_TEXTURE_UNITS];
+};
+
+struct RE_renderer {
+	enum RE_plugin_version version;
+	int viewport_width;
+	int viewport_height;
+	// Aliases for programs[REIGN_PROG_DISCARD] (used by GL integration tests).
+	GLuint program;
+	GLint use_vertex_color;
+	struct reign_program programs[NR_REIGN_PROGRAMS];
+	GLuint fbo;
+	GLuint fbo_color_tex;
+	GLuint fbo_depth_rbo;
+	int fbo_w;
+	int fbo_h;
+	GLuint depth_buffer;
+	struct shadow_renderer shadow;
+	struct outline_renderer outline;
+	struct RE_instance **sorted_instances;
+	int sorted_instances_cap;
+
+	struct re_frame_uniforms frame_uniforms;
+	struct re_gl_state gl_state;
 
 	GLuint billboard_particle_vao;
 	GLuint billboard_particle_attr_buffer;

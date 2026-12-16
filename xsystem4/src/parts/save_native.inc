@@ -2167,6 +2167,7 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 			parts_component_dirty(parts);
 			parts_recalculate_hitbox(parts);
 		}
+		parts_current->full_tree_dirty = true;
 		PE_UpdateComponent(0);
 		if (parts_v2) {
 			parts_render_gen++;
@@ -4712,6 +4713,7 @@ static bool save_native_parts_scene(struct page **buffer, bool save_hidden, bool
 	struct parts **ser_parts = xmalloc((size_t)cap_ser * sizeof(*ser_parts));
 	int max_pno = 1000010000;
 
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
 		if (parts->no > max_pno)

@@ -23,7 +23,7 @@
 #include "vm/page.h"
 #include "vm/v12.h"
 
-#define NR_CACHES 8
+#define NR_CACHES 64
 #define CACHE_SIZE 64
 
 static const char *pagetype_strtab[] = {
@@ -47,15 +47,22 @@ struct page_cache {
 };
 
 struct page_cache page_cache[NR_CACHES];
+static struct page_cache page_cache_zero;
 
 struct page *_alloc_page(int nr_vars)
 {
 	if (unlikely(nr_vars < 0 || (size_t)nr_vars > (SIZE_MAX - sizeof(struct page)) / sizeof(union vm_value)))
 		VM_ERROR("Invalid page allocation size: %d", nr_vars);
+	if (nr_vars == 0) {
+		if (page_cache_zero.cached) {
+			return page_cache_zero.pages[--page_cache_zero.cached];
+		}
+		return xcalloc(1, sizeof(struct page));
+	}
 	int cache_nr = nr_vars - 1;
-	if (cache_nr >= 0 && cache_nr < NR_CACHES && page_cache[cache_nr].cached) {
+	if (cache_nr < NR_CACHES && page_cache[cache_nr].cached) {
 		struct page *page = page_cache[cache_nr].pages[--page_cache[cache_nr].cached];
-		memset(page->values, 0, sizeof(union vm_value) * nr_vars);
+		memset(page->values, 0, sizeof(union vm_value) * (size_t)nr_vars);
 		return page;
 	}
 	return xcalloc(1, sizeof(struct page) + sizeof(union vm_value) * (size_t)nr_vars);
@@ -65,6 +72,14 @@ void free_page(struct page *page)
 {
 	if (!page)
 		return;
+	if (page->capacity == 0) {
+		if (page_cache_zero.cached >= CACHE_SIZE) {
+			free(page);
+			return;
+		}
+		page_cache_zero.pages[page_cache_zero.cached++] = page;
+		return;
+	}
 	// Erase and filtering can leave a large allocation with only one live slot.
 	int cache_no = page->capacity - 1;
 	if (cache_no < 0 || cache_no >= NR_CACHES || page_cache[cache_no].cached >= CACHE_SIZE) {
@@ -443,6 +458,11 @@ void delete_page_vars(struct page *page)
 {
 	if (array_page_is_scalar(page))
 		return;
+	if (page->type == LOCAL_PAGE && (page_get_fn_local_flags(page->index) & PAGE_FN_VARS_ALL_SCALAR)) {
+		if (page->local.parent_page >= 0)
+			heap_unref(page->local.parent_page);
+		return;
+	}
 	for (int i = page->nr_vars - 1; i >= 0; i--) {
 		page_var_fini(page, i, true);
 	}
@@ -552,12 +572,100 @@ static struct ain *page_init2_cached_ain = NULL;
 static int *page_init2_fns = NULL;
 static int page_init2_cached_nr = 0;
 
+static struct ain *fn_flags_cached_ain = NULL;
+static struct ain_function *fn_flags_cached_funcs = NULL;
+static int fn_flags_cached_nr = 0;
+static int fn_flags_cached_version = -1;
+static uint8_t *fn_flags_cache = NULL;
+
+static uint8_t compute_fn_local_flags(const struct ain_function *f)
+{
+	uint8_t flags = 0;
+	bool all_scalar = true;
+	int nr_args = f->nr_args > 0 ? f->nr_args : 0;
+	int nr_vars = f->nr_vars > 0 ? f->nr_vars : 0;
+	if (nr_args > nr_vars)
+		nr_args = nr_vars;
+
+	for (int i = 0; i < nr_args; i++) {
+		enum ain_data_type dt = f->vars[i].type.data;
+		if (!data_type_is_scalar(dt))
+			all_scalar = false;
+		switch (dt) {
+		case AIN_WRAP:
+			if (!ain || ain->version < 14)
+				break;
+			// fallthrough
+		case AIN_REF_TYPE:
+		case AIN_IFACE:
+		case AIN_IFACE_WRAP:
+		case AIN_REF_OPTION:
+		case AIN_OPTION:
+			flags |= PAGE_FN_ARGS_NEED_REF;
+			break;
+		default:
+			break;
+		}
+	}
+	for (int i = nr_args; i < nr_vars; i++) {
+		enum ain_data_type dt = f->vars[i].type.data;
+		if (!data_type_is_scalar(dt)) {
+			all_scalar = false;
+			flags |= PAGE_FN_NEEDS_LOCAL_INIT;
+		}
+	}
+	if (all_scalar)
+		flags |= PAGE_FN_VARS_ALL_SCALAR;
+	return flags;
+}
+
+uint8_t page_get_fn_local_flags(int fno)
+{
+	if (unlikely(!ain || !ain->functions || fno < 0 || fno >= ain->nr_functions))
+		return PAGE_FN_NEEDS_LOCAL_INIT | PAGE_FN_ARGS_NEED_REF;
+	if (unlikely(fn_flags_cached_ain != ain ||
+	             fn_flags_cached_funcs != ain->functions ||
+	             fn_flags_cached_nr != ain->nr_functions ||
+	             fn_flags_cached_version != ain->version)) {
+		free(fn_flags_cache);
+		fn_flags_cached_ain = ain;
+		fn_flags_cached_funcs = ain->functions;
+		fn_flags_cached_nr = ain->nr_functions;
+		fn_flags_cached_version = ain->version;
+		size_t n = (size_t)max(fn_flags_cached_nr, 1);
+		fn_flags_cache = xmalloc(n);
+		memset(fn_flags_cache, 0xFF, n);
+	}
+	uint8_t fl = fn_flags_cache[fno];
+	if (unlikely(fl == 0xFF)) {
+		fl = compute_fn_local_flags(&ain->functions[fno]);
+		fn_flags_cache[fno] = fl;
+	}
+	return fl;
+}
+
 void page_end_session(void)
 {
 	free(page_init2_fns);
 	page_init2_fns = NULL;
 	page_init2_cached_ain = NULL;
 	page_init2_cached_nr = 0;
+
+	free(fn_flags_cache);
+	fn_flags_cache = NULL;
+	fn_flags_cached_ain = NULL;
+	fn_flags_cached_funcs = NULL;
+	fn_flags_cached_nr = 0;
+	fn_flags_cached_version = -1;
+
+	while (page_cache_zero.cached) {
+		free(page_cache_zero.pages[--page_cache_zero.cached]);
+	}
+	for (int i = 0; i < NR_CACHES; i++) {
+		while (page_cache[i].cached) {
+			free(page_cache[i].pages[--page_cache[i].cached]);
+		}
+	}
 }
 
 static int get_struct_member_init_fn(int no)

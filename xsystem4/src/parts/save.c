@@ -1888,6 +1888,7 @@ static bool parts_engine_save(struct page **buffer, bool save_hidden, bool backs
 	iarray_write(&w, 0); // size of parts list
 
 	unsigned count = 0;
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
 		if (!save_hidden && !parts->global.show)
@@ -2036,6 +2037,7 @@ bool PE_Load(struct page **buffer)
 			if (parent) TAILQ_INSERT_TAIL(&parent->children, parts, child_list_entry);
 			parts->pending_parent = -1;
 		}
+		parts_current->full_tree_dirty = true;
 		parts_render_gen++;
 		PARTS_LIST_FOREACH(parts) {
 			parts_world_matrix(parts, parts->committed_matrix);

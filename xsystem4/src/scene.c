@@ -38,6 +38,81 @@ static int id_counter = 0;
 bool scene_is_dirty = true;
 
 static TAILQ_HEAD(listhead, sprite) sprite_list = TAILQ_HEAD_INITIALIZER(sprite_list);
+static bool sprite_list_dirty = false;
+
+static inline bool sprite_z_le(const struct sprite *a, const struct sprite *b)
+{
+	return a->z < b->z || (a->z == b->z && a->z2 <= b->z2);
+}
+
+static void scene_ensure_sorted(void)
+{
+	if (!sprite_list_dirty)
+		return;
+	sprite_list_dirty = false;
+
+	struct sprite *head = sprite_list.tqh_first;
+	if (!head || !head->entry.tqe_next)
+		return;
+
+	int insize = 1;
+	for (;;) {
+		struct sprite *p = head;
+		struct sprite *tail = NULL;
+		head = NULL;
+		int nmerges = 0;
+
+		while (p) {
+			nmerges++;
+			struct sprite *q = p;
+			int psize = 0;
+			for (int i = 0; i < insize && q; i++) {
+				psize++;
+				q = q->entry.tqe_next;
+			}
+			int qsize = insize;
+
+			while (psize > 0 || (qsize > 0 && q)) {
+				struct sprite *e;
+				if (psize == 0) {
+					e = q;
+					q = q->entry.tqe_next;
+					qsize--;
+				} else if (qsize == 0 || !q) {
+					e = p;
+					p = p->entry.tqe_next;
+					psize--;
+				} else if (sprite_z_le(p, q)) {
+					e = p;
+					p = p->entry.tqe_next;
+					psize--;
+				} else {
+					e = q;
+					q = q->entry.tqe_next;
+					qsize--;
+				}
+				if (tail)
+					tail->entry.tqe_next = e;
+				else
+					head = e;
+				tail = e;
+			}
+			p = q;
+		}
+		tail->entry.tqe_next = NULL;
+		if (nmerges <= 1)
+			break;
+		insize *= 2;
+	}
+
+	sprite_list.tqh_first = head;
+	struct sprite **prev = &sprite_list.tqh_first;
+	for (struct sprite *cur = head; cur; cur = cur->entry.tqe_next) {
+		cur->entry.tqe_prev = prev;
+		prev = &cur->entry.tqe_next;
+	}
+	sprite_list.tqh_last = prev;
+}
 
 static Texture wp = {0};
 static bool scene_reset_registered = false;
@@ -47,6 +122,7 @@ void scene_end_session(void)
 {
 	while (!TAILQ_EMPTY(&sprite_list))
 		scene_unregister_sprite(TAILQ_FIRST(&sprite_list));
+	sprite_list_dirty = false;
 	gfx_delete_texture(&wp);
 	scene_reset_registered = false;
 	id_counter = 0;
@@ -69,17 +145,11 @@ void scene_register_sprite(struct sprite *sp)
 	if (!sp->id)
 		sp->id = ++id_counter;
 
-	struct sprite *p;
-	TAILQ_FOREACH_REVERSE(p, &sprite_list, listhead, entry) {
-		if (p->z < sp->z || (p->z == sp->z && p->z2 <= sp->z2)) {
-			TAILQ_INSERT_AFTER(&sprite_list, p, sp, entry);
-			sp->in_scene = true;
-			scene_dirty();
-			return;
-		}
-	}
-	TAILQ_INSERT_HEAD(&sprite_list, sp, entry);
+	struct sprite *tail = TAILQ_LAST(&sprite_list, listhead);
+	TAILQ_INSERT_TAIL(&sprite_list, sp, entry);
 	sp->in_scene = true;
+	if (tail && !sprite_list_dirty && !sprite_z_le(tail, sp))
+		sprite_list_dirty = true;
 	scene_dirty();
 }
 
@@ -94,6 +164,8 @@ void scene_unregister_sprite(struct sprite *sp)
 
 void scene_render(void)
 {
+	scene_ensure_sorted();
+
 	struct sprite *start_sp = NULL;
 	struct sprite *sp;
 	TAILQ_FOREACH_REVERSE(sp, &sprite_list, listhead, entry) {
@@ -188,11 +260,7 @@ void scene_set_sprite_z(struct sprite *sp, int z)
 {
 	if (!sp)
 		return;
-	sp->z = z;
-	if (sp->in_scene) {
-		scene_unregister_sprite(sp);
-		scene_register_sprite(sp);
-	}
+	scene_set_sprite_z2(sp, z, sp->z2);
 }
 
 void scene_set_sprite_z2(struct sprite *sp, int z, int z2)
@@ -202,14 +270,18 @@ void scene_set_sprite_z2(struct sprite *sp, int z, int z2)
 	sp->z = z;
 	sp->z2 = z2;
 	if (sp->in_scene) {
-		scene_unregister_sprite(sp);
-		scene_register_sprite(sp);
+		TAILQ_REMOVE(&sprite_list, sp, entry);
+		struct sprite *tail = TAILQ_LAST(&sprite_list, listhead);
+		TAILQ_INSERT_TAIL(&sprite_list, sp, entry);
+		if (tail && !sprite_list_dirty && !sprite_z_le(tail, sp))
+			sprite_list_dirty = true;
+		scene_dirty();
 	}
 }
 
 bool scene_sprite_check_z_order(struct sprite *sp, int z, int z2)
 {
-	if (!sp || !sp->in_scene)
+	if (!sp || !sp->in_scene || sprite_list_dirty)
 		return false;
 	struct sprite *prev = TAILQ_PREV(sp, listhead, entry);
 	struct sprite *next = TAILQ_NEXT(sp, entry);
@@ -222,6 +294,7 @@ bool scene_sprite_check_z_order(struct sprite *sp, int z, int z2)
 
 void scene_print(void)
 {
+	scene_ensure_sorted();
 	struct sprite *p;
 	TAILQ_FOREACH(p, &sprite_list, entry) {
 		cJSON *json = p->to_json ? p->to_json(p, false) : scene_sprite_to_json(p, false);
@@ -234,6 +307,7 @@ void scene_print(void)
 
 cJSON *scene_to_json(bool verbose)
 {
+	scene_ensure_sorted();
 	cJSON *ar = cJSON_CreateArray();
 	struct sprite *p;
 	TAILQ_FOREACH(p, &sprite_list, entry) {

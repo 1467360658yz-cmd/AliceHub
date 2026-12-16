@@ -28,10 +28,14 @@
 void PE_SetComponentMargin(int parts_no, int top, int bottom, int left, int right)
 {
 	struct parts *parts = parts_get(parts_no);
+	if (parts->margin_top == top && parts->margin_bottom == bottom &&
+			parts->margin_left == left && parts->margin_right == right)
+		return;
 	parts->margin_top = top;
 	parts->margin_bottom = bottom;
 	parts->margin_left = left;
 	parts->margin_right = right;
+	parts_component_dirty(parts);
 }
 
 int PE_GetComponentMarginTop(int parts_no)
@@ -460,10 +464,15 @@ void parts_do_layout(struct parts *parts)
 	parts_do_layout_impl(parts, false);
 }
 
-void parts_update_layout_tree(struct parts *parts)
+static void parts_update_layout_tree_impl(struct parts *parts, bool force)
 {
+	if (!force && !parts->subtree_dirty && !parts->transform_dirty)
+		return;
 	struct parts *child;
-	PARTS_FOREACH_CHILD(child, parts) parts_update_layout_tree(child);
+	PARTS_FOREACH_CHILD(child, parts) {
+		if (force || child->subtree_dirty || child->transform_dirty)
+			parts_update_layout_tree_impl(child, force);
+	}
 	parts_do_layout_impl(parts, true);
 	if (ain->version >= 11 && parts->component_type == 15) {
 		int w, h;
@@ -473,4 +482,9 @@ void parts_update_layout_tree(struct parts *parts)
 				parts_set_dims(parts, &parts->states[i].common, w, h);
 		}
 	}
+}
+
+void parts_update_layout_tree(struct parts *parts)
+{
+	parts_update_layout_tree_impl(parts, parts_current && parts_current->full_tree_dirty);
 }

@@ -285,6 +285,7 @@ static void parts_update_global_motion(void)
 
 static void parts_update_all_motion(void)
 {
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
 		struct parts_motion *motion;
@@ -321,6 +322,7 @@ static void parts_update_all_motion(void)
  */
 static void parts_init_all_motion(void)
 {
+	parts_list_ensure_sorted(parts_current);
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
 		struct parts_motion *motion;

@@ -14,15 +14,18 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#define GFX_DRAW_IMPL
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 #include <SDL.h>
 #include "gfx/gl.h"
 #include <cglm/cglm.h>
 
 #include "gfx/gfx.h"
+#include "gfx/font.h"
 #include "gfx/private.h"
 #include "gfx/shader_cache.h"
 #include "system4.h"
@@ -96,6 +99,148 @@ struct box_blur_shader {
 	GLint blur_mode;
 };
 static struct box_blur_shader box_blur_shader;
+
+#define GLYPH_ATLAS_SIZE 1024
+#define GLYPH_ATLAS_PAD 1
+#define GLYPH_ATLAS_MAX_TILE 512
+#ifdef __SWITCH__
+#define GLYPH_ATLAS_MAX_PAGES 4
+#else
+#define GLYPH_ATLAS_MAX_PAGES 8
+#endif
+#define GLYPH_ATLAS_MAX_SHELVES 128
+
+struct glyph_atlas_shelf {
+	int y;
+	int h;
+	int next_x;
+};
+
+struct glyph_atlas_page {
+	Texture tex;
+	uint32_t gen;
+	uint64_t last_used;
+	int next_y;
+	int nr_shelves;
+	struct glyph_atlas_shelf shelves[GLYPH_ATLAS_MAX_SHELVES];
+};
+
+static struct glyph_atlas_page glyph_atlas_pages[GLYPH_ATLAS_MAX_PAGES];
+static uint64_t glyph_atlas_lru_clock = 0;
+static struct {
+	bool valid;
+	int page;
+	uint32_t gen;
+	Rectangle rect;
+} glyph_atlas_last_alloc;
+
+#define GLYPH_BATCH_CAP 256
+#define GLYPH_BATCH_VBO_RING_SIZE 6
+
+struct glyph_batch_vertex {
+	float pos[2];
+	float uv[2];
+	float uv_bounds[4];
+};
+_Static_assert(sizeof(struct glyph_batch_vertex) == 32, "glyph_batch_vertex must be 32 bytes");
+
+struct glyph_batch_shader {
+	GLuint program;
+	GLint view_transform;
+	GLint tex;
+	GLint color;
+	GLint threshold;
+};
+
+static struct glyph_batch_shader glyph_batch_rmap_shader;
+static struct glyph_batch_shader glyph_batch_dilate_shader;
+
+static struct {
+	bool initialized;
+	GLuint vaos[GLYPH_BATCH_VBO_RING_SIZE];
+	GLuint vbos[GLYPH_BATCH_VBO_RING_SIZE];
+	GLuint ebo;
+	int vbo_ring_idx;
+} glyph_batch_gl;
+
+static struct {
+	bool active;
+	bool clipped_empty;
+	Texture *dst;
+	SDL_Color color;
+	float bold_width;
+	int render_mode;
+	int sc_x0, sc_y0, sc_x1, sc_y1;
+	GLuint tex;
+	int count;
+	struct glyph_batch_vertex verts[GLYPH_BATCH_CAP * 4];
+} glyph_batch;
+
+static const GLchar glyph_batch_vs_src[] =
+	"uniform mat4 view_transform;\n"
+	"in vec2 a_pos;\n"
+	"in vec2 a_uv;\n"
+	"in vec4 a_uv_bounds;\n"
+	"out vec2 tex_coord;\n"
+	"flat out vec4 v_uv_bounds;\n"
+	"void main() {\n"
+	"\tgl_Position = view_transform * vec4(a_pos, 0.0, 1.0);\n"
+	"\ttex_coord = a_uv;\n"
+	"\tv_uv_bounds = a_uv_bounds;\n"
+	"}\n";
+
+static const GLchar glyph_batch_rmap_fs_src[] =
+	"uniform sampler2D tex;\n"
+	"uniform vec4 color;\n"
+	"in vec2 tex_coord;\n"
+	"flat in vec4 v_uv_bounds;\n"
+	"out vec4 frag_color;\n"
+	"void main() {\n"
+	"\tvec2 sc = clamp(tex_coord, v_uv_bounds.xy, v_uv_bounds.zw);\n"
+	"\tfloat a = texture(tex, sc).r;\n"
+	"\tif (a < color.a)\n"
+	"\t\tdiscard;\n"
+	"\tfrag_color = vec4(color.rgb, a);\n"
+	"}\n";
+
+static const GLchar glyph_batch_dilate_fs_src[] =
+	"uniform sampler2D tex;\n"
+	"uniform float threshold;\n"
+	"uniform vec4 color;\n"
+	"in vec2 tex_coord;\n"
+	"flat in vec4 v_uv_bounds;\n"
+	"out vec4 frag_color;\n"
+	"void main() {\n"
+	"\tint size = int(floor(threshold));\n"
+	"\tint cutoff = size + 1;\n"
+	"\tfloat edge_weight = fract(threshold) / 4.0;\n"
+	"\tvec2 tex_size = vec2(textureSize(tex, 0).xy);\n"
+	"\tfloat t = ceil(threshold);\n"
+	"\tfloat a_out = 0.0;\n"
+	"\tfor (int x = -cutoff; x <= cutoff; x++) {\n"
+	"\t\tfor (int y = -cutoff; y <= cutoff; y++) {\n"
+	"\t\t\tfloat d = distance(vec2(x, y), vec2(0.0, 0.0));\n"
+	"\t\t\tif (d > t)\n"
+	"\t\t\t\tcontinue;\n"
+	"\t\t\tvec2 sc = clamp(tex_coord + vec2(x, y) / tex_size, v_uv_bounds.xy, v_uv_bounds.zw);\n"
+	"\t\t\tfloat a = texture(tex, sc).r;\n"
+	"\t\t\tif (d > float(size))\n"
+	"\t\t\t\ta *= edge_weight;\n"
+	"\t\t\ta_out += a;\n"
+	"\t\t}\n"
+	"\t}\n"
+	"\tif (a_out < color.a)\n"
+	"\t\tdiscard;\n"
+	"\tfrag_color = vec4(color.rgb, min(a_out, 1.0));\n"
+	"}\n";
+
+static const struct gfx_shader_attrib glyph_batch_attribs[] = {
+	{ 0, "a_pos" },
+	{ 1, "a_uv" },
+	{ 2, "a_uv_bounds" },
+};
+
+static void glyph_atlas_on_gl_reset(void);
 
 static void prepare_copy_shader(struct gfx_render_job *job, void *data)
 {
@@ -441,6 +586,13 @@ static void draw_reset_shaders(void)
 	copy_straight_alpha_dst = -1;
 	copy_straight_alpha_origin = -1;
 	memset(&box_blur_shader, 0, sizeof(box_blur_shader));
+	memset(&glyph_batch_rmap_shader, 0, sizeof(glyph_batch_rmap_shader));
+	memset(&glyph_batch_dilate_shader, 0, sizeof(glyph_batch_dilate_shader));
+	memset(&glyph_batch_gl, 0, sizeof(glyph_batch_gl));
+	glyph_batch.active = false;
+	glyph_batch.count = 0;
+	glyph_batch.tex = 0;
+	glyph_atlas_on_gl_reset();
 	for (size_t i = 0; i < sizeof(copy_shader_table) / sizeof(copy_shader_table[0]); i++) {
 		memset(copy_shader_table[i].shader, 0, sizeof(struct copy_shader));
 	}
@@ -1738,6 +1890,499 @@ void gfx_draw_glyph_to_amap(Texture *dst, float dx, int dy, Texture *glyph, Rect
 	glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ZERO);
 	run_copy_shader(&blend_rmap_color_shader.s, dst, glyph, &data);
 	restore_blend_mode();
+}
+
+static void glyph_atlas_on_gl_reset(void)
+{
+	for (int i = 0; i < GLYPH_ATLAS_MAX_PAGES; i++) {
+		struct glyph_atlas_page *p = &glyph_atlas_pages[i];
+		p->gen++;
+		if (p->gen == 0)
+			p->gen = 1;
+		p->tex = (Texture){0};
+		p->last_used = 0;
+		p->next_y = GLYPH_ATLAS_PAD;
+		p->nr_shelves = 0;
+	}
+	glyph_atlas_last_alloc.valid = false;
+}
+
+static bool glyph_atlas_page_alloc_rect(struct glyph_atlas_page *p, int w, int h,
+		int *out_x, int *out_y)
+{
+	int best_idx = -1;
+	int best_h = INT_MAX;
+	int max_waste = max(8, h / 4);
+	for (int i = 0; i < p->nr_shelves; i++) {
+		struct glyph_atlas_shelf *s = &p->shelves[i];
+		if (s->h >= h && s->h <= h + max_waste &&
+				s->next_x + w + GLYPH_ATLAS_PAD <= GLYPH_ATLAS_SIZE &&
+				s->h < best_h) {
+			best_h = s->h;
+			best_idx = i;
+		}
+	}
+	if (best_idx >= 0) {
+		struct glyph_atlas_shelf *s = &p->shelves[best_idx];
+		*out_x = s->next_x;
+		*out_y = s->y;
+		s->next_x += w + GLYPH_ATLAS_PAD;
+		return true;
+	}
+	if (p->nr_shelves < GLYPH_ATLAS_MAX_SHELVES &&
+			p->next_y + h + GLYPH_ATLAS_PAD <= GLYPH_ATLAS_SIZE) {
+		struct glyph_atlas_shelf *s = &p->shelves[p->nr_shelves++];
+		s->y = p->next_y;
+		s->h = h;
+		s->next_x = GLYPH_ATLAS_PAD + w + GLYPH_ATLAS_PAD;
+		p->next_y += h + GLYPH_ATLAS_PAD;
+		*out_x = GLYPH_ATLAS_PAD;
+		*out_y = s->y;
+		return true;
+	}
+	return false;
+}
+
+static bool glyph_atlas_init_or_clear_page(struct glyph_atlas_page *p, bool clear_existing)
+{
+	uint8_t *zeros = xcalloc(1, (size_t)GLYPH_ATLAS_SIZE * GLYPH_ATLAS_SIZE);
+	if (clear_existing && p->tex.handle && gfx_remap_texture(&p->tex)) {
+		GLint prev_align = 4;
+		GLint prev_row_len = 0;
+		glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
+		glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_row_len);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, p->tex.handle);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE,
+				GL_RED, GL_UNSIGNED_BYTE, zeros);
+		glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_len);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
+	} else {
+		p->tex = (Texture){0};
+		gfx_init_texture_rmap(&p->tex, GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE, zeros);
+	}
+	free(zeros);
+
+	p->gen++;
+	if (p->gen == 0)
+		p->gen = 1;
+	p->next_y = GLYPH_ATLAS_PAD;
+	p->nr_shelves = 0;
+	return p->tex.handle != 0;
+}
+
+bool gfx_glyph_atlas_upload(Texture *tex_out, int w, int h, const uint8_t *bitmap)
+{
+	glyph_atlas_last_alloc.valid = false;
+	if (!tex_out || !bitmap || w <= 0 || h <= 0 ||
+			w > GLYPH_ATLAS_MAX_TILE || h > GLYPH_ATLAS_MAX_TILE)
+		return false;
+
+	int chosen = -1;
+	int ax = 0, ay = 0;
+
+	// 1. Try existing live pages first.
+	for (int i = 0; i < GLYPH_ATLAS_MAX_PAGES; i++) {
+		struct glyph_atlas_page *p = &glyph_atlas_pages[i];
+		if (!p->tex.handle)
+			continue;
+		if (!gfx_remap_texture(&p->tex)) {
+			p->gen++;
+			if (p->gen == 0)
+				p->gen = 1;
+			p->tex = (Texture){0};
+			p->last_used = 0;
+			p->next_y = GLYPH_ATLAS_PAD;
+			p->nr_shelves = 0;
+			continue;
+		}
+		if (p->next_y == 0)
+			p->next_y = GLYPH_ATLAS_PAD;
+		if (glyph_atlas_page_alloc_rect(p, w, h, &ax, &ay)) {
+			chosen = i;
+			break;
+		}
+	}
+
+	// 2. Allocate a fresh unused page if available.
+	if (chosen < 0) {
+		for (int i = 0; i < GLYPH_ATLAS_MAX_PAGES; i++) {
+			struct glyph_atlas_page *p = &glyph_atlas_pages[i];
+			if (p->tex.handle)
+				continue;
+			if (!glyph_atlas_init_or_clear_page(p, false))
+				return false;
+			if (glyph_atlas_page_alloc_rect(p, w, h, &ax, &ay)) {
+				chosen = i;
+				break;
+			}
+		}
+	}
+
+	// 3. All pages are full: flush any queued glyph batch first, then reset LRU page.
+	if (chosen < 0) {
+		if (glyph_batch.active && glyph_batch.count > 0)
+			gfx_glyph_batch_flush();
+		int lru = 0;
+		for (int i = 1; i < GLYPH_ATLAS_MAX_PAGES; i++) {
+			if (glyph_atlas_pages[i].last_used < glyph_atlas_pages[lru].last_used)
+				lru = i;
+		}
+		if (!glyph_atlas_init_or_clear_page(&glyph_atlas_pages[lru], true))
+			return false;
+		if (!glyph_atlas_page_alloc_rect(&glyph_atlas_pages[lru], w, h, &ax, &ay))
+			return false;
+		chosen = lru;
+	}
+
+	struct glyph_atlas_page *p = &glyph_atlas_pages[chosen];
+	GLint prev_align = 4;
+	GLint prev_row_len = 0;
+	glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
+	glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_row_len);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, p->tex.handle);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, ax, ay, w, h, GL_RED, GL_UNSIGNED_BYTE, bitmap);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_len);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
+
+	p->last_used = ++glyph_atlas_lru_clock;
+	*tex_out = p->tex;
+	glyph_atlas_last_alloc.valid = true;
+	glyph_atlas_last_alloc.page = chosen;
+	glyph_atlas_last_alloc.gen = p->gen;
+	glyph_atlas_last_alloc.rect = (Rectangle){ ax, ay, w, h };
+	return true;
+}
+
+void gfx_glyph_atlas_clear_last_alloc(void)
+{
+	glyph_atlas_last_alloc.valid = false;
+}
+
+bool gfx_glyph_atlas_take_last_alloc(int *page_out, uint32_t *gen_out, Rectangle *rect_out)
+{
+	if (!glyph_atlas_last_alloc.valid)
+		return false;
+	if (page_out)
+		*page_out = glyph_atlas_last_alloc.page;
+	if (gen_out)
+		*gen_out = glyph_atlas_last_alloc.gen;
+	if (rect_out)
+		*rect_out = glyph_atlas_last_alloc.rect;
+	glyph_atlas_last_alloc.valid = false;
+	return true;
+}
+
+bool gfx_glyph_atlas_is_valid(int page, uint32_t gen, Texture *tex_out)
+{
+	if (page < 0 || page >= GLYPH_ATLAS_MAX_PAGES || gen == 0)
+		return false;
+	struct glyph_atlas_page *p = &glyph_atlas_pages[page];
+	if (p->gen != gen || !p->tex.handle || !gfx_remap_texture(&p->tex))
+		return false;
+	p->last_used = ++glyph_atlas_lru_clock;
+	if (tex_out)
+		*tex_out = p->tex;
+	return true;
+}
+
+void gfx_glyph_atlas_fini(void)
+{
+	if (glyph_batch.active && glyph_batch.count > 0)
+		gfx_glyph_batch_flush();
+	for (int i = 0; i < GLYPH_ATLAS_MAX_PAGES; i++) {
+		struct glyph_atlas_page *p = &glyph_atlas_pages[i];
+		if (p->tex.handle)
+			gfx_delete_texture(&p->tex);
+		p->gen++;
+		if (p->gen == 0)
+			p->gen = 1;
+		p->tex = (Texture){0};
+		p->last_used = 0;
+		p->next_y = GLYPH_ATLAS_PAD;
+		p->nr_shelves = 0;
+	}
+	glyph_atlas_lru_clock = 0;
+	glyph_atlas_last_alloc.valid = false;
+}
+
+static void ensure_glyph_batch_buffers(void)
+{
+	if (glyph_batch_gl.initialized)
+		return;
+	uint16_t indices[GLYPH_BATCH_CAP * 6];
+	for (int i = 0; i < GLYPH_BATCH_CAP; i++) {
+		uint16_t base = (uint16_t)(i * 4);
+		indices[i * 6 + 0] = base + 0;
+		indices[i * 6 + 1] = base + 1;
+		indices[i * 6 + 2] = base + 3;
+		indices[i * 6 + 3] = base + 0;
+		indices[i * 6 + 4] = base + 3;
+		indices[i * 6 + 5] = base + 2;
+	}
+	glGenBuffers(1, &glyph_batch_gl.ebo);
+	glGenVertexArrays(GLYPH_BATCH_VBO_RING_SIZE, glyph_batch_gl.vaos);
+	glGenBuffers(GLYPH_BATCH_VBO_RING_SIZE, glyph_batch_gl.vbos);
+	for (int r = 0; r < GLYPH_BATCH_VBO_RING_SIZE; r++) {
+		glBindVertexArray(glyph_batch_gl.vaos[r]);
+		glBindBuffer(GL_ARRAY_BUFFER, glyph_batch_gl.vbos[r]);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(glyph_batch.verts), NULL, GL_STREAM_DRAW);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(struct glyph_batch_vertex),
+				(void *)offsetof(struct glyph_batch_vertex, pos));
+		glEnableVertexAttribArray(1);
+		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(struct glyph_batch_vertex),
+				(void *)offsetof(struct glyph_batch_vertex, uv));
+		glEnableVertexAttribArray(2);
+		glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(struct glyph_batch_vertex),
+				(void *)offsetof(struct glyph_batch_vertex, uv_bounds));
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glyph_batch_gl.ebo);
+		if (r == 0)
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+	}
+	glBindVertexArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glyph_batch_gl.vbo_ring_idx = 0;
+	glyph_batch_gl.initialized = true;
+}
+
+static struct glyph_batch_shader *ensure_glyph_batch_shader(bool use_dilate)
+{
+	struct glyph_batch_shader *sh = use_dilate ? &glyph_batch_dilate_shader : &glyph_batch_rmap_shader;
+	if (sh->program)
+		return sh;
+
+	const GLchar *fs_src = use_dilate ? glyph_batch_dilate_fs_src : glyph_batch_rmap_fs_src;
+	const char *label = use_dilate ? "glyph_batch_dilate" : "glyph_batch_rmap";
+	GLuint program = 0;
+	char cache_key[33] = { 0 };
+	bool have_key = false;
+
+	if (gfx_shader_cache_is_enabled()) {
+		const char *vs_parts[2] = { draw_glsl_preamble, glyph_batch_vs_src };
+		const char *fs_parts[2] = { draw_glsl_preamble, fs_src };
+		have_key = gfx_shader_cache_compute_key(vs_parts, 2, fs_parts, 2, glyph_batch_attribs, 3, cache_key);
+		if (have_key)
+			program = gfx_shader_cache_load_program(cache_key);
+	}
+
+	if (!program) {
+		program = glCreateProgram();
+		GLuint vs = compile_inline_shader("glyph_batch.v", GL_VERTEX_SHADER, glyph_batch_vs_src);
+		GLuint fs = compile_inline_shader(label, GL_FRAGMENT_SHADER, fs_src);
+		glAttachShader(program, vs);
+		glAttachShader(program, fs);
+		glBindAttribLocation(program, 0, "a_pos");
+		glBindAttribLocation(program, 1, "a_uv");
+		glBindAttribLocation(program, 2, "a_uv_bounds");
+		if (have_key)
+			gfx_shader_cache_prepare_program(program);
+		glLinkProgram(program);
+		glDetachShader(program, vs);
+		glDetachShader(program, fs);
+		glDeleteShader(vs);
+		glDeleteShader(fs);
+		GLint ok = GL_FALSE;
+		glGetProgramiv(program, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			char log[512] = {0};
+			glGetProgramInfoLog(program, sizeof(log) - 1, NULL, log);
+			ERROR("Failed to link inline shader %s: %s", label, log);
+		}
+		if (have_key)
+			gfx_shader_cache_store_program(cache_key, program);
+	}
+
+	sh->program = program;
+	sh->view_transform = glGetUniformLocation(program, "view_transform");
+	sh->tex = glGetUniformLocation(program, "tex");
+	sh->color = glGetUniformLocation(program, "color");
+	sh->threshold = glGetUniformLocation(program, "threshold");
+	return sh;
+}
+
+bool gfx_glyph_batch_begin(Texture *dst, SDL_Color color, float bold_width, int render_mode)
+{
+	if (glyph_batch.active)
+		gfx_glyph_batch_end();
+	if (!dst || (!gfx_remap_texture(dst) && !dst->handle) || dst->w <= 0 || dst->h <= 0)
+		return false;
+
+	int64_t sc_x0 = 0;
+	int64_t sc_y0 = 0;
+	int64_t sc_x1 = dst->w;
+	int64_t sc_y1 = dst->h;
+	if (draw_clip_active) {
+		int64_t cx0 = draw_clip_rect.x;
+		int64_t cy0 = draw_clip_rect.y;
+		int64_t cx1 = cx0 + draw_clip_rect.w;
+		int64_t cy1 = cy0 + draw_clip_rect.h;
+		if (cx0 > sc_x0) sc_x0 = cx0;
+		if (cy0 > sc_y0) sc_y0 = cy0;
+		if (cx1 < sc_x1) sc_x1 = cx1;
+		if (cy1 < sc_y1) sc_y1 = cy1;
+	}
+
+	glyph_batch.active = true;
+	glyph_batch.clipped_empty = (sc_x1 <= sc_x0 || sc_y1 <= sc_y0);
+	glyph_batch.dst = dst;
+	glyph_batch.color = color;
+	glyph_batch.bold_width = bold_width;
+	glyph_batch.render_mode = render_mode;
+	glyph_batch.sc_x0 = (int)sc_x0;
+	glyph_batch.sc_y0 = (int)sc_y0;
+	glyph_batch.sc_x1 = (int)sc_x1;
+	glyph_batch.sc_y1 = (int)sc_y1;
+	glyph_batch.tex = 0;
+	glyph_batch.count = 0;
+	return true;
+}
+
+void gfx_glyph_batch_flush(void)
+{
+	if (!glyph_batch.active || glyph_batch.count <= 0)
+		return;
+	int n = glyph_batch.count;
+	glyph_batch.count = 0;
+
+	Texture *dst = glyph_batch.dst;
+	if (!dst || (!gfx_remap_texture(dst) && !dst->handle))
+		return;
+	if (glyph_batch.tex == dst->handle)
+		gfx_flush_draw_target(dst);
+
+	bool use_dilate = (glyph_batch.render_mode != RENDER_PMAP &&
+			glyph_batch.render_mode != RENDER_AMAP &&
+			glyph_batch.bold_width >= 0.01f);
+	ensure_glyph_batch_buffers();
+	struct glyph_batch_shader *sh = ensure_glyph_batch_shader(use_dilate);
+
+	switch (glyph_batch.render_mode) {
+	case RENDER_BLENDED:
+	case RENDER_PMAP:
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+		break;
+	case RENDER_COPY:
+		glBlendFunc(GL_ONE, GL_ZERO);
+		glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
+		break;
+	case RENDER_BLEND_ALPHA:
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
+		glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
+		break;
+	case RENDER_ALPHA_ONLY:
+		glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
+		glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
+		break;
+	case RENDER_AMAP:
+		glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ZERO);
+		break;
+	default:
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+		break;
+	}
+
+	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(glyph_batch.sc_x0, glyph_batch.sc_y0,
+			glyph_batch.sc_x1 - glyph_batch.sc_x0,
+			glyph_batch.sc_y1 - glyph_batch.sc_y0);
+
+	int slot = glyph_batch_gl.vbo_ring_idx;
+	glyph_batch_gl.vbo_ring_idx = (slot + 1) % GLYPH_BATCH_VBO_RING_SIZE;
+
+	glUseProgram(sh->program);
+	mat4 wv = WV_TRANSFORM(dst->w, dst->h);
+	glUniformMatrix4fv(sh->view_transform, 1, GL_FALSE, wv[0]);
+	glUniform1i(sh->tex, 0);
+	if (glyph_batch.render_mode == RENDER_AMAP) {
+		glUniform4f(sh->color, 1.0f, 1.0f, 1.0f, 0.0f);
+	} else {
+		glUniform4f(sh->color,
+				glyph_batch.color.r / 255.0f,
+				glyph_batch.color.g / 255.0f,
+				glyph_batch.color.b / 255.0f,
+				0.01f);
+	}
+	if (use_dilate && sh->threshold >= 0)
+		glUniform1f(sh->threshold, glyph_batch.bold_width);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, glyph_batch.tex);
+	glBindVertexArray(glyph_batch_gl.vaos[slot]);
+	glBindBuffer(GL_ARRAY_BUFFER, glyph_batch_gl.vbos[slot]);
+	glBufferSubData(GL_ARRAY_BUFFER, 0,
+			(GLsizeiptr)((size_t)n * 4 * sizeof(struct glyph_batch_vertex)),
+			glyph_batch.verts);
+	glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, NULL);
+
+	glBindVertexArray(0);
+	glUseProgram(0);
+	glDisable(GL_SCISSOR_TEST);
+	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	restore_blend_mode();
+}
+
+void gfx_glyph_batch_push(Texture *tex, Rectangle src_rect, Rectangle tile_rect,
+		int dx, int dy, int dw, int dh)
+{
+	if (!glyph_batch.active || glyph_batch.clipped_empty ||
+			dw <= 0 || dh <= 0 || src_rect.w <= 0 || src_rect.h <= 0 ||
+			tile_rect.w <= 0 || tile_rect.h <= 0)
+		return;
+	if (!tex || (!gfx_remap_texture(tex) && !tex->handle) || tex->w <= 0 || tex->h <= 0)
+		return;
+	if (dx + dw <= glyph_batch.sc_x0 || dx >= glyph_batch.sc_x1 ||
+			dy + dh <= glyph_batch.sc_y0 || dy >= glyph_batch.sc_y1)
+		return;
+
+	if (glyph_batch.count > 0 && glyph_batch.tex != tex->handle)
+		gfx_glyph_batch_flush();
+	if (glyph_batch.count == 0)
+		glyph_batch.tex = tex->handle;
+
+	float inv_w = 1.0f / (float)tex->w;
+	float inv_h = 1.0f / (float)tex->h;
+	float x0 = (float)dx;
+	float y0 = (float)dy;
+	float x1 = (float)(dx + dw);
+	float y1 = (float)(dy + dh);
+	float u0 = (float)src_rect.x * inv_w;
+	float v0 = (float)src_rect.y * inv_h;
+	float u1 = (float)(src_rect.x + src_rect.w) * inv_w;
+	float v1 = (float)(src_rect.y + src_rect.h) * inv_h;
+	float bx0 = ((float)tile_rect.x + 0.5f) * inv_w;
+	float by0 = ((float)tile_rect.y + 0.5f) * inv_h;
+	float bx1 = ((float)(tile_rect.x + tile_rect.w) - 0.5f) * inv_w;
+	float by1 = ((float)(tile_rect.y + tile_rect.h) - 0.5f) * inv_h;
+	if (bx0 > bx1)
+		bx0 = bx1 = ((float)tile_rect.x + 0.5f * (float)tile_rect.w) * inv_w;
+	if (by0 > by1)
+		by0 = by1 = ((float)tile_rect.y + 0.5f * (float)tile_rect.h) * inv_h;
+
+	struct glyph_batch_vertex *v = &glyph_batch.verts[glyph_batch.count * 4];
+	v[0] = (struct glyph_batch_vertex){ { x0, y0 }, { u0, v0 }, { bx0, by0, bx1, by1 } };
+	v[1] = (struct glyph_batch_vertex){ { x1, y0 }, { u1, v0 }, { bx0, by0, bx1, by1 } };
+	v[2] = (struct glyph_batch_vertex){ { x0, y1 }, { u0, v1 }, { bx0, by0, bx1, by1 } };
+	v[3] = (struct glyph_batch_vertex){ { x1, y1 }, { u1, v1 }, { bx0, by0, bx1, by1 } };
+	glyph_batch.count++;
+	if (glyph_batch.count == GLYPH_BATCH_CAP)
+		gfx_glyph_batch_flush();
+}
+
+void gfx_glyph_batch_end(void)
+{
+	if (!glyph_batch.active)
+		return;
+	gfx_glyph_batch_flush();
+	glyph_batch.active = false;
+	glyph_batch.count = 0;
+	glyph_batch.tex = 0;
 }
 
 void gfx_copy_stretch_blend_straight_alpha(Texture *dst, int dx, int dy, int dw, int dh,

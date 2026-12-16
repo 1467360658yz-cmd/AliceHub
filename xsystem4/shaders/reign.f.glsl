@@ -107,6 +107,7 @@ in vec3 specular_dir;
 // Uncharted 2 (Hable) filmic tone mapping.
 uniform vec4 tonemap_param;   // (ExposureBias, WhitePoint, A, B)
 uniform vec4 tonemap_param2;  // (C, D, E, F)
+uniform float tonemap_inv_white;
 uniform bool nolighting;
 uniform float grayscale_rate;
 
@@ -124,11 +125,9 @@ vec3 hable(vec3 v)
 
 vec3 tone_map(vec3 color)
 {
-	vec3 curr = hable(color * tonemap_param.x);
-	vec3 white = hable(vec3(tonemap_param.y));
-	if (any(lessThan(abs(white), vec3(1e-6))))
+	if (tonemap_inv_white == 0.0)
 		return color;
-	return curr / white;
+	return hable(color * tonemap_param.x) * tonemap_inv_white;
 }
 #endif
 
@@ -168,6 +167,41 @@ vec3 safe_normalize(vec3 v, vec3 fallback) {
 }
 
 void main() {
+#ifndef NO_DISCARD
+	if (alpha_mode == ALPHA_MAP_TEST) {
+		if (texture(alpha_texture, tex_coord).r < 0.1)
+			discard;
+	}
+#endif
+
+	// Sample base color (and optional blend texture) early so alpha-test
+	// discard rejects transparent cutout fragments before normal mapping,
+	// lighting, specular, fog, shadow PCF, and tone mapping.
+	vec4 texel;
+	if (diffuse_type == DIFFUSE_ENV_MAP) {
+		texel = texture(tex, (vec2(normal.x, -normal.y) + 1.0) / 2.0);
+	} else {
+		texel = texture(tex, tex_coord);
+		if (use_blend_texture) {
+			texel = mix(texel, texture(blend_tex, blend_tex_coord), blend_weight);
+		}
+	}
+
+	// Alpha mapping
+	float alpha = texel.a * color_mod.a * alpha_mod;
+#ifndef NO_DISCARD
+	if (alpha_mode == ALPHA_TEST) {
+		if (alpha < 0.75)
+			discard;
+	} else if (alpha_mode == ALPHA_MAP_BLEND) {
+		alpha *= texture(alpha_texture, tex_coord).r;
+	}
+#else
+	if (alpha_mode == ALPHA_MAP_BLEND) {
+		alpha *= texture(alpha_texture, tex_coord).r;
+	}
+#endif
+
 	vec3 norm;
 	if (use_normal_map) {
 		// NOTE: TT3's shader doesn't normalize this vector.
@@ -180,20 +214,11 @@ void main() {
 	vec3 frag_rgb = global_ambient + instance_ambient;
 
 	// Diffuse lighting
-	vec4 texel;
 	vec3 diffuse = vec3(1.0);
-	if (diffuse_type == DIFFUSE_ENV_MAP) {
-		texel = texture(tex, (vec2(normal.x, -normal.y) + 1.0) / 2.0);
-	} else {
-		texel = texture(tex, tex_coord);
-		if (use_blend_texture) {
-			texel = mix(texel, texture(blend_tex, blend_tex_coord), blend_weight);
-		}
-		if (diffuse_type != DIFFUSE_EMISSIVE) {
-			diffuse = compute_diffuse(norm);
-			if (diffuse_type == DIFFUSE_LIGHT_MAP) {
-				diffuse *= texture(light_texture, light_tex_coord).rgb;
-			}
+	if (diffuse_type != DIFFUSE_ENV_MAP && diffuse_type != DIFFUSE_EMISSIVE) {
+		diffuse = compute_diffuse(norm);
+		if (diffuse_type == DIFFUSE_LIGHT_MAP) {
+			diffuse *= texture(light_texture, light_tex_coord).rgb;
 		}
 	}
 	frag_rgb += texel.rgb * diffuse * color_mod.rgb * diffuse_mod;
@@ -240,17 +265,25 @@ void main() {
 	if (shadow_darkness > 0.0 && abs(shadow_frag_pos.w) > 1e-6) {
 		vec3 shadow_coords = shadow_frag_pos.xyz / shadow_frag_pos.w * 0.5 + 0.5;
 		shadow_coords.z = min(1.0, shadow_coords.z - shadow_bias);
-		// PCF with 9 samples.
-		float brightness = 1.0;
-		vec2 texel_size = 1.0 / vec2(textureSize(shadow_texture, 0));
-		for (int x = -1; x <= 1; ++x) {
-			for (int y = -1; y <= 1; ++y) {
-				float depth = texture(shadow_texture, shadow_coords.xy + vec2(x, y) * texel_size).r;
-				if (depth < shadow_coords.z)
-					brightness -= 0.05 * shadow_darkness;
+		// Early out outside the shadow frustum XY or in front of the near depth
+		// plane (shadow_coords.z <= 0.0 can never satisfy depth < shadow_coords.z).
+		// Note: raw shadow_coords.z > 1.0 is clamped to 1.0 above so elevated
+		// casters still project shadows onto lower receivers.
+		if (shadow_coords.z > 0.0 &&
+		    shadow_coords.x >= 0.0 && shadow_coords.x <= 1.0 &&
+		    shadow_coords.y >= 0.0 && shadow_coords.y <= 1.0) {
+			// PCF with 9 samples.
+			float brightness = 1.0;
+			vec2 texel_size = 1.0 / vec2(textureSize(shadow_texture, 0));
+			for (int x = -1; x <= 1; ++x) {
+				for (int y = -1; y <= 1; ++y) {
+					float depth = texture(shadow_texture, shadow_coords.xy + vec2(x, y) * texel_size).r;
+					if (depth < shadow_coords.z)
+						brightness -= 0.05 * shadow_darkness;
+				}
 			}
+			frag_rgb *= brightness;
 		}
-		frag_rgb *= brightness;
 	}
 
 #if ENGINE == SEAL_ENGINE
@@ -260,18 +293,6 @@ void main() {
 	if (grayscale_rate != 0.0)
 		frag_rgb = mix(frag_rgb, vec3(dot(frag_rgb, vec3(0.299, 0.587, 0.114))), grayscale_rate);
 #endif
-
-	// Alpha mapping
-	float alpha = texel.a * color_mod.a * alpha_mod;
-	if (alpha_mode == ALPHA_TEST) {
-		if (alpha < 0.75)
-			discard;
-	} else if (alpha_mode == ALPHA_MAP_BLEND) {
-		alpha *= texture(alpha_texture, tex_coord).r;
-	} else if (alpha_mode == ALPHA_MAP_TEST) {
-		if (texture(alpha_texture, tex_coord).r < 0.1)
-			discard;
-	}
 
 	frag_color = vec4(frag_rgb, alpha);
 }

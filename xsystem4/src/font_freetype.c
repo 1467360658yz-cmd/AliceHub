@@ -149,8 +149,11 @@ static Rectangle init_glyph_texture(Texture *dst, FT_Bitmap *glyph, int bitmap_l
 		}
 	}
 
-	// create texture from block-size bitmap
-	gfx_init_texture_rmap(dst, width, height, bitmap);
+	// pack into shared GL_R8 shelf atlas when draw backend is linked; otherwise standalone rmap
+	if (!GFX_HAS_OPTIONAL_FN(gfx_glyph_atlas_upload)
+			|| !gfx_glyph_atlas_upload(dst, width, height, bitmap)) {
+		gfx_init_texture_rmap(dst, width, height, bitmap);
+	}
 	free(bitmap);
 
 	return (Rectangle) {

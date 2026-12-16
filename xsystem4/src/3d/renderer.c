@@ -48,6 +48,9 @@ enum {
 	BONE_TEXTURE_UNIT,
 };
 
+_Static_assert(BONE_TEXTURE_UNIT + 1 == RE_NR_TEXTURE_UNITS,
+		"RE_NR_TEXTURE_UNITS must match texture unit enum");
+
 enum {
 	DIFFUSE_EMISSIVE = 0,
 	DIFFUSE_NORMAL = 1,
@@ -77,7 +80,8 @@ static struct s3de_obj_sort_key *s3de_sort_keys = NULL;
 static int s3de_sort_keys_cap = 0;
 static int active_re_renderers = 0;
 
-static GLuint load_shader(const char *vertex_shader_path, const char *fragment_shader_path, enum RE_plugin_version version)
+static GLuint load_shader_ex(const char *vertex_shader_path, const char *fragment_shader_path,
+		enum RE_plugin_version version, const char *extra_fs_defines)
 {
 	static const struct gfx_shader_attrib reign_attribs[] = {
 		{ VATTR_POS, "vertex_pos" },
@@ -93,8 +97,8 @@ static GLuint load_shader(const char *vertex_shader_path, const char *fragment_s
 	};
 	const size_t nr_reign_attribs = sizeof(reign_attribs) / sizeof(reign_attribs[0]);
 
-	char defines[256];
-	snprintf(defines, sizeof(defines),
+	char vs_defines[256];
+	snprintf(vs_defines, sizeof(vs_defines),
 			 "#define REIGN_ENGINE %d\n"
 			 "#define TAPIR_ENGINE %d\n"
 			 "#define SEAL_ENGINE %d\n"
@@ -103,6 +107,10 @@ static GLuint load_shader(const char *vertex_shader_path, const char *fragment_s
 			 RE_TAPIR_PLUGIN,
 			 RE_SEAL_PLUGIN,
 			 version);
+
+	char fs_defines[320];
+	snprintf(fs_defines, sizeof(fs_defines), "%s%s",
+			 vs_defines, extra_fs_defines ? extra_fs_defines : "");
 
 	GLuint program = 0;
 	char cache_key[33] = { 0 };
@@ -120,8 +128,8 @@ static GLuint load_shader(const char *vertex_shader_path, const char *fragment_s
 			ERROR("Failed to load shader file %s: %s", fragment_shader_path, strerror(errno));
 		}
 		const char *preamble = gfx_glsl_preamble();
-		const char *vs_parts[3] = { preamble, defines, vs_body };
-		const char *fs_parts[3] = { preamble, defines, fs_body };
+		const char *vs_parts[3] = { preamble, vs_defines, vs_body };
+		const char *fs_parts[3] = { preamble, fs_defines, fs_body };
 		have_key = gfx_shader_cache_compute_key(
 			vs_parts, 3, fs_parts, 3, reign_attribs, nr_reign_attribs, cache_key);
 		if (have_key)
@@ -131,11 +139,11 @@ static GLuint load_shader(const char *vertex_shader_path, const char *fragment_s
 	if (!program) {
 		program = glCreateProgram();
 		GLuint vertex_shader = vs_body
-			? gfx_compile_shader_source(vertex_shader_path, GL_VERTEX_SHADER, defines, vs_body, false)
-			: gfx_load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, defines);
+			? gfx_compile_shader_source(vertex_shader_path, GL_VERTEX_SHADER, vs_defines, vs_body, false)
+			: gfx_load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, vs_defines);
 		GLuint fragment_shader = fs_body
-			? gfx_compile_shader_source(fragment_shader_path, GL_FRAGMENT_SHADER, defines, fs_body, false)
-			: gfx_load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, defines);
+			? gfx_compile_shader_source(fragment_shader_path, GL_FRAGMENT_SHADER, fs_defines, fs_body, false)
+			: gfx_load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, fs_defines);
 
 		glAttachShader(program, vertex_shader);
 		glAttachShader(program, fragment_shader);
@@ -178,6 +186,11 @@ static GLuint load_shader(const char *vertex_shader_path, const char *fragment_s
 		glUseProgram(0);
 	}
 	return program;
+}
+
+static GLuint load_shader(const char *vertex_shader_path, const char *fragment_shader_path, enum RE_plugin_version version)
+{
+	return load_shader_ex(vertex_shader_path, fragment_shader_path, version, NULL);
 }
 
 static void bind_bone_texture(GLuint texture)
@@ -352,77 +365,94 @@ static void destroy_billboard_mesh(struct RE_renderer *r)
 	glDeleteBuffers(1, &r->billboard_instance_attr_buffer);
 }
 
-static void init_renderer_gl_resources(struct RE_renderer *r)
+static void re_gl_state_reset(struct RE_renderer *r)
 {
-	r->program = load_shader("shaders/reign.v.glsl", "shaders/reign.f.glsl", r->version);
-	r->view_transform = glGetUniformLocation(r->program, "view_transform");
-	r->texture = glGetUniformLocation(r->program, "tex");
-	r->local_transform = glGetUniformLocation(r->program, "local_transform");
-	r->proj_transform = glGetUniformLocation(r->program, "proj_transform");
-	r->normal_transform = glGetUniformLocation(r->program, "normal_transform");
-	r->alpha_mod = glGetUniformLocation(r->program, "alpha_mod");
-	r->has_bones = glGetUniformLocation(r->program, "has_bones");
-	r->global_ambient = glGetUniformLocation(r->program, "global_ambient");
-	r->instance_ambient = glGetUniformLocation(r->program, "instance_ambient");
-	r->diffuse_mod = glGetUniformLocation(r->program, "diffuse_mod");
+	memset(&r->gl_state, 0, sizeof(r->gl_state));
+	r->gl_state.active_program = -1;
+}
+
+static void init_reign_program(struct reign_program *p, enum RE_plugin_version version, const char *extra_fs_defines)
+{
+	memset(p, 0, sizeof(*p));
+	p->program = load_shader_ex("shaders/reign.v.glsl", "shaders/reign.f.glsl", version, extra_fs_defines);
+	p->view_transform = glGetUniformLocation(p->program, "view_transform");
+	p->texture = glGetUniformLocation(p->program, "tex");
+	p->local_transform = glGetUniformLocation(p->program, "local_transform");
+	p->proj_transform = glGetUniformLocation(p->program, "proj_transform");
+	p->normal_transform = glGetUniformLocation(p->program, "normal_transform");
+	p->alpha_mod = glGetUniformLocation(p->program, "alpha_mod");
+	p->has_bones = glGetUniformLocation(p->program, "has_bones");
+	p->global_ambient = glGetUniformLocation(p->program, "global_ambient");
+	p->instance_ambient = glGetUniformLocation(p->program, "instance_ambient");
+	p->diffuse_mod = glGetUniformLocation(p->program, "diffuse_mod");
 	for (int i = 0; i < NR_DIR_LIGHTS; i++) {
 		char buf[64];
 		sprintf(buf, "dir_lights[%d].dir", i);
-		r->dir_lights[i].dir = glGetUniformLocation(r->program, buf);
+		p->dir_lights[i].dir = glGetUniformLocation(p->program, buf);
 		sprintf(buf, "dir_lights[%d].diffuse", i);
-		r->dir_lights[i].diffuse = glGetUniformLocation(r->program, buf);
+		p->dir_lights[i].diffuse = glGetUniformLocation(p->program, buf);
 		sprintf(buf, "dir_lights[%d].globe_diffuse", i);
-		r->dir_lights[i].globe_diffuse = glGetUniformLocation(r->program, buf);
+		p->dir_lights[i].globe_diffuse = glGetUniformLocation(p->program, buf);
 	}
-	r->specular_light_dir = glGetUniformLocation(r->program, "specular_light_dir");
-	r->specular_color = glGetUniformLocation(r->program, "specular_color");
-	r->specular_shininess = glGetUniformLocation(r->program, "specular_shininess");
-	r->use_specular_map = glGetUniformLocation(r->program, "use_specular_map");
-	r->specular_texture = glGetUniformLocation(r->program, "specular_texture");
-	r->rim_exponent = glGetUniformLocation(r->program, "rim_exponent");
-	r->rim_color = glGetUniformLocation(r->program, "rim_color");
-	r->camera_pos = glGetUniformLocation(r->program, "camera_pos");
-	r->diffuse_type = glGetUniformLocation(r->program, "diffuse_type");
-	r->light_texture = glGetUniformLocation(r->program, "light_texture");
-	r->use_normal_map = glGetUniformLocation(r->program, "use_normal_map");
-	r->normal_texture = glGetUniformLocation(r->program, "normal_texture");
-	r->shadow_darkness = glGetUniformLocation(r->program, "shadow_darkness");
-	r->shadow_transform = glGetUniformLocation(r->program, "shadow_transform");
-	r->shadow_texture = glGetUniformLocation(r->program, "shadow_texture");
-	r->shadow_bias = glGetUniformLocation(r->program, "shadow_bias");
-	r->fog_type = glGetUniformLocation(r->program, "fog_type");
-	r->fog_near = glGetUniformLocation(r->program, "fog_near");
-	r->fog_far = glGetUniformLocation(r->program, "fog_far");
-	r->fog_color = glGetUniformLocation(r->program, "fog_color");
-	r->ls_params = glGetUniformLocation(r->program, "ls_params");
-	r->ls_light_dir = glGetUniformLocation(r->program, "ls_light_dir");
-	r->ls_light_color = glGetUniformLocation(r->program, "ls_light_color");
-	r->ls_sun_color = glGetUniformLocation(r->program, "ls_sun_color");
-	r->hemi_light_dir = glGetUniformLocation(r->program, "hemi_light_dir");
-	r->hemi_sky_color = glGetUniformLocation(r->program, "hemi_sky_color");
-	r->hemi_mid_color = glGetUniformLocation(r->program, "hemi_mid_color");
-	r->hemi_ground_color = glGetUniformLocation(r->program, "hemi_ground_color");
-	r->tonemap_param = glGetUniformLocation(r->program, "tonemap_param");
-	r->tonemap_param2 = glGetUniformLocation(r->program, "tonemap_param2");
-	r->nolighting = glGetUniformLocation(r->program, "nolighting");
-	r->grayscale_rate = glGetUniformLocation(r->program, "grayscale_rate");
-	r->alpha_mode = glGetUniformLocation(r->program, "alpha_mode");
-	r->alpha_texture = glGetUniformLocation(r->program, "alpha_texture");
-	r->uv_scroll = glGetUniformLocation(r->program, "uv_scroll");
-	r->uv_tiling = glGetUniformLocation(r->program, "uv_tiling");
-	r->blend_tex = glGetUniformLocation(r->program, "blend_tex");
-	r->use_blend_texture = glGetUniformLocation(r->program, "use_blend_texture");
-	r->use_vertex_color = glGetUniformLocation(r->program, "use_vertex_color");
+	p->specular_light_dir = glGetUniformLocation(p->program, "specular_light_dir");
+	p->specular_color = glGetUniformLocation(p->program, "specular_color");
+	p->specular_shininess = glGetUniformLocation(p->program, "specular_shininess");
+	p->use_specular_map = glGetUniformLocation(p->program, "use_specular_map");
+	p->specular_texture = glGetUniformLocation(p->program, "specular_texture");
+	p->rim_exponent = glGetUniformLocation(p->program, "rim_exponent");
+	p->rim_color = glGetUniformLocation(p->program, "rim_color");
+	p->camera_pos = glGetUniformLocation(p->program, "camera_pos");
+	p->diffuse_type = glGetUniformLocation(p->program, "diffuse_type");
+	p->light_texture = glGetUniformLocation(p->program, "light_texture");
+	p->use_normal_map = glGetUniformLocation(p->program, "use_normal_map");
+	p->normal_texture = glGetUniformLocation(p->program, "normal_texture");
+	p->shadow_darkness = glGetUniformLocation(p->program, "shadow_darkness");
+	p->shadow_transform = glGetUniformLocation(p->program, "shadow_transform");
+	p->shadow_texture = glGetUniformLocation(p->program, "shadow_texture");
+	p->shadow_bias = glGetUniformLocation(p->program, "shadow_bias");
+	p->fog_type = glGetUniformLocation(p->program, "fog_type");
+	p->fog_near = glGetUniformLocation(p->program, "fog_near");
+	p->fog_far = glGetUniformLocation(p->program, "fog_far");
+	p->fog_color = glGetUniformLocation(p->program, "fog_color");
+	p->ls_params = glGetUniformLocation(p->program, "ls_params");
+	p->ls_light_dir = glGetUniformLocation(p->program, "ls_light_dir");
+	p->ls_light_color = glGetUniformLocation(p->program, "ls_light_color");
+	p->ls_sun_color = glGetUniformLocation(p->program, "ls_sun_color");
+	p->hemi_light_dir = glGetUniformLocation(p->program, "hemi_light_dir");
+	p->hemi_sky_color = glGetUniformLocation(p->program, "hemi_sky_color");
+	p->hemi_mid_color = glGetUniformLocation(p->program, "hemi_mid_color");
+	p->hemi_ground_color = glGetUniformLocation(p->program, "hemi_ground_color");
+	p->tonemap_param = glGetUniformLocation(p->program, "tonemap_param");
+	p->tonemap_param2 = glGetUniformLocation(p->program, "tonemap_param2");
+	p->tonemap_inv_white = glGetUniformLocation(p->program, "tonemap_inv_white");
+	p->nolighting = glGetUniformLocation(p->program, "nolighting");
+	p->grayscale_rate = glGetUniformLocation(p->program, "grayscale_rate");
+	p->alpha_mode = glGetUniformLocation(p->program, "alpha_mode");
+	p->alpha_texture = glGetUniformLocation(p->program, "alpha_texture");
+	p->uv_scroll = glGetUniformLocation(p->program, "uv_scroll");
+	p->uv_tiling = glGetUniformLocation(p->program, "uv_tiling");
+	p->blend_tex = glGetUniformLocation(p->program, "blend_tex");
+	p->use_blend_texture = glGetUniformLocation(p->program, "use_blend_texture");
+	p->use_vertex_color = glGetUniformLocation(p->program, "use_vertex_color");
 
-	glUseProgram(r->program);
-	if (r->texture >= 0) glUniform1i(r->texture, COLOR_TEXTURE_UNIT);
-	if (r->specular_texture >= 0) glUniform1i(r->specular_texture, SPECULAR_TEXTURE_UNIT);
-	if (r->alpha_texture >= 0) glUniform1i(r->alpha_texture, ALPHA_TEXTURE_UNIT);
-	if (r->light_texture >= 0) glUniform1i(r->light_texture, LIGHT_TEXTURE_UNIT);
-	if (r->normal_texture >= 0) glUniform1i(r->normal_texture, NORMAL_TEXTURE_UNIT);
-	if (r->shadow_texture >= 0) glUniform1i(r->shadow_texture, SHADOW_TEXTURE_UNIT);
-	if (r->blend_tex >= 0) glUniform1i(r->blend_tex, BLEND_TEXTURE_UNIT);
+	glUseProgram(p->program);
+	if (p->texture >= 0) glUniform1i(p->texture, COLOR_TEXTURE_UNIT);
+	if (p->specular_texture >= 0) glUniform1i(p->specular_texture, SPECULAR_TEXTURE_UNIT);
+	if (p->alpha_texture >= 0) glUniform1i(p->alpha_texture, ALPHA_TEXTURE_UNIT);
+	if (p->light_texture >= 0) glUniform1i(p->light_texture, LIGHT_TEXTURE_UNIT);
+	if (p->normal_texture >= 0) glUniform1i(p->normal_texture, NORMAL_TEXTURE_UNIT);
+	if (p->shadow_texture >= 0) glUniform1i(p->shadow_texture, SHADOW_TEXTURE_UNIT);
+	if (p->blend_tex >= 0) glUniform1i(p->blend_tex, BLEND_TEXTURE_UNIT);
 	glUseProgram(0);
+}
+
+static void init_renderer_gl_resources(struct RE_renderer *r)
+{
+	init_reign_program(&r->programs[REIGN_PROG_DISCARD], r->version, NULL);
+	init_reign_program(&r->programs[REIGN_PROG_NO_DISCARD], r->version, "#define NO_DISCARD 1\n");
+	r->program = r->programs[REIGN_PROG_DISCARD].program;
+	r->use_vertex_color = r->programs[REIGN_PROG_DISCARD].use_vertex_color;
+	re_gl_state_reset(r);
 
 	glGenRenderbuffers(1, &r->depth_buffer);
 
@@ -498,6 +528,9 @@ static void re_renderer_on_gl_reset(void *user)
 	if (!r)
 		return;
 	r->program = 0;
+	r->use_vertex_color = -1;
+	memset(r->programs, 0, sizeof(r->programs));
+	re_gl_state_reset(r);
 	r->fbo = 0;
 	r->fbo_color_tex = 0;
 	r->fbo_depth_rbo = 0;
@@ -598,7 +631,10 @@ static void free_billboard_texture(void *value)
 void RE_renderer_free(struct RE_renderer *r)
 {
 	gfx_unregister_reset_callback(re_renderer_on_gl_reset, r);
-	glDeleteProgram(r->program);
+	for (int i = 0; i < NR_REIGN_PROGRAMS; i++) {
+		if (r->programs[i].program)
+			glDeleteProgram(r->programs[i].program);
+	}
 	if (r->fbo)
 		glDeleteFramebuffers(1, &r->fbo);
 	glDeleteRenderbuffers(1, &r->depth_buffer);
@@ -742,6 +778,303 @@ static bool is_nolighting(struct RE_plugin *plugin, struct mesh *mesh)
 	return lighting_disabled(plugin) || (mesh->flags & MESH_NOLIGHTING);
 }
 
+enum re_uniform_bit {
+	RE_U_HAS_BONES          = 1u << 0,
+	RE_U_USE_VERTEX_COLOR   = 1u << 1,
+	RE_U_ALPHA_MOD          = 1u << 2,
+	RE_U_INSTANCE_AMBIENT   = 1u << 3,
+	RE_U_DIFFUSE_MOD        = 1u << 4,
+	RE_U_FOG_TYPE           = 1u << 5,
+	RE_U_NOLIGHTING         = 1u << 6,
+	RE_U_GRAYSCALE_RATE     = 1u << 7,
+	RE_U_SPECULAR_COLOR     = 1u << 8,
+	RE_U_SPECULAR_SHININESS = 1u << 9,
+	RE_U_USE_SPECULAR_MAP   = 1u << 10,
+	RE_U_RIM_EXPONENT       = 1u << 11,
+	RE_U_RIM_COLOR          = 1u << 12,
+	RE_U_SHADOW_DARKNESS    = 1u << 13,
+	RE_U_DIFFUSE_TYPE       = 1u << 14,
+	RE_U_USE_NORMAL_MAP     = 1u << 15,
+	RE_U_ALPHA_MODE         = 1u << 16,
+	RE_U_USE_BLEND_TEXTURE  = 1u << 17,
+	RE_U_UV_SCROLL          = 1u << 18,
+	RE_U_UV_TILING          = 1u << 19,
+};
+
+static bool floats_equal(const float *a, const float *b, int n)
+{
+	for (int i = 0; i < n; i++) {
+		if (a[i] != b[i])
+			return false;
+	}
+	return true;
+}
+
+static void re_upload_frame_uniforms(struct RE_renderer *r, enum reign_program_variant variant)
+{
+	struct reign_program *p = &r->programs[variant];
+	const struct re_frame_uniforms *f = &r->frame_uniforms;
+
+	if (p->view_transform >= 0)
+		glUniformMatrix4fv(p->view_transform, 1, GL_FALSE, f->view_transform);
+	if (p->proj_transform >= 0)
+		glUniformMatrix4fv(p->proj_transform, 1, GL_FALSE, f->proj_transform);
+	if (p->shadow_transform >= 0)
+		glUniformMatrix4fv(p->shadow_transform, 1, GL_FALSE, f->shadow_transform);
+	if (p->shadow_bias >= 0)
+		glUniform1f(p->shadow_bias, f->shadow_bias);
+
+	if (f->fog_mode) {
+		switch (f->fog_type) {
+		case RE_FOG_NONE:
+			break;
+		case RE_FOG_LINEAR:
+			if (p->fog_near >= 0) glUniform1f(p->fog_near, f->fog_near);
+			if (p->fog_far >= 0) glUniform1f(p->fog_far, f->fog_far);
+			if (p->fog_color >= 0) glUniform3fv(p->fog_color, 1, f->fog_color);
+			break;
+		case RE_FOG_LIGHT_SCATTERING:
+			if (p->ls_params >= 0) glUniform4fv(p->ls_params, 1, f->ls_params);
+			if (p->ls_light_dir >= 0) glUniform3fv(p->ls_light_dir, 1, f->ls_light_dir);
+			if (p->ls_light_color >= 0) glUniform3fv(p->ls_light_color, 1, f->ls_light_color);
+			if (p->ls_sun_color >= 0) glUniform3fv(p->ls_sun_color, 1, f->ls_sun_color);
+			break;
+		}
+	}
+
+	if (p->camera_pos >= 0)
+		glUniform3fv(p->camera_pos, 1, f->camera_pos);
+	if (p->global_ambient >= 0)
+		glUniform3fv(p->global_ambient, 1, f->global_ambient);
+	for (int i = 0; i < NR_DIR_LIGHTS; i++) {
+		if (p->dir_lights[i].dir >= 0)
+			glUniform3fv(p->dir_lights[i].dir, 1, f->dir_lights[i].dir);
+		if (p->dir_lights[i].diffuse >= 0)
+			glUniform3fv(p->dir_lights[i].diffuse, 1, f->dir_lights[i].diffuse);
+		if (p->dir_lights[i].globe_diffuse >= 0)
+			glUniform3fv(p->dir_lights[i].globe_diffuse, 1, f->dir_lights[i].globe_diffuse);
+	}
+	if (f->has_specular_light_dir && p->specular_light_dir >= 0)
+		glUniform3fv(p->specular_light_dir, 1, f->specular_light_dir);
+	if (f->has_hemi_light) {
+		if (p->hemi_light_dir >= 0) glUniform3fv(p->hemi_light_dir, 1, f->hemi_light_dir);
+		if (p->hemi_sky_color >= 0) glUniform3fv(p->hemi_sky_color, 1, f->hemi_sky_color);
+		if (p->hemi_mid_color >= 0) glUniform3fv(p->hemi_mid_color, 1, f->hemi_mid_color);
+		if (p->hemi_ground_color >= 0) glUniform3fv(p->hemi_ground_color, 1, f->hemi_ground_color);
+	}
+	if (f->has_tonemap) {
+		bool dirty = !p->tonemap_cached
+			|| !floats_equal(p->cached_tonemap_param, f->tonemap_param, 4)
+			|| !floats_equal(p->cached_tonemap_param2, f->tonemap_param2, 4)
+			|| p->cached_tonemap_inv_white != f->tonemap_inv_white;
+		if (dirty) {
+			if (p->tonemap_param >= 0) glUniform4fv(p->tonemap_param, 1, f->tonemap_param);
+			if (p->tonemap_param2 >= 0) glUniform4fv(p->tonemap_param2, 1, f->tonemap_param2);
+			if (p->tonemap_inv_white >= 0) glUniform1f(p->tonemap_inv_white, f->tonemap_inv_white);
+			memcpy(p->cached_tonemap_param, f->tonemap_param, sizeof(p->cached_tonemap_param));
+			memcpy(p->cached_tonemap_param2, f->tonemap_param2, sizeof(p->cached_tonemap_param2));
+			p->cached_tonemap_inv_white = f->tonemap_inv_white;
+			p->tonemap_cached = true;
+		}
+	}
+}
+
+static struct reign_program *re_use_program(struct RE_renderer *r, enum reign_program_variant variant)
+{
+	struct reign_program *p = &r->programs[variant];
+	if (r->gl_state.active_program != (int)variant) {
+		glUseProgram(p->program);
+		r->gl_state.active_program = (int)variant;
+	}
+	if (!r->gl_state.frame_uniforms_uploaded[variant]) {
+		re_upload_frame_uniforms(r, variant);
+		r->gl_state.frame_uniforms_uploaded[variant] = true;
+	}
+	return p;
+}
+
+static void re_bind_vao(struct RE_renderer *r, GLuint vao)
+{
+	if (!r->gl_state.vao_valid || r->gl_state.bound_vao != vao) {
+		glBindVertexArray(vao);
+		r->gl_state.bound_vao = vao;
+		r->gl_state.vao_valid = true;
+	}
+}
+
+static void re_bind_texture(struct RE_renderer *r, int unit, GLuint tex)
+{
+	if (r->gl_state.tex_valid[unit] && r->gl_state.bound_tex[unit] == tex)
+		return;
+	if (!r->gl_state.active_tex_unit_valid || r->gl_state.active_tex_unit != unit) {
+		glActiveTexture(GL_TEXTURE0 + unit);
+		r->gl_state.active_tex_unit = unit;
+		r->gl_state.active_tex_unit_valid = true;
+	}
+	glBindTexture(GL_TEXTURE_2D, tex);
+	r->gl_state.bound_tex[unit] = tex;
+	r->gl_state.tex_valid[unit] = true;
+}
+
+static void re_set_blend(struct RE_renderer *r, bool enable)
+{
+	if (!r->gl_state.blend_enabled_valid || r->gl_state.blend_enabled != enable) {
+		if (enable)
+			glEnable(GL_BLEND);
+		else
+			glDisable(GL_BLEND);
+		r->gl_state.blend_enabled = enable;
+		r->gl_state.blend_enabled_valid = true;
+	}
+}
+
+static void re_set_blend_additive(struct RE_renderer *r, bool additive)
+{
+	if (!r->gl_state.blend_additive_valid || r->gl_state.blend_additive != additive) {
+		if (additive)
+			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+		else
+			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+		r->gl_state.blend_additive = additive;
+		r->gl_state.blend_additive_valid = true;
+	}
+}
+
+static void re_set_depth_mask(struct RE_renderer *r, bool write)
+{
+	if (!r->gl_state.depth_mask_valid || r->gl_state.depth_mask != write) {
+		glDepthMask(write ? GL_TRUE : GL_FALSE);
+		r->gl_state.depth_mask = write;
+		r->gl_state.depth_mask_valid = true;
+	}
+}
+
+static void re_set_depth_func(struct RE_renderer *r, GLenum func)
+{
+	if (!r->gl_state.depth_func_valid || r->gl_state.depth_func != func) {
+		glDepthFunc(func);
+		r->gl_state.depth_func = func;
+		r->gl_state.depth_func_valid = true;
+	}
+}
+
+static void re_set_cull_face(struct RE_renderer *r, bool enable)
+{
+	if (!r->gl_state.cull_face_valid || r->gl_state.cull_face != enable) {
+		if (enable)
+			glEnable(GL_CULL_FACE);
+		else
+			glDisable(GL_CULL_FACE);
+		r->gl_state.cull_face = enable;
+		r->gl_state.cull_face_valid = true;
+	}
+}
+
+static void re_end_main_pass(struct RE_renderer *r)
+{
+	re_set_blend(r, true);
+	re_set_depth_mask(r, true);
+	re_set_depth_func(r, GL_LESS);
+	re_set_cull_face(r, true);
+	re_bind_vao(r, 0);
+	for (int u = 0; u < RE_NR_TEXTURE_UNITS; u++) {
+		if (r->gl_state.tex_valid[u] && r->gl_state.bound_tex[u] != 0)
+			re_bind_texture(r, u, 0);
+	}
+	if (r->gl_state.active_tex_unit_valid && r->gl_state.active_tex_unit != 0)
+		glActiveTexture(GL_TEXTURE0);
+	re_gl_state_reset(r);
+}
+
+static inline struct reign_program *re_active_prog(struct RE_renderer *r)
+{
+	return &r->programs[r->gl_state.active_program];
+}
+
+static inline struct re_program_uniform_cache *re_active_ucache(struct RE_renderer *r)
+{
+	return &r->gl_state.prog_uniforms[r->gl_state.active_program];
+}
+
+static void re_set_u1i(struct RE_renderer *r, GLint loc, uint32_t bit, int *slot, int val)
+{
+	if (loc < 0)
+		return;
+	struct re_program_uniform_cache *c = re_active_ucache(r);
+	if ((c->valid_mask & bit) && *slot == val)
+		return;
+	glUniform1i(loc, val);
+	*slot = val;
+	c->valid_mask |= bit;
+}
+
+static void re_set_u1f(struct RE_renderer *r, GLint loc, uint32_t bit, float *slot, float val)
+{
+	if (loc < 0)
+		return;
+	struct re_program_uniform_cache *c = re_active_ucache(r);
+	if ((c->valid_mask & bit) && *slot == val)
+		return;
+	glUniform1f(loc, val);
+	*slot = val;
+	c->valid_mask |= bit;
+}
+
+static void re_set_u2f(struct RE_renderer *r, GLint loc, uint32_t bit, float slot[2], float x, float y)
+{
+	if (loc < 0)
+		return;
+	struct re_program_uniform_cache *c = re_active_ucache(r);
+	if ((c->valid_mask & bit) && slot[0] == x && slot[1] == y)
+		return;
+	glUniform2f(loc, x, y);
+	slot[0] = x;
+	slot[1] = y;
+	c->valid_mask |= bit;
+}
+
+static void re_set_u3f(struct RE_renderer *r, GLint loc, uint32_t bit, float slot[3], float x, float y, float z)
+{
+	if (loc < 0)
+		return;
+	struct re_program_uniform_cache *c = re_active_ucache(r);
+	if ((c->valid_mask & bit) && slot[0] == x && slot[1] == y && slot[2] == z)
+		return;
+	glUniform3f(loc, x, y, z);
+	slot[0] = x;
+	slot[1] = y;
+	slot[2] = z;
+	c->valid_mask |= bit;
+}
+
+static void re_set_u4f(struct RE_renderer *r, GLint loc, uint32_t bit, float slot[4], float x, float y, float z, float w)
+{
+	if (loc < 0)
+		return;
+	struct re_program_uniform_cache *c = re_active_ucache(r);
+	if ((c->valid_mask & bit) && slot[0] == x && slot[1] == y && slot[2] == z && slot[3] == w)
+		return;
+	glUniform4f(loc, x, y, z, w);
+	slot[0] = x;
+	slot[1] = y;
+	slot[2] = z;
+	slot[3] = w;
+	c->valid_mask |= bit;
+}
+
+static bool can_mesh_use_no_discard(const struct mesh *mesh, const struct material *material,
+		GLuint color_tex, bool is_transparent, bool use_blend_texture, float alpha_mod)
+{
+	if (is_transparent)
+		return true;
+	return !material->alpha_map
+		&& color_tex != 0
+		&& material->color_maps_opaque
+		&& (!use_blend_texture || material->blend_texture_opaque)
+		&& (!mesh->has_vertex_colors || mesh->vertex_alpha_opaque)
+		&& alpha_mod >= 1.0f;
+}
+
 static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum draw_phase phase, bool use_bones)
 {
 	struct model *model = inst->model;
@@ -767,16 +1100,9 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 	if (inst->local_transform_needs_update)
 		RE_instance_update_local_transform(inst);
 
-	glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, inst->local_transform[0]);
-	glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, inst->normal_transform[0]);
-
 	bool draw_shadow = inst->draw_shadow && inst->plugin->shadow_mode;
-	if (draw_shadow) {
-		glActiveTexture(GL_TEXTURE0 + SHADOW_TEXTURE_UNIT);
-		glBindTexture(GL_TEXTURE_2D, r->shadow.texture);
-	}
-
 	bool cull_meshes = r->cam_frustum_valid && model->nr_meshes > 1;
+	bool xform_uploaded[NR_REIGN_PROGRAMS] = { false, false };
 
 	for (int i = 0; i < model->nr_meshes; i++) {
 		struct mesh *mesh = &model->meshes[i];
@@ -803,121 +1129,130 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 				continue;
 		}
 
-		glUniform1i(r->has_bones, (use_bones && mesh->has_bones) ? GL_TRUE : GL_FALSE);
-		glUniform1i(r->use_vertex_color, mesh->has_vertex_colors ? GL_TRUE : GL_FALSE);
-		glUniform1f(r->alpha_mod, mesh_mod.alpha);
-		glUniform3fv(r->instance_ambient, 1, mesh_mod.ambient);
-		glUniform3fv(r->diffuse_mod, 1, mesh_mod.diffuse);
+		int tex_index = mat_tex_index[mesh->material];
+		int animation_index = (tex_index >= 0 && tex_index < material->nr_color_maps) ? tex_index : 0;
+		GLuint color_tex = (material->color_maps && material->nr_color_maps > 0) ? material->color_maps[animation_index] : 0;
+		bool use_blend_texture = material->blend_texture && mesh->has_blend;
+		bool can_skip_discard = can_mesh_use_no_discard(
+			mesh, material, color_tex, is_transparent, use_blend_texture, mesh_mod.alpha);
 
-		if (mesh->flags & MESH_BLEND_ADDITIVE) {
-			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
-		} else {
-			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+		enum reign_program_variant variant = can_skip_discard ? REIGN_PROG_NO_DISCARD : REIGN_PROG_DISCARD;
+		struct reign_program *p = re_use_program(r, variant);
+		struct re_program_uniform_cache *uc = re_active_ucache(r);
+
+		if (!xform_uploaded[variant]) {
+			if (p->local_transform >= 0)
+				glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, inst->local_transform[0]);
+			if (p->normal_transform >= 0)
+				glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, inst->normal_transform[0]);
+			xform_uploaded[variant] = true;
 		}
+
+		re_set_u1i(r, p->has_bones, RE_U_HAS_BONES, &uc->has_bones, (use_bones && mesh->has_bones) ? GL_TRUE : GL_FALSE);
+		re_set_u1i(r, p->use_vertex_color, RE_U_USE_VERTEX_COLOR, &uc->use_vertex_color, mesh->has_vertex_colors ? GL_TRUE : GL_FALSE);
+		re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, mesh_mod.alpha);
+		re_set_u3f(r, p->instance_ambient, RE_U_INSTANCE_AMBIENT, uc->instance_ambient,
+			mesh_mod.ambient[0], mesh_mod.ambient[1], mesh_mod.ambient[2]);
+		re_set_u3f(r, p->diffuse_mod, RE_U_DIFFUSE_MOD, uc->diffuse_mod,
+			mesh_mod.diffuse[0], mesh_mod.diffuse[1], mesh_mod.diffuse[2]);
+		re_set_u1f(r, p->grayscale_rate, RE_U_GRAYSCALE_RATE, &uc->grayscale_rate, inst->grayscale_rate);
+
+		bool is_additive = (mesh->flags & MESH_BLEND_ADDITIVE) != 0;
+		bool need_blend = is_transparent || is_additive || !can_skip_discard;
+		re_set_blend(r, need_blend);
+		if (need_blend)
+			re_set_blend_additive(r, is_additive);
 
 		bool nolighting = is_nolighting(inst->plugin, mesh);
 		int fog_type = inst->plugin->fog_type;
 		if (!inst->plugin->fog_mode || (inst->plugin->version == RE_REIGN_PLUGIN && nolighting)) {
 			fog_type = RE_FOG_NONE;
 		}
-		glUniform1i(r->fog_type, fog_type);
-		glUniform1i(r->nolighting, nolighting);
+		re_set_u1i(r, p->fog_type, RE_U_FOG_TYPE, &uc->fog_type, fog_type);
+		re_set_u1i(r, p->nolighting, RE_U_NOLIGHTING, &uc->nolighting, nolighting ? GL_TRUE : GL_FALSE);
 
 		GLboolean use_specular_map = GL_FALSE;
 		float shininess = (mesh->flags & MESH_HAS_SPECULAR_POWER) ? mesh->specular_power : material->specular_shininess;
 		if (inst->plugin->specular_mode && !nolighting && shininess > 0.0f) {
 			if (mesh->flags & MESH_HAS_SPECULAR_COLOR) {
-				glUniform3fv(r->specular_color, 1, mesh->specular_color);
+				re_set_u3f(r, p->specular_color, RE_U_SPECULAR_COLOR, uc->specular_color,
+					mesh->specular_color[0], mesh->specular_color[1], mesh->specular_color[2]);
 			} else {
-				glUniform3f(r->specular_color, material->specular_strength, material->specular_strength, material->specular_strength);
+				re_set_u3f(r, p->specular_color, RE_U_SPECULAR_COLOR, uc->specular_color,
+					material->specular_strength, material->specular_strength, material->specular_strength);
 			}
-			glUniform1f(r->specular_shininess, shininess);
+			re_set_u1f(r, p->specular_shininess, RE_U_SPECULAR_SHININESS, &uc->specular_shininess, shininess);
 			if (material->specular_map) {
-				glActiveTexture(GL_TEXTURE0 + SPECULAR_TEXTURE_UNIT);
-				glBindTexture(GL_TEXTURE_2D, material->specular_map);
+				re_bind_texture(r, SPECULAR_TEXTURE_UNIT, material->specular_map);
 				use_specular_map = GL_TRUE;
 			}
 		} else {
-			glUniform3f(r->specular_color, 0.0f, 0.0f, 0.0f);
-			glUniform1f(r->specular_shininess, 0.0f);
+			re_set_u3f(r, p->specular_color, RE_U_SPECULAR_COLOR, uc->specular_color, 0.0f, 0.0f, 0.0f);
+			re_set_u1f(r, p->specular_shininess, RE_U_SPECULAR_SHININESS, &uc->specular_shininess, 0.0f);
 		}
-		glUniform1i(r->use_specular_map, use_specular_map);
+		re_set_u1i(r, p->use_specular_map, RE_U_USE_SPECULAR_MAP, &uc->use_specular_map, use_specular_map);
 
-		glUniform1f(r->rim_exponent, material->rim_exponent);
-		glUniform3fv(r->rim_color, 1, material->rim_color);
+		re_set_u1f(r, p->rim_exponent, RE_U_RIM_EXPONENT, &uc->rim_exponent, material->rim_exponent);
+		re_set_u3f(r, p->rim_color, RE_U_RIM_COLOR, uc->rim_color,
+			material->rim_color[0], material->rim_color[1], material->rim_color[2]);
 
-		glActiveTexture(GL_TEXTURE0 + COLOR_TEXTURE_UNIT);
-		int tex_index = mat_tex_index[mesh->material];
-		int animation_index = (tex_index >= 0 && tex_index < material->nr_color_maps) ? tex_index : 0;
-		GLuint color_tex = (material->color_maps && material->nr_color_maps > 0) ? material->color_maps[animation_index] : 0;
-		glBindTexture(GL_TEXTURE_2D, color_tex);
+		re_bind_texture(r, COLOR_TEXTURE_UNIT, color_tex);
 
-		if (draw_shadow && should_draw_shadow(mesh, material))
-			glUniform1f(r->shadow_darkness, material->shadow_darkness);
-		else
-			glUniform1f(r->shadow_darkness, 0.0f);
+		if (draw_shadow && should_draw_shadow(mesh, material)) {
+			re_bind_texture(r, SHADOW_TEXTURE_UNIT, r->shadow.texture);
+			re_set_u1f(r, p->shadow_darkness, RE_U_SHADOW_DARKNESS, &uc->shadow_darkness, material->shadow_darkness);
+		} else {
+			re_set_u1f(r, p->shadow_darkness, RE_U_SHADOW_DARKNESS, &uc->shadow_darkness, 0.0f);
+		}
 
 		if (mesh->flags & MESH_ENVMAP) {
-			glUniform1i(r->diffuse_type, DIFFUSE_ENV_MAP);
+			re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type, DIFFUSE_ENV_MAP);
 		} else if (nolighting) {
-			glUniform1i(r->diffuse_type, DIFFUSE_EMISSIVE);
-		} else if (material->light_map && mesh->has_light_map && mesh->flags & MESH_HAS_LIGHT_UV && inst->plugin->light_map_mode) {
-			glUniform1i(r->diffuse_type, DIFFUSE_LIGHT_MAP);
-			glActiveTexture(GL_TEXTURE0 + LIGHT_TEXTURE_UNIT);
-			glBindTexture(GL_TEXTURE_2D, material->light_map);
+			re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type, DIFFUSE_EMISSIVE);
+		} else if (material->light_map && mesh->has_light_map && (mesh->flags & MESH_HAS_LIGHT_UV) && inst->plugin->light_map_mode) {
+			re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type, DIFFUSE_LIGHT_MAP);
+			re_bind_texture(r, LIGHT_TEXTURE_UNIT, material->light_map);
 		} else {
-			glUniform1i(r->diffuse_type, DIFFUSE_NORMAL);
+			re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type, DIFFUSE_NORMAL);
 		}
 
 		if (material->normal_map && mesh->has_normal_map && inst->draw_bump && inst->plugin->bump_mode) {
-			glUniform1i(r->use_normal_map, GL_TRUE);
-			glActiveTexture(GL_TEXTURE0 + NORMAL_TEXTURE_UNIT);
-			glBindTexture(GL_TEXTURE_2D, material->normal_map);
+			re_set_u1i(r, p->use_normal_map, RE_U_USE_NORMAL_MAP, &uc->use_normal_map, GL_TRUE);
+			re_bind_texture(r, NORMAL_TEXTURE_UNIT, material->normal_map);
 		} else {
-			glUniform1i(r->use_normal_map, GL_FALSE);
+			re_set_u1i(r, p->use_normal_map, RE_U_USE_NORMAL_MAP, &uc->use_normal_map, GL_FALSE);
 		}
 
 		if (material->alpha_map) {
-			glUniform1i(r->alpha_mode, is_transparent ? ALPHA_MAP_BLEND : ALPHA_MAP_TEST);
-			glActiveTexture(GL_TEXTURE0 + ALPHA_TEXTURE_UNIT);
-			glBindTexture(GL_TEXTURE_2D, material->alpha_map);
+			re_set_u1i(r, p->alpha_mode, RE_U_ALPHA_MODE, &uc->alpha_mode, is_transparent ? ALPHA_MAP_BLEND : ALPHA_MAP_TEST);
+			re_bind_texture(r, ALPHA_TEXTURE_UNIT, material->alpha_map);
 		} else {
-			glUniform1i(r->alpha_mode, is_transparent ? ALPHA_BLEND : ALPHA_TEST);
+			re_set_u1i(r, p->alpha_mode, RE_U_ALPHA_MODE, &uc->alpha_mode, is_transparent ? ALPHA_BLEND : ALPHA_TEST);
 		}
 
-		if (material->blend_texture && mesh->has_blend) {
-			glUniform1i(r->use_blend_texture, GL_TRUE);
-			glActiveTexture(GL_TEXTURE0 + BLEND_TEXTURE_UNIT);
-			glBindTexture(GL_TEXTURE_2D, material->blend_texture);
+		if (use_blend_texture) {
+			re_set_u1i(r, p->use_blend_texture, RE_U_USE_BLEND_TEXTURE, &uc->use_blend_texture, GL_TRUE);
+			re_bind_texture(r, BLEND_TEXTURE_UNIT, material->blend_texture);
 		} else {
-			glUniform1i(r->use_blend_texture, GL_FALSE);
+			re_set_u1i(r, p->use_blend_texture, RE_U_USE_BLEND_TEXTURE, &uc->use_blend_texture, GL_FALSE);
 		}
 
 		vec2 uv_scroll;
 		glm_vec2_scale(mesh->uv_scroll, r->last_frame_timestamp / 1000.f, uv_scroll);
-		glUniform2fv(r->uv_scroll, 1, uv_scroll);
-		glUniform4f(r->uv_tiling,
+		re_set_u2f(r, p->uv_scroll, RE_U_UV_SCROLL, uc->uv_scroll, uv_scroll[0], uv_scroll[1]);
+		re_set_u4f(r, p->uv_tiling, RE_U_UV_TILING, uc->uv_tiling,
 			material->uv_tiling[0], material->uv_tiling[1],
 			material->blend_uv_tiling[0], material->blend_uv_tiling[1]);
 
-		glBindVertexArray(mesh->vao);
-
-		if (mesh->flags & MESH_BOTH)
-			glDisable(GL_CULL_FACE);
-		if (mesh->flags & MESH_NO_ZWRITE)
-			glDepthMask(GL_FALSE);
+		re_bind_vao(r, mesh->vao);
+		re_set_cull_face(r, !(mesh->flags & MESH_BOTH));
+		re_set_depth_mask(r, !(mesh->flags & MESH_NO_ZWRITE));
+		re_set_depth_func(r, GL_LESS);
 
 		if (mesh->nr_indices)
 			glDrawElements(GL_TRIANGLES, mesh->nr_indices, GL_UNSIGNED_SHORT, NULL);
 		else
 			glDrawArrays(GL_TRIANGLES, 0, mesh->nr_vertices);
-
-		if (mesh->flags & MESH_NO_ZWRITE)
-			glDepthMask(GL_TRUE);
-		if (mesh->flags & MESH_BOTH)
-			glEnable(GL_CULL_FACE);
-		glBindVertexArray(0);
-		glBindTexture(GL_TEXTURE_2D, 0);
 	}
 }
 
@@ -925,7 +1260,6 @@ static void render_static_model(struct RE_instance *inst, struct RE_renderer *r,
 {
 	if (!inst->draw || inst->culled_main)
 		return;
-	glUniform1i(r->has_bones, GL_FALSE);
 	render_model(inst, r, phase, false);
 }
 
@@ -940,8 +1274,14 @@ static void render_skinned_model(struct RE_instance *inst, struct RE_renderer *r
 	if (!inst->culled_main) {
 		bool use_bones = model->nr_bones > 0 && inst->motion;
 		if (use_bones) {
+			bool will_upload = !inst->bone_transforms_texture || inst->bone_texture_dirty;
 			RE_instance_upload_bones(inst);
-			bind_bone_texture(inst->bone_transforms_texture);
+			if (will_upload) {
+				// RE_instance_upload_bones binds GL_TEXTURE0 and unbinds tex 0.
+				r->gl_state.active_tex_unit_valid = false;
+				r->gl_state.tex_valid[COLOR_TEXTURE_UNIT] = false;
+			}
+			re_bind_texture(r, BONE_TEXTURE_UNIT, inst->bone_transforms_texture);
 		}
 		render_model(inst, r, phase, use_bones);
 	}
@@ -952,25 +1292,27 @@ static void render_skinned_model(struct RE_instance *inst, struct RE_renderer *r
 
 static void reset_draw_uniforms(struct RE_renderer *r, struct RE_plugin *plugin)
 {
+	struct reign_program *p = re_active_prog(r);
+	struct re_program_uniform_cache *uc = re_active_ucache(r);
 	bool nolighting = lighting_disabled(plugin);
-	glUniform1f(r->alpha_mod, 1.0f);
-	glUniform3f(r->diffuse_mod, 1.0f, 1.0f, 1.0f);
-	glUniform2f(r->uv_scroll, 0.0f, 0.0f);
-	glUniform4f(r->uv_tiling, 1.0f, 1.0f, 1.0f, 1.0f);
-	glUniform1i(r->has_bones, GL_FALSE);
-	glUniform3f(r->specular_color, 0.0f, 0.0f, 0.0f);
-	glUniform1f(r->specular_shininess, 0.0f);
-	glUniform1i(r->use_specular_map, GL_FALSE);
-	glUniform1f(r->rim_exponent, 0.0f);
-	glUniform3f(r->rim_color, 0.0f, 0.0f, 0.0f);
-	glUniform1i(r->use_normal_map, GL_FALSE);
-	glUniform1i(r->use_blend_texture, GL_FALSE);
-	glUniform1i(r->use_vertex_color, GL_FALSE);
-	glUniform1f(r->shadow_darkness, 0.0f);
-	glUniform1i(r->alpha_mode, ALPHA_BLEND);
-	glUniform1i(r->fog_type, 0);
-	glUniform1i(r->nolighting, nolighting);
-	glUniform1i(r->diffuse_type, nolighting ? DIFFUSE_EMISSIVE : DIFFUSE_NORMAL);
+	re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, 1.0f);
+	re_set_u3f(r, p->diffuse_mod, RE_U_DIFFUSE_MOD, uc->diffuse_mod, 1.0f, 1.0f, 1.0f);
+	re_set_u2f(r, p->uv_scroll, RE_U_UV_SCROLL, uc->uv_scroll, 0.0f, 0.0f);
+	re_set_u4f(r, p->uv_tiling, RE_U_UV_TILING, uc->uv_tiling, 1.0f, 1.0f, 1.0f, 1.0f);
+	re_set_u1i(r, p->has_bones, RE_U_HAS_BONES, &uc->has_bones, GL_FALSE);
+	re_set_u3f(r, p->specular_color, RE_U_SPECULAR_COLOR, uc->specular_color, 0.0f, 0.0f, 0.0f);
+	re_set_u1f(r, p->specular_shininess, RE_U_SPECULAR_SHININESS, &uc->specular_shininess, 0.0f);
+	re_set_u1i(r, p->use_specular_map, RE_U_USE_SPECULAR_MAP, &uc->use_specular_map, GL_FALSE);
+	re_set_u1f(r, p->rim_exponent, RE_U_RIM_EXPONENT, &uc->rim_exponent, 0.0f);
+	re_set_u3f(r, p->rim_color, RE_U_RIM_COLOR, uc->rim_color, 0.0f, 0.0f, 0.0f);
+	re_set_u1i(r, p->use_normal_map, RE_U_USE_NORMAL_MAP, &uc->use_normal_map, GL_FALSE);
+	re_set_u1i(r, p->use_blend_texture, RE_U_USE_BLEND_TEXTURE, &uc->use_blend_texture, GL_FALSE);
+	re_set_u1i(r, p->use_vertex_color, RE_U_USE_VERTEX_COLOR, &uc->use_vertex_color, GL_FALSE);
+	re_set_u1f(r, p->shadow_darkness, RE_U_SHADOW_DARKNESS, &uc->shadow_darkness, 0.0f);
+	re_set_u1i(r, p->alpha_mode, RE_U_ALPHA_MODE, &uc->alpha_mode, ALPHA_BLEND);
+	re_set_u1i(r, p->fog_type, RE_U_FOG_TYPE, &uc->fog_type, 0);
+	re_set_u1i(r, p->nolighting, RE_U_NOLIGHTING, &uc->nolighting, nolighting ? GL_TRUE : GL_FALSE);
+	re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type, nolighting ? DIFFUSE_EMISSIVE : DIFFUSE_NORMAL);
 }
 
 static bool particle_batch_key_equal(const struct particle_batch_key *a, const struct particle_batch_key *b)
@@ -994,28 +1336,30 @@ static void particle_batch_flush(struct RE_renderer *r, struct RE_plugin *plugin
 	static const mat4 ident4 = GLM_MAT4_IDENTITY_INIT;
 	static const mat3 ident3 = GLM_MAT3_IDENTITY_INIT;
 
+	struct reign_program *p = re_use_program(r, REIGN_PROG_NO_DISCARD);
+	struct re_program_uniform_cache *uc = re_active_ucache(r);
+
 	reset_draw_uniforms(r, plugin);
-	glUniform1i(r->diffuse_type, DIFFUSE_EMISSIVE);
-	glUniform1i(r->fog_type, 0);
-	glUniform1i(r->use_vertex_color, GL_TRUE);
-	glUniform1i(r->nolighting, b->key.nolighting ? GL_TRUE : GL_FALSE);
-	glUniform1f(r->grayscale_rate, b->key.grayscale_rate);
-	glUniform3fv(r->instance_ambient, 1, b->key.instance_ambient);
-	glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, ident4[0]);
-	glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, ident3[0]);
+	re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type, DIFFUSE_EMISSIVE);
+	re_set_u1i(r, p->fog_type, RE_U_FOG_TYPE, &uc->fog_type, 0);
+	re_set_u1i(r, p->use_vertex_color, RE_U_USE_VERTEX_COLOR, &uc->use_vertex_color, GL_TRUE);
+	re_set_u1i(r, p->nolighting, RE_U_NOLIGHTING, &uc->nolighting, b->key.nolighting ? GL_TRUE : GL_FALSE);
+	re_set_u1f(r, p->grayscale_rate, RE_U_GRAYSCALE_RATE, &uc->grayscale_rate, b->key.grayscale_rate);
+	re_set_u3f(r, p->instance_ambient, RE_U_INSTANCE_AMBIENT, uc->instance_ambient,
+		b->key.instance_ambient[0], b->key.instance_ambient[1], b->key.instance_ambient[2]);
+	if (p->local_transform >= 0)
+		glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, ident4[0]);
+	if (p->normal_transform >= 0)
+		glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, ident3[0]);
 
-	if (b->key.blend_type == PARTICLE_BLEND_ADDITIVE)
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
-	else
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+	re_set_blend(r, true);
+	re_set_blend_additive(r, b->key.blend_type == PARTICLE_BLEND_ADDITIVE);
+	re_set_depth_mask(r, false);
+	re_set_depth_func(r, GL_LESS);
+	re_set_cull_face(r, b->key.cull_face);
 
-	glDepthMask(GL_FALSE);
-	if (!b->key.cull_face)
-		glDisable(GL_CULL_FACE);
-
-	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, b->key.texture);
-	glBindVertexArray(r->billboard_particle_vao);
+	re_bind_texture(r, COLOR_TEXTURE_UNIT, b->key.texture);
+	re_bind_vao(r, r->billboard_particle_vao);
 	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_particle_attr_buffer);
 
 	if (b->vbo_needs_orphan || b->vbo_quad_offset + b->nr_quads > PARTICLE_BATCH_VBO_QUADS) {
@@ -1036,12 +1380,7 @@ static void particle_batch_flush(struct RE_renderer *r, struct RE_plugin *plugin
 	b->vbo_quad_offset += b->nr_quads;
 	b->nr_quads = 0;
 
-	if (!b->key.cull_face)
-		glEnable(GL_CULL_FACE);
-	glDepthMask(GL_TRUE);
-	glBindVertexArray(0);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 static void particle_batch_push_quad(struct RE_renderer *r, struct RE_plugin *plugin,
@@ -1144,25 +1483,30 @@ static void render_billboard(struct RE_instance *inst, struct RE_renderer *r, ma
 	// This should be safe because billboards do not have non-uniform scaling.
 	glm_mat4_pick3(local_transform, normal_transform);
 
-	glUniform3fv(r->instance_ambient, 1, inst->ambient);
-	glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, local_transform[0]);
-	glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, normal_transform[0]);
+	struct reign_program *p = re_use_program(r, REIGN_PROG_NO_DISCARD);
+	struct re_program_uniform_cache *uc = re_active_ucache(r);
+
+	re_set_u1f(r, p->grayscale_rate, RE_U_GRAYSCALE_RATE, &uc->grayscale_rate, inst->grayscale_rate);
+	re_set_u3f(r, p->instance_ambient, RE_U_INSTANCE_AMBIENT, uc->instance_ambient,
+		inst->ambient[0], inst->ambient[1], inst->ambient[2]);
+	if (p->local_transform >= 0)
+		glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, local_transform[0]);
+	if (p->normal_transform >= 0)
+		glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, normal_transform[0]);
 
 	reset_draw_uniforms(r, inst->plugin);
-	glUniform1f(r->alpha_mod, inst->alpha);
-	glUniform1i(r->fog_type, inst->plugin->fog_mode ? inst->plugin->fog_type : 0);
-	switch (inst->draw_type) {
-	case RE_DRAW_TYPE_NORMAL:
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-		break;
-	case RE_DRAW_TYPE_ADDITIVE:
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
-		break;
-	}
+	re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, inst->alpha);
+	re_set_u1i(r, p->fog_type, RE_U_FOG_TYPE, &uc->fog_type, inst->plugin->fog_mode ? inst->plugin->fog_type : 0);
+	re_set_blend(r, true);
+	if (inst->draw_type == RE_DRAW_TYPE_ADDITIVE)
+		re_set_blend_additive(r, true);
+	else if (inst->draw_type == RE_DRAW_TYPE_NORMAL)
+		re_set_blend_additive(r, false);
 
-	glDepthFunc(GL_LEQUAL);
-	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, bt->texture);
+	re_set_depth_mask(r, true);
+	re_set_cull_face(r, true);
+	re_set_depth_func(r, GL_LEQUAL);
+	re_bind_texture(r, COLOR_TEXTURE_UNIT, bt->texture);
 	GLfloat vertices[4][8];
 	for (int i = 0; i < 4; i++) {
 		glm_vec3_copy(inst->vertex_pos[i], vertices[i]);
@@ -1171,16 +1515,12 @@ static void render_billboard(struct RE_instance *inst, struct RE_renderer *r, ma
 		vertices[i][5] = 1.0f;
 		glm_vec2_copy(inst->vertex_uv[i], vertices[i] + 6);
 	}
-	glBindVertexArray(r->billboard_instance_vao);
+	re_bind_vao(r, r->billboard_instance_vao);
 	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_instance_attr_buffer);
 	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-	glBindVertexArray(0);
-	glBindTexture(GL_TEXTURE_2D, 0);
-	glDepthFunc(GL_LESS);
 }
 
 static void render_billboard_particles(struct RE_renderer *r, struct RE_instance *inst, struct particle_object *po, float frame)
@@ -1248,9 +1588,12 @@ static void render_polygon_particles(struct RE_renderer *r, struct RE_instance *
 	if (!model)
 		return;
 
-	glUniform1i(r->diffuse_type,
+	struct reign_program *p = re_active_prog(r);
+	struct re_program_uniform_cache *uc = re_active_ucache(r);
+
+	re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type,
 		lighting_disabled(inst->plugin) ? DIFFUSE_EMISSIVE : DIFFUSE_NORMAL);
-	glUniform1i(r->fog_type, inst->plugin->fog_mode ? inst->plugin->fog_type : 0);
+	re_set_u1i(r, p->fog_type, RE_U_FOG_TYPE, &uc->fog_type, inst->plugin->fog_mode ? inst->plugin->fog_type : 0);
 
 	bool can_cull = r->cam_frustum_valid && aabb_is_valid_finite(model->aabb);
 
@@ -1272,29 +1615,26 @@ static void render_polygon_particles(struct RE_renderer *r, struct RE_instance *
 			if (!aabb_in_frustum(world_aabb, r->cam_frustum, 0.0f))
 				continue;
 		}
-		glUniform1f(r->alpha_mod, alpha);
+		re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, alpha);
 		glm_mat4_pick3(local_transform, normal_transform);
-		glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, local_transform[0]);
-		glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, normal_transform[0]);
+		if (p->local_transform >= 0)
+			glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, local_transform[0]);
+		if (p->normal_transform >= 0)
+			glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, normal_transform[0]);
 
 		for (int i = 0; i < model->nr_meshes; i++) {
 			struct mesh *mesh = &model->meshes[i];
 			if (mesh->hidden || mesh->material < 0 || mesh->material >= model->nr_materials)
 				continue;
 			struct material *material = &model->materials[mesh->material];
-			glUniform1i(r->use_vertex_color, mesh->has_vertex_colors ? GL_TRUE : GL_FALSE);
-			glUniform4f(r->uv_tiling,
+			re_set_u1i(r, p->use_vertex_color, RE_U_USE_VERTEX_COLOR, &uc->use_vertex_color, mesh->has_vertex_colors ? GL_TRUE : GL_FALSE);
+			re_set_u4f(r, p->uv_tiling, RE_U_UV_TILING, uc->uv_tiling,
 				material->uv_tiling[0], material->uv_tiling[1],
 				material->blend_uv_tiling[0], material->blend_uv_tiling[1]);
 
-			glActiveTexture(GL_TEXTURE0);
-			glBindTexture(GL_TEXTURE_2D, (material->color_maps && material->nr_color_maps > 0) ? material->color_maps[0] : 0);
-
-			glBindVertexArray(mesh->vao);
+			re_bind_texture(r, COLOR_TEXTURE_UNIT, (material->color_maps && material->nr_color_maps > 0) ? material->color_maps[0] : 0);
+			re_bind_vao(r, mesh->vao);
 			glDrawArrays(GL_TRIANGLES, 0, mesh->nr_vertices);
-
-			glBindVertexArray(0);
-			glBindTexture(GL_TEXTURE_2D, 0);
 		}
 	}
 }
@@ -1355,18 +1695,23 @@ static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_insta
 	if (phase == DRAW_OPAQUE && st->emitter_alpha < 1.0f)
 		return;
 
-	glUniform1i(r->diffuse_type,
+	struct reign_program *p = re_active_prog(r);
+	struct re_program_uniform_cache *uc = re_active_ucache(r);
+
+	re_set_u1i(r, p->diffuse_type, RE_U_DIFFUSE_TYPE, &uc->diffuse_type,
 		lighting_disabled(inst->plugin) ? DIFFUSE_EMISSIVE : DIFFUSE_NORMAL);
 	// The .3de blend_type is ignored for polygon objects. Per-mesh additive
 	// blend modes are not yet handled.
-	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+	re_set_blend(r, true);
+	re_set_blend_additive(r, false);
+	re_set_depth_func(r, GL_LESS);
 
 	bool can_cull = r->cam_frustum_valid && aabb_is_valid_finite(model->aabb);
 
 	for (int i = 0; i < obj->particle_count; i++) {
-		struct s3de_particle *p = &st->particles[i];
+		struct s3de_particle *p_part = &st->particles[i];
 		float alpha;
-		if (!s3de_particle_alpha(st, p, frame, &alpha))
+		if (!s3de_particle_alpha(st, p_part, frame, &alpha))
 			continue;
 		if (!isfinite(alpha) || alpha <= 0.0f)
 			continue;
@@ -1374,7 +1719,7 @@ static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_insta
 			continue;
 
 		mat4 world;
-		if (!s3de_mesh_world_transform(inst, obj, st, p, frame, camera_rot, camera_pos, world))
+		if (!s3de_mesh_world_transform(inst, obj, st, p_part, frame, camera_rot, camera_pos, world))
 			continue;
 		if (can_cull) {
 			vec3 world_aabb[2];
@@ -1385,9 +1730,11 @@ static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_insta
 
 		mat3 normal_transform;
 		glm_mat4_pick3(world, normal_transform);
-		glUniform1f(r->alpha_mod, alpha);
-		glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, world[0]);
-		glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, normal_transform[0]);
+		re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, alpha);
+		if (p->local_transform >= 0)
+			glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, world[0]);
+		if (p->normal_transform >= 0)
+			glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, normal_transform[0]);
 
 		for (int j = 0; j < model->nr_meshes; j++) {
 			struct mesh *mesh = &model->meshes[j];
@@ -1397,23 +1744,15 @@ static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_insta
 			if (phase != (is_transparent ? DRAW_TRANSPARENT : DRAW_OPAQUE))
 				continue;
 			struct material *material = &model->materials[mesh->material];
-			glUniform1i(r->use_vertex_color, mesh->has_vertex_colors ? GL_TRUE : GL_FALSE);
-			glUniform4f(r->uv_tiling,
+			re_set_u1i(r, p->use_vertex_color, RE_U_USE_VERTEX_COLOR, &uc->use_vertex_color, mesh->has_vertex_colors ? GL_TRUE : GL_FALSE);
+			re_set_u4f(r, p->uv_tiling, RE_U_UV_TILING, uc->uv_tiling,
 				material->uv_tiling[0], material->uv_tiling[1],
 				material->blend_uv_tiling[0], material->blend_uv_tiling[1]);
 
-			glActiveTexture(GL_TEXTURE0);
-			glBindTexture(GL_TEXTURE_2D, (material->color_maps && material->nr_color_maps > 0) ? material->color_maps[0] : 0);
-			glBindVertexArray(mesh->vao);
-
-			if (mesh->flags & MESH_BOTH)
-				glDisable(GL_CULL_FACE);
+			re_bind_texture(r, COLOR_TEXTURE_UNIT, (material->color_maps && material->nr_color_maps > 0) ? material->color_maps[0] : 0);
+			re_bind_vao(r, mesh->vao);
+			re_set_cull_face(r, !(mesh->flags & MESH_BOTH));
 			glDrawArrays(GL_TRIANGLES, 0, mesh->nr_vertices);
-			if (mesh->flags & MESH_BOTH)
-				glEnable(GL_CULL_FACE);
-
-			glBindVertexArray(0);
-			glBindTexture(GL_TEXTURE_2D, 0);
 		}
 	}
 }
@@ -1483,19 +1822,21 @@ static void render_s3de_effect(struct RE_instance *inst, struct RE_renderer *r, 
 			if (phase == DRAW_TRANSPARENT)
 				render_s3de_billboard_particles(r, inst, obj, st, camera_rot, frame, ambient);
 			break;
-		case S3DE_OBJ_POLYGON:
+		case S3DE_OBJ_POLYGON: {
 			if (phase == DRAW_TRANSPARENT)
 				particle_batch_flush(r, inst->plugin);
+			struct reign_program *p = re_use_program(r, REIGN_PROG_NO_DISCARD);
+			struct re_program_uniform_cache *uc = re_active_ucache(r);
 			reset_draw_uniforms(r, inst->plugin);
-			glUniform1f(r->grayscale_rate, inst->grayscale_rate);
-			glUniform3fv(r->instance_ambient, 1, ambient);
-			glUniform3fv(r->diffuse_mod, 1, st->multiply_color);
-			if (phase == DRAW_TRANSPARENT)
-				glDepthMask(GL_FALSE);
+			re_set_u1f(r, p->grayscale_rate, RE_U_GRAYSCALE_RATE, &uc->grayscale_rate, inst->grayscale_rate);
+			re_set_u3f(r, p->instance_ambient, RE_U_INSTANCE_AMBIENT, uc->instance_ambient,
+				ambient[0], ambient[1], ambient[2]);
+			re_set_u3f(r, p->diffuse_mod, RE_U_DIFFUSE_MOD, uc->diffuse_mod,
+				st->multiply_color[0], st->multiply_color[1], st->multiply_color[2]);
+			re_set_depth_mask(r, phase != DRAW_TRANSPARENT);
 			render_s3de_polygon_particles(r, inst, obj, st, camera_rot, camera_pos, frame, phase);
-			if (phase == DRAW_TRANSPARENT)
-				glDepthMask(GL_TRUE);
 			break;
+		}
 		case S3DE_OBJ_CAMERA:
 			break;
 		}
@@ -1515,23 +1856,25 @@ static void render_particle_effect(struct RE_instance *inst, struct RE_renderer 
 		case PARTICLE_TYPE_BILLBOARD:
 			render_billboard_particles(r, inst, po, inst->motion->current_frame);
 			break;
-		case PARTICLE_TYPE_POLYGON_OBJECT:
+		case PARTICLE_TYPE_POLYGON_OBJECT: {
 			particle_batch_flush(r, inst->plugin);
-			glUniform3fv(r->instance_ambient, 1, inst->ambient);
-			glUniform1f(r->grayscale_rate, inst->grayscale_rate);
+			struct reign_program *p = re_use_program(r, REIGN_PROG_NO_DISCARD);
+			struct re_program_uniform_cache *uc = re_active_ucache(r);
+			re_set_u3f(r, p->instance_ambient, RE_U_INSTANCE_AMBIENT, uc->instance_ambient,
+				inst->ambient[0], inst->ambient[1], inst->ambient[2]);
+			re_set_u1f(r, p->grayscale_rate, RE_U_GRAYSCALE_RATE, &uc->grayscale_rate, inst->grayscale_rate);
 			reset_draw_uniforms(r, inst->plugin);
-			glDepthMask(GL_FALSE);
-			switch (po->pae_obj->blend_type) {
-			case PARTICLE_BLEND_NORMAL:
-				glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-				break;
-			case PARTICLE_BLEND_ADDITIVE:
-				glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
-				break;
-			}
+			re_set_depth_mask(r, false);
+			re_set_depth_func(r, GL_LESS);
+			re_set_cull_face(r, true);
+			re_set_blend(r, true);
+			if (po->pae_obj->blend_type == PARTICLE_BLEND_ADDITIVE)
+				re_set_blend_additive(r, true);
+			else if (po->pae_obj->blend_type == PARTICLE_BLEND_NORMAL)
+				re_set_blend_additive(r, false);
 			render_polygon_particles(r, inst, po, inst->motion->current_frame);
-			glDepthMask(GL_TRUE);
 			break;
+		}
 		case PARTICLE_TYPE_SWORD_BLUR:   // unused
 		case PARTICLE_TYPE_CAMERA_QUAKE: // handled in particle_effect_update()
 			break;
@@ -1543,8 +1886,6 @@ static void render_instance(struct RE_instance *inst, struct RE_renderer *r, mat
 {
 	if (phase == DRAW_TRANSPARENT && inst->type != RE_ITYPE_PARTICLE_EFFECT)
 		particle_batch_flush(r, inst->plugin);
-
-	glUniform1f(r->grayscale_rate, inst->grayscale_rate);
 
 	switch (inst->type) {
 	case RE_ITYPE_STATIC:
@@ -1814,26 +2155,32 @@ static void render_back_cg(struct texture *dst, struct RE_back_cg *bcg, struct R
 
 static void setup_light_scattering(struct RE_plugin *plugin)
 {
-	struct RE_renderer *r = plugin->renderer;
+	struct re_frame_uniforms *f = &plugin->renderer->frame_uniforms;
 	if (plugin->version >= RE_SEAL_PLUGIN) {
 		const float *lp = plugin->light_params;
-		glUniform4f(r->ls_params, lp[SEAL_LP_LS_BETA_R], lp[SEAL_LP_LS_BETA_M],
-			lp[SEAL_LP_LS_G], lp[SEAL_LP_LS_DISTANCE]);
-		glUniform3f(r->ls_light_dir, lp[SEAL_LP_LS_LIGHT_VEC],
-			lp[SEAL_LP_LS_LIGHT_VEC + 1], -lp[SEAL_LP_LS_LIGHT_VEC + 2]);
-		glUniform3fv(r->ls_light_color, 1, &lp[SEAL_LP_LS_LIGHT_COLOR]);
-		glUniform3fv(r->ls_sun_color, 1, &lp[SEAL_LP_LS_SUN_COLOR]);
+		f->ls_params[0] = lp[SEAL_LP_LS_BETA_R];
+		f->ls_params[1] = lp[SEAL_LP_LS_BETA_M];
+		f->ls_params[2] = lp[SEAL_LP_LS_G];
+		f->ls_params[3] = lp[SEAL_LP_LS_DISTANCE];
+		f->ls_light_dir[0] = lp[SEAL_LP_LS_LIGHT_VEC];
+		f->ls_light_dir[1] = lp[SEAL_LP_LS_LIGHT_VEC + 1];
+		f->ls_light_dir[2] = -lp[SEAL_LP_LS_LIGHT_VEC + 2];
+		memcpy(f->ls_light_color, &lp[SEAL_LP_LS_LIGHT_COLOR], sizeof(f->ls_light_color));
+		memcpy(f->ls_sun_color, &lp[SEAL_LP_LS_SUN_COLOR], sizeof(f->ls_sun_color));
 	} else {
-		glUniform4f(r->ls_params, plugin->ls_beta_r, plugin->ls_beta_m, plugin->ls_g, plugin->ls_distance);
-		glUniform3fv(r->ls_light_dir, 1, plugin->ls_light_dir);
-		glUniform3fv(r->ls_light_color, 1, plugin->ls_light_color);
-		glUniform3fv(r->ls_sun_color, 1, plugin->ls_sun_color);
+		f->ls_params[0] = plugin->ls_beta_r;
+		f->ls_params[1] = plugin->ls_beta_m;
+		f->ls_params[2] = plugin->ls_g;
+		f->ls_params[3] = plugin->ls_distance;
+		memcpy(f->ls_light_dir, plugin->ls_light_dir, sizeof(f->ls_light_dir));
+		memcpy(f->ls_light_color, plugin->ls_light_color, sizeof(f->ls_light_color));
+		memcpy(f->ls_sun_color, plugin->ls_sun_color, sizeof(f->ls_sun_color));
 	}
 }
 
 static void setup_hemisphere_light(struct RE_plugin *plugin)
 {
-	struct RE_renderer *r = plugin->renderer;
+	struct re_frame_uniforms *f = &plugin->renderer->frame_uniforms;
 	const float *lp = plugin->light_params;
 	vec3 hemi_dir = {
 		-lp[SEAL_LP_HEMI_VEC], -lp[SEAL_LP_HEMI_VEC + 1], lp[SEAL_LP_HEMI_VEC + 2]
@@ -1842,32 +2189,60 @@ static void setup_hemisphere_light(struct RE_plugin *plugin)
 		glm_vec3_normalize(hemi_dir);
 	else
 		glm_vec3_copy((vec3){ 0.0f, 1.0f, 0.0f }, hemi_dir);
-	glUniform3fv(r->hemi_light_dir, 1, hemi_dir);
-	glUniform3fv(r->hemi_sky_color, 1, &lp[SEAL_LP_HEMI_SKY_COLOR]);
-	glUniform3fv(r->hemi_mid_color, 1, &lp[SEAL_LP_HEMI_MID_COLOR]);
-	glUniform3fv(r->hemi_ground_color, 1, &lp[SEAL_LP_HEMI_GROUND_COLOR]);
+	f->has_hemi_light = true;
+	memcpy(f->hemi_light_dir, hemi_dir, sizeof(f->hemi_light_dir));
+	memcpy(f->hemi_sky_color, &lp[SEAL_LP_HEMI_SKY_COLOR], sizeof(f->hemi_sky_color));
+	memcpy(f->hemi_mid_color, &lp[SEAL_LP_HEMI_MID_COLOR], sizeof(f->hemi_mid_color));
+	memcpy(f->hemi_ground_color, &lp[SEAL_LP_HEMI_GROUND_COLOR], sizeof(f->hemi_ground_color));
 	// SealEngine's specular uses the hemisphere light vector. hemi_dir points
 	// toward the light, but the shader's specular formula expects the light
 	// propagation direction.
 	vec3 spec_dir;
 	glm_vec3_negate_to(hemi_dir, spec_dir);
-	glUniform3fv(r->specular_light_dir, 1, spec_dir);
+	f->has_specular_light_dir = true;
+	memcpy(f->specular_light_dir, spec_dir, sizeof(f->specular_light_dir));
+}
+
+static float compute_tonemap_inv_white(const float *lp)
+{
+	float wp = lp[SEAL_LP_TONEMAP_WHITE_POINT];
+	float a = lp[SEAL_LP_TONEMAP_A];
+	float b = lp[SEAL_LP_TONEMAP_B];
+	float c = lp[SEAL_LP_TONEMAP_C];
+	float d = lp[SEAL_LP_TONEMAP_D];
+	float e = lp[SEAL_LP_TONEMAP_E];
+	float f = lp[SEAL_LP_TONEMAP_F];
+	float white;
+	if (fabsf(f) <= 1e-6f) {
+		white = wp;
+	} else {
+		float denom = wp * (a * wp + b) + d * f;
+		if (fabsf(denom) < 1e-6f)
+			denom = 1.0f;
+		white = ((wp * (a * wp + c * b) + d * e) / denom) - e / f;
+	}
+	if (!isfinite(white) || fabsf(white) < 1e-6f)
+		return 0.0f;
+	return 1.0f / white;
 }
 
 static void setup_tone_mapping(struct RE_plugin *plugin)
 {
-	struct RE_renderer *r = plugin->renderer;
+	struct re_frame_uniforms *f = &plugin->renderer->frame_uniforms;
 	const float *lp = plugin->light_params;
-	glUniform4fv(r->tonemap_param, 1, &lp[SEAL_LP_TONEMAP_EXPOSURE_BIAS]);
-	glUniform4fv(r->tonemap_param2, 1, &lp[SEAL_LP_TONEMAP_C]);
+	f->has_tonemap = true;
+	memcpy(f->tonemap_param, &lp[SEAL_LP_TONEMAP_EXPOSURE_BIAS], sizeof(f->tonemap_param));
+	memcpy(f->tonemap_param2, &lp[SEAL_LP_TONEMAP_C], sizeof(f->tonemap_param2));
+	f->tonemap_inv_white = compute_tonemap_inv_white(lp);
 }
 
 static void setup_lights(struct RE_plugin *plugin)
 {
-	struct RE_renderer *r = plugin->renderer;
-	glUniform3fv(r->camera_pos, 1, plugin->camera.override_active
-			? plugin->camera.override_pos : plugin->camera.pos);
-	glUniform3fv(r->global_ambient, 1, plugin->global_ambient);
+	struct re_frame_uniforms *f = &plugin->renderer->frame_uniforms;
+	const float *cam_pos = plugin->camera.override_active
+		? plugin->camera.override_pos : plugin->camera.pos;
+	memcpy(f->camera_pos, cam_pos, sizeof(f->camera_pos));
+	memcpy(f->global_ambient, plugin->global_ambient, sizeof(f->global_ambient));
 	int light_index = 0;
 	for (int i = 0; i < plugin->nr_instances; i++) {
 		struct RE_instance *inst = plugin->instances[i];
@@ -1879,23 +2254,21 @@ static void setup_lights(struct RE_plugin *plugin)
 				WARNING("too many directional lights");
 				break;
 			}
-			glUniform3fv(r->dir_lights[light_index].dir, 1, inst->vec);
-			glUniform3fv(r->dir_lights[light_index].diffuse, 1, inst->diffuse);
-			glUniform3fv(r->dir_lights[light_index].globe_diffuse, 1, inst->globe_diffuse);
+			memcpy(f->dir_lights[light_index].dir, inst->vec, sizeof(f->dir_lights[light_index].dir));
+			memcpy(f->dir_lights[light_index].diffuse, inst->diffuse, sizeof(f->dir_lights[light_index].diffuse));
+			memcpy(f->dir_lights[light_index].globe_diffuse, inst->globe_diffuse, sizeof(f->dir_lights[light_index].globe_diffuse));
 			light_index++;
 			break;
 		case RE_ITYPE_SPECULAR_LIGHT:
-			glUniform3fv(r->specular_light_dir, 1, inst->vec);
+			f->has_specular_light_dir = true;
+			memcpy(f->specular_light_dir, inst->vec, sizeof(f->specular_light_dir));
 			break;
 		default:
 			break;
 		}
 	}
 	for (; light_index < NR_DIR_LIGHTS; light_index++) {
-		const vec3 zero = {0.0, 0.0, 0.0};
-		glUniform3fv(r->dir_lights[light_index].dir, 1, zero);
-		glUniform3fv(r->dir_lights[light_index].diffuse, 1, zero);
-		glUniform3fv(r->dir_lights[light_index].globe_diffuse, 1, zero);
+		memset(&f->dir_lights[light_index], 0, sizeof(f->dir_lights[light_index]));
 	}
 
 	if (plugin->version >= RE_SEAL_PLUGIN)
@@ -2136,6 +2509,7 @@ void RE_render(struct sact_sprite *sp)
 		r->fbo_h = texture->h;
 	}
 	glViewport(0, 0, texture->w, texture->h);
+	glDepthMask(GL_TRUE);
 	if (has_back_cg) {
 		glClear(GL_DEPTH_BUFFER_BIT);
 	} else {
@@ -2145,6 +2519,8 @@ void RE_render(struct sact_sprite *sp)
 
 	glEnable(GL_DEPTH_TEST);
 	glEnable(GL_CULL_FACE);
+	glDepthFunc(GL_LESS);
+	glEnable(GL_BLEND);
 
 	// Tweak the projection transform so that the rendering result is vertically
 	// flipped. If we render the scene normally, the resulting image will be
@@ -2155,27 +2531,38 @@ void RE_render(struct sact_sprite *sp)
 	plugin->proj_transform[1][1] *= -1;
 	glFrontFace(GL_CW);
 
-	glUseProgram(r->program);
-	glUniformMatrix4fv(r->view_transform, 1, GL_FALSE, view_transform[0]);
-	glUniformMatrix4fv(r->proj_transform, 1, GL_FALSE, plugin->proj_transform[0]);
-	glUniformMatrix4fv(r->shadow_transform, 1, GL_FALSE, shadow_transform[0]);
-	glUniform1f(r->shadow_bias, plugin->shadow_bias);
+	// Reset and prime the per-pass GL state cache and frame-constant uniforms.
+	re_gl_state_reset(r);
+	r->gl_state.cull_face = true;
+	r->gl_state.cull_face_valid = true;
+	r->gl_state.depth_mask = true;
+	r->gl_state.depth_mask_valid = true;
+	r->gl_state.depth_func = GL_LESS;
+	r->gl_state.depth_func_valid = true;
+	r->gl_state.blend_enabled = true;
+	r->gl_state.blend_enabled_valid = true;
+
+	memset(&r->frame_uniforms, 0, sizeof(r->frame_uniforms));
+	memcpy(r->frame_uniforms.view_transform, view_transform[0], sizeof(r->frame_uniforms.view_transform));
+	memcpy(r->frame_uniforms.proj_transform, plugin->proj_transform[0], sizeof(r->frame_uniforms.proj_transform));
+	memcpy(r->frame_uniforms.shadow_transform, shadow_transform[0], sizeof(r->frame_uniforms.shadow_transform));
+	r->frame_uniforms.shadow_bias = plugin->shadow_bias;
+	r->frame_uniforms.fog_mode = plugin->fog_mode;
+	r->frame_uniforms.fog_type = plugin->fog_type;
 	if (plugin->fog_mode) {
 		switch (plugin->fog_type) {
 		case RE_FOG_NONE:
 			break;
 		case RE_FOG_LINEAR:
-			glUniform1f(r->fog_near, plugin->fog_near);
-			glUniform1f(r->fog_far, plugin->fog_far);
-			glUniform3fv(r->fog_color, 1, plugin->fog_color);
+			r->frame_uniforms.fog_near = plugin->fog_near;
+			r->frame_uniforms.fog_far = plugin->fog_far;
+			memcpy(r->frame_uniforms.fog_color, plugin->fog_color, sizeof(r->frame_uniforms.fog_color));
 			break;
 		case RE_FOG_LIGHT_SCATTERING:
 			setup_light_scattering(plugin);
 			break;
 		}
 	}
-
-	glEnable(GL_BLEND);
 
 	setup_lights(plugin);
 	if (plugin->version >= RE_SEAL_PLUGIN)
@@ -2201,6 +2588,10 @@ void RE_render(struct sact_sprite *sp)
 		render_instance(inst, r, view_transform, DRAW_TRANSPARENT);
 	}
 	particle_batch_flush(r, plugin);
+
+	// Cleanly unbind main-pass resources and invalidate the state cache before
+	// outlines and 2D/Parts teardown.
+	re_end_main_pass(r);
 
 	// Restore standard alpha blend before outlines (additive transparent draws change blend func).
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);

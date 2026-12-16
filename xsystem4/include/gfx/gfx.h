@@ -251,6 +251,24 @@ enum glyph_blend_mode {
 };
 void gfx_draw_glyph_mode(Texture *dst, float dx, int dy, Texture *glyph, SDL_Color color, float scale_x, float bold_width, enum glyph_blend_mode mode);
 void gfx_draw_glyph(Texture *dst, float dx, int dy, Texture *glyph, SDL_Color color, float scale_x, float bold_width, bool blend);
+
+#if !defined(GFX_DRAW_IMPL) && defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+#define GFX_OPTIONAL_EXTERN __attribute__((weak))
+#define GFX_HAS_OPTIONAL_FN(fn) ((fn) != NULL)
+#else
+#define GFX_OPTIONAL_EXTERN
+#define GFX_HAS_OPTIONAL_FN(fn) (1)
+#endif
+
+GFX_OPTIONAL_EXTERN bool gfx_glyph_atlas_upload(Texture *tex_out, int w, int h, const uint8_t *bitmap);
+GFX_OPTIONAL_EXTERN void gfx_glyph_atlas_clear_last_alloc(void);
+GFX_OPTIONAL_EXTERN bool gfx_glyph_atlas_take_last_alloc(int *page_out, uint32_t *gen_out, Rectangle *rect_out);
+GFX_OPTIONAL_EXTERN bool gfx_glyph_atlas_is_valid(int page, uint32_t gen, Texture *tex_out);
+GFX_OPTIONAL_EXTERN void gfx_glyph_atlas_fini(void);
+GFX_OPTIONAL_EXTERN bool gfx_glyph_batch_begin(Texture *dst, SDL_Color color, float bold_width, int render_mode);
+GFX_OPTIONAL_EXTERN void gfx_glyph_batch_push(Texture *tex, Rectangle src_rect, Rectangle tile_rect, int dx, int dy, int dw, int dh);
+GFX_OPTIONAL_EXTERN void gfx_glyph_batch_flush(void);
+GFX_OPTIONAL_EXTERN void gfx_glyph_batch_end(void);
 void gfx_draw_glyph_to_pmap(Texture *dst, float dx, int dy, Texture *glyph, Rectangle glyph_pos, SDL_Color color, float scale_x);
 void gfx_draw_glyph_to_amap(Texture *dst, float dx, int dy, Texture *glyph, Rectangle glyph_pos, float scale_x);
 void gfx_draw_quadrilateral(Texture *dst, Texture *src, struct gfx_vertex vertices[4]);

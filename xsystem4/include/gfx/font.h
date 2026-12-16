@@ -48,6 +48,9 @@ struct glyph {
 	Rectangle rect;
 	float advance;
 	Texture t[NR_FONT_WEIGHTS];
+	Rectangle atlas_rect[NR_FONT_WEIGHTS];
+	int atlas_page_plus1[NR_FONT_WEIGHTS];
+	uint32_t atlas_gen[NR_FONT_WEIGHTS];
 	uint64_t last_used;
 };
 

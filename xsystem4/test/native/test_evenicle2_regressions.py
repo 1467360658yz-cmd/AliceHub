@@ -1434,6 +1434,7 @@ GLuint gfx_load_inline_shader(const char *label, const char *vs_body, const char
 void glGenVertexArrays(GLsizei n, GLuint *a) { (void)n; (void)a; }
 void glGenBuffers(GLsizei n, GLuint *b) { (void)n; (void)b; }
 void glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) { (void)t; (void)s; (void)d; (void)u; }
+void glBufferSubData(GLenum t, GLintptr o, GLsizeiptr s, const void *d) { (void)t; (void)o; (void)s; (void)d; }
 void glUniform1fv(GLint l, GLsizei c, const GLfloat *v) { (void)l; (void)c; (void)v; }
 void glDrawElementsInstanced(GLenum m, GLsizei c, GLenum t, const void *i, GLsizei n) {
     (void)m; (void)c; (void)t; (void)i; (void)n;

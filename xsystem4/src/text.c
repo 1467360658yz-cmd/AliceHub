@@ -575,8 +575,10 @@ static void free_cached_glyph(void *val)
 	struct glyph *g = val;
 	if (!g)
 		return;
-	for (size_t i = 0; i < sizeof(g->t) / sizeof(g->t[0]); i++)
-		gfx_delete_texture(&g->t[i]);
+	for (size_t i = 0; i < sizeof(g->t) / sizeof(g->t[0]); i++) {
+		if (g->atlas_page_plus1[i] == 0)
+			gfx_delete_texture(&g->t[i]);
+	}
 	free(g);
 }
 
@@ -661,11 +663,26 @@ static struct glyph *font_get_glyph(struct font_size *size, uint32_t code, enum 
 	unsigned *cached_count = get_glyph_cache_count(size);
 	// return cached glyph if available
 	struct ht_slot *slot = ht_put_int(size->glyph_table, code, NULL);
-	if (slot->value)
-		gfx_remap_texture(&((struct glyph*)slot->value)->t[weight]);
-	if (slot->value && ((struct glyph*)slot->value)->t[weight].handle) {
-		((struct glyph*)slot->value)->last_used = ++glyph_lru_clock;
-		return slot->value;
+	if (slot->value) {
+		struct glyph *cached = slot->value;
+		if (cached->atlas_page_plus1[weight] > 0) {
+			if (GFX_HAS_OPTIONAL_FN(gfx_glyph_atlas_is_valid)
+					&& gfx_glyph_atlas_is_valid(cached->atlas_page_plus1[weight] - 1,
+						cached->atlas_gen[weight], &cached->t[weight])) {
+				cached->last_used = ++glyph_lru_clock;
+				return cached;
+			}
+			cached->t[weight] = (Texture){0};
+			cached->atlas_page_plus1[weight] = 0;
+			cached->atlas_gen[weight] = 0;
+			cached->atlas_rect[weight] = (Rectangle){0};
+		} else {
+			gfx_remap_texture(&cached->t[weight]);
+			if (cached->t[weight].handle) {
+				cached->last_used = ++glyph_lru_clock;
+				return cached;
+			}
+		}
 	}
 	if (!slot->value && *cached_count >= MAX_CACHED_GLYPHS_PER_SIZE) {
 		evict_oldest_glyphs(size, cached_count);
@@ -677,10 +694,26 @@ static struct glyph *font_get_glyph(struct font_size *size, uint32_t code, enum 
 		(*cached_count)++;
 	}
 	// render glyph
+	if (GFX_HAS_OPTIONAL_FN(gfx_glyph_atlas_clear_last_alloc))
+		gfx_glyph_atlas_clear_last_alloc();
 	if (!size->font->get_glyph(size, slot->value, code, weight))
 		return NULL;
-	((struct glyph*)slot->value)->last_used = ++glyph_lru_clock;
-	return slot->value;
+	struct glyph *g = slot->value;
+	int apage = -1;
+	uint32_t agen = 0;
+	Rectangle arect = { 0, 0, g->t[weight].w, g->t[weight].h };
+	if (GFX_HAS_OPTIONAL_FN(gfx_glyph_atlas_take_last_alloc)
+			&& gfx_glyph_atlas_take_last_alloc(&apage, &agen, &arect)) {
+		g->atlas_page_plus1[weight] = apage + 1;
+		g->atlas_gen[weight] = agen;
+		g->atlas_rect[weight] = arect;
+	} else {
+		g->atlas_page_plus1[weight] = 0;
+		g->atlas_gen[weight] = 0;
+		g->atlas_rect[weight] = (Rectangle){ 0, 0, g->t[weight].w, g->t[weight].h };
+	}
+	g->last_used = ++glyph_lru_clock;
+	return g;
 }
 
 static float font_size_char(struct font_size *size, uint32_t code)
@@ -766,6 +799,9 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 	bool pin = dst && dst->handle && dst != gfx_main_surface();
 	if (pin)
 		gfx_begin_draw_target(dst);
+	bool has_batch_api = GFX_HAS_OPTIONAL_FN(gfx_glyph_batch_begin);
+	bool batch_active = has_batch_api
+		&& gfx_glyph_batch_begin(dst, tm->color, tm->edge_width, (int)tm->mode);
 
 	while (*msg) {
 		// get glyph for character
@@ -781,7 +817,31 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 
 		// render glyph
 		Texture *t = &glyph->t[tm->weight];
-		if (tm->mode == RENDER_COPY) {
+		if (has_batch_api) {
+			if (batch_active) {
+				Rectangle tile = glyph->atlas_page_plus1[tm->weight] > 0
+					? glyph->atlas_rect[tm->weight]
+					: (Rectangle){ 0, 0, t->w, t->h };
+				if (tm->mode == RENDER_PMAP || tm->mode == RENDER_AMAP) {
+					Rectangle src = {
+						tile.x + glyph->rect.x,
+						tile.y + glyph->rect.y,
+						glyph->rect.w,
+						glyph->rect.h
+					};
+					gfx_glyph_batch_push(t, src, tile,
+							(int)pos_x, pos_y,
+							(int)(glyph->rect.w * draw_scale_x),
+							glyph->rect.h);
+				} else {
+					float x = pos_x - glyph->rect.x * draw_scale_x;
+					gfx_glyph_batch_push(t, tile, tile,
+							(int)roundf(x), pos_y - glyph->rect.y,
+							(int)(tile.w * draw_scale_x),
+							tile.h);
+				}
+			}
+		} else if (tm->mode == RENDER_COPY) {
 			float x = pos_x - glyph->rect.x * draw_scale_x;
 			int y = pos_y - glyph->rect.y;
 			gfx_draw_glyph(dst, x, y, t, tm->color, draw_scale_x, tm->edge_width, false);
@@ -803,6 +863,8 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 		pos_x += glyph->advance * draw_scale_x + tm->font_spacing;
 		pos_x += edge_spacing;
 	}
+	if (batch_active)
+		gfx_glyph_batch_end();
 	if (pin)
 		gfx_end_draw_target();
 	return pos_x - tm->x;
@@ -1045,6 +1107,8 @@ void gfx_font_fini(void)
 		ft_font_free(font_ttf[i]);
 		font_ttf[i] = NULL;
 	}
+	if (GFX_HAS_OPTIONAL_FN(gfx_glyph_atlas_fini))
+		gfx_glyph_atlas_fini();
 	ft_font_fini();
 	free(glyph_cache_trackers);
 	glyph_cache_trackers = NULL;

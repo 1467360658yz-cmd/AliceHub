@@ -46,6 +46,8 @@ static void set_pos(struct parts *parts, int pos)
 	int new_pos = min(range, max(0, pos));
 	float new_rate = range ? (float)new_pos / range : 1.f;
 	if (s->pos == new_pos && s->rate == new_rate) return;
+	if (s->pos != new_pos && parts_current)
+		parts_current->full_tree_dirty = true;
 	s->pos = new_pos;
 	s->rate = new_rate;
 	parts_dirty(parts);
@@ -55,6 +57,14 @@ void parts_scrollbar_free(struct parts *parts)
 {
 	struct parts_scrollbar *s = parts->scrollbar;
 	if (!s) return;
+	if (parts_current)
+		parts_current->full_tree_dirty = true;
+	parts_engine_dirty();
+	if (parts->in_scrollbar_list && parts_current) {
+		parts_scrollbars_ensure_init(parts_current);
+		TAILQ_REMOVE(&parts_current->scrollbars, parts, scrollbar_list_entry);
+		parts->in_scrollbar_list = false;
+	}
 	for (int resource = 0; resource < 2; resource++)
 		for (int piece = 0; piece < 5; piece++) free_string(s->names[resource][piece]);
 	for (int piece = 0; piece < 4; piece++)
@@ -191,6 +201,11 @@ static void init_scrollbar_common(struct parts *parts, bool horizontal, bool is_
 	for (int resource = 0; resource < 2; resource++)
 		for (int piece = 0; piece < 5; piece++) s->names[resource][piece] = string_ref(&EMPTY_STRING);
 	parts->component_type = horizontal ? 3 : 2;
+	if (parts_current && !parts->in_scrollbar_list) {
+		parts_scrollbars_ensure_init(parts_current);
+		TAILQ_INSERT_TAIL(&parts_current->scrollbars, parts, scrollbar_list_entry);
+		parts->in_scrollbar_list = true;
+	}
 	parts_scrollbar_rebuild(parts);
 }
 
@@ -419,13 +434,17 @@ void parts_scrollbar_input(struct parts *parts, Point cursor, bool hovered,
 		}
 	}
 	if (!down) s->pressed = -1;
+	if (s->pos != old_pos && parts_current)
+		parts_current->full_tree_dirty = true;
 	if (s->pos != old_pos || s->hovered != old_hover || s->pressed != old_pressed) parts_dirty(parts);
 }
 
 void parts_scrollbar_notify_changes(void)
 {
+	if (!parts_current) return;
+	parts_scrollbars_ensure_init(parts_current);
 	struct parts *parts;
-	PARTS_LIST_FOREACH(parts) {
+	TAILQ_FOREACH(parts, &parts_current->scrollbars, scrollbar_list_entry) {
 		struct parts_scrollbar *s = parts->scrollbar;
 		if (!s) continue;
 		int range = parts_scrollbar_range(s);
@@ -451,8 +470,10 @@ bool parts_scrollbar_update(struct parts *parts, int elapsed)
 
 void parts_scrollbar_update_links(void)
 {
+	if (!parts_current) return;
+	parts_scrollbars_ensure_init(parts_current);
 	struct parts *parts;
-	PARTS_LIST_FOREACH(parts) {
+	TAILQ_FOREACH(parts, &parts_current->scrollbars, scrollbar_list_entry) {
 		struct parts_scrollbar *s = parts->scrollbar;
 		if (!s) continue;
 		// Zero disables the link, even if the scene has a component numbered zero.
@@ -487,6 +508,7 @@ void PE_Set##axis##ScrollbarScrollRate(int no, float rate) { \
 	float clamped = isfinite(rate) ? min(1.f, max(0.f, rate)) : 0.f; \
 	int new_pos = (int)((double)clamped * parts_scrollbar_range(s)); \
 	if (s->rate == clamped && s->pos == new_pos) return; \
+	if (s->pos != new_pos && parts_current) parts_current->full_tree_dirty = true; \
 	s->rate = clamped; s->pos = new_pos; parts_dirty(p); } \
 void PE_Set##axis##ScrollbarMoveSizeByButton(int no, int size) { \
 	struct parts *p = scrollbar(no, horizontal); if (p) p->scrollbar->step = size; } \
@@ -575,6 +597,7 @@ void PE_Set##axis##SliderBarScrollRate(int no, float rate) { \
 	float clamped = isfinite(rate) ? min(1.f, max(0.f, rate)) : 0.f; \
 	int new_pos = (int)((double)clamped * parts_scrollbar_range(s)); \
 	if (s->rate == clamped && s->pos == new_pos) return; \
+	if (s->pos != new_pos && parts_current) parts_current->full_tree_dirty = true; \
 	s->rate = clamped; s->pos = new_pos; parts_dirty(p); } \
 int PE_Get##axis##SliderBarTotalSize(int no) { \
 	struct parts *p = scrollbar_get_existing(no, horizontal, true); return p ? p->scrollbar->total : 0; } \

@@ -626,6 +626,7 @@ struct parts {
 	TAILQ_ENTRY(parts) parts_list_entry;
 	TAILQ_ENTRY(parts) child_list_entry;
 	TAILQ_ENTRY(parts) dirty_list_entry;
+	TAILQ_ENTRY(parts) scrollbar_list_entry;
 	struct parts_list_head children;
 	struct parts_params local;
 	struct parts_params global;
@@ -707,6 +708,12 @@ struct parts {
 	float font_scale_fit_x;
 	float font_scale_fit_y;
 	uint64_t font_scale_layout_gen;
+	uint64_t z_seq;
+	bool transform_dirty;
+	bool subtree_dirty;
+	bool in_scrollbar_list;
+	void *activity_owner;
+	int activity_bind_count;
 };
 
 #define PARTS_LIST_FOREACH(iter) TAILQ_FOREACH(iter, &parts_list, parts_list_entry)
@@ -732,7 +739,7 @@ extern bool parts_multi_controller;
 // Select a context only while loading, releasing or rendering that graph. Queue
 // heads stay at fixed addresses, so their intrusive links never need rebasing.
 struct parts_context {
-	struct parts_list_head list, dirty;
+	struct parts_list_head list, dirty, scrollbars;
 	struct hash_table *table;
 	Point origin;
 	struct parts_controller_stack controllers;
@@ -741,9 +748,138 @@ struct parts_context {
 	bool background;
 	struct sprite sprite;
 	int next_free_no;
+	bool z_dirty;
+	uint64_t next_z_seq;
+	bool full_tree_dirty;
+	int activity_unlinked_binds;
 };
 extern struct parts_context *parts_current;
 extern uint64_t parts_render_gen;
+
+#define PARTS_ACTIVITY_MULTI ((void *)(uintptr_t)1)
+
+static inline void parts_activity_bind_part(struct parts *part, void *activity)
+{
+	if (!part)
+		return;
+	if (part->activity_bind_count == 0) {
+		part->activity_owner = activity;
+	} else if (part->activity_owner != activity) {
+		part->activity_owner = PARTS_ACTIVITY_MULTI;
+	}
+	part->activity_bind_count++;
+}
+
+static inline void parts_activity_unbind_part(struct parts *part, void *activity)
+{
+	if (!part || part->activity_bind_count <= 0)
+		return;
+	(void)activity;
+	part->activity_bind_count--;
+	if (part->activity_bind_count == 0)
+		part->activity_owner = NULL;
+}
+
+static inline void parts_scrollbars_ensure_init(struct parts_context *ctx)
+{
+	if (ctx && !ctx->scrollbars.tqh_last)
+		TAILQ_INIT(&ctx->scrollbars);
+}
+
+static inline void parts_mark_subtree_dirty(struct parts *parts)
+{
+	if (!parts)
+		return;
+	parts->subtree_dirty = true;
+	for (struct parts *p = parts->parent; p && !p->subtree_dirty; p = p->parent)
+		p->subtree_dirty = true;
+}
+
+static inline void parts_mark_transform_dirty(struct parts *parts)
+{
+	if (!parts)
+		return;
+	parts->transform_dirty = true;
+	parts_mark_subtree_dirty(parts);
+}
+
+static inline bool parts_list_le(const struct parts *a, const struct parts *b)
+{
+	if (a->sp.z != b->sp.z)
+		return a->sp.z < b->sp.z;
+	if (a->sp.z2 != b->sp.z2)
+		return a->sp.z2 < b->sp.z2;
+	return a->z_seq <= b->z_seq;
+}
+
+static inline void parts_list_ensure_sorted(struct parts_context *ctx)
+{
+	if (!ctx || !ctx->z_dirty)
+		return;
+	ctx->z_dirty = false;
+
+	struct parts *head = ctx->list.tqh_first;
+	if (!head || !head->parts_list_entry.tqe_next)
+		return;
+
+	int insize = 1;
+	for (;;) {
+		struct parts *p = head;
+		struct parts *tail = NULL;
+		head = NULL;
+		int nmerges = 0;
+
+		while (p) {
+			nmerges++;
+			struct parts *q = p;
+			int psize = 0;
+			for (int i = 0; i < insize && q; i++) {
+				psize++;
+				q = q->parts_list_entry.tqe_next;
+			}
+			int qsize = insize;
+
+			while (psize > 0 || (qsize > 0 && q)) {
+				struct parts *e;
+				if (psize == 0) {
+					e = q;
+					q = q->parts_list_entry.tqe_next;
+					qsize--;
+				} else if (qsize == 0 || !q) {
+					e = p;
+					p = p->parts_list_entry.tqe_next;
+					psize--;
+				} else if (parts_list_le(p, q)) {
+					e = p;
+					p = p->parts_list_entry.tqe_next;
+					psize--;
+				} else {
+					e = q;
+					q = q->parts_list_entry.tqe_next;
+					qsize--;
+				}
+				if (tail)
+					tail->parts_list_entry.tqe_next = e;
+				else
+					head = e;
+				tail = e;
+			}
+			p = q;
+		}
+		tail->parts_list_entry.tqe_next = NULL;
+		if (nmerges <= 1)
+			break;
+		insize *= 2;
+	}
+
+	ctx->list.tqh_first = head;
+	struct parts **prev = &ctx->list.tqh_first;
+	for (struct parts *cur = head; cur; cur = cur->parts_list_entry.tqe_next) {
+		cur->parts_list_entry.tqe_prev = prev;
+		prev = &cur->parts_list_entry.tqe_next;
+	}
+	ctx->list.tqh_last = prev;
+}
 
 static inline int parts_get_effective_alpha_clipper(struct parts *parts)
 {

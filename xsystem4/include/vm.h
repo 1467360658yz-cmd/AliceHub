@@ -233,6 +233,7 @@ static inline float get_argument_float(int n)
 
 uint32_t get_switch_address(int no, int val);
 uint32_t get_strswitch_address(int no, struct string *str);
+void vm_reset_switch_cache(void);
 
 int vm_save_image(const char *key, const char *path);
 void vm_load_image(const char *key, const char *path);

@@ -565,6 +565,7 @@ bool PE_IsCheckBoxEnable(int no) { return checkbox(no)->enabled; }
 
 static struct parts *find_radio_button_box_parent(int child_no)
 {
+	parts_list_ensure_sorted(parts_current);
 	struct parts *p;
 	PARTS_LIST_FOREACH(p) {
 		if (p->component_type != 9)

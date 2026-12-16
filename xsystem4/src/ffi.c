@@ -30,12 +30,104 @@
 
 #define HLL_MAX_ARGS 64
 
+#ifndef likely
+#if defined(__GNUC__) || defined(__clang__)
+#define likely(x) __builtin_expect(!!(x), 1)
+#else
+#define likely(x) (x)
+#endif
+#endif
+
+/*
+ * Direct-dispatch fast-path signature classification for common scalar/string
+ * HLL functions (no ref/out/struct/array/delegate/wrap/long_int params).
+ *
+ * ABI notes (ARM64 AAPCS64, x86_64 SysV, x86_64 Win64):
+ * - AIN_INT, AIN_FUNC_TYPE, AIN_ENUM, AIN_ENUM2 pass/return as int32_t.
+ * - AIN_BOOL parameters may be declared as either C `bool` or C `int` in HLL
+ *   implementations. Normalizing AIN_BOOL args to 0 or 1 in int32_t guarantees
+ *   exact ABI compatibility for both C `bool` (bits [7:1] == 0 in reg/slot)
+ *   and C `int` (bits [31:8] == 0) for up to 6 register/8-byte-slot args.
+ * - AIN_BOOL returns may be declared as C `bool` (upper 24 bits of w0/eax
+ *   undefined!) or C `int` (possibly returning non-0/1 truthy values). Calling
+ *   through `uint8_t (*)(...)` and normalizing `(int32_t)(r != 0)` masks upper
+ *   garbage bits AND normalizes non-0/1 truthy returns (unlike `bool (*)(...)`
+ *   where GCC/Clang -O2 assumes return is already 0/1 and elides normalization).
+ */
+enum hll_fast_sig {
+	HLL_FAST_NONE = 0,
+	/* void returns */
+	HLL_FAST_V_0,
+	HLL_FAST_V_I,
+	HLL_FAST_V_II,
+	HLL_FAST_V_III,
+	HLL_FAST_V_IIII,
+	HLL_FAST_V_IIIII,
+	HLL_FAST_V_IIIIII,
+	HLL_FAST_V_F,
+	HLL_FAST_V_IF,
+	HLL_FAST_V_IIF,
+	HLL_FAST_V_IFF,
+	HLL_FAST_V_FF,
+	HLL_FAST_V_S,
+	HLL_FAST_V_IS,
+	HLL_FAST_V_ISI,
+	/* int32_t returns */
+	HLL_FAST_I_0,
+	HLL_FAST_I_I,
+	HLL_FAST_I_II,
+	HLL_FAST_I_III,
+	HLL_FAST_I_IIII,
+	HLL_FAST_I_IIIII,
+	HLL_FAST_I_F,
+	HLL_FAST_I_IF,
+	HLL_FAST_I_S,
+	HLL_FAST_I_SI,
+	HLL_FAST_I_IS,
+	HLL_FAST_I_ISI,
+	/* bool returns (via uint8_t ABI + != 0 normalization) */
+	HLL_FAST_B_0,
+	HLL_FAST_B_I,
+	HLL_FAST_B_II,
+	HLL_FAST_B_III,
+	HLL_FAST_B_IIII,
+	HLL_FAST_B_IIIII,
+	HLL_FAST_B_IIIIII,
+	HLL_FAST_B_F,
+	HLL_FAST_B_IF,
+	HLL_FAST_B_IIF,
+	HLL_FAST_B_IFF,
+	HLL_FAST_B_IFFI,
+	HLL_FAST_B_S,
+	HLL_FAST_B_SS,
+	HLL_FAST_B_SI,
+	HLL_FAST_B_IS,
+	HLL_FAST_B_ISI,
+	HLL_FAST_B_IIS,
+	HLL_FAST_B_ISII,
+	/* float returns */
+	HLL_FAST_F_0,
+	HLL_FAST_F_I,
+	HLL_FAST_F_II,
+	HLL_FAST_F_III,
+	HLL_FAST_F_F,
+	HLL_FAST_F_FF,
+	HLL_FAST_F_FFF,
+	/* struct string * returns */
+	HLL_FAST_S_0,
+	HLL_FAST_S_I,
+	HLL_FAST_S_II,
+	HLL_FAST_S_S,
+};
+
 struct hll_function {
 	void *fun;
 	ffi_cif cif;
 	unsigned int nr_args;
 	ffi_type **args;
 	ffi_type *return_type;
+	uint8_t fast_sig;
+	uint8_t fast_bool_mask;
 	bool warned_unimplemented;
 };
 
@@ -327,6 +419,1035 @@ static void trace_hll_call(struct ain_library *lib, struct ain_hll_function *f,
 }
 #endif /* TRACE_HLL */
 
+#define HLL_SIG_KEY(ret, n, a0, a1, a2, a3, a4, a5) \
+	(((uint32_t)(ret) << 16) | ((uint32_t)(n) << 12) | \
+	 ((uint32_t)(a0) << 10) | ((uint32_t)(a1) << 8) | ((uint32_t)(a2) << 6) | \
+	 ((uint32_t)(a3) << 4) | ((uint32_t)(a4) << 2) | (uint32_t)(a5))
+
+static uint8_t classify_hll_fast_sig(const struct ain_hll_function *src, uint8_t *out_bool_mask)
+{
+	enum { R_V = 0, R_I = 1, R_B = 2, R_F = 3, R_S = 4 };
+	enum { A_NONE = 0, A_I = 1, A_F = 2, A_S = 3 };
+
+	*out_bool_mask = 0;
+	if (!src || src->nr_arguments < 0 || src->nr_arguments > 6)
+		return HLL_FAST_NONE;
+
+	uint32_t rkind;
+	switch (src->return_type.data) {
+	case AIN_VOID:      rkind = R_V; break;
+	case AIN_INT:
+	case AIN_FUNC_TYPE:
+	case AIN_ENUM:
+	case AIN_ENUM2:     rkind = R_I; break;
+	case AIN_BOOL:      rkind = R_B; break;
+	case AIN_FLOAT:     rkind = R_F; break;
+	case AIN_STRING:    rkind = R_S; break;
+	default:            return HLL_FAST_NONE;
+	}
+
+	uint32_t ak[6] = { 0, 0, 0, 0, 0, 0 };
+	uint8_t bmask = 0;
+	for (int i = 0; i < src->nr_arguments; i++) {
+		switch (src->arguments[i].type.data) {
+		case AIN_INT:
+		case AIN_FUNC_TYPE:
+		case AIN_ENUM:
+		case AIN_ENUM2:
+			ak[i] = A_I;
+			break;
+		case AIN_BOOL:
+			ak[i] = A_I;
+			bmask |= (uint8_t)(1u << i);
+			break;
+		case AIN_FLOAT:
+			ak[i] = A_F;
+			break;
+		case AIN_STRING:
+			ak[i] = A_S;
+			break;
+		default:
+			return HLL_FAST_NONE;
+		}
+	}
+
+	uint32_t key = HLL_SIG_KEY(rkind, src->nr_arguments, ak[0], ak[1], ak[2], ak[3], ak[4], ak[5]);
+	uint8_t sig = HLL_FAST_NONE;
+	switch (key) {
+	case HLL_SIG_KEY(R_V, 0, 0,0,0,0,0,0):               sig = HLL_FAST_V_0; break;
+	case HLL_SIG_KEY(R_V, 1, A_I,0,0,0,0,0):             sig = HLL_FAST_V_I; break;
+	case HLL_SIG_KEY(R_V, 2, A_I,A_I,0,0,0,0):           sig = HLL_FAST_V_II; break;
+	case HLL_SIG_KEY(R_V, 3, A_I,A_I,A_I,0,0,0):         sig = HLL_FAST_V_III; break;
+	case HLL_SIG_KEY(R_V, 4, A_I,A_I,A_I,A_I,0,0):       sig = HLL_FAST_V_IIII; break;
+	case HLL_SIG_KEY(R_V, 5, A_I,A_I,A_I,A_I,A_I,0):     sig = HLL_FAST_V_IIIII; break;
+	case HLL_SIG_KEY(R_V, 6, A_I,A_I,A_I,A_I,A_I,A_I):   sig = HLL_FAST_V_IIIIII; break;
+	case HLL_SIG_KEY(R_V, 1, A_F,0,0,0,0,0):             sig = HLL_FAST_V_F; break;
+	case HLL_SIG_KEY(R_V, 2, A_I,A_F,0,0,0,0):           sig = HLL_FAST_V_IF; break;
+	case HLL_SIG_KEY(R_V, 3, A_I,A_I,A_F,0,0,0):         sig = HLL_FAST_V_IIF; break;
+	case HLL_SIG_KEY(R_V, 3, A_I,A_F,A_F,0,0,0):         sig = HLL_FAST_V_IFF; break;
+	case HLL_SIG_KEY(R_V, 2, A_F,A_F,0,0,0,0):           sig = HLL_FAST_V_FF; break;
+	case HLL_SIG_KEY(R_V, 1, A_S,0,0,0,0,0):             sig = HLL_FAST_V_S; break;
+	case HLL_SIG_KEY(R_V, 2, A_I,A_S,0,0,0,0):           sig = HLL_FAST_V_IS; break;
+	case HLL_SIG_KEY(R_V, 3, A_I,A_S,A_I,0,0,0):         sig = HLL_FAST_V_ISI; break;
+
+	case HLL_SIG_KEY(R_I, 0, 0,0,0,0,0,0):               sig = HLL_FAST_I_0; break;
+	case HLL_SIG_KEY(R_I, 1, A_I,0,0,0,0,0):             sig = HLL_FAST_I_I; break;
+	case HLL_SIG_KEY(R_I, 2, A_I,A_I,0,0,0,0):           sig = HLL_FAST_I_II; break;
+	case HLL_SIG_KEY(R_I, 3, A_I,A_I,A_I,0,0,0):         sig = HLL_FAST_I_III; break;
+	case HLL_SIG_KEY(R_I, 4, A_I,A_I,A_I,A_I,0,0):       sig = HLL_FAST_I_IIII; break;
+	case HLL_SIG_KEY(R_I, 5, A_I,A_I,A_I,A_I,A_I,0):     sig = HLL_FAST_I_IIIII; break;
+	case HLL_SIG_KEY(R_I, 1, A_F,0,0,0,0,0):             sig = HLL_FAST_I_F; break;
+	case HLL_SIG_KEY(R_I, 2, A_I,A_F,0,0,0,0):           sig = HLL_FAST_I_IF; break;
+	case HLL_SIG_KEY(R_I, 1, A_S,0,0,0,0,0):             sig = HLL_FAST_I_S; break;
+	case HLL_SIG_KEY(R_I, 2, A_S,A_I,0,0,0,0):           sig = HLL_FAST_I_SI; break;
+	case HLL_SIG_KEY(R_I, 2, A_I,A_S,0,0,0,0):           sig = HLL_FAST_I_IS; break;
+	case HLL_SIG_KEY(R_I, 3, A_I,A_S,A_I,0,0,0):         sig = HLL_FAST_I_ISI; break;
+
+	case HLL_SIG_KEY(R_B, 0, 0,0,0,0,0,0):               sig = HLL_FAST_B_0; break;
+	case HLL_SIG_KEY(R_B, 1, A_I,0,0,0,0,0):             sig = HLL_FAST_B_I; break;
+	case HLL_SIG_KEY(R_B, 2, A_I,A_I,0,0,0,0):           sig = HLL_FAST_B_II; break;
+	case HLL_SIG_KEY(R_B, 3, A_I,A_I,A_I,0,0,0):         sig = HLL_FAST_B_III; break;
+	case HLL_SIG_KEY(R_B, 4, A_I,A_I,A_I,A_I,0,0):       sig = HLL_FAST_B_IIII; break;
+	case HLL_SIG_KEY(R_B, 5, A_I,A_I,A_I,A_I,A_I,0):     sig = HLL_FAST_B_IIIII; break;
+	case HLL_SIG_KEY(R_B, 6, A_I,A_I,A_I,A_I,A_I,A_I):   sig = HLL_FAST_B_IIIIII; break;
+	case HLL_SIG_KEY(R_B, 1, A_F,0,0,0,0,0):             sig = HLL_FAST_B_F; break;
+	case HLL_SIG_KEY(R_B, 2, A_I,A_F,0,0,0,0):           sig = HLL_FAST_B_IF; break;
+	case HLL_SIG_KEY(R_B, 3, A_I,A_I,A_F,0,0,0):         sig = HLL_FAST_B_IIF; break;
+	case HLL_SIG_KEY(R_B, 3, A_I,A_F,A_F,0,0,0):         sig = HLL_FAST_B_IFF; break;
+	case HLL_SIG_KEY(R_B, 4, A_I,A_F,A_F,A_I,0,0):       sig = HLL_FAST_B_IFFI; break;
+	case HLL_SIG_KEY(R_B, 1, A_S,0,0,0,0,0):             sig = HLL_FAST_B_S; break;
+	case HLL_SIG_KEY(R_B, 2, A_S,A_S,0,0,0,0):           sig = HLL_FAST_B_SS; break;
+	case HLL_SIG_KEY(R_B, 2, A_S,A_I,0,0,0,0):           sig = HLL_FAST_B_SI; break;
+	case HLL_SIG_KEY(R_B, 2, A_I,A_S,0,0,0,0):           sig = HLL_FAST_B_IS; break;
+	case HLL_SIG_KEY(R_B, 3, A_I,A_S,A_I,0,0,0):         sig = HLL_FAST_B_ISI; break;
+	case HLL_SIG_KEY(R_B, 3, A_I,A_I,A_S,0,0,0):         sig = HLL_FAST_B_IIS; break;
+	case HLL_SIG_KEY(R_B, 4, A_I,A_S,A_I,A_I,0,0):       sig = HLL_FAST_B_ISII; break;
+
+	case HLL_SIG_KEY(R_F, 0, 0,0,0,0,0,0):               sig = HLL_FAST_F_0; break;
+	case HLL_SIG_KEY(R_F, 1, A_I,0,0,0,0,0):             sig = HLL_FAST_F_I; break;
+	case HLL_SIG_KEY(R_F, 2, A_I,A_I,0,0,0,0):           sig = HLL_FAST_F_II; break;
+	case HLL_SIG_KEY(R_F, 3, A_I,A_I,A_I,0,0,0):         sig = HLL_FAST_F_III; break;
+	case HLL_SIG_KEY(R_F, 1, A_F,0,0,0,0,0):             sig = HLL_FAST_F_F; break;
+	case HLL_SIG_KEY(R_F, 2, A_F,A_F,0,0,0,0):           sig = HLL_FAST_F_FF; break;
+	case HLL_SIG_KEY(R_F, 3, A_F,A_F,A_F,0,0,0):         sig = HLL_FAST_F_FFF; break;
+
+	case HLL_SIG_KEY(R_S, 0, 0,0,0,0,0,0):               sig = HLL_FAST_S_0; break;
+	case HLL_SIG_KEY(R_S, 1, A_I,0,0,0,0,0):             sig = HLL_FAST_S_I; break;
+	case HLL_SIG_KEY(R_S, 2, A_I,A_I,0,0,0,0):           sig = HLL_FAST_S_II; break;
+	case HLL_SIG_KEY(R_S, 1, A_S,0,0,0,0,0):             sig = HLL_FAST_S_S; break;
+
+	default:
+		return HLL_FAST_NONE;
+	}
+	*out_bool_mask = bmask;
+	return sig;
+}
+
+#ifndef TRACE_HLL
+static inline struct string *hll_fast_get_string(int32_t slot, int32_t *out_unref_slot)
+{
+	if (string_index_valid(slot) && heap[slot].s) {
+		*out_unref_slot = slot;
+		return heap[slot].s;
+	}
+	*out_unref_slot = -1;
+	return &EMPTY_STRING;
+}
+
+static inline void hll_fast_unref_string(int32_t slot)
+{
+	if (slot >= 0)
+		exit_unref(slot);
+}
+
+static inline void hll_fast_push_string(struct string *s)
+{
+	int32_t slot = heap_alloc_slot(VM_STRING);
+	heap[slot].s = s ? s : string_ref(&EMPTY_STRING);
+	stack_push(slot);
+}
+
+static inline int32_t hll_norm_b(int32_t v, uint8_t mask, uint8_t bit)
+{
+	return (mask & bit) ? (v != 0) : v;
+}
+
+static void hll_call_fast(const struct hll_function *fun)
+{
+	void *fn = fun->fun;
+	uint8_t bm = fun->fast_bool_mask;
+
+	switch ((enum hll_fast_sig)fun->fast_sig) {
+	/* --- void returns --- */
+	case HLL_FAST_V_0:
+		((void (*)(void))fn)();
+		return;
+	case HLL_FAST_V_I: {
+		stack_ptr -= 1;
+		int32_t a0 = stack[stack_ptr].i;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		((void (*)(int32_t))fn)(a0);
+		return;
+	}
+	case HLL_FAST_V_II: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		((void (*)(int32_t, int32_t))fn)(a0, a1);
+		return;
+	}
+	case HLL_FAST_V_III: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); a2 = hll_norm_b(a2, bm, 4u);
+		}
+		((void (*)(int32_t, int32_t, int32_t))fn)(a0, a1, a2);
+		return;
+	}
+	case HLL_FAST_V_IIII: {
+		stack_ptr -= 4;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+		}
+		((void (*)(int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3);
+		return;
+	}
+	case HLL_FAST_V_IIIII: {
+		stack_ptr -= 5;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		int32_t a4 = stack[stack_ptr + 4].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+			a4 = hll_norm_b(a4, bm, 16u);
+		}
+		((void (*)(int32_t, int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3, a4);
+		return;
+	}
+	case HLL_FAST_V_IIIIII: {
+		stack_ptr -= 6;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		int32_t a4 = stack[stack_ptr + 4].i;
+		int32_t a5 = stack[stack_ptr + 5].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+			a4 = hll_norm_b(a4, bm, 16u); a5 = hll_norm_b(a5, bm, 32u);
+		}
+		((void (*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3, a4, a5);
+		return;
+	}
+	case HLL_FAST_V_F: {
+		stack_ptr -= 1;
+		float a0 = stack[stack_ptr].f;
+		((void (*)(float))fn)(a0);
+		return;
+	}
+	case HLL_FAST_V_IF: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		float a1 = stack[stack_ptr + 1].f;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		((void (*)(int32_t, float))fn)(a0, a1);
+		return;
+	}
+	case HLL_FAST_V_IIF: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		float a2 = stack[stack_ptr + 2].f;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		((void (*)(int32_t, int32_t, float))fn)(a0, a1, a2);
+		return;
+	}
+	case HLL_FAST_V_IFF: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		float a1 = stack[stack_ptr + 1].f;
+		float a2 = stack[stack_ptr + 2].f;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		((void (*)(int32_t, float, float))fn)(a0, a1, a2);
+		return;
+	}
+	case HLL_FAST_V_FF: {
+		stack_ptr -= 2;
+		float a0 = stack[stack_ptr].f;
+		float a1 = stack[stack_ptr + 1].f;
+		((void (*)(float, float))fn)(a0, a1);
+		return;
+	}
+	case HLL_FAST_V_S: {
+		stack_ptr -= 1;
+		int32_t s0_slot;
+		struct string *s0 = hll_fast_get_string(stack[stack_ptr].i, &s0_slot);
+		((void (*)(struct string *))fn)(s0);
+		hll_fast_unref_string(s0_slot);
+		return;
+	}
+	case HLL_FAST_V_IS: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t s1_slot;
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		((void (*)(int32_t, struct string *))fn)(a0, s1);
+		hll_fast_unref_string(s1_slot);
+		return;
+	}
+	case HLL_FAST_V_ISI: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t s1_slot;
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		int32_t a2 = stack[stack_ptr + 2].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a2 = hll_norm_b(a2, bm, 4u); }
+		((void (*)(int32_t, struct string *, int32_t))fn)(a0, s1, a2);
+		hll_fast_unref_string(s1_slot);
+		return;
+	}
+
+	/* --- int32_t returns --- */
+	case HLL_FAST_I_0:
+		stack_push(((int32_t (*)(void))fn)());
+		return;
+	case HLL_FAST_I_I: {
+		stack_ptr -= 1;
+		int32_t a0 = stack[stack_ptr].i;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		stack_push(((int32_t (*)(int32_t))fn)(a0));
+		return;
+	}
+	case HLL_FAST_I_II: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		stack_push(((int32_t (*)(int32_t, int32_t))fn)(a0, a1));
+		return;
+	}
+	case HLL_FAST_I_III: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); a2 = hll_norm_b(a2, bm, 4u);
+		}
+		stack_push(((int32_t (*)(int32_t, int32_t, int32_t))fn)(a0, a1, a2));
+		return;
+	}
+	case HLL_FAST_I_IIII: {
+		stack_ptr -= 4;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+		}
+		stack_push(((int32_t (*)(int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3));
+		return;
+	}
+	case HLL_FAST_I_IIIII: {
+		stack_ptr -= 5;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		int32_t a4 = stack[stack_ptr + 4].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+			a4 = hll_norm_b(a4, bm, 16u);
+		}
+		stack_push(((int32_t (*)(int32_t, int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3, a4));
+		return;
+	}
+	case HLL_FAST_I_F: {
+		stack_ptr -= 1;
+		float a0 = stack[stack_ptr].f;
+		stack_push(((int32_t (*)(float))fn)(a0));
+		return;
+	}
+	case HLL_FAST_I_IF: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		float a1 = stack[stack_ptr + 1].f;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		stack_push(((int32_t (*)(int32_t, float))fn)(a0, a1));
+		return;
+	}
+	case HLL_FAST_I_S: {
+		stack_ptr -= 1;
+		int32_t s0_slot;
+		struct string *s0 = hll_fast_get_string(stack[stack_ptr].i, &s0_slot);
+		int32_t ret = ((int32_t (*)(struct string *))fn)(s0);
+		hll_fast_unref_string(s0_slot);
+		stack_push(ret);
+		return;
+	}
+	case HLL_FAST_I_SI: {
+		stack_ptr -= 2;
+		int32_t s0_slot;
+		struct string *s0 = hll_fast_get_string(stack[stack_ptr].i, &s0_slot);
+		int32_t a1 = stack[stack_ptr + 1].i;
+		if (unlikely(bm)) a1 = hll_norm_b(a1, bm, 2u);
+		int32_t ret = ((int32_t (*)(struct string *, int32_t))fn)(s0, a1);
+		hll_fast_unref_string(s0_slot);
+		stack_push(ret);
+		return;
+	}
+	case HLL_FAST_I_IS: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t s1_slot;
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		int32_t ret = ((int32_t (*)(int32_t, struct string *))fn)(a0, s1);
+		hll_fast_unref_string(s1_slot);
+		stack_push(ret);
+		return;
+	}
+	case HLL_FAST_I_ISI: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t s1_slot;
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		int32_t a2 = stack[stack_ptr + 2].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a2 = hll_norm_b(a2, bm, 4u); }
+		int32_t ret = ((int32_t (*)(int32_t, struct string *, int32_t))fn)(a0, s1, a2);
+		hll_fast_unref_string(s1_slot);
+		stack_push(ret);
+		return;
+	}
+
+	/* --- bool returns (uint8_t low-byte read + != 0 normalization) --- */
+	case HLL_FAST_B_0: {
+		uint8_t r = ((uint8_t (*)(void))fn)();
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_I: {
+		stack_ptr -= 1;
+		int32_t a0 = stack[stack_ptr].i;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		uint8_t r = ((uint8_t (*)(int32_t))fn)(a0);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_II: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		uint8_t r = ((uint8_t (*)(int32_t, int32_t))fn)(a0, a1);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_III: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); a2 = hll_norm_b(a2, bm, 4u);
+		}
+		uint8_t r = ((uint8_t (*)(int32_t, int32_t, int32_t))fn)(a0, a1, a2);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IIII: {
+		stack_ptr -= 4;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+		}
+		uint8_t r = ((uint8_t (*)(int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IIIII: {
+		stack_ptr -= 5;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		int32_t a4 = stack[stack_ptr + 4].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+			a4 = hll_norm_b(a4, bm, 16u);
+		}
+		uint8_t r = ((uint8_t (*)(int32_t, int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3, a4);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IIIIII: {
+		stack_ptr -= 6;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		int32_t a4 = stack[stack_ptr + 4].i;
+		int32_t a5 = stack[stack_ptr + 5].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u);
+			a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+			a4 = hll_norm_b(a4, bm, 16u); a5 = hll_norm_b(a5, bm, 32u);
+		}
+		uint8_t r = ((uint8_t (*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))fn)(a0, a1, a2, a3, a4, a5);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_F: {
+		stack_ptr -= 1;
+		float a0 = stack[stack_ptr].f;
+		uint8_t r = ((uint8_t (*)(float))fn)(a0);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IF: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		float a1 = stack[stack_ptr + 1].f;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		uint8_t r = ((uint8_t (*)(int32_t, float))fn)(a0, a1);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IIF: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		float a2 = stack[stack_ptr + 2].f;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		uint8_t r = ((uint8_t (*)(int32_t, int32_t, float))fn)(a0, a1, a2);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IFF: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		float a1 = stack[stack_ptr + 1].f;
+		float a2 = stack[stack_ptr + 2].f;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		uint8_t r = ((uint8_t (*)(int32_t, float, float))fn)(a0, a1, a2);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IFFI: {
+		stack_ptr -= 4;
+		int32_t a0 = stack[stack_ptr].i;
+		float a1 = stack[stack_ptr + 1].f;
+		float a2 = stack[stack_ptr + 2].f;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a3 = hll_norm_b(a3, bm, 8u); }
+		uint8_t r = ((uint8_t (*)(int32_t, float, float, int32_t))fn)(a0, a1, a2, a3);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_S: {
+		stack_ptr -= 1;
+		int32_t s0_slot;
+		struct string *s0 = hll_fast_get_string(stack[stack_ptr].i, &s0_slot);
+		uint8_t r = ((uint8_t (*)(struct string *))fn)(s0);
+		hll_fast_unref_string(s0_slot);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_SS: {
+		stack_ptr -= 2;
+		int32_t s0_slot, s1_slot;
+		struct string *s0 = hll_fast_get_string(stack[stack_ptr].i, &s0_slot);
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		uint8_t r = ((uint8_t (*)(struct string *, struct string *))fn)(s0, s1);
+		hll_fast_unref_string(s0_slot);
+		hll_fast_unref_string(s1_slot);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_SI: {
+		stack_ptr -= 2;
+		int32_t s0_slot;
+		struct string *s0 = hll_fast_get_string(stack[stack_ptr].i, &s0_slot);
+		int32_t a1 = stack[stack_ptr + 1].i;
+		if (unlikely(bm)) a1 = hll_norm_b(a1, bm, 2u);
+		uint8_t r = ((uint8_t (*)(struct string *, int32_t))fn)(s0, a1);
+		hll_fast_unref_string(s0_slot);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IS: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t s1_slot;
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		uint8_t r = ((uint8_t (*)(int32_t, struct string *))fn)(a0, s1);
+		hll_fast_unref_string(s1_slot);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_ISI: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t s1_slot;
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		int32_t a2 = stack[stack_ptr + 2].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a2 = hll_norm_b(a2, bm, 4u); }
+		uint8_t r = ((uint8_t (*)(int32_t, struct string *, int32_t))fn)(a0, s1, a2);
+		hll_fast_unref_string(s1_slot);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_IIS: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t s2_slot;
+		struct string *s2 = hll_fast_get_string(stack[stack_ptr + 2].i, &s2_slot);
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		uint8_t r = ((uint8_t (*)(int32_t, int32_t, struct string *))fn)(a0, a1, s2);
+		hll_fast_unref_string(s2_slot);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+	case HLL_FAST_B_ISII: {
+		stack_ptr -= 4;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t s1_slot;
+		struct string *s1 = hll_fast_get_string(stack[stack_ptr + 1].i, &s1_slot);
+		int32_t a2 = stack[stack_ptr + 2].i;
+		int32_t a3 = stack[stack_ptr + 3].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a2 = hll_norm_b(a2, bm, 4u); a3 = hll_norm_b(a3, bm, 8u);
+		}
+		uint8_t r = ((uint8_t (*)(int32_t, struct string *, int32_t, int32_t))fn)(a0, s1, a2, a3);
+		hll_fast_unref_string(s1_slot);
+		stack_push((int32_t)(r != 0));
+		return;
+	}
+
+	/* --- float returns --- */
+	case HLL_FAST_F_0:
+		stack_push(((float (*)(void))fn)());
+		return;
+	case HLL_FAST_F_I: {
+		stack_ptr -= 1;
+		int32_t a0 = stack[stack_ptr].i;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		stack_push(((float (*)(int32_t))fn)(a0));
+		return;
+	}
+	case HLL_FAST_F_II: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		stack_push(((float (*)(int32_t, int32_t))fn)(a0, a1));
+		return;
+	}
+	case HLL_FAST_F_III: {
+		stack_ptr -= 3;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		int32_t a2 = stack[stack_ptr + 2].i;
+		if (unlikely(bm)) {
+			a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); a2 = hll_norm_b(a2, bm, 4u);
+		}
+		stack_push(((float (*)(int32_t, int32_t, int32_t))fn)(a0, a1, a2));
+		return;
+	}
+	case HLL_FAST_F_F: {
+		stack_ptr -= 1;
+		float a0 = stack[stack_ptr].f;
+		stack_push(((float (*)(float))fn)(a0));
+		return;
+	}
+	case HLL_FAST_F_FF: {
+		stack_ptr -= 2;
+		float a0 = stack[stack_ptr].f;
+		float a1 = stack[stack_ptr + 1].f;
+		stack_push(((float (*)(float, float))fn)(a0, a1));
+		return;
+	}
+	case HLL_FAST_F_FFF: {
+		stack_ptr -= 3;
+		float a0 = stack[stack_ptr].f;
+		float a1 = stack[stack_ptr + 1].f;
+		float a2 = stack[stack_ptr + 2].f;
+		stack_push(((float (*)(float, float, float))fn)(a0, a1, a2));
+		return;
+	}
+
+	/* --- struct string * returns --- */
+	case HLL_FAST_S_0:
+		hll_fast_push_string(((struct string *(*)(void))fn)());
+		return;
+	case HLL_FAST_S_I: {
+		stack_ptr -= 1;
+		int32_t a0 = stack[stack_ptr].i;
+		if (unlikely(bm)) a0 = hll_norm_b(a0, bm, 1u);
+		hll_fast_push_string(((struct string *(*)(int32_t))fn)(a0));
+		return;
+	}
+	case HLL_FAST_S_II: {
+		stack_ptr -= 2;
+		int32_t a0 = stack[stack_ptr].i;
+		int32_t a1 = stack[stack_ptr + 1].i;
+		if (unlikely(bm)) { a0 = hll_norm_b(a0, bm, 1u); a1 = hll_norm_b(a1, bm, 2u); }
+		hll_fast_push_string(((struct string *(*)(int32_t, int32_t))fn)(a0, a1));
+		return;
+	}
+	case HLL_FAST_S_S: {
+		stack_ptr -= 1;
+		int32_t s0_slot;
+		struct string *s0 = hll_fast_get_string(stack[stack_ptr].i, &s0_slot);
+		struct string *ret = ((struct string *(*)(struct string *))fn)(s0);
+		hll_fast_unref_string(s0_slot);
+		hll_fast_push_string(ret);
+		return;
+	}
+
+	case HLL_FAST_NONE:
+	default:
+		return;
+	}
+}
+#endif /* !TRACE_HLL */
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct hll_function *fun)
+{
+	bool unimplemented = !fun || !fun->fun;
+
+	void *args[HLL_MAX_ARGS];
+	void *ptrs[HLL_MAX_ARGS];
+	// A native function may call back into AIN. Its popped arguments must
+	// survive reuse (or reallocation) of the VM stack until finalization.
+	union vm_value argument_values[HLL_MAX_ARGS];
+	int64_t long_vals[HLL_MAX_ARGS];
+	uint64_t dummy_vals[HLL_MAX_ARGS];
+	// Copy reference arguments to the stack to protect against heap
+	// reallocation during HLL calls.
+	void *heap_ptrs[HLL_MAX_ARGS];
+	int heap_slots[HLL_MAX_ARGS];
+
+	for (int i = 0; i < f->nr_arguments; i++) {
+		heap_slots[i] = -1;
+		heap_ptrs[i] = NULL;
+		dummy_vals[i] = 0;
+	}
+
+	for (int i = f->nr_arguments - 1; i >= 0; i--) {
+		switch (f->arguments[i].type.data) {
+		case AIN_REF_INT:
+		case AIN_REF_LONG_INT:
+		case AIN_REF_BOOL:
+		case AIN_REF_FLOAT:
+		case AIN_REF_ENUM:
+		case AIN_REF_FUNC_TYPE: {
+			// need to create pointer for immediate ref types
+			stack_ptr -= 2;
+			int pageno = stack[stack_ptr].i;
+			int varno  = stack[stack_ptr+1].i;
+			if (page_index_valid(pageno) && heap[pageno].page &&
+			    varno >= 0 && varno < heap[pageno].page->nr_vars) {
+				ptrs[i] = &heap[pageno].page->values[varno];
+			} else {
+				ptrs[i] = &dummy_vals[i];
+			}
+			args[i] = &ptrs[i];
+			break;
+		}
+		case AIN_STRING: {
+			stack_ptr--;
+			int s_slot = stack[stack_ptr].i;
+			if (string_index_valid(s_slot) && heap[s_slot].s) {
+				args[i] = &heap[s_slot].s;
+			} else {
+				stack[stack_ptr].i = -1;
+				heap_ptrs[i] = &EMPTY_STRING;
+				args[i] = &heap_ptrs[i];
+			}
+			break;
+		}
+		case AIN_REF_STRING: {
+			stack_ptr--;
+			int s_slot = stack[stack_ptr].i;
+			heap_slots[i] = s_slot;
+			heap_ptrs[i] = string_index_valid(s_slot) ? heap[s_slot].s : NULL;
+			ptrs[i] = &heap_ptrs[i];
+			args[i] = &ptrs[i];
+			break;
+		}
+		case AIN_STRUCT:
+		case AIN_DELEGATE:
+		case AIN_ARRAY_TYPE:
+		case AIN_ARRAY: {
+			stack_ptr--;
+			int p_slot = stack[stack_ptr].i;
+			if (page_index_valid(p_slot)) {
+				args[i] = &heap[p_slot].page;
+			} else {
+				stack[stack_ptr].i = -1;
+				heap_ptrs[i] = NULL;
+				args[i] = &heap_ptrs[i];
+			}
+			break;
+		}
+		case AIN_REF_STRUCT:
+		case AIN_REF_DELEGATE:
+		case AIN_REF_ARRAY_TYPE:
+		case AIN_REF_ARRAY: {
+			stack_ptr--;
+			int p_slot = stack[stack_ptr].i;
+			heap_slots[i] = p_slot;
+			heap_ptrs[i] = page_index_valid(p_slot) ? heap[p_slot].page : NULL;
+			ptrs[i] = &heap_ptrs[i];
+			args[i] = &ptrs[i];
+			break;
+		}
+		case AIN_WRAP: {
+			enum ain_data_type inner = f->arguments[i].type.array_type
+				? f->arguments[i].type.array_type->data : AIN_INT;
+			switch (inner) {
+			case AIN_STRING: {
+				stack_ptr--;
+				int s_slot = stack[stack_ptr].i;
+				heap_slots[i] = s_slot;
+				heap_ptrs[i] = string_index_valid(s_slot) ? heap[s_slot].s : NULL;
+				ptrs[i] = &heap_ptrs[i];
+				args[i] = &ptrs[i];
+				break;
+			}
+			case AIN_STRUCT:
+			case AIN_ARRAY:
+			case AIN_DELEGATE:
+			case AIN_ARRAY_TYPE: {
+				stack_ptr--;
+				int p_slot = stack[stack_ptr].i;
+				heap_slots[i] = p_slot;
+				heap_ptrs[i] = page_index_valid(p_slot) ? heap[p_slot].page : NULL;
+				ptrs[i] = &heap_ptrs[i];
+				args[i] = &ptrs[i];
+				break;
+			}
+			default: {
+				stack_ptr -= 2;
+				int pageno = stack[stack_ptr].i;
+				int varno  = stack[stack_ptr+1].i;
+				if (page_index_valid(pageno) && heap[pageno].page &&
+				    varno >= 0 && varno < heap[pageno].page->nr_vars) {
+					ptrs[i] = &heap[pageno].page->values[varno];
+				} else {
+					ptrs[i] = &dummy_vals[i];
+				}
+				args[i] = &ptrs[i];
+				break;
+			}
+			}
+			break;
+		}
+		case AIN_LONG_INT:
+			stack_ptr--;
+			long_vals[i] = (int64_t)stack[stack_ptr].i;
+			args[i] = &long_vals[i];
+			break;
+		default:
+			stack_ptr--;
+			args[i] = &argument_values[i];
+			break;
+		}
+		argument_values[i] = stack[stack_ptr];
+	}
+
+	union {
+		union vm_value v;
+		int64_t i64;
+		ffi_arg arg;
+	} r_buf = { .i64 = 0 };
+	union vm_value r = { .i = 0 };
+	if (unimplemented) {
+		bool should_warn = false;
+		if (fun) {
+			if (!fun->warned_unimplemented) {
+				fun->warned_unimplemented = true;
+				should_warn = true;
+			}
+		} else {
+			static uint64_t warned_null_pairs[128];
+			static size_t nr_warned_null_pairs = 0;
+			uint64_t key = ((uint64_t)(uint32_t)libno << 32) | (uint32_t)fno;
+			bool seen = false;
+			for (size_t i = 0; i < nr_warned_null_pairs; i++) {
+				if (warned_null_pairs[i] == key) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen && nr_warned_null_pairs < sizeof(warned_null_pairs) / sizeof(warned_null_pairs[0])) {
+				warned_null_pairs[nr_warned_null_pairs++] = key;
+				should_warn = true;
+			}
+		}
+		if (should_warn) {
+			WARNING("Unimplemented HLL function: %s.%s", ain->libraries[libno].name, f->name);
+		}
+		switch (f->return_type.data) {
+		case AIN_STRING:
+			r.ref = string_ref(&EMPTY_STRING);
+			break;
+		case AIN_ARRAY:
+			r.ref = (ain->version >= 11 && f->return_type.array_type)
+				? v12_array_new(f->return_type.array_type, 0, false) : NULL;
+			break;
+		case AIN_ARRAY_TYPE:
+			r.ref = NULL;
+			break;
+		case AIN_STRUCT:
+			r.i = alloc_struct(f->return_type.struc);
+			break;
+		case AIN_WRAP:
+		case AIN_REF_TYPE:
+			r.i = -1;
+			break;
+		case AIN_FLOAT:
+			r.f = 0.0f;
+			break;
+		default:
+			r.i = 0;
+			break;
+		}
+	} else {
+#ifdef TRACE_HLL
+		trace_hll_call(&ain->libraries[libno], f, fun, &r_buf.v, args);
+#else
+		ffi_call(&fun->cif, (void*)fun->fun, &r_buf, args);
+#endif
+		r = r_buf.v;
+	}
+
+	for (int i = 0; i < f->nr_arguments; i++) {
+		// XXX: We don't increase the ref count when passing ref arguments to HLL
+		//      functions, so we need to avoid decreasing it via variable_fini
+		switch (f->arguments[i].type.data) {
+		case AIN_REF_INT:
+		case AIN_REF_LONG_INT:
+		case AIN_REF_BOOL:
+		case AIN_REF_FLOAT:
+		case AIN_REF_ENUM:
+			break;
+		case AIN_REF_STRING:
+			if (string_index_valid(heap_slots[i])) {
+				heap[heap_slots[i]].s = heap_ptrs[i] ? heap_ptrs[i] : string_ref(&EMPTY_STRING);
+			} else if (heap_ptrs[i]) {
+				free_string(heap_ptrs[i]);
+			}
+			break;
+		case AIN_REF_STRUCT:
+		case AIN_REF_DELEGATE:
+		case AIN_REF_ARRAY_TYPE:
+		case AIN_REF_ARRAY:
+			if (page_index_valid(heap_slots[i])) {
+				heap_set_page(heap_slots[i], heap_ptrs[i]);
+			} else if (heap_ptrs[i]) {
+				delete_page_vars(heap_ptrs[i]);
+				free_page(heap_ptrs[i]);
+			}
+			break;
+		case AIN_WRAP: {
+			enum ain_data_type inner = f->arguments[i].type.array_type
+				? f->arguments[i].type.array_type->data : AIN_INT;
+			switch (inner) {
+			case AIN_STRING:
+				if (string_index_valid(heap_slots[i])) {
+					heap[heap_slots[i]].s = heap_ptrs[i] ? heap_ptrs[i] : string_ref(&EMPTY_STRING);
+				} else if (heap_ptrs[i]) {
+					free_string(heap_ptrs[i]);
+				}
+				break;
+			case AIN_STRUCT:
+			case AIN_ARRAY:
+			case AIN_DELEGATE:
+			case AIN_ARRAY_TYPE:
+				if (page_index_valid(heap_slots[i])) {
+					heap_set_page(heap_slots[i], heap_ptrs[i]);
+				} else if (heap_ptrs[i]) {
+					delete_page_vars(heap_ptrs[i]);
+					free_page(heap_ptrs[i]);
+				}
+				break;
+			default:
+				break;
+			}
+			break;
+		}
+		case AIN_REF_FUNC_TYPE:
+			break;
+		case AIN_ARRAY_TYPE:
+			// Sys41VM doesn't make a copy when passing an array by value.
+			if (ain->version <= 1)
+				break;
+			// fallthrough
+		default:
+			variable_fini(argument_values[i], f->arguments[i].type.data, false);
+			break;
+		}
+	}
+
+	int slot;
+	switch (f->return_type.data) {
+	case AIN_VOID:
+		break;
+	case AIN_STRING:
+		slot = heap_alloc_slot(VM_STRING);
+		heap[slot].s = r.ref ? r.ref : string_ref(&EMPTY_STRING);
+		stack_push(slot);
+		break;
+	case AIN_ARRAY:
+	case AIN_ARRAY_TYPE:
+		stack_push(heap_alloc_page(r.ref));
+		break;
+	case AIN_LONG_INT:
+		stack_push((int32_t)r_buf.i64);
+		break;
+	case AIN_BOOL: {
+		uint8_t b = 0;
+		memcpy(&b, &r, sizeof(b));
+		stack_push(b != 0);
+		break;
+	}
+	default:
+		stack_push(r);
+		break;
+	}
+}
+
+#define FFI_HAS_FAST_DISPATCH 1
+
 void hll_call(int libno, int fno)
 {
 	if (unlikely(!ain || libno < 0 || libno >= ain->nr_libraries ||
@@ -360,6 +1481,22 @@ void hll_call(int libno, int fno)
 			ain->libraries[libno].name, f->name, f->nr_arguments);
 	}
 	struct hll_function *fun = (libraries && libraries[libno]) ? &libraries[libno][fno] : NULL;
+
+#ifdef FFI_HAS_FAST_DISPATCH
+#ifndef TRACE_HLL
+	if (likely(fun && fun->fun && fun->fast_sig != HLL_FAST_NONE)) {
+		hll_call_fast(fun);
+		current_hll_libno = prev_hll_libno;
+		current_hll_fno = prev_hll_fno;
+		return;
+	}
+#endif
+	hll_call_ffi(libno, fno, f, fun);
+	current_hll_libno = prev_hll_libno;
+	current_hll_fno = prev_hll_fno;
+	return;
+#else
+	/* Standalone extraction fallback (e.g. unit tests extracting hll_call() in isolation). */
 	bool unimplemented = !fun || !fun->fun;
 
 	void *args[HLL_MAX_ARGS];
@@ -666,6 +1803,7 @@ void hll_call(int libno, int fno)
 	}
 	current_hll_libno = prev_hll_libno;
 	current_hll_fno = prev_hll_fno;
+#endif /* FFI_HAS_FAST_DISPATCH */
 }
 
 extern struct static_library lib_ACXLoader;
@@ -998,6 +2136,8 @@ static void link_static_library_function(struct hll_function *dst, struct ain_hl
 
 	if (ffi_prep_cif(&dst->cif, FFI_DEFAULT_ABI, dst->nr_args, dst->return_type, dst->args) != FFI_OK)
 		ERROR("Failed to link HLL function");
+
+	dst->fast_sig = classify_hll_fast_sig(src, &dst->fast_bool_mask);
 }
 
 /*

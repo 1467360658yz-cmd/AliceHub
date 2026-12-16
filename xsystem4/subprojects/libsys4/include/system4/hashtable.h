@@ -17,6 +17,7 @@
 #ifndef SYSTEM4_HASHTABLE_H
 #define SYSTEM4_HASHTABLE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 struct ht_slot {
