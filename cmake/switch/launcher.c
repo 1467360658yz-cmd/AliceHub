@@ -631,6 +631,16 @@ static int launch_game(const char *game, char *target, char *save)
         unsetenv("ALICEHUB_UPSCALER_GAMMA");
         unsetenv("ALICEHUB_UPSCALER_MIN_SCALE");
     }
+    HubAudioMixerConfig audio_mixer = hub_game_audio_mixer_get(game);
+    if (!hub_audio_mixer_is_default(&audio_mixer)) {
+        char mix_val[64];
+        snprintf(mix_val, sizeof(mix_val), "%d,%d,%d,%d,%u",
+                 audio_mixer.master_pct, audio_mixer.bgm_pct,
+                 audio_mixer.se_pct, audio_mixer.voice_pct, audio_mixer.mute_mask);
+        setenv("ALICEHUB_AUDIO_MIXER", mix_val, 1);
+    } else {
+        unsetenv("ALICEHUB_AUDIO_MIXER");
+    }
 #if defined(ALICEHUB_SWITCH_XSYSTEM4)
     setenv("XSYSTEM4_HOME", ROOT, 1);
     setenv("XSYS4_MOD_CONFIG_FILE", ROOT "/modifier_config.json", 1);

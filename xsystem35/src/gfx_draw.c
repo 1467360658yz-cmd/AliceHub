@@ -20,6 +20,10 @@
 */
 /* $Id: gfx_draw.c,v 1.13 2003/01/25 01:34:50 chikama Exp $ */
 
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE) && !defined(_DEFAULT_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "config.h"
 
 #include <assert.h>
@@ -43,10 +47,59 @@
 #include "nact.h"
 #include "modal.h"
 #include "debugger.h"
+#include "xsystem35_main.h"
 #ifdef ALICEHUB_SDL_UPSCALER
 #include "../../cmake/sdl_upscaler.h"
 static SdlUpscaler upscaler;
 static bool upscaler_reload_requested;
+static unsigned char upscaler_cfg_lock;
+static bool upscaler_cfg_pending;
+static struct xsystem35_upscaler_config upscaler_cfg_staged;
+
+static void upscaler_set_env_str(const char *name, const char *value) {
+#ifdef _WIN32
+	_putenv_s(name, value ? value : "");
+#else
+	if (value && *value)
+		setenv(name, value, 1);
+	else
+		unsetenv(name);
+#endif
+}
+
+static void upscaler_set_env_int(const char *name, bool present, int value) {
+	if (!present) {
+		upscaler_set_env_str(name, NULL);
+		return;
+	}
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d", value);
+	upscaler_set_env_str(name, buf);
+}
+
+static void apply_upscaler_env_main_thread(const struct xsystem35_upscaler_config *cfg) {
+	const char *mode = (cfg && cfg->mode[0]) ? cfg->mode : "default";
+	upscaler_set_env_str("ALICEHUB_UPSCALER", mode);
+	if (!cfg || strcmp(mode, "default") == 0) {
+		upscaler_set_env_str("ALICEHUB_UPSCALER_STRENGTH", NULL);
+		upscaler_set_env_str("ALICEHUB_UPSCALER_DEBLUR", NULL);
+		upscaler_set_env_str("ALICEHUB_UPSCALER_EDGE_THRESHOLD", NULL);
+		upscaler_set_env_str("ALICEHUB_UPSCALER_SOFTNESS", NULL);
+		upscaler_set_env_str("ALICEHUB_UPSCALER_ANTI_RING", NULL);
+		upscaler_set_env_str("ALICEHUB_UPSCALER_VIBRANCE", NULL);
+		upscaler_set_env_str("ALICEHUB_UPSCALER_GAMMA", NULL);
+		upscaler_set_env_str("ALICEHUB_UPSCALER_MIN_SCALE", NULL);
+		return;
+	}
+	upscaler_set_env_int("ALICEHUB_UPSCALER_STRENGTH", cfg->has_strength, cfg->strength);
+	upscaler_set_env_int("ALICEHUB_UPSCALER_DEBLUR", cfg->has_deblur, cfg->deblur);
+	upscaler_set_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", cfg->has_edge_threshold, cfg->edge_threshold);
+	upscaler_set_env_int("ALICEHUB_UPSCALER_SOFTNESS", cfg->has_softness, cfg->softness);
+	upscaler_set_env_int("ALICEHUB_UPSCALER_ANTI_RING", cfg->has_anti_ring, cfg->anti_ring ? 1 : 0);
+	upscaler_set_env_int("ALICEHUB_UPSCALER_VIBRANCE", cfg->has_vibrance, cfg->vibrance);
+	upscaler_set_env_int("ALICEHUB_UPSCALER_GAMMA", cfg->has_gamma, cfg->gamma_pct);
+	upscaler_set_env_int("ALICEHUB_UPSCALER_MIN_SCALE", cfg->has_min_scale, cfg->min_scale_pct);
+}
 #endif
 #if defined(ALICEHUB_LINUX) || (defined(_WIN32) && defined(ALICEHUB_CONTROLS))
 #include "perf_telemetry.h"
@@ -145,6 +198,17 @@ void gfx_updateScreen(void) {
 	gfx_servicePendingScreenshot();
 #ifdef ALICEHUB_SDL_UPSCALER
 	if (__atomic_exchange_n(&upscaler_reload_requested, false, __ATOMIC_ACQ_REL)) {
+		bool has_cfg = false;
+		struct xsystem35_upscaler_config cfg;
+		while (__atomic_test_and_set(&upscaler_cfg_lock, __ATOMIC_ACQUIRE)) {}
+		if (upscaler_cfg_pending) {
+			cfg = upscaler_cfg_staged;
+			upscaler_cfg_pending = false;
+			has_cfg = true;
+		}
+		__atomic_clear(&upscaler_cfg_lock, __ATOMIC_RELEASE);
+		if (has_cfg)
+			apply_upscaler_env_main_thread(&cfg);
 		if (gfx_texture)
 			sdl_upscaler_reset(&upscaler, gfx_texture);
 		gfx_dirty = true;
@@ -205,8 +269,27 @@ void gfx_requestUpscalerReload(void) {
 	gfx_dirty = true;
 }
 
+void gfx_setUpscalerConfig(const struct xsystem35_upscaler_config *cfg) {
+#ifdef ALICEHUB_SDL_UPSCALER
+	if (cfg) {
+		while (__atomic_test_and_set(&upscaler_cfg_lock, __ATOMIC_ACQUIRE)) {}
+		upscaler_cfg_staged = *cfg;
+		upscaler_cfg_pending = true;
+		__atomic_clear(&upscaler_cfg_lock, __ATOMIC_RELEASE);
+	}
+	__atomic_store_n(&upscaler_reload_requested, true, __ATOMIC_RELEASE);
+#else
+	(void)cfg;
+#endif
+	gfx_dirty = true;
+}
+
 void gfx_resetDrawState(void) {
 #ifdef ALICEHUB_SDL_UPSCALER
+	__atomic_store_n(&upscaler_reload_requested, false, __ATOMIC_RELEASE);
+	while (__atomic_test_and_set(&upscaler_cfg_lock, __ATOMIC_ACQUIRE)) {}
+	upscaler_cfg_pending = false;
+	__atomic_clear(&upscaler_cfg_lock, __ATOMIC_RELEASE);
 	sdl_upscaler_reset(&upscaler, NULL);
 #endif
 	redraw_handler = NULL;

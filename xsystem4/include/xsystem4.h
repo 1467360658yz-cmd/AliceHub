@@ -131,6 +131,11 @@ char *screenshot_request_clean_json(const char *path);
 bool screenshot_has_pending_request(void);
 void screenshot_service_pending(void);
 void screenshot_cancel_pending(void);
+void gfx_request_upscaler_reload(void);
+void gfx_set_upscaler_override(const char *mode, int strength, int deblur,
+                               int edge_threshold, int softness, int anti_ring,
+                               int vibrance, int gamma_pct, int min_scale_pct);
+void gfx_service_upscaler_reload(void);
 
 #ifndef XSYS4_DATA_DIR
 #define XSYS4_DATA_DIR "/usr/local/share/xsystem4"

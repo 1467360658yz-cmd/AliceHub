@@ -1423,3 +1423,5 @@
 "纯净截图失败" = "Clean screenshot failed";
 "纯净截图失败（%@）" = "Clean screenshot failed (%@)";
 "无法创建截图目录" = "Could not create screenshots folder";
+"空" = "Empty";
+"System 4 游戏运行中修改超分配置将实时生效，无需重启。" = "Upscaling changes apply live to running System 4 games without restarting.";

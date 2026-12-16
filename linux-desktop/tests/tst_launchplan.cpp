@@ -340,6 +340,45 @@ private slots:
         QVERIFY(!Launch::plan(s3Stale).env.contains("XSYS35_FONT_SCALE"));
     }
 
+    void planAudioMixerEnvVars()
+    {
+        // Defaults omit ALICEHUB_AUDIO_MIXER and strip any stale inherited value.
+        LaunchRequest s4Def = req(2, "Four");
+        s4Def.baseEnv.insert("ALICEHUB_AUDIO_MIXER", "80,80,80,80,1");
+        QVERIFY(!Launch::plan(s4Def).env.contains("ALICEHUB_AUDIO_MIXER"));
+
+        LaunchRequest s35Def = req(1, "ThreeFive");
+        s35Def.baseEnv.insert("ALICEHUB_AUDIO_MIXER", "80,80,80,80,1");
+        QVERIFY(!Launch::plan(s35Def).env.contains("ALICEHUB_AUDIO_MIXER"));
+
+        // Non-default values emit clamped "master,bgm,se,voice,muteMask" for System 4 and System 3.5.
+        LaunchRequest s4Mix = req(2, "Four");
+        s4Mix.audioMixerMaster = 120;
+        s4Mix.audioMixerBgm = 60;
+        s4Mix.audioMixerSe = 100;
+        s4Mix.audioMixerVoice = 135;
+        s4Mix.audioMixerMuteMask = 2;
+        const LaunchPlan p4 = Launch::plan(s4Mix);
+        QVERIFY2(p4.ok(), qPrintable(p4.error));
+        QCOMPARE(p4.env.value("ALICEHUB_AUDIO_MIXER"), QStringLiteral("120,60,100,135,2"));
+
+        LaunchRequest s35Mix = req(1, "ThreeFive");
+        s35Mix.audioMixerMaster = 999;
+        s35Mix.audioMixerBgm = -5;
+        s35Mix.audioMixerSe = 250;
+        s35Mix.audioMixerVoice = 140;
+        s35Mix.audioMixerMuteMask = 0xFF;
+        const LaunchPlan p35 = Launch::plan(s35Mix);
+        QVERIFY2(p35.ok(), qPrintable(p35.error));
+        QCOMPARE(p35.env.value("ALICEHUB_AUDIO_MIXER"), QStringLiteral("150,0,200,140,15"));
+
+        // System 3 never emits ALICEHUB_AUDIO_MIXER even if configured or inherited.
+        LaunchRequest s3Mix = req(0, "Three");
+        s3Mix.audioMixerMaster = 80;
+        s3Mix.baseEnv.insert("ALICEHUB_AUDIO_MIXER", "80,80,80,80,1");
+        QVERIFY(!Launch::plan(s3Mix).env.contains("ALICEHUB_AUDIO_MIXER"));
+    }
+
     void planDeveloperSettingsAndExtraArgs()
     {
         QCOMPARE(Launch::splitExtraArgs("  --flag \"two words\" 'single\\quote' a\\ b "),
@@ -396,6 +435,7 @@ private slots:
         QVERIFY(!key.isEmpty());
         s.setGameOverride(key, QVariantMap{{"TargetFps", 120}, {"Renderer2D", "software"}, {"MidiMode", "disabled"}});
         Runtime::Prefs prefs; prefs.speed = 200; prefs.system35Locks = 6; prefs.fontScale = 135;
+        prefs.mixerMaster = 125; prefs.mixerBgm = 70; prefs.mixerSe = 110; prefs.mixerVoice = 100; prefs.mixerMuteMask = 2;
         QVERIFY(Runtime::savePrefs(Paths::dataRoot(), key, prefs));
         EngineLauncher l(&s);
         QSignalSpy done(&l, &EngineLauncher::gameFinished);
@@ -407,6 +447,7 @@ private slots:
         QCOMPARE(logValue(log, "ALICEHUB_GAME_SPEED"), QString("200"));
         QCOMPARE(logValue(log, "ALICEHUB_S35_LOCK_MASK"), QString("6"));
         QCOMPARE(logValue(log, "XSYS35_FONT_SCALE"), QString("135"));
+        QCOMPARE(logValue(log, "ALICEHUB_AUDIO_MIXER"), QString("125,70,110,100,2"));
         QCOMPARE(logValue(log, "ALICEHUB_INSTANCE_ID"), key);
         QVERIFY(logValue(log, "ALICEHUB_RUNTIME_IPC_DIR").startsWith(Runtime::ipcRoot()));
         QVERIFY(!QFileInfo::exists(logValue(log, "ALICEHUB_RUNTIME_IPC_DIR")));   // removed after exit

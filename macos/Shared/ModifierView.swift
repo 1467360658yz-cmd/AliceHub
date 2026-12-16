@@ -1,5 +1,75 @@
 // Adapted from ios/App/ModifierView.swift by macos/Scripts/port-pages.py
 import SwiftUI
+#if os(iOS)
+import AppKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+private struct QuickSaveThumbnailView: View {
+    let path: String?
+    let timestampMs: Int64
+    let slot: Int
+    let exists: Bool
+    @HubLocalizedText private var localized
+#if os(iOS)
+    @State private var image: UIImage?
+#elseif os(macOS)
+    @State private var image: NSImage?
+#endif
+
+    private var loadID: String {
+        "\(exists ? 1 : 0)-\(path ?? "")-\(timestampMs)"
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.secondary.opacity(0.14))
+            if let image {
+#if os(iOS)
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 88, height: 52)
+                    .clipped()
+#elseif os(macOS)
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 88, height: 52)
+                    .clipped()
+#endif
+            } else {
+                Text(exists ? "#\(slot)" : localized("空"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.secondary)
+                    .monospacedDigit()
+            }
+        }
+        .frame(width: 88, height: 52)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
+        )
+        .task(id: loadID) {
+            guard exists, let path, !path.isEmpty else {
+                image = nil
+                return
+            }
+            let loaded = await Task.detached(priority: .utility) {
+#if os(iOS)
+                UIImage(contentsOfFile: path)
+#elseif os(macOS)
+                NSImage(contentsOfFile: path)
+#endif
+            }.value
+            guard !Task.isCancelled else { return }
+            image = loaded
+        }
+    }
+}
 
 private struct PendingModifierConfirmation {
     let title: String
@@ -32,6 +102,7 @@ struct ModifierView: View {
     @State private var ctrlSkip = false
 #endif
     @State private var audioMixer = AudioMixerState()
+    @State private var upscalerMode: GameUpscaling.Mode = .standard
     @State private var quickSaveList = QuickSaveList.unsupported
     @State private var quickSaveBusy = false
     @State private var quickSaveStatus: String?
@@ -64,6 +135,9 @@ struct ModifierView: View {
             engine = .system4
             system4Game = ModifierBridge.currentGame()
             _live = State(initialValue: [:])
+        }
+        if let gameID = ModifierBridge.displayScaleGame ?? ModifierBridge.activeGameID, !gameID.isEmpty {
+            _upscalerMode = State(initialValue: GameUpscaling.load(for: gameID).mode)
         }
     }
 
@@ -155,6 +229,7 @@ struct ModifierView: View {
                 if (engine == .system4 || engine == .system35), let gameID = ModifierBridge.displayScaleGame {
                     Section {
                         GameDisplayScaleRows(gameID: gameID, includeScrollbar: engine == .system4) { scale in editScale(gameID, scale) }
+                        upscalerPicker(for: gameID)
                     } header: { Text("显示") }
                 }
                 if engine == .system4 && quickSaveList.supported { quickSaveSection }
@@ -193,6 +268,14 @@ struct ModifierView: View {
         }
         .task {
             await loadAuxModifierState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            if let gameID = ModifierBridge.displayScaleGame ?? ModifierBridge.activeGameID, !gameID.isEmpty {
+                let loaded = GameUpscaling.load(for: gameID).mode
+                if loaded != upscalerMode {
+                    upscalerMode = loaded
+                }
+            }
         }
         .task(id: refreshID) {
 #if !os(macOS)
@@ -277,6 +360,9 @@ struct ModifierView: View {
 #if os(iOS)
         screenshotOverlayEnabled = ModifierBridge.isScreenshotOverlayEnabled()
 #endif
+        if let gameID = ModifierBridge.displayScaleGame ?? ModifierBridge.activeGameID, !gameID.isEmpty {
+            upscalerMode = GameUpscaling.load(for: gameID).mode
+        }
         if engine == .system4 || engine == .system35 {
             audioMixer = await ModifierBridge.audioMixerStateAsync(isSystem35: engine == .system35)
         } else {
@@ -286,6 +372,26 @@ struct ModifierView: View {
             quickSaveList = await ModifierBridge.quickSaveListAsync()
         } else {
             quickSaveList = .unsupported
+        }
+    }
+
+    private func upscalerPicker(for gameID: String) -> some View {
+        Picker(selection: Binding(
+            get: { upscalerMode },
+            set: { nextMode in
+                guard nextMode != upscalerMode else { return }
+                upscalerMode = nextMode
+                let currentCfg = GameUpscaling.load(for: gameID)
+                let updatedCfg = currentCfg.mode == nextMode ? currentCfg : .defaults(for: nextMode)
+                GameUpscaling.save(updatedCfg, for: gameID)
+                ModifierBridge.reloadUpscaler(for: gameID, engine: engine)
+            }
+        )) {
+            ForEach(GameUpscaling.Mode.allCases) { mode in
+                Text(localized(mode.labelKey)).tag(mode)
+            }
+        } label: {
+            Label("画面超分", systemImage: "sparkles")
         }
     }
 
@@ -313,49 +419,57 @@ struct ModifierView: View {
                     .foregroundColor(quickSaveIsError ? .red : .secondary)
             }
             ForEach(displayedQuickSaveSlots) { slot in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(localized("槽位 %lld", slot.slot))
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text(quickSaveSlotSubtitle(slot))
-                            .font(.caption)
-                            .foregroundColor(slot.exists && !slot.compatible ? .orange : .secondary)
-                            .monospacedDigit()
-                    }
-                    HStack(spacing: 8) {
-                        Button(localized("保存")) {
-                            performQuickSave(slot: slot.slot)
+                HStack(alignment: .center, spacing: 10) {
+                    QuickSaveThumbnailView(
+                        path: slot.thumbnailPath,
+                        timestampMs: slot.timestampMs,
+                        slot: slot.slot,
+                        exists: slot.exists
+                    )
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(localized("槽位 %lld", slot.slot))
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text(quickSaveSlotSubtitle(slot))
+                                .font(.caption)
+                                .foregroundColor(slot.exists && !slot.compatible ? .orange : .secondary)
+                                .monospacedDigit()
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(quickSaveBusy)
+                        HStack(spacing: 8) {
+                            Button(localized("保存")) {
+                                performQuickSave(slot: slot.slot)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(quickSaveBusy)
 
-                        Button(localized("读取")) {
-                            performQuickLoad(slot: slot.slot)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(quickSaveBusy || !slot.exists || !slot.compatible)
-
-                        Spacer()
-
-                        if slot.exists {
-                            Button(role: .destructive) {
-                                requestConfirmation(
-                                    title: localized("确认删除即时存档"),
-                                    message: localized("确定要删除槽位 %lld 的即时存档吗？此操作无法撤销。", slot.slot),
-                                    confirmTitle: localized("删除")
-                                ) {
-                                    performQuickSaveDelete(slot: slot.slot)
-                                }
-                            } label: {
-                                Image(systemName: "trash")
+                            Button(localized("读取")) {
+                                performQuickLoad(slot: slot.slot)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .disabled(quickSaveBusy)
-                            .accessibilityLabel(localized("删除"))
+                            .disabled(quickSaveBusy || !slot.exists || !slot.compatible)
+
+                            Spacer()
+
+                            if slot.exists {
+                                Button(role: .destructive) {
+                                    requestConfirmation(
+                                        title: localized("确认删除即时存档"),
+                                        message: localized("确定要删除槽位 %lld 的即时存档吗？此操作无法撤销。", slot.slot),
+                                        confirmTitle: localized("删除")
+                                    ) {
+                                        performQuickSaveDelete(slot: slot.slot)
+                                    }
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(quickSaveBusy)
+                                .accessibilityLabel(localized("删除"))
+                            }
                         }
                     }
                 }
@@ -599,6 +713,9 @@ struct ModifierView: View {
             voice: clamped.voice,
             muteMask: clamped.muteMask
         )
+        if let gameID = ModifierBridge.displayScaleGame ?? ModifierBridge.activeGameID ?? game?.id, !gameID.isEmpty {
+            ModifierBridge.saveAudioMixer(clamped, for: gameID)
+        }
     }
 
     private var streamerSection: some View {

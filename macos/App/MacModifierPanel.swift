@@ -10,11 +10,15 @@ import AppKit
     private var pollTimer: Timer?
     private weak var model: MacLibrary?
     private var connecting = false
+    private var upscalerReloadTasks: [String: Task<Void, Never>] = [:]
 
     func attach(model: MacLibrary) {
         self.model = model
         MacModifierClient.reloadGamepadHandler = { [weak self] editedGameID in
             Task { @MainActor in self?.reloadRunningGamepads(editedGameID: editedGameID) }
+        }
+        MacModifierClient.reloadUpscalerHandler = { [weak self] editedGameID, config in
+            Task { @MainActor in self?.reloadRunningUpscaler(gameID: editedGameID, config: config) }
         }
         guard pollTimer == nil else { return }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -48,6 +52,42 @@ import AppKit
             MacModifierClient.ioQueue.async {
                 if let sessionClient = try? MacModifierClient.connect(directory: dir) {
                     _ = try? sessionClient.request("gamepad", ["json": json])
+                }
+            }
+        }
+    }
+
+    private func reloadRunningUpscaler(gameID: String, config: [String: Any]) {
+        guard let model else { return }
+        var reloadedDirectories: Set<String> = []
+        if let client = MacModifierClient.current,
+           client.engine == "system4" || client.engine == "system35" {
+            let entryGameID = model.sessions.entries
+                .first { $0.visibilityDirectory?.standardizedFileURL == client.directory.standardizedFileURL }
+                .flatMap { entry in model.games.first { $0.id == entry.id }?.game.id ?? entry.id }
+            let targetGameID = entryGameID ?? client.gameID
+            if targetGameID == gameID {
+                MacModifierClient.setUpscaler(config)
+                reloadedDirectories.insert(client.directory.standardizedFileURL.path)
+            }
+        }
+        for entry in model.sessions.entries {
+            guard let dir = entry.visibilityDirectory,
+                  !reloadedDirectories.contains(dir.standardizedFileURL.path),
+                  let game = model.games.first(where: { $0.id == entry.id })?.game,
+                  game.id == gameID,
+                  game.engine == .system4 || game.engine == .system3 else { continue }
+            let entryKey = entry.id
+            upscalerReloadTasks[entryKey]?.cancel()
+            upscalerReloadTasks[entryKey] = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                guard !Task.isCancelled else { return }
+                self?.upscalerReloadTasks.removeValue(forKey: entryKey)
+                MacModifierClient.ioQueue.async {
+                    if let sessionClient = try? MacModifierClient.connect(directory: dir),
+                       sessionClient.engine == "system4" || sessionClient.engine == "system35" {
+                        _ = try? sessionClient.request("setUpscaler", ["config": config])
+                    }
                 }
             }
         }
