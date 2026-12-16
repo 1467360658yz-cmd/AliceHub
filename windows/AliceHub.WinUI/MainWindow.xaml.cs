@@ -480,6 +480,7 @@ public sealed partial class MainWindow : Window
             _onlineRequests.Cancel();
             _updateCheck = null;
             UpdateBanner.IsOpen = false;
+            AllCgSaveCatalog.ClearCache();
         }
         else if (_onlineRequests.IsCancellationRequested)
         {
@@ -491,6 +492,8 @@ public sealed partial class MainWindow : Window
             store.ApplyOnlineFeaturesState();
         if (ContentFrame.Content is SettingsPage settings)
             settings.ApplyOnlineFeaturesState();
+        if (ContentFrame.Content is SavesPage saves)
+            saves.ApplyOnlineFeaturesState();
     }
 
     internal async Task<UpdateCheckResult?> CheckForUpdatesAsync()

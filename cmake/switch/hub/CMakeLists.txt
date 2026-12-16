@@ -60,7 +60,7 @@ target_compile_definitions(AliceHub_save_codec PRIVATE
   atomic_save_commit=hub_codec_atomic_save_commit
   atomic_save_abort=hub_codec_atomic_save_abort)
 target_link_libraries(AliceHub_save_codec PRIVATE ZLIB::ZLIB)
-target_sources(AliceHub PRIVATE save_manager.c save_store.c)
+target_sources(AliceHub PRIVATE save_manager.c save_store.c allcg_saves.c)
 target_compile_options(AliceHub PRIVATE -ffunction-sections -fdata-sections)
 if(APPLE)
   target_link_options(AliceHub PRIVATE -Wl,-dead_strip)
@@ -107,6 +107,7 @@ add_custom_command(OUTPUT "${online_catalog}"
     "${online_root}" "${online_catalog}"
   DEPENDS generate_online_catalog.py "${online_kotlin}/GameCatalog.kt"
     "${online_kotlin}/OnlineInstaller.kt" "${online_android}/res/values/strings.xml"
+    "${online_android}/res/values-zh/strings.xml" "${online_android}/res/values-ja/strings.xml"
   VERBATIM)
 target_sources(AliceHub PRIVATE online.c online_download.c online_install.c online_manifest.c
   "${online_catalog}")

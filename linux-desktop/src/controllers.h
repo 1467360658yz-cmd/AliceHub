@@ -3,12 +3,14 @@
 #include <functional>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <atomic>
 #include <memory>
 
 class AppSettings;
+class EngineLauncher;
 class SecretStore;
 
 // ---------------------------------------------------------------- import
@@ -48,22 +50,52 @@ class SaveController : public QObject
     Q_OBJECT
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(bool allCgAvailable READ allCgAvailable NOTIFY allCgChanged)
+    Q_PROPERTY(int allCgFileCount READ allCgFileCount NOTIFY allCgChanged)
+    Q_PROPERTY(qint64 allCgSizeBytes READ allCgSizeBytes NOTIFY allCgChanged)
+    Q_PROPERTY(QString allCgSource READ allCgSource NOTIFY allCgChanged)
+    Q_PROPERTY(bool allCgBusy READ allCgBusy NOTIFY allCgChanged)
 public:
-    using QObject::QObject;
+    explicit SaveController(AppSettings *settings = nullptr, EngineLauncher *launcher = nullptr, QObject *parent = nullptr);
+    ~SaveController() override;
     bool busy() const { return m_busy; }
     QString status() const { return m_status; }
+    bool allCgAvailable() const { return m_allCgAvailable; }
+    int allCgFileCount() const { return m_allCgFileCount; }
+    qint64 allCgSizeBytes() const { return m_allCgSizeBytes; }
+    QString allCgSource() const { return m_allCgSource; }
+    bool allCgBusy() const { return m_allCgBusy; }
     // op: prepare | import | export | exportPc | backup | restore | sync
     Q_INVOKABLE bool run(int engine, const QString &name, const QString &op);
     Q_INVOKABLE QString managerDir(int engine, const QString &name) const;
     Q_INVOKABLE QVariantList saveFiles(const QString &saveDir) const;   // files in the live save folder
+    Q_INVOKABLE QVariantList backupDirs(int engine, const QString &name) const;
     // Copy user-picked files/folders into <manager>/Import and run the core IMPORT step.
     Q_INVOKABLE bool importFiles(int engine, const QString &name, const QStringList &urls);
+    // Online All-CG saves (strictly gated on onlineFeaturesEnabled / hub_online_access_enabled).
+    Q_INVOKABLE void probeAllCgSaves(const QString &engine, const QString &name);
+    Q_INVOKABLE void installAllCgSaves(const QString &engine, const QString &name);
 signals:
     void changed();
+    void allCgChanged();
     void finished(const QString &op, bool ok, const QString &message);
 private:
+    bool onlineAllowed() const;
+    void clearAllCg();
+    void releaseGameLock();
+    AppSettings *m_settings = nullptr;
+    QPointer<EngineLauncher> m_launcher;
+    QString m_lockedGamePath;
     bool m_busy = false;
     QString m_status;
+    bool m_allCgAvailable = false;
+    int m_allCgFileCount = 0;
+    qint64 m_allCgSizeBytes = 0;
+    QString m_allCgSource;
+    bool m_allCgBusy = false;
+    bool m_lastOnlineEnabled = false;
+    quint64 m_allCgProbeGen = 0;
+    QString m_activeEngine, m_activeName;
 };
 
 // ---------------------------------------------------------------- per-game tools

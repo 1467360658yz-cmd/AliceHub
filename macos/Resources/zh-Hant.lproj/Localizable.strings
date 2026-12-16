@@ -2692,6 +2692,34 @@
 	<string>純淨截圖失敗（%@）</string>
 	<key>无法创建截图目录</key>
 	<string>無法建立截圖目錄</string>
+	<key>全CG存档清单无效。</key>
+	<string>全CG存檔清單無效。</string>
+	<key>全CG存档下载地址无效。</key>
+	<string>全CG存檔下載位址無效。</string>
+	<key>无法获取在线全CG存档，请检查网络后重试。</key>
+	<string>無法取得線上全CG存檔，請檢查網路後重試。</string>
+	<key>全CG存档文件大小校验失败。</key>
+	<string>全CG存檔檔案大小校驗失敗。</string>
+	<key>全CG存档完整性校验失败（SHA-256 不匹配）。</key>
+	<string>全CG存檔完整性校驗失敗（SHA-256 不符）。</string>
+	<key>全CG存档压缩包为空。</key>
+	<string>全CG存檔壓縮包為空。</string>
+	<key>全CG存档包含不安全的文件路径。</key>
+	<string>全CG存檔包含不安全的檔案路徑。</string>
+	<key>在线全CG存档</key>
+	<string>線上全CG存檔</string>
+	<key>下载并导入全CG存档</key>
+	<string>下載並匯入全CG存檔</string>
+	<key>来源：%@</key>
+	<string>來源：%@</string>
+	<key>将下载并导入在线全CG存档（%lld 个文件 · %@ · 来源：%@）。导入前会自动备份当前存档，仅覆盖同名文件并保留其他进度存档，随时可在“恢复备份”中还原。</key>
+	<string>將下載並匯入線上全CG存檔（%lld 個檔案 · %@ · 來源：%@）。匯入前會自動備份目前存檔，僅覆寫同名檔案並保留其他進度存檔，隨時可在「恢復備份」中還原。</string>
+	<key>正在下载全CG存档…</key>
+	<string>正在下載全CG存檔…</string>
+	<key>已导入全CG存档（%lld 个文件），原存档已自动备份</key>
+	<string>已匯入全CG存檔（%lld 個檔案），原存檔已自動備份</string>
+	<key>已导入全CG存档（%lld 个文件）</key>
+	<string>已匯入全CG存檔（%lld 個檔案）</string>
 	<key>空</key>
 	<string>空</string>
 	<key>System 4 游戏运行中修改超分配置将实时生效，无需重启。</key>

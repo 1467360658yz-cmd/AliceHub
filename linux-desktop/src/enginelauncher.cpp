@@ -107,10 +107,26 @@ QVariantMap EngineLauncher::preview(int engine, const QString &name)
     return m;
 }
 
+bool EngineLauncher::acquireMutationLock(const QString &gamePath)
+{
+    if (gamePath.isEmpty() || m_runs.contains(gamePath) || m_syncing.contains(gamePath) || m_locked.contains(gamePath))
+        return false;
+    m_locked << gamePath;
+    emit runningChanged();
+    return true;
+}
+
+void EngineLauncher::releaseMutationLock(const QString &gamePath)
+{
+    if (m_locked.removeAll(gamePath) > 0)
+        emit runningChanged();
+}
+
 QString EngineLauncher::launch(int engine, const QString &name)
 {
     const CoreGame g = Core::describe(Paths::dataRoot(), engine, name);
     if (m_runs.contains(g.path) || m_syncing.contains(g.path)) return tr("Already running");
+    if (m_locked.contains(g.path)) return tr("Save operation in progress");
     // Same order as the hub: pull remote saves first (two-way sync) when automatic WebDAV sync is on.
     if (m_webdav && m_webdav->autoSyncActive()) {
         m_syncing << g.path;
@@ -140,7 +156,11 @@ QString EngineLauncher::start(int engine, const QString &name)
     if (ts) { req.translationSocket = ts->socketPath(); req.translationMode = ts->modeName(); req.translationTimeout = m_translation->timeoutSeconds(); }
     const LaunchPlan plan = Launch::plan(req);
     if (!plan.ok()) { if (ts) m_translation->endSession(ts); if (!req.ipcDir.isEmpty()) QDir(req.ipcDir).removeRecursively(); return plan.error; }
-    if (m_runs.contains(plan.gameDir)) { if (ts) m_translation->endSession(ts); return tr("Already running"); }
+    if (m_runs.contains(plan.gameDir) || m_locked.contains(plan.gameDir)) {
+        if (ts) m_translation->endSession(ts);
+        if (!req.ipcDir.isEmpty()) QDir(req.ipcDir).removeRecursively();
+        return m_locked.contains(plan.gameDir) ? tr("Save operation in progress") : tr("Already running");
+    }
     if (engine == 2) Runtime::syncSystem4UiScale(req.root, !req.instanceId.isEmpty() ? req.instanceId : name, req.fontScale, req.scrollbarScale);
 
     auto *proc = new QProcess(this);

@@ -20,6 +20,7 @@ add_custom_command(OUTPUT "${ONLINE_CATALOG}"
   COMMAND Python3::Interpreter "${HUB_DIR}/generate_online_catalog.py" "${ALICEHUB_REPO_ROOT}" "${ONLINE_CATALOG}"
   DEPENDS "${HUB_DIR}/generate_online_catalog.py" "${KOTLIN_DIR}/GameCatalog.kt"
           "${KOTLIN_DIR}/OnlineInstaller.kt" "${ANDROID_MAIN}/res/values/strings.xml"
+          "${ANDROID_MAIN}/res/values-zh/strings.xml" "${ANDROID_MAIN}/res/values-ja/strings.xml"
   VERBATIM)
 
 # PC-compatible save codec (identical setup to cmake/switch/hub/CMakeLists.txt)
@@ -35,7 +36,7 @@ target_link_libraries(alicehub_desktop_save_codec PRIVATE ZLIB::ZLIB)
 set(HUB_CORE_SOURCES
   model.c fs_util.c instances.c install_transaction.c
   local_import.c import_zip.c import_iso.c import_fdi.c
-  save_storage.c save_store.c save_presets.c
+  save_storage.c save_store.c save_presets.c allcg_saves.c
   online_manifest.c online_download.c online_install.c
   mods_catalog.c mods_install.c update_check.c webdav_sync.c
   controller_profile.c support_files.c support_text.c platform_linux.c)

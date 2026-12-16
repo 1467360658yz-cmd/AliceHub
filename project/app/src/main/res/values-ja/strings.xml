@@ -352,6 +352,19 @@
     <string name="save_clear_confirm_msg">全 %1$d 個のセーブファイルを削除しますか？元に戻せません。</string>
     <string name="save_cleared_toast">セーブを全削除しました</string>
 
+    <string name="save_all_cg_title">オンライン全CGセーブ</string>
+    <string name="save_all_cg_subtitle">%1$s · %2$d ファイル · %3$s</string>
+    <string name="save_all_cg_subtitle_no_source">%1$d ファイル · %2$s</string>
+    <string name="save_all_cg_confirm_msg">オンライン全CGセーブをダウンロードして導入しますか？\n\n提供元：%1$s\nファイル数：%2$d 個\nサイズ：%3$s\n\n導入前に現在のセーブは自動でバックアップされます。同名のファイルのみ上書きされ、他の進行セーブはそのまま残ります。バックアップは「インポート」の「バックアップを復元」からいつでも戻せます。</string>
+    <string name="save_all_cg_confirm_btn">ダウンロードして導入</string>
+    <string name="save_all_cg_progress_download">全CGセーブをダウンロード中…</string>
+    <string name="save_all_cg_progress_install">全CGセーブを検証・導入中…</string>
+    <string name="save_all_cg_done_backed_up">全CGセーブを導入しました（%1$d 個のファイル）。元のセーブは自動でバックアップされました。</string>
+    <string name="save_all_cg_done_msg">全CGセーブを導入しました（%1$d 個のファイル）</string>
+    <string name="save_all_cg_backup_failed">導入前の自動バックアップに失敗したため中止しました</string>
+    <string name="save_all_cg_online_disabled">設定でオンライン機能が無効になっています</string>
+    <string name="save_all_cg_default_source">AliceHub</string>
+
     <string name="settings_online_install">オンライン導入</string>
     <string name="settings_check_for_updates">アップデートを確認</string>
     <string name="settings_check_update_now">今すぐ更新を確認</string>

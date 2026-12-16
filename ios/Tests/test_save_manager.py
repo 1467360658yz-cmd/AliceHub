@@ -26,10 +26,12 @@ class SaveManagerChecks(unittest.TestCase):
                 archive.writestr('outer/readme.txt', b'ignored')
             binary = root / 'checks'
             subprocess.run([
-                'swiftc', '-import-objc-header', str(ROOT / 'ios/Tests/SaveChecks-Bridging-Header.h'),
+                'swiftc', '-D', 'ALICEHUB_SAVE_CHECKS',
+                '-import-objc-header', str(ROOT / 'ios/Tests/SaveChecks-Bridging-Header.h'),
                 str(ROOT / 'ios/App/HubLanguage.swift'),
                 str(ROOT / 'ios/App/SaveZip.swift'), str(ROOT / 'ios/App/SaveManager.swift'),
                 str(ROOT / 'ios/App/GlobalSaveEditor.swift'),
+                str(ROOT / 'ios/App/AllCgSaveCatalog.swift'),
                 str(ROOT / 'ios/Tests/SaveManagerChecks.swift'), '-lz', '-o', str(binary),
             ], check=True)
             template = ROOT / 'project/app/src/main/res/raw/full_unlock_saves.zip'

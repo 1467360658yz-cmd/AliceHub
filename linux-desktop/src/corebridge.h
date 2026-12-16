@@ -38,6 +38,24 @@ SaveResult runSave(const QString &root, int engine, const QString &name, SaveOp 
                    const std::atomic_bool *cancelled = nullptr);
 QString saveManagerDir(const QString &root, int engine, const QString &name);
 
+// ---- online All-CG saves (allcg_saves.c via desktop_shim.c) ----
+struct AllCgInfo {
+    bool available = false;
+    int fileCount = 0;
+    quint64 sizeBytes = 0;
+    QString gameId;
+    QString source;
+    QString error;
+};
+struct AllCgInstallResult {
+    bool ok = false;
+    int fileCount = 0;
+    QString message;
+};
+AllCgInfo allCgLookup(const QString &root, int engine, const QString &name);
+AllCgInstallResult allCgInstall(const QString &root, int engine, const QString &name,
+                                const std::atomic_bool *cancelled = nullptr);
+
 // ---- per-game settings ----
 QStringList bootEntries(const QString &gameDir);  // System 4 multi-entry games
 QString bootEntry(const QString &gameDir);
@@ -64,6 +82,7 @@ QVariantMap modsStatus(const QString &gameDir, int engine);
 struct CatalogItem { QString id, title; };
 QList<CatalogItem> onlineCatalog();
 void setOnlineConsent(bool enabled);
+bool onlineAccessEnabled();
 struct OnlinePlanInfo { bool ok = false; QString error; quint64 downloadBytes = 0, stageBytes = 0, availableBytes = 0;
                         bool installed = false, conflict = false; CoreGame game; };
 using StopFn = std::function<bool()>;

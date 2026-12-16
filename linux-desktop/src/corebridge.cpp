@@ -107,6 +107,40 @@ QString Core::saveManagerDir(const QString &root, int engine, const QString &nam
     return s(path);
 }
 
+Core::AllCgInfo Core::allCgLookup(const QString &root, int engine, const QString &name)
+{
+    AllCgInfo out;
+    if (engine < 0 || engine >= HUB_ENGINE_COUNT) {
+        out.error = QStringLiteral("Invalid game");
+        return out;
+    }
+    DesktopAllCgInfo raw{};
+    alicehub_desktop_allcg_lookup(b(root).constData(), HubEngine(engine), b(name).constData(), &raw);
+    out.available = raw.available;
+    out.fileCount = raw.file_count;
+    out.sizeBytes = raw.size_bytes;
+    out.gameId = s(raw.game_id);
+    out.source = s(raw.source);
+    out.error = s(raw.error);
+    return out;
+}
+
+Core::AllCgInstallResult Core::allCgInstall(const QString &root, int engine, const QString &name,
+                                            const std::atomic_bool *cancelled)
+{
+    AllCgInstallResult out;
+    if (engine < 0 || engine >= HUB_ENGINE_COUNT) {
+        out.message = QStringLiteral("Invalid game");
+        return out;
+    }
+    DesktopAllCgInstallResult raw{};
+    out.ok = alicehub_desktop_allcg_install(b(root).constData(), HubEngine(engine), b(name).constData(),
+                                            flag(cancelled), &raw);
+    out.fileCount = raw.file_count;
+    out.message = s(raw.message);
+    return out;
+}
+
 QStringList Core::bootEntries(const QString &dir)
 {
     QStringList out;
@@ -283,6 +317,7 @@ QList<Core::CatalogItem> Core::onlineCatalog()
     return out;
 }
 void Core::setOnlineConsent(bool enabled) { alicehub_desktop_set_online_consent(enabled); }
+bool Core::onlineAccessEnabled() { return hub_online_access_enabled(); }
 
 namespace {
 struct OnlineCtx { const Core::StopFn *stop; const Core::StepFn *step; };
