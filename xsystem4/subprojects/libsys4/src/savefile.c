@@ -317,6 +317,22 @@ struct gsave *gsave_read(const char *path, enum savefile_error *error)
 	return gs;
 }
 
+struct gsave *gsave_read_comments_only(const char *path, enum savefile_error *error)
+{
+	struct savefile *save = savefile_read(path, error);
+	if (!save)
+		return NULL;
+
+	struct gsave *gs = xcalloc(1, sizeof(struct gsave));
+	*error = gsave_parse_comments_only(save->buf, save->len, gs);
+	if (*error != SAVEFILE_SUCCESS) {
+		gsave_free(gs);
+		gs = NULL;
+	}
+	savefile_free(save);
+	return gs;
+}
+
 static bool sf_read_i32(struct buffer *r, int32_t *out)
 {
 	if (buffer_remaining(r) < 4)
@@ -404,29 +420,36 @@ static bool gsave_validate_value(int32_t val, enum ain_data_type type, struct gs
 	}
 }
 
-enum savefile_error gsave_parse(uint8_t *buf, size_t len, struct gsave *gs)
-{
-	struct buffer r;
-	buffer_init(&r, buf, len);
+struct gsave_header_offsets {
+	size_t records;
+	size_t globals;
+	size_t strings;
+	size_t arrays;
+	size_t keyvals;
+	size_t comments;
+};
 
-	if (!sf_read_cstr(&r, &gs->key) ||
-	    !sf_read_i32(&r, &gs->uk1) ||
-	    !sf_read_i32(&r, &gs->version))
+static enum savefile_error gsave_parse_header(struct buffer *r, size_t len, struct gsave *gs,
+		struct gsave_header_offsets *off)
+{
+	if (!sf_read_cstr(r, &gs->key) ||
+	    !sf_read_i32(r, &gs->uk1) ||
+	    !sf_read_i32(r, &gs->version))
 		return SAVEFILE_INVALID;
 	if (gs->version != 4 && gs->version != 5 && gs->version != 7 && gs->version != 8 && gs->version != 9)
 		return SAVEFILE_UNSUPPORTED_FORMAT;
-	if (!sf_read_i32(&r, &gs->uk2) ||
-	    !sf_read_i32(&r, &gs->nr_ain_globals) ||
+	if (!sf_read_i32(r, &gs->uk2) ||
+	    !sf_read_i32(r, &gs->nr_ain_globals) ||
 	    gs->nr_ain_globals < 0)
 		return SAVEFILE_INVALID;
 
 	int32_t records_off_i32, globals_off_i32, strings_off_i32, arrays_off_i32, keyvals_off_i32;
 	int32_t nr_records, nr_globals, nr_strings, nr_arrays, nr_keyvals;
-	if (!sf_read_i32(&r, &records_off_i32) || !sf_read_i32(&r, &nr_records) ||
-	    !sf_read_i32(&r, &globals_off_i32) || !sf_read_i32(&r, &nr_globals) ||
-	    !sf_read_i32(&r, &strings_off_i32) || !sf_read_i32(&r, &nr_strings) ||
-	    !sf_read_i32(&r, &arrays_off_i32)  || !sf_read_i32(&r, &nr_arrays) ||
-	    !sf_read_i32(&r, &keyvals_off_i32) || !sf_read_i32(&r, &nr_keyvals))
+	if (!sf_read_i32(r, &records_off_i32) || !sf_read_i32(r, &nr_records) ||
+	    !sf_read_i32(r, &globals_off_i32) || !sf_read_i32(r, &nr_globals) ||
+	    !sf_read_i32(r, &strings_off_i32) || !sf_read_i32(r, &nr_strings) ||
+	    !sf_read_i32(r, &arrays_off_i32)  || !sf_read_i32(r, &nr_arrays) ||
+	    !sf_read_i32(r, &keyvals_off_i32) || !sf_read_i32(r, &nr_keyvals))
 		return SAVEFILE_INVALID;
 
 	if (records_off_i32 < 0 || (size_t)records_off_i32 > len ||
@@ -443,37 +466,93 @@ enum savefile_error gsave_parse(uint8_t *buf, size_t len, struct gsave *gs)
 	    nr_keyvals < 0 || (size_t)nr_keyvals > len / 4)
 		return SAVEFILE_INVALID;
 
-	size_t records_offset = (size_t)records_off_i32;
-	size_t globals_offset = (size_t)globals_off_i32;
-	size_t strings_offset = (size_t)strings_off_i32;
-	size_t arrays_offset = (size_t)arrays_off_i32;
-	size_t keyvals_offset = (size_t)keyvals_off_i32;
+	off->records = (size_t)records_off_i32;
+	off->globals = (size_t)globals_off_i32;
+	off->strings = (size_t)strings_off_i32;
+	off->arrays = (size_t)arrays_off_i32;
+	off->keyvals = (size_t)keyvals_off_i32;
+	off->comments = 0;
 	gs->nr_records = nr_records;
 	gs->nr_globals = nr_globals;
 	gs->nr_strings = nr_strings;
 	gs->nr_arrays = nr_arrays;
 	gs->nr_keyvals = nr_keyvals;
 
-	size_t comments_offset = 0;
 	if (gs->version >= 8) {
 		int32_t comments_off_i32, nr_comments;
-		if (!sf_read_i32(&r, &comments_off_i32) || !sf_read_i32(&r, &nr_comments))
+		if (!sf_read_i32(r, &comments_off_i32) || !sf_read_i32(r, &nr_comments))
 			return SAVEFILE_INVALID;
 		if (comments_off_i32 < 0 || (size_t)comments_off_i32 > len ||
 		    nr_comments < 0 || (size_t)nr_comments > len / 4)
 			return SAVEFILE_INVALID;
-		comments_offset = (size_t)comments_off_i32;
+		off->comments = (size_t)comments_off_i32;
 		gs->nr_comments = nr_comments;
 	}
 
 	if (gs->version >= 5) {
-		if (!sf_read_cstr(&r, &gs->group))
+		if (!sf_read_cstr(r, &gs->group))
 			return SAVEFILE_INVALID;
 	}
 
-	// records
-	if (r.index != records_offset)
+	if (r->index != off->records)
 		return SAVEFILE_INVALID;
+
+	return SAVEFILE_SUCCESS;
+}
+
+enum savefile_error gsave_parse_comments_only(uint8_t *buf, size_t len, struct gsave *gs)
+{
+	struct buffer r;
+	buffer_init(&r, buf, len);
+
+	struct gsave_header_offsets off;
+	enum savefile_error err = gsave_parse_header(&r, len, gs, &off);
+	if (err != SAVEFILE_SUCCESS)
+		return err;
+
+	gs->nr_records = 0;
+	gs->nr_globals = 0;
+	gs->nr_strings = 0;
+	gs->nr_arrays = 0;
+	gs->nr_keyvals = 0;
+	gs->nr_struct_defs = 0;
+
+	if (gs->version < 8 || gs->nr_comments == 0)
+		return SAVEFILE_SUCCESS;
+
+	if (off.comments < r.index || off.comments > len)
+		return SAVEFILE_INVALID;
+
+	r.index = off.comments;
+	gs->comments = xcalloc(gs->nr_comments, sizeof(struct string *));
+	for (int32_t i = 0; i < gs->nr_comments; i++) {
+		int32_t clen;
+		if (!sf_read_i32(&r, &clen) || clen < 0 || buffer_remaining(&r) < (size_t)clen)
+			return SAVEFILE_INVALID;
+		gs->comments[i] = make_string(buffer_strdata(&r), clen);
+		buffer_skip(&r, clen);
+	}
+
+	return SAVEFILE_SUCCESS;
+}
+
+enum savefile_error gsave_parse(uint8_t *buf, size_t len, struct gsave *gs)
+{
+	struct buffer r;
+	buffer_init(&r, buf, len);
+
+	struct gsave_header_offsets off;
+	enum savefile_error err = gsave_parse_header(&r, len, gs, &off);
+	if (err != SAVEFILE_SUCCESS)
+		return err;
+
+	size_t globals_offset = off.globals;
+	size_t strings_offset = off.strings;
+	size_t arrays_offset = off.arrays;
+	size_t keyvals_offset = off.keyvals;
+	size_t comments_offset = off.comments;
+
+	// records
 	gs->records = xcalloc(gs->nr_records, sizeof(struct gsave_record));
 	for (struct gsave_record *rec = gs->records; rec < gs->records + gs->nr_records; rec++) {
 		if (gs->version <= 5) {

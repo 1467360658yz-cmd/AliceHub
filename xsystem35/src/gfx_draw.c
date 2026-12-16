@@ -47,6 +47,8 @@
 #include "../../cmake/sdl_upscaler.h"
 static SdlUpscaler upscaler;
 static bool upscaler_reload_requested;
+static bool native_texture_dirty;
+static SDL_Rect native_dirty_rect;
 #endif
 #if defined(ALICEHUB_LINUX) || (defined(_WIN32) && defined(ALICEHUB_CONTROLS))
 #include "perf_telemetry.h"
@@ -67,28 +69,15 @@ void gfx_invalidateStaging(void) {
 	staging_texture = NULL;
 	staging_dirty = true;
 #ifdef ALICEHUB_SDL_UPSCALER
+	native_texture_dirty = false;
+	native_dirty_rect = (SDL_Rect){0, 0, 0, 0};
 	sdl_upscaler_reset(&upscaler, gfx_texture);
 #endif
 }
 
-static void gfx_flushStaging(void) {
-	if (!gfx_texture || !staging_surface)
-		return;
-	if (staging_texture != gfx_texture) {
-		if (staging_surface->w == view_w && staging_surface->h == view_h) {
-			SDL_UpdateTexture(gfx_texture, NULL, staging_surface->pixels, staging_surface->pitch);
-			staging_texture = gfx_texture;
-			staging_dirty = false;
-#ifdef ALICEHUB_SDL_UPSCALER
-			SDL_Rect full = {0, 0, view_w, view_h};
-			sdl_upscaler_dirty(&upscaler, &full);
-#endif
-		}
-		return;
-	}
-	if (!staging_dirty)
-		return;
-	SDL_Rect r = staging_dirty_rect;
+static SDL_Rect gfx_clipStagingRect(SDL_Rect r) {
+	if (!staging_surface)
+		return (SDL_Rect){0, 0, 0, 0};
 	if (r.x < 0) {
 		r.w += r.x;
 		r.x = 0;
@@ -101,10 +90,81 @@ static void gfx_flushStaging(void) {
 		r.w = staging_surface->w - r.x;
 	if (r.y + r.h > staging_surface->h)
 		r.h = staging_surface->h - r.y;
+	if (r.w <= 0 || r.h <= 0)
+		return (SDL_Rect){0, 0, 0, 0};
+	return r;
+}
+
+static void gfx_uploadStagingRect(SDL_Rect r) {
+	r = gfx_clipStagingRect(r);
 	if (r.w > 0 && r.h > 0) {
 		const uint8_t *src = (const uint8_t *)staging_surface->pixels +
 			(size_t)r.y * (size_t)staging_surface->pitch + (size_t)r.x * 4u;
 		SDL_UpdateTexture(gfx_texture, &r, src, staging_surface->pitch);
+	}
+}
+
+#ifdef ALICEHUB_SDL_UPSCALER
+static void gfx_markNativeDirty(SDL_Rect r) {
+	if (r.w <= 0 || r.h <= 0)
+		return;
+	if (!native_texture_dirty) {
+		native_dirty_rect = r;
+		native_texture_dirty = true;
+	} else {
+		int x0 = min(native_dirty_rect.x, r.x);
+		int y0 = min(native_dirty_rect.y, r.y);
+		int x1 = max(native_dirty_rect.x + native_dirty_rect.w, r.x + r.w);
+		int y1 = max(native_dirty_rect.y + native_dirty_rect.h, r.y + r.h);
+		native_dirty_rect = (SDL_Rect){x0, y0, x1 - x0, y1 - y0};
+	}
+}
+
+static void gfx_flushNativeTexture(void) {
+	if (!native_texture_dirty || !gfx_texture || !staging_surface)
+		return;
+	gfx_uploadStagingRect(native_dirty_rect);
+	native_texture_dirty = false;
+	native_dirty_rect = (SDL_Rect){0, 0, 0, 0};
+}
+#endif
+
+static void gfx_flushStaging(void) {
+	if (!gfx_texture || !staging_surface)
+		return;
+	if (staging_texture != gfx_texture) {
+		if (staging_surface->w == view_w && staging_surface->h == view_h) {
+			SDL_UpdateTexture(gfx_texture, NULL, staging_surface->pixels, staging_surface->pitch);
+			staging_texture = gfx_texture;
+			staging_dirty = false;
+#ifdef ALICEHUB_SDL_UPSCALER
+			native_texture_dirty = false;
+			native_dirty_rect = (SDL_Rect){0, 0, 0, 0};
+			SDL_Rect full = {0, 0, view_w, view_h};
+			sdl_upscaler_dirty(&upscaler, &full);
+#endif
+		}
+		return;
+	}
+#ifdef ALICEHUB_SDL_UPSCALER
+	if (native_texture_dirty) {
+		if (staging_dirty) {
+			SDL_Rect r = gfx_clipStagingRect(staging_dirty_rect);
+			if (r.w > 0 && r.h > 0) {
+				gfx_markNativeDirty(r);
+				sdl_upscaler_dirty(&upscaler, &r);
+			}
+			staging_dirty = false;
+		}
+		gfx_flushNativeTexture();
+		return;
+	}
+#endif
+	if (!staging_dirty)
+		return;
+	SDL_Rect r = gfx_clipStagingRect(staging_dirty_rect);
+	if (r.w > 0 && r.h > 0) {
+		gfx_uploadStagingRect(r);
 #ifdef ALICEHUB_SDL_UPSCALER
 		sdl_upscaler_dirty(&upscaler, &r);
 #endif
@@ -152,15 +212,36 @@ void gfx_updateScreen(void) {
 #endif
 	if (!gfx_dirty)
 		return;
+#ifdef ALICEHUB_SDL_UPSCALER
+	bool upscaler_owns_present = !redraw_handler && gfx_texture &&
+		staging_surface && staging_texture == gfx_texture &&
+		sdl_upscaler_is_active(&upscaler);
+	if (upscaler_owns_present) {
+		if (staging_dirty) {
+			SDL_Rect r = gfx_clipStagingRect(staging_dirty_rect);
+			if (r.w > 0 && r.h > 0) {
+				sdl_upscaler_dirty(&upscaler, &r);
+				gfx_markNativeDirty(r);
+			}
+			staging_dirty = false;
+		}
+	} else {
+		gfx_flushStaging();
+	}
+#else
 	gfx_flushStaging();
+#endif
 	SDL_RenderClear(gfx_renderer);
 	if (redraw_handler) {
 		redraw_handler(redraw_handler_arg);
 	} else {
 		SDL_Texture *display = gfx_texture;
 #ifdef ALICEHUB_SDL_UPSCALER
-		if (gfx_texture && staging_texture == gfx_texture)
+		if (gfx_texture && staging_texture == gfx_texture) {
 			display = sdl_upscaler_texture(&upscaler, gfx_renderer, gfx_texture, staging_surface, NULL);
+			if (display == gfx_texture && native_texture_dirty)
+				gfx_flushNativeTexture();
+		}
 #endif
 		sdl_RenderTexture(gfx_renderer, display, NULL, NULL);
 	}
@@ -208,6 +289,8 @@ void gfx_requestUpscalerReload(void) {
 void gfx_resetDrawState(void) {
 #ifdef ALICEHUB_SDL_UPSCALER
 	sdl_upscaler_reset(&upscaler, NULL);
+	native_texture_dirty = false;
+	native_dirty_rect = (SDL_Rect){0, 0, 0, 0};
 #endif
 	redraw_handler = NULL;
 	redraw_handler_arg = NULL;
@@ -239,6 +322,10 @@ void gfx_updateArea(SDL_Rect *rect, SDL_Point *dst) {
 		staging_surface = sdl_CreateSurface(view_w, view_h, SDL_PIXELFORMAT_XRGB8888);
 		staging_texture = NULL;
 		staging_dirty = false;
+#ifdef ALICEHUB_SDL_UPSCALER
+		native_texture_dirty = false;
+		native_dirty_rect = (SDL_Rect){0, 0, 0, 0};
+#endif
 		if (staging_surface) {
 			SDL_FillSurfaceRect(staging_surface, NULL, 0);
 			staging_dirty_rect = (SDL_Rect){0, 0, view_w, view_h};

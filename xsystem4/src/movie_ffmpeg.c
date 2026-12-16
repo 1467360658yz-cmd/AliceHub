@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <SDL.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -55,12 +56,20 @@ struct movie_context {
 
 	struct texture temp_surface;
 
+	GLuint yuv_textures[3];  // Y, Cb, Cr
+	int yuv_tex_w[3];
+	int yuv_tex_h[3];
+	bool yuv_reset_registered;
+
 	bool has_pending_video_frame;
 	struct SwsContext *sws_ctx;
 	AVFrame *sws_frame;
 	void *sws_buf;
 	int sws_w;
 	int sws_h;
+	int sws_src_w;
+	int sws_src_h;
+	enum AVPixelFormat sws_src_fmt;
 
 	sts_mixer_stream_t sts_stream;
 	int bytes_per_sample;
@@ -301,6 +310,89 @@ static struct movie_context **active_movies = NULL;
 static int nr_active_movies = 0;
 static int cap_active_movies = 0;
 static uint32_t movie_playback_seq = 0;
+static Shader movie_shader;
+
+static void prepare_movie_shader(possibly_unused struct gfx_render_job *job, void *data)
+{
+	struct movie_context *mc = data;
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, mc->yuv_textures[0]);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, mc->yuv_textures[1]);
+	glActiveTexture(GL_TEXTURE2);
+	glBindTexture(GL_TEXTURE_2D, mc->yuv_textures[2]);
+	glActiveTexture(GL_TEXTURE0);
+}
+
+static void movie_shader_on_gl_reset(possibly_unused void *user)
+{
+	movie_shader.program = 0;
+}
+
+static void load_movie_shader(void)
+{
+	gfx_load_shader(&movie_shader, "shaders/render.v.glsl", "shaders/movie.f.glsl");
+	glUseProgram(movie_shader.program);
+	glUniform1i(glGetUniformLocation(movie_shader.program, "texture_y"), 0);
+	glUniform1i(glGetUniformLocation(movie_shader.program, "texture_cb"), 1);
+	glUniform1i(glGetUniformLocation(movie_shader.program, "texture_cr"), 2);
+	movie_shader.prepare = prepare_movie_shader;
+	gfx_register_reset_callback(movie_shader_on_gl_reset, NULL);
+}
+
+static void movie_alloc_yuv_textures(struct movie_context *mc)
+{
+	glGenTextures(3, mc->yuv_textures);
+	for (int i = 0; i < 3; i++) {
+		glBindTexture(GL_TEXTURE_2D, mc->yuv_textures[i]);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
+}
+
+static void movie_mc_on_gl_reset(void *user)
+{
+	struct movie_context *mc = user;
+	if (!mc)
+		return;
+	memset(mc->yuv_textures, 0, sizeof(mc->yuv_textures));
+	memset(mc->yuv_tex_w, 0, sizeof(mc->yuv_tex_w));
+	memset(mc->yuv_tex_h, 0, sizeof(mc->yuv_tex_h));
+}
+
+static bool frame_is_yuv420p(const AVFrame *frame)
+{
+	if (!frame || frame->width <= 0 || frame->height <= 0)
+		return false;
+	if (frame->format != AV_PIX_FMT_YUV420P && frame->format != AV_PIX_FMT_YUVJ420P)
+		return false;
+	if (!frame->data[0] || !frame->data[1] || !frame->data[2])
+		return false;
+	int cw = (frame->width + 1) / 2;
+	int ch = (frame->height + 1) / 2;
+	if (cw <= 0 || ch <= 0)
+		return false;
+	if (frame->linesize[0] < frame->width || frame->linesize[1] < cw || frame->linesize[2] < cw)
+		return false;
+	return true;
+}
+
+static void update_yuv_plane(GLenum unit, struct movie_context *mc, int idx,
+		const uint8_t *data, int w, int h, int stride)
+{
+	glActiveTexture(unit);
+	glBindTexture(GL_TEXTURE_2D, mc->yuv_textures[idx]);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, stride != w ? stride : 0);
+	if (mc->yuv_tex_w[idx] == w && mc->yuv_tex_h[idx] == h) {
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_BYTE, data);
+	} else {
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, data);
+		mc->yuv_tex_w[idx] = w;
+		mc->yuv_tex_h[idx] = h;
+	}
+}
 
 static void register_movie(struct movie_context *mc)
 {
@@ -422,6 +514,22 @@ void movie_free(struct movie_context *mc)
 	free_decoder(&mc->video);
 	free_decoder(&mc->audio);
 
+	if (mc->yuv_reset_registered) {
+		gfx_unregister_reset_callback(movie_mc_on_gl_reset, mc);
+		mc->yuv_reset_registered = false;
+	}
+	if (mc->yuv_textures[0] && SDL_GL_GetCurrentContext() && glIsTexture(mc->yuv_textures[0]))
+		glDeleteTextures(3, mc->yuv_textures);
+	memset(mc->yuv_textures, 0, sizeof(mc->yuv_textures));
+	memset(mc->yuv_tex_w, 0, sizeof(mc->yuv_tex_w));
+	memset(mc->yuv_tex_h, 0, sizeof(mc->yuv_tex_h));
+	if (nr_active_movies == 0 && movie_shader.program) {
+		if (SDL_GL_GetCurrentContext() && glIsProgram(movie_shader.program))
+			glDeleteProgram(movie_shader.program);
+		gfx_unregister_reset_callback(movie_shader_on_gl_reset, NULL);
+		memset(&movie_shader, 0, sizeof(movie_shader));
+	}
+
 	if (mc->temp_surface.handle)
 		gfx_delete_texture(&mc->temp_surface);
 	if (mc->sws_ctx)
@@ -492,59 +600,16 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 		return false;
 	if (mc->skipped)
 		return sprite != NULL;
-	struct texture *texture;
-	if (sprite) {
-		texture = sprite_get_texture(sprite);
-	} else {
-		if (!mc->temp_surface.handle)
-			gfx_init_texture_blank(&mc->temp_surface, config.view_width, config.view_height);
-		texture = &mc->temp_surface;
-	}
-
-	if (!mc->video.ctx || mc->video.ctx->width <= 0 || mc->video.ctx->height <= 0 ||
-	    !texture || texture->w <= 0 || texture->h <= 0)
+	if (!mc->video.ctx || mc->video.ctx->width <= 0 || mc->video.ctx->height <= 0)
 		return false;
-	if (!mc->sws_ctx || !mc->sws_frame || !mc->sws_buf ||
-	    texture->w != mc->sws_w || texture->h != mc->sws_h) {
-		if (mc->sws_ctx) {
-			sws_freeContext(mc->sws_ctx);
-			mc->sws_ctx = NULL;
-		}
-		if (mc->sws_frame)
-			av_frame_free(&mc->sws_frame);
-		if (mc->sws_buf) {
-			av_free(mc->sws_buf);
-			mc->sws_buf = NULL;
-		}
-		mc->sws_w = 0;
-		mc->sws_h = 0;
 
-		mc->sws_ctx = sws_getContext(
-			mc->video.ctx->width, mc->video.ctx->height, mc->video.ctx->pix_fmt,
-			texture->w, texture->h, AV_PIX_FMT_RGBA, SWS_FAST_BILINEAR, NULL, NULL, NULL);
-		if (!mc->sws_ctx)
+	struct texture *sprite_tex = NULL;
+	if (sprite) {
+		sprite_tex = sprite_get_texture(sprite);
+		if (!sprite_tex || sprite_tex->w <= 0 || sprite_tex->h <= 0)
 			return false;
-		mc->sws_frame = av_frame_alloc();
-		int size = av_image_get_buffer_size(AV_PIX_FMT_RGBA, texture->w, texture->h, 1);
-		if (!mc->sws_frame || size <= 0) {
-			sws_freeContext(mc->sws_ctx);
-			mc->sws_ctx = NULL;
-			if (mc->sws_frame)
-				av_frame_free(&mc->sws_frame);
-			return false;
-		}
-		mc->sws_buf = av_malloc(size);
-		if (!mc->sws_buf) {
-			sws_freeContext(mc->sws_ctx);
-			mc->sws_ctx = NULL;
-			av_frame_free(&mc->sws_frame);
-			return false;
-		}
-		av_image_fill_arrays(
-			mc->sws_frame->data, mc->sws_frame->linesize,
-			mc->sws_buf, AV_PIX_FMT_RGBA, texture->w, texture->h, 1);
-		mc->sws_w = texture->w;
-		mc->sws_h = texture->h;
+	} else if (config.view_width <= 0 || config.view_height <= 0) {
+		return false;
 	}
 
 	// Decode a frame, unless we already have one.
@@ -570,9 +635,144 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 		skipped++;
 	}
 
+	AVFrame *frame = mc->video.frame;
+	if (frame_is_yuv420p(frame)) {
+		if (!movie_shader.program)
+			load_movie_shader();
+		if (!mc->yuv_textures[0]) {
+			memset(mc->yuv_tex_w, 0, sizeof(mc->yuv_tex_w));
+			memset(mc->yuv_tex_h, 0, sizeof(mc->yuv_tex_h));
+			movie_alloc_yuv_textures(mc);
+			if (!mc->yuv_reset_registered) {
+				gfx_register_reset_callback(movie_mc_on_gl_reset, mc);
+				mc->yuv_reset_registered = true;
+			}
+		}
+
+		int y_w = frame->width;
+		int y_h = frame->height;
+		int c_w = (y_w + 1) / 2;
+		int c_h = (y_h + 1) / 2;
+
+		GLint prev_unpack_align = 4;
+		glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack_align);
+		if (prev_unpack_align != 1)
+			glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+		update_yuv_plane(GL_TEXTURE0, mc, 0, frame->data[0], y_w, y_h, frame->linesize[0]);
+		update_yuv_plane(GL_TEXTURE1, mc, 1, frame->data[1], c_w, c_h, frame->linesize[1]);
+		update_yuv_plane(GL_TEXTURE2, mc, 2, frame->data[2], c_w, c_h, frame->linesize[2]);
+
+		glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+		if (prev_unpack_align != 1)
+			glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack_align);
+		glActiveTexture(GL_TEXTURE0);
+
+		float w, h;
+		GLuint fbo = 0;
+		if (sprite_tex) {
+			w = sprite_tex->w;
+			h = sprite_tex->h;
+			fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, sprite_tex, 0, 0, sprite_tex->w, sprite_tex->h);
+		} else {
+			// Draw directly to the main framebuffer.
+			w = config.view_width;
+			h = config.view_height;
+			gfx_clear();
+		}
+
+		mat4 world_transform = WORLD_TRANSFORM(w, h, 0, 0);
+		mat4 wv_transform = WV_TRANSFORM(w, h);
+		struct gfx_render_job job = {
+			.shader = &movie_shader,
+			.shape = GFX_RECTANGLE,
+			.texture = 0,
+			.world_transform = world_transform[0],
+			.view_transform = wv_transform[0],
+			.data = mc
+		};
+		gfx_render(&job);
+
+		mc->has_pending_video_frame = false;
+
+		if (sprite_tex) {
+			gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+			sprite_dirty(sprite);
+		} else {
+			gfx_swap();
+		}
+		return true;
+	}
+
+	// Fallback path for non-YUV420P pixel formats (RGB24, PAL8, YUV444P, YUV422P, etc.)
+	struct texture *texture;
+	if (sprite_tex) {
+		texture = sprite_tex;
+	} else {
+		if (!mc->temp_surface.handle)
+			gfx_init_texture_blank(&mc->temp_surface, config.view_width, config.view_height);
+		texture = &mc->temp_surface;
+	}
+	if (!texture || texture->w <= 0 || texture->h <= 0)
+		return false;
+
+	int src_w = frame->width > 0 ? frame->width : mc->video.ctx->width;
+	int src_h = frame->height > 0 ? frame->height : mc->video.ctx->height;
+	enum AVPixelFormat src_fmt = (frame->format != AV_PIX_FMT_NONE)
+		? (enum AVPixelFormat)frame->format : mc->video.ctx->pix_fmt;
+	if (!mc->sws_ctx || !mc->sws_frame || !mc->sws_buf ||
+	    texture->w != mc->sws_w || texture->h != mc->sws_h ||
+	    src_w != mc->sws_src_w || src_h != mc->sws_src_h || src_fmt != mc->sws_src_fmt) {
+		if (mc->sws_ctx) {
+			sws_freeContext(mc->sws_ctx);
+			mc->sws_ctx = NULL;
+		}
+		if (mc->sws_frame)
+			av_frame_free(&mc->sws_frame);
+		if (mc->sws_buf) {
+			av_free(mc->sws_buf);
+			mc->sws_buf = NULL;
+		}
+		mc->sws_w = 0;
+		mc->sws_h = 0;
+		mc->sws_src_w = 0;
+		mc->sws_src_h = 0;
+		mc->sws_src_fmt = AV_PIX_FMT_NONE;
+
+		mc->sws_ctx = sws_getContext(
+			src_w, src_h, src_fmt,
+			texture->w, texture->h, AV_PIX_FMT_RGBA, SWS_FAST_BILINEAR, NULL, NULL, NULL);
+		if (!mc->sws_ctx)
+			return false;
+		mc->sws_frame = av_frame_alloc();
+		int size = av_image_get_buffer_size(AV_PIX_FMT_RGBA, texture->w, texture->h, 1);
+		if (!mc->sws_frame || size <= 0) {
+			sws_freeContext(mc->sws_ctx);
+			mc->sws_ctx = NULL;
+			if (mc->sws_frame)
+				av_frame_free(&mc->sws_frame);
+			return false;
+		}
+		mc->sws_buf = av_malloc(size);
+		if (!mc->sws_buf) {
+			sws_freeContext(mc->sws_ctx);
+			mc->sws_ctx = NULL;
+			av_frame_free(&mc->sws_frame);
+			return false;
+		}
+		av_image_fill_arrays(
+			mc->sws_frame->data, mc->sws_frame->linesize,
+			mc->sws_buf, AV_PIX_FMT_RGBA, texture->w, texture->h, 1);
+		mc->sws_w = texture->w;
+		mc->sws_h = texture->h;
+		mc->sws_src_w = src_w;
+		mc->sws_src_h = src_h;
+		mc->sws_src_fmt = src_fmt;
+	}
+
 	// Convert to RGB and update the texture.
-	sws_scale(mc->sws_ctx, (const uint8_t **)mc->video.frame->data, mc->video.frame->linesize,
-		 0, mc->video.ctx->height, mc->sws_frame->data, mc->sws_frame->linesize);
+	sws_scale(mc->sws_ctx, (const uint8_t **)frame->data, frame->linesize,
+		 0, src_h, mc->sws_frame->data, mc->sws_frame->linesize);
 	gfx_update_texture_with_pixels(texture, mc->sws_buf);
 	mc->has_pending_video_frame = false;
 
@@ -720,5 +920,21 @@ void movie_on_background(bool paused)
 			mc->wall_time_ms = shifted ? shifted : 1;
 		}
 		SDL_UnlockMutex(mc->timer_mutex);
+	}
+}
+
+void movie_end_session(void)
+{
+	movie_bg_paused = false;
+	movie_bg_pause_tick = 0;
+	if (movie_shader.program && SDL_GL_GetCurrentContext() && glIsProgram(movie_shader.program))
+		glDeleteProgram(movie_shader.program);
+	gfx_unregister_reset_callback(movie_shader_on_gl_reset, NULL);
+	memset(&movie_shader, 0, sizeof(movie_shader));
+	movie_skip_active();
+	if (nr_active_movies == 0) {
+		free(active_movies);
+		active_movies = NULL;
+		cap_active_movies = 0;
 	}
 }

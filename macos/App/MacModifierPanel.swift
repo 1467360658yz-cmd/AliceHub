@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// App-level host for the in-game modifier so both game title-bar/hotkey requests
 /// and launcher buttons work even when all library windows are closed or multiple exist.
@@ -8,17 +9,31 @@ import AppKit
     private var window: NSWindow?
     private var activeEntryID: String?
     private var pollTimer: Timer?
+    private var sessionsSubscription: AnyCancellable?
     private weak var model: MacLibrary?
     private var connecting = false
 
     func attach(model: MacLibrary) {
+        let modelChanged = self.model !== model
         self.model = model
         MacModifierClient.reloadGamepadHandler = { [weak self] editedGameID in
             Task { @MainActor in self?.reloadRunningGamepads(editedGameID: editedGameID) }
         }
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.poll() }
+        guard modelChanged || sessionsSubscription == nil else { return }
+        sessionsSubscription = model.sessions.$entries.sink { [weak self] entries in
+            self?.syncPolling(entries: entries)
+        }
+    }
+
+    private func syncPolling(entries: [MacGameSessions.Entry]) {
+        poll(entries: entries)
+        if entries.isEmpty {
+            pollTimer?.invalidate()
+            pollTimer = nil
+        } else if pollTimer == nil {
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.poll() }
+            }
         }
     }
 
@@ -54,11 +69,20 @@ import AppKit
     }
 
     private func poll() {
+        guard let model else {
+            pollTimer?.invalidate()
+            pollTimer = nil
+            return
+        }
+        poll(entries: model.sessions.entries)
+    }
+
+    private func poll(entries: [MacGameSessions.Entry]) {
         guard let model else { return }
-        if let activeID = activeEntryID, !model.sessions.entries.contains(where: { $0.id == activeID }) {
+        if let activeID = activeEntryID, !entries.contains(where: { $0.id == activeID }) {
             close()
         }
-        for entry in model.sessions.entries {
+        for entry in entries {
             guard let file = entry.visibilityDirectory?.appendingPathComponent("modifier-open"),
                   FileManager.default.fileExists(atPath: file.path) else { continue }
             try? FileManager.default.removeItem(at: file)

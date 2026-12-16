@@ -7107,6 +7107,8 @@ alicehub_patch_replace(patched_ags_cpp
 	g_ags_force_present = true;
 	g_ags_backgrounded = false;
 	g_ags_textures_lost = false;
+	g_ags_native_texture_dirty = false;
+	g_ags_native_dirty_rect = {};
 	g_ags_tex_w = sdlTexture ? screen_width : 0;
 	g_ags_tex_h = sdlTexture ? screen_height : 0;
 	g_ags_last_fade_level = -1;
@@ -7193,12 +7195,30 @@ SdlUpscaler upscaler = {};
 bool g_ags_force_present = true;
 bool g_ags_backgrounded = false;
 bool g_ags_textures_lost = false;
+bool g_ags_native_texture_dirty = false;
+SDL_Rect g_ags_native_dirty_rect = {};
 int g_ags_tex_w = 0;
 int g_ags_tex_h = 0;
 int g_ags_last_fade_level = -1;
 int g_ags_last_fade_color = -1;
 int g_ags_last_scroll = 0;
 SDL_Texture* g_ags_last_scanline = NULL;
+
+bool upload_native_rect(SDL_Texture* tex, SDL_Surface* screen, const SDL_Rect& rect)
+{
+	if (!tex || !screen || SDL_RectEmpty(&rect))
+		return true;
+	SDL_Rect bounds = {0, 0, screen->w, screen->h};
+	SDL_Rect clipped = {};
+	if (!SDL_IntersectRect(&rect, &bounds, &clipped) || SDL_RectEmpty(&clipped))
+		return true;
+	SDL_Surface* sf = NULL;
+	if (SDL_LockTextureToSurface(tex, &clipped, &sf) != 0 || !sf)
+		return false;
+	const int result = SDL_BlitSurface(screen, &clipped, sf, NULL);
+	SDL_UnlockTexture(tex);
+	return result == 0;
+}
 
 bool read_rwops_all(SDL_RWops* rw, std::vector<uint8_t>& out)
 {
@@ -7320,6 +7340,8 @@ alicehub_patch_replace(patched_ags_cpp
 	}
 	g_ags_tex_w = 0;
 	g_ags_tex_h = 0;
+	g_ags_native_texture_dirty = false;
+	g_ags_native_dirty_rect = {};
 	g_ags_last_scanline = NULL;
 	g_ags_force_present = true;]=]
   "AGS::~AGS destroy fonts, RAM buffer, scanline_texture, and TTF_Quit")
@@ -7380,6 +7402,8 @@ alicehub_patch_replace(patched_ags_cpp
 			scanline_texture = create_scanline_texture(g_renderer, screen_width, screen_height);
 		}
 		g_ags_textures_lost = false;
+		g_ags_native_texture_dirty = false;
+		g_ags_native_dirty_rect = {};
 		dirty_rect = {0, 0, screen_width, screen_height};
 		g_ags_force_present = true;
 	}
@@ -7396,15 +7420,35 @@ alicehub_patch_replace(patched_ags_cpp
 	if (has_dirty) {
 		if (!sdlTexture)
 			return;
-		SDL_Surface *sf = NULL;
-		if (SDL_LockTextureToSurface(sdlTexture, &dirty_rect, &sf) != 0 || !sf)
-			return;
-		const int result = SDL_BlitSurface(hBmpScreen[0], &dirty_rect, sf, NULL);
-		SDL_UnlockTexture(sdlTexture);
-		if (result != 0)
-			return;
-		sdl_upscaler_dirty(&upscaler, &dirty_rect);
+		if (sdl_upscaler_is_active(&upscaler)) {
+			sdl_upscaler_dirty(&upscaler, &dirty_rect);
+			if (!g_ags_native_texture_dirty) {
+				g_ags_native_dirty_rect = dirty_rect;
+				g_ags_native_texture_dirty = true;
+			} else {
+				SDL_UnionRect(&g_ags_native_dirty_rect, &dirty_rect, &g_ags_native_dirty_rect);
+			}
+		} else {
+			SDL_Rect upload_rect = dirty_rect;
+			if (g_ags_native_texture_dirty)
+				SDL_UnionRect(&g_ags_native_dirty_rect, &dirty_rect, &upload_rect);
+			if (!upload_native_rect(sdlTexture, hBmpScreen[0], upload_rect))
+				return;
+			g_ags_native_texture_dirty = false;
+			g_ags_native_dirty_rect = {};
+			sdl_upscaler_dirty(&upscaler, &dirty_rect);
+		}
 		dirty_rect = {};
+	} else if (g_ags_native_texture_dirty && !sdl_upscaler_is_active(&upscaler)) {
+		if (!sdlTexture)
+			return;
+		SDL_Rect flush_rect = SDL_RectEmpty(&g_ags_native_dirty_rect)
+			? SDL_Rect{0, 0, screen_width, screen_height}
+			: g_ags_native_dirty_rect;
+		if (!upload_native_rect(sdlTexture, hBmpScreen[0], flush_rect))
+			return;
+		g_ags_native_texture_dirty = false;
+		g_ags_native_dirty_rect = {};
 	}
 	g_ags_force_present = false;
 	g_ags_last_fade_level = fade_level;
@@ -7415,6 +7459,15 @@ alicehub_patch_replace(patched_ags_cpp
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_RenderCopy(g_renderer, sdlTexture, &src, &dest);]=]
   [=[	SDL_Texture *display = sdl_upscaler_texture(&upscaler, g_renderer, sdlTexture, hBmpScreen[0], &src);
+	if (display == sdlTexture && g_ags_native_texture_dirty) {
+		SDL_Rect flush_rect = SDL_RectEmpty(&g_ags_native_dirty_rect)
+			? SDL_Rect{0, 0, screen_width, screen_height}
+			: g_ags_native_dirty_rect;
+		if (upload_native_rect(sdlTexture, hBmpScreen[0], flush_rect)) {
+			g_ags_native_texture_dirty = false;
+			g_ags_native_dirty_rect = {};
+		}
+	}
 	SDL_RenderCopy(g_renderer, display, &src, &dest);]=]
   "AGS::update_screen upscale the scrolled game image before fades, scanlines and controls")
 alicehub_patch_replace(patched_ags_cpp

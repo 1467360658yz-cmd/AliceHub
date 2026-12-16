@@ -41,7 +41,8 @@ enum cg_type {
 	ALCG_JPEG    = 9,
 	ALCG_PCF     = 10,
 	ALCG_ROU     = 11,
-	ALCG_TGA     = 12,
+	ALCG_TGA      = 12,
+	ALCG_PNG_FAST = 13,
 	_ALCG_NR_FORMATS
 };
 

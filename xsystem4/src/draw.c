@@ -129,6 +129,11 @@ static GLuint get_shared_render_vs(void)
 	return shared_render_vs;
 }
 
+static const struct gfx_shader_attrib draw_shader_attribs[] = {
+	{ 0, "vertex_pos" },
+	{ 1, "vertex_uv" },
+};
+
 static void link_shader_with_shared_vs(Shader *dst, const char *f_path)
 {
 	GLuint program = 0;
@@ -144,7 +149,7 @@ static void link_shader_with_shared_vs(Shader *dst, const char *f_path)
 		const char *preamble = gfx_glsl_preamble();
 		const char *vs_parts[3] = { preamble, "", vs_body };
 		const char *fs_parts[3] = { preamble, "", fs_body };
-		have_key = gfx_shader_cache_compute_key(vs_parts, 3, fs_parts, 3, NULL, 0, cache_key);
+		have_key = gfx_shader_cache_compute_key(vs_parts, 3, fs_parts, 3, draw_shader_attribs, 2, cache_key);
 		if (have_key)
 			program = gfx_shader_cache_load_program(cache_key);
 	}
@@ -158,6 +163,8 @@ static void link_shader_with_shared_vs(Shader *dst, const char *f_path)
 
 		glAttachShader(program, vertex_shader);
 		glAttachShader(program, fragment_shader);
+		glBindAttribLocation(program, 0, "vertex_pos");
+		glBindAttribLocation(program, 1, "vertex_uv");
 		if (have_key)
 			gfx_shader_cache_prepare_program(program);
 		glLinkProgram(program);
@@ -319,7 +326,7 @@ static void load_box_blur_shader(void)
 		const char *vs_body = get_shared_render_vs_src();
 		const char *vs_parts[3] = { gfx_glsl_preamble(), "", vs_body };
 		const char *fs_parts[2] = { draw_glsl_preamble, box_blur_frag_src };
-		have_key = gfx_shader_cache_compute_key(vs_parts, 3, fs_parts, 2, NULL, 0, cache_key);
+		have_key = gfx_shader_cache_compute_key(vs_parts, 3, fs_parts, 2, draw_shader_attribs, 2, cache_key);
 		if (have_key)
 			program = gfx_shader_cache_load_program(cache_key);
 	}
@@ -330,6 +337,8 @@ static void load_box_blur_shader(void)
 		GLuint fs = compile_inline_shader("box_blur.f", GL_FRAGMENT_SHADER, box_blur_frag_src);
 		glAttachShader(program, vs);
 		glAttachShader(program, fs);
+		glBindAttribLocation(program, 0, "vertex_pos");
+		glBindAttribLocation(program, 1, "vertex_uv");
 		if (have_key)
 			gfx_shader_cache_prepare_program(program);
 		glLinkProgram(program);

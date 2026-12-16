@@ -38,6 +38,7 @@ typedef struct {
 // pass NULL before destroying the renderer.
 void sdl_upscaler_reset(SdlUpscaler *state, SDL_Texture *native);
 void sdl_upscaler_dirty(SdlUpscaler *state, const SDL_Rect *area);
+bool sdl_upscaler_is_active(const SdlUpscaler *state);
 
 // The source is the game's RGB888 or indexed screen. If a 2x texture is
 // returned, the optional source rectangle is converted to its coordinates.

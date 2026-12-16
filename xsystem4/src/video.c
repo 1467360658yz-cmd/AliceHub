@@ -2933,6 +2933,19 @@ static bool upscaler_meets_scale(const GLint viewport[4], const Texture *source)
 	       (int64_t)viewport[3] * 100 > (int64_t)source->h * pct;
 }
 
+static void invalidate_draw_color_attachment0(void)
+{
+	static const GLenum attachment = GL_COLOR_ATTACHMENT0;
+#if defined(USE_GLES) && (defined(GL_ES_VERSION_3_0) || defined(ALICEHUB_IOS))
+	glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
+#elif defined(GL_VERSION_4_3) || defined(GL_ARB_invalidate_subdata)
+	if (glInvalidateFramebuffer)
+		glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
+#else
+	(void)attachment;
+#endif
+}
+
 static void render_game_view(struct gfx_render_job *job, const Texture *source)
 {
 	if (!upscaler.output.program || source->w <= 0 || source->h <= 0) {
@@ -2975,6 +2988,7 @@ static void render_game_view(struct gfx_render_job *job, const Texture *source)
 	for (int i = 0; i < 2; i++) {
 		pass.shader = &upscaler.anime4k_passes[i];
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, upscaler.framebuffers[i]);
+		invalidate_draw_color_attachment0();
 		gfx_render(&pass);
 		pass.texture = upscaler.textures[i];
 	}
@@ -3713,7 +3727,9 @@ void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
 	}
 }
 
-void gfx_init_texture_with_cg(struct texture *t, struct cg *cg)
+void gfx_init_texture_with_cg_ex(struct texture *t, struct cg *cg,
+		const uint8_t *prebuilt_alpha_mask, size_t prebuilt_alpha_mask_size,
+		bool prebuilt_all_opaque)
 {
 	init_texture(t, cg->metrics.w, cg->metrics.h);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cg->metrics.w, cg->metrics.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, cg->pixels);
@@ -3721,12 +3737,43 @@ void gfx_init_texture_with_cg(struct texture *t, struct cg *cg)
 	if (!cg->metrics.has_alpha) {
 		t->opaque = true;
 		set_live_texture_uniform_alpha(t->handle, true);
+	} else if (cg->metrics.w > 0 && cg->metrics.h > 0 &&
+			(size_t)cg->metrics.w <= SIZE_MAX / (size_t)cg->metrics.h) {
+		size_t n = (size_t)cg->metrics.w * (size_t)cg->metrics.h;
+		size_t expected_mask_bytes = (n + 7u) >> 3;
+		if (prebuilt_alpha_mask && prebuilt_alpha_mask_size == expected_mask_bytes) {
+			struct tracked_tex_entry *e = find_live_texture(t->handle);
+			if (e) {
+				free(e->alpha_mask);
+				e->alpha_mask = malloc(expected_mask_bytes);
+				if (e->alpha_mask) {
+					memcpy(e->alpha_mask, prebuilt_alpha_mask, expected_mask_bytes);
+					e->alpha_state = TEX_ALPHA_MASK;
+				} else {
+					e->alpha_state = TEX_ALPHA_UNKNOWN;
+				}
+			}
+		} else if (prebuilt_all_opaque) {
+			set_live_texture_uniform_alpha(t->handle, true);
+			if (cg->metrics.w >= config.view_width && cg->metrics.h >= config.view_height)
+				t->opaque = true;
+		} else if (cg->pixels) {
+			bool all_255 = false;
+			build_alpha_mask_from_bytes(find_live_texture(t->handle), (const uint8_t *)cg->pixels + 3, 4, &all_255);
+			if (all_255 && cg->metrics.w >= config.view_width && cg->metrics.h >= config.view_height)
+				t->opaque = true;
+		}
 	} else if (cg->pixels) {
 		bool all_255 = false;
 		build_alpha_mask_from_bytes(find_live_texture(t->handle), (const uint8_t *)cg->pixels + 3, 4, &all_255);
 		if (all_255 && cg->metrics.w >= config.view_width && cg->metrics.h >= config.view_height)
 			t->opaque = true;
 	}
+}
+
+void gfx_init_texture_with_cg(struct texture *t, struct cg *cg)
+{
+	gfx_init_texture_with_cg_ex(t, cg, NULL, 0, false);
 }
 
 void gfx_init_texture_rgba(struct texture *t, int w, int h, SDL_Color color)

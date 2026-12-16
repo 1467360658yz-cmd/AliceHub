@@ -87,11 +87,14 @@ static bool qnt_header_valid(const struct qnt_header *qnt)
 	return true;
 }
 
-static bool extract_pixel(struct qnt_header *qnt, uint8_t *pic, const uint8_t *b)
+static bool extract_pixel_rgba(struct qnt_header *qnt, uint8_t *rgba, const uint8_t *b, bool fill_opaque_alpha)
 {
 	size_t w = (size_t)qnt->width;
 	size_t h = (size_t)qnt->height;
-	size_t ucbuf = ((w + 1) & ~(size_t)1) * ((h + 1) & ~(size_t)1) * 3;
+	size_t pw = (w + 1) & ~(size_t)1;
+	size_t ph = (h + 1) & ~(size_t)1;
+	size_t plane_size = pw * ph;
+	size_t ucbuf = plane_size * 3;
 	uint8_t *raw = xmalloc(ucbuf);
 
 	if (!zlib_decompress_exact(raw, ucbuf, b, (size_t)qnt->pixel_size)) {
@@ -100,61 +103,107 @@ static bool extract_pixel(struct qnt_header *qnt, uint8_t *pic, const uint8_t *b
 		return false;
 	}
 
+	const uint8_t *raw_b = raw;
+	const uint8_t *raw_g = raw + plane_size;
+	const uint8_t *raw_r = raw + plane_size * 2;
+	size_t row_stride = w * 4;
 	size_t j = 0;
-	for (int i = 2; i >= 0; i--) {
-		size_t y = 0, x = 0;
-		for (y = 0; y + 1 < h; y += 2) {
-			for (x = 0; x + 1 < w; x += 2) {
-				pic[( y   *w+x)  *3 +i] = raw[j];
-				pic[((y+1)*w+x)  *3 +i] = raw[j+1];
-				pic[( y   *w+x+1)*3 +i] = raw[j+2];
-				pic[((y+1)*w+x+1)*3 +i] = raw[j+3];
-				j += 4;
+	size_t y = 0;
+	for (y = 0; y + 1 < h; y += 2) {
+		uint8_t *row0 = rgba + y * row_stride;
+		uint8_t *row1 = row0 + row_stride;
+		size_t x = 0;
+		for (x = 0; x + 1 < w; x += 2) {
+			size_t off0 = x * 4;
+			size_t off1 = off0 + 4;
+			row0[off0    ] = raw_r[j];
+			row0[off0 + 1] = raw_g[j];
+			row0[off0 + 2] = raw_b[j];
+			row1[off0    ] = raw_r[j + 1];
+			row1[off0 + 1] = raw_g[j + 1];
+			row1[off0 + 2] = raw_b[j + 1];
+			row0[off1    ] = raw_r[j + 2];
+			row0[off1 + 1] = raw_g[j + 2];
+			row0[off1 + 2] = raw_b[j + 2];
+			row1[off1    ] = raw_r[j + 3];
+			row1[off1 + 1] = raw_g[j + 3];
+			row1[off1 + 2] = raw_b[j + 3];
+			if (fill_opaque_alpha) {
+				row0[off0 + 3] = 0xFF;
+				row1[off0 + 3] = 0xFF;
+				row0[off1 + 3] = 0xFF;
+				row1[off1 + 3] = 0xFF;
 			}
-			if (x != w) {
-				pic[( y   *w+x)*3 +i] = raw[j];
-				pic[((y+1)*w+x)*3 +i] = raw[j+1];
-				j += 4;
-			}
+			j += 4;
 		}
-		if (y != h) {
-			for (x = 0; x + 1 < w; x += 2) {
-				pic[(y*w+x  )*3+i] = raw[j];
-				pic[(y*w+x+1)*3+i] = raw[j+2];
-				j += 4;
+		if (x != w) {
+			size_t off0 = x * 4;
+			row0[off0    ] = raw_r[j];
+			row0[off0 + 1] = raw_g[j];
+			row0[off0 + 2] = raw_b[j];
+			row1[off0    ] = raw_r[j + 1];
+			row1[off0 + 1] = raw_g[j + 1];
+			row1[off0 + 2] = raw_b[j + 1];
+			if (fill_opaque_alpha) {
+				row0[off0 + 3] = 0xFF;
+				row1[off0 + 3] = 0xFF;
 			}
-			if (x != w) {
-				pic[( y   *w+x)*3 +i] = raw[j];
-				j += 4;
+			j += 4;
+		}
+	}
+	if (y != h) {
+		uint8_t *row0 = rgba + y * row_stride;
+		size_t x = 0;
+		for (x = 0; x + 1 < w; x += 2) {
+			size_t off0 = x * 4;
+			size_t off1 = off0 + 4;
+			row0[off0    ] = raw_r[j];
+			row0[off0 + 1] = raw_g[j];
+			row0[off0 + 2] = raw_b[j];
+			row0[off1    ] = raw_r[j + 2];
+			row0[off1 + 1] = raw_g[j + 2];
+			row0[off1 + 2] = raw_b[j + 2];
+			if (fill_opaque_alpha) {
+				row0[off0 + 3] = 0xFF;
+				row0[off1 + 3] = 0xFF;
 			}
+			j += 4;
+		}
+		if (x != w) {
+			size_t off0 = x * 4;
+			row0[off0    ] = raw_r[j];
+			row0[off0 + 1] = raw_g[j];
+			row0[off0 + 2] = raw_b[j];
+			if (fill_opaque_alpha)
+				row0[off0 + 3] = 0xFF;
+			j += 4;
 		}
 	}
 
 	if (w > 1) {
 		for (size_t x = 1; x < w; x++) {
-			pic[x*3  ] = pic[(x-1)*3  ] - pic[x*3  ];
-			pic[x*3+1] = pic[(x-1)*3+1] - pic[x*3+1];
-			pic[x*3+2] = pic[(x-1)*3+2] - pic[x*3+2];
+			size_t off = x * 4;
+			size_t left = off - 4;
+			rgba[off    ] = (uint8_t)(rgba[left    ] - rgba[off    ]);
+			rgba[off + 1] = (uint8_t)(rgba[left + 1] - rgba[off + 1]);
+			rgba[off + 2] = (uint8_t)(rgba[left + 2] - rgba[off + 2]);
 		}
 	}
 
 	if (h > 1) {
-		for (size_t y = 1; y < h; y++) {
-			pic[(y*w)*3  ] = pic[((y-1)*w)*3  ] - pic[(y*w)*3  ];
-			pic[(y*w)*3+1] = pic[((y-1)*w)*3+1] - pic[(y*w)*3+1];
-			pic[(y*w)*3+2] = pic[((y-1)*w)*3+2] - pic[(y*w)*3+2];
+		for (y = 1; y < h; y++) {
+			uint8_t *prev = rgba + (y - 1) * row_stride;
+			uint8_t *curr = prev + row_stride;
+			curr[0] = (uint8_t)(prev[0] - curr[0]);
+			curr[1] = (uint8_t)(prev[1] - curr[1]);
+			curr[2] = (uint8_t)(prev[2] - curr[2]);
 
 			for (size_t x = 1; x < w; x++) {
-				int px, py;
-				py = pic[((y-1)*w+x  )*3];
-				px = pic[( y   *w+x-1)*3];
-				pic[(y*w+x)*3] = ((py+px)>>1) - pic[(y*w+x)*3];
-				py = pic[((y-1)*w+x  )*3+1];
-				px = pic[( y   *w+x-1)*3+1];
-				pic[(y*w+x)*3+1] = ((py+px)>>1) - pic[(y*w+x)*3+1];
-				py = pic[((y-1)*w+x  )*3+2];
-				px = pic[( y   *w+x-1)*3+2];
-				pic[(y*w+x)*3+2] = ((py+px)>>1) - pic[(y*w+x)*3+2];
+				size_t off = x * 4;
+				size_t left = off - 4;
+				curr[off    ] = (uint8_t)((((int)prev[off    ] + (int)curr[left    ]) >> 1) - (int)curr[off    ]);
+				curr[off + 1] = (uint8_t)((((int)prev[off + 1] + (int)curr[left + 1]) >> 1) - (int)curr[off + 1]);
+				curr[off + 2] = (uint8_t)((((int)prev[off + 2] + (int)curr[left + 2]) >> 1) - (int)curr[off + 2]);
 			}
 		}
 	}
@@ -164,13 +213,13 @@ static bool extract_pixel(struct qnt_header *qnt, uint8_t *pic, const uint8_t *b
 }
 
 /*
- * Do extract qnt alpha image
+ * Do extract qnt alpha image directly into RGBA buffer alpha channel
  *
- *   qnt: qnt header information
- *   pic: pixel to be stored
- *   b  : raw data (pointer to alpha pixel)
+ *   qnt : qnt header information
+ *   rgba: RGBA pixel buffer to store alpha channel at offset +3
+ *   b   : raw data (pointer to alpha pixel)
  */
-static bool extract_alpha(struct qnt_header *qnt, uint8_t *pic, const uint8_t *b)
+static bool extract_alpha_rgba(struct qnt_header *qnt, uint8_t *rgba, const uint8_t *b)
 {
 	size_t w = (size_t)qnt->width;
 	size_t h = (size_t)qnt->height;
@@ -187,10 +236,11 @@ static bool extract_alpha(struct qnt_header *qnt, uint8_t *pic, const uint8_t *b
 		return false;
 	}
 
-	pic[0] = raw[0];
+	size_t row_stride = w * 4;
+	rgba[3] = raw[0];
 	size_t i = 1;
 	for (size_t x = 1; x < w; x++) {
-		pic[x] = pic[x-1] - raw[i];
+		rgba[x * 4 + 3] = (uint8_t)(rgba[(x - 1) * 4 + 3] - raw[i]);
 		i++;
 	}
 	if (w % 2)
@@ -198,12 +248,14 @@ static bool extract_alpha(struct qnt_header *qnt, uint8_t *pic, const uint8_t *b
 
 	if (h > 1) {
 		for (size_t y = 1; y < h; y++) {
-			pic[y*w] = pic[(y-1) *w] - raw[i]; i++;
+			uint8_t *prev = rgba + (y - 1) * row_stride;
+			uint8_t *curr = prev + row_stride;
+			curr[3] = (uint8_t)(prev[3] - raw[i]);
+			i++;
 			for (size_t x = 1; x < w; x++) {
-				int pax, pay;
-				pax = pic[ y   * w + x -1];
-				pay = pic[(y-1)* w + x   ];
-				pic[y*w+x] = ((pax+pay) >> 1) - raw[i];
+				int pax = curr[(x - 1) * 4 + 3];
+				int pay = prev[x * 4 + 3];
+				curr[x * 4 + 3] = (uint8_t)(((pax + pay) >> 1) - raw[i]);
 				i++;
 			}
 			if (w % 2)
@@ -291,39 +343,29 @@ void qnt_extract_sized(const uint8_t *data, size_t size, struct cg *cg)
 	qnt_init_metrics(&qnt, &cg->metrics);
 
 	size_t nr_pixels = (size_t)qnt.width * (size_t)qnt.height;
-	uint8_t *pixels = xcalloc(3, nr_pixels);
+	uint8_t *rgba = qnt.pixel_size ? xmalloc(nr_pixels * 4) : xcalloc(nr_pixels, 4);
 	if (qnt.pixel_size) {
-		if (!extract_pixel(&qnt, pixels, data + qnt.hdr_size)) {
-			free(pixels);
+		if (!extract_pixel_rgba(&qnt, rgba, data + qnt.hdr_size, qnt.alpha_size == 0)) {
+			free(rgba);
 			return;
 		}
 	}
 
-	uint8_t *alpha = xmalloc(nr_pixels);
 	if (qnt.alpha_size) {
-		if (!extract_alpha(&qnt, alpha, data + (size_t)qnt.hdr_size + (size_t)qnt.pixel_size)) {
-			free(alpha);
-			free(pixels);
+		if (!extract_alpha_rgba(&qnt, rgba, data + (size_t)qnt.hdr_size + (size_t)qnt.pixel_size)) {
+			free(rgba);
 			return;
 		}
-	} else {
+	} else if (!qnt.pixel_size) {
 		// FIXME: Some CGs don't display correctly unless we add an alpha channel here.
 		//        Not sure why. It seems to affect some but not all alpha-less CGs.
 		//        E.g. CG#90 (and similar) from the Rance 2 digest version.
-		memset(alpha, 0xFF, nr_pixels);
+		for (size_t p = 0; p < nr_pixels; p++)
+			rgba[p * 4 + 3] = 0xFF;
 	}
 
-	uint8_t *tmp = xmalloc(nr_pixels * 4);
-	for (size_t src_i = 0, dst_i = 0, p = 0; p < nr_pixels; p++) {
-		tmp[dst_i++] = pixels[src_i++];
-		tmp[dst_i++] = pixels[src_i++];
-		tmp[dst_i++] = pixels[src_i++];
-		tmp[dst_i++] = alpha[p];
-	}
-	free(alpha);
-	free(pixels);
 	cg->type = ALCG_QNT;
-	cg->pixels = tmp;
+	cg->pixels = rgba;
 }
 
 void qnt_extract(const uint8_t *data, struct cg *cg)

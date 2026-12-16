@@ -4044,6 +4044,8 @@ static enum opcode execute_instruction(enum opcode opcode)
 	return opcode;
 }
 
+atomic_uint vm_interrupt_flags = 0;
+
 static atomic_bool vm_pending_reset = false;
 static bool vm_reset_armed = false;
 static int vm_execute_depth = 0;
@@ -4051,6 +4053,7 @@ static int vm_execute_depth = 0;
 void vm_request_reset(void)
 {
 	atomic_store_explicit(&vm_pending_reset, true, memory_order_release);
+	vm_irq_set(VM_IRQ_RESET);
 }
 
 bool vm_reset_requested(void)
@@ -4058,25 +4061,81 @@ bool vm_reset_requested(void)
 	return atomic_load_explicit(&vm_pending_reset, memory_order_acquire);
 }
 
+enum vm_safepoint_kind {
+	VM_SP_NONE = 0,
+	VM_SP_ALWAYS = 1,
+	VM_SP_BACKEDGE = 2,
+};
+
+static const uint8_t vm_safepoint_table[NR_OPCODES] = {
+	[CALLFUNC]                          = VM_SP_ALWAYS,
+	[CALLFUNC2]                         = VM_SP_ALWAYS,
+	[CALLMETHOD]                        = VM_SP_ALWAYS,
+	[CALLHLL]                           = VM_SP_ALWAYS,
+	[CALLSYS]                           = VM_SP_ALWAYS,
+	[CALLONJUMP]                        = VM_SP_ALWAYS,
+	[SJUMP]                             = VM_SP_ALWAYS,
+	[_MSG]                              = VM_SP_ALWAYS,
+	[RETURN]                            = VM_SP_ALWAYS,
+	[ENDFUNC]                           = VM_SP_ALWAYS,
+	[S_MOD]                             = VM_SP_ALWAYS,
+	[DG_CALL]                           = VM_SP_ALWAYS,
+	[SH_STRUCTREF_CALLMETHOD_NO_PARAM]  = VM_SP_ALWAYS,
+	[SH_STRUCTREF2_CALLMETHOD_NO_PARAM] = VM_SP_ALWAYS,
+	[THISCALLMETHOD_NOPARAM]            = VM_SP_ALWAYS,
+	[JUMP]                              = VM_SP_BACKEDGE,
+	[IFZ]                               = VM_SP_BACKEDGE,
+	[IFNZ]                              = VM_SP_BACKEDGE,
+	[SWITCH]                            = VM_SP_BACKEDGE,
+	[STRSWITCH]                         = VM_SP_BACKEDGE,
+	[SH_IF_LOC_LT_IMM]                  = VM_SP_BACKEDGE,
+	[SH_IF_LOC_GE_IMM]                  = VM_SP_BACKEDGE,
+	[SH_IF_STRUCTREF_NE_LOCALREF]       = VM_SP_BACKEDGE,
+	[SH_IF_STRUCTREF_GT_IMM]            = VM_SP_BACKEDGE,
+	[SH_IF_STRUCTREF_Z]                 = VM_SP_BACKEDGE,
+	[SH_IF_STRUCT_A_NOT_EMPTY]          = VM_SP_BACKEDGE,
+	[SH_IF_LOC_GT_IMM]                  = VM_SP_BACKEDGE,
+	[SH_IF_STRUCTREF_NE_IMM]            = VM_SP_BACKEDGE,
+	[SH_IF_LOC_NE_IMM]                  = VM_SP_BACKEDGE,
+	[SH_IF_STRUCTREF_EQ_IMM]            = VM_SP_BACKEDGE,
+	[SH_IF_SREF_NE_STR0]                = VM_SP_BACKEDGE,
+};
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static bool vm_service_interrupts(void)
+{
+	unsigned flags = atomic_load_explicit(&vm_interrupt_flags, memory_order_acquire);
+	if (!flags)
+		return false;
+	if ((flags & VM_IRQ_RESET) && vm_reset_armed && vm_execute_depth == 1) {
+		if (atomic_load_explicit(&vm_pending_reset, memory_order_acquire)) {
+			atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
+			vm_irq_clear(VM_IRQ_RESET);
+			vm_reset();
+		} else {
+			vm_irq_clear(VM_IRQ_RESET);
+		}
+	}
+	if ((flags & VM_IRQ_QUICKSAVE) && vm_reset_armed && vm_execute_depth == 1) {
+		if (quicksave_service_vm_boundary())
+			return true;
+	}
+	if (flags & VM_IRQ_SCREENSHOT) {
+		screenshot_service_pending();
+	}
+	return false;
+}
+
 static void vm_execute(void)
 {
 	vm_execute_depth++;
+	if (unlikely(atomic_load_explicit(&vm_interrupt_flags, memory_order_relaxed) != 0)) {
+		vm_service_interrupts();
+	}
 	for (;;) {
 		uint16_t opcode;
-		if (unlikely(vm_reset_armed && vm_execute_depth == 1 &&
-			     atomic_load_explicit(&vm_pending_reset, memory_order_relaxed))) {
-			if (atomic_load_explicit(&vm_pending_reset, memory_order_acquire)) {
-				atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
-				vm_reset();
-			}
-		}
-		if (unlikely(vm_reset_armed && vm_execute_depth == 1 && quicksave_has_pending_request())) {
-			if (quicksave_service_vm_boundary())
-				continue;
-		}
-		if (unlikely(screenshot_has_pending_request())) {
-			screenshot_service_pending();
-		}
 		if (instr_ptr == VM_RETURN) {
 			vm_execute_depth--;
 			return;
@@ -4085,6 +4144,7 @@ static void vm_execute(void)
 			VM_ERROR("Illegal instruction pointer: 0x%08lX", instr_ptr);
 		}
 		stack_ensure(64);
+		size_t prev_ip = instr_ptr;
 		opcode = get_opcode(instr_ptr);
 		uint16_t raw_op = opcode & ~OPTYPE_MASK;
 		if (unlikely(raw_op < NR_OPCODES && instr_ptr + (size_t)instruction_width(raw_op) > ain->code_size)) {
@@ -4092,6 +4152,14 @@ static void vm_execute(void)
 		}
 		opcode = execute_instruction(opcode);
 		instr_ptr += instructions[opcode].ip_inc;
+		uint8_t sp = vm_safepoint_table[opcode];
+		if (unlikely(sp != VM_SP_NONE)) {
+			if (sp == VM_SP_ALWAYS || instr_ptr <= prev_ip) {
+				if (unlikely(atomic_load_explicit(&vm_interrupt_flags, memory_order_relaxed) != 0)) {
+					vm_service_interrupts();
+				}
+			}
+		}
 	}
 }
 
@@ -4115,6 +4183,7 @@ static void vm_free(void)
 {
 	vm_reset_armed = false;
 	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
+	vm_irq_clear(VM_IRQ_RESET);
 	quicksave_cancel_pending();
 	screenshot_cancel_pending();
 	if (game_dungeons_and_dolls) {
@@ -4170,6 +4239,7 @@ void vm_end_session(void)
 	vm_execute_depth = 0;
 	vm_reset_armed = false;
 	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
+	vm_irq_clear(VM_IRQ_RESET | VM_IRQ_QUICKSAVE | VM_IRQ_SCREENSHOT);
 	vm_reset_once = false;
 }
 #endif
@@ -4189,6 +4259,7 @@ int vm_execute_ain(struct ain *program)
 	vm_reset_armed = false;
 	vm_execute_depth = 0;
 	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
+	vm_irq_clear(VM_IRQ_RESET);
 	modifier_on_ain_init();
 
 	// initialize VM state
