@@ -132,6 +132,18 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"speed"]) modifier_api_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) modifier_api_set_ctrl_skip([q[@"enabled"] boolValue]);
     else if ([op isEqual:@"scale"]) modifier_api_set_ui_scale([q[@"font"] intValue], [q[@"scrollbar"] intValue]);
+    else if ([op isEqual:@"reloadUpscaler"] || [op isEqual:@"setUpscaler"]) {
+        id payloadObj = [q[@"config"] isKindOfClass:NSDictionary.class] ? q[@"config"]
+            : ([q[@"mode"] isKindOfClass:NSString.class] ? q : nil);
+        if (payloadObj) {
+            NSData *data = [NSJSONSerialization dataWithJSONObject:payloadObj options:0 error:nil];
+            NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+            if (!json) return @{@"error":@"Invalid upscaler config"};
+            value = @(modifier_api_set_upscaler_json(json.UTF8String));
+        } else {
+            modifier_api_reload_upscaler();
+        }
+    }
     else if ([op isEqual:@"gamepad"] && [q[@"json"] isKindOfClass:NSString.class]) input_set_gamepad_config_json([q[@"json"] UTF8String]);
     else if ([op isEqual:@"getAudioMixer"]) return jsonReply(modifier_api_get_audio_mixer_json(), @"{\"supported\":false}");
     else if ([op isEqual:@"setAudioMixer"]) {

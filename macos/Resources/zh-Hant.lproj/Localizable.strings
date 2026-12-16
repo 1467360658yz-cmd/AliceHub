@@ -2692,5 +2692,9 @@
 	<string>純淨截圖失敗（%@）</string>
 	<key>无法创建截图目录</key>
 	<string>無法建立截圖目錄</string>
+	<key>空</key>
+	<string>空</string>
+	<key>System 4 游戏运行中修改超分配置将实时生效，无需重启。</key>
+	<string>System 4 遊戲執行中修改超分設定將即時生效，無需重啟。</string>
 </dict>
 </plist>

@@ -71,7 +71,16 @@ public sealed class RuntimeGameSession : IDisposable
 
     public bool SupportsUiScale => SupportsFontScale;
 
+    public bool SupportsLiveUpscaler => Game.Engine == GameEngine.System4;
+
     public bool SupportsScreenshot => SupportsRuntimeIpc;
+
+    public async Task<bool> SetUpscalerAsync(GameUpscalingConfig config, CancellationToken ct = default)
+    {
+        if (!SupportsLiveUpscaler || Client is null || !IsAlive)
+            return false;
+        return await Client.SetUpscalerAsync(config, ct).ConfigureAwait(false);
+    }
 
     public Task<ScreenshotResult> TakeCleanScreenshotAsync(CancellationToken ct = default) =>
         TakeCleanScreenshotAsync(preferredPicturesDir: null, ct: ct);
@@ -203,6 +212,21 @@ public sealed class RuntimeSessionManager
         if (session is null)
             return Task.FromResult(new ScreenshotResult(false, string.Empty, "no_active_session"));
         return session.TakeCleanScreenshotAsync(ct);
+    }
+
+    public Task<bool> TryApplyUpscalerForGameAsync(
+        GameEntry game,
+        string dataRoot,
+        GameUpscalingConfig config,
+        CancellationToken ct = default)
+    {
+        if (game.Engine != GameEngine.System4)
+            return Task.FromResult(false);
+        string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, dataRoot);
+        RuntimeGameSession? session = GetSessionForInstance(instanceId);
+        if (session is null || !session.SupportsLiveUpscaler || !session.IsAlive)
+            return Task.FromResult(false);
+        return session.SetUpscalerAsync(config, ct);
     }
 
     public RuntimeGameSession LaunchGame(

@@ -96,6 +96,15 @@ class ModifierIPC(unittest.TestCase):
                     res=json.loads(send('system35',op,slot=1)['json'])
                     self.assertFalse(res['ok'])
                     self.assertEqual(res['error'],'unsupported')
+                s4_up_before=json.loads(send('system4','state')['state'])['upscalerReloads']
+                self.assertTrue(send('system4','setUpscaler',config={'mode':'anime4k','strength':120,'deblur':35,'edgeThreshold':15,'softness':0,'antiRing':1,'vibrance':10,'gamma':100,'minScale':110})['value'])
+                s4_state_after=json.loads(send('system4','state')['state'])
+                self.assertEqual(s4_state_after['upscalerMode'],'anime4k')
+                self.assertEqual(s4_state_after['upscalerReloads'],s4_up_before+1)
+                self.assertTrue(send('system4','setUpscaler',mode='cas',strength=80)['value'])
+                self.assertEqual(json.loads(send('system4','state')['state'])['upscalerMode'],'cas')
+                self.assertTrue(send('system4','reloadUpscaler')['value'])
+                self.assertEqual(json.loads(send('system4','state')['state'])['upscalerReloads'],s4_up_before+3)
                 self.assertTrue(send('system35','scale',font=135,scrollbar=100)['value'])
                 self.assertIn('error',send('system35','scale',font='bad'))
                 s35_actions_before=json.loads(send('system35','state')['state'])['actions']
@@ -103,7 +112,7 @@ class ModifierIPC(unittest.TestCase):
                 self.assertEqual(json.loads(send('system35','state')['state'])['actions'],s35_actions_before+1)
                 self.assertIn('error',send('system3','scale',font=120))
                 self.assertIn('error',send('system3','reloadUpscaler'))
-                for engine, ext, sig in [('system4', '.png', b'\x89PNG'), ('system35', '.bmp', b'BM'), ('system3', '.bmp', b'BM')]:
+                for engine, ext, sig in [('system4', '.png', b'\x89PNG'), ('system35', '.png', b'\x89PNG'), ('system3', '.png', b'\x89PNG')]:
                     self.assertIn('error',send(engine,'screenshot'))
                     self.assertIn('error',send(engine,'screenshot',path=''))
                     shot_path=base/f'{engine}-clean{ext}'

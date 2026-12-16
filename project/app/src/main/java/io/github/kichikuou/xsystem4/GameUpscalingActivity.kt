@@ -480,7 +480,7 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
             banner.visibility = View.GONE
             return
         }
-        val liveApply = GameCatalog.isSystem3xGameDir(dir) && !GameCatalog.isLegacySystem3GameDir(dir)
+        val liveApply = !GameCatalog.isLegacySystem3GameDir(dir)
         banner.setText(if (liveApply) R.string.upscaling_live_notice else R.string.upscaling_restart_notice)
         banner.setTextColor(getColor(if (liveApply) R.color.tone_info_fg else R.color.tone_warning_fg))
         banner.background = GradientDrawable().apply {

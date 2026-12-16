@@ -1,11 +1,22 @@
 #import <AppKit/AppKit.h>
 #include "../../xsystem4/include/modifier_api.h"
 #include <string.h>
-static int mask, speed = 100, actions, mixMaster = 100, mixBgm = 100, mixSe = 100, mixVoice = 100;
+static int mask, speed = 100, actions, upscalerReloads, mixMaster = 100, mixBgm = 100, mixSe = 100, mixVoice = 100;
+static char lastUpscalerMode[64] = "";
 static unsigned mixMute = 0;
 static bool skip;
 const char *modifier_api_current_game(void) { return "rance03"; }
-char *modifier_api_get_live_state_json(void) { return strdup([[NSString stringWithFormat:@"{\"game\":\"rance03\",\"actions\":%d}", actions] UTF8String]); }
+char *modifier_api_get_live_state_json(void) {
+    NSDictionary *state = @{
+        @"game": @"rance03",
+        @"actions": @(actions),
+        @"upscalerReloads": @(upscalerReloads),
+        @"upscalerMode": @(lastUpscalerMode),
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
+    NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{}";
+    return strdup(json.UTF8String);
+}
 int modifier_api_get_lock_mask(enum modifier_lock_game game) { return mask; }
 void modifier_api_set_lock_mask(enum modifier_lock_game game, int value) { mask = value; }
 int modifier_api_get_game_lock_mask(const char *game) { return mask; }
@@ -13,6 +24,21 @@ void modifier_api_set_game_lock_mask(const char *game, int value) { mask = value
 void modifier_api_apply_live_action(const char *json) { actions++; }
 void modifier_api_restart_game(void) { actions++; }
 void modifier_api_set_ui_scale(int font, int scrollbar) {}
+void modifier_api_reload_upscaler(void) { upscalerReloads++; actions++; }
+bool modifier_api_set_upscaler_json(const char *json) {
+    if (!json || !*json) {
+        modifier_api_reload_upscaler();
+        return true;
+    }
+    NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+    NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:NSDictionary.class]) return false;
+    NSString *mode = [obj[@"mode"] isKindOfClass:NSString.class] ? obj[@"mode"] : @"default";
+    snprintf(lastUpscalerMode, sizeof(lastUpscalerMode), "%s", mode.UTF8String);
+    upscalerReloads++;
+    actions++;
+    return true;
+}
 void modifier_api_set_game_speed(int value) { speed = value; }
 int modifier_api_get_game_speed(void) { return speed; }
 void modifier_api_set_ctrl_skip(bool value) { skip = value; }
@@ -52,9 +78,18 @@ static bool writeStubScreenshot(const char *path, const void *bytes, size_t len)
     NSData *data = [NSData dataWithBytes:bytes length:len];
     return [data writeToFile:nsPath atomically:YES];
 }
-char *modifier_api_save_screenshot(const char *path) {
+static bool writeStubImageScreenshot(const char *path) {
+    if (!path || !*path) return false;
+    NSString *nsPath = [NSString stringWithUTF8String:path];
+    if (!nsPath.length) return false;
+    if ([nsPath.lowercaseString hasSuffix:@".bmp"]) {
+        return writeStubScreenshot(path, "BM", 2);
+    }
     static const unsigned char pngSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
-    bool ok = writeStubScreenshot(path, pngSig, sizeof(pngSig));
+    return writeStubScreenshot(path, pngSig, sizeof(pngSig));
+}
+char *modifier_api_save_screenshot(const char *path) {
+    bool ok = writeStubImageScreenshot(path);
     NSDictionary *payload = ok
         ? @{@"ok": @YES, @"path": [NSString stringWithUTF8String:path]}
         : @{@"ok": @NO, @"error": @"capture_failed"};
@@ -62,6 +97,6 @@ char *modifier_api_save_screenshot(const char *path) {
     NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{\"ok\":false,\"error\":\"capture_failed\"}";
     return strdup(json.UTF8String);
 }
-bool xsystem35_save_screenshot(const char *path) { return writeStubScreenshot(path, "BM", 2); }
-bool alicehub_s3_save_screenshot(const char *path) { return writeStubScreenshot(path, "BM", 2); }
+bool xsystem35_save_screenshot(const char *path) { return writeStubImageScreenshot(path); }
+bool alicehub_s3_save_screenshot(const char *path) { return writeStubImageScreenshot(path); }
 int main(void) { @autoreleasepool { [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]; [NSApp run]; } }

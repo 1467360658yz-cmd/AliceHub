@@ -300,6 +300,10 @@ public static class EngineLauncher
         else
             psi.Environment.Remove("SDL_AUDIODRIVER");
 
+        psi.Environment.Remove(AudioMixerConfig.EnvAudioMixer);
+        if (GameAudioMixerSettings.BuildEnvironmentValue(settings, game, dataRoot) is string audioMixerEnv)
+            SetTrackedEnv(AudioMixerConfig.EnvAudioMixer, audioMixerEnv);
+
         if (!string.IsNullOrWhiteSpace(xs35Soundfont))
             appliedDisplayAudioEnv["XSYSTEM35_SOUNDFONT"] = xs35Soundfont;
 

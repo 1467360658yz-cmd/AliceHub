@@ -128,6 +128,7 @@ static atomic_int mixer_user_voice_pct = 100;
 static atomic_uint mixer_user_mute_mask = 0;
 static atomic_bool mixer_has_voice_channel = false;
 static atomic_bool mixer_is_initialized = false;
+static atomic_bool mixer_user_volumes_set = false;
 
 static inline unsigned char mixer_ascii_tolower(unsigned char c)
 {
@@ -1621,6 +1622,15 @@ void mixer_init(void)
 	}
 	atomic_store_explicit(&mixer_has_voice_channel, has_voice, memory_order_release);
 	atomic_store_explicit(&mixer_is_initialized, true, memory_order_release);
+	if (!atomic_load_explicit(&mixer_user_volumes_set, memory_order_acquire)) {
+		const char *env = SDL_getenv("ALICEHUB_AUDIO_MIXER");
+		if (env && env[0]) {
+			int m = 100, b = 100, s = 100, v = 100;
+			unsigned mask = 0;
+			if (sscanf(env, "%d,%d,%d,%d,%u", &m, &b, &s, &v, &mask) == 5)
+				mixer_set_user_volumes(m, b, s, v, mask);
+		}
+	}
 
 	// restore persisted per-game mixer volumes/mutes (keeping config.mixer_volumes[] intact for defaults)
 	atomic_store(&mixer_state_dirty, false);
@@ -1779,6 +1789,7 @@ void mixer_set_user_volumes(int master_pct, int bgm_pct, int se_pct, int voice_p
 	atomic_store_explicit(&mixer_user_se_pct, clamp(0, 200, se_pct), memory_order_relaxed);
 	atomic_store_explicit(&mixer_user_voice_pct, clamp(0, 200, voice_pct), memory_order_relaxed);
 	atomic_store_explicit(&mixer_user_mute_mask, mute_mask & 0x0fu, memory_order_relaxed);
+	atomic_store_explicit(&mixer_user_volumes_set, true, memory_order_release);
 }
 
 void mixer_get_user_volumes(struct mixer_user_state *out)
@@ -1796,7 +1807,12 @@ void mixer_get_user_volumes(struct mixer_user_state *out)
 
 void mixer_reset_user_volumes(void)
 {
-	mixer_set_user_volumes(100, 100, 100, 100, 0);
+	atomic_store_explicit(&mixer_user_master_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&mixer_user_bgm_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&mixer_user_se_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&mixer_user_voice_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&mixer_user_mute_mask, 0, memory_order_relaxed);
+	atomic_store_explicit(&mixer_user_volumes_set, false, memory_order_release);
 }
 
 int mixer_stream_play(sts_mixer_stream_t* stream, int volume)

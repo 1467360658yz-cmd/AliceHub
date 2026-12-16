@@ -184,6 +184,24 @@ bool Core::setUpscalerConfig(const QString &dir, const QVariantMap &m)
     return hub_game_upscaler_config_set(b(dir).constData(), &c);
 }
 
+QString Core::upscalerModeName(int mode)
+{
+    const HubUpscaler m = (mode >= 0 && mode < HUB_UPSCALER_COUNT) ? HubUpscaler(mode) : HUB_UPSCALER_DEFAULT;
+    const char *v = hub_upscaler_value(m);
+    return v ? s(v) : QStringLiteral("default");
+}
+
+int Core::upscalerModeFromName(const QString &name)
+{
+    const QString token = name.trimmed().toLower();
+    if (token.isEmpty()) return int(HUB_UPSCALER_DEFAULT);
+    for (int i = 0; i < HUB_UPSCALER_COUNT; ++i) {
+        const char *v = hub_upscaler_value(HubUpscaler(i));
+        if (v && token == QLatin1String(v)) return i;
+    }
+    return int(HUB_UPSCALER_DEFAULT);
+}
+
 QString Core::suggestInstance(const QString &root, int engine, const QString &name)
 {
     HubGame g{};

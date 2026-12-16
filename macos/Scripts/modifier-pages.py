@@ -5,7 +5,23 @@ def adapt_modifier(s, block):
  '    static var configURL:': '    static var configURL: URL { MacPaths.root.appendingPathComponent("modifier_config.json") }',
  '    static func prepareForLaunch(': '    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4 }',
  '    static func applyDisplayScale(': '    static func applyDisplayScale(for gameID: String, preview: (GameDisplayScale, Int)? = nil) {\n        guard displayScaleGame == gameID else { return }\n        let targetEngine = displayScaleEngine ?? activeEngine ?? .system4\n        guard targetEngine == .system4 || targetEngine == .system35 else { return }\n        func percent(_ scale: GameDisplayScale) -> Int { preview?.0 == scale ? scale.clamped(preview!.1) : scale.percent(for: gameID) }\n        MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])\n    }',
- '    static func reloadSystem35Upscaler(': '    static func reloadSystem35Upscaler() { MacModifierClient.sendAsync("reloadUpscaler") }',
+ '    static func reloadSystem35Upscaler()': '    static func reloadSystem35Upscaler() { MacModifierClient.sendAsync("reloadUpscaler") }',
+ '    static func reloadSystem35Upscaler(for ': '    static func reloadSystem35Upscaler(for gameID: String, defaults: UserDefaults = .standard) { MacModifierClient.sendAsync("reloadUpscaler") }',
+ '    static func reloadUpscaler(for ': '''    static func reloadUpscaler(for gameID: String, engine: ModifierEngine, defaults: UserDefaults = .standard) {
+        let config = GameUpscaling.load(for: gameID, defaults: defaults)
+        switch engine {
+        case .system4:
+            if let handler = MacModifierClient.reloadUpscalerHandler {
+                handler(gameID, config.modifierPayload)
+            } else {
+                MacModifierClient.setUpscaler(config.modifierPayload)
+            }
+        case .system35:
+            reloadSystem35Upscaler(for: gameID, defaults: defaults)
+        case .system3:
+            break
+        }
+    }''',
  '    static func gameSpeed(': '    static func gameSpeed(system35: Bool) -> Int {\n        guard let controls = try? MacModifierClient.current?.request("getControls"),\n              let speed = controls["speed"] as? Int, speed > 0 else { return defaultSpeedPct }\n        return clampedSpeed(speed)\n    }',
  '    static func setGameSpeed(': '    static func setGameSpeed(_ speed: Int, system35: Bool) { MacModifierClient.sendCoalesced(key: "speed", op: "speed", ["speed": clampedSpeed(speed)]) }',
  '    static func ctrlSkip(': '    static func ctrlSkip(system35: Bool) -> Bool { (try? MacModifierClient.current?.request("getControls")["skip"] as? Bool) ?? false }',

@@ -71,6 +71,37 @@ import Foundation
         precondition(clean4Name.hasPrefix("AliceHub_Rance_X_Test_") && clean4Name.hasSuffix(".png"))
         precondition(clean4.path.map { FileManager.default.fileExists(atPath: $0) } == true)
 
+        // System 4 live upscaling hot-reload via MacModifierClient.setUpscaler
+        let up4ReloadsBefore = parseJSON(first.state())["upscalerReloads"] as? Int ?? -1
+        precondition(up4ReloadsBefore >= 0)
+        MacModifierClient.setUpscaler([
+            "mode": "anime4k",
+            "strength": 120,
+            "deblur": 40,
+            "edgeThreshold": 15,
+            "softness": 0,
+            "antiRing": 1,
+            "vibrance": 10,
+            "gamma": 100,
+            "minScale": 110,
+        ])
+        let up4Deadline = Date().addingTimeInterval(2.0)
+        var up4Converged = false
+        while Date() < up4Deadline {
+            let st = parseJSON(first.state())
+            if (st["upscalerMode"] as? String) == "anime4k",
+               let count = st["upscalerReloads"] as? Int, count > up4ReloadsBefore {
+                up4Converged = true; break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(up4Converged, "System 4 coalesced setUpscaler IPC did not converge")
+        let up4DirectReply = try first.request("setUpscaler", ["config": ["mode": "fsr", "strength": 95]])
+        precondition((up4DirectReply["value"] as? NSNumber)?.boolValue == true)
+        precondition(parseJSON(first.state())["upscalerMode"] as? String == "fsr")
+        let up4ReloadReply = try first.request("reloadUpscaler")
+        precondition((up4ReloadReply["value"] as? NSNumber)?.boolValue == true)
+
         MacModifierClient.current = second
         MacModifierClient.send("setLocks", ["mask": 12])
         precondition(MacModifierClient.number("getLocks") == 12)
@@ -133,7 +164,7 @@ import Foundation
         let clean35 = await second.takeCleanScreenshot(gameTitle: "Kichikuou", directory: shotDir)
         precondition(clean35.ok && clean35.error == nil)
         let clean35Name = clean35.fileName ?? ""
-        precondition(clean35Name.hasPrefix("AliceHub_Kichikuou_") && clean35Name.hasSuffix(".bmp"))
+        precondition(clean35Name.hasPrefix("AliceHub_Kichikuou_") && clean35Name.hasSuffix(".png"))
         precondition(clean35.path.map { FileManager.default.fileExists(atPath: $0) } == true)
 
         if CommandLine.arguments.count > 3 {
@@ -148,7 +179,7 @@ import Foundation
             let clean3 = await third.takeCleanScreenshot(gameTitle: "Rance 4.1", directory: shotDir)
             precondition(clean3.ok && clean3.error == nil)
             let clean3Name = clean3.fileName ?? ""
-            precondition(clean3Name.hasPrefix("AliceHub_Rance_4.1_") && clean3Name.hasSuffix(".bmp"))
+            precondition(clean3Name.hasPrefix("AliceHub_Rance_4.1_") && clean3Name.hasSuffix(".png"))
             precondition(clean3.path.map { FileManager.default.fileExists(atPath: $0) } == true)
         }
 

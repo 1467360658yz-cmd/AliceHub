@@ -383,7 +383,34 @@ enum ModifierBridge {
         MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])
     }
 
+    static func applyUpscalerEnvironment(_ config: GameUpscaling.Config) {
+        for key in GameUpscaling.Mode.allEnvironmentKeys {
+            unsetenv(key)
+        }
+        for (key, value) in config.environmentVariables {
+            setenv(key, value, 1)
+        }
+    }
+
     static func reloadSystem35Upscaler() { MacModifierClient.sendAsync("reloadUpscaler") }
+
+    static func reloadSystem35Upscaler(for gameID: String, defaults: UserDefaults = .standard) { MacModifierClient.sendAsync("reloadUpscaler") }
+
+    static func reloadUpscaler(for gameID: String, engine: ModifierEngine, defaults: UserDefaults = .standard) {
+        let config = GameUpscaling.load(for: gameID, defaults: defaults)
+        switch engine {
+        case .system4:
+            if let handler = MacModifierClient.reloadUpscalerHandler {
+                handler(gameID, config.modifierPayload)
+            } else {
+                MacModifierClient.setUpscaler(config.modifierPayload)
+            }
+        case .system35:
+            reloadSystem35Upscaler(for: gameID, defaults: defaults)
+        case .system3:
+            break
+        }
+    }
 
     static func gameSpeed(system35: Bool) -> Int {
         guard let controls = try? MacModifierClient.current?.request("getControls"),
@@ -476,6 +503,41 @@ enum ModifierBridge {
         )
     }
 
+    static let audioMixerEnvKey = HubAudioMixerStore.envKey
+
+    static func savedAudioMixer(for gameID: String, defaults: UserDefaults = .standard) -> AudioMixerState {
+        let values = HubAudioMixerStore.load(for: gameID, defaults: defaults)
+        return AudioMixerState(
+            supported: false,
+            initialized: false,
+            hasVoice: false,
+            master: values.master,
+            bgm: values.bgm,
+            se: values.se,
+            voice: values.voice,
+            muteMask: values.muteMask
+        ).clamped()
+    }
+
+    static func saveAudioMixer(_ state: AudioMixerState, for gameID: String, defaults: UserDefaults = .standard) {
+        let clamped = state.clamped()
+        HubAudioMixerStore.save(
+            HubAudioMixerStore.Values(
+                master: clamped.master,
+                bgm: clamped.bgm,
+                se: clamped.se,
+                voice: clamped.voice,
+                muteMask: clamped.muteMask
+            ),
+            for: gameID,
+            defaults: defaults
+        )
+    }
+
+    static func audioMixerEnvValue(for gameID: String, defaults: UserDefaults = .standard) -> String? {
+        HubAudioMixerStore.envValue(for: gameID, defaults: defaults)
+    }
+
     static func quickSaveList() -> QuickSaveList { QuickSaveList.parse(MacModifierClient.readJSON("quicksaveList")) }
 
     static func quickSaveListAsync() async -> QuickSaveList { QuickSaveList.parse(await MacModifierClient.readJSONAsync("quicksaveList")) }
@@ -520,7 +582,8 @@ enum ModifierBridge {
     }
 
     static func screenshotFileExtension(for engine: ModifierEngine) -> String {
-        engine == .system4 ? "png" : "bmp"
+        _ = engine
+        return "png"
     }
 
     static func sanitizeScreenshotTitle(_ rawTitle: String) -> String {

@@ -959,6 +959,7 @@ void atomic_save_abort(FILE *fp, char *t) { (void)fp;(void)t; }
 
 static int s4_restart_calls = 0;
 static int s4_speed = 100;
+static int s4_reload_upscaler_calls = 0;
 static int s35_speed = 100;
 static int s35_font_scale = 100;
 static int s35_reload_upscaler_calls = 0;
@@ -981,6 +982,7 @@ int modifier_api_get_scrollbar_scale(void) { return 100; }
 void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
 int modifier_api_get_game_speed(void) { return s4_speed; }
 void modifier_api_set_game_speed(int pct) { s4_speed = pct; }
+void modifier_api_reload_upscaler(void) { s4_reload_upscaler_calls++; }
 void mixer_get_user_volumes(struct mixer_user_state *out) { *out = s4_mixer; }
 void mixer_set_user_volumes(int m, int b, int s, int v, unsigned mask) {
     s4_mixer.master_pct = m; s4_mixer.bgm_pct = b; s4_mixer.se_pct = s; s4_mixer.voice_pct = v; s4_mixer.mute_mask = mask;
@@ -1096,15 +1098,19 @@ static void check_sys35_game(const SwitchMenu *m, const char *game, size_t n_act
 int main(void)
 {
     /* Capture System 4 menu */
+    unsetenv("ALICEHUB_UPSCALER");
+    unsetenv("ALICEHUB_GAME_DIR");
     assert(switch_menu4_poll());
     const SwitchMenu *s4 = captured_menu;
     assert(s4);
+    assert(!strcmp(s4->capture_extension, "png"));
     SwitchMenuRow base[SWITCH_MENU_ROWS] = {0};
     size_t bn = s4->options(NULL, false, base);
-    assert(bn == 5);
-    for (size_t i = 0; i < 4; ++i)
+    assert(bn == 6);
+    for (size_t i = 0; i < 5; ++i)
         assert(!base[i].confirm);
     assert(!strcmp(base[1].label, "Game speed") && base[1].adjustable && !strcmp(base[1].value, "100%"));
+    assert(!strcmp(base[4].label, "Image upscaling") && base[4].adjustable && !strcmp(base[4].value, "Default"));
     {
         char gstatus[SWITCH_MENU_STATUS] = {0};
         const int up_seq[] = {125, 150, 200, 300, 400, 500, 500};
@@ -1117,14 +1123,34 @@ int main(void)
             s4->activate(NULL, base[1].action, -1, gstatus);
             assert(s4_speed == dn_seq[i]);
         }
-        assert(s4->options(NULL, false, base) == 5 && !strcmp(base[1].value, "50%"));
+        assert(s4->options(NULL, false, base) == 6 && !strcmp(base[1].value, "50%"));
         s4_speed = 100;
     }
-    assert(!strcmp(base[4].label, "Restart game") && base[4].confirm && base[4].close_after);
+    /* Verify System 4 Image upscaling live hot-reload + persistence */
+    {
+        assert(!mkdir("s4_game_dir", 0700));
+        setenv("ALICEHUB_GAME_DIR", "s4_game_dir", 1);
+        setenv("ALICEHUB_UPSCALER_STRENGTH", "150", 1);
+        char ustatus[SWITCH_MENU_STATUS] = {0};
+        s4_reload_upscaler_calls = 0;
+        s4->activate(NULL, base[4].action, 1, ustatus);
+        assert(s4_reload_upscaler_calls == 1);
+        assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "anime4k"));
+        assert(getenv("ALICEHUB_UPSCALER_STRENGTH") == NULL);
+        assert(hub_game_upscaler_get("s4_game_dir") == HUB_UPSCALER_ANIME4K);
+        assert(s4->options(NULL, false, base) == 6 && !strcmp(base[4].value, "Anime4K"));
+        s4->activate(NULL, base[4].action, -1, ustatus);
+        assert(s4_reload_upscaler_calls == 2);
+        assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "default"));
+        assert(hub_game_upscaler_get("s4_game_dir") == HUB_UPSCALER_DEFAULT);
+        unsetenv("ALICEHUB_GAME_DIR");
+        unsetenv("ALICEHUB_UPSCALER");
+    }
+    assert(!strcmp(base[5].label, "Restart game") && base[5].confirm && base[5].close_after);
     {
         char rstatus[SWITCH_MENU_STATUS] = {0};
         s4_restart_calls = 0;
-        s4->activate(NULL, base[4].action, 0, rstatus);
+        s4->activate(NULL, base[5].action, 0, rstatus);
         assert(s4_restart_calls == 1);
     }
 
@@ -1273,12 +1299,18 @@ int main(void)
         SwitchMenuRow mx_rows[SWITCH_MENU_ROWS] = {0};
         size_t mn = s4->page_options(NULL, SWITCH_MENU_PAGE_AUDIO_MIXER, mx_rows);
         assert(mn == 9);
+        setenv("ALICEHUB_GAME_DIR", "s4_game_dir", 1);
         s4->activate(NULL, mx_rows[0].action, 1, status);
         assert(s4_mixer.master_pct == 110);
         s4->activate(NULL, mx_rows[3].action, 1, status);
         assert((s4_mixer.mute_mask & MIXER_USER_MUTE_BGM) != 0);
+        HubAudioMixerConfig persisted4 = hub_game_audio_mixer_get("s4_game_dir");
+        assert(persisted4.master_pct == 110 && (persisted4.mute_mask & MIXER_USER_MUTE_BGM) != 0);
         s4->activate(NULL, mx_rows[8].action, 1, status);
         assert(s4_mixer.master_pct == 100 && s4_mixer.mute_mask == 0);
+        persisted4 = hub_game_audio_mixer_get("s4_game_dir");
+        assert(hub_audio_mixer_is_default(&persisted4));
+        unsetenv("ALICEHUB_GAME_DIR");
     }
 
     /* Capture System 3.5 menu */
@@ -1286,6 +1318,7 @@ int main(void)
     assert(switch_menu35_poll((SDL_Renderer *)1));
     const SwitchMenu *s35 = captured_menu;
     assert(s35);
+    assert(!strcmp(s35->capture_extension, "png"));
     unsetenv("ALICEHUB_UPSCALER");
     unsetenv("ALICEHUB_GAME_DIR");
     memset(base, 0, sizeof(base));
@@ -1380,11 +1413,17 @@ int main(void)
         size_t mn = s35->page_options(NULL, SWITCH_MENU_PAGE_AUDIO_MIXER, mx_rows);
         assert(mn == 9);
         char status[SWITCH_MENU_STATUS] = {0};
+        setenv("ALICEHUB_GAME_DIR", "s35_game_dir", 1);
         s35_mixer_apply_calls = 0;
         s35->activate(NULL, mx_rows[2].action, -1, status);
         assert(s35_mixer.bgm_pct == 90 && s35_mixer_apply_calls == 1);
+        HubAudioMixerConfig persisted35 = hub_game_audio_mixer_get("s35_game_dir");
+        assert(persisted35.bgm_pct == 90);
         s35->activate(NULL, mx_rows[8].action, 1, status);
         assert(s35_mixer.bgm_pct == 100 && s35_mixer.mute_mask == 0 && s35_mixer_apply_calls == 2);
+        persisted35 = hub_game_audio_mixer_get("s35_game_dir");
+        assert(hub_audio_mixer_is_default(&persisted35));
+        unsetenv("ALICEHUB_GAME_DIR");
     }
 
     check_sys35_game(s35, "escalayer", 7, (1u << 4) | (1u << 5) | (1u << 6), 4, (1u << 3));

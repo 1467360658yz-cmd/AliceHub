@@ -356,6 +356,25 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
 	}
+	if (strcmp(op, "reloadUpscaler") == 0 || strcmp(op, "setUpscaler") == 0) {
+		const cJSON *j_cfg = cJSON_GetObjectItemCaseSensitive(q, "config");
+		const cJSON *j_mode = cJSON_GetObjectItemCaseSensitive(q, "mode");
+		bool ok = true;
+		if (j_cfg && cJSON_IsObject(j_cfg)) {
+			char *raw = cJSON_PrintUnformatted(j_cfg);
+			ok = raw && modifier_api_set_upscaler_json(raw);
+			free(raw);
+		} else if (j_mode && cJSON_IsString(j_mode)) {
+			char *raw = cJSON_PrintUnformatted(q);
+			ok = raw && modifier_api_set_upscaler_json(raw);
+			free(raw);
+		} else {
+			modifier_api_reload_upscaler();
+		}
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", ok);
+		return res;
+	}
 	if (strcmp(op, "getAudioMixer") == 0)
 		return make_json_payload(modifier_api_get_audio_mixer_json(), "{\"supported\":false}");
 	if (strcmp(op, "setAudioMixer") == 0) {

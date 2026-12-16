@@ -10719,6 +10719,55 @@ char *modifier_api_save_screenshot(const char *path)
 	return screenshot_request_clean_json(path);
 }
 
+void modifier_api_reload_upscaler(void)
+{
+	gfx_request_upscaler_reload();
+}
+
+static int upscaler_json_opt_int(const cJSON *obj, const char *key, int sentinel)
+{
+	const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, key);
+	if (!item)
+		return sentinel;
+	if (cJSON_IsBool(item))
+		return cJSON_IsTrue(item) ? 1 : 0;
+	if (cJSON_IsNumber(item))
+		return item->valueint;
+	return sentinel;
+}
+
+bool modifier_api_set_upscaler_json(const char *json)
+{
+	if (!json || !json[0]) {
+		gfx_request_upscaler_reload();
+		return true;
+	}
+	cJSON *root = cJSON_Parse(json);
+	if (!root || !cJSON_IsObject(root)) {
+		cJSON_Delete(root);
+		return false;
+	}
+	const cJSON *j_mode = cJSON_GetObjectItemCaseSensitive(root, "mode");
+	const char *mode = (j_mode && cJSON_IsString(j_mode) && j_mode->valuestring)
+		? j_mode->valuestring : "default";
+	int strength = upscaler_json_opt_int(root, "strength", -1000);
+	int deblur = upscaler_json_opt_int(root, "deblur", -1000);
+	int edge_threshold = upscaler_json_opt_int(root, "edgeThreshold", -1000);
+	int softness = upscaler_json_opt_int(root, "softness", -1000);
+	int anti_ring = upscaler_json_opt_int(root, "antiRing", -1000);
+	int vibrance = upscaler_json_opt_int(root, "vibrance", -1000);
+	int gamma_pct = upscaler_json_opt_int(root, "gamma", -1000);
+	if (gamma_pct == -1000)
+		gamma_pct = upscaler_json_opt_int(root, "gammaPct", -1000);
+	int min_scale_pct = upscaler_json_opt_int(root, "minScale", -1000);
+	if (min_scale_pct == -1000)
+		min_scale_pct = upscaler_json_opt_int(root, "minScalePct", -1000);
+	gfx_set_upscaler_override(mode, strength, deblur, edge_threshold, softness,
+	                          anti_ring, vibrance, gamma_pct, min_scale_pct);
+	cJSON_Delete(root);
+	return true;
+}
+
 bool modifier_api_export_pc_save_file(const char *src_path, const char *dst_path)
 {
 	return (src_path && dst_path) ? savedata_export_pc_file(src_path, dst_path) : false;
@@ -11227,6 +11276,7 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeReloadUpscaler(
 {
 	(void)env;
 	(void)clazz;
+	modifier_api_reload_upscaler();
 }
 
 JNIEXPORT jint JNICALL

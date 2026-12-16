@@ -34,6 +34,8 @@ var sys35Mixer = (master: Int32(100), bgm: Int32(100), se: Int32(100), voice: In
 var sys4UiScale = (font: Int32(100), scrollbar: Int32(100))
 var sys35FontScale: Int32 = 100
 var sys35UpscalerReloadCount = 0
+var sys4UpscalerReloadCount = 0
+var sys4UpscalerJSONCalls: [String] = []
 var quickSaveOps: [String] = []
 var screenshotCalls: [(engine: String, path: String)] = []
 var screenshotShouldFail = false
@@ -84,11 +86,11 @@ func modifier_api_get_audio_mixer_json() -> UnsafeMutablePointer<CChar>? {
     strdup("{\"supported\":true,\"initialized\":true,\"hasVoice\":true,\"master\":\(sys4Mixer.master),\"bgm\":\(sys4Mixer.bgm),\"se\":\(sys4Mixer.se),\"voice\":\(sys4Mixer.voice),\"muteMask\":\(sys4Mixer.mute)}")
 }
 func modifier_api_quicksave_list_json() -> UnsafeMutablePointer<CChar>? {
-    strdup("{\"supported\":true,\"maxSlots\":10,\"slots\":[{\"slot\":1,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000,\"sizeBytes\":4096},{\"slot\":2,\"exists\":false,\"compatible\":false,\"timestampMs\":0},{\"slot\":10,\"exists\":false,\"compatible\":false,\"timestampMs\":0}]}")
+    strdup("{\"supported\":true,\"maxSlots\":10,\"slots\":[{\"slot\":1,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000,\"sizeBytes\":4096,\"thumbnailPath\":\"/tmp/qs_slot1.png\"},{\"slot\":2,\"exists\":false,\"compatible\":false,\"timestampMs\":0},{\"slot\":10,\"exists\":false,\"compatible\":false,\"timestampMs\":0}]}")
 }
 func modifier_api_quicksave_save(_ slot: Int32) -> UnsafeMutablePointer<CChar>? {
     quickSaveOps.append("save:\(slot)")
-    return strdup("{\"ok\":true,\"slot\":\(slot),\"timestampMs\":1700000001234}")
+    return strdup("{\"ok\":true,\"slot\":\(slot),\"timestampMs\":1700000001234,\"thumbnailPath\":\"/tmp/qs_slot\(slot).png\"}")
 }
 func modifier_api_quicksave_load(_ slot: Int32) -> UnsafeMutablePointer<CChar>? {
     quickSaveOps.append("load:\(slot)")
@@ -106,6 +108,11 @@ func alicehub_s3_apply_action(_ action: UnsafePointer<CChar>!) { sys3Actions.app
 func alicehub_s3_request_restart() { sys3RestartCount += 1 }
 func modifier_api_set_config_path(_ path: UnsafePointer<CChar>!) {}
 func modifier_api_set_ui_scale(_ font: Int32, _ scrollbar: Int32) { sys4UiScale = (font, scrollbar) }
+func modifier_api_reload_upscaler() { sys4UpscalerReloadCount += 1 }
+func modifier_api_set_upscaler_json(_ json: UnsafePointer<CChar>!) -> Bool {
+    sys4UpscalerJSONCalls.append(String(cString: json))
+    return true
+}
 func modifier_api_read_global_save_summary(_ global: UnsafePointer<CChar>!, _ collection: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>? { nil }
 func modifier_api_write_global_save_mod(_ global: UnsafePointer<CChar>!, _ collection: UnsafePointer<CChar>!, _ json: UnsafePointer<CChar>!) -> Bool { false }
 func modifier_api_current_game() -> UnsafePointer<CChar>! { ("dohnadohna" as NSString).utf8String }
@@ -588,11 +595,11 @@ struct ModifierChecks {
 
         let qsList = await ModifierBridge.quickSaveListAsync()
         precondition(qsList.supported && qsList.maxSlots == 10 && qsList.slots.count == 3)
-        precondition(qsList.slots[0].slot == 1 && qsList.slots[0].exists && qsList.slots[0].compatible && qsList.slots[0].timestampMs == 1700000000000 && qsList.slots[0].sizeBytes == 4096)
-        precondition(qsList.slots[1].slot == 2 && !qsList.slots[1].exists)
+        precondition(qsList.slots[0].slot == 1 && qsList.slots[0].exists && qsList.slots[0].compatible && qsList.slots[0].timestampMs == 1700000000000 && qsList.slots[0].sizeBytes == 4096 && qsList.slots[0].thumbnailPath == "/tmp/qs_slot1.png")
+        precondition(qsList.slots[1].slot == 2 && !qsList.slots[1].exists && qsList.slots[1].thumbnailPath == nil)
         precondition(qsList.slots[2].slot == 10 && !qsList.slots[2].exists)
         let saved = await ModifierBridge.quickSave(slot: 2)
-        precondition(saved.ok && saved.slot == 2 && saved.timestampMs == 1700000001234 && saved.error == nil)
+        precondition(saved.ok && saved.slot == 2 && saved.timestampMs == 1700000001234 && saved.thumbnailPath == "/tmp/qs_slot2.png" && saved.error == nil)
         let loaded = await ModifierBridge.quickLoad(slot: 2)
         precondition(loaded.ok && loaded.slot == 2 && loaded.error == nil)
         let deleted = await ModifierBridge.deleteQuickSaveAsync(slot: 2)
@@ -644,6 +651,73 @@ struct ModifierChecks {
         ModifierBridge.reloadSystem35Upscaler()
         precondition(sys35UpscalerReloadCount == 1)
 
+        // Audio mixer per-game persistence & ALICEHUB_AUDIO_MIXER env formatting
+        let mixerSuiteName = "AliceHubAudioMixerPrefCheck-\(UUID().uuidString)"
+        let mixerDefaults = UserDefaults(suiteName: mixerSuiteName)!
+        defer { mixerDefaults.removePersistentDomain(forName: mixerSuiteName) }
+        precondition(ModifierBridge.savedAudioMixer(for: "Rance10", defaults: mixerDefaults).isDefault)
+        precondition(ModifierBridge.audioMixerEnvValue(for: "Rance10", defaults: mixerDefaults) == nil)
+        ModifierBridge.saveAudioMixer(
+            AudioMixerState(master: 200, bgm: 60, se: -10, voice: 130, muteMask: AudioMixerState.muteBgm | 0xF0),
+            for: "Rance10",
+            defaults: mixerDefaults
+        )
+        let restoredMixer = ModifierBridge.savedAudioMixer(for: "Rance10", defaults: mixerDefaults)
+        precondition(restoredMixer.master == 150 && restoredMixer.bgm == 60 && restoredMixer.se == 0 && restoredMixer.voice == 130 && restoredMixer.muteMask == AudioMixerState.muteBgm)
+        precondition(ModifierBridge.audioMixerEnvValue(for: "Rance10", defaults: mixerDefaults) == "150,60,0,130,2")
+        precondition(ModifierBridge.audioMixerEnvValue(for: "OtherGame", defaults: mixerDefaults) == nil)
+        ModifierBridge.saveAudioMixer(AudioMixerState(), for: "Rance10", defaults: mixerDefaults)
+        precondition(mixerDefaults.object(forKey: "alicehub.audioMixer.Rance10") == nil)
+        precondition(ModifierBridge.audioMixerEnvValue(for: "Rance10", defaults: mixerDefaults) == nil)
+
+        // Live upscaling hot-reload for System 4 (JSON override) & System 3.5 (env + reload)
+        let upscaleSuiteName = "AliceHubUpscaleReloadCheck-\(UUID().uuidString)"
+        let upscaleDefaults = UserDefaults(suiteName: upscaleSuiteName)!
+        defer {
+            upscaleDefaults.removePersistentDomain(forName: upscaleSuiteName)
+            for key in GameUpscaling.Mode.allEnvironmentKeys { unsetenv(key) }
+        }
+        let customAnime4k = GameUpscaling.Config(
+            mode: .anime4k,
+            strength: 130,
+            deblur: 50,
+            edgeThreshold: 20,
+            softness: 10,
+            antiRinging: true,
+            vibrance: 15,
+            gammaPercent: 105,
+            minScalePercent: 115
+        )
+        GameUpscaling.save(customAnime4k, for: scaleGame4, defaults: upscaleDefaults)
+        sys4UpscalerJSONCalls.removeAll()
+        ModifierBridge.reloadUpscaler(for: scaleGame4, engine: .system4, defaults: upscaleDefaults)
+        precondition(sys4UpscalerJSONCalls.count == 1)
+        let parsedUp4 = ModifierBridge.parse(sys4UpscalerJSONCalls[0])
+        precondition(parsedUp4["mode"] as? String == "anime4k")
+        precondition(ModifierBridge.integer(parsedUp4["strength"]) == 130)
+        precondition(ModifierBridge.integer(parsedUp4["deblur"]) == 50)
+        precondition(ModifierBridge.integer(parsedUp4["edgeThreshold"]) == 20)
+        precondition(ModifierBridge.integer(parsedUp4["softness"]) == 10)
+        precondition(ModifierBridge.integer(parsedUp4["antiRing"]) == 1)
+        precondition(ModifierBridge.integer(parsedUp4["vibrance"]) == 15)
+        precondition(ModifierBridge.integer(parsedUp4["gamma"]) == 105)
+        precondition(ModifierBridge.integer(parsedUp4["minScale"]) == 115)
+        precondition(getenv(GameUpscaling.Mode.environmentKey).map { String(cString: $0) } == "anime4k")
+
+        GameUpscaling.save(.standard, for: scaleGame4, defaults: upscaleDefaults)
+        ModifierBridge.reloadUpscaler(for: scaleGame4, engine: .system4, defaults: upscaleDefaults)
+        precondition(sys4UpscalerJSONCalls.count == 2)
+        precondition(ModifierBridge.parse(sys4UpscalerJSONCalls[1])["mode"] as? String == "default")
+        precondition(getenv(GameUpscaling.Mode.environmentKey).map { String(cString: $0) } == "default")
+
+        GameUpscaling.save(.defaults(for: .xbrz), for: scaleGame35, defaults: upscaleDefaults)
+        let s35ReloadBefore = sys35UpscalerReloadCount
+        ModifierBridge.reloadUpscaler(for: scaleGame35, engine: .system35, defaults: upscaleDefaults)
+        precondition(sys35UpscalerReloadCount == s35ReloadBefore + 1)
+        precondition(getenv(GameUpscaling.Mode.environmentKey).map { String(cString: $0) } == "xbrz")
+        ModifierBridge.reloadUpscaler(for: scaleGame35, engine: .system3, defaults: upscaleDefaults)
+        precondition(sys35UpscalerReloadCount == s35ReloadBefore + 1)
+
         ModifierBridge.clearDisplayScaleGame()
         precondition(ModifierBridge.displayScaleGame == nil && ModifierBridge.displayScaleEngine == nil)
         ModifierBridge.applyDisplayScale(for: scaleGame35, preview: (.font, 110))
@@ -651,8 +725,8 @@ struct ModifierChecks {
 
         // Clean screenshot helpers, naming, native engine dispatch, and floating overlay preferences
         precondition(ModifierBridge.screenshotFileExtension(for: .system4) == "png")
-        precondition(ModifierBridge.screenshotFileExtension(for: .system35) == "bmp")
-        precondition(ModifierBridge.screenshotFileExtension(for: .system3) == "bmp")
+        precondition(ModifierBridge.screenshotFileExtension(for: .system35) == "png")
+        precondition(ModifierBridge.screenshotFileExtension(for: .system3) == "png")
         precondition(ModifierBridge.sanitizeScreenshotTitle("  Rance X: Final / Part*1  ") == "Rance_X_Final_Part_1")
         precondition(ModifierBridge.sanitizeScreenshotTitle("   ///   ") == "Game")
         precondition(ModifierBridge.sanitizeScreenshotTitle("兰斯10") == "兰斯10")
@@ -661,8 +735,8 @@ struct ModifierChecks {
         let name35 = ModifierBridge.makeScreenshotFileName(engine: .system35, gameTitle: "Kichikuou", date: fixedDate)
         let name3 = ModifierBridge.makeScreenshotFileName(engine: .system3, gameTitle: "Rance 4.1", date: fixedDate)
         precondition(name4.hasPrefix("AliceHub_Rance_10_") && name4.hasSuffix(".png"))
-        precondition(name35.hasPrefix("AliceHub_Kichikuou_") && name35.hasSuffix(".bmp"))
-        precondition(name3.hasPrefix("AliceHub_Rance_4.1_") && name3.hasSuffix(".bmp"))
+        precondition(name35.hasPrefix("AliceHub_Kichikuou_") && name35.hasSuffix(".png"))
+        precondition(name3.hasPrefix("AliceHub_Rance_4.1_") && name3.hasSuffix(".png"))
 
         let parsedShotOk = CleanScreenshotResult.parse("{\"ok\":true,\"path\":\"/tmp/a.png\"}")
         precondition(parsedShotOk.ok && parsedShotOk.path == "/tmp/a.png" && parsedShotOk.fileName == "a.png" && parsedShotOk.error == nil)
@@ -677,9 +751,9 @@ struct ModifierChecks {
         let shot4 = await ModifierBridge.captureCleanScreenshotAsync(engine: .system4, gameTitle: "Rance 10", directory: shotDir)
         precondition(shot4.ok && shot4.error == nil && shot4.fileName?.hasSuffix(".png") == true)
         let shot35 = await ModifierBridge.captureCleanScreenshotAsync(engine: .system35, gameTitle: "Kichikuou", directory: shotDir)
-        precondition(shot35.ok && shot35.error == nil && shot35.fileName?.hasSuffix(".bmp") == true)
+        precondition(shot35.ok && shot35.error == nil && shot35.fileName?.hasSuffix(".png") == true)
         let shot3 = await ModifierBridge.captureCleanScreenshotAsync(engine: .system3, gameTitle: "Rance 4.1", directory: shotDir)
-        precondition(shot3.ok && shot3.error == nil && shot3.fileName?.hasSuffix(".bmp") == true)
+        precondition(shot3.ok && shot3.error == nil && shot3.fileName?.hasSuffix(".png") == true)
         precondition(screenshotCalls.map(\.engine) == ["system4", "system35", "system3"])
         precondition(FileManager.default.fileExists(atPath: shotDir.path))
         precondition(savedCallbacks.count == 3)
