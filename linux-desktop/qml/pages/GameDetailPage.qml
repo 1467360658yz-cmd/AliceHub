@@ -162,10 +162,16 @@ Kirigami.ScrollablePage {
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "MOD" }
             QQC2.Label {
                 Kirigami.FormData.label: I18n.tr("状态", "Status", "状態")
-                text: !page.mods.supported ? I18n.tr("此游戏没有可用的汉化/MOD", "No translation or MOD for this game", "このゲーム用の翻訳／MODはありません")
-                    : [I18n.tr("汉化", "Translation", "翻訳") + ": " + (page.mods.translation ? (page.mods.translationVersion || "✓") : "—"),
-                       page.mods.hasUncensored ? I18n.tr("无修正", "Uncensored", "無修正") + ": " + (page.mods.uncensored ? "✓" : "—") : "",
-                       I18n.tr("资源包", "Archive", "アーカイブ") + ": " + (page.mods.archive ? "✓" : "—")].filter(s => s).join("   ")
+                text: !page.mods.supported ? "—"
+                    : [(page.mods.kind === 1 ? I18n.tr("汉化", "Translation", "翻訳") : "MOD") + ": "
+                           + (page.mods.stateOk === false
+                               ? I18n.tr("还原记录异常", "Restore record unreadable", "復元記録エラー")
+                               : (page.mods.kind === 1
+                                   ? (page.mods.translation ? (page.mods.translationVersion || "✓") : "—")
+                                   : (page.mods.archive ? (page.mods.archiveVersion || "✓") : "—"))),
+                       page.mods.hasUncensored
+                           ? I18n.tr("无修正", "Uncensored", "無修正") + ": " + (page.mods.uncensored ? "✓" : "—")
+                           : ""].filter(s => s).join("   ")
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("多实例", "Instances", "インスタンス") }
@@ -409,6 +415,13 @@ Kirigami.ScrollablePage {
         target: Tools
         function onInstanceCopied(engine, name, ok, message) {
             applicationWindow().showMessage(ok ? I18n.tr("已创建实例：", "Instance created: ", "インスタンスを作成：") + name : message)
+        }
+    }
+
+    Connections {
+        target: Mods
+        function onFinished(ok) {
+            if (ok) page.refresh()
         }
     }
 

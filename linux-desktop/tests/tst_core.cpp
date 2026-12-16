@@ -127,7 +127,19 @@ private slots:
         QVERIFY(Core::setEncoding(dir, 2));
         QCOMPARE(Core::encoding(dir), 2);
         QCOMPARE(Core::encodingCli(2), QString("gbk"));
-        QVERIFY(!Core::modsStatus(dir, 2).value("supported").toBool());
+        const QVariantMap st = Core::modsStatus(dir, 2);
+        QVERIFY(st.value("supported").toBool());
+        QCOMPARE(st.value("id").toString(), QString());
+        QCOMPARE(st.value("kind").toInt(), 0);
+        QVERIFY(!st.value("hasOnlineMods").toBool());
+        QVERIFY(!st.value("hasUncensored").toBool());
+        QVERIFY(!st.value("hasOnline").toBool());
+        QVERIFY(st.value("stateOk").toBool());
+        QVERIFY(!st.value("archive").toBool());
+        QVERIFY(!st.value("translation").toBool());
+        QVERIFY(!st.value("uncensored").toBool());
+        QVERIFY(!Core::modsStatus(dir + "/missing", 2).value("supported").toBool());
+        QVERIFY(!Core::modsStatus(dir, 99).value("supported").toBool());
     }
 
     void onlineCatalogAndConsent()

@@ -3,7 +3,7 @@ def adapt_queue(name, s, block):
  if name=='OnlineGameCatalog':
   s=s.replace('struct OnlineGame: Identifiable', 'struct OnlineGame: Identifiable, Codable').replace('struct OnlineGameManifest: Decodable', 'struct OnlineGameManifest: Codable').replace('struct Entry: Decodable', 'struct Entry: Codable')
  if name=='ModCatalog':
-  s=s.replace('struct ModReleaseEntry: Equatable', 'struct ModReleaseEntry: Equatable, Codable').replace('struct ModGameDescriptor: Equatable', 'struct ModGameDescriptor: Equatable, Codable')
+  s=s.replace('struct ModReleaseEntry: Equatable', 'struct ModReleaseEntry: Equatable, Codable')
  if name=='UncensoredPatch':
   s=s.replace('struct UncensoredPatchManifest: Equatable', 'struct UncensoredPatchManifest: Equatable, Codable')
  if name in ['UncensoredPatch', 'ModInstaller']:

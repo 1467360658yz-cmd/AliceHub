@@ -106,8 +106,29 @@ internal static class OverlayChecks
             File.ReadAllText(script) == "vanilla", "Unsafe archive is rejected before writing live files");
         string overlapZip = Path.Combine(parent, "overlap.zip");
         File.WriteAllBytes(overlapZip, ZipBytes(("Rance10.ain", "mod"), ("AliceHubUncensoredCG.afa", "collision")));
-        check(await ThrowsAsync<InvalidOperationException>(() => manager.InstallLocalAsync(overlapZip, default)) &&
-            File.ReadAllText(patchPath) == "independent", "MOD cannot replace a managed standalone patch");
+        await manager.InstallLocalAsync(overlapZip, default);
+        check(File.ReadAllText(script) == "mod" && File.ReadAllText(patchPath) == "independent",
+            "Regular MOD skips reserved AliceHubUncensoredCG overlay without touching a managed standalone patch");
+        await manager.RestoreVanillaAsync(default);
+        check(File.ReadAllText(script) == "vanilla" && File.ReadAllText(patchPath) == "independent",
+            "Restoring MOD after skipping reserved uncensored overlay leaves standalone patch intact");
+
+        string customPatchName = "Rance10Uncensored.afa";
+        string customPatchPath = Path.Combine(gameDir, customPatchName);
+        string customPatchJson = $$"""
+            {"gameId":"rance10","version":"1.0","fileName":"{{customPatchName}}",
+            "key":"uncensored/{{customPatchName}}","size":{{patchBytes.Length}},"sha256":"{{sha}}"}
+            """;
+        var customPatch = OverlayCatalog.ParsePatch(customPatchJson, "rance10");
+        sources[customPatch.Url] = patchBytes;
+        await manager.UninstallPatchAsync(default);
+        await manager.InstallPatchAsync(http, customPatch, default);
+        string customOverlapZip = Path.Combine(parent, "custom-overlap.zip");
+        File.WriteAllBytes(customOverlapZip, ZipBytes(("Rance10.ain", "mod"), (customPatchName, "collision")));
+        check(await ThrowsAsync<InvalidOperationException>(() => manager.InstallLocalAsync(customOverlapZip, default)) &&
+            File.ReadAllText(customPatchPath) == "independent", "MOD cannot replace a managed standalone patch");
+        await manager.UninstallPatchAsync(default);
+        await manager.InstallPatchAsync(http, patch, default);
 
         string localFolder = Directory.CreateDirectory(Path.Combine(parent, "local-folder")).FullName;
         string payload = Directory.CreateDirectory(Path.Combine(localFolder, "Wrapper")).FullName;
@@ -169,6 +190,252 @@ internal static class OverlayChecks
             check(File.ReadAllText(script) == "from tar", "Non-ZIP local archives use the Windows archive extractor");
             await manager.RestoreVanillaAsync(default);
         }
+
+        await RunMultiEngineModChecksAsync(parent, check);
+    }
+
+    private static async Task RunMultiEngineModChecksAsync(string parent, Action<bool, string> check)
+    {
+        string multiRoot = Directory.CreateDirectory(Path.Combine(parent, "multi-engine")).FullName;
+        string gamesDir = Directory.CreateDirectory(Path.Combine(multiRoot, "games")).FullName;
+
+        // 1. System 3.5 game (GameSA.ALD) + loose save (asleep.asd)
+        string s35Dir = Directory.CreateDirectory(Path.Combine(gamesDir, "S35Custom")).FullName;
+        string s35Sa = Path.Combine(s35Dir, "GameSA.ALD");
+        string s35Save = Path.Combine(s35Dir, "asleep.asd");
+        File.WriteAllText(s35Sa, "s35-vanilla-sa");
+        File.WriteAllText(Path.Combine(s35Dir, "GameGA.ALD"), "s35-vanilla-ga");
+        File.WriteAllText(s35Save, "s35-save");
+
+        GameEntry? s35Entry = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S35Custom");
+        check(s35Entry is { Engine: GameEngine.System35, HasInstalledMod: false, ModSummary: null } &&
+            OverlayCatalog.IdentifyGame(s35Entry) is null,
+            "System 3.5 custom game is detected with no initial MOD marker");
+        var s35Manager = new OverlayManager(s35Entry!);
+
+        string s35Zip = Path.Combine(parent, "s35-mod.zip");
+        File.WriteAllBytes(s35Zip, ZipBytes(
+            ("S35Wrap/GameSA.ALD", "s35-zip-sa"),
+            ("S35Wrap/Data/Bonus.alk", "s35-zip-alk"),
+            ("S35Wrap/asleep.asd", "overwrite-save"),
+            ("S35Wrap/AliceHubUncensoredCG.ald", "stray-uncensored")));
+        await s35Manager.InstallLocalAsync(s35Zip, default);
+        GameEntry? s35AfterZip = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S35Custom");
+        check(File.ReadAllText(s35Sa) == "s35-zip-sa" &&
+            File.ReadAllText(Path.Combine(s35Dir, "Data", "Bonus.alk")) == "s35-zip-alk" &&
+            File.ReadAllText(s35Save) == "s35-save" &&
+            !File.Exists(Path.Combine(s35Dir, "AliceHubUncensoredCG.ald")) && !s35Manager.HasUnmanagedPatch &&
+            s35AfterZip is { HasInstalledMod: true, ModSummary: "s35-mod.zip" },
+            "System 3.5 local archive MOD unwraps cleanly, preserves loose save, skips uncensored ALD, and reports MOD summary");
+
+        await s35Manager.RestoreVanillaAsync(default);
+        GameEntry? s35AfterZipRestore = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S35Custom");
+        check(File.ReadAllText(s35Sa) == "s35-vanilla-sa" &&
+            !Directory.Exists(Path.Combine(s35Dir, "Data")) &&
+            File.ReadAllText(s35Save) == "s35-save" &&
+            s35Manager.InstalledMod is null &&
+            s35AfterZipRestore is { HasInstalledMod: false, ModSummary: null },
+            "System 3.5 archive MOD restore restores GameSA.ALD, prunes empty Data dir, and clears MOD badge");
+
+        string s35Folder = Directory.CreateDirectory(Path.Combine(parent, "s35-folder-mod")).FullName;
+        string s35Wrap = Directory.CreateDirectory(Path.Combine(s35Folder, "PatchDir")).FullName;
+        File.WriteAllText(Path.Combine(s35Wrap, "System39.ini"), "s35-ini");
+        File.WriteAllText(Path.Combine(s35Wrap, "GameSA.ALD"), "s35-folder-sa");
+        string s35Bgm = Directory.CreateDirectory(Path.Combine(s35Wrap, "bgm")).FullName;
+        File.WriteAllText(Path.Combine(s35Bgm, "track01.ogg"), "s35-bgm");
+        await s35Manager.InstallLocalFolderAsync(s35Folder, default);
+        GameEntry? s35AfterFolder = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S35Custom");
+        check(File.ReadAllText(s35Sa) == "s35-folder-sa" &&
+            File.ReadAllText(Path.Combine(s35Dir, "System39.ini")) == "s35-ini" &&
+            File.ReadAllText(Path.Combine(s35Dir, "bgm", "track01.ogg")) == "s35-bgm" &&
+            File.ReadAllText(s35Save) == "s35-save" &&
+            s35AfterFolder is { HasInstalledMod: true, ModSummary: "s35-folder-mod" },
+            "System 3.5 local folder MOD installs wrapped payload and reports folder MOD summary");
+
+        await s35Manager.RestoreVanillaAsync(default);
+        GameEntry? s35AfterFolderRestore = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S35Custom");
+        check(File.ReadAllText(s35Sa) == "s35-vanilla-sa" &&
+            !File.Exists(Path.Combine(s35Dir, "System39.ini")) &&
+            !Directory.Exists(Path.Combine(s35Dir, "bgm")) &&
+            File.ReadAllText(s35Save) == "s35-save" &&
+            s35AfterFolderRestore is { HasInstalledMod: false, ModSummary: null },
+            "System 3.5 folder MOD restore is lossless and prunes empty bgm dir");
+
+        // 2. System 1-3 game (ADISK.DAT + wrapped MyMod/ADISK.DAT + ACG.DAT + loose save ASLEEP.DAT preserved)
+        string s3Dir = Directory.CreateDirectory(Path.Combine(gamesDir, "S3Classic")).FullName;
+        string s3Adisk = Path.Combine(s3Dir, "ADISK.DAT");
+        string s3Acg = Path.Combine(s3Dir, "ACG.DAT");
+        string s3Save = Path.Combine(s3Dir, "ASLEEP.DAT");
+        byte[] vanillaAdisk = MakeSystem3DiskBytes("vanilla-adisk");
+        byte[] zipAdisk = MakeSystem3DiskBytes("zip-adisk");
+        byte[] folderAdisk = MakeSystem3DiskBytes("folder-adisk");
+        File.WriteAllBytes(s3Adisk, vanillaAdisk);
+        File.WriteAllText(s3Acg, "vanilla-acg");
+        File.WriteAllText(s3Save, "s3-save-slot");
+
+        GameEntry? s3Entry = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S3Classic");
+        check(s3Entry is { Engine: GameEngine.System3, HasInstalledMod: false, ModSummary: null } &&
+            OverlayCatalog.IdentifyGame(s3Entry) is null,
+            "System 1-3 game with ADISK.DAT and loose ASLEEP.DAT is detected cleanly");
+        var s3Manager = new OverlayManager(s3Entry!);
+
+        string s3Zip = Path.Combine(parent, "s3-mod.zip");
+        File.WriteAllBytes(s3Zip, ZipBinaryBytes(
+            ("MyMod/ADISK.DAT", zipAdisk),
+            ("MyMod/ACG.DAT", Encoding.UTF8.GetBytes("zip-acg")),
+            ("MyMod/Extra/sub.sco", Encoding.UTF8.GetBytes("zip-sco")),
+            ("MyMod/ASLEEP.DAT", Encoding.UTF8.GetBytes("overwrite-s3-save"))));
+        await s3Manager.InstallLocalAsync(s3Zip, default);
+        GameEntry? s3AfterZip = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S3Classic");
+        check(File.ReadAllBytes(s3Adisk).SequenceEqual(zipAdisk) &&
+            File.ReadAllText(s3Acg) == "zip-acg" &&
+            File.ReadAllText(Path.Combine(s3Dir, "Extra", "sub.sco")) == "zip-sco" &&
+            File.ReadAllText(s3Save) == "s3-save-slot" &&
+            s3AfterZip is { HasInstalledMod: true, ModSummary: "s3-mod.zip" },
+            "System 1-3 archive MOD unwraps MyMod/ADISK.DAT + ACG.DAT, preserves ASLEEP.DAT, and updates MOD badge");
+
+        await s3Manager.RestoreVanillaAsync(default);
+        GameEntry? s3AfterZipRestore = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S3Classic");
+        check(File.ReadAllBytes(s3Adisk).SequenceEqual(vanillaAdisk) &&
+            File.ReadAllText(s3Acg) == "vanilla-acg" &&
+            !Directory.Exists(Path.Combine(s3Dir, "Extra")) &&
+            File.ReadAllText(s3Save) == "s3-save-slot" &&
+            s3AfterZipRestore is { HasInstalledMod: false, ModSummary: null },
+            "System 1-3 archive MOD restore restores ADISK.DAT/ACG.DAT, prunes Extra dir, and preserves ASLEEP.DAT");
+
+        string s3Folder = Directory.CreateDirectory(Path.Combine(parent, "s3-folder-mod")).FullName;
+        string s3MyMod = Directory.CreateDirectory(Path.Combine(s3Folder, "MyMod")).FullName;
+        File.WriteAllBytes(Path.Combine(s3MyMod, "ADISK.DAT"), folderAdisk);
+        File.WriteAllText(Path.Combine(s3MyMod, "ACG.DAT"), "folder-acg");
+        File.WriteAllText(Path.Combine(s3MyMod, "ASLEEP.DAT"), "overwrite-s3-save-folder");
+        await s3Manager.InstallLocalFolderAsync(s3Folder, default);
+        GameEntry? s3AfterFolder = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S3Classic");
+        check(File.ReadAllBytes(s3Adisk).SequenceEqual(folderAdisk) &&
+            File.ReadAllText(s3Acg) == "folder-acg" &&
+            File.ReadAllText(s3Save) == "s3-save-slot" &&
+            s3AfterFolder is { HasInstalledMod: true, ModSummary: "s3-folder-mod" },
+            "System 1-3 local folder MOD unwraps MyMod/, updates ADISK.DAT/ACG.DAT, preserves ASLEEP.DAT, and reports MOD summary");
+
+        await s3Manager.RestoreVanillaAsync(default);
+        GameEntry? s3AfterFolderRestore = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "S3Classic");
+        check(File.ReadAllBytes(s3Adisk).SequenceEqual(vanillaAdisk) &&
+            File.ReadAllText(s3Acg) == "vanilla-acg" &&
+            File.ReadAllText(s3Save) == "s3-save-slot" &&
+            s3AfterFolderRestore is { HasInstalledMod: false, ModSummary: null },
+            "System 1-3 local folder MOD restore is lossless and clears MOD badge");
+
+        // 3. Non-catalog custom System 4 game (subdir-only MOD NSPic/cg001.qnt, Data/Event.alk, existing subdir, AliceHubUncensoredCG.afa skipped)
+        string customS4Dir = Directory.CreateDirectory(Path.Combine(gamesDir, "MyCustomS4")).FullName;
+        string customS4Ain = Path.Combine(customS4Dir, "MyCustomS4.ain");
+        string existingSubdir = Directory.CreateDirectory(Path.Combine(customS4Dir, "ExistingAssets")).FullName;
+        string existingOrig = Path.Combine(existingSubdir, "orig.txt");
+        File.WriteAllText(customS4Ain, "custom-vanilla-ain");
+        File.WriteAllText(Path.Combine(customS4Dir, "AliceStart.ini"), "GameName = MyCustomS4\n");
+        File.WriteAllText(existingOrig, "orig-existing");
+
+        GameEntry? customS4Entry = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "MyCustomS4");
+        check(customS4Entry is { Engine: GameEngine.System4, HasInstalledMod: false, ModSummary: null } &&
+            OverlayCatalog.IdentifyGame(customS4Entry) is null,
+            "Non-catalog custom System 4 game is detected with null catalog ID");
+        var customS4Manager = new OverlayManager(customS4Entry!);
+
+        string nspicZip = Path.Combine(parent, "nspic-mod.zip");
+        File.WriteAllBytes(nspicZip, ZipBytes(
+            ("NSPic/cg001.qnt", "qnt-bytes"),
+            ("AliceHubUncensoredCG.afa", "stray-uncensored")));
+        await customS4Manager.InstallLocalAsync(nspicZip, default);
+        GameEntry? customAfterZip = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "MyCustomS4");
+        check(File.ReadAllText(Path.Combine(customS4Dir, "NSPic", "cg001.qnt")) == "qnt-bytes" &&
+            !File.Exists(Path.Combine(customS4Dir, "cg001.qnt")) &&
+            !File.Exists(Path.Combine(customS4Dir, "AliceHubUncensoredCG.afa")) &&
+            !customS4Manager.HasUnmanagedPatch &&
+            customAfterZip is { HasInstalledMod: true, ModSummary: "nspic-mod.zip" },
+            "Non-catalog System 4 subdir-only MOD preserves NSPic/, skips AliceHubUncensoredCG.afa, and reports MOD summary");
+
+        await customS4Manager.RestoreVanillaAsync(default);
+        GameEntry? customAfterZipRestore = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "MyCustomS4");
+        check(!File.Exists(Path.Combine(customS4Dir, "NSPic", "cg001.qnt")) &&
+            !Directory.Exists(Path.Combine(customS4Dir, "NSPic")) &&
+            File.ReadAllText(customS4Ain) == "custom-vanilla-ain" &&
+            customAfterZipRestore is { HasInstalledMod: false, ModSummary: null },
+            "Non-catalog System 4 restore deletes NSPic/cg001.qnt, prunes empty NSPic dir, and clears MOD badge");
+
+        string customFolder = Directory.CreateDirectory(Path.Combine(parent, "custom-folder-mod")).FullName;
+        string customWrap = Directory.CreateDirectory(Path.Combine(customFolder, "OuterWrap")).FullName;
+        string customNspicNested = Directory.CreateDirectory(Path.Combine(customWrap, "NSPic", "nested")).FullName;
+        File.WriteAllText(Path.Combine(customNspicNested, "cg002.qnt"), "qnt-folder-bytes");
+        File.WriteAllText(Path.Combine(customWrap, "alicehubuncensoredcg.afa"), "stray-case-insensitive");
+        await customS4Manager.InstallLocalFolderAsync(customFolder, default);
+        GameEntry? customAfterFolder = GameLibrary.ScanGames(multiRoot).FirstOrDefault(g => g.Id == "MyCustomS4");
+        check(File.ReadAllText(Path.Combine(customS4Dir, "NSPic", "nested", "cg002.qnt")) == "qnt-folder-bytes" &&
+            !File.Exists(Path.Combine(customS4Dir, "alicehubuncensoredcg.afa")) &&
+            !File.Exists(Path.Combine(customS4Dir, "AliceHubUncensoredCG.afa")) &&
+            !customS4Manager.HasUnmanagedPatch &&
+            customAfterFolder is { HasInstalledMod: true, ModSummary: "custom-folder-mod" },
+            "Non-catalog System 4 local folder MOD strips single outer wrapper while preserving NSPic/nested/ and skipping uncensored CG");
+
+        await customS4Manager.RestoreVanillaAsync(default);
+        check(!Directory.Exists(Path.Combine(customS4Dir, "NSPic")) &&
+            GameLibrary.ScanGames(multiRoot).First(g => g.Id == "MyCustomS4") is { HasInstalledMod: false, ModSummary: null },
+            "Non-catalog System 4 folder restore prunes nested empty NSPic directories cleanly");
+
+        string dataSubdirZip = Path.Combine(parent, "data-subdir.zip");
+        File.WriteAllBytes(dataSubdirZip, ZipBytes(("Data/Event.alk", "alk-in-data")));
+        await customS4Manager.InstallLocalAsync(dataSubdirZip, default);
+        check(File.ReadAllText(Path.Combine(customS4Dir, "Data", "Event.alk")) == "alk-in-data" &&
+            !File.Exists(Path.Combine(customS4Dir, "Event.alk")),
+            "Known asset subdir Data/ is not unwrapped even when it holds recognized .alk assets");
+        await customS4Manager.RestoreVanillaAsync(default);
+        check(!Directory.Exists(Path.Combine(customS4Dir, "Data")),
+            "Empty Data/ directory added by MOD is pruned on restore");
+
+        string existingSubdirZip = Path.Combine(parent, "existing-subdir.zip");
+        File.WriteAllBytes(existingSubdirZip, ZipBytes(("ExistingAssets/added.alk", "alk-in-existing")));
+        await customS4Manager.InstallLocalAsync(existingSubdirZip, default);
+        check(File.ReadAllText(Path.Combine(existingSubdir, "added.alk")) == "alk-in-existing" &&
+            !File.Exists(Path.Combine(customS4Dir, "added.alk")) &&
+            File.ReadAllText(existingOrig) == "orig-existing",
+            "Existing game subdir is never stripped when locating MOD assets");
+        await customS4Manager.RestoreVanillaAsync(default);
+        check(!File.Exists(Path.Combine(existingSubdir, "added.alk")) &&
+            Directory.Exists(existingSubdir) && File.ReadAllText(existingOrig) == "orig-existing",
+            "Restore removes MOD-added file from existing game subdir without pruning non-empty subdir");
+
+        // 4. Haruka catalog markers (BeatBladesHaruka.ain / ChoukouSenninHaruka.ain + CN/JP variants)
+        foreach (string marker in new[] { "BeatBladesHaruka.ain", "ChoukouSenninHaruka.ain", "超昂闪忍遥.ain", "超昂閃忍遥.ain" })
+        {
+            string hDir = Directory.CreateDirectory(Path.Combine(parent, "haruka-" + Guid.NewGuid().ToString("N"))).FullName;
+            File.WriteAllText(Path.Combine(hDir, marker), "haruka");
+            var hGame = new GameEntry { Id = "haruka", Title = "Haruka", Engine = GameEngine.System4, FolderPath = hDir };
+            check(OverlayCatalog.IdentifyGame(hGame) == "haruka",
+                $"OverlayCatalog identifies Haruka via {marker}");
+        }
+    }
+
+    private static byte[] MakeSystem3DiskBytes(string tag)
+    {
+        byte[] bytes = new byte[512];
+        bytes[0] = 1; // link sector = 1
+        bytes[1] = 0;
+        bytes[2] = 2; // data sector = 2 (> link, (2 - 1) * 256 < 512)
+        bytes[3] = 0;
+        byte[] tagBytes = Encoding.UTF8.GetBytes(tag);
+        Array.Copy(tagBytes, 0, bytes, 16, Math.Min(tagBytes.Length, bytes.Length - 16));
+        return bytes;
+    }
+
+    private static byte[] ZipBinaryBytes(params (string Path, byte[] Contents)[] files)
+    {
+        using var bytes = new MemoryStream();
+        using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var file in files)
+            {
+                using var entry = zip.CreateEntry(file.Path).Open();
+                entry.Write(file.Contents, 0, file.Contents.Length);
+            }
+        }
+        return bytes.ToArray();
     }
 
     private static byte[] ZipBytes(params (string Path, string Contents)[] files)
