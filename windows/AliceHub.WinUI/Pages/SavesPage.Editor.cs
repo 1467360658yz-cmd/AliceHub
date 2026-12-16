@@ -97,7 +97,6 @@ public sealed partial class SavesPage
             options.Add(new(Translate("全局存档 / CSD", "Global Save / CSD", "全体セーブ / CSD"),
                 OfflineSaveFormat.Global, global ?? fallback, collection));
         }
-        options.Add(new(Translate("安装全解锁存档", "Install Full Unlock Save", "全解放セーブを適用"), null, ""));
         if (Target is { } target && saves.ListBackups(target.Id).Count > 0)
             options.Add(new(Translate("恢复备份", "Restore Backup", "バックアップを復元"), null, "", Restore: true));
         foreach (string path in files.Keys.Order(StringComparer.OrdinalIgnoreCase))
@@ -108,7 +107,13 @@ public sealed partial class SavesPage
                 options.Add(new(path, OfflineSaveFormat.Slot, path));
         }
         if (options.Count == 0)
-            throw new OfflineSaveFormatException();
+        {
+            Show(Translate(
+                "暂无可编辑的存档。请先进入游戏生成存档，或使用“在线全CG存档”下载兰斯 10 全解锁存档。",
+                "No editable saves found. Launch the game once or download Rance 10's full-unlock save via Online All-CG Saves.",
+                "編集可能なセーブがありません。先にゲームを開始するか、「オンライン全CGセーブ」からランス10全解放セーブを導入してください。"));
+            return;
+        }
         var list = new ComboBox { ItemsSource = options, DisplayMemberPath = nameof(EditorOption.Name), SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
         var select = EditorDialog($"{game.GetDisplayTitle(lang)} · {snapshot.TargetName}", list, Translate("继续", "Continue", "続行"));
         if (await ShowGuardedAsync(select, game, store) != ContentDialogResult.Primary || list.SelectedItem is not EditorOption option)
@@ -118,36 +123,30 @@ public sealed partial class SavesPage
             await ShowBackupHistoryAsync();
             return;
         }
-
-        IReadOnlyDictionary<string, byte[]> replacements;
         if (option.Format is not { } format)
+            return;
+
+        var relevant = files.Where(pair => format == OfflineSaveFormat.Global
+            ? pair.Key.Equals(global, StringComparison.OrdinalIgnoreCase) || pair.Key.Equals(collection, StringComparison.OrdinalIgnoreCase)
+                || pair.Key.Equals(csd, StringComparison.OrdinalIgnoreCase)
+            : pair.Key.Equals(option.Path, StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        var editor = new OfflineSaveEditor(PortablePaths.GetStagingDirectory(App.DataRoot), new System4OfflineSaveCodec());
+        JsonElement summary;
+        try
         {
-            using var archive = typeof(SavesPage).Assembly.GetManifestResourceStream("AliceHub.WinUI.full_unlock_saves.zip")!;
-            replacements = await OfflineSaveEditor.LoadUnlockAsync(archive, snapshot.HasSaveData, default);
+            summary = await editor.InspectAsync(format, option.Path, option.Collection, relevant, snapshot.Encoding, default);
         }
-        else
+        catch (OfflineSaveFormatException) when (format == OfflineSaveFormat.Slot)
         {
-            var relevant = files.Where(pair => format == OfflineSaveFormat.Global
-                ? pair.Key.Equals(global, StringComparison.OrdinalIgnoreCase) || pair.Key.Equals(collection, StringComparison.OrdinalIgnoreCase)
-                    || pair.Key.Equals(csd, StringComparison.OrdinalIgnoreCase)
-                : pair.Key.Equals(option.Path, StringComparison.OrdinalIgnoreCase))
-                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
-            var editor = new OfflineSaveEditor(PortablePaths.GetStagingDirectory(App.DataRoot), new System4OfflineSaveCodec());
-            JsonElement summary;
-            try
-            {
-                summary = await editor.InspectAsync(format, option.Path, option.Collection, relevant, snapshot.Encoding, default);
-            }
-            catch (OfflineSaveFormatException) when (format == OfflineSaveFormat.Slot)
-            {
-                format = OfflineSaveFormat.Resume;
-                summary = await editor.InspectAsync(format, option.Path, null, relevant, snapshot.Encoding, default);
-            }
-            var edits = await ReadEditsAsync(option.Name, format, summary, game, store);
-            if (edits is not { } changes)
-                return;
-            replacements = await editor.EditAsync(format, option.Path, option.Collection, relevant, snapshot.Encoding, changes, default);
+            format = OfflineSaveFormat.Resume;
+            summary = await editor.InspectAsync(format, option.Path, null, relevant, snapshot.Encoding, default);
         }
+        var edits = await ReadEditsAsync(option.Name, format, summary, game, store);
+        if (edits is not { } changes)
+            return;
+        IReadOnlyDictionary<string, byte[]> replacements =
+            await editor.EditAsync(format, option.Path, option.Collection, relevant, snapshot.Encoding, changes, default);
         if (replacements.Count == 0)
         {
             App.MainAppWindow?.ShowBanner(Translate("没有需要写入的改动。", "No save changes to write.", "書き込む変更はありません。"));

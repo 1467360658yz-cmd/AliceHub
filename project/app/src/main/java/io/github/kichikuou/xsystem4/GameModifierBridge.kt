@@ -7,7 +7,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
-import java.util.zip.ZipInputStream
 
 object GameModifierBridge {
     private const val TAG = "GameModifierBridge"
@@ -3330,41 +3329,6 @@ object GameModifierBridge {
         } catch (_: Throwable) {
         }
         return anyOk
-    }
-
-    fun installFullUnlockSaves(context: Context, saveDir: File): Int {
-        saveDir.mkdirs()
-        val subSaveData = File(saveDir, "SaveData")
-        var count = 0
-        context.resources.openRawResource(R.raw.full_unlock_saves).use { raw ->
-            ZipInputStream(raw.buffered()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    if (entry.isDirectory) continue
-                    val fileName = File(entry.name).name
-                    if (fileName.isEmpty()) continue
-                    val bytes = zip.readBytes()
-
-                    val targetFile = File(saveDir, fileName)
-                    val bakFile = File(saveDir, fileName + UNLOCK_BAK_SUFFIX)
-                    if (targetFile.isFile && !bakFile.exists()) {
-                        targetFile.copyTo(bakFile, overwrite = true)
-                    }
-                    targetFile.writeBytes(bytes)
-
-                    if (subSaveData.isDirectory) {
-                        val subTarget = File(subSaveData, fileName)
-                        val subBak = File(subSaveData, fileName + UNLOCK_BAK_SUFFIX)
-                        if (subTarget.isFile && !subBak.exists()) {
-                            subTarget.copyTo(subBak, overwrite = true)
-                        }
-                        subTarget.writeBytes(bytes)
-                    }
-                    count++
-                }
-            }
-        }
-        return count
     }
 
     fun hasFullUnlockBackup(saveDir: File): Boolean {

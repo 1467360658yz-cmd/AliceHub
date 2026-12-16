@@ -576,6 +576,7 @@
 "全角色阶级" = "Rank for All Characters";
 "继承卡张数" = "Carryover Card Count";
 "暂无全局存档" = "No global save found.";
+"暂无全局存档，请先进入游戏生成或在存档管理中导入在线全CG存档。" = "No global save found. Launch the game once or import Online All-CG Saves in Save Manager.";
 "自定义数值" = "Custom Values";
 "全局存档" = "Global Save";
 "将替换全局解锁进度，不影响进度存档。" = "This replaces global unlock progress. It does not affect playthrough saves.";

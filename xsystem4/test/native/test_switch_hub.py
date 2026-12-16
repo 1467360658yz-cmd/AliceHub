@@ -18,7 +18,6 @@ REPO = Path(__file__).resolve().parents[3]
 HUB = REPO / "cmake/switch/hub"
 ENGINE = REPO / "xsystem4"
 SYS4 = ENGINE / "subprojects/libsys4"
-UNLOCK = REPO / "project/app/src/main/res/raw/full_unlock_saves.zip"
 
 class SwitchScreenRegistryTest(unittest.TestCase):
     def test_registry_has_space_for_all_declared_hub_screens(self):
@@ -1604,8 +1603,7 @@ int main(void)
             self.skipTest("host zlib development package required for codec test")
 
         def assets(tmp):
-            with zipfile.ZipFile(UNLOCK) as archive:
-                archive.extractall(Path(tmp) / "assets")
+            (Path(tmp) / "assets").mkdir(parents=True, exist_ok=True)
 
         sources = ("savefile", "buffer", "file", "mt19937int", "string", "system", "utfsjis", "zlib")
         self.run_harness(r"""
@@ -1626,8 +1624,83 @@ static cJSON *read_summary(char *text)
     return json;
 }
 
+static int32_t add_kv(struct gsave *gs, enum ain_data_type type, int32_t value, const char *name)
+{
+    struct gsave_keyval kv = {type, value, strdup(name)};
+    return gsave_add_keyval(gs, &kv);
+}
+
+static int32_t add_struct_rec(struct gsave *gs, const char *name, const int32_t *kvs, int32_t n)
+{
+    struct gsave_record rec = {0};
+    rec.type = GSAVE_RECORD_STRUCT;
+    rec.struct_name = strdup(name);
+    rec.struct_index = -1;
+    rec.nr_indices = n;
+    rec.indices = calloc((size_t)n, sizeof(int32_t));
+    memcpy(rec.indices, kvs, (size_t)n * sizeof(int32_t));
+    return gsave_add_record(gs, &rec);
+}
+
+static int32_t add_struct_array(struct gsave *gs, int32_t elem_rec)
+{
+    struct gsave_array arr = {0};
+    arr.rank = 1;
+    arr.dimensions = calloc(1, sizeof(int32_t));
+    arr.dimensions[0] = 1;
+    arr.nr_flat_arrays = 1;
+    arr.flat_arrays = calloc(1, sizeof(struct gsave_flat_array));
+    arr.flat_arrays[0].nr_values = 1;
+    arr.flat_arrays[0].type = AIN_STRUCT;
+    arr.flat_arrays[0].values = calloc(1, sizeof(struct gsave_array_value));
+    arr.flat_arrays[0].values[0] = (struct gsave_array_value){elem_rec, AIN_STRUCT};
+    return gsave_add_array(gs, &arr);
+}
+
+static void write_synthetic_unlock_assets(void)
+{
+    struct gsave *g = gsave_create(5, "test", 1, "global");
+    int32_t r_kvs[] = {add_kv(g, AIN_INT, 1, "rank"), add_kv(g, AIN_INT, 1, "eventStage")};
+    int32_t rank_rec = add_struct_rec(g, "CharRank", r_kvs, 2);
+    int32_t i_kvs[] = {add_kv(g, AIN_INT, 1, "m_count")};
+    int32_t info_rec = add_struct_rec(g, "CardInfo", i_kvs, 1);
+    int32_t arr_ranks = add_struct_array(g, rank_rec);
+    int32_t arr_info = add_struct_array(g, info_rec);
+    int32_t gc_kvs[] = {
+        add_kv(g, AIN_INT, 1, "m_gamePlayCount"),
+        add_kv(g, AIN_INT, 3, "m_itemStarRank"),
+        add_kv(g, AIN_ARRAY_STRUCT, arr_ranks, "m_characterRank"),
+        add_kv(g, AIN_ARRAY_STRUCT, arr_info, "m_cardInfo"),
+    };
+    int32_t gc_rec = add_struct_rec(g, "GlobalContext", gc_kvs, 4);
+    gsave_add_globals_record(g, 1);
+    g->globals[0] = (struct gsave_global){AIN_STRUCT, gc_rec, strdup("g_globalContext"), 1};
+    FILE *fg = fopen("assets/GlobalSave.asd", "wb");
+    assert(fg && gsave_write(g, fg, false, 1) == SAVEFILE_SUCCESS && !fclose(fg));
+    gsave_free(g);
+
+    struct gsave *c = gsave_create(5, "test", 1, "collection");
+    int32_t st_kvs[] = {add_kv(c, AIN_INT, 10, "m_PerExpUp"), add_kv(c, AIN_INT, 5, "StatusMaxPer")};
+    int32_t cs_rec = add_struct_rec(c, "Status", st_kvs, 2);
+    union { float f; int32_t i; } ratio;
+    ratio.f = 1.0f;
+    int32_t ct_kvs[] = {add_kv(c, AIN_FLOAT, ratio.i, "<LeaderAtkRatio>"), add_kv(c, AIN_STRUCT, cs_rec, "m_status")};
+    int32_t ct_rec = add_struct_rec(c, "CompletedTrophy", ct_kvs, 2);
+    gsave_add_globals_record(c, 1);
+    c->globals[0] = (struct gsave_global){AIN_STRUCT, ct_rec, strdup("g_completedTrophy"), 1};
+    FILE *fc = fopen("assets/Collection.asd", "wb");
+    assert(fc && gsave_write(c, fc, false, 1) == SAVEFILE_SUCCESS && !fclose(fc));
+    gsave_free(c);
+
+    FILE *fcg = fopen("assets/AFCGMode.asd", "wb");
+    assert(fcg && fputs("cg", fcg) >= 0 && !fclose(fcg));
+    FILE *fbgm = fopen("assets/AFBGMMode.asd", "wb");
+    assert(fbgm && fputs("bgm", fbgm) >= 0 && !fclose(fbgm));
+}
+
 int main(void)
 {
+    write_synthetic_unlock_assets();
     const char *local = "LocalSave1.asd";
     struct gsave *save = gsave_create(5, "test", 1, "local");
     gsave_add_globals_record(save, 1);
@@ -1971,8 +2044,8 @@ static void open_slot(HubApp *app, const HubGame *game, bool global_slot)
     assert(hub_push(app, "save-editor.menu", game));
     drain_worker(app);
     assert(!strcmp(top_id(app), "save-editor.menu"));
-    /* Row 0 = Global save, Row 1 = Install full unlock, Row 2 = LocalSave1.asd */
-    app->focus[app->depth - 1] = global_slot ? 0 : 2;
+    /* Row 0 = Global save, Row 1 = LocalSave1.asd */
+    app->focus[app->depth - 1] = global_slot ? 0 : 1;
     send_input(app, HUB_CONFIRM);
     assert(!strcmp(top_id(app), "save-editor.fields"));
     drain_worker(app);

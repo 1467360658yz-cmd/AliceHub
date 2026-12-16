@@ -95,9 +95,6 @@ else()
 endif()
 set_source_files_properties("${ALICEHUB_REPO_ROOT}/docs/online-download-terms.md" PROPERTIES QT_RESOURCE_ALIAS "online-download-terms.md")
 qt_add_resources(alicehub_desktop_app "modifier" PREFIX "/data" BASE data FILES data/modifier-catalog.json)
-# Rance 10 full-unlock saves shipped by every client (Android res/raw, Windows embedded resource).
-set_source_files_properties("${ALICEHUB_REPO_ROOT}/project/app/src/main/res/raw/full_unlock_saves.zip" PROPERTIES QT_RESOURCE_ALIAS "full_unlock_saves.zip")
-qt_add_resources(alicehub_desktop_app "unlock" PREFIX "/data" FILES "${ALICEHUB_REPO_ROOT}/project/app/src/main/res/raw/full_unlock_saves.zip")
 qt_add_resources(alicehub_desktop_app "docs" PREFIX "/docs" FILES "${ALICEHUB_REPO_ROOT}/docs/online-download-terms.md")
 qt_add_resources(alicehub_desktop_app "artwork" PREFIX "/artwork" FILES ${ARTWORK_FILES} "${ARTWORK_INDEX}")
 

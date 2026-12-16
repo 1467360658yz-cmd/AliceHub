@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Regenerates UI screenshots of every page, sub-page and dialog with sample data, offscreen.
 #   tools/screenshots/make-screenshots.sh <alicehub-linux binary> <output dir>
-# Sample data only: placeholder game folders (fake .ain / ALD / DAT, no game content), the
-# Rance X full-unlock save pack shipped in the repo, a stub engine (stub_engine.py) that speaks the
-# runtime / perf / translation protocols, and a local fake OpenAI-compatible server.
+# Sample data only: placeholder game folders (fake .ain / ALD / DAT, no game content), a stub
+# engine (stub_engine.py) that speaks the runtime / perf / translation protocols, and a local
+# fake OpenAI-compatible server.
 set -euo pipefail
 BIN=$(readlink -f "$1"); OUT=$(readlink -m "$2")
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../../.." && pwd)
@@ -22,7 +22,9 @@ game xsystem35 "Kichikuou Rance" xsystem35.gr GameSA.ALD
 game xsystem35 "Toushin Toshi II" xsystem35.gr GameSA.ALD
 game system3 "Alice no Yakata 3" ADISK.DAT ACG.DAT
 mkdir -p "$ROOT/xsystem4/saves/Rance X"
-unzip -qo "$REPO/project/app/src/main/res/raw/full_unlock_saves.zip" -d "$ROOT/xsystem4/saves/Rance X"
+if [ -f "${RANCE10_SAVE_ZIP:-}" ]; then
+  unzip -qo "$RANCE10_SAVE_ZIP" -d "$ROOT/xsystem4/saves/Rance X"
+fi
 mkdir -p "$ROOT/fonts" "$ROOT/.online-v1/demo" "$ROOT/translation-cache/demo" "$ROOT/.cache"
 cp /usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf "$ROOT/fonts/" 2>/dev/null || true
 cp /usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc "$ROOT/fonts/" 2>/dev/null || true

@@ -229,7 +229,6 @@ const Preset kSlotPresets[] = {
     {"全卡 99 叠与 5 星", "All Cards ×99 & 5★", "全カード99枚＋全キャラ★5", R"({"setCardCount":99,"cardAtkBonus":999,"cardHpBonus":999,"setCharStar":5,"setCharExp":999999})"},
     {"满兵力与零伤亡", "Max Armies & Zero Casualties", "四国兵力最大＋人類被害ゼロ",
      R"({"humanCount":350000,"humanDead":0,"humanAlivePer":100,"humanDeadPer":0,"curseTurn":0,"rareLuck":999,"seaPlayerArmy":99999,"seaEnemyArmy":0,"leazasState":0,"helmanState":0,"zethState":0,"freeCitiesState":0,"leazasPArmy":99999,"helmanPArmy":99999,"zethPArmy":99999,"freeCitiesPArmy":99999,"leazasEArmy":100,"helmanEArmy":100,"zethEArmy":100,"freeCitiesEArmy":100,"subRemnant":99999,"subDwarf":99999,"subGeneral":99999,"subHanny":99999})"}};
-const QStringList kUnlockFiles{"AFBGMMode.asd", "AFCGMode.asd", "Collection.asd", "GlobalSave.asd"};
 
 QString findNamed(const QStringList &files, const QString &name)
 {
@@ -312,7 +311,6 @@ QVariantMap SaveEditor::targets(int engine, const QString &name) const
         const QString fallback = anchor.contains('/') ? anchor.left(anchor.lastIndexOf('/') + 1) + "GlobalSave.asd" : "GlobalSave.asd";
         opts << QVariantMap{{"kind", "global"}, {"path", global.isEmpty() ? fallback : global}, {"collection", collection}, {"name", "global"}};
     }
-    opts << QVariantMap{{"kind", "unlock"}, {"name", "unlock"}};
     if (QDir(Core::saveManagerDir(Paths::dataRoot(), engine, name) + "/backups").exists() ||
         !QDir(Core::saveManagerDir(Paths::dataRoot(), engine, name)).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty())
         opts << QVariantMap{{"kind", "restore"}, {"name", "restore"}};
@@ -459,49 +457,6 @@ QVariantMap SaveEditor::apply(int engine, const QString &name, const QVariantMap
         written << r;
     }
     out["written"] = written;
-    return out;
-}
-
-QVariantMap SaveEditor::installFullUnlock(int engine, const QString &name)
-{
-    QVariantMap out;
-    QString save, game;
-    QString err = guard(engine, name, &save, &game);
-    if (err.isEmpty() && !isRance10(game)) err = tr("Offline editing is only supported for Rance 10.");
-    if (!err.isEmpty()) { out["error"] = err; return out; }
-    QFile res(":/data/full_unlock_saves.zip");
-    if (!res.open(QIODevice::ReadOnly)) { out["error"] = tr("Unlock archive missing"); return out; }
-    const QByteArray zip = res.readAll();
-    QHash<QString, QByteArray> files;
-    struct archive *a = archive_read_new();
-    archive_read_support_format_zip(a);
-    bool okay = archive_read_open_memory(a, zip.constData(), size_t(zip.size())) == ARCHIVE_OK;
-    struct archive_entry *e = nullptr;
-    while (okay && archive_read_next_header(a, &e) == ARCHIVE_OK) {
-        const QString n = QString::fromUtf8(archive_entry_pathname(e));
-        const la_int64_t size = archive_entry_size(e);
-        if (!kUnlockFiles.contains(n) || size <= 0 || size > 16 * 1024 * 1024 || files.contains(n)) { okay = false; break; }
-        QByteArray buf(size, Qt::Uninitialized);
-        okay = archive_read_data(a, buf.data(), size_t(size)) == size;
-        files.insert(n, buf);
-    }
-    archive_read_free(a);
-    if (!okay || files.size() != kUnlockFiles.size()) { out["error"] = tr("This save format or version is unsupported, or the file is damaged."); return out; }
-    QStringList targets = kUnlockFiles;
-    if (QFileInfo(save + "/SaveData").isDir()) for (const QString &n : kUnlockFiles) targets << "SaveData/" + n;
-    QStringList conflicts;
-    for (const QString &t : targets) if (QFileInfo::exists(save + '/' + t)) conflicts << t;
-    if (!conflicts.isEmpty()) {
-        const Core::SaveResult b = Core::runSave(Paths::dataRoot(), engine, name, Core::SaveBackup);
-        if (!b.ok) { out["error"] = tr("Backup failed: %1").arg(b.error); return out; }
-    }
-    QDir().mkpath(save);
-    for (const QString &t : targets) {
-        QSaveFile f(save + '/' + t);
-        if (!f.open(QIODevice::WriteOnly) || f.write(files.value(t.section('/', -1))) < 0 || !f.commit()) { out["error"] = tr("Cannot write %1").arg(t); return out; }
-    }
-    out["written"] = targets;
-    out["overwritten"] = conflicts;
     return out;
 }
 

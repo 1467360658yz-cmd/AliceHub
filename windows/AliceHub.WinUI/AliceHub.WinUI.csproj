@@ -24,8 +24,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AliceHub.Core\AliceHub.Core.csproj" />
-    <EmbeddedResource Include="..\..\project\app\src\main\res\raw\full_unlock_saves.zip"
-                      LogicalName="AliceHub.WinUI.full_unlock_saves.zip" />
   </ItemGroup>
 
   <ItemGroup>
