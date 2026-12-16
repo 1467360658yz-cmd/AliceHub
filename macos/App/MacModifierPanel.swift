@@ -77,7 +77,6 @@ import AppKit
                   let game = model.games.first(where: { $0.id == entry.id })?.game,
                   game.id == gameID,
                   game.engine == .system4 || game.engine == .system3 else { continue }
-            let isSystem4 = game.engine == .system4
             let entryKey = entry.id
             upscalerReloadTasks[entryKey]?.cancel()
             upscalerReloadTasks[entryKey] = Task { @MainActor [weak self] in
@@ -85,12 +84,9 @@ import AppKit
                 guard !Task.isCancelled else { return }
                 self?.upscalerReloadTasks.removeValue(forKey: entryKey)
                 MacModifierClient.ioQueue.async {
-                    if let sessionClient = try? MacModifierClient.connect(directory: dir) {
-                        if isSystem4 {
-                            _ = try? sessionClient.request("setUpscaler", ["config": config])
-                        } else {
-                            _ = try? sessionClient.request("reloadUpscaler")
-                        }
+                    if let sessionClient = try? MacModifierClient.connect(directory: dir),
+                       sessionClient.engine == "system4" || sessionClient.engine == "system35" {
+                        _ = try? sessionClient.request("setUpscaler", ["config": config])
                     }
                 }
             }

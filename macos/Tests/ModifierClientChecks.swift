@@ -148,6 +148,20 @@ import Foundation
         for font in [90, 115, 145] {
             MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": font, "scrollbar": 100])
         }
+        let up35Before = parseJSON(second.state())["upscalerReloads"] as? Int ?? -1
+        precondition(up35Before >= 0)
+        MacModifierClient.setUpscaler(["mode": "anime4k", "strength": 115, "deblur": 25])
+        let up35Deadline = Date().addingTimeInterval(2.0)
+        var up35Reached = false
+        while Date() < up35Deadline {
+            let st = parseJSON(second.state())
+            if st["upscalerMode"] as? String == "anime4k",
+               let reloads = st["upscalerReloads"] as? Int, reloads > up35Before {
+                up35Reached = true; break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(up35Reached, "System 3.5 setUpscaler IPC did not converge")
         let actionsBeforeReload = parseJSON(second.state())["actions"] as? Int ?? -1
         precondition(actionsBeforeReload >= 0)
         MacModifierClient.sendAsync("reloadUpscaler")

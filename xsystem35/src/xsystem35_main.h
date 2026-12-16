@@ -25,7 +25,27 @@ void xsystem35_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voic
 char *xsystem35_get_audio_mixer_json(void);
 void xsystem35_set_font_scale(int font_pct);
 int xsystem35_get_font_scale(void);
+struct xsystem35_upscaler_config {
+	char mode[32];
+	bool has_strength;
+	int strength;
+	bool has_deblur;
+	int deblur;
+	bool has_edge_threshold;
+	int edge_threshold;
+	bool has_softness;
+	int softness;
+	bool has_anti_ring;
+	int anti_ring;
+	bool has_vibrance;
+	int vibrance;
+	bool has_gamma;
+	int gamma_pct;
+	bool has_min_scale;
+	int min_scale_pct;
+};
 void xsystem35_reload_upscaler(void);
+void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg);
 #ifdef __cplusplus
 }
 #endif

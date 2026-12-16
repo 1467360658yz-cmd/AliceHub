@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #include "../../xsystem4/include/modifier_api.h"
+#include "../../xsystem35/src/xsystem35_main.h"
 #include <string.h>
 static int mask, speed = 100, actions, upscalerReloads, mixMaster = 100, mixBgm = 100, mixSe = 100, mixVoice = 100;
 static char lastUpscalerMode[64] = "";
@@ -64,7 +65,16 @@ char *xsystem35_get_audio_mixer_json(void) { return modifier_api_get_audio_mixer
 static int s35FontScale = 100;
 void xsystem35_set_font_scale(int font_pct) { s35FontScale = font_pct; }
 int xsystem35_get_font_scale(void) { return s35FontScale; }
-void xsystem35_reload_upscaler(void) { actions++; }
+void xsystem35_reload_upscaler(void) { upscalerReloads++; actions++; }
+void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg) {
+    if (cfg && cfg->mode[0]) {
+        snprintf(lastUpscalerMode, sizeof(lastUpscalerMode), "%s", cfg->mode);
+    } else {
+        snprintf(lastUpscalerMode, sizeof(lastUpscalerMode), "default");
+    }
+    upscalerReloads++;
+    actions++;
+}
 const char *alicehub_s3_current_game(void) { return "rance41"; }
 char *alicehub_s3_live_state_json(void) { return strdup([[NSString stringWithFormat:@"{\"game\":\"rance41\",\"actions\":%d}", actions] UTF8String]); }
 void alicehub_s3_set_game_locks(const char *game_id, int value) { (void)game_id; mask = value; }

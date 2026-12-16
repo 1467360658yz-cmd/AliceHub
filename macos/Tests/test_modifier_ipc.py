@@ -107,9 +107,13 @@ class ModifierIPC(unittest.TestCase):
                 self.assertEqual(json.loads(send('system4','state')['state'])['upscalerReloads'],s4_up_before+3)
                 self.assertTrue(send('system35','scale',font=135,scrollbar=100)['value'])
                 self.assertIn('error',send('system35','scale',font='bad'))
-                s35_actions_before=json.loads(send('system35','state')['state'])['actions']
+                s35_up_before=json.loads(send('system35','state')['state'])['upscalerReloads']
+                self.assertTrue(send('system35','setUpscaler',config={'mode':'fsr','strength':95,'edgeThreshold':15,'softness':0,'antiRing':1,'vibrance':5,'gamma':100,'minScale':100})['value'])
+                s35_state_after=json.loads(send('system35','state')['state'])
+                self.assertEqual(s35_state_after['upscalerMode'],'fsr')
+                self.assertEqual(s35_state_after['upscalerReloads'],s35_up_before+1)
                 self.assertTrue(send('system35','reloadUpscaler')['value'])
-                self.assertEqual(json.loads(send('system35','state')['state'])['actions'],s35_actions_before+1)
+                self.assertEqual(json.loads(send('system35','state')['state'])['upscalerReloads'],s35_up_before+2)
                 self.assertIn('error',send('system3','scale',font=120))
                 self.assertIn('error',send('system3','reloadUpscaler'))
                 for engine, ext, sig in [('system4', '.png', b'\x89PNG'), ('system35', '.png', b'\x89PNG'), ('system3', '.png', b'\x89PNG')]:

@@ -394,19 +394,17 @@ enum ModifierBridge {
 
     static func reloadSystem35Upscaler() { MacModifierClient.sendAsync("reloadUpscaler") }
 
-    static func reloadSystem35Upscaler(for gameID: String, defaults: UserDefaults = .standard) { MacModifierClient.sendAsync("reloadUpscaler") }
+    static func reloadSystem35Upscaler(for gameID: String, defaults: UserDefaults = .standard) { reloadUpscaler(for: gameID, engine: .system35, defaults: defaults) }
 
     static func reloadUpscaler(for gameID: String, engine: ModifierEngine, defaults: UserDefaults = .standard) {
         let config = GameUpscaling.load(for: gameID, defaults: defaults)
         switch engine {
-        case .system4:
+        case .system4, .system35:
             if let handler = MacModifierClient.reloadUpscalerHandler {
                 handler(gameID, config.modifierPayload)
             } else {
                 MacModifierClient.setUpscaler(config.modifierPayload)
             }
-        case .system35:
-            reloadSystem35Upscaler(for: gameID, defaults: defaults)
         case .system3:
             break
         }

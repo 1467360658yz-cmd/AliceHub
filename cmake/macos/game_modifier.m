@@ -205,7 +205,27 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"speed"]) xsystem35_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) xsystem35_set_ctrl_skip([q[@"enabled"] boolValue]);
     else if ([op isEqual:@"scale"]) xsystem35_set_font_scale(optInt(q, @"font", 100));
-    else if ([op isEqual:@"reloadUpscaler"]) xsystem35_reload_upscaler();
+    else if ([op isEqual:@"reloadUpscaler"] || [op isEqual:@"setUpscaler"]) {
+        NSDictionary *cfgDict = [q[@"config"] isKindOfClass:NSDictionary.class] ? q[@"config"]
+            : ([q[@"mode"] isKindOfClass:NSString.class] ? q : nil);
+        if (cfgDict) {
+            struct xsystem35_upscaler_config cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            NSString *mode = [cfgDict[@"mode"] isKindOfClass:NSString.class] ? cfgDict[@"mode"] : @"default";
+            snprintf(cfg.mode, sizeof(cfg.mode), "%s", mode.UTF8String ?: "default");
+            if ([cfgDict[@"strength"] isKindOfClass:NSNumber.class]) { cfg.has_strength = true; cfg.strength = [cfgDict[@"strength"] intValue]; }
+            if ([cfgDict[@"deblur"] isKindOfClass:NSNumber.class]) { cfg.has_deblur = true; cfg.deblur = [cfgDict[@"deblur"] intValue]; }
+            if ([cfgDict[@"edgeThreshold"] isKindOfClass:NSNumber.class]) { cfg.has_edge_threshold = true; cfg.edge_threshold = [cfgDict[@"edgeThreshold"] intValue]; }
+            if ([cfgDict[@"softness"] isKindOfClass:NSNumber.class]) { cfg.has_softness = true; cfg.softness = [cfgDict[@"softness"] intValue]; }
+            if ([cfgDict[@"antiRing"] isKindOfClass:NSNumber.class]) { cfg.has_anti_ring = true; cfg.anti_ring = [cfgDict[@"antiRing"] boolValue] ? 1 : 0; }
+            if ([cfgDict[@"vibrance"] isKindOfClass:NSNumber.class]) { cfg.has_vibrance = true; cfg.vibrance = [cfgDict[@"vibrance"] intValue]; }
+            if ([cfgDict[@"gamma"] isKindOfClass:NSNumber.class]) { cfg.has_gamma = true; cfg.gamma_pct = [cfgDict[@"gamma"] intValue]; }
+            if ([cfgDict[@"minScale"] isKindOfClass:NSNumber.class]) { cfg.has_min_scale = true; cfg.min_scale_pct = [cfgDict[@"minScale"] intValue]; }
+            xsystem35_set_upscaler_config(&cfg);
+        } else {
+            xsystem35_reload_upscaler();
+        }
+    }
     else if ([op isEqual:@"gamepad"] && [q[@"json"] isKindOfClass:NSString.class]) xsystem35_set_gamepad_config_json([q[@"json"] UTF8String]);
     else if ([op isEqual:@"screenshot"]) {
         if (![q[@"path"] isKindOfClass:NSString.class] || ![q[@"path"] length]) return @{@"error":@"Missing path"};

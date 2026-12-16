@@ -6,18 +6,16 @@ def adapt_modifier(s, block):
  '    static func prepareForLaunch(': '    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4 }',
  '    static func applyDisplayScale(': '    static func applyDisplayScale(for gameID: String, preview: (GameDisplayScale, Int)? = nil) {\n        guard displayScaleGame == gameID else { return }\n        let targetEngine = displayScaleEngine ?? activeEngine ?? .system4\n        guard targetEngine == .system4 || targetEngine == .system35 else { return }\n        func percent(_ scale: GameDisplayScale) -> Int { preview?.0 == scale ? scale.clamped(preview!.1) : scale.percent(for: gameID) }\n        MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])\n    }',
  '    static func reloadSystem35Upscaler()': '    static func reloadSystem35Upscaler() { MacModifierClient.sendAsync("reloadUpscaler") }',
- '    static func reloadSystem35Upscaler(for ': '    static func reloadSystem35Upscaler(for gameID: String, defaults: UserDefaults = .standard) { MacModifierClient.sendAsync("reloadUpscaler") }',
+ '    static func reloadSystem35Upscaler(for ': '    static func reloadSystem35Upscaler(for gameID: String, defaults: UserDefaults = .standard) { reloadUpscaler(for: gameID, engine: .system35, defaults: defaults) }',
  '    static func reloadUpscaler(for ': '''    static func reloadUpscaler(for gameID: String, engine: ModifierEngine, defaults: UserDefaults = .standard) {
         let config = GameUpscaling.load(for: gameID, defaults: defaults)
         switch engine {
-        case .system4:
+        case .system4, .system35:
             if let handler = MacModifierClient.reloadUpscalerHandler {
                 handler(gameID, config.modifierPayload)
             } else {
                 MacModifierClient.setUpscaler(config.modifierPayload)
             }
-        case .system35:
-            reloadSystem35Upscaler(for: gameID, defaults: defaults)
         case .system3:
             break
         }
