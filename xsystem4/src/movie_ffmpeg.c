@@ -366,7 +366,7 @@ static bool frame_is_yuv420p(const AVFrame *frame)
 {
 	if (!frame || frame->width <= 0 || frame->height <= 0)
 		return false;
-	if (frame->format != AV_PIX_FMT_YUV420P && frame->format != AV_PIX_FMT_YUVJ420P)
+	if (frame->format != AV_PIX_FMT_YUV420P || frame->color_range == AVCOL_RANGE_JPEG)
 		return false;
 	if (!frame->data[0] || !frame->data[1] || !frame->data[2])
 		return false;

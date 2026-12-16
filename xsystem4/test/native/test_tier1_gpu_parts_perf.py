@@ -684,12 +684,13 @@ int main(void) {{
             self.assertEqual(out, "ALPHA_MASK_REUSE_OK")
 
     def test_movie_ffmpeg_gpu_yuv420p_path(self):
-        """movie_ffmpeg.c renders YUV420P/YUVJ420P on GPU via movie.f.glsl without sws_scale,
+        """movie_ffmpeg.c renders limited-range YUV420P on GPU via movie.f.glsl without sws_scale,
         handles padded linesize with GL_UNPACK_ROW_LENGTH, restores GL_UNPACK_ALIGNMENT,
-        falls back to sws_scale for RGB24, and cleans up YUV textures + shader in movie_free."""
+        falls back to sws_scale for full-range YUVJ420P/AVCOL_RANGE_JPEG and RGB24,
+        and cleans up YUV textures + shader in movie_free."""
         src = (ROOT / "src/movie_ffmpeg.c").read_text(encoding="utf-8")
         self.assertIn("AV_PIX_FMT_YUV420P", src)
-        self.assertIn("AV_PIX_FMT_YUVJ420P", src)
+        self.assertIn("AVCOL_RANGE_JPEG", src)
         self.assertIn("shaders/movie.f.glsl", src)
         self.assertIn("GL_R8", src)
         self.assertIn("GL_UNPACK_ROW_LENGTH", src)
@@ -857,8 +858,9 @@ int main(void) {
     assert(mc->sws_ctx == NULL);
     assert(gfx_render_calls == 1 && gfx_swap_calls == 1);
 
-    // 2. Second YUVJ420P frame (same dims) -> glTexSubImage2D x3!
-    mc->video.frame->format = AV_PIX_FMT_YUVJ420P;
+    // 2. Second limited-range YUV420P frame (same dims) -> glTexSubImage2D x3!
+    mc->video.frame->format = AV_PIX_FMT_YUV420P;
+    mc->video.frame->color_range = AVCOL_RANGE_MPEG;
     mc->has_pending_video_frame = true;
     assert(movie_draw(mc, NULL));
     assert(tex_image_r8_calls == 3);
@@ -866,17 +868,35 @@ int main(void) {
     assert(mc->sws_ctx == NULL);
     assert(cur_unpack_row_length == 0 && cur_unpack_align == 4);
 
-    // 3. Fallback non-YUV420P frame (RGB24) -> uses sws_scale + gfx_update_texture_with_pixels!
+    // 3. Full-range YUVJ420P and AVCOL_RANGE_JPEG must stay on sws_scale fallback
+    // so movie.f.glsl's limited-range Rec.601 matrix does not crush shadows / clip highlights.
+    mc->video.frame->format = AV_PIX_FMT_YUVJ420P;
+    mc->video.frame->color_range = AVCOL_RANGE_UNSPECIFIED;
+    mc->has_pending_video_frame = true;
+    assert(movie_draw(mc, NULL));
+    assert(mc->sws_ctx != NULL);
+    assert(gfx_update_pixels_calls == 1);
+    assert(tex_subimage_r8_calls == 3);
+
+    mc->video.frame->format = AV_PIX_FMT_YUV420P;
+    mc->video.frame->color_range = AVCOL_RANGE_JPEG;
+    mc->has_pending_video_frame = true;
+    assert(movie_draw(mc, NULL));
+    assert(gfx_update_pixels_calls == 2);
+    assert(tex_subimage_r8_calls == 3);
+
+    // 4. Fallback non-YUV420P frame (RGB24) -> uses sws_scale + gfx_update_texture_with_pixels!
     uint8_t rgb_buf[64 * 3 * 32];
     memset(rgb_buf, 64, sizeof(rgb_buf));
     mc->video.frame->format = AV_PIX_FMT_RGB24;
+    mc->video.frame->color_range = AVCOL_RANGE_UNSPECIFIED;
     mc->video.frame->data[0] = rgb_buf; mc->video.frame->linesize[0] = 64 * 3;
     mc->video.frame->data[1] = NULL;    mc->video.frame->linesize[1] = 0;
     mc->video.frame->data[2] = NULL;    mc->video.frame->linesize[2] = 0;
     mc->has_pending_video_frame = true;
     assert(movie_draw(mc, NULL));
     assert(mc->sws_ctx != NULL);
-    assert(gfx_update_pixels_calls == 1);
+    assert(gfx_update_pixels_calls == 3);
 
     // Prevent av_frame_free from freeing stack buffers
     mc->video.frame->data[0] = mc->video.frame->data[1] = mc->video.frame->data[2] = NULL;

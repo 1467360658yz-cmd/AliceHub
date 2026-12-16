@@ -34,7 +34,7 @@ public sealed partial class LibraryPage : Page
     private GameSortMode _sortMode;
     private bool _suppressSortEvent = true;
     private int _loadGeneration;
-    private readonly DispatcherQueueTimer _searchDebounceTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _searchDebounceTimer;
 
     public LibraryPage()
     {
