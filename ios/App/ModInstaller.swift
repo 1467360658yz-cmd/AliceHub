@@ -6,7 +6,7 @@ import Darwin
 final class ModInstaller: ObservableObject {
     static let defaultMinSegmentedBytes: Int64 = 8 * 1024 * 1024
     private static let minSegmentSizeBytes: Int64 = 4 * 1024 * 1024
-    private static let segmentMetaPersistBytes: Int64 = 2 * 1024 * 1024
+    static let segmentMetaPersistBytes: Int64 = 16 * 1024 * 1024
 
     @Published private(set) var isRunning = false
     @Published private(set) var progressText = ""
@@ -22,6 +22,12 @@ final class ModInstaller: ObservableObject {
     private var pendingReport: (text: String, fraction: Double?)?
     private var reportScheduled = false
     private var reportGeneration: UInt64 = 0
+    private var diskHashReads = 0
+    var diskHashReadCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return diskHashReads
+    }
 
     func cancel() {
         lock.lock()
@@ -474,7 +480,14 @@ final class ModInstaller: ObservableObject {
                 try checkCancelled()
                 let downloaded = ModFiles.fileSize(part)
                 if resolvedRelease.expectedSize > 0 && downloaded != resolvedRelease.expectedSize { throw ModError.message(hubText("下载文件大小不匹配")) }
-                let hashMatches = hash.isEmpty ? true : try fileHash(part) == hash.lowercased()
+                let hashMatches: Bool
+                if hash.isEmpty {
+                    hashMatches = true
+                } else if let inlineHash = transfer.inlineSha256, downloaded == transfer.received {
+                    hashMatches = inlineHash == hash.lowercased()
+                } else {
+                    hashMatches = try fileHash(part) == hash.lowercased()
+                }
                 if !hashMatches {
                     try ModFiles.removeIfPresent(part); try ModFiles.removeIfPresent(meta)
                     throw ModError.message(hubText("SHA-256 校验失败"))
@@ -968,7 +981,7 @@ final class ModInstaller: ObservableObject {
             let outcome = try probe.run { task in probeTaskRef = task; registerFileTask(task) }
             if let probeTaskRef { unregisterFileTask(probeTaskRef) }
             switch outcome {
-            case .full200Complete(let written, let respTotal):
+            case .full200Complete(let written, let respTotal, let inlineSha256):
                 let expected = release.expectedSize > 0 ? release.expectedSize : respTotal
                 if expected > 0 && written != expected {
                     return try downloadSingleStream(
@@ -979,9 +992,17 @@ final class ModInstaller: ObservableObject {
                         initialRangeUnsupported: probe.serverDisabledRanges
                     )
                 }
-                if try !hashless && fileHash(part) != hash.lowercased() {
-                    try ModFiles.removeIfPresent(part); try ModFiles.removeIfPresent(meta)
-                    throw ModError.message(hubText("SHA-256 校验失败"))
+                if !hashless {
+                    let actualHash: String
+                    if let inlineSha256, ModFiles.fileSize(part) == written {
+                        actualHash = inlineSha256
+                    } else {
+                        actualHash = try fileHash(part)
+                    }
+                    if actualHash != hash.lowercased() {
+                        try ModFiles.removeIfPresent(part); try ModFiles.removeIfPresent(meta)
+                        throw ModError.message(hubText("SHA-256 校验失败"))
+                    }
                 }
                 progress(written, expected > 0 ? expected : written)
                 return part
@@ -1074,6 +1095,9 @@ final class ModInstaller: ObservableObject {
         try JSONSerialization.data(withJSONObject: json).write(to: meta, options: .atomic)
     }
     private func fileHash(_ file: URL) throws -> String {
+        lock.lock()
+        diskHashReads += 1
+        lock.unlock()
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         var hash = SHA256()
@@ -1274,6 +1298,8 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
     private(set) var validatedPartial206 = false
     private(set) var restartedFromZero = false
     private(set) var responseCanSafelyResume = false
+    private var inlineHasher: SHA256?
+    private(set) var inlineSha256: String?
     var handle: FileHandle?
     var error: Error?
     var received: Int64 = 0
@@ -1414,6 +1440,8 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
             let hash = release.expectedSha256 ?? ""
             let canSafelyResume = (total < 0 || total > received) && acceptsRanges && (!hash.isEmpty || Self.strong(metaEtag))
             responseCanSafelyResume = canSafelyResume
+            inlineSha256 = nil
+            inlineHasher = (response.statusCode == 200 && !hash.isEmpty) ? SHA256() : nil
             stallPolicy.startConnection(enabled: allowLowSpeedAbort && canSafelyResume)
             if stallPolicy.isEnabledForCurrentConnection {
                 stallTimer.start(queue: LowSpeedStallPolicy.monitorQueue) { [weak self] in
@@ -1430,7 +1458,9 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
             if release.expectedSize >= 0 && Int64(data.count) > release.expectedSize - received {
                 throw ModError.message(hubText("下载文件大小不匹配"))
             }
-            try handle?.write(contentsOf: data)
+            guard let handle else { throw ModError.message(hubText("写入文件失败")) }
+            try handle.write(contentsOf: data)
+            inlineHasher?.update(data: data)
             received += Int64(data.count)
             let now = Date()
             let isComplete = total > 0 && received >= total
@@ -1460,8 +1490,12 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
         }
         self.error = self.error ?? error
         if self.error == nil {
+            if let hasher = inlineHasher {
+                inlineSha256 = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            }
             progress(received, total > 0 ? total : received)
         }
+        inlineHasher = nil
         done.signal()
     }
 }
@@ -1703,7 +1737,7 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
 private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
     enum Outcome {
         case partialComplete
-        case full200Complete(written: Int64, total: Int64)
+        case full200Complete(written: Int64, total: Int64, inlineSha256: String?)
         case fallbackSingleStream
     }
 
@@ -1739,6 +1773,8 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
     var fullHandle: FileHandle?
     var fullWritten: Int64 = 0
     var fullTotal: Int64 = -1
+    private var fullHasher: SHA256?
+    private var fullInlineSha256: String?
     var lastFullProgressEmit = Date.distantPast
     var error: Error?
 
@@ -1815,7 +1851,7 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
         register(task); task.resume(); done.wait()
         if mode == 3 { return .fallbackSingleStream }
         if let error { throw error }
-        if mode == 2 { return .full200Complete(written: fullWritten, total: fullTotal) }
+        if mode == 2 { return .full200Complete(written: fullWritten, total: fullTotal, inlineSha256: fullInlineSha256) }
         guard mode == 1, remaining == 0 else { throw ModError.message(hubText("下载分片提前结束")) }
         return .partialComplete
     }
@@ -1870,6 +1906,9 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
                 }
                 fullHandle = try FileHandle(forWritingTo: part)
                 try fullHandle!.truncate(atOffset: 0)
+                fullWritten = 0
+                fullInlineSha256 = nil
+                fullHasher = hashless ? nil : SHA256()
                 onFull200Confirmed(etag, fullTotal)
                 mode = 2
                 let acceptRanges = http.value(forHTTPHeaderField: "Accept-Ranges")?.trimmingCharacters(in: .whitespaces)
@@ -1922,7 +1961,9 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
                 if expectedTotal > 0 && Int64(data.count) > expectedTotal - fullWritten {
                     throw ModError.message(hubText("下载文件大小不匹配"))
                 }
-                try fullHandle?.write(contentsOf: data)
+                guard let fullHandle else { throw ModError.message(hubText("写入文件失败")) }
+                try fullHandle.write(contentsOf: data)
+                fullHasher?.update(data: data)
                 fullWritten += Int64(data.count)
                 let now = Date()
                 let isComplete = fullTotal > 0 && fullWritten >= fullTotal
@@ -1961,8 +2002,12 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
             }
         }
         if mode == 2 && self.error == nil {
+            if let hasher = fullHasher {
+                fullInlineSha256 = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            }
             onFull200Progress(fullWritten, fullTotal > 0 ? fullTotal : fullWritten)
         }
+        fullHasher = nil
         done.signal()
     }
 }

@@ -40,6 +40,6 @@ Item {
         fillMode: Image.PreserveAspectFit
         asynchronous: true
         smooth: true
-        sourceSize.width: 400
+        sourceSize.width: 256
     }
 }

@@ -86,7 +86,9 @@ set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES
 
 # Ensure AliceHub, its shared assets, and xsystem4 are installed into the portable tree.
 install(TARGETS AliceHub xsystem4 RUNTIME DESTINATION bin)
-install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hub/share/alicehub/" DESTINATION share/alicehub)
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hub/share/alicehub/"
+  DESTINATION share/alicehub
+  PATTERN "mincho.ttf" EXCLUDE)
 
 # Isolated Windows integration test binary (excluded from default install/package).
 set(hub_src_dir "${CMAKE_CURRENT_LIST_DIR}/../switch/hub")

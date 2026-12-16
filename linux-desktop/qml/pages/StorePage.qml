@@ -11,7 +11,11 @@ Kirigami.ScrollablePage {
     id: page
     title: I18n.tr("在线商店", "Online Store", "オンラインストア")
     property string query: ""
-    readonly property var items: Downloads.catalog.filter(g => !query || g.title.toLowerCase().indexOf(query.toLowerCase()) >= 0 || g.id.indexOf(query.toLowerCase()) >= 0)
+    readonly property var items: {
+        const q = query.toLowerCase()
+        const cat = Downloads.catalog
+        return !q ? cat : cat.filter(g => g.title.toLowerCase().indexOf(q) >= 0 || g.id.indexOf(q) >= 0)
+    }
     actions: [
         Kirigami.Action { displayComponent: Kirigami.SearchField { placeholderText: I18n.tr("搜索在线目录…", "Search online catalog…", "カタログを検索…"); onTextChanged: page.query = text } },
         Kirigami.Action { text: I18n.tr("下载任务", "Downloads", "ダウンロード"); icon.name: "folder-download"; onTriggered: applicationWindow().navigate("downloads") }
@@ -29,7 +33,9 @@ Kirigami.ScrollablePage {
         cellWidth: Math.max(Kirigami.Units.gridUnit * 11, width / Math.max(1, Math.floor(width / (Kirigami.Units.gridUnit * 11))))
         cellHeight: Kirigami.Units.gridUnit * 12.5
         delegate: Item {
+            id: card
             required property var modelData
+            readonly property bool queued: Downloads.queueVersion >= 0 && Downloads.isQueued(modelData.id)
             width: grid.cellWidth; height: grid.cellHeight
             Kirigami.AbstractCard {
                 anchors.fill: parent; anchors.margins: Kirigami.Units.smallSpacing
@@ -38,9 +44,9 @@ Kirigami.ScrollablePage {
                     QQC2.Label { text: modelData.title; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: true }
                     QQC2.Button {
                         Layout.fillWidth: true
-                        enabled: Prefs.onlineFeaturesEnabled && !(Downloads.tasks && Downloads.isQueued(modelData.id))
+                        enabled: Prefs.onlineFeaturesEnabled && !card.queued
                         icon.name: "download"
-                        text: Downloads.tasks && Downloads.isQueued(modelData.id) ? I18n.tr("已在队列", "Queued", "キュー済み") : I18n.tr("安装", "Install", "インストール")
+                        text: card.queued ? I18n.tr("已在队列", "Queued", "キュー済み") : I18n.tr("安装", "Install", "インストール")
                         onClicked: { const e = Downloads.enqueue(modelData.id); if (e) applicationWindow().showMessage(e) }
                     }
                 }

@@ -7541,3 +7541,391 @@ int main(int argc, char **argv)
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class SwitchWave2PerfAndIoTest(unittest.TestCase):
+    def test_online_download_256k_setvbuf_and_coalesced_fsync(self):
+        import hashlib
+        import http.server
+        import shutil
+        import ssl
+        import threading
+
+        probe = subprocess.run(["pkg-config", "--cflags", "--libs", "libcurl"], capture_output=True, text=True)
+        if probe.returncode != 0 or not shutil.which("openssl"):
+            self.skipTest("host libcurl and openssl required for online_download I/O test")
+        curl_flags = shlex.split(probe.stdout)
+
+        plat_src = (HUB / "platform_linux.c").read_text(encoding="utf-8")
+        sha_impl = plat_src.split("/* --- Self-contained FIPS 180-4 SHA-256 --- */", 1)[1].split(
+            "\nbool hub_open_url(", 1
+        )[0]
+
+        big_data = bytes((i * 59 + 13) & 0xFF for i in range(300 * 1024))
+        small_data = b"tiny-payload-0123456789"
+        payloads = {
+            "/demo/files/big.bin": (big_data, '"etag-big"'),
+            "/demo/files/small.bin": (small_data, '"etag-small"'),
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                if self.path not in payloads:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                data, etag = payloads[self.path]
+                self.send_response(200)
+                self.send_header("ETag", etag)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                self.wfile.flush()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            cert_path = tmp / "cert.pem"
+            key_path = tmp / "key.pem"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "rsa:2048",
+                    "-keyout", str(key_path), "-out", str(cert_path),
+                    "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1",
+                    "-addext", "subjectAltName=IP:127.0.0.1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            server.socket = ctx.wrap_socket(server.socket, server_side=True)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            try:
+                mock = tmp / "mock"
+                mock.mkdir()
+                (mock / "switch.h").write_text(
+                    "#pragma once\n"
+                    "#include <stdint.h>\n"
+                    "typedef int64_t s64;\n"
+                    "typedef int Result;\n"
+                    "#define R_FAILED(r) ((r) != 0)\n"
+                    "typedef struct { uint32_t state[8]; uint64_t count; uint8_t buf[64]; } Sha256Context;\n"
+                    "typedef struct { int unused; } AppletHookCookie;\n"
+                    "static inline void svcSleepThread(s64 ns) { (void)ns; }\n"
+                    "static inline Result fsdevCommitDevice(const char *d) { (void)d; return 0; }\n"
+                    "static inline Result fsdevDeleteDirectoryRecursively(const char *p) { (void)p; return -1; }\n",
+                    encoding="utf-8",
+                )
+
+                harness = (
+                    r"""
+#include "online_download.h"
+#include "platform.h"
+#include <curl/curl.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char *g_ca_path;
+static int g_port;
+static int g_fsync_calls;
+static int g_setvbuf_256k_calls;
+
+int __real_fsync(int fd);
+int __wrap_fsync(int fd)
+{
+    ++g_fsync_calls;
+    return __real_fsync(fd);
+}
+
+int __real_setvbuf(FILE *stream, char *buf, int mode, size_t size);
+int __wrap_setvbuf(FILE *stream, char *buf, int mode, size_t size)
+{
+    if (buf && mode == _IOFBF && size == 256 * 1024)
+        ++g_setvbuf_256k_calls;
+    return __real_setvbuf(stream, buf, mode, size);
+}
+
+uint64_t hub_monotonic_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+void hub_curl_apply_ca(void *curl_handle)
+{
+    curl_easy_setopt((CURL *)curl_handle, CURLOPT_CAINFO, g_ca_path);
+}
+
+bool __wrap_online_payload_url(const char *id, const char *key, char out[ONLINE_URL_SIZE])
+{
+    int n = snprintf(out, ONLINE_URL_SIZE, "https://127.0.0.1:%d/%s/%s%s",
+                     g_port, id, key ? "files/" : "manifest.json", key ? key : "");
+    return n > 0 && (size_t)n < ONLINE_URL_SIZE;
+}
+"""
+                    + sha_impl
+                    + r"""
+static bool never_stop(void *ctx) { (void)ctx; return false; }
+static void noop_report(void *ctx, uint64_t a, uint64_t b) { (void)ctx; (void)a; (void)b; }
+
+int main(int argc, char **argv)
+{
+    assert(argc == 6);
+    g_port = atoi(argv[1]);
+    g_ca_path = argv[2];
+    const char *cache = argv[3];
+    const char *sha_big = argv[4];
+    const char *sha_small = argv[5];
+
+    assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
+    OnlineTransfer tx = {.stopping = never_stop, .report = noop_report, .reuse_connection = true};
+    char out_path[HUB_PATH_SIZE];
+
+    OnlineEntry e_big = {.path = "big.bin", .key = "big.bin", .size = 300 * 1024};
+    snprintf(e_big.sha256, sizeof(e_big.sha256), "%s", sha_big);
+    g_fsync_calls = 0;
+    g_setvbuf_256k_calls = 0;
+    assert(online_fetch_file("demo", &e_big, cache, out_path, &tx));
+    assert(g_setvbuf_256k_calls == 1);
+#ifdef __SWITCH__
+    /* Switch keeps 1 fsync for payload durability, eliminating the redundant .resume fsync. */
+    assert(g_fsync_calls == 1);
+#else
+    /* Linux cached multi-file installs rely on online_install.c's single syncfs() barrier. */
+    assert(g_fsync_calls == 0);
+#endif
+
+    OnlineEntry e_small = {.path = "small.bin", .key = "small.bin", .size = 23};
+    snprintf(e_small.sha256, sizeof(e_small.sha256), "%s", sha_small);
+    char standalone[HUB_PATH_SIZE];
+    snprintf(standalone, sizeof(standalone), "%s/standalone.bin", cache);
+    g_fsync_calls = 0;
+    g_setvbuf_256k_calls = 0;
+    assert(online_fetch_verified_to("demo", &e_small, standalone, &tx));
+    assert(g_setvbuf_256k_calls == 1);
+    assert(g_fsync_calls == 1);
+
+    online_transfer_cleanup(&tx);
+    curl_global_cleanup();
+    puts("ONLINE_DOWNLOAD_IO_OK");
+    return 0;
+}
+"""
+                )
+
+                big_sha = hashlib.sha256(big_data).hexdigest()
+                small_sha = hashlib.sha256(small_data).hexdigest()
+                for label, extra_defs, extra_inc in (
+                    ("linux", ["-DALICEHUB_LINUX"], []),
+                    ("switch", ["-D__SWITCH__"], ["-I", str(mock)]),
+                ):
+                    cache = tmp / f"cache_{label}"
+                    cache.mkdir()
+                    exe = tmp / f"test_dl_{label}"
+                    subprocess.run(
+                        [
+                            "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                            *extra_defs, *extra_inc,
+                            "-I", str(HUB), "-I", str(REPO / "xsystem4/include"),
+                            str(HUB / "model.c"), str(HUB / "fs_util.c"),
+                            str(HUB / "install_transaction.c"), str(HUB / "online_manifest.c"),
+                            str(HUB / "online_download.c"), str(REPO / "xsystem4/src/cJSON.c"),
+                            "-x", "c", "-", "-o", str(exe),
+                            "-Wl,--wrap=fsync", "-Wl,--wrap=setvbuf", "-Wl,--wrap=online_payload_url",
+                            *curl_flags,
+                        ],
+                        input=harness,
+                        text=True,
+                        check=True,
+                    )
+                    res = subprocess.run(
+                        [str(exe), str(port), str(cert_path), str(cache), big_sha, small_sha],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertIn("ONLINE_DOWNLOAD_IO_OK", res.stdout)
+                    self.assertEqual((cache / f"{big_sha}.part").read_bytes(), big_data)
+                    self.assertEqual((cache / "standalone.bin").read_bytes(), small_data)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_split_cover_and_catalog_artwork_lru_caches(self):
+        from test_vm_reign_regressions import extract_function
+
+        app_src = (HUB / "app.c").read_text(encoding="utf-8")
+        self.assertIn("COVER_CACHE_SLOTS = 48", app_src)
+        self.assertIn("CATALOG_ICON_CACHE_SLOTS = 96", app_src)
+        self.assertIn("ArtworkSlot cover_artwork[COVER_CACHE_SLOTS];", app_src)
+        self.assertIn("ArtworkSlot catalog_artwork[CATALOG_ICON_CACHE_SLOTS];", app_src)
+
+        helpers = "\n".join(
+            extract_function("../cmake/switch/hub/app.c", name)
+            for name in ("clear_artwork_slots", "clear_artwork", "visible_artwork")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_artwork_lru"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", str(exe)],
+                input=(
+                    r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint16_t u16;
+enum {
+    HUB_PATH_SIZE = 512,
+    ART_WIDTH = 250,
+    ART_HEIGHT = 194,
+    COVER_CACHE_SLOTS = 48,
+    CATALOG_ICON_CACHE_SLOTS = 96,
+};
+typedef bool (*HubArtworkKey)(const void *, size_t, char key[HUB_PATH_SIZE]);
+
+typedef struct {
+    char key[HUB_PATH_SIZE];
+    u16 *image;
+    uint64_t last_used;
+    bool used;
+} ArtworkSlot;
+
+typedef struct HubApp {
+    ArtworkSlot cover_artwork[COVER_CACHE_SLOTS];
+    ArtworkSlot catalog_artwork[CATALOG_ICON_CACHE_SLOTS];
+    uint64_t artwork_clock;
+    bool loaded_artwork;
+    bool artwork_pending;
+} HubApp;
+
+static int g_cover_loads;
+static int g_catalog_loads;
+
+static u16 *picker_art_cover(const char *key, int w, int h)
+{
+    assert(w == ART_WIDTH && h == ART_HEIGHT);
+    ++g_cover_loads;
+    u16 *buf = calloc(4, sizeof(u16));
+    assert(buf);
+    buf[0] = (u16)(key[0] ^ key[strlen(key) - 1]);
+    return buf;
+}
+
+static u16 *picker_art_catalog(const char *key, int w, int h)
+{
+    assert(w == 48 && h == 48);
+    ++g_catalog_loads;
+    u16 *buf = calloc(4, sizeof(u16));
+    assert(buf);
+    buf[0] = (u16)(key[0] + strlen(key));
+    return buf;
+}
+
+static bool key_lookup(const void *data, size_t index, char key[HUB_PATH_SIZE])
+{
+    const char *prefix = data;
+    return (size_t)snprintf(key, HUB_PATH_SIZE, "%s-%zu", prefix, index) < HUB_PATH_SIZE;
+}
+"""
+                    + helpers
+                    + r"""
+int main(void)
+{
+    static HubApp app;
+    /* 1. Populate 20 library covers */
+    for (size_t i = 0; i < 20; ++i) {
+        app.loaded_artwork = false;
+        assert(visible_artwork(&app, i, key_lookup, "game", true) != NULL);
+    }
+    assert(g_cover_loads == 20);
+
+    /* 2. Browse all 173 catalog icons (exceeds 96-slot catalog cache) */
+    for (size_t i = 0; i < 173; ++i) {
+        app.loaded_artwork = false;
+        assert(visible_artwork(&app, i, key_lookup, "cat", false) != NULL);
+    }
+    assert(g_catalog_loads == 173);
+
+    /* 3. All 20 library covers MUST still be warm (zero evictions from catalog browsing) */
+    for (size_t i = 0; i < 20; ++i) {
+        app.loaded_artwork = false;
+        assert(visible_artwork(&app, i, key_lookup, "game", true) != NULL);
+    }
+    assert(g_cover_loads == 20);
+
+    /* 4. Most recent 96 catalog icons (77..172) are still cached; older ones (0) were evicted */
+    for (size_t i = 77; i < 173; ++i) {
+        app.loaded_artwork = false;
+        assert(visible_artwork(&app, i, key_lookup, "cat", false) != NULL);
+    }
+    assert(g_catalog_loads == 173);
+    app.loaded_artwork = false;
+    assert(visible_artwork(&app, 0, key_lookup, "cat", false) != NULL);
+    assert(g_catalog_loads == 174);
+
+    /* 5. Fill remaining cover slots up to 48, then 49th evicts oldest cover (game-0) without touching catalog */
+    for (size_t i = 20; i < 49; ++i) {
+        app.loaded_artwork = false;
+        assert(visible_artwork(&app, i, key_lookup, "game", true) != NULL);
+    }
+    assert(g_cover_loads == 49);
+    app.loaded_artwork = false;
+    assert(visible_artwork(&app, 172, key_lookup, "cat", false) != NULL);
+    assert(g_catalog_loads == 174);
+
+    clear_artwork(&app);
+    puts("SPLIT_ARTWORK_LRU_OK");
+    return 0;
+}
+"""
+                ),
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertIn("SPLIT_ARTWORK_LRU_OK", res.stdout)
+
+    def test_linux_desktop_wave2_perf_invariants(self):
+        desktop = REPO / "linux-desktop"
+        cover_qml = (desktop / "qml/components/CoverImage.qml").read_text(encoding="utf-8")
+        self.assertIn("sourceSize.width: 256", cover_qml)
+        self.assertNotIn("sourceSize.width: 400", cover_qml)
+
+        gamelib_h = (desktop / "src/gamelibrary.h").read_text(encoding="utf-8")
+        gamelib_cpp = (desktop / "src/gamelibrary.cpp").read_text(encoding="utf-8")
+        self.assertIn("QTimer m_debounceTimer;", gamelib_h)
+        self.assertIn("rescanNow();", gamelib_h)
+        self.assertIn("m_debounceTimer.setInterval(250);", gamelib_cpp)
+        self.assertIn("runAsync(this,", gamelib_cpp)
+
+        ctrl_h = (desktop / "src/controllers.h").read_text(encoding="utf-8")
+        ctrl_cpp = (desktop / "src/controllers.cpp").read_text(encoding="utf-8")
+        self.assertIn("QElapsedTimer m_progressEmitTimer;", ctrl_h)
+        self.assertIn("queueStateChanged()", ctrl_h)
+        self.assertIn("kProgressThrottleMs = 100", ctrl_cpp)
+        self.assertIn("m_catalogCache", ctrl_cpp)
+
+        store_qml = (desktop / "qml/pages/StorePage.qml").read_text(encoding="utf-8")
+        self.assertIn("Downloads.queueVersion", store_qml)
+        self.assertNotIn("Downloads.tasks", store_qml)

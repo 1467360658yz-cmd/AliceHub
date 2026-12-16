@@ -20,6 +20,7 @@ targets:
           - qq_group_qr.jpg
           - telegram_qr.webp
           - discord_qr.webp
+          - render_test_scene.webp
         buildPhase:
           copyFiles:
             destination: resources
@@ -33,8 +34,6 @@ targets:
         type: folder
         buildPhase: resources
       - path: ../xsystem35/fonts/MTLc3m.ttf
-        buildPhase: resources
-      - path: ../xsystem35/fonts/mincho.ttf
         buildPhase: resources
       - path: ../xsystem35/soundfonts
         type: folder

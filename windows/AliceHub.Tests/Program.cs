@@ -97,6 +97,7 @@ try
     await OfflineSaveEditorCases.RunAsync(root, Check);
     await AllCgSaveCatalogTests.RunAsync(root, Check);
     await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
+    await Wave2PerformanceChecks.RunAsync(root, Check);
 
     // 1. Binary install integrity (no LF->CRLF corruption, optional SHA-256 verification, size enforcement)
     byte[] binaryPayload =

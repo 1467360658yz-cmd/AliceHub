@@ -57,6 +57,10 @@
         "SWIFT_OPTIMIZATION_LEVEL": "-Onone"
       },
       "Release": {
+        "DEAD_CODE_STRIPPING": true,
+        "DEPLOYMENT_POSTPROCESSING": true,
+        "STRIP_INSTALLED_PRODUCT": true,
+        "STRIP_STYLE": "non-global",
         "SWIFT_OPTIMIZATION_LEVEL": "-O",
         "SWIFT_COMPILATION_MODE": "wholemodule"
       }

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using AliceHub.Core;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -9,11 +10,25 @@ using Windows.System;
 
 namespace AliceHub.WinUI.Pages;
 
-public sealed class LibraryCardViewModel
+public sealed class LibraryCardViewModel : INotifyPropertyChanged
 {
+    private string _primaryBadgeText = string.Empty;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     public required UnifiedLibraryItem Item { get; init; }
     public required string Title { get; init; }
-    public required string PrimaryBadgeText { get; init; }
+    public required string PrimaryBadgeText
+    {
+        get => _primaryBadgeText;
+        set
+        {
+            if (string.Equals(_primaryBadgeText, value, StringComparison.Ordinal))
+                return;
+            _primaryBadgeText = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PrimaryBadgeText)));
+        }
+    }
     public string SecondaryBadgeText { get; init; } = string.Empty;
     public Visibility SecondaryBadgeVisibility =>
         string.IsNullOrWhiteSpace(SecondaryBadgeText) ? Visibility.Collapsed : Visibility.Visible;
@@ -30,6 +45,7 @@ public sealed class LibraryCardViewModel
 public sealed partial class LibraryPage : Page
 {
     private List<UnifiedLibraryItem> _allItems = [];
+    private List<LibraryCardViewModel> _visibleCards = [];
     private LibraryCategoryFilter _activeCategory;
     private GameSortMode _sortMode;
     private bool _suppressSortEvent = true;
@@ -71,7 +87,19 @@ public sealed partial class LibraryPage : Page
 
     private void RunningTracker_StateChanged(object? sender, RunningGameState state)
     {
-        DispatcherQueue.TryEnqueue(LoadGames);
+        DispatcherQueue.TryEnqueue(() => ApplyRunningState(state));
+    }
+
+    private void ApplyRunningState(RunningGameState running)
+    {
+        if (!IsLoaded)
+            return;
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        if (_allItems.Count > 0)
+            UnifiedGameCatalog.UpdateRunningState(_allItems, running);
+        UpdateRunningBanner(lang, running);
+        foreach (LibraryCardViewModel card in _visibleCards)
+            card.PrimaryBadgeText = ComputePrimaryBadgeText(card.Item, lang);
     }
 
     private void SelectSortCombo(GameSortMode mode)
@@ -212,6 +240,7 @@ public sealed partial class LibraryPage : Page
             pinInstalledFirstInCatalogMode: _activeCategory == LibraryCategoryFilter.All);
 
         var cards = filtered.Select(item => BuildCardViewModel(item, lang)).ToList();
+        _visibleCards = cards;
         GamesList.ItemsSource = cards;
 
         bool isEmpty = cards.Count == 0;
@@ -235,9 +264,8 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private static LibraryCardViewModel BuildCardViewModel(UnifiedLibraryItem item, string lang)
-    {
-        string primary = item.IsRunning
+    private static string ComputePrimaryBadgeText(UnifiedLibraryItem item, string lang) =>
+        item.IsRunning
             ? Strings.T(lang, "运行中", "Running", "実行中")
             : item.IsInstalled
                 ? (item.Instances.Count > 1
@@ -246,6 +274,10 @@ public sealed partial class LibraryPage : Page
                         ? $"{item.EngineDisplayName} · {Strings.T(lang, "链接", "Linked", "リンク済み")}"
                         : item.EngineDisplayName))
                 : $"{item.EngineDisplayName} · {Strings.T(lang, "未安装", "Online", "オンライン")}";
+
+    private static LibraryCardViewModel BuildCardViewModel(UnifiedLibraryItem item, string lang)
+    {
+        string primary = ComputePrimaryBadgeText(item, lang);
 
         string secondary = item.Rating.HasValue
             ? $"★ {item.Rating.Value:0.0}"
@@ -356,7 +388,7 @@ public sealed partial class LibraryPage : Page
         try
         {
             await RunningGameTracker.Shared.StopRunningAsync();
-            LoadGames();
+            ApplyRunningState(RunningGameTracker.Shared.GetState());
         }
         finally
         {
@@ -418,7 +450,7 @@ public sealed partial class LibraryPage : Page
                 ? App.T($"已切换到 {title}。", $"Switched to {title}.", $"{title} に切り替えました。")
                 : App.T($"已启动 {title}。", $"Launched {title}.", $"{title} を起動しました。"));
             App.MainAppWindow?.ShowBanner(message, isError: outcome.SyncError is not null);
-            LoadGames();
+            ApplyRunningState(RunningGameTracker.Shared.GetState());
         }
         catch (System4GraphicsException ex)
         {

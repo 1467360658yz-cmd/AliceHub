@@ -435,20 +435,63 @@ data class Item @JvmOverloads constructor(
             return false
         }
 
+        private fun isSymbolicLinkSafe(file: File): Boolean =
+            runCatching { java.nio.file.Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+
         fun canRestoreVanillaDir(dir: File): Boolean {
             if (!dir.isDirectory) return false
-            if (File(dir, NON_VANILLA_BASELINE_MARKER).isFile) {
+            val topChildren = dir.listFiles() ?: return false
+            var hasJournal = false
+            var hasModMeta = false
+            var hasTopBackup = false
+            val subdirs = ArrayList<File>()
+            for (child in topChildren) {
+                val name = child.name
+                if (child.isFile) {
+                    if (name == NON_VANILLA_BASELINE_MARKER) {
+                        return false
+                    }
+                    if (name == ".mod_installed_files.txt") {
+                        hasJournal = true
+                    } else if (name == InstalledModInfo.META_FILE_NAME) {
+                        hasModMeta = true
+                    } else if (name.endsWith(".vanilla.bak")) {
+                        hasTopBackup = true
+                    }
+                } else if (child.isDirectory && !isIgnoredModDir(child) && !isSymbolicLinkSafe(child)) {
+                    subdirs.add(child)
+                }
+            }
+            if (hasJournal || hasTopBackup) {
+                return true
+            }
+            if (subdirs.isEmpty()) {
                 return false
             }
-            if (File(dir, ".mod_installed_files.txt").isFile) {
-                return true
+            val nestedDirs = if (hasModMeta) ArrayList<File>() else null
+            for (sub in subdirs) {
+                val children = sub.listFiles() ?: continue
+                for (entry in children) {
+                    if (entry.isFile && entry.name.endsWith(".vanilla.bak")) {
+                        return true
+                    }
+                    if (nestedDirs != null &&
+                        entry.isDirectory &&
+                        !isIgnoredModDir(entry) &&
+                        !isSymbolicLinkSafe(entry)
+                    ) {
+                        nestedDirs.add(entry)
+                    }
+                }
             }
-            val topChildren = dir.listFiles() ?: return false
-            if (topChildren.any { it.isFile && it.name.endsWith(".vanilla.bak") }) {
-                return true
+            if (nestedDirs.isNullOrEmpty()) {
+                return false
             }
-            return topChildren.any { child ->
-                child.isDirectory && child.walkTopDown().any { it.isFile && it.name.endsWith(".vanilla.bak") }
+            return nestedDirs.any { nested ->
+                nested.walkTopDown()
+                    .maxDepth(2)
+                    .onEnter { d -> d == nested || (!isIgnoredModDir(d) && !isSymbolicLinkSafe(d)) }
+                    .any { it.isFile && it.name.endsWith(".vanilla.bak") }
             }
         }
 

@@ -1,4 +1,5 @@
 #include "mods.h"
+#include "fs_util.h"
 #include "install_transaction.h"
 #include "local_import.h"
 #include "cJSON.h"
@@ -18,6 +19,9 @@
 #define LEDGER ".hub-mod-v1.json"
 #define BACKUP ".vanilla.bak"
 #define BUFFER (256 * 1024)
+#define MODS_MAX_ARCHIVE_FILES 65536u
+#define MODS_MAX_FILE_BYTES UINT64_C(4294967295)
+#define MODS_MAX_EXTRACT_BYTES (UINT64_C(8) * 1024 * 1024 * 1024)
 
 static bool update_progress(const ModsCallbacks *cb, const char *message, uint64_t done, uint64_t total)
 {
@@ -403,10 +407,12 @@ static bool plan_push(OverlayPlan *plan, HubOverlayOpKind kind, const char *rela
     return true;
 }
 
-static struct archive *open_archive(const char *path)
+static struct archive *open_archive(const char *path, uint64_t *out_size)
 {
     struct stat st;
     if (lstat(path, &st) || !S_ISREG(st.st_mode)) return NULL;
+    if (out_size)
+        *out_size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
     struct archive *a = archive_read_new();
     if (!a) return NULL;
     if (archive_read_support_format_zip(a) != ARCHIVE_OK ||
@@ -521,51 +527,86 @@ static bool is_daisengoku_marker(const char *name)
            !strcasecmp(name, "AliceCNGM.ald");
 }
 
-static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_SIZE],
-                         bool *is_daisengoku, uint64_t *total_bytes, const ModsCallbacks *cb)
+typedef struct {
+    char *archive_path;
+    size_t index;
+} ExtractedEntry;
+
+typedef struct {
+    ExtractedEntry *items;
+    size_t count, cap;
+} ExtractedList;
+
+static void extracted_free(ExtractedList *list)
+{
+    for (size_t i = 0; i < list->count; ++i)
+        free(list->items[i].archive_path);
+    free(list->items);
+    *list = (ExtractedList){0};
+}
+
+static bool extracted_push(ExtractedList *list, const char *archive_path, size_t index)
+{
+    if (list->count == list->cap) {
+        size_t next = list->cap ? list->cap * 2 : 32;
+        ExtractedEntry *grown = realloc(list->items, next * sizeof(*grown));
+        if (!grown)
+            return false;
+        list->items = grown;
+        list->cap = next;
+    }
+    char *copy = strdup(archive_path);
+    if (!copy)
+        return false;
+    list->items[list->count++] = (ExtractedEntry){
+        .archive_path = copy,
+        .index = index,
+    };
+    return true;
+}
+
+static uint64_t archive_done_bytes(struct archive *a, uint64_t total_bytes)
+{
+    la_int64_t raw = archive_filter_bytes(a, -1);
+    if (raw <= 0)
+        return 0;
+    uint64_t done = (uint64_t)raw;
+    return total_bytes && done > total_bytes ? total_bytes : done;
+}
+
+static bool detect_extracted_root(const ExtractedList *list, bool evenicle2,
+                                  char root[HUB_PATH_SIZE], bool *is_daisengoku)
 {
     if (is_daisengoku) *is_daisengoku = false;
-    if (total_bytes) *total_bytes = 0;
-    struct archive *a = open_archive(source);
-    if (!a) return false;
-    struct archive_entry *entry;
+    root[0] = 0;
+    if (!list->count)
+        return false;
     unsigned best = IMPORT_DEPTH + 1;
     bool best_daisengoku = false;
-    uint64_t regular_bytes = 0;
-    size_t safe_files = 0;
     bool common_valid = true;
     char common_top[256] = "";
-    int rc;
-    while ((rc = archive_read_next_header(a, &entry)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
-        if (!update(cb, "Reading archive")) { rc = ARCHIVE_FATAL; break; }
-        if (archive_entry_filetype(entry) != AE_IFREG) continue;
-        char path[HUB_PATH_SIZE];
-        ArchivePathResult pr = archive_path(entry, path);
-        if (pr == ARCHIVE_PATH_UNSAFE) { rc = ARCHIVE_FATAL; break; }
-        if (pr == ARCHIVE_PATH_SKIP) continue;
-        if (archive_entry_size_is_set(entry)) {
-            int64_t sz = archive_entry_size(entry);
-            if (sz > 0) regular_bytes += (uint64_t)sz;
-        }
-        if (!safe_overlay_path(path)) continue;
-        ++safe_files;
+    for (size_t i = 0; i < list->count; ++i) {
+        const char *orig = list->items[i].archive_path;
         if (common_valid) {
-            const char *slash = strchr(path, '/');
+            const char *slash = strchr(orig, '/');
             if (!slash) {
                 common_valid = false;
             } else {
-                size_t top_len = (size_t)(slash - path);
+                size_t top_len = (size_t)(slash - orig);
                 if (top_len >= sizeof(common_top)) {
                     common_valid = false;
                 } else if (!*common_top) {
-                    memcpy(common_top, path, top_len);
+                    memcpy(common_top, orig, top_len);
                     common_top[top_len] = 0;
-                } else if (strlen(common_top) != top_len || memcmp(common_top, path, top_len)) {
+                } else if (strlen(common_top) != top_len || memcmp(common_top, orig, top_len)) {
                     common_valid = false;
                 }
             }
         }
-        if (!asset(path)) continue;
+        if (!asset(orig)) continue;
+        char path[HUB_PATH_SIZE];
+        if (strlen(orig) >= sizeof(path)) continue;
+        strcpy(path, orig);
         char *leaf = strrchr(path, '/');
         const char *base = leaf ? leaf + 1 : path;
         bool marker = is_daisengoku_marker(base);
@@ -605,79 +646,159 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
             best_daisengoku = true;
         }
     }
-    archive_read_free(a);
-    if (rc != ARCHIVE_EOF)
-        return false;
     if (best <= IMPORT_DEPTH) {
         if (is_daisengoku) *is_daisengoku = best_daisengoku;
-        if (total_bytes) *total_bytes = regular_bytes;
         return true;
     }
-    if (!safe_files)
-        return false;
     if (common_valid && *common_top && !is_game_asset_subdir(common_top))
         snprintf(root, HUB_PATH_SIZE, "%s/", common_top);
     else
         root[0] = 0;
-    if (total_bytes) *total_bytes = regular_bytes;
     return true;
 }
 
 static bool apply_archive(HubInstallTransaction *tx, const char *target, StagedList *staged,
                           const char *source, bool evenicle2, const ModsCallbacks *cb)
 {
+    char extract_dir[HUB_PATH_SIZE];
+    if (!mods_path(extract_dir, hub_install_work(tx), ".hub-mod-extract") ||
+        !hub_remove_tree(extract_dir) || mkdir(extract_dir, 0777) != 0)
+        return false;
+
+    uint64_t total_bytes = 0;
+    struct archive *a = open_archive(source, &total_bytes);
+    if (!a) {
+        (void)hub_remove_tree(extract_dir);
+        return false;
+    }
+
+    unsigned char *buffer = malloc(BUFFER);
+    char *io_buf = malloc(BUFFER);
+    ExtractedList extracted = {0};
+    struct archive_entry *entry;
+    size_t file_count = 0;
+    uint64_t total_extracted = 0;
+    int rc = ARCHIVE_FATAL;
+
+    while (buffer && ((rc = archive_read_next_header(a, &entry)) == ARCHIVE_OK || rc == ARCHIVE_WARN)) {
+        if (!update_progress(cb, "Applying archive", archive_done_bytes(a, total_bytes), total_bytes)) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+        if (archive_entry_symlink(entry) || archive_entry_hardlink(entry)) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+        if (archive_entry_filetype(entry) != AE_IFREG)
+            continue;
+        if (++file_count > MODS_MAX_ARCHIVE_FILES) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+        char path[HUB_PATH_SIZE];
+        ArchivePathResult pr = archive_path(entry, path);
+        if (pr == ARCHIVE_PATH_UNSAFE) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+        if (pr == ARCHIVE_PATH_SKIP || !safe_overlay_path(path))
+            continue;
+        bool size_known = archive_entry_size_is_set(entry) != 0;
+        int64_t declared_size = size_known ? archive_entry_size(entry) : 0;
+        if (size_known && (declared_size < 0 || (uint64_t)declared_size > MODS_MAX_FILE_BYTES)) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+        char tmp_path[HUB_PATH_SIZE];
+        size_t idx = extracted.count;
+        if ((size_t)snprintf(tmp_path, sizeof(tmp_path), "%s/%zu", extract_dir, idx) >= sizeof(tmp_path)) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+        FILE *out = fopen(tmp_path, "wb");
+        if (!out) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+        if (io_buf)
+            (void)setvbuf(out, io_buf, _IOFBF, BUFFER);
+        char detail[160];
+        snprintf(detail, sizeof(detail), "Applying: %.120s", path);
+        la_ssize_t n = 0;
+        uint64_t file_bytes = 0;
+        bool write_ok = true;
+        while ((n = archive_read_data(a, buffer, BUFFER)) > 0) {
+            file_bytes += (uint64_t)n;
+            total_extracted += (uint64_t)n;
+            if (file_bytes > MODS_MAX_FILE_BYTES || total_extracted > MODS_MAX_EXTRACT_BYTES ||
+                (size_known && file_bytes > (uint64_t)declared_size) ||
+                fwrite(buffer, 1, (size_t)n, out) != (size_t)n ||
+                !update_progress(cb, detail, archive_done_bytes(a, total_bytes), total_bytes)) {
+                write_ok = false;
+                break;
+            }
+        }
+        if (fclose(out) || !write_ok || n < 0 || !extracted_push(&extracted, path, idx)) {
+            rc = ARCHIVE_FATAL;
+            break;
+        }
+    }
+    free(io_buf);
+    free(buffer);
+    archive_read_free(a);
+
     char root[HUB_PATH_SIZE];
     bool is_daisengoku = false;
-    uint64_t total_bytes = 0, done_bytes = 0;
-    if (!archive_root(source, evenicle2, root, &is_daisengoku, &total_bytes, cb)) return false;
-    struct archive *a = open_archive(source);
-    if (!a) return false;
-    struct archive_entry *entry;
-    unsigned char *buffer = malloc(BUFFER);
-    size_t prefix = strlen(root), count = 0;
-    int rc = ARCHIVE_FATAL;
-    while (buffer && ((rc = archive_read_next_header(a, &entry)) == ARCHIVE_OK || rc == ARCHIVE_WARN)) {
-        if (!update_progress(cb, "Applying archive", done_bytes, total_bytes)) break;
-        if (archive_entry_filetype(entry) != AE_IFREG) continue;
-        char name[HUB_PATH_SIZE], relative[HUB_PATH_SIZE], path[HUB_PATH_SIZE];
-        ArchivePathResult pr = archive_path(entry, name);
-        if (pr == ARCHIVE_PATH_UNSAFE) break;
-        if (pr == ARCHIVE_PATH_SKIP) continue;
-        if (strncmp(name, root, prefix) || !safe_overlay_path(name)) continue;
+    bool ok = rc == ARCHIVE_EOF && detect_extracted_root(&extracted, evenicle2, root, &is_daisengoku);
+    size_t prefix = ok ? strlen(root) : 0;
+    size_t count = 0;
+    for (size_t i = 0; ok && i < extracted.count; ++i) {
+        const char *name = extracted.items[i].archive_path;
+        if (strncmp(name, root, prefix))
+            continue;
         const char *start = name + prefix;
         if (evenicle2 && !strncasecmp(start, "mai/sc/", 7) && !strchr(start + 7, '/'))
             start += 7;
-        if (!safe_overlay_path(start)) continue;
+        if (!safe_overlay_path(start))
+            continue;
+        char relative[HUB_PATH_SIZE], dest[HUB_PATH_SIZE], src[HUB_PATH_SIZE];
         if (is_daisengoku && !strncasecmp(start, "NSPic/", 6)) {
             if ((size_t)snprintf(relative, sizeof(relative), "NSPicDSR/%s", start + 6) >= sizeof(relative) ||
-                !safe_overlay_path(relative))
+                !safe_overlay_path(relative)) {
+                ok = false;
                 break;
+            }
         } else {
+            if (strlen(start) >= sizeof(relative)) {
+                ok = false;
+                break;
+            }
             strcpy(relative, start);
         }
         if (!resolve_relative(target, hub_install_stage(tx), relative) ||
-            !hub_install_stage_file(tx, relative, path))
+            !hub_install_stage_file(tx, relative, dest) ||
+            (size_t)snprintf(src, sizeof(src), "%s/%zu", extract_dir, extracted.items[i].index) >= sizeof(src)) {
+            ok = false;
             break;
-        FILE *out = fopen(path, "wb");
-        if (!out) break;
-        char detail[160];
-        snprintf(detail, sizeof(detail), "Applying: %.120s", relative);
-        la_ssize_t n;
-        bool ok = true;
-        while ((n = archive_read_data(a, buffer, BUFFER)) > 0) {
-            done_bytes += (uint64_t)n;
-            if (fwrite(buffer, 1, n, out) != (size_t)n ||
-                !update_progress(cb, detail, done_bytes, total_bytes)) {
+        }
+        if (rename(src, dest) != 0) {
+            struct stat dst_st;
+            if (lstat(dest, &dst_st) != 0 || !S_ISREG(dst_st.st_mode) ||
+                unlink(dest) != 0 || rename(src, dest) != 0) {
                 ok = false;
                 break;
             }
         }
-        if (fclose(out) || !ok || n < 0 || !staged_add(staged, relative)) break;
+        if (!staged_add(staged, relative)) {
+            ok = false;
+            break;
+        }
         ++count;
     }
-    free(buffer);
-    archive_read_free(a);
-    return rc == ARCHIVE_EOF && count;
+    extracted_free(&extracted);
+    if (!hub_remove_tree(extract_dir))
+        ok = false;
+    return ok && count > 0;
 }
 
 static bool apply_download_archive(HubInstallTransaction *tx, const char *target, StagedList *staged,

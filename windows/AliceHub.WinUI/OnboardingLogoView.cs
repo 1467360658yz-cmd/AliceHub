@@ -1,13 +1,14 @@
 using System.Diagnostics;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
-using SkiaSharp;
 using Windows.Foundation;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
 using Windows.UI.ViewManagement;
 
 namespace AliceHub.WinUI;
@@ -23,6 +24,8 @@ internal sealed class OnboardingLogoView : Canvas
     private readonly ScaleTransform _scale = new() { CenterX = 85, CenterY = 85 };
     private readonly Stopwatch _clock = new();
     private readonly DispatcherQueueTimer _timer;
+    private bool _tilesReady;
+    private bool _playPending;
     internal event Action<double>? Frame;
 
     private sealed record Tile(Image Image, TranslateTransform Offset, double Start, int X, int Y);
@@ -44,41 +47,110 @@ internal sealed class OnboardingLogoView : Canvas
         if (File.Exists(path))
         {
             var source = new BitmapImage(new Uri(path));
-            using var bitmap = SKBitmap.Decode(path);
-            if (bitmap is not null)
+            _ = LoadTilesAsync(path, source);
+        }
+        else
+        {
+            _tilesReady = true;
+        }
+    }
+
+    private async Task LoadTilesAsync(string path, BitmapImage source)
+    {
+        (int Width, int Height, byte[] Pixels)? decoded = await Task.Run(() => DecodePngBgraAsync(path));
+        if (decoded is (int width, int height, byte[] pixels))
+        {
+            var random = new Random(42);
+            double pixelScale = LogoSize / width;
+            for (int y = 0; y < height; y += 16)
+            for (int x = 0; x < width; x += 16)
             {
-                var random = new Random(42);
-                double pixelScale = LogoSize / bitmap.Width;
-                for (int y = 0; y < bitmap.Height; y += 16)
-                for (int x = 0; x < bitmap.Width; x += 16)
+                int right = Math.Min(x + 16, width), bottom = Math.Min(y + 16, height);
+                bool visible = false;
+                for (int row = y; row < bottom && !visible; row++)
                 {
-                    int right = Math.Min(x + 16, bitmap.Width), bottom = Math.Min(y + 16, bitmap.Height);
-                    bool visible = false;
-                    for (int row = y; row < bottom && !visible; row++)
+                    int rowOffset = row * width * 4;
                     for (int col = x; col < right; col++)
-                        if (bitmap.GetPixel(col, row).Alpha != 0) { visible = true; break; }
-                    if (!visible) continue;
-                    var offset = new TranslateTransform();
-                    var tile = new Image
                     {
-                        Source = source, Width = LogoSize, Height = LogoSize,
-                        Clip = new RectangleGeometry { Rect = new Rect(x * pixelScale, y * pixelScale,
-                            (right - x) * pixelScale, (bottom - y) * pixelScale) },
-                        RenderTransform = offset,
-                    };
-                    SetLeft(tile, Inset);
-                    SetTop(tile, Inset);
-                    _logo.Children.Add(tile);
-                    _tiles.Add(new Tile(tile, offset, 360.0 * (x + y) / (bitmap.Width + bitmap.Height) + random.Next(125),
-                        random.Next(-20, 21), random.Next(-20, 21)));
+                        if (pixels[rowOffset + col * 4 + 3] != 0)
+                        {
+                            visible = true;
+                            break;
+                        }
+                    }
                 }
+                if (!visible) continue;
+                var offset = new TranslateTransform();
+                var tile = new Image
+                {
+                    Source = source, Width = LogoSize, Height = LogoSize,
+                    Clip = new RectangleGeometry
+                    {
+                        Rect = new Rect(x * pixelScale, y * pixelScale,
+                            (right - x) * pixelScale, (bottom - y) * pixelScale),
+                    },
+                    RenderTransform = offset,
+                };
+                SetLeft(tile, Inset);
+                SetTop(tile, Inset);
+                _logo.Children.Add(tile);
+                _tiles.Add(new Tile(tile, offset, 360.0 * (x + y) / (width + height) + random.Next(125),
+                    random.Next(-20, 21), random.Next(-20, 21)));
             }
+        }
+        else
+        {
+            var offset = new TranslateTransform();
+            var fallback = new Image { Source = source, Width = LogoSize, Height = LogoSize, RenderTransform = offset };
+            SetLeft(fallback, Inset);
+            SetTop(fallback, Inset);
+            _logo.Children.Add(fallback);
+            _tiles.Add(new Tile(fallback, offset, 0, 0, 0));
+        }
+
+        _tilesReady = true;
+        if (_playPending)
+        {
+            _playPending = false;
+            Play();
+        }
+    }
+
+    private static async Task<(int Width, int Height, byte[] Pixels)?> DecodePngBgraAsync(string path)
+    {
+        try
+        {
+            using FileStream stream = File.OpenRead(path);
+            using IRandomAccessStream randomAccess = stream.AsRandomAccessStream();
+            BitmapDecoder decoder = await BitmapDecoder.CreateAsync(randomAccess).AsTask().ConfigureAwait(false);
+            int width = (int)decoder.PixelWidth;
+            int height = (int)decoder.PixelHeight;
+            if (width <= 0 || height <= 0)
+                return null;
+            PixelDataProvider provider = await decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Straight,
+                new BitmapTransform(),
+                ExifOrientationMode.IgnoreExifOrientation,
+                ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
+            byte[] pixels = provider.DetachPixelData();
+            return pixels.Length == width * height * 4 ? (width, height, pixels) : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
     internal void Play()
     {
         Stop();
+        if (!_tilesReady)
+        {
+            _playPending = true;
+            Draw(new UISettings().AnimationsEnabled ? 0 : 1750);
+            return;
+        }
         if (!new UISettings().AnimationsEnabled || _tiles.Count == 0)
         {
             Draw(1750);
@@ -91,6 +163,7 @@ internal sealed class OnboardingLogoView : Canvas
 
     internal void Stop()
     {
+        _playPending = false;
         _timer.Stop();
         _clock.Stop();
     }

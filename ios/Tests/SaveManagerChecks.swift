@@ -666,7 +666,77 @@ struct SaveManagerChecks {
         check(String(decoding: try Data(contentsOf: nonR10NestedMgr.directory.appendingPathComponent("GlobalSave.asd")), as: UTF8.self) == "r10-new-global")
         check(String(decoding: try Data(contentsOf: nonR10NestedMgr.directory.appendingPathComponent("SaveData/GlobalSave.asd")), as: UTF8.self) == "keep-nested")
 
-        print("PASS: AllCgSaveCatalog manifest validation, normalization, SHA-256/size verification, traversal rejection, backup, merge install, and Rance 10 SaveData mirroring")
+        // Streaming SaveZip.extractEntries & file-backed AllCgSaveCatalog download/verify/install (> 64 KB multi-chunk entry)
+        let largePayload = Data((0..<(192 * 1024)).map { UInt8(($0 * 131 + 17) & 0xFF) })
+        let streamZipURL = root.appendingPathComponent("allcg-stream-large.zip")
+        try SaveZip.write([
+            .init(name: "GlobalSave.asd", data: largePayload),
+            .init(name: "Collection.asd", data: Data("stream-collection".utf8)),
+        ], to: streamZipURL)
+        let streamZipBytes = try Data(contentsOf: streamZipURL)
+        let streamPack = AllCgSavePack(
+            gameId: "rance10",
+            engine: "system4",
+            key: "rance10.zip",
+            size: Int64(streamZipBytes.count),
+            sha256: AllCgSaveCatalog.sha256Hex(streamZipBytes),
+            fileCount: 2,
+            files: ["GlobalSave.asd", "Collection.asd"],
+            source: "2DFan"
+        )
+        try AllCgSaveCatalog.verifyDownloadedFile(at: streamZipURL, for: streamPack)
+        var streamedNames: [String] = []
+        var streamedTotalBytes = 0
+        try SaveZip.extractEntries(from: streamZipURL) { header, readChunks in
+            streamedNames.append(header.name)
+            try readChunks { chunk in
+                streamedTotalBytes += chunk.count
+            }
+        }
+        check(streamedNames == ["GlobalSave.asd", "Collection.asd"])
+        check(streamedTotalBytes == largePayload.count + "stream-collection".utf8.count)
+
+        let downloadedFileURL = try await AllCgSaveCatalog.downloadAndVerifyToFile(pack: streamPack) { url, _, _ in
+            let copyURL = root.appendingPathComponent("dl-good-\(UUID().uuidString).zip")
+            try FileManager.default.copyItem(at: streamZipURL, to: copyURL)
+            return (copyURL, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        defer { try? files.removeItem(at: downloadedFileURL) }
+        let streamMgr = SaveManager(game: "allcg-stream-r10", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        try text("SaveData/GlobalSave.asd", "old-r10-nested", under: streamMgr.directory)
+        let streamInstalled = try AllCgSaveCatalog.installVerifiedPack(from: downloadedFileURL, into: streamMgr, mirrorExistingSaveData: true)
+        check(streamInstalled == 2)
+        check(try Data(contentsOf: streamMgr.directory.appendingPathComponent("GlobalSave.asd")) == largePayload)
+        check(try Data(contentsOf: streamMgr.directory.appendingPathComponent("SaveData/GlobalSave.asd")) == largePayload)
+        check(String(decoding: try Data(contentsOf: streamMgr.directory.appendingPathComponent("Collection.asd")), as: UTF8.self) == "stream-collection")
+        check(String(decoding: try Data(contentsOf: streamMgr.directory.appendingPathComponent("SaveData/Collection.asd")), as: UTF8.self) == "stream-collection")
+
+        // Corrupt downloaded file must fail verification and clean up temp file
+        let badTempURL = root.appendingPathComponent("dl-corrupt-\(UUID().uuidString).zip")
+        var tamperedStreamBytes = streamZipBytes
+        tamperedStreamBytes[0] ^= 0xFF
+        try tamperedStreamBytes.write(to: badTempURL)
+        await rejectsAsync {
+            _ = try await AllCgSaveCatalog.downloadAndVerifyToFile(pack: streamPack) { url, _, _ in
+                (badTempURL, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        check(!files.fileExists(atPath: badTempURL.path))
+
+        // Corrupt CRC on second entry in a streaming archive must fail BEFORE backup or modifying save dir
+        let corruptSecondMgr = SaveManager(game: "allcg-corrupt-second", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        try text("GlobalSave.asd", "keep-original", under: corruptSecondMgr.directory)
+        var corruptSecondBytes = streamZipBytes
+        let firstCD = corruptSecondBytes.range(of: Data([0x50, 0x4b, 0x01, 0x02]))!.lowerBound
+        let secondCD = corruptSecondBytes.range(of: Data([0x50, 0x4b, 0x01, 0x02]), in: (firstCD + 4)..<corruptSecondBytes.count)!.lowerBound
+        corruptSecondBytes[secondCD + 16] ^= 0x01
+        let corruptSecondURL = root.appendingPathComponent("allcg-corrupt-second.zip")
+        try corruptSecondBytes.write(to: corruptSecondURL)
+        rejects { _ = try AllCgSaveCatalog.installVerifiedPack(from: corruptSecondURL, into: corruptSecondMgr) }
+        check(String(decoding: try Data(contentsOf: corruptSecondMgr.directory.appendingPathComponent("GlobalSave.asd")), as: UTF8.self) == "keep-original")
+        check(try corruptSecondMgr.backups().isEmpty)
+
+        print("PASS: AllCgSaveCatalog manifest validation, normalization, SHA-256/size verification, streaming extraction, traversal rejection, backup, merge install, and Rance 10 SaveData mirroring")
         print("PASS: global unlock and restore with Android bundle, root/nested paths, CSD-only, staged edits and rollback, symlink rejection")
         print("PASS: scoped edit undo; unlock undo across a new nested directory; ZIP restore invalidation and rollback")
         print("PASS: ZIP round-trip/CRC/stored, empty backup, retention, restore replacement/hidden/traversal/corruption/rollback, import merge/discovery, PC conversion/filtering, raw export, duplicate/delete/clear")

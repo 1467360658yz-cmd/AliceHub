@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -49,10 +50,13 @@ public sealed class OnlineInstallQueue
     public const int MaxConcurrency = 16;
     public const int DefaultConcurrency = 8;
     internal const string TaskDirectoryName = "download-tasks";
+    private static readonly TimeSpan ProgressUpdateInterval = TimeSpan.FromMilliseconds(80);
 
     private sealed class Job(OnlineInstallTask task)
     {
         public OnlineInstallTask Task = task;
+        public long DownloadedBytes = task.DownloadedBytes;
+        public long LastProgressSyncTimestamp;
         public CancellationTokenSource? Stop;
         public int ActiveTransfers;
         public readonly Dictionary<object, OnlineInstallRetry> Retries = [];
@@ -165,11 +169,15 @@ public sealed class OnlineInstallQueue
         lock (_gate)
             return _jobs.Values.Select(job =>
             {
-                if (job.Task.State != OnlineInstallState.Downloading)
-                    return job.Task;
+                long downloaded = Interlocked.Read(ref job.DownloadedBytes);
+                OnlineInstallTask current = job.Task.DownloadedBytes == downloaded
+                    ? job.Task
+                    : job.Task with { DownloadedBytes = downloaded };
+                if (current.State != OnlineInstallState.Downloading)
+                    return current;
                 if (job.Retries.Values.MinBy(retry => retry.Remaining) is { } retry)
-                    return job.Task with { State = OnlineInstallState.Reconnecting, Retry = retry };
-                return job.ActiveTransfers == 0 ? job.Task with { State = OnlineInstallState.Queued } : job.Task;
+                    return current with { State = OnlineInstallState.Reconnecting, Retry = retry };
+                return job.ActiveTransfers == 0 ? current with { State = OnlineInstallState.Queued } : current;
             }).ToArray();
     }
 
@@ -313,7 +321,11 @@ public sealed class OnlineInstallQueue
                 Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(file))));
 
             lock (_gate)
+            {
+                Interlocked.Exchange(ref job.DownloadedBytes, 0);
+                job.LastProgressSyncTimestamp = 0;
                 job.Task = job.Task with { TotalBytes = manifest.TotalBytes, DownloadedBytes = 0 };
+            }
 
             await Parallel.ForEachAsync(manifest.Files, new ParallelOptions
             {
@@ -326,9 +338,24 @@ public sealed class OnlineInstallQueue
                 {
                     await OnlineTransfer.DownloadAsync(_http, file, FilePath(file), bytes =>
                     {
-                        lock (_gate)
-                            job.Task = job.Task with { DownloadedBytes = job.Task.DownloadedBytes + (bytes - previous) };
+                        long delta = bytes - previous;
                         previous = bytes;
+                        if (delta == 0)
+                            return;
+                        long currentTotal = Interlocked.Add(ref job.DownloadedBytes, delta);
+                        long now = Stopwatch.GetTimestamp();
+                        long lastTs = Volatile.Read(ref job.LastProgressSyncTimestamp);
+                        if (lastTs == 0 || currentTotal >= manifest.TotalBytes ||
+                            Stopwatch.GetElapsedTime(lastTs, now) >= ProgressUpdateInterval)
+                        {
+                            lock (_gate)
+                            {
+                                Volatile.Write(ref job.LastProgressSyncTimestamp, now);
+                                long latest = Interlocked.Read(ref job.DownloadedBytes);
+                                if (job.Task.DownloadedBytes != latest)
+                                    job.Task = job.Task with { DownloadedBytes = latest };
+                            }
+                        }
                     }, token, retry, _payloadRetryClock);
                     return true;
                 }, token);
@@ -342,9 +369,8 @@ public sealed class OnlineInstallQueue
             await _publish.WaitAsync(ct);
             try
             {
-                installed = await BinaryInstaller.InstallFromManifestAsync(_dataRoot, manifest, (file, _) =>
-                    Task.FromResult<Stream>(new FileStream(FilePath(file), FileMode.Open, FileAccess.Read, FileShare.Read,
-                        128 * 1024, useAsync: true)), ct: ct, beforePublish: () =>
+                installed = await BinaryInstaller.InstallFromVerifiedFilesAsync(_dataRoot, manifest, FilePath,
+                    ct: ct, beforePublish: () =>
                     {
                         lock (_gate)
                         {
@@ -468,6 +494,7 @@ public sealed class OnlineInstallQueue
         OnlineInstallTask next = job.Task with
         {
             State = state, Error = error, FailedAtLowSpeed = failedAtLowSpeed,
+            DownloadedBytes = Interlocked.Read(ref job.DownloadedBytes),
             UnreadableExistingItem = unreadableExistingItem,
             NeedsLinkedReinstallConfirmation = needsLinkedReinstallConfirmation,
             LinkedReinstallConsent = linkedReinstallConsent ?? job.Task.LinkedReinstallConsent,

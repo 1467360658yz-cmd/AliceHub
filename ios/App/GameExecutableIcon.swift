@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 
@@ -7,14 +8,54 @@ enum GameExecutableIcon {
         init(_ image: CGImage) { self.image = image }
     }
 
+    private struct DirectoryStamp: Equatable {
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+    }
+
     private static let fileCache: NSCache<NSString, CachedCGImage> = {
         let cache = NSCache<NSString, CachedCGImage>()
         cache.countLimit = 64
         return cache
     }()
 
+    private static let negativeLock = NSLock()
+    private static var missingDirectories: [String: DirectoryStamp] = [:]
+    private static let maxNegativeEntries = 512
+    private static var directoryScanCountValue = 0
+
+    static var directoryScanCount: Int {
+        negativeLock.lock()
+        defer { negativeLock.unlock() }
+        return directoryScanCountValue
+    }
+
     static func clearCache() {
         fileCache.removeAllObjects()
+        negativeLock.lock()
+        missingDirectories.removeAll()
+        negativeLock.unlock()
+    }
+
+    private static func statDirectory(_ directory: URL) -> DirectoryStamp? {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return DirectoryStamp(
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            size: Int64(st.st_size)
+        )
+    }
+
+    private static func clearMissingDirectory(_ dirKey: String) {
+        negativeLock.lock()
+        missingDirectories.removeValue(forKey: dirKey)
+        negativeLock.unlock()
     }
 
     private static func cacheKey(for file: URL, values: URLResourceValues?) -> NSString {
@@ -24,6 +65,19 @@ enum GameExecutableIcon {
     }
 
     static func image(in directory: URL) -> CGImage? {
+        let dirKey = directory.standardizedFileURL.path
+        guard let stamp = statDirectory(directory) else { return nil }
+        negativeLock.lock()
+        let knownMissing = missingDirectories[dirKey] == stamp
+        negativeLock.unlock()
+        if knownMissing {
+            return nil
+        }
+
+        negativeLock.lock()
+        directoryScanCountValue += 1
+        negativeLock.unlock()
+
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: keys
@@ -36,11 +90,13 @@ enum GameExecutableIcon {
             guard let size = values?.fileSize, size <= 32 * 1024 * 1024 else { continue }
             let key = cacheKey(for: file, values: values)
             if let cached = fileCache.object(forKey: key) {
+                clearMissingDirectory(dirKey)
                 return cached.image
             }
             guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let image = image(from: source) else { continue }
             fileCache.setObject(CachedCGImage(image), forKey: key)
+            clearMissingDirectory(dirKey)
             return image
         }
 
@@ -50,13 +106,24 @@ enum GameExecutableIcon {
             let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let key = cacheKey(for: file, values: values)
             if let cached = fileCache.object(forKey: key) {
+                clearMissingDirectory(dirKey)
                 return cached.image
             }
             guard let data = extract(from: file),
                   let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = image(from: source) else { continue }
             fileCache.setObject(CachedCGImage(image), forKey: key)
+            clearMissingDirectory(dirKey)
             return image
+        }
+
+        if let postStamp = statDirectory(directory), postStamp == stamp {
+            negativeLock.lock()
+            if missingDirectories.count >= maxNegativeEntries, missingDirectories[dirKey] == nil {
+                missingDirectories.removeAll(keepingCapacity: true)
+            }
+            missingDirectories[dirKey] = postStamp
+            negativeLock.unlock()
         }
         return nil
     }

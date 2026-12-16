@@ -9,9 +9,13 @@ if [[ ! -x "$built/MacOS/xsystem4" || ! -x "$built/MacOS/xsystem35" || ! -x "$bu
 fi
 mkdir -p "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 for engine in system3 xsystem35 xsystem4; do
-  rm -f "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$engine"
-  cp "$built/MacOS/$engine" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$engine"
+  dest="$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$engine"
+  rm -f "$dest"
+  cp "$built/MacOS/$engine" "$dest"
+  strip -x "$dest"
+  codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$dest"
 done
+rm -rf "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/system3/fonts"
 ditto "$built/Resources" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 for language in zh-Hans ja en; do
   if [[ -d "$root/ios/App/$language.lproj" ]]; then
@@ -19,8 +23,16 @@ for language in zh-Hans ja en; do
   fi
 done
 
-# Reuse original high-resolution catalog artwork with upstream SwiftUI resource names.
+# Reuse original high-resolution catalog artwork with upstream SwiftUI resource names,
+# excluding Android-only QR codes and render test assets.
+rm -rf "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi"
 ditto "$root/project/app/src/main/res/drawable-nodpi" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi"
+rm -f \
+  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi/telegram_qr.webp" \
+  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi/qq_group_qr.webp" \
+  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi/qq_group_qr.jpg" \
+  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi/discord_qr.webp" \
+  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi/render_test_scene.webp"
 ditto "$root/macos/Resources" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 
 mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/licenses"
@@ -28,3 +40,7 @@ for license in "$built/Resources/support/"*.txt; do
   name=$(basename "$license" .txt)
   cp "$license" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/licenses/$name"
 done
+rm -rf \
+  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/support" \
+  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/artwork"
+rm -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/fonts/mincho.ttf"

@@ -9,53 +9,141 @@ private enum GameArtworkStore {
         return cache
     }()
 
-    private static let missingLock = NSLock()
+    private static let stateLock = NSLock()
     private static var missingBundledKeys: Set<String> = []
+    private static var inFlightTasks: [String: Task<UIImage?, Never>] = [:]
+    private static var cacheGeneration: UInt64 = 0
 
     static func clearCache() {
         imageCache.removeAllObjects()
-        missingLock.lock()
+        stateLock.lock()
+        cacheGeneration &+= 1
         missingBundledKeys.removeAll()
-        missingLock.unlock()
+        inFlightTasks.removeAll()
+        stateLock.unlock()
         GameExecutableIcon.clearCache()
     }
 
-    static func memoryCachedImage(forKey key: String) -> UIImage? {
-        imageCache.object(forKey: key as NSString)
+    private static func bundledCacheKey(for key: String) -> NSString {
+        ("b:" + key) as NSString
     }
 
-    static func loadBundledImage(forKey key: String) -> UIImage? {
-        let nsKey = key as NSString
+    private static func executableCacheKey(for gameURL: URL) -> NSString {
+        ("e:" + gameURL.standardizedFileURL.path) as NSString
+    }
+
+    private static func isBundledKeyMissing(_ key: String) -> Bool {
+        stateLock.lock()
+        let missing = missingBundledKeys.contains(key)
+        stateLock.unlock()
+        return missing
+    }
+
+    static func memoryCachedImage(key: String?, gameURL: URL?) -> UIImage? {
+        if let key {
+            if let cached = imageCache.object(forKey: bundledCacheKey(for: key)) {
+                return cached
+            }
+            if !isBundledKeyMissing(key) {
+                return nil
+            }
+        }
+        guard let gameURL else { return nil }
+        return imageCache.object(forKey: executableCacheKey(for: gameURL))
+    }
+
+    private static func cachePreparedImage(_ raw: UIImage, forKey nsKey: NSString, generation: UInt64) -> UIImage {
+        let decoded = raw.preparingForDisplay() ?? raw
+        let cost = decoded.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        stateLock.lock()
+        let isCurrent = cacheGeneration == generation
+        stateLock.unlock()
+        if isCurrent {
+            imageCache.setObject(decoded, forKey: nsKey, cost: cost)
+        }
+        return decoded
+    }
+
+    private static func loadBundledImage(forKey key: String, generation: UInt64) -> UIImage? {
+        let nsKey = bundledCacheKey(for: key)
         if let cached = imageCache.object(forKey: nsKey) {
             return cached
         }
-        missingLock.lock()
-        let isMissing = missingBundledKeys.contains(key)
-        missingLock.unlock()
-        if isMissing {
+        if isBundledKeyMissing(key) {
             return nil
         }
         guard let path = Bundle.main.path(forResource: "ic_game_" + key, ofType: "webp", inDirectory: "drawable-nodpi")
                 ?? Bundle.main.path(forResource: "ic_game_" + key, ofType: "png", inDirectory: "drawable-nodpi"),
               let raw = UIImage(contentsOfFile: path) else {
-            missingLock.lock()
-            missingBundledKeys.insert(key)
-            missingLock.unlock()
+            stateLock.lock()
+            if cacheGeneration == generation {
+                missingBundledKeys.insert(key)
+            }
+            stateLock.unlock()
             return nil
         }
-        let decoded = raw.preparingForDisplay() ?? raw
-        let cost = decoded.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-        imageCache.setObject(decoded, forKey: nsKey, cost: cost)
-        return decoded
+        return cachePreparedImage(raw, forKey: nsKey, generation: generation)
     }
 
-    static func loadArtwork(key: String?, gameURL: URL?) -> UIImage? {
-        if let key, let bundled = loadBundledImage(forKey: key) {
-            return bundled
+    private static func loadExecutableImage(in gameURL: URL, generation: UInt64) -> UIImage? {
+        let nsKey = executableCacheKey(for: gameURL)
+        if let cached = imageCache.object(forKey: nsKey) {
+            return cached
         }
-        guard let gameURL, let cgImage = GameExecutableIcon.image(in: gameURL) else { return nil }
+        guard let cgImage = GameExecutableIcon.image(in: gameURL) else { return nil }
         let raw = UIImage(cgImage: cgImage)
-        return raw.preparingForDisplay() ?? raw
+        return cachePreparedImage(raw, forKey: nsKey, generation: generation)
+    }
+
+    private static func finishInFlight(dedupKey: String, generation: UInt64) {
+        stateLock.lock()
+        if cacheGeneration == generation {
+            inFlightTasks.removeValue(forKey: dedupKey)
+        }
+        stateLock.unlock()
+    }
+
+    private static func sharedLoadTask(
+        dedupKey: String,
+        work: @escaping @Sendable (UInt64) -> UIImage?
+    ) -> Task<UIImage?, Never> {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = inFlightTasks[dedupKey] {
+            return existing
+        }
+        let gen = cacheGeneration
+        let created = Task.detached(priority: .utility) { () -> UIImage? in
+            let image = work(gen)
+            finishInFlight(dedupKey: dedupKey, generation: gen)
+            return image
+        }
+        inFlightTasks[dedupKey] = created
+        return created
+    }
+
+    static func loadArtwork(key: String?, gameURL: URL?) async -> UIImage? {
+        if let cached = memoryCachedImage(key: key, gameURL: gameURL) {
+            return cached
+        }
+        if let key, !isBundledKeyMissing(key) {
+            let bundledKey = "b:" + key
+            let task = sharedLoadTask(dedupKey: bundledKey) { gen in
+                loadBundledImage(forKey: key, generation: gen)
+            }
+            if let bundled = await task.value {
+                return bundled
+            }
+        }
+        guard let gameURL else { return nil }
+        let exeKey = "e:" + gameURL.standardizedFileURL.path
+        if let cached = imageCache.object(forKey: exeKey as NSString) {
+            return cached
+        }
+        let task = sharedLoadTask(dedupKey: exeKey) { gen in
+            loadExecutableImage(in: gameURL, generation: gen)
+        }
+        return await task.value
     }
 }
 
@@ -90,8 +178,7 @@ struct GameArtwork: View {
     }
 
     private var memoryCachedArtwork: UIImage? {
-        guard let key = artworkKey else { return nil }
-        return GameArtworkStore.memoryCachedImage(forKey: key)
+        GameArtworkStore.memoryCachedImage(key: artworkKey, gameURL: game?.url)
     }
 
     var body: some View {
@@ -125,9 +212,7 @@ struct GameArtwork: View {
                 let key = taskID.key
                 let url = taskID.url
                 guard key != nil || url != nil else { return }
-                let image = await Task.detached(priority: .utility) {
-                    GameArtworkStore.loadArtwork(key: key, gameURL: url)
-                }.value
+                let image = await GameArtworkStore.loadArtwork(key: key, gameURL: url)
                 guard !Task.isCancelled else { return }
                 loadedTaskID = taskID
                 loadedArtwork = image

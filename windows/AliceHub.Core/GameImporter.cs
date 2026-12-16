@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
@@ -11,6 +12,8 @@ public sealed record ImportProgress(string Stage, long CompletedBytes, long Tota
 
 public static class GameImporter
 {
+    private const int CopyBufferSize = 64 * 1024;
+    private static readonly TimeSpan ProgressThrottleInterval = TimeSpan.FromMilliseconds(80);
     private static readonly string[] ArchiveSuffixes =
         [".tar.gz", ".tar.xz", ".zip", ".rar", ".7z", ".tar", ".tgz", ".txz", ".iso", ".mdf", ".fdi", ".hdm", ".hdi"];
 
@@ -85,21 +88,45 @@ public static class GameImporter
             var files = Directory.EnumerateFiles(resolvedSource, "*", SearchOption.AllDirectories).ToList();
             long totalBytes = files.Sum(f => new FileInfo(f).Length);
             long copiedBytes = 0;
+            long lastReportedBytes = -1;
+            long lastProgressTimestamp = 0;
+            string lastStage = string.Empty;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
 
-            foreach (string srcFile in files)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                string rel = Path.GetRelativePath(resolvedSource, srcFile);
-                string dstFile = Path.Combine(stageDir, rel);
-                string? dstDir = Path.GetDirectoryName(dstFile);
-                if (!string.IsNullOrEmpty(dstDir))
-                    Directory.CreateDirectory(dstDir);
-
-                await CopyFileBinaryAsync(srcFile, dstFile, delta =>
+                foreach (string srcFile in files)
                 {
-                    copiedBytes += delta;
-                    progress?.Report(new ImportProgress(rel, copiedBytes, totalBytes));
-                }, ct);
+                    ct.ThrowIfCancellationRequested();
+                    string rel = Path.GetRelativePath(resolvedSource, srcFile);
+                    lastStage = rel;
+                    string dstFile = Path.Combine(stageDir, rel);
+                    string? dstDir = Path.GetDirectoryName(dstFile);
+                    if (!string.IsNullOrEmpty(dstDir))
+                        Directory.CreateDirectory(dstDir);
+
+                    await CopyFileBinaryAsync(srcFile, dstFile, buffer, delta =>
+                    {
+                        copiedBytes += delta;
+                        if (progress is null)
+                            return;
+                        long now = Stopwatch.GetTimestamp();
+                        if (lastProgressTimestamp == 0 || copiedBytes >= totalBytes ||
+                            Stopwatch.GetElapsedTime(lastProgressTimestamp, now) >= ProgressThrottleInterval)
+                        {
+                            lastProgressTimestamp = now;
+                            lastReportedBytes = copiedBytes;
+                            progress.Report(new ImportProgress(rel, copiedBytes, totalBytes));
+                        }
+                    }, ct);
+                }
+
+                if (progress is not null && lastReportedBytes != copiedBytes)
+                    progress.Report(new ImportProgress(lastStage, copiedBytes, totalBytes));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
 
             Directory.Move(stageDir, destPath);
@@ -129,7 +156,7 @@ public static class GameImporter
 
         try
         {
-            using FileStream fs = new(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 256, FileOptions.SequentialScan);
+            using FileStream fs = new(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferSize, FileOptions.SequentialScan);
             using ZipArchive archive = new(fs, ZipArchiveMode.Read);
             IReadOnlyList<ZipArchiveEntry> entries = archive.Entries;
             string[] names = ZipEntryNames.Read(fs, entries.Count, ct);
@@ -139,42 +166,66 @@ public static class GameImporter
                 totalBytes += Math.Max(0L, entry.Length);
 
             long extractedBytes = 0;
+            long lastReportedBytes = -1;
+            long lastProgressTimestamp = 0;
+            string lastStage = string.Empty;
             string fullStageRoot = Path.GetFullPath(stageDir) + Path.DirectorySeparatorChar;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
 
-            for (int i = 0; i < entries.Count; i++)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                ZipArchiveEntry entry = entries[i];
-                string normalized = names[i].Replace('\\', '/');
-                if (string.IsNullOrWhiteSpace(normalized))
-                    continue;
-
-                string destination = Path.GetFullPath(ArchiveFiles.OutputPath(stageDir, normalized));
-                if (normalized.EndsWith('/') && destination == stageDir)
-                    continue;
-                if (!destination.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"Unsafe archive path: {names[i]}");
-
-                if (normalized.EndsWith('/'))
+                for (int i = 0; i < entries.Count; i++)
                 {
-                    Directory.CreateDirectory(destination);
-                    continue;
+                    ct.ThrowIfCancellationRequested();
+                    ZipArchiveEntry entry = entries[i];
+                    string normalized = names[i].Replace('\\', '/');
+                    if (string.IsNullOrWhiteSpace(normalized))
+                        continue;
+
+                    string destination = Path.GetFullPath(ArchiveFiles.OutputPath(stageDir, normalized));
+                    if (normalized.EndsWith('/') && destination == stageDir)
+                        continue;
+                    if (!destination.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Unsafe archive path: {names[i]}");
+
+                    if (normalized.EndsWith('/'))
+                    {
+                        Directory.CreateDirectory(destination);
+                        continue;
+                    }
+
+                    string? parent = Path.GetDirectoryName(destination);
+                    if (!string.IsNullOrEmpty(parent))
+                        Directory.CreateDirectory(parent);
+
+                    lastStage = normalized;
+                    await using Stream src = entry.Open();
+                    await using FileStream dst = new(destination, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize, useAsync: true);
+                    int read;
+                    while ((read = await src.ReadAsync(buffer.AsMemory(0, CopyBufferSize), ct)) > 0)
+                    {
+                        await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+                        extractedBytes += read;
+                        if (progress is not null)
+                        {
+                            long now = Stopwatch.GetTimestamp();
+                            if (lastProgressTimestamp == 0 || extractedBytes >= totalBytes ||
+                                Stopwatch.GetElapsedTime(lastProgressTimestamp, now) >= ProgressThrottleInterval)
+                            {
+                                lastProgressTimestamp = now;
+                                lastReportedBytes = extractedBytes;
+                                progress.Report(new ImportProgress(normalized, extractedBytes, totalBytes));
+                            }
+                        }
+                    }
                 }
 
-                string? parent = Path.GetDirectoryName(destination);
-                if (!string.IsNullOrEmpty(parent))
-                    Directory.CreateDirectory(parent);
-
-                await using Stream src = entry.Open();
-                await using FileStream dst = new(destination, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 256, useAsync: true);
-                byte[] buffer = new byte[256 * 1024];
-                int read;
-                while ((read = await src.ReadAsync(buffer, ct)) > 0)
-                {
-                    await dst.WriteAsync(buffer.AsMemory(0, read), ct);
-                    extractedBytes += read;
-                    progress?.Report(new ImportProgress(normalized, extractedBytes, totalBytes));
-                }
+                if (progress is not null && lastReportedBytes != extractedBytes)
+                    progress.Report(new ImportProgress(lastStage, extractedBytes, totalBytes));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
 
             return CommitImport(dataRoot, stageDir, baseName, zipPath, progress, ct);
@@ -347,13 +398,13 @@ public static class GameImporter
         }
     }
 
-    private static async Task CopyFileBinaryAsync(string src, string dst, Action<long> onChunk, CancellationToken ct)
+    private static async Task CopyFileBinaryAsync(string src, string dst, byte[] buffer, Action<long> onChunk, CancellationToken ct)
     {
-        await using FileStream input = new(src, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 256, useAsync: true);
-        await using FileStream output = new(dst, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 256, useAsync: true);
-        byte[] buffer = new byte[256 * 1024];
+        await using FileStream input = new(src, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferSize,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using FileStream output = new(dst, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize, useAsync: true);
         int read;
-        while ((read = await input.ReadAsync(buffer, ct)) > 0)
+        while ((read = await input.ReadAsync(buffer.AsMemory(0, CopyBufferSize), ct)) > 0)
         {
             await output.WriteAsync(buffer.AsMemory(0, read), ct);
             onChunk(read);

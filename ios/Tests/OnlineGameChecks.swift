@@ -315,10 +315,20 @@ struct OnlineGameChecks {
         precondition(GameExecutableIcon.extract(from: icon64) == ico)
         let helper = rawCustomDir.appendingPathComponent("OpenSaveFolder.exe")
         try files.copyItem(at: icon32, to: helper)
+        let scansBeforeNegative = GameExecutableIcon.directoryScanCount
         precondition(GameExecutableIcon.image(in: rawCustomDir) == nil)
+        precondition(GameExecutableIcon.directoryScanCount == scansBeforeNegative + 1)
+        // Second lookup on unchanged iconless directory must hit negative cache without rescanning
+        precondition(GameExecutableIcon.image(in: rawCustomDir) == nil)
+        precondition(GameExecutableIcon.directoryScanCount == scansBeforeNegative + 1)
+        // Clearing cache forces a fresh scan on next lookup
+        GameExecutableIcon.clearCache()
+        precondition(GameExecutableIcon.image(in: rawCustomDir) == nil)
+        precondition(GameExecutableIcon.directoryScanCount == scansBeforeNegative + 2)
         let exe = rawCustomDir.appendingPathComponent("Game.exe")
         try files.copyItem(at: icon64, to: exe)
         precondition(GameExecutableIcon.image(in: rawCustomDir)?.width == 32)
+        precondition(GameExecutableIcon.directoryScanCount == scansBeforeNegative + 3)
         try Data((try Data(contentsOf: icon64)).prefix(512)).write(to: exe)
         precondition(GameExecutableIcon.extract(from: exe) == nil)
         try ico?.write(to: rawCustomDir.appendingPathComponent("game.ICO"))

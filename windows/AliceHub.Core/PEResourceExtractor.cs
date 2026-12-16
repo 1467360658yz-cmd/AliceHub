@@ -224,16 +224,32 @@ public sealed class PEResourceExtractor : IDisposable
             return null;
 
         string effectiveDir = GameLibrary.ResolveEffectiveGameDirectory(gameDir);
-        string folderName = Path.GetFileName(gameDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? string.Empty;
-
         var candidates = new List<string>();
         CollectExeCandidates(effectiveDir, candidates);
         if (!string.Equals(effectiveDir, gameDir, StringComparison.OrdinalIgnoreCase))
             CollectExeCandidates(gameDir, candidates);
+        return ExtractBestIconFromCandidates(gameDir, candidates, cacheDir);
+    }
 
+    internal static string? ExtractBestIconFromFiles(
+        string gameDir,
+        IReadOnlyList<string> effectiveFiles,
+        IReadOnlyList<string>? rootFiles,
+        string cacheDir)
+    {
+        var candidates = new List<string>();
+        CollectExeCandidates(effectiveFiles, candidates);
+        if (rootFiles is not null)
+            CollectExeCandidates(rootFiles, candidates);
+        return ExtractBestIconFromCandidates(gameDir, candidates, cacheDir);
+    }
+
+    private static string? ExtractBestIconFromCandidates(string gameDir, List<string> candidates, string cacheDir)
+    {
         if (candidates.Count == 0)
             return null;
 
+        string folderName = Path.GetFileName(gameDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? string.Empty;
         candidates.Sort((a, b) => ScoreExeCandidate(a, folderName).CompareTo(ScoreExeCandidate(b, folderName)));
 
         string iconCacheDir = Path.Combine(cacheDir, "exe-icons");
@@ -470,6 +486,15 @@ public sealed class PEResourceExtractor : IDisposable
         }
         catch
         {
+        }
+    }
+
+    private static void CollectExeCandidates(IReadOnlyList<string> files, List<string> target)
+    {
+        foreach (string file in files)
+        {
+            if (Path.GetExtension(file).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+                target.Add(file);
         }
     }
 

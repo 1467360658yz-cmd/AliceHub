@@ -2,6 +2,7 @@
 #include <QAbstractListModel>
 #include <QFileSystemWatcher>
 #include <QSortFilterProxyModel>
+#include <QTimer>
 #include "corebridge.h"
 
 class AppSettings;
@@ -19,13 +20,14 @@ class GameLibrary : public QAbstractListModel
 public:
     enum Roles { TitleRole = Qt::UserRole + 1, EngineRole, EngineNameRole, PathRole, SavePathRole,
                  LinkedRole, TitleKeyRole, FavoriteRole, CoverRole, GameIdRole, InstanceIdRole };
-    explicit GameLibrary(AppSettings *settings, QObject *parent = nullptr);
+    explicit GameLibrary(AppSettings *settings, QObject *parent = nullptr, bool asyncInitialScan = false);
 
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
     Q_INVOKABLE void rescan();
+    Q_INVOKABLE void rescanNow();
     Q_INVOKABLE QVariantMap get(int row) const;
     Q_INVOKABLE QVariantMap find(int engine, const QString &name) const;
     Q_INVOKABLE QVariantList all() const;
@@ -38,10 +40,21 @@ signals:
     void countChanged();
 
 private:
+    struct ScanResult {
+        QList<GameEntry> games;
+        QStringList watchDirs;
+    };
+    static ScanResult scanGames(const QString &root);
+    void applyScanResult(const ScanResult &result);
     QVariantMap toMap(const GameEntry &g) const;
     AppSettings *m_settings;
     QList<GameEntry> m_games;
     QFileSystemWatcher m_watcher;
+    QTimer m_debounceTimer;
+    quint64 m_scanGen = 0;
+    bool m_scanning = false;
+    bool m_rescanPending = false;
+    bool m_initialized = false;
 };
 
 // View model used by LibraryPage: search + category + sorting.

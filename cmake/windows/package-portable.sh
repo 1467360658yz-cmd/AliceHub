@@ -52,7 +52,6 @@ for asset in \
   "share/alicehub/fonts/VL-Gothic-Regular.ttf" \
   "share/alicehub/fonts/HanaMinA.ttf" \
   "share/alicehub/fonts/MTLc3m.ttf" \
-  "share/alicehub/fonts/mincho.ttf" \
   "share/alicehub/soundfonts/TimGM6mb.sf2"; do
   if [ ! -f "${ENGINES_DIR}/${asset}" ]; then
     echo "ERROR: missing bundled engine asset ${ENGINES_DIR}/${asset}" >&2
@@ -60,10 +59,18 @@ for asset in \
   fi
 done
 
-# WinUI passes the shared fonts and MIDI bank to all three engines.
-# Keep distinct engine assets, shader trees, and bundled license notices.
+# Drop redundant mincho.ttf (all launchers fall back to HanaMinA.ttf).
+rm -f \
+  "${ENGINES_DIR}/share/alicehub/fonts/mincho.ttf" \
+  "${ENGINES_DIR}/share/alicehub/xsystem35/fonts/mincho.ttf" \
+  "${ENGINES_DIR}/share/xsystem35/fonts/mincho.ttf"
+
+# WinUI passes the shared fonts and MIDI bank to all three engines and ships
+# its own WebP catalog artwork under Artwork/. Keep distinct engine assets,
+# shader trees, and bundled license notices.
 if [ -n "${WINUI_PUBLISH_DIR}" ]; then
   find "${APP_DIR}" -type f -iname '*.pdb' -delete
+  rm -rf "${ENGINES_DIR}/share/alicehub/artwork"
   python3 - "${ENGINES_DIR}/share" <<'PYTHON'
 import filecmp
 import sys
@@ -101,17 +108,48 @@ collect_dlls() {
   done
 }
 
-for exe in "${ENGINES_DIR}"/*.exe; do
-  collect_dlls "${exe}"
-done
-
 if [ -n "${WINUI_PUBLISH_DIR}" ]; then
-  # WinUI uses the SDL Hub's libarchive DLL and its dependencies, but not its executable.
+  # Resolve libarchive-13.dll explicitly (P/Invoked by ArchiveFiles.cs) before
+  # removing the unused SDL Hub executable so dead libcurl/OpenSSL/SSH2 DLLs
+  # linked only by AliceHub.exe are never copied into the WinUI package.
+  LIBARCHIVE_DLL=""
+  for candidate in \
+    "${BUILD_DIR}/libarchive-13.dll" \
+    "${MINGW_PREFIX:-/ucrt64}/bin/libarchive-13.dll" \
+    "/ucrt64/bin/libarchive-13.dll"; do
+    if [ -f "${candidate}" ]; then
+      LIBARCHIVE_DLL="${candidate}"
+      break
+    fi
+  done
+  if [ -z "${LIBARCHIVE_DLL}" ] && [ -f "${ENGINES_DIR}/AliceHub.exe" ]; then
+    LIBARCHIVE_DLL="$(ldd "${ENGINES_DIR}/AliceHub.exe" 2>/dev/null | awk 'tolower($1) == "libarchive-13.dll" && $2 == "=>" { print $3; exit }' || true)"
+  fi
+  if [ -z "${LIBARCHIVE_DLL}" ]; then
+    LIBARCHIVE_DLL="$(command -v libarchive-13.dll 2>/dev/null || true)"
+  fi
+
   rm -f "${ENGINES_DIR}/AliceHub.exe"
-  if [ ! -f "${ENGINES_DIR}/libarchive-13.dll" ]; then
+  for exe in "${EXPECTED_EXES[@]}"; do
+    collect_dlls "${ENGINES_DIR}/${exe}"
+  done
+
+  if [ -z "${LIBARCHIVE_DLL}" ] || [ ! -f "${LIBARCHIVE_DLL}" ]; then
     echo "ERROR: missing WinUI archive reader libarchive-13.dll" >&2
     exit 1
   fi
+  if [ ! -f "${ENGINES_DIR}/libarchive-13.dll" ]; then
+    cp -L "${LIBARCHIVE_DLL}" "${ENGINES_DIR}/libarchive-13.dll"
+  fi
+  collect_dlls "${ENGINES_DIR}/libarchive-13.dll"
+  if [ -f "${ENGINES_DIR}/libcurl-4.dll" ]; then
+    echo "ERROR: unexpected dead dependency libcurl-4.dll in ${ENGINES_DIR}" >&2
+    exit 1
+  fi
+else
+  for exe in "${ENGINES_DIR}"/*.exe; do
+    collect_dlls "${exe}"
+  done
 fi
 
 # Verify there are no unresolved DLL dependencies in the MSYS2 engines.

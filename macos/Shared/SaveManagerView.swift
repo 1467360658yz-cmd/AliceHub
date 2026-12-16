@@ -357,14 +357,15 @@ struct SaveManagerView: View {
         busyText = localized("正在下载全CG存档…")
         Task {
             do {
-                let zipData = try await AllCgSaveCatalog.downloadAndVerify(pack: pack)
+                let zipURL = try await AllCgSaveCatalog.downloadAndVerifyToFile(pack: pack)
                 await MainActor.run {
                     busyText = localized("正在处理，请稍候…")
                     operate {
+                        defer { try? FileManager.default.removeItem(at: zipURL) }
                         let hadExistingSaves = (try? manager.list().isEmpty) == false
                         let mirrorSaveData = AllCgSaveCatalog.normalizeGameID(pack.gameId) == "rance10"
                         let count = try AllCgSaveCatalog.installVerifiedPack(
-                            zipData,
+                            from: zipURL,
                             into: manager,
                             mirrorExistingSaveData: mirrorSaveData
                         )

@@ -759,7 +759,7 @@ class Wave2StructuralRegressionsTest(unittest.TestCase):
         self.assertIn("archive_entry_pathname_utf8(entry)", online_install)
 
         mods_install = (HUB / "mods_install.c").read_text(encoding="utf-8")
-        self.assertEqual(mods_install.count("rc == ARCHIVE_WARN"), 2)
+        self.assertEqual(mods_install.count("rc == ARCHIVE_WARN"), 1)
 
         instance_actions = (HUB / "instance_actions.c").read_text(encoding="utf-8")
         self.assertIn("hub_online_worker_busy()", instance_actions)

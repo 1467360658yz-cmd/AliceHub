@@ -31,6 +31,7 @@ set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 built-in debugger" FORCE)
 set(CGLM_SHARED OFF CACHE BOOL "Build cglm as a static library" FORCE)
 set(CGLM_STATIC ON CACHE BOOL "Build cglm as a static library" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build fetched third-party dependencies statically" FORCE)
+option(ALICEHUB_BUILD_SDL_HUB "Build the Steam Deck SDL Hub launcher and its JPEG artwork" ON)
 
 set(ALICEHUB_APP_VERSION "" CACHE STRING "AliceHub application version string")
 if(NOT ALICEHUB_APP_VERSION)
@@ -57,7 +58,9 @@ message(STATUS "AliceHub Steam Deck version: ${ALICEHUB_APP_VERSION}")
 # ---------------------------------------------------------------------------
 
 # 1. Minimal static libarchive (matches Android/iOS tarball & minimal options,
-#    preserving bzip2 and Zstd read support via static archives when available)
+#    preserving bzip2 and Zstd read support via static archives when available;
+#    only needed by the SDL Hub binary, not by the three native engines)
+if(ALICEHUB_BUILD_SDL_HUB)
 set(ENABLE_LIBXML2 OFF CACHE BOOL "" FORCE)
 set(ENABLE_OPENSSL OFF CACHE BOOL "" FORCE)
 set(ENABLE_EXPAT OFF CACHE BOOL "" FORCE)
@@ -103,6 +106,7 @@ add_library(alicehub_libarchive_iface INTERFACE)
 target_link_libraries(alicehub_libarchive_iface INTERFACE archive_static)
 target_include_directories(alicehub_libarchive_iface INTERFACE "${alicehub_libarchive_SOURCE_DIR}/libarchive")
 add_library(LibArchive::LibArchive ALIAS alicehub_libarchive_iface)
+endif()
 
 # 2. Portable shared SDL2 2.32 (dynamically dlopen()s host X11/Wayland/PipeWire/PulseAudio/ALSA
 #    so AppDir never bundles conflicting host display/audio/systemd/dbus libraries)
@@ -187,7 +191,8 @@ else()
   set(ENV{PKG_CONFIG_PATH} "${CMAKE_BINARY_DIR}/pkgconfig")
 endif()
 
-# 3. Minimal static mbedTLS + HTTPS-only static libcurl
+# 3. Minimal static mbedTLS + HTTPS-only static libcurl (only needed by the SDL Hub binary)
+if(ALICEHUB_BUILD_SDL_HUB)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
@@ -241,10 +246,13 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(alicehub_curl)
 set(ALICEHUB_CURL_LICENSE_FILE "${alicehub_curl_SOURCE_DIR}/COPYING" CACHE FILEPATH "" FORCE)
+endif()
 
-# Build AliceHub launcher and all 3 bundled AliceSoft engines.
+# Build AliceHub launcher (when enabled) and all 3 bundled AliceSoft engines.
 set(CMAKE_BUILD_RPATH "$ORIGIN/../lib")
-add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" hub)
+if(ALICEHUB_BUILD_SDL_HUB)
+  add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" hub)
+endif()
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem4" xsystem4)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem35" xsystem35)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../system3" system3)
@@ -282,35 +290,37 @@ if(NOT SYSTEM3_SOURCE_DIR OR NOT EXISTS "${SYSTEM3_SOURCE_DIR}/resources")
   message(FATAL_ERROR "Could not locate system3_source resources directory (got '${SYSTEM3_SOURCE_DIR}')")
 endif()
 
-# Generate catalog artwork using the shared Switch/Hub artwork packager.
+# Generate catalog artwork using the shared Switch/Hub artwork packager (SDL Hub only).
 set(ANDROID_MAIN_DIR "${REPO_ROOT}/project/app/src/main")
-set(ARTWORK_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../switch/generate_artwork.py")
-set(ARTWORK_OUT_DIR "${CMAKE_BINARY_DIR}/generated-artwork")
-set(ARTWORK_STAMP "${ARTWORK_OUT_DIR}/artwork_index.inc")
+if(ALICEHUB_BUILD_SDL_HUB)
+  set(ARTWORK_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../switch/generate_artwork.py")
+  set(ARTWORK_OUT_DIR "${CMAKE_BINARY_DIR}/generated-artwork")
+  set(ARTWORK_STAMP "${ARTWORK_OUT_DIR}/artwork_index.inc")
 
-file(GLOB _artwork_icons CONFIGURE_DEPENDS
-  "${ANDROID_MAIN_DIR}/res/drawable-nodpi/ic_game_*.webp"
-  "${ANDROID_MAIN_DIR}/res/drawable-nodpi/ic_game_*.png")
-file(GLOB _artwork_strings CONFIGURE_DEPENDS "${ANDROID_MAIN_DIR}/res/values*/strings.xml")
+  file(GLOB _artwork_icons CONFIGURE_DEPENDS
+    "${ANDROID_MAIN_DIR}/res/drawable-nodpi/ic_game_*.webp"
+    "${ANDROID_MAIN_DIR}/res/drawable-nodpi/ic_game_*.png")
+  file(GLOB _artwork_strings CONFIGURE_DEPENDS "${ANDROID_MAIN_DIR}/res/values*/strings.xml")
 
-add_custom_command(
-  OUTPUT "${ARTWORK_STAMP}"
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${ARTWORK_OUT_DIR}"
-  COMMAND ${CMAKE_COMMAND} -E remove_directory "${ARTWORK_OUT_DIR}/artwork"
-  COMMAND "${Python3_EXECUTABLE}" "${ARTWORK_SCRIPT}"
-    "${ANDROID_MAIN_DIR}"
-    "${ARTWORK_OUT_DIR}"
-    "${ARTWORK_OUT_DIR}"
-  DEPENDS
-    "${ARTWORK_SCRIPT}"
-    "${ANDROID_MAIN_DIR}/java/io/github/kichikuou/xsystem4/GameCatalog.kt"
-    "${ANDROID_MAIN_DIR}/java/io/github/kichikuou/xsystem4/OnlineInstaller.kt"
-    ${_artwork_icons}
-    ${_artwork_strings}
-  COMMENT "Generating AliceHub catalog artwork for Linux AppDir"
-  VERBATIM)
+  add_custom_command(
+    OUTPUT "${ARTWORK_STAMP}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${ARTWORK_OUT_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${ARTWORK_OUT_DIR}/artwork"
+    COMMAND "${Python3_EXECUTABLE}" "${ARTWORK_SCRIPT}"
+      "${ANDROID_MAIN_DIR}"
+      "${ARTWORK_OUT_DIR}"
+      "${ARTWORK_OUT_DIR}"
+    DEPENDS
+      "${ARTWORK_SCRIPT}"
+      "${ANDROID_MAIN_DIR}/java/io/github/kichikuou/xsystem4/GameCatalog.kt"
+      "${ANDROID_MAIN_DIR}/java/io/github/kichikuou/xsystem4/OnlineInstaller.kt"
+      ${_artwork_icons}
+      ${_artwork_strings}
+    COMMENT "Generating AliceHub catalog artwork for Linux AppDir"
+    VERBATIM)
 
-add_custom_target(alicehub_linux_artwork DEPENDS "${ARTWORK_STAMP}")
+  add_custom_target(alicehub_linux_artwork DEPENDS "${ARTWORK_STAMP}")
+endif()
 
 # Resolve and stage all open-source license texts matching support_ui.c (romfs:/support/*.txt).
 include("${REPO_ROOT}/cmake/Licenses.cmake")
@@ -327,15 +337,19 @@ endif()
 
 set(_tp "${REPO_ROOT}/licenses/third_party")
 set(_sys3_lic_dir "${CMAKE_BINARY_DIR}/system3/licenses")
-foreach(_pair
-    "system3-sdl2.txt;${_sys3_lic_dir}/system3-sdl2"
-    "ymfm.txt;${_sys3_lic_dir}/ymfm"
-    "SDL2_ttf.txt;${_sys3_lic_dir}/SDL2_ttf"
-    "dr_mp3.txt;${_sys3_lic_dir}/dr_mp3"
-    "stb_vorbis.txt;${_sys3_lic_dir}/stb_vorbis"
-    "mbedtls.txt;${ALICEHUB_MBEDTLS_LICENSE_FILE}")
-  list(GET _pair 0 _dst_name)
-  list(GET _pair 1 _src_path)
+set(_linux_fetched_licenses
+  "system3-sdl2.txt|${_sys3_lic_dir}/system3-sdl2"
+  "ymfm.txt|${_sys3_lic_dir}/ymfm"
+  "SDL2_ttf.txt|${_sys3_lic_dir}/SDL2_ttf"
+  "dr_mp3.txt|${_sys3_lic_dir}/dr_mp3"
+  "stb_vorbis.txt|${_sys3_lic_dir}/stb_vorbis")
+if(ALICEHUB_BUILD_SDL_HUB)
+  list(APPEND _linux_fetched_licenses "mbedtls.txt|${ALICEHUB_MBEDTLS_LICENSE_FILE}")
+endif()
+foreach(_pair IN LISTS _linux_fetched_licenses)
+  string(REPLACE "|" ";" _pair_parts "${_pair}")
+  list(GET _pair_parts 0 _dst_name)
+  list(GET _pair_parts 1 _src_path)
   if(NOT EXISTS "${_src_path}")
     message(FATAL_ERROR "Missing fetched license file for Linux AppDir: '${_src_path}'")
   endif()
@@ -382,13 +396,10 @@ set(DESKTOP_SRC "${CMAKE_CURRENT_LIST_DIR}/alicehub-steamdeck.desktop")
 set(ICON_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher.png")
 set(ICON_ROUND_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher_round.png")
 
-add_custom_target(appdir ALL
+set(_appdir_commands
   COMMAND ${CMAKE_COMMAND} -E make_directory
     "${APPDIR_BIN}"
     "${APPDIR_LIB}"
-    "${APPDIR}/usr/share/applications"
-    "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
-    "${APPDIR_SHARE}/artwork"
     "${APPDIR_SHARE}/fonts"
     "${APPDIR_SHARE}/soundfonts"
     "${APPDIR_SHARE}/support"
@@ -397,30 +408,18 @@ add_custom_target(appdir ALL
     "${APPDIR_SHARE}/system3/fonts"
 
   # Executables & bundled portable SDL2 shared library
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:AliceHub>" "${APPDIR_BIN}/AliceHub"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:xsystem4>" "${APPDIR_BIN}/xsystem4"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:xsystem35>" "${APPDIR_BIN}/xsystem35"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:system3>" "${APPDIR_BIN}/system3"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL2>" "${APPDIR_LIB}/$<TARGET_SONAME_FILE_NAME:SDL2>"
 
-  # Desktop entry & freedesktop app icons
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/usr/share/applications/alicehub-steamdeck.desktop"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/alicehub-steamdeck.desktop"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/alicehub.png"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/alicehub.png"
-
-  # Shared AliceHub UI icon & catalog artwork
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_ROUND_SRC}" "${APPDIR_SHARE}/alicehub.png"
-  COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/artwork"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory "${ARTWORK_OUT_DIR}/artwork" "${APPDIR_SHARE}/artwork"
-
-  # Fonts (xsystem4 + xsystem35 + shared system3 MTLc3m.ttf)
+  # Fonts (xsystem4 + xsystem35 + shared system3 MTLc3m.ttf; mincho.ttf omitted because launchers fall back to HanaMinA.ttf)
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/fonts/VL-Gothic-Regular.ttf" "${APPDIR_SHARE}/fonts/VL-Gothic-Regular.ttf"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/fonts/VL-Gothic-Regular.license" "${APPDIR_SHARE}/fonts/VL-Gothic-Regular.license"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" "${APPDIR_SHARE}/fonts/HanaMinA.ttf"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/fonts/HanaMinA.license" "${APPDIR_SHARE}/fonts/HanaMinA.license"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/fonts/MTLc3m.ttf" "${APPDIR_SHARE}/fonts/MTLc3m.ttf"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/fonts/mincho.ttf" "${APPDIR_SHARE}/fonts/mincho.ttf"
+  COMMAND ${CMAKE_COMMAND} -E rm -f "${APPDIR_SHARE}/fonts/mincho.ttf"
 
   # MIDI SoundFont (xsystem35)
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/soundfonts/TimGM6mb.sf2" "${APPDIR_SHARE}/soundfonts/TimGM6mb.sf2"
@@ -437,16 +436,46 @@ add_custom_target(appdir ALL
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/system3/fonts"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${APPDIR_SHARE}/system3/fonts"
   COMMAND ${CMAKE_COMMAND} -E create_symlink "../../fonts/MTLc3m.ttf" "${APPDIR_SHARE}/system3/fonts/MTLc3m.ttf"
-
-  DEPENDS
+)
+set(_appdir_depends
+  xsystem4
+  xsystem35
+  system3
+  SDL2
+)
+if(ALICEHUB_BUILD_SDL_HUB)
+  list(APPEND _appdir_commands
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+      "${APPDIR}/usr/share/applications"
+      "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
+      "${APPDIR_SHARE}/artwork"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:AliceHub>" "${APPDIR_BIN}/AliceHub"
+    # Desktop entry & freedesktop app icons
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/usr/share/applications/alicehub-steamdeck.desktop"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/alicehub-steamdeck.desktop"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/alicehub.png"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/alicehub.png"
+    # Shared AliceHub UI icon & catalog artwork
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_ROUND_SRC}" "${APPDIR_SHARE}/alicehub.png"
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/artwork"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${ARTWORK_OUT_DIR}/artwork" "${APPDIR_SHARE}/artwork"
+  )
+  list(APPEND _appdir_depends
     AliceHub
-    xsystem4
-    xsystem35
-    system3
-    SDL2
     alicehub_linux_artwork
     "${DESKTOP_SRC}"
     "${ICON_SRC}"
     "${ICON_ROUND_SRC}"
+  )
+else()
+  list(APPEND _appdir_commands
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/artwork"
+    COMMAND ${CMAKE_COMMAND} -E rm -f "${APPDIR_BIN}/AliceHub" "${APPDIR_SHARE}/alicehub.png"
+  )
+endif()
+
+add_custom_target(appdir ALL
+  ${_appdir_commands}
+  DEPENDS ${_appdir_depends}
   COMMENT "Staging AliceHub Linux AppDir at ${APPDIR}"
   VERBATIM)

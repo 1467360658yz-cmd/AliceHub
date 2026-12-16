@@ -1,17 +1,41 @@
 #include "gamelibrary.h"
 #include "appsettings.h"
+#include "async.h"
 #include "paths.h"
 #include "covers.h"
 #include <QDir>
 #include <QFileInfo>
 
-GameLibrary::GameLibrary(AppSettings *settings, QObject *parent) : QAbstractListModel(parent), m_settings(settings)
+static bool gameEntriesEqual(const QList<GameEntry> &a, const QList<GameEntry> &b)
 {
-    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { rescan(); });
+    if (a.size() != b.size()) return false;
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        const GameEntry &x = a.at(i);
+        const GameEntry &y = b.at(i);
+        if (x.engine != y.engine || x.linked != y.linked || x.name != y.name ||
+            x.path != y.path || x.savePath != y.savePath || x.gameId != y.gameId ||
+            x.instanceId != y.instanceId || x.cover != y.cover)
+            return false;
+    }
+    return true;
+}
+
+GameLibrary::GameLibrary(AppSettings *settings, QObject *parent, bool asyncInitialScan)
+    : QAbstractListModel(parent), m_settings(settings)
+{
+    m_debounceTimer.setSingleShot(true);
+    m_debounceTimer.setInterval(250);
+    connect(&m_debounceTimer, &QTimer::timeout, this, &GameLibrary::rescan);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+        m_debounceTimer.start();
+    });
     if (settings) connect(settings, &AppSettings::favoritesChanged, this, [this] {
         if (!m_games.isEmpty()) emit dataChanged(index(0), index(m_games.size() - 1), {FavoriteRole});
     });
-    rescan();
+    if (asyncInitialScan)
+        rescan();
+    else
+        rescanNow();
 }
 
 QString GameLibrary::engineName(int e)
@@ -25,28 +49,71 @@ QString GameLibrary::titleKey(const CoreGame &g)
     return QStringLiteral("custom:") + Core::engineId(g.engine) + '/' + g.name;
 }
 
-void GameLibrary::rescan()
+GameLibrary::ScanResult GameLibrary::scanGames(const QString &root)
 {
-    const QString root = Paths::dataRoot();
-    QList<GameEntry> next;
+    ScanResult result;
     for (const CoreGame &c : Core::scanLibrary(root)) {
         GameEntry g;
         static_cast<CoreGame &>(g) = c;
         g.cover = Covers::url(g.path, {g.name, g.gameId});
-        next << g;
+        result.games << g;
     }
-    QStringList watch;
     for (int e = 0; e < 3; ++e) {
         const QString dir = root + '/' + Core::engineId(e) + QStringLiteral("/games");
         QDir().mkpath(dir);
-        watch << dir;
+        result.watchDirs << dir;
     }
+    return result;
+}
+
+void GameLibrary::applyScanResult(const ScanResult &result)
+{
+    QStringList currentWatched = m_watcher.directories();
+    currentWatched.sort();
+    QStringList desiredWatched = result.watchDirs;
+    desiredWatched.sort();
+    if (currentWatched != desiredWatched) {
+        if (!currentWatched.isEmpty()) m_watcher.removePaths(currentWatched);
+        if (!desiredWatched.isEmpty()) m_watcher.addPaths(desiredWatched);
+    }
+    if (m_initialized && gameEntriesEqual(m_games, result.games))
+        return;
+    m_initialized = true;
     beginResetModel();
-    m_games = next;
+    m_games = result.games;
     endResetModel();
-    if (!m_watcher.directories().isEmpty()) m_watcher.removePaths(m_watcher.directories());
-    m_watcher.addPaths(watch);
     emit countChanged();
+}
+
+void GameLibrary::rescanNow()
+{
+    m_debounceTimer.stop();
+    m_rescanPending = false;
+    ++m_scanGen;
+    applyScanResult(scanGames(Paths::dataRoot()));
+}
+
+void GameLibrary::rescan()
+{
+    m_debounceTimer.stop();
+    if (m_scanning) {
+        m_rescanPending = true;
+        return;
+    }
+    m_scanning = true;
+    const quint64 gen = ++m_scanGen;
+    const QString root = Paths::dataRoot();
+    runAsync(this, [root] {
+        return scanGames(root);
+    }, [this, gen](const ScanResult &result) {
+        m_scanning = false;
+        if (gen == m_scanGen)
+            applyScanResult(result);
+        if (m_rescanPending) {
+            m_rescanPending = false;
+            rescan();
+        }
+    });
 }
 
 int GameLibrary::rowCount(const QModelIndex &p) const { return p.isValid() ? 0 : m_games.size(); }

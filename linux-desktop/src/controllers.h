@@ -1,9 +1,11 @@
 #pragma once
 #include "corebridge.h"
 #include <functional>
+#include <QElapsedTimer>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <atomic>
@@ -137,13 +139,15 @@ class DownloadQueue : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY tasksChanged)
-    Q_PROPERTY(int activeCount READ activeCount NOTIFY tasksChanged)
+    Q_PROPERTY(int activeCount READ activeCount NOTIFY queueStateChanged)
+    Q_PROPERTY(int queueVersion READ queueVersion NOTIFY queueStateChanged)
     Q_PROPERTY(QVariantList catalog READ catalog CONSTANT)
 public:
     explicit DownloadQueue(AppSettings *settings, QObject *parent = nullptr);
     ~DownloadQueue() override;
     QVariantList tasks() const;
     int activeCount() const;
+    int queueVersion() const { return m_queueVersion; }
     QVariantList catalog() const;
     Q_INVOKABLE QString enqueue(const QString &id);   // returns error text or empty
     Q_INVOKABLE void pause(const QString &id);
@@ -154,6 +158,7 @@ public:
     Q_INVOKABLE QString installedId(const QString &gameDir) const;   // reads .alicehub-online-v1
 signals:
     void tasksChanged();
+    void queueStateChanged();
     void installed(int engine, const QString &name);
 private:
     struct Task {
@@ -162,13 +167,20 @@ private:
         std::shared_ptr<std::atomic_bool> stop = std::make_shared<std::atomic_bool>(false);
         bool cancelRequested = false;
     };
+    void emitTasksChangedNow();
+    void emitTasksProgressThrottled();
     void pump();
     void persist() const;
     void restore();
     Task *find(const QString &id);
     AppSettings *m_settings;
     QList<Task> m_tasks;
+    mutable QVariantList m_catalogCache;
+    QElapsedTimer m_progressEmitTimer;
+    QTimer m_progressFlushTimer;
+    int m_queueVersion = 0;
     bool m_running = false;
+    bool m_progressEmitPending = false;
 };
 
 // ---------------------------------------------------------------- WebDAV
