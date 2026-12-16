@@ -1284,6 +1284,14 @@ bool event_is_touch_button_active(void) {
 	       touch_gesture_right_down || nr_touch_btn_queue > 0;
 }
 
+bool event_has_pending_touch_timers(void) {
+	return nr_active_touch_fingers > 0 ||
+	       touch_pending_left ||
+	       touch_pending_right ||
+	       touch_phase_active ||
+	       nr_touch_btn_queue > 0;
+}
+
 void event_drain_stale_input_after_wait(void) {
 	SDL_PumpEvents();
 	SDL_FlushEvent(SDL_EVENT_FINGER_DOWN);

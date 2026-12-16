@@ -36,6 +36,7 @@ extension DownloadQueue {
         add(DownloadRequest(kind: .patch, patch: manifest, directory: directory), key: Self.patchKey(directory), title: directory.lastPathComponent + " · " + hubText("无码补丁"), library: library)
     }
     func addMod(_ steps: [ModReleaseEntry], to directory: URL, descriptor: ModGameDescriptor) {
+        guard descriptor.supportsOnlineMod, !steps.isEmpty else { return }
         let request = DownloadRequest(kind: .mod, directory: directory, descriptor: descriptor, steps: steps)
         guard let data = try? JSONEncoder().encode(request), let worker = worker(for: data, library: nil) else { return }
         enqueue(key: Self.modKey(directory), title: directory.lastPathComponent + " · " + (descriptor.isCnPatch ? hubText("汉化补丁") : "MOD"), payload: data, worker: worker)
@@ -61,7 +62,7 @@ extension DownloadQueue {
                 Snapshot(running: model.isRunning, succeeded: model.succeeded, failure: model.failure, detail: model.progressText, fraction: model.fraction, completedBytes: model.completedBytes, totalBytes: model.totalBytes)
             })
         case .mod:
-            guard let steps = request.steps, let descriptor = request.descriptor, let directory = request.directory else { return nil }
+            guard let steps = request.steps, let descriptor = request.descriptor, descriptor.supportsOnlineMod, let directory = request.directory else { return nil }
             let model = ModInstaller()
             return Worker(start: { model.installOnlinePlan(steps, to: directory, descriptor: descriptor) }, cancel: { model.cancel() }, snapshot: {
                 Snapshot(running: model.isRunning, succeeded: model.succeeded, failure: model.failure, detail: model.progressText, fraction: model.fraction, completedBytes: model.completedBytes, totalBytes: model.totalBytes)

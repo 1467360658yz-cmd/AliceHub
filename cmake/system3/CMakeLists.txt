@@ -2562,6 +2562,7 @@ file(READ "${_nact_h_src}" patched_nact_h)
 alicehub_patch_replace(patched_nact_h
   [=[	int get_scenario_page() const { return sco.page(); }]=]
   [=[	int get_scenario_page() const { return sco.page(); }
+	void sys_sleep_interruptible(int ms);
 	bool is_msgskip_active() const;
 #ifdef __ANDROID__
 	void flush_inject_paragraph(bool next_is_a = false);
@@ -4219,9 +4220,15 @@ alicehub_patch_replace(patched_nact_cpp
   [=[extern SDL_Window* g_window;]=]
   [=[extern SDL_Window* g_window;
 void system3_reset_input_state();
+bool system3_has_active_touch();
 void fileio_clear_dir_cache();
 void dri_clear_open_cache();
-bool ags_pc98_font_is_gb2312_for_encoding(const char* encoding);]=]
+bool ags_pc98_font_is_gb2312_for_encoding(const char* encoding);
+extern "C" {
+void alicehub_sys3_idle_wait_ms(Uint32 max_ms);
+void alicehub_sys3_set_timerslack_mode(int mode);
+uint64_t alicehub_sys3_get_rendered_frame_count(void);
+}]=]
   "NACT input state reset decl")
 alicehub_patch_replace(patched_nact_cpp
   [=[	ags = new AGS(config, game_id);]=]
@@ -4268,6 +4275,24 @@ alicehub_patch_replace(patched_nact_cpp
 	Uint32 elapsed = SDL_GetTicks() - t0;
 	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
 		SDL_Delay(static_cast<Uint32>(ms) - elapsed);
+#endif
+}
+
+void NACT::sys_sleep_interruptible(int ms) {
+	Uint32 t0 = SDL_GetTicks();
+	pump_events();
+	system3_modifier_tick(this);
+	ags->update_screen();
+#ifdef ENABLE_DEBUGGER
+	if (g_debugger)
+		g_debugger->on_sleep();
+#endif
+#ifdef __EMSCRIPTEN__
+	emscripten_sleep(ms);
+#else
+	Uint32 elapsed = SDL_GetTicks() - t0;
+	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
+		alicehub_sys3_idle_wait_ms(static_cast<Uint32>(ms) - elapsed);
 #endif
 }]=]
   "NACT::sys_sleep subtract VSync/present elapsed time to restore 60 FPS")
@@ -4703,7 +4728,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 			while (alicehub_sys3_is_inject_enabled() && !terminate &&
 			       static_cast<Uint32>(SDL_GetTicks() - join_start) < 75u) {
 				SDL_PumpEvents();
-				SDL_Delay(6);
+				alicehub_sys3_idle_wait_ms(16);
 				tr_utf = alicehub_sys3_poll_inject(merged_utf.c_str(), &still_running);
 				if (tr_utf || !still_running)
 					break;
@@ -4751,7 +4776,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 				while (alicehub_sys3_is_inject_enabled() && !terminate &&
 				       static_cast<Uint32>(SDL_GetTicks() - wait_start) < kSys3TranslateTimeoutMs) {
 					SDL_PumpEvents();
-					SDL_Delay(6);
+					alicehub_sys3_idle_wait_ms(16);
 					tr_utf = alicehub_sys3_poll_inject(merged_utf.c_str(), &still_running);
 					if (tr_utf || !still_running)
 						break;
@@ -5290,21 +5315,60 @@ alicehub_patch_replace(patched_nact_cpp
 	get_wheel();  // clear wheel input
 
 	// キーが押されて離されるまで待機
+	int static_idle_iters = 0;
+	bool slack_relaxed = false;
 	while (!msgskip->skipping()) {
 		if(terminate) {
 #ifdef __ANDROID__
 			sys3_cancel_async_swap();
 #endif
+			if (slack_relaxed)
+				alicehub_sys3_set_timerslack_mode(0);
 			return;
 		}
+		const uint64_t frames_before = alicehub_sys3_get_rendered_frame_count();
 #ifdef __ANDROID__
 		sys3_poll_async_swap(ags, text_window, show_push);
 #endif
 		if (get_key() || get_wheel() < 0) {
 			break;
 		}
-		sys_sleep(16);
+		const bool has_async_swap =
+#ifdef __ANDROID__
+			g_sys3_async_swap.active;
+#else
+			false;
+#endif
+		const bool has_touch = system3_has_active_touch();
+		const bool has_dirty = !SDL_RectEmpty(&ags->dirty_rect) ||
+		                       alicehub_sys3_get_rendered_frame_count() != frames_before;
+		if (has_dirty || has_async_swap || has_touch) {
+			static_idle_iters = 0;
+			if (slack_relaxed) {
+				alicehub_sys3_set_timerslack_mode(0);
+				slack_relaxed = false;
+			}
+			sys_sleep(16);
+		} else if (static_idle_iters >= 4) {
+			if (!slack_relaxed) {
+				alicehub_sys3_set_timerslack_mode(1);
+				slack_relaxed = true;
+			}
+			sys_sleep_interruptible(50);
+		} else {
+			static_idle_iters++;
+			sys_sleep(16);
+		}
+		if (alicehub_sys3_get_rendered_frame_count() != frames_before) {
+			static_idle_iters = 0;
+			if (slack_relaxed) {
+				alicehub_sys3_set_timerslack_mode(0);
+				slack_relaxed = false;
+			}
+		}
 	}
+	if (slack_relaxed)
+		alicehub_sys3_set_timerslack_mode(0);
 #ifdef __ANDROID__
 	sys3_cancel_async_swap();
 #endif
@@ -7059,11 +7123,18 @@ alicehub_patch_replace(patched_ags_cpp
   [=[#include "fileio.h"]=]
   [=[#include "fileio.h"
 #include "../sdl_upscaler.h"
+#include "../sdl_png_save.h"
 #include <vector>
 #ifndef _WIN32
 #include <dirent.h>
 #endif]=]
   "ags.cpp include <vector> and <dirent.h>")
+alicehub_patch_replace(patched_ags_cpp
+  [=[	bool ok = SDL_SaveBMP(sf, path) == 0;]=]
+  [=[	bool ok = alicehub_path_has_bmp_suffix(path)
+		? (SDL_SaveBMP(sf, path) == 0)
+		: alicehub_save_sdl_surface_png(sf, path);]=]
+  "AGS::save_screenshot save PNG by default")
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_SetWindowSize(g_window, window_width, window_height);
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
@@ -7107,6 +7178,8 @@ alicehub_patch_replace(patched_ags_cpp
 	g_ags_force_present = true;
 	g_ags_backgrounded = false;
 	g_ags_textures_lost = false;
+	g_ags_native_texture_dirty = false;
+	g_ags_native_dirty_rect = {};
 	g_ags_tex_w = sdlTexture ? screen_width : 0;
 	g_ags_tex_h = sdlTexture ? screen_height : 0;
 	g_ags_last_fade_level = -1;
@@ -7193,12 +7266,30 @@ SdlUpscaler upscaler = {};
 bool g_ags_force_present = true;
 bool g_ags_backgrounded = false;
 bool g_ags_textures_lost = false;
+bool g_ags_native_texture_dirty = false;
+SDL_Rect g_ags_native_dirty_rect = {};
 int g_ags_tex_w = 0;
 int g_ags_tex_h = 0;
 int g_ags_last_fade_level = -1;
 int g_ags_last_fade_color = -1;
 int g_ags_last_scroll = 0;
 SDL_Texture* g_ags_last_scanline = NULL;
+
+bool upload_native_rect(SDL_Texture* tex, SDL_Surface* screen, const SDL_Rect& rect)
+{
+	if (!tex || !screen || SDL_RectEmpty(&rect))
+		return true;
+	SDL_Rect bounds = {0, 0, screen->w, screen->h};
+	SDL_Rect clipped = {};
+	if (!SDL_IntersectRect(&rect, &bounds, &clipped) || SDL_RectEmpty(&clipped))
+		return true;
+	SDL_Surface* sf = NULL;
+	if (SDL_LockTextureToSurface(tex, &clipped, &sf) != 0 || !sf)
+		return false;
+	const int result = SDL_BlitSurface(screen, &clipped, sf, NULL);
+	SDL_UnlockTexture(tex);
+	return result == 0;
+}
 
 bool read_rwops_all(SDL_RWops* rw, std::vector<uint8_t>& out)
 {
@@ -7320,6 +7411,8 @@ alicehub_patch_replace(patched_ags_cpp
 	}
 	g_ags_tex_w = 0;
 	g_ags_tex_h = 0;
+	g_ags_native_texture_dirty = false;
+	g_ags_native_dirty_rect = {};
 	g_ags_last_scanline = NULL;
 	g_ags_force_present = true;]=]
   "AGS::~AGS destroy fonts, RAM buffer, scanline_texture, and TTF_Quit")
@@ -7380,6 +7473,8 @@ alicehub_patch_replace(patched_ags_cpp
 			scanline_texture = create_scanline_texture(g_renderer, screen_width, screen_height);
 		}
 		g_ags_textures_lost = false;
+		g_ags_native_texture_dirty = false;
+		g_ags_native_dirty_rect = {};
 		dirty_rect = {0, 0, screen_width, screen_height};
 		g_ags_force_present = true;
 	}
@@ -7396,15 +7491,35 @@ alicehub_patch_replace(patched_ags_cpp
 	if (has_dirty) {
 		if (!sdlTexture)
 			return;
-		SDL_Surface *sf = NULL;
-		if (SDL_LockTextureToSurface(sdlTexture, &dirty_rect, &sf) != 0 || !sf)
-			return;
-		const int result = SDL_BlitSurface(hBmpScreen[0], &dirty_rect, sf, NULL);
-		SDL_UnlockTexture(sdlTexture);
-		if (result != 0)
-			return;
-		sdl_upscaler_dirty(&upscaler, &dirty_rect);
+		if (sdl_upscaler_is_active(&upscaler)) {
+			sdl_upscaler_dirty(&upscaler, &dirty_rect);
+			if (!g_ags_native_texture_dirty) {
+				g_ags_native_dirty_rect = dirty_rect;
+				g_ags_native_texture_dirty = true;
+			} else {
+				SDL_UnionRect(&g_ags_native_dirty_rect, &dirty_rect, &g_ags_native_dirty_rect);
+			}
+		} else {
+			SDL_Rect upload_rect = dirty_rect;
+			if (g_ags_native_texture_dirty)
+				SDL_UnionRect(&g_ags_native_dirty_rect, &dirty_rect, &upload_rect);
+			if (!upload_native_rect(sdlTexture, hBmpScreen[0], upload_rect))
+				return;
+			g_ags_native_texture_dirty = false;
+			g_ags_native_dirty_rect = {};
+			sdl_upscaler_dirty(&upscaler, &dirty_rect);
+		}
 		dirty_rect = {};
+	} else if (g_ags_native_texture_dirty && !sdl_upscaler_is_active(&upscaler)) {
+		if (!sdlTexture)
+			return;
+		SDL_Rect flush_rect = SDL_RectEmpty(&g_ags_native_dirty_rect)
+			? SDL_Rect{0, 0, screen_width, screen_height}
+			: g_ags_native_dirty_rect;
+		if (!upload_native_rect(sdlTexture, hBmpScreen[0], flush_rect))
+			return;
+		g_ags_native_texture_dirty = false;
+		g_ags_native_dirty_rect = {};
 	}
 	g_ags_force_present = false;
 	g_ags_last_fade_level = fade_level;
@@ -7415,6 +7530,15 @@ alicehub_patch_replace(patched_ags_cpp
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_RenderCopy(g_renderer, sdlTexture, &src, &dest);]=]
   [=[	SDL_Texture *display = sdl_upscaler_texture(&upscaler, g_renderer, sdlTexture, hBmpScreen[0], &src);
+	if (display == sdlTexture && g_ags_native_texture_dirty) {
+		SDL_Rect flush_rect = SDL_RectEmpty(&g_ags_native_dirty_rect)
+			? SDL_Rect{0, 0, screen_width, screen_height}
+			: g_ags_native_dirty_rect;
+		if (upload_native_rect(sdlTexture, hBmpScreen[0], flush_rect)) {
+			g_ags_native_texture_dirty = false;
+			g_ags_native_dirty_rect = {};
+		}
+	}
 	SDL_RenderCopy(g_renderer, display, &src, &dest);]=]
   "AGS::update_screen upscale the scrolled game image before fades, scanlines and controls")
 alicehub_patch_replace(patched_ags_cpp
@@ -7503,6 +7627,7 @@ void ags_mark_textures_lost();
 void system3_set_audio_paused(bool paused);
 void system3_handle_audio_device_removed(uint32_t dev);
 void system3_retry_audio_device();
+extern "C" void alicehub_sys3_on_background(bool bg);
 
 struct ActiveTouchFinger {
 	SDL_TouchID touch_id;
@@ -7607,6 +7732,11 @@ bool system3_last_key_from_pointer()
 	return last_key_from_pointer;
 }
 
+bool system3_has_active_touch()
+{
+	return !active_touch_fingers.empty() || pending_touch_tap != TOUCH_NONE;
+}
+
 void system3_reset_input_state()
 {
 	mousex = 0;
@@ -7632,6 +7762,7 @@ extern "C" void alicehub_system3_on_background(bool paused)
 	clear_touch_tracking();
 	ags_set_backgrounded(paused);
 	system3_set_audio_paused(paused);
+	alicehub_sys3_on_background(paused);
 	if (paused) {
 		if (g_renderer)
 			SDL_RenderFlush(g_renderer);
@@ -7658,6 +7789,9 @@ alicehub_patch_replace(patched_nact_input
 		clear_touch_tracking();
 		ags_set_backgrounded(true);
 		system3_set_audio_paused(true);
+		if (e.type == SDL_APP_DIDENTERBACKGROUND) {
+			alicehub_sys3_on_background(true);
+		}
 		if (e.type == SDL_APP_WILLENTERBACKGROUND && g_renderer) {
 			SDL_RenderFlush(g_renderer);
 		}
@@ -7666,6 +7800,9 @@ alicehub_patch_replace(patched_nact_input
 		clear_touch_tracking();
 		ags_set_backgrounded(false);
 		system3_set_audio_paused(false);
+		if (e.type == SDL_APP_WILLENTERFOREGROUND) {
+			alicehub_sys3_on_background(false);
+		}
 		system3_retry_audio_device();
 		ags_request_present();
 	} else if (e.type == SDL_AUDIODEVICEREMOVED) {
@@ -8416,6 +8553,13 @@ target_include_directories(system3 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${src}
   "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(system3 PRIVATE cxx_std_17)
 target_link_libraries(system3 PRIVATE SDL2::SDL2 Freetype::Freetype)
+if(ANDROID)
+  find_library(system3_ndk_zlib z)
+  target_link_libraries(system3 PRIVATE ${system3_ndk_zlib})
+else()
+  find_package(ZLIB REQUIRED)
+  target_link_libraries(system3 PRIVATE ZLIB::ZLIB)
+endif()
 set_target_properties(system3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
   C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)

@@ -91,7 +91,7 @@ public class Rance5dCatalogTest {
         assertEquals(OnlineInstaller.RANCE5D_CDN_URL, descriptor.getOnlineBaseCdnUrl());
         assertEquals(AppSettings.DEFAULT_RANCE5D_BYTES, AppSettings.defaultBaseGameSizeForUrl(OnlineInstaller.RANCE5D_CDN_URL));
         assertFalse(descriptor.getSupportsOnlineMod());
-        assertFalse(descriptor.getSupportsLocalMod());
+        assertTrue(descriptor.getSupportsLocalMod());
         List<String> order = GameCatalog.builtInSelectOrder();
         assertEquals(order.indexOf(GameCatalog.ID_RANCE42) + 1, order.indexOf(GameCatalog.ID_RANCE5D));
         assertEquals(order.indexOf(GameCatalog.ID_RANCE5D) + 1, order.indexOf(GameCatalog.ID_RANCE06));

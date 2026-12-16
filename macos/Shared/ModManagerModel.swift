@@ -76,6 +76,7 @@ enum ModManagerPolicy {
     @Published var notice: String?
     private var userPickedGroup = false
     private var restoring = false
+    private var restoreProbeGeneration = 0
     private var subscriptions = Set<AnyCancellable>()
 
     deinit {
@@ -140,7 +141,7 @@ enum ModManagerPolicy {
         let baseLabel = language.text(!hasMod ? "安装最新" : (switchingGroup ? "切换安装" : "立即更新"))
         return baseLabel + (size.isEmpty ? "" : " · " + size)
     }
-    var updateDisabled: Bool { busy || switchBlockedByNoBackup || (visibleReleases.isEmpty ? !loadFailed : plan == nil) }
+    var updateDisabled: Bool { !descriptor.supportsOnlineMod || busy || switchBlockedByNoBackup || (visibleReleases.isEmpty ? !loadFailed : plan == nil) }
 
     func selectGroup(_ group: String) {
         selectedGroup = group
@@ -166,10 +167,48 @@ enum ModManagerPolicy {
         }
     }
 
+    private static func fastCanRestoreVanilla(_ directory: URL) -> Bool? {
+        if ModFiles.isFile(directory.appendingPathComponent(ModOverlay.nonVanillaBaselineName)) { return false }
+        if ModFiles.isFile(directory.appendingPathComponent(ModOverlay.journalName)) { return true }
+        var hasSubdirectory = false
+        for child in ModFiles.children(directory) {
+            if ModFiles.isFile(child) {
+                let name = child.lastPathComponent
+                if name.hasSuffix(".vanilla.bak") {
+                    let stem = String(name.dropLast(".vanilla.bak".count))
+                    if !stem.isEmpty && stem != "." && stem != ".." {
+                        return true
+                    }
+                }
+            } else if ModFiles.isDirectory(child) {
+                hasSubdirectory = true
+            }
+        }
+        return hasSubdirectory ? nil : false
+    }
+
     func refreshInstalled() {
-        installed = InstalledModInfo.readOrInfer(directory)
-        hasMod = ModOverlay.detectInstalledMod(directory)
-        canRestore = ModOverlay.canRestoreVanilla(directory)
+        restoreProbeGeneration += 1
+        let generation = restoreProbeGeneration
+        let targetDirectory = directory
+        installed = InstalledModInfo.readOrInfer(targetDirectory)
+        hasMod = ModOverlay.detectInstalledMod(targetDirectory)
+        if let fastRestore = Self.fastCanRestoreVanilla(targetDirectory) {
+            canRestore = fastRestore
+            return
+        }
+        canRestore = false
+        Task.detached(priority: .utility) { [weak self] in
+            let restorable = ModOverlay.canRestoreVanilla(targetDirectory)
+            await MainActor.run {
+                guard let self,
+                      self.restoreProbeGeneration == generation,
+                      self.directory == targetDirectory else { return }
+                if self.canRestore != restorable {
+                    self.canRestore = restorable
+                }
+            }
+        }
     }
     func select(_ directory: URL) {
         guard !busy && !installer.isRunning else { return }
@@ -184,6 +223,7 @@ enum ModManagerPolicy {
         refreshInstalled()
     }
     @MainActor func loadCatalog() async {
+        guard descriptor.supportsOnlineMod else { releases = []; loadFailed = false; loading = false; return }
         guard !loading else { return }
         loading = true; loadFailed = false
         do {
@@ -194,6 +234,7 @@ enum ModManagerPolicy {
         loading = false
     }
     func install(_ steps: [ModReleaseEntry]) {
+        guard descriptor.supportsOnlineMod else { return }
         restoring = false; notice = nil
         DownloadQueue.shared.addMod(steps, to: directory, descriptor: descriptor)
     }

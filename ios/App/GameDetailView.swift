@@ -90,7 +90,7 @@ private enum GameDetailLoader {
         let bootEntries = target.engine == .system4 ? GameLibrary.system4BootEntries(target.url) : []
         let manual = HubToolFiles.manual(in: target.url)
         let rootDescriptor = ModGameDescriptor.classifyGameRootDir(target.url)
-        let modDescriptor = rootDescriptor ?? ModGameDescriptor.classifyDirectory(target.url)
+        let modDescriptor = rootDescriptor ?? ModGameDescriptor.resolve(for: target)
         let uncensoredDescriptor = UncensoredGameDescriptor.classifyDirectory(target.url)
         let uncensoredInstalled = uncensoredDescriptor != nil ? UncensoredPatchStore.isInstalled(target.url) : false
         let supportsSaveEditor = SaveEditorView.supports(target.url)

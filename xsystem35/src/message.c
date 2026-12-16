@@ -42,6 +42,7 @@
 #ifdef __ANDROID__
 #include "event.h"
 #include "gfx.h"
+#include "gfx_video.h"
 #include "scenario.h"
 #include "hankaku.h"
 #endif
@@ -936,7 +937,7 @@ void msg_flushInjectParagraph(bool next_is_a) {
 					SDL_PumpEvents();
 					if (nact && nact->callback)
 						nact->callback();
-					SDL_Delay(6);
+					gfx_android_wait_translating(16);
 					tr_utf = texthook_android_poll_inject(merged_utf, &still_running);
 					if (tr_utf || !still_running)
 						break;
@@ -992,7 +993,7 @@ void msg_flushInjectParagraph(bool next_is_a) {
 						SDL_PumpEvents();
 						if (nact && nact->callback)
 							nact->callback();
-						SDL_Delay(6);
+						gfx_android_wait_translating(16);
 						tr_utf = texthook_android_poll_inject(merged_utf, &still_running);
 						if (tr_utf || !still_running)
 							break;

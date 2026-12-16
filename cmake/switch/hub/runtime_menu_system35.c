@@ -430,6 +430,17 @@ static void activate(void *context, int action, int direction, char *status)
         }
         volume_set_user_overrides(st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
         volume_apply_user_overrides();
+        const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+        if (game_dir && *game_dir) {
+            HubAudioMixerConfig mix_cfg = {
+                .master_pct = st.master_pct,
+                .bgm_pct = st.bgm_pct,
+                .se_pct = st.se_pct,
+                .voice_pct = st.voice_pct,
+                .mute_mask = st.mute_mask,
+            };
+            hub_game_audio_mixer_set(game_dir, &mix_cfg);
+        }
         return;
     }
     const Sys35GameSpec *spec = current_spec();
@@ -453,7 +464,7 @@ static const SwitchMenu menu = {
 #else
     "romfs:/fonts/MTLc3m.ttf",
 #endif
-    "bmp", present, capture, options, activate, page_options
+    "png", present, capture, options, activate, page_options
 };
 
 bool switch_menu35_poll(SDL_Renderer *renderer)

@@ -866,6 +866,9 @@ void gfx_font_init(void) {}
 int gfx_render_text(Texture *dst, float x, int y, char *msg, struct text_style *ts, bool blend) {
     (void)dst; (void)x; (void)y; (void)msg; (void)ts; (void)blend; return 0;
 }
+float gfx_size_char(struct text_style *ts, const char *ch) { (void)ts; (void)ch; return 0.f; }
+float gfx_size_text(struct text_style *ts, const char *text) { (void)ts; (void)text; return 0.f; }
+int gfx_get_modifier_font_scale(void) { return 100; }
 void gfx_draw_text_to_pm(Texture *dst, int x, int y, char *text) { (void)dst; (void)x; (void)y; (void)text; }
 void gfx_draw_text_to_am(Texture *dst, int x, int y, char *text) { (void)dst; (void)x; (void)y; (void)text; }
 void gfx_copy(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h) {
@@ -894,6 +897,7 @@ void gfx_blend_amap(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, 
 }
 struct cg *asset_cg_load(int no) { (void)no; return NULL; }
 struct cg *asset_cg_load_by_name(const char *name, int *cg_no) { (void)name; (void)cg_no; return NULL; }
+uint64_t asset_cg_archive_gen(void) { return 1; }
 void cg_free(struct cg *cg) { (void)cg; }
 void audio_update(void) {}
 void handle_events(void) {}

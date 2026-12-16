@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
@@ -176,6 +177,7 @@ static void sprite_on_gl_reset(possibly_unused void *user)
 #ifdef ALICEHUB_IOS
 void sprite_end_session(void)
 {
+	sprite_cg_cache_reset();
 	sprite_shader = (struct sprite_shader){0};
 	sprite_shader_mode = SPRITE_SHADER_NONE;
 	sact_dirty = true;
@@ -345,35 +347,532 @@ void sprite_set_cg_2x(struct sact_sprite *sp, struct cg *cg)
 	gfx_delete_texture(&tmp);
 }
 
-int sprite_set_cg_from_asset(struct sact_sprite *sp, int cg_no)
+#define SPRITE_CG_CACHE_BUCKETS 256
+#define SPRITE_CG_CACHE_SAVE_ID_TAG 0x7f000000u
+#define SPRITE_CG_CACHE_MIB ((size_t)1024u * 1024u)
+
+struct sprite_cg_cache_entry {
+	struct cg *cg;
+	size_t bytes;
+	int cg_no;
+	bool indexed_by_id;
+	char *name;
+	uint32_t name_hash;
+	struct sprite_cg_cache_entry *lru_prev;
+	struct sprite_cg_cache_entry *lru_next;
+	struct sprite_cg_cache_entry *id_next;
+	struct sprite_cg_cache_entry *name_next;
+};
+
+static struct {
+	struct sprite_cg_cache_entry *by_id[SPRITE_CG_CACHE_BUCKETS];
+	struct sprite_cg_cache_entry *by_name[SPRITE_CG_CACHE_BUCKETS];
+	struct sprite_cg_cache_entry *lru_head;
+	struct sprite_cg_cache_entry *lru_tail;
+	size_t bytes_used;
+	int count;
+	size_t hard_max_bytes;
+	int hard_max_count;
+	size_t max_bytes;
+	int max_count;
+	uint64_t archive_gen;
+	bool initialized;
+} sprite_cg_cache = {0};
+
+static void sprite_cg_cache_platform_defaults(size_t *hard_bytes, int *hard_count, size_t *default_bytes)
 {
+#if defined(__SWITCH__)
+	*hard_bytes = 16u * SPRITE_CG_CACHE_MIB;
+	*hard_count = 64;
+	*default_bytes = 16u * SPRITE_CG_CACHE_MIB;
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+	*hard_bytes = 24u * SPRITE_CG_CACHE_MIB;
+	*hard_count = 96;
+	*default_bytes = 24u * SPRITE_CG_CACHE_MIB;
+#else
+	*hard_bytes = 64u * SPRITE_CG_CACHE_MIB;
+	*hard_count = 256;
+	*default_bytes = 48u * SPRITE_CG_CACHE_MIB;
+#endif
+}
+
+static void sprite_cg_cache_ensure_init(void)
+{
+	if (sprite_cg_cache.initialized)
+		return;
+	size_t hard_bytes = 0, default_bytes = 0;
+	int hard_count = 0;
+	sprite_cg_cache_platform_defaults(&hard_bytes, &hard_count, &default_bytes);
+	sprite_cg_cache.hard_max_bytes = hard_bytes;
+	sprite_cg_cache.hard_max_count = hard_count;
+	sprite_cg_cache.max_bytes = default_bytes <= hard_bytes ? default_bytes : hard_bytes;
+	sprite_cg_cache.max_count = hard_count;
+	sprite_cg_cache.archive_gen = asset_cg_archive_gen();
+	sprite_cg_cache.initialized = true;
+}
+
+static inline unsigned sprite_cg_cache_id_bucket(int cg_no)
+{
+	uint32_t x = (uint32_t)cg_no;
+	x ^= x >> 16;
+	x *= 0x45d9f3bu;
+	x ^= x >> 16;
+	return x & (SPRITE_CG_CACHE_BUCKETS - 1);
+}
+
+static uint32_t sprite_cg_cache_hash_name(const char *name)
+{
+	uint32_t h = 2166136261u;
+	for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+		h ^= *p;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static inline bool sprite_cg_cache_id_cacheable(int cg_no)
+{
+	if (cg_no <= 0)
+		return false;
+	if (((uint32_t)cg_no & SPRITE_CG_CACHE_SAVE_ID_TAG) == SPRITE_CG_CACHE_SAVE_ID_TAG)
+		return false;
+	return true;
+}
+
+static inline bool sprite_cg_cache_name_cacheable(const char *name)
+{
+	if (!name || !name[0])
+		return false;
+	if (strncmp(name, "<save>", 6) == 0)
+		return false;
+	return true;
+}
+
+static bool sprite_cg_cache_compute_bytes(const struct cg *cg, size_t *bytes_out)
+{
+	if (!cg || !cg->pixels || cg->metrics.w <= 0 || cg->metrics.h <= 0)
+		return false;
+	size_t w = (size_t)cg->metrics.w;
+	size_t h = (size_t)cg->metrics.h;
+	if (w > SIZE_MAX / 4u / h)
+		return false;
+	*bytes_out = w * h * 4u;
+	return true;
+}
+
+static struct sprite_cg_cache_entry *sprite_cg_cache_find_by_id(int cg_no)
+{
+	unsigned b = sprite_cg_cache_id_bucket(cg_no);
+	for (struct sprite_cg_cache_entry *e = sprite_cg_cache.by_id[b]; e; e = e->id_next) {
+		if (e->cg_no == cg_no)
+			return e;
+	}
+	return NULL;
+}
+
+static struct sprite_cg_cache_entry *sprite_cg_cache_find_by_name(const char *name, uint32_t hash)
+{
+	unsigned b = hash & (SPRITE_CG_CACHE_BUCKETS - 1);
+	for (struct sprite_cg_cache_entry *e = sprite_cg_cache.by_name[b]; e; e = e->name_next) {
+		if (e->name_hash == hash && e->name && strcmp(e->name, name) == 0)
+			return e;
+	}
+	return NULL;
+}
+
+static void sprite_cg_cache_promote(struct sprite_cg_cache_entry *e)
+{
+	if (sprite_cg_cache.lru_head == e)
+		return;
+	if (e->lru_prev)
+		e->lru_prev->lru_next = e->lru_next;
+	if (e->lru_next)
+		e->lru_next->lru_prev = e->lru_prev;
+	else
+		sprite_cg_cache.lru_tail = e->lru_prev;
+	e->lru_prev = NULL;
+	e->lru_next = sprite_cg_cache.lru_head;
+	if (sprite_cg_cache.lru_head)
+		sprite_cg_cache.lru_head->lru_prev = e;
+	else
+		sprite_cg_cache.lru_tail = e;
+	sprite_cg_cache.lru_head = e;
+}
+
+static void sprite_cg_cache_evict_entry(struct sprite_cg_cache_entry *e)
+{
+	if (e->lru_prev)
+		e->lru_prev->lru_next = e->lru_next;
+	else
+		sprite_cg_cache.lru_head = e->lru_next;
+	if (e->lru_next)
+		e->lru_next->lru_prev = e->lru_prev;
+	else
+		sprite_cg_cache.lru_tail = e->lru_prev;
+
+	if (e->indexed_by_id) {
+		unsigned b = sprite_cg_cache_id_bucket(e->cg_no);
+		struct sprite_cg_cache_entry **pp = &sprite_cg_cache.by_id[b];
+		while (*pp) {
+			if (*pp == e) {
+				*pp = e->id_next;
+				break;
+			}
+			pp = &(*pp)->id_next;
+		}
+	}
+
+	if (e->name) {
+		unsigned b = e->name_hash & (SPRITE_CG_CACHE_BUCKETS - 1);
+		struct sprite_cg_cache_entry **pp = &sprite_cg_cache.by_name[b];
+		while (*pp) {
+			if (*pp == e) {
+				*pp = e->name_next;
+				break;
+			}
+			pp = &(*pp)->name_next;
+		}
+	}
+
+	assert(sprite_cg_cache.bytes_used >= e->bytes);
+	assert(sprite_cg_cache.count > 0);
+	sprite_cg_cache.bytes_used -= e->bytes;
+	sprite_cg_cache.count--;
+	cg_free(e->cg);
+	free(e->name);
+	free(e);
+}
+
+static void sprite_cg_cache_evict_to_budget(void)
+{
+	while (sprite_cg_cache.lru_tail &&
+	       (sprite_cg_cache.bytes_used > sprite_cg_cache.max_bytes ||
+	        sprite_cg_cache.count > sprite_cg_cache.max_count)) {
+		sprite_cg_cache_evict_entry(sprite_cg_cache.lru_tail);
+	}
+}
+
+void sprite_cg_cache_clear(void)
+{
+	struct sprite_cg_cache_entry *e = sprite_cg_cache.lru_head;
+	while (e) {
+		struct sprite_cg_cache_entry *next = e->lru_next;
+		cg_free(e->cg);
+		free(e->name);
+		free(e);
+		e = next;
+	}
+	memset(sprite_cg_cache.by_id, 0, sizeof(sprite_cg_cache.by_id));
+	memset(sprite_cg_cache.by_name, 0, sizeof(sprite_cg_cache.by_name));
+	sprite_cg_cache.lru_head = NULL;
+	sprite_cg_cache.lru_tail = NULL;
+	sprite_cg_cache.bytes_used = 0;
+	sprite_cg_cache.count = 0;
+	if (sprite_cg_cache.initialized)
+		sprite_cg_cache.archive_gen = asset_cg_archive_gen();
+}
+
+void sprite_cg_cache_reset(void)
+{
+	sprite_cg_cache_clear();
+	sprite_cg_cache.hard_max_bytes = 0;
+	sprite_cg_cache.hard_max_count = 0;
+	sprite_cg_cache.max_bytes = 0;
+	sprite_cg_cache.max_count = 0;
+	sprite_cg_cache.archive_gen = 0;
+	sprite_cg_cache.initialized = false;
+}
+
+static void sprite_cg_cache_sync_gen(void)
+{
+	sprite_cg_cache_ensure_init();
+	uint64_t gen = asset_cg_archive_gen();
+	if (sprite_cg_cache.archive_gen != gen) {
+		sprite_cg_cache_clear();
+		sprite_cg_cache.archive_gen = gen;
+	}
+}
+
+void sprite_cg_cache_configure_switch_budget(bool applet_mode)
+{
+	sprite_cg_cache_ensure_init();
+	sprite_cg_cache.hard_max_bytes = (applet_mode ? 8u : 16u) * SPRITE_CG_CACHE_MIB;
+	sprite_cg_cache.hard_max_count = applet_mode ? 32 : 64;
+	if (sprite_cg_cache.max_bytes > sprite_cg_cache.hard_max_bytes)
+		sprite_cg_cache.max_bytes = sprite_cg_cache.hard_max_bytes;
+	if (sprite_cg_cache.max_count > sprite_cg_cache.hard_max_count)
+		sprite_cg_cache.max_count = sprite_cg_cache.hard_max_count;
+	sprite_cg_cache_evict_to_budget();
+}
+
+void sprite_cg_cache_configure(int cg_cache_size)
+{
+	sprite_cg_cache_ensure_init();
+	size_t hard_max = sprite_cg_cache.hard_max_bytes;
+	size_t min_bytes = 4u * SPRITE_CG_CACHE_MIB;
+	if (min_bytes > hard_max)
+		min_bytes = hard_max;
+
+	size_t target;
+	if (cg_cache_size <= 0) {
+		size_t unused_hb = 0, def_bytes = 0;
+		int unused_hc = 0;
+		sprite_cg_cache_platform_defaults(&unused_hb, &unused_hc, &def_bytes);
+		target = def_bytes;
+		if (target > hard_max)
+			target = hard_max;
+	} else if (cg_cache_size <= 512) {
+		target = (size_t)cg_cache_size * SPRITE_CG_CACHE_MIB;
+		if (target < min_bytes)
+			target = min_bytes;
+		if (target > hard_max)
+			target = hard_max;
+	} else {
+		if ((size_t)cg_cache_size >= SPRITE_CG_CACHE_MIB) {
+			target = (size_t)cg_cache_size;
+			if (target < min_bytes)
+				target = min_bytes;
+			if (target > hard_max)
+				target = hard_max;
+		} else {
+			target = hard_max;
+		}
+	}
+	sprite_cg_cache.max_bytes = target;
+	sprite_cg_cache.max_count = sprite_cg_cache.hard_max_count;
+	sprite_cg_cache_evict_to_budget();
+}
+
+void sprite_cg_cache_set_budget(size_t max_bytes, int max_count)
+{
+	sprite_cg_cache_ensure_init();
+	if (max_count < 0)
+		max_count = 0;
+	if (max_bytes > sprite_cg_cache.hard_max_bytes)
+		max_bytes = sprite_cg_cache.hard_max_bytes;
+	if (max_count > sprite_cg_cache.hard_max_count)
+		max_count = sprite_cg_cache.hard_max_count;
+	sprite_cg_cache.max_bytes = max_bytes;
+	sprite_cg_cache.max_count = max_count;
+	sprite_cg_cache_evict_to_budget();
+}
+
+static struct sprite_cg_cache_entry *sprite_cg_cache_insert(struct cg *cg, size_t bytes,
+		int cg_no, bool index_by_id, const char *name, uint32_t name_hash)
+{
+	while (sprite_cg_cache.lru_tail &&
+	       (sprite_cg_cache.bytes_used > sprite_cg_cache.max_bytes - bytes ||
+	        sprite_cg_cache.count >= sprite_cg_cache.max_count)) {
+		sprite_cg_cache_evict_entry(sprite_cg_cache.lru_tail);
+	}
+
+	struct sprite_cg_cache_entry *e = xcalloc(1, sizeof(*e));
+	e->cg = cg;
+	e->bytes = bytes;
+	e->cg_no = cg_no;
+
+	if (name) {
+		e->name = xstrdup(name);
+		e->name_hash = name_hash;
+		unsigned nb = name_hash & (SPRITE_CG_CACHE_BUCKETS - 1);
+		e->name_next = sprite_cg_cache.by_name[nb];
+		sprite_cg_cache.by_name[nb] = e;
+	}
+
+	if (index_by_id && sprite_cg_cache_id_cacheable(cg_no) && !sprite_cg_cache_find_by_id(cg_no)) {
+		unsigned ib = sprite_cg_cache_id_bucket(cg_no);
+		e->id_next = sprite_cg_cache.by_id[ib];
+		sprite_cg_cache.by_id[ib] = e;
+		e->indexed_by_id = true;
+	}
+
+	e->lru_prev = NULL;
+	e->lru_next = sprite_cg_cache.lru_head;
+	if (sprite_cg_cache.lru_head)
+		sprite_cg_cache.lru_head->lru_prev = e;
+	else
+		sprite_cg_cache.lru_tail = e;
+	sprite_cg_cache.lru_head = e;
+	sprite_cg_cache.bytes_used += bytes;
+	sprite_cg_cache.count++;
+	return e;
+}
+
+const struct cg *sprite_cg_cache_load_by_id(int cg_no, bool *owned_out)
+{
+	if (owned_out)
+		*owned_out = false;
+	sprite_cg_cache_sync_gen();
+
+	if (!sprite_cg_cache_id_cacheable(cg_no)) {
+		struct cg *cg = asset_cg_load(cg_no);
+		if (cg && owned_out)
+			*owned_out = true;
+		return cg;
+	}
+
+	struct sprite_cg_cache_entry *hit = sprite_cg_cache_find_by_id(cg_no);
+	if (hit) {
+		sprite_cg_cache_promote(hit);
+		return hit->cg;
+	}
+
+	uint64_t gen_before = sprite_cg_cache.archive_gen;
 	struct cg *cg = asset_cg_load(cg_no);
 	if (!cg)
+		return NULL;
+
+	if (asset_cg_archive_gen() != gen_before) {
+		sprite_cg_cache_sync_gen();
+		if (owned_out)
+			*owned_out = true;
+		return cg;
+	}
+
+	size_t bytes = 0;
+	if (sprite_cg_cache.max_bytes == 0 || sprite_cg_cache.max_count <= 0
+			|| !sprite_cg_cache_compute_bytes(cg, &bytes)
+			|| bytes > sprite_cg_cache.max_bytes
+			|| sprite_cg_cache_find_by_id(cg_no)) {
+		if (owned_out)
+			*owned_out = true;
+		return cg;
+	}
+
+	struct sprite_cg_cache_entry *e = sprite_cg_cache_insert(cg, bytes, cg_no, true, NULL, 0);
+	return e->cg;
+}
+
+const struct cg *sprite_cg_cache_load_by_name(const char *name, int *id_out, bool *owned_out)
+{
+	if (owned_out)
+		*owned_out = false;
+	sprite_cg_cache_sync_gen();
+
+	if (!name)
+		return NULL;
+
+	if (!sprite_cg_cache_name_cacheable(name)) {
+		int resolved_id = 0;
+		struct cg *cg = asset_cg_load_by_name(name, &resolved_id);
+		if (!cg)
+			return NULL;
+		if (id_out)
+			*id_out = resolved_id;
+		if (owned_out)
+			*owned_out = true;
+		return cg;
+	}
+
+	uint32_t hash = sprite_cg_cache_hash_name(name);
+	struct sprite_cg_cache_entry *hit = sprite_cg_cache_find_by_name(name, hash);
+	if (hit) {
+		sprite_cg_cache_promote(hit);
+		if (id_out)
+			*id_out = hit->cg_no;
+		return hit->cg;
+	}
+
+	uint64_t gen_before = sprite_cg_cache.archive_gen;
+	int resolved_id = 0;
+	struct cg *cg = asset_cg_load_by_name(name, &resolved_id);
+	if (!cg)
+		return NULL;
+	if (id_out)
+		*id_out = resolved_id;
+
+	if (resolved_id > 0 && !sprite_cg_cache_id_cacheable(resolved_id)) {
+		if (owned_out)
+			*owned_out = true;
+		return cg;
+	}
+
+	if (asset_cg_archive_gen() != gen_before) {
+		sprite_cg_cache_sync_gen();
+		if (owned_out)
+			*owned_out = true;
+		return cg;
+	}
+
+	size_t bytes = 0;
+	if (sprite_cg_cache.max_bytes == 0 || sprite_cg_cache.max_count <= 0
+			|| !sprite_cg_cache_compute_bytes(cg, &bytes)
+			|| bytes > sprite_cg_cache.max_bytes
+			|| sprite_cg_cache_find_by_name(name, hash)) {
+		if (owned_out)
+			*owned_out = true;
+		return cg;
+	}
+
+	struct sprite_cg_cache_entry *e = sprite_cg_cache_insert(
+			cg, bytes, resolved_id, sprite_cg_cache_id_cacheable(resolved_id), name, hash);
+	return e->cg;
+}
+
+bool sprite_cg_cache_get_metrics_by_id(int cg_no, struct cg_metrics *metrics_out)
+{
+	if (!metrics_out || !sprite_cg_cache_id_cacheable(cg_no))
+		return false;
+	sprite_cg_cache_sync_gen();
+	struct sprite_cg_cache_entry *hit = sprite_cg_cache_find_by_id(cg_no);
+	if (!hit)
+		return false;
+	sprite_cg_cache_promote(hit);
+	*metrics_out = hit->cg->metrics;
+	return true;
+}
+
+bool sprite_cg_cache_get_metrics_by_name(const char *name, struct cg_metrics *metrics_out)
+{
+	if (!metrics_out || !sprite_cg_cache_name_cacheable(name))
+		return false;
+	sprite_cg_cache_sync_gen();
+	uint32_t hash = sprite_cg_cache_hash_name(name);
+	struct sprite_cg_cache_entry *hit = sprite_cg_cache_find_by_name(name, hash);
+	if (!hit)
+		return false;
+	sprite_cg_cache_promote(hit);
+	*metrics_out = hit->cg->metrics;
+	return true;
+}
+
+int sprite_set_cg_from_asset(struct sact_sprite *sp, int cg_no)
+{
+	bool owned = false;
+	const struct cg *cg = sprite_cg_cache_load_by_id(cg_no, &owned);
+	if (!cg)
 		return 0;
-	sprite_set_cg(sp, cg);
+	sprite_set_cg(sp, (struct cg *)cg);
 	sp->cg_no = cg_no;
-	cg_free(cg);
+	if (owned)
+		cg_free((struct cg *)cg);
 	return 1;
 }
 
 int sprite_set_cg_2x_from_asset(struct sact_sprite *sp, int cg_no)
 {
-	struct cg *cg = asset_cg_load(cg_no);
+	bool owned = false;
+	const struct cg *cg = sprite_cg_cache_load_by_id(cg_no, &owned);
 	if (!cg)
 		return 0;
-	sprite_set_cg_2x(sp, cg);
+	sprite_set_cg_2x(sp, (struct cg *)cg);
 	sp->cg_no = cg_no;
-	cg_free(cg);
+	if (owned)
+		cg_free((struct cg *)cg);
 	return 1;
 }
 
 int sprite_set_cg_by_name(struct sact_sprite *sp, const char *name)
 {
-	struct cg *cg = asset_cg_load_by_name(name, &sp->cg_no);
+	bool owned = false;
+	int cg_no = 0;
+	const struct cg *cg = sprite_cg_cache_load_by_name(name, &cg_no, &owned);
 	if (!cg)
 		return 0;
-	sprite_set_cg(sp, cg);
-	cg_free(cg);
+	sp->cg_no = cg_no;
+	sprite_set_cg(sp, (struct cg *)cg);
+	if (owned)
+		cg_free((struct cg *)cg);
 	return 1;
 }
 

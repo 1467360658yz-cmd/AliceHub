@@ -125,7 +125,7 @@ static void report(void *arg, uint64_t present, uint64_t received)
 static void *work(void *unused)
 {
     (void)unused;
-    InstallRun run = {.transfer = {.stopping = stopping, .report = report}};
+    InstallRun run = {.transfer = {.stopping = stopping, .report = report, .reuse_connection = true}};
     run.transfer.context = &run;
     if (job.kind != INSPECT)
         publish(job.kind == CLEAR
@@ -145,6 +145,7 @@ static void *work(void *unused)
             job.okay = online_inspect(job.game->id, &job.plan, &run.transfer);
         else
             job.okay = online_install(job.game->id, &job.plan, &run.transfer, stage);
+        online_transfer_cleanup(&run.transfer);
         hub_socket_release();
     }
     if (!job.okay && job.kind == INSTALL && !run.transfer.rollback_failed &&

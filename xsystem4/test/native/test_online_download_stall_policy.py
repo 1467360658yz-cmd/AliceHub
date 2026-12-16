@@ -394,6 +394,330 @@ int main(void)
         self.assertIn("source.resume()", timer_cls)
         self.assertNotIn(".suspend(", timer_cls)
 
+    def test_streaming_sha256_and_persistent_curl_reuse(self):
+        import hashlib
+        import http.server
+        import ssl
+        import threading
+
+        pkg = subprocess.run(
+            ["pkg-config", "--cflags", "--libs", "libcurl"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        c_flags = shlex.split(pkg.stdout)
+
+        plat_src = (HUB / "platform_linux.c").read_text(encoding="utf-8")
+        sha_impl = plat_src.split("/* --- Self-contained FIPS 180-4 SHA-256 --- */", 1)[1].split(
+            "\nbool hub_open_url(", 1
+        )[0]
+
+        file1_data = bytes((i * 73 + 19) & 0xFF for i in range(300 * 1024))
+        empty_data = b""
+        resume_data = bytes((i * 41 + 7) & 0xFF for i in range(300 * 1024))
+        drop_data = bytes((i * 29 + 53) & 0xFF for i in range(300 * 1024))
+        corrupt_real = b"expected-payload-bytes-0123456789"
+        corrupt_wire = b"TAMPERED-payload-bytes-0123456789"
+        verified_to_data = bytes((i * 17 + 3) & 0xFF for i in range(120 * 1024))
+
+        payloads = {
+            "/testgame/files/file1.bin": (file1_data, '"etag-file1"'),
+            "/testgame/files/empty.bin": (empty_data, '"etag-empty"'),
+            "/testgame/files/resume.bin": (resume_data, '"etag-resume"'),
+            "/testgame/files/drop.bin": (drop_data, '"etag-drop"'),
+            "/testgame/files/corrupt.bin": (corrupt_wire, '"etag-corrupt"'),
+            "/testgame/files/mod.zip": (verified_to_data, '"etag-mod"'),
+        }
+
+        stats = {"connections": 0, "requests": 0, "drop_attempts": 0}
+        stats_lock = threading.Lock()
+
+        class KeepAliveHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                with stats_lock:
+                    stats["requests"] += 1
+                if self.path not in payloads:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                data, etag = payloads[self.path]
+                rng = self.headers.get("Range")
+                if_range = self.headers.get("If-Range")
+                if self.path == "/testgame/files/drop.bin":
+                    with stats_lock:
+                        stats["drop_attempts"] += 1
+                        attempt = stats["drop_attempts"]
+                    if attempt == 1:
+                        # Send first 100 KiB claiming full length, then abruptly drop socket
+                        self.send_response(200)
+                        self.send_header("ETag", etag)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data[: 100 * 1024])
+                        self.wfile.flush()
+                        self.close_connection = True
+                        return
+
+                if rng and rng.startswith("bytes=") and (not if_range or if_range == etag):
+                    start = int(rng.split("=", 1)[1].split("-", 1)[0])
+                    if 0 <= start < len(data):
+                        chunk = data[start:]
+                        self.send_response(206)
+                        self.send_header("ETag", etag)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.end_headers()
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                        return
+                self.send_response(200)
+                self.send_header("ETag", etag)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+                self.wfile.flush()
+
+        class CountingHTTPSServer(http.server.ThreadingHTTPServer):
+            def get_request(self):
+                conn, addr = super().get_request()
+                with stats_lock:
+                    stats["connections"] += 1
+                return conn, addr
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            cert_path = tmp / "cert.pem"
+            key_path = tmp / "key.pem"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "rsa:2048",
+                    "-keyout", str(key_path), "-out", str(cert_path),
+                    "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1",
+                    "-addext", "subjectAltName=IP:127.0.0.1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            server = CountingHTTPSServer(("127.0.0.1", 0), KeepAliveHandler)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            server.socket = ctx.wrap_socket(server.socket, server_side=True)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            try:
+                cache = tmp / "cache"
+                cache.mkdir()
+                # Pre-populate first 128 KiB of resume.bin + valid .resume metadata
+                resume_sha = hashlib.sha256(resume_data).hexdigest()
+                (cache / f"{resume_sha}.part").write_bytes(resume_data[: 128 * 1024])
+                resume_url = f"https://127.0.0.1:{port}/testgame/files/resume.bin"
+                (cache / f"{resume_sha}.resume").write_text(
+                    f'{resume_url}\n{len(resume_data)}\n"etag-resume"\n',
+                    encoding="utf-8",
+                )
+
+                harness = (
+                    r"""
+#include "online_download.h"
+#include "platform.h"
+#include <curl/curl.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char *g_ca_path;
+static int g_port;
+static int g_rb_opens;
+static const char *g_rb_watch;
+
+FILE *__real_fopen(const char *, const char *);
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+    if (g_rb_watch && path && mode && !strcmp(mode, "rb") && strstr(path, g_rb_watch))
+        ++g_rb_opens;
+    return __real_fopen(path, mode);
+}
+
+uint64_t hub_monotonic_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+void hub_curl_apply_ca(void *curl_handle)
+{
+    curl_easy_setopt((CURL *)curl_handle, CURLOPT_CAINFO, g_ca_path);
+}
+
+bool __wrap_online_payload_url(const char *id, const char *key, char out[ONLINE_URL_SIZE])
+{
+    int n = snprintf(out, ONLINE_URL_SIZE, "https://127.0.0.1:%d/%s/%s%s",
+                     g_port, id, key ? "files/" : "manifest.json", key ? key : "");
+    return n > 0 && (size_t)n < ONLINE_URL_SIZE;
+}
+"""
+                    + sha_impl
+                    + r"""
+static bool never_stop(void *ctx) { (void)ctx; return false; }
+static void noop_report(void *ctx, uint64_t a, uint64_t b) { (void)ctx; (void)a; (void)b; }
+
+int main(int argc, char **argv)
+{
+    assert(argc == 10);
+    g_port = atoi(argv[1]);
+    g_ca_path = argv[2];
+    const char *cache = argv[3];
+    const char *sha_file1 = argv[4];
+    const char *sha_empty = argv[5];
+    const char *sha_resume = argv[6];
+    const char *sha_drop = argv[7];
+    const char *sha_corrupt = argv[8];
+    const char *sha_mod = argv[9];
+
+    assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
+    OnlineTransfer tx = {.stopping = never_stop, .report = noop_report, .reuse_connection = true};
+    char out_path[HUB_PATH_SIZE];
+
+    /* 1. Fresh HTTP 200: inline SHA-256, zero "rb" re-reads */
+    char watch[128];
+    OnlineEntry e1 = {.path = "file1.bin", .key = "file1.bin", .size = 300 * 1024};
+    snprintf(e1.sha256, sizeof(e1.sha256), "%s", sha_file1);
+    snprintf(watch, sizeof(watch), "%s.part", sha_file1);
+    g_rb_opens = 0;
+    g_rb_watch = watch;
+    assert(online_fetch_file("testgame", &e1, cache, out_path, &tx));
+    assert(g_rb_opens == 0);
+    void *h1 = tx.curl_handle;
+    assert(h1 != NULL);
+
+    /* 2. 0-byte file: inline SHA-256, file exists and has size 0, reuses CURL* */
+    OnlineEntry e_empty = {.path = "empty.bin", .key = "empty.bin", .size = 0};
+    snprintf(e_empty.sha256, sizeof(e_empty.sha256), "%s", sha_empty);
+    snprintf(watch, sizeof(watch), "%s.part", sha_empty);
+    g_rb_opens = 0;
+    g_rb_watch = watch;
+    assert(online_fetch_file("testgame", &e_empty, cache, out_path, &tx));
+    assert(g_rb_opens == 0);
+    struct stat st;
+    assert(!stat(out_path, &st) && S_ISREG(st.st_mode) && st.st_size == 0);
+    assert(tx.curl_handle == h1);
+
+    /* 3. Range HTTP 206 resume: prefix hashed once (g_rb_opens == 1), tail streamed inline */
+    OnlineEntry e_res = {.path = "resume.bin", .key = "resume.bin", .size = 300 * 1024};
+    snprintf(e_res.sha256, sizeof(e_res.sha256), "%s", sha_resume);
+    snprintf(watch, sizeof(watch), "%s.part", sha_resume);
+    g_rb_opens = 0;
+    g_rb_watch = watch;
+    assert(online_fetch_file("testgame", &e_res, cache, out_path, &tx));
+    assert(g_rb_opens == 1);
+    assert(tx.curl_handle == h1);
+
+    /* 4. online_fetch_verified_to: fresh HTTP 200, inline SHA-256, zero "rb" re-reads, reuses CURL* */
+    OnlineEntry e_mod = {.path = "mod.zip", .key = "mod.zip", .size = 120 * 1024};
+    snprintf(e_mod.sha256, sizeof(e_mod.sha256), "%s", sha_mod);
+    char mod_dest[HUB_PATH_SIZE];
+    snprintf(mod_dest, sizeof(mod_dest), "%s/mod_dest.zip", cache);
+    g_rb_opens = 0;
+    g_rb_watch = "mod_dest.zip";
+    assert(online_fetch_verified_to("testgame", &e_mod, mod_dest, &tx));
+    assert(g_rb_opens == 0);
+    assert(tx.curl_handle == h1);
+
+    /* 5. Mid-transfer drop + automatic retry via 206: ZERO "rb" opens across retries */
+    OnlineEntry e_drop = {.path = "drop.bin", .key = "drop.bin", .size = 300 * 1024};
+    snprintf(e_drop.sha256, sizeof(e_drop.sha256), "%s", sha_drop);
+    snprintf(watch, sizeof(watch), "%s.part", sha_drop);
+    g_rb_opens = 0;
+    g_rb_watch = watch;
+    assert(online_fetch_file("testgame", &e_drop, cache, out_path, &tx));
+    assert(g_rb_opens == 0);
+    assert(tx.curl_handle != NULL);
+
+    /* 6. Bad hash rejection unlinks .part and .resume */
+    OnlineEntry e_bad = {.path = "corrupt.bin", .key = "corrupt.bin", .size = 33};
+    snprintf(e_bad.sha256, sizeof(e_bad.sha256), "%s", sha_corrupt);
+    snprintf(watch, sizeof(watch), "%s.part", sha_corrupt);
+    g_rb_opens = 0;
+    g_rb_watch = watch;
+    assert(!online_fetch_file("testgame", &e_bad, cache, out_path, &tx));
+    assert(g_rb_opens == 0);
+    assert(strstr(tx.error, "SHA-256 mismatch") != NULL);
+    assert(access(out_path, F_OK) != 0);
+
+    online_transfer_cleanup(&tx);
+    assert(tx.curl_handle == NULL);
+    curl_global_cleanup();
+    puts("STREAMING_SHA_AND_CURL_REUSE_OK");
+    return 0;
+}
+"""
+                )
+                exe = tmp / "test_streaming_sha"
+                subprocess.run(
+                    [
+                        "cc", "-std=gnu11", "-DALICEHUB_LINUX",
+                        "-Wall", "-Wextra", "-Werror",
+                        "-I", str(HUB), "-I", str(REPO / "xsystem4/include"),
+                        str(HUB / "model.c"), str(HUB / "fs_util.c"),
+                        str(HUB / "install_transaction.c"), str(HUB / "online_manifest.c"),
+                        str(HUB / "online_download.c"), str(REPO / "xsystem4/src/cJSON.c"),
+                        "-x", "c", "-", "-o", str(exe),
+                        "-Wl,--wrap=fopen", "-Wl,--wrap=online_payload_url",
+                        *c_flags,
+                    ],
+                    input=harness,
+                    text=True,
+                    check=True,
+                )
+                res = subprocess.run(
+                    [
+                        str(exe),
+                        str(port),
+                        str(cert_path),
+                        str(cache),
+                        hashlib.sha256(file1_data).hexdigest(),
+                        hashlib.sha256(empty_data).hexdigest(),
+                        resume_sha,
+                        hashlib.sha256(drop_data).hexdigest(),
+                        hashlib.sha256(corrupt_real).hexdigest(),
+                        hashlib.sha256(verified_to_data).hexdigest(),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("STREAMING_SHA_AND_CURL_REUSE_OK", res.stdout)
+                self.assertEqual((cache / f"{hashlib.sha256(file1_data).hexdigest()}.part").read_bytes(), file1_data)
+                self.assertEqual((cache / f"{resume_sha}.part").read_bytes(), resume_data)
+                self.assertEqual((cache / f"{hashlib.sha256(drop_data).hexdigest()}.part").read_bytes(), drop_data)
+                self.assertEqual((cache / "mod_dest.zip").read_bytes(), verified_to_data)
+                # Persistent keep-alive connection must serve multiple requests per TCP/TLS handshake
+                self.assertGreaterEqual(stats["requests"], 7)
+                self.assertLess(stats["connections"], stats["requests"])
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

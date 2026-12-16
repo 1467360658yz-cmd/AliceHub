@@ -102,8 +102,7 @@ public sealed class RuntimeControlClient : IDisposable
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
-    public static string GetScreenshotExtension(GameEngine engine) =>
-        engine == GameEngine.System4 ? ".png" : ".bmp";
+    public static string GetScreenshotExtension(GameEngine engine) => ".png";
 
     public static string SanitizeScreenshotTitle(string? title)
     {
@@ -326,6 +325,36 @@ public sealed class RuntimeControlClient : IDisposable
             ct).ConfigureAwait(false);
         return doc is not null && GetBool(doc.RootElement, "value");
     }
+
+    public async Task<bool> SetUpscalerAsync(GameUpscalingConfig config, CancellationToken ct = default)
+    {
+        GameUpscalingConfig n = config.Normalized();
+        var fields = new Dictionary<string, object?>
+        {
+            ["mode"] = n.Mode,
+        };
+        if (n.Mode != GameUpscalingSettings.Default)
+        {
+            if (GameUpscalingSettings.SupportsStrength(n.Mode))
+                fields["strength"] = n.Strength;
+            if (GameUpscalingSettings.SupportsDeblur(n.Mode))
+                fields["deblur"] = n.Deblur;
+            if (GameUpscalingSettings.SupportsEdgeThreshold(n.Mode))
+                fields["edgeThreshold"] = n.EdgeThreshold;
+            if (GameUpscalingSettings.SupportsSoftness(n.Mode))
+                fields["softness"] = n.Softness;
+            if (GameUpscalingSettings.SupportsAntiRinging(n.Mode))
+                fields["antiRing"] = n.AntiRinging ? 1 : 0;
+            fields["vibrance"] = n.Vibrance;
+            fields["gamma"] = n.GammaPercent;
+            fields["minScale"] = n.MinScalePercent;
+        }
+        using var doc = await SendRequestAsync("setUpscaler", fields, ct).ConfigureAwait(false);
+        return doc is not null && GetBool(doc.RootElement, "value");
+    }
+
+    public Task<bool> SetUpscalerAsync(string mode, CancellationToken ct = default) =>
+        SetUpscalerAsync(GameUpscalingConfig.ForMode(mode), ct);
 
     public async Task<int?> GetGameLocksAsync(string gameId, CancellationToken ct = default)
     {

@@ -21,12 +21,83 @@
 
 #ifdef HAVE_LIBDEFLATE
 
+#include <stdlib.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #undef LIBDEFLATE_DLL
 #include <libdeflate.h>
+
+struct zlib_tls {
+	struct libdeflate_decompressor *dec;
+	struct libdeflate_compressor *comp;
+	int comp_level;
+};
+
+#ifndef _WIN32
+static pthread_key_t zlib_tls_key;
+static pthread_once_t zlib_tls_once = PTHREAD_ONCE_INIT;
+static bool zlib_tls_key_ready = false;
+
+static void zlib_tls_destructor(void *ptr)
+{
+	struct zlib_tls *tls = (struct zlib_tls *)ptr;
+	if (!tls)
+		return;
+	if (tls->dec)
+		libdeflate_free_decompressor(tls->dec);
+	if (tls->comp)
+		libdeflate_free_compressor(tls->comp);
+	free(tls);
+}
+
+static void zlib_tls_key_init(void)
+{
+	if (pthread_key_create(&zlib_tls_key, zlib_tls_destructor) == 0)
+		zlib_tls_key_ready = true;
+}
+
+static struct zlib_tls *zlib_get_tls(void)
+{
+	pthread_once(&zlib_tls_once, zlib_tls_key_init);
+	if (!zlib_tls_key_ready)
+		return NULL;
+	struct zlib_tls *tls = (struct zlib_tls *)pthread_getspecific(zlib_tls_key);
+	if (!tls) {
+		tls = calloc(1, sizeof(*tls));
+		if (!tls)
+			return NULL;
+		tls->comp_level = -1;
+		if (pthread_setspecific(zlib_tls_key, tls) != 0) {
+			free(tls);
+			return NULL;
+		}
+	}
+	return tls;
+}
+#else
+static _Thread_local struct zlib_tls zlib_win_tls = { NULL, NULL, -1 };
+
+static struct zlib_tls *zlib_get_tls(void)
+{
+	return &zlib_win_tls;
+}
+#endif
 
 bool zlib_decompress(void *dst, size_t dst_capacity, const void *src, size_t src_len,
 		size_t *actual_len_out)
 {
+	struct zlib_tls *tls = zlib_get_tls();
+	if (tls) {
+		if (!tls->dec) {
+			tls->dec = libdeflate_alloc_decompressor();
+			if (!tls->dec)
+				return false;
+		}
+		enum libdeflate_result r =
+			libdeflate_zlib_decompress(tls->dec, src, src_len, dst, dst_capacity, actual_len_out);
+		return r == LIBDEFLATE_SUCCESS;
+	}
 	struct libdeflate_decompressor *dec = libdeflate_alloc_decompressor();
 	if (!dec)
 		return false;
@@ -38,6 +109,21 @@ bool zlib_decompress(void *dst, size_t dst_capacity, const void *src, size_t src
 
 size_t zlib_compress(void *dst, size_t dst_len, const void *src, size_t src_len, int compression_level)
 {
+	struct zlib_tls *tls = zlib_get_tls();
+	if (tls) {
+		if (!tls->comp || tls->comp_level != compression_level) {
+			if (tls->comp) {
+				libdeflate_free_compressor(tls->comp);
+				tls->comp = NULL;
+				tls->comp_level = -1;
+			}
+			tls->comp = libdeflate_alloc_compressor(compression_level);
+			if (!tls->comp)
+				return 0;
+			tls->comp_level = compression_level;
+		}
+		return libdeflate_zlib_compress(tls->comp, src, src_len, dst, dst_len);
+	}
 	struct libdeflate_compressor *comp =
 		libdeflate_alloc_compressor(compression_level);
 	if (!comp)
@@ -60,7 +146,8 @@ bool zlib_decompress(void *dst, size_t dst_capacity, const void *src, size_t src
 	unsigned long actual_len = dst_capacity;
 	if (uncompress(dst, &actual_len, src, src_len) != Z_OK)
 		return false;
-	*actual_len_out = actual_len;
+	if (actual_len_out)
+		*actual_len_out = actual_len;
 	return true;
 }
 

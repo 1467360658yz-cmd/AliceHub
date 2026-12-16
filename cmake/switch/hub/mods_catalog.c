@@ -41,7 +41,31 @@ bool mods_path(char out[HUB_PATH_SIZE], const char *dir, const char *name)
     return (size_t)snprintf(out, HUB_PATH_SIZE, "%s/%s", dir, name) < HUB_PATH_SIZE;
 }
 
-const ModsGame *mods_game(const char *directory, HubEngine engine)
+static bool consider_top_level_name(const char *name, HubEngine engine, const ModsGame **match)
+{
+    if (!strcasecmp(name, "Rance6After.ain") ||
+        !strcasecmp(name, "Rance1.ain") ||
+        !strcasecmp(name, "Evenicle2Rance.ain") ||
+        !strcasecmp(name, "EvenicleRance.ain") ||
+        !strcasecmp(name, "EvenicleAPC.ain") ||
+        !strcasecmp(name, "EvenicleGaiden.ain") ||
+        !strcasecmp(name, "EvenicleGaiten.ain") ||
+        !strcasecmp(name, "ハルカvs.ain") ||
+        !strcasecmp(name, "疾風!?忍者大作戦.ain")) {
+        *match = NULL;
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(games) / sizeof(*games); ++i)
+        for (size_t j = 0; j < sizeof(games[i].markers) / sizeof(*games[i].markers) &&
+                           games[i].markers[j]; ++j)
+            if (engine == (!strcmp(games[i].id, "rance5d") ? HUB_XSYSTEM35 : HUB_XSYSTEM4) &&
+                !strcasecmp(name, games[i].markers[j]) && (!*match || *match > &games[i]))
+                *match = &games[i];
+    return true;
+}
+
+const ModsGame *mods_game_virtual(const char *directory, HubEngine engine,
+                                  const ModsTopLevelOverride *overrides, size_t count)
 {
     if (engine == HUB_SYSTEM3)
         return NULL;
@@ -49,33 +73,42 @@ const ModsGame *mods_game(const char *directory, HubEngine engine)
     if (!dir)
         return NULL;
     const ModsGame *match = NULL;
+    bool excluded = false;
     for (const struct dirent *entry; (entry = readdir(dir));) {
+        bool overridden = false;
+        for (size_t k = 0; k < count; ++k) {
+            if (overrides[k].name && !strcasecmp(entry->d_name, overrides[k].name)) {
+                overridden = true;
+                break;
+            }
+        }
+        if (overridden)
+            continue;
         char path[HUB_PATH_SIZE];
         struct stat st;
         if (!mods_path(path, directory, entry->d_name) || lstat(path, &st) || !S_ISREG(st.st_mode) ||
             st.st_size <= 0)
             continue;
-        if (!strcasecmp(entry->d_name, "Rance6After.ain") ||
-            !strcasecmp(entry->d_name, "Rance1.ain") ||
-            !strcasecmp(entry->d_name, "Evenicle2Rance.ain") ||
-            !strcasecmp(entry->d_name, "EvenicleRance.ain") ||
-            !strcasecmp(entry->d_name, "EvenicleAPC.ain") ||
-            !strcasecmp(entry->d_name, "EvenicleGaiden.ain") ||
-            !strcasecmp(entry->d_name, "EvenicleGaiten.ain") ||
-            !strcasecmp(entry->d_name, "ハルカvs.ain") ||
-            !strcasecmp(entry->d_name, "疾風!?忍者大作戦.ain")) {
-            match = NULL;
+        if (!consider_top_level_name(entry->d_name, engine, &match)) {
+            excluded = true;
             break;
         }
-        for (size_t i = 0; i < sizeof(games) / sizeof(*games); ++i)
-            for (size_t j = 0; j < sizeof(games[i].markers) / sizeof(*games[i].markers) &&
-                               games[i].markers[j]; ++j)
-                if (engine == (!strcmp(games[i].id, "rance5d") ? HUB_XSYSTEM35 : HUB_XSYSTEM4) &&
-                    !strcasecmp(entry->d_name, games[i].markers[j]) && (!match || match > &games[i]))
-                    match = &games[i];
     }
     closedir(dir);
+    if (excluded)
+        return NULL;
+    for (size_t k = 0; k < count; ++k) {
+        if (!overrides[k].name || !overrides[k].present)
+            continue;
+        if (!consider_top_level_name(overrides[k].name, engine, &match))
+            return NULL;
+    }
     return match;
+}
+
+const ModsGame *mods_game(const char *directory, HubEngine engine)
+{
+    return mods_game_virtual(directory, engine, NULL, 0);
 }
 
 bool mods_game_has_uncensored(const ModsGame *game)
@@ -84,6 +117,20 @@ bool mods_game_has_uncensored(const ModsGame *game)
                     !strcmp(game->id, "rance10") ||
                     !strcmp(game->id, "sengokurance") ||
                     !strcmp(game->id, "evenicle"));
+}
+
+bool mods_game_has_catalog(const ModsGame *game, ModsKind kind)
+{
+    if (!game)
+        return false;
+    switch (kind) {
+    case MODS_ARCHIVE:
+    case MODS_TRANSLATION:
+        return game->kind == kind;
+    case MODS_UNCENSORED:
+        return mods_game_has_uncensored(game);
+    }
+    return false;
 }
 
 const char *mods_catalog_path(ModsKind kind)
@@ -104,7 +151,9 @@ static bool suffix(const char *name, const char *ext)
 
 bool mods_archive_name(const char *name)
 {
-    return suffix(name, ".zip") || suffix(name, ".rar") || suffix(name, ".7z");
+    return name && (suffix(name, ".zip") || suffix(name, ".rar") || suffix(name, ".7z") ||
+                    suffix(name, ".tar") || suffix(name, ".tar.gz") || suffix(name, ".tar.xz") ||
+                    suffix(name, ".tgz") || suffix(name, ".txz"));
 }
 
 bool mods_uncensored_name(const char *name)

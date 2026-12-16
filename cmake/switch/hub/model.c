@@ -1227,6 +1227,90 @@ bool hub_game_font_scale_set(const char *dir, int pct)
     return publish(dir, HUB_FONT_SCALE_SETTING, record);
 }
 
+static int clamp_int(int value, int lo, int hi)
+{
+    if (value < lo)
+        return lo;
+    if (value > hi)
+        return hi;
+    return value;
+}
+
+HubAudioMixerConfig hub_audio_mixer_defaults(void)
+{
+    return (HubAudioMixerConfig){100, 100, 100, 100, 0u};
+}
+
+void hub_audio_mixer_normalize(HubAudioMixerConfig *cfg)
+{
+    if (!cfg)
+        return;
+    cfg->master_pct = clamp_int(cfg->master_pct, 0, 150);
+    cfg->bgm_pct = clamp_int(cfg->bgm_pct, 0, 200);
+    cfg->se_pct = clamp_int(cfg->se_pct, 0, 200);
+    cfg->voice_pct = clamp_int(cfg->voice_pct, 0, 200);
+    cfg->mute_mask &= 0x0fu;
+}
+
+bool hub_audio_mixer_is_default(const HubAudioMixerConfig *cfg)
+{
+    if (!cfg)
+        return true;
+    HubAudioMixerConfig norm = *cfg;
+    hub_audio_mixer_normalize(&norm);
+    return norm.master_pct == 100 &&
+           norm.bgm_pct == 100 &&
+           norm.se_pct == 100 &&
+           norm.voice_pct == 100 &&
+           norm.mute_mask == 0u;
+}
+
+HubAudioMixerConfig hub_game_audio_mixer_get(const char *dir)
+{
+    HubAudioMixerConfig cfg = hub_audio_mixer_defaults();
+    char saved[64];
+    if (!read_game_setting(dir, HUB_AUDIO_MIXER_SETTING, saved, sizeof(saved)) || !*saved)
+        return cfg;
+    int m = 100, b = 100, s = 100, v = 100;
+    unsigned mask = 0u;
+    if (sscanf(saved, "%d,%d,%d,%d,%u", &m, &b, &s, &v, &mask) == 5) {
+        cfg.master_pct = m;
+        cfg.bgm_pct = b;
+        cfg.se_pct = s;
+        cfg.voice_pct = v;
+        cfg.mute_mask = mask;
+        hub_audio_mixer_normalize(&cfg);
+    }
+    return cfg;
+}
+
+bool hub_game_audio_mixer_set(const char *dir, const HubAudioMixerConfig *cfg)
+{
+    if (!dir || !*dir || !cfg)
+        return false;
+    HubAudioMixerConfig norm = *cfg;
+    hub_audio_mixer_normalize(&norm);
+    if (hub_audio_mixer_is_default(&norm)) {
+        struct stat st;
+        if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+            return false;
+        char path[HUB_PATH_SIZE], bak[HUB_PATH_SIZE], tmp[HUB_PATH_SIZE];
+        if (!storage_path(path, dir, HUB_AUDIO_MIXER_SETTING, "") ||
+            !storage_path(bak, dir, HUB_AUDIO_MIXER_SETTING, ".bak") ||
+            !storage_path(tmp, dir, HUB_AUDIO_MIXER_SETTING, ".tmp"))
+            return false;
+        bool ok = (unlink(path) == 0 || errno == ENOENT);
+        if (unlink(bak) != 0 && errno != ENOENT)
+            ok = false;
+        (void)unlink(tmp);
+        return ok;
+    }
+    char record[64];
+    snprintf(record, sizeof(record), "%d,%d,%d,%d,%u\n",
+             norm.master_pct, norm.bgm_pct, norm.se_pct, norm.voice_pct, norm.mute_mask);
+    return publish(dir, HUB_AUDIO_MIXER_SETTING, record);
+}
+
 static atomic_int active_language = HUB_LANG_EN;
 
 void hub_language_apply(HubLanguage setting, int system_lang)

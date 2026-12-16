@@ -44,8 +44,13 @@ static void clear_catalog(void)
 static void read_state(const HubGame *game)
 {
     char path[HUB_PATH_SIZE];
-    screen.descriptor = hub_game_path(hub_root(), game, path) ? mods_game(path, game->engine) : NULL;
-    if (!screen.descriptor) return;
+    screen.descriptor = NULL;
+    memset(screen.installed, 0, sizeof(screen.installed));
+    memset(screen.state_ok, 0, sizeof(screen.state_ok));
+    memset(screen.installed_text, 0, sizeof(screen.installed_text));
+    if (!hub_game_path(hub_root(), game, path))
+        return;
+    screen.descriptor = mods_game(path, game->engine);
     for (ModsKind k = MODS_ARCHIVE; k <= MODS_UNCENSORED; ++k) {
         ModsInstalled *state = &screen.installed[k];
         screen.state_ok[k] = mods_installed(path, k, state);
@@ -116,7 +121,7 @@ static void *work(void *unused)
     (void)unused;
     bool online = screen.operation == BROWSE || screen.operation == INSTALL;
     bool socket = false, curl = false;
-    ModTransfer run = {.transfer = {.stopping = stopping, .report = report}};
+    ModTransfer run = {.transfer = {.stopping = stopping, .report = report, .reuse_connection = true}};
     run.transfer.context = &run;
     if (online) {
         socket = hub_socket_acquire();
@@ -125,14 +130,19 @@ static void *work(void *unused)
     if (online && !curl) {
         strcpy(screen.error, socket ? "Could not initialize HTTPS." : "Network unavailable.");
     } else if (screen.operation == BROWSE) {
-        progress(NULL, "Fetching available releases", 0, 0);
-        char *json = NULL;
-        screen.ok = online_fetch_json(screen.descriptor->id, mods_catalog_path(screen.kind),
-                                      MODS_MAX_MANIFEST, &json, &run.transfer) &&
-                    mods_catalog_parse(&screen.catalog, &(ModsGame){
-                        .id = screen.descriptor->id, .kind = screen.kind}, json);
-        free(json);
-        if (!screen.ok) strcpy(screen.error, "No valid overlay releases were found.");
+        if (!mods_game_has_catalog(screen.descriptor, screen.kind)) {
+            screen.ok = false;
+            strcpy(screen.error, "No online catalog for this game.");
+        } else {
+            progress(NULL, "Fetching available releases", 0, 0);
+            char *json = NULL;
+            screen.ok = online_fetch_json(screen.descriptor->id, mods_catalog_path(screen.kind),
+                                          MODS_MAX_MANIFEST, &json, &run.transfer) &&
+                        mods_catalog_parse(&screen.catalog, &(ModsGame){
+                            .id = screen.descriptor->id, .kind = screen.kind}, json);
+            free(json);
+            if (!screen.ok) strcpy(screen.error, "No valid overlay releases were found.");
+        }
     } else {
         const ModsCallbacks cb = {.update = progress, .fetch = fetch, .data = &run};
         screen.ok = mods_apply(hub_root(), &screen.game, screen.kind,
@@ -140,6 +150,7 @@ static void *work(void *unused)
                                screen.base.file_id ? &screen.base : NULL,
                                screen.operation == LOCAL ? screen.local : NULL, &cb, screen.error);
     }
+    online_transfer_cleanup(&run.transfer);
     if (socket) hub_socket_release();
     snprintf(screen.network_error, sizeof(screen.network_error), "%s", run.transfer.error);
     atomic_store(&screen.done, true);
@@ -179,6 +190,8 @@ static void finish(void)
 
 static bool start(HubApp *app, const HubGame *game, ModJob operation)
 {
+    if (operation == BROWSE && !mods_game_has_catalog(screen.descriptor, screen.kind))
+        return false;
     if ((operation == BROWSE || operation == INSTALL) &&
         (!hub_online_access_enabled() || hub_online_worker_busy())) {
         hub_toast(app, hub_tr("请先开启在线下载或等待其他下载完成。",
@@ -229,6 +242,7 @@ static bool draw_progress(HubApp *app, bool close_after)
         if (screen.ok) {
             if (screen.operation != BROWSE) {
                 read_state(&screen.game);
+                hub_details_invalidate();
                 if (!hub_refresh_library(app))
                     hub_toast(app, hub_tr("补丁已更新，但游戏库刷新失败。", "パッチを更新しましたが、ライブラリの更新に失敗しました。", "Overlay updated; library refresh failed."));
                 else
@@ -275,16 +289,25 @@ static bool working_input(HubInput input)
     return true;
 }
 
+static ModsKind primary_kind(void)
+{
+    return (screen.descriptor && screen.descriptor->kind == MODS_TRANSLATION)
+               ? MODS_TRANSLATION : MODS_ARCHIVE;
+}
+
+static bool kind_has_online_catalog(void)
+{
+    return mods_game_has_catalog(screen.descriptor, screen.kind);
+}
+
 static ModsKind category(size_t row)
 {
-    return row ? MODS_UNCENSORED : screen.descriptor->kind;
+    return row ? MODS_UNCENSORED : primary_kind();
 }
 
 static size_t categories(void)
 {
-    if (!screen.descriptor) return 0;
-    return (screen.descriptor->kind != MODS_UNCENSORED &&
-            mods_game_has_uncensored(screen.descriptor)) ? 2 : 1;
+    return mods_game_has_uncensored(screen.descriptor) ? 2 : 1;
 }
 
 static HubItem category_item(const void *unused, size_t i)
@@ -327,9 +350,31 @@ static bool categories_input(HubApp *app, size_t *focus, const HubGame *game, Hu
     return hub_move_focus(focus, categories(), 1, 5, input);
 }
 
+static size_t release_count(void)
+{
+    if (kind_has_online_catalog())
+        return screen.catalog.count ? screen.catalog.count : 1;
+    return screen.installed[screen.kind].installed ? 2 : 1;
+}
+
 static HubItem release_item(const void *unused, size_t i)
 {
     (void)unused;
+    if (!kind_has_online_catalog()) {
+        if (i == 0)
+            return (HubItem){
+                hub_tr("安装本地压缩包", "ローカル圧縮ファイルをインストール", "Install local archive"),
+                screen.state_ok[screen.kind]
+                    ? hub_tr("此游戏暂无在线目录，支持本地安装与无损还原",
+                             "オンライン一覧なし（ローカル導入・復元に対応）",
+                             "No online catalog; local install and lossless restore")
+                    : screen.installed_text[screen.kind]
+            };
+        return (HubItem){
+            hub_tr("卸载并还原原版", "削除してオリジナルに戻す", "Remove and restore original"),
+            screen.installed_text[screen.kind]
+        };
+    }
     if (!screen.catalog.count)
         return (HubItem){
             hub_online_access_enabled()
@@ -348,12 +393,16 @@ static void releases_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
     (void)game;
     if (draw_progress(app, false)) return;
-    size_t count = screen.catalog.count ? screen.catalog.count : 1;
+    bool has_online = kind_has_online_catalog();
+    size_t count = release_count();
     if (*focus >= count) *focus = 0;
     hub_heading(app, kind_label(screen.kind), screen.installed_text[screen.kind]);
     hub_list(app, count, *focus, release_item, NULL);
+    const char *confirm_hint = has_online
+        ? (screen.catalog.count ? hub_tr("选择", "決定", "Select") : hub_tr("打开", "開く", "Open"))
+        : ((*focus == 0 && !screen.state_ok[screen.kind]) ? NULL : hub_tr("选择", "決定", "Select"));
     hub_hints_extra(app,
-                    screen.catalog.count ? hub_tr("选择", "決定", "Select") : hub_tr("打开", "開く", "Open"),
+                    confirm_hint,
                     hub_tr("返回", "戻る", "Back"),
                     screen.kind != MODS_UNCENSORED && screen.state_ok[screen.kind]
                         ? hub_tr("本地压缩包", "ローカル圧縮ファイル", "Local archive") : NULL,
@@ -363,21 +412,23 @@ static void releases_draw(HubApp *app, size_t *focus, const HubGame *game)
 
 static bool get_local_path(HubApp *app)
 {
-    char header[96], guide[128];
+    char header[96], guide[160];
     snprintf(header, sizeof(header),
              hub_tr("从%s安装本地补丁", "%sからローカルパッチをインストール", "Install an overlay from %s"),
              hub_storage_label());
     snprintf(guide, sizeof(guide), "%s",
-             hub_tr("请输入 ZIP、RAR 或 7z 文件路径", "ZIP・RAR・7z のパスを入力してください", "Enter a ZIP, RAR or 7z path"));
+             hub_tr("请输入 ZIP、RAR、7z 或 TAR 文件路径",
+                    "ZIP・RAR・7z・TAR のパスを入力してください",
+                    "Enter a ZIP, RAR, 7z or TAR path"));
     if (!hub_text_prompt(app, header, guide, hub_browse_root(), false,
                          screen.local, sizeof(screen.local)))
         return false;
     if (!hub_is_absolute_browse_path(screen.local) || !mods_archive_name(screen.local)) {
-        char msg[128];
+        char msg[160];
         snprintf(msg, sizeof(msg),
-                 hub_tr("请输入以 %s 开头的 ZIP、RAR 或 7z 路径。",
-                        "%s で始まる ZIP・RAR・7z のパスを入力してください。",
-                        "Enter a ZIP, RAR or 7z path starting with %s."),
+                 hub_tr("请输入以 %s 开头的 ZIP、RAR、7z 或 TAR 路径。",
+                        "%s で始まる ZIP・RAR・7z・TAR のパスを入力してください。",
+                        "Enter a ZIP, RAR, 7z or TAR path starting with %s."),
                  hub_is_absolute_browse_path("/") ? "/" : "sdmc:/");
         hub_toast(app, msg);
         return false;
@@ -404,6 +455,18 @@ static bool releases_input(HubApp *app, size_t *focus, const HubGame *game, HubI
         return hub_push(app, "mods.confirm", game);
     }
     if (input == HUB_CONFIRM) {
+        if (!kind_has_online_catalog()) {
+            if (*focus == 0 && screen.kind != MODS_UNCENSORED && screen.state_ok[screen.kind]) {
+                if (get_local_path(app)) {
+                    screen.operation = LOCAL;
+                    hub_push(app, "mods.confirm", game);
+                }
+            } else if (*focus == 1 && screen.installed[screen.kind].installed) {
+                screen.operation = REMOVE;
+                hub_push(app, "mods.confirm", game);
+            }
+            return true;
+        }
         if (!hub_online_access_enabled()) return hub_push(app, "online.access", NULL);
         if (!screen.catalog.count) {
             start(app, game, BROWSE);
@@ -430,7 +493,7 @@ static bool releases_input(HubApp *app, size_t *focus, const HubGame *game, HubI
         }
         return true;
     }
-    return hub_move_focus(focus, screen.catalog.count, 1, 5, input);
+    return hub_move_focus(focus, release_count(), 1, 5, input);
 }
 
 static void confirm_draw(HubApp *app, size_t *focus, const HubGame *game)
@@ -465,7 +528,7 @@ static bool confirm_input(HubApp *app, size_t *focus, const HubGame *game, HubIn
 
 static bool available(const HubGame *game)
 {
-    return game && game->engine != HUB_SYSTEM3;
+    return game != NULL;
 }
 
 void hub_register_mods(HubApp *app)

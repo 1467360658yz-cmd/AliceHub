@@ -33,21 +33,20 @@ vec3 apply_tone(vec3 rgb)
 
 #ifdef LANCZOS
 // Lanczos with radius 2. Compute the separable weights before sampling the 4x4 neighborhood.
-float sinc(float x)
-{
-    const float pi = 3.141592653589793;
-    float angle = pi * x;
-    return abs(angle) < 0.0001 ? 1.0 : sin(angle) / angle;
-}
-
-float lanczos(float x)
-{
-    return sinc(x) * sinc(x * 0.5);
-}
-
+// Uses exact trig identities with s = sin(pi/2 * f), c = cos(pi/2 * f) so each axis needs
+// only 1 sin + 1 cos (4 trig ops per pixel instead of 16 sin() calls).
 vec4 weights(float f)
 {
-    vec4 w = vec4(lanczos(f + 1.0), lanczos(f), lanczos(f - 1.0), lanczos(f - 2.0));
+    if (f < 1e-6)
+        return vec4(0.0, 1.0, 0.0, 0.0);
+    if (f > 1.0 - 1e-6)
+        return vec4(0.0, 0.0, 1.0, 0.0);
+    const float half_pi = 1.5707963267948966;
+    float a = half_pi * f;
+    float s = sin(a);
+    float c = cos(a);
+    vec4 x = vec4(f + 1.0, f, f - 1.0, f - 2.0);
+    vec4 w = vec4(-c, s, c, -s) / (x * x);
     return w / dot(w, vec4(1.0));
 }
 #elif defined(CATMULL_ROM)
@@ -278,11 +277,13 @@ void main()
         }
     }
 
-    vec4 base = texture(tex, tex_coord);
+    float out_alpha = 1.0;
     if (u_softness > 0.001) {
+        vec4 base = texture(tex, tex_coord);
         rgb = mix(rgb, base.rgb, clamp(u_softness * 0.65, 0.0, 0.85));
+        out_alpha = base.a;
     }
-    frag_color = vec4(apply_tone(rgb), base.a);
+    frag_color = vec4(apply_tone(rgb), out_alpha);
 #elif defined(CAS)
     // Contrast Adaptive Sharpening (5-tap cross filter on bilinear base) with edge threshold.
     vec2 inv_size = 1.0 / vec2(size);
@@ -316,25 +317,24 @@ void main()
     ivec2 p = ivec2(floor(texel));
     vec2 fp = fract(texel);
 
-    vec3 tl = fetch_clamped(p + ivec2(-1, -1), size);
-    vec3 tc = fetch_clamped(p + ivec2( 0, -1), size);
-    vec3 tr = fetch_clamped(p + ivec2( 1, -1), size);
-    vec3 ml = fetch_clamped(p + ivec2(-1,  0), size);
-    vec3 mc = fetch_clamped(p, size);
-    vec3 mr = fetch_clamped(p + ivec2( 1,  0), size);
-    vec3 bl = fetch_clamped(p + ivec2(-1,  1), size);
-    vec3 bc = fetch_clamped(p + ivec2( 0,  1), size);
-    vec3 br = fetch_clamped(p + ivec2( 1,  1), size);
-
     // Select active quadrant corner (h = horizontal neighbor, v = vertical neighbor, d = corner).
     vec2 q = fp - 0.5;
     bool right_half = q.x >= 0.0;
     bool bottom_half = q.y >= 0.0;
+
+    vec4 mc4 = texelFetch(tex, clamp(p, ivec2(0), size - 1), 0);
+    vec3 mc = mc4.rgb;
+    vec3 tc = fetch_clamped(p + ivec2( 0, -1), size);
+    vec3 ml = fetch_clamped(p + ivec2(-1,  0), size);
+    vec3 mr = fetch_clamped(p + ivec2( 1,  0), size);
+    vec3 bc = fetch_clamped(p + ivec2( 0,  1), size);
+    ivec2 diag_off = ivec2(right_half ? 1 : -1, bottom_half ? 1 : -1);
+    vec3 diag_near = fetch_clamped(p + diag_off, size);
+
     vec3 h_nb = right_half ? mr : ml;
     vec3 v_nb = bottom_half ? bc : tc;
     vec3 opp_h = right_half ? ml : mr;
     vec3 opp_v = bottom_half ? tc : bc;
-    vec3 diag_near = right_half ? (bottom_half ? br : tr) : (bottom_half ? bl : tl);
 
     float d_hv = yuv_dist(h_nb, v_nb);
     float d_center_h = yuv_dist(mc, h_nb);
@@ -360,8 +360,7 @@ void main()
     if (u_softness > 0.001) {
         out_rgb = mix(out_rgb, texture(tex, tex_coord).rgb, clamp(u_softness * 0.35, 0.0, 0.5));
     }
-    vec4 alpha_src = texelFetch(tex, clamp(p, ivec2(0), size - 1), 0);
-    frag_color = vec4(apply_tone(out_rgb), alpha_src.a);
+    frag_color = vec4(apply_tone(out_rgb), mc4.a);
 #elif defined(SHARP_BILINEAR)
     // Subpixel-aware sharp bilinear: preserves uniform pixel geometry without shimmer.
     vec2 texel = tex_coord * vec2(size);

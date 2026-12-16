@@ -22,11 +22,11 @@
 /* $Id: xsystem35.c,v 1.77 2003/11/16 15:29:52 chikama Exp $ */
 
 #include "config.h"
+#include "xsystem35_main.h"
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
 #include "escalayer_modifier.h"
 #endif
 #ifdef ALICEHUB_IOS
-#include "xsystem35_main.h"
 #include <setjmp.h>
 #endif
 
@@ -1010,6 +1010,10 @@ int xsystem35_get_font_scale(void) {
 
 void xsystem35_reload_upscaler(void) {
 	gfx_requestUpscalerReload();
+}
+
+void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg) {
+	gfx_setUpscalerConfig(cfg);
 }
 
 #ifdef ALICEHUB_IOS

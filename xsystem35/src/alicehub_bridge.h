@@ -14,10 +14,12 @@ void event_inject_joy_mask(int mask, bool pressed);
 void alicehub_pump_events(void);
 void alicehub_on_touch_input(void);
 void alicehub_bridge_reset(void);
+bool alicehub_has_active_continuous_input(void);
 #else
 static inline void alicehub_pump_events(void) {}
 static inline void alicehub_on_touch_input(void) {}
 static inline void alicehub_bridge_reset(void) {}
+static inline bool alicehub_has_active_continuous_input(void) { return false; }
 #endif
 
 #endif /* __ALICEHUB_BRIDGE_H__ */

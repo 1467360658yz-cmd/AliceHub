@@ -36,21 +36,69 @@ public:
                     bodies << body;
                     const QJsonArray msgs = body.value("messages").toArray();
                     const QString last = msgs.last().toObject().value("content").toString();
+                    const bool hasThinkingHint = body.contains("reasoning_effort") || body.contains("enable_thinking") || body.contains("thinking");
+                    QByteArray statusLine = "200 OK";
+                    QString content;
+                    if (fail) {
+                        statusLine = "500 Oops";
+                        content = prefix + last;
+                    } else if (rejectThinkingHint && hasThinkingHint) {
+                        statusLine = rejectThinkingStatus == 422 ? "422 Unprocessable Entity" : "400 Bad Request";
+                        content = QStringLiteral("unsupported hint");
+                    } else if (last.startsWith(QLatin1String("[1] "))) {
+                        QStringList outLines;
+                        const QStringList inLines = last.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+                        for (int i = 0; i < inLines.size(); ++i) {
+                            if (dropSecondBatchItem && i == 1) continue;
+                            const QString &ln = inLines.at(i);
+                            const qsizetype close = ln.indexOf(QLatin1Char(']'));
+                            if (ln.startsWith(QLatin1Char('[')) && close > 1) {
+                                outLines << (ln.left(close + 1) + QLatin1Char(' ') + prefix + ln.mid(close + 1).trimmed());
+                            } else {
+                                outLines << (prefix + ln);
+                            }
+                        }
+                        content = outLines.join(QLatin1Char('\n'));
+                    } else {
+                        content = prefix + last;
+                    }
                     const QByteArray out = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"message",
-                        QJsonObject{{"role", "assistant"}, {"content", prefix + last}}}}}}}).toJson(QJsonDocument::Compact);
-                    s->write("HTTP/1.1 " + QByteArray(fail ? "500 Oops" : "200 OK") + "\r\nContent-Type: application/json\r\nContent-Length: " +
-                             QByteArray::number(out.size()) + "\r\nConnection: close\r\n\r\n" + out);
-                    s->disconnectFromHost();
+                        QJsonObject{{"role", "assistant"}, {"content", content}}}}}}}).toJson(QJsonDocument::Compact);
+                    const QByteArray response = "HTTP/1.1 " + statusLine + "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                                QByteArray::number(out.size()) + "\r\nConnection: close\r\n\r\n" + out;
+                    if (holdReplies) {
+                        held.append(qMakePair(QPointer<QTcpSocket>(s), response));
+                    } else {
+                        s->write(response);
+                        s->disconnectFromHost();
+                    }
                 });
                 connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
             }
         });
     }
+    void releaseHeld()
+    {
+        holdReplies = false;
+        const auto pending = std::move(held);
+        held.clear();
+        for (const auto &entry : pending) {
+            if (entry.first) {
+                entry.first->write(entry.second);
+                entry.first->disconnectFromHost();
+            }
+        }
+    }
     QString url() const { return QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort()); }
     QTcpServer server;
     QList<QJsonObject> bodies;
+    QList<QPair<QPointer<QTcpSocket>, QByteArray>> held;
     QString prefix = QStringLiteral("译:"), auth;
     bool fail = false;
+    bool rejectThinkingHint = false;
+    int rejectThinkingStatus = 400;
+    bool dropSecondBatchItem = false;
+    bool holdReplies = false;
 };
 
 class TstTranslation : public QObject
@@ -274,27 +322,37 @@ private slots:
         TranslationSession *s = m.startSession("local:xsystem4:PrefetchTest", "Prefetch");
         QVERIFY(s);
 
+        // Seed conversation history so we verify prefetch sends empty history (messages.size() == 2).
+        QCOMPARE(engineRequest(s, 'I', QStringLiteral("履歴台詞")), QStringLiteral("译:履歴台詞"));
+        QCOMPARE(llm.bodies.size(), 1);
+
         const QString sep = QString(QChar(0x1e));
         const QString batch = QStringLiteral("先読み一行目") + sep + QStringLiteral("先読み二行目") + sep + QStringLiteral("先読み三行目");
         QCOMPARE(engineRequest(s, 'P', batch), QString("<none>"));                 // 'P' is fire-and-forget
-        QVERIFY(waitFor([&] { return llm.bodies.size() == 3; }));
+        // All 3 lines are coalesced into 1 batched HTTP POST with empty history.
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 2; }));
+        QTest::qWait(100);
+        QCOMPARE(llm.bodies.size(), 2);
+        QCOMPARE(llm.bodies.last().value("messages").toArray().size(), 2);
         // Subsequent cache-only ('C') lookups hit memory cache immediately without calling the LLM again.
         QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み一行目")), QStringLiteral("译:先読み一行目"));
         QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み二行目")), QStringLiteral("译:先読み二行目"));
         QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み三行目")), QStringLiteral("译:先読み三行目"));
-        QCOMPARE(llm.bodies.size(), 3);
+        QCOMPARE(llm.bodies.size(), 2);
 
-        // Already-cached lines in a subsequent prefetch batch are skipped.
+        // Already-cached lines in a subsequent prefetch batch are skipped; single uncached line uses empty history.
         QCOMPARE(engineRequest(s, 'P', QStringLiteral("先読み一行目") + sep + QStringLiteral("先読み四行目")), QString("<none>"));
-        QVERIFY(waitFor([&] { return llm.bodies.size() == 4; }));
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 3; }));
+        QCOMPARE(llm.bodies.last().value("messages").toArray().size(), 2);
         QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み四行目")), QStringLiteral("译:先読み四行目"));
 
-        // Respects prefetchCount limit (2) and disabled (0).
+        // Respects prefetchCount limit (2 -> 1 batched POST for 制限A/制限B) and disabled (0).
         m.setPrefetchCount(2);
         QCOMPARE(engineRequest(s, 'P', QStringLiteral("制限A") + sep + QStringLiteral("制限B") + sep + QStringLiteral("制限C")), QString("<none>"));
-        QVERIFY(waitFor([&] { return llm.bodies.size() == 6; }));
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 4; }));
         QTest::qWait(150);
-        QCOMPARE(llm.bodies.size(), 6);
+        QCOMPARE(llm.bodies.size(), 4);
+        QCOMPARE(llm.bodies.last().value("messages").toArray().size(), 2);
         QCOMPARE(engineRequest(s, 'C', QStringLiteral("制限A")), QStringLiteral("译:制限A"));
         QCOMPARE(engineRequest(s, 'C', QStringLiteral("制限B")), QStringLiteral("译:制限B"));
         QCOMPARE(engineRequest(s, 'C', QStringLiteral("制限C")), QString("<none>"));
@@ -302,7 +360,235 @@ private slots:
         m.setPrefetchCount(0);
         QCOMPARE(engineRequest(s, 'P', QStringLiteral("無効行")), QString("<none>"));
         QTest::qWait(150);
-        QCOMPARE(llm.bodies.size(), 6);
+        QCOMPARE(llm.bodies.size(), 4);
+        m.endSession(s);
+    }
+
+    void secretStoreCachesSessionValues()
+    {
+        SecretStore secrets;
+        const QString key = QStringLiteral("translation:https://api.example.test/v1");
+        QVERIFY(!secrets.hasSessionEntry(key));
+        secrets.write(key, QStringLiteral("sk-cached-1"));
+        QVERIFY(secrets.hasSessionEntry(key));
+        QSignalSpy spy(&secrets, &SecretStore::changed);
+        QCOMPARE(secrets.read(key), QStringLiteral("sk-cached-1"));
+        QCOMPARE(secrets.read(key), QStringLiteral("sk-cached-1"));
+        // Session cache hits return directly without emitting changed() or hitting D-Bus.
+        QCOMPARE(spy.count(), 0);
+        secrets.write(key, QStringLiteral("sk-cached-2"));
+        QCOMPARE(secrets.read(key), QStringLiteral("sk-cached-2"));
+        QVERIFY(secrets.hasSessionEntry(key));
+        secrets.remove(key);
+        QVERIFY(!secrets.hasSessionEntry(key));
+        QCOMPARE(secrets.read(key), QString());
+    }
+
+    void fastThinkingHintsAndHttpFallback()
+    {
+        QJsonObject geminiBody;
+        QVERIFY(TranslationManager::applyFastThinkingHint(
+            geminiBody, QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai"), QStringLiteral("gemini-3.8-flash")));
+        QCOMPARE(geminiBody.value("reasoning_effort").toString(), QStringLiteral("none"));
+
+        QJsonObject openRouterBody;
+        QVERIFY(TranslationManager::applyFastThinkingHint(
+            openRouterBody, QStringLiteral("https://openrouter.ai/api/v1"), QStringLiteral("google/gemini-2.5-flash")));
+        QCOMPARE(openRouterBody.value("reasoning_effort").toString(), QStringLiteral("none"));
+
+        QJsonObject qwenBody;
+        QVERIFY(TranslationManager::applyFastThinkingHint(
+            qwenBody, QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1"), QStringLiteral("qwen3.8-flash")));
+        QCOMPARE(qwenBody.value("enable_thinking").toBool(true), false);
+
+        QJsonObject siliconBody;
+        QVERIFY(TranslationManager::applyFastThinkingHint(
+            siliconBody, QStringLiteral("https://api.siliconflow.cn/v1"), QStringLiteral("Qwen/Qwen3.8-27B")));
+        QCOMPARE(siliconBody.value("enable_thinking").toBool(true), false);
+
+        QJsonObject glmBody;
+        QVERIFY(TranslationManager::applyFastThinkingHint(
+            glmBody, QStringLiteral("https://open.bigmodel.cn/api/paas/v4"), QStringLiteral("glm-5.3-flash")));
+        QCOMPARE(glmBody.value("thinking").toObject().value("type").toString(), QStringLiteral("disabled"));
+
+        QJsonObject doubaoBody;
+        QVERIFY(TranslationManager::applyFastThinkingHint(
+            doubaoBody, QStringLiteral("https://ark.cn-beijing.volces.com/api/v3"), QStringLiteral("doubao-seed-2-1-lite-260915")));
+        QCOMPARE(doubaoBody.value("thinking").toObject().value("type").toString(), QStringLiteral("disabled"));
+
+        QJsonObject deepseekBody;
+        QVERIFY(!TranslationManager::applyFastThinkingHint(
+            deepseekBody, QStringLiteral("https://api.deepseek.com/v1"), QStringLiteral("deepseek-flash")));
+        QVERIFY(deepseekBody.isEmpty());
+
+        // HTTP 400 fallback retry + sticky unsupported cache
+        FakeLlm llm;
+        llm.rejectThinkingHint = true;
+        llm.rejectThinkingStatus = 400;
+        SecretStore secrets;
+        TranslationManager m(&secrets);
+        m.setEndpoint(llm.url());
+        m.setModel(QStringLiteral("gemini-3.8-flash"));
+        m.setThinkingHintEndpointOverride(QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai"));
+
+        QString out1, err1;
+        bool done1 = false;
+        m.request({}, TranslationGameConfig{}, QStringLiteral("テスト1"), {}, [&](const QString &t, const QString &e) {
+            out1 = t; err1 = e; done1 = true;
+        });
+        QVERIFY(waitFor([&] { return done1; }));
+        QVERIFY(err1.isEmpty());
+        QCOMPARE(out1, QStringLiteral("译:テスト1"));
+        QCOMPARE(llm.bodies.size(), 2);
+        QCOMPARE(llm.bodies.at(0).value("reasoning_effort").toString(), QStringLiteral("none"));
+        QVERIFY(!llm.bodies.at(1).contains("reasoning_effort"));
+
+        // Next call skips the rejected hint on the first attempt.
+        QString out2, err2;
+        bool done2 = false;
+        m.request({}, TranslationGameConfig{}, QStringLiteral("テスト2"), {}, [&](const QString &t, const QString &e) {
+            out2 = t; err2 = e; done2 = true;
+        });
+        QVERIFY(waitFor([&] { return done2; }));
+        QVERIFY(err2.isEmpty());
+        QCOMPARE(out2, QStringLiteral("译:テスト2"));
+        QCOMPARE(llm.bodies.size(), 3);
+        QVERIFY(!llm.bodies.at(2).contains("reasoning_effort"));
+
+        // HTTP 422 fallback retry (Qwen3 enable_thinking)
+        llm.rejectThinkingStatus = 422;
+        m.setModel(QStringLiteral("qwen3.8-flash"));
+        m.setThinkingHintEndpointOverride(QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1"));
+        QString out3, err3;
+        bool done3 = false;
+        m.request({}, TranslationGameConfig{}, QStringLiteral("テスト3"), {}, [&](const QString &t, const QString &e) {
+            out3 = t; err3 = e; done3 = true;
+        });
+        QVERIFY(waitFor([&] { return done3; }));
+        QVERIFY(err3.isEmpty());
+        QCOMPARE(out3, QStringLiteral("译:テスト3"));
+        QCOMPARE(llm.bodies.size(), 5);
+        QCOMPARE(llm.bodies.at(3).value("enable_thinking").toBool(true), false);
+        QVERIFY(!llm.bodies.at(4).contains("enable_thinking"));
+    }
+
+    void batchPrefetchParsingAndSingleLineFallback()
+    {
+        const auto pBracket = TranslationManager::parseBatchTranslatedText(
+            QStringLiteral("<think>note</think>\n[1] 第一句\n[2] 第二句\n[3] 第三句"), 3);
+        QCOMPARE(pBracket.size(), 3);
+        QCOMPARE(pBracket.value(0), QStringLiteral("第一句"));
+        QCOMPARE(pBracket.value(1), QStringLiteral("第二句"));
+        QCOMPARE(pBracket.value(2), QStringLiteral("第三句"));
+
+        const auto pInline = TranslationManager::parseBatchTranslatedText(QStringLiteral("【1】甲 【2】乙"), 2);
+        QCOMPARE(pInline.size(), 2);
+        QCOMPARE(pInline.value(0), QStringLiteral("甲"));
+        QCOMPARE(pInline.value(1), QStringLiteral("乙"));
+
+        const auto pCutoff = TranslationManager::parseBatchTranslatedText(
+            QStringLiteral("[1] 甲\n[2] 乙\n[3] 多余\n[1] 重复"), 2);
+        QCOMPARE(pCutoff.size(), 2);
+        QCOMPARE(pCutoff.value(0), QStringLiteral("甲"));
+        QCOMPARE(pCutoff.value(1), QStringLiteral("乙"));
+
+        const auto pNum = TranslationManager::parseBatchTranslatedText(QStringLiteral("1. 早\n2. 晚"), 2);
+        QCOMPARE(pNum.size(), 2);
+        QCOMPARE(pNum.value(0), QStringLiteral("早"));
+        QCOMPARE(pNum.value(1), QStringLiteral("晚"));
+
+        const auto pJsonArr = TranslationManager::parseBatchTranslatedText(QStringLiteral("```json\n[\"一\",\"二\"]\n```"), 2);
+        QCOMPARE(pJsonArr.size(), 2);
+        QCOMPARE(pJsonArr.value(0), QStringLiteral("一"));
+        QCOMPARE(pJsonArr.value(1), QStringLiteral("二"));
+
+        const auto pJsonObj = TranslationManager::parseBatchTranslatedText(QStringLiteral("{\"1\":\"A\",\"2\":\"B\"}"), 2);
+        QCOMPARE(pJsonObj.size(), 2);
+        QCOMPARE(pJsonObj.value(0), QStringLiteral("A"));
+        QCOMPARE(pJsonObj.value(1), QStringLiteral("B"));
+
+        QCOMPARE(TranslationManager::parseBatchTranslatedText(QStringLiteral("A\nB"), 2, true).size(), 2);
+        QCOMPARE(TranslationManager::parseBatchTranslatedText(QStringLiteral("A\nB"), 2, false).size(), 0);
+
+        // End-to-end partial batch response falls back cleanly to single-line for omitted item only.
+        FakeLlm llm;
+        llm.dropSecondBatchItem = true;
+        SecretStore secrets;
+        TranslationManager m(&secrets);
+        m.setEndpoint(llm.url());
+        m.setModel(QStringLiteral("fallback-model"));
+        m.setPrefetchCount(16);
+        m.clearCache();
+        m.setGameConfig("local:xsystem4:FallbackTest", {{"mode", 2}, {"target", "简体中文"}});
+        TranslationSession *s = m.startSession("local:xsystem4:FallbackTest", "Fallback");
+        QVERIFY(s);
+
+        const QString sep = QString(QChar(0x1e));
+        s->prefetchBatch(QStringLiteral("甲行") + sep + QStringLiteral("乙行") + sep + QStringLiteral("丙行"));
+        // 1 batch request (returns [1] and [3]) + 1 single-line fallback for 乙行 = 2 total requests.
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 2; }));
+        QString c1, c2, c3;
+        auto waitCache = [&](const QString &src, QString &out) {
+            bool done = false;
+            s->translate(src, true, false, [&](const QString &t, const QString &) { out = t; done = true; });
+            return waitFor([&] { return done; }) && !out.isEmpty();
+        };
+        QVERIFY(waitFor([&] { return waitCache(QStringLiteral("甲行"), c1) && waitCache(QStringLiteral("乙行"), c2) && waitCache(QStringLiteral("丙行"), c3); }));
+        QCOMPARE(c1, QStringLiteral("译:甲行"));
+        QCOMPARE(c2, QStringLiteral("译:乙行"));
+        QCOMPARE(c3, QStringLiteral("译:丙行"));
+        QCOMPARE(llm.bodies.size(), 2);
+        QCOMPARE(llm.bodies.at(1).value("messages").toArray().size(), 2);
+        m.endSession(s);
+    }
+
+    void prefetchQueueDropsFromTail()
+    {
+        FakeLlm llm;
+        llm.holdReplies = true;
+        SecretStore secrets;
+        TranslationManager m(&secrets);
+        m.setEndpoint(llm.url());
+        m.setModel(QStringLiteral("tail-evict-model"));
+        m.setPrefetchCount(3);
+        m.clearCache();
+        m.setGameConfig("local:xsystem4:TailEvict", {{"mode", 2}, {"target", "简体中文"}});
+        TranslationSession *s = m.startSession("local:xsystem4:TailEvict", "TailEvict");
+        QVERIFY(s);
+
+        const QString sep = QString(QChar(0x1e));
+        // Fill the 2 active prefetch slots so subsequent items remain in m_prefetchQueue.
+        s->prefetchBatch(QStringLiteral("実行中1"));
+        s->prefetchBatch(QStringLiteral("実行中2"));
+        QVERIFY(waitFor([&] { return llm.held.size() == 2; }));
+
+        // Enqueue 3 nearest upcoming lines (fills queue to limit=3).
+        s->prefetchBatch(QStringLiteral("近い1") + sep + QStringLiteral("近い2") + sep + QStringLiteral("近い3"));
+        QCOMPARE(s->queuedPrefetchSources(), (QStringList{QStringLiteral("近い1"), QStringLiteral("近い2"), QStringLiteral("近い3")}));
+
+        // Additional farther future lines must be dropped from the tail, preserving nearest lines at front.
+        s->prefetchBatch(QStringLiteral("遠い4") + sep + QStringLiteral("遠い5"));
+        QCOMPARE(s->queuedPrefetchSources(), (QStringList{QStringLiteral("近い1"), QStringLiteral("近い2"), QStringLiteral("近い3")}));
+
+        // Lowering prefetchCount trims farthest future lines from the tail, keeping 近い1 and 近い2.
+        m.setPrefetchCount(2);
+        s->prefetchBatch(QStringLiteral("遠い6"));
+        QCOMPARE(s->queuedPrefetchSources(), (QStringList{QStringLiteral("近い1"), QStringLiteral("近い2")}));
+
+        llm.releaseHeld();
+        // Once active slots finish, the remaining queued [近い1, 近い2] drain in 1 batched request (total 3 requests).
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 3; }));
+        QString near1, near2, far4;
+        auto readCache = [&](const QString &src, QString &out) {
+            bool done = false;
+            s->translate(src, true, false, [&](const QString &t, const QString &) { out = t; done = true; });
+            return waitFor([&] { return done; });
+        };
+        QVERIFY(waitFor([&] { return readCache(QStringLiteral("近い1"), near1) && !near1.isEmpty() && readCache(QStringLiteral("近い2"), near2) && !near2.isEmpty(); }));
+        QCOMPARE(near1, QStringLiteral("译:近い1"));
+        QCOMPARE(near2, QStringLiteral("译:近い2"));
+        QVERIFY(readCache(QStringLiteral("遠い4"), far4));
+        QVERIFY(far4.isEmpty());
         m.endSession(s);
     }
 };

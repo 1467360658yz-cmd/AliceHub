@@ -341,6 +341,22 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Image Upscaling Live Hot-Reload Card (System 4) -->
+                <Border x:Name="UpscalerCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="8">
+                        <TextBlock x:Name="UpscalerSectionTitle" Style="{StaticResource HubCardTitle}" />
+                        <TextBlock
+                            x:Name="UpscalerSubtitle"
+                            FontSize="11"
+                            Opacity="0.72"
+                            TextWrapping="Wrap" />
+                        <ComboBox
+                            x:Name="UpscalerModeCombo"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="UpscalerModeCombo_SelectionChanged" />
+                    </StackPanel>
+                </Border>
+
                 <!-- Quick Save / Load State Card (System 4, 10 slots) -->
                 <Border x:Name="QuickSaveCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
                     <StackPanel Spacing="10">

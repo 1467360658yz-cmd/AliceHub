@@ -21,6 +21,14 @@
 #include <jni.h>
 #endif
 
+extern "C" {
+#if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
+__attribute__((weak)) void alicehub_sys3_wake_idle(void) {}
+#else
+void alicehub_sys3_wake_idle(void);
+#endif
+}
+
 namespace {
 
 enum Sys3ModGame {
@@ -32,7 +40,6 @@ enum Sys3ModGame {
 };
 
 constexpr size_t kMaxPendingActions = 32;
-constexpr Uint32 kLiveStatePublishIntervalMs = 250u;
 
 struct AllyVars {
 	int active;
@@ -68,6 +75,7 @@ constexpr int kR42BattlePage = 7; // 0-based scenario page (p7)
 
 std::mutex g_mod_mutex;
 std::condition_variable g_screenshot_cv;
+std::condition_variable g_live_state_cv;
 Sys3ModGame g_active_game = SYS3_MOD_NONE;
 NACT *g_active_nact = nullptr;
 std::thread::id g_owner_thread{};
@@ -84,16 +92,23 @@ bool g_screenshot_done = false;
 bool g_screenshot_ok = false;
 std::string g_screenshot_path;
 std::string g_live_state_json = "{}";
-bool g_published = false;
-Uint32 g_last_publish_tick = 0;
-std::atomic<bool> g_has_active_work{true};
-std::atomic<Uint32> g_last_publish_tick_atomic{0};
+bool g_live_state_published = false;
+uint32_t g_live_state_req_seq = 0;
+uint32_t g_live_state_built_seq = 0;
+uint32_t g_live_state_session_gen = 0;
+std::atomic<bool> g_has_active_work{false};
 
 void update_active_work_flag_locked()
 {
+	if (!g_session_active) {
+		g_has_active_work.store(false, std::memory_order_release);
+		return;
+	}
 	const int cur_locks = (g_active_game != SYS3_MOD_NONE) ? g_game_locks[g_active_game] : 0;
 	const bool locks_dirty = (g_active_game != SYS3_MOD_NONE) && (cur_locks != g_last_applied_locks);
-	const bool work = g_pending_restart || g_screenshot_pending || !g_pending_actions.empty() || cur_locks != 0 || locks_dirty || !g_published;
+	const bool work = g_pending_restart || g_screenshot_pending || !g_pending_actions.empty() ||
+	                  cur_locks != 0 || locks_dirty || !g_live_state_published ||
+	                  (g_live_state_req_seq != g_live_state_built_seq);
 	g_has_active_work.store(work, std::memory_order_release);
 }
 
@@ -483,8 +498,10 @@ void system3_modifier_reset(NACT *nact)
 		g_pending_actions.clear();
 		g_pending_restart = false;
 		g_last_applied_locks = -1;
-		g_published = false;
-		g_last_publish_tick = 0;
+		g_live_state_published = false;
+		g_live_state_req_seq = 0;
+		g_live_state_built_seq = 0;
+		g_live_state_session_gen++;
 
 		if (!nact) {
 			const Sys3ModGame prev_game = g_active_game;
@@ -517,6 +534,7 @@ void system3_modifier_reset(NACT *nact)
 			}
 			g_live_state_json = "{}";
 			update_active_work_flag_locked();
+			g_live_state_cv.notify_all();
 			return;
 		}
 
@@ -549,14 +567,14 @@ void system3_modifier_reset(NACT *nact)
 	}
 
 	std::string json = build_live_state_json(nact, next_game, initial_locks);
-	Uint32 now = SDL_GetTicks();
 	{
 		std::lock_guard<std::mutex> lock(g_mod_mutex);
 		g_live_state_json = std::move(json);
-		g_published = true;
-		g_last_publish_tick = now;
-		g_last_publish_tick_atomic.store(now, std::memory_order_relaxed);
+		g_live_state_published = true;
+		if (initial_locks == 0)
+			g_last_applied_locks = 0;
 		update_active_work_flag_locked();
+		g_live_state_cv.notify_all();
 	}
 }
 
@@ -565,25 +583,24 @@ void system3_modifier_tick(NACT *nact)
 	if (!nact)
 		return;
 
-	if (!g_has_active_work.load(std::memory_order_acquire)) {
-		const Uint32 now = SDL_GetTicks();
-		const Uint32 prev = g_last_publish_tick_atomic.load(std::memory_order_relaxed);
-		if (static_cast<Uint32>(now - prev) < kLiveStatePublishIntervalMs)
-			return;
-	}
+	if (!g_has_active_work.load(std::memory_order_acquire))
+		return;
 
 	std::vector<std::string> actions;
 	Sys3ModGame game = SYS3_MOD_NONE;
 	int locks = 0;
 	bool locks_changed = false;
 	bool already_published = false;
-	Uint32 prev_tick = 0;
+	uint32_t req_seq = 0;
+	uint32_t built_seq = 0;
 
 	bool restart_now = false;
 	bool capture_now = false;
 	std::string capture_path;
 	{
 		std::lock_guard<std::mutex> lock(g_mod_mutex);
+		if (g_owner_thread == std::thread::id{})
+			g_owner_thread = std::this_thread::get_id();
 		if (g_screenshot_pending) {
 			g_screenshot_pending = false;
 			capture_now = true;
@@ -603,8 +620,9 @@ void system3_modifier_tick(NACT *nact)
 			locks = (game != SYS3_MOD_NONE) ? g_game_locks[game] : 0;
 			locks_changed = (locks != g_last_applied_locks);
 			g_last_applied_locks = locks;
-			already_published = g_published;
-			prev_tick = g_last_publish_tick;
+			already_published = g_live_state_published;
+			req_seq = g_live_state_req_seq;
+			built_seq = g_live_state_built_seq;
 			update_active_work_flag_locked();
 		}
 	}
@@ -623,14 +641,15 @@ void system3_modifier_tick(NACT *nact)
 	}
 
 	if (game == SYS3_MOD_NONE) {
-		if (!already_published) {
-			Uint32 now = SDL_GetTicks();
+		if (!already_published || req_seq != built_seq) {
+			std::string json = build_live_state_json(nact, SYS3_MOD_NONE, 0);
 			std::lock_guard<std::mutex> lock(g_mod_mutex);
-			g_live_state_json = build_live_state_json(nact, SYS3_MOD_NONE, 0);
-			g_published = true;
-			g_last_publish_tick = now;
-			g_last_publish_tick_atomic.store(now, std::memory_order_relaxed);
+			g_live_state_json = std::move(json);
+			g_live_state_published = true;
+			if (static_cast<int32_t>(req_seq - g_live_state_built_seq) > 0 || req_seq == g_live_state_req_seq)
+				g_live_state_built_seq = req_seq;
 			update_active_work_flag_locked();
+			g_live_state_cv.notify_all();
 		}
 		return;
 	}
@@ -640,18 +659,15 @@ void system3_modifier_tick(NACT *nact)
 
 	apply_live_locks(nact, game, locks);
 
-	{
-		const bool force = !actions.empty() || locks_changed || !already_published;
-		const Uint32 now = SDL_GetTicks();
-		if (force || static_cast<Uint32>(now - prev_tick) >= kLiveStatePublishIntervalMs) {
-			std::string json = build_live_state_json(nact, game, locks);
-			std::lock_guard<std::mutex> lock(g_mod_mutex);
-			g_live_state_json = std::move(json);
-			g_published = true;
-			g_last_publish_tick = now;
-			g_last_publish_tick_atomic.store(now, std::memory_order_relaxed);
-			update_active_work_flag_locked();
-		}
+	if (!actions.empty() || locks_changed || req_seq != built_seq || !already_published) {
+		std::string json = build_live_state_json(nact, game, locks);
+		std::lock_guard<std::mutex> lock(g_mod_mutex);
+		g_live_state_json = std::move(json);
+		g_live_state_published = true;
+		if (static_cast<int32_t>(req_seq - g_live_state_built_seq) > 0 || req_seq == g_live_state_req_seq)
+			g_live_state_built_seq = req_seq;
+		update_active_work_flag_locked();
+		g_live_state_cv.notify_all();
 	}
 }
 
@@ -663,20 +679,62 @@ const char *system3_modifier_current_game()
 
 std::string system3_modifier_get_live_state_json()
 {
-	std::lock_guard<std::mutex> lock(g_mod_mutex);
+	std::unique_lock<std::mutex> lock(g_mod_mutex);
+	if (!g_session_active || !g_active_nact)
+		return g_live_state_json.empty() ? std::string("{}") : g_live_state_json;
+
+	if (g_owner_thread != std::thread::id{} && std::this_thread::get_id() == g_owner_thread) {
+		NACT *nact = g_active_nact;
+		const Sys3ModGame game = g_active_game;
+		const int locks = (game != SYS3_MOD_NONE) ? g_game_locks[game] : 0;
+		const uint32_t target = ++g_live_state_req_seq;
+		lock.unlock();
+
+		std::string json = build_live_state_json(nact, game, locks);
+
+		lock.lock();
+		if (g_session_active && g_active_nact == nact) {
+			g_live_state_json = json;
+			g_live_state_published = true;
+			if (static_cast<int32_t>(target - g_live_state_built_seq) > 0 || target == g_live_state_req_seq)
+				g_live_state_built_seq = target;
+			update_active_work_flag_locked();
+			g_live_state_cv.notify_all();
+		}
+		return json.empty() ? std::string("{}") : json;
+	}
+
+	const uint32_t gen = g_live_state_session_gen;
+	const uint32_t target = ++g_live_state_req_seq;
+	update_active_work_flag_locked();
+	lock.unlock();
+
+	alicehub_sys3_wake_idle();
+
+	lock.lock();
+	g_live_state_cv.wait_for(
+		lock, std::chrono::milliseconds(25),
+		[&] {
+			return !g_session_active ||
+			       g_live_state_session_gen != gen ||
+			       static_cast<int32_t>(g_live_state_built_seq - target) >= 0;
+		});
 	return g_live_state_json.empty() ? std::string("{}") : g_live_state_json;
 }
 
 void system3_modifier_set_game_locks(const char *game_id, int mask)
 {
-	std::lock_guard<std::mutex> lock(g_mod_mutex);
-	Sys3ModGame target = resolve_target_game_locked(game_id);
-	if (target == SYS3_MOD_NONE)
-		return;
-	g_game_locks[target] = mask;
-	if (!g_session_active)
-		g_pre_init_locks_set[target] = true;
-	update_active_work_flag_locked();
+	{
+		std::lock_guard<std::mutex> lock(g_mod_mutex);
+		Sys3ModGame target = resolve_target_game_locked(game_id);
+		if (target == SYS3_MOD_NONE)
+			return;
+		g_game_locks[target] = mask;
+		if (!g_session_active)
+			g_pre_init_locks_set[target] = true;
+		update_active_work_flag_locked();
+	}
+	alicehub_sys3_wake_idle();
 }
 
 int system3_modifier_get_game_locks(const char *game_id)
@@ -692,24 +750,30 @@ void system3_modifier_apply_action(const char *action_spec)
 {
 	if (!action_spec || !action_spec[0])
 		return;
-	std::lock_guard<std::mutex> lock(g_mod_mutex);
-	if (std::strcmp(action_spec, "sys3_restart_game") == 0) {
-		g_pending_restart = true;
-		g_pending_actions.clear();
-		update_active_work_flag_locked();
-		return;
+	{
+		std::lock_guard<std::mutex> lock(g_mod_mutex);
+		if (std::strcmp(action_spec, "sys3_restart_game") == 0) {
+			g_pending_restart = true;
+			g_pending_actions.clear();
+			update_active_work_flag_locked();
+		} else {
+			if (g_pending_actions.size() < kMaxPendingActions)
+				g_pending_actions.emplace_back(action_spec);
+			update_active_work_flag_locked();
+		}
 	}
-	if (g_pending_actions.size() < kMaxPendingActions)
-		g_pending_actions.emplace_back(action_spec);
-	update_active_work_flag_locked();
+	alicehub_sys3_wake_idle();
 }
 
 void system3_modifier_request_restart()
 {
-	std::lock_guard<std::mutex> lock(g_mod_mutex);
-	g_pending_restart = true;
-	g_pending_actions.clear();
-	update_active_work_flag_locked();
+	{
+		std::lock_guard<std::mutex> lock(g_mod_mutex);
+		g_pending_restart = true;
+		g_pending_actions.clear();
+		update_active_work_flag_locked();
+	}
+	alicehub_sys3_wake_idle();
 }
 
 bool system3_modifier_save_screenshot(const char *path)
@@ -732,7 +796,11 @@ bool system3_modifier_save_screenshot(const char *path)
 	g_screenshot_path.assign(path);
 	g_screenshot_pending = true;
 	update_active_work_flag_locked();
+	lock.unlock();
 
+	alicehub_sys3_wake_idle();
+
+	lock.lock();
 	const bool finished = g_screenshot_cv.wait_for(
 		lock, std::chrono::seconds(5), [] { return g_screenshot_done; });
 	if (!finished) {

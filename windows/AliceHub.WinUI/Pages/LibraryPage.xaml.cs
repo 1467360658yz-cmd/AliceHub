@@ -1,5 +1,6 @@
 using AliceHub.Core;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -32,12 +33,18 @@ public sealed partial class LibraryPage : Page
     private LibraryCategoryFilter _activeCategory;
     private GameSortMode _sortMode;
     private bool _suppressSortEvent = true;
+    private int _loadGeneration;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _searchDebounceTimer;
 
     public LibraryPage()
     {
         InitializeComponent();
         CategoryScrollViewer.AddHandler(PointerWheelChangedEvent,
             new PointerEventHandler(CategoryScrollViewer_PointerWheelChanged), true);
+        _searchDebounceTimer = DispatcherQueue.CreateTimer();
+        _searchDebounceTimer.Interval = TimeSpan.FromMilliseconds(120);
+        _searchDebounceTimer.IsRepeating = false;
+        _searchDebounceTimer.Tick += (_, _) => ApplyFilter();
         _activeCategory = UnifiedGameCatalog.ParseCategory(App.Settings.DefaultHomeCategory);
         _sortMode = UnifiedGameCatalog.ParseSortMode(App.Settings.LibrarySortMode);
         SelectSortCombo(_sortMode);
@@ -45,11 +52,11 @@ public sealed partial class LibraryPage : Page
         Loaded += LibraryPage_Loaded;
         Unloaded += LibraryPage_Unloaded;
         ApplyLocalization();
-        LoadGames();
     }
 
     private void LibraryPage_Loaded(object sender, RoutedEventArgs e)
     {
+        RunningGameTracker.Shared.StateChanged -= RunningTracker_StateChanged;
         RunningGameTracker.Shared.StateChanged += RunningTracker_StateChanged;
         ApplyLocalization();
         LoadGames();
@@ -58,6 +65,8 @@ public sealed partial class LibraryPage : Page
     private void LibraryPage_Unloaded(object sender, RoutedEventArgs e)
     {
         RunningGameTracker.Shared.StateChanged -= RunningTracker_StateChanged;
+        _searchDebounceTimer.Stop();
+        _loadGeneration++;
     }
 
     private void RunningTracker_StateChanged(object? sender, RunningGameState state)
@@ -103,10 +112,28 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    internal void LoadGames()
+    internal void LoadGames() => _ = LoadGamesAsync();
+
+    private async Task LoadGamesAsync()
     {
+        int generation = ++_loadGeneration;
+        string dataRoot = App.DataRoot;
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        List<GameEntry> scanned = GameLibrary.ScanGames(App.DataRoot);
+        List<GameEntry> scanned;
+        try
+        {
+            scanned = await Task.Run(() => GameLibrary.ScanGames(dataRoot));
+        }
+        catch (Exception ex)
+        {
+            App.Logger.Log("ERROR", "Library", "Failed to scan games.", ex);
+            return;
+        }
+
+        if (generation != _loadGeneration || !IsLoaded ||
+            !string.Equals(dataRoot, App.DataRoot, StringComparison.OrdinalIgnoreCase))
+            return;
+
         RunningGameState running = RunningGameTracker.Shared.GetState();
         _allItems = UnifiedGameCatalog.BuildAll(scanned, App.Settings, lang, running);
 
@@ -174,6 +201,7 @@ public sealed partial class LibraryPage : Page
 
     private void ApplyFilter()
     {
+        _searchDebounceTimer.Stop();
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         string query = SearchBox.Text?.Trim() ?? string.Empty;
         List<UnifiedLibraryItem> filtered = UnifiedGameCatalog.FilterAndSort(
@@ -240,7 +268,17 @@ public sealed partial class LibraryPage : Page
             badge.Text = (e.NewValue as GameEntry)?.GetBadgeText(App.Language) ?? "";
     }
 
-    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(SearchBox.Text))
+        {
+            _searchDebounceTimer.Stop();
+            ApplyFilter();
+            return;
+        }
+        _searchDebounceTimer.Stop();
+        _searchDebounceTimer.Start();
+    }
 
     private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -294,9 +332,17 @@ public sealed partial class LibraryPage : Page
     {
         if (sender is not Button { Tag: LibraryCardViewModel card })
             return;
-        App.Settings.ToggleFavorite(card.Item.TitleKey);
+        string titleKey = card.Item.TitleKey;
+        bool isFavorite = App.Settings.ToggleFavorite(titleKey);
         App.Settings.Save(App.DataRoot);
-        LoadGames();
+        foreach (UnifiedLibraryItem item in _allItems)
+        {
+            if (string.Equals(item.TitleKey, titleKey, StringComparison.OrdinalIgnoreCase))
+                item.IsFavorite = isFavorite;
+        }
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        UpdateCategoryButtons(lang);
+        ApplyFilter();
     }
 
     private void ReturnToRunningButton_Click(object sender, RoutedEventArgs e)

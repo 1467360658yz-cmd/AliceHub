@@ -23,6 +23,7 @@ class EngineLauncher : public QObject
     Q_PROPERTY(QStringList running READ running NOTIFY runningChanged)
     Q_PROPERTY(QVariantList sessions READ sessions NOTIFY runningChanged)       // RuntimeSession objects
     Q_PROPERTY(QStringList syncing READ syncing NOTIFY runningChanged)          // game dirs waiting for WebDAV
+    Q_PROPERTY(QStringList locked READ locked NOTIFY runningChanged)            // game dirs with active save mutations
     Q_PROPERTY(bool privacyActive READ privacyActive NOTIFY privacyChanged)
     Q_PROPERTY(QObject *settings READ settingsObject CONSTANT)
 public:
@@ -33,9 +34,13 @@ public:
     QStringList running() const { return m_runs.keys(); }
     QVariantList sessions() const;
     QStringList syncing() const { return m_syncing; }
+    QStringList locked() const { return m_locked; }
     bool privacyActive() const { return m_privacy; }
     QObject *settingsObject() const;
     Q_INVOKABLE bool isRunning(const QString &gamePath) const { return m_runs.contains(gamePath); }
+    Q_INVOKABLE bool isLocked(const QString &gamePath) const { return m_locked.contains(gamePath); }
+    bool acquireMutationLock(const QString &gamePath);
+    void releaseMutationLock(const QString &gamePath);
     Q_INVOKABLE QObject *session(const QString &gamePath) const;
     Q_INVOKABLE bool engineAvailable(int engine) const;
     Q_INVOKABLE QString enginePath(int engine) const;
@@ -64,5 +69,6 @@ private:
     WebDavController *m_webdav = nullptr;
     QHash<QString, Run> m_runs;
     QStringList m_syncing;
+    QStringList m_locked;
     bool m_privacy = false;
 };

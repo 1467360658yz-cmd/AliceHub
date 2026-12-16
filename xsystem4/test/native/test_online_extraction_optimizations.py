@@ -204,8 +204,10 @@ int main(int argc, char **argv)
 
         mods_src = (HUB / "mods_install.c").read_text(encoding="utf-8")
         self.assertIn("#define BUFFER (256 * 1024)", mods_src)
-        clear_unc = mods_src.split("static bool clear_uncensored(", 1)[1].split("static bool save_ledger(", 1)[0]
-        self.assertLess(clear_unc.index("closedir(dir)"), clear_unc.index("remove_file(path)"))
+        collect_unc = mods_src.split("static bool collect_uncensored(", 1)[1].split("static bool save_ledger(", 1)[0]
+        self.assertIn("closedir(dir)", collect_unc)
+        self.assertNotIn("unlink(", collect_unc)
+        self.assertNotIn("remove_file(", collect_unc)
 
     def test_android_and_ios_extraction_and_crash_report_invariants(self):
         jni = ARCHIVE_JNI.read_text(encoding="utf-8")

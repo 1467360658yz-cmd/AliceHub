@@ -6,6 +6,7 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Looper;
 import android.view.Display;
 import android.view.WindowManager;
@@ -56,26 +57,32 @@ public class HighRefreshRateTest {
                 mode(12, w, h, peakHz));
     }
 
+    private static int expectedModeId(int modeId) {
+        return Build.VERSION.SDK_INT < 30 ? modeId : 0;
+    }
+
     @Test
+    @Config(sdk = {28, 34})
     public void settingsKeepsSwatchesAndRequests120HzContinuouslyAcrossLifecycle() throws Exception {
         setDefaultHighRefreshModes(120f);
+        int expectedMode = expectedModeId(12);
         try (ActivityController<SettingsActivity> c = Robolectric.buildActivity(SettingsActivity.class).setup()) {
             SettingsActivity activity = c.get();
             LinearLayout strip = activity.findViewById(R.id.settings_palette_strip);
             Object first = strip.getChildAt(0);
 
             WindowManager.LayoutParams attrs = activity.getWindow().getAttributes();
-            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(expectedMode, attrs.preferredDisplayModeId);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
 
             // Stays active while idle (does not drop back to 60 Hz after 600 ms).
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
-            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(expectedMode, attrs.preferredDisplayModeId);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
 
             // Stays active across pause/resume and preserves palette swatches.
             c.pause();
-            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(expectedMode, attrs.preferredDisplayModeId);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
 
             // If OS clears attributes while paused, resume restores 120 Hz immediately.
@@ -83,14 +90,14 @@ public class HighRefreshRateTest {
             attrs.preferredRefreshRate = 0f;
             c.resume();
             assertSame(first, strip.getChildAt(0));
-            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(expectedMode, attrs.preferredDisplayModeId);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
 
             // Focus regain also reapplies 120 Hz if cleared externally.
             attrs.preferredDisplayModeId = 0;
             attrs.preferredRefreshRate = 0f;
             activity.onWindowFocusChanged(true);
-            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(expectedMode, attrs.preferredDisplayModeId);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
         }
     }
@@ -124,8 +131,8 @@ public class HighRefreshRateTest {
                 }
                 verified++;
                 WindowManager.LayoutParams attrs = activity.getWindow().getAttributes();
-                assertEquals(screen.getSimpleName() + " should request 120Hz display mode",
-                        12, attrs.preferredDisplayModeId);
+                assertEquals(screen.getSimpleName() + " should match SDK-aware display mode lock",
+                        expectedModeId(12), attrs.preferredDisplayModeId);
                 assertEquals(screen.getSimpleName() + " should request 120Hz refresh rate",
                         120f, attrs.preferredRefreshRate, 0f);
             }
@@ -200,6 +207,7 @@ public class HighRefreshRateTest {
     }
 
     @Test
+    @Config(sdk = {28, 34})
     public void controllerUpdatesOnDisplayChangeAndRespectsExternalOverride() throws Exception {
         Display display = defaultDisplay();
         Display.Mode base = display.getMode();
@@ -212,16 +220,23 @@ public class HighRefreshRateTest {
             WindowManager.LayoutParams attrs = activity.getWindow().getAttributes();
 
             controller.startListening();
-            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(expectedModeId(12), attrs.preferredDisplayModeId);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
 
-            // Runtime display change to a new 120 Hz mode ID updates cleanly.
+            // Runtime display change to a new 120 Hz mode ID updates cleanly on API < 30
+            // and stays LTPO-safe (modeId == 0) with 120 Hz on API 30+.
             setDisplayModes(mode(base.getModeId(), w, h, 60f), mode(22, w, h, 120f));
             controller.onDisplayChanged(display.getDisplayId());
-            assertEquals(22, attrs.preferredDisplayModeId);
+            assertEquals(expectedModeId(22), attrs.preferredDisplayModeId);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
 
-            // Runtime switch to 60 Hz-only display clears stale applied modeId.
+            // Runtime display change to a higher refresh rate (144 Hz) updates peak Hz on all APIs.
+            setDisplayModes(mode(base.getModeId(), w, h, 60f), mode(23, w, h, 144f));
+            controller.onDisplayChanged(display.getDisplayId());
+            assertEquals(expectedModeId(23), attrs.preferredDisplayModeId);
+            assertEquals(144f, attrs.preferredRefreshRate, 0f);
+
+            // Runtime switch to 60 Hz-only display clears stale applied preference.
             setDisplayModes(mode(base.getModeId(), w, h, 60f));
             controller.onDisplayChanged(display.getDisplayId());
             assertEquals(0, attrs.preferredDisplayModeId);
@@ -232,14 +247,28 @@ public class HighRefreshRateTest {
             attrs.preferredDisplayModeId = 99;
             controller.apply();
             assertEquals(99, attrs.preferredDisplayModeId);
+            assertFalse(HighRefreshRate.INSTANCE.apply(activity.getWindow(), activity));
+            assertEquals(99, attrs.preferredDisplayModeId);
+
+            // External explicit refresh rate preference (without modeId) is also respected.
+            attrs.preferredDisplayModeId = 0;
+            attrs.preferredRefreshRate = 90f;
+            controller.apply();
+            assertEquals(0, attrs.preferredDisplayModeId);
+            assertEquals(90f, attrs.preferredRefreshRate, 0f);
+            assertFalse(HighRefreshRate.INSTANCE.apply(activity.getWindow(), activity));
+            assertEquals(0, attrs.preferredDisplayModeId);
+            assertEquals(90f, attrs.preferredRefreshRate, 0f);
 
             controller.stopListening();
         }
     }
 
     @Test
+    @Config(sdk = {28, 34})
     public void dialogWindowsAlsoRequestHighestRefreshRate() throws Exception {
         setDefaultHighRefreshModes(144f);
+        int expectedMode = expectedModeId(12);
         try (ActivityController<SettingsActivity> c = Robolectric.buildActivity(SettingsActivity.class).setup()) {
             SettingsActivity activity = c.get();
 
@@ -249,7 +278,7 @@ public class HighRefreshRateTest {
                     .show();
             CustomPalette.INSTANCE.applyToDialog(dialog);
             WindowManager.LayoutParams attrs = dialog.getWindow().getAttributes();
-            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(expectedMode, attrs.preferredDisplayModeId);
             assertEquals(144f, attrs.preferredRefreshRate, 0f);
             dialog.dismiss();
 
@@ -258,7 +287,7 @@ public class HighRefreshRateTest {
             AlertDialog importChooser = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(importChooser);
             WindowManager.LayoutParams importAttrs = importChooser.getWindow().getAttributes();
-            assertEquals(12, importAttrs.preferredDisplayModeId);
+            assertEquals(expectedMode, importAttrs.preferredDisplayModeId);
             assertEquals(144f, importAttrs.preferredRefreshRate, 0f);
             importChooser.dismiss();
 
@@ -268,7 +297,7 @@ public class HighRefreshRateTest {
             progress.show();
             UiKit.INSTANCE.tintProgressDialog(progress, Color.BLUE);
             WindowManager.LayoutParams progressAttrs = progress.getWindow().getAttributes();
-            assertEquals(12, progressAttrs.preferredDisplayModeId);
+            assertEquals(expectedMode, progressAttrs.preferredDisplayModeId);
             assertEquals(144f, progressAttrs.preferredRefreshRate, 0f);
             progress.dismiss();
         }

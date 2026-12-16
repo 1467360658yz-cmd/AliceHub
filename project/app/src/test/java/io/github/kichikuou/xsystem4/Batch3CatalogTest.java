@@ -286,7 +286,7 @@ public class Batch3CatalogTest {
             assertTrue(id, desc.getSupportsOnlineBaseInstall());
             assertEquals(id, cdnUrl, desc.getOnlineBaseCdnUrl());
             assertFalse(id, desc.getSupportsOnlineMod());
-            assertFalse(id, desc.getSupportsLocalMod());
+            assertTrue(id, desc.getSupportsLocalMod());
             assertEquals(id, sizeBytes, AppSettings.defaultBaseGameSizeForUrl(cdnUrl + "/"));
 
             GameSortInfo sortInfo = GameSortMetadata.INSTANCE.forGame(id);

@@ -406,6 +406,8 @@ public sealed partial class SaveManagementService : ISaveManagementService
 
     private string BackupRoot(SaveTargetId id) => Path.Combine(dataRoot, "backups", "save-targets", Key(id.Instance), Key(id.Profile));
 
+    internal string GetBackupPath(SaveBackup backup) => Path.Combine(BackupRoot(backup.Id.Target), backup.Id.Name);
+
     private IEnumerable<string> BackupFiles(GameEntry game, SaveTarget target)
     {
         string root = BackupRoot(target.Id);

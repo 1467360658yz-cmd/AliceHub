@@ -5,15 +5,27 @@ struct SaveManagerView: View {
     let game: Game
     let saveDirectoryName: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.hubThemeRevision) private var themeRevision
     @HubLocalizedText private var localized
+    @AppStorage(OnlineInstall.storageKey) private var onlineInstallEnabled = false
     @State private var entries: [SaveManager.FileEntry] = []
     @State private var backups: [URL] = []
     @State private var conflicts: [String] = []
+    @State private var allCgPack: AllCgSavePack?
     @State private var picker: SavePickerRequest?
     @State private var busy = false
+    @State private var busyText: String?
     @State private var message: String?
     @State private var confirmation: SaveConfirmation?
     @State private var naming: SaveNaming?
+
+    private var canonicalGameID: String? {
+        AllCgSaveCatalog.canonicalGameID(for: game)
+    }
+
+    private var allCgTaskKey: String {
+        "\(onlineInstallEnabled):\(canonicalGameID ?? "")"
+    }
 
     private var resolvedBootEntry: String {
         guard game.engine == .system4 else { return "" }
@@ -53,6 +65,7 @@ struct SaveManagerView: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         NavigationView {
             List {
                 Section {
@@ -79,6 +92,37 @@ struct SaveManagerView: View {
                         }
                     }.disabled(entries.isEmpty)
                 }.listRowBackground(HubTheme.surface)
+                if onlineInstallEnabled, let pack = allCgPack {
+                    Section(header: Text("在线全CG存档")) {
+                        Button { confirmInstallAllCg(pack) } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "photo.on.rectangle.angled")
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundColor(HubTheme.primary)
+                                    .frame(width: 42, height: 42)
+                                    .background(HubTheme.variant)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("下载并导入全CG存档")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundColor(HubTheme.text)
+                                    Text(allCgPackSubtitle(pack))
+                                        .font(.caption)
+                                        .foregroundColor(HubTheme.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.down.circle")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(HubTheme.primary)
+                            }
+                            .padding(.vertical, 7)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                    }.listRowBackground(HubTheme.surface)
+                }
                 if !conflicts.isEmpty {
                     Section(header: Text("同步冲突")) {
                         ForEach(conflicts, id: \.self) { path in
@@ -146,11 +190,12 @@ struct SaveManagerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(busy) } }
             .disabled(busy)
-            .overlay { if busy { ProgressView("正在处理，请稍候…").padding().background(.regularMaterial).cornerRadius(12) } }
+            .overlay { if busy { ProgressView(busyText ?? localized("正在处理，请稍候…")).padding().background(.regularMaterial).cornerRadius(12) } }
         }
         .navigationViewStyle(.stack).modifier(HubAppearanceModifier())
         .interactiveDismissDisabled(busy)
         .onAppear { refresh() }
+        .task(id: allCgTaskKey) { await loadAllCgPack() }
         .sheet(item: $naming) { item in
             SaveNameView(item: item, manager: manager) { name, overwrite in
                 naming = nil
@@ -220,10 +265,76 @@ struct SaveManagerView: View {
         let run: @Sendable () -> Void = {
             let result: String
             do { result = try work() } catch { result = hubText("操作失败：%@", error.localizedDescription) }
-            DispatchQueue.main.async { busy = false; refresh(); message = result }
+            DispatchQueue.main.async { busy = false; busyText = nil; refresh(); message = result }
         }
         if onSyncQueue { SaveSyncFolder.enqueue(run) }
         else { DispatchQueue.global(qos: .userInitiated).async(execute: run) }
+    }
+
+    private func allCgPackSubtitle(_ pack: AllCgSavePack) -> String {
+        let countText = localized("%lld 个文件", pack.fileCount)
+        let sizeText = ByteCountFormatter.string(fromByteCount: pack.size, countStyle: .file)
+        let sourceText = pack.source.isEmpty ? "" : localized("来源：%@", pack.source)
+        return [countText, sizeText, sourceText].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    @MainActor
+    private func loadAllCgPack() async {
+        guard onlineInstallEnabled, let gameID = canonicalGameID else {
+            allCgPack = nil
+            return
+        }
+        do {
+            let manifest = try await AllCgSaveCatalog.fetchManifest()
+            guard !Task.isCancelled else { return }
+            allCgPack = manifest.pack(for: gameID)
+        } catch {
+            guard !Task.isCancelled else { return }
+            allCgPack = nil
+        }
+    }
+
+    private func confirmInstallAllCg(_ pack: AllCgSavePack) {
+        guard !busy else { return }
+        let sizeText = ByteCountFormatter.string(fromByteCount: pack.size, countStyle: .file)
+        let sourceText = pack.source.isEmpty ? "2DFan" : pack.source
+        confirmation = SaveConfirmation(
+            "将下载并导入在线全CG存档（%lld 个文件 · %@ · 来源：%@）。导入前会自动备份当前存档，仅覆盖同名文件并保留其他进度存档，随时可在“恢复备份”中还原。",
+            pack.fileCount,
+            sizeText,
+            sourceText
+        ) {
+            installAllCg(pack)
+        }
+    }
+
+    private func installAllCg(_ pack: AllCgSavePack) {
+        guard !busy else { return }
+        busy = true
+        busyText = localized("正在下载全CG存档…")
+        Task {
+            do {
+                let zipData = try await AllCgSaveCatalog.downloadAndVerify(pack: pack)
+                await MainActor.run {
+                    busyText = localized("正在处理，请稍候…")
+                    operate {
+                        let hadExistingSaves = (try? manager.list().isEmpty) == false
+                        let count = try AllCgSaveCatalog.installVerifiedPack(zipData, into: manager)
+                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
+                        if hadExistingSaves {
+                            return hubText("已导入全CG存档（%lld 个文件），原存档已自动备份", count)
+                        }
+                        return hubText("已导入全CG存档（%lld 个文件）", count)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    busy = false
+                    busyText = nil
+                    message = hubText("操作失败：%@", error.localizedDescription)
+                }
+            }
+        }
     }
 
     private func confirmImport(folder: Bool) {

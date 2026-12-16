@@ -1,9 +1,25 @@
 import Foundation
 
+private final class FetchCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
 @main
 struct SaveManagerChecks {
     static func check(_ value: Bool) { precondition(value) }
-    static func main() throws {
+    static func main() async throws {
         let files = FileManager.default
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let documents = root.appendingPathComponent("Documents")
@@ -25,6 +41,9 @@ struct SaveManagerChecks {
         func read(_ name: String) throws -> String { String(decoding: try Data(contentsOf: manager.directory.appendingPathComponent(name)), as: UTF8.self) }
         func rejects(_ work: () throws -> Void) {
             do { try work(); preconditionFailure("Expected rejection") } catch {}
+        }
+        func rejectsAsync(_ work: () async throws -> Void) async {
+            do { try await work(); preconditionFailure("Expected rejection") } catch {}
         }
         let zip = root.appendingPathComponent("roundtrip.zip")
         let original = [SaveZip.Entry(name: "SaveData/日本語/测试.asd", data: Data("hello".utf8)), SaveZip.Entry(name: "SaveData/empty", data: Data())]
@@ -390,6 +409,215 @@ struct SaveManagerChecks {
         try SaveZip.write([.init(name: "./C:/evil.asd", data: Data("bad".utf8))], to: dotDriveZip)
         rejects { try dotManager.restore(dotDriveZip) }
         rejects { try dotManager.importURLs([dotDriveZip]) }
+
+        // SaveZip.read(data:) supports direct Data buffers and non-zero-startIndex slices.
+        let zipRaw = try Data(contentsOf: zip)
+        let prefixedZip = Data([0xAA, 0xBB]) + zipRaw
+        let slicedEntries = try SaveZip.read(data: prefixedZip.dropFirst(2))
+        check(slicedEntries.map(\.name) == original.map(\.name))
+        check(slicedEntries.map(\.data) == original.map(\.data))
+
+        // AllCgSaveCatalog: game ID normalization and payload URL safety.
+        check(AllCgSaveCatalog.normalizeGameID("escalayer_reboot") == "escalayerreboot")
+        check(AllCgSaveCatalog.normalizeGameID("  ESCALAYER_REBOOT ") == "escalayerreboot")
+        check(AllCgSaveCatalog.normalizeGameID("dohnadohna") == "dohnadohna")
+        check(AllCgSaveCatalog.normalizeGameID("   ") == nil)
+        check(AllCgSaveCatalog.normalizeGameID(nil) == nil)
+        check(AllCgSaveCatalog.payloadURL(for: "dohnadohna.zip")?.absoluteString == "https://alicehub.000.moe/allcgsaves/files/dohnadohna.zip")
+        check(AllCgSaveCatalog.payloadURL(for: "../evil.zip") == nil)
+        check(AllCgSaveCatalog.payloadURL(for: "sub/evil.zip") == nil)
+        check(AllCgSaveCatalog.payloadURL(for: "sub\\evil.zip") == nil)
+        check(AllCgSaveCatalog.payloadURL(for: "foo..bar.zip") == nil)
+        check(AllCgSaveCatalog.payloadURL(for: ".hidden.zip") == nil)
+        check(AllCgSaveCatalog.payloadURL(for: "") == nil)
+
+        // AllCgSaveCatalog: manifest parsing and rejection of invalid keys / SHA-256 / sizes / duplicates.
+        let sampleSha = String(repeating: "a", count: 64)
+        let sampleSha2 = String(repeating: "b", count: 64)
+        func makeManifestJSON(_ packs: [[String: Any]]) throws -> Data {
+            let obj: [String: Any] = [
+                "version": 1,
+                "updatedAt": "2026-12-16T09:19:33Z",
+                "count": packs.count,
+                "totalBytes": 30000,
+                "packs": packs,
+            ]
+            return try JSONSerialization.data(withJSONObject: obj)
+        }
+        let validManifestData = try makeManifestJSON([
+            [
+                "gameId": "dohnadohna",
+                "engine": "system4",
+                "key": "dohnadohna.zip",
+                "size": 27864,
+                "sha256": sampleSha.uppercased(),
+                "fileCount": 3,
+                "files": ["AFBGMMode.asd", "AFCGMode.asd", "Collection.asd"],
+                "source": "2DFan",
+            ],
+            [
+                "gameId": "escalayer_reboot",
+                "engine": "system4",
+                "key": "escalayerreboot.zip",
+                "size": 2136,
+                "sha256": sampleSha2,
+                "fileCount": 1,
+                "files": ["AFCGMode.asd"],
+                "source": "2DFan",
+            ],
+        ])
+        let parsedManifest = try AllCgSaveCatalog.parseManifest(validManifestData)
+        check(parsedManifest.version == 1)
+        check(parsedManifest.count == 2)
+        check(parsedManifest.packs.count == 2)
+        let dohnaPack = parsedManifest.pack(for: "dohnadohna")
+        check(dohnaPack?.sha256 == sampleSha)
+        check(dohnaPack?.source == "2DFan")
+        let escaPack = parsedManifest.pack(for: "escalayer_reboot")
+        check(escaPack?.gameId == "escalayerreboot")
+        check(parsedManifest.pack(for: "escalayerreboot")?.key == "escalayerreboot.zip")
+
+        for badKey in ["../evil.zip", "sub/evil.zip", "sub\\evil.zip", ".hidden.zip", ""] {
+            let badData = try makeManifestJSON([[
+                "gameId": "g", "engine": "system4", "key": badKey, "size": 10,
+                "sha256": sampleSha, "fileCount": 1, "files": ["a.asd"], "source": "2DFan",
+            ]])
+            rejects { _ = try AllCgSaveCatalog.parseManifest(badData) }
+        }
+        for badSha in ["deadbeef", String(repeating: "z", count: 64), ""] {
+            let badData = try makeManifestJSON([[
+                "gameId": "g", "engine": "system4", "key": "g.zip", "size": 10,
+                "sha256": badSha, "fileCount": 1, "files": ["a.asd"], "source": "2DFan",
+            ]])
+            rejects { _ = try AllCgSaveCatalog.parseManifest(badData) }
+        }
+        for badSize in [Int64(0), Int64(-5), AllCgSaveCatalog.maxPackBytes + 1] {
+            let badData = try makeManifestJSON([[
+                "gameId": "g", "engine": "system4", "key": "g.zip", "size": badSize,
+                "sha256": sampleSha, "fileCount": 1, "files": ["a.asd"], "source": "2DFan",
+            ]])
+            rejects { _ = try AllCgSaveCatalog.parseManifest(badData) }
+        }
+        let dupManifestData = try makeManifestJSON([
+            ["gameId": "dup", "engine": "system4", "key": "a.zip", "size": 10, "sha256": sampleSha, "fileCount": 1, "files": ["a.asd"], "source": "2DFan"],
+            ["gameId": "dup", "engine": "system4", "key": "b.zip", "size": 10, "sha256": sampleSha2, "fileCount": 1, "files": ["b.asd"], "source": "2DFan"],
+        ])
+        rejects { _ = try AllCgSaveCatalog.parseManifest(dupManifestData) }
+        rejects { _ = try AllCgSaveCatalog.parseManifest(Data("not json".utf8)) }
+
+        // AllCgSaveCatalog: SHA-256 / size verification, caching, traversal rejection, backup and merge install.
+        let cgManager = SaveManager(game: "allcg-test", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        try text("01.asd", "user-story-slot", under: cgManager.directory)
+        try text("AFCGMode.asd", "old-cg-state", under: cgManager.directory)
+
+        let cgZipURL = root.appendingPathComponent("allcg-valid.zip")
+        try SaveZip.write([
+            .init(name: "AFCGMode.asd", data: Data("all-cg-unlocked".utf8)),
+            .init(name: "AFBGMMode.asd", data: Data("all-bgm-unlocked".utf8)),
+        ], to: cgZipURL)
+        let cgZipData = try Data(contentsOf: cgZipURL)
+        let cgZipSha = AllCgSaveCatalog.sha256Hex(cgZipData)
+        let cgPack = AllCgSavePack(
+            gameId: "dohnadohna",
+            engine: "system4",
+            key: "dohnadohna.zip",
+            size: Int64(cgZipData.count),
+            sha256: cgZipSha,
+            fileCount: 2,
+            files: ["AFCGMode.asd", "AFBGMMode.asd"],
+            source: "2DFan"
+        )
+
+        try AllCgSaveCatalog.verifyDownloadedData(cgZipData, for: cgPack)
+        var tamperedMutable = cgZipData
+        tamperedMutable[0] ^= 0xFF
+        let tamperedData = tamperedMutable
+        do {
+            try AllCgSaveCatalog.verifyDownloadedData(tamperedData, for: cgPack)
+            preconditionFailure("Expected checksumMismatch")
+        } catch let error as AllCgSaveCatalog.Failure {
+            check(error == .checksumMismatch)
+        }
+        let truncatedData = Data(cgZipData.dropLast())
+        do {
+            try AllCgSaveCatalog.verifyDownloadedData(truncatedData, for: cgPack)
+            preconditionFailure("Expected sizeMismatch")
+        } catch let error as AllCgSaveCatalog.Failure {
+            check(error == .sizeMismatch(expected: Int64(cgZipData.count), actual: Int64(truncatedData.count)))
+        }
+
+        let verifiedDownloaded = try await AllCgSaveCatalog.downloadAndVerify(pack: cgPack) { url, _, _, _ in
+            (cgZipData, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        check(verifiedDownloaded == cgZipData)
+        await rejectsAsync {
+            _ = try await AllCgSaveCatalog.downloadAndVerify(pack: cgPack) { url, _, _, _ in
+                (tamperedData, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        await rejectsAsync {
+            _ = try await AllCgSaveCatalog.downloadAndVerify(pack: cgPack) { url, _, _, _ in
+                (truncatedData, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        await rejectsAsync {
+            _ = try await AllCgSaveCatalog.downloadAndVerify(pack: cgPack) { url, _, _, _ in
+                (cgZipData, HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+
+        AllCgSaveCatalog.clearMemoryCache()
+        let manifestCacheURL = root.appendingPathComponent("allcg_manifest_cache.json")
+        let fetchCounter = FetchCounter()
+        let fetched1 = try await AllCgSaveCatalog.fetchManifest(forceRefresh: false, cacheURL: manifestCacheURL) { url, _, _, _ in
+            _ = fetchCounter.increment()
+            return (validManifestData, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        check(fetched1.packs.count == 2)
+        check(fetchCounter.count == 1)
+        let fetched2 = try await AllCgSaveCatalog.fetchManifest(forceRefresh: false, cacheURL: manifestCacheURL) { url, _, _, _ in
+            _ = fetchCounter.increment()
+            return (validManifestData, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        check(fetched2 == fetched1)
+        check(fetchCounter.count == 1)
+        AllCgSaveCatalog.clearMemoryCache()
+        let fallbackManifest = try await AllCgSaveCatalog.fetchManifest(forceRefresh: true, cacheURL: manifestCacheURL) { _, _, _, _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        check(fallbackManifest == fetched1)
+        AllCgSaveCatalog.clearMemoryCache()
+
+        let emptyCgZipURL = root.appendingPathComponent("allcg-empty.zip")
+        try SaveZip.write([], to: emptyCgZipURL)
+        let emptyCgData = try Data(contentsOf: emptyCgZipURL)
+        rejects { _ = try AllCgSaveCatalog.installVerifiedPack(emptyCgData, into: cgManager) }
+
+        for badName in ["../evil.asd", "/abs.asd", "sub\\evil.asd", "dir/", ".hidden.asd", "sub/../escape.asd", "C:/evil.asd"] {
+            let badEntryZipURL = root.appendingPathComponent("allcg-bad-\(UUID().uuidString).zip")
+            try SaveZip.write([.init(name: badName, data: Data("bad".utf8))], to: badEntryZipURL)
+            let badEntryData = try Data(contentsOf: badEntryZipURL)
+            rejects { _ = try AllCgSaveCatalog.installVerifiedPack(badEntryData, into: cgManager) }
+        }
+        let backupsBeforeInstall = try cgManager.backups()
+        check(backupsBeforeInstall.isEmpty)
+
+        let installedCount = try AllCgSaveCatalog.installVerifiedPack(cgZipData, into: cgManager)
+        check(installedCount == 2)
+        let slot01After = String(decoding: try Data(contentsOf: cgManager.directory.appendingPathComponent("01.asd")), as: UTF8.self)
+        let cgModeAfter = String(decoding: try Data(contentsOf: cgManager.directory.appendingPathComponent("AFCGMode.asd")), as: UTF8.self)
+        let bgmModeAfter = String(decoding: try Data(contentsOf: cgManager.directory.appendingPathComponent("AFBGMMode.asd")), as: UTF8.self)
+        check(slot01After == "user-story-slot")
+        check(cgModeAfter == "all-cg-unlocked")
+        check(bgmModeAfter == "all-bgm-unlocked")
+        let cgBackups = try cgManager.backups()
+        check(cgBackups.count == 1)
+        let backupEntries = try SaveZip.read(cgBackups[0])
+        let backupMap = Dictionary(uniqueKeysWithValues: backupEntries.map { ($0.name, String(decoding: $0.data, as: UTF8.self)) })
+        check(backupMap["SaveData/01.asd"] == "user-story-slot")
+        check(backupMap["SaveData/AFCGMode.asd"] == "old-cg-state")
+
+        print("PASS: AllCgSaveCatalog manifest validation, normalization, SHA-256/size verification, traversal rejection, backup and merge install")
         print("PASS: global unlock and restore with Android bundle, root/nested paths, CSD-only, staged edits and rollback, symlink rejection")
         print("PASS: scoped edit undo; unlock undo across a new nested directory; ZIP restore invalidation and rollback")
         print("PASS: ZIP round-trip/CRC/stored, empty backup, retention, restore replacement/hidden/traversal/corruption/rollback, import merge/discovery, PC conversion/filtering, raw export, duplicate/delete/clear")

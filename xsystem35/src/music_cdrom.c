@@ -248,6 +248,10 @@ bool muscd_fading(void) {
 	return update_cd_fade(SDL_GetTicks());
 }
 
+bool muscd_is_fading(void) {
+	return cd_fade.active;
+}
+
 void muscd_fadestop(void) {
 	cd_fade.active = false;
 	cd_fade.stop_on_end = false;

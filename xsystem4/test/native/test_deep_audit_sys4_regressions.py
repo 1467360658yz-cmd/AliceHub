@@ -1669,6 +1669,7 @@ static void sprite_free(struct sact_sprite *s) {{ (void)s; sprite_freed_count++;
 static void sprite_set_show(struct sact_sprite *s, bool sh) {{ s->sp.show = sh; }}
 static void sprite_init_sact(void) {{}}
 static void sprite_init_chipmunk(void) {{}}
+static void sprite_cg_cache_configure(int cg_cache_size) {{ (void)cg_cache_size; }}
 static void sact_on_gl_reset(void *u) {{ (void)u; }}
 static void gfx_register_reset_callback(void (*cb)(void*), void *u) {{ (void)cb;(void)u; }}
 

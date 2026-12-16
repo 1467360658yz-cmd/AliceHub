@@ -417,6 +417,17 @@ static inline SDL_FColor sdl_VertexColor(Uint8 r, Uint8 g, Uint8 b, Uint8 a) {
 }
 #endif
 
+#if XSYSTEM35_SDL_VERSION >= 3 || SDL_VERSION_ATLEAST(2, 0, 18)
+static inline bool sdl_RenderGeometry(SDL_Renderer *renderer, SDL_Texture *texture,
+	const SDL_Vertex *vertices, int num_vertices, const int *indices, int num_indices) {
+#if XSYSTEM35_SDL_VERSION == 2
+	return SDL_RenderGeometry(renderer, texture, vertices, num_vertices, indices, num_indices) == 0;
+#else
+	return SDL_RenderGeometry(renderer, texture, vertices, num_vertices, indices, num_indices);
+#endif
+}
+#endif
+
 // Window and display
 
 // Creates a window whose content area has the same apparent size on displays

@@ -193,12 +193,12 @@ void png_cg_extract(const uint8_t *data, size_t size, struct cg *cg)
 	png_destroy_read_struct(&r.png_ptr, &r.info_ptr, NULL);
 }
 
-int png_cg_write(struct cg *cg, FILE *f)
+static int png_cg_write_impl(struct cg *cg, FILE *f, bool fast)
 {
-	int r = 0;
+	volatile int r = 0;
 	png_structp png_ptr = NULL;
 	png_infop info_ptr = NULL;
-	png_byte **row_pointers = NULL;
+	png_byte ** volatile row_pointers = NULL;
 
 	png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
 	if (!png_ptr) {
@@ -222,6 +222,11 @@ int png_cg_write(struct cg *cg, FILE *f)
 	if (setjmp(png_jmpbuf(png_ptr))) {
 		WARNING("png_write_header failed");
 		goto cleanup;
+	}
+
+	if (fast) {
+		png_set_compression_level(png_ptr, 1);
+		png_set_filter(png_ptr, 0, PNG_FILTER_SUB);
 	}
 
 	png_set_IHDR(png_ptr, info_ptr, cg->metrics.w, cg->metrics.h,
@@ -255,5 +260,15 @@ cleanup:
 	if (png_ptr)
 		png_destroy_write_struct(&png_ptr, info_ptr ? &info_ptr : NULL);
 	return r;
+}
+
+int png_cg_write(struct cg *cg, FILE *f)
+{
+	return png_cg_write_impl(cg, f, false);
+}
+
+int png_cg_write_fast(struct cg *cg, FILE *f)
+{
+	return png_cg_write_impl(cg, f, true);
 }
 

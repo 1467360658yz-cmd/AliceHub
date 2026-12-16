@@ -18,6 +18,7 @@
 #define SYSTEM4_GFX_CORE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <SDL.h>
 #include "gfx/gl.h"
@@ -146,6 +147,9 @@ void gfx_render_quadrilateral(struct texture *t, struct gfx_vertex vertices[4]);
 // texture management
 void gfx_init_texture_blank(struct texture *t, int w, int h);
 void gfx_init_texture_with_cg(struct texture *t, struct cg *cg);
+void gfx_init_texture_with_cg_ex(struct texture *t, struct cg *cg,
+		const uint8_t *prebuilt_alpha_mask, size_t prebuilt_alpha_mask_size,
+		bool prebuilt_all_opaque);
 void gfx_init_texture_rgba(struct texture *t, int w, int h, SDL_Color color);
 void gfx_init_texture_rgb(struct texture *t, int w, int h, SDL_Color color);
 void gfx_init_texture_with_pixels(struct texture *t, int w, int h, void *pixels);

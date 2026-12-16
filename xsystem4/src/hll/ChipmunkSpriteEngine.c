@@ -99,7 +99,8 @@ static bool set_cg_metrics(struct cg_metrics *metrics, struct page **page)
 static int ChipmunkSpriteEngine_CG_GetMetrics(struct string *cg_name, struct page **page)
 {
 	struct cg_metrics metrics;
-	if (!cg_name || !asset_cg_get_metrics_by_name(cg_name->text, &metrics))
+	if (!cg_name || (!sprite_cg_cache_get_metrics_by_name(cg_name->text, &metrics)
+			&& !asset_cg_get_metrics_by_name(cg_name->text, &metrics)))
 		return 0;
 	return set_cg_metrics(&metrics, page) ? 1 : 0;
 }
@@ -108,7 +109,10 @@ static int ChipmunkSpriteEngine_CG_GetMetrics(struct string *cg_name, struct pag
 static int ChipmunkSpriteEngine_CG_GetMetrics_by_string_id(struct string *cg_no, struct page **page)
 {
 	struct cg_metrics metrics;
-	if (!cg_no || !asset_cg_get_metrics(atoi(cg_no->text), &metrics))
+	if (!cg_no)
+		return 0;
+	int id = atoi(cg_no->text);
+	if (!sprite_cg_cache_get_metrics_by_id(id, &metrics) && !asset_cg_get_metrics(id, &metrics))
 		return 0;
 	return set_cg_metrics(&metrics, page) ? 1 : 0;
 }

@@ -22,6 +22,7 @@ import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
@@ -1177,6 +1178,103 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 )
             }
         }
+
+        internal data class AllCgImportResult(
+            val installedCount: Int,
+            val backedUp: Boolean
+        )
+
+        @JvmStatic
+        @JvmOverloads
+        @JvmName("importAllCgSaveOnIo")
+        @Throws(IOException::class)
+        internal fun importAllCgSaveOnIo(
+            appCtx: Context,
+            pack: AllCgSavePack,
+            targetDir: File,
+            targetDirName: String,
+            onInstalling: () -> Unit = {}
+        ): AllCgImportResult {
+            if (!AppSettings.isOnlineInstallEnabled(appCtx)) {
+                throw IOException(appCtx.getString(R.string.save_all_cg_online_disabled))
+            }
+            appCtx.cacheDir.mkdirs()
+            val tmpZip = File(appCtx.cacheDir, ".allcg_${System.nanoTime()}.zip")
+            val stagingDir = File(appCtx.cacheDir, ".allcg_staging_${System.nanoTime()}")
+            try {
+                AllCgSaveManager.downloadAndVerifyPack(pack, tmpZip)
+                onInstalling()
+                AllCgSaveManager.extractVerifiedZipToStaging(tmpZip, stagingDir)
+                ensureProcessStoppedOnIo(appCtx)
+                targetDir.mkdirs()
+                val backedUp = if (hasExistingSavesInDir(targetDir)) {
+                    val backup = backupSavesInDir(appCtx, targetDir, targetDirName)
+                    if (backup == null || !backup.isFile || backup.length() <= 0L) {
+                        throw IOException(appCtx.getString(R.string.save_all_cg_backup_failed))
+                    }
+                    true
+                } else {
+                    false
+                }
+                ensureProcessStoppedOnIo(appCtx)
+                val count = AllCgSaveManager.installVerifiedStagingIntoSaveDir(stagingDir, targetDir)
+                return AllCgImportResult(installedCount = count, backedUp = backedUp)
+            } finally {
+                tmpZip.delete()
+                stagingDir.deleteRecursively()
+            }
+        }
+
+        private fun startImportAllCgSaveOp(
+            appCtx: Context,
+            pack: AllCgSavePack,
+            target: SaveTarget
+        ): Job = launchSaveOp {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    importAllCgSaveOnIo(
+                        appCtx = appCtx,
+                        pack = pack,
+                        targetDir = target.saveDir,
+                        targetDirName = target.dirName,
+                        onInstalling = {
+                            opScope.launch {
+                                onHost { host ->
+                                    if (host.progressDialog?.isShowing == true) {
+                                        host.showProgress(appCtx.getString(R.string.save_all_cg_progress_install))
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+                onHost {
+                    it.dismissProgress()
+                    it.refreshFileList()
+                }
+                val doneMsg = if (result.backedUp) {
+                    appCtx.getString(R.string.save_all_cg_done_backed_up, result.installedCount)
+                } else {
+                    appCtx.getString(R.string.save_all_cg_done_msg, result.installedCount)
+                }
+                hostMessage(
+                    appCtx,
+                    appCtx.getString(R.string.save_import_done_title),
+                    doneMsg
+                )
+            } catch (e: Exception) {
+                Log.e("SaveManager", "Failed to import online all-CG save", e)
+                onHost {
+                    it.dismissProgress()
+                    it.refreshFileList()
+                }
+                hostMessage(
+                    appCtx,
+                    appCtx.getString(R.string.save_import_failed_title),
+                    formatArchiveImportErrorForContext(appCtx, e)
+                )
+            }
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -1197,6 +1295,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     private var pendingSingleExportFile: File? = null
     private var pendingSingleExportAsPc: Boolean = false
     private var pendingExportAsPc: Boolean = false
+    private var allCgFetchJob: Job? = null
+    private var currentAllCgSlug: String? = null
+    private var currentAllCgPack: AllCgSavePack? = null
 
     override fun activeGameAccentColor(): Int? =
         currentAccentColor ?: scopedGameId?.let { GameCatalog.descriptorFor(this, it).accentColor }
@@ -1264,6 +1365,14 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         findViewById<View>(R.id.btn_clear_saves).setOnClickListener {
             ensureGameNotRunning(this) { showClearSavesDialog() }
         }
+        findViewById<View>(R.id.btn_online_all_cg_save).setOnClickListener {
+            val pack = currentAllCgPack ?: return@setOnClickListener
+            if (!::currentTarget.isInitialized || activeJob?.isActive == true || loader.isLoading) {
+                return@setOnClickListener
+            }
+            val target = currentTarget
+            ensureGameNotRunning(this) { showAllCgSaveConfirmDialog(pack, target) }
+        }
 
         listView.setOnItemClickListener { _, _, pos, _ ->
             val index = pos - listView.headerViewsCount
@@ -1299,6 +1408,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
         dismissProgress()
         dismissTrackedDialogs()
+        allCgFetchJob?.cancel()
         scope.cancel()
         super.onDestroy()
     }
@@ -1320,6 +1430,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         val target: SaveTarget,
         val entries: List<SaveFileEntry>,
         val accentColor: Int,
+        val resolvedGameId: String?,
         val targetChoices: List<Pair<SaveTarget, String>>?
     )
 
@@ -1354,21 +1465,29 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 } else null
                 val selected = target ?: directTarget ?: checkNotNull(discovery).selected
                 val entries = readSaveFiles(selected)
+                val resolvedGameId = scopedGameId?.takeIf { it.isNotBlank() }
+                    ?: GameCatalog.classifyDirectory(
+                        gameDir = selected.externalGameDir,
+                        dirName = selected.dirName,
+                        saveDir = selected.saveDir,
+                        displayName = selected.displayName
+                    )
                 val accent = UiKit.resolveGameAccentColor(
-                    this, scopedGameId, selected.externalGameDir, selected.dirName, selected.saveDir
+                    this, resolvedGameId, selected.externalGameDir, selected.dirName, selected.saveDir
                 )
                 val choices = if (showPicker) checkNotNull(discovery).all.map { choice ->
                     val count = choice.saveDir.walkTopDown()
                         .count { it.isFile && !it.name.startsWith(".") && !it.name.startsWith("crash") }
                     choice to getString(R.string.save_dir_item_count, choice.displayName, count)
                 } else null
-                FileListSnapshot(selected, entries, accent, choices)
+                FileListSnapshot(selected, entries, accent, resolvedGameId, choices)
             },
             render = { snapshot ->
                 if (!isFinishing) {
                     currentTarget = snapshot.target
                     renderFileList(snapshot.entries, snapshot.accentColor)
-                    setSaveActionsEnabled(true)
+                    setSaveActionsEnabled(opJob?.isActive != true)
+                    refreshAllCgSaveAvailability(snapshot.resolvedGameId)
                     snapshot.targetChoices?.let { showSwitchTargetDialog(it) }
                 }
             },
@@ -1383,6 +1502,10 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     private fun setSaveActionsEnabled(enabled: Boolean) {
         listOf(R.id.btn_switch_game, R.id.btn_import_saves, R.id.btn_export_saves, R.id.btn_clear_saves)
             .forEach { findViewById<View>(it).isEnabled = enabled }
+        findViewById<View>(R.id.btn_online_all_cg_save)?.let { card ->
+            card.isEnabled = enabled
+            card.alpha = if (enabled) 1f else 0.5f
+        }
     }
 
     private fun readSaveFiles(target: SaveTarget): List<SaveFileEntry> {
@@ -1434,6 +1557,97 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, accent) }
         }
         findViewById<Button>(R.id.btn_clear_saves)?.let { UiKit.styleWhiteDangerButton(it) }
+        findViewById<View>(R.id.btn_online_all_cg_save)?.background =
+            UiKit.accentCard(this, accent, R.dimen.ui_radius_row, clickable = true)
+        findViewById<ImageView>(R.id.all_cg_save_icon)?.setImageDrawable(
+            UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent)
+        )
+    }
+
+    private fun refreshAllCgSaveAvailability(gameId: String?) {
+        val card = findViewById<View>(R.id.btn_online_all_cg_save) ?: return
+        val slug = AllCgSaveManager.canonicalSlug(gameId)
+        if (!AppSettings.isOnlineInstallEnabled(this) || slug == null || slug.startsWith(GameCatalog.PREFIX_CUSTOM)) {
+            allCgFetchJob?.cancel()
+            allCgFetchJob = null
+            currentAllCgSlug = null
+            currentAllCgPack = null
+            card.visibility = View.GONE
+            return
+        }
+        if (currentAllCgSlug != slug) {
+            allCgFetchJob?.cancel()
+            currentAllCgSlug = slug
+            currentAllCgPack = null
+            card.visibility = View.GONE
+        }
+        val appCtx = applicationContext
+        allCgFetchJob?.cancel()
+        allCgFetchJob = scope.launch {
+            val manifest = withContext(Dispatchers.IO) {
+                runCatching { AllCgSaveManager.fetchManifest(appCtx) }.getOrNull()
+            }
+            if (isFinishing || isDestroyed || currentAllCgSlug != slug) return@launch
+            val pack = manifest?.findPack(slug)
+            if (pack == null || !AppSettings.isOnlineInstallEnabled(this@SaveManagerActivity)) {
+                currentAllCgPack = null
+                card.visibility = View.GONE
+                return@launch
+            }
+            currentAllCgPack = pack
+            bindAllCgSaveCard(pack)
+            card.visibility = View.VISIBLE
+        }
+    }
+
+    private fun bindAllCgSaveCard(pack: AllCgSavePack) {
+        val subtitleView = findViewById<TextView>(R.id.all_cg_save_subtitle) ?: return
+        val sizeStr = formatFileSize(pack.size)
+        subtitleView.text = if (pack.source.isNotBlank()) {
+            getString(R.string.save_all_cg_subtitle, pack.source, pack.fileCount, sizeStr)
+        } else {
+            getString(R.string.save_all_cg_subtitle_no_source, pack.fileCount, sizeStr)
+        }
+        activeGameAccentColor()?.let { accent ->
+            findViewById<View>(R.id.btn_online_all_cg_save)?.background =
+                UiKit.accentCard(this, accent, R.dimen.ui_radius_row, clickable = true)
+            findViewById<ImageView>(R.id.all_cg_save_icon)?.setImageDrawable(
+                UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent)
+            )
+        }
+    }
+
+    private fun showAllCgSaveConfirmDialog(pack: AllCgSavePack, target: SaveTarget) {
+        if (activeJob?.isActive == true) return
+        val sourceLabel = pack.source.ifBlank { getString(R.string.save_all_cg_default_source) }
+        val message = getString(
+            R.string.save_all_cg_confirm_msg,
+            sourceLabel,
+            pack.fileCount,
+            formatFileSize(pack.size)
+        )
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.save_all_cg_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.save_all_cg_confirm_btn) { _, _ ->
+                    ensureGameNotRunning(this) { runAllCgSaveImport(pack, target) }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun runAllCgSaveImport(pack: AllCgSavePack, target: SaveTarget) {
+        if (activeJob?.isActive == true) return
+        if (!AppSettings.isOnlineInstallEnabled(this)) {
+            Toast.makeText(this, R.string.save_all_cg_online_disabled, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val appCtx = AppSettings.wrapThemeContext(applicationContext)
+        setSaveActionsEnabled(false)
+        showProgress(getString(R.string.save_all_cg_progress_download))
+        activeJob = startImportAllCgSaveOp(appCtx, pack, target)
     }
 
     private fun collectSaveFiles(root: File, current: File, out: MutableList<SaveFileEntry>) {

@@ -416,6 +416,7 @@ SDL_Color gfx_get_pixel(Texture *t, int x, int y) { (void)t;(void)x;(void)y; ret
 int gfx_save_texture(Texture *t, const char *p, enum cg_type ty) { (void)t;(void)p;(void)ty; return 0; }
 struct cg *asset_cg_load(int no) { (void)no; return NULL; }
 struct cg *asset_cg_load_by_name(const char *n, int *no) { (void)n;(void)no; return NULL; }
+uint64_t asset_cg_archive_gen(void) { return 1; }
 struct cg *cg_load_file(const char *p) { (void)p; return NULL; }
 void cg_free(struct cg *cg) { (void)cg; }
 char *gamedir_path(const char *p) { return strdup(p); }

@@ -307,11 +307,7 @@ public sealed partial class GameHubPage : Page
             return;
         }
 
-        GameUpscalingConfig cfg = GameUpscalingSettings.ReadConfig(App.Settings, game, App.DataRoot);
-        string title = Strings.T(lang, "画面超分", "Upscaling", "アップスケーリング");
-        UpscalingButton.Content = cfg.Mode == GameUpscalingSettings.Default
-            ? title
-            : $"{title} · {GameUpscalingDialog.FormatShortSummary(cfg, lang)}";
+        UpscalingButton.Content = Strings.T(lang, "画面超分", "Upscaling", "アップスケーリング");
         UpscalingButton.Visibility = Visibility.Visible;
     }
 

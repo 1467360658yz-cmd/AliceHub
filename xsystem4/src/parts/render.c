@@ -525,9 +525,12 @@ static bool get_alpha_clipper_info(int alpha_clipper, GLuint *tex_out, vec4 **in
 	static GLuint cached_clip_tex = 0;
 	static float clip_min_x, clip_max_x, clip_min_y, clip_max_y;
 
-	if (cached_clip_gen != parts_render_gen || cached_clip_no != alpha_clipper || cached_clip_ctx != parts_current) {
-		struct parts_state *c_state = &clipper->states[clipper->state];
-		if (c_state->type == PARTS_CONSTRUCTION_PROCESS && c_state->cproc.needs_build && !clipper->textures_suspended) {
+	struct parts_state *c_state = &clipper->states[clipper->state];
+	bool needs_cproc_build = (c_state->type == PARTS_CONSTRUCTION_PROCESS &&
+			c_state->cproc.needs_build && !clipper->textures_suspended);
+	if (cached_clip_gen != parts_render_gen || cached_clip_no != alpha_clipper ||
+			cached_clip_ctx != parts_current || needs_cproc_build) {
+		if (needs_cproc_build) {
 			flush_flat_batch();
 			flush_quad_batch();
 			parts_build_construction_process(clipper, &c_state->cproc);
@@ -1276,14 +1279,20 @@ static void parts_ensure_font_scale_layout(void)
 	int pct = parts_get_modifier_font_scale();
 	if (pct <= 0 || pct == 100 || !parts_current)
 		return;
+	static int font_scale_layout_view_w = 0;
+	static int font_scale_layout_view_h = 0;
 	if (font_scale_layout_gen == parts_render_gen &&
 			font_scale_layout_ctx == parts_current &&
-			font_scale_layout_pct == pct)
+			font_scale_layout_pct == pct &&
+			font_scale_layout_view_w == config.view_width &&
+			font_scale_layout_view_h == config.view_height)
 		return;
 
 	font_scale_layout_gen = parts_render_gen;
 	font_scale_layout_ctx = parts_current;
 	font_scale_layout_pct = pct;
+	font_scale_layout_view_w = config.view_width;
+	font_scale_layout_view_h = config.view_height;
 
 	int count = 0;
 	int cap = 0;

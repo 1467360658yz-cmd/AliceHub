@@ -64,23 +64,40 @@ QVariantMap ModsController::state(int engine, const QString &name) const
     return Core::modsStatus(g.path, engine);
 }
 
+void ModsController::clear()
+{
+    if (m_busy) return;
+    m_rows->clear();
+    m_status.clear();
+    m_progress = 0;
+    emit changed();
+}
+
 void ModsController::browse(int engine, const QString &name, int kind)
 {
     if (m_busy) return;
     const QVariantMap st = state(engine, name);
-    const int primaryKind = st.value("kind", int(Translation)).toInt();
+    const int primaryKind = st.value("kind", int(Archive)).toInt();
+    const bool hasOnlineMods = st.value("hasOnlineMods").toBool();
     const bool hasUncensored = st.value("hasUncensored").toBool();
     QList<int> kinds;
     if (kind == All) {
-        kinds << primaryKind;
+        if (hasOnlineMods) kinds << primaryKind;
         if (hasUncensored && primaryKind != Uncensored) kinds << int(Uncensored);
-    } else if (kind < 0) {
-        kind = primaryKind;
-        kinds << kind;
     } else {
-        kinds << kind;
+        if (kind < 0) kind = primaryKind;
+        if (kind == primaryKind && hasOnlineMods) kinds << primaryKind;
+        else if (kind == int(Uncensored) && hasUncensored) kinds << int(Uncensored);
     }
-    m_busy = true; m_kind = kind; m_rows->clear(); m_progress = 0; *m_stop = false;
+    m_kind = kind;
+    m_rows->clear();
+    m_progress = 0;
+    if (kinds.isEmpty()) {
+        m_status.clear();
+        emit changed();
+        return;
+    }
+    m_busy = true; *m_stop = false;
     m_status = tr("Loading releases…");
     emit changed();
     const QString dir = Core::describe(Paths::dataRoot(), engine, name).path;

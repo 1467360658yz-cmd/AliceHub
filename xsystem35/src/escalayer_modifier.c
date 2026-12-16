@@ -1,16 +1,24 @@
 #include <ctype.h>
+#include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "sdl_compat.h"
 #include "cJSON.h"
 #include "ald_manager.h"
+#include "gfx_video.h"
 #include "nact.h"
 #include "utfsjis.h"
 #include "variable.h"
 #include "escalayer_modifier.h"
+
+#if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
+__attribute__((weak)) void gfx_android_wake_idle(void) {}
+#endif
 
 #define ESC_LOCK_HP_FULL     (1 << 0)
 #define ESC_LOCK_LIBIDO_MAX  (1 << 1)
@@ -36,25 +44,31 @@ enum s35_mod_game {
 };
 
 static pthread_mutex_t live_state_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t live_state_cond = PTHREAD_COND_INITIALIZER;
 static char *live_state_json;
 static bool published;
-static uint32_t last_publish_tick;
+static uint32_t live_state_req_seq = 0;
+static uint32_t live_state_built_seq = 0;
+static uint32_t live_state_session_gen = 0;
+static bool session_active = false;
+static pthread_t owner_thread;
+static bool owner_thread_valid = false;
+static atomic_bool owner_recorded = false;
+static atomic_bool has_active_work = true;
 
-char *xsystem35_modifier_live_state(void) {
+static void publish_live_state_json_seq(char *out, uint32_t built_seq, bool update_json) {
+	char *old = NULL;
 	pthread_mutex_lock(&live_state_lock);
-#ifdef ALICEHUB_IOS
-	char *out = live_state_json ? strdup(live_state_json) : NULL;
-#else
-	char *out = strdup(live_state_json ? live_state_json : "{}");
-#endif
-	pthread_mutex_unlock(&live_state_lock);
-	return out;
-}
-
-static void publish_live_state_json(char *out) {
-	pthread_mutex_lock(&live_state_lock);
-	char *old = live_state_json;
-	live_state_json = out;
+	if (update_json) {
+		old = live_state_json;
+		live_state_json = out;
+	}
+	published = true;
+	if ((int32_t)(built_seq - live_state_built_seq) > 0 || built_seq == live_state_req_seq)
+		live_state_built_seq = built_seq;
+	if (live_state_req_seq != live_state_built_seq)
+		atomic_store_explicit(&has_active_work, true, memory_order_release);
+	pthread_cond_broadcast(&live_state_cond);
 	pthread_mutex_unlock(&live_state_lock);
 	free(old);
 }
@@ -1994,17 +2008,7 @@ static void apply_escalayer_locks_sdl_thread(int locks) {
 
 static bool s_none_state_published = false;
 
-static void update_live_state_sdl_thread(int locks, bool force) {
-	uint32_t now = SDL_GetTicks();
-	pthread_mutex_lock(&live_state_lock);
-	if (!force && published && (uint32_t)(now - last_publish_tick) < 250) {
-		pthread_mutex_unlock(&live_state_lock);
-		return;
-	}
-	published = true;
-	last_publish_tick = now;
-	pthread_mutex_unlock(&live_state_lock);
-
+static void update_live_state_sdl_thread(int locks, uint32_t req_seq, bool force) {
 	pthread_mutex_lock(&esc_cache_lock);
 	refresh_escalayer_cache_locked();
 	if (esc_cache.game == S35_GAME_NONE) {
@@ -2012,7 +2016,9 @@ static void update_live_state_sdl_thread(int locks, bool force) {
 		s_none_state_published = true;
 		pthread_mutex_unlock(&esc_cache_lock);
 		if (need_pub)
-			publish_live_state_json(strdup("{\"game\":\"system3\",\"ready\":true}"));
+			publish_live_state_json_seq(strdup("{\"game\":\"system3\",\"ready\":true}"), req_seq, true);
+		else
+			publish_live_state_json_seq(NULL, req_seq, false);
 		return;
 	}
 	s_none_state_published = false;
@@ -2143,7 +2149,71 @@ static void update_live_state_sdl_thread(int locks, bool force) {
 
 	char *out = cJSON_PrintUnformatted(root);
 	cJSON_Delete(root);
-	publish_live_state_json(out);
+	publish_live_state_json_seq(out, req_seq, true);
+}
+
+char *xsystem35_modifier_live_state(void)
+{
+	pthread_mutex_lock(&live_state_lock);
+	if (!session_active) {
+#ifdef ALICEHUB_IOS
+		char *out = live_state_json ? strdup(live_state_json) : NULL;
+#else
+		char *out = strdup(live_state_json ? live_state_json : "{}");
+#endif
+		pthread_mutex_unlock(&live_state_lock);
+		return out;
+	}
+
+	if (owner_thread_valid && pthread_equal(pthread_self(), owner_thread)) {
+		uint32_t target = ++live_state_req_seq;
+		pthread_mutex_unlock(&live_state_lock);
+
+		pthread_mutex_lock(&action_lock);
+		int locks = esc_live_locks;
+		pthread_mutex_unlock(&action_lock);
+
+		update_live_state_sdl_thread(locks, target, true);
+
+		pthread_mutex_lock(&live_state_lock);
+#ifdef ALICEHUB_IOS
+		char *out = live_state_json ? strdup(live_state_json) : NULL;
+#else
+		char *out = strdup(live_state_json ? live_state_json : "{}");
+#endif
+		pthread_mutex_unlock(&live_state_lock);
+		return out;
+	}
+
+	uint32_t gen = live_state_session_gen;
+	uint32_t target = ++live_state_req_seq;
+	atomic_store_explicit(&has_active_work, true, memory_order_seq_cst);
+	pthread_mutex_unlock(&live_state_lock);
+
+	gfx_android_wake_idle();
+
+	pthread_mutex_lock(&live_state_lock);
+	struct timespec ts;
+	if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+		ts.tv_nsec += 25000000L;
+		if (ts.tv_nsec >= 1000000000L) {
+			ts.tv_sec += 1;
+			ts.tv_nsec -= 1000000000L;
+		}
+		while (session_active && live_state_session_gen == gen &&
+		       (int32_t)(live_state_built_seq - target) < 0) {
+			int rc = pthread_cond_timedwait(&live_state_cond, &live_state_lock, &ts);
+			if (rc == ETIMEDOUT || (rc != 0 && rc != EINTR))
+				break;
+		}
+	}
+#ifdef ALICEHUB_IOS
+	char *out = live_state_json ? strdup(live_state_json) : NULL;
+#else
+	char *out = strdup(live_state_json ? live_state_json : "{}");
+#endif
+	pthread_mutex_unlock(&live_state_lock);
+	return out;
 }
 
 void xsystem35_modifier_set_locks(int mask)
@@ -2151,6 +2221,8 @@ void xsystem35_modifier_set_locks(int mask)
 	pthread_mutex_lock(&action_lock);
 	esc_live_locks = mask;
 	pthread_mutex_unlock(&action_lock);
+	atomic_store_explicit(&has_active_work, true, memory_order_seq_cst);
+	gfx_android_wake_idle();
 }
 
 int xsystem35_modifier_get_locks(void)
@@ -2170,6 +2242,8 @@ void xsystem35_modifier_apply_action(const char *action)
 		pending_restart = true;
 		pending_action_count = 0;
 		pthread_mutex_unlock(&action_lock);
+		atomic_store_explicit(&has_active_work, true, memory_order_seq_cst);
+		gfx_android_wake_idle();
 		return;
 	}
 	if (pending_action_count < MAX_PENDING_ACTIONS) {
@@ -2177,6 +2251,8 @@ void xsystem35_modifier_apply_action(const char *action)
 		pending_action_count++;
 	}
 	pthread_mutex_unlock(&action_lock);
+	atomic_store_explicit(&has_active_work, true, memory_order_seq_cst);
+	gfx_android_wake_idle();
 }
 
 bool escalayer_modifier_available(void)
@@ -2199,6 +2275,19 @@ const char *xsystem35_modifier_current_game(void)
 
 void escalayer_modifier_tick(void)
 {
+	if (!atomic_load_explicit(&owner_recorded, memory_order_acquire)) {
+		pthread_mutex_lock(&live_state_lock);
+		owner_thread = pthread_self();
+		owner_thread_valid = true;
+		session_active = true;
+		pthread_mutex_unlock(&live_state_lock);
+		atomic_store_explicit(&owner_recorded, true, memory_order_release);
+	}
+	if (!atomic_load_explicit(&has_active_work, memory_order_acquire))
+		return;
+
+	atomic_store_explicit(&has_active_work, false, memory_order_seq_cst);
+
 	char actions[MAX_PENDING_ACTIONS][sizeof(pending_actions[0])];
 	pthread_mutex_lock(&action_lock);
 	if (pending_restart) {
@@ -2209,7 +2298,8 @@ void escalayer_modifier_tick(void)
 		return;
 	}
 	int count = pending_action_count;
-	memcpy(actions, pending_actions, count * sizeof(actions[0]));
+	if (count > 0)
+		memcpy(actions, pending_actions, count * sizeof(actions[0]));
 	pending_action_count = 0;
 	int locks = esc_live_locks;
 	bool locks_changed = (locks != last_applied_locks);
@@ -2219,7 +2309,20 @@ void escalayer_modifier_tick(void)
 	for (int i = 0; i < count; i++)
 		apply_single_action_sdl_thread(actions[i]);
 	apply_escalayer_locks_sdl_thread(locks);
-	update_live_state_sdl_thread(locks, count > 0 || locks_changed);
+
+	pthread_mutex_lock(&live_state_lock);
+	uint32_t req_seq = live_state_req_seq;
+	uint32_t built_seq = live_state_built_seq;
+	bool is_published = published;
+	pthread_mutex_unlock(&live_state_lock);
+
+	if (count > 0 || locks_changed || req_seq != built_seq || !is_published) {
+		update_live_state_sdl_thread(locks, req_seq, count > 0 || locks_changed);
+	}
+
+	if (locks != 0) {
+		atomic_store_explicit(&has_active_work, true, memory_order_release);
+	}
 }
 
 void escalayer_modifier_reset(bool active)
@@ -2228,10 +2331,7 @@ void escalayer_modifier_reset(bool active)
 	reset_cache_indices_locked();
 	s_none_state_published = false;
 	pthread_mutex_unlock(&esc_cache_lock);
-	pthread_mutex_lock(&live_state_lock);
-	published = false;
-	last_publish_tick = 0;
-	pthread_mutex_unlock(&live_state_lock);
+
 	pthread_mutex_lock(&action_lock);
 	pending_action_count = 0;
 	pending_restart = false;
@@ -2244,5 +2344,27 @@ void escalayer_modifier_reset(bool active)
 	esc_live_locks = initial_locks;
 	last_applied_locks = -1;
 	pthread_mutex_unlock(&action_lock);
-	publish_live_state_json(active ? strdup("{\"game\":\"system3\"}") : NULL);
+
+	char *old = NULL;
+	char *init_json = active ? strdup("{\"game\":\"system3\"}") : NULL;
+	pthread_mutex_lock(&live_state_lock);
+	old = live_state_json;
+	live_state_json = init_json;
+	published = false;
+	live_state_req_seq = 0;
+	live_state_built_seq = 0;
+	live_state_session_gen++;
+	session_active = active;
+	if (active) {
+		owner_thread = pthread_self();
+		owner_thread_valid = true;
+	} else {
+		owner_thread_valid = false;
+	}
+	pthread_cond_broadcast(&live_state_cond);
+	pthread_mutex_unlock(&live_state_lock);
+	free(old);
+
+	atomic_store_explicit(&owner_recorded, false, memory_order_release);
+	atomic_store_explicit(&has_active_work, active, memory_order_seq_cst);
 }

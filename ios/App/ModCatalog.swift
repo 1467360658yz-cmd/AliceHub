@@ -173,13 +173,37 @@ struct ModUpdatePlan {
     let isIncrementalOnly: Bool
 }
 
-struct ModGameDescriptor: Equatable {
+struct ModGameDescriptor: Equatable, Codable {
     let id: String
     let title: String
-    var isCnPatch: Bool { id == "evenicle" || id == "evenicle2" }
+    let supportsOnlineMod: Bool
+    var isCnPatch: Bool { supportsOnlineMod && (id == "evenicle" || id == "evenicle2") }
     var overlayKind: String { isCnPatch ? "cn_patch" : "mod" }
     var overlayURL: String { AliceHubCDN.gameBaseURLString(for: id) }
     var catalogPath: String { isCnPatch ? "files/cn-patch/index.json" : "files/mods/index.json" }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, supportsOnlineMod
+    }
+
+    init(id: String, title: String, supportsOnlineMod: Bool = true) {
+        self.id = id
+        self.title = title
+        self.supportsOnlineMod = supportsOnlineMod
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        self.id = id
+        self.title = try c.decode(String.self, forKey: .title)
+        self.supportsOnlineMod = try c.decodeIfPresent(Bool.self, forKey: .supportsOnlineMod)
+            ?? Self.supported.contains(where: { $0.id == id })
+    }
+
+    static func localOnly(id: String, title: String) -> Self {
+        Self(id: id, title: title, supportsOnlineMod: false)
+    }
 
     static let supported = [
         Self(id: "rance10", title: "兰斯10 决战"),
@@ -506,6 +530,7 @@ enum ModCatalog {
     }
 
     static func fetchModCatalog(for game: ModGameDescriptor) async throws -> [ModReleaseEntry] {
+        guard game.supportsOnlineMod else { throw ModError.message(hubText("暂无可用版本")) }
         let base = AliceHubCDN.canonicalURL(game.overlayURL).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: base + "/" + game.catalogPath) else {
             throw ModError.message(hubText("获取失败，请检查网络"))
