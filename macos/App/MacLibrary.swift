@@ -100,26 +100,18 @@ struct MacLaunchPlan {
     init() {
         root = MacPaths.root
         favorites = Set(UserDefaults.standard.stringArray(forKey: "mac.favorites") ?? [])
-        library = GameLibrary(documents: root)
+        library = GameLibrary(documents: root, preloadSynchronously: false)
         library.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
         library.$games.sink { [weak self] incoming in self?.mergeGames(incoming) }.store(in: &subscriptions)
         library.$error.compactMap { $0 }.sink { [weak self] in self?.error = $0 }.store(in: &subscriptions)
         sessions.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
         sessions.$entries.sink { [weak self] entries in self?.library.macRunningGamePaths = Set(entries.map(\.id)) }.store(in: &subscriptions)
-        refresh()
     }
 
     func mergeGames(_ incoming: [Game]) {
-        var all = incoming
-        // Read existing SDL-port installations in place. Never move games or saves.
-        for engine in ["system3", "xsystem35", "xsystem4"] {
-            let directory = root.appendingPathComponent("\(engine)/games")
-            if let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles) {
-                all += urls.filter(GameLibrary.isGame).map(Game.init(url:))
-            }
-        }
+        // GameLibrary.scanGames already scans Games/ and legacy <engine>/games off-main on macOS.
         var seen = Set<String>()
-        games = all.map(MacGame.init(game:)).filter { seen.insert($0.id).inserted }
+        games = incoming.map(MacGame.init(game:)).filter { seen.insert($0.id).inserted }
             .sorted { $0.game.resolvedDisplayName.localizedStandardCompare($1.game.resolvedDisplayName) == .orderedAscending }
     }
 

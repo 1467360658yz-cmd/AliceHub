@@ -10,6 +10,32 @@ namespace AliceHub.WinUI;
 
 public sealed partial class GameArtworkView : UserControl
 {
+    private const int ArtworkDecodePixelWidth = 128;
+    private const int ArtworkCacheCapacity = 96;
+
+    private readonly record struct ArtworkCacheKey(string Path, long LastWriteTicksUtc, int DecodeWidth);
+
+    private sealed class ArtworkCacheKeyComparer : IEqualityComparer<ArtworkCacheKey>
+    {
+        public static readonly ArtworkCacheKeyComparer Instance = new();
+
+        public bool Equals(ArtworkCacheKey x, ArtworkCacheKey y) =>
+            x.LastWriteTicksUtc == y.LastWriteTicksUtc &&
+            x.DecodeWidth == y.DecodeWidth &&
+            string.Equals(x.Path, y.Path, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode(ArtworkCacheKey obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Path),
+                obj.LastWriteTicksUtc,
+                obj.DecodeWidth);
+    }
+
+    private static readonly object CacheLock = new();
+    private static readonly Dictionary<ArtworkCacheKey, LinkedListNode<(ArtworkCacheKey Key, byte[] Data)>> CacheMap =
+        new(ArtworkCacheCapacity, ArtworkCacheKeyComparer.Instance);
+    private static readonly LinkedList<(ArtworkCacheKey Key, byte[] Data)> CacheLru = new();
+
     private int _request;
 
     public GameArtworkView()
@@ -46,27 +72,33 @@ public sealed partial class GameArtworkView : UserControl
             : null;
 
         // Priority: explicit local cover -> bundled official artwork -> extracted PE EXE icon -> placeholder.
-        foreach (string? path in new[] { localPath, bundledPath, extractedIconPath })
+        string?[] candidates = [localPath, bundledPath, extractedIconPath];
+        int nextIndex = 0;
+        while (nextIndex < candidates.Length)
         {
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                continue;
+            int start = nextIndex;
+            (int Index, byte[] Data)? resolved = await Task.Run(() =>
+                ResolveFirstArtwork(candidates, start, ArtworkDecodePixelWidth));
+            if (request != _request || resolved is null)
+                return;
 
+            nextIndex = resolved.Value.Index + 1;
             try
             {
-                byte[]? data = await Task.Run(() => ReadArtwork(path));
-                if (request != _request)
-                    return;
-                if (data is null)
-                    continue;
-
                 using var stream = new InMemoryRandomAccessStream();
                 using var writer = new DataWriter(stream);
-                writer.WriteBytes(data);
+                writer.WriteBytes(resolved.Value.Data);
                 await writer.StoreAsync();
                 writer.DetachStream();
+                if (request != _request)
+                    return;
                 stream.Seek(0);
 
-                var bitmap = new BitmapImage { DecodePixelWidth = 128, DecodePixelType = DecodePixelType.Logical };
+                var bitmap = new BitmapImage
+                {
+                    DecodePixelWidth = ArtworkDecodePixelWidth,
+                    DecodePixelType = DecodePixelType.Logical,
+                };
                 await bitmap.SetSourceAsync(stream);
                 if (request == _request)
                 {
@@ -79,6 +111,86 @@ public sealed partial class GameArtworkView : UserControl
             {
                 if (request != _request)
                     return;
+            }
+        }
+    }
+
+    private static (int Index, byte[] Data)? ResolveFirstArtwork(string?[] candidates, int startIndex, int decodeWidth)
+    {
+        for (int i = startIndex; i < candidates.Length; i++)
+        {
+            string? path = candidates[i];
+            if (string.IsNullOrWhiteSpace(path))
+                continue;
+
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                    continue;
+
+                var key = new ArtworkCacheKey(path, info.LastWriteTimeUtc.Ticks, decodeWidth);
+                if (TryGetCached(key, out byte[]? cached) && cached is not null)
+                    return (i, cached);
+
+                byte[]? data = ReadArtwork(path);
+                if (data is null || data.Length == 0)
+                    continue;
+
+                PutCached(key, data);
+                return (i, data);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryGetCached(ArtworkCacheKey key, out byte[]? data)
+    {
+        lock (CacheLock)
+        {
+            if (CacheMap.TryGetValue(key, out var node))
+            {
+                if (node != CacheLru.First)
+                {
+                    CacheLru.Remove(node);
+                    CacheLru.AddFirst(node);
+                }
+                data = node.Value.Data;
+                return true;
+            }
+        }
+
+        data = null;
+        return false;
+    }
+
+    private static void PutCached(ArtworkCacheKey key, byte[] data)
+    {
+        lock (CacheLock)
+        {
+            if (CacheMap.TryGetValue(key, out var existing))
+            {
+                existing.Value = (key, data);
+                if (existing != CacheLru.First)
+                {
+                    CacheLru.Remove(existing);
+                    CacheLru.AddFirst(existing);
+                }
+                return;
+            }
+
+            var node = new LinkedListNode<(ArtworkCacheKey Key, byte[] Data)>((key, data));
+            CacheLru.AddFirst(node);
+            CacheMap[key] = node;
+
+            while (CacheMap.Count > ArtworkCacheCapacity && CacheLru.Last is { } oldest)
+            {
+                CacheLru.RemoveLast();
+                CacheMap.Remove(oldest.Value.Key);
             }
         }
     }

@@ -17,6 +17,7 @@ public:
     QString read(const QString &key);
     bool write(const QString &key, const QString &value);
     bool remove(const QString &key);
+    bool hasSessionEntry(const QString &key) const { return m_session.contains(key); }
     QString lastError() const { return m_error; }
 signals:
     void changed();
