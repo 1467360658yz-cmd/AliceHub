@@ -263,6 +263,9 @@ static bool resolve_relative(const char *target, const char *stage, char path[HU
                 memcpy(tdir + tn, p, len);
                 tn += len;
                 tdir[tn] = 0;
+                struct stat tst;
+                if (lstat(tdir, &tst) != 0 || !S_ISDIR(tst.st_mode))
+                    return false;
             } else {
                 tactive = false;
             }

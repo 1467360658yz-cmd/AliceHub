@@ -399,11 +399,52 @@ static bool parse_overlay_journal(const char *path, OverlayJournalOp **out_ops, 
     return true;
 }
 
+static bool validate_no_symlink_ancestors(const char *root_dir, const char *relative, bool allow_missing)
+{
+    char prefix[HUB_PATH_SIZE];
+    size_t pos = strlen(root_dir);
+    if (pos >= sizeof(prefix)) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    memcpy(prefix, root_dir, pos + 1);
+    for (const char *p = relative; *p;) {
+        const char *slash = strchr(p, '/');
+        if (!slash)
+            break;
+        size_t len = (size_t)(slash - p);
+        if (pos + 1 + len >= sizeof(prefix)) {
+            errno = ENAMETOOLONG;
+            return false;
+        }
+        prefix[pos++] = '/';
+        memcpy(prefix + pos, p, len);
+        pos += len;
+        prefix[pos] = '\0';
+        struct stat st;
+        if (!stat_optional(prefix, &st))
+            return false;
+        if (!st.st_mode) {
+            if (allow_missing)
+                return true;
+            errno = ENOENT;
+            return false;
+        }
+        if (!S_ISDIR(st.st_mode)) {
+            errno = S_ISLNK(st.st_mode) ? ELOOP : ENOTDIR;
+            return false;
+        }
+        p = slash + 1;
+    }
+    return true;
+}
+
 static bool rollback_overlay_op(const HubInstallTransaction *tx, const OverlayJournalOp *op)
 {
     char target_path[HUB_PATH_SIZE], bak_path[HUB_PATH_SIZE], rb_path[HUB_PATH_SIZE];
     struct stat tgt_st, bak_st, rb_st;
-    if (!join(target_path, tx->target, op->relative))
+    if (!validate_no_symlink_ancestors(tx->target, op->relative, true) ||
+        !join(target_path, tx->target, op->relative))
         return false;
     switch (op->kind) {
     case HUB_OVERLAY_ADD:
@@ -885,6 +926,17 @@ static bool validate_overlay_ops(const HubInstallTransaction *tx, const HubOverl
             ok = false;
             break;
         }
+        if (!validate_no_symlink_ancestors(tx->target, ops[i].relative,
+                                           ops[i].kind == HUB_OVERLAY_ADD)) {
+            ok = false;
+            break;
+        }
+        if ((ops[i].kind == HUB_OVERLAY_ADD || ops[i].kind == HUB_OVERLAY_BACKUP_REPLACE ||
+             ops[i].kind == HUB_OVERLAY_REPLACE) &&
+            !validate_no_symlink_ancestors(tx->stage, ops[i].relative, false)) {
+            ok = false;
+            break;
+        }
         if (ops[i].kind == HUB_OVERLAY_BACKUP_REPLACE || ops[i].kind == HUB_OVERLAY_RESTORE) {
             char rel_bak[HUB_PATH_SIZE];
             if ((size_t)snprintf(rel_bak, sizeof(rel_bak), "%s.vanilla.bak", ops[i].relative) >= sizeof(rel_bak)) {
@@ -951,7 +1003,8 @@ static bool execute_overlay_op(const HubInstallTransaction *tx, const HubOverlay
 {
     char stage_path[HUB_PATH_SIZE], target_path[HUB_PATH_SIZE];
     char bak_path[HUB_PATH_SIZE], rb_path[HUB_PATH_SIZE];
-    if (!join(target_path, tx->target, op->relative))
+    if (!validate_no_symlink_ancestors(tx->target, op->relative, op->kind == HUB_OVERLAY_ADD) ||
+        !join(target_path, tx->target, op->relative))
         return false;
     switch (op->kind) {
     case HUB_OVERLAY_ADD:

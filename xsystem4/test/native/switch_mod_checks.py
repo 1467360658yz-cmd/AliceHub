@@ -239,6 +239,14 @@ int main(void)
                     "Evenicle.ain": b"ev-mod",
                     "EvenicleGaiden.ain": b"spinoff-marker",
                 },
+                "symlink_replace.zip": {
+                    "Rance10.ain": b"evil-ain",
+                    "data/file.dat": b"evil-mod",
+                },
+                "symlink_add.zip": {
+                    "Rance10.ain": b"evil-ain",
+                    "data/new.dat": b"evil-add",
+                },
             }
             for archive, entries in fixtures.items():
                 with zipfile.ZipFile(work / archive, "w", compression=zipfile.ZIP_DEFLATED) as f:
@@ -322,6 +330,13 @@ static void expect(const char *path, const char *value)
     FILE *f = __real_fopen(path, "rb");
     assert(f && fread(bytes, 1, sizeof(bytes) - 1, f) == strlen(value) && !fclose(f));
     assert(!strcmp(bytes, value));
+}
+
+static bool ok_verify(const char *dir, void *ctx)
+{
+    (void)dir;
+    (void)ctx;
+    return true;
 }
 
 int main(void)
@@ -482,6 +497,56 @@ int main(void)
     assert(access(GAME "/shared_new.txt", F_OK) != 0);
     assert(access(GAME "/mod2_only", F_OK) != 0);
     assert(access(GAME "/.hub-mod-v1.json", F_OK) != 0);
+
+    /* 8. Symlink directory ancestor inside game dir must be rejected before mutating outside files */
+    assert(mkdir("outside_dir", 0755) == 0);
+    {
+        FILE *of = __real_fopen("outside_dir/file.dat", "wb");
+        assert(of && fputs("outside-secret", of) >= 0 && fclose(of) == 0);
+    }
+    assert(symlink("../../../outside_dir", GAME "/data") == 0);
+    assert(!mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "symlink_replace.zip", &cb, error));
+    expect(GAME "/Rance10.ain", "vanilla-ain");
+    expect("outside_dir/file.dat", "outside-secret");
+    assert(access("outside_dir/file.dat.vanilla.bak", F_OK) != 0);
+    assert(access(GAME "/.hub-mod-v1.json", F_OK) != 0);
+
+    assert(!mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "symlink_add.zip", &cb, error));
+    expect(GAME "/Rance10.ain", "vanilla-ain");
+    assert(access("outside_dir/new.dat", F_OK) != 0);
+    assert(access(GAME "/.hub-mod-v1.json", F_OK) != 0);
+
+    /* Also exercise hub_install_overlay_commit directly to prove transaction layer rejects symlink ancestors */
+    {
+        HubInstallTransaction *tx = hub_install_begin(".", &game);
+        assert(tx != NULL);
+        char staged[HUB_PATH_SIZE];
+        assert(hub_install_stage_file(tx, "data/file.dat", staged));
+        FILE *sf = __real_fopen(staged, "wb");
+        assert(sf && fputs("evil-direct", sf) >= 0 && fclose(sf) == 0);
+        assert(hub_install_verify_overlay(tx, ok_verify, NULL));
+        HubOverlayOp op = {HUB_OVERLAY_BACKUP_REPLACE, "data/file.dat", true};
+        assert(!hub_install_overlay_commit(tx, &op, 1));
+        assert(errno == ELOOP);
+        assert(hub_install_rollback(tx));
+        expect("outside_dir/file.dat", "outside-secret");
+        assert(access("outside_dir/file.dat.vanilla.bak", F_OK) != 0);
+    }
+    {
+        HubInstallTransaction *tx = hub_install_begin(".", &game);
+        assert(tx != NULL);
+        char staged[HUB_PATH_SIZE];
+        assert(hub_install_stage_file(tx, "data/new.dat", staged));
+        FILE *sf = __real_fopen(staged, "wb");
+        assert(sf && fputs("evil-add-direct", sf) >= 0 && fclose(sf) == 0);
+        assert(hub_install_verify_overlay(tx, ok_verify, NULL));
+        HubOverlayOp op = {HUB_OVERLAY_ADD, "data/new.dat", false};
+        assert(!hub_install_overlay_commit(tx, &op, 1));
+        assert(errno == ELOOP);
+        assert(hub_install_rollback(tx));
+        assert(access("outside_dir/new.dat", F_OK) != 0);
+    }
+    assert(unlink(GAME "/data") == 0);
     return 0;
 }
 """,
