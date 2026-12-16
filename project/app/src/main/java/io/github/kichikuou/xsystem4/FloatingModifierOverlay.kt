@@ -1129,6 +1129,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
 
         val speedHeader = android.widget.TextView(ctx).apply {
             textSize = 14f
+            setTextColor(ctx.getColor(R.color.ui_text_primary))
             text = "${tr("手柄灵敏度", "パッド感度", "Sensitivity")}: ${speedPct}%"
         }
         val speedSeek = android.widget.SeekBar(ctx).apply {
@@ -1152,6 +1153,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
 
         val dzHeader = android.widget.TextView(ctx).apply {
             textSize = 14f
+            setTextColor(ctx.getColor(R.color.ui_text_primary))
             setPadding(0, dp(12), 0, 0)
             text = "${tr("摇杆死区", "デッドゾーン", "Deadzone")}: ${deadzonePct}%"
         }
@@ -1464,14 +1466,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
     }
 
     private fun showCheatCodeDialog(prefill: String = lastCheatCode) {
-        val container = LinearLayout(activity).apply {
+        val uiCtx = AppSettings.wrapDialogContext(activity)
+        val container = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(6))
+            setPaddingRelative(dp(24), dp(10), dp(20), dp(4))
         }
-        val et = EditText(activity).apply {
+        val et = EditText(uiCtx).apply {
             inputType = InputType.TYPE_CLASS_TEXT
             hint = tr("如 whosyourdaddy / 打败哈尼王 / 餐券10", "例: whosyourdaddy", "e.g. whosyourdaddy")
             setSingleLine(true)
+            textSize = 15f
+            setTextColor(uiCtx.getColor(R.color.ui_text_primary))
+            setHintTextColor(uiCtx.getColor(R.color.ui_text_tertiary))
             setText(prefill)
             setSelection(text.length)
         }
@@ -3655,31 +3661,38 @@ class FloatingModifierOverlay(private val activity: Activity) {
         onNeutralAction: (() -> Unit)? = null,
         onApply: (Map<String, Int>) -> Unit
     ) {
-        val scroll = ScrollView(activity)
-        val container = LinearLayout(activity).apply {
+        val uiCtx = AppSettings.wrapDialogContext(activity)
+        val scroll = ScrollView(uiCtx)
+        val container = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(6))
+            setPaddingRelative(dp(24), dp(8), dp(20), dp(4))
         }
         if (!summary.isNullOrBlank()) {
-            val tip = TextView(activity).apply {
+            val tip = TextView(uiCtx).apply {
                 text = summary
+                setTextAppearance(R.style.TextAppearance_Launcher_Caption)
+                textSize = 13f
+                setTextColor(uiCtx.getColor(R.color.ui_text_secondary))
                 setPadding(0, 0, 0, dp(8))
             }
             container.addView(tip)
         }
         val inputs = LinkedHashMap<String, EditText>()
         for ((key, label, defVal) in fields) {
-            val row = LinearLayout(activity).apply {
+            val row = LinearLayout(uiCtx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(3), 0, dp(3))
+                minimumHeight = dp(48)
+                setPadding(0, dp(2), 0, dp(2))
             }
-            val tv = TextView(activity).apply {
+            val tv = TextView(uiCtx).apply {
                 text = label
+                setTextAppearance(R.style.TextAppearance_Launcher_Body)
+                setTextColor(uiCtx.getColor(R.color.ui_text_primary))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f)
             }
             val shouldPrefill = prefillValues && !blankByDefaultKeys.contains(key)
-            val et = EditText(activity).apply {
+            val et = EditText(uiCtx).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
                 if (shouldPrefill) {
                     setText(defVal.toString())
@@ -3687,7 +3700,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     hint = tr("留空保持不变", "空欄で変更なし", "Blank = keep")
                 }
                 setSingleLine(true)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.75f)
+                textSize = 15f
+                setTextColor(uiCtx.getColor(R.color.ui_text_primary))
+                setHintTextColor(uiCtx.getColor(R.color.ui_text_tertiary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.75f).apply {
+                    marginStart = dp(12)
+                }
             }
             inputs[key] = et
             row.addView(tv)
@@ -3737,27 +3755,36 @@ class FloatingModifierOverlay(private val activity: Activity) {
         fields: List<Triple<String, String, Int>>,
         confirmHighRisk: Boolean = false
     ) {
-        val scroll = ScrollView(activity)
-        val container = LinearLayout(activity).apply {
+        val uiCtx = AppSettings.wrapDialogContext(activity)
+        val scroll = ScrollView(uiCtx)
+        val container = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(6))
+            setPaddingRelative(dp(24), dp(8), dp(20), dp(4))
         }
         val inputs = LinkedHashMap<String, EditText>()
         for ((key, label, defVal) in fields) {
-            val row = LinearLayout(activity).apply {
+            val row = LinearLayout(uiCtx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(3), 0, dp(3))
+                minimumHeight = dp(48)
+                setPadding(0, dp(2), 0, dp(2))
             }
-            val tv = TextView(activity).apply {
+            val tv = TextView(uiCtx).apply {
                 text = label
+                setTextAppearance(R.style.TextAppearance_Launcher_Body)
+                setTextColor(uiCtx.getColor(R.color.ui_text_primary))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f)
             }
-            val et = EditText(activity).apply {
+            val et = EditText(uiCtx).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
                 setText(defVal.toString())
                 setSingleLine(true)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+                textSize = 15f
+                setTextColor(uiCtx.getColor(R.color.ui_text_primary))
+                setHintTextColor(uiCtx.getColor(R.color.ui_text_tertiary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply {
+                    marginStart = dp(12)
+                }
             }
             inputs[key] = et
             row.addView(tv)
