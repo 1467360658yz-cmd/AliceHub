@@ -345,11 +345,7 @@ final class MacModifierClient: @unchecked Sendable {
     }
 
     static func setUpscaler(_ config: [String: Any]) {
-        guard let client = current else { return }
-        if client.engine == "system4" {
-            sendCoalesced(key: "upscaler", op: "setUpscaler", ["config": config])
-        } else if client.engine == "system35" {
-            sendAsync("reloadUpscaler")
-        }
+        guard let client = current, client.engine == "system4" || client.engine == "system35" else { return }
+        sendCoalesced(key: "upscaler", op: "setUpscaler", ["config": config])
     }
 }
