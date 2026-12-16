@@ -246,7 +246,6 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         findViewById<TextView>(R.id.label_floating_modifier).text = tr("悬浮窗修改器", "フローティング改造", "Floating Modifier")
         findViewById<TextView>(R.id.label_ctrl_overlay).text = tr("Ctrl 快进键", "Ctrl 早送りキー", "Ctrl Skip Key")
         findViewById<TextView>(R.id.label_screenshot_overlay).text = tr("纯净截图悬浮窗", "スクショ浮遊ボタン", "Clean Screenshot Overlay")
-        findViewById<Button>(R.id.btn_mod_full_unlock).text = tr("全解锁存档", "全解放セーブ", "Full Unlock")
         findViewById<Button>(R.id.btn_mod_global_save).text = tr("全局存档", "全体セーブ", "Global Save")
         findViewById<Button>(R.id.btn_mod_floating_cfg).text = tr("实时锁定", "リアルタイムロック", "Live Locks")
 
@@ -281,9 +280,6 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         scopedGameId?.let { applyThemeAccent(GameCatalog.descriptorFor(this, it).accentColor) }
 
         findViewById<View>(R.id.btn_mod_switch_dir).setOnClickListener { showSwitchTargetDialog() }
-        findViewById<View>(R.id.btn_mod_full_unlock).setOnClickListener {
-            ensureGameNotRunning(this) { showFullUnlockDialog() }
-        }
         findViewById<View>(R.id.btn_mod_global_save).setOnClickListener {
             ensureGameNotRunning(this) { showGlobalSaveMenuDialog() }
         }
@@ -783,8 +779,8 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
     private fun renderSummary(summary: ModifierSummary) {
         lastSummary = summary
-        val fullUnlockBtn = findViewById<View>(R.id.btn_mod_full_unlock)
-        (fullUnlockBtn.parent as? View)?.visibility = if (summary.isRance10) View.VISIBLE else View.GONE
+        val globalSaveBtn = findViewById<View>(R.id.btn_mod_global_save)
+        (globalSaveBtn.parent as? View)?.visibility = if (summary.isRance10) View.VISIBLE else View.GONE
         val scaleBtn = findViewById<View>(R.id.btn_mod_font_size)
         (scaleBtn.parent as? View)?.visibility = if (summary.isLegacySystem3) View.GONE else View.VISIBLE
         findViewById<View>(R.id.btn_mod_scrollbar).visibility =
@@ -830,7 +826,6 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         findViewById<Switch>(R.id.switch_ctrl_overlay)?.let { UiKit.tintSwitch(it, accent) }
         findViewById<Switch>(R.id.switch_screenshot_overlay)?.let { UiKit.tintSwitch(it, accent) }
         listOf(
-            R.id.btn_mod_full_unlock,
             R.id.btn_mod_global_save,
             R.id.btn_mod_floating_cfg,
             R.id.btn_mod_switch_dir,
@@ -947,7 +942,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         listOf(
             R.id.switch_floating_modifier, R.id.switch_ctrl_overlay, R.id.switch_screenshot_overlay,
             R.id.btn_mod_switch_dir,
-            R.id.btn_mod_full_unlock, R.id.btn_mod_global_save, R.id.btn_mod_floating_cfg,
+            R.id.btn_mod_global_save, R.id.btn_mod_floating_cfg,
             R.id.btn_mod_font_size, R.id.btn_mod_scrollbar, R.id.btn_mod_audio_mixer, R.id.btn_mod_gamepad
         ).forEach { findViewById<View>(it)?.isEnabled = enabled }
     }
@@ -1036,90 +1031,46 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     }
 
     // =========================================================================
-    // 1. Full Unlock Dialog
+    // 1. Global Save Menu & Editor
     // =========================================================================
-    private fun showFullUnlockDialog() {
-        if (!isCurrentTargetRance10()) return
-        val target = currentTarget
-        val saveDir = target.saveDir
-        val hasBak = GameModifierBridge.hasFullUnlockBackup(saveDir)
-        val options = mutableListOf(
-            tr("写入全解锁存档", "全解放セーブを適用", "Install Full Unlock Save")
-        )
-        if (hasBak) {
-            options.add(tr("恢复解锁前备份", "解放前のバックアップを復元", "Restore Pre-Unlock Backup"))
-        }
-
-        dialogBuilder()
-            .setTitle(tr("全解锁存档", "全解放セーブ", "Full Unlock Save"))
-            .setItems(options.toTypedArray()) { _, which ->
-                if (!isTargetStillActive(target)) return@setItems
-                if (which == 0) {
-                    confirmHighRiskSaveAction(
-                        actionLabel = options[0],
-                        detail = tr(
-                            "将批量覆写全局/图鉴/CG/BGM 存档文件（首次写入前会自动备份原文件）。",
-                            "全体・図鑑・CG・BGMセーブを一括上書きします（初回適用前に元ファイルを自動バックアップします）。",
-                            "This will overwrite global, collection, CG, and BGM save files on disk (original files are backed up automatically before the first install)."
-                        )
-                    ) {
-                        if (!isTargetStillActive(target)) return@confirmHighRiskSaveAction
-                        setModifierActionsEnabled(false)
-                        val appCtx = applicationContext
-                        scope.launch {
-                            val count = withContext(Dispatchers.IO) {
-                                GameModifierBridge.installFullUnlockSaves(appCtx, saveDir)
-                            }
-                            if (isFinishing || isDestroyed) return@launch
-                            if (isTargetStillActive(target)) {
-                                refreshList()
-                            } else {
-                                setModifierActionsEnabled(true)
-                            }
-                            Toast.makeText(
-                                this@GameModifierActivity,
-                                tr("已写入全解锁存档 · $count 个文件", "全解放セーブを適用しました", "Installed $count unlock files"),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                } else if (which == 1 && hasBak) {
-                    confirmHighRiskSaveAction(
-                        actionLabel = options[1],
-                        detail = tr(
-                            "将使用解锁前备份覆写当前全局/图鉴/CG/BGM 存档并移除备份文件，当前进度中的改动将丢失。",
-                            "解放前バックアップで現在の全体・図鑑セーブを上書きし、バックアップファイルを削除します。現在の進行変更は失われます。",
-                            "This will overwrite current global/collection save files with the pre-unlock backup and remove the backup files."
-                        )
-                    ) {
-                        if (!isTargetStillActive(target)) return@confirmHighRiskSaveAction
-                        setModifierActionsEnabled(false)
-                        scope.launch {
-                            val restored = withContext(Dispatchers.IO) {
-                                GameModifierBridge.restoreFullUnlockBackup(saveDir)
-                            }
-                            if (isFinishing || isDestroyed) return@launch
-                            if (isTargetStillActive(target)) {
-                                refreshList()
-                            } else {
-                                setModifierActionsEnabled(true)
-                            }
-                            Toast.makeText(
-                                this@GameModifierActivity,
-                                tr("已恢复 $restored 个备份文件", "$restored 個のファイルを復元しました", "Restored $restored files"),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+    private fun openSaveManagerForTarget(target: SaveTarget) {
+        val intent = Intent(this, SaveManagerActivity::class.java)
+            .putExtra(SaveManagerActivity.EXTRA_DIR_NAME, target.dirName)
+            .putExtra(SaveManagerActivity.EXTRA_GAME_ID, resolvedGameIdForCurrentTarget(target))
+        startActivity(intent)
     }
 
-    // =========================================================================
-    // 2. Global Save Menu & Editor
-    // =========================================================================
+    private fun confirmRestoreLegacyUnlockBackup(target: SaveTarget, actionLabel: String) {
+        val saveDir = target.saveDir
+        confirmHighRiskSaveAction(
+            actionLabel = actionLabel,
+            detail = tr(
+                "将使用解锁前备份覆写当前全局/图鉴/CG/BGM 存档并移除备份文件，当前进度中的改动将丢失。",
+                "解放前バックアップで現在の全体・図鑑セーブを上書きし、バックアップファイルを削除します。現在の進行変更は失われます。",
+                "This will overwrite current global/collection save files with the pre-unlock backup and remove the backup files."
+            )
+        ) {
+            if (!isTargetStillActive(target)) return@confirmHighRiskSaveAction
+            setModifierActionsEnabled(false)
+            scope.launch {
+                val restored = withContext(Dispatchers.IO) {
+                    GameModifierBridge.restoreFullUnlockBackup(saveDir)
+                }
+                if (isFinishing || isDestroyed) return@launch
+                if (isTargetStillActive(target)) {
+                    refreshList()
+                } else {
+                    setModifierActionsEnabled(true)
+                }
+                Toast.makeText(
+                    this@GameModifierActivity,
+                    tr("已恢复 $restored 个备份文件", "$restored 個のファイルを復元しました", "Restored $restored files"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     private fun showGlobalSaveMenuDialog(expectedTarget: SaveTarget = currentTarget) {
         if (!isTargetStillActive(expectedTarget) || !isCurrentTargetRance10(expectedTarget)) return
         if (!GameModifierBridge.ensureLoaded()) {
@@ -1130,10 +1081,11 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val saveDir = target.saveDir
         modalInspectJob?.cancel()
         modalInspectJob = scope.launch {
-            val (hasGlobal, info, hasBak) = withContext(Dispatchers.IO) {
+            val (hasGlobal, info, hasBak, hasUnlockBak) = withContext(Dispatchers.IO) {
+                val unlockBak = GameModifierBridge.hasFullUnlockBackup(saveDir)
                 val exists = GameModifierBridge.hasGlobalSaveFiles(saveDir)
                 if (!exists) {
-                    Triple(false, JSONObject(), false)
+                    arrayOf(false, JSONObject(), false, unlockBak)
                 } else {
                     val parsed = try {
                         JSONObject(GameModifierBridge.readGlobalSaveSummaryForDir(saveDir))
@@ -1141,40 +1093,57 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                         JSONObject()
                     }
                     val bak = GameModifierBridge.hasGlobalSaveModBackup(saveDir)
-                    Triple(true, parsed, bak)
+                    arrayOf(true, parsed, bak, unlockBak)
                 }
+            }.let { arr ->
+                GlobalSaveInspect(
+                    hasGlobal = arr[0] as Boolean,
+                    info = arr[1] as JSONObject,
+                    hasBak = arr[2] as Boolean,
+                    hasUnlockBak = arr[3] as Boolean
+                )
             }
             if (isFinishing || isDestroyed || !isTargetStillActive(target)) return@launch
             if (!hasGlobal) {
-                dialogBuilder()
+                val dlg = dialogBuilder()
                     .setTitle(tr("无全局存档", "全体セーブなし", "No Global Save"))
-                    .setMessage(tr("当前无全局存档，是否写入全解锁存档？", "先に全解放セーブを適用しますか？", "Install Full Unlock Save first?"))
-                    .setPositiveButton(R.string.ok) { _, _ ->
-                        if (!isTargetStillActive(target)) return@setPositiveButton
-                        setModifierActionsEnabled(false)
-                        val appCtx = applicationContext
-                        scope.launch install@{
-                            withContext(Dispatchers.IO) {
-                                GameModifierBridge.installFullUnlockSaves(appCtx, saveDir)
-                            }
-                            if (isFinishing || isDestroyed) return@install
-                            if (!isTargetStillActive(target)) {
-                                setModifierActionsEnabled(true)
-                                return@install
-                            }
-                            refreshList()
-                            showGlobalSaveMenuDialog(target)
-                        }
+                    .setMessage(
+                        tr(
+                            "当前无全局存档。请先进入游戏生成存档，或前往「存档管理 → 在线全CG存档」下载兰斯 10 全解锁存档。",
+                            "全体セーブがありません。先にゲームを開始するか、「セーブ管理 → オンライン全CGセーブ」からランス10全解放セーブを取得してください。",
+                            "No global save found. Launch the game once or download Rance 10's full-unlock save in Save Manager → Online All-CG Saves."
+                        )
+                    )
+                    .setPositiveButton(tr("打开存档管理", "セーブ管理を開く", "Open Save Manager")) { _, _ ->
+                        if (isTargetStillActive(target)) openSaveManagerForTarget(target)
                     }
                     .setNegativeButton(R.string.cancel, null)
-                    .show()
+                if (hasUnlockBak) {
+                    val restoreLabel = tr("恢复解锁前备份", "解放前のバックアップを復元", "Restore Pre-Unlock Backup")
+                    dlg.setNeutralButton(restoreLabel) { _, _ ->
+                        if (isTargetStillActive(target)) confirmRestoreLegacyUnlockBackup(target, restoreLabel)
+                    }
+                }
+                dlg.show()
                 return@launch
             }
-            presentGlobalSaveMenuDialog(target, info, hasBak)
+            presentGlobalSaveMenuDialog(target, info, hasBak, hasUnlockBak)
         }
     }
 
-    private fun presentGlobalSaveMenuDialog(target: SaveTarget, info: JSONObject, hasBak: Boolean) {
+    private data class GlobalSaveInspect(
+        val hasGlobal: Boolean,
+        val info: JSONObject,
+        val hasBak: Boolean,
+        val hasUnlockBak: Boolean
+    )
+
+    private fun presentGlobalSaveMenuDialog(
+        target: SaveTarget,
+        info: JSONObject,
+        hasBak: Boolean,
+        hasUnlockBak: Boolean
+    ) {
         val saveDir = target.saveDir
         val cp = info.optInt("totalClearPoint", 0)
         val medal = info.optInt("AutoBattleMedal", 0)
@@ -1184,9 +1153,14 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             tr("一键满 CP / 勋章 / 实绩加成", "CP・メダル・実績最大", "Max CP, Medals & Bonuses"),
             tr("自定义数值", "数値を編集", "Edit Values")
         )
-        if (hasBak) {
+        val restoreModIdx = if (hasBak) {
             options.add(tr("恢复备份", "バックアップを復元", "Restore Backup"))
-        }
+            options.lastIndex
+        } else -1
+        val restoreUnlockIdx = if (hasUnlockBak) {
+            options.add(tr("恢复解锁前备份", "解放前のバックアップを復元", "Restore Pre-Unlock Backup"))
+            options.lastIndex
+        } else -1
 
         dialogBuilder()
             .setTitle(tr("全局存档 · CP:$cp · 勋章:$medal · 经验+$expUp%", "全体セーブ · CP:$cp · メダル:$medal", "Global Save · CP:$cp"))
@@ -1230,9 +1204,9 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                         }
                     }
                     1 -> showGlobalSaveCustomDialog(target, info)
-                    2 -> if (hasBak) {
+                    restoreModIdx -> {
                         confirmHighRiskSaveAction(
-                            actionLabel = options[2],
+                            actionLabel = options[which],
                             detail = tr(
                                 "将使用修改前备份覆写当前全局存档文件，当前的全局存档进度与改动将被覆盖。",
                                 "バックアップで現在の全体セーブを上書きします。現在の全体セーブの変更は失われます。",
@@ -1266,6 +1240,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             }
                         }
                     }
+                    restoreUnlockIdx -> confirmRestoreLegacyUnlockBackup(target, options[which])
                 }
             }
             .setNegativeButton(R.string.cancel, null)

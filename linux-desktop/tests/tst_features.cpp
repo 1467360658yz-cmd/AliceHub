@@ -16,10 +16,86 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <archive.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
 #include <utime.h>
 #include <archive_entry.h>
+extern "C" {
+#include "system4/savefile.h"
+}
 
 namespace {
+bool writeSyntheticGlobalSaves(const QString &saveDir)
+{
+    auto addKv = [](struct gsave *gs, enum ain_data_type type, int32_t value, const char *name) {
+        struct gsave_keyval kv = {type, value, strdup(name)};
+        return gsave_add_keyval(gs, &kv);
+    };
+    auto addStructRec = [](struct gsave *gs, const char *name, std::initializer_list<int32_t> kvs) {
+        struct gsave_record rec{};
+        rec.type = GSAVE_RECORD_STRUCT;
+        rec.struct_name = strdup(name);
+        rec.struct_index = -1;
+        rec.nr_indices = int32_t(kvs.size());
+        rec.indices = static_cast<int32_t *>(calloc(size_t(rec.nr_indices), sizeof(int32_t)));
+        int32_t idx = 0;
+        for (int32_t k : kvs) rec.indices[idx++] = k;
+        return gsave_add_record(gs, &rec);
+    };
+    auto addStructArray = [](struct gsave *gs, int32_t elemRec) {
+        struct gsave_array arr{};
+        arr.rank = 1;
+        arr.dimensions = static_cast<int32_t *>(calloc(1, sizeof(int32_t)));
+        arr.dimensions[0] = 1;
+        arr.nr_flat_arrays = 1;
+        arr.flat_arrays = static_cast<struct gsave_flat_array *>(calloc(1, sizeof(struct gsave_flat_array)));
+        arr.flat_arrays[0].nr_values = 1;
+        arr.flat_arrays[0].type = AIN_STRUCT;
+        arr.flat_arrays[0].values = static_cast<struct gsave_array_value *>(calloc(1, sizeof(struct gsave_array_value)));
+        arr.flat_arrays[0].values[0] = {elemRec, AIN_STRUCT};
+        return gsave_add_array(gs, &arr);
+    };
+
+    QDir().mkpath(saveDir);
+
+    struct gsave *g = gsave_create(5, "test", 1, "global");
+    int32_t kvRank = addKv(g, AIN_INT, 1, "rank");
+    int32_t kvStage = addKv(g, AIN_INT, 1, "eventStage");
+    int32_t rankRec = addStructRec(g, "CharRank", {kvRank, kvStage});
+    int32_t kvCount = addKv(g, AIN_INT, 1, "m_count");
+    int32_t infoRec = addStructRec(g, "CardInfo", {kvCount});
+    int32_t arrRanks = addStructArray(g, rankRec);
+    int32_t arrInfo = addStructArray(g, infoRec);
+    int32_t kvPlay = addKv(g, AIN_INT, 1, "m_gamePlayCount");
+    int32_t kvStar = addKv(g, AIN_INT, 3, "m_itemStarRank");
+    int32_t kvRanks = addKv(g, AIN_ARRAY_STRUCT, arrRanks, "m_characterRank");
+    int32_t kvInfo = addKv(g, AIN_ARRAY_STRUCT, arrInfo, "m_cardInfo");
+    int32_t gcRec = addStructRec(g, "GlobalContext", {kvPlay, kvStar, kvRanks, kvInfo});
+    gsave_add_globals_record(g, 1);
+    g->globals[0] = {AIN_STRUCT, gcRec, strdup("g_globalContext"), 1, 0, 0};
+    FILE *fg = fopen(QFile::encodeName(saveDir + "/GlobalSave.asd").constData(), "wb");
+    bool okG = fg && gsave_write(g, fg, false, 1) == SAVEFILE_SUCCESS && fclose(fg) == 0;
+    gsave_free(g);
+
+    struct gsave *c = gsave_create(5, "test", 1, "collection");
+    int32_t kvExp = addKv(c, AIN_INT, 10, "m_PerExpUp");
+    int32_t kvCap = addKv(c, AIN_INT, 5, "StatusMaxPer");
+    int32_t csRec = addStructRec(c, "Status", {kvExp, kvCap});
+    union { float f; int32_t i; } ratio;
+    ratio.f = 1.0f;
+    int32_t kvRatio = addKv(c, AIN_FLOAT, ratio.i, "<LeaderAtkRatio>");
+    int32_t kvStatus = addKv(c, AIN_STRUCT, csRec, "m_status");
+    int32_t ctRec = addStructRec(c, "CompletedTrophy", {kvRatio, kvStatus});
+    gsave_add_globals_record(c, 1);
+    c->globals[0] = {AIN_STRUCT, ctRec, strdup("g_completedTrophy"), 1, 0, 0};
+    FILE *fc = fopen(QFile::encodeName(saveDir + "/Collection.asd").constData(), "wb");
+    bool okC = fc && gsave_write(c, fc, false, 1) == SAVEFILE_SUCCESS && fclose(fc) == 0;
+    gsave_free(c);
+    return okG && okC;
+}
+
 QByteArray makeZip(const QList<QPair<QString, QByteArray>> &files)
 {
     QByteArray out(1 << 20, '\0');
@@ -116,20 +192,14 @@ private slots:
         QVERIFY(t.value("rance10").toBool());
         QStringList kinds;
         for (const QVariant &o : t.value("options").toList()) kinds << o.toMap().value("kind").toString();
-        QCOMPARE(kinds, QStringList{"unlock"});                                         // nothing saved yet
+        QCOMPARE(kinds, QStringList{});                                                  // nothing saved yet
     }
 
-    void saveEditorFullUnlockAndGlobalEdit()
+    void saveEditorGlobalEditAndRestore()
     {
         SaveEditor ed(nullptr);
         const QString save = Core::describe(Paths::dataRoot(), 2, "Rance10").savePath;
-        QDir().mkpath(save + "/SaveData");
-        const QVariantMap u = ed.installFullUnlock(2, "Rance10");
-        QVERIFY2(u.value("error").toString().isEmpty(), qPrintable(u.value("error").toString()));
-        QCOMPARE(u.value("written").toStringList().size(), 8);                           // root + SaveData/
-        for (const char *n : {"AFBGMMode.asd", "AFCGMode.asd", "Collection.asd", "GlobalSave.asd", "SaveData/GlobalSave.asd"})
-            QVERIFY2(QFileInfo(save + '/' + n).size() > 0, n);
-        QCOMPARE(ed.installFullUnlock(2, "Other").value("error").toString().isEmpty(), false);
+        QVERIFY(writeSyntheticGlobalSaves(save));
 
         const QVariantMap t = ed.targets(2, "Rance10");
         QVariantMap global;

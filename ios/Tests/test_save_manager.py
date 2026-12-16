@@ -34,7 +34,15 @@ class SaveManagerChecks(unittest.TestCase):
                 str(ROOT / 'ios/App/AllCgSaveCatalog.swift'),
                 str(ROOT / 'ios/Tests/SaveManagerChecks.swift'), '-lz', '-o', str(binary),
             ], check=True)
-            template = ROOT / 'project/app/src/main/res/raw/full_unlock_saves.zip'
+            template = root / 'full_unlock_saves.zip'
+            with zipfile.ZipFile(template, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                for entry_name, payload in (
+                    ('AFBGMMode.asd', b'unlock-bgm'),
+                    ('AFCGMode.asd', b'unlock-cg'),
+                    ('Collection.asd', b'unlock-collection'),
+                    ('GlobalSave.asd', b'unlock-global'),
+                ):
+                    archive.writestr(entry_name, payload)
             subprocess.run([str(binary), str(root), str(template)], check=True)
             subprocess.run(['unzip', '-t', str(root / 'interop.zip')], check=True)
             with zipfile.ZipFile(root / 'interop.zip') as archive:

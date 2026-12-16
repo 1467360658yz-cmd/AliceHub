@@ -116,8 +116,6 @@ target_include_directories(AliceHub PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 set(fonts "${CMAKE_CURRENT_LIST_DIR}/../../../xsystem4/fonts")
 get_filename_component(support_repo "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-set(unlock_zip "${CMAKE_CURRENT_LIST_DIR}/../../../project/app/src/main/res/raw/full_unlock_saves.zip")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${unlock_zip}")
 include(../Artwork.cmake)
 include("${support_repo}/cmake/Licenses.cmake")
 
@@ -169,7 +167,6 @@ if(ALICEHUB_LINUX)
   endif()
   configure_file("${CMAKE_CURRENT_LIST_DIR}/../../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
     "${linux_assets}/alicehub.png" COPYONLY)
-  file(ARCHIVE_EXTRACT INPUT "${unlock_zip}" DESTINATION "${linux_assets}/save-unlock")
   alicehub_stage_common_repo_licenses("${support_repo}" "${linux_assets}/support" _hub_linux_common_licenses)
   set(_tp "${support_repo}/licenses/third_party")
   alicehub_resolve_license(_lic_sdl "${_tp}/SDL.txt" "${ALICEHUB_SDL2_LICENSE_FILE}" /usr/share/doc/libsdl2-2.0-0/copyright /usr/share/doc/libsdl2-dev/copyright)
@@ -243,7 +240,6 @@ else()
   configure_file("${support_repo}/xsystem35/fonts/MTLc3m.ttf" "${romfs}/fonts/MTLc3m.ttf" COPYONLY)
   configure_file("${CMAKE_CURRENT_LIST_DIR}/../../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
     "${romfs}/alicehub.png" COPYONLY)
-  file(ARCHIVE_EXTRACT INPUT "${unlock_zip}" DESTINATION "${romfs}/save-unlock")
 
   alicehub_stage_common_repo_licenses("${support_repo}" "${romfs}/support" _switch_common_licenses)
   set(_switch_tracked_support "")
@@ -288,7 +284,6 @@ else()
   dkp_track_assets(AliceHub_romfs FILES alicehub.png fonts/VL-Gothic-Regular.ttf
     fonts/VL-Gothic-Regular.license fonts/HanaMinA.ttf.gz fonts/HanaMinA.license
     fonts/MTLc3m.ttf
-    save-unlock/GlobalSave.asd save-unlock/Collection.asd save-unlock/AFCGMode.asd save-unlock/AFBGMMode.asd
     ${_switch_tracked_support} ${alicehub_artwork_assets})
   dkp_install_assets(AliceHub_romfs DESTINATION support TARGETS libopus_license)
   dkp_install_assets(AliceHub_romfs DESTINATION support TARGETS

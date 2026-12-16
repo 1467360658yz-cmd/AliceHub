@@ -1440,6 +1440,8 @@
 	<string>智力</string>
 	<key>暂无全局存档</key>
 	<string>暫無全局存檔</string>
+	<key>暂无全局存档，请先进入游戏生成或在存档管理中导入在线全CG存档。</key>
+	<string>暫無全局存檔，請先進入遊戲生成或在存檔管理中匯入線上全CG存檔。</string>
 	<key>暂无可导出的存档。</key>
 	<string>暫無可導出的存檔。</string>
 	<key>暂无可用汉化补丁</key>

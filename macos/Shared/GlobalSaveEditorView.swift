@@ -19,7 +19,6 @@ struct GlobalSaveEditorView: View {
     }
 
     private enum Action: Identifiable {
-        case unlock
         case maximize
         case restoreEdit
         case restoreUnlock
@@ -27,7 +26,6 @@ struct GlobalSaveEditorView: View {
 
         var id: String {
             switch self {
-            case .unlock: return "unlock"
             case .maximize: return "maximize"
             case .restoreEdit: return "restoreEdit"
             case .restoreUnlock: return "restoreUnlock"
@@ -37,7 +35,6 @@ struct GlobalSaveEditorView: View {
 
         var titleKey: String {
             switch self {
-            case .unlock: return "写入全解锁存档"
             case .maximize: return "一键拉满数值"
             case .restoreEdit: return "恢复修改前存档"
             case .restoreUnlock: return "恢复解锁前存档"
@@ -89,15 +86,16 @@ struct GlobalSaveEditorView: View {
 
     var body: some View {
         Form {
-            Section {
-                Button(localized(Action.unlock.titleKey)) { action = .unlock }
-                if !fields.isEmpty { Button(localized(Action.maximize.titleKey)) { action = .maximize } }
-                if editBackup { Button(localized(Action.restoreEdit.titleKey)) { action = .restoreEdit } }
-                if unlockBackup { Button(localized(Action.restoreUnlock.titleKey)) { action = .restoreUnlock } }
-                if let message { Text(message) }
-            }.listRowBackground(HubTheme.surface)
+            if !fields.isEmpty || editBackup || unlockBackup || message != nil {
+                Section {
+                    if !fields.isEmpty { Button(localized(Action.maximize.titleKey)) { action = .maximize } }
+                    if editBackup { Button(localized(Action.restoreEdit.titleKey)) { action = .restoreEdit } }
+                    if unlockBackup { Button(localized(Action.restoreUnlock.titleKey)) { action = .restoreUnlock } }
+                    if let message { Text(message) }
+                }.listRowBackground(HubTheme.surface)
+            }
             if fields.isEmpty {
-                Text(loadError ?? localized("暂无全局存档")).listRowBackground(HubTheme.surface)
+                Text(loadError ?? localized("暂无全局存档，请先进入游戏生成或在存档管理中导入在线全CG存档。")).listRowBackground(HubTheme.surface)
             } else {
                 Section {
                     ForEach(fields) { field in
@@ -135,8 +133,6 @@ struct GlobalSaveEditorView: View {
 
     private func alertMessage(for item: Action) -> String {
         switch item {
-        case .unlock:
-            return localized("将替换全局解锁进度，不影响进度存档。")
         case .saveHighRisk(let changes):
             return localized("本次保存包含高危全局字段（%@），会批量修改全角色/继承卡或图鉴通关标志。写入前会自动备份，确定继续保存吗？", highRiskFieldNames(for: changes))
         case .maximize, .restoreEdit, .restoreUnlock:
@@ -197,10 +193,6 @@ struct GlobalSaveEditorView: View {
 
     private func perform(_ action: Action) {
         switch action {
-        case .unlock:
-            update("已写入全解锁存档") {
-                try editor.unlock(using: Bundle.main.url(forResource: "full_unlock_saves", withExtension: "zip"))
-            }
         case .maximize:
             let changes = Dictionary(uniqueKeysWithValues: fields.map { ($0.id, $0.maximum) })
             update("已拉满数值") { try edit(changes) }

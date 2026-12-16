@@ -381,7 +381,6 @@ set(APPDIR_SHARE "${APPDIR}/usr/share/alicehub")
 set(DESKTOP_SRC "${CMAKE_CURRENT_LIST_DIR}/alicehub-steamdeck.desktop")
 set(ICON_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher.png")
 set(ICON_ROUND_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher_round.png")
-set(UNLOCK_ZIP "${ANDROID_MAIN_DIR}/res/raw/full_unlock_saves.zip")
 
 add_custom_target(appdir ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -392,7 +391,6 @@ add_custom_target(appdir ALL
     "${APPDIR_SHARE}/artwork"
     "${APPDIR_SHARE}/fonts"
     "${APPDIR_SHARE}/soundfonts"
-    "${APPDIR_SHARE}/save-unlock"
     "${APPDIR_SHARE}/support"
     "${APPDIR_SHARE}/xsystem4/shaders"
     "${APPDIR_SHARE}/system3/mda"
@@ -427,11 +425,6 @@ add_custom_target(appdir ALL
   # MIDI SoundFont (xsystem35)
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/soundfonts/TimGM6mb.sf2" "${APPDIR_SHARE}/soundfonts/TimGM6mb.sf2"
 
-  # Full-unlock save presets
-  COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/save-unlock"
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${APPDIR_SHARE}/save-unlock"
-  COMMAND "${Python3_EXECUTABLE}" -m zipfile -e "${UNLOCK_ZIP}" "${APPDIR_SHARE}/save-unlock"
-
   # Open-source license texts (matching Switch romfs:/support/*.txt)
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/support"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${STAGED_SUPPORT_DIR}" "${APPDIR_SHARE}/support"
@@ -455,6 +448,5 @@ add_custom_target(appdir ALL
     "${DESKTOP_SRC}"
     "${ICON_SRC}"
     "${ICON_ROUND_SRC}"
-    "${UNLOCK_ZIP}"
   COMMENT "Staging AliceHub Linux AppDir at ${APPDIR}"
   VERBATIM)

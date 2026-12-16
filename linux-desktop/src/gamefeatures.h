@@ -59,14 +59,13 @@ class SaveEditor : public QObject
     Q_OBJECT
 public:
     explicit SaveEditor(EngineLauncher *launcher, QObject *parent = nullptr);
-    // {error, rance10, saveDir, options:[{kind: global|unlock|restore|slot|resume, path, collection, name}]}
+    // {error, rance10, saveDir, options:[{kind: global|restore|slot|resume, path, collection, name}]}
     Q_INVOKABLE QVariantMap targets(int engine, const QString &name) const;
     // {error, format, fields:[{key,zh,en,ja,value,flag}], presets:[{zh,en,ja,json}], comments:[...]}
     Q_INVOKABLE QVariantMap inspect(int engine, const QString &name, const QVariantMap &option) const;
     // edits: key -> text (as typed); returns {error, changes(json), written:[files]}
     Q_INVOKABLE QVariantMap apply(int engine, const QString &name, const QVariantMap &option, const QVariantMap &edits,
                                   const QString &presetJson);
-    Q_INVOKABLE QVariantMap installFullUnlock(int engine, const QString &name);
     Q_INVOKABLE QString restoreBackup(int engine, const QString &name);
     // Pure validation used by apply(); public for tests. Returns error text or empty.
     static QString buildChanges(const QString &format, const QVariantMap &summary, const QVariantList &fieldKeys,

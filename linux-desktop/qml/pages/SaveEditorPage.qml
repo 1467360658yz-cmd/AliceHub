@@ -5,7 +5,7 @@ import org.kde.kirigami as Kirigami
 import org.alicehub.app
 
 // Windows SavesPage.Editor: Rance 10 offline save editing (global / slot / resume comments),
-// presets, full-unlock pack, restore from the automatic backup.
+// presets, and restore from the automatic backup.
 Kirigami.ScrollablePage {
     id: page
     globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
@@ -33,7 +33,6 @@ Kirigami.ScrollablePage {
                 if (r.error) page.say(false, r.error)
                 else { page.say(true, I18n.tr("已写入（已自动备份）：", "Written (backup created): ", "書き込みました（バックアップ済み）：") + r.written.join(", ")); page.load() }
             } },
-        Kirigami.Action { text: I18n.tr("全解锁存档…", "Full-unlock saves…", "全解放セーブ…"); icon.name: "unlock"; enabled: !!page.targets.rance10; onTriggered: unlockDialog.open() },
         Kirigami.Action { text: I18n.tr("从备份恢复…", "Restore backup…", "バックアップから復元…"); icon.name: "edit-undo"
             enabled: (page.targets.options || []).some(o => o.kind === "restore"); onTriggered: restoreDialog.open() }
     ]
@@ -43,13 +42,17 @@ Kirigami.ScrollablePage {
         Kirigami.InlineMessage { id: msg; property bool ok: true; Layout.fillWidth: true; visible: text.length > 0; showCloseButton: true
             type: ok ? Kirigami.MessageType.Positive : Kirigami.MessageType.Error }
         Kirigami.InlineMessage { Layout.fillWidth: true; visible: !!page.targets.error; type: Kirigami.MessageType.Information; text: page.targets.error || "" }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: !page.targets.error; type: Kirigami.MessageType.Warning
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: !page.targets.error && page.options.length === 0; type: Kirigami.MessageType.Information
+            text: I18n.tr("暂无可编辑的存档。请先进入游戏生成存档，或返回存档管理使用“在线全CG存档”下载兰斯 10 全解锁存档。",
+                          "No editable saves found. Launch the game once or return to Saves to download Rance 10's full-unlock save via Online All-CG Saves.",
+                          "編集可能なセーブがありません。先にゲームを開始するか、セーブ管理に戻り「オンライン全CGセーブ」からランス10全解放セーブを導入してください。") }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: !page.targets.error && page.options.length > 0; type: Kirigami.MessageType.Warning
             text: I18n.tr("修改前会自动备份整个存档目录；请在游戏关闭时编辑。", "The whole save folder is backed up before writing; edit while the game is closed.",
                           "書き込み前にセーブフォルダ全体をバックアップします。ゲーム終了中に編集してください。") }
 
         Kirigami.FormLayout {
             Layout.fillWidth: true
-            visible: !page.targets.error
+            visible: !page.targets.error && page.options.length > 0
             QQC2.ComboBox {
                 id: combo
                 Kirigami.FormData.label: I18n.tr("目标", "Target", "対象")
@@ -95,18 +98,6 @@ Kirigami.ScrollablePage {
         }
     }
 
-    Kirigami.PromptDialog {
-        id: unlockDialog
-        title: I18n.tr("安装全解锁存档", "Install full-unlock saves", "全解放セーブを導入")
-        subtitle: I18n.tr("将覆盖全局数据与系统存档（会先备份）。继续？", "Global and system saves will be overwritten (a backup is made first). Continue?",
-                          "グローバル／システムセーブを上書きします（先にバックアップします）。続行しますか？")
-        standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
-        onAccepted: {
-            const r = SaveEditor.installFullUnlock(page.game.engine, page.game.name)
-            page.say(!r.error, r.error || I18n.tr("已安装全解锁存档。", "Full-unlock saves installed.", "全解放セーブを導入しました。"))
-            page.targets = SaveEditor.targets(page.game.engine, page.game.name); page.load()
-        }
-    }
     Kirigami.PromptDialog {
         id: restoreDialog
         title: I18n.tr("从备份恢复", "Restore backup", "バックアップから復元")

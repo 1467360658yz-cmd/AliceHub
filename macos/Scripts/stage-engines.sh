@@ -23,7 +23,6 @@ done
 ditto "$root/project/app/src/main/res/drawable-nodpi" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/drawable-nodpi"
 ditto "$root/macos/Resources" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 
-cp "$root/project/app/src/main/res/raw/full_unlock_saves.zip" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/full_unlock_saves.zip"
 mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/licenses"
 for license in "$built/Resources/support/"*.txt; do
   name=$(basename "$license" .txt)

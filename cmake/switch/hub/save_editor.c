@@ -100,12 +100,11 @@ static const Field fields[] = {
 };
 
 typedef enum {
-    SCAN, LOAD, APPLY, RESTORE_EDIT, INSTALL, RESTORE_UNLOCK
+    SCAN, LOAD, APPLY, RESTORE_EDIT, RESTORE_UNLOCK
 } SaveJob;
 
 typedef enum {
     CONFIRM_NONE,
-    CONFIRM_INSTALL,
     CONFIRM_RESTORE_UNLOCK,
     CONFIRM_RESTORE_EDIT,
     CONFIRM_APPLY_EDITS,
@@ -151,7 +150,6 @@ static const char *job_title(SaveJob job)
     case LOAD: return hub_tr("正在读取存档", "セーブを読み込み中", "Reading save");
     case APPLY: return hub_tr("正在保存修改", "変更を保存中", "Saving changes");
     case RESTORE_EDIT: return hub_tr("正在还原修改前存档", "編集前のセーブを復元中", "Restoring previous save");
-    case INSTALL: return hub_tr("正在安装全解锁存档", "全解放セーブを導入中", "Installing full unlock");
     case RESTORE_UNLOCK: return hub_tr("正在还原全解锁前存档", "全解放前のセーブを復元中", "Restoring pre-unlock saves");
     }
     return hub_tr("处理中", "処理中", "Working");
@@ -202,13 +200,6 @@ static void *worker(void *unused)
         editor.supported = hub_save_supported(editor.game_dir);
         if (editor.supported)
             editor.scan_ok = hub_save_recover(editor.dir) && hub_save_scan(editor.dir, &editor.slots);
-    } else if (editor.job == INSTALL) {
-        char unlock_assets[HUB_PATH_SIZE];
-        bool ok = hub_asset_path(unlock_assets, "save-unlock") &&
-                  hub_save_install_unlock(editor.dir, unlock_assets);
-        editor.notice = ok
-            ? hub_tr("全解锁存档已安装", "全解放セーブを導入しました", "Full unlock installed")
-            : hub_tr("安装未完成，请重试或还原备份", "導入が完了しませんでした。再試行またはバックアップから復元してください", "Install incomplete; retry or restore the unlock backup");
     } else if (editor.job == RESTORE_UNLOCK) {
         editor.notice = hub_save_restore_set(editor.dir, HUB_SAVE_UNLOCK_BACKUP)
             ? hub_tr("已还原全解锁前的存档", "全解放前のセーブを復元しました", "Pre-unlock saves restored")
@@ -304,7 +295,7 @@ static bool busy(HubApp *app)
     return true;
 }
 
-enum { OPEN_GLOBAL, INSTALL_UNLOCK, RESTORE_UNLOCK_ROW, FIRST_SLOT };
+enum { OPEN_GLOBAL, RESTORE_UNLOCK_ROW, FIRST_SLOT };
 
 static HubItem menu_item(const void *unused, size_t index)
 {
@@ -313,9 +304,6 @@ static HubItem menu_item(const void *unused, size_t index)
     case OPEN_GLOBAL:
         return (HubItem){hub_tr("全局存档", "グローバルセーブ", "Global save"),
                          hub_tr("全局成就与通关进度", "全周回共通データ", "Account-wide progress")};
-    case INSTALL_UNLOCK:
-        return (HubItem){hub_tr("安装全解锁存档", "全解放セーブを導入", "Install full unlock"),
-                         hub_tr("CG 画廊与全局进度", "ギャラリーと共通進行度", "Gallery and global progress")};
     case RESTORE_UNLOCK_ROW:
         if (editor.unlock_backup)
             return (HubItem){hub_tr("还原全解锁前存档", "全解放前のセーブを復元", "Restore pre-unlock saves"),
@@ -419,8 +407,6 @@ static bool input_menu(HubApp *app, size_t *focus, const HubGame *game, HubInput
         return true;
     size_t count = FIRST_SLOT - !editor.unlock_backup + editor.slots.count;
     if (input == HUB_CONFIRM && *focus < count) {
-        if (*focus == INSTALL_UNLOCK)
-            return confirm(app, CONFIRM_INSTALL);
         if (*focus == RESTORE_UNLOCK_ROW && editor.unlock_backup)
             return confirm(app, CONFIRM_RESTORE_UNLOCK);
         editor.global = *focus == OPEN_GLOBAL;
@@ -530,7 +516,7 @@ static void draw_fields(HubApp *app, size_t *focus, const HubGame *game)
         editor.global ? hub_tr("全局存档", "グローバルセーブ", "Global save")
                       : name ? name + 1 : hub_tr("进度存档", "進行セーブ", "Progress save"),
         count ? hub_tr("选择一项进行修改", "編集する項目を選択", "Select a value to edit it")
-              : editor.global ? hub_tr("没有可读取的全局存档，请先安装全解锁存档。", "読み込めるグローバルセーブがありません。先に全解放を導入してください。", "No readable global save data; install full unlock first.")
+              : editor.global ? hub_tr("没有可读取的全局存档，请先进入游戏或在存档管理中导入在线全CG存档。", "読み込めるグローバルセーブがありません。先にゲームを開始するか、セーブ管理でオンライン全CGセーブを導入してください。", "No readable global save data; launch once or import Online All-CG Saves in Save Manager.")
                               : hub_tr("无法读取此存档。", "このセーブを読み込めません。", "Could not read this save."));
     size_t rows = count + !!count + editor.edit_backup;
     if (rows) {
@@ -665,7 +651,6 @@ static HubItem confirm_item(const void *unused, size_t index)
     if (index == 0)
         return (HubItem){hub_tr("取消", "キャンセル", "Cancel"), NULL};
     switch (editor.confirm_kind) {
-    case CONFIRM_INSTALL: return (HubItem){hub_tr("安装全解锁存档", "全解放セーブを導入", "Install full unlock"), NULL};
     case CONFIRM_RESTORE_UNLOCK: return (HubItem){hub_tr("还原全解锁前存档", "全解放前のセーブを復元", "Restore pre-unlock saves"), NULL};
     case CONFIRM_RESTORE_EDIT: return (HubItem){hub_tr("还原修改前存档", "編集前のセーブを復元", "Restore previous save"), NULL};
     case CONFIRM_APPLY_EDITS: return (HubItem){hub_tr("保存修改", "変更を保存", "Save edits"), NULL};
@@ -683,11 +668,6 @@ static void draw_confirm(HubApp *app, size_t *focus, const HubGame *game)
     char detail[192];
     const char *subtitle;
     switch (editor.confirm_kind) {
-    case CONFIRM_INSTALL:
-        subtitle = hub_tr("将替换画廊与全局进度，原有文件会先自动备份。",
-                          "ギャラリーと共通進行度を置き換えます。既存ファイルは先にバックアップされます。",
-                          "Gallery and global progress will be replaced. Existing files are backed up.");
-        break;
     case CONFIRM_APPLY_PRESET:
         snprintf(detail, sizeof(detail),
                  hub_tr("“%s”将批量覆盖当前存档，执行前会先创建备份。",
@@ -741,8 +721,7 @@ static bool input_confirm(HubApp *app, size_t *focus, const HubGame *game, HubIn
             }
         } else if (kind != CONFIRM_NONE) {
             cJSON_Delete(preset_changes);
-            SaveJob job = kind == CONFIRM_INSTALL ? INSTALL :
-                kind == CONFIRM_RESTORE_UNLOCK ? RESTORE_UNLOCK :
+            SaveJob job = kind == CONFIRM_RESTORE_UNLOCK ? RESTORE_UNLOCK :
                 kind == CONFIRM_RESTORE_EDIT ? RESTORE_EDIT : APPLY;
             start(app, job);
         } else {
