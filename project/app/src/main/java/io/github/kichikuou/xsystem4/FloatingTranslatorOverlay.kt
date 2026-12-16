@@ -24,7 +24,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.ArrayDeque
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -160,6 +159,71 @@ internal object PrefetchWindowPlanner {
 }
 
 /**
+ * Thread-safe bounded access-order LRU map used for the in-memory hot translation cache
+ * so reaching capacity evicts only the least-recently-used entry instead of wiping the
+ * entire active lookahead window.
+ */
+internal class BoundedLruMap<K, V>(val maxEntries: Int) {
+    private val map = object : LinkedHashMap<K, V>(
+        minOf(256, maxEntries.coerceAtLeast(16)),
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    operator fun get(key: K): V? = map[key]
+
+    @Synchronized
+    operator fun set(key: K, value: V) {
+        map[key] = value
+    }
+
+    @Synchronized
+    fun remove(key: K): V? = map.remove(key)
+
+    @Synchronized
+    fun removeIfValue(predicate: (V) -> Boolean) {
+        val it = map.entries.iterator()
+        while (it.hasNext()) {
+            if (predicate(it.next().value)) {
+                it.remove()
+            }
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+
+    @Synchronized
+    fun size(): Int = map.size
+
+    @Synchronized
+    fun containsKey(key: K): Boolean = map.containsKey(key)
+}
+
+/**
+ * Adaptive polling backoff schedule for Overlay / Subtitle mode:
+ * stays snappy at 60ms while dialogue is actively advancing and steps up smoothly
+ * to 250ms when screen text is unchanged to cut idle main-thread wakeups.
+ */
+internal object OverlayPollBackoff {
+    const val ACTIVE_INTERVAL_MS = 60L
+    const val MAX_IDLE_INTERVAL_MS = 250L
+    private val STEP_INTERVALS_MS = longArrayOf(60L, 90L, 140L, 200L, 250L)
+
+    fun intervalForIdlePolls(consecutiveIdlePolls: Int): Long {
+        if (consecutiveIdlePolls <= 0) return ACTIVE_INTERVAL_MS
+        val stage = (consecutiveIdlePolls / 3).coerceAtMost(STEP_INTERVALS_MS.lastIndex)
+        return STEP_INTERVALS_MS[stage]
+    }
+}
+
+/**
  * In-game AI translator controller supporting two mutually exclusive modes across
  * System 1-3, System 3.x, and System 4.x:
  * - [AiTranslateConfig.MODE_OVERLAY]: polls native text capture and displays results in
@@ -173,14 +237,13 @@ internal class FloatingTranslatorOverlay(
     private val activity: XSystem4Activity
 ) : AiTranslateBridge.InjectTranslator {
     companion object {
-        private const val POLL_INTERVAL_MS = 120L
         private const val LINE_DEBOUNCE_MS = 160L
         private const val MAX_BATCHED_LINES = 6
         private const val MAX_BATCHED_CHARS = 600
         private const val MAX_MENU_BATCH_ITEMS = 16
         private const val MAX_CONCURRENT_PREFETCH_CHUNKS = 3
         private const val MAX_IN_FLIGHT_PREFETCH_KEYS = 40
-        private const val FAST_HIT_CACHE_MAX = 2048
+        internal const val FAST_HIT_CACHE_MAX = 2048
         private const val CACHE_FLUSH_DEBOUNCE_MS = 5_000L
         private const val URGENT_FAILED_KEY_TTL_MS = 5_000L
         private const val PREFETCH_FAILED_KEY_TTL_MS = 6_000L
@@ -242,8 +305,8 @@ internal class FloatingTranslatorOverlay(
     @Volatile private var injectEpoch = 0L
     private val queuedPrefetchWindow = AtomicReference<PrefetchWindow?>(null)
     private val prefetchPlannerScheduled = AtomicBoolean(false)
-    /** Lock-free hot cache (raw source -> key + sanitized translation) for sub-millisecond SDLThread hits & polls. */
-    private val fastHitCache = ConcurrentHashMap<String, FastHitEntry>(256)
+    /** Bounded access-order LRU hot cache (raw source -> key + sanitized translation) for sub-millisecond SDLThread hits & polls. */
+    private val fastHitCache = BoundedLruMap<String, FastHitEntry>(FAST_HIT_CACHE_MAX)
     private val activePrefetchChunks = AtomicInteger(0)
     private val consecutiveApiErrors = AtomicInteger(0)
     private val prefetchBackoffUntilMs = AtomicLong(0L)
@@ -292,6 +355,11 @@ internal class FloatingTranslatorOverlay(
     private var activeJob: Job? = null
     @Volatile
     private var activeCancelHandle: OpenAiTranslateClient.CancelHandle? = null
+    private val overlayGeneration = AtomicLong(0L)
+    private var consecutiveIdlePolls = 0
+    private var currentPollIntervalMs = OverlayPollBackoff.ACTIVE_INTERVAL_MS
+    private var pollingActive = false
+    private var inPollRunnable = false
 
     private val recentContext = ArrayDeque<Pair<String, String>>()
     private val inFlightSlots = HashMap<String, PendingSlot>()
@@ -299,9 +367,28 @@ internal class FloatingTranslatorOverlay(
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            if (isDestroyed || !isResumed || !config.enabled || config.isInjectMode || isPausedByUser) return
-            pollOnce()
-            handler.postDelayed(this, POLL_INTERVAL_MS)
+            if (isDestroyed || !isResumed || !config.enabled || config.isInjectMode || isPausedByUser) {
+                pollingActive = false
+                return
+            }
+            inPollRunnable = true
+            val hadNewText = try {
+                pollOnce()
+            } finally {
+                inPollRunnable = false
+            }
+            if (!pollingActive || isDestroyed || !isResumed || !config.enabled || config.isInjectMode || isPausedByUser) {
+                pollingActive = false
+                return
+            }
+            if (hadNewText) {
+                consecutiveIdlePolls = 0
+            } else {
+                consecutiveIdlePolls = (consecutiveIdlePolls + 1).coerceAtMost(1000)
+            }
+            currentPollIntervalMs = OverlayPollBackoff.intervalForIdlePolls(consecutiveIdlePolls)
+            handler.removeCallbacks(this)
+            handler.postDelayed(this, currentPollIntervalMs)
         }
     }
 
@@ -317,7 +404,15 @@ internal class FloatingTranslatorOverlay(
     fun attach(initiallyResumed: Boolean = true) {
         if (isDestroyed || rootContainer != null) return
         isResumed = initiallyResumed
-        val container = FrameLayout(activity).apply {
+        val container = object : FrameLayout(activity) {
+            override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
+                val action = ev?.actionMasked
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+                    resetPollBackoff(rescheduleIfBackedOff = true)
+                }
+                return false
+            }
+        }.apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -542,9 +637,6 @@ internal class FloatingTranslatorOverlay(
 
     private fun putFastHit(rawSource: String, normalizedSource: String, key: String, translated: String) {
         if (translated.isEmpty()) return
-        if (fastHitCache.size >= FAST_HIT_CACHE_MAX) {
-            fastHitCache.clear()
-        }
         val entry = FastHitEntry(key, normalizedSource, translated)
         fastHitCache[normalizedSource] = entry
         if (rawSource != normalizedSource) {
@@ -555,7 +647,7 @@ internal class FloatingTranslatorOverlay(
     private fun removeFastHit(rawSource: String, normalizedSource: String, key: String) {
         fastHitCache.remove(rawSource)
         fastHitCache.remove(normalizedSource)
-        fastHitCache.entries.removeIf { it.value.key == key }
+        fastHitCache.removeIfValue { it.key == key }
     }
 
     private fun cacheGetByKey(key: String, source: String, cfg: AiTranslateConfig.EffectiveConfig): String? {
@@ -589,7 +681,7 @@ internal class FloatingTranslatorOverlay(
             val trimmed = translated.trim()
             val prev = fastHitCache[normalizedSource]
             if (prev != null && prev.translated != trimmed) {
-                fastHitCache.entries.removeIf { it.value.key == key }
+                fastHitCache.removeIfValue { it.key == key }
             }
             putFastHit(rawSource ?: normalizedSource, normalizedSource, key, trimmed)
         }
@@ -1281,16 +1373,35 @@ internal class FloatingTranslatorOverlay(
 
     private fun startPolling() {
         handler.removeCallbacks(pollRunnable)
-        handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+        consecutiveIdlePolls = 0
+        currentPollIntervalMs = OverlayPollBackoff.ACTIVE_INTERVAL_MS
+        pollingActive = true
+        handler.postDelayed(pollRunnable, currentPollIntervalMs)
     }
 
     private fun stopPolling() {
+        pollingActive = false
+        consecutiveIdlePolls = 0
+        currentPollIntervalMs = OverlayPollBackoff.ACTIVE_INTERVAL_MS
         handler.removeCallbacks(pollRunnable)
         handler.removeCallbacks(flushLinesRunnable)
         pendingLines.clear()
     }
 
+    internal fun resetPollBackoff(rescheduleIfBackedOff: Boolean = true) {
+        val wasBackedOff = currentPollIntervalMs > OverlayPollBackoff.ACTIVE_INTERVAL_MS
+        consecutiveIdlePolls = 0
+        currentPollIntervalMs = OverlayPollBackoff.ACTIVE_INTERVAL_MS
+        if (rescheduleIfBackedOff && wasBackedOff && pollingActive && !inPollRunnable &&
+            !isDestroyed && isResumed && config.enabled && !config.isInjectMode && !isPausedByUser
+        ) {
+            handler.removeCallbacks(pollRunnable)
+            handler.postDelayed(pollRunnable, currentPollIntervalMs)
+        }
+    }
+
     private fun cancelOverlayInFlight() {
+        overlayGeneration.incrementAndGet()
         activeCancelHandle?.cancel()
         activeCancelHandle = null
         activeJob?.cancel()
@@ -1320,12 +1431,13 @@ internal class FloatingTranslatorOverlay(
         cancelInjectInFlight()
     }
 
-    private fun pollOnce() {
-        val batch = AiTranslateBridge.pollCapturedText(lastCapturedSeq) ?: return
-        if (batch.latestSeq > lastCapturedSeq) {
+    private fun pollOnce(): Boolean {
+        val batch = AiTranslateBridge.pollCapturedText(lastCapturedSeq) ?: return false
+        val advanced = batch.latestSeq > lastCapturedSeq
+        if (advanced) {
             lastCapturedSeq = batch.latestSeq
         }
-        if (batch.chunks.isEmpty()) return
+        if (batch.chunks.isEmpty()) return advanced
 
         for (chunk in batch.chunks) {
             if (chunk.kind == AiTranslateBridge.KIND_FLUSH) {
@@ -1348,6 +1460,7 @@ internal class FloatingTranslatorOverlay(
                 }
             }
         }
+        return true
     }
 
     private fun flushPendingLines() {
@@ -1367,6 +1480,7 @@ internal class FloatingTranslatorOverlay(
         if (!AiTranslateTextPipeline.isMeaningfulText(source)) return
         if (!forceRefresh && source == currentSourceText && (pendingOverlaySource == null || activeJob != null)) return
 
+        resetPollBackoff(rescheduleIfBackedOff = true)
         currentSourceText = source
         pendingOverlaySource = source
         renderOriginalText(source)
@@ -1391,6 +1505,7 @@ internal class FloatingTranslatorOverlay(
         }
 
         cancelOverlayInFlight()
+        val generation = overlayGeneration.incrementAndGet()
         val cancelHandle = OpenAiTranslateClient.CancelHandle()
         activeCancelHandle = cancelHandle
         val loading = activity.getString(R.string.ai_translate_status_translating)
@@ -1404,18 +1519,35 @@ internal class FloatingTranslatorOverlay(
             val outcome = withContext(Dispatchers.IO) {
                 try {
                     Result.success(
-                        OpenAiTranslateClient.translate(
+                        OpenAiTranslateClient.translateStreaming(
                             config = cfg,
                             sourceText = source,
                             recentHistory = contextSnapshot,
-                            cancelHandle = cancelHandle
-                        )
+                            cancelHandle = cancelHandle,
+                            compact = false
+                        ) { partial ->
+                            if (partial.isNotEmpty() && !isDestroyed && !cancelHandle.cancelled &&
+                                overlayGeneration.get() == generation
+                            ) {
+                                handler.post {
+                                    if (!isDestroyed && !activity.isFinishing && !activity.isDestroyed &&
+                                        !cancelHandle.cancelled &&
+                                        overlayGeneration.get() == generation &&
+                                        currentSourceText == source
+                                    ) {
+                                        translatedTextView?.text = partial
+                                    }
+                                }
+                            }
+                        }
                     )
                 } catch (e: Throwable) {
                     Result.failure(e)
                 }
             }
-            if (isDestroyed || cancelHandle.cancelled || currentSourceText != source) return@launch
+            if (isDestroyed || activity.isFinishing || activity.isDestroyed || cancelHandle.cancelled ||
+                overlayGeneration.get() != generation || currentSourceText != source
+            ) return@launch
             activeCancelHandle = null
             activeJob = null
             pendingOverlaySource = null
@@ -1771,6 +1903,7 @@ internal class FloatingTranslatorOverlay(
             val parent = rootContainer ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    resetPollBackoff(rescheduleIfBackedOff = true)
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startTx = v.translationX

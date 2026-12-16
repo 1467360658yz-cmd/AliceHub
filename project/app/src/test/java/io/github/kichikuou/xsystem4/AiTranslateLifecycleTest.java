@@ -329,4 +329,77 @@ public class AiTranslateLifecycleTest {
         overlay.onActivityResume();
         assertEquals("下一句", text.getText().toString());
     }
+
+    @Test public void overlayStreamsIncrementalTokensAndDropsStaleStreamOnNewerDialogue() throws Exception {
+        CountDownLatch firstChunkSent = new CountDownLatch(1);
+        CountDownLatch allowSecondChunk = new CountDownLatch(1);
+        ServerSocket sseServer = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+        Thread sseThread = new Thread(() -> {
+            try (Socket sock = sseServer.accept()) {
+                BufferedReader in = new BufferedReader(new InputStreamReader(
+                        sock.getInputStream(), StandardCharsets.ISO_8859_1));
+                String line;
+                int length = 0;
+                while ((line = in.readLine()) != null && !line.isEmpty()) {
+                    if (line.regionMatches(true, 0, "Content-Length:", 0, 15)) {
+                        length = Integer.parseInt(line.substring(15).trim());
+                    }
+                }
+                for (int i = 0; i < length && in.read() != -1; i++) { /* consume request */ }
+                java.io.OutputStream os = sock.getOutputStream();
+                os.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                os.write("data: {\"choices\":[{\"delta\":{\"content\":\"第一部分\"}}]}\n\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                firstChunkSent.countDown();
+                if (!allowSecondChunk.await(5, TimeUnit.SECONDS)) return;
+                Thread.sleep(50L);
+                os.write("data: {\"choices\":[{\"delta\":{\"content\":\"，第二部分\"}}]}\n\n".getBytes(StandardCharsets.UTF_8));
+                os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            } catch (Throwable ignored) {
+            }
+        });
+        sseThread.setDaemon(true);
+        sseThread.start();
+        try {
+            AiTranslateConfig.GameSettings game = new AiTranslateConfig.GameSettings(
+                    true, AiTranslateConfig.MODE_OVERLAY, AiTranslateConfig.SOURCE_AUTO, "", "", "");
+            AiTranslateConfig.GlobalConfig settings = new AiTranslateConfig.GlobalConfig(
+                    0L, "http://127.0.0.1:" + sseServer.getLocalPort() + "/v1", "", "sse-test",
+                    "简体中文", 0, 5, 0.2, true, false, 15, 80, -1f, -1f,
+                    Collections.singletonMap(GAME, game));
+            AiTranslateConfig.EffectiveConfig cfg = AiTranslateConfig.INSTANCE.save(activity, settings)
+                    .effectiveForGame(GAME);
+            overlay.configureForTest$app_debug(cfg, cache);
+            overlay.attach(true);
+
+            TextView text = ReflectionHelpers.getField(overlay, "translatedTextView");
+            capture("最初の台詞です。");
+            assertTrue("First SSE chunk should be sent", firstChunkSent.await(5, TimeUnit.SECONDS));
+
+            // Pump Robolectric main looper until the incremental partial arrives on translatedTextView.
+            long deadline = System.currentTimeMillis() + 3000L;
+            while (System.currentTimeMillis() < deadline && !"第一部分".equals(text.getText().toString())) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            assertEquals("第一部分", text.getText().toString());
+
+            // Now advance to a newer cached dialogue line BEFORE the second chunk finishes.
+            // The stale stream must be cancelled and must NEVER overwrite the newer line!
+            cache.put("次の台詞です。", "简体中文", "", "新的台词！", "", AiTranslateConfig.SOURCE_AUTO, "sse-test");
+            capture("次の台詞です。");
+            assertEquals("新的台词！", text.getText().toString());
+
+            allowSecondChunk.countDown();
+            sseThread.join(3000L);
+            Thread.sleep(80L);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals("新的台词！", text.getText().toString());
+        } finally {
+            allowSecondChunk.countDown();
+            sseServer.close();
+        }
+    }
 }

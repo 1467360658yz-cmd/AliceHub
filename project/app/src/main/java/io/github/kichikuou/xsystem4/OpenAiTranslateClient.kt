@@ -11,6 +11,7 @@ import java.net.URI
 import java.net.URL
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -21,7 +22,18 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object OpenAiTranslateClient {
     private const val MAX_RESPONSE_BYTES = 512 * 1024
+    private const val MAX_SSE_BYTES = 2 * 1024 * 1024
+    private const val STREAM_PARTIAL_THROTTLE_NS = 40_000_000L
+
+    internal enum class MaxTokensMode {
+        MAX_TOKENS,
+        MAX_COMPLETION_TOKENS,
+        OMIT
+    }
+
     private val thinkingHintUnsupported = Collections.synchronizedSet(HashSet<String>())
+    private val maxTokensModeByEndpoint = ConcurrentHashMap<String, MaxTokensMode>()
+    private val streamingUnsupported = Collections.synchronizedSet(HashSet<String>())
 
     // Pre-compiled regexes so hot-path cache checks and batch parsing avoid per-call compilation.
     private val BRACKET_TAG_REGEX = Regex(
@@ -44,6 +56,35 @@ object OpenAiTranslateClient {
         "(?:「[^」]+」|『[^』]+』|[^。！？!?\\n]+[。！？!?]+(?:[」』”’”）)])?)"
     )
     private val THINK_BLOCK_REGEX = Regex("(?is)<(?:think|thought)>.*?</(?:think|thought)>")
+    private val UNCLOSED_THINK_OPEN_REGEX = Regex("(?is)<(?:think|thought)>")
+
+    internal fun resetCompatibilityCachesForTest() {
+        thinkingHintUnsupported.clear()
+        maxTokensModeByEndpoint.clear()
+        streamingUnsupported.clear()
+    }
+
+    internal fun computeSingleMaxTokens(sourceText: String): Int {
+        val estimated = sourceText.length.toLong() * 4L + 192L
+        return estimated.coerceIn(256L, 2048L).toInt()
+    }
+
+    internal fun computeBatchMaxTokens(items: List<String>): Int {
+        val totalSourceChars = items.sumOf { it.length.toLong() }
+        val estimated = totalSourceChars * 4L + items.size.toLong() * 64L + 256L
+        return estimated.coerceIn(512L, 4096L).toInt()
+    }
+
+    private fun endpointCompatKey(apiBaseUrl: String, model: String): String {
+        val authority = try {
+            val uri = URI(apiBaseUrl.trim())
+            (uri.rawAuthority ?: uri.host)?.lowercase(Locale.ROOT).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val m = model.trim().lowercase(Locale.ROOT)
+        return if (authority.isNotEmpty() && m.isNotEmpty()) "$authority|$m" else ""
+    }
 
     init {
         try {
@@ -216,40 +257,50 @@ object OpenAiTranslateClient {
         config: AiTranslateConfig.EffectiveConfig,
         sourceText: String,
         historySlice: List<Pair<String, String>>,
-        compact: Boolean
+        compact: Boolean,
+        stream: Boolean = false
     ): JSONObject {
         val messages = JSONArray()
-        var systemContent = buildSystemPrompt(
+        // Keep the system prompt 100% static/byte-identical across the session so providers
+        // (DeepSeek, OpenAI, Gemini, Claude, Qwen) achieve maximum KV prefix cache hits.
+        val systemContent = buildSystemPrompt(
             targetLanguage = config.targetLanguage,
             sourceLanguage = config.sourceLanguage,
             glossary = config.glossary,
             customPrompt = config.customPrompt,
             compact = compact
         )
-        if (compact) {
-            // A read-only reference avoids continuing an earlier assistant turn in inject mode.
-            historySlice.lastOrNull()?.let { (prevSrc, prevDst) ->
-                systemContent = buildString {
-                    append(systemContent)
-                    append("\n\nPrevious line (reference ONLY — do NOT translate, merge, or repeat it):\n")
+        messages.put(JSONObject().put("role", "system").put("content", systemContent))
+        val userContent = if (compact) {
+            // Place mutable single-line reference context inside the user message rather than
+            // mutating the system prompt, while still avoiding fake assistant turns in inject mode.
+            val prev = historySlice.lastOrNull()
+            if (prev != null) {
+                val (prevSrc, prevDst) = prev
+                buildString {
+                    append("Previous line (reference ONLY — do NOT translate, merge, or repeat it):\n")
                     append("Source: ").append(prevSrc).append('\n')
-                    append("Translation: ").append(prevDst)
+                    append("Translation: ").append(prevDst).append("\n\n")
+                    append("Current line to translate (output ONLY its translation):\n")
+                    append(sourceText)
                 }
+            } else {
+                sourceText
             }
-            messages.put(JSONObject().put("role", "system").put("content", systemContent))
         } else {
-            messages.put(JSONObject().put("role", "system").put("content", systemContent))
             for ((src, dst) in historySlice) {
                 messages.put(JSONObject().put("role", "user").put("content", src))
                 messages.put(JSONObject().put("role", "assistant").put("content", dst))
             }
+            sourceText
         }
-        messages.put(JSONObject().put("role", "user").put("content", sourceText))
+        messages.put(JSONObject().put("role", "user").put("content", userContent))
 
         val body = JSONObject()
             .put("model", config.model)
             .put("temperature", config.temperature)
-            .put("stream", false)
+            .put("max_tokens", computeSingleMaxTokens(sourceText))
+            .put("stream", stream)
             .put("messages", messages)
         return body
     }
@@ -308,26 +359,115 @@ object OpenAiTranslateClient {
         }
     }
 
+    private fun applyMaxTokensMode(body: JSONObject, mode: MaxTokensMode, originalMaxTokens: Int?) {
+        body.remove("max_tokens")
+        body.remove("max_completion_tokens")
+        if (originalMaxTokens == null) return
+        when (mode) {
+            MaxTokensMode.MAX_TOKENS -> body.put("max_tokens", originalMaxTokens)
+            MaxTokensMode.MAX_COMPLETION_TOKENS -> body.put("max_completion_tokens", originalMaxTokens)
+            MaxTokensMode.OMIT -> Unit
+        }
+    }
+
+    private fun errorMentionsMaxCompletionTokens(message: String?): Boolean =
+        message?.contains("max_completion_tokens", ignoreCase = true) == true
+
+    private fun errorMentionsMaxTokensParam(message: String?): Boolean {
+        val m = message ?: return false
+        return m.contains("max_tokens", ignoreCase = true) ||
+            m.contains("max_completion_tokens", ignoreCase = true)
+    }
+
+    private fun <T> executeWithCompatFallback(
+        config: AiTranslateConfig.EffectiveConfig,
+        baseBody: JSONObject,
+        cancelHandle: CancelHandle?,
+        executor: (ByteArray) -> T
+    ): T {
+        val compatKey = endpointCompatKey(config.apiBaseUrl, config.model)
+        val originalMaxTokens = if (baseBody.has("max_tokens")) {
+            baseBody.optInt("max_tokens", -1).takeIf { it > 0 }
+        } else {
+            null
+        }
+        val initialMaxTokensMode = if (compatKey.isNotEmpty()) {
+            maxTokensModeByEndpoint[compatKey] ?: MaxTokensMode.MAX_TOKENS
+        } else {
+            MaxTokensMode.MAX_TOKENS
+        }
+        val isStreamRequest = baseBody.optBoolean("stream", false)
+
+        var currentMaxTokensMode = initialMaxTokensMode
+        var tryThinkingHint = true
+        var strippedThinkingHint = false
+
+        while (true) {
+            val attemptBody = JSONObject(baseBody.toString())
+            applyMaxTokensMode(attemptBody, currentMaxTokensMode, originalMaxTokens)
+            val appliedHint = if (tryThinkingHint) {
+                applyFastThinkingHint(attemptBody, config.apiBaseUrl, config.model)
+            } else {
+                false
+            }
+
+            try {
+                val result = executor(attemptBody.toString().toByteArray(Charsets.UTF_8))
+                if (strippedThinkingHint) {
+                    markThinkingHintUnsupported(config.apiBaseUrl, config.model)
+                }
+                if (compatKey.isNotEmpty() && currentMaxTokensMode != initialMaxTokensMode) {
+                    maxTokensModeByEndpoint[compatKey] = currentMaxTokensMode
+                }
+                return result
+            } catch (e: TranslateException) {
+                if ((e.httpCode != 400 && e.httpCode != 422) || cancelHandle?.cancelled == true) {
+                    throw e
+                }
+                val mentionsMaxTokens = errorMentionsMaxTokensParam(e.message)
+                val prefersCompletionTokens = errorMentionsMaxCompletionTokens(e.message)
+
+                // If a streaming request failed specifically because streaming is unsupported,
+                // let the caller fall back to non-streaming immediately without stripping max_tokens.
+                if (isStreamRequest && !mentionsMaxTokens &&
+                    e.message?.contains("stream", ignoreCase = true) == true
+                ) {
+                    throw e
+                }
+
+                if (appliedHint && !mentionsMaxTokens) {
+                    tryThinkingHint = false
+                    strippedThinkingHint = true
+                    continue
+                }
+                if (originalMaxTokens != null) {
+                    val nextMode = when (currentMaxTokensMode) {
+                        MaxTokensMode.MAX_TOKENS ->
+                            if (prefersCompletionTokens) MaxTokensMode.MAX_COMPLETION_TOKENS else MaxTokensMode.OMIT
+                        MaxTokensMode.MAX_COMPLETION_TOKENS -> MaxTokensMode.OMIT
+                        MaxTokensMode.OMIT -> null
+                    }
+                    if (nextMode != null) {
+                        currentMaxTokensMode = nextMode
+                        continue
+                    }
+                }
+                if (appliedHint) {
+                    tryThinkingHint = false
+                    strippedThinkingHint = true
+                    continue
+                }
+                throw e
+            }
+        }
+    }
+
     private fun executeChatWithFallback(
         config: AiTranslateConfig.EffectiveConfig,
         baseBody: JSONObject,
         cancelHandle: CancelHandle?
-    ): Pair<String, Long> {
-        val hintedBody = JSONObject(baseBody.toString())
-        val appliedHint = applyFastThinkingHint(hintedBody, config.apiBaseUrl, config.model)
-        if (!appliedHint) {
-            return executeChatRequest(config, baseBody.toString().toByteArray(Charsets.UTF_8), cancelHandle)
-        }
-        return try {
-            executeChatRequest(config, hintedBody.toString().toByteArray(Charsets.UTF_8), cancelHandle)
-        } catch (e: TranslateException) {
-            if ((e.httpCode == 400 || e.httpCode == 422) && cancelHandle?.cancelled != true) {
-                markThinkingHintUnsupported(config.apiBaseUrl, config.model)
-                executeChatRequest(config, baseBody.toString().toByteArray(Charsets.UTF_8), cancelHandle)
-            } else {
-                throw e
-            }
-        }
+    ): Pair<String, Long> = executeWithCompatFallback(config, baseBody, cancelHandle) { payloadBytes ->
+        executeChatRequest(config, payloadBytes, cancelHandle)
     }
 
     fun buildBatchRequestBody(
@@ -368,6 +508,7 @@ object OpenAiTranslateClient {
         val body = JSONObject()
             .put("model", config.model)
             .put("temperature", config.temperature)
+            .put("max_tokens", computeBatchMaxTokens(items))
             .put("stream", false)
             .put("messages", messages)
         return body
@@ -1235,6 +1376,13 @@ object OpenAiTranslateClient {
         }
         val first = choices.optJSONObject(0)
             ?: throw TranslateException(0, "API 返回的 choices[0] 无效")
+        val finishReason = first.opt("finish_reason")
+        if (finishReason is String &&
+            (finishReason.equals("length", ignoreCase = true) ||
+                finishReason.equals("content_filter", ignoreCase = true))
+        ) {
+            throw TranslateException(0, "API 响应被长度或内容策略截断 ($finishReason)")
+        }
         val msg = first.optJSONObject("message")
         val rawContent: String = when {
             msg != null -> extractMessageContent(msg)
@@ -1259,6 +1407,248 @@ object OpenAiTranslateClient {
             }
         }
         return text
+    }
+
+    internal fun stripThinkBlocksForStreaming(raw: String): String {
+        var text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        text = text.replace(THINK_BLOCK_REGEX, "")
+        val openMatch = UNCLOSED_THINK_OPEN_REGEX.find(text)
+        if (openMatch != null) {
+            text = text.substring(0, openMatch.range.first)
+        } else {
+            // Hold back a trailing partial prefix of "<think>" or "<thought>" until the next token
+            // clarifies whether a reasoning tag is opening.
+            val lastLt = text.lastIndexOf('<')
+            if (lastLt >= 0 && text.length - lastLt <= 8) {
+                val tail = text.substring(lastLt).lowercase(Locale.ROOT)
+                if ("<think>".startsWith(tail) || "<thought>".startsWith(tail)) {
+                    text = text.substring(0, lastLt)
+                }
+            }
+        }
+        text = text.trimStart()
+        if (text.startsWith("```")) {
+            val firstNl = text.indexOf('\n')
+            if (firstNl < 0) return ""
+            text = text.substring(firstNl + 1)
+            if (text.trimEnd().endsWith("```")) {
+                text = text.trimEnd().removeSuffix("```")
+            }
+        }
+        return text.trim()
+    }
+
+    private fun extractDeltaContent(delta: JSONObject): String {
+        // Read only `content`, deliberately ignoring `reasoning_content` / `reasoning` / `thought`.
+        val raw = delta.opt("content") ?: return ""
+        if (raw === JSONObject.NULL) return ""
+        if (raw is String) return raw
+        if (raw is JSONArray) {
+            val sb = StringBuilder()
+            for (i in 0 until raw.length()) {
+                val part = raw.optJSONObject(i) ?: continue
+                val type = part.optString("type", "")
+                if (type.equals("reasoning", ignoreCase = true) ||
+                    type.equals("thinking", ignoreCase = true) ||
+                    type.equals("thought", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val t = part.optString("text", "")
+                if (t.isNotEmpty()) sb.append(t)
+            }
+            return sb.toString()
+        }
+        return ""
+    }
+
+    internal fun parseSseStream(
+        input: java.io.InputStream,
+        contentType: String?,
+        cancelHandle: CancelHandle?,
+        throttleNs: Long = STREAM_PARTIAL_THROTTLE_NS,
+        nanoTimeProvider: () -> Long = { System.nanoTime() },
+        onPartial: (String) -> Unit
+    ): Pair<String, Boolean> {
+        val ct = contentType?.lowercase(Locale.ROOT).orEmpty()
+        if ((ct.contains("application/json") || ct.contains("text/json")) &&
+            !ct.contains("text/event-stream")
+        ) {
+            val body = readBoundedUtf8(input)
+            if (cancelHandle?.cancelled == true) {
+                throw TranslateException(0, "已取消")
+            }
+            val cleaned = extractTranslatedText(body)
+            if (cleaned.isNotEmpty()) {
+                onPartial(cleaned)
+            }
+            return cleaned to (body.length < MAX_RESPONSE_BYTES)
+        }
+
+        val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
+        var sseDetected = ct.contains("text/event-stream")
+        var totalCharsRead = 0
+        val rawBuilder = StringBuilder()
+        var jsonFallbackBuilder: StringBuilder? = null
+        var lastEmitNs = 0L
+        var lastEmitted = ""
+        var reachedEof = false
+        var streamCompleted = false
+        var isErrorEvent = false
+
+        while (true) {
+            if (cancelHandle?.cancelled == true) {
+                throw TranslateException(0, "已取消")
+            }
+            val line = reader.readLine()
+            if (line == null) {
+                reachedEof = true
+                break
+            }
+            totalCharsRead += line.length + 1
+            if (totalCharsRead > MAX_SSE_BYTES) break
+
+            if (!sseDetected) {
+                val fallback = jsonFallbackBuilder
+                if (fallback != null) {
+                    if (fallback.length < MAX_RESPONSE_BYTES) {
+                        val remaining = MAX_RESPONSE_BYTES - fallback.length
+                        fallback.append('\n')
+                        if (remaining > 1) {
+                            fallback.append(line.take(remaining - 1))
+                        }
+                    }
+                    continue
+                }
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                if (trimmed.startsWith("data:") || trimmed.startsWith(":") ||
+                    trimmed.startsWith("event:") || trimmed.startsWith("id:") ||
+                    trimmed.startsWith("retry:")
+                ) {
+                    sseDetected = true
+                } else if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                    jsonFallbackBuilder = StringBuilder(trimmed.take(MAX_RESPONSE_BYTES))
+                    continue
+                } else {
+                    continue
+                }
+            }
+
+            if (line.isEmpty()) {
+                isErrorEvent = false
+                continue
+            }
+            if (line.startsWith(":")) continue
+            if (line.startsWith("event:", ignoreCase = true)) {
+                isErrorEvent = line.substring(6).trim().equals("error", ignoreCase = true)
+                continue
+            }
+            if (!line.startsWith("data:")) continue
+
+            val payload = line.substring(5).trim()
+            if (payload.isEmpty()) continue
+            if (payload == "[DONE]") {
+                if (isErrorEvent) {
+                    throw TranslateException(0, "API 流式返回错误事件")
+                }
+                streamCompleted = true
+                // Best-effort non-blocking drain of any already-buffered trailing bytes so
+                // HttpURLConnection can reuse the keep-alive socket without ever blocking on a
+                // proxy that leaves the response body open after [DONE].
+                try {
+                    var drained = 0
+                    while (drained < 4096 && reader.ready()) {
+                        if (cancelHandle?.cancelled == true) break
+                        val trailing = reader.readLine()
+                        if (trailing == null) {
+                            reachedEof = true
+                            break
+                        }
+                        drained += trailing.length + 1
+                    }
+                } catch (_: Throwable) {
+                    // Best-effort drain failure must never invalidate an already-completed stream.
+                }
+                break
+            }
+
+            val obj = try {
+                JSONObject(payload)
+            } catch (_: Throwable) {
+                if (isErrorEvent) {
+                    throw TranslateException(0, "API 流式返回错误：$payload")
+                }
+                continue
+            }
+            val errVal = obj.opt("error")
+            val hasTopLevelError = errVal != null && errVal !== JSONObject.NULL && errVal != false
+            if (isErrorEvent || hasTopLevelError) {
+                throw TranslateException(0, extractApiErrorMessage(obj) ?: "API 流式返回错误")
+            }
+            val choices = obj.optJSONArray("choices")
+            if (choices == null || choices.length() == 0) {
+                continue
+            }
+            val first = choices.optJSONObject(0) ?: continue
+            val finishReason = first.opt("finish_reason")
+            if (finishReason is String && finishReason.isNotEmpty()) {
+                if (finishReason.equals("length", ignoreCase = true) ||
+                    finishReason.equals("content_filter", ignoreCase = true)
+                ) {
+                    throw TranslateException(0, "流式响应被长度或内容策略截断 ($finishReason)")
+                }
+                streamCompleted = true
+            }
+            val delta = first.optJSONObject("delta")
+            val chunk = when {
+                delta != null -> extractDeltaContent(delta)
+                first.optJSONObject("message") != null -> {
+                    streamCompleted = true
+                    extractMessageContent(first.getJSONObject("message"))
+                }
+                first.has("text") -> first.optString("text", "")
+                else -> ""
+            }
+            if (chunk.isNotEmpty() && rawBuilder.length < MAX_RESPONSE_BYTES) {
+                val allowed = minOf(chunk.length, MAX_RESPONSE_BYTES - rawBuilder.length)
+                if (allowed > 0) {
+                    rawBuilder.append(chunk, 0, allowed)
+                }
+                val partial = stripThinkBlocksForStreaming(rawBuilder.toString())
+                if (partial.isNotEmpty() && partial != lastEmitted) {
+                    val nowNs = nanoTimeProvider()
+                    if (lastEmitted.isEmpty() || throttleNs <= 0L || (nowNs - lastEmitNs) >= throttleNs) {
+                        lastEmitNs = nowNs
+                        lastEmitted = partial
+                        onPartial(partial)
+                    }
+                }
+            }
+        }
+
+        if (cancelHandle?.cancelled == true) {
+            throw TranslateException(0, "已取消")
+        }
+        val fallback = jsonFallbackBuilder
+        if (fallback != null) {
+            val cleaned = extractTranslatedText(fallback.toString())
+            if (cleaned.isNotEmpty()) {
+                onPartial(cleaned)
+            }
+            return cleaned to (reachedEof && fallback.length < MAX_RESPONSE_BYTES)
+        }
+        if (!streamCompleted) {
+            throw TranslateException(0, "流式响应未完整结束")
+        }
+        val cleaned = cleanModelOutput(rawBuilder.toString())
+        if (cleaned.isEmpty()) {
+            throw TranslateException(0, "API 返回了空译文")
+        }
+        // On normal SSE completion ([DONE] or terminal finish_reason) within the byte budget, let
+        // HttpURLConnection's stream.close() return the socket to the keep-alive pool instead of
+        // forcing conn.disconnect().
+        return cleaned to ((reachedEof || streamCompleted) && totalCharsRead < MAX_SSE_BYTES)
     }
 
     private fun extractMessageContent(msg: JSONObject): String {
@@ -1328,6 +1718,75 @@ object OpenAiTranslateClient {
         // An optional echo check must not discard an otherwise usable response on network failure.
         try {
             val retryBody = buildBodyWithHistory(config, sourceText, emptyList(), compact)
+            val (retryResp, retryElapsed) = executeChatWithFallback(config, retryBody, cancelHandle)
+            val verified = sanitizeSingleTranslation(sourceText, extractTranslatedText(retryResp))
+            if (verified.isNotBlank()) return TranslateResult(verified, elapsed + retryElapsed, verifiedStateless = true)
+        } catch (e: TranslateException) {
+            if (cancelHandle?.cancelled == true) throw e
+        }
+        return TranslateResult(translated, elapsed, verificationFailed = true)
+    }
+
+    /**
+     * Streams a single translation via OpenAI-compatible Server-Sent Events (`"stream": true`)
+     * for low-latency Overlay / Subtitle display, invoking [onPartial] (throttled ~40ms) as
+     * cleaned tokens arrive. Transparently parses non-SSE JSON responses and falls back to
+     * `"stream": false` if the provider rejects streaming with HTTP 400/422.
+     */
+    @JvmOverloads
+    fun translateStreaming(
+        config: AiTranslateConfig.EffectiveConfig,
+        sourceText: String,
+        recentHistory: List<Pair<String, String>> = emptyList(),
+        cancelHandle: CancelHandle? = null,
+        compact: Boolean = false,
+        onPartial: (String) -> Unit = {}
+    ): TranslateResult {
+        val history = requestHistory(config, recentHistory, compact)
+        val compatKey = endpointCompatKey(config.apiBaseUrl, config.model)
+        val allowStream = compatKey.isEmpty() || !streamingUnsupported.contains(compatKey)
+
+        val (rawTranslated, elapsed) = if (allowStream) {
+            val streamBody = buildBodyWithHistory(config, sourceText, history, compact, stream = true)
+            try {
+                executeWithCompatFallback(config, streamBody, cancelHandle) { payloadBytes ->
+                    executeStreamingChatRequest(config, payloadBytes, cancelHandle, onPartial)
+                }
+            } catch (e: TranslateException) {
+                if ((e.httpCode == 400 || e.httpCode == 422) && cancelHandle?.cancelled != true) {
+                    val nonStreamBody = buildBodyWithHistory(config, sourceText, history, compact, stream = false)
+                    val (body, fallbackElapsed) = executeChatWithFallback(config, nonStreamBody, cancelHandle)
+                    if (compatKey.isNotEmpty()) {
+                        streamingUnsupported.add(compatKey)
+                    }
+                    val cleaned = extractTranslatedText(body)
+                    if (cleaned.isNotEmpty() && cancelHandle?.cancelled != true) {
+                        onPartial(cleaned)
+                    }
+                    cleaned to fallbackElapsed
+                } else {
+                    throw e
+                }
+            }
+        } else {
+            val nonStreamBody = buildBodyWithHistory(config, sourceText, history, compact, stream = false)
+            val (body, nonStreamElapsed) = executeChatWithFallback(config, nonStreamBody, cancelHandle)
+            val cleaned = extractTranslatedText(body)
+            if (cleaned.isNotEmpty() && cancelHandle?.cancelled != true) {
+                onPartial(cleaned)
+            }
+            cleaned to nonStreamElapsed
+        }
+
+        val translated = sanitizeSingleTranslation(sourceText, rawTranslated)
+        if (history.isEmpty() || cancelHandle?.cancelled == true ||
+            !isContextEchoDuplicate(sourceText, translated, history)
+        ) {
+            return TranslateResult(translated, elapsed, verifiedStateless = history.isEmpty())
+        }
+        // An optional echo check must not discard an otherwise usable response on network failure.
+        try {
+            val retryBody = buildBodyWithHistory(config, sourceText, emptyList(), compact, stream = false)
             val (retryResp, retryElapsed) = executeChatWithFallback(config, retryBody, cancelHandle)
             val verified = sanitizeSingleTranslation(sourceText, extractTranslatedText(retryResp))
             if (verified.isNotBlank()) return TranslateResult(verified, elapsed + retryElapsed, verifiedStateless = true)
@@ -1409,6 +1868,93 @@ object OpenAiTranslateClient {
             }
             val elapsed = maxOf(1L, (System.nanoTime() / 1_000_000L) - startMs)
             return body to elapsed
+        } catch (e: TranslateException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            throw TranslateException(0, "请求超时（${config.timeoutSeconds}s）", e)
+        } catch (e: Throwable) {
+            if (cancelHandle?.cancelled == true) {
+                throw TranslateException(0, "已取消", e)
+            }
+            throw TranslateException(0, "网络请求失败：${e.message ?: e.javaClass.simpleName}", e)
+        } finally {
+            cancelHandle?.detach(conn)
+            if (!keepAliveReusable) {
+                try {
+                    conn.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun executeStreamingChatRequest(
+        config: AiTranslateConfig.EffectiveConfig,
+        payloadBytes: ByteArray,
+        cancelHandle: CancelHandle?,
+        onPartial: (String) -> Unit
+    ): Pair<String, Long> {
+        if (!config.isEndpointConfigured()) {
+            throw TranslateException(0, "请先填写 API 地址与模型名称")
+        }
+        if (!config.isReadyToTranslate()) {
+            throw TranslateException(0, "请先填写 API Key")
+        }
+        val endpoint = resolveCompletionsEndpoint(config.apiBaseUrl)
+
+        val startMs = System.nanoTime() / 1_000_000L
+        val timeoutMs = config.timeoutSeconds * 1000
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = minOf(timeoutMs, 8_000)
+            readTimeout = timeoutMs
+            doInput = true
+            doOutput = true
+            useCaches = false
+            setFixedLengthStreamingMode(payloadBytes.size)
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "text/event-stream, application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Connection", "keep-alive")
+            if (config.apiKey.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer ${config.apiKey}")
+            }
+        }
+        cancelHandle?.attach(conn)
+        var keepAliveReusable = false
+        try {
+            if (cancelHandle?.cancelled == true) {
+                throw TranslateException(0, "已取消")
+            }
+            conn.outputStream.use { out ->
+                out.write(payloadBytes)
+                out.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = conn.errorStream?.use { readBoundedUtf8(it) }.orEmpty()
+                val detail = extractApiErrorMessageFromBody(errBody)
+                throw TranslateException(code, formatHttpError(code, detail))
+            }
+            val stream = conn.inputStream
+            var streamCloseFailed = false
+            val (cleaned, cleanCompletion) = try {
+                parseSseStream(
+                    input = stream,
+                    contentType = conn.contentType,
+                    cancelHandle = cancelHandle,
+                    onPartial = onPartial
+                )
+            } finally {
+                try {
+                    stream.close()
+                } catch (_: Throwable) {
+                    streamCloseFailed = true
+                }
+            }
+            keepAliveReusable = cleanCompletion && !streamCloseFailed
+            val elapsed = maxOf(1L, (System.nanoTime() / 1_000_000L) - startMs)
+            return cleaned to elapsed
         } catch (e: TranslateException) {
             throw e
         } catch (e: SocketTimeoutException) {

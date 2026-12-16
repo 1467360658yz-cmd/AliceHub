@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +10,65 @@ using AliceHub.Core;
 
 internal static class TranslationTests
 {
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _utcNow = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+        public void Advance(TimeSpan delta) => _utcNow += delta;
+    }
+
+    private sealed class ScriptedReadStream(
+        Queue<(byte[] Bytes, TimeSpan AdvanceBefore)> frames,
+        FakeTimeProvider clock) : Stream
+    {
+        private byte[]? _current;
+        private int _offset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).GetAwaiter().GetResult();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_current is null || _offset >= _current.Length)
+            {
+                if (frames.Count == 0)
+                    return ValueTask.FromResult(0);
+                var next = frames.Dequeue();
+                if (next.AdvanceBefore > TimeSpan.Zero)
+                    clock.Advance(next.AdvanceBefore);
+                _current = next.Bytes;
+                _offset = 0;
+            }
+            int take = Math.Min(buffer.Length, _current.Length - _offset);
+            _current.AsMemory(_offset, take).CopyTo(buffer);
+            _offset += take;
+            return ValueTask.FromResult(take);
+        }
+
+        public static HttpResponseMessage CreateSseResponse(
+            IEnumerable<(string Line, int AdvanceMs)> frames,
+            FakeTimeProvider clock)
+        {
+            var q = new Queue<(byte[], TimeSpan)>();
+            foreach (var (line, ms) in frames)
+                q.Enqueue((Encoding.UTF8.GetBytes(line), TimeSpan.FromMilliseconds(ms)));
+            var content = new StreamContent(new ScriptedReadStream(q, clock));
+            content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream") { CharSet = "utf-8" };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, string, CancellationToken, HttpResponseMessage> responder)
         : HttpMessageHandler
     {
@@ -18,6 +78,18 @@ internal static class TranslationTests
                 ? ""
                 : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             return responder(request, body, cancellationToken);
+        }
+    }
+
+    private sealed class AsyncStubHttpHandler(Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>> responder)
+        : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string body = request.Content is null
+                ? ""
+                : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            return await responder(request, body, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -231,7 +303,808 @@ internal static class TranslationTests
         check(fb1 == "批量成功1" && fb2 == "单行:乙" && fb3 == "单行:丙" && Volatile.Read(ref fallbackRequests) == 3,
             "partial batch output caches parsed lines and falls back to single-line only for missing lines");
 
-        Console.WriteLine("Portable translation checks exercised: fast-thinking hints, 400/422 fallback, batch parsing, coalescing, and single-line fallback.");
+        // 7. PrefetchWindowPlanner unit checks & steady-state click holding until 8 uncached lines accumulate
+        check(PrefetchWindowPlanner.ComputeRefillStep(0) == 0 &&
+              PrefetchWindowPlanner.ComputeRefillStep(2) == 2 &&
+              PrefetchWindowPlanner.ComputeRefillStep(4) == 4 &&
+              PrefetchWindowPlanner.ComputeRefillStep(8) == 4 &&
+              PrefetchWindowPlanner.ComputeRefillStep(12) == 6 &&
+              PrefetchWindowPlanner.ComputeRefillStep(16) == 8 &&
+              PrefetchWindowPlanner.ComputeRefillStep(32) == 8,
+            "PrefetchWindowPlanner.ComputeRefillStep matches rolling batch step schedule");
+
+        var cold16 = PrefetchWindowPlanner.ComputePlan(16, Enumerable.Repeat(false, 16).ToList(), availableSlots: 3);
+        var cold24 = PrefetchWindowPlanner.ComputePlan(24, Enumerable.Repeat(false, 24).ToList(), availableSlots: 3);
+        bool steadyHoldAll = true;
+        for (int uncached = 1; uncached <= 7; uncached++)
+        {
+            var flags = Enumerable.Repeat(true, 16 - uncached).Concat(Enumerable.Repeat(false, uncached)).ToList();
+            var p = PrefetchWindowPlanner.ComputePlan(16, flags, availableSlots: 3);
+            if (p.ChunkSizes.Count != 0)
+                steadyHoldAll = false;
+        }
+        var steadyFire8 = PrefetchWindowPlanner.ComputePlan(16, Enumerable.Repeat(true, 8).Concat(Enumerable.Repeat(false, 8)).ToList(), availableSlots: 3);
+        var lowRunway = PrefetchWindowPlanner.ComputePlan(16, Enumerable.Repeat(true, 5).Concat(Enumerable.Repeat(false, 3)).ToList(), availableSlots: 3);
+        var endWindowLow = PrefetchWindowPlanner.ComputePlan(16, Enumerable.Repeat(true, 7).Concat(Enumerable.Repeat(false, 1)).ToList(), availableSlots: 3);
+        check(cold16.ChunkSizes.SequenceEqual(new[] { 4, 8, 4 }) && !cold16.HasOverflow &&
+              cold24.ChunkSizes.SequenceEqual(new[] { 4, 8, 8 }) && cold24.HasOverflow &&
+              steadyHoldAll &&
+              steadyFire8.ChunkSizes.SequenceEqual(new[] { 8 }) && !steadyFire8.HasOverflow &&
+              lowRunway.ChunkSizes.SequenceEqual(new[] { 3 }) &&
+              endWindowLow.ChunkSizes.SequenceEqual(new[] { 1 }),
+            "PrefetchWindowPlanner holds steady-state clicks until 8 uncached accumulate and immediately refills when runway < 8");
+
+        // End-to-end rolling window gameplay simulation with PrefetchBatchAsync
+        var plannerBodies = new List<JsonObject>();
+        var plannerLock = new object();
+        using var plannerHttp = new HttpClient(new StubHttpHandler((_, body, _) =>
+        {
+            var obj = JsonNode.Parse(body)!.AsObject();
+            lock (plannerLock)
+                plannerBodies.Add(obj);
+            string user = obj["messages"]!.AsArray()[^1]!["content"]!.GetValue<string>();
+            var replyLines = user.Split('\n').Select(line =>
+            {
+                int close = line.IndexOf(']');
+                if (line.StartsWith('[') && close > 1)
+                    return $"{line[..(close + 1)]} T:{line[(close + 1)..].Trim()}";
+                return $"T:{line}";
+            });
+            return JsonReply(HttpStatusCode.OK, OpenAiReply(string.Join("\n", replyLines)));
+        }));
+        var plannerClient = new TranslationClient(data, "planner-rolling", batchSettings, game, "", plannerHttp);
+        string[] scriptLines = Enumerable.Range(0, 30).Select(i => $"台词{i}").ToArray();
+        // Cold start 16 lines -> 3 batch requests ([4, 8, 4])
+        await plannerClient.PrefetchBatchAsync(string.Join(TranslationClient.PrefetchSeparator, scriptLines[0..16]), token);
+        int afterColdCount;
+        lock (plannerLock)
+            afterColdCount = plannerBodies.Count;
+        // Clicks 1..7 slide window by 1 line each (runway 15..9 >= 8, uncached 1..7 < 8) -> MUST HOLD (0 requests!)
+        for (int click = 1; click <= 7; click++)
+            await plannerClient.PrefetchBatchAsync(string.Join(TranslationClient.PrefetchSeparator, scriptLines[click..(click + 16)]), token);
+        int afterSevenClicks;
+        lock (plannerLock)
+            afterSevenClicks = plannerBodies.Count;
+        // Click 8 -> runway == 8, uncached == 8 -> fires 1 single 8-line batch request!
+        await plannerClient.PrefetchBatchAsync(string.Join(TranslationClient.PrefetchSeparator, scriptLines[8..24]), token);
+        int afterEighthClick;
+        bool eighthBatchHasAll8;
+        lock (plannerLock)
+        {
+            afterEighthClick = plannerBodies.Count;
+            string lastBatchUser = plannerBodies[^1]["messages"]!.AsArray()[^1]!["content"]!.GetValue<string>();
+            eighthBatchHasAll8 = lastBatchUser.Contains("[1] 台词16") && lastBatchUser.Contains("[8] 台词23");
+        }
+        // Low runway jump (4 cached + 3 uncached) -> refills immediately in 1 batch!
+        await plannerClient.PrefetchBatchAsync(string.Join(TranslationClient.PrefetchSeparator, scriptLines[20..27]), token);
+        int afterLowRunway;
+        lock (plannerLock)
+            afterLowRunway = plannerBodies.Count;
+        // Urgent TranslateAsync translates immediately without holding!
+        string urgentResult = await plannerClient.TranslateAsync("紧急台词", false, token);
+        check(afterColdCount == 3 &&
+              afterSevenClicks == 3 &&
+              afterEighthClick == 4 &&
+              eighthBatchHasAll8 &&
+              afterLowRunway == 5 &&
+              urgentResult == "T:紧急台词" &&
+              await plannerClient.TranslateAsync("台词23", cacheOnly: true, token) == "T:台词23" &&
+              await plannerClient.TranslateAsync("台词26", cacheOnly: true, token) == "T:台词26",
+            "PrefetchBatchAsync holds steady-state clicks 1..7, fires one 8-line batch on click 8, refills immediately on low runway, and never delays urgent lines");
+
+        // 8. Static system prompt for KV prefix cache + proportional max_tokens + 400/422 fallback
+        check(TranslationClient.ComputeSingleMaxTokens("hi") == 256 &&
+              TranslationClient.ComputeSingleMaxTokens(new string('あ', 50)) == 392 &&
+              TranslationClient.ComputeSingleMaxTokens(new string('あ', 1000)) == 2048 &&
+              TranslationClient.ComputeBatchMaxTokens(["a", "b"]) == 512 &&
+              TranslationClient.ComputeBatchMaxTokens([new string('あ', 40), new string('い', 60)]) == 784 &&
+              TranslationClient.ComputeBatchMaxTokens(Enumerable.Repeat(new string('あ', 300), 8).ToArray()) == 4096,
+            "Proportional max_tokens formulas match single [256..2048] and batch [512..4096] bounds");
+
+        var kvBodies = new List<JsonObject>();
+        using var kvHttp = new HttpClient(new StubHttpHandler((_, body, _) =>
+        {
+            var obj = JsonNode.Parse(body)!.AsObject();
+            kvBodies.Add(obj);
+            string user = obj["messages"]!.AsArray()[^1]!["content"]!.GetValue<string>();
+            return JsonReply(HttpStatusCode.OK, OpenAiReply("译:" + user));
+        }));
+        var kvSettings = new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "kv-model", ContextTurns = 4 };
+        var kvClient = new TranslationClient(data, "kv-cache-check", kvSettings, game, "k", kvHttp);
+        string sLine1 = new('a', 50);
+        string sLine2 = new('b', 100);
+        string sLine3 = new('c', 200);
+        _ = await kvClient.TranslateAsync(sLine1, false, token);
+        _ = await kvClient.TranslateAsync(sLine2, false, token);
+        _ = await kvClient.TranslateAsync(sLine3, false, token);
+        string sys0 = kvBodies[0]["messages"]!.AsArray()[0]!["content"]!.GetValue<string>();
+        string sys1 = kvBodies[1]["messages"]!.AsArray()[0]!["content"]!.GetValue<string>();
+        string sys2 = kvBodies[2]["messages"]!.AsArray()[0]!["content"]!.GetValue<string>();
+        check(kvBodies.Count == 3 &&
+              sys0 == sys1 && sys1 == sys2 &&
+              kvBodies[0]["messages"]!.AsArray().Count == 2 &&
+              kvBodies[1]["messages"]!.AsArray().Count == 4 &&
+              kvBodies[2]["messages"]!.AsArray().Count == 6 &&
+              kvBodies[0]["max_tokens"]?.GetValue<int>() == TranslationClient.ComputeSingleMaxTokens(sLine1) &&
+              kvBodies[1]["max_tokens"]?.GetValue<int>() == TranslationClient.ComputeSingleMaxTokens(sLine2) &&
+              kvBodies[2]["max_tokens"]?.GetValue<int>() == TranslationClient.ComputeSingleMaxTokens(sLine3) &&
+              kvBodies.All(b => b["stream"]?.GetValue<bool>() == false),
+            "system prompt stays byte-identical across lines while history grows in user/assistant turns and max_tokens scales proportionally");
+
+        // HTTP 400/422 max_tokens fallback + sticky disable (plus keeping thinking hint when only max_tokens rejected)
+        TranslationClient.ResetUnsupportedThinkingHints();
+        var maxTok400Bodies = new List<JsonObject>();
+        using var maxTok400Http = new HttpClient(new StubHttpHandler((_, body, _) =>
+        {
+            var obj = JsonNode.Parse(body)!.AsObject();
+            maxTok400Bodies.Add(obj);
+            if (obj.ContainsKey("max_tokens"))
+                return JsonReply(HttpStatusCode.BadRequest, """{"error":{"message":"Unsupported parameter: max_tokens"}}""");
+            return JsonReply(HttpStatusCode.OK, OpenAiReply("无上限400"));
+        }));
+        var maxTok400Client = new TranslationClient(
+            data, "maxtok-400",
+            new TranslationSettings { Endpoint = "https://generativelanguage.googleapis.com/v1beta/openai", Model = "gemini-3.8-flash" },
+            game, "k", maxTok400Http);
+        string mt400a = await maxTok400Client.TranslateAsync("句子一", false, token);
+        string mt400b = await maxTok400Client.TranslateAsync("句子二", false, token);
+        check(mt400a == "无上限400" && mt400b == "无上限400" &&
+              maxTok400Bodies.Count == 3 &&
+              maxTok400Bodies[0].ContainsKey("max_tokens") &&
+              maxTok400Bodies[0]["reasoning_effort"]?.GetValue<string>() == "none" &&
+              !maxTok400Bodies[1].ContainsKey("max_tokens") &&
+              maxTok400Bodies[1]["reasoning_effort"]?.GetValue<string>() == "none" &&
+              !maxTok400Bodies[2].ContainsKey("max_tokens"),
+            "HTTP 400 on max_tokens strips max_tokens while preserving thinking hint and caches unsupported max_tokens");
+
+        var maxTok422Bodies = new List<JsonObject>();
+        using var maxTok422Http = new HttpClient(new StubHttpHandler((_, body, _) =>
+        {
+            var obj = JsonNode.Parse(body)!.AsObject();
+            maxTok422Bodies.Add(obj);
+            if (obj.ContainsKey("max_tokens"))
+                return JsonReply(HttpStatusCode.UnprocessableEntity, """{"error":{"message":"invalid field"}}""");
+            return JsonReply(HttpStatusCode.OK, OpenAiReply("无上限422"));
+        }));
+        var maxTok422Client = new TranslationClient(
+            data, "maxtok-422",
+            new TranslationSettings { Endpoint = "https://api.openai.com/v1", Model = "gpt-5-strict" },
+            game, "k", maxTok422Http);
+        string mt422a = await maxTok422Client.TranslateAsync("句子三", false, token);
+        string mt422b = await maxTok422Client.TranslateAsync("句子四", false, token);
+        check(mt422a == "无上限422" && mt422b == "无上限422" &&
+              maxTok422Bodies.Count == 3 &&
+              maxTok422Bodies[0].ContainsKey("max_tokens") &&
+              !maxTok422Bodies[1].ContainsKey("max_tokens") &&
+              !maxTok422Bodies[2].ContainsKey("max_tokens"),
+            "HTTP 422 on max_tokens retries without max_tokens and remembers unsupported model");
+        TranslationClient.ResetUnsupportedThinkingHints();
+
+        // 9. HTTP 401/403 Auth Circuit Breaker, HTTP 429 Backoff (Retry-After + exponential up to 30s), & Per-Key Failure TTL
+        {
+            var clock = new FakeTimeProvider();
+            int authHttpCalls = 0;
+            HttpStatusCode authStatus = HttpStatusCode.Unauthorized;
+            bool authAllowOk = false;
+            using var authHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+            {
+                Interlocked.Increment(ref authHttpCalls);
+                if (authAllowOk)
+                    return JsonReply(HttpStatusCode.OK, OpenAiReply("认证恢复"));
+                return JsonReply(authStatus, """{"error":{"message":"invalid api key"}}""");
+            }));
+            var authStatuses = new List<string?>();
+            var authClient = new TranslationClient(
+                data, "auth-cb",
+                new TranslationSettings { Endpoint = "https://api.deepseek.com/v1", Model = "deepseek-flash" },
+                game, "bad-key", authHttp, clock);
+            authClient.StatusChanged += msg => authStatuses.Add(msg);
+
+            // Seed one cached line before auth fails so we verify cache hits still work while auth-paused.
+            authAllowOk = true;
+            check(await authClient.TranslateAsync("已缓存句", false, token) == "认证恢复", "seed cached line before auth failure");
+            authAllowOk = false;
+            int callsAfterSeed = Volatile.Read(ref authHttpCalls);
+
+            HttpStatusCode? firstErr = null;
+            try { await authClient.TranslateAsync("未缓存1", false, token); }
+            catch (HttpRequestException ex) { firstErr = ex.StatusCode; }
+
+            HttpStatusCode? pausedErr = null;
+            try { await authClient.TranslateAsync("未缓存2", false, token); }
+            catch (HttpRequestException ex) { pausedErr = ex.StatusCode; }
+
+            await authClient.PrefetchBatchAsync("预读A\u001e预读B", token);
+            string cachedWhilePaused = await authClient.TranslateAsync("已缓存句", false, token);
+
+            // Same credentials must NOT clear auth pause
+            authClient.UpdateCredentials("https://api.deepseek.com/v1", "bad-key");
+            bool stillPausedSameCreds = authClient.IsAuthPaused;
+
+            // Changed key MUST clear auth pause immediately
+            authAllowOk = true;
+            authClient.UpdateCredentials("https://api.deepseek.com/v1", "good-key");
+            bool clearedAfterKeyChange = !authClient.IsAuthPaused && authClient.LastStatusMessage is null;
+            string recoveredAfterKey = await authClient.TranslateAsync("未缓存1", false, token);
+
+            // Now test HTTP 403 cooldown + exponential progression (30s -> 60s)
+            authAllowOk = false;
+            authStatus = HttpStatusCode.Forbidden;
+            try { await authClient.TranslateAsync("禁访1", false, token); } catch (HttpRequestException) { }
+            int callsAfter403 = Volatile.Read(ref authHttpCalls);
+            clock.Advance(TimeSpan.FromSeconds(29));
+            try { await authClient.TranslateAsync("禁访2", false, token); } catch (HttpRequestException) { }
+            int callsAt29s = Volatile.Read(ref authHttpCalls);
+            clock.Advance(TimeSpan.FromSeconds(2)); // total 31s -> cooldown expired, 2nd 403 triggers 60s pause
+            try { await authClient.TranslateAsync("禁访2", false, token); } catch (HttpRequestException) { }
+            int callsAt31s = Volatile.Read(ref authHttpCalls);
+            clock.Advance(TimeSpan.FromSeconds(59));
+            try { await authClient.TranslateAsync("禁访3", false, token); } catch (HttpRequestException) { }
+            int callsAt90s = Volatile.Read(ref authHttpCalls);
+            clock.Advance(TimeSpan.FromSeconds(2)); // past 60s
+            authAllowOk = true;
+            string afterCooldown = await authClient.TranslateAsync("禁访3", false, token);
+
+            check(firstErr == HttpStatusCode.Unauthorized &&
+                  pausedErr == HttpStatusCode.Unauthorized &&
+                  Volatile.Read(ref authHttpCalls) == callsAt90s + 1 &&
+                  callsAfter403 == callsAfterSeed + 3 &&
+                  callsAt29s == callsAfter403 &&
+                  callsAt31s == callsAfter403 + 1 &&
+                  callsAt90s == callsAt31s &&
+                  cachedWhilePaused == "认证恢复" &&
+                  stillPausedSameCreds &&
+                  clearedAfterKeyChange &&
+                  recoveredAfterKey == "认证恢复" &&
+                  afterCooldown == "认证恢复" &&
+                  authStatuses.Any(s => s is not null && s.Contains("401")) &&
+                  authStatuses[^1] is null,
+                "HTTP 401/403 pauses requests with clear status, preserves cache hits, resets on key change, and backs off exponentially across cooldowns");
+        }
+
+        // HTTP 429 Retry-After header + exponential backoff up to 30s
+        {
+            var clock = new FakeTimeProvider();
+            int rateCalls = 0;
+            int? retryAfterHeaderSeconds = 12;
+            bool return429 = true;
+            using var rateHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+            {
+                Interlocked.Increment(ref rateCalls);
+                if (!return429)
+                    return JsonReply(HttpStatusCode.OK, OpenAiReply("限流恢复"));
+                var resp = JsonReply(HttpStatusCode.TooManyRequests, """{"error":{"message":"rate limit"}}""");
+                if (retryAfterHeaderSeconds.HasValue)
+                    resp.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(retryAfterHeaderSeconds.Value));
+                return resp;
+            }));
+            var rateClient = new TranslationClient(
+                data, "rate-429",
+                new TranslationSettings { Endpoint = "https://api.deepseek.com/v1", Model = "deepseek-flash" },
+                game, "key", rateHttp, clock);
+
+            // 1. Honor Retry-After: 12s
+            HttpStatusCode? err429 = null;
+            try { await rateClient.TranslateAsync("限流1", false, token); }
+            catch (HttpRequestException ex) { err429 = ex.StatusCode; }
+            clock.Advance(TimeSpan.FromSeconds(11));
+            await rateClient.PrefetchBatchAsync("预读1\u001e预读2", token);
+            try { await rateClient.TranslateAsync("限流2", false, token); } catch (HttpRequestException) { }
+            bool blockedBefore12s = Volatile.Read(ref rateCalls) == 1;
+
+            // 2. Without Retry-After -> exponential backoff: 2s, 4s, 8s, 16s, 30s (capped at 30s)
+            retryAfterHeaderSeconds = null;
+            clock.Advance(TimeSpan.FromSeconds(2)); // past 12s Retry-After
+            // Reset streak with a 200 OK first so we measure exact 2, 4, 8, 16, 30 sequence cleanly.
+            return429 = false;
+            check(await rateClient.TranslateAsync("恢复重置", false, token) == "限流恢复", "200 OK resets rate-limit streak");
+            return429 = true;
+
+            int[] expectedExpSeconds = [2, 4, 8, 16, 30, 30];
+            bool expMatches = true;
+            for (int i = 0; i < expectedExpSeconds.Length; i++)
+            {
+                int before = Volatile.Read(ref rateCalls);
+                try { await rateClient.TranslateAsync($"限流指数{i}", false, token); } catch (HttpRequestException) { }
+                int after = Volatile.Read(ref rateCalls);
+                if (after != before + 1)
+                    expMatches = false;
+                // 1s before expiry must still block
+                clock.Advance(TimeSpan.FromSeconds(expectedExpSeconds[i] - 1));
+                try { await rateClient.TranslateAsync($"限流阻塞{i}", false, token); } catch (HttpRequestException) { }
+                if (Volatile.Read(ref rateCalls) != after)
+                    expMatches = false;
+                // Advance past expiry
+                clock.Advance(TimeSpan.FromSeconds(1));
+            }
+
+            check(err429 == HttpStatusCode.TooManyRequests && blockedBefore12s && expMatches,
+                "HTTP 429 honors Retry-After header and applies exponential backoff (2, 4, 8, 16, 30s cap) without spamming prefetch");
+        }
+
+        // Per-key failure TTL (30s)
+        {
+            var clock = new FakeTimeProvider();
+            int keyCalls = 0;
+            bool failTarget = true;
+            using var keyHttp = new HttpClient(new StubHttpHandler((_, body, _) =>
+            {
+                Interlocked.Increment(ref keyCalls);
+                var obj = JsonNode.Parse(body)!.AsObject();
+                string user = obj["messages"]!.AsArray()[^1]!["content"]!.GetValue<string>();
+                if (failTarget && user.Contains("坏句子"))
+                    return JsonReply(HttpStatusCode.InternalServerError, """{"error":"boom"}""");
+                return JsonReply(HttpStatusCode.OK, OpenAiReply("成功:" + user));
+            }));
+            var keyClient = new TranslationClient(
+                data, "per-key-ttl",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "local-model" },
+                game, "", keyHttp, clock);
+
+            bool firstThrew = false;
+            try { await keyClient.TranslateAsync("坏句子", false, token); }
+            catch (HttpRequestException) { firstThrew = true; }
+
+            clock.Advance(TimeSpan.FromSeconds(10));
+            string suppressed = await keyClient.TranslateAsync("坏句子", false, token);
+            await keyClient.PrefetchBatchAsync("坏句子", token);
+            int callsAfterSuppressed = Volatile.Read(ref keyCalls);
+
+            // Different line must NOT be blocked
+            string healthy = await keyClient.TranslateAsync("好句子", false, token);
+            int callsAfterHealthy = Volatile.Read(ref keyCalls);
+
+            // Manual forceRefresh bypasses per-key TTL
+            bool forceRefreshHit = false;
+            try { await keyClient.TranslateAsync("坏句子", false, token, forceRefresh: true); }
+            catch (HttpRequestException) { forceRefreshHit = true; }
+            int callsAfterForce = Volatile.Read(ref keyCalls);
+
+            // Advancing past 30s TTL allows normal retry automatically
+            failTarget = false;
+            clock.Advance(TimeSpan.FromSeconds(31));
+            string recovered = await keyClient.TranslateAsync("坏句子", false, token);
+
+            check(firstThrew &&
+                  suppressed == "" &&
+                  callsAfterSuppressed == 1 &&
+                  healthy == "成功:好句子" &&
+                  callsAfterHealthy == 2 &&
+                  forceRefreshHit &&
+                  callsAfterForce == 3 &&
+                  recovered == "成功:坏句子",
+                "Per-key 30s failure cooldown suppresses repeat HTTP spam on failing line while keeping other lines, forceRefresh, and post-TTL retry working");
+        }
+
+        // 10. SSE Streaming ("stream": true): delta assembly, <think> stripping, 40ms throttling, non-SSE JSON fallback, and 400 fallback
+        {
+            var clock = new FakeTimeProvider();
+            var sseSentBodies = new List<JsonObject>();
+            using var sseHttp = new HttpClient(new StubHttpHandler((_, body, _) =>
+            {
+                var obj = JsonNode.Parse(body)!.AsObject();
+                sseSentBodies.Add(obj);
+                return ScriptedReadStream.CreateSseResponse(
+                [
+                    (": keep-alive\n\n", 0),
+                    ("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n", 0),
+                    ("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden-reason\"}}]}\n\n", 5),
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"<thi\"}}]}\n\n", 10),
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"nk>internal plan</thi\"}}]}\n\n", 10),
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"nk>你好\"}}]}\n\n", 10),
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"，\"}}]}\n\n", 10), // <40ms -> throttled
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n", 10), // <40ms -> throttled
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"！\"}}]}\n\n", 45), // >=40ms -> emitted
+                    ("data: [DONE]\n\n", 0),
+                ], clock);
+            }));
+            var sseClient = new TranslationClient(
+                data, "sse-stream",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "sse-model" },
+                game, "", sseHttp, clock);
+            var partials = new List<string>();
+            string streamedFinal = await sseClient.TranslateStreamingAsync("こんにちは世界", p => partials.Add(p), token);
+            bool noThinkLeaked = partials.All(p =>
+                !p.Contains("<thi", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("internal", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("hidden-reason", StringComparison.OrdinalIgnoreCase));
+            check(sseSentBodies.Count == 1 &&
+                  sseSentBodies[0]["stream"]?.GetValue<bool>() == true &&
+                  streamedFinal == "你好，世界！" &&
+                  noThinkLeaked &&
+                  partials.Count == 2 &&
+                  partials[0] == "你好" &&
+                  partials[1] == "你好，世界！" &&
+                  await sseClient.TranslateAsync("こんにちは世界", cacheOnly: true, token) == "你好，世界！",
+                "SSE streaming sends stream=true, strips cross-chunk <think>/reasoning_content, throttles updates to 40ms, and caches final result");
+
+            // TranslationSession subtitle hook receives throttled streaming updates cleanly
+            var sessionSubtitleEvents = new List<(string Src, string Out)>();
+            var subSession = new TranslationSession();
+            await subSession.CaptureSubtitleAsync("ストリーミング字幕", sseClient, (s, o) => sessionSubtitleEvents.Add((s, o)), token);
+            check(sessionSubtitleEvents.Count == 2 &&
+                  sessionSubtitleEvents[0] == ("ストリーミング字幕", "你好") &&
+                  sessionSubtitleEvents[1] == ("ストリーミング字幕", "你好，世界！"),
+                "TranslationSession subtitle hook streams throttled partial updates and completes cleanly");
+
+            // Transparent non-SSE JSON fallback (application/json AND text/plain raw JSON)
+            int nonSseCalls = 0;
+            using var nonSseHttp = new HttpClient(new StubHttpHandler((_, body, _) =>
+            {
+                int call = Interlocked.Increment(ref nonSseCalls);
+                var obj = JsonNode.Parse(body)!.AsObject();
+                check(obj["stream"]?.GetValue<bool>() == true, "non-SSE fallback initially requests stream=true");
+                if (call == 1)
+                    return JsonReply(HttpStatusCode.OK, OpenAiReply("JSON回退1"));
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(OpenAiReply("JSON回退2"), Encoding.UTF8, "text/plain"),
+                };
+            }));
+            var nonSseClient = new TranslationClient(
+                data, "sse-json-fallback",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "json-only-model" },
+                game, "", nonSseHttp, clock);
+            string nonSse1 = await nonSseClient.TranslateStreamingAsync("非流式1", _ => { }, token);
+            string nonSse2 = await nonSseClient.TranslateStreamingAsync("非流式2", _ => { }, token);
+            check(nonSse1 == "JSON回退1" && nonSse2 == "JSON回退2" && nonSseCalls == 2,
+                "TranslateStreamingAsync transparently parses non-SSE JSON responses (application/json & text/plain) in one call");
+
+            // HTTP 400 rejection of stream=true falls back to stream=false and sticks
+            TranslationClient.ResetUnsupportedThinkingHints();
+            var rejectStreamBodies = new List<JsonObject>();
+            using var rejectStreamHttp = new HttpClient(new StubHttpHandler((_, body, _) =>
+            {
+                var obj = JsonNode.Parse(body)!.AsObject();
+                rejectStreamBodies.Add(obj);
+                if (obj["stream"]?.GetValue<bool>() == true)
+                    return JsonReply(HttpStatusCode.BadRequest, """{"error":{"message":"stream not supported"}}""");
+                return JsonReply(HttpStatusCode.OK, OpenAiReply("关闭流式成功"));
+            }));
+            var rejectStreamClient = new TranslationClient(
+                data, "sse-400-fallback",
+                new TranslationSettings { Endpoint = "https://api.openai.com/v1", Model = "no-stream-model" },
+                game, "key", rejectStreamHttp, clock);
+            string rs1 = await rejectStreamClient.TranslateStreamingAsync("流式拒绝1", _ => { }, token);
+            string rs2 = await rejectStreamClient.TranslateStreamingAsync("流式拒绝2", _ => { }, token);
+            check(rs1 == "关闭流式成功" && rs2 == "关闭流式成功" &&
+                  rejectStreamBodies.Count == 3 &&
+                  rejectStreamBodies[0]["stream"]?.GetValue<bool>() == true &&
+                  rejectStreamBodies[1]["stream"]?.GetValue<bool>() == false &&
+                  rejectStreamBodies[1].ContainsKey("max_tokens") &&
+                  rejectStreamBodies[2]["stream"]?.GetValue<bool>() == false,
+                "HTTP 400 on stream=true falls back cleanly to stream=false (preserving max_tokens) and caches streaming unsupported");
+
+            // Mid-stream SSE {"error": ...} fails the request and MUST NOT cache truncated partial text
+            using var sseErrHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+                ScriptedReadStream.CreateSseResponse(
+                [
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n", 0),
+                    ("data: {\"error\":{\"message\":\"upstream stream aborted\"}}\n\n", 10),
+                ], clock)));
+            var sseErrClient = new TranslationClient(
+                data, "sse-midstream-error",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "sse-err-model" },
+                game, "", sseErrHttp, clock);
+            bool sseErrThrew = false;
+            try
+            {
+                _ = await sseErrClient.TranslateStreamingAsync("中断台词", _ => { }, token);
+            }
+            catch (InvalidDataException)
+            {
+                sseErrThrew = true;
+            }
+            string cachedAfterSseErr = await sseErrClient.TranslateAsync("中断台词", cacheOnly: true, token);
+            // TranslationSession subtitle path catches InvalidDataException cleanly, clears partial text, and keeps accepting subsequent subtitles
+            var errSubEvents = new List<(string Src, string Out)>();
+            var errSubSession = new TranslationSession();
+            await errSubSession.CaptureSubtitleAsync("中断字幕1", sseErrClient, (s, o) => errSubEvents.Add((s, o)), token);
+            await errSubSession.CaptureSubtitleAsync("中断字幕2", sseClient, (s, o) => errSubEvents.Add((s, o)), token);
+            check(sseErrThrew && cachedAfterSseErr == "" &&
+                  errSubEvents.Any(e => e == ("中断字幕1", "")) &&
+                  errSubEvents.Last() == ("中断字幕2", "你好，世界！"),
+                "Mid-stream SSE error event fails the request instead of caching truncated partial translation and cleans up subtitle session state");
+
+            // Truncated SSE EOF (no [DONE] and no finish_reason) fails instead of caching partial prefix
+            using var sseTruncHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+                ScriptedReadStream.CreateSseResponse(
+                [
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"残缺一半\"}}]}\n\n", 0),
+                ], clock)));
+            var sseTruncClient = new TranslationClient(
+                data, "sse-truncated-eof",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "sse-trunc-model" },
+                game, "", sseTruncHttp, clock);
+            bool sseTruncThrew = false;
+            try
+            {
+                _ = await sseTruncClient.TranslateStreamingAsync("截断台词", _ => { }, token);
+            }
+            catch (InvalidDataException)
+            {
+                sseTruncThrew = true;
+            }
+            string cachedAfterSseTrunc = await sseTruncClient.TranslateAsync("截断台词", cacheOnly: true, token);
+            // Provider omitting [DONE] but sending finish_reason="stop" still succeeds cleanly
+            using var sseFinishOnlyHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+                ScriptedReadStream.CreateSseResponse(
+                [
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"完整译文\"},\"finish_reason\":\"stop\"}]}\n\n", 0),
+                ], clock)));
+            var sseFinishOnlyClient = new TranslationClient(
+                data, "sse-finish-reason-only",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "sse-finish-model" },
+                game, "", sseFinishOnlyHttp, clock);
+            string finishOnlyResult = await sseFinishOnlyClient.TranslateStreamingAsync("无DONE台词", _ => { }, token);
+            check(sseTruncThrew && cachedAfterSseTrunc == "" && finishOnlyResult == "完整译文",
+                "SSE requires [DONE] or finish_reason before caching/returning, rejecting truncated EOF streams");
+
+            // finish_reason="length" (token budget exhausted) MUST be rejected even when followed by [DONE]
+            using var sseLenHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+                ScriptedReadStream.CreateSseResponse(
+                [
+                    ("data: {\"choices\":[{\"delta\":{\"content\":\"被截断\"}}]}\n\n", 0),
+                    ("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n", 0),
+                    ("data: [DONE]\n\n", 0),
+                ], clock)));
+            var sseLenClient = new TranslationClient(
+                data, "sse-finish-length",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "sse-len-model" },
+                game, "", sseLenHttp, clock);
+            bool sseLenThrew = false;
+            try
+            {
+                _ = await sseLenClient.TranslateStreamingAsync("超长台词", _ => { }, token);
+            }
+            catch (InvalidDataException)
+            {
+                sseLenThrew = true;
+            }
+            string cachedAfterLen = await sseLenClient.TranslateAsync("超长台词", cacheOnly: true, token);
+            check(sseLenThrew && cachedAfterLen == "",
+                "SSE finish_reason=length rejects truncated output instead of caching it");
+
+            // Non-streaming JSON response with finish_reason="length" MUST also be rejected without caching
+            using var jsonLenHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+                JsonReply(HttpStatusCode.OK, """{"choices":[{"message":{"content":"半截非流式"},"finish_reason":"length"}]}""")));
+            var jsonLenClient = new TranslationClient(
+                data, "json-finish-length",
+                new TranslationSettings { Endpoint = "http://127.0.0.1:8080/v1", Model = "json-len-model" },
+                game, "", jsonLenHttp, clock);
+            bool jsonLenThrew = false;
+            try
+            {
+                _ = await jsonLenClient.TranslateAsync("非流式超长台词", false, token);
+            }
+            catch (InvalidDataException)
+            {
+                jsonLenThrew = true;
+            }
+            string cachedAfterJsonLen = await jsonLenClient.TranslateAsync("非流式超长台词", cacheOnly: true, token);
+            check(jsonLenThrew && cachedAfterJsonLen == "",
+                "Non-streaming JSON finish_reason=length rejects truncated output instead of caching it");
+
+            // Older in-flight 200 success MUST NOT cancel an active HTTP 429 Retry-After cooldown
+            var overlapClock = new FakeTimeProvider();
+            var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseSlow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int overlapCalls = 0;
+            using var overlapHttp = new HttpClient(new AsyncStubHttpHandler(async (_, body, ct) =>
+            {
+                int call = Interlocked.Increment(ref overlapCalls);
+                if (call == 1)
+                {
+                    slowStarted.TrySetResult();
+                    await releaseSlow.Task.WaitAsync(ct);
+                    return JsonReply(HttpStatusCode.OK, OpenAiReply("慢响应成功"));
+                }
+                var r429 = JsonReply(HttpStatusCode.TooManyRequests, """{"error":{"message":"slow down"}}""");
+                r429.Headers.Add("Retry-After", "15");
+                return r429;
+            }));
+            var overlapClient = new TranslationClient(
+                data, "overlap-429",
+                new TranslationSettings { Endpoint = "https://api.openai.com/v1", Model = "overlap-model", PrefetchCount = 8 },
+                game, "key", overlapHttp, overlapClock);
+            // Fire prefetch (call #1 stays in flight), then foreground request hits HTTP 429 (call #2 sets 15s deadline),
+            // then call #1 completes with 200 — cooldown MUST remain active until 15s elapse!
+            Task slowPrefetch = overlapClient.PrefetchBatchAsync("慢预取1\x1e慢预取2\x1e慢预取3\x1e慢预取4", token);
+            await slowStarted.Task.WaitAsync(token);
+            bool got429 = false;
+            try { _ = await overlapClient.TranslateAsync("触发限流", false, token); }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { got429 = true; }
+            releaseSlow.TrySetResult();
+            await slowPrefetch;
+            bool stillRateLimited = false;
+            try { _ = await overlapClient.TranslateAsync("限流期间新请求", false, token); }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { stillRateLimited = true; }
+            check(got429 && stillRateLimited && overlapCalls == 2,
+                "In-flight HTTP 200 completion preserves an active HTTP 429 Retry-After cooldown instead of clearing it");
+
+            TranslationClient.ResetUnsupportedThinkingHints();
+        }
+
+        // 11. Cache key stability (Endpoint/ContextTurns excluded, CRLF normalized), LRU eviction, append-only JSONL, compaction, truncated-line recovery & legacy fallback
+        {
+            string cacheTestData = Path.Combine(root, "translation-cache-wave3");
+            int cacheHttpCalls = 0;
+            using var cacheHttp = new HttpClient(new StubHttpHandler((_, body, _) =>
+            {
+                Interlocked.Increment(ref cacheHttpCalls);
+                var obj = JsonNode.Parse(body)!.AsObject();
+                string user = obj["messages"]!.AsArray()[^1]!["content"]!.GetValue<string>();
+                return JsonReply(HttpStatusCode.OK, OpenAiReply("缓:" + user.Replace("\r\n", "\n").Replace('\r', '\n')));
+            }));
+
+            var mirrorA = new TranslationSettings { Endpoint = "https://mirror-a.example/v1", Model = "m1", Target = "简体中文", ContextTurns = 6 };
+            var mirrorB = new TranslationSettings { Endpoint = "https://mirror-b.example/v1", Model = "m1", Target = "简体中文", ContextTurns = 0 };
+            var otherModel = mirrorB with { Model = "m2" };
+            var clientA = new TranslationClient(cacheTestData, "inst-1", mirrorA, game, "k", cacheHttp);
+            var clientB = new TranslationClient(cacheTestData, "inst-1", mirrorB, game, "k", cacheHttp);
+            var clientOtherModel = new TranslationClient(cacheTestData, "inst-1", otherModel, game, "k", cacheHttp);
+            var clientSubMode = new TranslationClient(cacheTestData, "inst-1", mirrorB, game with { Mode = TranslationMode.Subtitles }, "k", cacheHttp);
+
+            string kCrlf = clientA.ComputeCacheKey("第一行\r\n第二行");
+            string kCr = clientA.ComputeCacheKey("第一行\r第二行");
+            string kLf = clientB.ComputeCacheKey("第一行\n第二行");
+            string kOtherModel = clientOtherModel.ComputeCacheKey("第一行\n第二行");
+            string kSubMode = clientSubMode.ComputeCacheKey("第一行\n第二行");
+
+            string trA = await clientA.TranslateAsync("第一行\r\n第二行", false, token);
+            string hitB = await clientB.TranslateAsync("第一行\n第二行", cacheOnly: true, token);
+            string missOtherModel = await clientOtherModel.TranslateAsync("第一行\n第二行", cacheOnly: true, token);
+
+            string cacheDir = TranslationClient.CacheRoot(cacheTestData);
+            string journalFile = Path.Combine(cacheDir, TranslationDiskJournal.JournalFileName);
+            string[] allCacheFiles = Directory.GetFiles(cacheDir);
+            check(kCrlf == kCr && kCr == kLf &&
+                  kLf != kOtherModel && kLf != kSubMode &&
+                  trA == "缓:第一行\n第二行" &&
+                  hitB == "缓:第一行\n第二行" &&
+                  missOtherModel == "" &&
+                  Volatile.Read(ref cacheHttpCalls) == 1 &&
+                  allCacheFiles.Length == 1 &&
+                  string.Equals(allCacheFiles[0], journalFile, StringComparison.OrdinalIgnoreCase),
+                "Cache key normalizes CRLF/CR, ignores Endpoint & ContextTurns, isolates Model/Mode, and writes solely to append-only cache.jsonl");
+
+            // True LRU eviction preserving active lookahead window (no full-clear cliff)
+            var lru = new LruTranslationCache(capacity: 4);
+            lru.Put("A", "1");
+            lru.Put("B", "2");
+            lru.Put("C", "3");
+            lru.Put("D", "4");
+            check(lru.TryGet("A", out string vA) && vA == "1", "LRU hit promotes key to MRU");
+            lru.Put("E", "5"); // evicts B (true LRU), preserves A, C, D, E
+            bool evictedB = !lru.ContainsKey("B") && lru.Count == 4 && lru.ContainsKey("A") && lru.ContainsKey("C") && lru.ContainsKey("D") && lru.ContainsKey("E");
+            lru.SetProtectedKeys(["C"]); // protect C (the oldest remaining key!)
+            lru.Put("F", "6"); // skips protected C, evicts D instead!
+            bool preservedLookahead = lru.Count == 4 && lru.ContainsKey("C") && !lru.ContainsKey("D") && lru.ContainsKey("A") && lru.ContainsKey("E") && lru.ContainsKey("F");
+            check(evictedB && preservedLookahead,
+                "LruTranslationCache evicts least-recently-used entries without full-clear cliff and protects active lookahead window keys");
+
+            // Append-only JSONL compaction when entries > 2*cap + truncated trailing line recovery
+            string compactData = Path.Combine(root, "translation-journal-compact");
+            var compactClient = new TranslationClient(
+                compactData, "compact-inst", mirrorA, game, "k", cacheHttp,
+                memoryCacheCapacity: 3, diskJournalCapacity: 5);
+            for (int i = 1; i <= 10; i++)
+                _ = await compactClient.TranslateAsync($"条目{i}", false, token);
+            string compactJournalPath = Path.Combine(TranslationClient.CacheRoot(compactData), TranslationDiskJournal.JournalFileName);
+            int linesBeforeCompact = File.ReadAllLines(compactJournalPath).Length;
+            // 11th write exceeds 2*5 = 10 -> triggers atomic compaction down to 5 newest entries!
+            _ = await compactClient.TranslateAsync("条目11", false, token);
+            string[] linesAfterCompact = File.ReadAllLines(compactJournalPath);
+            string[] tmpLeftovers = Directory.GetFiles(TranslationClient.CacheRoot(compactData), "*.tmp");
+
+            // Append a simulated crash-truncated trailing line (no newline!) to cache.jsonl
+            await File.AppendAllTextAsync(compactJournalPath, """{"k":"deadbeef","v":"truncated-without-newline""", Encoding.UTF8, token);
+
+            // Reload into a brand new client -> must recover valid 5 entries, ignore truncated tail, and append cleanly!
+            var reloadedClient = new TranslationClient(
+                compactData, "compact-inst", mirrorB, game, "k", cacheHttp,
+                memoryCacheCapacity: 3, diskJournalCapacity: 5);
+            string evictedOld = await reloadedClient.TranslateAsync("条目1", cacheOnly: true, token);
+            string survivedNew = await reloadedClient.TranslateAsync("条目7", cacheOnly: true, token);
+            string survivedLatest = await reloadedClient.TranslateAsync("条目11", cacheOnly: true, token);
+            _ = await reloadedClient.TranslateAsync("崩溃后新增", false, token);
+
+            var thirdClient = new TranslationClient(
+                compactData, "compact-inst", mirrorB, game, "k", cacheHttp,
+                memoryCacheCapacity: 3, diskJournalCapacity: 5);
+            string afterCrashPersisted = await thirdClient.TranslateAsync("崩溃后新增", cacheOnly: true, token);
+            string afterCrashOldSurvived = await thirdClient.TranslateAsync("条目11", cacheOnly: true, token);
+
+            check(linesBeforeCompact == 10 &&
+                  linesAfterCompact.Length == 5 &&
+                  tmpLeftovers.Length == 0 &&
+                  evictedOld == "" &&
+                  survivedNew == "缓:条目7" &&
+                  survivedLatest == "缓:条目11" &&
+                  afterCrashPersisted == "缓:崩溃后新增" &&
+                  afterCrashOldSurvived == "缓:条目11",
+                "Append-only cache.jsonl compacts atomically above 2x cap, drops oldest entries, ignores truncated trailing lines, and appends cleanly after crash recovery");
+
+            // Legacy single-file <sha256> read fallback + migration to cache.jsonl + legacy file cleanup
+            string legacyData = Path.Combine(root, "translation-legacy-fallback");
+            string legacyDir = TranslationClient.CacheRoot(legacyData);
+            Directory.CreateDirectory(legacyDir);
+            var legacyClient = new TranslationClient(legacyData, "legacy-inst", mirrorA, game, "k", cacheHttp);
+            string oldV1Key = legacyClient.ComputeLegacyCacheKey("旧台词一");
+            string newV2Key = legacyClient.ComputeCacheKey("旧台词二");
+            string legacyFile1 = Path.Combine(legacyDir, oldV1Key);
+            string legacyFile2 = Path.Combine(legacyDir, newV2Key);
+            await File.WriteAllTextAsync(legacyFile1, "旧译文一", Encoding.UTF8, token);
+            await File.WriteAllTextAsync(legacyFile2, "旧译文二", Encoding.UTF8, token);
+
+            string migrated1 = await legacyClient.TranslateAsync("旧台词一", cacheOnly: true, token);
+            string migrated2 = await legacyClient.TranslateAsync("旧台词二", cacheOnly: true, token);
+            // Verify migrated entries now survive across endpoint/context changes via cache.jsonl and legacy files were removed
+            var postMigrateClient = new TranslationClient(legacyData, "legacy-inst", mirrorB, game, "k", cacheHttp);
+            string post1 = await postMigrateClient.TranslateAsync("旧台词一", cacheOnly: true, token);
+            string post2 = await postMigrateClient.TranslateAsync("旧台词二", cacheOnly: true, token);
+            check(migrated1 == "旧译文一" && migrated2 == "旧译文二" &&
+                  post1 == "旧译文一" && post2 == "旧译文二" &&
+                  !File.Exists(legacyFile1) && !File.Exists(legacyFile2) &&
+                  File.Exists(Path.Combine(legacyDir, TranslationDiskJournal.JournalFileName)),
+                "Legacy single-file <sha256> entries fall back transparently, migrate to cache.jsonl, and clean up legacy flat files");
+
+            // Concurrent clients sharing the same cache.jsonl serialize appends & compactions without losing writes
+            string sharedData = Path.Combine(root, "translation-shared-journal");
+            var journalA = new TranslationDiskJournal(TranslationClient.CacheRoot(sharedData), maxEntries: 64);
+            var journalB = new TranslationDiskJournal(TranslationClient.CacheRoot(sharedData), maxEntries: 64);
+            // Trigger multiple compactions while two separate clients write overlapping & distinct keys concurrently
+            var writerA = Task.Run(async () =>
+            {
+                for (int i = 0; i < 40; i++)
+                    await journalA.PutAsync($"a-{i:D2}", $"valA-{i:D2}", null, token);
+                for (int i = 0; i < 20; i++)
+                    await journalA.PutAsync($"a-{i:D2}", $"valA2-{i:D2}", null, token);
+            }, token);
+            var writerB = Task.Run(async () =>
+            {
+                for (int i = 0; i < 40; i++)
+                    await journalB.PutAsync($"b-{i:D2}", $"valB-{i:D2}", null, token);
+                for (int i = 0; i < 20; i++)
+                    await journalB.PutAsync($"b-{i:D2}", $"valB2-{i:D2}", null, token);
+            }, token);
+            await Task.WhenAll(writerA, writerB);
+            // Verify the latest 20 entries from each client (total 40 <= 64 maxEntries) are readable by a fresh journal
+            var verifier = new TranslationDiskJournal(TranslationClient.CacheRoot(sharedData), maxEntries: 64);
+            bool allLatestIntact = true;
+            for (int i = 0; i < 20; i++)
+            {
+                var (va, _) = await verifier.TryGetAsync($"a-{i:D2}", token);
+                var (vb, _) = await verifier.TryGetAsync($"b-{i:D2}", token);
+                var (vaFromB, _) = await journalB.TryGetAsync($"a-{i:D2}", token);
+                var (vbFromA, _) = await journalA.TryGetAsync($"b-{i:D2}", token);
+                if (va != $"valA2-{i:D2}" || vb != $"valB2-{i:D2}" || vaFromB != va || vbFromA != vb)
+                {
+                    allLatestIntact = false;
+                    break;
+                }
+            }
+            check(allLatestIntact, "Concurrent TranslationDiskJournal instances sharing cache.jsonl serialize appends and compactions without losing entries");
+
+            // Compaction prefers the latest persisted journal value over another client's stale memory value
+            string staleMemDir = Path.Combine(root, "translation-stale-mem-compact");
+            var cjA = new TranslationDiskJournal(TranslationClient.CacheRoot(staleMemDir), maxEntries: 3);
+            var cjB = new TranslationDiskJournal(TranslationClient.CacheRoot(staleMemDir), maxEntries: 3);
+            await cjA.PutAsync("k1", "stale-v1", null, token);
+            await cjA.PutAsync("k2", "v2", null, token);
+            await cjA.PutAsync("k3", "v3", null, token);
+            await cjB.PutAsync("k1", "fresh-v2", null, token);
+            await cjA.PutAsync("k2", "v2b", k => k == "k1" ? (true, "stale-v1") : (false, ""), token);
+            await cjA.PutAsync("k3", "v3b", k => k == "k1" ? (true, "stale-v1") : (false, ""), token);
+            // 7th write exceeds 2*3=6 -> compacts keeping k1, k2, k3
+            await cjA.PutAsync("k2", "v2c", k => k == "k1" ? (true, "stale-v1") : (false, ""), token);
+            var cjCheck = new TranslationDiskJournal(TranslationClient.CacheRoot(staleMemDir), maxEntries: 3);
+            var (k1AfterCompact, _) = await cjCheck.TryGetAsync("k1", token);
+            check(k1AfterCompact == "fresh-v2",
+                "Compaction prefers the latest persisted journal record over a stale local memory value");
+        }
+
+        Console.WriteLine("Portable translation checks exercised: fast-thinking hints, 400/422 fallback, batch parsing, coalescing, PrefetchWindowPlanner, KV static system prompt, max_tokens, 401/403/429 backoff, per-key TTL, SSE streaming, LRU, JSONL journal/compaction, and legacy cache migration.");
     }
 
     internal static async Task RunAsync(string root, Action<bool, string> check)

@@ -907,26 +907,51 @@ public class AiTranslateTest {
     }
 
     @Test
-    public void compactRequestEmbedsContextInSystemPromptAndBatchSanitizerDropsCrossLineDuplicates() throws Exception {
+    public void compactRequestKeepsSystemPromptStaticAndBatchSanitizerDropsCrossLineDuplicates() throws Exception {
         AiTranslateConfig.EffectiveConfig cfg = new AiTranslateConfig.EffectiveConfig(
                 1L, "test-game", true, AiTranslateConfig.MODE_INJECT,
                 "https://api.deepseek.com/v1", "sk-test", "deepseek-chat",
-                "日本語", "简体中文", "", "", 2, 15, 0.2,
+                "日本語", "简体中文", "ランス=兰斯", "保留口癖", 2, 15, 0.2,
                 true, false, 15, 80, -1f, -1f
         );
-        List<Pair<String, String>> completeHistory = Collections.singletonList(
+        List<Pair<String, String>> completeHistory1 = Collections.singletonList(
                 new Pair<>("「ねえ、ちょっと待ってよ！」", "「喂，等一下啊！」")
         );
-        JSONObject compactBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
-                cfg, "「そんなのひどいじゃない！」", completeHistory, true);
-        JSONArray msgs = compactBody.getJSONArray("messages");
+        List<Pair<String, String>> completeHistory2 = Collections.singletonList(
+                new Pair<>("「そんなのひどいじゃない！」", "「这也太过分了吧！」")
+        );
+        JSONObject compactBody1 = OpenAiTranslateClient.INSTANCE.buildRequestBody(
+                cfg, "「そんなのひどいじゃない！」", completeHistory1, true);
+        JSONObject compactBody2 = OpenAiTranslateClient.INSTANCE.buildRequestBody(
+                cfg, "「ごめん、急いでるんだ。」", completeHistory2, true);
+        JSONObject statelessBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
+                cfg, "「ごめん、急いでるんだ。」", Collections.emptyList(), true);
+
+        JSONArray msgs1 = compactBody1.getJSONArray("messages");
+        JSONArray msgs2 = compactBody2.getJSONArray("messages");
+        JSONArray msgsStateless = statelessBody.getJSONArray("messages");
         // Compact inject mode must NOT send fake assistant turns that models accidentally echo.
-        assertEquals(2, msgs.length());
-        assertEquals("system", msgs.getJSONObject(0).getString("role"));
-        assertTrue(msgs.getJSONObject(0).getString("content").contains("reference ONLY"));
-        assertTrue(msgs.getJSONObject(0).getString("content").contains("「喂，等一下啊！」"));
-        assertEquals("user", msgs.getJSONObject(1).getString("role"));
-        assertEquals("「そんなのひどいじゃない！」", msgs.getJSONObject(1).getString("content"));
+        assertEquals(2, msgs1.length());
+        assertEquals(2, msgs2.length());
+        assertEquals("system", msgs1.getJSONObject(0).getString("role"));
+        String sys1 = msgs1.getJSONObject(0).getString("content");
+        String sys2 = msgs2.getJSONObject(0).getString("content");
+        String sysStateless = msgsStateless.getJSONObject(0).getString("content");
+        // System prompt must stay 100% static/byte-identical across consecutive lines for KV prefix cache hits!
+        assertEquals(sys1, sys2);
+        assertEquals(sys1, sysStateless);
+        assertTrue(sys1.contains("ランス => 兰斯"));
+        assertTrue(sys1.contains("保留口癖"));
+        assertFalse(sys1.contains("reference ONLY"));
+        assertFalse(sys1.contains("「喂，等一下啊！」"));
+
+        // Mutable previous-line reference belongs in the user message, clearly separated from current input.
+        assertEquals("user", msgs1.getJSONObject(1).getString("role"));
+        String user1 = msgs1.getJSONObject(1).getString("content");
+        assertTrue(user1.contains("reference ONLY"));
+        assertTrue(user1.contains("「喂，等一下啊！」"));
+        assertTrue(user1.endsWith("「そんなのひどいじゃない！」"));
+        assertEquals("「ごめん、急いでるんだ。」", msgsStateless.getJSONObject(1).getString("content"));
 
         // Incomplete / dangling mid-sentence clauses MUST NOT be injected as reference context
         // (prevents fast LLMs from repeating clause 1 at the start of clause 2).
@@ -935,16 +960,22 @@ public class AiTranslateTest {
         );
         JSONObject danglingBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
                 cfg, "目に涙を浮かべて部屋に入っていった。", danglingHistory, true);
-        assertFalse(danglingBody.getJSONArray("messages").getJSONObject(0).getString("content")
-                .contains("马鲁什这样说着"));
+        assertEquals(sys1, danglingBody.getJSONArray("messages").getJSONObject(0).getString("content"));
+        assertEquals(
+                "目に涙を浮かべて部屋に入っていった。",
+                danglingBody.getJSONArray("messages").getJSONObject(1).getString("content")
+        );
 
         List<Pair<String, String>> unclosedQuoteHistory = Collections.singletonList(
                 new Pair<>("「ねえ、ちょっと待ってよ", "「喂，等一下啊")
         );
         JSONObject unclosedBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
                 cfg, "　そんなのひどいじゃない！」", unclosedQuoteHistory, true);
-        assertFalse(unclosedBody.getJSONArray("messages").getJSONObject(0).getString("content")
-                .contains("「喂，等一下啊"));
+        assertEquals(sys1, unclosedBody.getJSONArray("messages").getJSONObject(0).getString("content"));
+        assertEquals(
+                "　そんなのひどいじゃない！」",
+                unclosedBody.getJSONArray("messages").getJSONObject(1).getString("content")
+        );
 
         // Repeated full list in batch output must stop before the duplicate tail without overwriting [1]
         Map<Integer, String> truncated = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
@@ -1691,5 +1722,595 @@ public class AiTranslateTest {
             }
             AiTranslateCache.Companion.clear(appCtx, gameKey);
         }
+    }
+
+    @Test
+    public void proportionalMaxTokensBoundsAnd400FallbackToCompletionTokensOrOmit() throws Exception {
+        OpenAiTranslateClient.INSTANCE.resetCompatibilityCachesForTest$app_debug();
+
+        // Single-line bounds: max(256, min(2048, len * 4 + 192))
+        assertEquals(256, OpenAiTranslateClient.INSTANCE.computeSingleMaxTokens$app_debug("えっ"));
+        String med50 = new String(new char[50]).replace('\0', 'あ');
+        assertEquals(392, OpenAiTranslateClient.INSTANCE.computeSingleMaxTokens$app_debug(med50));
+        String long1000 = new String(new char[1000]).replace('\0', 'あ');
+        assertEquals(2048, OpenAiTranslateClient.INSTANCE.computeSingleMaxTokens$app_debug(long1000));
+
+        // Batch bounds: max(512, min(4096, totalChars * 4 + lines * 64 + 256))
+        assertEquals(512, OpenAiTranslateClient.INSTANCE.computeBatchMaxTokens$app_debug(
+                java.util.Arrays.asList("あ", "い")));
+        assertEquals(912, OpenAiTranslateClient.INSTANCE.computeBatchMaxTokens$app_debug(
+                java.util.Arrays.asList(med50, med50, "", "")));
+        assertEquals(4096, OpenAiTranslateClient.INSTANCE.computeBatchMaxTokens$app_debug(
+                java.util.Arrays.asList(long1000, long1000)));
+
+        AiTranslateConfig.EffectiveConfig baseCfg = new AiTranslateConfig.EffectiveConfig(
+                1L, "max-tok-test", true, AiTranslateConfig.MODE_INJECT,
+                "https://api.deepseek.com/v1", "sk-test", "deepseek-chat",
+                "日本語", "简体中文", "", "", 2, 10, 0.2,
+                true, false, 15, 80, -1f, -1f
+        );
+        JSONObject singleBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
+                baseCfg, med50, Collections.emptyList(), true);
+        assertEquals(392, singleBody.getInt("max_tokens"));
+        JSONObject batchBody = OpenAiTranslateClient.INSTANCE.buildBatchRequestBody(
+                baseCfg, java.util.Arrays.asList("おはよう。", "出発しよう。"));
+        assertEquals(512, batchBody.getInt("max_tokens"));
+
+        // Case 1: Server rejects max_tokens and requests max_completion_tokens -> retries and caches preference.
+        final java.util.List<JSONObject> seenPayloads1 = Collections.synchronizedList(new java.util.ArrayList<>());
+        ServerSocket server1 = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        Thread worker1 = new Thread(() -> {
+            try {
+                for (int i = 0; i < 3; i++) {
+                    try (Socket sock = server1.accept()) {
+                        String bodyStr = readHttpRequestBody(sock.getInputStream());
+                        JSONObject req = new JSONObject(bodyStr);
+                        seenPayloads1.add(req);
+                        String statusLine;
+                        String respJson;
+                        if (req.has("max_tokens")) {
+                            statusLine = "HTTP/1.1 400 Bad Request";
+                            respJson = "{\"error\":{\"message\":\"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.\"}}";
+                        } else if (req.has("max_completion_tokens")) {
+                            statusLine = "HTTP/1.1 200 OK";
+                            respJson = "{\"choices\":[{\"message\":{\"content\":\"你好\"}}]}";
+                        } else {
+                            statusLine = "HTTP/1.1 500 Internal Server Error";
+                            respJson = "{\"error\":\"missing expected token param\"}";
+                        }
+                        writeHttpJsonResponse(sock.getOutputStream(), statusLine, respJson);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+        worker1.setDaemon(true);
+        worker1.start();
+        try {
+            AiTranslateConfig.EffectiveConfig cfg1 = new AiTranslateConfig.EffectiveConfig(
+                    1L, "max-tok-test", true, AiTranslateConfig.MODE_INJECT,
+                    "http://127.0.0.1:" + server1.getLocalPort() + "/v1", "", "o3-compat",
+                    "日本語", "简体中文", "", "", 0, 10, 0.2,
+                    true, false, 15, 80, -1f, -1f
+            );
+            assertEquals("你好", OpenAiTranslateClient.INSTANCE.translate(cfg1, "こんにちは", Collections.emptyList(), null, true).getTranslatedText());
+            // Second call must remember max_completion_tokens immediately without another 400 round-trip.
+            assertEquals("你好", OpenAiTranslateClient.INSTANCE.translate(cfg1, "おはよう", Collections.emptyList(), null, true).getTranslatedText());
+            worker1.join(3000L);
+            assertEquals(3, seenPayloads1.size());
+            assertTrue(seenPayloads1.get(0).has("max_tokens"));
+            assertFalse(seenPayloads1.get(1).has("max_tokens"));
+            assertEquals(256, seenPayloads1.get(1).getInt("max_completion_tokens"));
+            assertFalse(seenPayloads1.get(2).has("max_tokens"));
+            assertEquals(256, seenPayloads1.get(2).getInt("max_completion_tokens"));
+        } finally {
+            server1.close();
+        }
+
+        // Case 2: Server rejects max_tokens with HTTP 422 -> strips max_tokens and caches OMIT.
+        final java.util.List<JSONObject> seenPayloads2 = Collections.synchronizedList(new java.util.ArrayList<>());
+        ServerSocket server2 = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        Thread worker2 = new Thread(() -> {
+            try {
+                for (int i = 0; i < 3; i++) {
+                    try (Socket sock = server2.accept()) {
+                        String bodyStr = readHttpRequestBody(sock.getInputStream());
+                        JSONObject req = new JSONObject(bodyStr);
+                        seenPayloads2.add(req);
+                        if (req.has("max_tokens") || req.has("max_completion_tokens")) {
+                            writeHttpJsonResponse(sock.getOutputStream(), "HTTP/1.1 422 Unprocessable Entity",
+                                    "{\"error\":\"Unknown parameter max_tokens\"}");
+                        } else {
+                            writeHttpJsonResponse(sock.getOutputStream(), "HTTP/1.1 200 OK",
+                                    "{\"choices\":[{\"message\":{\"content\":\"再见\"}}]}");
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+        worker2.setDaemon(true);
+        worker2.start();
+        try {
+            AiTranslateConfig.EffectiveConfig cfg2 = new AiTranslateConfig.EffectiveConfig(
+                    1L, "max-tok-test", true, AiTranslateConfig.MODE_INJECT,
+                    "http://127.0.0.1:" + server2.getLocalPort() + "/v1", "", "strict-proxy",
+                    "日本語", "简体中文", "", "", 0, 10, 0.2,
+                    true, false, 15, 80, -1f, -1f
+            );
+            assertEquals("再见", OpenAiTranslateClient.INSTANCE.translate(cfg2, "さようなら", Collections.emptyList(), null, true).getTranslatedText());
+            assertEquals("再见", OpenAiTranslateClient.INSTANCE.translate(cfg2, "またね", Collections.emptyList(), null, true).getTranslatedText());
+            worker2.join(3000L);
+            assertEquals(3, seenPayloads2.size());
+            assertTrue(seenPayloads2.get(0).has("max_tokens"));
+            assertFalse(seenPayloads2.get(1).has("max_tokens"));
+            assertFalse(seenPayloads2.get(1).has("max_completion_tokens"));
+            assertFalse(seenPayloads2.get(2).has("max_tokens"));
+            assertFalse(seenPayloads2.get(2).has("max_completion_tokens"));
+        } finally {
+            server2.close();
+        }
+    }
+
+    @Test
+    public void sseStreamParserHandlesDeltasThinkBlocksThrottlingJsonFallbackAndCancellation() throws Exception {
+        // 1. Streaming <think> tag stripping across partial chunk boundaries + normal '<' preservation.
+        assertEquals("", OpenAiTranslateClient.INSTANCE.stripThinkBlocksForStreaming$app_debug("<th"));
+        assertEquals("", OpenAiTranslateClient.INSTANCE.stripThinkBlocksForStreaming$app_debug("<think>reasoning..."));
+        assertEquals("", OpenAiTranslateClient.INSTANCE.stripThinkBlocksForStreaming$app_debug("<think>reasoning...</thi"));
+        assertEquals("你好", OpenAiTranslateClient.INSTANCE.stripThinkBlocksForStreaming$app_debug("<think>reasoning...</think>\n你好"));
+        assertEquals("HP < 100", OpenAiTranslateClient.INSTANCE.stripThinkBlocksForStreaming$app_debug("HP < 100"));
+        assertEquals("你好", OpenAiTranslateClient.INSTANCE.stripThinkBlocksForStreaming$app_debug("<THOUGHT>abc</THOUGHT>你好"));
+
+        // 2. SSE stream parsing: ignores keepalive comments, reasoning_content, usage chunk, strips split <think>, throttles ~40ms.
+        String ssePayload = ""
+                + ": OPENROUTER PROCESSING\n"
+                + "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"secret thought\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"<th\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"ink>hidden\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"</think>\\n\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"，世界！\"}}]}\n\n"
+                + "data: {\"choices\":[],\"usage\":{\"total_tokens\":12}}\n\n"
+                + "data: [DONE]\n\n";
+        final long[] fakeClockNs = { 100_000_000L };
+        final int[] chunkStep = { 0 };
+        final java.util.List<String> partials = new java.util.ArrayList<>();
+        // First non-empty token ("你") emits immediately at t=100ms; second ("你好") at t=110ms is throttled (<40ms);
+        // third ("你好，世界！") at t=160ms (>=40ms) emits!
+        kotlin.Pair<String, Boolean> parsed = OpenAiTranslateClient.INSTANCE.parseSseStream$app_debug(
+                new java.io.ByteArrayInputStream(ssePayload.getBytes(StandardCharsets.UTF_8)),
+                "text/event-stream; charset=utf-8",
+                null,
+                40_000_000L,
+                () -> {
+                    int s = chunkStep[0]++;
+                    if (s == 0) return 100_000_000L;
+                    if (s == 1) return 110_000_000L;
+                    return 160_000_000L;
+                },
+                text -> {
+                    partials.add(text);
+                    return kotlin.Unit.INSTANCE;
+                }
+        );
+        assertEquals("你好，世界！", parsed.getFirst());
+        assertTrue("Normal [DONE] SSE stream must preserve HTTP keep-alive reuse", parsed.getSecond());
+        assertEquals(java.util.Arrays.asList("你", "你好，世界！"), partials);
+        for (String p : partials) {
+            assertFalse("Reasoning must never leak into partials: " + p, p.contains("hidden") || p.contains("secret"));
+        }
+
+        // 2b. Truncated SSE stream closing at EOF without [DONE] or finish_reason must fail instead of caching prefix.
+        String truncatedSse = "data: {\"choices\":[{\"delta\":{\"content\":\"残缺一半\"}}]}\n\n";
+        try {
+            OpenAiTranslateClient.INSTANCE.parseSseStream$app_debug(
+                    new java.io.ByteArrayInputStream(truncatedSse.getBytes(StandardCharsets.UTF_8)),
+                    "text/event-stream; charset=utf-8",
+                    null,
+                    0L,
+                    System::nanoTime,
+                    text -> kotlin.Unit.INSTANCE
+            );
+            fail("Expected TranslateException on truncated SSE EOF without [DONE] or finish_reason");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+        }
+
+        // 2c. A stream that leaves the body open after data: [DONE] must return immediately without blocking or failing.
+        byte[] openBodyBytes = ("data: {\"choices\":[{\"delta\":{\"content\":\"立刻完成\"}}]}\n\ndata: [DONE]\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        java.io.InputStream hangingAfterDone = new java.io.InputStream() {
+            private int pos = 0;
+
+            @Override
+            public int available() {
+                return openBodyBytes.length - pos;
+            }
+
+            @Override
+            public int read() throws java.io.IOException {
+                if (pos < openBodyBytes.length) return openBodyBytes[pos++] & 0xFF;
+                throw new java.net.SocketTimeoutException("simulated open body after [DONE]");
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws java.io.IOException {
+                if (pos < openBodyBytes.length) {
+                    int n = Math.min(len, openBodyBytes.length - pos);
+                    System.arraycopy(openBodyBytes, pos, b, off, n);
+                    pos += n;
+                    return n;
+                }
+                throw new java.net.SocketTimeoutException("simulated open body after [DONE]");
+            }
+        };
+        kotlin.Pair<String, Boolean> openBodyParsed = OpenAiTranslateClient.INSTANCE.parseSseStream$app_debug(
+                hangingAfterDone,
+                "text/event-stream; charset=utf-8",
+                null,
+                0L,
+                System::nanoTime,
+                text -> kotlin.Unit.INSTANCE
+        );
+        assertEquals("立刻完成", openBodyParsed.getFirst());
+
+        // 2d. Named `event: error` with non-`error` JSON payload followed by [DONE] must fail instead of returning prefix.
+        String namedErrSse = ""
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n"
+                + "event: error\n"
+                + "data: {\"message\":\"upstream failed\"}\n\n"
+                + "data: [DONE]\n\n";
+        try {
+            OpenAiTranslateClient.INSTANCE.parseSseStream$app_debug(
+                    new java.io.ByteArrayInputStream(namedErrSse.getBytes(StandardCharsets.UTF_8)),
+                    "text/event-stream; charset=utf-8",
+                    null,
+                    0L,
+                    System::nanoTime,
+                    text -> kotlin.Unit.INSTANCE
+            );
+            fail("Expected TranslateException on named SSE event: error");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+            assertTrue(expected.getMessage().contains("upstream failed"));
+        }
+
+        // 3. Transparent non-SSE application/json fallback in parseSseStream.
+        final java.util.List<String> jsonPartials = new java.util.ArrayList<>();
+        String jsonResp = "{\"choices\":[{\"message\":{\"content\":\"非流式结果\"}}]}";
+        kotlin.Pair<String, Boolean> jsonParsed = OpenAiTranslateClient.INSTANCE.parseSseStream$app_debug(
+                new java.io.ByteArrayInputStream(jsonResp.getBytes(StandardCharsets.UTF_8)),
+                "application/json",
+                null,
+                40_000_000L,
+                () -> fakeClockNs[0],
+                text -> {
+                    jsonPartials.add(text);
+                    return kotlin.Unit.INSTANCE;
+                }
+        );
+        assertEquals("非流式结果", jsonParsed.getFirst());
+        assertEquals(Collections.singletonList("非流式结果"), jsonPartials);
+
+        // 4. Cancellation mid-stream aborts cleanly.
+        OpenAiTranslateClient.CancelHandle cancelHandle = new OpenAiTranslateClient.CancelHandle();
+        final java.util.List<String> cancelledPartials = new java.util.ArrayList<>();
+        String twoChunkSse = ""
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"第一\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"第二\"}}]}\n\n"
+                + "data: [DONE]\n\n";
+        try {
+            OpenAiTranslateClient.INSTANCE.parseSseStream$app_debug(
+                    new java.io.ByteArrayInputStream(twoChunkSse.getBytes(StandardCharsets.UTF_8)),
+                    "text/event-stream",
+                    cancelHandle,
+                    0L,
+                    System::nanoTime,
+                    text -> {
+                        cancelledPartials.add(text);
+                        cancelHandle.cancel();
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
+            fail("Expected TranslateException after cancelHandle.cancel()");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+            assertEquals(Collections.singletonList("第一"), cancelledPartials);
+        }
+    }
+
+    @Test
+    public void translateStreamingOverHttpSupportsSseJsonFallbackAnd400NonStreamingFallback() throws Exception {
+        OpenAiTranslateClient.INSTANCE.resetCompatibilityCachesForTest$app_debug();
+
+        // 1. Live SSE stream over loopback HTTP
+        AtomicReference<String> sseReqHeaders = new AtomicReference<>();
+        AtomicReference<String> sseReqBody = new AtomicReference<>();
+        ServerSocket sseServer = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+        Thread sseWorker = new Thread(() -> {
+            try (Socket sock = sseServer.accept()) {
+                Pair<String, String> req = readHttpHeadersAndBody(sock.getInputStream());
+                sseReqHeaders.set(req.getFirst());
+                sseReqBody.set(req.getSecond());
+                OutputStream os = sock.getOutputStream();
+                String head = "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: text/event-stream; charset=utf-8\r\n"
+                        + "Connection: close\r\n\r\n";
+                os.write(head.getBytes(StandardCharsets.US_ASCII));
+                os.write("data: {\"choices\":[{\"delta\":{\"content\":\"<think>ok</think>兰斯：\"}}]}\n\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                Thread.sleep(55L);
+                os.write("data: {\"choices\":[{\"delta\":{\"content\":\"「出发！」\"}}]}\n\n".getBytes(StandardCharsets.UTF_8));
+                os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            } catch (Throwable ignored) {
+            }
+        });
+        sseWorker.setDaemon(true);
+        sseWorker.start();
+        try {
+            AiTranslateConfig.EffectiveConfig cfg = new AiTranslateConfig.EffectiveConfig(
+                    1L, "sse-test", true, AiTranslateConfig.MODE_OVERLAY,
+                    "http://127.0.0.1:" + sseServer.getLocalPort() + "/v1", "", "sse-model",
+                    "日本語", "简体中文", "", "", 0, 10, 0.2,
+                    true, false, 15, 80, -1f, -1f
+            );
+            final java.util.List<String> partials = Collections.synchronizedList(new java.util.ArrayList<>());
+            OpenAiTranslateClient.TranslateResult res = OpenAiTranslateClient.INSTANCE.translateStreaming(
+                    cfg, "ランス「行くぞ！」", Collections.emptyList(), null, false,
+                    text -> {
+                        partials.add(text);
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
+            sseWorker.join(3000L);
+            assertEquals("兰斯：「出发！」", res.getTranslatedText());
+            assertTrue(sseReqHeaders.get().contains("Accept: text/event-stream, application/json"));
+            assertTrue(new JSONObject(sseReqBody.get()).getBoolean("stream"));
+            assertTrue("Expected incremental partials, got " + partials, partials.size() >= 2);
+            assertEquals("兰斯：", partials.get(0));
+            assertEquals("兰斯：「出发！」", partials.get(partials.size() - 1));
+        } finally {
+            sseServer.close();
+        }
+
+        // 2. Provider rejects stream=true with HTTP 400 -> transparently falls back to stream=false and caches it.
+        final java.util.List<Boolean> seenStreamFlags = Collections.synchronizedList(new java.util.ArrayList<>());
+        ServerSocket fallbackServer = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        Thread fallbackWorker = new Thread(() -> {
+            try {
+                for (int i = 0; i < 3; i++) {
+                    try (Socket sock = fallbackServer.accept()) {
+                        JSONObject req = new JSONObject(readHttpRequestBody(sock.getInputStream()));
+                        boolean isStream = req.optBoolean("stream", false);
+                        seenStreamFlags.add(isStream);
+                        if (isStream) {
+                            writeHttpJsonResponse(sock.getOutputStream(), "HTTP/1.1 400 Bad Request",
+                                    "{\"error\":\"Streaming is not supported for this model\"}");
+                        } else {
+                            writeHttpJsonResponse(sock.getOutputStream(), "HTTP/1.1 200 OK",
+                                    "{\"choices\":[{\"message\":{\"content\":\"回退成功\"}}]}");
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+        fallbackWorker.setDaemon(true);
+        fallbackWorker.start();
+        try {
+            AiTranslateConfig.EffectiveConfig cfg = new AiTranslateConfig.EffectiveConfig(
+                    1L, "sse-fallback-test", true, AiTranslateConfig.MODE_OVERLAY,
+                    "http://127.0.0.1:" + fallbackServer.getLocalPort() + "/v1", "", "no-stream-model",
+                    "日本語", "简体中文", "", "", 0, 10, 0.2,
+                    true, false, 15, 80, -1f, -1f
+            );
+            assertEquals("回退成功", OpenAiTranslateClient.INSTANCE.translateStreaming(
+                    cfg, "テスト1", Collections.emptyList(), null, false, text -> kotlin.Unit.INSTANCE).getTranslatedText());
+            assertEquals("回退成功", OpenAiTranslateClient.INSTANCE.translateStreaming(
+                    cfg, "テスト2", Collections.emptyList(), null, false, text -> kotlin.Unit.INSTANCE).getTranslatedText());
+            fallbackWorker.join(3000L);
+            assertEquals(java.util.Arrays.asList(Boolean.TRUE, Boolean.FALSE, Boolean.FALSE), seenStreamFlags);
+        } finally {
+            fallbackServer.close();
+        }
+    }
+
+    @Test
+    public void cacheJournalSupportsIncrementalAppendCrashToleranceCompactionAndLegacyMigration() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        String gameKey = "jsonl_cache_test_" + System.nanoTime();
+        AiTranslateCache.Companion.clear(context, gameKey);
+
+        java.io.File legacyFile = AiTranslateCache.Companion.cacheFileFor$app_debug(context, gameKey);
+        java.io.File journalFile = AiTranslateCache.Companion.journalFileFor$app_debug(context, gameKey);
+        try {
+            // 1. Legacy .json migration: seed legacy JSON file directly before opening.
+            legacyFile.getParentFile().mkdirs();
+            JSONObject legacyEntries = new JSONObject()
+                    .put("legacy_keep", "旧译文保留")
+                    .put("legacy_del", "旧译文删除");
+            JSONObject legacyRoot = new JSONObject()
+                    .put("version", 1)
+                    .put("entries", legacyEntries);
+            java.nio.file.Files.write(legacyFile.toPath(), legacyRoot.toString().getBytes(StandardCharsets.UTF_8));
+            assertEquals(2, AiTranslateCache.Companion.count(context, gameKey));
+
+            // Open migrates/reads legacy entries without touching legacyFile yet; adding 1 entry appends only 1 JSONL line.
+            AiTranslateCache cache = AiTranslateCache.Companion.openForTest$app_debug(context, gameKey, 5);
+            assertEquals("旧译文保留", cache.getByKey("legacy_keep", null));
+            assertEquals("旧译文删除", cache.getByKey("legacy_del", null));
+            cache.putByKey("new_1", "第一行\n第二行", true);
+            cache.flushToDisk();
+            assertTrue(journalFile.isFile());
+            List<String> linesAfterFirstAppend = java.nio.file.Files.readAllLines(journalFile.toPath(), StandardCharsets.UTF_8);
+            assertEquals(1, linesAfterFirstAppend.size());
+            assertEquals(3, AiTranslateCache.Companion.count(context, gameKey));
+
+            // 2. Delete legacy entry via tombstone -> persisted cleanly on reopen.
+            assertTrue(cache.removeByKey("legacy_del", null));
+            cache.flushToDisk();
+            assertEquals(2, AiTranslateCache.Companion.count(context, gameKey));
+
+            // 3. Crash-truncated final journal line (no closing brace, no trailing newline) is ignored cleanly.
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(journalFile, true)) {
+                fos.write("{\"k\":\"truncated\",\"v\":\"partial".getBytes(StandardCharsets.UTF_8));
+            }
+            AiTranslateCache recovered = AiTranslateCache.Companion.openForTest$app_debug(context, gameKey, 5);
+            assertEquals("旧译文保留", recovered.getByKey("legacy_keep", null));
+            assertNull(recovered.getByKey("legacy_del", null));
+            assertEquals("第一行\n第二行", recovered.getByKey("new_1", null));
+            assertNull(recovered.getByKey("truncated", null));
+            assertEquals(2, AiTranslateCache.Companion.count(context, gameKey));
+
+            // Subsequent append after a truncated line with no trailing '\n' must isolate the new record cleanly.
+            recovered.putByKey("after_crash", "崩溃后新译文", true);
+            recovered.flushToDisk();
+            AiTranslateCache afterCrashReopen = AiTranslateCache.Companion.openForTest$app_debug(context, gameKey, 5);
+            assertEquals("崩溃后新译文", afterCrashReopen.getByKey("after_crash", null));
+            assertEquals("旧译文保留", afterCrashReopen.getByKey("legacy_keep", null));
+            assertEquals(3, AiTranslateCache.Companion.count(context, gameKey));
+
+            // 4. Atomic compaction triggers once total records exceed 2 * maxEntries (2 * 5 = 10):
+            // currently 6 records on disk (2 legacy + 4 journal lines), so 4 appends reach 10 (no compaction),
+            // and the 5th append (i = 4) crosses 10 -> compacts atomically to 5 lines and deletes legacy .json!
+            for (int i = 0; i < 4; i++) {
+                afterCrashReopen.putByKey("k_" + i, "译文_" + i, true);
+                afterCrashReopen.flushToDisk();
+            }
+            assertTrue("Legacy .json should still exist prior to compaction", legacyFile.exists());
+            assertEquals(8, java.nio.file.Files.readAllLines(journalFile.toPath(), StandardCharsets.UTF_8).size());
+
+            afterCrashReopen.putByKey("k_4", "译文_4", true);
+            afterCrashReopen.flushToDisk();
+            List<String> compactedLines = java.nio.file.Files.readAllLines(journalFile.toPath(), StandardCharsets.UTF_8);
+            assertEquals("Expected compacted journal to shrink to 5 live entries", 5, compactedLines.size());
+            assertFalse("Legacy .json should be cleaned up after atomic compaction", legacyFile.exists());
+
+            // Subsequent writes resume O(delta) incremental appending without re-compacting.
+            for (int i = 5; i < 8; i++) {
+                afterCrashReopen.putByKey("k_" + i, "译文_" + i, true);
+                afterCrashReopen.flushToDisk();
+            }
+            assertEquals(8, java.nio.file.Files.readAllLines(journalFile.toPath(), StandardCharsets.UTF_8).size());
+
+            AiTranslateCache finalReopen = AiTranslateCache.Companion.openForTest$app_debug(context, gameKey, 5);
+            assertEquals(5, finalReopen.size());
+            // The 5 most recent keys (k_3 .. k_7) must survive LRU eviction and compaction.
+            for (int i = 3; i < 8; i++) {
+                assertEquals("译文_" + i, finalReopen.getByKey("k_" + i, null));
+            }
+            assertNull(finalReopen.getByKey("k_0", null));
+        } finally {
+            AiTranslateCache.Companion.clear(context, gameKey);
+        }
+    }
+
+    @Test
+    public void overlayFastHitLruPreservesLookaheadWindowAndPollBackoffAdaptsCleanly() {
+        // 1. BoundedLruMap evicts only the eldest unused key, never clearing active lookahead entries.
+        BoundedLruMap<String, String> lru = new BoundedLruMap<>(4);
+        lru.set("k0", "v0");
+        lru.set("k1", "v1");
+        lru.set("k2", "v2");
+        lru.set("k3", "v3");
+        // Touch k0 so it becomes MRU; k1 is now the LRU victim.
+        assertEquals("v0", lru.get("k0"));
+        lru.set("k4", "v4");
+        assertEquals(4, lru.size());
+        assertEquals("v0", lru.get("k0"));
+        assertNull("LRU victim k1 should be evicted", lru.get("k1"));
+        assertEquals("v2", lru.get("k2"));
+        assertEquals("v3", lru.get("k3"));
+        assertEquals("v4", lru.get("k4"));
+
+        // 2. FloatingTranslatorOverlay fast-hit cache maintains cap (2048) via LRU instead of wiping to 0.
+        XSystem4Activity activity = Robolectric.buildActivity(XSystem4Activity.class).get();
+        String gameKey = "lru_overlay_" + System.nanoTime();
+        AiTranslateCache testCache = AiTranslateCache.Companion.open(activity, gameKey);
+        FloatingTranslatorOverlay overlay = new FloatingTranslatorOverlay(activity);
+        try {
+            AiTranslateConfig.EffectiveConfig cfg = new AiTranslateConfig.EffectiveConfig(
+                    1L, gameKey, true, AiTranslateConfig.MODE_INJECT,
+                    "http://127.0.0.1:1/v1", "", "local-model",
+                    AiTranslateConfig.SOURCE_AUTO, AiTranslateConfig.DEFAULT_TARGET_LANG,
+                    "", "", 0, 10, 0.2,
+                    true, false, 15, 80, -1f, -1f
+            );
+            overlay.configureForTest$app_debug(cfg, testCache);
+            int cap = FloatingTranslatorOverlay.FAST_HIT_CACHE_MAX;
+            for (int i = 0; i < cap + 20; i++) {
+                String src = "台詞番号" + i;
+                String dst = "台词编号" + i;
+                testCache.put(src, cfg.getTargetLanguage(), "", dst, "", cfg.getSourceLanguage(), cfg.getModel());
+                assertEquals(dst, overlay.beginTranslateForInject(src, true));
+            }
+            @SuppressWarnings("unchecked")
+            BoundedLruMap<String, ?> fastHit = (BoundedLruMap<String, ?>) org.robolectric.util.ReflectionHelpers.getField(overlay, "fastHitCache");
+            assertEquals("LRU cache must remain at capacity instead of clearing", cap, fastHit.size());
+            assertFalse("Oldest entry should have been evicted from fastHitCache", fastHit.containsKey("台詞番号0"));
+            // Recent active lookahead window entries must still be warm in fastHitCache!
+            for (int i = cap; i < cap + 20; i++) {
+                assertTrue("Recent entry must stay hot: " + i, fastHit.containsKey("台詞番号" + i));
+            }
+        } finally {
+            overlay.destroy();
+            AiTranslateCache.Companion.clear(activity, gameKey);
+        }
+
+        // 3. Adaptive overlay polling backoff: 60ms active -> steps smoothly up to 250ms idle.
+        assertEquals(60L, OverlayPollBackoff.INSTANCE.intervalForIdlePolls(0));
+        assertEquals(60L, OverlayPollBackoff.INSTANCE.intervalForIdlePolls(2));
+        assertTrue(OverlayPollBackoff.INSTANCE.intervalForIdlePolls(4) > 60L);
+        assertTrue(OverlayPollBackoff.INSTANCE.intervalForIdlePolls(8) > OverlayPollBackoff.INSTANCE.intervalForIdlePolls(4));
+        assertEquals(250L, OverlayPollBackoff.INSTANCE.intervalForIdlePolls(20));
+        assertEquals(250L, OverlayPollBackoff.INSTANCE.intervalForIdlePolls(100));
+    }
+
+    private static Pair<String, String> readHttpHeadersAndBody(InputStream rawIn) throws Exception {
+        InputStream in = new BufferedInputStream(rawIn);
+        ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+        int prev3 = 0, prev2 = 0, prev1 = 0, b;
+        while ((b = in.read()) != -1) {
+            headerBuf.write(b);
+            if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
+                break;
+            }
+            prev3 = prev2;
+            prev2 = prev1;
+            prev1 = b;
+        }
+        String headers = new String(headerBuf.toByteArray(), StandardCharsets.UTF_8);
+        int contentLength = 0;
+        for (String line : headers.split("\r\n")) {
+            if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                contentLength = Integer.parseInt(line.substring("content-length:".length()).trim());
+            }
+        }
+        byte[] bodyBytes = new byte[contentLength];
+        int read = 0;
+        while (read < contentLength) {
+            int n = in.read(bodyBytes, read, contentLength - read);
+            if (n < 0) break;
+            read += n;
+        }
+        return new Pair<>(headers, new String(bodyBytes, 0, read, StandardCharsets.UTF_8));
+    }
+
+    private static String readHttpRequestBody(InputStream rawIn) throws Exception {
+        return readHttpHeadersAndBody(rawIn).getSecond();
+    }
+
+    private static void writeHttpJsonResponse(OutputStream os, String statusLine, String jsonBody) throws Exception {
+        byte[] out = jsonBody.getBytes(StandardCharsets.UTF_8);
+        String headers = statusLine + "\r\n"
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + out.length + "\r\n"
+                + "Connection: close\r\n\r\n";
+        os.write(headers.getBytes(StandardCharsets.US_ASCII));
+        os.write(out);
+        os.flush();
     }
 }
