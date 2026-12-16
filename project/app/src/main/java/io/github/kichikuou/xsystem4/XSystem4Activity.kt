@@ -2785,14 +2785,18 @@ class XSystem4Activity : SDLActivity() {
             }
             var dlg: AlertDialog? = null
             try {
-                val input = EditText(this).apply {
+                val uiCtx = AppSettings.wrapDialogContext(this)
+                val input = EditText(uiCtx).apply {
                     inputType = InputType.TYPE_CLASS_TEXT
+                    textSize = 15f
+                    setTextColor(uiCtx.getColor(R.color.ui_text_primary))
+                    setHintTextColor(uiCtx.getColor(R.color.ui_text_tertiary))
                     setText(oldVal)
                     setSelection(text.length)
                 }
-                val dialog = AlertDialog.Builder(this)
+                val dialog = AlertDialog.Builder(uiCtx)
                     .setMessage(msg)
-                    .setView(input)
+                    .setView(UiKit.dialogContent(uiCtx, input))
                     .setPositiveButton(R.string.ok) { _, _ ->
                         val s = input.text.toString()
                         val bounded = if (maxLen <= 0) "" else if (s.length <= maxLen) s else s.substring(0, maxLen)
@@ -2814,6 +2818,7 @@ class XSystem4Activity : SDLActivity() {
                 dlg = dialog
                 activeInputDialog = dialog
                 dialog.show()
+                UiKit.tintAlertDialog(dialog, currentGameAccentColor())
             } catch (e: WindowManager.BadTokenException) {
                 Log.w("XSystem4Activity", "Cannot show inputString dialog: invalid window token", e)
                 if (activeInputDialog === dlg) {
@@ -2875,19 +2880,23 @@ class XSystem4Activity : SDLActivity() {
             }
             var dlg: AlertDialog? = null
             try {
+                val uiCtx = AppSettings.wrapDialogContext(this)
                 val inputView: View
                 val readValue: () -> Int
                 if (low < 0) {
-                    val edit = EditText(this).apply {
+                    val edit = EditText(uiCtx).apply {
                         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                        textSize = 15f
+                        setTextColor(uiCtx.getColor(R.color.ui_text_primary))
+                        setHintTextColor(uiCtx.getColor(R.color.ui_text_tertiary))
                         setText(clampedInit.toString())
                         setSelection(text.length)
                         hint = "$low .. $high"
                     }
-                    inputView = edit
+                    inputView = UiKit.dialogContent(uiCtx, edit)
                     readValue = { parseClampedInputNumber(edit.text?.toString(), low, high, clampedInit) }
                 } else {
-                    val picker = NumberPicker(this).apply {
+                    val picker = NumberPicker(uiCtx).apply {
                         minValue = low
                         maxValue = high
                         this.value = clampedInit
@@ -2898,7 +2907,7 @@ class XSystem4Activity : SDLActivity() {
                         picker.value.coerceIn(low, high)
                     }
                 }
-                val dialog = AlertDialog.Builder(this)
+                val dialog = AlertDialog.Builder(uiCtx)
                     .setMessage(msg)
                     .setView(inputView)
                     .setPositiveButton(R.string.ok) { _, _ ->
@@ -2920,6 +2929,7 @@ class XSystem4Activity : SDLActivity() {
                 dlg = dialog
                 activeInputDialog = dialog
                 dialog.show()
+                UiKit.tintAlertDialog(dialog, currentGameAccentColor())
             } catch (e: WindowManager.BadTokenException) {
                 Log.w("XSystem4Activity", "Cannot show inputNumber dialog: invalid window token", e)
                 if (activeInputDialog === dlg) {

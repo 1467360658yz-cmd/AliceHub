@@ -1423,12 +1423,15 @@ class GamepadEditorActivity : Activity() {
         val input = EditText(this).apply {
             setText(GamepadBridge.displayLabel(this@GamepadEditorActivity, spec))
             inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(COL_TEXT_MAIN)
+            setSingleLine(true)
+            textSize = 15f
+            setTextColor(getColor(R.color.ui_text_primary))
+            setHintTextColor(getColor(R.color.ui_text_tertiary))
             setSelection(text.length)
         }
         AlertDialog.Builder(this)
             .setTitle(tr("按键标签", "ラベル", "Label"))
-            .setView(input)
+            .setView(UiKit.dialogContent(this, input))
             .setPositiveButton(R.string.ok) { _, _ ->
                 val text = input.text?.toString()?.trim()?.take(8).orEmpty()
                 if (text.isNotEmpty()) {
