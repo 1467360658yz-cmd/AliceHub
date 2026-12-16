@@ -196,7 +196,7 @@ public class TsumashiboriCatalogTest {
         assertTrue(desc.getSupportsOnlineBaseInstall());
         assertEquals(OnlineInstaller.TSUMASHIBORI_CDN_URL, desc.getOnlineBaseCdnUrl());
         assertFalse(desc.getSupportsOnlineMod());
-        assertFalse(desc.getSupportsLocalMod());
+        assertTrue(desc.getSupportsLocalMod());
         assertFalse(desc.isRance10());
 
         List<String> order = GameCatalog.builtInSelectOrder();

@@ -110,7 +110,7 @@ final class ModInstaller: ObservableObject {
 
     @discardableResult
     @MainActor func installOnlinePlan(_ steps: [ModReleaseEntry], to game: URL, descriptor: ModGameDescriptor) -> Bool {
-        guard !steps.isEmpty else { return false }
+        guard descriptor.supportsOnlineMod && !steps.isEmpty else { return false }
         return start {
             for (index, release) in steps.enumerated() {
                 try self.checkCancelled()

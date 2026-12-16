@@ -77,7 +77,7 @@ public class Rance04CatalogTest {
         assertEquals(OnlineInstaller.RANCE04_CDN_URL, descriptor.getOnlineBaseCdnUrl());
         assertEquals(AppSettings.DEFAULT_RANCE04_BYTES, AppSettings.defaultBaseGameSizeForUrl(OnlineInstaller.RANCE04_CDN_URL));
         assertFalse(descriptor.getSupportsOnlineMod());
-        assertFalse(descriptor.getSupportsLocalMod());
+        assertTrue(descriptor.getSupportsLocalMod());
         List<String> order = GameCatalog.builtInSelectOrder();
         assertTrue(order.indexOf(GameCatalog.ID_RANCE04) > order.indexOf(GameCatalog.ID_RANCE03));
         assertTrue(order.indexOf(GameCatalog.ID_RANCE04) < order.indexOf(GameCatalog.ID_RANCE06));

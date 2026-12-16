@@ -112,7 +112,7 @@ public class MamanAndMultiModTest {
         assertTrue(desc.getSupportsOnlineBaseInstall());
         assertEquals(OnlineInstaller.MAMAN_CDN_URL, desc.getOnlineBaseCdnUrl());
         assertFalse(desc.getSupportsOnlineMod());
-        assertFalse(desc.getSupportsLocalMod());
+        assertTrue(desc.getSupportsLocalMod());
         assertEquals(AppSettings.DEFAULT_MAMAN_BYTES,
                 AppSettings.defaultBaseGameSizeForUrl(OnlineInstaller.MAMAN_CDN_URL + "/"));
         assertEquals(1562216703L, AppSettings.DEFAULT_MAMAN_BYTES);

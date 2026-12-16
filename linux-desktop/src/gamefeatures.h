@@ -33,6 +33,7 @@ public:
     QVariantList releases() const;
     int kind() const { return m_kind; }
     Q_INVOKABLE QVariantMap state(int engine, const QString &name) const;     // supported/id/installed flags
+    Q_INVOKABLE void clear();
     Q_INVOKABLE void browse(int engine, const QString &name, int kind);
     Q_INVOKABLE void install(int engine, const QString &name, int index);
     Q_INVOKABLE void installLocal(int engine, const QString &name, int kind, const QString &archive);

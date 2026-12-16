@@ -23,15 +23,25 @@ struct ModManagerView: View {
         _model = StateObject(wrappedValue: ModManagerModel(directory: game.url, descriptor: descriptor))
     }
 
+    private var showOnlineSection: Bool {
+        onlineInstall && model.descriptor.supportsOnlineMod
+    }
+
+    private var switchableGames: [Game] {
+        library.games.filter { ModGameDescriptor.resolve(for: $0) == model.descriptor }
+    }
+
     var body: some View {
         NavigationView {
             List {
                 Section {
                     HubSectionHeader(title: model.directory.lastPathComponent, subtitle: model.status(in: localized.language), symbol: "shippingbox")
-                    Button { switching = true } label: {
-                        HubActionLabel(title: "切换目录", symbol: "folder")
-                    }.buttonStyle(.plain)
-                    if onlineInstall {
+                    if switchableGames.count > 1 || model.descriptor.supportsOnlineMod {
+                        Button { switching = true } label: {
+                            HubActionLabel(title: "切换目录", symbol: "folder")
+                        }.buttonStyle(.plain)
+                    }
+                    if showOnlineSection {
                         Button {
                             if let plan = model.plan { model.install(plan.steps) }
                             else { Task { await model.loadCatalog() } }
@@ -56,7 +66,7 @@ struct ModManagerView: View {
                 if let notice = model.notice {
                     Section { Label(notice, systemImage: "checkmark.circle").foregroundColor(HubTheme.success) }
                 }
-                if onlineInstall {
+                if showOnlineSection {
                     Section("在线版本") {
                         if model.availableGroups.count > 1 {
                             Picker("MOD 系列", selection: Binding(
@@ -88,7 +98,7 @@ struct ModManagerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() }.disabled(model.busy) }
                 ToolbarItem(placement: .primaryAction) {
-                    if onlineInstall {
+                    if showOnlineSection {
                         Button { Task { await model.loadCatalog() } } label: { Image(systemName: "arrow.clockwise") }
                             .accessibilityLabel("重新获取").disabled(model.busy || model.loading)
                     }
@@ -99,7 +109,7 @@ struct ModManagerView: View {
         .navigationViewStyle(.stack)
         .modifier(HubAppearanceModifier())
         .interactiveDismissDisabled(model.busy)
-        .task { if onlineInstall { await model.loadCatalog() }; library.refreshAsync() }
+        .task { if showOnlineSection { await model.loadCatalog() }; library.refreshAsync() }
         .onChange(of: model.busy) { busy in if !busy { library.refreshAsync() } }
         .onDisappear { library.refreshAsync() }
         .confirmationDialog(localized(model.descriptor.isCnPatch ? "本地安装汉化补丁" : "本地安装 MOD"), isPresented: $localOptions, titleVisibility: .visible) {
@@ -115,7 +125,7 @@ struct ModManagerView: View {
             Button("取消", role: .cancel) {}
         }
         .confirmationDialog("切换目录", isPresented: $switching, titleVisibility: .visible) {
-            ForEach(library.games.filter { ModGameDescriptor.classifyDirectory($0.url) == model.descriptor }) { game in
+            ForEach(switchableGames) { game in
                 Button(directorySwitchLabel(for: game)) { model.select(game.url); library.refreshAsync() }
             }
             Button("取消", role: .cancel) {}
@@ -137,13 +147,14 @@ struct ModManagerView: View {
     }
 
     private func directorySwitchLabel(for game: Game) -> String {
+        let label = game.name.isEmpty ? game.displayName : game.name
         guard let info = InstalledModInfo.readOrInfer(game.url) else {
-            return game.displayName + " · " + localized("原版")
+            return label + " · " + localized("原版")
         }
         if !model.descriptor.isCnPatch, !info.group.isEmpty, info.group.caseInsensitiveCompare(info.version) != .orderedSame {
-            return game.displayName + " · " + info.group + " · " + info.version
+            return label + " · " + info.group + " · " + info.version
         }
-        return game.displayName + " · " + info.version
+        return label + " · " + info.version
     }
 
     private func isBase(_ entry: ModReleaseEntry, _ index: Int) -> Bool {

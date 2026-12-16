@@ -436,11 +436,20 @@ data class Item @JvmOverloads constructor(
         }
 
         fun canRestoreVanillaDir(dir: File): Boolean {
+            if (!dir.isDirectory) return false
             if (File(dir, NON_VANILLA_BASELINE_MARKER).isFile) {
                 return false
             }
-            return File(dir, ".mod_installed_files.txt").isFile ||
-                (dir.listFiles()?.any { it.name.endsWith(".vanilla.bak") } == true)
+            if (File(dir, ".mod_installed_files.txt").isFile) {
+                return true
+            }
+            val topChildren = dir.listFiles() ?: return false
+            if (topChildren.any { it.isFile && it.name.endsWith(".vanilla.bak") }) {
+                return true
+            }
+            return topChildren.any { child ->
+                child.isDirectory && child.walkTopDown().any { it.isFile && it.name.endsWith(".vanilla.bak") }
+            }
         }
 
         private fun findIconFromFiles(dir: File, files: List<File>, context: Context, isLinked: Boolean): File? {
@@ -2963,6 +2972,9 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     fun canRestoreVanilla(item: Item): Boolean = Item.canRestoreVanillaDir(item.path)
 
     private fun maybeRecordPreinstalledModMeta(gameDir: File, srcUri: Uri) {
+        if (!OnlineInstaller.supportsCanonicalModSeriesDir(gameDir)) {
+            return
+        }
         if (!hasInstalledModDir(gameDir)) {
             return
         }
@@ -3076,7 +3088,10 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     fun installModDirectory(targetItem: Item, uri: Uri) {
         if (installState is InstallState.Installing || installJob?.isActive == true) return
         val gameId = GameCatalog.classifyItem(targetItem)
-        val isCnPatch = GameCatalog.descriptorFor(context, gameId).isCnPatch
+        val descriptor = GameCatalog.descriptorFor(context, gameId)
+        val isCnPatch = descriptor.isCnPatch
+        val supportsOnlineMod = descriptor.supportsOnlineMod
+        val useSeriesModLogic = supportsOnlineMod && !isCnPatch
         val overlayKind = if (isCnPatch) InstalledModInfo.KIND_CN_PATCH else InstalledModInfo.KIND_MOD
         val prevBarrier = retiringBarrierJob
         val (sessionGen, abortHandle) = beginInstallSession(
@@ -3101,7 +3116,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     }
                     val prevInfo = InstalledModInfo.readOrInfer(targetItem.path)
                     val srcLabel = resolveUriDisplayName(uri)
-                    if (!isCnPatch && Item.detectInstalledMod(targetItem.path) &&
+                    if (useSeriesModLogic && Item.detectInstalledMod(targetItem.path) &&
                         !Item.canRestoreVanillaDir(targetItem.path)
                     ) {
                         val existingGroup = prevInfo?.group.orEmpty()
@@ -3127,10 +3142,11 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     val inferredVer = OnlineInstaller.inferLocalOverlayVersion(
                         fileName = srcLabel,
                         isPatchHint = !wasFull,
-                        fallbackIniDir = if (wasFull || isCnPatch) targetItem.path else null,
-                        isCnPatch = isCnPatch
+                        fallbackIniDir = if ((wasFull && useSeriesModLogic) || isCnPatch) targetItem.path else null,
+                        isCnPatch = isCnPatch,
+                        supportsOnlineMod = supportsOnlineMod
                     )
-                    val inferredGroup = if (isCnPatch) {
+                    val inferredGroup = if (!useSeriesModLogic) {
                         ""
                     } else {
                         OnlineInstaller.inferModGroup(srcLabel, targetItem.path)
@@ -3173,7 +3189,10 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     fun installModArchive(targetItem: Item, uri: Uri) {
         if (installState is InstallState.Installing || installJob?.isActive == true) return
         val gameId = GameCatalog.classifyItem(targetItem)
-        val isCnPatch = GameCatalog.descriptorFor(context, gameId).isCnPatch
+        val descriptor = GameCatalog.descriptorFor(context, gameId)
+        val isCnPatch = descriptor.isCnPatch
+        val supportsOnlineMod = descriptor.supportsOnlineMod
+        val useSeriesModLogic = supportsOnlineMod && !isCnPatch
         val overlayKind = if (isCnPatch) InstalledModInfo.KIND_CN_PATCH else InstalledModInfo.KIND_MOD
         val prevBarrier = retiringBarrierJob
         val (sessionGen, abortHandle) = beginInstallSession(
@@ -3200,7 +3219,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     val myJob = kotlin.coroutines.coroutineContext[Job]
                     val prevInfo = InstalledModInfo.readOrInfer(targetItem.path)
                     val srcLabel = resolveUriDisplayName(uri)
-                    if (!isCnPatch && Item.detectInstalledMod(targetItem.path) &&
+                    if (useSeriesModLogic && Item.detectInstalledMod(targetItem.path) &&
                         !Item.canRestoreVanillaDir(targetItem.path)
                     ) {
                         val existingGroup = prevInfo?.group.orEmpty()
@@ -3248,10 +3267,11 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     val inferredVer = OnlineInstaller.inferLocalOverlayVersion(
                         fileName = srcLabel,
                         isPatchHint = !wasFull,
-                        fallbackIniDir = if (wasFull || isCnPatch) targetItem.path else null,
-                        isCnPatch = isCnPatch
+                        fallbackIniDir = if ((wasFull && useSeriesModLogic) || isCnPatch) targetItem.path else null,
+                        isCnPatch = isCnPatch,
+                        supportsOnlineMod = supportsOnlineMod
                     )
-                    val inferredGroup = if (isCnPatch) {
+                    val inferredGroup = if (!useSeriesModLogic) {
                         ""
                     } else {
                         OnlineInstaller.inferModGroup(srcLabel, targetItem.path)
@@ -3537,10 +3557,143 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     )
 }
 
+private val MOD_ASSET_EXTENSIONS = setOf(
+    "ain", "afa", "ex", "ald", "alk", "alm", "bgi", "wai", "fnl",
+    "dat", "cg", "sco", "chs", "tbl", "kld", "s3l", "gr", "hel",
+    "inc", "dgn", "lin", "mai", "flat", "qnt", "pms", "vsp", "ajp",
+    "dcf", "ttf", "otf", "ttc", "fnt", "wav", "ogg", "mp3", "mid",
+    "midi", "mpg", "mp4", "koe", "aog", "act", "pat", "xsys35rc", "xsys4rc"
+)
+
+private val MOD_ASSET_KNOWN_FILES = setOf(
+    "alicestart.ini",
+    "alicestart2.ini",
+    "system40.ini",
+    "system39.ini",
+    "system3.ini",
+    "asratest.ini",
+    "uif_config.json",
+    "font.bmp",
+    ".xsys35rc",
+    ".xsys4rc"
+)
+
+private val EXCLUDED_MOD_SAVE_DAT_FILES = setOf(
+    "psleep.dat",
+    "msgskip.dat",
+    "keyfile.dat",
+    "key0104.dat"
+)
+
+private val KNOWN_MOD_ASSET_SUBDIRS = setOf(
+    "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music",
+    "voice", "sound", "script", "font", "fonts", "pic", "graph", "se",
+    "midi", "wav", "ogg", "flat", "resource", "resources", "system", "patch"
+)
+
+private fun isModEngineRcName(name: String): Boolean =
+    name.equals(".xsys35rc", ignoreCase = true) || name.equals(".xsys4rc", ignoreCase = true)
+
+private fun isIgnoredModDir(dir: File): Boolean {
+    val name = dir.name
+    return name.startsWith(".") ||
+        name.equals("__MACOSX", ignoreCase = true) ||
+        name.equals("android-port", ignoreCase = true) ||
+        name.equals("SaveData", ignoreCase = true) ||
+        name.equals("DirectX", ignoreCase = true)
+}
+
+private fun isModPathSkipped(relPath: String): Boolean {
+    if (relPath.isEmpty() || relPath.contains("..")) return true
+    val lower = relPath.lowercase(Locale.ROOT)
+    if (lower.endsWith(".vanilla.bak") || lower.endsWith(".vanilla.bak.tmp")) return true
+    if (relPath.split('/').any { it.equals("__MACOSX", ignoreCase = true) }) return true
+    return NativeGameImport.skip(relPath)
+}
+
 private fun isModAssetFile(file: File): Boolean {
     if (!file.isFile) return false
-    val ext = file.extension.lowercase()
-    return ext == "ain" || ext == "afa" || ext == "ex" || ext == "ald" || ext == "bgi" || ext == "wai" || ext == "fnl"
+    val lower = file.name.lowercase(Locale.ROOT)
+    if (lower in MOD_ASSET_KNOWN_FILES) return true
+    if (lower.startsWith(".")) return false
+    if (lower in EXCLUDED_MOD_SAVE_DAT_FILES ||
+        (lower.startsWith("asleep") && lower.endsWith(".dat"))
+    ) {
+        return false
+    }
+    val ext = file.extension.lowercase(Locale.ROOT)
+    return ext in MOD_ASSET_EXTENSIONS
+}
+
+private fun isEligibleModFile(file: File, relPathFromRoot: String, targetDir: File?): Boolean {
+    if (!file.isFile) return false
+    if (isModPathSkipped(relPathFromRoot)) return false
+    if (isModAssetFile(file)) return true
+    if (targetDir != null && targetDir.isDirectory) {
+        val dest = resolveCaseInsensitiveDest(targetDir, relPathFromRoot)
+        if (dest.isFile) return true
+    }
+    return false
+}
+
+private fun isProtectedModAssetSubdir(dir: File, targetDir: File?): Boolean {
+    val name = dir.name
+    if (name.lowercase(Locale.ROOT) in KNOWN_MOD_ASSET_SUBDIRS) return true
+    if (targetDir == null || !targetDir.isDirectory) return false
+    if (File(targetDir, name).isDirectory) return true
+    val targetChildren = targetDir.listFiles() ?: return false
+    if (targetChildren.any { it.isDirectory && it.name.equals(name, ignoreCase = true) }) {
+        return true
+    }
+    if (name.any { it.code >= 0x80 }) {
+        val repaired = ArchiveExtractor.repairSjisAsGbkMojibake(name)
+        if (targetChildren.any {
+                it.isDirectory && it.name.any { ch -> ch.code >= 0x80 } &&
+                    ArchiveExtractor.repairSjisAsGbkMojibake(it.name).equals(repaired, ignoreCase = true)
+            }
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+private fun subtreeContainsEligibleModFiles(
+    subtreeDir: File,
+    relRoot: File,
+    targetDir: File?
+): Boolean {
+    return subtreeDir.walkTopDown()
+        .onEnter { d -> d == subtreeDir || !isIgnoredModDir(d) }
+        .any { f ->
+            f.isFile && isEligibleModFile(
+                f,
+                f.relativeTo(relRoot).path.replace('\\', '/'),
+                targetDir
+            )
+        }
+}
+
+private fun childDirContainsEligibleModFiles(
+    childDir: File,
+    parentDir: File,
+    targetDir: File?
+): Boolean {
+    if (subtreeContainsEligibleModFiles(childDir, parentDir, targetDir)) {
+        return true
+    }
+    if (!isProtectedModAssetSubdir(childDir, targetDir)) {
+        if (subtreeContainsEligibleModFiles(childDir, childDir, targetDir)) {
+            return true
+        }
+        val nestedDirs = childDir.listFiles()
+            ?.filter { it.isDirectory && !isIgnoredModDir(it) }
+            .orEmpty()
+        if (nestedDirs.size == 1 && !isProtectedModAssetSubdir(nestedDirs[0], targetDir)) {
+            return childDirContainsEligibleModFiles(nestedDirs[0], childDir, targetDir)
+        }
+    }
+    return false
 }
 
 private fun isStandaloneFullModDir(modRoot: File): Boolean {
@@ -3561,24 +3714,32 @@ private fun isStandaloneFullModDir(modRoot: File): Boolean {
     return hasAin && (hasRibuluo || hasBfyy || hasDaiSengoku)
 }
 
-private fun findModRootDir(stagingDir: File, isCnPatch: Boolean = false): File {
+private fun findModRootDir(
+    stagingDir: File,
+    targetDir: File? = null,
+    isCnPatch: Boolean = false
+): File {
     var cur = stagingDir
     while (true) {
         val children = cur.listFiles() ?: break
-        if (children.any { isModAssetFile(it) }) {
+        if (children.any { it.isFile && isEligibleModFile(it, it.name, targetDir) }) {
             return cur
         }
-        val dirs = children.filter { it.isDirectory && !it.name.startsWith(".") }
-        if (dirs.size == 1) {
-            cur = dirs[0]
-        } else {
-            val found = dirs.firstOrNull { d -> d.walkTopDown().any { isModAssetFile(it) } }
-            if (found != null) {
-                cur = found
-            } else {
-                break
+        val nonHiddenDirs = children.filter { it.isDirectory && !isIgnoredModDir(it) }
+        val dirsWithEligible = nonHiddenDirs.filter { d ->
+            childDirContainsEligibleModFiles(d, cur, targetDir)
+        }
+        if (dirsWithEligible.size == 1) {
+            val onlyDir = dirsWithEligible[0]
+            if (!isProtectedModAssetSubdir(onlyDir, targetDir)) {
+                cur = onlyDir
+                continue
             }
         }
+        if (dirsWithEligible.isNotEmpty() && subtreeContainsEligibleModFiles(cur, cur, targetDir)) {
+            return cur
+        }
+        break
     }
     throw GameList.InstallFailureException(
         if (isCnPatch) R.string.cn_patch_invalid_package else R.string.mod_invalid_package
@@ -3769,12 +3930,13 @@ internal fun applyModStagingToGameDirInternal(
 ): Boolean {
     // Allow cancellation only before live targetDir mutation starts (restoreVanilla / file replacements).
     checkCancelled?.invoke()
-    val isEvenicle2Target = isCnPatch &&
-        GameCatalog.classifyDirectory(targetDir, targetDir.name) == GameCatalog.ID_EVENICLE2
+    val targetGameId = GameCatalog.classifyDirectory(targetDir, targetDir.name)
+    val isEvenicle2Target = isCnPatch && targetGameId == GameCatalog.ID_EVENICLE2
+    val isSeriesModGame = !isCnPatch && OnlineInstaller.supportsCanonicalModSeries(targetGameId)
     if (isEvenicle2Target) {
         normalizeEvenicle2CnPatchStaging(stagingDir)
     }
-    val modRoot = findModRootDir(stagingDir, isCnPatch = isCnPatch)
+    val modRoot = findModRootDir(stagingDir, targetDir = targetDir, isCnPatch = isCnPatch)
     val isFullStandalone = isStandaloneFullModDir(modRoot)
     val isDaiSengokuMod = modRoot.listFiles()?.any { child ->
         child.isFile && (
@@ -3790,12 +3952,41 @@ internal fun applyModStagingToGameDirInternal(
             )
     } == true
     val modFiles = modRoot.walkTopDown().filter { it.isFile }.toList()
+    val acceptedFiles = modFiles.mapNotNull { srcFile ->
+        val rawRelPath = srcFile.relativeTo(modRoot).path.replace('\\', '/')
+        val relPath = if (isDaiSengokuMod && rawRelPath.startsWith("NSPic/", ignoreCase = true)) {
+            "NSPicDSR/" + rawRelPath.substring("NSPic/".length)
+        } else {
+            rawRelPath
+        }
+        val isEngineRcLeaf = isModEngineRcName(relPath)
+        val hasIgnoredMacOsDir = relPath.split('/').any { it.equals("__MACOSX", ignoreCase = true) }
+        if (relPath.isEmpty() ||
+            (relPath.startsWith(".") && !isEngineRcLeaf) ||
+            relPath.contains("..") ||
+            hasIgnoredMacOsDir ||
+            relPath.endsWith(".vanilla.bak", ignoreCase = true) ||
+            relPath.endsWith(".vanilla.bak.tmp", ignoreCase = true) ||
+            NativeGameImport.skip(rawRelPath) ||
+            NativeGameImport.skip(relPath) ||
+            (isEvenicle2Target && isEvenicle2CnPatchJunkRelPath(relPath))
+        ) {
+            null
+        } else {
+            srcFile to relPath
+        }
+    }
+    if (acceptedFiles.isEmpty()) {
+        throw GameList.InstallFailureException(
+            if (isCnPatch) R.string.cn_patch_invalid_package else R.string.mod_invalid_package
+        )
+    }
     val effectiveCleanReplace = if (isEvenicle2Target && cleanReplaceIfStandalone && allowEvenicle2IncrementalDetect) {
         modFiles.any { it.name.equals("Evenicle2CG.afa", ignoreCase = true) }
     } else {
         cleanReplaceIfStandalone
     }
-    val nonVanillaBaseline = !isCnPatch &&
+    val nonVanillaBaseline = isSeriesModGame &&
         Item.detectInstalledMod(targetDir) &&
         !Item.canRestoreVanillaDir(targetDir)
     if (nonVanillaBaseline) {
@@ -3843,27 +4034,6 @@ internal fun applyModStagingToGameDirInternal(
             throw IOException("Failed to commit mod file journal: $manifestFile")
         }
         persistedFiles = addedFiles.toSet()
-    }
-    val acceptedFiles = modFiles.mapNotNull { srcFile ->
-        val rawRelPath = srcFile.relativeTo(modRoot).path.replace('\\', '/')
-        val relPath = if (isDaiSengokuMod && rawRelPath.startsWith("NSPic/", ignoreCase = true)) {
-            "NSPicDSR/" + rawRelPath.substring("NSPic/".length)
-        } else {
-            rawRelPath
-        }
-        if (relPath.isEmpty() ||
-            relPath.startsWith(".") ||
-            relPath.contains("..") ||
-            relPath.endsWith(".vanilla.bak") ||
-            relPath.endsWith(".vanilla.bak.tmp") ||
-            NativeGameImport.skip(rawRelPath) ||
-            NativeGameImport.skip(relPath) ||
-            (isEvenicle2Target && isEvenicle2CnPatchJunkRelPath(relPath))
-        ) {
-            null
-        } else {
-            srcFile to relPath
-        }
     }
     val addedFileNames = java.util.TreeSet(String.CASE_INSENSITIVE_ORDER).apply { addAll(addedFiles) }
     val dirListingCache = HashMap<String, ModDirectoryIndex>()

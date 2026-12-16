@@ -1104,6 +1104,45 @@ public static class GameLibrary
     private static (bool HasMod, string? Summary) ReadModMarkerSummary(string folderPath)
     {
         string effectiveDir = ResolveEffectiveGameDirectory(folderPath);
+        string[] overlayFiles =
+        [
+            Path.Combine(effectiveDir, ".alicehub-overlays", "mod.json"),
+            Path.Combine(folderPath, ".alicehub-overlays", "mod.json"),
+        ];
+
+        foreach (string path in overlayFiles)
+        {
+            string? overlayDir = Path.GetDirectoryName(path);
+            if (overlayDir is not null && IsReparsePoint(overlayDir))
+                continue;
+            if (!File.Exists(path) || IsReparsePoint(path))
+                continue;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+                var root = doc.RootElement;
+                if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+                    continue;
+                if (TryGetJsonPropertyIgnoreCase(root, "Version", out var versionElement))
+                {
+                    if (versionElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    {
+                        string? ver = TryGetJsonStringIgnoreCase(versionElement, "Version");
+                        string? group = TryGetJsonStringIgnoreCase(versionElement, "Group");
+                        return (true, FormatOverlaySummary(group, ver));
+                    }
+                    if (versionElement.ValueKind == System.Text.Json.JsonValueKind.String)
+                    {
+                        string? ver = versionElement.GetString();
+                        return (true, string.IsNullOrWhiteSpace(ver) ? "MOD" : ver.Trim());
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
         string[] candidateFiles =
         [
             Path.Combine(effectiveDir, ".alicehub-mod-state.json"),
@@ -1140,5 +1179,39 @@ public static class GameLibrary
             }
         }
         return (false, null);
+    }
+
+    private static bool TryGetJsonPropertyIgnoreCase(System.Text.Json.JsonElement obj, string propertyName, out System.Text.Json.JsonElement value)
+    {
+        if (obj.TryGetProperty(propertyName, out value))
+            return true;
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (prop.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static string? TryGetJsonStringIgnoreCase(System.Text.Json.JsonElement obj, string propertyName) =>
+        TryGetJsonPropertyIgnoreCase(obj, propertyName, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static string FormatOverlaySummary(string? group, string? version)
+    {
+        string g = group?.Trim() ?? string.Empty;
+        string v = version?.Trim() ?? string.Empty;
+        if (g.Length > 0 && v.Length > 0 && !g.Equals(v, StringComparison.OrdinalIgnoreCase))
+            return $"{g} · {v}";
+        if (v.Length > 0)
+            return v;
+        if (g.Length > 0)
+            return g;
+        return "MOD";
     }
 }
