@@ -23,6 +23,9 @@ enum ModifierBridge {
     static func clearDisplayScaleGame() { lastDisplayScale = nil }
     static func setGameSpeed(_ speed: Int, system35: Bool) {}
     static func setCtrlSkip(_ enabled: Bool, system35: Bool) {}
+    static func audioMixerEnvValue(for gameID: String, defaults: UserDefaults = .standard) -> String? {
+        HubAudioMixerStore.envValue(for: gameID, defaults: defaults)
+    }
 }
 enum SaveSyncSession {
     static var syncedGames = [String]()
@@ -47,12 +50,14 @@ private var engineLaunches = [String]()
 private var engineSavePaths = [String]()
 private var sys35FontScaleCalls = [Int32]()
 private var lastSys35FontScaleEnv: String?
+private var lastAudioMixerEnv: String?
 private var lastSys35DisplayScale: (gameID: String, engine: ModifierEngine)?
 private var lastEngineUpscaler: (engine: GameEngine, mode: String?, strength: String?, deblur: String?, edge: String?, soft: String?, antiRing: String?, vibrance: String?, gamma: String?, minScale: String?)?
 func xsystem35_set_font_scale(_ font_pct: Int32) { sys35FontScaleCalls.append(font_pct) }
 
 private func recordUpscaler(for engine: GameEngine) {
     func env(_ key: String) -> String? { getenv(key).map { String(cString: $0) } }
+    lastAudioMixerEnv = env(HubAudioMixerStore.envKey)
     lastEngineUpscaler = (
         engine,
         env("ALICEHUB_UPSCALER"),
@@ -1311,10 +1316,14 @@ struct LibraryChecks {
             for fixture in fixtures {
                 let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
                 library.setUpscaler(.standard, for: Game(url: folder))
+                HubAudioMixerStore.save(.init(), for: fixture.name)
             }
             GameDisplayScale.font.save(GameDisplayScale.defaultPercent, for: "Midway")
         }
         GameDisplayScale.font.save(135, for: "Midway")
+        HubAudioMixerStore.save(.init(master: 90, bgm: 60, se: 110, voice: 125, muteMask: 2), for: "First")
+        HubAudioMixerStore.save(.init(master: 80, bgm: 70, se: 100, voice: 100, muteMask: 1), for: "Midway")
+        HubAudioMixerStore.save(.init(master: 75, bgm: 75, se: 75, voice: 75, muteMask: 0), for: "Classic")
         sys35FontScaleCalls.removeAll()
         for fixture in fixtures {
             let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
@@ -1344,6 +1353,14 @@ struct LibraryChecks {
             precondition(lastEngineUpscaler?.minScale == (fixture.config.mode == .standard ? nil : String(fixture.config.minScalePercent)))
             for key in GameLibrary.GameUpscaler.allEnvironmentKeys {
                 precondition(getenv(key) == nil)
+            }
+            precondition(getenv(HubAudioMixerStore.envKey) == nil)
+            if fixture.name == "First" {
+                precondition(lastAudioMixerEnv == "90,60,110,125,2")
+            } else if fixture.name == "Midway" {
+                precondition(lastAudioMixerEnv == "80,70,100,100,1")
+            } else {
+                precondition(lastAudioMixerEnv == nil)
             }
             if fixture.engine == .system4 {
                 let target = folder.appendingPathComponent(fixture.files[0])

@@ -326,6 +326,25 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
 	}
+	if (strcmp(op, "reloadUpscaler") == 0 || strcmp(op, "setUpscaler") == 0) {
+		const cJSON *j_cfg = cJSON_GetObjectItemCaseSensitive(q, "config");
+		const cJSON *j_mode = cJSON_GetObjectItemCaseSensitive(q, "mode");
+		bool ok = true;
+		if (j_cfg && cJSON_IsObject(j_cfg)) {
+			char *raw = cJSON_PrintUnformatted(j_cfg);
+			ok = raw && modifier_api_set_upscaler_json(raw);
+			free(raw);
+		} else if (j_mode && cJSON_IsString(j_mode)) {
+			char *raw = cJSON_PrintUnformatted(q);
+			ok = raw && modifier_api_set_upscaler_json(raw);
+			free(raw);
+		} else {
+			modifier_api_reload_upscaler();
+		}
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", ok);
+		return res;
+	}
 	if (strcmp(op, "getAudioMixer") == 0)
 		return make_json_payload(modifier_api_get_audio_mixer_json(), "{\"supported\":false}");
 	if (strcmp(op, "setAudioMixer") == 0) {
@@ -396,8 +415,28 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddNumberToObject(res, "font", xsystem35_get_font_scale());
 		return res;
 	}
-	if (strcmp(op, "reloadUpscaler") == 0) {
-		xsystem35_reload_upscaler();
+	if (strcmp(op, "reloadUpscaler") == 0 || strcmp(op, "setUpscaler") == 0) {
+		const cJSON *j_cfg = cJSON_GetObjectItemCaseSensitive(q, "config");
+		const cJSON *src = (j_cfg && cJSON_IsObject(j_cfg)) ? j_cfg
+			: (cJSON_IsString(cJSON_GetObjectItemCaseSensitive(q, "mode")) ? q : NULL);
+		if (src) {
+			struct xsystem35_upscaler_config cfg;
+			memset(&cfg, 0, sizeof(cfg));
+			const cJSON *m = cJSON_GetObjectItemCaseSensitive(src, "mode");
+			snprintf(cfg.mode, sizeof(cfg.mode), "%s", (m && cJSON_IsString(m) && m->valuestring && m->valuestring[0]) ? m->valuestring : "default");
+			const cJSON *v;
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "strength")) && cJSON_IsNumber(v)) { cfg.has_strength = true; cfg.strength = v->valueint; }
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "deblur")) && cJSON_IsNumber(v)) { cfg.has_deblur = true; cfg.deblur = v->valueint; }
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "edgeThreshold")) && cJSON_IsNumber(v)) { cfg.has_edge_threshold = true; cfg.edge_threshold = v->valueint; }
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "softness")) && cJSON_IsNumber(v)) { cfg.has_softness = true; cfg.softness = v->valueint; }
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "antiRing")) && (cJSON_IsBool(v) || cJSON_IsNumber(v))) { cfg.has_anti_ring = true; cfg.anti_ring = cJSON_IsBool(v) ? (cJSON_IsTrue(v) ? 1 : 0) : (v->valueint != 0 ? 1 : 0); }
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "vibrance")) && cJSON_IsNumber(v)) { cfg.has_vibrance = true; cfg.vibrance = v->valueint; }
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "gamma")) && cJSON_IsNumber(v)) { cfg.has_gamma = true; cfg.gamma_pct = v->valueint; }
+			if ((v = cJSON_GetObjectItemCaseSensitive(src, "minScale")) && cJSON_IsNumber(v)) { cfg.has_min_scale = true; cfg.min_scale_pct = v->valueint; }
+			xsystem35_set_upscaler_config(&cfg);
+		} else {
+			xsystem35_reload_upscaler();
+		}
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;

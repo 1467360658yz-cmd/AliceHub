@@ -1603,7 +1603,7 @@ int save_globals(const char *keyname, const char *filename, const char *group_na
 	struct string **preserved_comments = NULL;
 	if (version >= 7 && file_exists(path)) {
 		enum savefile_error prev_err;
-		struct gsave *prev = gsave_read(path, &prev_err);
+		struct gsave *prev = gsave_read_comments_only(path, &prev_err);
 		if (prev) {
 			bool same_key = (keyname && prev->key)
 				? save_names_equal(keyname, prev->key)

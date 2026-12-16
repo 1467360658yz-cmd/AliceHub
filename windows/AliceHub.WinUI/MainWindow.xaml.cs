@@ -32,6 +32,13 @@ public sealed partial class MainWindow : Window
     private bool _separateNavigationRow;
     private readonly DispatcherQueueTimer _perfHudTimer;
     private PerfHudWindow? _perfHud;
+    private bool _perfHudSampling;
+    private int _perfHudGeneration;
+    private bool _windowClosed;
+    private string? _cachedTelemetryPath;
+    private long _cachedTelemetryWriteTicks;
+    private long _cachedTelemetryLength;
+    private LiveEngineTelemetry? _cachedTelemetry;
 
     public MainWindow()
     {
@@ -49,16 +56,27 @@ public sealed partial class MainWindow : Window
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
         RootGrid.SizeChanged += (_, e) => UpdateNavigationLayout(e.NewSize.Width);
         _perfHudTimer = DispatcherQueue.CreateTimer();
-        _perfHudTimer.Interval = TimeSpan.FromMilliseconds(100);
-        _perfHudTimer.Tick += (_, _) => RefreshPerfHud();
-        _perfHudTimer.Start();
+        _perfHudTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _perfHudTimer.Tick += (_, _) => _ = RefreshPerfHudAsync();
+        RuntimeSessionManager.Shared.SessionStarted += OnRuntimeSessionChanged;
+        RuntimeSessionManager.Shared.SessionEnded += OnRuntimeSessionChanged;
+        RunningGameTracker.Shared.StateChanged += OnRunningGameStateChanged;
+        App.DevConfigChanged += OnDevConfigChanged;
+        SyncPerfHudMonitoring();
         App.Downloads.Installed += OnlineGameInstalled;
         Closed += (_, _) =>
         {
+            _windowClosed = true;
             App.Downloads.Installed -= OnlineGameInstalled;
+            RuntimeSessionManager.Shared.SessionStarted -= OnRuntimeSessionChanged;
+            RuntimeSessionManager.Shared.SessionEnded -= OnRuntimeSessionChanged;
+            RunningGameTracker.Shared.StateChanged -= OnRunningGameStateChanged;
+            App.DevConfigChanged -= OnDevConfigChanged;
             _onlineRequests.Cancel();
+            _perfHudGeneration++;
             _perfHudTimer.Stop();
             _perfHud?.Close();
+            _perfHud = null;
             App.ShutdownServices();
         };
         NavigateTo("library");
@@ -66,32 +84,174 @@ public sealed partial class MainWindow : Window
 
     public nint WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
 
-    private void RefreshPerfHud()
+    private sealed record PerfHudSample(
+        int ProcessCount,
+        (nint Window, ProcessPerfSnapshot Process)? ForegroundGame,
+        LiveEngineTelemetry? Telemetry,
+        string? TelemetryPath,
+        long TelemetryWriteTicks,
+        long TelemetryLength,
+        LiveEngineTelemetry? RawCachedTelemetry);
+
+    private void OnRuntimeSessionChanged(object? sender, RuntimeGameSession session) =>
+        DispatcherQueue.TryEnqueue(SyncPerfHudMonitoring);
+
+    private void OnRunningGameStateChanged(object? sender, RunningGameState state) =>
+        DispatcherQueue.TryEnqueue(SyncPerfHudMonitoring);
+
+    private void OnDevConfigChanged(object? sender, EventArgs e) =>
+        DispatcherQueue.TryEnqueue(SyncPerfHudMonitoring);
+
+    private static bool HasActiveGameSession() =>
+        RuntimeSessionManager.Shared.GetActiveSessions().Count > 0 ||
+        RunningGameTracker.Shared.GetState().IsRunning;
+
+    internal void SyncPerfHudMonitoring()
     {
-        if (!App.DevConfig.ShowPerfHud)
+        if (_windowClosed)
+            return;
+
+        if (!App.DevConfig.ShowPerfHud || !HasActiveGameSession())
         {
+            _perfHudGeneration++;
+            _perfHudTimer.Stop();
             _perfHud?.Close();
             _perfHud = null;
+            _cachedTelemetryPath = null;
+            _cachedTelemetryWriteTicks = 0;
+            _cachedTelemetryLength = 0;
+            _cachedTelemetry = null;
             return;
         }
 
+        if (!_perfHudTimer.IsRunning)
+        {
+            _perfHudTimer.Start();
+            _ = RefreshPerfHudAsync();
+        }
+    }
+
+    private async Task RefreshPerfHudAsync()
+    {
+        if (_windowClosed || _perfHudSampling)
+            return;
+
+        if (!App.DevConfig.ShowPerfHud || !HasActiveGameSession())
+        {
+            SyncPerfHudMonitoring();
+            return;
+        }
+
+        _perfHudSampling = true;
+        int generation = _perfHudGeneration;
+        string dataRoot = App.DataRoot;
+        string? prevTelemetryPath = _cachedTelemetryPath;
+        long prevWriteTicks = _cachedTelemetryWriteTicks;
+        long prevLength = _cachedTelemetryLength;
+        LiveEngineTelemetry? prevTelemetry = _cachedTelemetry;
+
+        try
+        {
+            PerfHudSample sample = await Task.Run(() =>
+                SamplePerfHud(dataRoot, prevTelemetryPath, prevWriteTicks, prevLength, prevTelemetry));
+
+            if (_windowClosed || generation != _perfHudGeneration || !App.DevConfig.ShowPerfHud)
+                return;
+
+            _cachedTelemetryPath = sample.TelemetryPath;
+            _cachedTelemetryWriteTicks = sample.TelemetryWriteTicks;
+            _cachedTelemetryLength = sample.TelemetryLength;
+            _cachedTelemetry = sample.RawCachedTelemetry;
+
+            if (sample.ProcessCount == 0)
+            {
+                _perfHud?.Close();
+                _perfHud = null;
+                if (!HasActiveGameSession())
+                    SyncPerfHudMonitoring();
+                return;
+            }
+
+            if (sample.ForegroundGame is not { } game)
+            {
+                _perfHud?.Hide();
+                return;
+            }
+
+            _perfHud ??= new PerfHudWindow();
+            _perfHud.Update(game.Window, game.Process, sample.Telemetry);
+        }
+        catch (Exception ex)
+        {
+            App.Logger.Log("WARN", "PerfHud", "Failed to sample performance HUD.", ex);
+        }
+        finally
+        {
+            _perfHudSampling = false;
+        }
+    }
+
+    private static PerfHudSample SamplePerfHud(
+        string dataRoot,
+        string? prevTelemetryPath,
+        long prevWriteTicks,
+        long prevLength,
+        LiveEngineTelemetry? prevTelemetry)
+    {
         var processes = PerformanceBenchmark.SampleEngineProcesses();
         if (processes.Count == 0)
+            return new PerfHudSample(0, null, null, null, 0, 0, null);
+
+        var foreground = PerfHudWindow.FindForegroundGame(processes);
+        if (foreground is not { } game)
+            return new PerfHudSample(processes.Count, null, null, prevTelemetryPath, prevWriteTicks, prevLength, prevTelemetry);
+
+        string telemetryPath = Path.Combine(dataRoot, "logs", PerformanceBenchmark.TelemetryFileName);
+        long writeTicks = 0;
+        long length = 0;
+        bool exists = false;
+        try
         {
-            _perfHud?.Close();
-            _perfHud = null;
-            return;
+            var info = new FileInfo(telemetryPath);
+            if (info.Exists)
+            {
+                exists = true;
+                writeTicks = info.LastWriteTimeUtc.Ticks;
+                length = info.Length;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
 
-        if (PerfHudWindow.FindForegroundGame(processes) is not { } game)
+        if (!exists)
+            return new PerfHudSample(processes.Count, game, null, telemetryPath, 0, 0, null);
+
+        LiveEngineTelemetry? rawCached;
+        if (string.Equals(telemetryPath, prevTelemetryPath, StringComparison.OrdinalIgnoreCase) &&
+            writeTicks == prevWriteTicks &&
+            length == prevLength)
         {
-            _perfHud?.Hide();
-            return;
+            rawCached = prevTelemetry;
+        }
+        else
+        {
+            rawCached = PerformanceBenchmark.ReadLiveTelemetry(dataRoot, activeProcesses: [game.Process]);
         }
 
-        _perfHud ??= new PerfHudWindow();
-        _perfHud.Update(game.Window, game.Process,
-            PerformanceBenchmark.ReadLiveTelemetry(App.DataRoot, activeProcesses: [game.Process]));
+        LiveEngineTelemetry? effective = rawCached;
+        if (effective is not null)
+        {
+            TimeSpan age = DateTimeOffset.UtcNow - effective.UpdatedAtUtc;
+            if (age < TimeSpan.Zero || age > TimeSpan.FromSeconds(3) ||
+                effective.Pid != game.Process.Pid || game.Process.Uptime < age ||
+                !string.Equals(effective.Engine, game.Process.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                effective = null;
+            }
+        }
+
+        return new PerfHudSample(processes.Count, game, effective, telemetryPath, writeTicks, length, rawCached);
     }
 
     private void HideWindowOutline()
@@ -320,6 +480,7 @@ public sealed partial class MainWindow : Window
             _onlineRequests.Cancel();
             _updateCheck = null;
             UpdateBanner.IsOpen = false;
+            AllCgSaveCatalog.ClearCache();
         }
         else if (_onlineRequests.IsCancellationRequested)
         {
@@ -331,6 +492,8 @@ public sealed partial class MainWindow : Window
             store.ApplyOnlineFeaturesState();
         if (ContentFrame.Content is SettingsPage settings)
             settings.ApplyOnlineFeaturesState();
+        if (ContentFrame.Content is SavesPage saves)
+            saves.ApplyOnlineFeaturesState();
     }
 
     internal async Task<UpdateCheckResult?> CheckForUpdatesAsync()

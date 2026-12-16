@@ -23,7 +23,7 @@ public sealed record ProcessPerfSnapshot(int Pid, string Name, double WorkingSet
 public static class PerformanceBenchmark
 {
     private const string LatestFileName = "benchmark_latest.json";
-    internal const string TelemetryFileName = "perf_telemetry.json";
+    public const string TelemetryFileName = "perf_telemetry.json";
     private static readonly string[] EngineNames = ["xsystem4", "xsystem35", "system3"];
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly JsonSerializerOptions NativeJsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };

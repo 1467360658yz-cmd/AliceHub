@@ -359,6 +359,19 @@
     <string name="save_clear_confirm_msg">Delete all %1$d save files? This cannot be undone.</string>
     <string name="save_cleared_toast">Saves cleared</string>
 
+    <string name="save_all_cg_title">Online All-CG Saves</string>
+    <string name="save_all_cg_subtitle">%1$s · %2$d files · %3$s</string>
+    <string name="save_all_cg_subtitle_no_source">%1$d files · %2$s</string>
+    <string name="save_all_cg_confirm_msg">Download and import the All-CG save pack?\n\nSource: %1$s\nFiles: %2$d\nSize: %3$s\n\nExisting saves will be automatically backed up first. Matching files will be overwritten while unrelated save slots are preserved. You can restore the backup anytime from “Import Saves”.</string>
+    <string name="save_all_cg_confirm_btn">Download &amp; Import</string>
+    <string name="save_all_cg_progress_download">Downloading All-CG saves…</string>
+    <string name="save_all_cg_progress_install">Verifying and importing All-CG saves…</string>
+    <string name="save_all_cg_done_backed_up">Imported All-CG saves (%1$d files). Previous saves were automatically backed up.</string>
+    <string name="save_all_cg_done_msg">Imported All-CG saves (%1$d files).</string>
+    <string name="save_all_cg_backup_failed">Automatic backup failed; aborted importing All-CG saves</string>
+    <string name="save_all_cg_online_disabled">Online features are disabled in settings</string>
+    <string name="save_all_cg_default_source">AliceHub</string>
+
     <string name="settings_online_install">Online Install</string>
     <string name="settings_check_for_updates">Check for updates</string>
     <string name="settings_check_update_now">Check for Update Now</string>

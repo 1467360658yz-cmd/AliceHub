@@ -1,4 +1,5 @@
 #include "runtimecontrol.h"
+#include "corebridge.h"
 #include <algorithm>
 #include <unistd.h>
 #include "paths.h"
@@ -41,6 +42,30 @@ QString Runtime::createIpcDir()
 int Runtime::clampSpeed(int s) { return std::clamp(s, 50, 500); }
 int Runtime::clampFontScale(int pct) { return std::clamp(pct, 75, 160); }
 int Runtime::clampScrollbarScale(int pct) { return std::clamp(pct, 75, 300); }
+int Runtime::clampMixerMaster(int pct) { return std::clamp(pct, 0, 150); }
+int Runtime::clampMixerChannel(int pct) { return std::clamp(pct, 0, 200); }
+int Runtime::clampMixerMuteMask(int mask) { return mask & 0x0f; }
+
+bool Runtime::isDefaultAudioMixer(int master, int bgm, int se, int voice, int muteMask)
+{
+    return clampMixerMaster(master) == 100
+        && clampMixerChannel(bgm) == 100
+        && clampMixerChannel(se) == 100
+        && clampMixerChannel(voice) == 100
+        && clampMixerMuteMask(muteMask) == 0;
+}
+
+QString Runtime::formatAudioMixerEnv(int master, int bgm, int se, int voice, int muteMask)
+{
+    const int m = clampMixerMaster(master);
+    const int b = clampMixerChannel(bgm);
+    const int s = clampMixerChannel(se);
+    const int v = clampMixerChannel(voice);
+    const int mask = clampMixerMuteMask(muteMask);
+    if (m == 100 && b == 100 && s == 100 && v == 100 && mask == 0)
+        return {};
+    return QStringLiteral("%1,%2,%3,%4,%5").arg(m).arg(b).arg(s).arg(v).arg(mask);
+}
 
 bool Runtime::syncSystem4UiScale(const QString &root, const QString &gameKey, int fontScale, int scrollbarScale)
 {
@@ -90,6 +115,14 @@ Runtime::Prefs Runtime::loadPrefs(const QString &root, const QString &instanceId
         p.system3Locks = o.value("system3LockMask").toInt(0);
         p.fontScale = clampFontScale(o.value("fontScalePercent").toInt(100));
         p.scrollbarScale = clampScrollbarScale(o.value("scrollbarScalePercent").toInt(100));
+        if (o.value("audioMixer").isObject()) {
+            const QJsonObject am = o.value("audioMixer").toObject();
+            p.mixerMaster = clampMixerMaster(am.value("master").toInt(100));
+            p.mixerBgm = clampMixerChannel(am.value("bgm").toInt(100));
+            p.mixerSe = clampMixerChannel(am.value("se").toInt(100));
+            p.mixerVoice = clampMixerChannel(am.value("voice").toInt(100));
+            p.mixerMuteMask = clampMixerMuteMask(am.value("muteMask").toInt(0));
+        }
     }
     return p;
 }
@@ -107,6 +140,20 @@ bool Runtime::savePrefs(const QString &root, const QString &instanceId, const Pr
         {"fontScalePercent", clampFontScale(p.fontScale)},
         {"scrollbarScalePercent", clampScrollbarScale(p.scrollbarScale)}
     };
+    const int m = clampMixerMaster(p.mixerMaster);
+    const int b = clampMixerChannel(p.mixerBgm);
+    const int s = clampMixerChannel(p.mixerSe);
+    const int v = clampMixerChannel(p.mixerVoice);
+    const int mask = clampMixerMuteMask(p.mixerMuteMask);
+    if (!isDefaultAudioMixer(m, b, s, v, mask)) {
+        o["audioMixer"] = QJsonObject{
+            {"master", m},
+            {"bgm", b},
+            {"se", s},
+            {"voice", v},
+            {"muteMask", mask},
+        };
+    }
     f.write(QJsonDocument(o).toJson());
     return f.commit();
 }
@@ -166,7 +213,8 @@ QString Runtime::sanitizeScreenshotTitle(const QString &title)
 
 QString Runtime::screenshotExtension(int engine)
 {
-    return engine == 2 ? QStringLiteral(".png") : QStringLiteral(".bmp");
+    Q_UNUSED(engine);
+    return QStringLiteral(".png");
 }
 
 QString Runtime::screenshotDirectory(const QString &dataRoot, const QString &preferredPicturesDir)
@@ -294,13 +342,21 @@ RuntimeSession::RuntimeSession(const QString &title, int engine, const QString &
     m_locks = engine == 1 ? prefs.system35Locks : engine == 0 ? prefs.system3Locks : 0;
     m_fontScale = (engine == 2 || engine == 1) ? prefs.fontScale : 100;
     m_scrollbarScale = (engine == 2) ? prefs.scrollbarScale : 100;
+    const bool supportsMixer = (engine == 2 || engine == 1);
     m_audioMixer = QVariantMap{
         {"supported", false}, {"initialized", false}, {"hasVoice", false},
-        {"master", 100}, {"bgm", 100}, {"se", 100}, {"voice", 100}, {"muteMask", 0},
+        {"master", supportsMixer ? prefs.mixerMaster : 100},
+        {"bgm", supportsMixer ? prefs.mixerBgm : 100},
+        {"se", supportsMixer ? prefs.mixerSe : 100},
+        {"voice", supportsMixer ? prefs.mixerVoice : 100},
+        {"muteMask", supportsMixer ? prefs.mixerMuteMask : 0},
     };
     m_quickSave = QVariantMap{
         {"supported", false}, {"maxSlots", 0}, {"ainSig", QString()}, {"slots", QVariantList{}},
     };
+    m_upscaler = (engine == 2 && !gameDir.isEmpty())
+        ? Core::upscalerConfig(gameDir)
+        : Core::upscalerDefaults(0);
     m_poll.setInterval(1000);
     connect(&m_poll, &QTimer::timeout, this, [this] {
         if (!m_quickSaveBusy && !m_screenshotBusy && m_client.pending() == 0) refresh();
@@ -330,6 +386,10 @@ void RuntimeSession::setActive(bool a)
     if (m_active == a) return;
     m_active = a;
     if (a) {
+        if (m_engine == 2 && !m_gameDir.isEmpty()) {
+            m_upscaler = Core::upscalerConfig(m_gameDir);
+            emit upscalerChanged();
+        }
         refresh();
         if (m_connected) {
             refreshAudioMixer();
@@ -561,6 +621,86 @@ void RuntimeSession::setUiScale(int fontPercent, int scrollbarPercent)
     });
 }
 
+void RuntimeSession::setUpscaler(const QVariantMap &cfg)
+{
+    if (m_engine != 2) return;
+
+    int modeInt = 0;
+    const QVariant modeVal = cfg.value(QStringLiteral("mode"));
+    if (modeVal.typeId() == QMetaType::QString) {
+        bool okNum = false;
+        const int parsed = modeVal.toString().trimmed().toInt(&okNum);
+        modeInt = okNum ? parsed : Core::upscalerModeFromName(modeVal.toString());
+    } else {
+        modeInt = modeVal.toInt();
+    }
+    if (modeInt < 0 || modeInt > 8) modeInt = 0;
+
+    QVariantMap normalized = Core::upscalerDefaults(modeInt);
+    if (modeInt != 0) {
+        if (cfg.contains(QStringLiteral("strength")) && normalized.value(QStringLiteral("supportsStrength")).toBool())
+            normalized[QStringLiteral("strength")] = std::clamp(cfg.value(QStringLiteral("strength")).toInt(), 0, 200);
+        if (cfg.contains(QStringLiteral("deblur")) && normalized.value(QStringLiteral("supportsDeblur")).toBool())
+            normalized[QStringLiteral("deblur")] = std::clamp(cfg.value(QStringLiteral("deblur")).toInt(), 0, 100);
+        if (cfg.contains(QStringLiteral("edgeThreshold")) && normalized.value(QStringLiteral("supportsEdgeThreshold")).toBool())
+            normalized[QStringLiteral("edgeThreshold")] = std::clamp(cfg.value(QStringLiteral("edgeThreshold")).toInt(), 0, 100);
+        if (cfg.contains(QStringLiteral("softness")) && normalized.value(QStringLiteral("supportsSoftness")).toBool())
+            normalized[QStringLiteral("softness")] = std::clamp(cfg.value(QStringLiteral("softness")).toInt(), 0, 100);
+        if (cfg.contains(QStringLiteral("antiRing")) && normalized.value(QStringLiteral("supportsAntiRing")).toBool())
+            normalized[QStringLiteral("antiRing")] = cfg.value(QStringLiteral("antiRing")).toBool();
+        if (cfg.contains(QStringLiteral("vibrance")))
+            normalized[QStringLiteral("vibrance")] = std::clamp(cfg.value(QStringLiteral("vibrance")).toInt(), -50, 50);
+        if (cfg.contains(QStringLiteral("gamma")))
+            normalized[QStringLiteral("gamma")] = std::clamp(cfg.value(QStringLiteral("gamma")).toInt(), 70, 130);
+        if (cfg.contains(QStringLiteral("minScale")))
+            normalized[QStringLiteral("minScale")] = std::clamp(cfg.value(QStringLiteral("minScale")).toInt(), 100, 200);
+    }
+
+    if (!m_gameDir.isEmpty() && Core::setUpscalerConfig(m_gameDir, normalized))
+        m_upscaler = Core::upscalerConfig(m_gameDir);
+    else
+        m_upscaler = normalized;
+    emit upscalerChanged();
+
+    const QString modeName = Core::upscalerModeName(modeInt);
+    QJsonObject params{{QStringLiteral("mode"), modeName}};
+    if (modeInt != 0) {
+        if (m_upscaler.value(QStringLiteral("supportsStrength")).toBool())
+            params[QStringLiteral("strength")] = m_upscaler.value(QStringLiteral("strength")).toInt();
+        if (m_upscaler.value(QStringLiteral("supportsDeblur")).toBool())
+            params[QStringLiteral("deblur")] = m_upscaler.value(QStringLiteral("deblur")).toInt();
+        if (m_upscaler.value(QStringLiteral("supportsEdgeThreshold")).toBool())
+            params[QStringLiteral("edgeThreshold")] = m_upscaler.value(QStringLiteral("edgeThreshold")).toInt();
+        if (m_upscaler.value(QStringLiteral("supportsSoftness")).toBool())
+            params[QStringLiteral("softness")] = m_upscaler.value(QStringLiteral("softness")).toInt();
+        if (m_upscaler.value(QStringLiteral("supportsAntiRing")).toBool())
+            params[QStringLiteral("antiRing")] = m_upscaler.value(QStringLiteral("antiRing")).toBool() ? 1 : 0;
+        params[QStringLiteral("vibrance")] = m_upscaler.value(QStringLiteral("vibrance")).toInt();
+        params[QStringLiteral("gamma")] = m_upscaler.value(QStringLiteral("gamma")).toInt();
+        params[QStringLiteral("minScale")] = m_upscaler.value(QStringLiteral("minScale")).toInt();
+    }
+
+    QPointer<RuntimeSession> self(this);
+    m_client.send(QStringLiteral("setUpscaler"), params, [self](const QJsonObject &o, const QString &err) {
+        if (!self) return;
+        const bool ok = err.isEmpty() && o.value(QStringLiteral("value")).toBool();
+        const QString detail = err.isEmpty() ? QStringLiteral("unsupported") : err;
+        self->say(ok,
+                  ok ? QStringLiteral("画面超分已实时生效") : QStringLiteral("画面超分热切换失败：") + detail,
+                  ok ? QStringLiteral("Image upscaling applied live") : QStringLiteral("Upscaler hot-reload failed: ") + detail,
+                  ok ? QStringLiteral("画面アップスケーリングを即時適用しました") : QStringLiteral("アップスケーリングの即時切替に失敗：") + detail);
+    });
+}
+
+void RuntimeSession::setUpscalerMode(const QString &mode)
+{
+    if (m_engine != 2) return;
+    bool okNum = false;
+    const int parsed = mode.trimmed().toInt(&okNum);
+    const int modeInt = okNum ? parsed : Core::upscalerModeFromName(mode);
+    setUpscaler(Core::upscalerDefaults(modeInt));
+}
+
 void RuntimeSession::restartGame()
 {
     QPointer<RuntimeSession> self(this);
@@ -683,11 +823,20 @@ void RuntimeSession::refreshAudioMixer()
 
 void RuntimeSession::setAudioMixer(int master, int bgm, int se, int voice, int muteMask)
 {
-    const int cMaster = std::clamp(master, 0, 150);
-    const int cBgm = std::clamp(bgm, 0, 200);
-    const int cSe = std::clamp(se, 0, 200);
-    const int cVoice = std::clamp(voice, 0, 200);
-    const int cMute = muteMask & 0x0f;
+    const int cMaster = Runtime::clampMixerMaster(master);
+    const int cBgm = Runtime::clampMixerChannel(bgm);
+    const int cSe = Runtime::clampMixerChannel(se);
+    const int cVoice = Runtime::clampMixerChannel(voice);
+    const int cMute = Runtime::clampMixerMuteMask(muteMask);
+    if ((m_engine == 2 || m_engine == 1) && !m_root.isEmpty() && !m_instance.isEmpty()) {
+        Runtime::Prefs p = Runtime::loadPrefs(m_root, m_instance);
+        p.mixerMaster = cMaster;
+        p.mixerBgm = cBgm;
+        p.mixerSe = cSe;
+        p.mixerVoice = cVoice;
+        p.mixerMuteMask = cMute;
+        Runtime::savePrefs(m_root, m_instance, p);
+    }
     QPointer<RuntimeSession> self(this);
     m_client.send("setAudioMixer",
                   {{"master", cMaster}, {"bgm", cBgm}, {"se", cSe}, {"voice", cVoice}, {"muteMask", cMute}},

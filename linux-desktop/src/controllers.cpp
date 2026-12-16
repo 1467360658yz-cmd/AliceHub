@@ -5,6 +5,7 @@
 #include "async.h"
 #include "corebridge.h"
 #include "covers.h"
+#include "enginelauncher.h"
 #include "launchplan.h"
 #include "paths.h"
 #include "runtimecontrol.h"
@@ -91,15 +92,90 @@ static int saveOp(const QString &op)
     return ops.indexOf(op);
 }
 
+static int parseEngineArg(const QString &engine)
+{
+    const QString e = engine.trimmed().toLower();
+    if (e == QLatin1String("0") || e == QLatin1String("system3")) return 0;
+    if (e == QLatin1String("1") || e == QLatin1String("xsystem35") || e == QLatin1String("system35")) return 1;
+    if (e == QLatin1String("2") || e == QLatin1String("xsystem4") || e == QLatin1String("system4")) return 2;
+    return -1;
+}
+
+SaveController::SaveController(AppSettings *settings, EngineLauncher *launcher, QObject *parent)
+    : QObject(parent), m_settings(settings), m_launcher(launcher)
+{
+    if (m_settings) {
+        m_lastOnlineEnabled = m_settings->onlineFeaturesEnabled();
+        Core::setOnlineConsent(m_lastOnlineEnabled);
+        connect(m_settings, &AppSettings::changed, this, [this] {
+            const bool enabled = m_settings->onlineFeaturesEnabled();
+            if (enabled == m_lastOnlineEnabled)
+                return;
+            m_lastOnlineEnabled = enabled;
+            Core::setOnlineConsent(enabled);
+            if (!enabled) {
+                ++m_allCgProbeGen;
+                clearAllCg();
+            } else if (!m_activeEngine.isEmpty() && !m_activeName.isEmpty()) {
+                probeAllCgSaves(m_activeEngine, m_activeName);
+            }
+        });
+    }
+}
+
+bool SaveController::onlineAllowed() const
+{
+    if (m_settings)
+        return m_settings->onlineFeaturesEnabled() && Core::onlineAccessEnabled();
+    return Core::onlineAccessEnabled();
+}
+
+void SaveController::clearAllCg()
+{
+    const bool had = m_allCgAvailable || m_allCgFileCount != 0 || m_allCgSizeBytes != 0 || !m_allCgSource.isEmpty();
+    m_allCgAvailable = false;
+    m_allCgFileCount = 0;
+    m_allCgSizeBytes = 0;
+    m_allCgSource.clear();
+    if (had)
+        emit allCgChanged();
+}
+
+SaveController::~SaveController()
+{
+    releaseGameLock();
+}
+
+void SaveController::releaseGameLock()
+{
+    if (m_launcher && !m_lockedGamePath.isEmpty())
+        m_launcher->releaseMutationLock(m_lockedGamePath);
+    m_lockedGamePath.clear();
+}
+
 bool SaveController::run(int engine, const QString &name, const QString &op)
 {
     const int o = saveOp(op);
-    if (o < 0 || m_busy) return false;
-    m_busy = true; m_status = tr("Working…"); emit changed();
+    if (o < 0 || m_busy || m_allCgBusy) return false;
     const QString root = Paths::dataRoot();
+    const bool mutatesLiveSaves = (o == Core::SaveImport || o == Core::SaveRestore || o == Core::SaveSync);
+    if (mutatesLiveSaves && m_launcher) {
+        const CoreGame g = Core::describe(root, engine, name);
+        if (!g.path.isEmpty()) {
+            if (!m_launcher->acquireMutationLock(g.path)) {
+                m_status = tr("Close the running game first.");
+                emit changed();
+                emit finished(op, false, m_status);
+                return false;
+            }
+            m_lockedGamePath = g.path;
+        }
+    }
+    m_busy = true; m_status = tr("Working…"); emit changed();
     runAsync(this, [root, engine, name, o] {
         return Core::runSave(root, engine, name, Core::SaveOp(o));
     }, [this, op](const Core::SaveResult &r) {
+        releaseGameLock();
         m_busy = false;
         m_status = r.ok ? tr("Done: %1 copied, %2 converted, %3 conflicts").arg(r.copied).arg(r.converted).arg(r.conflicts)
                         : (r.error.isEmpty() ? tr("Failed") : r.error);
@@ -123,6 +199,19 @@ QVariantList SaveController::saveFiles(const QString &saveDir) const
         out << QVariantMap{{"name", QDir(saveDir).relativeFilePath(fi.absoluteFilePath())},
                            {"size", fi.size()}, {"modified", fi.lastModified()}};
     }
+    return out;
+}
+
+QVariantList SaveController::backupDirs(int engine, const QString &name) const
+{
+    QVariantList out;
+    const QString mgr = managerDir(engine, name);
+    if (mgr.isEmpty()) return out;
+    const QDir dir(mgr + QStringLiteral("/Backups"));
+    if (!dir.exists()) return out;
+    const QFileInfoList entries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    for (const QFileInfo &fi : entries)
+        out << QVariantMap{{"name", fi.fileName()}, {"path", fi.absoluteFilePath()}, {"modified", fi.lastModified()}};
     return out;
 }
 
@@ -150,6 +239,85 @@ bool SaveController::importFiles(int engine, const QString &name, const QStringL
         if (!copyTree(p, import + '/' + QFileInfo(p).fileName())) return false;
     }
     return run(engine, name, "import");
+}
+
+void SaveController::probeAllCgSaves(const QString &engine, const QString &name)
+{
+    m_activeEngine = engine;
+    m_activeName = name;
+    const quint64 gen = ++m_allCgProbeGen;
+    clearAllCg();
+    if (engine.isEmpty() || name.isEmpty() || !onlineAllowed())
+        return;
+    const int eng = parseEngineArg(engine);
+    if (eng < 0)
+        return;
+    const QString root = Paths::dataRoot();
+    runAsync(this, [root, eng, name] {
+        return Core::allCgLookup(root, eng, name);
+    }, [this, gen](const Core::AllCgInfo &info) {
+        if (gen != m_allCgProbeGen || !onlineAllowed())
+            return;
+        m_allCgAvailable = info.available;
+        m_allCgFileCount = info.available ? info.fileCount : 0;
+        m_allCgSizeBytes = info.available ? qint64(info.sizeBytes) : 0;
+        m_allCgSource = info.available ? info.source : QString();
+        emit allCgChanged();
+    });
+}
+
+void SaveController::installAllCgSaves(const QString &engine, const QString &name)
+{
+    if (m_busy || m_allCgBusy)
+        return;
+    if (!onlineAllowed()) {
+        m_status = tr("Online features are disabled");
+        emit changed();
+        emit finished(QStringLiteral("allCg"), false, m_status);
+        return;
+    }
+    const int eng = parseEngineArg(engine);
+    if (eng < 0 || name.isEmpty()) {
+        m_status = tr("Invalid game");
+        emit changed();
+        emit finished(QStringLiteral("allCg"), false, m_status);
+        return;
+    }
+    const QString root = Paths::dataRoot();
+    const CoreGame g = Core::describe(root, eng, name);
+    if (g.path.isEmpty()) {
+        m_status = tr("Invalid game");
+        emit changed();
+        emit finished(QStringLiteral("allCg"), false, m_status);
+        return;
+    }
+    if (m_launcher) {
+        if (!m_launcher->acquireMutationLock(g.path)) {
+            m_status = tr("Close the running game first.");
+            emit changed();
+            emit finished(QStringLiteral("allCg"), false, m_status);
+            return;
+        }
+        m_lockedGamePath = g.path;
+    }
+    m_busy = true;
+    m_allCgBusy = true;
+    m_status = tr("Downloading All-CG saves…");
+    emit changed();
+    emit allCgChanged();
+    runAsync(this, [root, eng, name] {
+        return Core::allCgInstall(root, eng, name);
+    }, [this](const Core::AllCgInstallResult &r) {
+        releaseGameLock();
+        m_busy = false;
+        m_allCgBusy = false;
+        m_status = r.ok
+            ? tr("Installed %1 All-CG save files (existing saves backed up)").arg(r.fileCount)
+            : (r.message.isEmpty() ? tr("Failed to install All-CG saves") : r.message);
+        emit changed();
+        emit allCgChanged();
+        emit finished(QStringLiteral("allCg"), r.ok, m_status);
+    });
 }
 
 // ================================================================ GameTools

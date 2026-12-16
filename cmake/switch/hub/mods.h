@@ -37,6 +37,7 @@ const ModsGame *mods_game(const char *directory, HubEngine engine);
 const ModsGame *mods_game_virtual(const char *directory, HubEngine engine,
                                   const ModsTopLevelOverride *overrides, size_t count);
 bool mods_game_has_uncensored(const ModsGame *game);
+bool mods_game_has_catalog(const ModsGame *game, ModsKind kind);
 const char *mods_catalog_path(ModsKind kind);
 bool mods_catalog_parse(ModsCatalog *, const ModsGame *, const char *json);
 bool mods_archive_name(const char *);

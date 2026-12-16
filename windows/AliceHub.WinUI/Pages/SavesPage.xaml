@@ -28,6 +28,7 @@
                 <hub:WrapPanel HorizontalSpacing="10" VerticalSpacing="10">
                     <Button x:Name="UnlinkedButton" Style="{StaticResource HubSecondaryButton}" Click="Unlinked_Click" />
                     <Button x:Name="EditSaveButton" Loaded="EditSaveButton_Loaded" Unloaded="EditSaveButton_Unloaded" Style="{StaticResource HubSecondaryButton}" Click="EditSaveButton_Click" />
+                    <Button x:Name="AllCgSaveButton" Style="{StaticResource HubSecondaryButton}" Visibility="Collapsed" Click="AllCgSave_Click" />
                     <Button x:Name="SyncButton" Style="{StaticResource HubSecondaryButton}" Click="SyncButton_Click" />
                     <CheckBox x:Name="AutoSyncCheckBox" VerticalAlignment="Center" Click="AutoSync_Click" />
                     <Button x:Name="BatchSyncButton" Style="{StaticResource HubSecondaryButton}" Click="BatchSync_Click" />

@@ -17,5 +17,7 @@ typedef struct {
 
 bool hub_save_run(const char *root, const HubGame *game, HubSaveOp op,
                   const atomic_bool *cancelled, HubSaveResult *result);
+bool hub_save_import_from_dir(const char *root, const HubGame *game, const char *source_dir,
+                              const atomic_bool *cancelled, HubSaveResult *result);
 
 #endif

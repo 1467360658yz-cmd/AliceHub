@@ -673,5 +673,79 @@ struct OnlineGameChecks {
         precondition(LibraryEntry.filter(filterSamples, by: .system35, favoriteRawIDs: favOnlyRaw).map(\.id) == ["catalog:kichikuou"])
         precondition(LibraryEntry.filter(filterSamples, by: .system13, favoriteRawIDs: favOnlyRaw).map(\.id) == ["catalog:rance41"])
         print("PASS: OnlineGame engine mapping and LibraryHomeFilter filtering")
+
+        // Verify ModGameDescriptor.resolve(for:) across online, built-in System 4/3.5/1-3, spin-offs, and custom games
+        let rance10Dir = root.appendingPathComponent("Rance10")
+        try files.createDirectory(at: rance10Dir, withIntermediateDirectories: true)
+        try Data("ain".utf8).write(to: rance10Dir.appendingPathComponent("Rance10.ain"))
+        let rance10Resolved = ModGameDescriptor.resolve(for: Game(url: rance10Dir))
+        precondition(rance10Resolved.id == "rance10" && rance10Resolved.supportsOnlineMod && !rance10Resolved.isCnPatch)
+
+        let evenicleDir = root.appendingPathComponent("Evenicle")
+        try files.createDirectory(at: evenicleDir, withIntermediateDirectories: true)
+        try Data("ain".utf8).write(to: evenicleDir.appendingPathComponent("Evenicle.ain"))
+        let evenicleResolved = ModGameDescriptor.resolve(for: Game(url: evenicleDir))
+        precondition(evenicleResolved.id == "evenicle" && evenicleResolved.supportsOnlineMod && evenicleResolved.isCnPatch)
+
+        let evenicle2Dir = root.appendingPathComponent("Evenicle2")
+        try files.createDirectory(at: evenicle2Dir, withIntermediateDirectories: true)
+        try Data("ain".utf8).write(to: evenicle2Dir.appendingPathComponent("Evenicle2.ain"))
+        let evenicle2Resolved = ModGameDescriptor.resolve(for: Game(url: evenicle2Dir))
+        precondition(evenicle2Resolved.id == "evenicle2" && evenicle2Resolved.supportsOnlineMod && evenicle2Resolved.isCnPatch)
+
+        let sengokuDir = root.appendingPathComponent("SengokuRance")
+        try files.createDirectory(at: sengokuDir, withIntermediateDirectories: true)
+        try Data("ain".utf8).write(to: sengokuDir.appendingPathComponent("AliceCN.ain"))
+        try Data("ga".utf8).write(to: sengokuDir.appendingPathComponent("愴崙儔儞僗GA.ald"))
+        let sengokuResolved = ModGameDescriptor.resolve(for: Game(url: sengokuDir))
+        precondition(sengokuResolved.id == "sengokurance" && sengokuResolved.supportsOnlineMod && !sengokuResolved.isCnPatch)
+
+        // Built-in System 4 game across two folders shares the same local descriptor
+        let dohnaDirA = root.appendingPathComponent("dohnadohna")
+        let dohnaDirB = root.appendingPathComponent("dohnadohna-mod")
+        for dir in [dohnaDirA, dohnaDirB] {
+            try files.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("ain".utf8).write(to: dir.appendingPathComponent("dohnadohna.ain"))
+        }
+        let dohnaA = ModGameDescriptor.resolve(for: Game(url: dohnaDirA))
+        let dohnaB = ModGameDescriptor.resolve(for: Game(url: dohnaDirB))
+        precondition(dohnaA.id == "local:dohnadohna" && !dohnaA.supportsOnlineMod && !dohnaA.isCnPatch && dohnaA == dohnaB)
+
+        // Built-in System 3.5 game across two folders shares the same local descriptor
+        let kichikuDirA = root.appendingPathComponent("KichikuRance")
+        let kichikuDirB = root.appendingPathComponent("KichikuRance-CN")
+        for dir in [kichikuDirA, kichikuDirB] {
+            try files.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("sa".utf8).write(to: dir.appendingPathComponent("KichikuSA.ald"))
+        }
+        let kichikuA = ModGameDescriptor.resolve(for: Game(url: kichikuDirA))
+        let kichikuB = ModGameDescriptor.resolve(for: Game(url: kichikuDirB))
+        precondition(kichikuA.id == "local:kichikuou" && !kichikuA.supportsOnlineMod && !kichikuA.isCnPatch && kichikuA == kichikuB)
+
+        // Built-in System 1-3 game across two folders shares the same local descriptor
+        let r41EngResolved = ModGameDescriptor.resolve(for: engRance41)
+        let r41CnResolved = ModGameDescriptor.resolve(for: cnRance41)
+        precondition(r41EngResolved.id == "local:rance41" && !r41EngResolved.supportsOnlineMod && !r41EngResolved.isCnPatch && r41EngResolved == r41CnResolved)
+
+        // Spin-off (Evenicle2Rance) must resolve as local-only, never online evenicle2 (with or without .ain)
+        let e2RanceDir = root.appendingPathComponent("Evenicle2Rance")
+        try files.createDirectory(at: e2RanceDir, withIntermediateDirectories: true)
+        try Data("ain".utf8).write(to: e2RanceDir.appendingPathComponent("Evenicle2Rance.ain"))
+        let e2RanceResolved = ModGameDescriptor.resolve(for: Game(url: e2RanceDir))
+        precondition(e2RanceResolved.id == "local:evenicle2rance" && !e2RanceResolved.supportsOnlineMod && !e2RanceResolved.isCnPatch)
+
+        let e2RanceNoAinDir = root.appendingPathComponent("Evenicle2Rance-NoAin")
+        try files.createDirectory(at: e2RanceNoAinDir, withIntermediateDirectories: true)
+        try Data("GameName = \"夏娃年代记2 兰斯版\"\n".utf8).write(to: e2RanceNoAinDir.appendingPathComponent("AliceStart.ini"))
+        let e2RanceNoAinResolved = ModGameDescriptor.resolve(for: Game(url: e2RanceNoAinDir))
+        precondition(e2RanceNoAinResolved.id == "local:evenicle2rance" && !e2RanceNoAinResolved.supportsOnlineMod && !e2RanceNoAinResolved.isCnPatch)
+
+        // Custom games resolve to distinct per-directory local-only descriptors
+        let rawCustomGame = Game(url: rawCustomDir)
+        let rawCustomResolved = ModGameDescriptor.resolve(for: rawCustomGame)
+        let otherCustomResolved = ModGameDescriptor.resolve(for: customGame)
+        precondition(rawCustomResolved.id == "local-dir:" + rawCustomGame.id && !rawCustomResolved.supportsOnlineMod && !rawCustomResolved.isCnPatch)
+        precondition(otherCustomResolved.id == "local-dir:" + customGame.id && rawCustomResolved != otherCustomResolved)
+        print("PASS: ModGameDescriptor.resolve(for:) across online, built-in System 4/3.5/1-3, spin-offs and custom games")
     }
 }

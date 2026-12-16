@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		03CD128820E6282899CB9147 /* MacGameSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 922BC19932832086EBEE5402 /* MacGameSessions.swift */; };
+		A11C0001F000000100000001 /* AllCgSaveCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0002F000000200000002 /* AllCgSaveCatalog.swift */; };
 		07DB35937A9C88D85D86F3FB /* HubTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20E2A9D7236BAB03FA2C5019 /* HubTheme.swift */; };
 		0B0E95BC5D7E48C49C4CBD1A /* DownloadQueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D7DECA8B7F4A8DD1627643 /* DownloadQueueView.swift */; };
 		152142E823F9EC3E9B250490 /* MacCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4F736CE60134062213E0CAD /* MacCompatibility.swift */; };
@@ -122,6 +123,7 @@
 		967ADD16B0B4C1D42204C029 /* HubToolsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubToolsView.swift; sourceTree = "<group>"; };
 		974A379E03DF70BB479F646F /* ModManagerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModManagerModel.swift; sourceTree = "<group>"; };
 		A0EBF6B752642EF34E2E1330 /* GlobalSaveEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalSaveEditorView.swift; sourceTree = "<group>"; };
+		A11C0002F000000200000002 /* AllCgSaveCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AllCgSaveCatalog.swift; sourceTree = "<group>"; };
 		A58B3F8BEE9D7FA38947B990 /* GamepadEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadEditor.swift; sourceTree = "<group>"; };
 		A6A4D73223E52026D52CA728 /* ModifierGamePanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModifierGamePanels.swift; sourceTree = "<group>"; };
 		A8BA2E9436853513D3A2A508 /* MacPrivacyMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPrivacyMode.swift; sourceTree = "<group>"; };
@@ -221,6 +223,7 @@
 		9387C55FB53E92BA84C6E586 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				A11C0002F000000200000002 /* AllCgSaveCatalog.swift */,
 				E45617EDA869EDF5FFF72C5E /* GameArtwork.swift */,
 				AF8B23196B2C82ECBDA721C5 /* GameDetailView.swift */,
 				7E3BF2F2B6A7659FBCB84882 /* GameDisplayScaleView.swift */,
@@ -333,6 +336,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				9E4A62A50FA8C5AFD25BEE7D /* AliceHubApp.swift in Sources */,
+				A11C0001F000000100000001 /* AllCgSaveCatalog.swift in Sources */,
 				17EDA9B8543B9BD2185938ED /* ArchiveBridge.c in Sources */,
 				1A18DEAF116D93633B00821F /* ArchiveExtract.c in Sources */,
 				E25AA2BDF813BC8C18CFFA8D /* ArchiveExtractor.swift in Sources */,

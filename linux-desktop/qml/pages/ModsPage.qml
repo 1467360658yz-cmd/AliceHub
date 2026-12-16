@@ -18,30 +18,41 @@ Kirigami.ScrollablePage {
     readonly property var tabs: {
         if (!st || !st.supported) return []
         const list = []
-        if (st.hasUncensored && st.kind !== 2) list.push({ k: -2, t: I18n.tr("全部", "All", "すべて") })
+        if (st.hasUncensored) list.push({ k: -2, t: I18n.tr("全部", "All", "すべて") })
         if (st.kind === 1) list.push({ k: 1, t: I18n.tr("汉化补丁", "Translation Patches", "翻訳パッチ") })
-        if (st.kind === 0) list.push({ k: 0, t: I18n.tr("MOD", "MODs", "MOD") })
-        if (st.hasUncensored || st.kind === 2) list.push({ k: 2, t: I18n.tr("无修正补丁", "Uncensored Patches", "無修正パッチ") })
+        else list.push({ k: 0, t: I18n.tr("MOD", "MODs", "MOD") })
+        if (st.hasUncensored) list.push({ k: 2, t: I18n.tr("无修正补丁", "Uncensored Patches", "無修正パッチ") })
         return list
     }
-    property int selectedKind: tabs.length > 1 ? -2 : (st && st.kind !== undefined ? st.kind : 1)
+    property int selectedKind: tabs.length > 1 ? -2 : (st && st.kind !== undefined ? st.kind : 0)
+    function onlineForKind(k) {
+        if (!st || !st.supported) return false
+        if (k === -2) return !!st.hasOnline
+        if (k === 2) return !!st.hasUncensored
+        return !!st.hasOnlineMods
+    }
+    readonly property bool hasOnlineForSelection: onlineForKind(selectedKind)
     function selectKind(k) {
         if (Mods.busy) return
         selectedKind = k
-        if (st.supported && Prefs.onlineFeaturesEnabled) Mods.browse(game.engine, game.name, selectedKind)
+        Mods.clear()
+        if (onlineForKind(k) && Prefs.onlineFeaturesEnabled) Mods.browse(game.engine, game.name, k)
     }
     function refresh() { st = Mods.state(game.engine, game.name) }
     title: I18n.tr("补丁与 MOD", "Patches & mods", "パッチと MOD") + " · " + (game.title || "")
 
     Connections { target: Mods; function onFinished(ok, message) { page.refresh(); msg.ok = ok; msg.text = message } }
-    Component.onCompleted: if (st.supported && Prefs.onlineFeaturesEnabled) Mods.browse(game.engine, game.name, page.selectedKind)
+    Component.onCompleted: {
+        Mods.clear()
+        if (onlineForKind(selectedKind) && Prefs.onlineFeaturesEnabled) Mods.browse(game.engine, game.name, selectedKind)
+    }
 
     actions: [
         Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
-        Kirigami.Action { text: I18n.tr("刷新列表", "Reload list", "一覧を更新"); icon.name: "view-refresh"; enabled: !!page.st.supported && !Mods.busy && Prefs.onlineFeaturesEnabled
+        Kirigami.Action { text: I18n.tr("刷新列表", "Reload list", "一覧を更新"); icon.name: "view-refresh"; enabled: page.hasOnlineForSelection && !Mods.busy && Prefs.onlineFeaturesEnabled
             onTriggered: Mods.browse(page.game.engine, page.game.name, page.selectedKind) },
         Kirigami.Action { text: I18n.tr("安装本地压缩包…", "Install local archive…", "ローカルから導入…"); icon.name: "document-open"
-            enabled: !!page.st.supported && !Mods.busy && page.st.kind !== 2 && page.selectedKind !== 2; onTriggered: picker.open() },
+            enabled: !!page.st.supported && !Mods.busy && page.selectedKind !== 2; onTriggered: picker.open() },
         Kirigami.Action { text: I18n.tr("取消", "Cancel", "キャンセル"); icon.name: "dialog-cancel"; visible: Mods.busy; onTriggered: Mods.cancel() }
     ]
 
@@ -71,23 +82,39 @@ Kirigami.ScrollablePage {
         Kirigami.InlineMessage { id: msg; property bool ok: true; Layout.fillWidth: true; visible: text.length > 0
             type: ok ? Kirigami.MessageType.Positive : Kirigami.MessageType.Error; showCloseButton: true }
         Kirigami.InlineMessage { Layout.fillWidth: true; visible: !page.st.supported; type: Kirigami.MessageType.Information
-            text: I18n.tr("此游戏没有可用的补丁。", "No patches are available for this game.", "このゲームに対応するパッチはありません。") }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: !!page.st.supported && !Prefs.onlineFeaturesEnabled; type: Kirigami.MessageType.Information
+            text: I18n.tr("找不到此游戏的安装目录。", "Game folder not found.", "ゲームのインストール先が見つかりません。") }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: !!page.st.supported && !page.hasOnlineForSelection; type: Kirigami.MessageType.Information
+            text: !page.st.hasOnline
+                ? I18n.tr("此游戏暂无在线补丁目录；支持安装本地 MOD 压缩包，并可无损卸载还原原版文件。",
+                          "This game has no online patch catalog; you can install local MOD archives and restore the original files losslessly.",
+                          "このゲームにはオンラインパッチ一覧がありません。ローカルの MOD アーカイブ導入と無損失アンインストールに対応しています。")
+                : I18n.tr("此分类暂无在线目录；支持安装本地 MOD 压缩包并无损还原。切换至「无修正补丁」可查看在线补丁。",
+                          "No online catalog in this tab; local MOD archive install and lossless restore are supported. Switch to Uncensored Patches for online patches.",
+                          "このタブにはオンライン一覧がありません。ローカル MOD 導入と無損失復元に対応しています。オンライン版は無修正パッチタブから確認できます。") }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: !!page.st.supported && !!page.st.hasOnline && !Prefs.onlineFeaturesEnabled; type: Kirigami.MessageType.Information
             text: I18n.tr("在线功能已关闭；仍可安装本地压缩包。", "Online features are off; you can still install a local archive.", "オンライン機能はオフです。ローカルのアーカイブは導入できます。") }
 
         Kirigami.FormLayout {
             Layout.fillWidth: true
             visible: !!page.st.supported
             QQC2.Label { Kirigami.FormData.label: I18n.tr("补丁类型", "Patch type", "パッチ種別")
-                text: page.st.hasUncensored && page.st.kind !== 2 ? page.kindNames[page.st.kind] + " · " + page.kindNames[2] : (page.kindNames[page.st.kind] || "—") }
+                text: page.st.hasUncensored ? page.kindNames[page.st.kind] + " · " + page.kindNames[2] : (page.kindNames[page.st.kind] || "—") }
             Repeater {
                 model: 3
                 RowLayout {
                     required property int index
                     Kirigami.FormData.label: page.kindNames[index]
-                    visible: page.st[page.kindKeys[index]] || index === page.st.kind || (index === 2 && !!page.st.hasUncensored)
-                    QQC2.Label { text: page.st[page.kindKeys[index]] ? I18n.tr("已安装", "Installed", "導入済み") + " " + (page.st[page.kindKeys[index] + "Version"] || "") : I18n.tr("未安装", "Not installed", "未導入")
-                        color: page.st[page.kindKeys[index]] ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor }
+                    visible: index === page.st.kind || (index === 2 && !!page.st.hasUncensored)
+                    QQC2.Label {
+                        text: index === page.st.kind && page.st.stateOk === false
+                            ? I18n.tr("无法读取还原记录", "Restore record unreadable", "復元記録を読み込めません")
+                            : (page.st[page.kindKeys[index]]
+                                ? I18n.tr("已安装", "Installed", "導入済み") + (page.st[page.kindKeys[index] + "Version"] ? " " + page.st[page.kindKeys[index] + "Version"] : "")
+                                : I18n.tr("未安装", "Not installed", "未導入"))
+                        color: index === page.st.kind && page.st.stateOk === false
+                            ? Kirigami.Theme.negativeTextColor
+                            : (page.st[page.kindKeys[index]] ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor)
+                    }
                     QQC2.Button { text: I18n.tr("卸载", "Uninstall", "アンインストール"); icon.name: "edit-delete"; visible: !!page.st[page.kindKeys[parent.index]]; enabled: !Mods.busy
                         onClicked: Mods.uninstall(page.game.engine, page.game.name, parent.index) }
                 }
@@ -127,7 +154,7 @@ Kirigami.ScrollablePage {
 
     FileDialog {
         id: picker
-        nameFilters: [I18n.tr("压缩包", "Archives", "アーカイブ") + " (*.zip *.7z *.rar *.tar *.tar.gz *.tar.xz)"]
+        nameFilters: [I18n.tr("压缩包", "Archives", "アーカイブ") + " (*.zip *.7z *.rar *.tar *.tar.gz *.tar.xz *.tgz *.txz)"]
         onAccepted: {
             const p = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
             Mods.installLocal(page.game.engine, page.game.name, page.st.kind, p)

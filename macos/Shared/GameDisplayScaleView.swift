@@ -174,13 +174,36 @@ struct GameUpscalingSettingsView: View {
     @ObservedObject var library: GameLibrary
     @Environment(\.dismiss) private var dismiss
     @HubLocalizedText private var localized
+    @State private var defaultsRevision = 0
 
     private var config: GameLibrary.GameUpscalingConfig {
-        library.upscalingConfig(for: game)
+        _ = defaultsRevision
+        return library.upscalingConfig(for: game)
     }
 
     private func update(_ next: GameLibrary.GameUpscalingConfig) {
-        library.setUpscalingConfig(next.normalized(), for: game)
+        let normalized = next.normalized()
+        library.setUpscalingConfig(normalized, for: game)
+        if game.engine == .system4 {
+#if os(macOS)
+            ModifierBridge.reloadUpscaler(for: game.id, engine: .system4)
+#else
+            if ModifierBridge.activeEngine == .system4 && ModifierBridge.activeGameID == game.id {
+                ModifierBridge.reloadUpscaler(for: game.id, engine: .system4)
+            }
+#endif
+        } else if game.engine == .system3 {
+            if ModifierBridge.activeEngine == .system35 && ModifierBridge.activeGameID == game.id {
+                ModifierBridge.reloadUpscaler(for: game.id, engine: .system35)
+            }
+        }
+    }
+
+    private var applyNoticeKey: String {
+        switch game.engine {
+        case .system4: return "System 4 游戏运行中修改超分配置将实时生效，无需重启。"
+        case .system3, .legacySystem3: return "修改后的超分配置将在下次启动游戏时生效。"
+        }
     }
 
     private var engineSummaryKey: String {
@@ -217,7 +240,7 @@ struct GameUpscalingSettingsView: View {
                                 .background(cfg.mode == .standard ? HubTheme.variant : HubTheme.primaryChipBackground)
                                 .clipShape(Capsule())
                         }
-                        Text("修改后的超分配置将在下次启动游戏时生效。")
+                        Text(LocalizedStringKey(applyNoticeKey))
                             .font(.caption)
                             .foregroundColor(HubTheme.secondary)
                     }
@@ -575,6 +598,9 @@ struct GameUpscalingSettingsView: View {
             }
         }
 
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            defaultsRevision &+= 1
+        }
 #if os(macOS)
         .frame(minWidth: 540, minHeight: 580)
 #endif

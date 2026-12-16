@@ -29,22 +29,30 @@ Kirigami.ScrollablePage {
     }
     function syncUpscalerControls() {
         upModeBox.currentIndex = upCfg.mode !== undefined ? upCfg.mode : 0
-        upStrength.value = upCfg.strength !== undefined ? upCfg.strength : 0
-        upDeblur.value = upCfg.deblur !== undefined ? upCfg.deblur : 0
-        upEdge.value = upCfg.edgeThreshold !== undefined ? upCfg.edgeThreshold : 0
-        upSoftness.value = upCfg.softness !== undefined ? upCfg.softness : 0
+        if (!upStrength.pressed) upStrength.value = upCfg.strength !== undefined ? upCfg.strength : 0
+        if (!upDeblur.pressed) upDeblur.value = upCfg.deblur !== undefined ? upCfg.deblur : 0
+        if (!upEdge.pressed) upEdge.value = upCfg.edgeThreshold !== undefined ? upCfg.edgeThreshold : 0
+        if (!upSoftness.pressed) upSoftness.value = upCfg.softness !== undefined ? upCfg.softness : 0
         upAntiRingBox.checked = !!upCfg.antiRing
-        upVibrance.value = upCfg.vibrance !== undefined ? upCfg.vibrance : 0
-        upGamma.value = upCfg.gamma !== undefined ? upCfg.gamma : 100
-        upMinScale.value = upCfg.minScale !== undefined ? upCfg.minScale : 100
+        if (!upVibrance.pressed) upVibrance.value = upCfg.vibrance !== undefined ? upCfg.vibrance : 0
+        if (!upGamma.pressed) upGamma.value = upCfg.gamma !== undefined ? upCfg.gamma : 100
+        if (!upMinScale.pressed) upMinScale.value = upCfg.minScale !== undefined ? upCfg.minScale : 100
     }
-    function saveUpscaler(patch) {
+    function saveUpscaler(patch, immediate) {
         if (!game.path) return
         const next = Object.assign({}, upCfg, patch)
         Tools.setUpscalerConfig(game.path, next)
         upCfg = Tools.upscalerConfig(game.path)
         syncUpscalerControls()
         plan = Launcher.preview(game.engine, game.name)
+        if (game.engine === 2 && page.session) {
+            if (immediate) {
+                upLiveTimer.stop()
+                page.session.setUpscaler(upCfg)
+            } else {
+                upLiveTimer.restart()
+            }
+        }
     }
     function setUpscalerMode(modeIdx) {
         if (!game.path) return
@@ -54,6 +62,10 @@ Kirigami.ScrollablePage {
         upExpanded = modeIdx !== 0
         syncUpscalerControls()
         plan = Launcher.preview(game.engine, game.name)
+        if (game.engine === 2 && page.session) {
+            upLiveTimer.stop()
+            page.session.setUpscaler(upCfg)
+        }
     }
     function saveUiScale(fontPct, sbPct) {
         if (!game.instanceId) return
@@ -150,10 +162,16 @@ Kirigami.ScrollablePage {
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "MOD" }
             QQC2.Label {
                 Kirigami.FormData.label: I18n.tr("状态", "Status", "状態")
-                text: !page.mods.supported ? I18n.tr("此游戏没有可用的汉化/MOD", "No translation or MOD for this game", "このゲーム用の翻訳／MODはありません")
-                    : [I18n.tr("汉化", "Translation", "翻訳") + ": " + (page.mods.translation ? (page.mods.translationVersion || "✓") : "—"),
-                       page.mods.hasUncensored ? I18n.tr("无修正", "Uncensored", "無修正") + ": " + (page.mods.uncensored ? "✓" : "—") : "",
-                       I18n.tr("资源包", "Archive", "アーカイブ") + ": " + (page.mods.archive ? "✓" : "—")].filter(s => s).join("   ")
+                text: !page.mods.supported ? "—"
+                    : [(page.mods.kind === 1 ? I18n.tr("汉化", "Translation", "翻訳") : "MOD") + ": "
+                           + (page.mods.stateOk === false
+                               ? I18n.tr("还原记录异常", "Restore record unreadable", "復元記録エラー")
+                               : (page.mods.kind === 1
+                                   ? (page.mods.translation ? (page.mods.translationVersion || "✓") : "—")
+                                   : (page.mods.archive ? (page.mods.archiveVersion || "✓") : "—"))),
+                       page.mods.hasUncensored
+                           ? I18n.tr("无修正", "Uncensored", "無修正") + ": " + (page.mods.uncensored ? "✓" : "—")
+                           : ""].filter(s => s).join("   ")
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("多实例", "Instances", "インスタンス") }
@@ -251,6 +269,22 @@ Kirigami.ScrollablePage {
                     onClicked: page.setUpscalerMode(page.upCfg.mode)
                 }
             }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.7
+                text: page.game.engine === 2
+                    ? (page.session
+                        ? I18n.tr("System 4 正在运行：修改超分模式与参数将实时热生效，无需重启游戏。",
+                                  "System 4 is running: upscaling changes apply live immediately without restarting.",
+                                  "System 4 実行中：アップスケーリングの変更は再起動なしで即時反映されます。")
+                        : I18n.tr("System 4 支持运行中实时热切换画面超分（无需重启）。",
+                                  "System 4 supports live upscaling hot-reload while running (no restart needed).",
+                                  "System 4 はゲーム実行中でも再起動なしで画面アップスケーリングを切り替えられます。"))
+                    : I18n.tr("更改将在下次启动游戏时生效。",
+                              "Changes take effect on next game launch.",
+                              "変更は次回起動時に適用されます。")
+            }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("锐化强度", "Strength", "強度")
                 visible: page.upCfg.mode !== 0 && page.upExpanded && !!page.upCfg.supportsStrength
@@ -285,7 +319,7 @@ Kirigami.ScrollablePage {
                 visible: page.upCfg.mode !== 0 && page.upExpanded && !!page.upCfg.supportsAntiRing
                 text: I18n.tr("减少高反差边缘过冲", "Reduce halo artifacts on sharp edges", "高コントラスト境界のリンギングを抑える")
                 checked: !!page.upCfg.antiRing
-                onToggled: page.saveUpscaler({ antiRing: checked })
+                onToggled: page.saveUpscaler({ antiRing: checked }, true)
             }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("鲜艳度", "Vibrance", "彩度補正")
@@ -358,10 +392,36 @@ Kirigami.ScrollablePage {
         }
     }
 
+    Timer {
+        id: upLiveTimer
+        interval: 120
+        onTriggered: {
+            if (page.game.engine === 2 && page.session)
+                page.session.setUpscaler(page.upCfg)
+        }
+    }
+
+    Connections {
+        target: page.session
+        function onUpscalerChanged() {
+            if (!page.game.path) return
+            page.upCfg = Tools.upscalerConfig(page.game.path)
+            page.syncUpscalerControls()
+            page.plan = Launcher.preview(page.game.engine, page.game.name)
+        }
+    }
+
     Connections {
         target: Tools
         function onInstanceCopied(engine, name, ok, message) {
             applicationWindow().showMessage(ok ? I18n.tr("已创建实例：", "Instance created: ", "インスタンスを作成：") + name : message)
+        }
+    }
+
+    Connections {
+        target: Mods
+        function onFinished(ok) {
+            if (ok) page.refresh()
         }
     }
 

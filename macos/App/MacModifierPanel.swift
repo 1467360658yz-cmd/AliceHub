@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// App-level host for the in-game modifier so both game title-bar/hotkey requests
 /// and launcher buttons work even when all library windows are closed or multiple exist.
@@ -8,17 +9,35 @@ import AppKit
     private var window: NSWindow?
     private var activeEntryID: String?
     private var pollTimer: Timer?
+    private var sessionsSubscription: AnyCancellable?
     private weak var model: MacLibrary?
     private var connecting = false
+    private var upscalerReloadTasks: [String: Task<Void, Never>] = [:]
 
     func attach(model: MacLibrary) {
+        let modelChanged = self.model !== model
         self.model = model
         MacModifierClient.reloadGamepadHandler = { [weak self] editedGameID in
             Task { @MainActor in self?.reloadRunningGamepads(editedGameID: editedGameID) }
         }
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.poll() }
+        MacModifierClient.reloadUpscalerHandler = { [weak self] editedGameID, config in
+            Task { @MainActor in self?.reloadRunningUpscaler(gameID: editedGameID, config: config) }
+        }
+        guard modelChanged || sessionsSubscription == nil else { return }
+        sessionsSubscription = model.sessions.$entries.sink { [weak self] entries in
+            self?.syncPolling(entries: entries)
+        }
+    }
+
+    private func syncPolling(entries: [MacGameSessions.Entry]) {
+        poll(entries: entries)
+        if entries.isEmpty {
+            pollTimer?.invalidate()
+            pollTimer = nil
+        } else if pollTimer == nil {
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.poll() }
+            }
         }
     }
 
@@ -53,12 +72,57 @@ import AppKit
         }
     }
 
-    private func poll() {
+    private func reloadRunningUpscaler(gameID: String, config: [String: Any]) {
         guard let model else { return }
-        if let activeID = activeEntryID, !model.sessions.entries.contains(where: { $0.id == activeID }) {
-            close()
+        var reloadedDirectories: Set<String> = []
+        if let client = MacModifierClient.current,
+           client.engine == "system4" || client.engine == "system35" {
+            let entryGameID = model.sessions.entries
+                .first { $0.visibilityDirectory?.standardizedFileURL == client.directory.standardizedFileURL }
+                .flatMap { entry in model.games.first { $0.id == entry.id }?.game.id ?? entry.id }
+            let targetGameID = entryGameID ?? client.gameID
+            if targetGameID == gameID {
+                MacModifierClient.setUpscaler(config)
+                reloadedDirectories.insert(client.directory.standardizedFileURL.path)
+            }
         }
         for entry in model.sessions.entries {
+            guard let dir = entry.visibilityDirectory,
+                  !reloadedDirectories.contains(dir.standardizedFileURL.path),
+                  let game = model.games.first(where: { $0.id == entry.id })?.game,
+                  game.id == gameID,
+                  game.engine == .system4 || game.engine == .system3 else { continue }
+            let entryKey = entry.id
+            upscalerReloadTasks[entryKey]?.cancel()
+            upscalerReloadTasks[entryKey] = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                guard !Task.isCancelled else { return }
+                self?.upscalerReloadTasks.removeValue(forKey: entryKey)
+                MacModifierClient.ioQueue.async {
+                    if let sessionClient = try? MacModifierClient.connect(directory: dir),
+                       sessionClient.engine == "system4" || sessionClient.engine == "system35" {
+                        _ = try? sessionClient.request("setUpscaler", ["config": config])
+                    }
+                }
+            }
+        }
+    }
+
+    private func poll() {
+        guard let model else {
+            pollTimer?.invalidate()
+            pollTimer = nil
+            return
+        }
+        poll(entries: model.sessions.entries)
+    }
+
+    private func poll(entries: [MacGameSessions.Entry]) {
+        guard let model else { return }
+        if let activeID = activeEntryID, !entries.contains(where: { $0.id == activeID }) {
+            close()
+        }
+        for entry in entries {
             guard let file = entry.visibilityDirectory?.appendingPathComponent("modifier-open"),
                   FileManager.default.fileExists(atPath: file.path) else { continue }
             try? FileManager.default.removeItem(at: file)

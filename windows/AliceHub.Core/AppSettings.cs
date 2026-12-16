@@ -89,6 +89,7 @@ public sealed class AppSettings
     private Dictionary<string, string> _perGameUpscalers = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int> _perGameFontScales = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int> _perGameScrollbarScales = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, AudioMixerConfig> _perGameAudioMixers = new(StringComparer.OrdinalIgnoreCase);
 
     public Dictionary<string, string> PerGameFonts
     {
@@ -120,6 +121,12 @@ public sealed class AppSettings
         set => _perGameScrollbarScales = WithInstanceComparer(value);
     }
 
+    public Dictionary<string, AudioMixerConfig> PerGameAudioMixers
+    {
+        get => _perGameAudioMixers;
+        set => _perGameAudioMixers = WithInstanceComparer(value);
+    }
+
     private static Dictionary<string, T> WithInstanceComparer<T>(Dictionary<string, T>? values)
     {
         var result = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
@@ -149,6 +156,30 @@ public sealed class AppSettings
         _perGameEncodings = MigrateLegacyInstanceMap(_perGameEncodings);
         _perGameFontScales = MigrateLegacyInstanceMap(_perGameFontScales);
         _perGameScrollbarScales = MigrateLegacyInstanceMap(_perGameScrollbarScales);
+
+        if (_perGameAudioMixers is not null && _perGameAudioMixers.Count > 0)
+        {
+            var cleanedMixers = new Dictionary<string, AudioMixerConfig>(StringComparer.OrdinalIgnoreCase);
+            foreach ((string key, AudioMixerConfig? value) in _perGameAudioMixers)
+            {
+                if (string.IsNullOrWhiteSpace(key) || value is null)
+                    continue;
+                AudioMixerConfig normalized = value.NormalizedCopy();
+                if (normalized.IsDefault)
+                    continue;
+                string migratedKey = GameInstanceIdentity.NormalizeLegacyInstanceId(key);
+                if (string.Equals(key.Trim(), migratedKey, StringComparison.OrdinalIgnoreCase) ||
+                    !cleanedMixers.ContainsKey(migratedKey))
+                {
+                    cleanedMixers[migratedKey] = normalized;
+                }
+            }
+            _perGameAudioMixers = cleanedMixers;
+        }
+        else
+        {
+            _perGameAudioMixers = new Dictionary<string, AudioMixerConfig>(StringComparer.OrdinalIgnoreCase);
+        }
 
         if (FavoriteTitleKeys is not null && FavoriteTitleKeys.Count > 0)
         {

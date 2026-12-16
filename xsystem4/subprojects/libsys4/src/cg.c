@@ -78,7 +78,8 @@ const char *cg_file_extensions[_ALCG_NR_FORMATS] = {
 	[ALCG_JPEG]    = "jpg",
 	[ALCG_PCF]     = "pcf",
 	[ALCG_ROU]     = "rou",
-	[ALCG_TGA]     = "tga",
+	[ALCG_TGA]      = "tga",
+	[ALCG_PNG_FAST] = "png",
 };
 
 /*
@@ -315,6 +316,8 @@ int cg_write(struct cg *cg, enum cg_type type, FILE *f)
 		return qnt_write_file(cg, f);
 	case ALCG_PNG:
 		return png_cg_write(cg, f);
+	case ALCG_PNG_FAST:
+		return png_cg_write_fast(cg, f);
 	case ALCG_WEBP:
 		return webp_write(cg, f);
 	default:

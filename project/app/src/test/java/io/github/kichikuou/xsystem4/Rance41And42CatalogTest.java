@@ -91,7 +91,7 @@ public class Rance41And42CatalogTest {
         assertEquals(OnlineInstaller.RANCE41_CDN_URL, d41.getOnlineBaseCdnUrl());
         assertEquals(AppSettings.DEFAULT_RANCE41_BYTES, AppSettings.defaultBaseGameSizeForUrl(OnlineInstaller.RANCE41_CDN_URL));
         assertFalse(d41.getSupportsOnlineMod());
-        assertFalse(d41.getSupportsLocalMod());
+        assertTrue(d41.getSupportsLocalMod());
 
         GameDescriptor d42 = GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_RANCE42, null, id -> "title");
         assertEquals("rance42", d42.getId());
@@ -101,7 +101,7 @@ public class Rance41And42CatalogTest {
         assertEquals(OnlineInstaller.RANCE42_CDN_URL, d42.getOnlineBaseCdnUrl());
         assertEquals(AppSettings.DEFAULT_RANCE42_BYTES, AppSettings.defaultBaseGameSizeForUrl(OnlineInstaller.RANCE42_CDN_URL));
         assertFalse(d42.getSupportsOnlineMod());
-        assertFalse(d42.getSupportsLocalMod());
+        assertTrue(d42.getSupportsLocalMod());
 
         List<String> order = GameCatalog.builtInSelectOrder();
         assertEquals(173, order.size());

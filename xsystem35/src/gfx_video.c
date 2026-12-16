@@ -28,6 +28,7 @@
 #include <string.h>
 #include "sdl_compat.h"
 #include "../../cmake/android/frame_pacer.h"
+#include "../../cmake/sdl_png_save.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
@@ -887,7 +888,9 @@ bool EMSCRIPTEN_KEEPALIVE save_screenshot(const char* path) {
 	SDL_Surface *view = gfx_createSurfaceView(main_surface, r->x, r->y, r->w, r->h);
 	if (!view)
 		return false;
-	bool ok = sdl_SaveBMP(view, path);
+	bool ok = alicehub_path_has_bmp_suffix(path)
+		? sdl_SaveBMP(view, path)
+		: alicehub_save_sdl_surface_png(view, path);
 	SDL_DestroySurface(view);
 	return ok;
 }

@@ -27,6 +27,7 @@
 #include "system4.h"
 #include "system4/cg.h"
 #include "system4/file.h"
+#include "vm.h"
 #include "xsystem4.h"
 
 #ifndef PATH_MAX
@@ -303,11 +304,14 @@ void screenshot_service_pending(void)
 		return;
 	if (!sc_mutex || !sc_cond) {
 		atomic_store_explicit(&sc_pending, false, memory_order_release);
+		vm_irq_clear(VM_IRQ_SCREENSHOT);
 		return;
 	}
 	char path[PATH_MAX];
 	SDL_LockMutex(sc_mutex);
-	if (!atomic_exchange_explicit(&sc_pending, false, memory_order_acq_rel)) {
+	bool had = atomic_exchange_explicit(&sc_pending, false, memory_order_acq_rel);
+	vm_irq_clear(VM_IRQ_SCREENSHOT);
+	if (!had) {
 		SDL_UnlockMutex(sc_mutex);
 		return;
 	}
@@ -329,10 +333,12 @@ void screenshot_cancel_pending(void)
 {
 	if (!sc_mutex || !sc_cond) {
 		atomic_store_explicit(&sc_pending, false, memory_order_release);
+		vm_irq_clear(VM_IRQ_SCREENSHOT);
 		return;
 	}
 	SDL_LockMutex(sc_mutex);
 	atomic_store_explicit(&sc_pending, false, memory_order_release);
+	vm_irq_clear(VM_IRQ_SCREENSHOT);
 	if (sc_busy && !sc_done) {
 		sc_ok = false;
 		snprintf(sc_req_err, sizeof(sc_req_err), "%s", "vm_stopped");
@@ -368,12 +374,14 @@ char *screenshot_request_clean_json(const char *path)
 	snprintf(sc_req_path, sizeof(sc_req_path), "%s", path);
 	sc_req_err[0] = '\0';
 	atomic_store_explicit(&sc_pending, true, memory_order_release);
+	vm_irq_set(VM_IRQ_SCREENSHOT);
 
 	Uint64 deadline = SDL_GetTicks64() + 5000ULL;
 	while (!sc_done) {
 		Uint64 now = SDL_GetTicks64();
 		if (now >= deadline) {
 			if (atomic_exchange_explicit(&sc_pending, false, memory_order_acq_rel)) {
+				vm_irq_clear(VM_IRQ_SCREENSHOT);
 				sc_busy = false;
 				SDL_UnlockMutex(sc_mutex);
 				return sc_make_result_json(false, NULL, "timeout");

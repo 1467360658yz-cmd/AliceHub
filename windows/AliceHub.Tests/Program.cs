@@ -84,6 +84,7 @@ try
     await OverlayChecks.RunAsync(root, Check);
     await WebDavSyncChecks.RunAsync(root, Check);
     await OfflineSaveEditorCases.RunAsync(root, Check);
+    await AllCgSaveCatalogTests.RunAsync(root, Check);
     await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
 
     // 1. Binary install integrity (no LF->CRLF corruption, optional SHA-256 verification, size enforcement)
@@ -172,6 +173,7 @@ try
     if (portableChecks)
     {
         Console.WriteLine("Portable subset skips NTFS junctions, Windows translation pipes and the packaged app checks.");
+        await TranslationTests.RunPortableAsync(root, Check);
         await OnlineHttpTests.RunAsync(Path.Combine(root, "http-installs"), Check);
         Console.WriteLine($"Portable workflow checks: {checks - failures}/{checks} passed (excludes Windows-only tests).");
         return failures == 0 ? 0 : 1;

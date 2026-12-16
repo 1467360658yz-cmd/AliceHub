@@ -936,7 +936,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             val upscalingLabel = upscalingCfg.shortStatus(activity)
             menuEntries.add(
                 tr("画面超分 · $upscalingLabel…", "アップスケーリング · $upscalingLabel…", "Upscaling · $upscalingLabel…") to {
-                    showUpscalingDialog(gameRootFile, isSys3x, isLegacySystem3, xsAct)
+                    showUpscalingDialog(gameRootFile, isLegacySystem3, xsAct)
                 }
             )
         }
@@ -3796,9 +3796,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
         }
     }
 
-    private fun showUpscalingDialog(
+    @JvmName("showUpscalingDialogForTest")
+    internal fun showUpscalingDialog(
         gameDir: File,
-        isSys3x: Boolean,
         isLegacySystem3: Boolean,
         xsAct: XSystem4Activity?
     ) {
@@ -3806,7 +3806,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val modes = GameUpscaling.values()
         val labels = modes.map { activity.getString(it.labelRes) }.toTypedArray()
         val checkedIndex = modes.indexOf(currentCfg.mode).coerceAtLeast(0)
-        val liveApply = isSys3x && !isLegacySystem3
+        val liveApply = xsAct?.supportsLiveUpscaling() ?: !isLegacySystem3
 
         dialogBuilder()
             .setTitle(tr("画面超分", "アップスケーリング", "Image Upscaling"))
@@ -3815,7 +3815,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 val newCfg = if (mode == currentCfg.mode) currentCfg else GameUpscalingConfig.forMode(mode)
                 GameUpscaling.setConfig(activity, gameDir, newCfg)
                 if (liveApply) {
-                    xsAct?.applyLiveSystem35Upscaling(newCfg)
+                    xsAct?.applyAndReloadUpscaling(newCfg)
                     Toast.makeText(
                         activity,
                         tr("画面超分已实时生效", "超解像設定をリアルタイム適用しました", "Upscaling applied live"),

@@ -9,6 +9,22 @@ public sealed class OverlayManager
 {
     private const string StateFolder = ".alicehub-overlays";
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+    private static readonly HashSet<string> RecognizedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".ain", ".afa", ".ald", ".alk", ".alm", ".ex", ".bgi", ".wai", ".fnl",
+        ".chs", ".tbl", ".kld", ".s3l", ".gr", ".hel", ".inc", ".cg", ".sco",
+    };
+    private static readonly HashSet<string> RecognizedRootFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "alicestart.ini", "alicestart2.ini", "system40.ini", "system39.ini",
+        "system3.ini", "asratest.ini", "uif_config.json", "font.bmp",
+    };
+    private static readonly HashSet<string> KnownGameAssetSubdirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music",
+        "voice", "sound", "script", "font", "fonts", "pic", "graph", "se",
+        "midi", "wav", "ogg", "flat", "resource", "resources", "system",
+    };
     private readonly GameEntry _game;
     private readonly string _gameDir;
     private readonly string _stateDir;
@@ -27,8 +43,7 @@ public sealed class OverlayManager
     public OverlayVersion? InstalledPatch => ReadState(true)?.Version;
 
     public bool HasUnmanagedPatch => ReadState(true) is null && Directory.EnumerateFiles(_gameDir).Any(path =>
-        Paths.Equals(Path.GetFileName(path), "AliceHubUncensoredCG.afa") ||
-        Paths.Equals(Path.GetFileName(path), "AliceHubUncensoredCG.ald"));
+        IsUncensoredOverlayFile(Path.GetFileName(path)));
 
     internal string? GetModLaunchTarget()
     {
@@ -167,6 +182,7 @@ public sealed class OverlayManager
         var newOriginals = new List<string>();
         var newDirectories = new Stack<string>();
         var changes = new List<(string Target, string? Source, string? Snapshot)>();
+        var deletedTargets = new List<string>();
         try
         {
             // Validate and prepare every file before modifying the live game or the installed state.
@@ -230,7 +246,11 @@ public sealed class OverlayManager
                 foreach (var change in changes)
                 {
                     if (change.Source is null)
-                        File.Delete(change.Target);
+                    {
+                        if (File.Exists(change.Target))
+                            File.Delete(change.Target);
+                        deletedTargets.Add(change.Target);
+                    }
                     else
                     {
                         CreateDirectories(Path.GetDirectoryName(change.Target)!, newDirectories);
@@ -266,7 +286,10 @@ public sealed class OverlayManager
                 try
                 {
                     if (item.Snapshot is null)
-                        File.Delete(item.Path);
+                    {
+                        if (File.Exists(item.Path))
+                            File.Delete(item.Path);
+                    }
                     else
                         File.Move(item.Snapshot, item.Path, overwrite: true);
                 }
@@ -287,6 +310,9 @@ public sealed class OverlayManager
                 TryDelete(path);
             throw;
         }
+
+        foreach (string target in deletedTargets)
+            PruneEmptyParentDirectories(Path.GetDirectoryName(target), _gameDir);
 
         foreach (var file in old.Values)
             if (file.Original is not null && !next.ContainsKey(file.Path))
@@ -348,13 +374,13 @@ public sealed class OverlayManager
     {
         var payloadFiles = EnumerateSafeFiles(sourceRoot, ct).ToArray();
         bool evenicle2 = OverlayCatalog.IdentifyGame(_game) == "evenicle2";
-        string root = SelectPayloadRoot(sourceRoot, payloadFiles, evenicle2);
+        string root = SelectPayloadRoot(sourceRoot, payloadFiles, evenicle2, _gameDir, _game.Engine);
         bool daiSengoku = payloadFiles.Where(f => Paths.Equals(Path.GetDirectoryName(f), root)).Any(f =>
             new[] { "DaiSengoku.ain", "DaiSengokuGA.ald", "DaiSengokuGM.ald", "愴崙儔儞僗GM.ald",
                 "戦国ランスGM.ald", "战国兰斯GM.ald", "SengokuRanceGM.ald", "Rance7GM.ald", "AliceCNGM.ald" }
                 .Contains(Path.GetFileName(f), Paths));
         var protectedFolders = GameLibrary.DiscoverConfiguredSaveFolders(_gameDir).ToList();
-        if (_game.SaveDirectory is not null)
+        if (_game.SaveDirectory is not null && IsWithin(_gameDir, _game.SaveDirectory))
             protectedFolders.Add(_game.SaveDirectory);
         var seenPaths = new HashSet<string>(Paths);
         foreach (string file in payloadFiles)
@@ -364,13 +390,7 @@ public sealed class OverlayManager
                 continue;
             string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
             string name = Path.GetFileName(rel);
-            if (rel.Split('/').Any(p => p.StartsWith('.') || p.StartsWith("savedata", StringComparison.OrdinalIgnoreCase) ||
-                    Paths.Equals(p, "save") || Paths.Equals(p, "saves") || Paths.Equals(p, "__MACOSX") ||
-                    Paths.Equals(p, "android-port") || Paths.Equals(p, "DirectX")) ||
-                GameLibrary.IsLooseSaveFileName(name, _game.Engine) ||
-                name.EndsWith(".vanilla.bak", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith(".vanilla.bak.tmp", StringComparison.OrdinalIgnoreCase) ||
-                Path.GetExtension(name).ToLowerInvariant() is ".exe" or ".dll" or ".lnk" or ".bat" or ".cmd" or ".ps1" or ".mds")
+            if (IsSkippedPayloadPath(rel, name, _game.Engine))
                 continue;
             if (evenicle2)
             {
@@ -383,7 +403,7 @@ public sealed class OverlayManager
             if (daiSengoku && rel.StartsWith("NSPic/", StringComparison.OrdinalIgnoreCase))
                 rel = "NSPicDSR/" + rel[6..];
             string dest = CheckedPath(_gameDir, rel);
-            if (OverlayCatalog.IsPatchFile(name) && File.Exists(dest) && HasUnmanagedPatch)
+            if (IsUncensoredOverlayFile(name) || (OverlayCatalog.IsPatchFile(name) && File.Exists(dest) && HasUnmanagedPatch))
                 continue;
             if (protectedFolders.Any(dir => IsWithin(dir, dest) || Paths.Equals(dir, dest)))
                 continue;
@@ -393,20 +413,107 @@ public sealed class OverlayManager
         }
     }
 
-    private static string SelectPayloadRoot(string root, string[] files, bool evenicle2)
+    private static bool IsUncensoredOverlayFile(string name) =>
+        Paths.Equals(name, "AliceHubUncensoredCG.afa") ||
+        Paths.Equals(name, "AliceHubUncensoredCG.ald");
+
+    private static bool IsSkippedPayloadPath(string rel, string name, GameEngine engine) =>
+        rel.Split('/').Any(p => p.StartsWith('.') || p.StartsWith("savedata", StringComparison.OrdinalIgnoreCase) ||
+            Paths.Equals(p, "save") || Paths.Equals(p, "saves") || Paths.Equals(p, "__MACOSX") ||
+            Paths.Equals(p, "android-port") || Paths.Equals(p, "DirectX")) ||
+        GameLibrary.IsLooseSaveFileName(name, engine) ||
+        name.EndsWith(".vanilla.bak", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".vanilla.bak.tmp", StringComparison.OrdinalIgnoreCase) ||
+        Path.GetExtension(name).ToLowerInvariant() is ".exe" or ".dll" or ".lnk" or ".bat" or ".cmd" or ".ps1" or ".mds";
+
+    private static bool IsRecognizedPayloadAsset(string fileName, GameEngine engine)
     {
-        var candidates = files.Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'))
-            .Where(path => !path.Split('/').Any(p => p.StartsWith('.') || Paths.Equals(p, "__MACOSX")))
-            .Where(path => Path.GetExtension(path).ToLowerInvariant() is ".ain" or ".afa" or ".ald" or ".alk" or ".ex" or ".bgi" or ".wai" or ".fnl")
-            .Select(path => evenicle2 && path.EndsWith("mai/sc/" + Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ?
-                path[..^(7 + Path.GetFileName(path).Length)].TrimEnd('/') : (Path.GetDirectoryName(path) ?? "").Replace('\\', '/'))
-            .Distinct(Paths).OrderBy(path => path.Count(c => c == '/')).ThenBy(path => path.Length == 0 ? 0 : 1).ToArray();
-        if (candidates.Length == 0)
-            return root;
-        int depth = candidates[0].Length == 0 ? 0 : candidates[0].Count(c => c == '/') + 1;
-        if (depth > 0 && candidates.Length > 1 && candidates[1].Count(c => c == '/') + 1 == depth)
-            return root;
-        return Path.Combine(root, candidates[0]);
+        if (IsUncensoredOverlayFile(fileName))
+            return false;
+        if (RecognizedRootFileNames.Contains(fileName))
+            return true;
+        string ext = Path.GetExtension(fileName);
+        if (RecognizedAssetExtensions.Contains(ext))
+            return true;
+        if (ext.Equals(".dat", StringComparison.OrdinalIgnoreCase) &&
+            !GameLibrary.IsLooseSaveFileName(fileName, engine) &&
+            (engine == GameEngine.System3 || GameLibrary.IsSystem3DiskName(fileName)))
+            return true;
+        return false;
+    }
+
+    private static bool IsPreservedGameSubdir(string name, HashSet<string> existingGameSubdirs) =>
+        KnownGameAssetSubdirs.Contains(name) || existingGameSubdirs.Contains(name);
+
+    private static string SelectPayloadRoot(string root, string[] files, bool evenicle2, string gameDir, GameEngine engine)
+    {
+        string fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var existingGameSubdirs = Directory.Exists(gameDir)
+            ? Directory.EnumerateDirectories(gameDir)
+                .Select(Path.GetFileName)
+                .Where(name => !string.IsNullOrEmpty(name))
+                .ToHashSet(Paths)!
+            : new HashSet<string>(Paths);
+
+        static int PathDepth(string relDir) => relDir.Length == 0 ? 0 : relDir.Count(c => c == '/') + 1;
+
+        var candidates = new List<string>();
+        foreach (string file in files)
+        {
+            string rel = Path.GetRelativePath(fullRoot, file).Replace('\\', '/');
+            string name = Path.GetFileName(rel);
+            if (IsSkippedPayloadPath(rel, name, engine) || !IsRecognizedPayloadAsset(name, engine))
+                continue;
+
+            string dir;
+            string evenicleSuffix = "mai/sc/" + name;
+            if (evenicle2 && (rel.Equals(evenicleSuffix, StringComparison.OrdinalIgnoreCase) ||
+                rel.EndsWith("/" + evenicleSuffix, StringComparison.OrdinalIgnoreCase)))
+            {
+                dir = rel.Length == evenicleSuffix.Length ? "" : rel[..^(evenicleSuffix.Length + 1)];
+            }
+            else
+            {
+                dir = (Path.GetDirectoryName(rel) ?? "").Replace('\\', '/');
+            }
+
+            if (dir.Length > 0)
+            {
+                string[] segments = dir.Split('/');
+                int keep = 0;
+                while (keep < segments.Length && !IsPreservedGameSubdir(segments[keep], existingGameSubdirs))
+                    keep++;
+                dir = keep == 0 ? "" : string.Join('/', segments, 0, keep);
+            }
+
+            candidates.Add(dir);
+        }
+
+        string[] ordered = candidates.Distinct(Paths).OrderBy(PathDepth).ToArray();
+        if (ordered.Length > 0)
+        {
+            int depth = PathDepth(ordered[0]);
+            if (depth > 0 && ordered.Length > 1 && PathDepth(ordered[1]) == depth)
+                return fullRoot;
+            return ordered[0].Length == 0 ? fullRoot : Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(fullRoot, ordered[0])));
+        }
+
+        bool hasTopFile = Directory.EnumerateFiles(fullRoot)
+            .Any(f => !Path.GetFileName(f).StartsWith('.'));
+        if (!hasTopFile)
+        {
+            string[] topDirs = Directory.EnumerateDirectories(fullRoot)
+                .Where(d =>
+                {
+                    string dirName = Path.GetFileName(d);
+                    return !string.IsNullOrEmpty(dirName) && !dirName.StartsWith('.') && !Paths.Equals(dirName, "__MACOSX");
+                })
+                .ToArray();
+            if (topDirs.Length == 1 && !IsPreservedGameSubdir(Path.GetFileName(topDirs[0]), existingGameSubdirs))
+                return Path.TrimEndingDirectorySeparator(Path.GetFullPath(topDirs[0]));
+        }
+
+        return fullRoot;
     }
 
     private static IEnumerable<string> EnumerateSafeFiles(string directory, CancellationToken ct)
@@ -486,6 +593,33 @@ public sealed class OverlayManager
         CreateDirectories(Path.GetDirectoryName(path)!, created);
         Directory.CreateDirectory(path);
         created.Push(path);
+    }
+
+    private static void PruneEmptyParentDirectories(string? directory, string stopRoot)
+    {
+        if (string.IsNullOrEmpty(directory))
+            return;
+        string stop = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stopRoot));
+        string? current = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        while (!string.IsNullOrEmpty(current) && !Paths.Equals(current, stop) && IsWithin(stop, current))
+        {
+            if (!Directory.Exists(current))
+            {
+                current = Path.GetDirectoryName(current);
+                continue;
+            }
+            try
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    break;
+                if (Directory.EnumerateFileSystemEntries(current).Any())
+                    break;
+                Directory.Delete(current, recursive: false);
+            }
+            catch (IOException) { break; }
+            catch (UnauthorizedAccessException) { break; }
+            current = Path.GetDirectoryName(current);
+        }
     }
 
     private static string CopyToUnique(string source, string folder)

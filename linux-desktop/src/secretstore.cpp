@@ -40,7 +40,12 @@ QString SecretStore::read(const QString &key)
         QKeychain::ReadPasswordJob job(m_service);
         job.setAutoDelete(false);
         job.setKey(key);
-        if (runJob(&job, &m_error)) { emit changed(); return job.textData(); }
+        if (runJob(&job, &m_error)) {
+            const QString value = job.textData();
+            m_session.insert(key, value);
+            emit changed();
+            return value;
+        }
         emit changed();
     }
 #endif
@@ -57,7 +62,6 @@ bool SecretStore::write(const QString &key, const QString &value)
         job.setKey(key);
         job.setTextData(value);
         const bool ok = runJob(&job, &m_error);
-        if (ok) m_session.remove(key);
         emit changed();
         return ok;
     }

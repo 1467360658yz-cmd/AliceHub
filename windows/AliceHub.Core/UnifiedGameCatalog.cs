@@ -35,7 +35,7 @@ public sealed class UnifiedLibraryItem
     public required GameEngine Engine { get; init; }
     public required IReadOnlyList<GameEntry> Instances { get; init; }
     public GameEntry? PrimaryInstance { get; init; }
-    public bool IsFavorite { get; init; }
+    public bool IsFavorite { get; set; }
     public bool IsRunning { get; init; }
     public string? RunningInstanceId { get; init; }
 

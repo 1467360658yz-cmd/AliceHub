@@ -14,6 +14,7 @@ extern "C" {
 #include "platform.h"
 #include "local_import.h"
 #include "save_store.h"
+#include "allcg_saves.h"
 #include "instances.h"
 #include "online_download.h"
 #include "online_install.h"
@@ -35,6 +36,27 @@ void alicehub_desktop_set_online_busy(bool busy);
 typedef struct { const char *id, *title; } DesktopOnlineGame;
 size_t alicehub_desktop_online_count(void);
 const DesktopOnlineGame *alicehub_desktop_online_at(size_t index);
+
+typedef struct {
+    bool available;
+    int file_count;
+    uint64_t size_bytes;
+    char game_id[64];
+    char source[64];
+    char error[160];
+} DesktopAllCgInfo;
+
+typedef struct {
+    bool ok;
+    int file_count;
+    char message[160];
+} DesktopAllCgInstallResult;
+
+bool alicehub_desktop_allcg_lookup(const char *root, HubEngine engine, const char *name,
+                                   DesktopAllCgInfo *out);
+bool alicehub_desktop_allcg_install(const char *root, HubEngine engine, const char *name,
+                                    const atomic_bool *cancelled,
+                                    DesktopAllCgInstallResult *out);
 #ifdef __cplusplus
 }
 #endif

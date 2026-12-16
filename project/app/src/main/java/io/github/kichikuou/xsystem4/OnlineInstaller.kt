@@ -93,7 +93,8 @@ data class InstalledModInfo @JvmOverloads constructor(
                     isPatchStored -> true
                     else -> false
                 }
-                val ver = if (source == "online" || kind == KIND_CN_PATCH) {
+                val useCanonicalSeries = OnlineInstaller.supportsCanonicalModSeriesDir(gameDir)
+                val ver = if (source == "online" || kind == KIND_CN_PATCH || !useCanonicalSeries) {
                     rawVer
                 } else {
                     OnlineInstaller.inferVersionFromFileName(
@@ -104,7 +105,7 @@ data class InstalledModInfo @JvmOverloads constructor(
                 }
                 val baseVer = when {
                     rawBaseVer == null -> null
-                    source == "online" || kind == KIND_CN_PATCH -> rawBaseVer
+                    source == "online" || kind == KIND_CN_PATCH || !useCanonicalSeries -> rawBaseVer
                     else -> OnlineInstaller.inferVersionFromFileName(
                         fileName = rawBaseVer,
                         isPatchHint = false,
@@ -113,7 +114,7 @@ data class InstalledModInfo @JvmOverloads constructor(
                 }
                 val group = if (j.has("group")) {
                     j.optString("group", "").trim()
-                } else if (kind == KIND_MOD) {
+                } else if (kind == KIND_MOD && useCanonicalSeries) {
                     OnlineInstaller.inferModGroup(fileName, gameDir)
                 } else {
                     ""
@@ -147,10 +148,16 @@ data class InstalledModInfo @JvmOverloads constructor(
             read(gameDir)?.let { return it }
             val hasMod = knownHasMod ?: Item.detectInstalledMod(gameDir, parsedIni, prelistedFiles)
             if (!hasMod) return null
+            val isSeriesDir = OnlineInstaller.supportsCanonicalModSeriesDir(gameDir)
+            val inferredGroup = if (isSeriesDir) {
+                OnlineInstaller.inferModGroup("", gameDir)
+            } else {
+                OnlineInstaller.inferSeriesModGroupFromDirContent(gameDir)
+            }
+            if (!isSeriesDir && inferredGroup.isEmpty()) return null
             val inferred = OnlineInstaller.extractCanonicalModVersionFromDir(gameDir, prelistedFiles)
-                ?: OnlineInstaller.inferModGroup("", gameDir).takeIf { it.isNotEmpty() }
+                ?: inferredGroup.takeIf { it.isNotEmpty() }
                 ?: return null
-            val inferredGroup = OnlineInstaller.inferModGroup("", gameDir)
             return InstalledModInfo(
                 version = inferred,
                 baseVersion = inferred,
@@ -1122,14 +1129,44 @@ object OnlineInstaller {
         return stripped
     }
 
+    internal fun supportsCanonicalModSeries(gameId: String?): Boolean =
+        gameId == GameCatalog.ID_RANCE10 || gameId == GameCatalog.ID_SENGOKU_RANCE
+
+    internal fun supportsCanonicalModSeriesDir(gameDir: File?): Boolean {
+        if (gameDir == null || !gameDir.isDirectory) return false
+        return supportsCanonicalModSeries(GameCatalog.classifyDirectory(gameDir, gameDir.name))
+    }
+
+    fun cleanLocalModDisplayName(fileName: String): String {
+        val rawBase = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+        val stripped = stripArchiveExtAndCopySuffix(rawBase)
+            .replace('(', ' ')
+            .replace(')', ' ')
+            .replace('（', ' ')
+            .replace('）', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (stripped.isEmpty()) return "MOD"
+        val lower = stripped.lowercase(Locale.ROOT)
+        if (lower == "mod" || lower == "mods") {
+            return "MOD"
+        }
+        return stripped
+    }
+
     /** Infers display version for a local overlay archive/folder. */
+    @JvmOverloads
     fun inferLocalOverlayVersion(
         fileName: String,
         isPatchHint: Boolean,
         fallbackIniDir: File?,
-        isCnPatch: Boolean
+        isCnPatch: Boolean,
+        supportsOnlineMod: Boolean = true
     ): String {
         if (!isCnPatch) {
+            if (!supportsOnlineMod) {
+                return cleanLocalModDisplayName(fileName)
+            }
             return inferVersionFromFileName(
                 fileName = fileName,
                 isPatchHint = isPatchHint,
@@ -1156,7 +1193,58 @@ object OnlineInstaller {
     const val MOD_GROUP_BFYY = "全系列MOD"
     const val MOD_GROUP_DAISENGOKU = "大战国兰斯MOD"
 
+    internal fun inferSeriesModGroupFromDirContent(gameDir: File): String {
+        if (!gameDir.isDirectory) return ""
+        val children = gameDir.listFiles()
+        if (children != null) {
+            for (f in children) {
+                if (!f.isFile) continue
+                val n = f.name.lowercase(Locale.ROOT)
+                if ((n.startsWith("rance10cgbfyy") || n.startsWith("rance10flatbfyy")) && n.endsWith(".afa")) {
+                    return MOD_GROUP_BFYY
+                }
+                if (((n.startsWith("rance10modcg") || n.startsWith("rance10modflat")) && n.endsWith(".afa")) ||
+                    n == "rance10amsicons.afa"
+                ) {
+                    return MOD_GROUP_RIBULUO
+                }
+                if (n == "daisengoku.ain" || n == "daisengokugm.ald" || n == "daisengokubm.ald" ||
+                    (n.endsWith("gm.ald") && (n.contains("愴崙") || n.contains("戦国") || n.contains("sengoku")))
+                ) {
+                    return MOD_GROUP_DAISENGOKU
+                }
+            }
+        }
+        val iniFile = resolveModVersionIniFile(gameDir)
+        if (iniFile != null) {
+            val ini = runCatching { System40Ini.parse(iniFile) }.getOrNull()
+            if (ini?.SaveFolder?.equals("SaveDataBFYY", ignoreCase = true) == true) {
+                return MOD_GROUP_BFYY
+            }
+            if (ini?.SaveFolder?.equals("SaveDataDSR", ignoreCase = true) == true) {
+                return MOD_GROUP_DAISENGOKU
+            }
+            val gn = ini?.gameName.orEmpty()
+            if (gn.contains("全系列") || gn.contains("bfyy", ignoreCase = true)) {
+                return MOD_GROUP_BFYY
+            }
+            if (gn.contains("日不落") || ini?.SaveFolder?.equals("ModSaveData", ignoreCase = true) == true) {
+                return MOD_GROUP_RIBULUO
+            }
+            if (gn.contains("大战国") || gn.contains("大戦国") || gn.contains("daisengoku", ignoreCase = true)) {
+                return MOD_GROUP_DAISENGOKU
+            }
+        }
+        return ""
+    }
+
     fun inferModGroup(fileName: String = "", gameDir: File? = null): String {
+        if (gameDir != null && gameDir.isDirectory) {
+            val builtInId = GameCatalog.classifyGameRootDir(gameDir)
+            if (builtInId != null && !supportsCanonicalModSeries(builtInId)) {
+                return ""
+            }
+        }
         val lowerName = fileName.lowercase(Locale.ROOT)
         if (lowerName.contains("全系列") || lowerName.contains("bfyy") || lowerName.contains("波风幽影")) {
             return MOD_GROUP_BFYY
@@ -1168,46 +1256,7 @@ object OnlineInstaller {
             return MOD_GROUP_DAISENGOKU
         }
         if (gameDir != null && gameDir.isDirectory) {
-            val children = gameDir.listFiles()
-            if (children != null) {
-                for (f in children) {
-                    if (!f.isFile) continue
-                    val n = f.name.lowercase(Locale.ROOT)
-                    if ((n.startsWith("rance10cgbfyy") || n.startsWith("rance10flatbfyy")) && n.endsWith(".afa")) {
-                        return MOD_GROUP_BFYY
-                    }
-                    if (((n.startsWith("rance10modcg") || n.startsWith("rance10modflat")) && n.endsWith(".afa")) ||
-                        n == "rance10amsicons.afa"
-                    ) {
-                        return MOD_GROUP_RIBULUO
-                    }
-                    if (n == "daisengoku.ain" || n == "daisengokugm.ald" || n == "daisengokubm.ald" ||
-                        (n.endsWith("gm.ald") && (n.contains("愴崙") || n.contains("戦国") || n.contains("sengoku")))
-                    ) {
-                        return MOD_GROUP_DAISENGOKU
-                    }
-                }
-            }
-            val iniFile = resolveModVersionIniFile(gameDir)
-            if (iniFile != null) {
-                val ini = runCatching { System40Ini.parse(iniFile) }.getOrNull()
-                if (ini?.SaveFolder?.equals("SaveDataBFYY", ignoreCase = true) == true) {
-                    return MOD_GROUP_BFYY
-                }
-                if (ini?.SaveFolder?.equals("SaveDataDSR", ignoreCase = true) == true) {
-                    return MOD_GROUP_DAISENGOKU
-                }
-                val gn = ini?.gameName.orEmpty()
-                if (gn.contains("全系列") || gn.contains("bfyy", ignoreCase = true)) {
-                    return MOD_GROUP_BFYY
-                }
-                if (gn.contains("日不落") || ini?.SaveFolder?.equals("ModSaveData", ignoreCase = true) == true) {
-                    return MOD_GROUP_RIBULUO
-                }
-                if (gn.contains("大战国") || gn.contains("大戦国") || gn.contains("daisengoku", ignoreCase = true)) {
-                    return MOD_GROUP_DAISENGOKU
-                }
-            }
+            return inferSeriesModGroupFromDirContent(gameDir)
         }
         return ""
     }

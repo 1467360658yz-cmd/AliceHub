@@ -1,5 +1,6 @@
 #include "runtime_menu.h"
 #include "runtime_menu_engines.h"
+#include "model.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +12,7 @@
 #include "quicksave.h"
 #include "savedata.h"
 
-enum { CTRL_SKIP, GAME_SPEED, FONT_SCALE, SCROLLBAR_SCALE, RESTART_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
+enum { CTRL_SKIP, GAME_SPEED, FONT_SCALE, SCROLLBAR_SCALE, UPSCALER, RESTART_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
 enum { STREAMER_BIT = 11 };
 enum {
     QS_SAVE_BASE = 300,
@@ -304,6 +305,68 @@ static int next_scale(int current, int direction, const int *steps, size_t count
     return steps[0];
 }
 
+static void set_env_var(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+#endif
+}
+
+static HubUpscaler current_upscaler_mode(void)
+{
+    const char *env = getenv("ALICEHUB_UPSCALER");
+    if (!env || !*env)
+        return HUB_UPSCALER_DEFAULT;
+    for (HubUpscaler m = HUB_UPSCALER_DEFAULT; m < HUB_UPSCALER_COUNT; ++m) {
+        const char *val = hub_upscaler_value(m);
+        if (val && !strcmp(env, val))
+            return m;
+    }
+    return HUB_UPSCALER_DEFAULT;
+}
+
+static const char *upscaler_label(HubUpscaler mode)
+{
+    switch (mode) {
+    case HUB_UPSCALER_ANIME4K: return "Anime4K";
+    case HUB_UPSCALER_FSR: return "FSR";
+    case HUB_UPSCALER_CAS: return "CAS";
+    case HUB_UPSCALER_LANCZOS: return "Lanczos";
+    case HUB_UPSCALER_CATMULL_ROM: return "Catmull-Rom";
+    case HUB_UPSCALER_XBRZ: return "xBR";
+    case HUB_UPSCALER_SHARP_BILINEAR: return "Sharp Bilinear";
+    case HUB_UPSCALER_NEAREST: return "Nearest";
+    default: return "Default";
+    }
+}
+
+static void apply_upscaler_mode(HubUpscaler mode)
+{
+    static const char *const tuning_vars[] = {
+        "ALICEHUB_UPSCALER_STRENGTH",
+        "ALICEHUB_UPSCALER_DEBLUR",
+        "ALICEHUB_UPSCALER_EDGE_THRESHOLD",
+        "ALICEHUB_UPSCALER_SOFTNESS",
+        "ALICEHUB_UPSCALER_ANTI_RING",
+        "ALICEHUB_UPSCALER_VIBRANCE",
+        "ALICEHUB_UPSCALER_GAMMA",
+        "ALICEHUB_UPSCALER_MIN_SCALE",
+    };
+    const char *val = hub_upscaler_value(mode);
+    set_env_var("ALICEHUB_UPSCALER", val ? val : "default");
+    for (size_t i = 0; i < SDL_arraysize(tuning_vars); ++i)
+        set_env_var(tuning_vars[i], NULL);
+    const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+    if (game_dir && *game_dir)
+        hub_game_upscaler_set(game_dir, mode);
+    modifier_api_reload_upscaler();
+}
+
 static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 {
     (void)context;
@@ -316,9 +379,11 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", modifier_api_get_font_scale());
         rows[3] = (SwitchMenuRow){.label = "Scrollbar scale (Parts UI)", .action = SCROLLBAR_SCALE, .adjustable = true};
         snprintf(rows[3].value, sizeof(rows[3].value), "%d%%", modifier_api_get_scrollbar_scale());
-        rows[4] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
-        SDL_strlcpy(rows[4].value, "Reset", sizeof(rows[4].value));
-        return 5;
+        rows[4] = (SwitchMenuRow){.label = "Image upscaling", .action = UPSCALER, .adjustable = true};
+        SDL_strlcpy(rows[4].value, upscaler_label(current_upscaler_mode()), sizeof(rows[4].value));
+        rows[5] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
+        SDL_strlcpy(rows[5].value, "Reset", sizeof(rows[5].value));
+        return 6;
     }
     const LiveLocks *locks = current_locks();
     if (!locks)
@@ -549,6 +614,11 @@ static void activate(void *context, int action, int direction, char *status)
         int next = next_scale(cur, direction, speed_steps, SDL_arraysize(speed_steps));
         if (next != cur)
             modifier_api_set_game_speed(next);
+    } else if (action == UPSCALER) {
+        int delta = direction < 0 ? -1 : 1;
+        HubUpscaler cur = current_upscaler_mode();
+        HubUpscaler next = (HubUpscaler)(((int)cur + delta + (int)HUB_UPSCALER_COUNT) % (int)HUB_UPSCALER_COUNT);
+        apply_upscaler_mode(next);
     } else if (action == RESTART_GAME) {
         modifier_api_restart_game();
     } else if (action == FONT_SCALE || action == SCROLLBAR_SCALE) {
@@ -595,6 +665,17 @@ static void activate(void *context, int action, int direction, char *status)
             snprintf(status, SWITCH_MENU_STATUS, "Audio mixer reset to 100%%.");
         }
         mixer_set_user_volumes(st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
+        const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+        if (game_dir && *game_dir) {
+            HubAudioMixerConfig mix_cfg = {
+                .master_pct = st.master_pct,
+                .bgm_pct = st.bgm_pct,
+                .se_pct = st.se_pct,
+                .voice_pct = st.voice_pct,
+                .mute_mask = st.mute_mask,
+            };
+            hub_game_audio_mixer_set(game_dir, &mix_cfg);
+        }
     } else if (action > QS_DELETE_BASE && action <= QS_DELETE_BASE + QUICKSAVE_MAX_SLOTS) {
         int slot = action - QS_DELETE_BASE;
         char *res = quicksave_delete_json(slot);

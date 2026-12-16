@@ -1434,6 +1434,15 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         if (font_scale != HUB_FONT_SCALE_DEFAULT)
             snprintf(xs35_font_scale, sizeof(xs35_font_scale), "%d", font_scale);
     }
+    char audio_mixer_env[64] = {0};
+    if (game->engine == HUB_XSYSTEM4 || game->engine == HUB_XSYSTEM35) {
+        HubAudioMixerConfig audio_mixer = hub_game_audio_mixer_get(game_dir);
+        if (!hub_audio_mixer_is_default(&audio_mixer)) {
+            snprintf(audio_mixer_env, sizeof(audio_mixer_env), "%d,%d,%d,%d,%u",
+                     audio_mixer.master_pct, audio_mixer.bgm_pct,
+                     audio_mixer.se_pct, audio_mixer.voice_pct, audio_mixer.mute_mask);
+        }
+    }
     HubSettings hub_cfg = {0};
     (void)hub_settings_load(hub_root(), &hub_cfg);
     char shader_cache_dir[HUB_PATH_SIZE] = {0};
@@ -1467,6 +1476,7 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         {"XSYSTEM35_FONT_FALLBACK", optional_asset(xs35_fallback, "fonts/HanaMinA.ttf", "fonts/HanaMinA.ttf.gz")},
         {"XSYSTEM35_MODIFIER_GAME", (mod_game && *mod_game) ? mod_game : NULL},
         {"XSYS35_FONT_SCALE", xs35_font_scale[0] ? xs35_font_scale : NULL},
+        {"ALICEHUB_AUDIO_MIXER", audio_mixer_env[0] ? audio_mixer_env : NULL},
         {"ALICEHUB_SYSTEM3_DATA_DIR", asset_dir},
         {"ALICEHUB_TARGET_FPS", target_fps_str[0] ? target_fps_str : NULL},
         {"ALICEHUB_FORCE_VSYNC", force_vsync},
