@@ -81,6 +81,7 @@ internal static class WebDavSyncChecks
         await CheckFullLibraryTargetsAsync(root, check, ct);
         await CheckSharedOwnershipAsync(root, check, ct);
         await CheckPendingUploadsAsync(root, check, ct);
+        await CheckEtagCachingAndConflictResolutionAsync(root, check, ct);
     }
 
     private static void CheckFinalStatus(Action<bool, string> check)
@@ -689,6 +690,182 @@ internal static class WebDavSyncChecks
             "WebDAV retries legacy profile-less markers only when exactly one save target exists");
     }
 
+    private static async Task CheckEtagCachingAndConflictResolutionAsync(string root, Action<bool, string> check, CancellationToken ct)
+    {
+        using var server = new TestDav();
+        string data = Path.Combine(root, "webdav-etag-conflicts");
+        string gamePath = Path.Combine(data, "games", "ConflictGame");
+        string saves = Path.Combine(gamePath, "SaveData");
+        Directory.CreateDirectory(saves);
+        var game = new GameEntry
+        {
+            Id = "ConflictGame", Title = "Conflict Game", FolderPath = gamePath,
+            SaveDirectory = saves, Engine = GameEngine.System4,
+            InstanceId = "games/ConflictGame", SaveIdentityKey = "s4:games/ConflictGame",
+        };
+        var tracker = new RunningGameTracker();
+        var saveService = new SaveManagementService(data, tracker);
+        var adapter = new SharedWebDavSaveTarget(data, tracker, game, [game]);
+        var sync = new WebDavSaveSync(data);
+        var endpoint = new WebDavEndpoint(server.Url, "", "", WebDavEndpoint.DefaultRemotePath);
+        const string rel = "nested/slot.asd";
+        const string remotePath = "/AliceHub/Saves/ConflictGame/nested/slot.asd";
+        string localPath = Path.Combine(saves, rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+
+        int getCount = 0;
+        server.OnGet = _ => Interlocked.Increment(ref getCount);
+
+        // 1. Upload populates cached remote ETag; subsequent sync does ZERO GET requests.
+        await File.WriteAllBytesAsync(localPath, [1, 2], ct);
+        var firstSync = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(firstSync.Uploaded == 1 && firstSync.Downloaded == 0 && firstSync.Conflicts == 0,
+            "WebDAV initial upload succeeds before ETag fast-skip check");
+
+        Volatile.Write(ref getCount, 0);
+        var secondSync = await new WebDavSaveSync(data).SyncAsync(endpoint, adapter, ct: ct);
+        check(Volatile.Read(ref getCount) == 0 &&
+              secondSync.Uploaded == 0 && secondSync.Downloaded == 0 && secondSync.Conflicts == 0,
+            "WebDAV skips GET completely when remote ETag and local hash are unchanged across restarts");
+
+        // 2. Local-only edit with unchanged remote ETag skips GET and uploads directly.
+        await File.WriteAllBytesAsync(localPath, [1, 2, 3], ct);
+        Volatile.Write(ref getCount, 0);
+        var localEditSync = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(Volatile.Read(ref getCount) == 0 && localEditSync.Uploaded == 1 &&
+              server.Get(remotePath).SequenceEqual(new byte[] { 1, 2, 3 }),
+            "WebDAV skips GET on local-only edit when cached remote ETag matches PROPFIND");
+
+        // 3. Remote-only edit downloads once, caches new ETag, and next sync skips GET.
+        server.Set(remotePath, [4, 5, 6, 7]);
+        Volatile.Write(ref getCount, 0);
+        var remoteEditSync = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        int getsForRemoteEdit = Volatile.Read(ref getCount);
+        Volatile.Write(ref getCount, 0);
+        var postDownloadSync = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(remoteEditSync.Downloaded == 1 && getsForRemoteEdit == 1 &&
+              Volatile.Read(ref getCount) == 0 && postDownloadSync.Downloaded == 0 &&
+              (await File.ReadAllBytesAsync(localPath, ct)).SequenceEqual(new byte[] { 4, 5, 6, 7 }),
+            "WebDAV downloads changed remote file once and skips GET on subsequent syncs");
+
+        // 4. Backward-compatible legacy baseline JSON (without RemoteEtag/RemoteLastModified/RemoteSize) upgrades cleanly.
+        string stateDir = Path.Combine(data, "webdav_sync_state");
+        string stateFile = Directory.GetFiles(stateDir, "*.json").Single();
+        await File.WriteAllTextAsync(stateFile,
+            JsonSerializer.Serialize(new Dictionary<string, object> { [rel] = new { Hash = WebDavSaveSync.Hash([4, 5, 6, 7]) } }), ct);
+        Volatile.Write(ref getCount, 0);
+        var legacyUpgrade = await new WebDavSaveSync(data).SyncAsync(endpoint, adapter, ct: ct);
+        int getsOnUpgrade = Volatile.Read(ref getCount);
+        Volatile.Write(ref getCount, 0);
+        var afterUpgrade = await new WebDavSaveSync(data).SyncAsync(endpoint, adapter, ct: ct);
+        check(legacyUpgrade.Uploaded == 0 && legacyUpgrade.Downloaded == 0 && getsOnUpgrade == 1 &&
+              Volatile.Read(ref getCount) == 0 && afterUpgrade.Conflicts == 0,
+            "WebDAV deserializes legacy baseline JSON cleanly and upgrades to ETag-cached fast-skip");
+
+        // 5. Last-Modified + Size fallback skips GET when server omits ETag.
+        server.OmitEtag = true;
+        server.Set(remotePath, [4, 5, 6, 7], "Wed, 16 Dec 2026 12:00:00 GMT");
+        await sync.SyncAsync(endpoint, adapter, ct: ct); // refreshes metadata with LastModified + Size
+        Volatile.Write(ref getCount, 0);
+        var lastModSkip = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(Volatile.Read(ref getCount) == 0 && lastModSkip.Uploaded == 0 && lastModSkip.Downloaded == 0,
+            "WebDAV skips GET using Last-Modified + Size when strong ETag is unavailable");
+        server.Set(remotePath, [8, 9, 10, 11], "Wed, 16 Dec 2026 12:05:00 GMT");
+        Volatile.Write(ref getCount, 0);
+        var lastModChanged = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(Volatile.Read(ref getCount) == 1 && lastModChanged.Downloaded == 1 &&
+              (await File.ReadAllBytesAsync(localPath, ct)).SequenceEqual(new byte[] { 8, 9, 10, 11 }),
+            "WebDAV downloads when Last-Modified changes even if file size is identical");
+        server.OmitEtag = false;
+        await sync.SyncAsync(endpoint, adapter, ct: ct); // re-cache strong ETag
+
+        // 5b. When MOVE omits ETag/Last-Modified, do not cache unverified metadata from a later PROPFIND
+        // so a same-size concurrent cloud overwrite is still detected on the next sync.
+        server.OmitMoveMetadata = true;
+        await File.WriteAllBytesAsync(localPath, [9, 9, 9, 9], ct);
+        var noMetaUpload = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        server.Set(remotePath, [7, 7, 7, 7]); // same size overwrite by another client
+        Volatile.Write(ref getCount, 0);
+        var detectSameSize = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(noMetaUpload.Uploaded == 1 && Volatile.Read(ref getCount) == 1 &&
+              detectSameSize.Downloaded == 1 &&
+              (await File.ReadAllBytesAsync(localPath, ct)).SequenceEqual(new byte[] { 7, 7, 7, 7 }),
+            "WebDAV verifies remote content on next sync when MOVE omits metadata (detects same-size concurrent overwrite)");
+        server.OmitMoveMetadata = false;
+
+        // 6. Conflict resolution: Keep Local force-uploads local, updates baseline, removes .conflict-* sidecar.
+        await File.WriteAllBytesAsync(localPath, [31, 32], ct);
+        server.Set(remotePath, [41, 42]);
+        var conflict1 = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        var conflicts1 = sync.ListConflicts(endpoint, adapter);
+        check(conflict1.Conflicts == 1 && conflicts1.Count == 1 &&
+              conflicts1[0].RelativePath == rel &&
+              conflicts1[0].LocalHash == WebDavSaveSync.Hash([31, 32]) &&
+              conflicts1[0].RemoteHash == WebDavSaveSync.Hash([41, 42]) &&
+              conflicts1[0].ConflictCopyPath is { Length: > 0 } copy1 &&
+              File.Exists(Path.Combine(saves, copy1)),
+            "WebDAV ListConflicts reports active conflict path, hashes, and .conflict-* sidecar");
+
+        string conflict1Sidecar = Path.Combine(saves, conflicts1[0].ConflictCopyPath!);
+        await sync.ResolveConflictKeepLocalAsync(endpoint, adapter, rel, ct);
+        Volatile.Write(ref getCount, 0);
+        var afterKeepLocal = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(server.Get(remotePath).SequenceEqual(new byte[] { 31, 32 }) &&
+              (await File.ReadAllBytesAsync(localPath, ct)).SequenceEqual(new byte[] { 31, 32 }) &&
+              !File.Exists(conflict1Sidecar) &&
+              sync.ListConflicts(endpoint, adapter).Count == 0 &&
+              Volatile.Read(ref getCount) == 0 && afterKeepLocal.Conflicts == 0 &&
+              afterKeepLocal.Uploaded == 0 && afterKeepLocal.Downloaded == 0,
+            "WebDAV ResolveConflictKeepLocalAsync uploads local, deletes sidecar, clears conflict, and caches new ETag");
+
+        // 7. Conflict resolution: Keep Cloud creates backup first, replaces local, updates baseline, removes sidecar.
+        await File.WriteAllBytesAsync(localPath, [51, 52], ct);
+        server.Set(remotePath, [61, 62]);
+        var conflict2 = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        var conflicts2 = sync.ListConflicts(endpoint, adapter);
+        var saveTarget = saveService.ListTargets(game).Single(t => t.IsSelected);
+        int backupsBefore = saveService.ListBackups(saveTarget.Id).Count;
+        string conflict2Sidecar = Path.Combine(saves, conflicts2.Single().ConflictCopyPath!);
+
+        await sync.ResolveConflictKeepCloudAsync(endpoint, adapter, rel, ct);
+        var backupsAfter = saveService.ListBackups(saveTarget.Id);
+        bool backupHasOldLocal = false;
+        if (backupsAfter.Count > 0)
+        {
+            using var backupZip = System.IO.Compression.ZipFile.OpenRead(saveService.GetBackupPath(backupsAfter[0]));
+            var entry = backupZip.GetEntry(rel);
+            if (entry is not null)
+            {
+                using var ms = new MemoryStream();
+                await using var s = entry.Open();
+                await s.CopyToAsync(ms, ct);
+                backupHasOldLocal = ms.ToArray().SequenceEqual(new byte[] { 51, 52 });
+            }
+        }
+        Volatile.Write(ref getCount, 0);
+        var afterKeepCloud = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(conflict2.Conflicts == 1 &&
+              (await File.ReadAllBytesAsync(localPath, ct)).SequenceEqual(new byte[] { 61, 62 }) &&
+              backupsAfter.Count == Math.Min(SaveManagementService.MaxRetainedBackups, backupsBefore + 1) &&
+              backupHasOldLocal &&
+              !File.Exists(conflict2Sidecar) &&
+              sync.ListConflicts(endpoint, adapter).Count == 0 &&
+              Volatile.Read(ref getCount) == 0 && afterKeepCloud.Conflicts == 0 &&
+              afterKeepCloud.Uploaded == 0 && afterKeepCloud.Downloaded == 0,
+            "WebDAV ResolveConflictKeepCloudAsync backs up local first, restores cloud bytes, removes sidecar, clears conflict, and caches ETag");
+
+        // 8. Keep Cloud falls back to local .conflict-* sidecar if remote file disappeared.
+        await File.WriteAllBytesAsync(localPath, [71], ct);
+        server.Set(remotePath, [81]);
+        await sync.SyncAsync(endpoint, adapter, ct: ct);
+        server.DeleteFile(remotePath);
+        await sync.ResolveConflictKeepCloudAsync(endpoint, adapter, rel, ct);
+        check((await File.ReadAllBytesAsync(localPath, ct)).SequenceEqual(new byte[] { 81 }) &&
+              sync.ListConflicts(endpoint, adapter).Count == 0 &&
+              !Directory.EnumerateFiles(saves, "*.conflict-*", SearchOption.AllDirectories).Any(),
+            "WebDAV ResolveConflictKeepCloudAsync falls back to local conflict sidecar if remote was removed");
+    }
+
     private sealed class Target : IWebDavSaveTarget
     {
         public string InstanceId => "games/Example";
@@ -716,7 +893,7 @@ internal static class WebDavSyncChecks
         {
             if (!locked)
                 throw new InvalidOperationException("Backups must hold the mutation gate.");
-            Backups.Add(Files.Values.Single());
+            Backups.Add(Files.First(f => !f.Key.Contains(".conflict-", StringComparison.OrdinalIgnoreCase)).Value);
             return Task.CompletedTask;
         }
 
@@ -728,6 +905,14 @@ internal static class WebDavSyncChecks
             if (file.ExpectedHash != current)
                 throw new IOException("Unexpected target contents.");
             Files[file.RelativePath] = file.Content;
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteAsync(string relativePath, CancellationToken ct)
+        {
+            if (!locked)
+                throw new InvalidOperationException("Local deletes must hold the mutation gate.");
+            Files.Remove(relativePath);
             return Task.CompletedTask;
         }
 
@@ -743,11 +928,14 @@ internal static class WebDavSyncChecks
         private readonly Task worker;
         private readonly object state = new();
         private readonly Dictionary<string, byte[]> files = new();
+        private readonly Dictionary<string, string> lastModified = new();
         private readonly HashSet<string> folders = ["/"];
         private volatile bool stopping;
         public string Url { get; }
         public volatile bool TruncateDownload;
         public volatile bool FailedStage;
+        public volatile bool OmitEtag;
+        public volatile bool OmitMoveMetadata;
         public volatile byte[]? ChangeBeforeMove;
         public Action<string>? OnGet { get; set; }
         public Action<string, string>? OnRequest { get; set; }
@@ -775,7 +963,25 @@ internal static class WebDavSyncChecks
             }
         }
         public bool HasCollection(string path) { lock (state) return folders.Contains(path + "/"); }
-        public void Set(string path, byte[] bytes) { lock (state) files[path] = bytes; }
+        public void Set(string path, byte[] bytes, string? modified = null)
+        {
+            lock (state)
+            {
+                files[path] = bytes;
+                if (modified is not null)
+                    lastModified[path] = modified;
+                else
+                    lastModified.Remove(path);
+            }
+        }
+        public void DeleteFile(string path)
+        {
+            lock (state)
+            {
+                files.Remove(path);
+                lastModified.Remove(path);
+            }
+        }
 
         private async Task ServeAsync()
         {
@@ -821,13 +1027,15 @@ internal static class WebDavSyncChecks
                             new XElement(dav + "href", string.Join('/', name.Split('/').Select(Uri.EscapeDataString))),
                             new XElement(dav + "propstat", new XElement(dav + "prop",
                                     new XElement(dav + "resourcetype", data is null ? new XElement(dav + "collection") : null),
-                                    data is null ? null : new XElement(dav + "getetag", ETag(data)),
+                                    data is null || OmitEtag ? null : new XElement(dav + "getetag", ETag(data)),
+                                    data is not null && lastModified.TryGetValue(name, out string? lm) ? new XElement(dav + "getlastmodified", lm) : null,
                                     data is null ? null : new XElement(dav + "getcontentlength", data.Length)),
                                 new XElement(dav + "status", "HTTP/1.1 200 OK")));
                 }
                 else if (request.HttpMethod == "GET" && files.TryGetValue(path, out body))
                 {
-                    response.Headers["ETag"] = ETag(body);
+                    if (!OmitEtag)
+                        response.Headers["ETag"] = ETag(body);
                     OnGet?.Invoke(path);
                 }
                 else if (request.HttpMethod == "MOVE")
@@ -846,6 +1054,8 @@ internal static class WebDavSyncChecks
                     {
                         files[destination] = files[path];
                         files.Remove(path);
+                        if (!OmitEtag && !OmitMoveMetadata)
+                            response.Headers["ETag"] = ETag(files[destination]);
                         response.StatusCode = exists ? 204 : 201;
                     }
                 }

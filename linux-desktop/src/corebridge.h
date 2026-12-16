@@ -37,6 +37,11 @@ struct SaveResult { bool ok = false; unsigned copied = 0, converted = 0, conflic
 SaveResult runSave(const QString &root, int engine, const QString &name, SaveOp op,
                    const std::atomic_bool *cancelled = nullptr);
 QString saveManagerDir(const QString &root, int engine, const QString &name);
+QStringList listBackups(const QString &root, int engine, const QString &name);
+bool deleteBackup(const QString &root, int engine, const QString &name, const QString &backupName,
+                  QString *error = nullptr);
+SaveResult restoreBackup(const QString &root, int engine, const QString &name, const QString &backupName,
+                         const std::atomic_bool *cancelled = nullptr);
 
 // ---- online All-CG saves (allcg_saves.c via desktop_shim.c) ----
 struct AllCgInfo {
@@ -105,6 +110,20 @@ WebDavResult webdavSyncAll(const QString &root, const QVariantMap &cfg, const QS
 WebDavResult webdavSyncGame(const QString &root, const QVariantMap &cfg, const QString &password, int engine,
                             const QString &name, bool uploadOnly, bool *skipped, const std::atomic_bool *stop);
 QString webdavGameKey(const QString &root, int engine, const QString &name);
+
+struct WebDavConflict {
+    QString relPath;
+    QString conflictCopy;
+    QString localHash;
+    QString remoteHash;
+    qint64 localSize = -1;
+    qint64 cloudSize = -1;
+};
+QList<WebDavConflict> webdavListConflicts(const QString &root, const QVariantMap &cfg,
+                                          int engine, const QString &name);
+bool webdavResolveConflict(const QString &root, const QVariantMap &cfg, const QString &password,
+                           int engine, const QString &name, const QString &relPath,
+                           bool keepCloud, QString *error, const std::atomic_bool *stop = nullptr);
 
 // ---- mods / translation patches / uncensored overlays (mods_catalog.c + mods_install.c) ----
 struct ModRelease { int kind = 0; QString id, version, group, name, key, sha256; quint64 size = 0; bool patch = false; int fileId = 0, baseId = 0; };

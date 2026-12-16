@@ -13,6 +13,7 @@ struct SaveManagerView: View {
     @State private var entries: [SaveManager.FileEntry] = []
     @State private var backups: [URL] = []
     @State private var conflicts: [String] = []
+    @State private var webDavConflicts: [WebDavSaveSync.ConflictEntry] = []
     @State private var allCgPack: AllCgSavePack?
     @State private var picker: SavePickerRequest?
     @State private var busy = false
@@ -148,6 +149,45 @@ struct SaveManagerView: View {
                         }
                     }.listRowBackground(HubTheme.surface)
                 }
+                if !webDavConflicts.isEmpty {
+                    Section(header: Text("WebDAV 同步冲突")) {
+                        ForEach(webDavConflicts) { conflict in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label(conflict.relativePath, systemImage: "exclamationmark.triangle")
+                                    .font(.subheadline.weight(.medium))
+                                if let conflictFileName = conflict.conflictURL?.lastPathComponent {
+                                    Text(localized("冲突副本：%@", conflictFileName))
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                HStack(spacing: 12) {
+                                    Button("保留本地") {
+                                        let targetDirectory = manager.directory
+                                        operate {
+                                            try WebDavSaveSync.resolveConflictKeepLocal(
+                                                game: saveDirectoryName,
+                                                path: conflict.relativePath,
+                                                localDirectory: targetDirectory
+                                            )
+                                            return hubText("已保留本地版本并覆盖云端：%@", conflict.relativePath)
+                                        }
+                                    }.buttonStyle(.bordered)
+                                    Button("采用云端") {
+                                        let targetDirectory = manager.directory
+                                        operate {
+                                            try WebDavSaveSync.resolveConflictKeepCloud(
+                                                game: saveDirectoryName,
+                                                path: conflict.relativePath,
+                                                localDirectory: targetDirectory
+                                            )
+                                            return hubText("已采用云端版本：%@", conflict.relativePath)
+                                        }
+                                    }.buttonStyle(.bordered)
+                                }
+                            }.padding(.vertical, 4)
+                        }
+                    }.listRowBackground(HubTheme.surface)
+                }
                 if !backups.isEmpty {
                     Section(header: Text("恢复备份")) {
                         ForEach(backups, id: \.path) { backup in
@@ -259,6 +299,7 @@ struct SaveManagerView: View {
             entries = try manager.list()
             backups = try manager.backups()
             conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName, localDirectory: manager.directory)
+            webDavConflicts = WebDavSaveSync.listConflicts(game: saveDirectoryName, localDirectory: manager.directory)
         } catch { message = error.localizedDescription }
     }
 
@@ -321,7 +362,12 @@ struct SaveManagerView: View {
                     busyText = localized("正在处理，请稍候…")
                     operate {
                         let hadExistingSaves = (try? manager.list().isEmpty) == false
-                        let count = try AllCgSaveCatalog.installVerifiedPack(zipData, into: manager)
+                        let mirrorSaveData = AllCgSaveCatalog.normalizeGameID(pack.gameId) == "rance10"
+                        let count = try AllCgSaveCatalog.installVerifiedPack(
+                            zipData,
+                            into: manager,
+                            mirrorExistingSaveData: mirrorSaveData
+                        )
                         SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, localDirectory: manager.directory)
                         if hadExistingSaves {
                             return hubText("已导入全CG存档（%lld 个文件），原存档已自动备份", count)

@@ -68,5 +68,6 @@ public interface ISaveManagementService
     Task<SaveExportResult> ExportAsync(SaveTargetId target, SaveExportRequest request, CancellationToken ct);
     IReadOnlyList<SaveBackup> ListBackups(SaveTargetId target);
     Task<SaveBackup> CreateBackupAsync(SaveTargetId target, CancellationToken ct);
+    Task DeleteBackupAsync(SaveTargetId target, SaveBackupId backup, CancellationToken ct = default);
     Task<SaveChangeResult> MigrateLegacyPcAsync(SaveTargetId target, CancellationToken ct);
 }

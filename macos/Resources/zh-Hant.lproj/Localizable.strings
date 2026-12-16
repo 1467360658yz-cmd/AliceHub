@@ -2726,5 +2726,17 @@
 	<string>空</string>
 	<key>System 4 游戏运行中修改超分配置将实时生效，无需重启。</key>
 	<string>System 4 遊戲執行中修改超分設定將即時生效，無需重啟。</string>
+	<key>WebDAV 同步冲突</key>
+	<string>WebDAV 同步衝突</string>
+	<key>冲突副本：%@</key>
+	<string>衝突副本：%@</string>
+	<key>保留本地</key>
+	<string>保留本地</string>
+	<key>采用云端</key>
+	<string>採用雲端</string>
+	<key>已保留本地版本并覆盖云端：%@</key>
+	<string>已保留本地版本並覆寫雲端：%@</string>
+	<key>已采用云端版本：%@</key>
+	<string>已採用雲端版本：%@</string>
 </dict>
 </plist>

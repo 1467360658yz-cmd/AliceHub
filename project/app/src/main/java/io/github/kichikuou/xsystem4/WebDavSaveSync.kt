@@ -141,13 +141,25 @@ object WebDavSaveSync {
         }
     }
 
+    data class ConflictEntry(
+        val relativePath: String,
+        val localFile: File,
+        val conflictFile: File?,
+        val localHash: String?,
+        val remoteHash: String?,
+        val remoteSize: Long
+    )
+
     private data class FileRecord(
         val hash: String,
         val remoteEtag: String?,
         val remoteModified: String?,
         val remoteSize: Long,
-        val conflictHashes: List<String>? = null
+        val conflictHashes: List<String>? = null,
+        val conflictFile: String? = null
     )
+
+    private val CONFLICT_STAMP_REGEX = Regex("^\\d{8}-\\d{6}(?:-\\d+)?$")
 
     private val syncLock = Any()
     private val backgroundExecutor = Executors.newSingleThreadExecutor { r ->
@@ -454,6 +466,185 @@ object WebDavSaveSync {
         }
     }
 
+    @JvmOverloads
+    fun listConflicts(
+        context: Context,
+        saveDir: File,
+        configOverride: WebDavConfig? = null
+    ): List<ConflictEntry> = synchronized(syncLock) {
+        val appCtx = context.applicationContext ?: context
+        val config = configOverride ?: loadConfig(appCtx)
+        if (!config.isConfigured || !isSafeSegment(saveDir.name)) return@synchronized emptyList()
+        val stateFile = stateFileFor(appCtx, config, saveDir.name)
+        val records = loadRecords(stateFile)
+        records.entries
+            .asSequence()
+            .filter { it.value.conflictHashes != null }
+            .sortedBy { it.key }
+            .mapNotNull { (relPath, rec) ->
+                val localFile = safeLocalFile(saveDir, relPath) ?: return@mapNotNull null
+                val conflictFile = findPrimaryConflictFile(saveDir, relPath, rec.conflictFile)
+                ConflictEntry(
+                    relativePath = relPath,
+                    localFile = localFile,
+                    conflictFile = conflictFile,
+                    localHash = rec.conflictHashes?.getOrNull(0)?.takeIf { it.isNotEmpty() },
+                    remoteHash = rec.conflictHashes?.getOrNull(1)?.takeIf { it.isNotEmpty() },
+                    remoteSize = rec.remoteSize
+                )
+            }
+            .toList()
+    }
+
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun resolveConflictKeepLocal(
+        context: Context,
+        saveDir: File,
+        relativePath: String,
+        configOverride: WebDavConfig? = null,
+        cancelHandle: WebDavCancelHandle? = null
+    ) = synchronized(syncLock) {
+        val appCtx = context.applicationContext ?: context
+        val config = configOverride ?: loadConfig(appCtx)
+        if (!config.isConfigured) throw IOException("WebDAV is not configured")
+        val gameName = saveDir.name
+        if (!isSafeSegment(gameName)) throw IOException("Unsafe save directory name: $gameName")
+        val localFile = safeLocalFile(saveDir, relativePath)
+            ?: throw IOException("Unsafe relative path: $relativePath")
+        if (!isNoSymlinkPath(saveDir, relativePath)) {
+            throw IOException("Refusing to follow symbolic link: $relativePath")
+        }
+        if (!localFile.isFile) {
+            throw IOException("Local save file not found: $relativePath")
+        }
+        val localBytes = readStableBytes(localFile)
+            ?: throw IOException("Local save changed during conflict resolution: $relativePath")
+        val localHash = sha256Hex(localBytes)
+
+        val remoteRoot = config.normalizedRemotePath().trimStart('/')
+        val remoteGamePath = if (remoteRoot.isEmpty()) gameName else "$remoteRoot/$gameName"
+        val remoteFilePath = "$remoteGamePath/$relativePath"
+        val parentRel = relativePath.substringBeforeLast('/', "")
+        val remoteParentDir = if (parentRel.isEmpty()) remoteGamePath else "$remoteGamePath/$parentRel"
+
+        val client = createClient(config)
+        cancelHandle?.attach(client)
+        try {
+            if (cancelHandle?.isCancelled == true) throw IOException("WebDAV request cancelled")
+            client.ensureDirectory(remoteParentDir)
+            val (etag, lastMod) = client.upload(
+                remoteFilePath,
+                localBytes,
+                expectedEtag = null,
+                createOnly = false
+            )
+            val hasUploadMeta = !etag.isNullOrEmpty() || !lastMod.isNullOrEmpty()
+
+            val stateFile = stateFileFor(appCtx, config, gameName)
+            val records = loadRecords(stateFile)
+            val previousConflictFile = records[relativePath]?.conflictFile
+            records[relativePath] = FileRecord(
+                hash = localHash,
+                remoteEtag = etag,
+                remoteModified = lastMod,
+                remoteSize = if (hasUploadMeta) localBytes.size.toLong() else -1L,
+                conflictHashes = null,
+                conflictFile = null
+            )
+            saveRecords(stateFile, records)
+            deleteConflictCopies(saveDir, relativePath, previousConflictFile)
+            touchLastSyncTime(appCtx, config)
+        } finally {
+            cancelHandle?.detach(client)
+        }
+    }
+
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun resolveConflictKeepCloud(
+        context: Context,
+        saveDir: File,
+        relativePath: String,
+        configOverride: WebDavConfig? = null,
+        cancelHandle: WebDavCancelHandle? = null
+    ) = synchronized(syncLock) {
+        val appCtx = context.applicationContext ?: context
+        val config = configOverride ?: loadConfig(appCtx)
+        if (!config.isConfigured) throw IOException("WebDAV is not configured")
+        val gameName = saveDir.name
+        if (!isSafeSegment(gameName)) throw IOException("Unsafe save directory name: $gameName")
+        val targetFile = safeLocalFile(saveDir, relativePath)
+            ?: throw IOException("Unsafe relative path: $relativePath")
+        if (!isNoSymlinkPath(saveDir, relativePath)) {
+            throw IOException("Refusing to follow symbolic link: $relativePath")
+        }
+
+        val stateFile = stateFileFor(appCtx, config, gameName)
+        val records = loadRecords(stateFile)
+        val base = records[relativePath]
+        val hashBuffer = ByteArray(64 * 1024)
+        val expectedLocalHash = if (targetFile.isFile) {
+            readStableHash(targetFile, hashBuffer)
+                ?: throw IOException("Local save changed during conflict resolution: $relativePath")
+        } else {
+            null
+        }
+
+        val remoteRoot = config.normalizedRemotePath().trimStart('/')
+        val remoteGamePath = if (remoteRoot.isEmpty()) gameName else "$remoteRoot/$gameName"
+        val remoteFilePath = "$remoteGamePath/$relativePath"
+        val parentRel = relativePath.substringBeforeLast('/', "")
+        val remoteParentDir = if (parentRel.isEmpty()) remoteGamePath else "$remoteGamePath/$parentRel"
+        val leaf = relativePath.substringAfterLast('/')
+
+        val client = createClient(config)
+        cancelHandle?.attach(client)
+        try {
+            if (cancelHandle?.isCancelled == true) throw IOException("WebDAV request cancelled")
+            val fresh = client.listDirectory(remoteParentDir)
+                ?.firstOrNull { !it.isDirectory && it.name == leaf }
+                ?: throw IOException("Remote save not found: $remoteFilePath")
+            val remoteBytes = client.download(remoteFilePath, fresh)
+            if (cancelHandle?.isCancelled == true) throw IOException("WebDAV request cancelled")
+            val remoteHash = sha256Hex(remoteBytes)
+
+            createAutoBackupOrThrow(appCtx, saveDir)
+
+            val commit = {
+                writeAtomicBytes(targetFile, remoteBytes) {
+                    val unchanged = if (expectedLocalHash == null) !targetFile.exists()
+                        else readStableHash(targetFile, hashBuffer) == expectedLocalHash
+                    if (!unchanged) {
+                        throw IOException("Local save changed during conflict resolution: $targetFile")
+                    }
+                }
+            }
+            val written = if (cancelHandle != null) {
+                cancelHandle.runWriteIfActive(commit)
+            } else {
+                commit()
+                true
+            }
+            if (!written) throw IOException("WebDAV request cancelled")
+
+            val previousConflictFile = base?.conflictFile
+            records[relativePath] = FileRecord(
+                hash = remoteHash,
+                remoteEtag = fresh.etag,
+                remoteModified = fresh.lastModified,
+                remoteSize = remoteBytes.size.toLong(),
+                conflictHashes = null,
+                conflictFile = null
+            )
+            saveRecords(stateFile, records)
+            deleteConflictCopies(saveDir, relativePath, previousConflictFile)
+            touchLastSyncTime(appCtx, config)
+        } finally {
+            cancelHandle?.detach(client)
+        }
+    }
+
     private fun createClient(config: WebDavConfig): WebDavClient =
         WebDavClient(
             rawBaseUrl = config.serverUrl,
@@ -528,12 +719,15 @@ object WebDavSaveSync {
                 if (base?.conflictHashes != pair) {
                     val conflictFile = uniqueConflictFile(localDir, relPath)
                     if (!guardedWrite(conflictFile, remoteBytes)) return
+                    val parentRel = relPath.substringBeforeLast('/', "")
+                    val conflictRel = if (parentRel.isEmpty()) conflictFile.name else "$parentRel/${conflictFile.name}"
                     records[relPath] = FileRecord(
                         hash = base?.hash.orEmpty(),
                         remoteEtag = etag,
                         remoteModified = lastMod,
                         remoteSize = remoteBytes.size.toLong(),
-                        conflictHashes = pair
+                        conflictHashes = pair,
+                        conflictFile = conflictRel
                     )
                     stateDirty = true
                 }
@@ -804,6 +998,87 @@ object WebDavSaveSync {
         return target
     }
 
+    private fun isNoSymlinkPath(root: File, relPath: String): Boolean {
+        val parts = relPath.split('/')
+        if (parts.any { !isSafeSegment(it) }) return false
+        try {
+            if (Files.isSymbolicLink(root.toPath())) return false
+            var current = root
+            for (part in parts) {
+                current = File(current, part)
+                if (Files.isSymbolicLink(current.toPath())) return false
+            }
+            return true
+        } catch (_: Throwable) {
+            return false
+        }
+    }
+
+    private fun isConflictCopyNameFor(candidateName: String, originalLeaf: String): Boolean {
+        val dot = originalLeaf.lastIndexOf('.')
+        val stem = if (dot > 0) originalLeaf.substring(0, dot) else originalLeaf
+        val ext = if (dot > 0) originalLeaf.substring(dot) else ""
+        val prefix = "$stem.conflict-"
+        if (!candidateName.startsWith(prefix)) return false
+        if (ext.isNotEmpty() && !candidateName.endsWith(ext)) return false
+        if (candidateName.length <= prefix.length + ext.length) return false
+        val middle = candidateName.substring(prefix.length, candidateName.length - ext.length)
+        return CONFLICT_STAMP_REGEX.matches(middle)
+    }
+
+    private fun findConflictCopies(root: File, relPath: String, recordedConflictRel: String?): List<File> {
+        val out = LinkedHashMap<String, File>()
+        fun addIfSafe(file: File, candidateRel: String) {
+            if (!isNoSymlinkPath(root, candidateRel)) return
+            val canonical = try {
+                file.canonicalFile
+            } catch (_: Throwable) {
+                return
+            }
+            val rootCanonical = try {
+                root.canonicalFile
+            } catch (_: Throwable) {
+                return
+            }
+            if (!canonical.path.startsWith(rootCanonical.path + File.separator)) return
+            if (canonical.isFile && !Files.isSymbolicLink(canonical.toPath())) {
+                out.putIfAbsent(canonical.path, canonical)
+            }
+        }
+        if (!recordedConflictRel.isNullOrEmpty()) {
+            safeLocalFile(root, recordedConflictRel)?.let { addIfSafe(it, recordedConflictRel) }
+        }
+        val target = safeLocalFile(root, relPath) ?: return out.values.toList()
+        val parentRel = relPath.substringBeforeLast('/', "")
+        val leaf = relPath.substringAfterLast('/')
+        val parentDir = target.parentFile
+        if (parentDir != null && parentDir.isDirectory) {
+            val discovered = parentDir.listFiles()
+                ?.filter { child ->
+                    child.isFile &&
+                        isSafeSegment(child.name) &&
+                        isConflictCopyNameFor(child.name, leaf) &&
+                        !runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(true)
+                }
+                ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+                .orEmpty()
+            for (child in discovered) {
+                val childRel = if (parentRel.isEmpty()) child.name else "$parentRel/${child.name}"
+                addIfSafe(child, childRel)
+            }
+        }
+        return out.values.toList()
+    }
+
+    private fun findPrimaryConflictFile(root: File, relPath: String, recordedConflictRel: String?): File? =
+        findConflictCopies(root, relPath, recordedConflictRel).firstOrNull()
+
+    private fun deleteConflictCopies(root: File, relPath: String, recordedConflictRel: String?) {
+        for (copy in findConflictCopies(root, relPath, recordedConflictRel)) {
+            runCatching { copy.delete() }
+        }
+    }
+
     private fun uniqueConflictFile(root: File, relPath: String): File {
         val parentRel = relPath.substringBeforeLast('/', "")
         val leaf = relPath.substringAfterLast('/')
@@ -911,7 +1186,8 @@ object WebDavSaveSync {
                     remoteEtag = obj.optString("etag", "").takeIf { it.isNotEmpty() },
                     remoteModified = obj.optString("lastModified", "").takeIf { it.isNotEmpty() },
                     remoteSize = obj.optLong("size", -1L),
-                    conflictHashes = conflicts
+                    conflictHashes = conflicts,
+                    conflictFile = obj.optString("conflictFile", "").takeIf { it.isNotEmpty() }
                 )
             }
         } catch (_: Throwable) {
@@ -929,6 +1205,9 @@ object WebDavSaveSync {
                 if (rec.remoteSize >= 0L) put("size", rec.remoteSize)
                 if (rec.conflictHashes != null) {
                     put("conflict", JSONArray(rec.conflictHashes))
+                }
+                if (!rec.conflictFile.isNullOrEmpty()) {
+                    put("conflictFile", rec.conflictFile)
                 }
             }
             filesObj.put(path, obj)

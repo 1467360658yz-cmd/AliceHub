@@ -32,6 +32,7 @@
 #include "system4/file.h"
 #include "system4/little_endian.h"
 #include "system4/savefile.h"
+#include "system4/utfsjis.h"
 #include "system4/zlib.h"
 
 #include "audio.h"
@@ -44,6 +45,19 @@
 #include "sact.h"
 #include "savedata.h"
 #include "scene.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#include <windows.h>
+#endif
 #include "vm.h"
 #include "vm/page.h"
 #include "xsystem4.h"
@@ -292,6 +306,49 @@ static uint64_t qs_get_u64(const uint8_t *src, size_t off)
 	return lo | (hi << 32);
 }
 
+static bool qs_rename_replace(const char *src, const char *dst)
+{
+#ifdef _WIN32
+	wchar_t *wsrc = utf8_to_wchar(src);
+	wchar_t *wdst = utf8_to_wchar(dst);
+	bool ok = MoveFileExW(wsrc, wdst, MOVEFILE_REPLACE_EXISTING) != 0;
+	if (!ok) {
+		remove_utf8(dst);
+		ok = (_wrename(wsrc, wdst) == 0);
+	}
+	free(wsrc);
+	free(wdst);
+	if (ok)
+		file_note_fs_mutation();
+	return ok;
+#else
+	if (rename(src, dst) == 0) {
+		file_note_fs_mutation();
+		return true;
+	}
+	remove_utf8(dst);
+	if (rename(src, dst) == 0) {
+		file_note_fs_mutation();
+		return true;
+	}
+	return false;
+#endif
+}
+
+static char *qs_game_name_to_utf8(const char *name)
+{
+	if (!name || !name[0])
+		return NULL;
+	size_t len = strlen(name);
+	bool has_bom = (len >= 3 &&
+			(uint8_t)name[0] == 0xef &&
+			(uint8_t)name[1] == 0xbb &&
+			(uint8_t)name[2] == 0xbf);
+	if (!has_bom && sys4_bytes_look_utf8((const uint8_t *)name, len))
+		return xstrdup(name);
+	return sjis_filename2utf(name, len);
+}
+
 static bool qs_capture_thumbnail(int slot)
 {
 	Texture *ms = gfx_main_surface();
@@ -329,16 +386,10 @@ static bool qs_capture_thumbnail(int slot)
 	gfx_delete_texture(&thumb);
 
 	bool ok = false;
-	if (saved) {
-		if (rename(tmp_png, dst_png) == 0) {
-			ok = true;
-		} else {
-			remove(dst_png);
-			ok = (rename(tmp_png, dst_png) == 0);
-		}
-	}
+	if (saved)
+		ok = qs_rename_replace(tmp_png, dst_png);
 	if (!ok)
-		remove(tmp_png);
+		remove_utf8(tmp_png);
 	free(dst_png);
 	free(tmp_png);
 	return ok;
@@ -358,8 +409,10 @@ static bool qs_write_meta_json(int slot, uint64_t ain_sig, uint64_t timestamp_ms
 	snprintf(sig_hex, sizeof(sig_hex), "%016" PRIx64, ain_sig);
 	cJSON_AddStringToObject(root, "ainSig", sig_hex);
 	cJSON_AddBoolToObject(root, "hasThumbnail", has_thumb);
-	if (config.game_name && config.game_name[0])
-		cJSON_AddStringToObject(root, "gameName", config.game_name);
+	char *game_name_utf8 = qs_game_name_to_utf8(config.game_name);
+	if (game_name_utf8 && game_name_utf8[0])
+		cJSON_AddStringToObject(root, "gameName", game_name_utf8);
+	free(game_name_utf8);
 
 	char *printed = cJSON_PrintUnformatted(root);
 	cJSON_Delete(root);
@@ -1162,6 +1215,15 @@ char *quicksave_list_json(void)
 	return out ? out : xstrdup("{\"supported\":true,\"maxSlots\":10,\"slots\":[]}");
 }
 
+static bool qs_remove_if_exists(const char *path)
+{
+	if (!path || !file_exists(path))
+		return true;
+	if (remove_utf8(path) == 0)
+		return true;
+	return errno == ENOENT || !file_exists(path);
+}
+
 char *quicksave_delete_json(int slot)
 {
 	if (slot < 1 || slot > QUICKSAVE_MAX_SLOTS)
@@ -1183,9 +1245,19 @@ char *quicksave_delete_json(int slot)
 	char *state_path = qs_slot_path(slot, ".ahqs");
 	char *thumb_path = qs_slot_path(slot, ".png");
 	char *meta_path = qs_slot_path(slot, ".meta.json");
-	if (state_path) remove(state_path);
-	if (thumb_path) remove(thumb_path);
-	if (meta_path) remove(meta_path);
+	bool ok = true;
+	if (!state_path || !thumb_path || !meta_path) {
+		ok = false;
+	} else {
+		if (!qs_remove_if_exists(state_path))
+			ok = false;
+		if (ok) {
+			if (!qs_remove_if_exists(thumb_path))
+				ok = false;
+			if (!qs_remove_if_exists(meta_path))
+				ok = false;
+		}
+	}
 	free(state_path);
 	free(thumb_path);
 	free(meta_path);
@@ -1196,5 +1268,5 @@ char *quicksave_delete_json(int slot)
 		SDL_UnlockMutex(qs_mutex);
 	}
 
-	return qs_make_result_json(true, slot, 0, NULL);
+	return qs_make_result_json(ok, slot, 0, ok ? NULL : "delete_failed");
 }

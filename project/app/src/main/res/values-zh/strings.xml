@@ -986,4 +986,14 @@
     <string name="webdav_select_games_title">选择同步游戏</string>
     <string name="webdav_no_games_available">暂未发现已安装游戏或本地存档</string>
     <string name="webdav_error_no_games_selected">请先选择至少一款要同步的游戏</string>
+    <string name="webdav_conflicts_banner_title">WebDAV 同步冲突（%1$d 个文件）</string>
+    <string name="webdav_conflicts_banner_subtitle">点击选择保留本地或采用云端版本</string>
+    <string name="webdav_conflicts_dialog_title">处理 WebDAV 同步冲突</string>
+    <string name="webdav_conflict_resolve_msg">「%1$s」的本地与云端版本均有不同修改。\n\n· 保留本地：上传本地文件覆盖云端，并清理冲突副本。\n· 采用云端：先自动备份当前存档，再用云端版本覆盖本地并清理冲突副本。</string>
+    <string name="webdav_conflict_keep_local">保留本地（覆盖云端）</string>
+    <string name="webdav_conflict_keep_cloud">采用云端（覆盖本地）</string>
+    <string name="webdav_conflict_resolving">正在处理 WebDAV 同步冲突…</string>
+    <string name="webdav_conflict_resolved_local">已保留本地版本并覆盖云端：%1$s</string>
+    <string name="webdav_conflict_resolved_cloud">已采用云端版本（原存档已自动备份）：%1$s</string>
+    <string name="webdav_conflict_resolve_failed">处理冲突失败：%1$s</string>
 </resources>

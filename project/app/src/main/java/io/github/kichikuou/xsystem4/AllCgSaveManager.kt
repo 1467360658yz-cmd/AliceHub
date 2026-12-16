@@ -11,6 +11,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URLEncoder
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipInputStream
@@ -649,10 +650,18 @@ object AllCgSaveManager {
         }
     }
 
+    @JvmOverloads
     @Throws(IOException::class)
-    fun installVerifiedStagingIntoSaveDir(stagingDir: File, saveDir: File): Int {
+    fun installVerifiedStagingIntoSaveDir(
+        stagingDir: File,
+        saveDir: File,
+        mirrorExistingSaveData: Boolean = false
+    ): Int {
         if (!stagingDir.isDirectory) {
             throw IOException("Staging directory does not exist: $stagingDir")
+        }
+        if (Files.isSymbolicLink(saveDir.toPath())) {
+            throw IOException("Refusing to write into symbolic link save directory: $saveDir")
         }
         if (!saveDir.isDirectory && !saveDir.mkdirs()) {
             throw IOException("Cannot create save directory: $saveDir")
@@ -660,6 +669,19 @@ object AllCgSaveManager {
         val stagingCanonical = stagingDir.canonicalFile
         val saveCanonical = saveDir.canonicalFile
         val savePrefix = saveCanonical.path + File.separator
+
+        val mirrorSaveDataDir = if (mirrorExistingSaveData) {
+            val candidate = File(saveCanonical, "SaveData")
+            if (!Files.isSymbolicLink(candidate.toPath()) && candidate.isDirectory) {
+                val resolved = candidate.canonicalFile
+                if (resolved.path.startsWith(savePrefix)) resolved else null
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val mirrorPrefix = mirrorSaveDataDir?.let { it.path + File.separator }
 
         val stagedFiles = stagingCanonical.walkTopDown()
             .filter { it.isFile }
@@ -669,22 +691,52 @@ object AllCgSaveManager {
             throw IOException("No staged save files to install")
         }
 
-        var installedCount = 0
+        val plannedWrites = ArrayList<Triple<File, File, File?>>(stagedFiles.size)
         for (srcFile in stagedFiles) {
             val relPath = validateRelativeArchivePath(
                 srcFile.relativeTo(stagingCanonical).invariantSeparatorsPath,
                 allowTrailingSlash = false
             )
-            val destFile = File(saveCanonical, relPath).canonicalFile
+            var check = saveCanonical
+            for (segment in relPath.split('/')) {
+                check = File(check, segment)
+                if (Files.isSymbolicLink(check.toPath())) {
+                    throw IOException("Refusing to write through symbolic link: $relPath")
+                }
+            }
+            val destFile = check.canonicalFile
             if (!destFile.path.startsWith(savePrefix)) {
                 throw IOException("Refusing to write outside save directory: $relPath")
             }
+            val mirrorDest = if (mirrorSaveDataDir != null && mirrorPrefix != null &&
+                !relPath.contains('/') && !relPath.equals("SaveData", ignoreCase = true)
+            ) {
+                val rawMirror = File(mirrorSaveDataDir, relPath)
+                if (Files.isSymbolicLink(rawMirror.toPath())) {
+                    throw IOException("Refusing to write through symbolic link: SaveData/$relPath")
+                }
+                val resolvedMirror = rawMirror.canonicalFile
+                if (!resolvedMirror.path.startsWith(mirrorPrefix)) {
+                    throw IOException("Refusing to write outside SaveData directory: $relPath")
+                }
+                resolvedMirror
+            } else {
+                null
+            }
+            plannedWrites.add(Triple(srcFile, destFile, mirrorDest))
+        }
+
+        var installedCount = 0
+        for ((srcFile, destFile, mirrorDest) in plannedWrites) {
             val destParent = destFile.parentFile
-                ?: throw IOException("Invalid destination parent for $relPath")
+                ?: throw IOException("Invalid destination parent for ${destFile.name}")
             if (!destParent.isDirectory && !destParent.mkdirs()) {
                 throw IOException("Cannot create save subdirectory: $destParent")
             }
             atomicWriteFile(srcFile, destFile)
+            if (mirrorDest != null) {
+                atomicWriteFile(srcFile, mirrorDest)
+            }
             installedCount++
         }
         return installedCount

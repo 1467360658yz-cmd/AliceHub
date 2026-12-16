@@ -475,7 +475,7 @@ for name in names:
                 localDirs[location.syncName] = location.directory
             }
         }''', label=name)
-  s=must_replace(s, '''                        let manager = SaveManager(game: game, documents: documents, support: support) { _, _ in }''', '''                        let manager = SaveManager(game: game, directoryURL: localDir, documents: documents, support: support) { _, _ in }''', label=name)
+  s=must_replace(s, '''        let manager = SaveManager(game: game, documents: documents, support: support) { _, _ in }''', '''        let manager = SaveManager(game: game, directoryURL: localDir, documents: documents, support: support) { _, _ in }''', label=name)
  if name=='GamepadEditor':
   s=block(s, 'Section(header: Text(padText("Virtual Gamepad")))', 'Section { Text("macOS 使用滑鼠、鍵盤與實體手柄；System 4 與 System 3.5 遊戲儲存設定後會即時生效。") }')
   s=must_replace(s, '''                        if let game, !override { store.removeOverride(for: game) }

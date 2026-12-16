@@ -996,4 +996,14 @@
     <string name="webdav_select_games_title">Select Games to Sync</string>
     <string name="webdav_no_games_available">No installed games or local saves found yet</string>
     <string name="webdav_error_no_games_selected">Please select at least one game to sync</string>
+    <string name="webdav_conflicts_banner_title">WebDAV Sync Conflicts (%1$d)</string>
+    <string name="webdav_conflicts_banner_subtitle">Tap to keep local or use cloud version</string>
+    <string name="webdav_conflicts_dialog_title">Resolve WebDAV Conflicts</string>
+    <string name="webdav_conflict_resolve_msg">Local and cloud versions of \"%1$s\" both changed.\n\n• Keep Local: uploads the local file to overwrite cloud and removes the conflict copy.\n• Use Cloud: backs up current local saves first, replaces the local file with the cloud version, and removes the conflict copy.</string>
+    <string name="webdav_conflict_keep_local">Keep Local (Overwrite Cloud)</string>
+    <string name="webdav_conflict_keep_cloud">Use Cloud (Overwrite Local)</string>
+    <string name="webdav_conflict_resolving">Resolving WebDAV conflict…</string>
+    <string name="webdav_conflict_resolved_local">Kept local version and updated cloud: %1$s</string>
+    <string name="webdav_conflict_resolved_cloud">Applied cloud version (local saves backed up): %1$s</string>
+    <string name="webdav_conflict_resolve_failed">Failed to resolve conflict: %1$s</string>
 </resources>

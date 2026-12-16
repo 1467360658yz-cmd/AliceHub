@@ -60,6 +60,26 @@ typedef struct {
     size_t capacity;
 } HubWebDavEntryList;
 
+typedef enum {
+    HUB_WEBDAV_KEEP_LOCAL = 0,
+    HUB_WEBDAV_KEEP_CLOUD = 1,
+} HubWebDavConflictResolution;
+
+typedef struct {
+    char rel_path[512];
+    char conflict_copy[512];
+    char local_hash[65];
+    char remote_hash[65];
+    int64_t local_size;
+    int64_t cloud_size;
+} HubWebDavConflict;
+
+typedef struct {
+    HubWebDavConflict *items;
+    size_t count;
+    size_t capacity;
+} HubWebDavConflictList;
+
 void hub_webdav_config_defaults(HubWebDavConfig *cfg);
 bool hub_webdav_config_is_configured(const HubWebDavConfig *cfg);
 bool hub_webdav_config_is_active(const HubWebDavConfig *cfg);
@@ -101,6 +121,24 @@ bool hub_webdav_sync_all(const char *root,
                          HubWebDavMode mode,
                          const atomic_bool *stop,
                          HubWebDavSummary *summary);
+
+void hub_webdav_conflict_list_free(HubWebDavConflictList *list);
+
+bool hub_webdav_list_conflicts(const char *root,
+                               const HubWebDavConfig *cfg,
+                               const char *game_name,
+                               const char *local_dir,
+                               HubWebDavConflictList *out);
+
+bool hub_webdav_resolve_conflict(const char *root,
+                                 const HubWebDavConfig *cfg,
+                                 const char *game_name,
+                                 const char *local_dir,
+                                 const HubGame *backup_game,
+                                 const char *rel_path,
+                                 HubWebDavConflictResolution resolution,
+                                 const atomic_bool *stop,
+                                 char error[160]);
 
 /* Hub screen & background worker hooks */
 typedef struct HubApp HubApp;

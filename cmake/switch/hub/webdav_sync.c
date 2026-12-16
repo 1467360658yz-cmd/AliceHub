@@ -71,6 +71,7 @@ typedef struct {
     bool has_conflict;
     char conflict_local[65];
     char conflict_remote[65];
+    char conflict_copy[512];
 } SyncRecord;
 
 typedef struct {
@@ -1924,6 +1925,7 @@ static void load_sync_state(const char *path, SyncRecordList *out)
             const cJSON *lm = cJSON_GetObjectItemCaseSensitive(item, "lastModified");
             const cJSON *sz = cJSON_GetObjectItemCaseSensitive(item, "size");
             const cJSON *cf = cJSON_GetObjectItemCaseSensitive(item, "conflict");
+            const cJSON *cc = cJSON_GetObjectItemCaseSensitive(item, "conflictCopy");
             if (cJSON_IsString(h) && h->valuestring)
                 snprintf(rec->hash, sizeof(rec->hash), "%s", h->valuestring);
             if (cJSON_IsString(et) && et->valuestring)
@@ -1939,6 +1941,8 @@ static void load_sync_state(const char *path, SyncRecordList *out)
                     rec->has_conflict = true;
                     snprintf(rec->conflict_local, sizeof(rec->conflict_local), "%s", c0->valuestring);
                     snprintf(rec->conflict_remote, sizeof(rec->conflict_remote), "%s", c1->valuestring);
+                    if (cJSON_IsString(cc) && cc->valuestring)
+                        snprintf(rec->conflict_copy, sizeof(rec->conflict_copy), "%s", cc->valuestring);
                 }
             }
         }
@@ -1983,6 +1987,8 @@ static bool save_sync_state(const char *path, const SyncRecordList *list)
             if (!arr)
                 goto fail;
             cJSON_AddItemToObjectCS(obj, "conflict", arr);
+            if (rec->conflict_copy[0] && !cJSON_AddStringToObject(obj, "conflictCopy", rec->conflict_copy))
+                goto fail;
         }
     }
     char *text = cJSON_PrintUnformatted(root);
@@ -2012,7 +2018,8 @@ static bool remote_meta_matches(const HubWebDavEntry *entry, const SyncRecord *r
     return false;
 }
 
-static bool make_conflict_path(const char *local_dir, const char *rel_path, char out[WEBDAV_PATH_BUF])
+static bool make_conflict_path(const char *local_dir, const char *rel_path,
+                               char out_full[WEBDAV_PATH_BUF], char out_rel[512])
 {
     time_t now = time(NULL);
     struct tm tm_buf;
@@ -2022,13 +2029,11 @@ static bool make_conflict_path(const char *local_dir, const char *rel_path, char
 
     const char *slash = strrchr(rel_path, '/');
     char parent[WEBDAV_PATH_BUF];
+    char rel_parent[512] = "";
     const char *leaf = slash ? slash + 1 : rel_path;
     if (slash) {
         size_t plen = (size_t)(slash - rel_path);
-        if (plen >= sizeof(parent))
-            return false;
-        char rel_parent[512];
-        if (plen >= sizeof(rel_parent))
+        if (plen >= sizeof(parent) || plen >= sizeof(rel_parent))
             return false;
         memcpy(rel_parent, rel_path, plen);
         rel_parent[plen] = '\0';
@@ -2053,15 +2058,26 @@ static bool make_conflict_path(const char *local_dir, const char *rel_path, char
     }
 
     for (int idx = 1; idx < 100; ++idx) {
-        int n;
+        char cname[320];
+        int cn;
         if (idx == 1)
-            n = snprintf(out, WEBDAV_PATH_BUF, "%s/%s.conflict-%s%s", parent, stem, stamp, ext);
+            cn = snprintf(cname, sizeof(cname), "%s.conflict-%s%s", stem, stamp, ext);
         else
-            n = snprintf(out, WEBDAV_PATH_BUF, "%s/%s.conflict-%s-%d%s", parent, stem, stamp, idx, ext);
+            cn = snprintf(cname, sizeof(cname), "%s.conflict-%s-%d%s", stem, stamp, idx, ext);
+        if (cn < 0 || (size_t)cn >= sizeof(cname))
+            return false;
+        int n = snprintf(out_full, WEBDAV_PATH_BUF, "%s/%s", parent, cname);
         if (n < 0 || (size_t)n >= WEBDAV_PATH_BUF)
             return false;
+        if (out_rel) {
+            int rn = rel_parent[0]
+                ? snprintf(out_rel, 512, "%s/%s", rel_parent, cname)
+                : snprintf(out_rel, 512, "%s", cname);
+            if (rn < 0 || (size_t)rn >= 512)
+                return false;
+        }
         struct stat st;
-        if (stat(out, &st) != 0)
+        if (stat(out_full, &st) != 0)
             return true;
     }
     return false;
@@ -2227,12 +2243,16 @@ static bool backup_local_dir_fallback(const char *root, const char *game_name, c
 }
 
 static bool preserve_conflict(const char *local_dir, const char *rel, const MemBuf *remote,
-                              HubWebDavSummary *summary)
+                              char out_rel[512], HubWebDavSummary *summary)
 {
     char path[WEBDAV_PATH_BUF];
+    if (out_rel)
+        out_rel[0] = '\0';
     if (!ensure_safe_local_target(local_dir, rel, path) ||
-        !make_conflict_path(local_dir, rel, path) ||
+        !make_conflict_path(local_dir, rel, path, out_rel) ||
         !write_file_atomic(path, remote->data, remote->len, 0, "")) {
+        if (out_rel)
+            out_rel[0] = '\0';
         set_error(summary->error, "Could not save WebDAV conflict copy");
         return false;
     }
@@ -2362,6 +2382,7 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
                 snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", fresh.last_modified);
                 rec->size = (int64_t)rbuf.len;
                 rec->has_conflict = false;
+                rec->conflict_copy[0] = '\0';
                 *state_dirty = true;
             }
             free(rbuf.data);
@@ -2372,7 +2393,8 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
                                  !strcmp(base->conflict_local, loc_hash) &&
                                  !strcmp(base->conflict_remote, rem_hash);
             if (!same_conflict) {
-                if (!preserve_conflict(local_dir, rel, &rbuf, summary)) {
+                char copy_rel[512] = "";
+                if (!preserve_conflict(local_dir, rel, &rbuf, copy_rel, summary)) {
                     free(rbuf.data);
                     return false;
                 }
@@ -2384,6 +2406,7 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
                     rec->has_conflict = true;
                     snprintf(rec->conflict_local, sizeof(rec->conflict_local), "%s", loc_hash);
                     snprintf(rec->conflict_remote, sizeof(rec->conflict_remote), "%s", rem_hash);
+                    snprintf(rec->conflict_copy, sizeof(rec->conflict_copy), "%s", copy_rel);
                     *state_dirty = true;
                 }
             }
@@ -2404,6 +2427,7 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
         snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rh.last_modified);
         rec->size = (int64_t)loc_len;
         rec->has_conflict = false;
+        rec->conflict_copy[0] = '\0';
         *state_dirty = true;
     }
     summary->pushed++;
@@ -2529,6 +2553,7 @@ static bool sync_dir_locked(const char *root,
                     snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rem->last_modified);
                     rec->size = (int64_t)rbuf.len;
                     rec->has_conflict = false;
+                    rec->conflict_copy[0] = '\0';
                     state_dirty = true;
                 }
                 free(loc_bytes);
@@ -2543,7 +2568,8 @@ static bool sync_dir_locked(const char *root,
                                          !strcmp(base->conflict_local, loc_hash) &&
                                          !strcmp(base->conflict_remote, rem_hash);
                     if (!same_conflict) {
-                        if (!preserve_conflict(local_dir, rel, &rbuf, summary)) {
+                        char copy_rel[512] = "";
+                        if (!preserve_conflict(local_dir, rel, &rbuf, copy_rel, summary)) {
                             free(loc_bytes);
                             free(rbuf.data);
                             goto cleanup;
@@ -2556,6 +2582,7 @@ static bool sync_dir_locked(const char *root,
                             rec->has_conflict = true;
                             snprintf(rec->conflict_local, sizeof(rec->conflict_local), "%s", loc_hash);
                             snprintf(rec->conflict_remote, sizeof(rec->conflict_remote), "%s", rem_hash);
+                            snprintf(rec->conflict_copy, sizeof(rec->conflict_copy), "%s", copy_rel);
                             state_dirty = true;
                         }
                     }
@@ -2604,6 +2631,7 @@ static bool sync_dir_locked(const char *root,
                         snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rem->last_modified);
                         rec->size = (int64_t)rbuf.len;
                         rec->has_conflict = false;
+                        rec->conflict_copy[0] = '\0';
                         state_dirty = true;
                     }
                     summary->pulled++;
@@ -2660,6 +2688,7 @@ static bool sync_dir_locked(const char *root,
                 snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rem->last_modified);
                 rec->size = (int64_t)rbuf.len;
                 rec->has_conflict = false;
+                rec->conflict_copy[0] = '\0';
                 state_dirty = true;
             }
             free(rbuf.data);
@@ -2879,5 +2908,702 @@ bool hub_webdav_sync_all(const char *root,
     free(targets);
     pthread_mutex_unlock(&sync_mutex);
     hub_socket_release();
+    return ok;
+}
+
+/* ---------------- WebDAV conflict listing & resolution ---------------- */
+
+static const char *find_conflict_marker(const char *name)
+{
+    if (!name)
+        return NULL;
+    for (const char *p = name; *p; ++p) {
+        if (*p == '.' && !strncasecmp(p, ".conflict-", 10))
+            return p;
+    }
+    return NULL;
+}
+
+static bool is_safe_rel_path(const char *rel, bool allow_conflict)
+{
+    if (!rel || !*rel || strlen(rel) >= 512)
+        return false;
+    if (rel[0] == '/' || rel[strlen(rel) - 1] == '/')
+        return false;
+    char copy[512];
+    snprintf(copy, sizeof(copy), "%s", rel);
+    for (const char *p = copy; *p; ++p) {
+        if (*p == '\\' || (p[0] == '/' && p[1] == '/'))
+            return false;
+    }
+    char *saveptr = NULL;
+    const char *last = NULL;
+    for (char *tok = strtok_r(copy, "/", &saveptr); tok; tok = strtok_r(NULL, "/", &saveptr)) {
+        if (!is_safe_segment(tok) || tok[0] == '.')
+            return false;
+        last = tok;
+    }
+    if (!last)
+        return false;
+    if (!allow_conflict && hub_webdav_should_ignore_name(last))
+        return false;
+    return true;
+}
+
+static bool stat_regular_size(const char *path, int64_t *out_size)
+{
+    struct stat st;
+#ifdef __SWITCH__
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return false;
+#else
+    if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode))
+        return false;
+#endif
+    if (out_size)
+        *out_size = (int64_t)st.st_size;
+    return true;
+}
+
+static bool conflict_copy_matches_base(const char *base_leaf, const char *cand_name)
+{
+    if (!base_leaf || !*base_leaf || !cand_name || !*cand_name)
+        return false;
+    const char *dot = strrchr(base_leaf, '.');
+    size_t stem_len = (dot && dot != base_leaf) ? (size_t)(dot - base_leaf) : strlen(base_leaf);
+    const char *ext = (dot && dot != base_leaf) ? dot : "";
+    size_t ext_len = strlen(ext);
+    size_t cand_len = strlen(cand_name);
+    if (cand_len <= stem_len + 10 + ext_len)
+        return false;
+    if (strncmp(cand_name, base_leaf, stem_len) != 0)
+        return false;
+    if (strncasecmp(cand_name + stem_len, ".conflict-", 10) != 0)
+        return false;
+    if (ext_len > 0 && strcmp(cand_name + cand_len - ext_len, ext) != 0)
+        return false;
+    const char *stamp = cand_name + stem_len + 10;
+    size_t stamp_len = cand_len - ext_len - (stem_len + 10);
+    if (stamp_len == 0)
+        return false;
+    for (size_t i = 0; i < stamp_len; ++i) {
+        if (!((stamp[i] >= '0' && stamp[i] <= '9') || stamp[i] == '-'))
+            return false;
+    }
+    return true;
+}
+
+static bool parse_orphan_conflict_base(const char *cand_name, char out_base[256])
+{
+    out_base[0] = '\0';
+    const char *marker = find_conflict_marker(cand_name);
+    if (!marker || marker == cand_name || cand_name[0] == '.')
+        return false;
+    size_t stem_len = (size_t)(marker - cand_name);
+    const char *p = marker + 10;
+    const char *stamp_start = p;
+    while (*p && ((*p >= '0' && *p <= '9') || *p == '-'))
+        ++p;
+    if (p == stamp_start)
+        return false;
+    if (*p != '\0' && *p != '.')
+        return false;
+    size_t ext_len = strlen(p);
+    if (stem_len + ext_len >= 256)
+        return false;
+    memcpy(out_base, cand_name, stem_len);
+    memcpy(out_base + stem_len, p, ext_len + 1);
+    return is_safe_segment(out_base) && !hub_webdav_should_ignore_name(out_base);
+}
+
+static bool scan_conflict_files_recursive(const char *dir, const char *prefix,
+                                          unsigned depth, LocalFileList *out)
+{
+    if (depth > WEBDAV_MAX_SCAN_DEPTH)
+        return true;
+    DIR *dp = opendir(dir);
+    if (!dp)
+        return errno == ENOENT;
+    StrList names = {0};
+    for (struct dirent *ent; (ent = readdir(dp));) {
+        if (ent->d_name[0] == '.' || !is_safe_segment(ent->d_name))
+            continue;
+        if (!str_list_append(&names, ent->d_name)) {
+            closedir(dp);
+            str_list_free(&names);
+            return false;
+        }
+    }
+    closedir(dp);
+
+    for (size_t i = 0; i < names.count; ++i) {
+        const char *name = names.items[i];
+        char full[WEBDAV_PATH_BUF];
+        char rel[512];
+        if ((size_t)snprintf(full, sizeof(full), "%s/%s", dir, name) >= sizeof(full))
+            continue;
+        if (prefix && *prefix) {
+            if ((size_t)snprintf(rel, sizeof(rel), "%s/%s", prefix, name) >= sizeof(rel))
+                continue;
+        } else {
+            if ((size_t)snprintf(rel, sizeof(rel), "%s", name) >= sizeof(rel))
+                continue;
+        }
+        struct stat st;
+#ifdef __SWITCH__
+        if (stat(full, &st) != 0)
+            continue;
+#else
+        if (lstat(full, &st) != 0 || S_ISLNK(st.st_mode))
+            continue;
+#endif
+        if (S_ISDIR(st.st_mode)) {
+            if (!scan_conflict_files_recursive(full, rel, depth + 1, out)) {
+                str_list_free(&names);
+                return false;
+            }
+        } else if (S_ISREG(st.st_mode) && find_conflict_marker(name)) {
+            if (out->count == out->capacity) {
+                size_t n = out->capacity ? out->capacity * 2 : 8;
+                LocalFileEntry *next = realloc(out->items, n * sizeof(*next));
+                if (!next) {
+                    str_list_free(&names);
+                    return false;
+                }
+                out->items = next;
+                out->capacity = n;
+            }
+            LocalFileEntry *e = &out->items[out->count++];
+            snprintf(e->rel_path, sizeof(e->rel_path), "%s", rel);
+            snprintf(e->full_path, sizeof(e->full_path), "%s", full);
+        }
+    }
+    str_list_free(&names);
+    return true;
+}
+
+static bool conflict_list_push(HubWebDavConflictList *list, const HubWebDavConflict *item)
+{
+    if (list->count == list->capacity) {
+        size_t n = list->capacity ? list->capacity * 2 : 8;
+        HubWebDavConflict *next = realloc(list->items, n * sizeof(*next));
+        if (!next)
+            return false;
+        list->items = next;
+        list->capacity = n;
+    }
+    list->items[list->count++] = *item;
+    return true;
+}
+
+static int compare_conflicts(const void *a, const void *b)
+{
+    const HubWebDavConflict *left = a, *right = b;
+    return strcmp(left->rel_path, right->rel_path);
+}
+
+static void find_newest_conflict_copy_in_scan(const LocalFileList *scan, const char *rel_path,
+                                              char out_rel[512], char out_full[WEBDAV_PATH_BUF])
+{
+    out_rel[0] = '\0';
+    if (out_full)
+        out_full[0] = '\0';
+    const char *slash = strrchr(rel_path, '/');
+    size_t parent_len = slash ? (size_t)(slash - rel_path) : 0;
+    const char *leaf = slash ? slash + 1 : rel_path;
+
+    for (size_t i = 0; i < scan->count; ++i) {
+        const char *crel = scan->items[i].rel_path;
+        const char *cslash = strrchr(crel, '/');
+        size_t cparent_len = cslash ? (size_t)(cslash - crel) : 0;
+        const char *cleaf = cslash ? cslash + 1 : crel;
+        if (parent_len != cparent_len)
+            continue;
+        if (parent_len > 0 && strncmp(rel_path, crel, parent_len) != 0)
+            continue;
+        if (!conflict_copy_matches_base(leaf, cleaf))
+            continue;
+        if (!out_rel[0] || strcmp(crel, out_rel) > 0) {
+            snprintf(out_rel, 512, "%s", crel);
+            if (out_full)
+                snprintf(out_full, WEBDAV_PATH_BUF, "%s", scan->items[i].full_path);
+        }
+    }
+}
+
+static void remove_conflict_copies(const char *local_dir, const char *rel_path,
+                                   const char *recorded_copy)
+{
+    if (recorded_copy && *recorded_copy && is_safe_rel_path(recorded_copy, true) &&
+        find_conflict_marker(recorded_copy)) {
+        char safe_copy[WEBDAV_PATH_BUF];
+        if (ensure_safe_local_target(local_dir, recorded_copy, safe_copy) &&
+            stat_regular_size(safe_copy, NULL)) {
+            (void)unlink(safe_copy);
+        }
+    }
+
+    const char *slash = strrchr(rel_path, '/');
+    const char *leaf = slash ? slash + 1 : rel_path;
+    char parent[WEBDAV_PATH_BUF];
+    if (slash) {
+        size_t plen = (size_t)(slash - rel_path);
+        if (plen >= 512)
+            return;
+        char rel_parent[512];
+        memcpy(rel_parent, rel_path, plen);
+        rel_parent[plen] = '\0';
+        if ((size_t)snprintf(parent, sizeof(parent), "%s/%s", local_dir, rel_parent) >= sizeof(parent))
+            return;
+    } else {
+        if ((size_t)snprintf(parent, sizeof(parent), "%s", local_dir) >= sizeof(parent))
+            return;
+    }
+
+    DIR *dp = opendir(parent);
+    if (!dp)
+        return;
+    StrList to_remove = {0};
+    for (struct dirent *ent; (ent = readdir(dp));) {
+        if (ent->d_name[0] == '.' || !is_safe_segment(ent->d_name))
+            continue;
+        if (conflict_copy_matches_base(leaf, ent->d_name))
+            (void)str_list_append(&to_remove, ent->d_name);
+    }
+    closedir(dp);
+
+    for (size_t i = 0; i < to_remove.count; ++i) {
+        char full[WEBDAV_PATH_BUF];
+        if ((size_t)snprintf(full, sizeof(full), "%s/%s", parent, to_remove.items[i]) < sizeof(full) &&
+            stat_regular_size(full, NULL)) {
+            (void)unlink(full);
+        }
+    }
+    str_list_free(&to_remove);
+}
+
+void hub_webdav_conflict_list_free(HubWebDavConflictList *list)
+{
+    if (!list)
+        return;
+    free(list->items);
+    memset(list, 0, sizeof(*list));
+}
+
+bool hub_webdav_list_conflicts(const char *root,
+                               const HubWebDavConfig *cfg,
+                               const char *game_name,
+                               const char *local_dir,
+                               HubWebDavConflictList *out)
+{
+    if (!out)
+        return false;
+    memset(out, 0, sizeof(*out));
+    if (!root || !*root || !game_name || !is_safe_segment(game_name) || !local_dir || !*local_dir)
+        return false;
+
+    pthread_mutex_lock(&sync_mutex);
+    LocalFileList scanned = {0};
+    SyncRecordList records = {0};
+    bool ok = scan_conflict_files_recursive(local_dir, "", 0, &scanned);
+    if (!ok)
+        goto cleanup;
+
+    if (cfg && hub_webdav_config_is_configured(cfg)) {
+        char st_path[WEBDAV_PATH_BUF];
+        state_file_path(root, cfg, game_name, st_path);
+        load_sync_state(st_path, &records);
+        if (records.incomplete) {
+            ok = false;
+            goto cleanup;
+        }
+        for (size_t i = 0; i < records.count; ++i) {
+            const SyncRecord *rec = &records.items[i];
+            if (!rec->has_conflict || !is_safe_rel_path(rec->rel_path, false))
+                continue;
+            HubWebDavConflict item;
+            memset(&item, 0, sizeof(item));
+            snprintf(item.rel_path, sizeof(item.rel_path), "%s", rec->rel_path);
+            snprintf(item.local_hash, sizeof(item.local_hash), "%s", rec->conflict_local);
+            snprintf(item.remote_hash, sizeof(item.remote_hash), "%s", rec->conflict_remote);
+            item.local_size = -1;
+            item.cloud_size = rec->size;
+
+            char local_full[WEBDAV_PATH_BUF];
+            if ((size_t)snprintf(local_full, sizeof(local_full), "%s/%s", local_dir, rec->rel_path) < sizeof(local_full))
+                (void)stat_regular_size(local_full, &item.local_size);
+
+            bool have_copy = false;
+            if (rec->conflict_copy[0] && is_safe_rel_path(rec->conflict_copy, true)) {
+                char copy_full[WEBDAV_PATH_BUF];
+                int64_t csz = -1;
+                if ((size_t)snprintf(copy_full, sizeof(copy_full), "%s/%s", local_dir, rec->conflict_copy) < sizeof(copy_full) &&
+                    stat_regular_size(copy_full, &csz)) {
+                    snprintf(item.conflict_copy, sizeof(item.conflict_copy), "%s", rec->conflict_copy);
+                    if (item.cloud_size < 0)
+                        item.cloud_size = csz;
+                    have_copy = true;
+                }
+            }
+            if (!have_copy) {
+                char found_full[WEBDAV_PATH_BUF];
+                find_newest_conflict_copy_in_scan(&scanned, rec->rel_path, item.conflict_copy, found_full);
+                if (item.conflict_copy[0] && item.cloud_size < 0)
+                    (void)stat_regular_size(found_full, &item.cloud_size);
+            }
+            if (!conflict_list_push(out, &item)) {
+                ok = false;
+                goto cleanup;
+            }
+        }
+    }
+
+    /* Also surface any orphan .conflict-* files on disk not already tracked in sync state. */
+    for (size_t i = 0; i < scanned.count; ++i) {
+        const char *crel = scanned.items[i].rel_path;
+        const char *cslash = strrchr(crel, '/');
+        const char *cleaf = cslash ? cslash + 1 : crel;
+        char base_leaf[256];
+        if (!parse_orphan_conflict_base(cleaf, base_leaf))
+            continue;
+        char base_rel[512];
+        if (cslash) {
+            size_t plen = (size_t)(cslash - crel);
+            if ((size_t)snprintf(base_rel, sizeof(base_rel), "%.*s/%s", (int)plen, crel, base_leaf) >= sizeof(base_rel))
+                continue;
+        } else {
+            if ((size_t)snprintf(base_rel, sizeof(base_rel), "%s", base_leaf) >= sizeof(base_rel))
+                continue;
+        }
+        bool exists = false;
+        for (size_t j = 0; j < out->count; ++j) {
+            if (!strcmp(out->items[j].rel_path, base_rel)) {
+                exists = true;
+                if (!out->items[j].conflict_copy[0] || strcmp(crel, out->items[j].conflict_copy) > 0) {
+                    snprintf(out->items[j].conflict_copy, sizeof(out->items[j].conflict_copy), "%s", crel);
+                    if (out->items[j].cloud_size < 0)
+                        (void)stat_regular_size(scanned.items[i].full_path, &out->items[j].cloud_size);
+                }
+                break;
+            }
+        }
+        if (exists)
+            continue;
+        HubWebDavConflict item;
+        memset(&item, 0, sizeof(item));
+        snprintf(item.rel_path, sizeof(item.rel_path), "%s", base_rel);
+        snprintf(item.conflict_copy, sizeof(item.conflict_copy), "%s", crel);
+        item.local_size = -1;
+        item.cloud_size = -1;
+        char local_full[WEBDAV_PATH_BUF];
+        if ((size_t)snprintf(local_full, sizeof(local_full), "%s/%s", local_dir, base_rel) < sizeof(local_full))
+            (void)stat_regular_size(local_full, &item.local_size);
+        (void)stat_regular_size(scanned.items[i].full_path, &item.cloud_size);
+        if (!conflict_list_push(out, &item)) {
+            ok = false;
+            goto cleanup;
+        }
+    }
+
+    if (out->count > 1)
+        qsort(out->items, out->count, sizeof(*out->items), compare_conflicts);
+
+cleanup:
+    sync_record_list_free(&records);
+    local_list_free(&scanned);
+    pthread_mutex_unlock(&sync_mutex);
+    if (!ok)
+        hub_webdav_conflict_list_free(out);
+    return ok;
+}
+
+bool hub_webdav_resolve_conflict(const char *root,
+                                 const HubWebDavConfig *cfg,
+                                 const char *game_name,
+                                 const char *local_dir,
+                                 const HubGame *backup_game,
+                                 const char *rel_path,
+                                 HubWebDavConflictResolution resolution,
+                                 const atomic_bool *stop,
+                                 char error[160])
+{
+    set_error(error, "");
+    if (!root || !*root || !game_name || !is_safe_segment(game_name) ||
+        !local_dir || !*local_dir || !is_safe_rel_path(rel_path, false) ||
+        (resolution != HUB_WEBDAV_KEEP_LOCAL && resolution != HUB_WEBDAV_KEEP_CLOUD)) {
+        set_error(error, "Invalid conflict resolution arguments");
+        return false;
+    }
+    if (is_stopped(stop)) {
+        set_error(error, "Sync cancelled");
+        return false;
+    }
+    bool configured = hub_webdav_config_is_configured(cfg);
+    if (resolution == HUB_WEBDAV_KEEP_LOCAL && !configured) {
+        set_error(error, "WebDAV is not configured");
+        return false;
+    }
+
+    bool have_socket = false;
+    if (configured) {
+        have_socket = hub_socket_acquire();
+        if (!have_socket && resolution == HUB_WEBDAV_KEEP_LOCAL) {
+            set_error(error, "Network is unavailable");
+            return false;
+        }
+    }
+
+    pthread_mutex_lock(&sync_mutex);
+    SyncRecordList records = {0};
+    char st_path[WEBDAV_PATH_BUF] = "";
+    char recorded_copy[512] = "";
+    bool ok = false;
+
+    char remote_file[WEBDAV_PATH_BUF] = "";
+    char remote_parent[WEBDAV_PATH_BUF] = "";
+    const char *remote_leaf = NULL;
+    if (configured) {
+        char norm_remote[HUB_WEBDAV_PATH_SIZE];
+        if (!hub_webdav_normalize_remote_path(cfg->remote_path, norm_remote)) {
+            set_error(error, "Invalid remote path");
+            goto cleanup;
+        }
+        const char *rroot = norm_remote[0] == '/' ? norm_remote + 1 : norm_remote;
+        char remote_game[WEBDAV_PATH_BUF];
+        if (*rroot) {
+            if ((size_t)snprintf(remote_game, sizeof(remote_game), "%s/%s", rroot, game_name) >= sizeof(remote_game)) {
+                set_error(error, "Remote path too long");
+                goto cleanup;
+            }
+        } else {
+            if ((size_t)snprintf(remote_game, sizeof(remote_game), "%s", game_name) >= sizeof(remote_game)) {
+                set_error(error, "Remote path too long");
+                goto cleanup;
+            }
+        }
+        if ((size_t)snprintf(remote_file, sizeof(remote_file), "%s/%s", remote_game, rel_path) >= sizeof(remote_file)) {
+            set_error(error, "Remote file path too long");
+            goto cleanup;
+        }
+        const char *slash = strrchr(remote_file, '/');
+        if (!slash || (size_t)(slash - remote_file) >= sizeof(remote_parent)) {
+            set_error(error, "Invalid remote file path");
+            goto cleanup;
+        }
+        memcpy(remote_parent, remote_file, (size_t)(slash - remote_file));
+        remote_parent[slash - remote_file] = '\0';
+        remote_leaf = slash + 1;
+
+        state_file_path(root, cfg, game_name, st_path);
+        load_sync_state(st_path, &records);
+        if (records.incomplete) {
+            set_error(error, "Out of memory");
+            goto cleanup;
+        }
+        SyncRecord *existing = sync_record_find(&records, rel_path);
+        if (existing && existing->conflict_copy[0])
+            snprintf(recorded_copy, sizeof(recorded_copy), "%s", existing->conflict_copy);
+    }
+
+    if (resolution == HUB_WEBDAV_KEEP_LOCAL) {
+        char safe_local[WEBDAV_PATH_BUF];
+        if (!ensure_safe_local_target(local_dir, rel_path, safe_local) ||
+            !stat_regular_size(safe_local, NULL)) {
+            set_error(error, "Local save file not found");
+            goto cleanup;
+        }
+        size_t loc_len = 0;
+        unsigned char *loc_bytes = read_file_all(safe_local, &loc_len);
+        if (!loc_bytes) {
+            set_error(error, "Could not read local save file");
+            goto cleanup;
+        }
+        char loc_hash[65];
+        sha256_hex_bytes(loc_bytes, loc_len, loc_hash);
+
+        if (!webdav_ensure_dir(cfg, remote_parent, stop, error)) {
+            free(loc_bytes);
+            goto cleanup;
+        }
+
+        long code = 0;
+        RespHeaders rh = {0};
+        if (!webdav_request_ex(cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
+                               NULL, loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, error)) {
+            free(loc_bytes);
+            goto cleanup;
+        }
+        free(loc_bytes);
+
+        if (code == 401 || code == 403) {
+            snprintf(error, 160, "Authentication failed (HTTP %ld)", code);
+            goto cleanup;
+        }
+        if (code < 200 || code >= 300) {
+            snprintf(error, 160, "PUT failed (HTTP %ld)", code);
+            goto cleanup;
+        }
+
+        char etag[192] = "", lm[96] = "";
+        snprintf(etag, sizeof(etag), "%s", rh.etag);
+        snprintf(lm, sizeof(lm), "%s", rh.last_modified);
+
+        SyncRecord *rec = sync_record_upsert(&records, rel_path);
+        if (!rec) {
+            set_error(error, "Out of memory");
+            goto cleanup;
+        }
+        snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
+        snprintf(rec->etag, sizeof(rec->etag), "%s", etag);
+        snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", lm);
+        rec->size = (etag[0] || lm[0]) ? (int64_t)loc_len : -1;
+        rec->has_conflict = false;
+        rec->conflict_local[0] = '\0';
+        rec->conflict_remote[0] = '\0';
+        rec->conflict_copy[0] = '\0';
+
+        if (!save_sync_state(st_path, &records)) {
+            set_error(error, "Could not persist WebDAV sync state");
+            goto cleanup;
+        }
+        remove_conflict_copies(local_dir, rel_path, recorded_copy);
+        ok = true;
+    } else {
+        /* HUB_WEBDAV_KEEP_CLOUD */
+        char safe_dst[WEBDAV_PATH_BUF];
+        if (!ensure_safe_local_target(local_dir, rel_path, safe_dst)) {
+            set_error(error, "Unsafe local save path");
+            goto cleanup;
+        }
+
+        bool have_cloud = false;
+        unsigned char *cloud_bytes = NULL;
+        size_t cloud_len = 0;
+        char cloud_etag[192] = "";
+        char cloud_lm[96] = "";
+        char remote_err[160] = "";
+
+        if (configured && have_socket) {
+            HubWebDavEntry fresh;
+            MemBuf rbuf = {0};
+            if (refresh_remote_file(cfg, remote_parent, remote_leaf, stop, &fresh, remote_err) &&
+                download_save(cfg, remote_file, &fresh, stop, &rbuf, remote_err)) {
+                have_cloud = true;
+                cloud_bytes = rbuf.data;
+                cloud_len = rbuf.len;
+                snprintf(cloud_etag, sizeof(cloud_etag), "%s", fresh.etag);
+                snprintf(cloud_lm, sizeof(cloud_lm), "%s", fresh.last_modified);
+            } else if (is_stopped(stop)) {
+                set_error(error, "Sync cancelled");
+                goto cleanup;
+            }
+        }
+
+        if (!have_cloud) {
+            /* Fall back to local .conflict-* copy when remote is unreachable. */
+            char copy_full[WEBDAV_PATH_BUF] = "";
+            if (recorded_copy[0] && is_safe_rel_path(recorded_copy, true)) {
+                char candidate[WEBDAV_PATH_BUF];
+                if (ensure_safe_local_target(local_dir, recorded_copy, candidate) &&
+                    stat_regular_size(candidate, NULL)) {
+                    snprintf(copy_full, sizeof(copy_full), "%s", candidate);
+                }
+            }
+            if (!copy_full[0]) {
+                LocalFileList scanned = {0};
+                if (scan_conflict_files_recursive(local_dir, "", 0, &scanned)) {
+                    char found_rel[512];
+                    find_newest_conflict_copy_in_scan(&scanned, rel_path, found_rel, copy_full);
+                    local_list_free(&scanned);
+                }
+            }
+            if (!copy_full[0]) {
+                set_error(error, remote_err[0] ? remote_err : "Cloud conflict copy not found");
+                goto cleanup;
+            }
+            cloud_bytes = read_file_all(copy_full, &cloud_len);
+            if (!cloud_bytes) {
+                set_error(error, "Could not read conflict copy");
+                goto cleanup;
+            }
+            have_cloud = true;
+            char copy_hash[65];
+            sha256_hex_bytes(cloud_bytes, cloud_len, copy_hash);
+            SyncRecord *base = configured ? sync_record_find(&records, rel_path) : NULL;
+            if (base && base->has_conflict && !strcmp(base->conflict_remote, copy_hash)) {
+                snprintf(cloud_etag, sizeof(cloud_etag), "%s", base->etag);
+                snprintf(cloud_lm, sizeof(cloud_lm), "%s", base->last_modified);
+            }
+        }
+
+        char cloud_hash[65];
+        sha256_hex_bytes(cloud_bytes, cloud_len, cloud_hash);
+
+        char cur_loc_hash[65] = "";
+        if (stat_regular_size(safe_dst, NULL)) {
+            size_t cur_len = 0;
+            unsigned char *cur_bytes = read_file_all(safe_dst, &cur_len);
+            if (!cur_bytes) {
+                free(cloud_bytes);
+                set_error(error, "Could not read current local save");
+                goto cleanup;
+            }
+            sha256_hex_bytes(cur_bytes, cur_len, cur_loc_hash);
+            free(cur_bytes);
+        }
+
+        /* Back up current local saves before overwriting with cloud content. */
+        bool b_ok = false;
+        if (backup_game) {
+            HubSaveResult bres = {0};
+            b_ok = hub_save_run(root, backup_game, HUB_SAVE_BACKUP, stop, &bres);
+        } else {
+            LocalFileList locals = {0};
+            if (scan_local_recursive(local_dir, "", 0, &locals)) {
+                b_ok = backup_local_dir_fallback(root, game_name, &locals);
+                local_list_free(&locals);
+            }
+        }
+        if (!b_ok) {
+            free(cloud_bytes);
+            set_error(error, "Failed to create local save backup");
+            goto cleanup;
+        }
+
+        if (!write_file_atomic(safe_dst, cloud_bytes, cloud_len, 0, cur_loc_hash)) {
+            free(cloud_bytes);
+            set_error(error, "Failed to write local save file");
+            goto cleanup;
+        }
+        free(cloud_bytes);
+
+        if (configured) {
+            SyncRecord *rec = sync_record_upsert(&records, rel_path);
+            if (!rec) {
+                set_error(error, "Out of memory");
+                goto cleanup;
+            }
+            snprintf(rec->hash, sizeof(rec->hash), "%s", cloud_hash);
+            snprintf(rec->etag, sizeof(rec->etag), "%s", cloud_etag);
+            snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", cloud_lm);
+            rec->size = (int64_t)cloud_len;
+            rec->has_conflict = false;
+            rec->conflict_local[0] = '\0';
+            rec->conflict_remote[0] = '\0';
+            rec->conflict_copy[0] = '\0';
+            if (!save_sync_state(st_path, &records)) {
+                set_error(error, "Could not persist WebDAV sync state");
+                goto cleanup;
+            }
+        }
+        remove_conflict_copies(local_dir, rel_path, recorded_copy);
+        ok = true;
+    }
+
+cleanup:
+    sync_record_list_free(&records);
+    pthread_mutex_unlock(&sync_mutex);
+    if (have_socket)
+        hub_socket_release();
     return ok;
 }

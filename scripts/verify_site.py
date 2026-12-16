@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -28,9 +30,35 @@ def suffixes(js: str) -> dict[str, list[str]]:
     return out
 
 
+def _is_github_api_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.scheme.lower() == "https" and (parsed.hostname or "").lower() == "api.github.com"
+
+
+def build_headers(url: str) -> dict[str, str]:
+    headers = {"User-Agent": "AliceHub-CI/1.0"}
+    if _is_github_api_url(url):
+        headers["Accept"] = "application/vnd.github+json"
+        token = (os.environ.get("GH_TOKEN") or "").strip() or (os.environ.get("GITHUB_TOKEN") or "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and not _is_github_api_url(new_req.full_url):
+            for header in ("Authorization", "Accept"):
+                new_req.remove_header(header)
+                new_req.unredirected_hdrs.pop(header, None)
+        return new_req
+
+
 def fetch(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "AliceHub-CI/1.0", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    req = urllib.request.Request(url, headers=build_headers(url))
+    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    with opener.open(req, timeout=30) as r:
         return r.read()
 
 

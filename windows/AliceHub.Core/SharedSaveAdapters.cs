@@ -359,4 +359,14 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
             catch (UnauthorizedAccessException) { }
         }
     }
+
+    public Task DeleteAsync(string relativePath, CancellationToken ct) => Task.Run(() =>
+    {
+        ct.ThrowIfCancellationRequested();
+        string fullPath = service.OwnedPath(game, target, relativePath);
+        if (!File.Exists(fullPath))
+            return;
+        SaveChangePlan plan = service.PlanFileChange(target.Id, new SaveFileChange(SaveFileAction.Delete, relativePath));
+        service.ApplyLocked(plan, SaveConflictPolicy.Reject, ct);
+    }, ct);
 }

@@ -102,6 +102,69 @@ private slots:
         QVERIFY(!sc.saveFiles(Core::describe(Paths::dataRoot(), 0, "SaveGame").savePath).isEmpty());
     }
 
+    void saveBackupHistoryPruneAndQuicksave()
+    {
+        const QString name = QStringLiteral("BackupHistoryGame");
+        QVERIFY(TestUtil::makeSystem4(TestUtil::gameDir(2, name)));
+        const CoreGame g = Core::describe(Paths::dataRoot(), 2, name);
+        QVERIFY(!g.savePath.isEmpty());
+        QVERIFY(TestUtil::put(g.savePath + "/.alicehub_quicksave/slot1.sav", QByteArray("QS-LIVE")));
+
+        // Create 7 backups; auto-pruning keeps only the newest 5, and none should duplicate .alicehub_quicksave.
+        for (int i = 0; i < 7; ++i) {
+            QVERIFY(TestUtil::put(g.savePath + "/slot.asd", QByteArray::number(i)));
+            const Core::SaveResult r = Core::runSave(Paths::dataRoot(), 2, name, Core::SaveBackup);
+            QVERIFY2(r.ok, qPrintable(r.error));
+            QCOMPARE(r.copied, 1u);
+        }
+        const QStringList backups = Core::listBackups(Paths::dataRoot(), 2, name);
+        QCOMPARE(backups.size(), 5);
+        const QString mgr = Core::saveManagerDir(Paths::dataRoot(), 2, name);
+        for (const QString &bname : backups)
+            QVERIFY(!QFileInfo::exists(mgr + "/Backups/" + bname + "/.alicehub_quicksave"));
+
+        // Restore an older backup and confirm .alicehub_quicksave is preserved intact.
+        QVERIFY(TestUtil::put(g.savePath + "/slot.asd", QByteArray("CURRENT")));
+        QVERIFY(TestUtil::put(g.savePath + "/.alicehub_quicksave/slot1.sav", QByteArray("QS-KEEP")));
+        const QString oldestKept = backups.last();
+        const Core::SaveResult rr = Core::restoreBackup(Paths::dataRoot(), 2, name, oldestKept);
+        QVERIFY2(rr.ok, qPrintable(rr.error));
+        QCOMPARE(TestUtil::slurp(g.savePath + "/slot.asd"), QByteArray("2"));
+        QCOMPARE(TestUtil::slurp(g.savePath + "/.alicehub_quicksave/slot1.sav"), QByteArray("QS-KEEP"));
+
+        // Delete a specific backup and reject traversal names.
+        QString err;
+        QVERIFY(!Core::deleteBackup(Paths::dataRoot(), 2, name, QStringLiteral("../Backups"), &err));
+        const QStringList afterRestore = Core::listBackups(Paths::dataRoot(), 2, name);
+        QVERIFY(!afterRestore.isEmpty());
+        QVERIFY2(Core::deleteBackup(Paths::dataRoot(), 2, name, afterRestore.first(), &err), qPrintable(err));
+        QCOMPARE(Core::listBackups(Paths::dataRoot(), 2, name).size(), afterRestore.size() - 1);
+    }
+
+    void webdavConflictsBridge()
+    {
+        const QString name = QStringLiteral("ConflictBridgeGame");
+        QVERIFY(TestUtil::makeSystem4(TestUtil::gameDir(2, name)));
+        const CoreGame g = Core::describe(Paths::dataRoot(), 2, name);
+        QVERIFY(TestUtil::put(g.savePath + "/slot.asd", QByteArray("local-data")));
+        QVERIFY(TestUtil::put(g.savePath + "/slot.conflict-20261216-120000.asd", QByteArray("cloud-data")));
+
+        const QVariantMap emptyCfg;
+        const auto list = Core::webdavListConflicts(Paths::dataRoot(), emptyCfg, 2, name);
+        QCOMPARE(list.size(), 1);
+        QCOMPARE(list.first().relPath, QStringLiteral("slot.asd"));
+        QCOMPARE(list.first().conflictCopy, QStringLiteral("slot.conflict-20261216-120000.asd"));
+
+        // Offline Keep Cloud replaces local with conflict copy, backs up local first, and removes .conflict-* file.
+        QString err;
+        QVERIFY2(Core::webdavResolveConflict(Paths::dataRoot(), emptyCfg, QString(), 2, name,
+                                             QStringLiteral("slot.asd"), true, &err), qPrintable(err));
+        QCOMPARE(TestUtil::slurp(g.savePath + "/slot.asd"), QByteArray("cloud-data"));
+        QVERIFY(!QFileInfo::exists(g.savePath + "/slot.conflict-20261216-120000.asd"));
+        QVERIFY(Core::webdavListConflicts(Paths::dataRoot(), emptyCfg, 2, name).isEmpty());
+        QVERIFY(!Core::listBackups(Paths::dataRoot(), 2, name).isEmpty());
+    }
+
     void instances()
     {
         QVERIFY(TestUtil::makeSystem4(TestUtil::gameDir(2, "Inst")));

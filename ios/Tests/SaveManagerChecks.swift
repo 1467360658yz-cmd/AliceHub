@@ -617,7 +617,56 @@ struct SaveManagerChecks {
         check(backupMap["SaveData/01.asd"] == "user-story-slot")
         check(backupMap["SaveData/AFCGMode.asd"] == "old-cg-state")
 
-        print("PASS: AllCgSaveCatalog manifest validation, normalization, SHA-256/size verification, traversal rejection, backup and merge install")
+        // AllCgSaveCatalog: Rance 10 mirrorExistingSaveData updates existing real SaveData/ without touching symlinks or unrelated slots.
+        let r10ZipURL = root.appendingPathComponent("allcg-rance10.zip")
+        try SaveZip.write([
+            .init(name: "GlobalSave.asd", data: Data("r10-new-global".utf8)),
+            .init(name: "Collection.asd", data: Data("r10-new-collection".utf8)),
+            .init(name: "AFCGMode.asd", data: Data("r10-new-cg".utf8)),
+        ], to: r10ZipURL)
+        let r10ZipData = try Data(contentsOf: r10ZipURL)
+
+        let r10NestedMgr = SaveManager(game: "allcg-r10-nested", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        try text("LocalSave01.asd", "root-slot", under: r10NestedMgr.directory)
+        try text("SaveData/GlobalSave.asd", "stale-nested-global", under: r10NestedMgr.directory)
+        try text("SaveData/Collection.asd", "stale-nested-collection", under: r10NestedMgr.directory)
+        try text("SaveData/LocalSave02.asd", "nested-slot", under: r10NestedMgr.directory)
+        let r10Count = try AllCgSaveCatalog.installVerifiedPack(r10ZipData, into: r10NestedMgr, mirrorExistingSaveData: true)
+        check(r10Count == 3)
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("GlobalSave.asd")), as: UTF8.self) == "r10-new-global")
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("Collection.asd")), as: UTF8.self) == "r10-new-collection")
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("AFCGMode.asd")), as: UTF8.self) == "r10-new-cg")
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("SaveData/GlobalSave.asd")), as: UTF8.self) == "r10-new-global")
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("SaveData/Collection.asd")), as: UTF8.self) == "r10-new-collection")
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("SaveData/AFCGMode.asd")), as: UTF8.self) == "r10-new-cg")
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("LocalSave01.asd")), as: UTF8.self) == "root-slot")
+        check(String(decoding: try Data(contentsOf: r10NestedMgr.directory.appendingPathComponent("SaveData/LocalSave02.asd")), as: UTF8.self) == "nested-slot")
+
+        let r10FlatMgr = SaveManager(game: "allcg-r10-flat", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        let r10FlatCount = try AllCgSaveCatalog.installVerifiedPack(r10ZipData, into: r10FlatMgr, mirrorExistingSaveData: true)
+        check(r10FlatCount == 3)
+        check(String(decoding: try Data(contentsOf: r10FlatMgr.directory.appendingPathComponent("GlobalSave.asd")), as: UTF8.self) == "r10-new-global")
+        check(!files.fileExists(atPath: r10FlatMgr.directory.appendingPathComponent("SaveData").path))
+
+        let r10SymlinkMgr = SaveManager(game: "allcg-r10-symlink", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        try files.createDirectory(at: r10SymlinkMgr.directory, withIntermediateDirectories: true)
+        let outsideSaveData = root.appendingPathComponent("outside-r10-savedata")
+        try files.createDirectory(at: outsideSaveData, withIntermediateDirectories: true)
+        try text("GlobalSave.asd", "outside-intact", under: outsideSaveData)
+        try files.createSymbolicLink(at: r10SymlinkMgr.directory.appendingPathComponent("SaveData"), withDestinationURL: outsideSaveData)
+        let r10SymCount = try AllCgSaveCatalog.installVerifiedPack(r10ZipData, into: r10SymlinkMgr, mirrorExistingSaveData: true)
+        check(r10SymCount == 3)
+        check(String(decoding: try Data(contentsOf: r10SymlinkMgr.directory.appendingPathComponent("GlobalSave.asd")), as: UTF8.self) == "r10-new-global")
+        check(String(decoding: try Data(contentsOf: outsideSaveData.appendingPathComponent("GlobalSave.asd")), as: UTF8.self) == "outside-intact")
+        check(!files.fileExists(atPath: outsideSaveData.appendingPathComponent("AFCGMode.asd").path))
+
+        let nonR10NestedMgr = SaveManager(game: "allcg-nonr10-nested", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        try text("SaveData/GlobalSave.asd", "keep-nested", under: nonR10NestedMgr.directory)
+        _ = try AllCgSaveCatalog.installVerifiedPack(r10ZipData, into: nonR10NestedMgr, mirrorExistingSaveData: false)
+        check(String(decoding: try Data(contentsOf: nonR10NestedMgr.directory.appendingPathComponent("GlobalSave.asd")), as: UTF8.self) == "r10-new-global")
+        check(String(decoding: try Data(contentsOf: nonR10NestedMgr.directory.appendingPathComponent("SaveData/GlobalSave.asd")), as: UTF8.self) == "keep-nested")
+
+        print("PASS: AllCgSaveCatalog manifest validation, normalization, SHA-256/size verification, traversal rejection, backup, merge install, and Rance 10 SaveData mirroring")
         print("PASS: global unlock and restore with Android bundle, root/nested paths, CSD-only, staged edits and rollback, symlink rejection")
         print("PASS: scoped edit undo; unlock undo across a new nested directory; ZIP restore invalidation and rollback")
         print("PASS: ZIP round-trip/CRC/stored, empty backup, retention, restore replacement/hidden/traversal/corruption/rollback, import merge/discovery, PC conversion/filtering, raw export, duplicate/delete/clear")

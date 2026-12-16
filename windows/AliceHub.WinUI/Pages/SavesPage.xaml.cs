@@ -25,6 +25,7 @@ public sealed partial class SavesPage : Page
     public sealed record GameRow(GameEntry Game, string Label);
     public sealed record FileRow(SaveFileInfo File, string Name, string Detail);
     public sealed record BackupRow(SaveBackup Backup, string Label);
+    public sealed record ConflictRow(WebDavConflict Conflict, string Label);
 
     public SavesPage()
     {
@@ -246,6 +247,7 @@ public sealed partial class SavesPage : Page
         BatchSyncButton.IsEnabled = !busy && App.WebDav.IntegrationAvailable;
         AutoSyncCheckBox.IsEnabled = !busy && Game is not null && App.WebDav.IntegrationAvailable;
         AutoSyncCheckBox.IsChecked = Game is { } selectedGame && App.WebDav.IsAutomatic(selectedGame);
+        UpdateConflictsButton();
         GameBox.IsEnabled = !busy;
         TargetBox.IsEnabled = !busy && Game is not null;
         NewTargetButton.IsEnabled = !busy && Game is not null;
@@ -255,6 +257,131 @@ public sealed partial class SavesPage : Page
         UpdateAllCgSaveButton();
         TargetCommands.IsEnabled = !busy && Target is not null;
         FileCommands.IsEnabled = !busy && File is not null;
+    }
+
+    private void UpdateConflictsButton()
+    {
+        IReadOnlyList<WebDavConflict> conflicts = [];
+        if (Game is { } game && App.WebDav.IntegrationAvailable)
+        {
+            try { conflicts = App.WebDav.ListConflicts(game); }
+            catch (Exception) { conflicts = []; }
+        }
+        if (conflicts.Count == 0)
+        {
+            ResolveConflictsButton.Visibility = Visibility.Collapsed;
+            ResolveConflictsButton.IsEnabled = false;
+            return;
+        }
+        ResolveConflictsButton.Content = T(
+            $"解决同步冲突 ({conflicts.Count})",
+            $"Resolve Conflicts ({conflicts.Count})",
+            $"同期競合を解決 ({conflicts.Count})");
+        ResolveConflictsButton.Visibility = Visibility.Visible;
+        ResolveConflictsButton.IsEnabled = !busy;
+    }
+
+    private async void ResolveConflicts_Click(object sender, RoutedEventArgs e) =>
+        await RunWebDav(ShowResolveConflictsAsync);
+
+    private async Task ShowResolveConflictsAsync()
+    {
+        while (Game is { } game)
+        {
+            var conflicts = App.WebDav.ListConflicts(game);
+            if (conflicts.Count == 0)
+            {
+                ReloadFiles();
+                return;
+            }
+
+            var rows = conflicts.Select(conflict =>
+            {
+                string label = string.IsNullOrWhiteSpace(conflict.ConflictCopyPath)
+                    ? conflict.RelativePath
+                    : $"{conflict.RelativePath}  ({Path.GetFileName(conflict.ConflictCopyPath)})";
+                return new ConflictRow(conflict, label);
+            }).ToArray();
+
+            var list = new ListView
+            {
+                MaxHeight = 260,
+                SelectedIndex = 0,
+                DisplayMemberPath = nameof(ConflictRow.Label),
+                ItemsSource = rows,
+            };
+            var body = new StackPanel { Spacing = 8 };
+            body.Children.Add(new TextBlock
+            {
+                Text = T(
+                    "选择冲突的存档文件，决定保留本地版本（覆盖云端）或保留云端版本（先自动备份本地存档再替换）。",
+                    "Select a conflicted save file to keep the local version (overwrite cloud) or keep the cloud version (backs up local saves first).",
+                    "競合したセーブファイルを選択し、ローカル版を保持（クラウドを上書き）するか、クラウド版を保持（ローカルを自動バックアップ後に置換）するかを選んでください。"),
+                TextWrapping = TextWrapping.Wrap,
+            });
+            body.Children.Add(list);
+
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = T("解决 WebDAV 同步冲突", "Resolve WebDAV Sync Conflicts", "WebDAV 同期競合の解決"),
+                Content = body,
+                PrimaryButtonText = T("保留本地", "Keep Local", "ローカルを保持"),
+                SecondaryButtonText = T("保留云端", "Keep Cloud", "クラウドを保持"),
+                CloseButtonText = T("关闭", "Close", "閉じる"),
+                DefaultButton = ContentDialogButton.Close,
+                IsPrimaryButtonEnabled = rows.Length > 0,
+                IsSecondaryButtonEnabled = rows.Length > 0,
+            };
+            list.SelectionChanged += (_, _) =>
+            {
+                bool selected = list.SelectedItem is ConflictRow;
+                dialog.IsPrimaryButtonEnabled = selected;
+                dialog.IsSecondaryButtonEnabled = selected;
+            };
+
+            var choice = await dialog.ShowAsync();
+            if (choice == ContentDialogResult.None || list.SelectedItem is not ConflictRow chosen)
+                return;
+
+            bool keepLocal = choice == ContentDialogResult.Primary;
+            var confirm = Dialog(
+                keepLocal
+                    ? T("保留本地版本", "Keep Local Version", "ローカル版を保持")
+                    : T("保留云端版本", "Keep Cloud Version", "クラウド版を保持"),
+                new TextBlock
+                {
+                    Text = keepLocal
+                        ? T($"将使用本地的「{chosen.Conflict.RelativePath}」覆盖云端版本，并清理冲突副本。",
+                            $"Upload your local \"{chosen.Conflict.RelativePath}\" to overwrite the cloud version and remove the conflict copy.",
+                            $"ローカルの「{chosen.Conflict.RelativePath}」でクラウド版を上書きし、競合コピーを削除します。")
+                        : T($"将先自动备份当前本地存档，再用云端版本替换「{chosen.Conflict.RelativePath}」，并清理冲突副本。",
+                            $"Automatically back up local saves first, then replace \"{chosen.Conflict.RelativePath}\" with the cloud version and remove the conflict copy.",
+                            $"先にローカルのセーブを自動バックアップしてから、「{chosen.Conflict.RelativePath}」をクラウド版で置き換え、競合コピーを削除します。"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                keepLocal
+                    ? T("确认保留本地", "Confirm Keep Local", "ローカル保持を確認")
+                    : T("确认保留云端", "Confirm Keep Cloud", "クラウド保持を確認"));
+            confirm.DefaultButton = ContentDialogButton.Close;
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+                continue;
+
+            App.MainAppWindow?.ShowBanner(
+                T("正在解决同步冲突…", "Resolving sync conflict…", "同期競合を解決しています…"),
+                InfoBarSeverity.Informational);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            if (keepLocal)
+                await App.WebDav.ResolveConflictKeepLocalAsync(game, chosen.Conflict.RelativePath, timeout.Token);
+            else
+                await App.WebDav.ResolveConflictKeepCloudAsync(game, chosen.Conflict.RelativePath, timeout.Token);
+
+            ReloadFiles();
+            Show(T(
+                $"已解决同步冲突：{chosen.Conflict.RelativePath}",
+                $"Resolved sync conflict: {chosen.Conflict.RelativePath}",
+                $"同期競合を解決しました：{chosen.Conflict.RelativePath}"));
+        }
     }
 
     internal void ApplyOnlineFeaturesState()
@@ -291,7 +418,8 @@ public sealed partial class SavesPage : Page
             AllCgSaveManifest manifest = await AllCgSaveCatalog.FetchManifestAsync(
                 AllCgHttp,
                 App.Settings,
-                ct: ct);
+                ct: ct,
+                diskCachePath: AllCgSaveCatalog.GetDefaultManifestCachePath(App.DataRoot));
             if (!ReferenceEquals(_allCgManifestStop, request) || ct.IsCancellationRequested ||
                 !AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings))
             {
@@ -455,6 +583,7 @@ public sealed partial class SavesPage : Page
                 game,
                 target,
                 tempZipPath,
+                pack,
                 ct);
 
             ReloadFiles();
@@ -769,36 +898,73 @@ public sealed partial class SavesPage : Page
 
     private async Task ShowBackupHistoryAsync()
     {
-        if (Target is not { } target)
-            return;
-        var entries = saves.ListBackups(target.Id);
-        if (entries.Count == 0)
+        while (Target is { } target)
         {
-            Show(T("没有备份。", "No backups yet.", "バックアップがありません。"));
+            var entries = saves.ListBackups(target.Id);
+            if (entries.Count == 0)
+            {
+                Show(T("没有备份。", "No backups yet.", "バックアップがありません。"));
+                return;
+            }
+            var list = new ListView
+            {
+                MaxHeight = 260,
+                SelectedIndex = 0,
+                DisplayMemberPath = nameof(BackupRow.Label),
+                ItemsSource = entries.Select(backup => new BackupRow(backup,
+                    $"{backup.CreatedUtc.ToLocalTime():g} · {backup.Size:N0} B")).ToArray(),
+            };
+            var dialog = Dialog(T("备份历史", "Backup history", "バックアップ履歴"), list, T("恢复", "Restore", "復元"));
+            dialog.SecondaryButtonText = T("删除", "Delete", "削除");
+            dialog.DefaultButton = ContentDialogButton.Close;
+            list.SelectionChanged += (_, _) =>
+            {
+                bool selected = list.SelectedItem is BackupRow;
+                dialog.IsPrimaryButtonEnabled = selected;
+                dialog.IsSecondaryButtonEnabled = selected;
+            };
+            var choice = await dialog.ShowAsync();
+            if (choice == ContentDialogResult.None || list.SelectedItem is not BackupRow entry)
+                return;
+
+            if (choice == ContentDialogResult.Secondary)
+            {
+                var deleteConfirm = Dialog(
+                    T("删除备份", "Delete backup", "バックアップを削除"),
+                    new TextBlock
+                    {
+                        Text = T(
+                            $"确定要永久删除备份「{entry.Label}」吗？此操作无法撤销。",
+                            $"Permanently delete backup \"{entry.Label}\"? This cannot be undone.",
+                            $"バックアップ「{entry.Label}」を完全に削除しますか？この操作は元に戻せません。"),
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    T("删除", "Delete", "削除"));
+                deleteConfirm.DefaultButton = ContentDialogButton.Close;
+                if (await deleteConfirm.ShowAsync() != ContentDialogResult.Primary)
+                    continue;
+                await saves.DeleteBackupAsync(target.Id, entry.Backup.Id, default);
+                Show(T("已删除备份。", "Backup deleted.", "バックアップを削除しました。"));
+                if (saves.ListBackups(target.Id).Count == 0)
+                    return;
+                continue;
+            }
+
+            var plan = await saves.PlanRestoreAsync(target.Id, entry.Backup.Id, default);
+            if (plan.FilesToRemove == 0)
+            {
+                await Apply(plan);
+                return;
+            }
+            var confirm = Dialog(T("恢复原始存档", "Restore Original Saves", "元のセーブを復元"),
+                new TextBlock { Text = T($"将覆盖 {plan.Conflicts.Count} 个文件并移除备份中不存在的 {plan.FilesToRemove} 个文件。",
+                    $"This replaces {plan.Conflicts.Count} file(s) and removes {plan.FilesToRemove} file(s) absent from this backup.",
+                    $"{plan.Conflicts.Count} ファイルを上書きし、バックアップにない {plan.FilesToRemove} ファイルを削除します。"), TextWrapping = TextWrapping.Wrap },
+                T("确认恢复", "Confirm Restore", "復元を確認"));
+            if (await confirm.ShowAsync() == ContentDialogResult.Primary)
+                ShowResult(await saves.ApplyAsync(plan, SaveConflictPolicy.Overwrite, default));
             return;
         }
-        var list = new ListView
-        {
-            MaxHeight = 260, SelectedIndex = 0, DisplayMemberPath = nameof(BackupRow.Label),
-            ItemsSource = entries.Select(backup => new BackupRow(backup,
-                $"{backup.CreatedUtc.ToLocalTime():g} · {backup.Size:N0} B")).ToArray(),
-        };
-        var dialog = Dialog(T("备份历史", "Backup history", "バックアップ履歴"), list, T("恢复", "Restore", "復元"));
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || list.SelectedItem is not BackupRow entry)
-            return;
-        var plan = await saves.PlanRestoreAsync(target.Id, entry.Backup.Id, default);
-        if (plan.FilesToRemove == 0)
-        {
-            await Apply(plan);
-            return;
-        }
-        var confirm = Dialog(T("恢复原始存档", "Restore Original Saves", "元のセーブを復元"),
-            new TextBlock { Text = T($"将覆盖 {plan.Conflicts.Count} 个文件并移除备份中不存在的 {plan.FilesToRemove} 个文件。",
-                $"This replaces {plan.Conflicts.Count} file(s) and removes {plan.FilesToRemove} file(s) absent from this backup.",
-                $"{plan.Conflicts.Count} ファイルを上書きし、バックアップにない {plan.FilesToRemove} ファイルを削除します。"), TextWrapping = TextWrapping.Wrap },
-            T("确认恢复", "Confirm Restore", "復元を確認"));
-        if (await confirm.ShowAsync() == ContentDialogResult.Primary)
-            ShowResult(await saves.ApplyAsync(plan, SaveConflictPolicy.Overwrite, default));
     }
 
     private async Task ChangeFile(SaveFileAction action)
@@ -828,9 +994,33 @@ public sealed partial class SavesPage : Page
         if (Target is not { } target)
             return;
         var plan = saves.PlanFileChange(target.Id, new(SaveFileAction.Clear));
-        if (await Confirm(ClearButton.Label, $"{target.Name} · {plan.FilesToRemove} " +
-            T("个文件将被删除。", "file(s) will be deleted.", "ファイルが削除されます。"), ClearButton.Label))
-            await Apply(plan);
+        if (plan.FilesToRemove == 0)
+        {
+            Show(T("没有可清空的存档。", "No saves to clear.", "消去するセーブがありません。"));
+            return;
+        }
+        var confirm = Dialog(
+            ClearButton.Label,
+            new TextBlock
+            {
+                Text = $"{target.Name} · {plan.FilesToRemove} " + T(
+                    "个文件将被删除。清空前会自动创建备份。",
+                    "file(s) will be deleted. A backup will be created automatically before clearing.",
+                    "ファイルが削除されます。消去前に自動バックアップを作成します。"),
+                TextWrapping = TextWrapping.Wrap,
+            },
+            ClearButton.Label);
+        confirm.DefaultButton = ContentDialogButton.Close;
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+            return;
+        if (saves.ListFiles(target.Id).Count > 0)
+            await saves.CreateBackupAsync(target.Id, default);
+        var result = await saves.ApplyAsync(plan, SaveConflictPolicy.Reject, default);
+        ReloadFiles();
+        Show(T(
+            $"已自动备份并清空 {result.Removed} 个存档文件。",
+            $"Backed up and cleared {result.Removed} save file(s).",
+            $"自動バックアップを作成し、{result.Removed} 件のセーブを消去しました。"));
     });
 
     private async void Migrate_Click(object sender, RoutedEventArgs e) => await Run(async () =>

@@ -2016,7 +2016,7 @@ static bool is_movie_skip_action(const struct input_action_spec *act)
 
 static void emit_emu_cmd_to_ui(int cmd)
 {
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
 	if (cmd == INPUT_EMU_SCREENSHOT) {
 		screenshot_save();
 		return;
@@ -3812,7 +3812,7 @@ void handle_events(void)
 				gfx_toggle_fullscreen();
 			} else if (e.key.keysym.scancode == SDL_SCANCODE_S) {
 				if (e.key.keysym.mod & (KMOD_LALT | KMOD_RALT)) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
 					emit_emu_cmd_to_ui(INPUT_EMU_SCREENSHOT);
 #else
 					screenshot_save();

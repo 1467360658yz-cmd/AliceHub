@@ -95,6 +95,20 @@ internal static class AllCgSaveCatalogTests
         string PackManifest(string gameId, string key, long size, string sha, string filesJson = """["AFCGMode.asd"]""") =>
             $$"""{"version":1,"packs":[{"gameId":"{{gameId}}","engine":"system4","key":"{{key}}","size":{{size}},"sha256":"{{sha}}","fileCount":1,"files":{{filesJson}},"source":"2DFan"}]}""";
 
+        // 2b. Safe nested relative paths accepted in manifest; unsafe nested paths & prefix collisions rejected
+        string nestedManifestJson = PackManifest(
+            "nestedgame",
+            "nestedgame.zip",
+            128,
+            dohnaSha,
+            """["SaveData/GlobalSave.asd", "sub/deep/AFCGMode.asd"]""");
+        AllCgSaveManifest nestedManifest = AllCgSaveCatalog.ParseManifest(nestedManifestJson, BaseUrl);
+        AllCgSavePack? nestedPack = nestedManifest.FindPack("nestedgame");
+        check(
+            nestedPack is not null &&
+            nestedPack.Files.SequenceEqual(["SaveData/GlobalSave.asd", "sub/deep/AFCGMode.asd"]),
+            "AllCgSaveCatalog.ParseManifest accepts safe nested relative paths");
+
         string[] malformedManifests =
         [
             "",
@@ -113,13 +127,21 @@ internal static class AllCgSaveCatalogTests
             PackManifest("../bad", "dohnadohna.zip", 10, dohnaSha),
             PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["../evil.asd"]"""),
             PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["/abs.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["sub/../evil.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["sub/.hidden.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["sub/CON.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["sub\\evil.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["C:evil.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["sub//evil.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["SaveData", "SaveData/GlobalSave.asd"]"""),
+            PackManifest("dohnadohna", "dohnadohna.zip", 10, dohnaSha, """["SaveData/GlobalSave.asd", "SaveData"]"""),
             $$"""{"version":1,"packs":[{"gameId":"escalayer_reboot","key":"a.zip","size":10,"sha256":"{{dohnaSha}}","fileCount":1},{"gameId":"escalayerreboot","key":"b.zip","size":10,"sha256":"{{dohnaSha}}","fileCount":1}]}""",
         ];
 
         bool allMalformedRejected = malformedManifests.All(bad =>
             Throws<InvalidDataException>(() => AllCgSaveCatalog.ParseManifest(bad, BaseUrl)));
         check(allMalformedRejected,
-            "AllCgSaveCatalog.ParseManifest rejects malformed, oversized, unsafe key/path, duplicate, and invalid SHA-256 manifests");
+            "AllCgSaveCatalog.ParseManifest rejects malformed, oversized, unsafe key/nested-path/collision, duplicate, and invalid SHA-256 manifests");
 
         // 3. Online consent gate & 5-minute TTL cache
         var clock = new FakeClock(new DateTimeOffset(2026, 12, 16, 9, 30, 0, TimeSpan.Zero));
@@ -176,6 +198,52 @@ internal static class AllCgSaveCatalogTests
 
         AllCgSaveCatalog.ClearCache();
 
+        // 3b. Atomic disk-cache fallback on transient CDN outages
+        string cacheRoot = Directory.CreateDirectory(Path.Combine(root, "allcgsaves-cache")).FullName;
+        string diskCachePath = AllCgSaveCatalog.GetDefaultManifestCachePath(cacheRoot);
+        bool failManifest = false;
+        using var fallbackHandler = new StubHttpHandler(request =>
+        {
+            if (failManifest)
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(validManifestJson, Encoding.UTF8, "application/json"),
+            };
+        });
+        using var fallbackHttp = new HttpClient(fallbackHandler);
+
+        AllCgSaveManifest live = await AllCgSaveCatalog.FetchManifestAsync(
+            fallbackHttp, onlineConsentGranted: true, BaseUrl, clock: clock, diskCachePath: diskCachePath);
+        bool cacheWrittenCleanly = File.Exists(diskCachePath) &&
+            !Directory.GetFiles(Path.GetDirectoryName(diskCachePath)!, "*.tmp").Any();
+
+        AllCgSaveCatalog.ClearCache();
+        failManifest = true;
+        AllCgSaveManifest fromDisk = await AllCgSaveCatalog.FetchManifestAsync(
+            fallbackHttp, onlineConsentGranted: true, BaseUrl, clock: clock, diskCachePath: diskCachePath);
+        bool blockedWithoutConsentEvenWithCache = await ThrowsAsync<InvalidOperationException>(() =>
+            AllCgSaveCatalog.FetchManifestAsync(fallbackHttp, onlineConsentGranted: false, BaseUrl, clock: clock, diskCachePath: diskCachePath));
+        using var canceledCts = new CancellationTokenSource();
+        canceledCts.Cancel();
+        bool respectedCancellation = await ThrowsAsync<OperationCanceledException>(() =>
+            AllCgSaveCatalog.FetchManifestAsync(fallbackHttp, onlineConsentGranted: true, BaseUrl, ct: canceledCts.Token, clock: clock, diskCachePath: diskCachePath));
+
+        File.WriteAllText(diskCachePath, "{corrupt json");
+        AllCgSaveCatalog.ClearCache();
+        bool corruptCacheRethrows = await ThrowsAsync<HttpRequestException>(() =>
+            AllCgSaveCatalog.FetchManifestAsync(fallbackHttp, onlineConsentGranted: true, BaseUrl, clock: clock, diskCachePath: diskCachePath));
+
+        check(cacheWrittenCleanly &&
+            fromDisk.Count == live.Count &&
+            fromDisk.FindPack("dohnadohna")?.Sha256 == dohnaSha &&
+            blockedWithoutConsentEvenWithCache &&
+            respectedCancellation &&
+            corruptCacheRethrows,
+            "AllCgSaveCatalog.FetchManifestAsync atomically caches manifest on disk, falls back during CDN outages, and respects consent/cancellation/integrity");
+
+        AllCgSaveCatalog.ClearCache();
+
         // 4. DownloadAndVerifyAsync size mismatch, SHA-256 mismatch, consent guard, and temp cleanup
         string workDir = Directory.CreateDirectory(Path.Combine(root, "allcgsaves-work")).FullName;
         string goodZipPath = Path.Combine(workDir, "dohnadohna.zip");
@@ -228,11 +296,18 @@ internal static class AllCgSaveCatalogTests
         [
             ("empty.zip", CreateZipBytes()),
             ("traversal.zip", CreateZipBytes(("../evil.asd", "bad"))),
+            ("nested-traversal.zip", CreateZipBytes(("sub/../evil.asd", "bad"))),
             ("rooted.zip", CreateZipBytes(("/abs.asd", "bad"))),
             ("backslash.zip", CreateZipBytes((@"..\evil.asd", "bad"))),
-            ("nested.zip", CreateZipBytes(("sub/AFCGMode.asd", "bad"))),
+            ("nested-backslash.zip", CreateZipBytes((@"sub\evil.asd", "bad"))),
             ("hidden.zip", CreateZipBytes((".alicehub-save-layout-v1", "bad"))),
+            ("nested-hidden.zip", CreateZipBytes(("sub/.hidden.asd", "bad"))),
+            ("macosx.zip", CreateZipBytes(("__MACOSX/AFCGMode.asd", "bad"))),
             ("device.zip", CreateZipBytes(("CON.asd", "bad"))),
+            ("nested-device.zip", CreateZipBytes(("sub/CON.asd", "bad"))),
+            ("drive.zip", CreateZipBytes(("C:AFCGMode.asd", "bad"))),
+            ("prefix-collision-file-first.zip", CreateZipBytes(("SaveData", "file"), ("SaveData/AFCGMode.asd", "nested"))),
+            ("prefix-collision-dir-first.zip", CreateZipBytes(("SaveData/AFCGMode.asd", "nested"), ("SaveData", "file"))),
         ];
 
         bool allUnsafeZipsRejected = true;
@@ -251,7 +326,7 @@ internal static class AllCgSaveCatalogTests
             saveService.ListBackups(target.Id).Count == 0 &&
             File.ReadAllText(Path.Combine(saveDir, "01.asd")) == "user-slot-01" &&
             File.ReadAllText(Path.Combine(saveDir, "AFCGMode.asd")) == "old-cg-state",
-            "AllCgSaveCatalog.InstallVerifiedZipAsync rejects empty, traversal, rooted, nested, hidden, and device-name ZIPs before touching saves");
+            "AllCgSaveCatalog.InstallVerifiedZipAsync rejects empty, traversal, rooted, backslash, hidden, __MACOSX, device-name, and prefix-collision ZIPs before touching saves");
 
         // 6. RunningGameTracker lock check
         bool blockedWhileBusy;
@@ -347,6 +422,85 @@ internal static class AllCgSaveCatalogTests
             File.ReadAllText(Path.Combine(sys3Dir, "ASLEEP_A.DAT")) == "sys3-existing" &&
             File.ReadAllText(Path.Combine(sys3Dir, "ASLEEP_J.DAT")) == "sys3-allcg",
             "AllCgSaveCatalog.InstallVerifiedZipAsync enforces InGameRoot loose-save checks and merges System 3 saves safely");
+
+        // 10. Safe nested relative paths (including explicit directory entry) install preserving subdirectories
+        SaveTarget nestedTarget = saveService.CreateTarget(game, "nested-allcg");
+        string nestedZipPath = Path.Combine(workDir, "safe-nested.zip");
+        File.WriteAllBytes(nestedZipPath, CreateZipBytesWithDirs(
+            ["SaveData/", "sub/deep/"],
+            ("SaveData/GlobalSave.asd", "nested-global"),
+            ("sub/deep/AFCGMode.asd", "nested-cg")));
+        AllCgSaveInstallResult nestedInstalled = await AllCgSaveCatalog.InstallVerifiedZipAsync(
+            saveService, game, nestedTarget, nestedZipPath);
+        check(
+            nestedInstalled.ImportedFileCount == 2 &&
+            File.ReadAllText(Path.Combine(nestedTarget.Directory, "SaveData", "GlobalSave.asd")) == "nested-global" &&
+            File.ReadAllText(Path.Combine(nestedTarget.Directory, "sub", "deep", "AFCGMode.asd")) == "nested-cg",
+            "AllCgSaveCatalog.InstallVerifiedZipAsync preserves safe nested relative paths and handles ZIP directory entries");
+
+        // 11. Rance 10 flat install mirrors global/unlock files into existing real non-symlink SaveData/ subdirectory
+        string r10Dir = Directory.CreateDirectory(Path.Combine(dataRoot, "games", "Rance10")).FullName;
+        File.WriteAllText(Path.Combine(r10Dir, "Rance10.ain"), "ain");
+        var r10Game = new GameEntry
+        {
+            Id = "Rance10", CatalogGameId = "rance10", Title = "Rance 10",
+            FolderPath = r10Dir, Engine = GameEngine.System4,
+            InstanceId = "games/Rance10", SaveIdentityKey = "s4:games/Rance10",
+        };
+        SaveTarget r10Default = saveService.ListTargets(r10Game).Single(t => t.IsSelected);
+        SaveTarget r10LegacyLayout = saveService.CreateTarget(r10Game, "legacy-layout");
+        string r10SubSaveData = Directory.CreateDirectory(Path.Combine(r10LegacyLayout.Directory, "SaveData")).FullName;
+        File.WriteAllText(Path.Combine(r10SubSaveData, "GlobalSave.asd"), "stale-global");
+        File.WriteAllText(Path.Combine(r10SubSaveData, "Collection.asd"), "stale-collection");
+        File.WriteAllText(Path.Combine(r10SubSaveData, "LocalSave01.asd"), "keep-slot");
+
+        string r10ZipPath = Path.Combine(workDir, "rance10-allcg.zip");
+        File.WriteAllBytes(r10ZipPath, CreateZipBytes(
+            ("AFBGMMode.asd", "r10-bgm"),
+            ("AFCGMode.asd", "r10-cg"),
+            ("Collection.asd", "r10-collection"),
+            ("GlobalSave.asd", "r10-global")));
+
+        AllCgSaveInstallResult r10Mirrored = await AllCgSaveCatalog.InstallVerifiedZipAsync(
+            saveService, r10Game, r10LegacyLayout, r10ZipPath);
+        check(
+            r10Mirrored.ImportedFileCount == 8 &&
+            r10Mirrored.OverwrittenCount == 2 &&
+            r10Mirrored.Backup is not null &&
+            File.ReadAllText(Path.Combine(r10LegacyLayout.Directory, "GlobalSave.asd")) == "r10-global" &&
+            File.ReadAllText(Path.Combine(r10LegacyLayout.Directory, "Collection.asd")) == "r10-collection" &&
+            File.ReadAllText(Path.Combine(r10SubSaveData, "GlobalSave.asd")) == "r10-global" &&
+            File.ReadAllText(Path.Combine(r10SubSaveData, "Collection.asd")) == "r10-collection" &&
+            File.ReadAllText(Path.Combine(r10SubSaveData, "AFCGMode.asd")) == "r10-cg" &&
+            File.ReadAllText(Path.Combine(r10SubSaveData, "AFBGMMode.asd")) == "r10-bgm" &&
+            File.ReadAllText(Path.Combine(r10SubSaveData, "LocalSave01.asd")) == "keep-slot",
+            "AllCgSaveCatalog mirrors Rance 10 flat unlock files into existing real SaveData/ subdirectory without touching unrelated slots");
+
+        // Rance 10 target WITHOUT an existing SaveData/ subdir does NOT create a nested SaveData/ folder
+        AllCgSaveInstallResult r10FlatOnly = await AllCgSaveCatalog.InstallVerifiedZipAsync(
+            saveService, r10Game, r10Default, r10ZipPath);
+        check(
+            r10FlatOnly.ImportedFileCount == 4 &&
+            File.ReadAllText(Path.Combine(r10Default.Directory, "GlobalSave.asd")) == "r10-global" &&
+            !Directory.Exists(Path.Combine(r10Default.Directory, "SaveData")),
+            "AllCgSaveCatalog does not create SaveData/ subdirectory for Rance 10 when one does not already exist");
+
+        // Rance 10 target with a symlinked SaveData/ subdir must NOT follow or write through the symlink
+        if (!OperatingSystem.IsWindows())
+        {
+            SaveTarget r10SymlinkTarget = saveService.CreateTarget(r10Game, "symlink-savedata");
+            string outsideTarget = Directory.CreateDirectory(Path.Combine(workDir, "r10-outside-savedata")).FullName;
+            File.WriteAllText(Path.Combine(outsideTarget, "GlobalSave.asd"), "external-untouched");
+            Directory.CreateSymbolicLink(Path.Combine(r10SymlinkTarget.Directory, "SaveData"), outsideTarget);
+
+            AllCgSaveInstallResult r10SymlinkResult = await AllCgSaveCatalog.InstallVerifiedZipAsync(
+                saveService, r10Game, r10SymlinkTarget, r10ZipPath);
+            check(
+                r10SymlinkResult.ImportedFileCount == 4 &&
+                File.ReadAllText(Path.Combine(r10SymlinkTarget.Directory, "GlobalSave.asd")) == "r10-global" &&
+                File.ReadAllText(Path.Combine(outsideTarget, "GlobalSave.asd")) == "external-untouched",
+                "AllCgSaveCatalog does not mirror Rance 10 saves into a symlinked SaveData/ directory");
+        }
     }
 
     private static string? ReadEntryText(ZipArchive zip, string name)
@@ -358,11 +512,16 @@ internal static class AllCgSaveCatalogTests
         return reader.ReadToEnd();
     }
 
-    private static byte[] CreateZipBytes(params (string Path, string Contents)[] files)
+    private static byte[] CreateZipBytes(params (string Path, string Contents)[] files) =>
+        CreateZipBytesWithDirs([], files);
+
+    private static byte[] CreateZipBytesWithDirs(string[] directories, params (string Path, string Contents)[] files)
     {
         using var ms = new MemoryStream();
         using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: Encoding.UTF8))
         {
+            foreach (string dir in directories)
+                archive.CreateEntry(dir);
             foreach ((string path, string contents) in files)
             {
                 ZipArchiveEntry entry = archive.CreateEntry(path);

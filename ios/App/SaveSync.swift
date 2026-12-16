@@ -1709,12 +1709,24 @@ enum WebDavSaveSync {
         var selectedGames: [String]?
     }
 
+    struct ConflictEntry: Equatable, Identifiable {
+        let relativePath: String
+        let localURL: URL
+        let conflictURL: URL?
+        let localHash: String?
+        let remoteHash: String?
+        let remoteSize: Int64
+
+        var id: String { relativePath }
+    }
+
     private struct FileRecord: Codable {
         var hash: String
         var etag: String?
         var lastModified: String?
         var size: Int64
         var conflict: [String]?
+        var conflictFile: String? = nil
     }
 
     private struct StateStore: Codable {
@@ -1947,6 +1959,123 @@ enum WebDavSaveSync {
         return target
     }
 
+    private static func checkedNoSymlinkURL(root: URL, relPath: String) throws -> URL {
+        let fm = FileManager.default
+        if (try? fm.destinationOfSymbolicLink(atPath: root.path)) != nil {
+            throw SaveSync.Failure.unsafePath
+        }
+        let parts = relPath.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, parts.allSatisfy(isSafeSegment) else {
+            throw SaveSync.Failure.unsafePath
+        }
+        var current = root
+        for part in parts {
+            current = current.appendingPathComponent(part)
+            if (try? fm.destinationOfSymbolicLink(atPath: current.path)) != nil {
+                throw SaveSync.Failure.unsafePath
+            }
+        }
+        guard let target = safeTargetURL(root: root, relPath: relPath) else {
+            throw SaveSync.Failure.unsafePath
+        }
+        return target
+    }
+
+    private static func isConflictCopyName(_ candidate: String, for originalLeaf: String) -> Bool {
+        let leafURL = URL(fileURLWithPath: originalLeaf)
+        let ext = leafURL.pathExtension
+        let stem = leafURL.deletingPathExtension().lastPathComponent
+        let dotExt = ext.isEmpty ? "" : ".\(ext)"
+        let prefix = "\(stem).conflict-"
+        guard candidate.hasPrefix(prefix) else { return false }
+        if !dotExt.isEmpty && !candidate.hasSuffix(dotExt) { return false }
+        guard candidate.count > prefix.count + dotExt.count else { return false }
+        let start = candidate.index(candidate.startIndex, offsetBy: prefix.count)
+        let end = candidate.index(candidate.endIndex, offsetBy: -dotExt.count)
+        let middle = String(candidate[start..<end])
+        return middle.range(of: #"^\d{8}-\d{6}(?:-\d+)?$"#, options: .regularExpression) != nil
+    }
+
+    private static func findConflictCopies(root: URL, relPath: String, recordedConflictRel: String?) -> [URL] {
+        let fm = FileManager.default
+        let base = root.resolvingSymlinksInPath().standardizedFileURL
+        var out: [URL] = []
+        var seen: Set<String> = []
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+
+        func appendIfSafe(_ url: URL) {
+            guard (try? fm.destinationOfSymbolicLink(atPath: url.path)) == nil,
+                  let vals = try? url.resourceValues(forKeys: Set(keys)),
+                  vals.isRegularFile == true,
+                  vals.isSymbolicLink != true else { return }
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            guard resolved.pathComponents.starts(with: base.pathComponents) else { return }
+            if seen.insert(resolved.path).inserted {
+                out.append(resolved)
+            }
+        }
+
+        if let recorded = recordedConflictRel, !recorded.isEmpty,
+           let recordedURL = try? checkedNoSymlinkURL(root: root, relPath: recorded) {
+            appendIfSafe(recordedURL)
+        }
+
+        guard let target = safeTargetURL(root: root, relPath: relPath) else { return out }
+        let parentDir = target.deletingLastPathComponent()
+        let originalLeaf = target.lastPathComponent
+        guard let children = try? fm.contentsOfDirectory(at: parentDir, includingPropertiesForKeys: keys) else {
+            return out
+        }
+        let matching = children.filter { child in
+            let name = child.lastPathComponent
+            return isSafeSegment(name) && isConflictCopyName(name, for: originalLeaf)
+        }.sorted { a, b in
+            let dateA = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let dateB = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if dateA != dateB { return dateA > dateB }
+            return a.lastPathComponent > b.lastPathComponent
+        }
+        for child in matching {
+            appendIfSafe(child)
+        }
+        return out
+    }
+
+    private static func deleteConflictCopies(root: URL, relPath: String, recordedConflictRel: String?) {
+        let fm = FileManager.default
+        for copy in findConflictCopies(root: root, relPath: relPath, recordedConflictRel: recordedConflictRel) {
+            try? fm.removeItem(at: copy)
+        }
+    }
+
+    private static func backupLocalSaves(game: String, localDir: URL, documents: URL, support: URL?) throws {
+        let manager = SaveManager(game: game, documents: documents, support: support) { _, _ in }
+        try manager.backup()
+    }
+
+    private static func installData(_ data: Data, at target: URL, replacing original: Data? = nil,
+                                    isCancelled: () -> Bool) throws {
+        let fm = FileManager.default
+        if isCancelled() { throw WebDavError.cancelled }
+        let parent = target.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staged = parent.appendingPathComponent(".\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: staged) }
+        try data.write(to: staged)
+        // The game may have saved while GET, backup or staging was in progress.
+        if let original {
+            guard readStableData(target) == original else { throw SaveSync.Failure.targetChanged }
+            if isCancelled() { throw WebDavError.cancelled }
+            guard rename(staged.path, target.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } else {
+            if isCancelled() { throw WebDavError.cancelled }
+            // moveItem refuses to overwrite a newly created save.
+            try fm.moveItem(at: staged, to: target)
+        }
+    }
+
     private static func uniqueConflictURL(root: URL, relPath: String) -> URL? {
         guard let original = safeTargetURL(root: root, relPath: relPath) else { return nil }
         let ext = original.pathExtension
@@ -2093,6 +2222,167 @@ enum WebDavSaveSync {
         return total
     }
 
+    static func listConflicts(
+        game: String,
+        documents: URL? = nil,
+        support: URL? = nil,
+        localDirectory: URL? = nil,
+        configOverride: WebDavConfig? = nil
+    ) -> [ConflictEntry] {
+        guard isSafeSegment(game) else { return [] }
+        let config = configOverride ?? loadConfig(support: support)
+        guard config.isConfigured else { return [] }
+        let root = documents ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let localDir = localDirectory ?? root.appendingPathComponent("Saves").appendingPathComponent(game)
+        let stateFile = stateURL(config: config, game: game, support: support)
+        let records = loadState(stateFile)
+        return records
+            .filter { $0.value.conflict != nil }
+            .sorted { $0.key < $1.key }
+            .compactMap { relPath, rec in
+                guard let localURL = safeTargetURL(root: localDir, relPath: relPath) else { return nil }
+                let conflictURL = findConflictCopies(root: localDir, relPath: relPath, recordedConflictRel: rec.conflictFile).first
+                let pair = rec.conflict ?? []
+                let localHash = pair.count > 0 && !pair[0].isEmpty ? pair[0] : nil
+                let remoteHash = pair.count > 1 && !pair[1].isEmpty ? pair[1] : nil
+                return ConflictEntry(
+                    relativePath: relPath,
+                    localURL: localURL,
+                    conflictURL: conflictURL,
+                    localHash: localHash,
+                    remoteHash: remoteHash,
+                    remoteSize: rec.size
+                )
+            }
+    }
+
+    static func conflictedPaths(
+        game: String,
+        documents: URL? = nil,
+        support: URL? = nil,
+        localDirectory: URL? = nil,
+        configOverride: WebDavConfig? = nil
+    ) -> [String] {
+        listConflicts(
+            game: game,
+            documents: documents,
+            support: support,
+            localDirectory: localDirectory,
+            configOverride: configOverride
+        ).map(\.relativePath)
+    }
+
+    static func resolveConflictKeepLocal(
+        game: String,
+        path relPath: String,
+        documents: URL? = nil,
+        support: URL? = nil,
+        localDirectory: URL? = nil,
+        configOverride: WebDavConfig? = nil,
+        isCancelled: () -> Bool = { false }
+    ) throws {
+        if isCancelled() { throw WebDavError.cancelled }
+        guard isSafeSegment(game) else { throw SaveSync.Failure.unsafePath }
+        let config = configOverride ?? loadConfig(support: support)
+        guard config.isConfigured else { throw WebDavError.invalidURL }
+        let root = documents ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let localDir = localDirectory ?? root.appendingPathComponent("Saves").appendingPathComponent(game)
+        let localURL = try checkedNoSymlinkURL(root: localDir, relPath: relPath)
+        guard let localData = readStableData(localURL) else { throw SaveSync.Failure.targetChanged }
+        let localHash = sha256Hex(localData)
+
+        let remoteRoot = String(config.normalizedRemotePath().drop(while: { $0 == "/" }))
+        let remoteGamePath = remoteRoot.isEmpty ? game : "\(remoteRoot)/\(game)"
+        let remoteFilePath = "\(remoteGamePath)/\(relPath)"
+        let parentParts = relPath.split(separator: "/").dropLast()
+        let remoteParentDir = parentParts.isEmpty ? remoteGamePath : "\(remoteGamePath)/\(parentParts.joined(separator: "/"))"
+
+        let client = try WebDavClient(config: config, timeout: 12)
+        try client.ensureDirectory(remoteParentDir, isCancelled: isCancelled)
+        let uploaded = try client.upload(
+            remoteFilePath,
+            data: localData,
+            expectedEtag: nil,
+            createOnly: false,
+            isCancelled: isCancelled
+        )
+        let hasUploadMeta = (uploaded.etag != nil && !uploaded.etag!.isEmpty) ||
+            (uploaded.lastModified != nil && !uploaded.lastModified!.isEmpty)
+
+        let stateFile = stateURL(config: config, game: game, support: support)
+        var records = loadState(stateFile)
+        let previousConflictFile = records[relPath]?.conflictFile
+        records[relPath] = FileRecord(
+            hash: localHash,
+            etag: uploaded.etag,
+            lastModified: uploaded.lastModified,
+            size: hasUploadMeta ? Int64(localData.count) : -1,
+            conflict: nil,
+            conflictFile: nil
+        )
+        try saveState(records, to: stateFile)
+        deleteConflictCopies(root: localDir, relPath: relPath, recordedConflictRel: previousConflictFile)
+    }
+
+    static func resolveConflictKeepCloud(
+        game: String,
+        path relPath: String,
+        documents: URL? = nil,
+        support: URL? = nil,
+        localDirectory: URL? = nil,
+        configOverride: WebDavConfig? = nil,
+        isCancelled: () -> Bool = { false }
+    ) throws {
+        if isCancelled() { throw WebDavError.cancelled }
+        guard isSafeSegment(game) else { throw SaveSync.Failure.unsafePath }
+        let config = configOverride ?? loadConfig(support: support)
+        guard config.isConfigured else { throw WebDavError.invalidURL }
+        let root = documents ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let localDir = localDirectory ?? root.appendingPathComponent("Saves").appendingPathComponent(game)
+        let targetURL = try checkedNoSymlinkURL(root: localDir, relPath: relPath)
+        let fm = FileManager.default
+        let originalData: Data?
+        if fm.fileExists(atPath: targetURL.path) {
+            guard let stable = readStableData(targetURL) else { throw SaveSync.Failure.targetChanged }
+            originalData = stable
+        } else {
+            originalData = nil
+        }
+
+        let remoteRoot = String(config.normalizedRemotePath().drop(while: { $0 == "/" }))
+        let remoteGamePath = remoteRoot.isEmpty ? game : "\(remoteRoot)/\(game)"
+        let remoteFilePath = "\(remoteGamePath)/\(relPath)"
+        let parentParts = relPath.split(separator: "/").dropLast()
+        let remoteParentDir = parentParts.isEmpty ? remoteGamePath : "\(remoteGamePath)/\(parentParts.joined(separator: "/"))"
+        let leaf = (relPath as NSString).lastPathComponent
+
+        let client = try WebDavClient(config: config, timeout: 12)
+        guard let fresh = try client.listDirectory(remoteParentDir, isCancelled: isCancelled)?
+            .first(where: { !$0.isDirectory && $0.name == leaf }) else {
+            throw WebDavError.httpStatus(404, "GET")
+        }
+        let remoteData = try client.download(remoteFilePath, expected: fresh, isCancelled: isCancelled)
+        if isCancelled() { throw WebDavError.cancelled }
+        let remoteHash = sha256Hex(remoteData)
+
+        try backupLocalSaves(game: game, localDir: localDir, documents: root, support: support)
+        try installData(remoteData, at: targetURL, replacing: originalData, isCancelled: isCancelled)
+
+        let stateFile = stateURL(config: config, game: game, support: support)
+        var records = loadState(stateFile)
+        let previousConflictFile = records[relPath]?.conflictFile
+        records[relPath] = FileRecord(
+            hash: remoteHash,
+            etag: fresh.etag,
+            lastModified: fresh.lastModified,
+            size: Int64(remoteData.count),
+            conflict: nil,
+            conflictFile: nil
+        )
+        try saveState(records, to: stateFile)
+        deleteConflictCopies(root: localDir, relPath: relPath, recordedConflictRel: previousConflictFile)
+    }
+
     private static func syncGameInternal(client: WebDavClient, config: WebDavConfig,
                                          game: String, localDir: URL,
                                          documents: URL, support: URL?,
@@ -2112,7 +2402,6 @@ enum WebDavSaveSync {
         var stateDirty = false
         var backedUp = false
         var ensuredDirs: Set<String> = []
-        let fm = FileManager.default
 
         func ensureRemoteParent(_ relPath: String) throws {
             let parts = relPath.split(separator: "/").dropLast()
@@ -2123,24 +2412,7 @@ enum WebDavSaveSync {
         }
 
         func install(_ data: Data, at target: URL, replacing original: Data? = nil) throws {
-            if isCancelled() { throw WebDavError.cancelled }
-            let parent = target.deletingLastPathComponent()
-            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-            let staged = parent.appendingPathComponent(".\(UUID().uuidString).tmp")
-            defer { try? fm.removeItem(at: staged) }
-            try data.write(to: staged)
-            // The game may have saved while GET, backup or staging was in progress.
-            if let original {
-                guard readStableData(target) == original else { throw SaveSync.Failure.targetChanged }
-                if isCancelled() { throw WebDavError.cancelled }
-                guard rename(staged.path, target.path) == 0 else {
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-            } else {
-                if isCancelled() { throw WebDavError.cancelled }
-                // moveItem refuses to overwrite a newly created save.
-                try fm.moveItem(at: staged, to: target)
-            }
+            try installData(data, at: target, replacing: original, isCancelled: isCancelled)
         }
 
         func recordConflict(relPath: String, base: FileRecord?, localHash: String,
@@ -2149,7 +2421,9 @@ enum WebDavSaveSync {
                 let pair = [localHash, remoteHash]
                 if base?.conflict != pair, let conflictURL = uniqueConflictURL(root: localDir, relPath: relPath) {
                     try install(remoteData, at: conflictURL)
-                    records[relPath] = FileRecord(hash: base?.hash ?? "", etag: etag, lastModified: lastMod, size: Int64(remoteData.count), conflict: pair)
+                    let parentRel = (relPath as NSString).deletingLastPathComponent
+                    let conflictRel = parentRel.isEmpty ? conflictURL.lastPathComponent : "\(parentRel)/\(conflictURL.lastPathComponent)"
+                    records[relPath] = FileRecord(hash: base?.hash ?? "", etag: etag, lastModified: lastMod, size: Int64(remoteData.count), conflict: pair, conflictFile: conflictRel)
                     stateDirty = true
                 }
             }
@@ -2232,8 +2506,7 @@ enum WebDavSaveSync {
                 if remoteChanged {
                     guard mode == .twoWay else { return }
                     if !backedUp {
-                        let manager = SaveManager(game: game, documents: documents, support: support) { _, _ in }
-                        try manager.backup()
+                        try backupLocalSaves(game: game, localDir: localDir, documents: documents, support: support)
                         backedUp = true
                     }
                     guard let target = safeTargetURL(root: localDir, relPath: relPath) else { return }

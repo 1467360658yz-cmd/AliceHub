@@ -22,6 +22,7 @@ finish-args:
   - --talk-name=org.kde.kwalletd6
   - --talk-name=org.kde.kglobalaccel          # privacy hotkey
   - --filesystem=xdg-download:ro              # import archives from ~/Downloads
+  - --filesystem=xdg-pictures/AliceHub:create # save screenshots to ~/Pictures/AliceHub
 cleanup:
   - /include
   - /lib/cmake

@@ -425,7 +425,11 @@ enum AllCgSaveCatalog {
         return parts
     }
 
-    static func installVerifiedPack(_ zipData: Data, into manager: SaveManager) throws -> Int {
+    static func installVerifiedPack(
+        _ zipData: Data,
+        into manager: SaveManager,
+        mirrorExistingSaveData: Bool = false
+    ) throws -> Int {
         let entries = try SaveZip.read(data: zipData)
         guard !entries.isEmpty else {
             throw Failure.emptyArchive
@@ -467,6 +471,33 @@ enum AllCgSaveCatalog {
         try fm.createDirectory(at: manager.directory, withIntermediateDirectories: true)
 
         let base = manager.directory.resolvingSymlinksInPath().standardizedFileURL.path
+        var mirrorSaveDataURL: URL?
+        var mirrorBase: String?
+        if mirrorExistingSaveData {
+            let candidate = manager.directory.appendingPathComponent("SaveData")
+            var isDir: ObjCBool = false
+            if (try? fm.destinationOfSymbolicLink(atPath: candidate.path)) == nil,
+               fm.fileExists(atPath: candidate.path, isDirectory: &isDir),
+               isDir.boolValue,
+               let vals = try? candidate.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+               vals.isDirectory == true,
+               vals.isSymbolicLink != true {
+                let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+                if resolvedCandidate != base && resolvedCandidate.hasPrefix(base + "/") {
+                    mirrorSaveDataURL = candidate
+                    mirrorBase = resolvedCandidate
+                }
+            }
+        }
+
+        struct PlannedWrite {
+            let entry: SaveZip.Entry
+            let target: URL
+            let mirrorTarget: URL?
+        }
+
+        var plannedWrites: [PlannedWrite] = []
+        plannedWrites.reserveCapacity(validated.count)
         for item in validated {
             var checkURL = manager.directory
             for component in item.components {
@@ -484,9 +515,37 @@ enum AllCgSaveCatalog {
             guard resolved == base || resolved.hasPrefix(base + "/") else {
                 throw Failure.unsafeArchiveEntry(item.relativePath)
             }
-            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try item.entry.data.write(to: target, options: .atomic)
-            try? fm.setAttributes([.modificationDate: item.entry.modified], ofItemAtPath: target.path)
+
+            var mirrorTarget: URL?
+            if let mirrorDir = mirrorSaveDataURL,
+               let mirrorRoot = mirrorBase,
+               item.components.count == 1,
+               item.components[0].caseInsensitiveCompare("SaveData") != .orderedSame {
+                let candidateMirror = mirrorDir.appendingPathComponent(item.components[0])
+                if (try? fm.destinationOfSymbolicLink(atPath: candidateMirror.path)) != nil {
+                    throw Failure.unsafeArchiveEntry("SaveData/\(item.relativePath)")
+                }
+                var existingMirror = candidateMirror
+                while !fm.fileExists(atPath: existingMirror.path), existingMirror.path != "/" {
+                    existingMirror.deleteLastPathComponent()
+                }
+                let resolvedMirror = existingMirror.resolvingSymlinksInPath().standardizedFileURL.path
+                guard resolvedMirror == mirrorRoot || resolvedMirror.hasPrefix(mirrorRoot + "/") else {
+                    throw Failure.unsafeArchiveEntry("SaveData/\(item.relativePath)")
+                }
+                mirrorTarget = candidateMirror
+            }
+            plannedWrites.append(PlannedWrite(entry: item.entry, target: target, mirrorTarget: mirrorTarget))
+        }
+
+        for plan in plannedWrites {
+            try fm.createDirectory(at: plan.target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try plan.entry.data.write(to: plan.target, options: .atomic)
+            try? fm.setAttributes([.modificationDate: plan.entry.modified], ofItemAtPath: plan.target.path)
+            if let mirrorTarget = plan.mirrorTarget {
+                try plan.entry.data.write(to: mirrorTarget, options: .atomic)
+                try? fm.setAttributes([.modificationDate: plan.entry.modified], ofItemAtPath: mirrorTarget.path)
+            }
         }
         return validated.count
     }

@@ -34,6 +34,7 @@
 
 #include "system4.h"
 #include "system4/archive.h"
+#include "system4/file.h"
 #include "system4/utfsjis.h"
 
 #include "asset_manager.h"
@@ -404,6 +405,35 @@ static char *mixer_build_state_path(const char *save_dir, const char *suffix)
 	return buf;
 }
 
+static bool mixer_rename_replace(const char *tmp_path, const char *dst_path)
+{
+#ifdef _WIN32
+	wchar_t *wtmp = utf8_to_wchar(tmp_path);
+	wchar_t *wdst = utf8_to_wchar(dst_path);
+	bool ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING) != 0;
+	if (!ok) {
+		remove_utf8(dst_path);
+		ok = (_wrename(wtmp, wdst) == 0);
+	}
+	free(wtmp);
+	free(wdst);
+	if (ok)
+		file_note_fs_mutation();
+	return ok;
+#else
+	if (rename(tmp_path, dst_path) == 0) {
+		file_note_fs_mutation();
+		return true;
+	}
+	remove_utf8(dst_path);
+	if (rename(tmp_path, dst_path) == 0) {
+		file_note_fs_mutation();
+		return true;
+	}
+	return false;
+#endif
+}
+
 static void mixer_load_persisted_state(void)
 {
 	int max_ch = mixer_state_channel_count();
@@ -412,7 +442,7 @@ static void mixer_load_persisted_state(void)
 	char *path = mixer_build_state_path(mixer_state_save_dir, NULL);
 	if (!path)
 		return;
-	FILE *fp = fopen(path, "rb");
+	FILE *fp = file_open_utf8(path, "rb");
 	free(path);
 	if (!fp)
 		return;
@@ -492,7 +522,7 @@ void mixer_flush_state(bool force)
 	char *tmp_path = mixer_build_state_path(mixer_state_save_dir, ".tmp");
 	bool ok = false;
 	if (dst_path && tmp_path) {
-		FILE *fp = fopen(tmp_path, "wb");
+		FILE *fp = file_open_utf8(tmp_path, "wb");
 		if (fp) {
 			ok = fprintf(fp, "version=1\n") > 0;
 			for (int i = 0; ok && i < snap_count; i++) {
@@ -504,15 +534,12 @@ void mixer_flush_state(bool force)
 			if (fclose(fp) != 0)
 				ok = false;
 			if (ok) {
-				if (rename(tmp_path, dst_path) != 0) {
-					remove(dst_path);
-					if (rename(tmp_path, dst_path) != 0) {
-						remove(tmp_path);
-						ok = false;
-					}
+				if (!mixer_rename_replace(tmp_path, dst_path)) {
+					remove_utf8(tmp_path);
+					ok = false;
 				}
 			} else {
-				remove(tmp_path);
+				remove_utf8(tmp_path);
 			}
 		}
 	}
