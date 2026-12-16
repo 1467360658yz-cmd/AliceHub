@@ -1065,11 +1065,28 @@ static inline int64_t android_thread_cputime_ns(void)
 	return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
+#define ANDROID_TIMERSLACK_ACTIVE_NS 50000UL
+#define ANDROID_TIMERSLACK_IDLE_NS 4000000UL
+#define ANDROID_TIMERSLACK_BG_NS 10000000UL
+#define ANDROID_IDLE_TIMERSLACK_THRESHOLD 4U
+
+static unsigned long s_current_timerslack = 0;
+static unsigned s_consecutive_idle_sleeps = 0;
+
+static void android_set_timerslack_ns(unsigned long ns)
+{
+	if (ns == s_current_timerslack)
+		return;
+	prctl(PR_SET_TIMERSLACK, ns, 0, 0, 0);
+	s_current_timerslack = ns;
+}
+
 static void android_apply_render_thread_sched(void)
 {
 	/* THREAD_PRIORITY_URGENT_DISPLAY (-8) + 50us timer slack for accurate pacing */
 	setpriority(PRIO_PROCESS, 0, -8);
-	prctl(PR_SET_TIMERSLACK, 50000UL, 0, 0, 0);
+	s_consecutive_idle_sleeps = 0;
+	android_set_timerslack_ns(ANDROID_TIMERSLACK_ACTIVE_NS);
 }
 
 static void android_reset_pacer_timestamps(void)
@@ -1112,6 +1129,8 @@ static void android_perf_pacing_init(void)
 {
 	frame_pacer_init(&s_pacer, SDL_getenv("ALICEHUB_TARGET_FPS"));
 	android_reset_pacer_timestamps();
+	s_current_timerslack = 0;
+	s_consecutive_idle_sleeps = 0;
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 	SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "1");
 	android_apply_render_thread_sched();
@@ -1155,6 +1174,8 @@ static void android_perf_pacing_fini(void)
 {
 	android_adpf_close_session();
 	android_reset_pacer_timestamps();
+	s_current_timerslack = 0;
+	s_consecutive_idle_sleeps = 0;
 }
 #elif defined(ALICEHUB_IOS) || defined(__SWITCH__)
 static bool wait_vsync = true;
@@ -2716,6 +2737,8 @@ void gfx_android_on_background(void)
 	s_adpf_needs_focus_refresh = true;
 	android_adpf_close_session();
 	android_reset_pacer_timestamps();
+	s_consecutive_idle_sleeps = 0;
+	android_set_timerslack_ns(ANDROID_TIMERSLACK_BG_NS);
 #endif
 }
 
@@ -2845,6 +2868,12 @@ void gfx_android_delay(Uint32 ms)
 
 void gfx_idle_frame_sleep(Uint32 ms)
 {
+#if defined(__ANDROID__) && defined(ANDROID_TIMERSLACK_IDLE_NS)
+	if (s_consecutive_idle_sleeps < ANDROID_IDLE_TIMERSLACK_THRESHOLD)
+		s_consecutive_idle_sleeps++;
+	if (!s_android_in_background && s_consecutive_idle_sleeps >= ANDROID_IDLE_TIMERSLACK_THRESHOLD)
+		android_set_timerslack_ns(ANDROID_TIMERSLACK_IDLE_NS);
+#endif
 	if (ms > 0)
 		gfx_android_delay(ms);
 #ifdef __ANDROID__
@@ -3127,6 +3156,10 @@ void gfx_swap(void)
 	gfx_refresh_viewport_if_needed();
 	if (sdl.viewport.w <= 0 || sdl.viewport.h <= 0)
 		return;
+#if defined(__ANDROID__) && defined(ANDROID_TIMERSLACK_ACTIVE_NS)
+	s_consecutive_idle_sleeps = 0;
+	android_set_timerslack_ns(ANDROID_TIMERSLACK_ACTIVE_NS);
+#endif
 	pinned_draw_tex = 0;
 	pinned_draw_bound = false;
 	pinned_draw_depth = 0;

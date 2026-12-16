@@ -51,8 +51,13 @@ internal static class OverlayChecks
         File.WriteAllBytes(localZip, ZipBytes(("Wrapper/Rance10.ain", "local"), ("Wrapper/local.afa", "added"),
             ("Wrapper/Profiles/slot.dat", "overwrite"), ("Wrapper/slot.rsm", "overwrite")));
         await manager.InstallLocalAsync(localZip, default);
+        string stateDir = Path.Combine(gameDir, ".alicehub-overlays");
+        string[] firstBackups = Directory.GetFiles(stateDir, "copy-*");
         check(File.ReadAllText(script) == "local" && manager.InstalledMod?.Version == "local.zip" &&
             File.ReadAllText(save) == "legacy" && File.ReadAllText(loose) == "loose", "Local MOD overlays its wrapper without touching saves");
+        check(firstBackups.Length == 1 && File.ReadAllText(firstBackups[0]) == "vanilla" &&
+            Directory.GetDirectories(stateDir, "work-*").Length == 0,
+            "First-time MOD install writes exactly 1 vanilla backup per overwritten file and leaves 0 work dirs");
 
         byte[] patchBytes = Encoding.UTF8.GetBytes("independent");
         string sha = Convert.ToHexString(SHA256.HashData(patchBytes));
@@ -179,7 +184,10 @@ internal static class OverlayChecks
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { replacementFailed = true; }
                 check(replacementFailed &&
                     File.ReadAllText(locked) == "before" && manager.InstalledMod is null &&
-                    !File.Exists(Path.Combine(gameDir, "a-new.afa")), "Live file replacement failure rolls back prior overlay changes");
+                    !File.Exists(Path.Combine(gameDir, "a-new.afa")) &&
+                    Directory.GetFiles(stateDir, "copy-*").Length == 0 &&
+                    Directory.GetDirectories(stateDir, "work-*").Length == 0,
+                    "Live file replacement failure rolls back prior overlay changes without leaving orphaned backups");
             }
 
             string tar = Path.Combine(parent, "local.tar");
@@ -190,6 +198,72 @@ internal static class OverlayChecks
             check(File.ReadAllText(script) == "from tar", "Non-ZIP local archives use the Windows archive extractor");
             await manager.RestoreVanillaAsync(default);
         }
+
+        // Cross-platform verification: single-write vanilla backups on first-time MOD install & zero orphaned backups on rollback.
+        string backupGameDir = Directory.CreateDirectory(Path.Combine(parent, "backup-io-test")).FullName;
+        string backupAin = Path.Combine(backupGameDir, "Rance10.ain");
+        string backupVoice = Path.Combine(backupGameDir, "voice.afa");
+        string backupAdded = Path.Combine(backupGameDir, "added.afa");
+        string backupBlocker = Path.Combine(backupGameDir, "blocker");
+        File.WriteAllText(backupAin, "vanilla-ain");
+        File.WriteAllText(backupVoice, "vanilla-voice");
+        File.WriteAllText(backupBlocker, "regular-file");
+        var backupGame = new GameEntry { Id = "backup-io-test", Title = "Rance 10", Engine = GameEngine.System4, FolderPath = backupGameDir };
+        var backupManager = new OverlayManager(backupGame);
+        string backupStateDir = Path.Combine(backupGameDir, ".alicehub-overlays");
+
+        string multiOverwriteZip = Path.Combine(parent, "multi-overwrite.zip");
+        File.WriteAllBytes(multiOverwriteZip, ZipBytes(
+            ("Rance10.ain", "mod-ain"),
+            ("voice.afa", "mod-voice"),
+            ("added.afa", "mod-added")));
+        await backupManager.InstallLocalAsync(multiOverwriteZip, default);
+        string[] multiBackups = Directory.GetFiles(backupStateDir, "copy-*");
+        string[] multiBackupContents = multiBackups.Select(File.ReadAllText).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        check(File.ReadAllText(backupAin) == "mod-ain" && File.ReadAllText(backupVoice) == "mod-voice" &&
+            File.ReadAllText(backupAdded) == "mod-added" &&
+            multiBackups.Length == 2 &&
+            multiBackupContents.SequenceEqual(new[] { "vanilla-ain", "vanilla-voice" }) &&
+            Directory.GetDirectories(backupStateDir, "work-*").Length == 0,
+            "First-time multi-file MOD install stores exactly 1 copy-* backup per overwritten vanilla file and 0 work-* dirs");
+        await backupManager.RestoreVanillaAsync(default);
+        check(backupManager.InstalledMod is null &&
+            File.ReadAllText(backupAin) == "vanilla-ain" && File.ReadAllText(backupVoice) == "vanilla-voice" &&
+            !File.Exists(backupAdded) &&
+            Directory.GetFiles(backupStateDir, "copy-*").Length == 0 &&
+            Directory.GetDirectories(backupStateDir, "work-*").Length == 0,
+            "Restoring vanilla removes all copy-* backups and leaves 0 work-* dirs");
+
+        string applyRollbackZip = Path.Combine(parent, "apply-rollback.zip");
+        File.WriteAllBytes(applyRollbackZip, ZipBytes(
+            ("Rance10.ain", "mod-ain"),
+            ("voice.afa", "mod-voice"),
+            ("added.afa", "mod-added"),
+            ("blocker/nested.afa", "blocked-by-regular-file")));
+        check(await ThrowsAsync<IOException>(() => backupManager.InstallLocalAsync(applyRollbackZip, default)) &&
+            backupManager.InstalledMod is null &&
+            File.ReadAllText(backupAin) == "vanilla-ain" &&
+            File.ReadAllText(backupVoice) == "vanilla-voice" &&
+            File.ReadAllText(backupBlocker) == "regular-file" &&
+            !File.Exists(backupAdded) &&
+            Directory.GetFiles(backupStateDir, "copy-*").Length == 0 &&
+            Directory.GetDirectories(backupStateDir, "work-*").Length == 0,
+            "Apply-phase rollback restores overwritten vanilla files and leaves 0 orphaned copy-* files and 0 work-* dirs");
+
+        string conflictDir = Directory.CreateDirectory(Path.Combine(backupGameDir, "conflict.afa")).FullName;
+        string prepareRollbackZip = Path.Combine(parent, "prepare-rollback.zip");
+        File.WriteAllBytes(prepareRollbackZip, ZipBytes(
+            ("Rance10.ain", "mod-ain"),
+            ("voice.afa", "mod-voice"),
+            ("conflict.afa", "blocked-by-directory")));
+        check(await ThrowsAsync<IOException>(() => backupManager.InstallLocalAsync(prepareRollbackZip, default)) &&
+            backupManager.InstalledMod is null &&
+            File.ReadAllText(backupAin) == "vanilla-ain" &&
+            File.ReadAllText(backupVoice) == "vanilla-voice" &&
+            Directory.Exists(conflictDir) &&
+            Directory.GetFiles(backupStateDir, "copy-*").Length == 0 &&
+            Directory.GetDirectories(backupStateDir, "work-*").Length == 0,
+            "Prepare-phase failure rolls back and leaves 0 orphaned copy-* files and 0 work-* dirs");
 
         await RunMultiEngineModChecksAsync(parent, check);
     }

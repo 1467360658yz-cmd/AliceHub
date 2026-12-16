@@ -13,9 +13,15 @@ import android.view.Window
 /**
  * Requests the highest available refresh rate (e.g. 90 / 120 / 144 Hz at the current physical
  * resolution) continuously for all UI activities and dialogs, independent of the game's FPS cap.
+ *
+ * On Android 11+ (API 30+), requests [android.view.WindowManager.LayoutParams.preferredRefreshRate]
+ * without locking [android.view.WindowManager.LayoutParams.preferredDisplayModeId], allowing LTPO
+ * OLED panels to downclock during static UI while jumping to peak refresh rate on input/animation.
  */
 internal object HighRefreshRate {
     private const val MIN_HIGH_REFRESH_HZ = 60.5f
+
+    private fun useDisplayModeId(): Boolean = Build.VERSION.SDK_INT < 30
 
     /**
      * Selects the highest-refresh [Display.Mode] at the display's current physical resolution:
@@ -79,22 +85,24 @@ internal object HighRefreshRate {
         val display = resolveDisplay(window, context) ?: return false
         val selected = selectMode(display) ?: return false
         val attrs = window.attributes ?: return false
-        if (attrs.preferredDisplayModeId != 0 && attrs.preferredDisplayModeId != selected.modeId) {
+        val targetModeId = if (useDisplayModeId()) selected.modeId else 0
+        val targetHz = selected.refreshRate
+        if (attrs.preferredDisplayModeId != 0 && attrs.preferredDisplayModeId != targetModeId) {
             return false
         }
         if (attrs.preferredDisplayModeId == 0 &&
             attrs.preferredRefreshRate != 0f &&
-            attrs.preferredRefreshRate != selected.refreshRate
+            attrs.preferredRefreshRate != targetHz
         ) {
             return false
         }
-        if (attrs.preferredDisplayModeId == selected.modeId &&
-            attrs.preferredRefreshRate == selected.refreshRate
+        if (attrs.preferredDisplayModeId == targetModeId &&
+            attrs.preferredRefreshRate == targetHz
         ) {
             return true
         }
-        attrs.preferredDisplayModeId = selected.modeId
-        attrs.preferredRefreshRate = selected.refreshRate
+        attrs.preferredDisplayModeId = targetModeId
+        attrs.preferredRefreshRate = targetHz
         window.attributes = attrs
         return true
     }
@@ -126,7 +134,7 @@ internal object HighRefreshRate {
             if (!ownsCurrent) return
 
             val selected = selectMode(display)
-            val targetModeId = selected?.modeId ?: 0
+            val targetModeId = if (selected != null && useDisplayModeId()) selected.modeId else 0
             val targetHz = selected?.refreshRate ?: 0f
             if (attrs.preferredDisplayModeId != targetModeId || attrs.preferredRefreshRate != targetHz) {
                 attrs.preferredDisplayModeId = targetModeId

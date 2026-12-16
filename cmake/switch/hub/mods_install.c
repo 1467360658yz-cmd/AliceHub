@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -45,58 +46,6 @@ static bool remove_file(const char *path)
     return present(path, &found) && (!found || !unlink(path));
 }
 
-static bool copy_file(const char *from, const char *to, const ModsCallbacks *cb)
-{
-    unsigned char *buffer = malloc(BUFFER);
-    FILE *in = buffer ? fopen(from, "rb") : NULL;
-    FILE *out = in ? fopen(to, "wbx") : NULL;
-    bool ok = out != NULL;
-    while (ok) {
-        size_t len = fread(buffer, 1, BUFFER, in);
-        ok = fwrite(buffer, 1, len, out) == len && update(cb, "Copying installed files");
-        if (len < BUFFER) {
-            ok = ok && feof(in) && !ferror(in);
-            break;
-        }
-    }
-    if (out && fclose(out)) ok = false;
-    if (in) fclose(in);
-    free(buffer);
-    return ok;
-}
-
-static bool copy_tree(HubInstallTransaction *tx, const char *source, char *relative,
-                      unsigned depth, const ModsCallbacks *cb)
-{
-    DIR *dir = opendir(source);
-    if (!dir) return false;
-    size_t n = strlen(relative);
-    bool ok = true;
-    while (ok) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (!entry) { ok = !errno; break; }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-        char from[HUB_PATH_SIZE], to[HUB_PATH_SIZE];
-        struct stat st;
-        size_t len = snprintf(relative + n, HUB_PATH_SIZE - n, "%s%s", n ? "/" : "", entry->d_name);
-        if (len >= HUB_PATH_SIZE - n || !hub_install_relative_path(relative) ||
-            !mods_path(from, source, entry->d_name) || lstat(from, &st) ||
-            !update(cb, "Copying installed files")) {
-            ok = false;
-        } else if (S_ISDIR(st.st_mode)) {
-            ok = depth < IMPORT_DEPTH && mods_path(to, hub_install_stage(tx), relative) &&
-                 !mkdir(to, 0777) && copy_tree(tx, from, relative, depth + 1, cb);
-        } else {
-            ok = S_ISREG(st.st_mode) && hub_install_stage_file(tx, relative, to) &&
-                 copy_file(from, to, cb);
-        }
-        relative[n] = 0;
-    }
-    closedir(dir);
-    return ok;
-}
-
 static const char *path_leaf(const char *path)
 {
     const char *slash = strrchr(path, '/');
@@ -131,7 +80,6 @@ static bool is_system3_save_dat(const char *name)
     return !strncasecmp(name, "asleep_", 7) && strlen(name) == 12 &&
            is_ascii_alpha(name[7]) && !strcasecmp(name + 8, ".dat");
 }
-
 static bool safe_overlay_path(const char *path)
 {
     if (!hub_install_relative_path(path)) return false;
@@ -227,51 +175,11 @@ static bool backup_path(char out[HUB_PATH_SIZE], const char *path)
     return (size_t)snprintf(out, HUB_PATH_SIZE, "%s" BACKUP, path) < HUB_PATH_SIZE;
 }
 
-static void prune_empty_parents(const char *stage, const char *file_path)
+static bool collect_uncensored(const char *target, char ***out_names, size_t *out_count)
 {
-    size_t stop_len = strlen(stage);
-    char dir[HUB_PATH_SIZE];
-    if (strlen(file_path) >= sizeof(dir))
-        return;
-    strcpy(dir, file_path);
-    for (;;) {
-        char *slash = strrchr(dir, '/');
-        if (!slash || (size_t)(slash - dir) <= stop_len)
-            break;
-        *slash = '\0';
-        if (rmdir(dir) != 0)
-            break;
-    }
-}
-
-static bool restore(const char *stage, const cJSON *ledger, const ModsCallbacks *cb)
-{
-    const cJSON *record;
-    cJSON_ArrayForEach(record, cJSON_GetObjectItemCaseSensitive(ledger, "files")) {
-        const char *relative = string_field(record, "path");
-        const cJSON *original = cJSON_GetObjectItemCaseSensitive(record, "original");
-        char path[HUB_PATH_SIZE], backup[HUB_PATH_SIZE];
-        bool found;
-        if (!update(cb, "Restoring original files") || !relative || !safe_overlay_path(relative) ||
-            !cJSON_IsBool(original) || !mods_path(path, stage, relative))
-            return false;
-        if (cJSON_IsTrue(original)) {
-            if (!backup_path(backup, path) || !present(backup, &found) || !found ||
-                !remove_file(path) || rename(backup, path))
-                return false;
-        } else {
-            if (!remove_file(path))
-                return false;
-            prune_empty_parents(stage, path);
-        }
-    }
-    char path[HUB_PATH_SIZE];
-    return mods_path(path, stage, LEDGER) && remove_file(path);
-}
-
-static bool clear_uncensored(const char *stage)
-{
-    DIR *dir = opendir(stage);
+    *out_names = NULL;
+    *out_count = 0;
+    DIR *dir = opendir(target);
     if (!dir) return false;
     char **names = NULL;
     size_t count = 0, cap = 0;
@@ -293,14 +201,21 @@ static bool clear_uncensored(const char *stage)
         names[count++] = copy;
     }
     closedir(dir);
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; ok && i < count; ++i) {
         char path[HUB_PATH_SIZE];
-        if (ok && (!mods_path(path, stage, names[i]) || !remove_file(path)))
+        bool found;
+        if (!mods_path(path, target, names[i]) || !present(path, &found) || !found)
             ok = false;
-        free(names[i]);
     }
-    free(names);
-    return ok;
+    if (!ok) {
+        for (size_t i = 0; i < count; ++i)
+            free(names[i]);
+        free(names);
+        return false;
+    }
+    *out_names = names;
+    *out_count = count;
+    return true;
 }
 
 static bool save_ledger(const char *stage, cJSON *ledger, const ModsRelease *release,
@@ -330,67 +245,161 @@ static bool save_ledger(const char *stage, cJSON *ledger, const ModsRelease *rel
     return ok;
 }
 
-static bool resolve_relative(const char *stage, char path[HUB_PATH_SIZE])
+static bool resolve_component_in_dir(const char *dir, const char *name, size_t len,
+                                     char *out_component, bool *active, unsigned *out_matches)
 {
-    char dir[HUB_PATH_SIZE];
-    size_t n = strlen(stage);
-    memcpy(dir, stage, n + 1);
+    *out_matches = 0;
+    if (!*active)
+        return true;
+    DIR *d = opendir(dir);
+    if (!d) {
+        if (errno == ENOENT) {
+            *active = false;
+            return true;
+        }
+        return false;
+    }
+    unsigned matches = 0;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(d);
+        if (!entry) break;
+        if (!strcasecmp(entry->d_name, name)) {
+            ++matches;
+            if (strlen(entry->d_name) == len)
+                memcpy(out_component, entry->d_name, len);
+            else
+                matches = 2;
+        }
+    }
+    bool ok = !errno && matches <= 1;
+    closedir(d);
+    if (!ok)
+        return false;
+    *out_matches = matches;
+    return true;
+}
+
+static bool resolve_relative(const char *target, const char *stage, char path[HUB_PATH_SIZE])
+{
+    char tdir[HUB_PATH_SIZE], sdir[HUB_PATH_SIZE];
+    size_t tn = strlen(target), sn = strlen(stage);
+    if (tn >= sizeof(tdir) || sn >= sizeof(sdir))
+        return false;
+    memcpy(tdir, target, tn + 1);
+    memcpy(sdir, stage, sn + 1);
+    bool tactive = true, sactive = true;
     for (char *p = path; *p;) {
         size_t len = strcspn(p, "/");
-        if (n + len + 2 > sizeof(dir)) return false;
+        if (len >= 256)
+            return false;
         char name[256];
         memcpy(name, p, len);
         name[len] = 0;
-        DIR *d = opendir(dir);
-        if (!d) return errno == ENOENT;
-        unsigned matches = 0;
-        for (;;) {
-            errno = 0;
-            const struct dirent *entry = readdir(d);
-            if (!entry) break;
-            if (!strcasecmp(entry->d_name, name)) {
-                ++matches;
-                if (strlen(entry->d_name) == len) memcpy(p, entry->d_name, len);
-                else matches = 2;
+        unsigned tmatches = 0, smatches = 0;
+        if (!resolve_component_in_dir(tdir, name, len, p, &tactive, &tmatches))
+            return false;
+        if (!tmatches && !resolve_component_in_dir(sdir, name, len, p, &sactive, &smatches))
+            return false;
+        if (!p[len] || (!tmatches && !smatches))
+            return true;
+        if (tactive) {
+            if (tmatches) {
+                if (tn + len + 2 > sizeof(tdir)) return false;
+                tdir[tn++] = '/';
+                memcpy(tdir + tn, p, len);
+                tn += len;
+                tdir[tn] = 0;
+                struct stat tst;
+                if (lstat(tdir, &tst) != 0 || !S_ISDIR(tst.st_mode))
+                    return false;
+            } else {
+                tactive = false;
             }
         }
-        bool ok = !errno && matches <= 1;
-        closedir(d);
-        if (!ok) return false;
-        if (!matches || !p[len]) return true;
-        dir[n++] = '/';
-        memcpy(dir + n, p, len);
-        n += len;
-        dir[n] = 0;
+        if (sactive) {
+            if (sn + len + 2 > sizeof(sdir)) return false;
+            sdir[sn++] = '/';
+            memcpy(sdir + sn, p, len);
+            sn += len;
+            sdir[sn] = 0;
+        }
         p += len + 1;
     }
     return false;
 }
 
-static bool overlay_destination(HubInstallTransaction *tx, cJSON *files, char relative[HUB_PATH_SIZE],
-                                char path[HUB_PATH_SIZE], const ModsCallbacks *cb)
+typedef struct {
+    char **paths;
+    size_t count, cap;
+} StagedList;
+
+static void staged_free(StagedList *list)
 {
-    const char *stage = hub_install_stage(tx);
-    if (!resolve_relative(stage, relative) || !hub_install_stage_file(tx, relative, path))
-        return false;
-    const cJSON *record;
-    cJSON_ArrayForEach(record, files) {
-        const char *name = string_field(record, "path");
-        if (!name) return false;
-        if (!strcasecmp(name, relative)) return true;
+    for (size_t i = 0; i < list->count; ++i)
+        free(list->paths[i]);
+    free(list->paths);
+    *list = (StagedList){0};
+}
+
+static bool staged_contains(const StagedList *list, const char *relative)
+{
+    for (size_t i = 0; i < list->count; ++i)
+        if (!strcasecmp(list->paths[i], relative))
+            return true;
+    return false;
+}
+
+static bool staged_add(StagedList *list, const char *relative)
+{
+    if (staged_contains(list, relative))
+        return true;
+    if (list->count == list->cap) {
+        size_t next = list->cap ? list->cap * 2 : 16;
+        char **grown = realloc(list->paths, next * sizeof(*grown));
+        if (!grown)
+            return false;
+        list->paths = grown;
+        list->cap = next;
     }
-    bool original, found;
-    char backup[HUB_PATH_SIZE];
-    if (!present(path, &original) ||
-        (original && (!backup_path(backup, path) || !present(backup, &found) || found ||
-                      !copy_file(path, backup, cb)))) return false;
-    cJSON *entry = cJSON_CreateObject();
-    if (!entry || !cJSON_AddStringToObject(entry, "path", relative) ||
-        !cJSON_AddBoolToObject(entry, "original", original)) {
-        cJSON_Delete(entry);
+    char *copy = strdup(relative);
+    if (!copy)
         return false;
+    list->paths[list->count++] = copy;
+    return true;
+}
+
+typedef struct {
+    HubOverlayOp *ops;
+    size_t count, cap;
+} OverlayPlan;
+
+static void plan_free(OverlayPlan *plan)
+{
+    for (size_t i = 0; i < plan->count; ++i)
+        free(plan->ops[i].relative);
+    free(plan->ops);
+    *plan = (OverlayPlan){0};
+}
+
+static bool plan_push(OverlayPlan *plan, HubOverlayOpKind kind, const char *relative, bool had_target)
+{
+    if (plan->count == plan->cap) {
+        size_t next = plan->cap ? plan->cap * 2 : 16;
+        HubOverlayOp *grown = realloc(plan->ops, next * sizeof(*grown));
+        if (!grown)
+            return false;
+        plan->ops = grown;
+        plan->cap = next;
     }
-    cJSON_AddItemToArray(files, entry);
+    char *copy = strdup(relative);
+    if (!copy)
+        return false;
+    plan->ops[plan->count++] = (HubOverlayOp){
+        .kind = kind,
+        .relative = copy,
+        .had_target = had_target,
+    };
     return true;
 }
 
@@ -614,8 +623,8 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
     return true;
 }
 
-static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *source,
-                          bool evenicle2, const ModsCallbacks *cb)
+static bool apply_archive(HubInstallTransaction *tx, const char *target, StagedList *staged,
+                          const char *source, bool evenicle2, const ModsCallbacks *cb)
 {
     char root[HUB_PATH_SIZE];
     bool is_daisengoku = false;
@@ -646,7 +655,9 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
         } else {
             strcpy(relative, start);
         }
-        if (!overlay_destination(tx, files, relative, path, cb)) break;
+        if (!resolve_relative(target, hub_install_stage(tx), relative) ||
+            !hub_install_stage_file(tx, relative, path))
+            break;
         FILE *out = fopen(path, "wb");
         if (!out) break;
         char detail[160];
@@ -661,7 +672,7 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
                 break;
             }
         }
-        if (fclose(out) || !ok || n < 0) break;
+        if (fclose(out) || !ok || n < 0 || !staged_add(staged, relative)) break;
         ++count;
     }
     free(buffer);
@@ -669,23 +680,87 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
     return rc == ARCHIVE_EOF && count;
 }
 
-static bool apply_download(HubInstallTransaction *tx, cJSON *files, const ModsRelease *release,
-                           const ModsCallbacks *cb)
+static bool apply_download_archive(HubInstallTransaction *tx, const char *target, StagedList *staged,
+                                   const ModsRelease *release, const ModsCallbacks *cb)
 {
     char temp[HUB_PATH_SIZE];
-    const char *name = release->kind == MODS_UNCENSORED ? release->name : ".hub-mod-download";
+    if (!cb || !cb->fetch || !mods_path(temp, hub_install_work(tx), ".hub-mod-download") ||
+        !remove_file(temp) || !cb->fetch(cb->data, release, temp))
+        return false;
+    bool ok = apply_archive(tx, target, staged, temp, !strcmp(release->id, "evenicle2"), cb);
+    if (unlink(temp) && errno != ENOENT)
+        ok = false;
+    return ok;
+}
+
+static bool apply_download_uncensored(HubInstallTransaction *tx, const ModsRelease *release,
+                                      const char *staged_name, const ModsCallbacks *cb)
+{
+    char temp[HUB_PATH_SIZE];
     bool found;
-    if (!cb || !cb->fetch || (release->kind == MODS_UNCENSORED && !mods_uncensored_name(name)) ||
-        !hub_install_stage_file(tx, name, temp) || !present(temp, &found) || found ||
+    if (!cb || !cb->fetch || !mods_uncensored_name(staged_name) ||
+        !hub_install_stage_file(tx, staged_name, temp) || !present(temp, &found) || found ||
         !cb->fetch(cb->data, release, temp))
         return false;
-    if (release->kind == MODS_UNCENSORED) return true;
-    return apply_archive(tx, files, temp, !strcmp(release->id, "evenicle2"), cb) && !unlink(temp);
+    return true;
+}
+
+static bool validate_old_ledger(const cJSON *ledger)
+{
+    const cJSON *files = cJSON_GetObjectItemCaseSensitive(ledger, "files");
+    if (!cJSON_IsArray(files))
+        return false;
+    const cJSON *record;
+    cJSON_ArrayForEach(record, files) {
+        const char *relative = string_field(record, "path");
+        const cJSON *original = cJSON_GetObjectItemCaseSensitive(record, "original");
+        if (!relative || !safe_overlay_path(relative) || !cJSON_IsBool(original))
+            return false;
+        for (const cJSON *prev = files->child; prev && prev != record; prev = prev->next) {
+            const char *prev_rel = string_field(prev, "path");
+            if (prev_rel && !strcasecmp(prev_rel, relative))
+                return false;
+        }
+    }
+    return true;
+}
+
+static const cJSON *find_ledger_entry(const cJSON *files, const char *relative, bool *original_out)
+{
+    if (!files)
+        return NULL;
+    const cJSON *record;
+    cJSON_ArrayForEach(record, files) {
+        const char *name = string_field(record, "path");
+        const cJSON *orig = cJSON_GetObjectItemCaseSensitive(record, "original");
+        if (name && !strcasecmp(name, relative)) {
+            if (original_out)
+                *original_out = cJSON_IsTrue(orig);
+            return record;
+        }
+    }
+    return NULL;
+}
+
+static bool add_ledger_record(cJSON *files, const char *relative, bool original)
+{
+    cJSON *entry = cJSON_CreateObject();
+    if (!entry || !cJSON_AddStringToObject(entry, "path", relative) ||
+        !cJSON_AddBoolToObject(entry, "original", original)) {
+        cJSON_Delete(entry);
+        return false;
+    }
+    cJSON_AddItemToArray(files, entry);
+    return true;
 }
 
 typedef struct {
     const ModsGame *game;
     HubEngine engine;
+    const char *stage;
+    const OverlayPlan *plan;
+    const ModsTopLevelOverride *overrides;
+    size_t override_count;
 } VerifyGame;
 
 static bool is_xsystem35_boot_name(const char *name)
@@ -715,37 +790,128 @@ static bool valid_system3_disk(const char *path, off_t size)
     return link > 0 && data > link && (int64_t)(data - 1) * 256LL < (int64_t)size;
 }
 
-static bool verify_engine_boot(const char *stage, HubEngine engine)
+static bool virtual_rel_file(const char *target, const char *stage, const OverlayPlan *plan,
+                             const char *relative, char out_path[HUB_PATH_SIZE], off_t *out_size)
 {
+    struct stat st;
+    if (plan) {
+        for (size_t i = 0; i < plan->count; ++i) {
+            const HubOverlayOp *op = &plan->ops[i];
+            if (strcasecmp(op->relative, relative))
+                continue;
+            char bak[HUB_PATH_SIZE];
+            switch (op->kind) {
+            case HUB_OVERLAY_ADD:
+            case HUB_OVERLAY_BACKUP_REPLACE:
+            case HUB_OVERLAY_REPLACE:
+                if (mods_path(out_path, stage, op->relative) &&
+                    !lstat(out_path, &st) && S_ISREG(st.st_mode)) {
+                    if (out_size) *out_size = st.st_size;
+                    return true;
+                }
+                return false;
+            case HUB_OVERLAY_RESTORE:
+                if (mods_path(out_path, target, op->relative) &&
+                    backup_path(bak, out_path) &&
+                    !lstat(bak, &st) && S_ISREG(st.st_mode)) {
+                    strcpy(out_path, bak);
+                    if (out_size) *out_size = st.st_size;
+                    return true;
+                }
+                return false;
+            case HUB_OVERLAY_DELETE:
+                return false;
+            }
+        }
+    }
+    if (mods_path(out_path, target, relative) && !lstat(out_path, &st) && S_ISREG(st.st_mode)) {
+        if (out_size) *out_size = st.st_size;
+        return true;
+    }
+    return false;
+}
+
+static bool is_system3_boot_name(const char *name)
+{
+    return !strcasecmp(name, "ADISK.DAT") ||
+           !strcasecmp(name, "GDISK.DAT") ||
+           !strcasecmp(name, "AGAME.DAT");
+}
+
+static bool is_system4_ain_name(const char *name)
+{
+    return import_suffix(name, ".ain") && strcasecmp(name, "system39.ain") != 0;
+}
+
+static bool verify_engine_boot_virtual(const char *target, const char *stage,
+                                       HubEngine engine, const OverlayPlan *plan)
+{
+    char eff_path[HUB_PATH_SIZE];
+    off_t eff_size = 0;
     if (engine == HUB_XSYSTEM4) {
         char script[HUB_PATH_SIZE];
-        struct stat st;
-        return hub_system4_active_script(stage, script) &&
-               !lstat(script, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+        size_t tlen = strlen(target);
+        if (hub_system4_active_script(target, script) &&
+            !strncmp(script, target, tlen) && script[tlen] == '/' &&
+            virtual_rel_file(target, stage, plan, script + tlen + 1, eff_path, &eff_size) &&
+            eff_size > 0)
+            return true;
+        if (plan) {
+            for (size_t i = 0; i < plan->count; ++i) {
+                const char *rel = plan->ops[i].relative;
+                if (!strchr(rel, '/') && is_system4_ain_name(rel) &&
+                    virtual_rel_file(target, stage, plan, rel, eff_path, &eff_size) &&
+                    eff_size > 0)
+                    return true;
+            }
+        }
+        DIR *dir = opendir(target);
+        if (!dir) return false;
+        bool ok = false;
+        for (const struct dirent *entry; (entry = readdir(dir)); ) {
+            if (is_system4_ain_name(entry->d_name) &&
+                virtual_rel_file(target, stage, plan, entry->d_name, eff_path, &eff_size) &&
+                eff_size > 0) {
+                ok = true;
+                break;
+            }
+        }
+        closedir(dir);
+        return ok;
     }
     if (engine != HUB_XSYSTEM35 && engine != HUB_SYSTEM3)
         return false;
-    DIR *dir = opendir(stage);
+    if (plan) {
+        for (size_t i = 0; i < plan->count; ++i) {
+            const char *rel = plan->ops[i].relative;
+            if (strchr(rel, '/')) continue;
+            if (engine == HUB_XSYSTEM35) {
+                if (is_xsystem35_boot_name(rel) &&
+                    virtual_rel_file(target, stage, plan, rel, eff_path, &eff_size) &&
+                    eff_size > 0)
+                    return true;
+            } else if (is_system3_boot_name(rel) &&
+                       virtual_rel_file(target, stage, plan, rel, eff_path, &eff_size) &&
+                       valid_system3_disk(eff_path, eff_size)) {
+                return true;
+            }
+        }
+    }
+    DIR *dir = opendir(target);
     if (!dir) return false;
     bool ok = false;
     for (const struct dirent *entry; (entry = readdir(dir)); ) {
-        char path[HUB_PATH_SIZE];
-        struct stat st;
         if (engine == HUB_XSYSTEM35) {
             if (!is_xsystem35_boot_name(entry->d_name)) continue;
-            if (mods_path(path, stage, entry->d_name) &&
-                !lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0) {
+            if (virtual_rel_file(target, stage, plan, entry->d_name, eff_path, &eff_size) &&
+                eff_size > 0) {
                 ok = true;
                 break;
             }
         } else {
-            if (strcasecmp(entry->d_name, "ADISK.DAT") &&
-                strcasecmp(entry->d_name, "GDISK.DAT") &&
-                strcasecmp(entry->d_name, "AGAME.DAT"))
-                continue;
-            if (mods_path(path, stage, entry->d_name) &&
-                !lstat(path, &st) && S_ISREG(st.st_mode) &&
-                valid_system3_disk(path, st.st_size)) {
+            if (!is_system3_boot_name(entry->d_name)) continue;
+            if (virtual_rel_file(target, stage, plan, entry->d_name, eff_path, &eff_size) &&
+                valid_system3_disk(eff_path, eff_size)) {
                 ok = true;
                 break;
             }
@@ -755,21 +921,69 @@ static bool verify_engine_boot(const char *stage, HubEngine engine)
     return ok;
 }
 
-static bool verify_game(const char *stage, void *context)
+static bool verify_game(const char *target, void *context)
 {
     VerifyGame *verify = context;
     if (verify->game)
-        return mods_game(stage, verify->engine) == verify->game;
-    return verify_engine_boot(stage, verify->engine);
+        return mods_game_virtual(target, verify->engine, verify->overrides, verify->override_count) == verify->game;
+    return verify_engine_boot_virtual(target, verify->stage, verify->engine, verify->plan);
+}
+
+static bool build_overrides(const char *target, const char *stage, const OverlayPlan *plan,
+                            ModsTopLevelOverride **out_overrides, size_t *out_count)
+{
+    *out_overrides = NULL;
+    *out_count = 0;
+    if (!plan->count)
+        return true;
+    ModsTopLevelOverride *overrides = calloc(plan->count, sizeof(*overrides));
+    if (!overrides)
+        return false;
+    size_t count = 0;
+    for (size_t i = 0; i < plan->count; ++i) {
+        const HubOverlayOp *op = &plan->ops[i];
+        if (strchr(op->relative, '/'))
+            continue;
+        bool is_present = false;
+        char path[HUB_PATH_SIZE], bak[HUB_PATH_SIZE];
+        struct stat st;
+        switch (op->kind) {
+        case HUB_OVERLAY_ADD:
+        case HUB_OVERLAY_BACKUP_REPLACE:
+        case HUB_OVERLAY_REPLACE:
+            if (mods_path(path, stage, op->relative) && !lstat(path, &st) &&
+                S_ISREG(st.st_mode) && st.st_size > 0)
+                is_present = true;
+            break;
+        case HUB_OVERLAY_RESTORE:
+            if (mods_path(path, target, op->relative) && backup_path(bak, path) &&
+                !lstat(bak, &st) && S_ISREG(st.st_mode) && st.st_size > 0)
+                is_present = true;
+            break;
+        case HUB_OVERLAY_DELETE:
+            is_present = false;
+            break;
+        }
+        overrides[count++] = (ModsTopLevelOverride){.name = op->relative, .present = is_present};
+    }
+    *out_overrides = overrides;
+    *out_count = count;
+    return true;
 }
 
 bool mods_apply(const char *root, const HubGame *game, ModsKind kind,
                 const ModsRelease *release, const ModsRelease *base,
                 const char *local_archive, const ModsCallbacks *cb, char error[160])
 {
-    char source[HUB_PATH_SIZE], rel[HUB_PATH_SIZE] = "";
+    char source[HUB_PATH_SIZE];
     HubInstallTransaction *tx = NULL;
-    cJSON *ledger = NULL;
+    cJSON *old_ledger = NULL, *new_ledger = NULL;
+    StagedList staged = {0};
+    OverlayPlan plan = {0};
+    ModsTopLevelOverride *overrides = NULL;
+    size_t override_count = 0;
+    char **existing_unc = NULL;
+    size_t existing_unc_count = 0;
     const char *why = "The installed game could not be identified.";
     bool ok = false;
     if (!hub_game_path(root, game, source)) goto done;
@@ -799,60 +1013,174 @@ bool mods_apply(const char *root, const HubGame *game, ModsKind kind,
                 goto done;
         }
     }
-    why = "Could not stage the installed game. Check free SD space.";
-    if (!copy_tree(tx, source, rel, 0, cb)) goto done;
     const char *stage = hub_install_stage(tx);
     if (kind == MODS_UNCENSORED) {
         why = "Could not update the standalone CG patch.";
-        if (!clear_uncensored(stage) || (release && !apply_download(tx, NULL, release, cb)))
+        if (!collect_uncensored(source, &existing_unc, &existing_unc_count))
             goto done;
+        size_t matched_idx = SIZE_MAX;
+        if (release) {
+            if (!mods_uncensored_name(release->name))
+                goto done;
+            const char *staged_name = release->name;
+            for (size_t i = 0; i < existing_unc_count; ++i) {
+                if (!strcasecmp(existing_unc[i], release->name)) {
+                    matched_idx = i;
+                    staged_name = existing_unc[i];
+                    break;
+                }
+            }
+            if (!apply_download_uncensored(tx, release, staged_name, cb) ||
+                !plan_push(&plan, matched_idx != SIZE_MAX ? HUB_OVERLAY_REPLACE : HUB_OVERLAY_ADD,
+                           staged_name, matched_idx != SIZE_MAX))
+                goto done;
+        }
+        for (size_t i = 0; i < existing_unc_count; ++i) {
+            if (i == matched_idx)
+                continue;
+            if (!plan_push(&plan, HUB_OVERLAY_DELETE, existing_unc[i], true))
+                goto done;
+        }
     } else {
         bool found;
-        ledger = load_ledger(stage, &found);
+        old_ledger = load_ledger(source, &found);
         why = "The installed overlay's restore record is unreadable.";
-        if (found && !ledger) goto done;
-        bool keep = false;
-        if (release && release->patch && release->base_id && ledger) {
-            const cJSON *id = cJSON_GetObjectItemCaseSensitive(ledger, "id");
-            keep = cJSON_IsNumber(id) && id->valueint == release->base_id;
-        }
+        if (found && !old_ledger) goto done;
         why = "Could not restore the previous overlay.";
-        if (ledger && !keep) {
-            if (!restore(stage, ledger, cb)) goto done;
-            cJSON_Delete(ledger);
-            ledger = NULL;
-        }
-        if (release || local_archive) {
-            why = "Could not apply the archive. The installed game was not changed.";
-            if (!ledger) {
-                ledger = cJSON_CreateObject();
-                if (!ledger || !cJSON_AddArrayToObject(ledger, "files")) goto done;
+        if (old_ledger && !validate_old_ledger(old_ledger)) goto done;
+        const cJSON *old_files = old_ledger ? cJSON_GetObjectItemCaseSensitive(old_ledger, "files") : NULL;
+        if (!release && !local_archive) {
+            if (old_ledger) {
+                const cJSON *record;
+                cJSON_ArrayForEach(record, old_files) {
+                    const char *relative = string_field(record, "path");
+                    bool is_orig = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(record, "original"));
+                    char target_path[HUB_PATH_SIZE], bak[HUB_PATH_SIZE];
+                    bool has_target, has_bak;
+                    if (!update(cb, "Restoring original files") ||
+                        !mods_path(target_path, source, relative) ||
+                        !present(target_path, &has_target))
+                        goto done;
+                    if (is_orig) {
+                        if (!backup_path(bak, target_path) || !present(bak, &has_bak) || !has_bak ||
+                            !plan_push(&plan, HUB_OVERLAY_RESTORE, relative, has_target))
+                            goto done;
+                    } else if (has_target) {
+                        if (!plan_push(&plan, HUB_OVERLAY_DELETE, relative, true))
+                            goto done;
+                    }
+                }
+                if (!plan_push(&plan, HUB_OVERLAY_DELETE, LEDGER, true))
+                    goto done;
             }
-            cJSON *files = cJSON_GetObjectItemCaseSensitive(ledger, "files");
+        } else {
+            bool keep = false;
+            if (release && release->patch && release->base_id && old_ledger) {
+                const cJSON *id = cJSON_GetObjectItemCaseSensitive(old_ledger, "id");
+                keep = cJSON_IsNumber(id) && id->valueint == release->base_id;
+            }
             if (release && release->patch && !keep) {
                 why = "Could not install the required full release.";
                 if (!base || !release->base_id || base->patch || base->file_id != release->base_id ||
                     base->kind != kind || strcmp(base->id, release->id) ||
-                    strcmp(base->group, release->group) || !apply_download(tx, files, base, cb))
+                    strcmp(base->group, release->group) ||
+                    !apply_download_archive(tx, source, &staged, base, cb))
                     goto done;
             }
             why = "Could not download, verify or apply the overlay archive.";
             bool is_evenicle2 = descriptor && !strcmp(descriptor->id, "evenicle2");
-            if (!(release ? apply_download(tx, files, release, cb) :
-                  apply_archive(tx, files, local_archive, is_evenicle2, cb)) ||
-                !save_ledger(stage, ledger, release, local_archive))
+            if (!(release ? apply_download_archive(tx, source, &staged, release, cb) :
+                  apply_archive(tx, source, &staged, local_archive, is_evenicle2, cb)))
+                goto done;
+            why = "Could not apply the archive. The installed game was not changed.";
+            new_ledger = cJSON_CreateObject();
+            cJSON *new_files = new_ledger ? cJSON_AddArrayToObject(new_ledger, "files") : NULL;
+            if (!new_files) goto done;
+            for (size_t i = 0; i < staged.count; ++i) {
+                const char *relative = staged.paths[i];
+                char target_path[HUB_PATH_SIZE], bak[HUB_PATH_SIZE];
+                bool has_target, has_bak, old_orig = false;
+                if (!mods_path(target_path, source, relative) || !present(target_path, &has_target))
+                    goto done;
+                const cJSON *old_rec = find_ledger_entry(old_files, relative, &old_orig);
+                if (old_rec) {
+                    if (old_orig) {
+                        why = "Could not restore the previous overlay.";
+                        if (!backup_path(bak, target_path) || !present(bak, &has_bak) || !has_bak)
+                            goto done;
+                        why = "Could not apply the archive. The installed game was not changed.";
+                    }
+                    if (!plan_push(&plan, has_target ? HUB_OVERLAY_REPLACE : HUB_OVERLAY_ADD,
+                                   relative, has_target) ||
+                        !add_ledger_record(new_files, relative, old_orig))
+                        goto done;
+                } else if (has_target) {
+                    if (!backup_path(bak, target_path) || !present(bak, &has_bak) || has_bak ||
+                        !plan_push(&plan, HUB_OVERLAY_BACKUP_REPLACE, relative, true) ||
+                        !add_ledger_record(new_files, relative, true))
+                        goto done;
+                } else {
+                    if (!plan_push(&plan, HUB_OVERLAY_ADD, relative, false) ||
+                        !add_ledger_record(new_files, relative, false))
+                        goto done;
+                }
+            }
+            if (old_files) {
+                const cJSON *record;
+                cJSON_ArrayForEach(record, old_files) {
+                    const char *old_rel = string_field(record, "path");
+                    bool old_orig = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(record, "original"));
+                    if (staged_contains(&staged, old_rel))
+                        continue;
+                    if (keep) {
+                        if (!add_ledger_record(new_files, old_rel, old_orig))
+                            goto done;
+                    } else {
+                        why = "Could not restore the previous overlay.";
+                        char target_path[HUB_PATH_SIZE], bak[HUB_PATH_SIZE];
+                        bool has_target, has_bak;
+                        if (!update(cb, "Restoring original files") ||
+                            !mods_path(target_path, source, old_rel) ||
+                            !present(target_path, &has_target))
+                            goto done;
+                        if (old_orig) {
+                            if (!backup_path(bak, target_path) || !present(bak, &has_bak) || !has_bak ||
+                                !plan_push(&plan, HUB_OVERLAY_RESTORE, old_rel, has_target))
+                                goto done;
+                        } else if (has_target) {
+                            if (!plan_push(&plan, HUB_OVERLAY_DELETE, old_rel, true))
+                                goto done;
+                        }
+                    }
+                }
+            }
+            why = "Could not apply the archive. The installed game was not changed.";
+            if (!save_ledger(stage, new_ledger, release, local_archive) ||
+                !plan_push(&plan, old_ledger ? HUB_OVERLAY_REPLACE : HUB_OVERLAY_ADD,
+                           LEDGER, old_ledger != NULL))
                 goto done;
         }
     }
     why = "The staged game did not pass verification or could not be published.";
-    VerifyGame verify = {descriptor, game->engine};
-    if (!update(cb, "Verifying staged game") || !hub_install_verify(tx, verify_game, &verify) ||
-        !update(cb, "Publishing on SD") || !hub_install_commit(tx))
+    if (!build_overrides(source, stage, &plan, &overrides, &override_count))
+        goto done;
+    VerifyGame verify = {descriptor, game->engine, stage, &plan, overrides, override_count};
+    if (!update(cb, "Verifying staged game") ||
+        !hub_install_verify_overlay(tx, verify_game, &verify) ||
+        !update(cb, "Publishing on SD") ||
+        !hub_install_overlay_commit(tx, plan.ops, plan.count))
         goto done;
     tx = NULL;
     ok = true;
 done:
-    cJSON_Delete(ledger);
+    for (size_t i = 0; i < existing_unc_count; ++i)
+        free(existing_unc[i]);
+    free(existing_unc);
+    free(overrides);
+    plan_free(&plan);
+    staged_free(&staged);
+    cJSON_Delete(new_ledger);
+    cJSON_Delete(old_ledger);
     if (tx && !hub_install_rollback(tx))
         why = "Rollback is incomplete. Restart AliceHub to recover this game.";
     snprintf(error, 160, "%s", ok ? "" : why);

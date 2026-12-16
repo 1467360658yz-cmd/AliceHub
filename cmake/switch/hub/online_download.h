@@ -9,7 +9,11 @@ typedef struct {
     void *context;
     char error[160];
     bool rollback_failed;
+    bool reuse_connection;
+    void *curl_handle;
 } OnlineTransfer;
+
+void online_transfer_cleanup(OnlineTransfer *transfer);
 
 bool hub_online_access_enabled(void);
 bool hub_online_worker_busy(void);

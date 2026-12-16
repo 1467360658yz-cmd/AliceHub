@@ -18,11 +18,14 @@
 #define SYSTEM4_SPRITE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <SDL.h>
 #include "queue.h"
 #include "gfx/gfx.h"
 #include "scene.h"
 
+struct cg;
+struct cg_metrics;
 struct string;
 struct page;
 union vm_value;
@@ -105,6 +108,15 @@ static inline void sprite_dirty(struct sact_sprite *sp)
 }
 
 void sprite_free(struct sact_sprite *sp);
+void sprite_cg_cache_configure(int cg_cache_size);
+void sprite_cg_cache_configure_switch_budget(bool applet_mode);
+void sprite_cg_cache_set_budget(size_t max_bytes, int max_count);
+void sprite_cg_cache_clear(void);
+void sprite_cg_cache_reset(void);
+const struct cg *sprite_cg_cache_load_by_id(int cg_no, bool *owned_out);
+const struct cg *sprite_cg_cache_load_by_name(const char *name, int *id_out, bool *owned_out);
+bool sprite_cg_cache_get_metrics_by_id(int cg_no, struct cg_metrics *metrics_out);
+bool sprite_cg_cache_get_metrics_by_name(const char *name, struct cg_metrics *metrics_out);
 struct texture *sprite_get_texture(struct sact_sprite *sp);
 void sprite_set_cg(struct sact_sprite *sp, struct cg *cg);
 void sprite_set_cg_2x(struct sact_sprite *sp, struct cg *cg);

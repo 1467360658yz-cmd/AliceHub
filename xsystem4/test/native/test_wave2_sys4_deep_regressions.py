@@ -906,6 +906,8 @@ int main(void) {
 // Stubs for CGManager.c
 bool asset_manager_load_archive(enum asset_type type, const char *name) { (void)type; (void)name; return true; }
 bool asset_exists_by_name(enum asset_type type, const char *name, int *no) { (void)type; (void)name; (void)no; return true; }
+void sprite_cg_cache_configure(int cg_cache_size) { (void)cg_cache_size; }
+bool sprite_cg_cache_get_metrics_by_name(const char *name, struct cg_metrics *dst) { (void)name; (void)dst; return false; }
 bool asset_cg_get_metrics_by_name(const char *name, struct cg_metrics *dst) {
     (void)name;
     memset(dst, 0, sizeof(*dst));

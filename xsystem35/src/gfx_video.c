@@ -37,6 +37,7 @@
 #include <dlfcn.h>
 #include "../../cmake/android/frame_stats.h"
 #include <errno.h>
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/prctl.h>
@@ -46,10 +47,19 @@
 #include "portab.h"
 #include "system.h"
 #include "gfx.h"
+#include "gfx_video.h"
 #include "gfx_private.h"
 #include "xsystem35.h"
 #include "xsystem35_main.h"
 #include "image.h"
+#ifdef __ANDROID__
+#include "alicehub_bridge.h"
+#include "event.h"
+#include "music_cdrom.h"
+#ifdef ENABLE_DEBUGGER
+#include "debugger.h"
+#endif
+#endif
 #ifdef ALICEHUB_IOS
 #include "EnginePlatform.h"
 #include "mixer.h"
@@ -151,6 +161,102 @@ static int64_t s_frame_sleep_ns = 0;
 static int64_t s_work_cputime_start_ns = 0;
 static bool s_android_in_background = false;
 static bool s_adpf_needs_focus_refresh = false;
+static unsigned long s_current_timerslack_ns = 0;
+static uint32_t s_consecutive_idle_waits = 0;
+
+static pthread_mutex_t s_idle_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_idle_cond;
+static bool s_idle_cond_ready = false;
+static bool s_idle_cond_monotonic = false;
+static bool s_idle_wake_pending = false;
+static bool s_idle_event_watch_registered = false;
+
+static void android_set_timerslack_ns(unsigned long ns) {
+	if (ns == 0 || s_current_timerslack_ns == ns)
+		return;
+	if (prctl(PR_SET_TIMERSLACK, ns, 0, 0, 0) == 0)
+		s_current_timerslack_ns = ns;
+}
+
+static void android_idle_sync_init_locked(void) {
+	if (s_idle_cond_ready)
+		return;
+	pthread_condattr_t attr;
+	if (pthread_condattr_init(&attr) == 0) {
+#if defined(__ANDROID__) || defined(__linux__)
+		if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0) {
+			if (pthread_cond_init(&s_idle_cond, &attr) == 0) {
+				s_idle_cond_monotonic = true;
+				s_idle_cond_ready = true;
+			}
+		}
+#endif
+		pthread_condattr_destroy(&attr);
+	}
+	if (!s_idle_cond_ready) {
+		if (pthread_cond_init(&s_idle_cond, NULL) == 0) {
+			s_idle_cond_monotonic = false;
+			s_idle_cond_ready = true;
+		}
+	}
+}
+
+void gfx_android_wake_idle(void) {
+	pthread_mutex_lock(&s_idle_mutex);
+	s_idle_wake_pending = true;
+	if (s_idle_cond_ready)
+		pthread_cond_broadcast(&s_idle_cond);
+	pthread_mutex_unlock(&s_idle_mutex);
+}
+
+#if XSYSTEM35_SDL_VERSION == 2
+static int SDLCALL android_idle_event_watch(void *userdata, SDL_Event *event) {
+	(void)userdata;
+	(void)event;
+	gfx_android_wake_idle();
+	return 1;
+}
+#define s35_del_event_watch SDL_DelEventWatch
+#else
+static bool SDLCALL android_idle_event_watch(void *userdata, SDL_Event *event) {
+	(void)userdata;
+	(void)event;
+	gfx_android_wake_idle();
+	return true;
+}
+#define s35_del_event_watch SDL_RemoveEventWatch
+#endif
+
+static void android_idle_wait_cond_ms(uint32_t max_ms) {
+	if (max_ms == 0)
+		return;
+	pthread_mutex_lock(&s_idle_mutex);
+	android_idle_sync_init_locked();
+	if (s_idle_wake_pending) {
+		s_idle_wake_pending = false;
+		pthread_mutex_unlock(&s_idle_mutex);
+		return;
+	}
+	if (!s_idle_cond_ready) {
+		pthread_mutex_unlock(&s_idle_mutex);
+		SDL_Delay(max_ms);
+		return;
+	}
+	struct timespec ts;
+	clockid_t clk = s_idle_cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+	if (clock_gettime(clk, &ts) == 0) {
+		uint64_t nsec = (uint64_t)ts.tv_nsec + (uint64_t)(max_ms % 1000u) * 1000000ULL;
+		ts.tv_sec += (time_t)(max_ms / 1000u) + (time_t)(nsec / 1000000000ULL);
+		ts.tv_nsec = (long)(nsec % 1000000000ULL);
+		while (!s_idle_wake_pending) {
+			int rc = pthread_cond_timedwait(&s_idle_cond, &s_idle_mutex, &ts);
+			if (rc == ETIMEDOUT || (rc != 0 && rc != EINTR))
+				break;
+		}
+	}
+	s_idle_wake_pending = false;
+	pthread_mutex_unlock(&s_idle_mutex);
+}
 
 static inline int64_t android_thread_cputime_ns(void) {
 	struct timespec ts;
@@ -162,7 +268,8 @@ static inline int64_t android_thread_cputime_ns(void) {
 static void android_apply_render_thread_sched(void) {
 	/* THREAD_PRIORITY_URGENT_DISPLAY (-8) + 50us timer slack for accurate pacing */
 	setpriority(PRIO_PROCESS, 0, -8);
-	prctl(PR_SET_TIMERSLACK, 50000UL, 0, 0, 0);
+	s_current_timerslack_ns = 0;
+	android_set_timerslack_ns(50000UL);
 }
 
 static void android_apply_vsync(void) {
@@ -180,6 +287,7 @@ static void android_reset_pacer_timestamps(void) {
 	s_work_start_ns = 0;
 	s_frame_sleep_ns = 0;
 	s_work_cputime_start_ns = 0;
+	s_consecutive_idle_waits = 0;
 }
 
 static void android_adpf_close_session(void) {
@@ -216,6 +324,15 @@ static void android_perf_pacing_init(void) {
 	SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "1");
 	android_apply_render_thread_sched();
 
+	pthread_mutex_lock(&s_idle_mutex);
+	android_idle_sync_init_locked();
+	s_idle_wake_pending = false;
+	pthread_mutex_unlock(&s_idle_mutex);
+	if (!s_idle_event_watch_registered) {
+		SDL_AddEventWatch(android_idle_event_watch, NULL);
+		s_idle_event_watch_registered = true;
+	}
+
 	if (!s_lib_egl)
 		s_lib_egl = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
 	if (s_lib_egl) {
@@ -242,10 +359,22 @@ static void android_perf_pacing_init(void) {
 }
 
 static void android_perf_pacing_fini(void) {
+	if (s_idle_event_watch_registered) {
+		s35_del_event_watch(android_idle_event_watch, NULL);
+		s_idle_event_watch_registered = false;
+	}
+	gfx_android_wake_idle();
 	android_adpf_close_session();
 	android_reset_pacer_timestamps();
 }
 #else
+void gfx_android_wake_idle(void) {
+}
+
+void gfx_android_wait_translating(uint32_t max_ms) {
+	SDL_Delay(max_ms);
+}
+
 static struct android_frame_pacer s_desktop_pacer;
 static bool s_desktop_pacer_active = false;
 static bool s_desktop_vsync = true;
@@ -284,8 +413,10 @@ void gfx_android_on_background(void) {
 #ifdef __ANDROID__
 	s_android_in_background = true;
 	s_adpf_needs_focus_refresh = true;
+	android_set_timerslack_ns(10000000UL);
 	android_adpf_close_session();
 	android_reset_pacer_timestamps();
+	gfx_android_wake_idle();
 #endif
 }
 
@@ -366,6 +497,9 @@ void gfx_android_on_pre_swap(void) {
 }
 
 void gfx_android_post_present_wait(void) {
+	s_consecutive_idle_waits = 0;
+	if (!s_android_in_background)
+		android_set_timerslack_ns(50000UL);
 	int64_t after_swap_ns = android_monotonic_ns();
 	frame_stats_record(after_swap_ns);
 	s_work_start_ns = frame_pacer_after_swap(&s_pacer, s_vsync, after_swap_ns);
@@ -374,11 +508,47 @@ void gfx_android_post_present_wait(void) {
 	s_frame_sleep_ns = 0;
 }
 
+void gfx_android_wait_translating(uint32_t max_ms) {
+	int64_t t0 = android_monotonic_ns();
+	android_idle_wait_cond_ms(max_ms);
+	int64_t t1 = android_monotonic_ns();
+	if (t0 > 0 && t1 > t0)
+		s_frame_sleep_ns += (t1 - t0);
+}
+
 void gfx_android_wait_idle(void) {
 	int64_t now_ns = android_monotonic_ns();
-	int64_t end_ns = frame_pacer_wait(&s_idle_pacer, now_ns);
+	if (s_consecutive_idle_waits < 1000u)
+		s_consecutive_idle_waits++;
+	bool can_deep_idle =
+		s_consecutive_idle_waits >= 4 &&
+		(!nact || !nact->is_va_animation) &&
+		!muscd_is_fading() &&
+		!event_has_pending_touch_timers() &&
+		!alicehub_has_active_continuous_input() &&
+		!msg_hasPendingAsyncInjectSwap()
+#ifndef __EMSCRIPTEN__
+		&& !__atomic_load_n(&s35_sc_pending, __ATOMIC_ACQUIRE)
+#endif
+#ifdef ENABLE_DEBUGGER
+		&& !dbg_trapped()
+#endif
+		;
+	if (!can_deep_idle) {
+		if (!s_android_in_background)
+			android_set_timerslack_ns(50000UL);
+		int64_t end_ns = frame_pacer_wait(&s_idle_pacer, now_ns);
+		if (end_ns > now_ns)
+			s_frame_sleep_ns += end_ns - now_ns;
+		return;
+	}
+	if (!s_android_in_background)
+		android_set_timerslack_ns(4000000UL);
+	android_idle_wait_cond_ms(50);
+	int64_t end_ns = android_monotonic_ns();
 	if (end_ns > now_ns)
 		s_frame_sleep_ns += end_ns - now_ns;
+	s_idle_pacer.last_end_ns = 0;
 }
 #endif
 
@@ -801,6 +971,7 @@ bool xsystem35_save_screenshot(const char *path) {
 	s35_sc_ok = false;
 	snprintf(s35_sc_path, sizeof(s35_sc_path), "%s", path);
 	__atomic_store_n(&s35_sc_pending, true, __ATOMIC_RELEASE);
+	gfx_android_wake_idle();
 
 	Uint32 start = SDL_GetTicks();
 	while (!s35_sc_done) {

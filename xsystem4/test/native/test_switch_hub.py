@@ -2407,6 +2407,330 @@ int main(int argc, char **argv)
             self.assertEqual((game_b / "Game.ain").read_bytes(), b"patch-ain")
             self.assertEqual((game_b / "Overlay.txt").read_bytes(), b"from-patch-zip")
 
+    def test_online_install_rename_dedup_and_phase2_rollback(self):
+        import hashlib
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sd = root / "sd"
+            sd.mkdir()
+            fixtures = root / "fixtures"
+            fixtures.mkdir()
+
+            extra_zip_path = fixtures / "extra.zip"
+            with zipfile.ZipFile(extra_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("FromZip.txt", b"zip-extra")
+            good_patch_path = fixtures / "good_patch.zip"
+            with zipfile.ZipFile(good_patch_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Overlay.txt", b"zip-ov")
+
+            payloads = {
+                "Game.ain": b"ain-bytes-unique",
+                "Big.afa": b"B" * (300 * 1024),
+                "DupA.dat": b"duplicate-content-xyz",
+                "DupB.dat": b"duplicate-content-xyz",
+                "Overlay.txt": b"direct-ov",
+                "extra.zip": extra_zip_path.read_bytes(),
+                "good_patch.zip": good_patch_path.read_bytes(),
+                "bad.zip": b"not-a-valid-zip-archive",
+            }
+            for name, data in payloads.items():
+                (fixtures / name).write_bytes(data)
+
+            def entry(path_name, key_name=None, extract=False):
+                key_name = key_name or path_name
+                data = payloads[key_name]
+                item = {
+                    "path": path_name,
+                    "key": key_name,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size": len(data),
+                }
+                if extract:
+                    item["extract"] = True
+                return item
+
+            manifest_rename = {
+                "baseName": "RenameGame",
+                "files": [
+                    entry("Game.ain"),
+                    entry("Big.afa"),
+                    entry("DupA.dat"),
+                    entry("DupB.dat"),
+                    entry("extra.zip", extract=True),
+                ],
+            }
+            manifest_fail_p2 = {
+                "baseName": "FailP2",
+                "files": [
+                    entry("Game.ain"),
+                    entry("Overlay.txt"),
+                    entry("good_patch.zip", extract=True),
+                    entry("bad.zip", extract=True),
+                ],
+            }
+            manifest_pause_p2 = {
+                "baseName": "PauseP2",
+                "files": [
+                    entry("Game.ain"),
+                    entry("Overlay.txt"),
+                    entry("good_patch.zip", extract=True),
+                ],
+            }
+            (fixtures / "game_rename.json").write_text(json.dumps(manifest_rename), encoding="utf-8")
+            (fixtures / "game_fail_p2.json").write_text(json.dumps(manifest_fail_p2), encoding="utf-8")
+            (fixtures / "game_pause_p2.json").write_text(json.dumps(manifest_pause_p2), encoding="utf-8")
+
+            pkg = subprocess.run(["pkg-config", "--cflags", "--libs", "libarchive", "zlib"],
+                                 check=True, capture_output=True, text=True)
+            exe = root / "test_online_rename"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB), "-I", str(REPO / "xsystem4/include"),
+                 str(HUB / "model.c"), str(HUB / "fs_util.c"),
+                 str(HUB / "install_transaction.c"), str(HUB / "online_manifest.c"),
+                 str(HUB / "online_install.c"), str(HUB / "local_import.c"),
+                 str(HUB / "import_zip.c"), str(HUB / "import_iso.c"), str(HUB / "import_fdi.c"),
+                 str(REPO / "xsystem4/src/cJSON.c"),
+                 "-x", "c", "-", "-o", str(exe), *shlex.split(pkg.stdout)],
+                input=r"""
+#include "online_install.h"
+#include "online_download.h"
+#include "platform.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const char *g_sd;
+static const char *g_fixtures;
+static bool g_pause_on_unpack;
+static bool g_stop_now;
+
+typedef struct {
+    char sha[ONLINE_SHA_SIZE];
+    ino_t ino;
+} CacheInode;
+
+static CacheInode g_inodes[16];
+static size_t g_inode_count;
+static int g_stage_verify_calls;
+static char g_stage_verified_paths[16][HUB_PATH_SIZE];
+
+static void reset_tracking(void)
+{
+    g_inode_count = 0;
+    g_stage_verify_calls = 0;
+    g_stop_now = false;
+}
+
+static ino_t find_cache_inode(const char *sha)
+{
+    for (size_t i = 0; i < g_inode_count; ++i)
+        if (!strcmp(g_inodes[i].sha, sha))
+            return g_inodes[i].ino;
+    assert(false);
+    return 0;
+}
+
+static ino_t inode_of(const char *path)
+{
+    struct stat st;
+    assert(!lstat(path, &st) && S_ISREG(st.st_mode));
+    return st.st_ino;
+}
+
+const char *hub_root(void) { return g_sd; }
+static bool check_stop(void *ctx) { (void)ctx; return g_stop_now; }
+static void noop_report(void *ctx, uint64_t a, uint64_t b) { (void)ctx; (void)a; (void)b; }
+static void track_step(void *ctx, const char *label, uint64_t done, uint64_t total)
+{
+    (void)ctx; (void)done; (void)total;
+    if (g_pause_on_unpack && label && !strcmp(label, "Unpacking verified archive"))
+        g_stop_now = true;
+}
+
+bool online_fetch_manifest(const char *id, OnlineManifest *out, OnlineTransfer *transfer)
+{
+    (void)transfer;
+    char path[HUB_PATH_SIZE];
+    snprintf(path, sizeof(path), "%s/%s.json", g_fixtures, id);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    rewind(fp);
+    char *buf = calloc((size_t)sz + 1, 1);
+    assert(buf && (long)fread(buf, 1, (size_t)sz, fp) == sz);
+    fclose(fp);
+    bool ok = online_manifest_parse(buf, out);
+    free(buf);
+    return ok;
+}
+
+uint64_t online_cached_bytes(const char *id, const OnlineEntry *entry, const char *cache)
+{
+    (void)id;
+    char path[HUB_PATH_SIZE];
+    snprintf(path, sizeof(path), "%s/%s.part", cache, entry->sha256);
+    struct stat st;
+    return !stat(path, &st) && S_ISREG(st.st_mode) ? (uint64_t)st.st_size : 0;
+}
+
+bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cache,
+                       char path[HUB_PATH_SIZE], OnlineTransfer *transfer)
+{
+    (void)id; (void)transfer;
+    assert((size_t)snprintf(path, HUB_PATH_SIZE, "%s/%s.part", cache, entry->sha256) < HUB_PATH_SIZE);
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        char src[HUB_PATH_SIZE];
+        snprintf(src, sizeof(src), "%s/%s", g_fixtures, entry->key);
+        FILE *in = fopen(src, "rb");
+        FILE *out = fopen(path, "wb");
+        assert(in && out);
+        unsigned char buf[65536];
+        for (size_t n; (n = fread(buf, 1, sizeof(buf), in)) > 0;)
+            assert(fwrite(buf, 1, n, out) == n);
+        assert(!fclose(in) && !fclose(out));
+    }
+    ino_t ino = inode_of(path);
+    bool seen = false;
+    for (size_t i = 0; i < g_inode_count; ++i) {
+        if (!strcmp(g_inodes[i].sha, entry->sha256)) {
+            assert(g_inodes[i].ino == ino);
+            seen = true;
+            break;
+        }
+    }
+    if (!seen) {
+        assert(g_inode_count < 16);
+        strcpy(g_inodes[g_inode_count].sha, entry->sha256);
+        g_inodes[g_inode_count].ino = ino;
+        ++g_inode_count;
+    }
+    return true;
+}
+
+bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTransfer *transfer)
+{
+    (void)transfer;
+    if (strstr(path, "/stage/")) {
+        assert(g_stage_verify_calls < 16);
+        snprintf(g_stage_verified_paths[g_stage_verify_calls++], HUB_PATH_SIZE, "%s", path);
+    }
+    struct stat st;
+    return !stat(path, &st) && S_ISREG(st.st_mode) && (uint64_t)st.st_size == entry->size;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 7);
+    g_sd = argv[1];
+    g_fixtures = argv[2];
+    const char *sha_ain = argv[3];
+    const char *sha_big = argv[4];
+    const char *sha_dup = argv[5];
+    const char *sha_ov = argv[6];
+
+    /* 1. Cache-to-stage rename preserves inode, skips online_verified_file on moved files, handles duplicate SHA */
+    reset_tracking();
+    g_pause_on_unpack = false;
+    OnlinePlan plan = {0};
+    OnlineTransfer tx = {.stopping = check_stop, .report = noop_report};
+    assert(online_inspect("game_rename", &plan, &tx));
+    assert(online_install("game_rename", &plan, &tx, track_step));
+
+    char target[HUB_PATH_SIZE], p[HUB_PATH_SIZE * 2];
+    snprintf(target, sizeof(target), "%s/xsystem4/games/RenameGame", g_sd);
+    snprintf(p, sizeof(p), "%s/Game.ain", target);
+    assert(inode_of(p) == find_cache_inode(sha_ain));
+    snprintf(p, sizeof(p), "%s/Big.afa", target);
+    assert(inode_of(p) == find_cache_inode(sha_big));
+    snprintf(p, sizeof(p), "%s/DupA.dat", target);
+    assert(inode_of(p) != find_cache_inode(sha_dup)); /* copied because DupB shares SHA */
+    snprintf(p, sizeof(p), "%s/DupB.dat", target);
+    assert(inode_of(p) == find_cache_inode(sha_dup)); /* last entry moved via rename */
+    /* online_verified_file MUST only have been called on copied DupA.dat, never on moved files */
+    assert(g_stage_verify_calls == 1);
+    assert(strstr(g_stage_verified_paths[0], "DupA.dat") != NULL);
+
+    /* 2. Phase 2 failure restores moved direct files AND archive-overwritten moved file back to cache/ */
+    reset_tracking();
+    g_pause_on_unpack = false;
+    plan = (OnlinePlan){0};
+    tx = (OnlineTransfer){.stopping = check_stop, .report = noop_report};
+    assert(online_inspect("game_fail_p2", &plan, &tx));
+    assert(!online_install("game_fail_p2", &plan, &tx, track_step));
+    snprintf(p, sizeof(p), "%s/.online-v1/game_fail_p2/%s.part", g_sd, sha_ain);
+    assert(inode_of(p) == find_cache_inode(sha_ain));
+    snprintf(p, sizeof(p), "%s/.online-v1/game_fail_p2/%s.part", g_sd, sha_ov);
+    assert(inode_of(p) == find_cache_inode(sha_ov));
+    FILE *fp = fopen(p, "rb");
+    char ov_buf[32] = {0};
+    assert(fp && fread(ov_buf, 1, sizeof(ov_buf) - 1, fp) == 9 && !fclose(fp));
+    assert(!strcmp(ov_buf, "direct-ov"));
+    snprintf(p, sizeof(p), "%s/xsystem4/.install-v1/FailP2", g_sd);
+    assert(access(p, F_OK) != 0);
+
+    /* 3. Phase 2 pause restores moved files back to cache/, and subsequent resume succeeds */
+    reset_tracking();
+    g_pause_on_unpack = true;
+    plan = (OnlinePlan){0};
+    tx = (OnlineTransfer){.stopping = check_stop, .report = noop_report};
+    assert(online_inspect("game_pause_p2", &plan, &tx));
+    assert(!online_install("game_pause_p2", &plan, &tx, track_step));
+    ino_t cached_ain_ino = find_cache_inode(sha_ain);
+    ino_t cached_ov_ino = find_cache_inode(sha_ov);
+    snprintf(p, sizeof(p), "%s/.online-v1/game_pause_p2/%s.part", g_sd, sha_ain);
+    assert(inode_of(p) == cached_ain_ino);
+    snprintf(p, sizeof(p), "%s/.online-v1/game_pause_p2/%s.part", g_sd, sha_ov);
+    assert(inode_of(p) == cached_ov_ino);
+
+    /* Resume without pause succeeds and reuses the restored cached files */
+    g_pause_on_unpack = false;
+    g_stop_now = false;
+    assert(online_install("game_pause_p2", &plan, &tx, track_step));
+    snprintf(p, sizeof(p), "%s/xsystem4/games/PauseP2/Game.ain", g_sd);
+    assert(inode_of(p) == cached_ain_ino);
+    snprintf(p, sizeof(p), "%s/.online-v1/game_pause_p2", g_sd);
+    assert(access(p, F_OK) != 0);
+
+    puts("ONLINE_INSTALL_RENAME_ROLLBACK_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run(
+                [
+                    str(exe),
+                    str(sd),
+                    str(fixtures),
+                    hashlib.sha256(payloads["Game.ain"]).hexdigest(),
+                    hashlib.sha256(payloads["Big.afa"]).hexdigest(),
+                    hashlib.sha256(payloads["DupA.dat"]).hexdigest(),
+                    hashlib.sha256(payloads["Overlay.txt"]).hexdigest(),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("ONLINE_INSTALL_RENAME_ROLLBACK_OK", res.stdout)
+            rename_dir = sd / "xsystem4/games/RenameGame"
+            self.assertEqual((rename_dir / "Game.ain").read_bytes(), payloads["Game.ain"])
+            self.assertEqual((rename_dir / "Big.afa").read_bytes(), payloads["Big.afa"])
+            self.assertEqual((rename_dir / "DupA.dat").read_bytes(), payloads["DupA.dat"])
+            self.assertEqual((rename_dir / "DupB.dat").read_bytes(), payloads["DupB.dat"])
+            self.assertEqual((rename_dir / "FromZip.txt").read_bytes(), b"zip-extra")
+            pause_dir = sd / "xsystem4/games/PauseP2"
+            self.assertEqual((pause_dir / "Game.ain").read_bytes(), payloads["Game.ain"])
+            self.assertEqual((pause_dir / "Overlay.txt").read_bytes(), b"zip-ov")
+
     def test_import_zip_duplicate_entry_overwrite_and_symlink_rejection(self):
         import warnings
         with tempfile.TemporaryDirectory() as tmp:

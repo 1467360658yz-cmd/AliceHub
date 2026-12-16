@@ -27,6 +27,7 @@
 #include "event.h"
 #include "font.h"
 #include "gfx.h"
+#include "gfx_video.h"
 #include "input.h"
 #include "msgskip.h"
 #include "nact.h"
@@ -38,6 +39,11 @@
 #include "alicehub_bridge.h"
 #include "escalayer_modifier.h"
 #include "xsystem35_main.h"
+
+#if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
+__attribute__((weak)) void gfx_android_wake_idle(void) {}
+__attribute__((weak)) void gfx_android_wait_translating(uint32_t max_ms) { SDL_Delay(max_ms); }
+#endif
 
 // Keep in sync with XSystem4Activity.kt and GamepadBridge.kt
 #define COMMAND_TOGGLE_CTRL_OVERLAY 0x8002
@@ -483,6 +489,52 @@ void alicehub_on_touch_input(void) {
 	}
 }
 
+bool alicehub_has_active_continuous_input(void) {
+	bool active = false;
+	pthread_mutex_lock(&bridge_lock);
+	if (ctrl_skip_latched || ctrl_skip_applied || pending_ctrl_set || pending_cursor_reset) {
+		active = true;
+	}
+	if (!active) {
+		for (int stick = 0; stick < 2; stick++) {
+			if (vpad_stick_x[stick] != 0.0f || vpad_stick_y[stick] != 0.0f) {
+				active = true;
+				break;
+			}
+		}
+	}
+	if (!active && (vpad_dpad_dir[0] || vpad_dpad_dir[1] || vpad_dpad_dir[2] || vpad_dpad_dir[3])) {
+		active = true;
+	}
+	if (!active) {
+		for (int i = 0; i < MAX_VPAD_SLOTS; i++) {
+			if (vpad_slots[i].phys_down || vpad_slots[i].pending_press_edge ||
+			    vpad_slots[i].latched || vpad_slots[i].prev_phys_down) {
+				active = true;
+				break;
+			}
+		}
+	}
+	if (!active && android_pad.active && (!gp_cfg.initialized || gp_cfg.phys_enabled)) {
+		float dz = gp_cfg.initialized ? gp_cfg.deadzone : 0.18f;
+		for (int s = 0; s < NR_PAD_SLOTS; s++) {
+			if (android_pad.btn_down[s] || android_pad.prev_down[s] || android_pad.latched[s]) {
+				active = true;
+				break;
+			}
+		}
+		if (!active &&
+		    (fabsf(android_pad.axes[0]) > dz || fabsf(android_pad.axes[1]) > dz ||
+		     fabsf(android_pad.axes[2]) > dz || fabsf(android_pad.axes[3]) > dz ||
+		     android_pad.axes[4] > 0.45f || android_pad.axes[5] > 0.45f ||
+		     android_pad.hat_x != 0.0f || android_pad.hat_y != 0.0f)) {
+			active = true;
+		}
+	}
+	pthread_mutex_unlock(&bridge_lock);
+	return active;
+}
+
 void alicehub_pump_events(void) {
 	uint32_t now = SDL_GetTicks();
 	float dt_sec = last_pump_tick ? (float)(now - last_pump_tick) / 1000.0f : 0.016f;
@@ -756,6 +808,7 @@ void xsystem35_set_gamepad_config_json(const char *json) {
 
 	pthread_mutex_unlock(&bridge_lock);
 	cJSON_Delete(root);
+	gfx_android_wake_idle();
 }
 
 void xsystem35_set_virtual_stick(int stickId, float x, float y) {
@@ -769,6 +822,7 @@ void xsystem35_set_virtual_stick(int stickId, float x, float y) {
 	vpad_stick_x[stickId] = x;
 	vpad_stick_y[stickId] = y;
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 void xsystem35_set_virtual_dpad(int stickMode, bool left, bool right, bool up, bool down) {
@@ -779,6 +833,7 @@ void xsystem35_set_virtual_dpad(int stickMode, bool left, bool right, bool up, b
 	vpad_dpad_dir[2] = up;
 	vpad_dpad_dir[3] = down;
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 void xsystem35_set_virtual_button(int slotId, int actionType, int code, int code2,
@@ -800,6 +855,7 @@ void xsystem35_set_virtual_button(int slotId, int actionType, int code, int code
 	s->action = act;
 	s->phys_down = pressed;
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 void xsystem35_clear_virtual_inputs(void) {
@@ -819,6 +875,7 @@ void xsystem35_clear_virtual_inputs(void) {
 	vpad_stick_x[1] = vpad_stick_y[1] = 0.0f;
 	memset(vpad_dpad_dir, 0, sizeof(vpad_dpad_dir));
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 void alicehub_bridge_reset(void) {
@@ -903,6 +960,7 @@ Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetAndroidControllerKey(
 		if (android_pad.active && (deviceId < 0 || android_pad.device_id == deviceId))
 			memset(&android_pad, 0, sizeof(android_pad));
 		pthread_mutex_unlock(&bridge_lock);
+		gfx_android_wake_idle();
 		return;
 	}
 	int slot = android_keycode_to_pad_slot(keycode);
@@ -913,6 +971,7 @@ Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetAndroidControllerKey(
 	android_pad.device_id = deviceId;
 	android_pad.btn_down[slot] = (pressed != JNI_FALSE);
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 JNIEXPORT void JNICALL
@@ -932,6 +991,7 @@ Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetAndroidControllerMotion
 	android_pad.hat_x = hatX;
 	android_pad.hat_y = hatY;
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 JNIEXPORT jstring JNICALL
@@ -977,6 +1037,7 @@ Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeResetGamepadCursor(
 	pending_cursor_reset = true;
 	pending_cursor_vis = (visible != JNI_FALSE);
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 // ---------------------------------------------------------------------------
@@ -1192,6 +1253,7 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetCtrlSkip(
 	pending_ctrl_set = true;
 	pending_ctrl_val = (enabled != JNI_FALSE);
 	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1222,6 +1284,7 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetUiScale(
 	JNIEnv *env, jclass clazz, jint fontPct, jint scrollbarPct) {
 	(void)env; (void)clazz; (void)scrollbarPct;
 	xsystem35_set_font_scale((int)fontPct);
+	gfx_android_wake_idle();
 }
 
 JNIEXPORT jint JNICALL
@@ -1243,6 +1306,7 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeReloadUpscaler(
 	JNIEnv *env, jclass clazz) {
 	(void)env; (void)clazz;
 	xsystem35_reload_upscaler();
+	gfx_android_wake_idle();
 }
 
 JNIEXPORT void JNICALL
@@ -1250,6 +1314,7 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetGameSpeed(
 	JNIEnv *env, jclass clazz, jint speedPct) {
 	(void)env; (void)clazz;
 	sys_set_game_speed_percent((int)speedPct);
+	gfx_android_wake_idle();
 }
 
 JNIEXPORT jint JNICALL
@@ -1558,7 +1623,7 @@ char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
 		SDL_PumpEvents();
 		if (nact && nact->callback)
 			nact->callback();
-		SDL_Delay(6);
+		gfx_android_wait_translating(16);
 		if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
 			waited_significantly = true;
 		bool still_running = false;
@@ -1660,6 +1725,7 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 	pthread_mutex_unlock(&s35_inject_jni_lock);
 	__atomic_store_n(&s35_prefetch_enabled, prefetch_enabled == JNI_TRUE, __ATOMIC_RELEASE);
 	__atomic_store_n(&s35_inject_enabled, enabled == JNI_TRUE ? 1 : 0, __ATOMIC_RELEASE);
+	gfx_android_wake_idle();
 }
 
 JNIEXPORT jbyteArray JNICALL

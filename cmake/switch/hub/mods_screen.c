@@ -121,7 +121,7 @@ static void *work(void *unused)
     (void)unused;
     bool online = screen.operation == BROWSE || screen.operation == INSTALL;
     bool socket = false, curl = false;
-    ModTransfer run = {.transfer = {.stopping = stopping, .report = report}};
+    ModTransfer run = {.transfer = {.stopping = stopping, .report = report, .reuse_connection = true}};
     run.transfer.context = &run;
     if (online) {
         socket = hub_socket_acquire();
@@ -150,6 +150,7 @@ static void *work(void *unused)
                                screen.base.file_id ? &screen.base : NULL,
                                screen.operation == LOCAL ? screen.local : NULL, &cb, screen.error);
     }
+    online_transfer_cleanup(&run.transfer);
     if (socket) hub_socket_release();
     snprintf(screen.network_error, sizeof(screen.network_error), "%s", run.transfer.error);
     atomic_store(&screen.done, true);

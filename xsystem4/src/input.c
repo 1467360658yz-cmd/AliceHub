@@ -39,6 +39,7 @@
 #include "parts.h"
 #include "savedata.h"
 #include "scene.h"
+#include "sprite.h"
 #include "mixer.h"
 #include "vm.h"
 #include "xsystem4.h"
@@ -3610,6 +3611,7 @@ void handle_window_events(void)
 			handle_window_event(&e, &did_swap, &returned_foreground);
 			break;
 		case SDL_APP_LOWMEMORY:
+			sprite_cg_cache_clear();
 			if (SDL_GL_GetCurrentContext()) {
 				PE_FlushCGCache();
 				parts_flat_evict_idle_all();
@@ -3625,6 +3627,7 @@ void handle_window_events(void)
 			break;
 		case SDL_APP_WILLENTERBACKGROUND:
 #if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+			sprite_cg_cache_clear();
 			if (SDL_GL_GetCurrentContext())
 				parts_flat_evict_idle_all();
 #endif
@@ -3762,6 +3765,7 @@ void handle_events(void)
 			handle_window_event(&e, &did_swap, &returned_foreground);
 			break;
 		case SDL_APP_LOWMEMORY:
+			sprite_cg_cache_clear();
 			if (SDL_GL_GetCurrentContext()) {
 				PE_FlushCGCache();
 				parts_flat_evict_idle_all();
@@ -3777,6 +3781,7 @@ void handle_events(void)
 			break;
 		case SDL_APP_WILLENTERBACKGROUND:
 #if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+			sprite_cg_cache_clear();
 			if (SDL_GL_GetCurrentContext())
 				parts_flat_evict_idle_all();
 #endif

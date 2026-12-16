@@ -18,9 +18,13 @@
 #include "system4/string.h"
 #include "asset_manager.h"
 #include "hll.h"
+#include "sprite.h"
 
 static bool CGManager_Init(void *imain_system, int cg_cache_size)
 {
+	(void)imain_system;
+	if (cg_cache_size > 0)
+		sprite_cg_cache_configure(cg_cache_size);
 	return true;
 }
 
@@ -39,7 +43,8 @@ static bool CGManager_IsExist(struct string *cg_name)
 static bool CGManager_GetInfo(struct string *cg_name, int *width, int *height, int *bpp, int *exist_pixel, int *exist_alpha)
 {
 	struct cg_metrics metrics;
-	if (!cg_name || !asset_cg_get_metrics_by_name(cg_name->text, &metrics))
+	if (!cg_name || (!sprite_cg_cache_get_metrics_by_name(cg_name->text, &metrics)
+			&& !asset_cg_get_metrics_by_name(cg_name->text, &metrics)))
 		return false;
 	*width = metrics.w;
 	*height = metrics.h;
@@ -52,7 +57,9 @@ static bool CGManager_GetInfo(struct string *cg_name, int *width, int *height, i
 static void CGManager_GetSize(struct string *name, int *width, int *height)
 {
 	struct cg_metrics metrics;
-	if (!name || !asset_cg_get_metrics_by_name(name->text, &metrics)) return;
+	if (!name || (!sprite_cg_cache_get_metrics_by_name(name->text, &metrics)
+			&& !asset_cg_get_metrics_by_name(name->text, &metrics)))
+		return;
 	*width = metrics.w;
 	*height = metrics.h;
 }

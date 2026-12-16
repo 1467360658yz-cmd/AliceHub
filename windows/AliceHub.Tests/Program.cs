@@ -86,6 +86,90 @@ try
     await OfflineSaveEditorCases.RunAsync(root, Check);
     await AllCgSaveCatalogTests.RunAsync(root, Check);
     await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
+
+    // 1. Binary install integrity (no LF->CRLF corruption, optional SHA-256 verification, size enforcement)
+    byte[] binaryPayload =
+    [
+        0x00, 0x0A, 0x0A, 0x0D, 0x0A, 0x1A, 0xFF, 0x0A,
+        (byte)'A', (byte)'L', (byte)'I', (byte)'C', (byte)'E', 0x0A, 0x00, 0x1A, 0x0A,
+    ];
+    string expectedSha = Convert.ToHexString(SHA256.HashData(binaryPayload)).ToLowerInvariant();
+    string binaryDir = Path.Combine(root, "binary");
+    string stagedFile = Path.Combine(binaryDir, "payload.ain");
+    await using (var ms = new MemoryStream(binaryPayload))
+    {
+        await BinaryInstaller.StageAndVerifyFileAsync(ms, stagedFile, binaryPayload.Length, expectedSha);
+    }
+    byte[] readBack = await File.ReadAllBytesAsync(stagedFile);
+    Check(readBack.SequenceEqual(binaryPayload), "BinaryInstaller preserves exact bytes (LF/CRLF/0x1A/0x00)");
+    Check(await BinaryInstaller.ComputeSha256Async(stagedFile) == expectedSha, "BinaryInstaller SHA-256 matches");
+
+    string trimmedShaFile = Path.Combine(binaryDir, "payload-trimmed-sha.ain");
+    await using (var ms = new MemoryStream(binaryPayload))
+    {
+        await BinaryInstaller.StageAndVerifyFileAsync(ms, trimmedShaFile, binaryPayload.Length, $"  {expectedSha.ToUpperInvariant()}  ");
+    }
+    Check((await File.ReadAllBytesAsync(trimmedShaFile)).SequenceEqual(binaryPayload),
+        "BinaryInstaller trims and matches case-insensitive SHA-256");
+
+    string nullShaFile = Path.Combine(binaryDir, "payload-null-sha.ain");
+    await using (var ms = new MemoryStream(binaryPayload))
+    {
+        await BinaryInstaller.StageAndVerifyFileAsync(ms, nullShaFile, binaryPayload.Length, expectedSha256: null);
+    }
+    Check((await File.ReadAllBytesAsync(nullShaFile)).SequenceEqual(binaryPayload),
+        "BinaryInstaller with expectedSha256: null preserves exact bytes");
+
+    string whitespaceShaFile = Path.Combine(binaryDir, "payload-whitespace-sha.ain");
+    await using (var ms = new MemoryStream(binaryPayload))
+    {
+        await BinaryInstaller.StageAndVerifyFileAsync(ms, whitespaceShaFile, binaryPayload.Length, expectedSha256: "   ");
+    }
+    Check((await File.ReadAllBytesAsync(whitespaceShaFile)).SequenceEqual(binaryPayload),
+        "BinaryInstaller with whitespace expectedSha256 preserves exact bytes");
+
+    bool rejectedBadSha = false;
+    string badShaFile = Path.Combine(binaryDir, "bad.ain");
+    try
+    {
+        await using var ms = new MemoryStream(binaryPayload);
+        await BinaryInstaller.StageAndVerifyFileAsync(ms, badShaFile, binaryPayload.Length, new string('0', 64));
+    }
+    catch (IOException)
+    {
+        rejectedBadSha = true;
+    }
+    Check(rejectedBadSha && !File.Exists(badShaFile), "BinaryInstaller rejects mismatched SHA-256");
+
+    bool rejectedBadSizeNullSha = false;
+    string badSizeNullFile = Path.Combine(binaryDir, "bad-size-null-sha.ain");
+    try
+    {
+        await using var ms = new MemoryStream(binaryPayload);
+        await BinaryInstaller.StageAndVerifyFileAsync(ms, badSizeNullFile, binaryPayload.Length + 1, expectedSha256: null);
+    }
+    catch (IOException)
+    {
+        rejectedBadSizeNullSha = true;
+    }
+    Check(rejectedBadSizeNullSha && !File.Exists(badSizeNullFile),
+        "BinaryInstaller with expectedSha256: null still rejects mismatched expectedSize");
+
+    bool rejectedBadSizeWhitespaceSha = false;
+    string badSizeWhitespaceFile = Path.Combine(binaryDir, "bad-size-whitespace-sha.ain");
+    try
+    {
+        await using var ms = new MemoryStream(binaryPayload);
+        await BinaryInstaller.StageAndVerifyFileAsync(ms, badSizeWhitespaceFile, binaryPayload.Length - 1, expectedSha256: "   ");
+    }
+    catch (IOException)
+    {
+        rejectedBadSizeWhitespaceSha = true;
+    }
+    Check(rejectedBadSizeWhitespaceSha && !File.Exists(badSizeWhitespaceFile) &&
+        Directory.GetFiles(binaryDir, "*.stage-*").Length == 0,
+        "BinaryInstaller with whitespace expectedSha256 still rejects mismatched expectedSize and cleans temp files");
+
     if (portableChecks)
     {
         Console.WriteLine("Portable subset skips NTFS junctions, Windows translation pipes and the packaged app checks.");
@@ -125,33 +209,6 @@ try
     Check(updateStatus.Status == UpdateCheckStatus.MissingCommit && updateStatus.GetMessage("zh") != updateStatus.Message &&
         updateStatus.GetMessage("ja") != updateStatus.Message && updateStatus.GetMessage("zh") != updateStatus.GetMessage("ja"),
         "Update check statuses are localized independently in Chinese, English and Japanese");
-    // 1. Binary install integrity (no LF->CRLF corruption, exact SHA-256 verification)
-    byte[] binaryPayload =
-    [
-        0x00, 0x0A, 0x0A, 0x0D, 0x0A, 0x1A, 0xFF, 0x0A,
-        (byte)'A', (byte)'L', (byte)'I', (byte)'C', (byte)'E', 0x0A, 0x00, 0x1A, 0x0A,
-    ];
-    string expectedSha = Convert.ToHexString(SHA256.HashData(binaryPayload)).ToLowerInvariant();
-    string stagedFile = Path.Combine(root, "binary", "payload.ain");
-    await using (var ms = new MemoryStream(binaryPayload))
-    {
-        await BinaryInstaller.StageAndVerifyFileAsync(ms, stagedFile, binaryPayload.Length, expectedSha);
-    }
-    byte[] readBack = await File.ReadAllBytesAsync(stagedFile);
-    Check(readBack.SequenceEqual(binaryPayload), "BinaryInstaller preserves exact bytes (LF/CRLF/0x1A/0x00)");
-    Check(await BinaryInstaller.ComputeSha256Async(stagedFile) == expectedSha, "BinaryInstaller SHA-256 matches");
-
-    bool rejectedBadSha = false;
-    try
-    {
-        await using var ms = new MemoryStream(binaryPayload);
-        await BinaryInstaller.StageAndVerifyFileAsync(ms, Path.Combine(root, "binary", "bad.ain"), binaryPayload.Length, new string('0', 64));
-    }
-    catch (IOException)
-    {
-        rejectedBadSha = true;
-    }
-    Check(rejectedBadSha, "BinaryInstaller rejects mismatched SHA-256");
 
     // 2. Deleting a linked game (NTFS junction) must NOT touch the link target
     string targetDir = Path.Combine(root, "external_game_target");

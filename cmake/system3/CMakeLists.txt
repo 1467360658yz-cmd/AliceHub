@@ -2562,6 +2562,7 @@ file(READ "${_nact_h_src}" patched_nact_h)
 alicehub_patch_replace(patched_nact_h
   [=[	int get_scenario_page() const { return sco.page(); }]=]
   [=[	int get_scenario_page() const { return sco.page(); }
+	void sys_sleep_interruptible(int ms);
 	bool is_msgskip_active() const;
 #ifdef __ANDROID__
 	void flush_inject_paragraph(bool next_is_a = false);
@@ -4219,9 +4220,15 @@ alicehub_patch_replace(patched_nact_cpp
   [=[extern SDL_Window* g_window;]=]
   [=[extern SDL_Window* g_window;
 void system3_reset_input_state();
+bool system3_has_active_touch();
 void fileio_clear_dir_cache();
 void dri_clear_open_cache();
-bool ags_pc98_font_is_gb2312_for_encoding(const char* encoding);]=]
+bool ags_pc98_font_is_gb2312_for_encoding(const char* encoding);
+extern "C" {
+void alicehub_sys3_idle_wait_ms(Uint32 max_ms);
+void alicehub_sys3_set_timerslack_mode(int mode);
+uint64_t alicehub_sys3_get_rendered_frame_count(void);
+}]=]
   "NACT input state reset decl")
 alicehub_patch_replace(patched_nact_cpp
   [=[	ags = new AGS(config, game_id);]=]
@@ -4268,6 +4275,24 @@ alicehub_patch_replace(patched_nact_cpp
 	Uint32 elapsed = SDL_GetTicks() - t0;
 	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
 		SDL_Delay(static_cast<Uint32>(ms) - elapsed);
+#endif
+}
+
+void NACT::sys_sleep_interruptible(int ms) {
+	Uint32 t0 = SDL_GetTicks();
+	pump_events();
+	system3_modifier_tick(this);
+	ags->update_screen();
+#ifdef ENABLE_DEBUGGER
+	if (g_debugger)
+		g_debugger->on_sleep();
+#endif
+#ifdef __EMSCRIPTEN__
+	emscripten_sleep(ms);
+#else
+	Uint32 elapsed = SDL_GetTicks() - t0;
+	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
+		alicehub_sys3_idle_wait_ms(static_cast<Uint32>(ms) - elapsed);
 #endif
 }]=]
   "NACT::sys_sleep subtract VSync/present elapsed time to restore 60 FPS")
@@ -4703,7 +4728,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 			while (alicehub_sys3_is_inject_enabled() && !terminate &&
 			       static_cast<Uint32>(SDL_GetTicks() - join_start) < 75u) {
 				SDL_PumpEvents();
-				SDL_Delay(6);
+				alicehub_sys3_idle_wait_ms(16);
 				tr_utf = alicehub_sys3_poll_inject(merged_utf.c_str(), &still_running);
 				if (tr_utf || !still_running)
 					break;
@@ -4751,7 +4776,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 				while (alicehub_sys3_is_inject_enabled() && !terminate &&
 				       static_cast<Uint32>(SDL_GetTicks() - wait_start) < kSys3TranslateTimeoutMs) {
 					SDL_PumpEvents();
-					SDL_Delay(6);
+					alicehub_sys3_idle_wait_ms(16);
 					tr_utf = alicehub_sys3_poll_inject(merged_utf.c_str(), &still_running);
 					if (tr_utf || !still_running)
 						break;
@@ -5290,21 +5315,60 @@ alicehub_patch_replace(patched_nact_cpp
 	get_wheel();  // clear wheel input
 
 	// キーが押されて離されるまで待機
+	int static_idle_iters = 0;
+	bool slack_relaxed = false;
 	while (!msgskip->skipping()) {
 		if(terminate) {
 #ifdef __ANDROID__
 			sys3_cancel_async_swap();
 #endif
+			if (slack_relaxed)
+				alicehub_sys3_set_timerslack_mode(0);
 			return;
 		}
+		const uint64_t frames_before = alicehub_sys3_get_rendered_frame_count();
 #ifdef __ANDROID__
 		sys3_poll_async_swap(ags, text_window, show_push);
 #endif
 		if (get_key() || get_wheel() < 0) {
 			break;
 		}
-		sys_sleep(16);
+		const bool has_async_swap =
+#ifdef __ANDROID__
+			g_sys3_async_swap.active;
+#else
+			false;
+#endif
+		const bool has_touch = system3_has_active_touch();
+		const bool has_dirty = !SDL_RectEmpty(&ags->dirty_rect) ||
+		                       alicehub_sys3_get_rendered_frame_count() != frames_before;
+		if (has_dirty || has_async_swap || has_touch) {
+			static_idle_iters = 0;
+			if (slack_relaxed) {
+				alicehub_sys3_set_timerslack_mode(0);
+				slack_relaxed = false;
+			}
+			sys_sleep(16);
+		} else if (static_idle_iters >= 4) {
+			if (!slack_relaxed) {
+				alicehub_sys3_set_timerslack_mode(1);
+				slack_relaxed = true;
+			}
+			sys_sleep_interruptible(50);
+		} else {
+			static_idle_iters++;
+			sys_sleep(16);
+		}
+		if (alicehub_sys3_get_rendered_frame_count() != frames_before) {
+			static_idle_iters = 0;
+			if (slack_relaxed) {
+				alicehub_sys3_set_timerslack_mode(0);
+				slack_relaxed = false;
+			}
+		}
 	}
+	if (slack_relaxed)
+		alicehub_sys3_set_timerslack_mode(0);
 #ifdef __ANDROID__
 	sys3_cancel_async_swap();
 #endif
@@ -7563,6 +7627,7 @@ void ags_mark_textures_lost();
 void system3_set_audio_paused(bool paused);
 void system3_handle_audio_device_removed(uint32_t dev);
 void system3_retry_audio_device();
+extern "C" void alicehub_sys3_on_background(bool bg);
 
 struct ActiveTouchFinger {
 	SDL_TouchID touch_id;
@@ -7667,6 +7732,11 @@ bool system3_last_key_from_pointer()
 	return last_key_from_pointer;
 }
 
+bool system3_has_active_touch()
+{
+	return !active_touch_fingers.empty() || pending_touch_tap != TOUCH_NONE;
+}
+
 void system3_reset_input_state()
 {
 	mousex = 0;
@@ -7692,6 +7762,7 @@ extern "C" void alicehub_system3_on_background(bool paused)
 	clear_touch_tracking();
 	ags_set_backgrounded(paused);
 	system3_set_audio_paused(paused);
+	alicehub_sys3_on_background(paused);
 	if (paused) {
 		if (g_renderer)
 			SDL_RenderFlush(g_renderer);
@@ -7718,6 +7789,9 @@ alicehub_patch_replace(patched_nact_input
 		clear_touch_tracking();
 		ags_set_backgrounded(true);
 		system3_set_audio_paused(true);
+		if (e.type == SDL_APP_DIDENTERBACKGROUND) {
+			alicehub_sys3_on_background(true);
+		}
 		if (e.type == SDL_APP_WILLENTERBACKGROUND && g_renderer) {
 			SDL_RenderFlush(g_renderer);
 		}
@@ -7726,6 +7800,9 @@ alicehub_patch_replace(patched_nact_input
 		clear_touch_tracking();
 		ags_set_backgrounded(false);
 		system3_set_audio_paused(false);
+		if (e.type == SDL_APP_WILLENTERFOREGROUND) {
+			alicehub_sys3_on_background(false);
+		}
 		system3_retry_audio_device();
 		ags_request_present();
 	} else if (e.type == SDL_AUDIODEVICEREMOVED) {

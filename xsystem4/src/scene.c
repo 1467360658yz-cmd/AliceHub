@@ -29,6 +29,7 @@
 #include "json.h"
 #include "queue.h"
 #include "scene.h"
+#include "sprite.h"
 #include "parts/parts_internal.h"
 #include "xsystem4.h"
 
@@ -141,7 +142,8 @@ int scene_set_wp(int cg_no) {
 		return 1;
 	}
 
-	struct cg *cg = asset_cg_load(cg_no);
+	bool owned = false;
+	const struct cg *cg = sprite_cg_cache_load_by_id(cg_no, &owned);
 	if (!cg)
 		return 0;
 
@@ -150,8 +152,9 @@ int scene_set_wp(int cg_no) {
 		scene_reset_registered = true;
 	}
 	gfx_delete_texture(&wp);
-	gfx_init_texture_with_cg(&wp, cg);
-	cg_free(cg);
+	gfx_init_texture_with_cg(&wp, (struct cg *)cg);
+	if (owned)
+		cg_free((struct cg *)cg);
 	scene_dirty();
 	return 1;
 }

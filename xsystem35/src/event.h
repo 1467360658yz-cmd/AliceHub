@@ -37,6 +37,7 @@ int event_get_joy(void);
 int event_get_input_info(void);
 void event_reset_input_state(void);
 bool event_is_touch_button_active(void);
+bool event_has_pending_touch_timers(void);
 void event_drain_stale_input_after_wait(void);
 void event_post_debugger_command(void *data);
 #ifdef _WIN32

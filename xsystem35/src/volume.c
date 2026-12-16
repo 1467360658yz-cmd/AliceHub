@@ -40,6 +40,11 @@
 #include "utfsjis.h"
 #include "music.h"
 #include "modal.h"
+#include "gfx_video.h"
+
+#if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
+__attribute__((weak)) void gfx_android_wake_idle(void) {}
+#endif
 
 // Volume Valancer で扱う最大チャンネル数
 #define MAXVOLCH 16
@@ -163,6 +168,7 @@ void volume_set_user_overrides(int master_pct, int bgm_pct, int se_pct, int voic
 	atomic_store_explicit(&user_mute_mask, mute_mask & 0x0fu, memory_order_relaxed);
 	atomic_store_explicit(&user_overrides_explicitly_set, true, memory_order_release);
 	atomic_store_explicit(&user_overrides_dirty, true, memory_order_release);
+	gfx_android_wake_idle();
 }
 
 void volume_get_user_overrides(struct volume_user_state *out) {
