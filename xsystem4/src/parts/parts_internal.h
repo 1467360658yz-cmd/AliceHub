@@ -101,6 +101,9 @@ struct parts_text_char {
 	Point pad;
 	// Message-window timing; ordinary Parts text ignores these fields.
 	double fade_start, fade_time;
+	Rectangle t_rect;
+	Rectangle t_edge_rect;
+	uint32_t cache_gen;
 };
 
 struct parts_text_line {

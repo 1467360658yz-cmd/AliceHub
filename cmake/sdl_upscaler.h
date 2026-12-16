@@ -2,6 +2,8 @@
 #define ALICEHUB_SDL_UPSCALER_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #if defined(XSYSTEM35_SDL_VERSION) && XSYSTEM35_SDL_VERSION == 3
 #include <SDL3/SDL.h>
 #else
@@ -18,6 +20,10 @@ typedef struct {
 	SDL_Texture *output;
 	SDL_Surface *converted;
 	void *scratch;
+	size_t scratch_cap;
+	void *pool;
+	uint64_t *row_hashes;
+	uint8_t *row_hash_valid;
 	SDL_Rect dirty;
 	int width, height;
 	int mode;
@@ -29,6 +35,7 @@ typedef struct {
 	int gamma_pct;
 	int min_scale_pct;
 	bool anti_ring;
+	bool output_valid;
 	bool has_saved_scale_mode;
 	SDL_ScaleMode saved_scale_mode;
 	Uint8 gamma_lut[256];

@@ -15,6 +15,7 @@
  */
 
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <cglm/cglm.h>
@@ -263,6 +264,8 @@ static int cmp_by_bone_weight(const void *lhs, const void *rhs)
 
 static void sort_and_normalize_bone_weights(struct pol_vertex *v)
 {
+	if (v->nr_weights == 0 || !v->weights)
+		return;
 	qsort(v->weights, v->nr_weights, sizeof(struct pol_bone_weight), cmp_by_bone_weight);
 	float total = 0.0;
 	for (uint32_t i = 0; i < v->nr_weights && i < NR_WEIGHTS; i++) {
@@ -333,7 +336,7 @@ struct mesh_vertex_layout {
 	void *buffer;
 };
 
-static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m, uint32_t material_group_index, int material, struct mesh_vertex_layout *out)
+static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m, uint32_t material_group_index, int material, struct mesh_vertex_layout *out, vec3 *mesh_aabb_out)
 {
 	if (material < 0 || material >= model->nr_materials || !model->materials[material].color_maps)
 		return false;
@@ -359,6 +362,10 @@ static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m
 	void *buffer = xmalloc(m->nr_triangles * 3 * stride);
 	uint8_t *ptr = buffer;
 
+	vec3 local_aabb[2];
+	if (mesh_aabb_out)
+		glm_aabb_invalidate(local_aabb);
+
 	int nr_vertices = 0;
 	for (uint32_t i = 0; i < m->nr_triangles; i++) {
 		struct pol_triangle *t = &m->triangles[i];
@@ -369,6 +376,10 @@ static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m
 			calc_tangent(m, t, tangent);
 		for (int j = 0; j < 3; j++) {
 			struct pol_vertex *vert = &m->vertices[t->vert_index[j]];
+			if (mesh_aabb_out) {
+				glm_vec3_minv(local_aabb[0], vert->pos, local_aabb[0]);
+				glm_vec3_maxv(local_aabb[1], vert->pos, local_aabb[1]);
+			}
 			struct vertex_common *v_common = buf_alloc(&ptr, sizeof(struct vertex_common));
 			glm_vec3_copy(vert->pos, v_common->pos);
 			glm_vec3_copy(t->normals[j], v_common->normal);
@@ -404,6 +415,36 @@ static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m
 						v_bones->bone_weight[k] = 0.0;
 					}
 				}
+				if (mesh_aabb_out) {
+					float weight_sum = 0.0f;
+					bool has_invalid_weight = false;
+					for (uint32_t k = 0; k < NR_WEIGHTS; k++) {
+						float w = v_bones->bone_weight[k];
+						if (w <= 0.0f)
+							continue;
+						int b = v_bones->bone_id[k];
+						if (b >= 0 && b < model->nr_bones && b < MAX_BONES) {
+							vec3 v_bone;
+							glm_mat4_mulv3(model->bones[b].inverse_bind_matrix, vert->pos, 1.0f, v_bone);
+							float dist = glm_vec3_norm(v_bone);
+							if (dist > model->bones[b].bound_radius)
+								model->bones[b].bound_radius = dist;
+							weight_sum += w;
+						} else {
+							has_invalid_weight = true;
+						}
+					}
+					if (weight_sum <= 0.0f) {
+						glm_vec3_minv(model->unweighted_aabb[0], vert->pos, model->unweighted_aabb[0]);
+						glm_vec3_maxv(model->unweighted_aabb[1], vert->pos, model->unweighted_aabb[1]);
+						model->has_unweighted_vertices = true;
+					} else if (has_invalid_weight) {
+						vec3 zero = { 0.0f, 0.0f, 0.0f };
+						glm_vec3_minv(model->unweighted_aabb[0], zero, model->unweighted_aabb[0]);
+						glm_vec3_maxv(model->unweighted_aabb[1], zero, model->unweighted_aabb[1]);
+						model->has_unweighted_vertices = true;
+					}
+				}
 			}
 			if (has_blend) {
 				struct vertex_blend *v_blend = buf_alloc(&ptr, sizeof(struct vertex_blend));
@@ -421,6 +462,10 @@ static bool build_pol_mesh_vertex_buffer(struct model *model, struct pol_mesh *m
 	if (nr_vertices == 0) {
 		free(buffer);
 		return false;
+	}
+	if (mesh_aabb_out) {
+		glm_vec3_copy(local_aabb[0], mesh_aabb_out[0]);
+		glm_vec3_copy(local_aabb[1], mesh_aabb_out[1]);
 	}
 	*out = (struct mesh_vertex_layout){
 		.has_light_map = has_light_map,
@@ -516,7 +561,8 @@ static void upload_mesh_vertex_buffer(struct mesh *mesh, const struct mesh_verte
 static void add_mesh(struct model *model, struct pol_mesh *m, uint32_t material_group_index, int material, enum RE_plugin_version version)
 {
 	struct mesh_vertex_layout vl;
-	if (!build_pol_mesh_vertex_buffer(model, m, material_group_index, material, &vl))
+	vec3 mesh_aabb[2];
+	if (!build_pol_mesh_vertex_buffer(model, m, material_group_index, material, &vl, mesh_aabb))
 		return;
 
 	model->meshes = xrealloc_array(model->meshes, model->nr_meshes, model->nr_meshes + 1, sizeof(struct mesh));
@@ -524,6 +570,8 @@ static void add_mesh(struct model *model, struct pol_mesh *m, uint32_t material_
 	mesh->name = xstrdup(m->name);
 	mesh->flags = m->flags;
 	mesh->material = material;
+	glm_vec3_copy(mesh_aabb[0], mesh->aabb[0]);
+	glm_vec3_copy(mesh_aabb[1], mesh->aabb[1]);
 	if (version == RE_REIGN_PLUGIN)
 		mesh->is_transparent = model->materials[material].is_transparent && is_transparent_mesh(m, version);
 	else
@@ -534,6 +582,11 @@ static void add_mesh(struct model *model, struct pol_mesh *m, uint32_t material_
 	mesh->outline_color[1] = m->edge_color.g / 255.f;
 	mesh->outline_color[2] = m->edge_color.b / 255.f;
 	mesh->outline_thickness = m->edge_size ? m->edge_size : DEFAULT_OUTLINE_THICKNESS;
+	if (!(mesh->flags & MESH_NO_EDGE)) {
+		float t = fabsf(mesh->outline_thickness);
+		if (t > model->max_outline_thickness)
+			model->max_outline_thickness = t;
+	}
 	glm_vec2_copy(m->uv_scroll, mesh->uv_scroll);
 	glm_vec3_copy(m->specular_color, mesh->specular_color);
 	mesh->specular_power = m->specular_power;
@@ -579,6 +632,7 @@ static struct bone *add_bone(struct model *model, struct pol *pol, struct pol_bo
 	bone->name = strdup(pol_bone->name);
 	bone->index = model->nr_bones;
 	bone->parent = parent ? parent->index : -1;
+	bone->bound_radius = -1.0f;
 
 	glm_quat_mat4(pol_bone->rotq, bone->inverse_bind_matrix);
 	glm_translate(bone->inverse_bind_matrix, pol_bone->pos);
@@ -699,6 +753,7 @@ struct model *model_load(struct archive *aar, const char *path, enum RE_plugin_v
 
 	struct model *model = xcalloc(1, sizeof(struct model));
 	model->path = strdup(path);
+	glm_aabb_invalidate(model->unweighted_aabb);
 
 	// Bones
 	if (pol->nr_bones > 0) {
@@ -850,6 +905,12 @@ static void init_sphere_mesh(struct mesh *mesh)
 	mesh->has_blend = false;
 	mesh->nr_vertices = nr_vertices;
 	mesh->nr_indices = nr_indices;
+	mesh->aabb[0][0] = -1.0f;
+	mesh->aabb[0][1] = -1.0f;
+	mesh->aabb[0][2] = -1.0f;
+	mesh->aabb[1][0] = 1.0f;
+	mesh->aabb[1][1] = 1.0f;
+	mesh->aabb[1][2] = 1.0f;
 	glGenVertexArrays(1, &mesh->vao);
 	glBindVertexArray(mesh->vao);
 	glGenBuffers(1, &mesh->attr_buffer);
@@ -874,6 +935,7 @@ static void init_sphere_mesh(struct mesh *mesh)
 struct model *model_create_sphere(int r, int g, int b, int a)
 {
 	struct model *model = xcalloc(1, sizeof(struct model));
+	glm_aabb_invalidate(model->unweighted_aabb);
 
 	model->nr_meshes = 1;
 	model->meshes = xcalloc(1, sizeof(struct mesh));
@@ -906,7 +968,7 @@ static void reset_pol_mesh_gl(struct model *model, struct pol_mesh *m, uint32_t 
 	if (*mesh_idx >= model->nr_meshes)
 		return;
 	struct mesh_vertex_layout vl;
-	if (!build_pol_mesh_vertex_buffer(model, m, material_group_index, material, &vl))
+	if (!build_pol_mesh_vertex_buffer(model, m, material_group_index, material, &vl, NULL))
 		return;
 	struct mesh *mesh = &model->meshes[(*mesh_idx)++];
 	clear_mesh_gl_handles(mesh);

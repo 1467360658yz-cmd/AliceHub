@@ -120,6 +120,10 @@ void gfx_init_texture_blank(Texture *t, int w, int h) {
     gfx_init_texture_rgba(t, w, h, (SDL_Color){0, 0, 0, 0});
 }
 void gfx_load_shader(struct shader *s, const char *v, const char *f) { (void)s; (void)v; (void)f; }
+GLuint gfx_load_inline_shader(const char *l, const char *v, const char *f, const char *const *a, int n) {
+    (void)l; (void)v; (void)f; (void)a; (void)n; return 0;
+}
+void gfx_set_draw_clip(const Rectangle *clip) { (void)clip; }
 void gfx_prepare_job(struct gfx_render_job *j) { (void)j; }
 void gfx_run_job(struct gfx_render_job *j) { (void)j; }
 void gfx_draw_quad(struct gfx_render_job *j) { (void)j; }
@@ -667,6 +671,10 @@ void gfx_copy_use_amap_under(Texture *d, int dx, int dy, Texture *s, int sx, int
     (void)d; (void)dx; (void)dy; (void)s; (void)sx; (void)sy; (void)w; (void)h; (void)a;
 }
 void gfx_load_shader(struct shader *s, const char *v, const char *f) { (void)s; (void)v; (void)f; }
+GLuint gfx_load_inline_shader(const char *l, const char *v, const char *f, const char *const *a, int n) {
+    (void)l; (void)v; (void)f; (void)a; (void)n; return 0;
+}
+void gfx_set_draw_clip(const Rectangle *clip) { (void)clip; }
 void gfx_prepare_job(struct gfx_render_job *j) { (void)j; }
 void gfx_run_job(struct gfx_render_job *j) { (void)j; }
 GLuint gfx_set_framebuffer(GLenum t, Texture *d, int x, int y, int w, int h) {

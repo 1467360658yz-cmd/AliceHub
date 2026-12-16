@@ -27,6 +27,8 @@ extern void test_height_detector_gles3(void);
 extern void test_skinned_shader_normals_and_unweighted(void);
 extern void test_reign_disabled_vertex_color_and_billboard_gles3(void);
 extern void test_skinned_identity_bone_texture_reset(void (*)(void));
+extern void test_particle_batching_gles3(void (*)(void));
+extern void test_3d_frustum_culling_gles3(void);
 extern void *test_re_renderer_create_with_billboard(int);
 extern GLuint test_re_renderer_get_billboard_tex(void *, int);
 extern void test_re_renderer_assert_valid(void *, int);
@@ -560,6 +562,16 @@ static void skinned_identity_bone_reset_test(void) {
     no_error();
     puts("PASS: identity RGBA32F bone texture upload and context reset retain valid non-zero skinned output");
 }
+static void particle_batching_gles3_test(void) {
+    test_particle_batching_gles3(trigger_unshared_context_reset);
+    no_error();
+    puts("PASS: GLES3 3D particle batching (100 .3de -> 1 draw + HDR, mixed .pae order, 5000-quad ring wrap, context reset)");
+}
+static void frustum_culling_gles3_test(void) {
+    test_3d_frustum_culling_gles3();
+    no_error();
+    puts("PASS: GLES3 3D frustum culling (static/neg-scale/multi-mesh/skinned+reentry/shadow/outline/degenerate/particles/billboard)");
+}
 static void blur_tests(void) {
     enum { W=15,H=11,N=W*H*4 };
     unsigned char input[N], expected[N], next[N];
@@ -917,6 +929,8 @@ int main(void) {
     resume_surface_tests(); replacement_context_negative_control();
     replacement_context_recovery_with_backup(); replacement_context_deferred_until_surface_ready(); replacement_context_recovery_without_backup();
     skinned_identity_bone_reset_test();
+    particle_batching_gles3_test();
+    frustum_culling_gles3_test();
     blur_tests(); sprite_tests(false,true); no_error();
     puts("PASS: 2D copy shaders and Parts CG shader render cleanly on recovered replacement context");
     printf("PASS: %d actual GL draws; %d feedback loops\n",draws,feedbacks);

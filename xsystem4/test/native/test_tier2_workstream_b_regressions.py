@@ -746,6 +746,7 @@ int main(void) {
                 *sdl_libs,
                 "-ldl",
                 "-pthread",
+                "-lz",
                 "-lm",
                 "-o",
                 str(exe),
@@ -952,6 +953,7 @@ void SDL_Delay(Uint32 ms) { (void)ms; }
 void SDL_PumpEvents(void) {}
 void SDL_GetWindowSize(SDL_Window *w, int *ww, int *wh) { (void)w; *ww = 640; *wh = 480; }
 int SDL_AndroidSendMessage(Uint32 cmd, int param) { (void)cmd; (void)param; return 0; }
+char *SDL_getenv(const char *name) { return getenv(name); }
 SDL_Window *gfx_getWindow(void) { return NULL; }
 void gfx_getViewSize(int *w, int *h) { *w = 640; *h = 480; }
 SDL_Rect gfx_viewToWindowRect(SDL_Rect r) { return r; }

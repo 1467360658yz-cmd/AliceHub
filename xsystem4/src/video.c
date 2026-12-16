@@ -1385,6 +1385,85 @@ void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const c
 	load_shader_program(dst, vertex_shader_path, fragment_shader_path, NULL, false);
 }
 
+GLuint gfx_load_inline_shader(const char *label, const char *vs_body, const char *fs_body,
+		const char *const *attribs, int nr_attribs)
+{
+	if (!vs_body || !fs_body)
+		return 0;
+	const char *name = label ? label : "inline";
+	if (nr_attribs < 0)
+		nr_attribs = 0;
+
+	GLuint program = 0;
+	char cache_key[33] = { 0 };
+	bool have_key = false;
+
+	if (gfx_shader_cache_is_enabled()) {
+		struct gfx_shader_attrib stack_attribs[16];
+		struct gfx_shader_attrib *cache_attribs = stack_attribs;
+		if (nr_attribs > 16)
+			cache_attribs = xcalloc((size_t)nr_attribs, sizeof(*cache_attribs));
+		for (int i = 0; i < nr_attribs; i++) {
+			cache_attribs[i].index = (GLuint)i;
+			cache_attribs[i].name = attribs ? attribs[i] : NULL;
+		}
+		const char *vs_parts[3] = { glsl_preamble, name, vs_body };
+		const char *fs_parts[3] = { glsl_preamble, name, fs_body };
+		have_key = gfx_shader_cache_compute_key(
+			vs_parts, 3, fs_parts, 3,
+			nr_attribs > 0 ? cache_attribs : NULL, (size_t)nr_attribs, cache_key);
+		if (cache_attribs != stack_attribs)
+			free(cache_attribs);
+		if (have_key)
+			program = gfx_shader_cache_load_program(cache_key);
+	}
+
+	if (!program) {
+		char vs_label[128], fs_label[128];
+		snprintf(vs_label, sizeof(vs_label), "%s.v", name);
+		snprintf(fs_label, sizeof(fs_label), "%s.f", name);
+		GLuint vertex_shader = gfx_compile_shader_source(vs_label, GL_VERTEX_SHADER, NULL, vs_body, true);
+		if (!vertex_shader)
+			return 0;
+		GLuint fragment_shader = gfx_compile_shader_source(fs_label, GL_FRAGMENT_SHADER, NULL, fs_body, true);
+		if (!fragment_shader) {
+			glDeleteShader(vertex_shader);
+			return 0;
+		}
+		program = glCreateProgram();
+		glAttachShader(program, vertex_shader);
+		glAttachShader(program, fragment_shader);
+		for (int i = 0; i < nr_attribs; i++) {
+			if (attribs && attribs[i])
+				glBindAttribLocation(program, (GLuint)i, attribs[i]);
+		}
+		if (have_key)
+			gfx_shader_cache_prepare_program(program);
+		glLinkProgram(program);
+		glDetachShader(program, vertex_shader);
+		glDetachShader(program, fragment_shader);
+		glDeleteShader(vertex_shader);
+		glDeleteShader(fragment_shader);
+
+		GLint link_success = GL_FALSE;
+		glGetProgramiv(program, GL_LINK_STATUS, &link_success);
+		if (!link_success) {
+			GLint len = 0;
+			glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
+			char *infolog = xcalloc((size_t)len + 1, 1);
+			glGetProgramInfoLog(program, len, NULL, infolog);
+			WARNING("Failed to link inline shader %s: %s", name, infolog);
+			free(infolog);
+			glDeleteProgram(program);
+			return 0;
+		}
+		if (have_key)
+			gfx_shader_cache_store_program(cache_key, program);
+	}
+
+	return program;
+}
+
 static void release_upscaler_targets(void)
 {
 	glDeleteFramebuffers(2, upscaler.framebuffers);

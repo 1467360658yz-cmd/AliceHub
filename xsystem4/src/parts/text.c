@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <limits.h>
 #include <math.h>
 #include <string.h>
 
@@ -130,6 +131,27 @@ static Point text_style_offset(struct text_style *ts)
 
 #define PARTS_GLYPH_CACHE_SIZE 2048
 #define PARTS_GLYPH_HASH_BUCKETS 4096
+#define PARTS_ATLAS_PAGE_SIZE 1024
+#define PARTS_ATLAS_PADDING 1
+#define PARTS_ATLAS_MAX_TILE 512
+#define PARTS_ATLAS_MAX_SHELVES 128
+#define PARTS_ATLAS_MAX_PAGES 8
+
+struct parts_atlas_shelf {
+	int y;
+	int height;
+	int next_x;
+};
+
+struct parts_atlas_page {
+	Texture tex;
+	struct parts_atlas_shelf shelves[PARTS_ATLAS_MAX_SHELVES];
+	int nr_shelves;
+	int used_y;
+	int active_refs;
+	int nr_entries;
+	uint64_t last_used;
+};
 
 struct parts_glyph_key {
 	char ch[4];
@@ -152,9 +174,14 @@ struct parts_glyph_key {
 struct parts_glyph_cache_entry {
 	bool valid;
 	uint32_t hash;
+	uint32_t gen;
 	struct parts_glyph_key key;
 	Texture t;
 	Texture t_edge;
+	Rectangle rect;
+	Rectangle edge_rect;
+	int page_idx;
+	int edge_page_idx;
 	Point pad;
 	int advance;
 	int height;
@@ -165,6 +192,10 @@ struct parts_glyph_cache_entry {
 };
 
 static struct parts_glyph_cache_entry glyph_cache[PARTS_GLYPH_CACHE_SIZE];
+static struct parts_atlas_page atlas_pages[PARTS_ATLAS_MAX_PAGES];
+static int atlas_max_pages = PARTS_ATLAS_MAX_PAGES;
+static uint64_t atlas_use_clock = 0;
+static uint32_t glyph_entry_gen = 0;
 static int glyph_hash_buckets[PARTS_GLYPH_HASH_BUCKETS];
 static int glyph_lru_head = -1;
 static int glyph_lru_tail = -1;
@@ -175,21 +206,340 @@ static bool glyph_cache_initialized = false;
 static void glyph_hash_remove(int idx);
 static void glyph_lru_remove(int idx);
 
+static uint32_t next_glyph_entry_gen(void)
+{
+	glyph_entry_gen++;
+	if (glyph_entry_gen == 0)
+		glyph_entry_gen = 1;
+	return glyph_entry_gen;
+}
+
+static void glyph_entry_unlink_and_discard(int idx, bool gl_valid, int skip_page_idx, bool push_free)
+{
+	struct parts_glyph_cache_entry *e = &glyph_cache[idx];
+	if (!e->valid)
+		return;
+	glyph_hash_remove(idx);
+	glyph_lru_remove(idx);
+	int p_core = e->page_idx;
+	int p_edge = e->edge_page_idx;
+	if (p_core >= 0 && p_core < PARTS_ATLAS_MAX_PAGES) {
+		if (p_core != skip_page_idx) {
+			if (atlas_pages[p_core].nr_entries > 0)
+				atlas_pages[p_core].nr_entries--;
+			if (e->refcount > 0) {
+				atlas_pages[p_core].active_refs -= e->refcount;
+				if (atlas_pages[p_core].active_refs < 0)
+					atlas_pages[p_core].active_refs = 0;
+			}
+		}
+	} else if (gl_valid && e->t.handle) {
+		gfx_delete_texture(&e->t);
+	}
+	if (p_edge >= 0 && p_edge < PARTS_ATLAS_MAX_PAGES) {
+		if (p_edge != skip_page_idx && p_edge != p_core) {
+			if (atlas_pages[p_edge].nr_entries > 0)
+				atlas_pages[p_edge].nr_entries--;
+			if (e->refcount > 0) {
+				atlas_pages[p_edge].active_refs -= e->refcount;
+				if (atlas_pages[p_edge].active_refs < 0)
+					atlas_pages[p_edge].active_refs = 0;
+			}
+		}
+	} else if (gl_valid && e->t_edge.handle) {
+		gfx_delete_texture(&e->t_edge);
+	}
+	memset(&e->t, 0, sizeof(e->t));
+	memset(&e->t_edge, 0, sizeof(e->t_edge));
+	e->rect = (Rectangle){0};
+	e->edge_rect = (Rectangle){0};
+	e->page_idx = -1;
+	e->edge_page_idx = -1;
+	e->valid = false;
+	e->hash = 0;
+	e->gen = 0;
+	e->refcount = 0;
+	if (push_free) {
+		e->next_hash = glyph_free_head;
+		glyph_free_head = idx;
+	}
+}
+
+static void atlas_purge_page(int page_idx, bool delete_tex)
+{
+	if (page_idx < 0 || page_idx >= PARTS_ATLAS_MAX_PAGES)
+		return;
+	for (int i = 0; i < glyph_cache_used; i++) {
+		struct parts_glyph_cache_entry *e = &glyph_cache[i];
+		if (e->valid && (e->page_idx == page_idx || e->edge_page_idx == page_idx))
+			glyph_entry_unlink_and_discard(i, delete_tex, page_idx, true);
+	}
+	if (delete_tex && atlas_pages[page_idx].tex.handle)
+		gfx_delete_texture(&atlas_pages[page_idx].tex);
+	memset(&atlas_pages[page_idx], 0, sizeof(atlas_pages[page_idx]));
+}
+
+static bool atlas_verify_live_page(int p)
+{
+	if (p < 0 || p >= PARTS_ATLAS_MAX_PAGES)
+		return false;
+	struct parts_atlas_page *page = &atlas_pages[p];
+	if (!page->tex.handle)
+		return false;
+	GLuint old_handle = page->tex.handle;
+	uint32_t old_gen = page->tex.ctx_gen;
+	if (!gfx_remap_texture(&page->tex)) {
+		atlas_purge_page(p, false);
+		return false;
+	}
+	if (page->tex.handle != old_handle || page->tex.ctx_gen != old_gen) {
+		for (int i = 0; i < glyph_cache_used; i++) {
+			struct parts_glyph_cache_entry *e = &glyph_cache[i];
+			if (!e->valid)
+				continue;
+			if (e->page_idx == p)
+				e->t = page->tex;
+			if (e->edge_page_idx == p)
+				e->t_edge = page->tex;
+		}
+	}
+	return true;
+}
+
+static bool atlas_init_page(int p)
+{
+	struct parts_atlas_page *page = &atlas_pages[p];
+	memset(page, 0, sizeof(*page));
+	page->used_y = PARTS_ATLAS_PADDING;
+	gfx_init_texture_rgba(&page->tex, PARTS_ATLAS_PAGE_SIZE, PARTS_ATLAS_PAGE_SIZE,
+			(SDL_Color){0, 0, 0, 0});
+	if (!page->tex.handle) {
+		memset(page, 0, sizeof(*page));
+		return false;
+	}
+	page->last_used = ++atlas_use_clock;
+	return true;
+}
+
+static int atlas_acquire_fresh_page(int avoid_page)
+{
+	int live_count = 0;
+	int empty_idx = -1;
+	for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+		if (atlas_pages[p].tex.handle) {
+			live_count++;
+		} else if (empty_idx < 0) {
+			empty_idx = p;
+		}
+	}
+
+	while (live_count > atlas_max_pages) {
+		int excess = -1;
+		for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+			if (p == avoid_page || !atlas_pages[p].tex.handle || atlas_pages[p].active_refs > 0)
+				continue;
+			if (excess < 0 || atlas_pages[p].last_used < atlas_pages[excess].last_used)
+				excess = p;
+		}
+		if (excess < 0)
+			break;
+		atlas_purge_page(excess, true);
+		live_count--;
+		if (empty_idx < 0)
+			empty_idx = excess;
+	}
+
+	if (live_count < atlas_max_pages && empty_idx >= 0)
+		return atlas_init_page(empty_idx) ? empty_idx : -1;
+
+	int victim = -1;
+	for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+		if (p == avoid_page || !atlas_pages[p].tex.handle || atlas_pages[p].active_refs > 0)
+			continue;
+		if (victim < 0 || atlas_pages[p].last_used < atlas_pages[victim].last_used)
+			victim = p;
+	}
+	if (victim < 0)
+		return -1;
+	atlas_purge_page(victim, true);
+	return atlas_init_page(victim) ? victim : -1;
+}
+
+static bool atlas_page_try_alloc_tile(struct parts_atlas_page *page, int w, int h, Rectangle *out)
+{
+	if (w <= 0 || h <= 0 || w > PARTS_ATLAS_MAX_TILE || h > PARTS_ATLAS_MAX_TILE)
+		return false;
+	int tight_max = h + max(8, h / 2);
+	int best = -1;
+	int best_diff = INT_MAX;
+	for (int i = 0; i < page->nr_shelves; i++) {
+		struct parts_atlas_shelf *s = &page->shelves[i];
+		if (h <= s->height && s->height <= tight_max &&
+				s->next_x + w + PARTS_ATLAS_PADDING <= PARTS_ATLAS_PAGE_SIZE) {
+			int diff = s->height - h;
+			if (diff < best_diff) {
+				best_diff = diff;
+				best = i;
+			}
+		}
+	}
+	if (best < 0 && page->nr_shelves < PARTS_ATLAS_MAX_SHELVES &&
+			page->used_y + h + PARTS_ATLAS_PADDING <= PARTS_ATLAS_PAGE_SIZE) {
+		best = page->nr_shelves++;
+		page->shelves[best].y = page->used_y;
+		page->shelves[best].height = h;
+		page->shelves[best].next_x = PARTS_ATLAS_PADDING;
+		page->used_y += h + PARTS_ATLAS_PADDING;
+	}
+	if (best < 0) {
+		for (int i = 0; i < page->nr_shelves; i++) {
+			struct parts_atlas_shelf *s = &page->shelves[i];
+			if (h <= s->height &&
+					s->next_x + w + PARTS_ATLAS_PADDING <= PARTS_ATLAS_PAGE_SIZE) {
+				int diff = s->height - h;
+				if (diff < best_diff) {
+					best_diff = diff;
+					best = i;
+				}
+			}
+		}
+	}
+	if (best < 0)
+		return false;
+	struct parts_atlas_shelf *s = &page->shelves[best];
+	*out = (Rectangle){ s->next_x, s->y, w, h };
+	s->next_x += w + PARTS_ATLAS_PADDING;
+	return true;
+}
+
+static bool atlas_page_try_alloc_pair(struct parts_atlas_page *page, int w, int h,
+		Rectangle *r1_out, Rectangle *r2_out)
+{
+	struct parts_atlas_page trial = *page;
+	Rectangle r1, r2;
+	if (!atlas_page_try_alloc_tile(&trial, w, h, &r1))
+		return false;
+	if (!atlas_page_try_alloc_tile(&trial, w, h, &r2))
+		return false;
+	*page = trial;
+	*r1_out = r1;
+	*r2_out = r2;
+	return true;
+}
+
+static bool atlas_alloc_tile(int w, int h, int preferred_page, int avoid_page,
+		int *page_out, Rectangle *rect_out)
+{
+	*page_out = -1;
+	*rect_out = (Rectangle){0};
+	if (w <= 0 || h <= 0 || w > PARTS_ATLAS_MAX_TILE || h > PARTS_ATLAS_MAX_TILE)
+		return false;
+
+	if (preferred_page >= 0 && preferred_page < PARTS_ATLAS_MAX_PAGES &&
+			atlas_pages[preferred_page].tex.handle &&
+			atlas_verify_live_page(preferred_page) &&
+			atlas_page_try_alloc_tile(&atlas_pages[preferred_page], w, h, rect_out)) {
+		atlas_pages[preferred_page].last_used = ++atlas_use_clock;
+		*page_out = preferred_page;
+		return true;
+	}
+
+	for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+		if (p == preferred_page || !atlas_pages[p].tex.handle)
+			continue;
+		if (!atlas_verify_live_page(p))
+			continue;
+		if (atlas_page_try_alloc_tile(&atlas_pages[p], w, h, rect_out)) {
+			atlas_pages[p].last_used = ++atlas_use_clock;
+			*page_out = p;
+			return true;
+		}
+	}
+
+	int fresh = atlas_acquire_fresh_page(avoid_page);
+	if (fresh >= 0 && atlas_page_try_alloc_tile(&atlas_pages[fresh], w, h, rect_out)) {
+		atlas_pages[fresh].last_used = ++atlas_use_clock;
+		*page_out = fresh;
+		return true;
+	}
+	return false;
+}
+
+static void atlas_alloc_pair(int w, int h, int *core_page_out, Rectangle *core_rect_out,
+		int *edge_page_out, Rectangle *edge_rect_out)
+{
+	*core_page_out = -1;
+	*edge_page_out = -1;
+	*core_rect_out = (Rectangle){0};
+	*edge_rect_out = (Rectangle){0};
+	if (w <= 0 || h <= 0 || w > PARTS_ATLAS_MAX_TILE || h > PARTS_ATLAS_MAX_TILE)
+		return;
+
+	for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+		if (!atlas_pages[p].tex.handle)
+			continue;
+		if (!atlas_verify_live_page(p))
+			continue;
+		if (atlas_page_try_alloc_pair(&atlas_pages[p], w, h, edge_rect_out, core_rect_out)) {
+			atlas_pages[p].last_used = ++atlas_use_clock;
+			*edge_page_out = p;
+			*core_page_out = p;
+			return;
+		}
+	}
+
+	bool pair_fits_fresh = (2 * (w + PARTS_ATLAS_PADDING) + PARTS_ATLAS_PADDING <= PARTS_ATLAS_PAGE_SIZE) ||
+		(2 * (h + PARTS_ATLAS_PADDING) + PARTS_ATLAS_PADDING <= PARTS_ATLAS_PAGE_SIZE);
+	if (pair_fits_fresh) {
+		int fresh = atlas_acquire_fresh_page(-1);
+		if (fresh >= 0 && atlas_page_try_alloc_pair(&atlas_pages[fresh], w, h, edge_rect_out, core_rect_out)) {
+			atlas_pages[fresh].last_used = ++atlas_use_clock;
+			*edge_page_out = fresh;
+			*core_page_out = fresh;
+			return;
+		}
+	}
+
+	// Fallback: allocate edge and core individually (e.g. >510px tile or fragmented busy pages).
+	if (atlas_alloc_tile(w, h, -1, -1, edge_page_out, edge_rect_out)) {
+		atlas_alloc_tile(w, h, *edge_page_out, *edge_page_out, core_page_out, core_rect_out);
+	} else {
+		atlas_alloc_tile(w, h, -1, -1, core_page_out, core_rect_out);
+	}
+}
+
 static void parts_text_on_gl_reset(void *user)
 {
 	(void)user;
+	for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+		if (!atlas_pages[p].tex.handle)
+			continue;
+		if (gfx_remap_texture(&atlas_pages[p].tex)) {
+			for (int i = 0; i < glyph_cache_used; i++) {
+				struct parts_glyph_cache_entry *e = &glyph_cache[i];
+				if (!e->valid)
+					continue;
+				if (e->page_idx == p)
+					e->t = atlas_pages[p].tex;
+				if (e->edge_page_idx == p)
+					e->t_edge = atlas_pages[p].tex;
+			}
+		} else {
+			atlas_purge_page(p, false);
+		}
+	}
 	for (int i = 0; i < glyph_cache_used; i++) {
 		struct parts_glyph_cache_entry *e = &glyph_cache[i];
-		if (e->hash == 0 && !e->t.handle && !e->t_edge.handle)
+		if (!e->valid)
 			continue;
-		bool ok_t = !e->t.handle || gfx_remap_texture(&e->t);
-		bool ok_e = !e->t_edge.handle || gfx_remap_texture(&e->t_edge);
-		if (!ok_t || !ok_e) {
-			e->t.handle = 0;
-			e->t_edge.handle = 0;
-			glyph_hash_remove(i);
-			e->hash = 0;
-		}
+		bool ok_t = (e->page_idx >= 0)
+			? (atlas_pages[e->page_idx].tex.handle != 0)
+			: (!e->t.handle || gfx_remap_texture(&e->t));
+		bool ok_e = (e->edge_page_idx >= 0)
+			? (atlas_pages[e->edge_page_idx].tex.handle != 0)
+			: (!e->t_edge.handle || gfx_remap_texture(&e->t_edge));
+		if (!ok_t || !ok_e)
+			glyph_entry_unlink_and_discard(i, false, -1, true);
 	}
 }
 
@@ -197,9 +547,12 @@ static void glyph_cache_init(void)
 {
 	if (glyph_cache_initialized)
 		return;
+	memset(atlas_pages, 0, sizeof(atlas_pages));
 	for (int i = 0; i < PARTS_GLYPH_HASH_BUCKETS; i++)
 		glyph_hash_buckets[i] = -1;
 	for (int i = 0; i < PARTS_GLYPH_CACHE_SIZE; i++) {
+		glyph_cache[i].page_idx = -1;
+		glyph_cache[i].edge_page_idx = -1;
 		glyph_cache[i].prev_lru = -1;
 		glyph_cache[i].next_lru = -1;
 		glyph_cache[i].next_hash = -1;
@@ -216,17 +569,13 @@ void parts_text_flush_idle_glyphs(void)
 	while (idx >= 0) {
 		int prev = glyph_cache[idx].prev_lru;
 		struct parts_glyph_cache_entry *e = &glyph_cache[idx];
-		if (e->valid && e->refcount <= 0) {
-			glyph_hash_remove(idx);
-			glyph_lru_remove(idx);
-			gfx_delete_texture(&e->t);
-			gfx_delete_texture(&e->t_edge);
-			e->valid = false;
-			e->hash = 0;
-			e->next_hash = glyph_free_head;
-			glyph_free_head = idx;
-		}
+		if (e->valid && e->refcount <= 0)
+			glyph_entry_unlink_and_discard(idx, true, -1, true);
 		idx = prev;
+	}
+	for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+		if (atlas_pages[p].tex.handle && atlas_pages[p].active_refs == 0)
+			atlas_purge_page(p, true);
 	}
 }
 
@@ -237,6 +586,12 @@ void parts_text_set_cache_limit(int max_entries)
 	if (max_entries > PARTS_GLYPH_CACHE_SIZE)
 		max_entries = PARTS_GLYPH_CACHE_SIZE;
 	glyph_cache_limit = max_entries;
+	if (max_entries <= 512)
+		atlas_max_pages = 2;
+	else if (max_entries <= 1024)
+		atlas_max_pages = 4;
+	else
+		atlas_max_pages = PARTS_ATLAS_MAX_PAGES;
 	parts_text_flush_idle_glyphs();
 }
 
@@ -245,15 +600,25 @@ void parts_text_end_session(void)
 	if (glyph_cache_initialized)
 		gfx_unregister_reset_callback(parts_text_on_gl_reset, NULL);
 	for (int i = 0; i < glyph_cache_used; i++) {
-		if (glyph_cache[i].t.handle)
-			gfx_delete_texture(&glyph_cache[i].t);
-		if (glyph_cache[i].t_edge.handle)
-			gfx_delete_texture(&glyph_cache[i].t_edge);
+		struct parts_glyph_cache_entry *e = &glyph_cache[i];
+		if (!e->valid)
+			continue;
+		if (e->page_idx < 0 && e->t.handle)
+			gfx_delete_texture(&e->t);
+		if (e->edge_page_idx < 0 && e->t_edge.handle)
+			gfx_delete_texture(&e->t_edge);
 	}
+	for (int p = 0; p < PARTS_ATLAS_MAX_PAGES; p++) {
+		if (atlas_pages[p].tex.handle)
+			gfx_delete_texture(&atlas_pages[p].tex);
+	}
+	memset(atlas_pages, 0, sizeof(atlas_pages));
 	memset(glyph_cache, 0, sizeof(glyph_cache));
 	for (int i = 0; i < PARTS_GLYPH_HASH_BUCKETS; i++)
 		glyph_hash_buckets[i] = -1;
 	for (int i = 0; i < PARTS_GLYPH_CACHE_SIZE; i++) {
+		glyph_cache[i].page_idx = -1;
+		glyph_cache[i].edge_page_idx = -1;
 		glyph_cache[i].prev_lru = -1;
 		glyph_cache[i].next_lru = -1;
 		glyph_cache[i].next_hash = -1;
@@ -404,37 +769,86 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	uint32_t bucket = hash & (PARTS_GLYPH_HASH_BUCKETS - 1);
 	for (int idx = glyph_hash_buckets[bucket]; idx >= 0; idx = glyph_cache[idx].next_hash) {
 		struct parts_glyph_cache_entry *e = &glyph_cache[idx];
-		if (e->hash == hash && !memcmp(&e->key, &key, sizeof(key)) &&
-		    (!e->t.handle || gfx_remap_texture(&e->t)) &&
-		    (!e->t_edge.handle || gfx_remap_texture(&e->t_edge)) &&
-		    e->t.handle) {
-			glyph_lru_remove(idx);
-			glyph_lru_insert_head(idx);
-			e->refcount++;
-			ch->t = e->t;
-			ch->t_edge = e->t_edge;
-			ch->pad = e->pad;
-			ch->advance = e->advance;
-			ch->cache_idx = idx;
-			line->width += ch->advance;
-			line->height = max(line->height, e->height);
-			float orig_adv = 0.0f;
-			unsigned orig_h = 0;
-			parts_text_char_orig_metrics(&t->ts, glyph_bytes, ch->advance, e->height, &orig_adv, &orig_h);
-			line->orig_width += orig_adv;
-			line->orig_height = max(line->orig_height, orig_h);
-			return str + len;
+		if (e->hash == hash && !memcmp(&e->key, &key, sizeof(key))) {
+			bool ok_t = true;
+			bool ok_e = true;
+			if (e->page_idx >= 0) {
+				ok_t = atlas_verify_live_page(e->page_idx);
+				if (ok_t)
+					e->t = atlas_pages[e->page_idx].tex;
+			} else if (e->t.handle) {
+				ok_t = gfx_remap_texture(&e->t);
+			} else {
+				ok_t = false;
+			}
+			if (ok_t && e->valid) {
+				if (e->edge_page_idx >= 0) {
+					ok_e = atlas_verify_live_page(e->edge_page_idx);
+					if (ok_e)
+						e->t_edge = atlas_pages[e->edge_page_idx].tex;
+				} else if (e->t_edge.handle) {
+					ok_e = gfx_remap_texture(&e->t_edge);
+				}
+			}
+			if (ok_t && ok_e && e->valid && e->t.handle) {
+				glyph_lru_remove(idx);
+				glyph_lru_insert_head(idx);
+				e->refcount++;
+				if (e->page_idx >= 0) {
+					atlas_pages[e->page_idx].active_refs++;
+					atlas_pages[e->page_idx].last_used = ++atlas_use_clock;
+				}
+				if (e->edge_page_idx >= 0 && e->edge_page_idx != e->page_idx) {
+					atlas_pages[e->edge_page_idx].active_refs++;
+					atlas_pages[e->edge_page_idx].last_used = ++atlas_use_clock;
+				}
+				ch->t = e->t;
+				ch->t_edge = e->t_edge;
+				ch->t_rect = e->rect;
+				ch->t_edge_rect = e->edge_rect;
+				ch->pad = e->pad;
+				ch->advance = e->advance;
+				ch->cache_idx = idx;
+				ch->cache_gen = e->gen;
+				line->width += ch->advance;
+				line->height = max(line->height, e->height);
+				float orig_adv = 0.0f;
+				unsigned orig_h = 0;
+				parts_text_char_orig_metrics(&t->ts, glyph_bytes, ch->advance, e->height, &orig_adv, &orig_h);
+				line->orig_width += orig_adv;
+				line->orig_height = max(line->orig_height, orig_h);
+				return str + len;
+			}
+			if (e->valid) {
+				if (ok_t && e->page_idx < 0 && e->t.handle) {
+					gfx_delete_texture(&e->t);
+					e->t = (Texture){0};
+				}
+				if (ok_e && e->edge_page_idx < 0 && e->t_edge.handle) {
+					gfx_delete_texture(&e->t_edge);
+					e->t_edge = (Texture){0};
+				}
+				glyph_entry_unlink_and_discard(idx, false, -1, true);
+			}
+			break;
 		}
 	}
 
 	int slot = -1;
-	while (glyph_free_head >= 0) {
-		int cand = glyph_free_head;
-		glyph_free_head = glyph_cache[cand].next_hash;
-		glyph_cache[cand].next_hash = -1;
+	int *free_link = &glyph_free_head;
+	while (*free_link >= 0) {
+		int cand = *free_link;
 		if (cand < glyph_cache_limit && !glyph_cache[cand].valid) {
+			*free_link = glyph_cache[cand].next_hash;
+			glyph_cache[cand].next_hash = -1;
 			slot = cand;
 			break;
+		}
+		if (glyph_cache[cand].valid) {
+			*free_link = glyph_cache[cand].next_hash;
+			glyph_cache[cand].next_hash = -1;
+		} else {
+			free_link = &glyph_cache[cand].next_hash;
 		}
 	}
 	if (slot < 0 && glyph_cache_used < glyph_cache_limit) {
@@ -462,23 +876,68 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 
 	if (slot >= 0) {
 		struct parts_glyph_cache_entry *e = &glyph_cache[slot];
-		if (e->valid) {
-			glyph_hash_remove(slot);
-			glyph_lru_remove(slot);
-			gfx_delete_texture(&e->t);
-			gfx_delete_texture(&e->t_edge);
-		}
-		memset(&e->t_edge, 0, sizeof(e->t_edge));
+		if (e->valid)
+			glyph_entry_unlink_and_discard(slot, true, -1, false);
+
+		int core_page = -1, edge_page = -1;
+		Rectangle core_rect = {0}, edge_rect = {0};
 		if (has_edge) {
-			gfx_init_texture_rgba(&e->t_edge, tex_w, tex_h, (SDL_Color){0,0,0,0});
-			gfx_render_text_edge_only(&e->t_edge, (float)pad_x, pad_y, glyph_bytes, &eff_ts);
+			atlas_alloc_pair(tex_w, tex_h, &core_page, &core_rect, &edge_page, &edge_rect);
+		} else {
+			atlas_alloc_tile(tex_w, tex_h, -1, -1, &core_page, &core_rect);
 		}
-		gfx_init_texture_rgba(&e->t, tex_w, tex_h, (SDL_Color){0,0,0,0});
-		e->advance = ceilf(gfx_render_text_core_only(&e->t, (float)pad_x, pad_y, glyph_bytes, &eff_ts));
+
+		memset(&e->t, 0, sizeof(e->t));
+		memset(&e->t_edge, 0, sizeof(e->t_edge));
+		e->rect = (Rectangle){0};
+		e->edge_rect = (Rectangle){0};
+		e->page_idx = core_page;
+		e->edge_page_idx = has_edge ? edge_page : -1;
+
+		if (has_edge) {
+			if (edge_page >= 0) {
+				e->t_edge = atlas_pages[edge_page].tex;
+				e->edge_rect = edge_rect;
+				gfx_set_draw_clip(&edge_rect);
+				gfx_render_text_edge_only(&e->t_edge, (float)(edge_rect.x + pad_x),
+						edge_rect.y + pad_y, glyph_bytes, &eff_ts);
+				gfx_set_draw_clip(NULL);
+			} else {
+				gfx_init_texture_rgba(&e->t_edge, tex_w, tex_h, (SDL_Color){0,0,0,0});
+				gfx_render_text_edge_only(&e->t_edge, (float)pad_x, pad_y, glyph_bytes, &eff_ts);
+				e->edge_rect = (Rectangle){ 0, 0, tex_w, tex_h };
+			}
+		}
+
+		if (core_page >= 0) {
+			e->t = atlas_pages[core_page].tex;
+			e->rect = core_rect;
+			gfx_set_draw_clip(&core_rect);
+			e->advance = ceilf(gfx_render_text_core_only(&e->t, (float)(core_rect.x + pad_x),
+					core_rect.y + pad_y, glyph_bytes, &eff_ts));
+			gfx_set_draw_clip(NULL);
+		} else {
+			gfx_init_texture_rgba(&e->t, tex_w, tex_h, (SDL_Color){0,0,0,0});
+			e->advance = ceilf(gfx_render_text_core_only(&e->t, (float)pad_x, pad_y, glyph_bytes, &eff_ts));
+			e->rect = (Rectangle){ 0, 0, tex_w, tex_h };
+		}
+
+		if (e->page_idx >= 0) {
+			atlas_pages[e->page_idx].nr_entries++;
+			atlas_pages[e->page_idx].active_refs++;
+			atlas_pages[e->page_idx].last_used = ++atlas_use_clock;
+		}
+		if (e->edge_page_idx >= 0 && e->edge_page_idx != e->page_idx) {
+			atlas_pages[e->edge_page_idx].nr_entries++;
+			atlas_pages[e->edge_page_idx].active_refs++;
+			atlas_pages[e->edge_page_idx].last_used = ++atlas_use_clock;
+		}
+
 		e->pad = pad;
 		e->height = height;
 		e->key = key;
 		e->hash = hash;
+		e->gen = next_glyph_entry_gen();
 		e->valid = true;
 		e->refcount = 1;
 		e->next_hash = glyph_hash_buckets[bucket];
@@ -486,19 +945,26 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 		glyph_lru_insert_head(slot);
 		ch->t = e->t;
 		ch->t_edge = e->t_edge;
+		ch->t_rect = e->rect;
+		ch->t_edge_rect = e->edge_rect;
 		ch->pad = pad;
 		ch->advance = e->advance;
 		ch->cache_idx = slot;
+		ch->cache_gen = e->gen;
 	} else {
 		memset(&ch->t_edge, 0, sizeof(ch->t_edge));
+		ch->t_edge_rect = (Rectangle){0};
 		if (has_edge) {
 			gfx_init_texture_rgba(&ch->t_edge, tex_w, tex_h, (SDL_Color){0,0,0,0});
 			gfx_render_text_edge_only(&ch->t_edge, (float)pad_x, pad_y, glyph_bytes, &eff_ts);
+			ch->t_edge_rect = (Rectangle){ 0, 0, tex_w, tex_h };
 		}
 		gfx_init_texture_rgba(&ch->t, tex_w, tex_h, (SDL_Color){0,0,0,0});
 		ch->advance = ceilf(gfx_render_text_core_only(&ch->t, (float)pad_x, pad_y, glyph_bytes, &eff_ts));
+		ch->t_rect = (Rectangle){ 0, 0, tex_w, tex_h };
 		ch->pad = pad;
 		ch->cache_idx = -1;
+		ch->cache_gen = 0;
 	}
 	line->width += ch->advance;
 	line->height = max(line->height, height);
@@ -569,13 +1035,24 @@ void parts_text_update_dims(struct parts *parts, struct parts_text *t)
 static void parts_text_line_free(struct parts_text_line *line)
 {
 	for (int j = 0; j < line->nr_chars; j++) {
-		int idx = line->chars[j].cache_idx;
-		if (idx >= 0 && idx < PARTS_GLYPH_CACHE_SIZE && glyph_cache[idx].valid) {
-			if (glyph_cache[idx].refcount > 0)
-				glyph_cache[idx].refcount--;
+		struct parts_text_char *ch = &line->chars[j];
+		int idx = ch->cache_idx;
+		if (idx >= 0) {
+			if (idx < PARTS_GLYPH_CACHE_SIZE && glyph_cache[idx].valid &&
+					glyph_cache[idx].gen == ch->cache_gen) {
+				struct parts_glyph_cache_entry *e = &glyph_cache[idx];
+				if (e->refcount > 0) {
+					e->refcount--;
+					if (e->page_idx >= 0 && atlas_pages[e->page_idx].active_refs > 0)
+						atlas_pages[e->page_idx].active_refs--;
+					if (e->edge_page_idx >= 0 && e->edge_page_idx != e->page_idx &&
+							atlas_pages[e->edge_page_idx].active_refs > 0)
+						atlas_pages[e->edge_page_idx].active_refs--;
+				}
+			}
 		} else {
-			gfx_delete_texture(&line->chars[j].t);
-			gfx_delete_texture(&line->chars[j].t_edge);
+			gfx_delete_texture(&ch->t);
+			gfx_delete_texture(&ch->t_edge);
 		}
 	}
 	free(line->chars);

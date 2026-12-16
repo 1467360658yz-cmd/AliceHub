@@ -163,6 +163,18 @@ void gfx_load_shader(struct shader *s, const char *v, const char *f) {
     s->vertex_pos = 0;
     s->vertex_uv = 1;
 }
+GLuint gfx_load_inline_shader(const char *label, const char *vs_body, const char *fs_body,
+        const char *const *attribs, int nr_attribs) {
+    (void)label; (void)vs_body; (void)fs_body; (void)attribs; (void)nr_attribs;
+    return 0;
+}
+void glGenVertexArrays(GLsizei n, GLuint *a) { (void)n; (void)a; }
+void glGenBuffers(GLsizei n, GLuint *b) { (void)n; (void)b; }
+void glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) { (void)t; (void)s; (void)d; (void)u; }
+void glUniform1fv(GLint l, GLsizei c, const GLfloat *v) { (void)l; (void)c; (void)v; }
+void glDrawElementsInstanced(GLenum m, GLsizei c, GLenum t, const void *i, GLsizei n) {
+    (void)m; (void)c; (void)t; (void)i; (void)n;
+}
 void gfx_register_reset_callback(gfx_reset_callback cb, void *user) { (void)cb; (void)user; }
 bool gfx_remap_texture(Texture *t) { return t && t->handle != 0; }
 GLint glGetUniformLocation(GLuint p, const GLchar *n) {
@@ -1116,6 +1128,7 @@ void gfx_delete_texture(Texture *t) {
         t->handle = 0;
     }
 }
+void gfx_set_draw_clip(const Rectangle *clip) { (void)clip; }
 float gfx_size_char(struct text_style *ts, const char *ch) { (void)ts; (void)ch; return 16.0f; }
 float gfx_render_text_edge_only(Texture *t, float x, int y, char *ch, struct text_style *ts) {
     (void)t; (void)x; (void)y; (void)ch; (void)ts; return 16.0f;
@@ -1205,8 +1218,8 @@ int main(void) {
 
     int del_before = deleted_textures;
     parts_text_end_session();
-    // 2 glyphs x (core + edge) = 4 textures deleted
-    assert(deleted_textures == del_before + 4);
+    // 2 outlined glyphs share 1 dynamic atlas page -> 1 texture deleted
+    assert(deleted_textures == del_before + 1);
     assert(glyph_cache_used == 0);
     assert(!glyph_cache_initialized);
     assert(glyph_lru_head == -1 && glyph_lru_tail == -1);

@@ -963,7 +963,29 @@ static void calc_scale(struct pae_object *po, int frame, vec3 dest)
 		dest[1] *= po->sizes_y[min(frame, po->nr_sizes_y - 1)];
 }
 
-void particle_object_calc_local_transform(struct RE_instance *inst, struct particle_object *po, struct particle_instance *pi, float frame, mat4 dest)
+void particle_billboard_camera_init(struct RE_camera *camera, struct particle_billboard_camera *out)
+{
+	vec3 front = { 0.0f, 0.0f, -1.0f };
+	vec3 euler;
+	if (camera->override_active) {
+		euler[0] = glm_rad(camera->override_pitch);
+		euler[1] = glm_rad(camera->override_yaw);
+		euler[2] = glm_rad(camera->override_roll);
+	} else {
+		euler[0] = glm_rad(camera->pitch + camera->quake_pitch);
+		euler[1] = glm_rad(camera->yaw + camera->quake_yaw);
+		euler[2] = glm_rad(camera->roll);
+	}
+	mat4 rot;
+	glm_euler_yxz(euler, rot);
+	glm_mat4_mulv3(rot, front, 0.0f, out->front);
+	mat4 view_yup;
+	glm_look((vec3){ 0.0f, 0.0f, 0.0f }, out->front, GLM_YUP, view_yup);
+	glm_mat4_pick3t(view_yup, out->yup_rot);
+}
+
+void particle_object_calc_local_transform_cached(struct RE_instance *inst, struct particle_object *po,
+		struct particle_instance *pi, float frame, const struct particle_billboard_camera *cam_cache, mat4 dest)
 {
 	struct pae_object *pae_obj = po->pae_obj;
 	float t = glm_percent(pi->begin_frame, pi->end_frame, frame);
@@ -978,11 +1000,23 @@ void particle_object_calc_local_transform(struct RE_instance *inst, struct parti
 
 	glm_translate_make(dest, pos);
 	if (pae_obj->type == PARTICLE_TYPE_BILLBOARD) {
-		mat4 view_mat;
-		RE_calc_view_matrix(&inst->plugin->camera, up_vector, view_mat);
-		mat3 rot;
-		glm_mat4_pick3t(view_mat, rot);
-		glm_mat4_ins3(rot, dest);
+		if (cam_cache) {
+			if (up_vector[0] == 0.0f && up_vector[1] == 1.0f && up_vector[2] == 0.0f) {
+				glm_mat4_ins3((vec3 *)cam_cache->yup_rot, dest);
+			} else {
+				mat4 view_mat;
+				glm_look((vec3){ 0.0f, 0.0f, 0.0f }, (float *)cam_cache->front, up_vector, view_mat);
+				mat3 rot;
+				glm_mat4_pick3t(view_mat, rot);
+				glm_mat4_ins3(rot, dest);
+			}
+		} else {
+			mat4 view_mat;
+			RE_calc_view_matrix(&inst->plugin->camera, up_vector, view_mat);
+			mat3 rot;
+			glm_mat4_pick3t(view_mat, rot);
+			glm_mat4_ins3(rot, dest);
+		}
 	}
 
 	vec3 angles;
@@ -1006,6 +1040,11 @@ void particle_object_calc_local_transform(struct RE_instance *inst, struct parti
 
 	glm_translate_x(dest, -pae_obj->offset_x);
 	glm_translate_y(dest, -pae_obj->offset_y);
+}
+
+void particle_object_calc_local_transform(struct RE_instance *inst, struct particle_object *po, struct particle_instance *pi, float frame, mat4 dest)
+{
+	particle_object_calc_local_transform_cached(inst, po, pi, frame, NULL, dest);
 }
 
 float pae_object_calc_alpha(struct pae_object *po, struct particle_instance *pi, float frame)

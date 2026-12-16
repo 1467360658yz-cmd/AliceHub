@@ -915,6 +915,7 @@ void gfx_init_texture_rgba(Texture *t, int w, int h, SDL_Color color) {{
     t->handle = 1; t->w = w; t->h = h; (void)color;
 }}
 void gfx_delete_texture(Texture *t) {{ t->handle = 0; }}
+void gfx_set_draw_clip(const Rectangle *clip) {{ (void)clip; }}
 void gfx_fill_with_alpha(Texture *t, int x, int y, int w, int h, int r, int g, int b, int a) {{
     (void)t; (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; (void)a;
 }}
