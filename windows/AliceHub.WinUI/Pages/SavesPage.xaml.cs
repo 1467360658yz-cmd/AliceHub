@@ -8,11 +8,16 @@ namespace AliceHub.WinUI.Pages;
 
 public sealed partial class SavesPage : Page
 {
+    private static readonly HttpClient AllCgHttp = new() { Timeout = TimeSpan.FromMinutes(2) };
     private readonly ISaveManagementService saves = new SaveManagementService(App.DataRoot);
     private readonly string lang = Strings.ResolveLanguage(App.Settings.Language);
     private bool loading, busy;
     private CancellationTokenSource? identification;
     private CancellationTokenSource? batchStop;
+    private AllCgSaveManifest? _allCgManifest;
+    private AllCgSavePack? _selectedAllCgPack;
+    private CancellationTokenSource? _allCgManifestStop;
+    private CancellationTokenSource? _allCgDownloadStop;
     private GameEntry? Game => (GameBox.SelectedItem as GameRow)?.Game;
     private SaveTarget? Target => TargetBox.SelectedItem as SaveTarget;
     private SaveFileInfo? File => (FilesList.SelectedItem as FileRow)?.File;
@@ -60,10 +65,13 @@ public sealed partial class SavesPage : Page
         if (GameBox.Items.Count > 0)
             GameBox.SelectedIndex = 0;
         UpdateButtons();
+        ApplyOnlineFeaturesState();
         Unloaded += (_, _) =>
         {
             identification?.Cancel();
             batchStop?.Cancel();
+            _allCgManifestStop?.Cancel();
+            _allCgDownloadStop?.Cancel();
         };
     }
 
@@ -244,9 +252,245 @@ public sealed partial class SavesPage : Page
         UnlinkedButton.IsEnabled = !busy;
         EditSaveButton.IsEnabled = !busy && Game is { Engine: GameEngine.System4 } game &&
             EditorStore is { } store && !store.IsRunning(game);
+        UpdateAllCgSaveButton();
         TargetCommands.IsEnabled = !busy && Target is not null;
         FileCommands.IsEnabled = !busy && File is not null;
     }
+
+    internal void ApplyOnlineFeaturesState()
+    {
+        if (!AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings))
+        {
+            _allCgManifestStop?.Cancel();
+            _allCgDownloadStop?.Cancel();
+            _allCgManifest = null;
+            _selectedAllCgPack = null;
+            UpdateAllCgSaveButton();
+            return;
+        }
+
+        UpdateAllCgSaveButton();
+        if (_allCgManifest is null && GameBox.Items.Count > 0)
+            _ = LoadAllCgManifestAsync();
+    }
+
+    private async Task LoadAllCgManifestAsync()
+    {
+        if (!AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings))
+            return;
+
+        _allCgManifestStop?.Cancel();
+        CancellationTokenSource request = App.MainAppWindow is { } mainWindow
+            ? CancellationTokenSource.CreateLinkedTokenSource(mainWindow.OnlineRequestsToken)
+            : new CancellationTokenSource();
+        CancellationToken ct = request.Token;
+        _allCgManifestStop = request;
+
+        try
+        {
+            AllCgSaveManifest manifest = await AllCgSaveCatalog.FetchManifestAsync(
+                AllCgHttp,
+                App.Settings,
+                ct: ct);
+            if (!ReferenceEquals(_allCgManifestStop, request) || ct.IsCancellationRequested ||
+                !AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings))
+            {
+                return;
+            }
+            _allCgManifest = manifest;
+            UpdateAllCgSaveButton();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            // Keep Save Manager fully usable offline without noisy errors on background lookup.
+        }
+        finally
+        {
+            if (ReferenceEquals(_allCgManifestStop, request))
+                _allCgManifestStop = null;
+            request.Dispose();
+        }
+    }
+
+    private void UpdateAllCgSaveButton()
+    {
+        bool consent = AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings);
+        AllCgSavePack? pack = consent && _allCgManifest is not null && Game is { } game
+            ? _allCgManifest.FindPack(AllCgSaveCatalog.ResolveGameId(game))
+            : null;
+        _selectedAllCgPack = pack;
+
+        if (pack is null)
+        {
+            AllCgSaveButton.Visibility = Visibility.Collapsed;
+            AllCgSaveButton.IsEnabled = false;
+            ToolTipService.SetToolTip(AllCgSaveButton, null);
+            return;
+        }
+
+        string sizeText = OnlineInstallMetadata.FormatSize(pack.Size);
+        string sourceText = string.IsNullOrWhiteSpace(pack.Source) ? "2DFan" : pack.Source;
+        bool running = Game is { } selected && EditorStore is { } store && store.IsRunning(selected);
+        AllCgSaveButton.Content = T(
+            $"在线全CG存档 · {sizeText}",
+            $"Online All-CG Save · {sizeText}",
+            $"オンライン全CGセーブ · {sizeText}");
+        ToolTipService.SetToolTip(AllCgSaveButton, running
+            ? RunningMessage()
+            : T(
+                $"下载并导入全CG存档（{pack.FileCount} 个文件，{sizeText}，来源：{sourceText}）",
+                $"Download and import All-CG save ({pack.FileCount} file(s), {sizeText}, source: {sourceText})",
+                $"全CGセーブをダウンロードしてインポート（{pack.FileCount} 件、{sizeText}、出典：{sourceText}）"));
+        AllCgSaveButton.Visibility = Visibility.Visible;
+        AllCgSaveButton.IsEnabled = !busy && Target is not null && !running;
+    }
+
+    private async void AllCgSave_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (!AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings) ||
+            Game is not { } game ||
+            Target is not { } target ||
+            _selectedAllCgPack is not { } pack)
+        {
+            return;
+        }
+
+        if (EditorStore is { } store && store.IsRunning(game))
+        {
+            Show(RunningMessage(), true);
+            return;
+        }
+
+        string sizeText = OnlineInstallMetadata.FormatSize(pack.Size);
+        string sourceText = string.IsNullOrWhiteSpace(pack.Source) ? "2DFan" : pack.Source;
+
+        var details = new StackPanel { Spacing = 8 };
+        details.Children.Add(new TextBlock
+        {
+            Text = $"{game.GetDisplayTitle(lang)} · {target.Name}",
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        });
+        details.Children.Add(new TextBlock
+        {
+            Text = T(
+                $"文件数量：{pack.FileCount} 个\n下载大小：{sizeText}\n存档来源：{sourceText}",
+                $"Files: {pack.FileCount}\nDownload size: {sizeText}\nSource: {sourceText}",
+                $"ファイル数：{pack.FileCount} 件\nダウンロードサイズ：{sizeText}\n出典：{sourceText}"),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        details.Children.Add(new TextBlock
+        {
+            Text = T(
+                "导入前会自动备份当前存档目标中的已有存档。全CG存档会与现有存档合并，仅覆盖同名文件，其他存档槽位将保留；您可随时在「历史」中恢复原存档。",
+                "Existing saves in the selected target will be backed up automatically first. Matching files will be overwritten while unrelated save slots are preserved, and you can restore the backup anytime from History.",
+                "インポート前に現在のセーブ先の既存セーブを自動バックアップします。同名ファイルのみ上書きしてマージされ、他のセーブスロットは保持されます。元のセーブはいつでも「履歴」から復元できます。"),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        if (pack.Files.Count > 0)
+        {
+            string preview = string.Join(", ", pack.Files.Take(8));
+            if (pack.Files.Count > 8)
+                preview += T($" 等共 {pack.Files.Count} 个文件", $" (+{pack.Files.Count - 8} more)", $" ほか計 {pack.Files.Count} 件");
+            details.Children.Add(new TextBlock
+            {
+                Text = T($"包含文件：{preview}", $"Includes: {preview}", $"含まれるファイル：{preview}"),
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Opacity = 0.75,
+            });
+        }
+
+        var confirm = Dialog(
+            T("导入在线全CG存档", "Import Online All-CG Save", "オンライン全CGセーブをインポート"),
+            details,
+            T("备份并导入", "Back Up & Import", "バックアップしてインポート"));
+        confirm.DefaultButton = ContentDialogButton.Close;
+
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        if (!AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings))
+            return;
+
+        if (EditorStore is { } currentStore && currentStore.IsRunning(game))
+        {
+            Show(RunningMessage(), true);
+            return;
+        }
+
+        using CancellationTokenSource downloadCts = App.MainAppWindow is { } mainWindow
+            ? CancellationTokenSource.CreateLinkedTokenSource(mainWindow.OnlineRequestsToken)
+            : new CancellationTokenSource();
+        CancellationToken ct = downloadCts.Token;
+        _allCgDownloadStop = downloadCts;
+        string tempZipPath = Path.Combine(
+            PortablePaths.GetCacheDirectory(App.DataRoot),
+            $"allcgsave-{pack.GameId}-{Guid.NewGuid():N}.zip");
+
+        try
+        {
+            App.MainAppWindow?.ShowBanner(
+                T($"正在下载全CG存档（{sizeText}）…", $"Downloading All-CG save ({sizeText})…", $"全CGセーブをダウンロード中（{sizeText}）…"),
+                InfoBarSeverity.Informational);
+
+            await AllCgSaveCatalog.DownloadAndVerifyAsync(
+                AllCgHttp,
+                App.Settings,
+                pack,
+                tempZipPath,
+                ct: ct);
+
+            App.MainAppWindow?.ShowBanner(
+                T("SHA-256 校验通过，正在自动备份并导入全CG存档…",
+                    "SHA-256 verified. Backing up and importing All-CG save…",
+                    "SHA-256 検証完了。自動バックアップして全CGセーブをインポート中…"),
+                InfoBarSeverity.Informational);
+
+            AllCgSaveInstallResult result = await AllCgSaveCatalog.InstallVerifiedZipAsync(
+                saves,
+                game,
+                target,
+                tempZipPath,
+                ct);
+
+            ReloadFiles();
+
+            string successMessage = result.Backup is not null
+                ? T($"已导入全CG存档（{result.ImportedFileCount} 个文件），原存档已自动备份。",
+                    $"Imported All-CG save ({result.ImportedFileCount} file(s)). Existing saves were backed up automatically.",
+                    $"全CGセーブをインポートしました（{result.ImportedFileCount} 件）。元のセーブは自動バックアップされました。")
+                : T($"已导入全CG存档（{result.ImportedFileCount} 个文件）。",
+                    $"Imported All-CG save ({result.ImportedFileCount} file(s)).",
+                    $"全CGセーブをインポートしました（{result.ImportedFileCount} 件）。");
+            Show(successMessage);
+        }
+        catch (GameInstanceBusyException ex) when (ex.IsRunning)
+        {
+            Show(RunningMessage(), true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            App.MainAppWindow?.ShowBanner(
+                T("已取消下载全CG存档。", "All-CG save download canceled.", "全CGセーブのダウンロードをキャンセルしました。"),
+                InfoBarSeverity.Informational);
+        }
+        finally
+        {
+            if (ReferenceEquals(_allCgDownloadStop, downloadCts))
+                _allCgDownloadStop = null;
+            try
+            {
+                if (System.IO.File.Exists(tempZipPath))
+                    System.IO.File.Delete(tempZipPath);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    });
 
     private async Task Run(Func<Task> operation)
     {
@@ -612,6 +856,8 @@ public sealed partial class SavesPage : Page
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await Run(() =>
     {
         ReloadTargets();
+        if (AllCgSaveCatalog.IsOnlineConsentGranted(App.Settings) && _allCgManifest is null && GameBox.Items.Count > 0)
+            _ = LoadAllCgManifestAsync();
         return Task.CompletedTask;
     });
 }

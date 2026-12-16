@@ -24,7 +24,7 @@ public static class GameLibrary
 
     private static readonly HashSet<string> LooseSaveExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".asd", ".sav", ".xpe", ".rsm", ".vsf", ".msgskip",
+        ".asd", ".as2", ".sav", ".xpe", ".rsm", ".vsf", ".msgskip", ".msk",
     };
 
     private static readonly HashSet<string> System3KnownSaveDatNames = new(StringComparer.OrdinalIgnoreCase)

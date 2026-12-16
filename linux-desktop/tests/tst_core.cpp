@@ -155,6 +155,30 @@ private slots:
         QVERIFY(q.tasks().isEmpty());
     }
 
+    void allCgSavesRequiresConsent()
+    {
+        AppSettings s;
+        s.setOnlineFeaturesEnabled(false);
+        Core::setOnlineConsent(false);
+        const Core::AllCgInfo info = Core::allCgLookup(Paths::dataRoot(), 2, QStringLiteral("dohnadohna"));
+        QVERIFY(!info.available);
+        QCOMPARE(info.error, QStringLiteral("Online features are disabled"));
+        const Core::AllCgInstallResult res = Core::allCgInstall(Paths::dataRoot(), 2, QStringLiteral("dohnadohna"));
+        QVERIFY(!res.ok);
+        QCOMPARE(res.message, QStringLiteral("Online features are disabled"));
+
+        SaveController sc(&s);
+        sc.probeAllCgSaves(QStringLiteral("xsystem4"), QStringLiteral("dohnadohna"));
+        QVERIFY(!sc.allCgAvailable());
+        QVERIFY(!sc.allCgBusy());
+        QSignalSpy done(&sc, &SaveController::finished);
+        sc.installAllCgSaves(QStringLiteral("xsystem4"), QStringLiteral("dohnadohna"));
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.at(0).at(0).toString(), QStringLiteral("allCg"));
+        QCOMPARE(done.at(0).at(1).toBool(), false);
+        QVERIFY(!sc.allCgBusy());
+    }
+
     void webdavConfigAndSecrets()
     {
         QCOMPARE(Core::webdavNormalizeUrl("https://dav.example.com/remote.php/dav/"), QString("https://dav.example.com/remote.php/dav"));

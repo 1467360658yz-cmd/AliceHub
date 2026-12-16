@@ -5551,5 +5551,680 @@ int main(void)
             subprocess.run([str(details_exe)], cwd=tmp, check=True)
 
 
+class SwitchAllCgSavesTest(unittest.TestCase):
+    def test_allcg_manifest_slug_extract_import_and_consent_gate(self):
+        import hashlib
+        import json
 
+        def make_raw_zip(entries):
+            local = bytearray()
+            central = bytearray()
+            for name_bytes, data, flags, ext_attr in entries:
+                crc = zlib.crc32(data) & 0xFFFFFFFF
+                central += struct.pack(
+                    "<4s6H3I5H2I",
+                    b"PK\x01\x02", 0x0314, 20, flags, 0, 0, 0,
+                    crc, len(data), len(data), len(name_bytes), 0, 0, 0, 0, ext_attr, len(local),
+                ) + name_bytes
+                local += struct.pack(
+                    "<4s5H3I2H",
+                    b"PK\x03\x04", 20, flags, 0, 0, 0,
+                    crc, len(data), len(data), len(name_bytes), 0,
+                ) + name_bytes + data
+            return bytes(
+                local + central + struct.pack(
+                    "<4s4H2IH", b"PK\x05\x06", 0, 0, len(entries), len(entries),
+                    len(central), len(local), 0,
+                )
+            )
 
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inc = root / "online_catalog.inc"
+            subprocess.run(
+                ["python3", str(HUB / "generate_online_catalog.py"), str(REPO), str(inc)],
+                check=True,
+            )
+
+            # Build ZIP fixtures:
+            # 1) Valid flat UTF-8 ZIP (Japanese + ASCII)
+            valid_zip = root / "valid.zip"
+            with zipfile.ZipFile(valid_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("AFCGMode.asd", b"ALLCG-NEW-DATA")
+                zf.writestr("Collection.asd", b"COLLECTION-NEW-DATA")
+                zf.writestr("システム共通データ.asd", b"JP-UTF8-SAVE-DATA")
+            valid_bytes = valid_zip.read_bytes()
+            valid_sha = hashlib.sha256(valid_bytes).hexdigest()
+
+            # 2) Unsafe traversal ZIP (../escape.asd)
+            traversal_zip = root / "traversal.zip"
+            traversal_zip.write_bytes(make_raw_zip([
+                (b"../escape.asd", b"evil", 0x0800, 0o100644 << 16),
+            ]))
+
+            # 3) Unsafe absolute path ZIP (/abs.asd)
+            abs_zip = root / "abs.zip"
+            abs_zip.write_bytes(make_raw_zip([
+                (b"/abs.asd", b"evil", 0x0800, 0o100644 << 16),
+            ]))
+
+            # 4) Unsafe backslash traversal ZIP (..\\win.asd)
+            bs_zip = root / "backslash.zip"
+            bs_zip.write_bytes(make_raw_zip([
+                (b"..\\win.asd", b"evil", 0x0800, 0o100644 << 16),
+            ]))
+
+            # 5) Symlink ZIP
+            symlink_zip = root / "symlink.zip"
+            symlink_zip.write_bytes(make_raw_zip([
+                (b"link.asd", b"/etc/passwd", 0x0800, 0o120777 << 16),
+            ]))
+
+            # 6) Empty ZIP (0 files)
+            empty_zip = root / "empty.zip"
+            with zipfile.ZipFile(empty_zip, "w"):
+                pass
+
+            manifest = {
+                "version": 1,
+                "updatedAt": "2026-12-16T09:19:33Z",
+                "count": 2,
+                "totalBytes": len(valid_bytes) * 2,
+                "packs": [
+                    {
+                        "gameId": "dohnadohna",
+                        "engine": "system4",
+                        "key": "dohnadohna.zip",
+                        "size": len(valid_bytes),
+                        "sha256": valid_sha.upper(),
+                        "fileCount": 3,
+                        "files": ["AFCGMode.asd", "Collection.asd", "システム共通データ.asd"],
+                        "source": "2DFan",
+                    },
+                    {
+                        "gameId": "escalayer_reboot",
+                        "engine": "system4",
+                        "key": "escalayerreboot.zip",
+                        "size": len(valid_bytes),
+                        "sha256": valid_sha,
+                        "fileCount": 3,
+                        "source": "2DFan",
+                    },
+                ],
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            pkg = subprocess.run(
+                ["pkg-config", "--cflags", "--libs", "libarchive"],
+                check=True, capture_output=True, text=True,
+            )
+            exe = root / "test_allcg"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(root), "-I", str(HUB),
+                    "-I", str(REPO / "linux-desktop/core"),
+                    "-I", str(ENGINE / "include"), "-I", str(SYS4 / "include"),
+                    str(HUB / "allcg_saves.c"),
+                    str(HUB / "save_store.c"),
+                    str(HUB / "model.c"),
+                    str(HUB / "fs_util.c"),
+                    str(HUB / "mods_catalog.c"),
+                    str(HUB / "install_transaction.c"),
+                    str(HUB / "online_manifest.c"),
+                    str(ENGINE / "src/cJSON.c"),
+                    str(REPO / "linux-desktop/core/desktop_shim.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                    *shlex.split(pkg.stdout), "-lpthread",
+                ],
+                input=r"""
+#include "allcg_saves.h"
+#include "desktop_core.h"
+#include "save_store.h"
+#include "savedata.h"
+
+#include <assert.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static char g_root[512];
+static char g_manifest_path[512];
+static char g_zip_path[512];
+static int g_fetch_json_calls = 0;
+static int g_fetch_verified_calls = 0;
+
+const char *hub_root(void) { return g_root; }
+bool x4ss_is_container_file(const char *path) { (void)path; return false; }
+bool savedata_export_pc_file_with_ain(const char *src, const char *dst, const char *ain) {
+    (void)src; (void)dst; (void)ain;
+    return false;
+}
+
+static char *read_all_file(const char *path, size_t *out_len)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz < 0) { fclose(fp); return NULL; }
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(fp); return NULL; }
+    size_t n = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    if (out_len) *out_len = n;
+    return buf;
+}
+
+bool online_fetch_json(const char *id, const char *key, size_t limit, char **json, OnlineTransfer *transfer)
+{
+    (void)limit; (void)transfer;
+    ++g_fetch_json_calls;
+    assert(!strcmp(id, "allcgsaves"));
+    assert(key == NULL);
+    *json = read_all_file(g_manifest_path, NULL);
+    return *json != NULL;
+}
+
+bool online_fetch_verified_to(const char *id, const OnlineEntry *entry, const char *path, OnlineTransfer *transfer)
+{
+    (void)transfer;
+    ++g_fetch_verified_calls;
+    assert(!strcmp(id, "allcgsaves"));
+    assert(entry && entry->key && !strcmp(entry->key, "dohnadohna.zip"));
+    size_t len = 0;
+    char *data = read_all_file(g_zip_path, &len);
+    assert(data && len == entry->size);
+    FILE *out = fopen(path, "wb");
+    assert(out && fwrite(data, 1, len, out) == len && !fclose(out));
+    free(data);
+    return true;
+}
+
+static void write_file(const char *path, const char *content)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp);
+    assert(fwrite(content, 1, strlen(content), fp) == strlen(content));
+    assert(!fclose(fp));
+}
+
+static void assert_file_eq(const char *path, const char *expected)
+{
+    size_t len = 0;
+    char *got = read_all_file(path, &len);
+    assert(got != NULL);
+    assert(len == strlen(expected));
+    assert(memcmp(got, expected, len) == 0);
+    free(got);
+}
+
+static int count_entries(const char *dir_path, char first_name[256])
+{
+    DIR *d = opendir(dir_path);
+    if (!d) return -1;
+    int count = 0;
+    if (first_name) first_name[0] = '\0';
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        if (first_name && !first_name[0])
+            snprintf(first_name, 256, "%s", e->d_name);
+        ++count;
+    }
+    closedir(d);
+    return count;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    const char *tmp = argv[1];
+    snprintf(g_root, sizeof(g_root), "%s/sd", tmp);
+    snprintf(g_manifest_path, sizeof(g_manifest_path), "%s/manifest.json", tmp);
+    snprintf(g_zip_path, sizeof(g_zip_path), "%s/valid.zip", tmp);
+
+    assert(!mkdir(g_root, 0700));
+    char path[2048];
+
+    /* 1. Manifest parsing: valid + rejection of unsafe keys, bad sha256, bad sizes */
+    char *manifest_json = read_all_file(g_manifest_path, NULL);
+    assert(manifest_json != NULL);
+    HubAllCgPack *packs = NULL;
+    size_t count = 0;
+    assert(hub_allcg_parse_manifest(manifest_json, &packs, &count));
+    assert(count == 2);
+    assert(!strcmp(packs[0].game_id, "dohnadohna"));
+    assert(!strcmp(packs[0].engine, "system4"));
+    assert(!strcmp(packs[0].key, "dohnadohna.zip"));
+    assert(packs[0].file_count == 3);
+    assert(!strcmp(packs[0].source, "2DFan"));
+    assert(!strcmp(packs[1].game_id, "escalayerreboot"));
+    free(packs);
+    free(manifest_json);
+
+    const char *sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char *bad_manifests[] = {
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"../evil.zip\",\"size\":10,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}",
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"sub/evil.zip\",\"size\":10,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}",
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"a\\\\b.zip\",\"size\":10,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}",
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"a..b.zip\",\"size\":10,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}",
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"ok.zip\",\"size\":10,\"sha256\":\"tooshort\"}]}",
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"ok.zip\",\"size\":10,\"sha256\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}]}",
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"ok.zip\",\"size\":0,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}",
+        "{\"packs\":[{\"gameId\":\"x\",\"key\":\"ok.zip\",\"size\":67108865,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}",
+    };
+    (void)sha;
+    for (size_t i = 0; i < sizeof(bad_manifests) / sizeof(*bad_manifests); ++i) {
+        packs = NULL; count = 0;
+        assert(!hub_allcg_parse_manifest(bad_manifests[i], &packs, &count));
+        assert(packs == NULL && count == 0);
+    }
+
+    /* 2. Slug resolution across online marker, catalog aliases, Chinese titles, mods_game, clones */
+    snprintf(path, sizeof(path), "%s/xsystem4", g_root); assert(!mkdir(path, 0700));
+    snprintf(path, sizeof(path), "%s/xsystem4/games", g_root); assert(!mkdir(path, 0700));
+    snprintf(path, sizeof(path), "%s/xsystem4/games/CustomMarked", g_root); assert(!mkdir(path, 0700));
+    snprintf(path, sizeof(path), "%s/xsystem4/games/CustomMarked/.alicehub-online-v1", g_root);
+    write_file(path, "edoranze\n");
+    snprintf(path, sizeof(path), "%s/xsystem4/games/RenamedEvenicle", g_root); assert(!mkdir(path, 0700));
+    snprintf(path, sizeof(path), "%s/xsystem4/games/RenamedEvenicle/Evenicle.ain", g_root);
+    write_file(path, "AIN");
+    snprintf(path, sizeof(path), "%s/xsystem4/games/DohnaDohna", g_root); assert(!mkdir(path, 0700));
+
+    HubGame g;
+    char slug[64];
+    assert(hub_game_init(&g, HUB_XSYSTEM4, "CustomMarked"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "edoranze"));
+    assert(hub_game_init(&g, HUB_XSYSTEM4, "RenamedEvenicle"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "evenicle"));
+    assert(hub_game_init(&g, HUB_XSYSTEM4, "DohnaDohna"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "dohnadohna"));
+    assert(hub_game_init(&g, HUB_XSYSTEM4, "escalayer_reboot"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "escalayerreboot"));
+    assert(hub_game_init(&g, HUB_XSYSTEM4, "夏娃年代记"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "evenicle"));
+    assert(hub_game_init(&g, HUB_XSYSTEM35, "Rance04"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "rance04"));
+    assert(hub_game_init(&g, HUB_XSYSTEM4, "战国兰斯"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "sengokurance"));
+    assert(hub_game_init(&g, HUB_XSYSTEM4, "Evenicle-1"));
+    assert(hub_allcg_resolve_game_slug(&g, g_root, slug, sizeof(slug)) && !strcmp(slug, "evenicle"));
+
+    /* 3. ZIP extraction: valid UTF-8 flat ZIP & strict rejection of unsafe ZIPs */
+    char out_dir[512], err[160];
+    int extracted = 0;
+    snprintf(out_dir, sizeof(out_dir), "%s/ext_ok", tmp);
+    assert(hub_allcg_extract_zip_to_dir(g_zip_path, out_dir, &extracted, err, sizeof(err)));
+    assert(extracted == 3);
+    snprintf(path, sizeof(path), "%s/AFCGMode.asd", out_dir);
+    assert_file_eq(path, "ALLCG-NEW-DATA");
+    snprintf(path, sizeof(path), "%s/システム共通データ.asd", out_dir);
+    assert_file_eq(path, "JP-UTF8-SAVE-DATA");
+
+    const char *bad_zips[] = {"traversal.zip", "abs.zip", "backslash.zip", "symlink.zip", "empty.zip"};
+    for (size_t i = 0; i < sizeof(bad_zips) / sizeof(*bad_zips); ++i) {
+        char zpath[512], dpath[512];
+        snprintf(zpath, sizeof(zpath), "%s/%s", tmp, bad_zips[i]);
+        snprintf(dpath, sizeof(dpath), "%s/ext_bad_%zu", tmp, i);
+        extracted = 99;
+        assert(!hub_allcg_extract_zip_to_dir(zpath, dpath, &extracted, err, sizeof(err)));
+        assert(err[0] != '\0');
+    }
+    snprintf(path, sizeof(path), "%s/escape.asd", tmp);
+    struct stat st;
+    assert(lstat(path, &st) != 0);
+
+    /* 4. hub_save_import_from_dir: auto-backup + merge preserving 01.asd and untouched Import/ */
+    HubGame dohna;
+    assert(hub_game_init(&dohna, HUB_XSYSTEM4, "DohnaDohna"));
+    char save_dir[HUB_PATH_SIZE], mgr_dir[HUB_PATH_SIZE];
+    assert(hub_game_save_path(g_root, &dohna, save_dir));
+    assert(hub_game_save_manager_path(g_root, &dohna, mgr_dir));
+    snprintf(path, sizeof(path), "%s/xsystem4/saves", g_root); assert(!mkdir(path, 0700));
+    assert(!mkdir(save_dir, 0700));
+    snprintf(path, sizeof(path), "%s/01.asd", save_dir); write_file(path, "USER-PROGRESS");
+    snprintf(path, sizeof(path), "%s/AFCGMode.asd", save_dir); write_file(path, "OLD-CG");
+
+    HubSaveResult sres;
+    atomic_bool cancel = false;
+    assert(hub_save_run(g_root, &dohna, HUB_SAVE_PREPARE, &cancel, &sres));
+    snprintf(path, sizeof(path), "%s/Import/keepme.txt", mgr_dir); write_file(path, "USER-IMPORT");
+
+    assert(hub_save_import_from_dir(g_root, &dohna, out_dir, &cancel, &sres));
+    assert(sres.copied == 3);
+    snprintf(path, sizeof(path), "%s/01.asd", save_dir); assert_file_eq(path, "USER-PROGRESS");
+    snprintf(path, sizeof(path), "%s/AFCGMode.asd", save_dir); assert_file_eq(path, "ALLCG-NEW-DATA");
+    snprintf(path, sizeof(path), "%s/Collection.asd", save_dir); assert_file_eq(path, "COLLECTION-NEW-DATA");
+    snprintf(path, sizeof(path), "%s/Import/keepme.txt", mgr_dir); assert_file_eq(path, "USER-IMPORT");
+
+    char backups_dir[1024], first_bak[256];
+    snprintf(backups_dir, sizeof(backups_dir), "%s/Backups", mgr_dir);
+    assert(count_entries(backups_dir, first_bak) == 1);
+    snprintf(path, sizeof(path), "%s/%s/01.asd", backups_dir, first_bak); assert_file_eq(path, "USER-PROGRESS");
+    snprintf(path, sizeof(path), "%s/%s/AFCGMode.asd", backups_dir, first_bak); assert_file_eq(path, "OLD-CG");
+
+    /* 5. Online consent gate + desktop C ABI + end-to-end hub_allcg_install_pack */
+    alicehub_desktop_set_online_consent(false);
+    HubAllCgPack found = {0};
+    OnlineTransfer t = {0};
+    assert(!hub_allcg_fetch_catalog(&t, true));
+    assert(!hub_allcg_find_pack_for_game(&dohna, g_root, &found, &t));
+    assert(g_fetch_json_calls == 0);
+
+    DesktopAllCgInfo dinfo = {0};
+    DesktopAllCgInstallResult dres = {0};
+    assert(!alicehub_desktop_allcg_lookup(g_root, HUB_XSYSTEM4, "DohnaDohna", &dinfo));
+    assert(!dinfo.available && strstr(dinfo.error, "disabled") != NULL);
+    assert(!alicehub_desktop_allcg_install(g_root, HUB_XSYSTEM4, "DohnaDohna", &cancel, &dres));
+    assert(!dres.ok && strstr(dres.message, "disabled") != NULL);
+    assert(g_fetch_json_calls == 0 && g_fetch_verified_calls == 0);
+
+    /* Enable consent -> lookup hits network once, then cache; install merges & auto-backs up */
+    alicehub_desktop_set_online_consent(true);
+    assert(alicehub_desktop_allcg_lookup(g_root, HUB_XSYSTEM4, "DohnaDohna", &dinfo));
+    assert(dinfo.available && dinfo.file_count == 3 && !strcmp(dinfo.game_id, "dohnadohna"));
+    assert(!strcmp(dinfo.source, "2DFan"));
+    assert(g_fetch_json_calls == 1);
+
+    /* Second lookup uses 5-min in-memory cache */
+    assert(hub_allcg_find_pack_for_game(&dohna, g_root, &found, &t));
+    assert(g_fetch_json_calls == 1);
+
+    /* Engine mismatch is rejected */
+    HubGame wrong_engine;
+    assert(hub_game_init(&wrong_engine, HUB_SYSTEM3, "DohnaDohna"));
+    assert(!hub_allcg_find_pack_for_game(&wrong_engine, g_root, &found, &t));
+
+    /* Reset AFCGMode.asd to verify desktop_allcg_install end-to-end */
+    snprintf(path, sizeof(path), "%s/AFCGMode.asd", save_dir); write_file(path, "PRE-INSTALL");
+    assert(alicehub_desktop_allcg_install(g_root, HUB_XSYSTEM4, "DohnaDohna", &cancel, &dres));
+    assert(dres.ok && dres.file_count == 3);
+    assert(g_fetch_verified_calls == 1);
+    snprintf(path, sizeof(path), "%s/01.asd", save_dir); assert_file_eq(path, "USER-PROGRESS");
+    snprintf(path, sizeof(path), "%s/AFCGMode.asd", save_dir); assert_file_eq(path, "ALLCG-NEW-DATA");
+    snprintf(path, sizeof(path), "%s/システム共通データ.asd", save_dir); assert_file_eq(path, "JP-UTF8-SAVE-DATA");
+
+    /* Verify temp dir cleaned up completely */
+    snprintf(path, sizeof(path), "%s/.online-v1", g_root);
+    assert(count_entries(path, NULL) == 0);
+
+    /* Revoking consent immediately blocks lookup & install even after cache was populated */
+    alicehub_desktop_set_online_consent(false);
+    assert(!hub_allcg_find_pack_for_game(&dohna, g_root, &found, &t));
+    int out_files = 0;
+    assert(!hub_allcg_install_pack(g_root, &dohna, &found, &t, &out_files, err, sizeof(err)));
+    assert(g_fetch_verified_calls == 1);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe), tmp], cwd=tmp, check=True)
+
+    def test_save_manager_allcg_ui_flow_and_consent_gate(self):
+        import hashlib
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inc = root / "online_catalog.inc"
+            subprocess.run(
+                ["python3", str(HUB / "generate_online_catalog.py"), str(REPO), str(inc)],
+                check=True,
+            )
+            valid_zip = root / "dohnadohna.zip"
+            with zipfile.ZipFile(valid_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("AFCGMode.asd", b"ALLCG-UI-NEW")
+                zf.writestr("Collection.asd", b"COLLECTION-UI-NEW")
+            zip_bytes = valid_zip.read_bytes()
+            manifest = {
+                "version": 1,
+                "count": 1,
+                "packs": [{
+                    "gameId": "dohnadohna",
+                    "engine": "system4",
+                    "key": "dohnadohna.zip",
+                    "size": len(zip_bytes),
+                    "sha256": hashlib.sha256(zip_bytes).hexdigest(),
+                    "fileCount": 2,
+                    "source": "2DFan",
+                }],
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            pkg = subprocess.run(
+                ["pkg-config", "--cflags", "--libs", "libarchive"],
+                check=True, capture_output=True, text=True,
+            )
+            exe = root / "test_save_manager_ui"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(root), "-I", str(HUB),
+                    "-I", str(ENGINE / "include"), "-I", str(SYS4 / "include"),
+                    str(HUB / "save_manager.c"),
+                    str(HUB / "allcg_saves.c"),
+                    str(HUB / "save_store.c"),
+                    str(HUB / "model.c"),
+                    str(HUB / "fs_util.c"),
+                    str(HUB / "mods_catalog.c"),
+                    str(HUB / "install_transaction.c"),
+                    str(HUB / "online_manifest.c"),
+                    str(HUB / "progress.c"),
+                    str(ENGINE / "src/cJSON.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                    *shlex.split(pkg.stdout), "-lpthread",
+                ],
+                input=r"""
+#include "allcg_saves.h"
+#include "hub.h"
+#include "online_download.h"
+#include "platform.h"
+#include "save_store.h"
+#include "savedata.h"
+
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+void hub_register_save_manager(HubApp *app);
+
+static char g_root[512], g_manifest[512], g_zip[512];
+static atomic_bool g_online_consent;
+static atomic_int g_fetch_calls, g_dl_calls;
+
+const char *hub_root(void) { return g_root; }
+const char *hub_storage_label(void) { return "SD"; }
+uint64_t hub_monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+bool hub_online_access_enabled(void) { return atomic_load(&g_online_consent); }
+bool hub_online_worker_busy(void) { return false; }
+bool hub_socket_acquire(void) { return true; }
+void hub_socket_release(void) {}
+bool hub_https_ready(void) { return true; }
+void hub_exit_lock(void) {}
+void hub_exit_unlock(void) {}
+void hub_lifecycle_register(HubLifecycleNode *n, HubLifecycleCallback cb, void *ctx) { (void)n;(void)cb;(void)ctx; }
+void hub_lifecycle_unregister(HubLifecycleNode *n) { (void)n; }
+bool x4ss_is_container_file(const char *p) { (void)p; return false; }
+bool savedata_export_pc_file_with_ain(const char *a, const char *b, const char *c) { (void)a;(void)b;(void)c; return false; }
+
+static char *slurp(const char *path, size_t *out_len)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END); long sz = ftell(fp); fseek(fp, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz + 1);
+    size_t n = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    if (out_len) *out_len = n;
+    return buf;
+}
+
+bool online_fetch_json(const char *id, const char *key, size_t limit, char **json, OnlineTransfer *t)
+{
+    (void)id; (void)key; (void)limit; (void)t;
+    atomic_fetch_add(&g_fetch_calls, 1);
+    *json = slurp(g_manifest, NULL);
+    return *json != NULL;
+}
+
+bool online_fetch_verified_to(const char *id, const OnlineEntry *entry, const char *path, OnlineTransfer *t)
+{
+    (void)id; (void)t;
+    atomic_fetch_add(&g_dl_calls, 1);
+    size_t n = 0;
+    char *data = slurp(g_zip, &n);
+    assert(data && n == entry->size);
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fwrite(data, 1, n, fp) == n && !fclose(fp));
+    free(data);
+    return true;
+}
+
+/* Minimal HubApp UI mock */
+static const HubScreen *g_screens[8];
+static size_t g_screen_count;
+static size_t g_list_count;
+static char g_titles[16][128], g_subs[16][160];
+static char g_pushed[64], g_dialog_title[128], g_dialog_detail[256];
+static char g_empty_title[160], g_empty_detail[256];
+static int g_pops;
+
+bool hub_register_screen(HubApp *app, const HubScreen *s) { (void)app; g_screens[g_screen_count++] = s; return true; }
+bool hub_register_action(HubApp *app, HubActionGroup g, const HubActionEntry *e) { (void)app;(void)g;(void)e; return true; }
+bool hub_push(HubApp *app, const char *id, const HubGame *g) { (void)app;(void)g; snprintf(g_pushed, sizeof(g_pushed), "%s", id); return true; }
+bool hub_pop(HubApp *app) { (void)app; ++g_pops; return true; }
+void hub_wait_for_release(HubApp *app) { (void)app; }
+void hub_dialog(HubApp *app, const char *title, const char *detail) {
+    (void)app;
+    snprintf(g_dialog_title, sizeof(g_dialog_title), "%s", title ? title : "");
+    snprintf(g_dialog_detail, sizeof(g_dialog_detail), "%s", detail ? detail : "");
+}
+void hub_toast(HubApp *app, const char *msg) { (void)app; (void)msg; }
+const HubLibrary *hub_library(const HubApp *app) { (void)app; static HubLibrary empty; return &empty; }
+void hub_heading(HubApp *app, const char *t, const char *s) { (void)app;(void)t;(void)s; }
+void hub_hints(HubApp *app, const char *a, const char *b, const char *c) { (void)app;(void)a;(void)b;(void)c; }
+void hub_hints_extra(HubApp *app, const char *a, const char *b, const char *c, const char *d, bool p) { (void)app;(void)a;(void)b;(void)c;(void)d;(void)p; }
+void hub_empty(HubApp *app, const char *t, const char *d) {
+    (void)app;
+    snprintf(g_empty_title, sizeof(g_empty_title), "%s", t ? t : "");
+    snprintf(g_empty_detail, sizeof(g_empty_detail), "%s", d ? d : "");
+}
+bool hub_move_focus(size_t *f, size_t count, size_t cols, size_t page, HubInput in) {
+    (void)cols; (void)page;
+    if (in == HUB_DOWN && *f + 1 < count) { (*f)++; return true; }
+    if (in == HUB_UP && *f > 0) { (*f)--; return true; }
+    return false;
+}
+void hub_list(HubApp *app, size_t count, size_t focus, HubItems items, const void *data) {
+    (void)app; (void)focus;
+    g_list_count = count;
+    for (size_t i = 0; i < count && i < 16; ++i) {
+        HubItem it = items(data, i);
+        snprintf(g_titles[i], sizeof(g_titles[i]), "%s", it.title ? it.title : "");
+        snprintf(g_subs[i], sizeof(g_subs[i]), "%s", it.subtitle ? it.subtitle : "");
+    }
+}
+
+static const HubScreen *find_screen(const char *id) {
+    for (size_t i = 0; i < g_screen_count; ++i)
+        if (!strcmp(g_screens[i]->id, id)) return g_screens[i];
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    snprintf(g_root, sizeof(g_root), "%s/sd", argv[1]);
+    snprintf(g_manifest, sizeof(g_manifest), "%s/manifest.json", argv[1]);
+    snprintf(g_zip, sizeof(g_zip), "%s/dohnadohna.zip", argv[1]);
+    char p[1024];
+    assert(!mkdir(g_root, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/games", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/games/DohnaDohna", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna", g_root); assert(!mkdir(p, 0700));
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/01.asd", g_root);
+    FILE *fp = fopen(p, "wb"); assert(fp && fputs("KEEP-01", fp) >= 0 && !fclose(fp));
+
+    hub_language_apply(HUB_LANG_EN, 0);
+    hub_register_save_manager(NULL);
+    const HubScreen *mgr = find_screen("saves.manager");
+    const HubScreen *cfm = find_screen("saves.confirm");
+    assert(mgr && cfm);
+
+    HubGame dohna;
+    assert(hub_game_init(&dohna, HUB_XSYSTEM4, "DohnaDohna"));
+
+    /* Consent OFF: no All-CG row, zero network calls */
+    atomic_store(&g_online_consent, false);
+    size_t focus = 0;
+    mgr->draw(NULL, &focus, &dohna);
+    assert(g_list_count == HUB_SAVE_OP_COUNT);
+    assert(atomic_load(&g_fetch_calls) == 0);
+
+    /* Consent ON: background lookup discovers pack and adds row */
+    atomic_store(&g_online_consent, true);
+    for (int i = 0; i < 100 && g_list_count == HUB_SAVE_OP_COUNT; ++i) {
+        mgr->draw(NULL, &focus, &dohna);
+        if (g_list_count == HUB_SAVE_OP_COUNT)
+            usleep(10000);
+    }
+    assert(g_list_count == HUB_SAVE_OP_COUNT + 1);
+    assert(!strcmp(g_titles[HUB_SAVE_OP_COUNT], "Online All-CG Saves"));
+    assert(strstr(g_subs[HUB_SAVE_OP_COUNT], "2 files") != NULL);
+    assert(strstr(g_subs[HUB_SAVE_OP_COUNT], "2DFan") != NULL);
+
+    /* Selecting All-CG row pushes saves.confirm with details */
+    focus = HUB_SAVE_OP_COUNT;
+    g_pushed[0] = '\0';
+    assert(mgr->input(NULL, &focus, &dohna, HUB_CONFIRM));
+    assert(!strcmp(g_pushed, "saves.confirm"));
+    cfm->draw(NULL, &focus, &dohna);
+    assert(strstr(g_empty_title, "2 files") != NULL && strstr(g_empty_title, "2DFan") != NULL);
+    assert(strstr(g_empty_detail, "backed up") != NULL);
+
+    /* Confirming runs background install, auto-backs up and merges saves */
+    g_dialog_detail[0] = '\0';
+    assert(cfm->input(NULL, &focus, &dohna, HUB_CONFIRM));
+    assert(g_pops == 1);
+    for (int i = 0; i < 200 && !g_dialog_detail[0]; ++i) {
+        mgr->draw(NULL, &focus, &dohna);
+        if (!g_dialog_detail[0])
+            usleep(10000);
+    }
+    assert(strstr(g_dialog_detail, "Installed 2 All-CG save files") != NULL);
+    assert(atomic_load(&g_dl_calls) == 1);
+
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/01.asd", g_root);
+    char *keep = slurp(p, NULL);
+    assert(keep && !strcmp(keep, "KEEP-01"));
+    free(keep);
+    snprintf(p, sizeof(p), "%s/xsystem4/saves/DohnaDohna/AFCGMode.asd", g_root);
+    char *cg = slurp(p, NULL);
+    assert(cg && !strcmp(cg, "ALLCG-UI-NEW"));
+    free(cg);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe), tmp], cwd=tmp, check=True)

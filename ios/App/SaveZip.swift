@@ -89,6 +89,11 @@ enum SaveZip {
 
     static func read(_ url: URL) throws -> [Entry] {
         let bytes = try Data(contentsOf: url)
+        return try read(data: bytes)
+    }
+
+    static func read(data rawBytes: Data) throws -> [Entry] {
+        let bytes = rawBytes.startIndex == 0 ? rawBytes : Data(rawBytes)
         func n(_ p: Int, _ length: Int) throws -> Int {
             guard p >= 0, length <= bytes.count, p <= bytes.count - length else { throw Failure.invalidArchive }
             return (0..<length).reduce(0) { $0 | (Int(bytes[p + $1]) << ($1 * 8)) }

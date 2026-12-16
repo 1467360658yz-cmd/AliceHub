@@ -1423,3 +1423,17 @@
 "纯净截图失败" = "Clean screenshot failed";
 "纯净截图失败（%@）" = "Clean screenshot failed (%@)";
 "无法创建截图目录" = "Could not create screenshots folder";
+"全CG存档清单无效。" = "Invalid All-CG save manifest.";
+"全CG存档下载地址无效。" = "Invalid All-CG save download URL.";
+"无法获取在线全CG存档，请检查网络后重试。" = "Failed to fetch online All-CG saves. Check your network and try again.";
+"全CG存档文件大小校验失败。" = "All-CG save file size verification failed.";
+"全CG存档完整性校验失败（SHA-256 不匹配）。" = "All-CG save integrity check failed (SHA-256 mismatch).";
+"全CG存档压缩包为空。" = "The All-CG save archive is empty.";
+"全CG存档包含不安全的文件路径。" = "The All-CG save archive contains an unsafe file path.";
+"在线全CG存档" = "Online All-CG Saves";
+"下载并导入全CG存档" = "Download & Import All-CG Saves";
+"来源：%@" = "Source: %@";
+"将下载并导入在线全CG存档（%lld 个文件 · %@ · 来源：%@）。导入前会自动备份当前存档，仅覆盖同名文件并保留其他进度存档，随时可在“恢复备份”中还原。" = "Download and import online All-CG saves (%lld files · %@ · Source: %@). Current saves will be backed up automatically first. Matching files will be overwritten while other save slots are preserved, and you can restore anytime from “Restore Backup”.";
+"正在下载全CG存档…" = "Downloading All-CG saves…";
+"已导入全CG存档（%lld 个文件），原存档已自动备份" = "Imported All-CG saves (%lld files). Previous saves were backed up automatically.";
+"已导入全CG存档（%lld 个文件）" = "Imported All-CG saves (%lld files).";

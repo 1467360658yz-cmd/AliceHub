@@ -378,6 +378,26 @@ import Foundation
         let afterCreate = MacPaths.identity(linkParent.appendingPathComponent("FutureSave"))
         precondition(beforeCreate == afterCreate, "MacPaths.identity diverged across symlinked leaf creation")
 
+        // AllCgSaveCatalog merges verified pack into macOS SaveManager while preserving existing slots and creating a backup.
+        precondition(AllCgSaveCatalog.normalizeGameID("escalayer_reboot") == "escalayerreboot")
+        let cgRoot = root.appendingPathComponent("allcg-macos")
+        let cgSupport = root.appendingPathComponent("allcg-support")
+        let cgDir = cgRoot.appendingPathComponent("Saves/AllCgTest")
+        try fm.createDirectory(at: cgDir, withIntermediateDirectories: true)
+        try Data("story-slot".utf8).write(to: cgDir.appendingPathComponent("01.asd"))
+        let cgMgr = SaveManager(game: "AllCgTest", directoryURL: cgDir, documents: cgRoot, support: cgSupport) { _, _ in }
+        let cgZipURL = root.appendingPathComponent("allcg-mac.zip")
+        try SaveZip.write([SaveZip.Entry(name: "AFCGMode.asd", data: Data("mac-cg".utf8))], to: cgZipURL)
+        let cgZipBytes = try Data(contentsOf: cgZipURL)
+        let cgInstalled = try AllCgSaveCatalog.installVerifiedPack(cgZipBytes, into: cgMgr)
+        precondition(cgInstalled == 1)
+        let macSlot01 = try Data(contentsOf: cgDir.appendingPathComponent("01.asd"))
+        let macCgMode = try Data(contentsOf: cgDir.appendingPathComponent("AFCGMode.asd"))
+        precondition(macSlot01 == Data("story-slot".utf8))
+        precondition(macCgMode == Data("mac-cg".utf8))
+        let macCgBackups = try cgMgr.backups()
+        precondition(macCgBackups.count == 1)
+
         print("PASS: native and legacy save sync locations, scoped conflict resolution, legacy custom SaveFolder, same-named Game.id, all-saves export, and macOS cache isolation")
         print("PASS: folder import, Chinese/space paths, engine detection, launch plan, duplicate preservation, ZIP import")
     }

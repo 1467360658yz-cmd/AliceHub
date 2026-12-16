@@ -71,7 +71,7 @@ int main(int argc, char **argv)
     DownloadQueue downloads(&settings);
     EngineLauncher launcher(&settings);
     ImportController importer;
-    SaveController saves;
+    SaveController saves(&settings);
     GameTools tools;
     SecretStore secrets;
     WebDavController webdav(&secrets);

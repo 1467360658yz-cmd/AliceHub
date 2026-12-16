@@ -548,3 +548,44 @@ bool hub_save_run(const char *root, const HubGame *game, HubSaveOp op,
                  failure == ECANCELED ? "Cancelled." : strerror(failure ? failure : EIO));
     return ok;
 }
+
+bool hub_save_import_from_dir(const char *root, const HubGame *game, const char *source_dir,
+                              const atomic_bool *cancelled, HubSaveResult *result)
+{
+    *result = (HubSaveResult){0};
+    if (!root || !*root || !game || !source_dir || !*source_dir) {
+        snprintf(result->error, sizeof(result->error), "Invalid arguments for save import.");
+        return false;
+    }
+    Store *store = calloc(1, sizeof(*store));
+    if (!store) {
+        snprintf(result->error, sizeof(result->error), "Not enough memory for save transfer.");
+        return false;
+    }
+    store->cancelled = cancelled;
+    store->result = result;
+    bool ok = should_continue(store);
+    if (ok) {
+        char local[HUB_PATH_SIZE], game_dir[HUB_PATH_SIZE], backups[SAVE_PATH_SIZE];
+        HubGame validated;
+        if (!hub_game_init(&validated, game->engine, game->name)) {
+            errno = EINVAL;
+            ok = false;
+        } else if (!hub_game_save_path(root, &validated, local)) {
+            errno = ENAMETOOLONG;
+            ok = false;
+        } else if (!hub_game_save_manager_path(root, &validated, game_dir) ||
+                   !path_join(backups, game_dir, "Backups")) {
+            ok = false;
+        } else {
+            ok = transfer(store, source_dir, local, backups,
+                          COPY_PUBLIC, true, false, &store->result->copied);
+        }
+    }
+    int failure = errno;
+    free(store);
+    if (!ok && !*result->error)
+        snprintf(result->error, sizeof(result->error), "%s",
+                 failure == ECANCELED ? "Cancelled." : strerror(failure ? failure : EIO));
+    return ok;
+}

@@ -84,6 +84,7 @@ try
     await OverlayChecks.RunAsync(root, Check);
     await WebDavSyncChecks.RunAsync(root, Check);
     await OfflineSaveEditorCases.RunAsync(root, Check);
+    await AllCgSaveCatalogTests.RunAsync(root, Check);
     await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
     if (portableChecks)
     {
