@@ -124,10 +124,12 @@ static void sact_on_gl_reset(void *user)
 		bool remap_ok = gfx_remap_texture(&sp->texture);
 		gfx_remap_texture(&sp->text.texture);
 		if (!remap_ok && had_cg) {
-			struct cg *cg = asset_cg_load(sp->cg_no);
+			bool owned = false;
+			const struct cg *cg = sprite_cg_cache_load_by_id(sp->cg_no, &owned);
 			if (cg) {
-				gfx_init_texture_with_cg(&sp->texture, cg);
-				cg_free(cg);
+				gfx_init_texture_with_cg(&sp->texture, (struct cg *)cg);
+				if (owned)
+					cg_free((struct cg *)cg);
 			}
 		}
 		sprite_dirty(sp);
@@ -135,7 +137,7 @@ static void sact_on_gl_reset(void *user)
 	scene_dirty();
 }
 
-int sact_init(possibly_unused int cg_cache_size, enum sprite_engine_type engine)
+int sact_init(int cg_cache_size, enum sprite_engine_type engine)
 {
 	if (engine_type != UNINITIALIZED_SPRITE_ENGINE) {
 		if (engine_type != engine)
@@ -144,6 +146,7 @@ int sact_init(possibly_unused int cg_cache_size, enum sprite_engine_type engine)
 		return 1;
 	}
 	engine_type = engine;
+	sprite_cg_cache_configure(cg_cache_size);
 
 	gfx_init();
 	gfx_font_init();
@@ -187,6 +190,7 @@ static int SACTDX_Init(possibly_unused void *imain_system, int cg_cache_size)
 void sact_ModuleFini(void)
 {
 	sact_SP_DeleteAll();
+	sprite_cg_cache_clear();
 	audio_reset();
 	s_update_view_ain = NULL;
 	s_update_view_present = false;
@@ -209,6 +213,7 @@ void sact_end_session(void)
 		}
 		free(sprites - 1);
 	}
+	sprite_cg_cache_reset();
 	sprites = NULL;
 	nr_sprites = 0;
 	engine_type = UNINITIALIZED_SPRITE_ENGINE;
@@ -883,7 +888,7 @@ int sact_CG_GetMetrics(int cg_no, struct page **page)
 		return 0;
 	union vm_value *cgm = (*page)->values;
 	struct cg_metrics metrics;
-	if (!asset_cg_get_metrics(cg_no, &metrics))
+	if (!sprite_cg_cache_get_metrics_by_id(cg_no, &metrics) && !asset_cg_get_metrics(cg_no, &metrics))
 		return 0;
 	cgm[0].i = metrics.w;
 	cgm[1].i = metrics.h;

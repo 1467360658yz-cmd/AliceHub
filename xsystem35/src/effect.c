@@ -21,6 +21,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include "sdl_compat.h"
 
@@ -184,6 +185,180 @@ static bool render_effect_texture(EffectTexture *t, const SDL_Rect* srcrect, con
 	return sdl_RenderTexture(gfx_renderer, tx, &real_srcrect, dstrect);
 }
 
+#define QUAD_BATCH_MAX_QUADS 1024
+
+struct quad_batch {
+	SDL_Texture *tx;
+	int tex_w;
+	int tex_h;
+	int src_off_x;
+	int src_off_y;
+	SDL_Rect src_bounds;
+	int count;
+};
+
+#if XSYSTEM35_SDL_VERSION >= 3 || SDL_VERSION_ATLEAST(2, 0, 18)
+static SDL_Vertex qb_verts[QUAD_BATCH_MAX_QUADS * 4];
+static int qb_indices[QUAD_BATCH_MAX_QUADS * 6];
+static bool qb_indices_initialized = false;
+
+static void quad_batch_init_indices(void) {
+	if (qb_indices_initialized)
+		return;
+	for (int i = 0; i < QUAD_BATCH_MAX_QUADS; i++) {
+		int v = i * 4;
+		int idx = i * 6;
+		qb_indices[idx + 0] = v + 0;
+		qb_indices[idx + 1] = v + 1;
+		qb_indices[idx + 2] = v + 2;
+		qb_indices[idx + 3] = v + 0;
+		qb_indices[idx + 4] = v + 2;
+		qb_indices[idx + 5] = v + 3;
+	}
+	qb_indices_initialized = true;
+}
+
+// Round UV up by at most 1 ULP when float division rounds down, so both GPU
+// samplers and SDL2's software renderer (which truncates uv * tex_dim to int)
+// recover exact integer source texel coordinates for 1px strips.
+static inline float quad_batch_uv(int k, int dim) {
+	if (k <= 0)
+		return 0.0f;
+	if (k >= dim)
+		return 1.0f;
+	float u = (float)k / (float)dim;
+	if ((double)u * (double)dim < (double)k)
+		u = nextafterf(u, 1.0f);
+	return u;
+}
+#endif
+
+static void quad_batch_begin_sdl_texture(struct quad_batch *qb, SDL_Texture *tx, const SDL_Rect *bounds) {
+	*qb = (struct quad_batch){0};
+	if (!tx)
+		return;
+	int tex_w = 0, tex_h = 0;
+	if (!sdl_GetTextureSize(tx, &tex_w, &tex_h) || tex_w <= 0 || tex_h <= 0)
+		return;
+	SDL_Rect tex_rect = { 0, 0, tex_w, tex_h };
+	if (bounds) {
+		qb->src_off_x = bounds->x;
+		qb->src_off_y = bounds->y;
+		if (!SDL_GetRectIntersection(bounds, &tex_rect, &qb->src_bounds))
+			return;
+	} else {
+		qb->src_off_x = 0;
+		qb->src_off_y = 0;
+		qb->src_bounds = tex_rect;
+	}
+	if (qb->src_bounds.w <= 0 || qb->src_bounds.h <= 0)
+		return;
+	qb->tx = tx;
+	qb->tex_w = tex_w;
+	qb->tex_h = tex_h;
+	qb->count = 0;
+}
+
+static void quad_batch_begin_effect_texture(struct quad_batch *qb, EffectTexture *t) {
+	if (!t) {
+		*qb = (struct quad_batch){0};
+		return;
+	}
+	quad_batch_begin_sdl_texture(qb, effect_texture_sdl(t), &t->rect);
+}
+
+static void quad_batch_flush(struct quad_batch *qb) {
+#if XSYSTEM35_SDL_VERSION >= 3 || SDL_VERSION_ATLEAST(2, 0, 18)
+	if (qb->count > 0 && qb->tx) {
+		quad_batch_init_indices();
+		sdl_RenderGeometry(gfx_renderer, qb->tx, qb_verts, qb->count * 4, qb_indices, qb->count * 6);
+	}
+	qb->count = 0;
+#else
+	(void)qb;
+#endif
+}
+
+static void quad_batch_push(struct quad_batch *qb, const SDL_Rect *sr, const SDL_Rect *dr, Uint8 alpha) {
+	if (!qb->tx || qb->src_bounds.w <= 0 || qb->src_bounds.h <= 0 || !dr)
+		return;
+	SDL_Rect real_sr;
+	if (!sr) {
+		real_sr = qb->src_bounds;
+	} else {
+		real_sr = *sr;
+		real_sr.x += qb->src_off_x;
+		real_sr.y += qb->src_off_y;
+	}
+	if (real_sr.w <= 0 || real_sr.h <= 0 || dr->w <= 0 || dr->h <= 0)
+		return;
+
+	SDL_Rect clipped_sr;
+	if (!SDL_GetRectIntersection(&real_sr, &qb->src_bounds, &clipped_sr))
+		return;
+	if (clipped_sr.w <= 0 || clipped_sr.h <= 0)
+		return;
+
+	float dx0 = (float)dr->x;
+	float dy0 = (float)dr->y;
+	float dx1 = (float)(dr->x + dr->w);
+	float dy1 = (float)(dr->y + dr->h);
+
+	if (clipped_sr.x != real_sr.x || clipped_sr.w != real_sr.w) {
+		float scale_x = (float)dr->w / (float)real_sr.w;
+		dx0 = (float)dr->x + (float)(clipped_sr.x - real_sr.x) * scale_x;
+		dx1 = dx0 + (float)clipped_sr.w * scale_x;
+	}
+	if (clipped_sr.y != real_sr.y || clipped_sr.h != real_sr.h) {
+		float scale_y = (float)dr->h / (float)real_sr.h;
+		dy0 = (float)dr->y + (float)(clipped_sr.y - real_sr.y) * scale_y;
+		dy1 = dy0 + (float)clipped_sr.h * scale_y;
+	}
+
+#if XSYSTEM35_SDL_VERSION >= 3 || SDL_VERSION_ATLEAST(2, 0, 18)
+	if (qb->count == QUAD_BATCH_MAX_QUADS)
+		quad_batch_flush(qb);
+
+	float u0 = quad_batch_uv(clipped_sr.x, qb->tex_w);
+	float v0 = quad_batch_uv(clipped_sr.y, qb->tex_h);
+	float u1 = quad_batch_uv(clipped_sr.x + clipped_sr.w, qb->tex_w);
+	float v1 = quad_batch_uv(clipped_sr.y + clipped_sr.h, qb->tex_h);
+
+	SDL_Vertex *v = &qb_verts[qb->count * 4];
+	v[0].position.x = dx0; v[0].position.y = dy0;
+	v[0].color = sdl_VertexColor(255, 255, 255, alpha);
+	v[0].tex_coord.x = u0; v[0].tex_coord.y = v0;
+
+	v[1].position.x = dx1; v[1].position.y = dy0;
+	v[1].color = v[0].color;
+	v[1].tex_coord.x = u1; v[1].tex_coord.y = v0;
+
+	v[2].position.x = dx1; v[2].position.y = dy1;
+	v[2].color = v[0].color;
+	v[2].tex_coord.x = u1; v[2].tex_coord.y = v1;
+
+	v[3].position.x = dx0; v[3].position.y = dy1;
+	v[3].color = v[0].color;
+	v[3].tex_coord.x = u0; v[3].tex_coord.y = v1;
+
+	qb->count++;
+#else
+	SDL_Rect clipped_dr = {
+		.x = (int)dx0,
+		.y = (int)dy0,
+		.w = (int)(dx1 - dx0),
+		.h = (int)(dy1 - dy0),
+	};
+	if (clipped_dr.w <= 0 || clipped_dr.h <= 0)
+		return;
+	if (alpha != 255)
+		SDL_SetTextureAlphaMod(qb->tx, alpha);
+	sdl_RenderTexture(gfx_renderer, qb->tx, &clipped_sr, &clipped_dr);
+	if (alpha != 255)
+		SDL_SetTextureAlphaMod(qb->tx, 255);
+#endif
+}
+
 struct effect {
 	void (*draw)(struct effect *this, float progress);
 	// Optional. Advances the per-frame state, called once per effect_step().
@@ -323,6 +498,8 @@ static void crossfade_animation_draw_sub(SDL_Rect *rect, EffectTexture *tx, int 
 	SDL_Texture *sdl_tx = effect_texture_sdl(tx);
 	if (!sdl_tx)
 		return;
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, tx);
 	SDL_SetTextureBlendMode(sdl_tx, SDL_BLENDMODE_BLEND);
 	for (int i = 0; i < band_width; i++) {
 		SDL_Rect sr;
@@ -344,9 +521,10 @@ static void crossfade_animation_draw_sub(SDL_Rect *rect, EffectTexture *tx, int 
 		SDL_Rect dr = sr;
 		move_rect(&sr, tx_x, tx_y);
 		move_rect(&dr, rect->x, rect->y);
-		SDL_SetTextureAlphaMod(sdl_tx, 255 - (i + 1) * (256 / band_width));
-		render_effect_texture(tx, &sr, &dr);
+		Uint8 alpha = (Uint8)(255 - (i + 1) * (256 / band_width));
+		quad_batch_push(&qb, &sr, &dr, alpha);
 	}
+	quad_batch_flush(&qb);
 	SDL_SetTextureAlphaMod(sdl_tx, 255);
 	SDL_SetTextureBlendMode(sdl_tx, SDL_BLENDMODE_NONE);
 }
@@ -613,12 +791,15 @@ static void dithering_fade_draw(struct effect *eff, float progress) {
 	int level = roundf(progress * 16);
 
 	assert(eff->is_fullscreen);
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, eff->tx_new);
 	SDL_Rect dr = eff->dst_rect;
-	for (int i = 0; i < level; i++) {
+	for (int i = 0; i < level && i < 16; i++) {
 		dr.x = eff->dst_rect.x + dither_x[i];
 		dr.y = eff->dst_rect.y + dither_y[i];
-		render_effect_texture(eff->tx_new, NULL, &dr);
+		quad_batch_push(&qb, NULL, &dr, 255);
 	}
+	quad_batch_flush(&qb);
 }
 
 static void dithering_fade_free(struct effect *eff) {
@@ -687,6 +868,9 @@ static struct effect *skip_line_new(SDL_Rect *rect, EffectTexture *old, EffectTe
 static void skip_line_draw(struct effect *eff, float progress) {
 	render_effect_texture(eff->tx_old, NULL, &eff->dst_rect);
 
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, eff->tx_new);
+
 	if (eff->type == EFFECT_SKIP_LINE_UP_DOWN) {
 		int h = eff->dst_rect.h * progress;
 		SDL_Rect sr = { 0, 0, eff->dst_rect.w, 1 };
@@ -697,13 +881,13 @@ static void skip_line_draw(struct effect *eff, float progress) {
 		for (int y = 0; y < h; y += 2) {
 			sr.y = y;
 			dr.y = eff->dst_rect.y + y;
-			render_effect_texture(eff->tx_new, &sr, &dr);
+			quad_batch_push(&qb, &sr, &dr, 255);
 
 			if (y == 0 && eff->dst_rect.h & 1)
 				continue;
 			sr.y = bottom - y;
 			dr.y = eff->dst_rect.y + bottom - y;
-			render_effect_texture(eff->tx_new, &sr, &dr);
+			quad_batch_push(&qb, &sr, &dr, 255);
 		}
 	} else {
 		int w = eff->dst_rect.w * progress;
@@ -715,15 +899,16 @@ static void skip_line_draw(struct effect *eff, float progress) {
 		for (int x = 0; x < w; x += 2) {
 			sr.x = x;
 			dr.x = eff->dst_rect.x + x;
-			render_effect_texture(eff->tx_new, &sr, &dr);
+			quad_batch_push(&qb, &sr, &dr, 255);
 
 			if (x == 0 && eff->dst_rect.w & 1)
 				continue;
 			sr.x = right - x;
 			dr.x = eff->dst_rect.x + right - x;
-			render_effect_texture(eff->tx_new, &sr, &dr);
+			quad_batch_push(&qb, &sr, &dr, 255);
 		}
 	}
+	quad_batch_flush(&qb);
 }
 
 static void skip_line_free(struct effect *eff) {
@@ -831,19 +1016,34 @@ static void circle_wipe_draw(struct effect *eff, float progress) {
 	int hw = eff->dst_rect.w / 2;
 	int hh = eff->dst_rect.h / 2;
 	int r = sqrtf(hw*hw + hh*hh) * progress;
+	if (r <= 0 || hw <= 0 || hh <= 0)
+		return;
 
-	for (int y = -r; y < r; y++) {
-		if (y < -hh || y >= hh)
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, fg);
+
+	int64_t r2 = (int64_t)r * r;
+	int y_start = max(-r, -hh);
+	int y_end = min(r, hh);
+	for (int y = y_start; y < y_end; y++) {
+		int64_t rem = r2 - (int64_t)y * y;
+		if (rem < 1)
 			continue;
-		for (int x = max(-r, -hw); x < 0; x++) {
-			if (y*y + x*x <= r*r) {
-				SDL_Rect sr = {hw + x, hh + y, -2*x, 1};
-				SDL_Rect dr = {eff->dst_rect.x + hw + x, eff->dst_rect.y + hh + y, -2*x, 1};
-				render_effect_texture(fg, &sr, &dr);
-				break;
-			}
-		}
+		int ax = (int)sqrtf((float)rem);
+		while ((int64_t)(ax + 1) * (ax + 1) <= rem)
+			ax++;
+		while ((int64_t)ax * ax > rem)
+			ax--;
+		if (ax > hw)
+			ax = hw;
+		if (ax <= 0)
+			continue;
+		int x = -ax;
+		SDL_Rect sr = {hw + x, hh + y, -2*x, 1};
+		SDL_Rect dr = {eff->dst_rect.x + hw + x, eff->dst_rect.y + hh + y, -2*x, 1};
+		quad_batch_push(&qb, &sr, &dr, 255);
 	}
+	quad_batch_flush(&qb);
 }
 
 static void circle_wipe_free(struct effect *eff) {
@@ -866,7 +1066,7 @@ static struct effect *blind_new(SDL_Rect *rect, EffectTexture *old, EffectTextur
 	return eff;
 }
 
-static void blind_vdraw(float progress, SDL_Rect *rect, EffectTexture *tx_new, int offset_y, bool flip) {
+static void blind_vdraw(float progress, SDL_Rect *rect, struct quad_batch *qb, int offset_y, bool flip) {
 	const int N = 16;
 
 	int nr_bands = rect->h / N + N - 1;
@@ -882,7 +1082,7 @@ static void blind_vdraw(float progress, SDL_Rect *rect, EffectTexture *tx_new, i
 		SDL_Rect dr = sr;
 		move_rect(&dr, rect->x, rect->y);
 		sr.y += offset_y;
-		render_effect_texture(tx_new, &sr, &dr);
+		quad_batch_push(qb, &sr, &dr, 255);
 	}
 	for (int i = 1; i < N; i++) {
 		int y = (step - i) * N;
@@ -894,7 +1094,7 @@ static void blind_vdraw(float progress, SDL_Rect *rect, EffectTexture *tx_new, i
 		SDL_Rect dr = sr;
 		move_rect(&dr, rect->x, rect->y);
 		sr.y += offset_y;
-		render_effect_texture(tx_new, &sr, &dr);
+		quad_batch_push(qb, &sr, &dr, 255);
 	}
 }
 
@@ -903,18 +1103,21 @@ static void blind_draw(struct effect *eff, float progress) {
 
 	render_effect_texture(eff->tx_old, NULL, &eff->dst_rect);
 
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, eff->tx_new);
+
 	if (eff->type == EFFECT_BLIND_DOWN || eff->type == EFFECT_BLIND_UP || eff->type == EFFECT_BLIND_DOWN_LR) {
-		blind_vdraw(progress, &eff->dst_rect, eff->tx_new, 0, eff->type == EFFECT_BLIND_UP);
+		blind_vdraw(progress, &eff->dst_rect, &qb, 0, eff->type == EFFECT_BLIND_UP);
 	}
 	if (eff->type == EFFECT_BLIND_UP_DOWN) {
 		SDL_Rect top_rect = eff->dst_rect;
 		top_rect.h = top_rect.h / (N * 2) * N;
-		blind_vdraw(progress, &top_rect, eff->tx_new, 0, false);
+		blind_vdraw(progress, &top_rect, &qb, 0, false);
 
 		SDL_Rect bottom_rect = eff->dst_rect;
 		bottom_rect.y += top_rect.h;
 		bottom_rect.h -= top_rect.h;
-		blind_vdraw(progress, &bottom_rect, eff->tx_new, top_rect.h, true);
+		blind_vdraw(progress, &bottom_rect, &qb, top_rect.h, true);
 	}
 
 	if (eff->type == EFFECT_BLIND_LR || eff->type == EFFECT_BLIND_RL || eff->type == EFFECT_BLIND_DOWN_LR) {
@@ -930,7 +1133,7 @@ static void blind_draw(struct effect *eff, float progress) {
 				flip_rect_h(&sr, eff->dst_rect.w);
 			SDL_Rect dr = sr;
 			move_rect(&dr, eff->dst_rect.x, eff->dst_rect.y);
-			render_effect_texture(eff->tx_new, &sr, &dr);
+			quad_batch_push(&qb, &sr, &dr, 255);
 		}
 		for (int i = 1; i < N; i++) {
 			int x = (step - i) * N;
@@ -941,9 +1144,10 @@ static void blind_draw(struct effect *eff, float progress) {
 				flip_rect_h(&sr, eff->dst_rect.w);
 			SDL_Rect dr = sr;
 			move_rect(&dr, eff->dst_rect.x, eff->dst_rect.y);
-			render_effect_texture(eff->tx_new, &sr, &dr);
+			quad_batch_push(&qb, &sr, &dr, 255);
 		}
 	}
+	quad_batch_flush(&qb);
 }
 
 static void blind_free(struct effect *eff) {
@@ -1554,25 +1758,43 @@ static void polygon_rotate_draw(struct effect *eff, float progress) {
 
 	int w = vertical ? eff->dst_rect.w : eff->dst_rect.h;
 	int h = vertical ? eff->dst_rect.h : eff->dst_rect.w;
+	if (w <= 0 || h <= 0)
+		return;
 	float dlx = w * (lx * distance + 0.5f);
 	float drx = w * (rx * distance + 0.5f);
+	if (drx <= dlx)
+		return;
+
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, texture);
 
 	// Perspective-correct interpolation.
 	for (int x = dlx; x <= drx; x++) {
 		if (x < 0 || x >= w)
 			continue;
 		float t = (x - dlx) / (drx - dlx);
+		if (t < 0.0f)
+			t = 0.0f;
+		else if (t > 1.0f)
+			t = 1.0f;
 		float recip_z = (1 - t) * (1 / lz) + t * (1 / rz);
 		float tx = t * (w / rz) / recip_z;
-		SDL_Rect sr = {tx, 0, 1, h};
+		int src_x = (int)tx;
+		if (src_x < 0)
+			src_x = 0;
+		else if (src_x >= w)
+			src_x = w - 1;
+		SDL_Rect sr = {src_x, 0, 1, h};
 		float dh = h * recip_z * distance;
 		SDL_Rect dr = {x, (h - dh) / 2, 1, dh};
 		if (!vertical) {
 			transpose_rect(&sr);
 			transpose_rect(&dr);
 		}
-		render_effect_texture(texture, &sr, &dr);
+		move_rect(&dr, eff->dst_rect.x, eff->dst_rect.y);
+		quad_batch_push(&qb, &sr, &dr, 255);
 	}
+	quad_batch_flush(&qb);
 }
 
 static void polygon_rotate_free(struct effect *eff) {
@@ -1609,13 +1831,16 @@ static void wave_warp_h(EffectTexture *src, SDL_Texture *dst, int w, int h, floa
 	SDL_SetRenderTarget(gfx_renderer, dst);
 	SDL_SetRenderDrawColor(gfx_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(gfx_renderer);
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, src);
 	SDL_Rect sr = {0, 0, w, 1};
 	SDL_Rect dr = {0, 0, w, 1};
 	for (int y = 0; y < h; y++) {
 		sr.y = dr.y = y;
 		dr.x = sinf(phase + y * (2 * M_PIf / 360 * length)) * amplitude;
-		render_effect_texture(src, &sr, &dr);
+		quad_batch_push(&qb, &sr, &dr, 255);
 	}
+	quad_batch_flush(&qb);
 	SDL_SetRenderTarget(gfx_renderer, NULL);
 }
 
@@ -1623,13 +1848,16 @@ static void wave_warp_v(SDL_Texture *src, SDL_Texture *dst, int w, int h, float 
 	SDL_SetRenderTarget(gfx_renderer, dst);
 	SDL_SetRenderDrawColor(gfx_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(gfx_renderer);
+	struct quad_batch qb;
+	quad_batch_begin_sdl_texture(&qb, src, NULL);
 	SDL_Rect sr = {0, 0, 1, h};
 	SDL_Rect dr = {0, 0, 1, h};
 	for (int x = 0; x < w; x++) {
 		sr.x = dr.x = x;
 		dr.y = sinf(phase + x * (2 * M_PIf / 360 * length)) * amplitude;
-		sdl_RenderTexture(gfx_renderer, src, &sr, &dr);
+		quad_batch_push(&qb, &sr, &dr, 255);
 	}
+	quad_batch_flush(&qb);
 	SDL_SetRenderTarget(gfx_renderer, NULL);
 }
 
@@ -1718,16 +1946,19 @@ static struct effect *raster_blend_new(SDL_Rect *rect, int sx, int sy) {
 }
 
 static void raster_blend_draw(struct effect *eff, float progress) {
+	struct quad_batch qb;
+	quad_batch_begin_effect_texture(&qb, eff->tx_new);
 	SDL_Rect s_rect = { 0, 0, eff->dst_rect.w, 1 };
 	SDL_Rect d_rect = eff->dst_rect;
 	d_rect.h = 1;
 	for (int y = 0; y < eff->dst_rect.h; y++) {
 		float t = 1.f - 4.f * progress + 3.f * y / eff->dst_rect.h;
 		d_rect.x = eff->dst_rect.x + (t < 0 ? 0 : sinf(2 * M_PIf * t) * 50);
-		render_effect_texture(eff->tx_new, &s_rect, &d_rect);
+		quad_batch_push(&qb, &s_rect, &d_rect, 255);
 		s_rect.y++;
 		d_rect.y++;
 	}
+	quad_batch_flush(&qb);
 }
 
 static void raster_blend_free(struct effect *eff) {
@@ -1890,6 +2121,9 @@ struct effect *effect_init(SDL_Rect *rect, surface_t *old, int ox, int oy, surfa
 }
 
 struct effect *sprite_effect_init(SDL_Rect *rect, int dx, int dy, int sx, int sy, int col, enum effect_type type) {
+	if (type == EFFECT_RASTER_BLEND)
+		return raster_blend_new(rect, sx, sy);
+
 	EffectTexture *tx_old = create_effect_texture(gfx_dibinfo, dx, dy, rect->w, rect->h);
 	SDL_Surface *sprite = gfx_dib_to_surface_colorkey(sx, sy, rect->w, rect->h, col);
 	EffectTexture *tx_new = create_effect_texture_from_surface(sprite);
@@ -1902,9 +2136,9 @@ struct effect *sprite_effect_init(SDL_Rect *rect, int dx, int dy, int sx, int sy
 	case EFFECT_SKIP_LINE_UP_DOWN:
 	case EFFECT_SKIP_LINE_LR_RL:
 		return skip_line_new(rect, tx_old, tx_new, type);
-	case EFFECT_RASTER_BLEND:
-		return raster_blend_new(rect, sx, sy);
 	default:
+		destroy_effect_texture(tx_old);
+		destroy_effect_texture(tx_new);
 		SYSERROR("Unknown sprite effect %d", type);
 		return NULL;
 	}

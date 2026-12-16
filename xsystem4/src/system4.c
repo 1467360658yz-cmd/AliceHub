@@ -104,6 +104,7 @@ void apply_game_specific_hacks(struct ain *ain);
 void parts_set_mixed_display_text(bool enable);
 void parts_set_allow_mixed_display_text(bool allow);
 void parts_configure_switch_memory_budgets(bool applet_mode);
+void sprite_cg_cache_configure_switch_budget(bool applet_mode);
 
 #ifdef __ANDROID__
 static pthread_t android_sdl_main_thread;
@@ -2150,6 +2151,7 @@ int main(int argc, char *argv[])
 	sys_error_handler = error_handler;
 	sys_exit_handler = NULL;
 	parts_configure_switch_memory_budgets(switch_is_applet_mode());
+	sprite_cg_cache_configure_switch_budget(switch_is_applet_mode());
 #endif
 	if (audit) {
 		ain_audit(stdout, ain);

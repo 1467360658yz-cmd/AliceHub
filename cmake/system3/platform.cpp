@@ -1,6 +1,16 @@
 #include <SDL.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
 #include <string>
 #include "../android/frame_pacer.h"
+#if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
+#include <errno.h>
+#include <pthread.h>
+#include <time.h>
+#endif
 #if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 #include "../windows/game_translation.h"
 #endif
@@ -8,9 +18,6 @@
 #include <cstdlib>
 #endif
 #if defined(__ANDROID__)
-#include <atomic>
-#include <chrono>
-#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -18,13 +25,193 @@
 #include <jni.h>
 #include "../android/frame_stats.h"
 #include <limits.h>
-#include <mutex>
-#include <pthread.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#include <time.h>
 #include <unistd.h>
 #endif
+
+static std::atomic<uint64_t> sys3_rendered_frames{0};
+
+extern "C" uint64_t alicehub_sys3_get_rendered_frame_count(void)
+{
+    return sys3_rendered_frames.load(std::memory_order_relaxed);
+}
+
+extern "C" void alicehub_sys3_wake_idle(void);
+
+namespace {
+
+#if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
+pthread_mutex_t g_sys3_idle_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_sys3_idle_cond;
+bool g_sys3_idle_cond_ready = false;
+bool g_sys3_idle_cond_monotonic = false;
+bool g_sys3_idle_wake_pending = false;
+
+void sys3_idle_cond_init_locked()
+{
+    if (g_sys3_idle_cond_ready)
+        return;
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) == 0) {
+        if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0) {
+            if (pthread_cond_init(&g_sys3_idle_cond, &attr) == 0) {
+                g_sys3_idle_cond_monotonic = true;
+                g_sys3_idle_cond_ready = true;
+            }
+        }
+        pthread_condattr_destroy(&attr);
+    }
+    if (!g_sys3_idle_cond_ready) {
+        if (pthread_cond_init(&g_sys3_idle_cond, nullptr) == 0) {
+            g_sys3_idle_cond_monotonic = false;
+            g_sys3_idle_cond_ready = true;
+        }
+    }
+}
+#else
+std::mutex g_sys3_idle_mutex;
+std::condition_variable g_sys3_idle_cv;
+bool g_sys3_idle_wake_pending = false;
+#endif
+
+std::atomic<bool> g_sys3_idle_watch_installed{false};
+
+#ifdef __ANDROID__
+unsigned long g_sys3_timerslack_ns = 0;
+std::atomic<bool> g_sys3_in_background{false};
+
+void sys3_apply_timerslack_ns(unsigned long ns)
+{
+    if (ns == 0 || g_sys3_timerslack_ns == ns)
+        return;
+    if (prctl(PR_SET_TIMERSLACK, ns, 0, 0, 0) == 0)
+        g_sys3_timerslack_ns = ns;
+}
+#endif
+
+int SDLCALL sys3_idle_event_watch(void *userdata, SDL_Event *event)
+{
+    (void)userdata;
+    (void)event;
+    alicehub_sys3_wake_idle();
+    return 1;
+}
+
+void sys3_ensure_idle_event_watch()
+{
+    if (!g_sys3_idle_watch_installed.load(std::memory_order_acquire)) {
+        if (!g_sys3_idle_watch_installed.exchange(true, std::memory_order_acq_rel)) {
+            SDL_AddEventWatch(sys3_idle_event_watch, nullptr);
+        }
+    }
+}
+
+void sys3_reinstall_idle_event_watch()
+{
+    SDL_DelEventWatch(sys3_idle_event_watch, nullptr);
+    SDL_AddEventWatch(sys3_idle_event_watch, nullptr);
+    g_sys3_idle_watch_installed.store(true, std::memory_order_release);
+}
+
+}  // namespace
+
+extern "C" void alicehub_sys3_wake_idle(void)
+{
+#if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
+    pthread_mutex_lock(&g_sys3_idle_mutex);
+    g_sys3_idle_wake_pending = true;
+    if (g_sys3_idle_cond_ready)
+        pthread_cond_broadcast(&g_sys3_idle_cond);
+    pthread_mutex_unlock(&g_sys3_idle_mutex);
+#else
+    {
+        std::lock_guard<std::mutex> lock(g_sys3_idle_mutex);
+        g_sys3_idle_wake_pending = true;
+    }
+    g_sys3_idle_cv.notify_all();
+#endif
+}
+
+extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
+{
+    if (max_ms == 0)
+        return;
+    sys3_ensure_idle_event_watch();
+#if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
+    pthread_mutex_lock(&g_sys3_idle_mutex);
+    sys3_idle_cond_init_locked();
+    if (g_sys3_idle_wake_pending) {
+        g_sys3_idle_wake_pending = false;
+        pthread_mutex_unlock(&g_sys3_idle_mutex);
+        return;
+    }
+    if (!g_sys3_idle_cond_ready) {
+        pthread_mutex_unlock(&g_sys3_idle_mutex);
+        SDL_Delay(max_ms);
+        return;
+    }
+    struct timespec ts;
+    clockid_t clk = g_sys3_idle_cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+    if (clock_gettime(clk, &ts) == 0) {
+        uint64_t nsec = static_cast<uint64_t>(ts.tv_nsec) +
+                        static_cast<uint64_t>(max_ms % 1000u) * 1000000ULL;
+        ts.tv_sec += static_cast<time_t>(max_ms / 1000u) + static_cast<time_t>(nsec / 1000000000ULL);
+        ts.tv_nsec = static_cast<long>(nsec % 1000000000ULL);
+        while (!g_sys3_idle_wake_pending) {
+            int rc = pthread_cond_timedwait(&g_sys3_idle_cond, &g_sys3_idle_mutex, &ts);
+            if (rc == ETIMEDOUT || (rc != 0 && rc != EINTR))
+                break;
+        }
+    }
+    g_sys3_idle_wake_pending = false;
+    pthread_mutex_unlock(&g_sys3_idle_mutex);
+#else
+    std::unique_lock<std::mutex> lock(g_sys3_idle_mutex);
+    if (!g_sys3_idle_wake_pending) {
+        g_sys3_idle_cv.wait_for(
+            lock, std::chrono::milliseconds(max_ms),
+            [] { return g_sys3_idle_wake_pending; });
+    }
+    g_sys3_idle_wake_pending = false;
+#endif
+}
+
+// mode: 0 = active (50us), 1 = idle (4ms), 2 = background (10ms)
+extern "C" void alicehub_sys3_set_timerslack_mode(int mode)
+{
+#ifdef __ANDROID__
+    if (g_sys3_in_background.load(std::memory_order_acquire) && mode != 2)
+        return;
+    unsigned long ns = 50000UL;
+    if (mode == 1)
+        ns = 4000000UL;
+    else if (mode == 2)
+        ns = 10000000UL;
+    sys3_apply_timerslack_ns(ns);
+#else
+    (void)mode;
+#endif
+}
+
+extern "C" void alicehub_sys3_on_background(bool bg)
+{
+#ifdef __ANDROID__
+    g_sys3_in_background.store(bg, std::memory_order_release);
+    if (bg) {
+        sys3_apply_timerslack_ns(10000000UL);
+        alicehub_sys3_wake_idle();
+    } else {
+        g_sys3_timerslack_ns = 0;
+        sys3_apply_timerslack_ns(50000UL);
+    }
+#else
+    if (bg)
+        alicehub_sys3_wake_idle();
+#endif
+}
+
 #if !defined(__ANDROID__)
 static android_frame_pacer sys3_desktop_pacer;
 static bool sys3_desktop_pacer_active = false;
@@ -38,6 +225,7 @@ bool alicehub_sys3_init_pacing()
         frame_pacer_init(&sys3_desktop_pacer, rate);
     sys3_desktop_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, sys3_desktop_vsync ? "1" : "0");
+    sys3_reinstall_idle_event_watch();
     return sys3_desktop_vsync;
 }
 
@@ -49,6 +237,7 @@ void alicehub_sys3_before_present()
 
 void alicehub_sys3_frame_presented()
 {
+    sys3_rendered_frames.fetch_add(1, std::memory_order_relaxed);
     if (sys3_desktop_pacer_active)
         frame_pacer_after_swap(&sys3_desktop_pacer, sys3_desktop_vsync, android_monotonic_ns());
 }
@@ -438,7 +627,6 @@ void alicehub_sys3_init_android_logging(int argc, char **argv)
 
 static android_frame_pacer sys3_pacer;
 static bool sys3_vsync;
-static std::atomic<uint64_t> sys3_rendered_frames{0};
 
 void alicehub_sys3_reset_pacing()
 {
@@ -469,6 +657,8 @@ SDL_Renderer *alicehub_sys3_create_android_renderer(SDL_Window *window)
 {
     frame_pacer_init(&sys3_pacer, SDL_getenv("ALICEHUB_TARGET_FPS"));
     frame_stats_reset();
+    sys3_reinstall_idle_event_watch();
+    alicehub_sys3_set_timerslack_mode(0);
     sys3_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, sys3_vsync ? "1" : "0");
     Uint32 vsync_flag = sys3_vsync ? SDL_RENDERER_PRESENTVSYNC : 0;
@@ -739,7 +929,7 @@ char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
     bool waited_significantly = false;
     while (alicehub_sys3_is_inject_enabled() && sys3_cap_now_ms() < deadline_ms) {
         SDL_PumpEvents();
-        SDL_Delay(6);
+        alicehub_sys3_idle_wait_ms(16);
         if (sys3_cap_now_ms() - start_ms >= 20)
             waited_significantly = true;
         bool still_running = false;

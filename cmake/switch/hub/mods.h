@@ -28,7 +28,14 @@ typedef struct {
     size_t count;
 } ModsCatalog;
 
+typedef struct {
+    const char *name;
+    bool present;
+} ModsTopLevelOverride;
+
 const ModsGame *mods_game(const char *directory, HubEngine engine);
+const ModsGame *mods_game_virtual(const char *directory, HubEngine engine,
+                                  const ModsTopLevelOverride *overrides, size_t count);
 bool mods_game_has_uncensored(const ModsGame *game);
 const char *mods_catalog_path(ModsKind kind);
 bool mods_catalog_parse(ModsCatalog *, const ModsGame *, const char *json);

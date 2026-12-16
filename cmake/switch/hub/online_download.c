@@ -144,12 +144,28 @@ static int progress(void *data, curl_off_t total, curl_off_t now,
     return stop(data);
 }
 
-static CURL *connect_to(const char *url, OnlineTransfer *transfer)
+void online_transfer_cleanup(OnlineTransfer *transfer)
 {
-    CURL *curl = curl_easy_init();
-    if (!curl) {
-        snprintf(transfer->error, sizeof(transfer->error), "Could not initialize HTTPS");
-        return NULL;
+    if (transfer && transfer->curl_handle) {
+        curl_easy_cleanup((CURL *)transfer->curl_handle);
+        transfer->curl_handle = NULL;
+    }
+}
+
+static CURL *acquire_curl(const char *url, OnlineTransfer *transfer)
+{
+    CURL *curl = NULL;
+    if (transfer->reuse_connection && transfer->curl_handle) {
+        curl = (CURL *)transfer->curl_handle;
+        curl_easy_reset(curl);
+    } else {
+        curl = curl_easy_init();
+        if (!curl) {
+            snprintf(transfer->error, sizeof(transfer->error), "Could not initialize HTTPS");
+            return NULL;
+        }
+        if (transfer->reuse_connection)
+            transfer->curl_handle = curl;
     }
     curl_easy_setopt(curl, CURLOPT_URL, url);
 #if LIBCURL_VERSION_NUM >= 0x075500
@@ -172,6 +188,20 @@ static CURL *connect_to(const char *url, OnlineTransfer *transfer)
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, transfer);
     return curl;
+}
+
+static void release_curl(OnlineTransfer *transfer, CURL *curl, bool drop)
+{
+    if (!curl)
+        return;
+    if (transfer->reuse_connection && transfer->curl_handle == curl) {
+        if (drop)
+            online_transfer_cleanup(transfer);
+        else
+            curl_easy_reset(curl);
+    } else {
+        curl_easy_cleanup(curl);
+    }
 }
 
 typedef struct {
@@ -216,7 +246,7 @@ bool online_fetch_json(const char *id, const char *key, size_t limit, char **jso
     char url[ONLINE_URL_SIZE];
     if (!limit || limit > ONLINE_MANIFEST_LIMIT || !online_payload_url(id, key, url))
         return false;
-    CURL *curl = connect_to(url, transfer);
+    CURL *curl = acquire_curl(url, transfer);
     if (!curl)
         return false;
     ManifestBody body = {.limit = limit};
@@ -225,7 +255,7 @@ bool online_fetch_json(const char *id, const char *key, size_t limit, char **jso
     CURLcode result = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    curl_easy_cleanup(curl);
+    release_curl(transfer, curl, result != CURLE_OK);
     if (result != CURLE_OK || status != 200) {
         http_error(transfer, "Manifest", status, result);
         free(body.text);
@@ -346,10 +376,81 @@ bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTran
 }
 
 typedef struct {
+    HubSha256 ctx;
+    uint64_t hashed_bytes;
+    bool active;
+} StreamSha;
+
+static bool hash_file_prefix(const char *path, uint64_t prefix_len, StreamSha *sha,
+                             OnlineTransfer *transfer)
+{
+    sha->active = false;
+    sha->hashed_bytes = 0;
+    if (stop(transfer))
+        return false;
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return false;
+    unsigned char *block = malloc(256 * 1024);
+    if (!block) {
+        fclose(file);
+        return false;
+    }
+    hub_sha256_init(&sha->ctx);
+    uint64_t remaining = prefix_len;
+    bool ok = true;
+    while (remaining > 0) {
+        if (stop(transfer)) {
+            ok = false;
+            break;
+        }
+        size_t want = remaining > (256 * 1024) ? (256 * 1024) : (size_t)remaining;
+        size_t n = fread(block, 1, want, file);
+        if (n > 0) {
+            hub_sha256_update(&sha->ctx, block, n);
+            remaining -= n;
+        }
+        if (n < want) {
+            ok = false;
+            break;
+        }
+    }
+    free(block);
+    fclose(file);
+    if (ok) {
+        sha->hashed_bytes = prefix_len;
+        sha->active = true;
+    }
+    return ok;
+}
+
+static bool finish_stream_sha(const char *path, const OnlineEntry *entry,
+                              StreamSha *sha, OnlineTransfer *transfer)
+{
+    if (stop(transfer))
+        return false;
+    struct stat st;
+    if (sha->active && sha->hashed_bytes == entry->size &&
+        !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+        (uint64_t)st.st_size == entry->size &&
+        present_bytes(path, entry->size) == entry->size) {
+        unsigned char hash[32];
+        char actual[ONLINE_SHA_SIZE];
+        hub_sha256_final(&sha->ctx, hash);
+        sha->active = false;
+        for (size_t i = 0; i < sizeof(hash); ++i)
+            snprintf(actual + i * 2, 3, "%02x", hash[i]);
+        return !strcmp(actual, entry->sha256);
+    }
+    return online_verified_file(path, entry, transfer);
+}
+
+typedef struct {
     const OnlineEntry *entry;
     const char *path, *meta, *url;
     OnlineTransfer *transfer;
     OnlineStallDetector *stall_detector;
+    StreamSha *stream_sha;
     FILE *output;
     uint64_t offset, present, received;
     long status;
@@ -435,7 +536,18 @@ static bool prepare_payload(Payload *p)
     p->output = fopen(p->path, append ? "ab" : "wb");
     if (!p->output || (!append && p->meta && !write_resume(p->meta, p->url, p->entry, p->tag))) {
         p->storage_error = true;
+        if (p->stream_sha)
+            p->stream_sha->active = false;
         return false;
+    }
+    if (p->stream_sha) {
+        if (!append) {
+            hub_sha256_init(&p->stream_sha->ctx);
+            p->stream_sha->hashed_bytes = 0;
+            p->stream_sha->active = true;
+        } else if (!p->stream_sha->active || p->stream_sha->hashed_bytes != p->offset) {
+            p->stream_sha->active = false;
+        }
     }
     if (append) {
         p->validated_partial = true;
@@ -522,8 +634,14 @@ static size_t payload_body(char *body, size_t size, size_t count, void *data)
     size_t written = fwrite(body, 1, n, p->output);
     p->present += written;
     p->received += written;
+    if (written > 0 && p->stream_sha && p->stream_sha->active) {
+        hub_sha256_update(&p->stream_sha->ctx, body, written);
+        p->stream_sha->hashed_bytes += written;
+    }
     if (written != n) {
         p->storage_error = true;
+        if (p->stream_sha)
+            p->stream_sha->active = false;
         p->transfer->report(p->transfer->context, p->present, p->received);
         return written;
     }
@@ -592,7 +710,7 @@ static bool wait_before_retry(OnlineTransfer *transfer, unsigned attempt)
 static bool fetch_payload(Payload *p)
 {
     p->transfer->error[0] = 0;
-    CURL *curl = connect_to(p->url, p->transfer);
+    CURL *curl = acquire_curl(p->url, p->transfer);
     if (!curl)
         return false;
     if (p->force_fresh) {
@@ -613,7 +731,7 @@ static bool fetch_payload(Payload *p)
         snprintf(if_range, sizeof(if_range), "If-Range: %s", p->previous_tag);
         headers = curl_slist_append(NULL, if_range);
         if (!headers) {
-            curl_easy_cleanup(curl);
+            release_curl(p->transfer, curl, false);
             return false;
         }
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -635,7 +753,11 @@ static bool fetch_payload(Payload *p)
         if (fclose(p->output))
             p->storage_error = true;
     }
-    curl_easy_cleanup(curl);
+    if (p->stream_sha && p->stream_sha->active) {
+        if (p->storage_error || (p->output && p->present != p->stream_sha->hashed_bytes))
+            p->stream_sha->active = false;
+    }
+    release_curl(p->transfer, curl, p->low_speed_stalled || result != CURLE_OK);
     curl_slist_free_all(headers);
     if (p->storage_error)
         snprintf(p->transfer->error, sizeof(p->transfer->error), "Could not write download to SD");
@@ -660,6 +782,7 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
         return false;
     OnlineStallDetector detector;
     online_stall_detector_init(&detector);
+    StreamSha stream_sha = {0};
     uint64_t received = 0;
     unsigned attempt = 1;
     unsigned stall_reconnects = 0;
@@ -675,13 +798,19 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
             return false;
         Payload p = {
             .entry = entry, .path = path, .meta = meta, .url = url,
-            .transfer = transfer, .stall_detector = &detector, .received = received,
+            .transfer = transfer, .stall_detector = &detector, .stream_sha = &stream_sha,
+            .received = received,
             .force_fresh = force_fresh,
             .allow_stall_abort = stall_reconnects < ONLINE_MAX_STALL_RECONNECTS,
             .initial_range_unsupported = range_unsupported
         };
         if (offset && offset < entry->size && read_resume(meta, url, entry, p.previous_tag))
             p.offset = offset;
+        if (p.offset > 0 && (!stream_sha.active || stream_sha.hashed_bytes != p.offset)) {
+            hash_file_prefix(path, p.offset, &stream_sha, transfer);
+            if (stop(transfer))
+                return false;
+        }
         if (fetch_payload(&p))
             break;
         received = p.received;
@@ -691,8 +820,10 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
             range_unsupported = false;
         else if (p.range_ignored)
             range_unsupported = true;
-        if (p.storage_error)
+        if (p.storage_error) {
+            stream_sha.active = false;
             return false;
+        }
         if (p.low_speed_stalled) {
             uint64_t new_offset = present_bytes(path, entry->size);
             uint64_t advanced = new_offset > offset ? new_offset - offset : 0;
@@ -715,6 +846,7 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
             /* Server rejected the resume point; drop it and fetch the file again. */
             unlink(path);
             unlink(meta);
+            stream_sha.active = false;
             ++attempt;
             force_fresh = false;
             continue;
@@ -741,7 +873,7 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
         ++attempt;
         force_fresh = false;
     }
-    if (online_verified_file(path, entry, transfer))
+    if (finish_stream_sha(path, entry, &stream_sha, transfer))
         return true;
     if (!stop(transfer)) {
         unlink(path);
@@ -758,8 +890,12 @@ bool online_fetch_verified_to(const char *id, const OnlineEntry *entry, const ch
     if (!entry->size || entry->size > ONLINE_FILE_LIMIT ||
         !online_payload_url(id, entry->key, url) || stop(transfer))
         return false;
+    StreamSha stream_sha = {0};
     for (unsigned attempt = 1;; ++attempt) {
-        Payload p = {.entry = entry, .path = path, .url = url, .transfer = transfer};
+        Payload p = {
+            .entry = entry, .path = path, .url = url, .transfer = transfer,
+            .stream_sha = &stream_sha
+        };
         if (fetch_payload(&p))
             break;
         if (stop(transfer) || !transient_failure(&p) || attempt >= ONLINE_FETCH_ATTEMPTS)
@@ -767,7 +903,7 @@ bool online_fetch_verified_to(const char *id, const OnlineEntry *entry, const ch
         if (!wait_before_retry(transfer, attempt))
             return false;
     }
-    if (online_verified_file(path, entry, transfer))
+    if (finish_stream_sha(path, entry, &stream_sha, transfer))
         return true;
     if (!stop(transfer))
         snprintf(transfer->error, sizeof(transfer->error), "SHA-256 mismatch: %.128s", entry->path);

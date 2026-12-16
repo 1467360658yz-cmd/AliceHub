@@ -223,6 +223,45 @@ static int open_stage_output(const char *dest)
 #endif
 }
 
+typedef struct {
+    const char *cache_path;
+    char *stage_path;
+    bool restored_to_cache;
+} MovedFile;
+
+static bool restore_moved_entry(MovedFile *m)
+{
+    if (m->restored_to_cache)
+        return true;
+    struct stat st;
+    if (!lstat(m->cache_path, &st)) {
+        if (S_ISREG(st.st_mode)) {
+            unlink(m->stage_path);
+            m->restored_to_cache = true;
+            return true;
+        }
+        return false;
+    } else if (errno != ENOENT) {
+        return false;
+    }
+    if (!rename(m->stage_path, m->cache_path)) {
+        m->restored_to_cache = true;
+        return true;
+    }
+    return false;
+}
+
+static bool restore_moved_if_colliding(MovedFile *moved, size_t moved_count, const char *dest)
+{
+    for (size_t i = 0; i < moved_count; ++i) {
+        if (!moved[i].restored_to_cache && !strcasecmp(moved[i].stage_path, dest)) {
+            if (!restore_moved_entry(&moved[i]))
+                return false;
+        }
+    }
+    return true;
+}
+
 static bool copy_payload(const char *source, const char *dest, const OnlineEntry *entry,
                          OnlineTransfer *transfer, OnlineStep step,
                          uint64_t done_base, uint64_t total_bytes)
@@ -319,7 +358,8 @@ static bool unpack_file(struct archive *arc, int fd, uint64_t bytes, unsigned ch
 
 static bool unpack(const char *path, HubInstallTransaction *tx, OnlineTransfer *transfer,
                    uint64_t *expansion_budget, OnlineStep step,
-                   uint64_t done_base, uint64_t total_bytes)
+                   uint64_t done_base, uint64_t total_bytes,
+                   MovedFile *moved, size_t moved_count)
 {
     unsigned char *block = malloc(ONLINE_IO_BUFFER);
     if (!block)
@@ -400,6 +440,10 @@ static bool unpack(const char *path, HubInstallTransaction *tx, OnlineTransfer *
         cached_space -= (uint64_t)size;
         bytes_since_space += (uint64_t)size;
         ++files_since_space;
+        if (!restore_moved_if_colliding(moved, moved_count, dest)) {
+            okay = false;
+            break;
+        }
         int fd = open_stage_output(dest);
         okay = fd >= 0 && unpack_file(arc, fd, (uint64_t)size, block, transfer, &prog, relative);
         if (fd >= 0)
@@ -412,6 +456,48 @@ static bool unpack(const char *path, HubInstallTransaction *tx, OnlineTransfer *
     free(block);
     return (okay && result == ARCHIVE_EOF) ||
            fail(transfer, "Archive is unsupported, unsafe or too large for the SD card");
+}
+
+static bool move_or_copy_payload(const char *payload, const char *dest, bool can_move,
+                                 const OnlineEntry *entry, OnlineTransfer *transfer,
+                                 OnlineStep step, uint64_t done_base, uint64_t total_bytes,
+                                 MovedFile **moved, size_t *moved_count, size_t *moved_cap)
+{
+    if (can_move) {
+        struct stat st;
+        if (!lstat(dest, &st)) {
+            if (!S_ISREG(st.st_mode) || unlink(dest))
+                return fail(transfer, "Could not stage and verify game file");
+        } else if (errno != ENOENT) {
+            return fail(transfer, "Could not stage and verify game file");
+        }
+        char *stage_copy = strdup(dest);
+        if (!stage_copy)
+            return fail(transfer, "Out of memory while staging game file");
+        if (*moved_count == *moved_cap) {
+            size_t next = *moved_cap ? *moved_cap * 2 : 16;
+            MovedFile *grown = realloc(*moved, next * sizeof(*grown));
+            if (!grown) {
+                free(stage_copy);
+                return fail(transfer, "Out of memory while staging game file");
+            }
+            *moved = grown;
+            *moved_cap = next;
+        }
+        if (!rename(payload, dest)) {
+            (*moved)[(*moved_count)++] = (MovedFile){
+                .cache_path = payload,
+                .stage_path = stage_copy,
+                .restored_to_cache = false,
+            };
+            return true;
+        }
+        int err = errno;
+        free(stage_copy);
+        if (err != EXDEV)
+            return fail(transfer, "Could not stage and verify game file");
+    }
+    return copy_payload(payload, dest, entry, transfer, step, done_base, total_bytes);
 }
 
 static bool verify_boot(const char *stage, void *context)
@@ -453,7 +539,10 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
     char cache[HUB_PATH_SIZE], target[HUB_PATH_SIZE];
     HubInstallTransaction *tx = NULL;
     size_t *order = NULL;
-    bool *reuse = NULL, okay = false;
+    bool *reuse = NULL, *has_later_same_sha = NULL, okay = false;
+    char **payloads = NULL;
+    MovedFile *moved = NULL;
+    size_t moved_count = 0, moved_cap = 0;
     if (!cache_path(id, cache) || !online_fetch_manifest(id, &manifest, transfer))
         return false;
     if (!plan_target(id, &manifest, &plan, transfer))
@@ -473,8 +562,11 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
     }
     order = calloc(manifest.count, sizeof(*order));
     reuse = calloc(manifest.count, sizeof(*reuse));
+    has_later_same_sha = calloc(manifest.count, sizeof(*has_later_same_sha));
+    payloads = calloc(manifest.count, sizeof(*payloads));
     char cache_root[HUB_PATH_SIZE];
-    if (!order || !reuse || !cache_root_path(cache_root) || !ensure_dir(cache_root) || !ensure_dir(cache)) {
+    if (!order || !reuse || !has_later_same_sha || !payloads ||
+        !cache_root_path(cache_root) || !ensure_dir(cache_root) || !ensure_dir(cache)) {
         fail(transfer, "Could not prepare download cache");
         goto done;
     }
@@ -496,35 +588,80 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
         if (transfer->stopping(transfer->context))
             goto done;
     }
-    if (plan.available_bytes < plan.stage_bytes + plan.download_bytes + HEADROOM) {
+    for (size_t pos = 0; pos < manifest.count; ++pos) {
+        size_t i = order[pos];
+        if (reuse[i])
+            continue;
+        for (size_t later = pos + 1; later < manifest.count; ++later) {
+            size_t j = order[later];
+            if (!reuse[j] && !strcmp(manifest.files[i].sha256, manifest.files[j].sha256)) {
+                has_later_same_sha[i] = true;
+                break;
+            }
+        }
+    }
+    uint64_t extra_stage_bytes = 0;
+    for (size_t i = 0; i < manifest.count; ++i) {
+        if (!manifest.files[i].extract && (reuse[i] || has_later_same_sha[i]))
+            extra_stage_bytes += manifest.files[i].size;
+    }
+    if (plan.available_bytes < extra_stage_bytes + plan.download_bytes + HEADROOM) {
         fail(transfer, "Not enough SD space for remaining downloads and staged files");
         goto done;
     }
-    uint64_t completed = 0, expansion_budget = EXPANSION_LIMIT;
+    /* Phase 1: Download & inline-verify all missing payloads into cache/ */
+    uint64_t completed = 0;
     for (size_t pos = 0; pos < manifest.count; ++pos) {
         size_t i = order[pos];
         const OnlineEntry *entry = &manifest.files[i];
         if (transfer->stopping(transfer->context))
             goto done;
-        char payload[HUB_PATH_SIZE], dest[HUB_PATH_SIZE];
-        step(transfer->context, entry->path, completed, manifest.total);
+        char payload[HUB_PATH_SIZE];
         if (reuse[i]) {
             if (!join(payload, target, entry->path))
                 goto done;
-        } else if (!online_fetch_file(id, entry, cache, payload, transfer)) {
+        } else {
+            step(transfer->context, entry->path, completed, manifest.total);
+            if (!online_fetch_file(id, entry, cache, payload, transfer))
+                goto done;
+        }
+        payloads[i] = strdup(payload);
+        if (!payloads[i]) {
+            fail(transfer, "Out of memory while staging game file");
             goto done;
         }
+        completed += entry->size;
+    }
+    /* Phase 2: Stage/unpack in strict manifest order (same-FS rename from cache/) */
+    uint64_t staged_bytes = 0, expansion_budget = EXPANSION_LIMIT;
+    size_t cache_len = strlen(cache);
+    for (size_t pos = 0; pos < manifest.count; ++pos) {
+        size_t i = order[pos];
+        const OnlineEntry *entry = &manifest.files[i];
+        const char *payload = payloads[i];
+        if (transfer->stopping(transfer->context))
+            goto done;
         if (entry->extract) {
-            step(transfer->context, "Unpacking verified archive", completed + entry->size, manifest.total);
+            step(transfer->context, "Unpacking verified archive", staged_bytes + entry->size, manifest.total);
             if (!unpack(payload, tx, transfer, &expansion_budget, step,
-                        completed + entry->size, manifest.total))
+                        staged_bytes + entry->size, manifest.total, moved, moved_count))
                 goto done;
         } else {
-            if (!hub_install_stage_file(tx, entry->path, dest) ||
-                !copy_payload(payload, dest, entry, transfer, step, completed, manifest.total))
+            char dest[HUB_PATH_SIZE];
+            if (!hub_install_stage_file(tx, entry->path, dest)) {
+                fail(transfer, "Could not stage and verify game file");
+                goto done;
+            }
+            bool can_move = !reuse[i] && !has_later_same_sha[i] &&
+                            cache_len > 0 && !strncmp(payload, cache, cache_len) &&
+                            payload[cache_len] == '/';
+            if (!restore_moved_if_colliding(moved, moved_count, dest) ||
+                !move_or_copy_payload(payload, dest, can_move, entry, transfer, step,
+                                      staged_bytes, manifest.total,
+                                      &moved, &moved_count, &moved_cap))
                 goto done;
         }
-        completed += entry->size;
+        staged_bytes += entry->size;
     }
     char marker[HUB_PATH_SIZE];
     FILE *owner = hub_install_stage_file(tx, ONLINE_MARKER, marker) ? fopen(marker, "wb") : NULL;
@@ -549,10 +686,23 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
     tx = NULL;
     online_clear_cache(id);
 done:
+    if (!okay) {
+        for (size_t k = moved_count; k-- > 0;)
+            (void)restore_moved_entry(&moved[k]);
+    }
     if (tx && !hub_install_rollback(tx)) {
         transfer->rollback_failed = true;
         fail(transfer, "SD rollback incomplete; restart the Hub to recover");
     }
+    for (size_t k = 0; k < moved_count; ++k)
+        free(moved[k].stage_path);
+    free(moved);
+    if (payloads) {
+        for (size_t i = 0; i < manifest.count; ++i)
+            free(payloads[i]);
+        free(payloads);
+    }
+    free(has_later_same_sha);
     free(order);
     free(reuse);
     online_manifest_free(&manifest);

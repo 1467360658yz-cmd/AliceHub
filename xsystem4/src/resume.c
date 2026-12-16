@@ -34,6 +34,7 @@
 #include "modifier.h"
 #ifdef ALICEHUB_IOS
 #include "parts.h"
+#include "sprite.h"
 #endif
 #include "savedata.h"
 #include "vm.h"
@@ -1087,6 +1088,7 @@ static int save_rsave_image(const char *key, const char *path)
 {
 #ifdef ALICEHUB_IOS
 	parts_evict_idle_caches();
+	sprite_cg_cache_clear();
 #endif
 	struct rsave *save = vm_image_to_rsave(key);
 	if (!save)

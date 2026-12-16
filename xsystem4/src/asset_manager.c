@@ -2108,8 +2108,10 @@ static struct asset_manager_afa *afa_create_manager(void)
 
 static void asset_manager_free_slot(enum asset_type type)
 {
-	if (type == ASSET_CG)
+	if (type == ASSET_CG) {
 		base_cg_cache_clear_locked();
+		asset_cg_bump_archive_gen();
+	}
 	if (!assets[type])
 		return;
 	if (assets[type]->get_by_name == afa_get_by_name) {

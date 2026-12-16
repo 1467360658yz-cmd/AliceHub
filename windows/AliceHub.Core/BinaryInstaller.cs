@@ -67,7 +67,10 @@ public static class BinaryInstaller
 
         try
         {
-            using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            string? normalizedExpectedSha = string.IsNullOrWhiteSpace(expectedSha256) ? null : expectedSha256.Trim();
+            using IncrementalHash? sha = normalizedExpectedSha is not null
+                ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256)
+                : null;
             await using (FileStream output = new(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 256, useAsync: true))
             {
                 byte[] buffer = new byte[256 * 1024];
@@ -75,7 +78,7 @@ public static class BinaryInstaller
                 while ((read = await source.ReadAsync(buffer, ct)) > 0)
                 {
                     await output.WriteAsync(buffer.AsMemory(0, read), ct);
-                    sha.AppendData(buffer, 0, read);
+                    sha?.AppendData(buffer, 0, read);
                     written += read;
                 }
                 await output.FlushAsync(ct);
@@ -84,10 +87,10 @@ public static class BinaryInstaller
             if (expectedSize.HasValue && written != expectedSize.Value)
                 throw new IOException($"Staged size mismatch: expected {expectedSize.Value} bytes, wrote {written} bytes.");
 
-            if (!string.IsNullOrWhiteSpace(expectedSha256))
+            if (sha is not null && normalizedExpectedSha is not null)
             {
                 string actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-                if (!actual.Equals(expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                if (!actual.Equals(normalizedExpectedSha, StringComparison.OrdinalIgnoreCase))
                     throw new IOException($"SHA-256 mismatch: expected {expectedSha256}, got {actual}.");
             }
 

@@ -177,24 +177,32 @@ public sealed class OverlayManager
                 string target = CheckedPath(_gameDir, path);
                 if (Directory.Exists(target))
                     throw new IOException($"An installed directory conflicts with '{path}'.");
-                string? snapshot = File.Exists(target) ? CopyToUnique(target, work) : null;
+                bool targetExists = File.Exists(target);
                 old.TryGetValue(path, out var previous);
+                string? snapshot;
                 string? source = null;
                 if (files.TryGetValue(path, out string? payload))
                 {
                     string? original = previous?.Original;
-                    if (previous is null && snapshot is not null)
+                    if (previous is null && targetExists)
                     {
-                        string saved = CopyToUnique(snapshot, _stateDir);
+                        string saved = CopyToUnique(target, _stateDir);
                         newOriginals.Add(saved);
                         original = Path.GetFileName(saved);
+                        snapshot = saved;
+                    }
+                    else
+                    {
+                        snapshot = targetExists ? CopyToUnique(target, work) : null;
                     }
                     next[path] = new(path, original);
                     source = payload;
                 }
-                else if (previous?.Original is not null)
+                else
                 {
-                    source = CopyToUnique(CheckedPath(_stateDir, previous.Original), work);
+                    snapshot = targetExists ? CopyToUnique(target, work) : null;
+                    if (previous?.Original is not null)
+                        source = CopyToUnique(CheckedPath(_stateDir, previous.Original), work);
                 }
                 changes.Add((target, source, snapshot));
             }
@@ -483,11 +491,19 @@ public sealed class OverlayManager
     private static string CopyToUnique(string source, string folder)
     {
         string dest = Path.Combine(folder, $"copy-{Guid.NewGuid():N}");
-        using var input = File.OpenRead(source);
-        using var output = File.Create(dest);
-        input.CopyTo(output);
-        output.Flush(flushToDisk: true);
-        return dest;
+        try
+        {
+            using var input = File.OpenRead(source);
+            using var output = File.Create(dest);
+            input.CopyTo(output);
+            output.Flush(flushToDisk: true);
+            return dest;
+        }
+        catch
+        {
+            TryDelete(dest);
+            throw;
+        }
     }
 
     private static string DownloadName(string name) => "archive" +
