@@ -47,6 +47,9 @@ struct model {
 	struct hash_table *mot_cache;  // name -> struct mot *
 	struct collider *collider;
 	vec3 aabb[2];  // axis-aligned bounding box
+	vec3 unweighted_aabb[2];  // bind-space AABB for unweighted / partial-invalid-bone vertices
+	bool has_unweighted_vertices;
+	float max_outline_thickness;
 	bool has_transparent_mesh;
 	uint8_t sphere_color[4];
 };
@@ -67,6 +70,7 @@ struct mesh {
 	int nr_vertices;
 	int nr_indices;
 	int material;
+	vec3 aabb[2];
 	vec3 outline_color;
 	float outline_thickness;
 	vec2 uv_scroll;
@@ -98,6 +102,7 @@ struct bone {
 	int index;   // index on model->bones
 	int parent;  // index on model->bones, or -1
 	mat4 inverse_bind_matrix;
+	float bound_radius;  // max distance from bone origin in bind space (< 0 if unused)
 };
 
 struct motion {
@@ -146,6 +151,33 @@ struct outline_renderer {
 	GLint has_bones;
 	GLint outline_color;
 	GLint outline_thickness;
+};
+
+#define PARTICLE_BATCH_VBO_QUADS 4096
+#define PARTICLE_BATCH_MAX_QUADS 1024
+
+struct particle_batch_vertex {
+	GLfloat pos[3];
+	GLfloat normal[3];
+	GLfloat uv[2];
+	GLfloat color[4];
+};
+
+struct particle_batch_key {
+	GLuint texture;
+	int blend_type;
+	bool cull_face;
+	bool nolighting;
+	float instance_ambient[3];
+	float grayscale_rate;
+};
+
+struct particle_batch {
+	struct particle_batch_vertex *vertices;  // PARTICLE_BATCH_MAX_QUADS * 4 elements
+	int nr_quads;
+	int vbo_quad_offset;
+	bool vbo_needs_orphan;
+	struct particle_batch_key key;
 };
 
 struct RE_renderer {
@@ -223,10 +255,17 @@ struct RE_renderer {
 
 	GLuint billboard_particle_vao;
 	GLuint billboard_particle_attr_buffer;
+	GLuint billboard_particle_ebo;
 	GLuint billboard_instance_vao;
 	GLuint billboard_instance_attr_buffer;
 	struct hash_table *billboard_textures_by_no;  // cg_no -> struct billboard_texture*
 	struct hash_table *billboard_textures_by_path;  // path -> struct billboard_texture*
+
+	// Unaligned plain floats: RE_renderer is allocated via xcalloc (no 16-byte SIMD alignment).
+	float cam_frustum[6][4];
+	bool cam_frustum_valid;
+
+	struct particle_batch particle_batch;
 
 	uint32_t last_frame_timestamp;
 };
@@ -437,9 +476,17 @@ void pae_free(struct pae *pae);
 void pae_calc_frame_range(struct pae *pae, struct motion *motion);
 float pae_object_calc_alpha(struct pae_object *po, struct particle_instance *pi, float frame);
 
+struct particle_billboard_camera {
+	vec3 front;
+	mat3 yup_rot;
+};
+
 struct particle_effect *particle_effect_create(struct pae *pae);
 void particle_effect_free(struct particle_effect *effect);
 void particle_effect_update(struct RE_instance *inst);
+void particle_billboard_camera_init(struct RE_camera *camera, struct particle_billboard_camera *out);
+void particle_object_calc_local_transform_cached(struct RE_instance *inst, struct particle_object *po,
+		struct particle_instance *pi, float frame, const struct particle_billboard_camera *cam_cache, mat4 dest);
 void particle_object_calc_local_transform(struct RE_instance *inst, struct particle_object *po, struct particle_instance *pi, float frame, mat4 dest);
 
 // s3de.c

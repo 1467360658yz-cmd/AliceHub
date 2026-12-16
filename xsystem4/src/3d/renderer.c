@@ -17,6 +17,8 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include <cglm/cglm.h>
 
@@ -268,28 +270,54 @@ static void init_billboard_unused_vertex_attrs(void)
 
 static void init_billboard_mesh(struct RE_renderer *r)
 {
-	static const GLfloat vertices[] = {
-		// x,    y,   z,   nx,  ny,  nz,    u,   v
-		-1.0,  1.0, 0.0,  0.0, 0.0, 1.0,  0.0, 0.0,
-		-1.0, -1.0, 0.0,  0.0, 0.0, 1.0,  0.0, 1.0,
-		 1.0,  1.0, 0.0,  0.0, 0.0, 1.0,  1.0, 0.0,
-		 1.0, -1.0, 0.0,  0.0, 0.0, 1.0,  1.0, 1.0,
-	};
+	_Static_assert(sizeof(struct particle_batch_vertex) == 48,
+			"particle_batch_vertex must be 48 bytes");
+	_Static_assert(PARTICLE_BATCH_VBO_QUADS * 4 <= 65535,
+			"particle batch ring buffer must fit in GLushort indices");
+
+	GLushort *indices = xmalloc((size_t)PARTICLE_BATCH_VBO_QUADS * 6 * sizeof(GLushort));
+	for (int k = 0; k < PARTICLE_BATCH_VBO_QUADS; k++) {
+		GLushort base = (GLushort)(k * 4);
+		// Match original GL_TRIANGLE_STRIP winding for vertices 0,1,2,3:
+		// tri 0 = (0, 1, 2), tri 1 = (2, 1, 3).
+		indices[k * 6 + 0] = (GLushort)(base + 0);
+		indices[k * 6 + 1] = (GLushort)(base + 1);
+		indices[k * 6 + 2] = (GLushort)(base + 2);
+		indices[k * 6 + 3] = (GLushort)(base + 2);
+		indices[k * 6 + 4] = (GLushort)(base + 1);
+		indices[k * 6 + 5] = (GLushort)(base + 3);
+	}
+
 	glGenBuffers(1, &r->billboard_particle_attr_buffer);
-	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_particle_attr_buffer);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+	glGenBuffers(1, &r->billboard_particle_ebo);
 	glGenBuffers(1, &r->billboard_instance_attr_buffer);
 
 	glGenVertexArrays(1, &r->billboard_particle_vao);
 	glBindVertexArray(r->billboard_particle_vao);
 	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_particle_attr_buffer);
+	glBufferData(GL_ARRAY_BUFFER,
+			(GLsizeiptr)((size_t)PARTICLE_BATCH_VBO_QUADS * 4 * sizeof(struct particle_batch_vertex)),
+			NULL, GL_STREAM_DRAW);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, r->billboard_particle_ebo);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+			(GLsizeiptr)((size_t)PARTICLE_BATCH_VBO_QUADS * 6 * sizeof(GLushort)),
+			indices, GL_STATIC_DRAW);
+	free(indices);
+
+	const GLsizei pstride = (GLsizei)sizeof(struct particle_batch_vertex);
 	glEnableVertexAttribArray(VATTR_POS);
-	glVertexAttribPointer(VATTR_POS, 3, GL_FLOAT, GL_FALSE, 32, (const void *)0);
+	glVertexAttribPointer(VATTR_POS, 3, GL_FLOAT, GL_FALSE, pstride,
+			(const void *)offsetof(struct particle_batch_vertex, pos));
 	glEnableVertexAttribArray(VATTR_NORMAL);
-	glVertexAttribPointer(VATTR_NORMAL, 3, GL_FLOAT, GL_FALSE, 32, (const void *)12);
+	glVertexAttribPointer(VATTR_NORMAL, 3, GL_FLOAT, GL_FALSE, pstride,
+			(const void *)offsetof(struct particle_batch_vertex, normal));
 	glEnableVertexAttribArray(VATTR_UV);
-	glVertexAttribPointer(VATTR_UV, 2, GL_FLOAT, GL_FALSE, 32, (const void *)24);
+	glVertexAttribPointer(VATTR_UV, 2, GL_FLOAT, GL_FALSE, pstride,
+			(const void *)offsetof(struct particle_batch_vertex, uv));
 	init_billboard_unused_vertex_attrs();
+	glEnableVertexAttribArray(VATTR_COLOR);
+	glVertexAttribPointer(VATTR_COLOR, 4, GL_FLOAT, GL_FALSE, pstride,
+			(const void *)offsetof(struct particle_batch_vertex, color));
 
 	glGenVertexArrays(1, &r->billboard_instance_vao);
 	glBindVertexArray(r->billboard_instance_vao);
@@ -305,6 +333,14 @@ static void init_billboard_mesh(struct RE_renderer *r)
 
 	glBindVertexArray(0);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+	if (!r->particle_batch.vertices) {
+		r->particle_batch.vertices = xmalloc(
+				(size_t)PARTICLE_BATCH_MAX_QUADS * 4 * sizeof(struct particle_batch_vertex));
+	}
+	r->particle_batch.nr_quads = 0;
+	r->particle_batch.vbo_quad_offset = 0;
+	r->particle_batch.vbo_needs_orphan = false;
 }
 
 static void destroy_billboard_mesh(struct RE_renderer *r)
@@ -312,6 +348,7 @@ static void destroy_billboard_mesh(struct RE_renderer *r)
 	glDeleteVertexArrays(1, &r->billboard_particle_vao);
 	glDeleteVertexArrays(1, &r->billboard_instance_vao);
 	glDeleteBuffers(1, &r->billboard_particle_attr_buffer);
+	glDeleteBuffers(1, &r->billboard_particle_ebo);
 	glDeleteBuffers(1, &r->billboard_instance_attr_buffer);
 }
 
@@ -471,8 +508,12 @@ static void re_renderer_on_gl_reset(void *user)
 	memset(&r->outline, 0, sizeof(r->outline));
 	r->billboard_particle_vao = 0;
 	r->billboard_particle_attr_buffer = 0;
+	r->billboard_particle_ebo = 0;
 	r->billboard_instance_vao = 0;
 	r->billboard_instance_attr_buffer = 0;
+	r->particle_batch.nr_quads = 0;
+	r->particle_batch.vbo_quad_offset = 0;
+	r->particle_batch.vbo_needs_orphan = true;
 	init_renderer_gl_resources(r);
 	if (r->viewport_width > 0 && r->viewport_height > 0)
 		RE_renderer_set_viewport_size(r, r->viewport_width, r->viewport_height);
@@ -567,6 +608,7 @@ void RE_renderer_free(struct RE_renderer *r)
 	ht_foreach_value(r->billboard_textures_by_path, free_billboard_texture);
 	ht_free(r->billboard_textures_by_path);
 	destroy_billboard_mesh(r);
+	free(r->particle_batch.vertices);
 	destroy_shadow_renderer(&r->shadow);
 	destroy_outline_renderer(&r->outline);
 	free(r);
@@ -604,6 +646,84 @@ void RE_calc_view_matrix(struct RE_camera *camera, vec3 up, mat4 out)
 		glm_mat4_mulv3(rot, GLM_YUP, 0.0, up_v);
 	}
 	glm_look(pos, front, up_v, out);
+}
+
+static bool extract_frustum_planes(mat4 vp, float planes[6][4])
+{
+	for (int c = 0; c < 4; c++) {
+		for (int r = 0; r < 4; r++) {
+			if (!isfinite(vp[c][r]))
+				return false;
+		}
+	}
+
+	// Gribb-Hartmann extraction for column-major OpenGL VP matrix (NDC [-1, 1]^3).
+	// Planes are inward-pointing: dot(n, p) + d >= 0 is inside.
+	// Order: Left, Right, Bottom, Top, Near, Far.
+	static const int row_idx[6] = { 0, 0, 1, 1, 2, 2 };
+	static const float sign[6]  = { 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f };
+
+	for (int i = 0; i < 6; i++) {
+		int row = row_idx[i];
+		float s = sign[i];
+		float a = vp[0][3] + s * vp[0][row];
+		float b = vp[1][3] + s * vp[1][row];
+		float c = vp[2][3] + s * vp[2][row];
+		float d = vp[3][3] + s * vp[3][row];
+		float len = sqrtf(a * a + b * b + c * c);
+		if (!isfinite(len) || len <= 1e-6f) {
+			planes[i][0] = 0.0f;
+			planes[i][1] = 0.0f;
+			planes[i][2] = 0.0f;
+			planes[i][3] = 0.0f;
+		} else {
+			float inv = 1.0f / len;
+			planes[i][0] = a * inv;
+			planes[i][1] = b * inv;
+			planes[i][2] = c * inv;
+			planes[i][3] = d * inv;
+			if (!isfinite(planes[i][3])) {
+				planes[i][0] = 0.0f;
+				planes[i][1] = 0.0f;
+				planes[i][2] = 0.0f;
+				planes[i][3] = 0.0f;
+			}
+		}
+	}
+	return true;
+}
+
+static bool aabb_is_valid_finite(const vec3 aabb[2])
+{
+	for (int i = 0; i < 3; i++) {
+		if (!isfinite(aabb[0][i]) || !isfinite(aabb[1][i]) || aabb[0][i] > aabb[1][i])
+			return false;
+	}
+	return true;
+}
+
+static bool aabb_in_frustum_n(const vec3 aabb[2], const float (*planes)[4], int nr_planes, float pad)
+{
+	if (!aabb_is_valid_finite(aabb))
+		return true;  // fail-open on inverted or non-finite bounds
+	if (!isfinite(pad) || pad < 0.0f)
+		pad = 0.0f;
+	for (int i = 0; i < nr_planes; i++) {
+		const float *p = planes[i];
+		if (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f)
+			continue;  // degenerate pass-through plane
+		float px = p[0] >= 0.0f ? aabb[1][0] : aabb[0][0];
+		float py = p[1] >= 0.0f ? aabb[1][1] : aabb[0][1];
+		float pz = p[2] >= 0.0f ? aabb[1][2] : aabb[0][2];
+		if (p[0] * px + p[1] * py + p[2] * pz + p[3] < -pad)
+			return false;
+	}
+	return true;
+}
+
+static bool aabb_in_frustum(const vec3 aabb[2], const float planes[6][4], float pad)
+{
+	return aabb_in_frustum_n(aabb, planes, 6, pad);
 }
 
 static bool should_draw_shadow(struct mesh *mesh, struct material *material)
@@ -656,6 +776,8 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 		glBindTexture(GL_TEXTURE_2D, r->shadow.texture);
 	}
 
+	bool cull_meshes = r->cam_frustum_valid && model->nr_meshes > 1;
+
 	for (int i = 0; i < model->nr_meshes; i++) {
 		struct mesh *mesh = &model->meshes[i];
 		if (mesh->hidden || RE_instance_is_mesh_hidden(inst, i))
@@ -673,6 +795,13 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 		bool is_transparent = mesh->is_transparent || mesh_mod.alpha < 1.0f;
 		if (phase != (is_transparent ? DRAW_TRANSPARENT : DRAW_OPAQUE))
 			continue;
+
+		if (cull_meshes && (!use_bones || !mesh->has_bones) && aabb_is_valid_finite(mesh->aabb)) {
+			vec3 mesh_world_aabb[2];
+			glm_aabb_transform(mesh->aabb, inst->local_transform, mesh_world_aabb);
+			if (!aabb_in_frustum(mesh_world_aabb, r->cam_frustum, 0.0f))
+				continue;
+		}
 
 		glUniform1i(r->has_bones, (use_bones && mesh->has_bones) ? GL_TRUE : GL_FALSE);
 		glUniform1i(r->use_vertex_color, mesh->has_vertex_colors ? GL_TRUE : GL_FALSE);
@@ -794,7 +923,7 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 
 static void render_static_model(struct RE_instance *inst, struct RE_renderer *r, enum draw_phase phase)
 {
-	if (!inst->draw)
+	if (!inst->draw || inst->culled_main)
 		return;
 	glUniform1i(r->has_bones, GL_FALSE);
 	render_model(inst, r, phase, false);
@@ -808,11 +937,14 @@ static void render_skinned_model(struct RE_instance *inst, struct RE_renderer *r
 	if (!model)
 		return;
 
-	bool use_bones = model->nr_bones > 0 && inst->motion;
-	if (use_bones) {
-		bind_bone_texture(inst->bone_transforms_texture);
+	if (!inst->culled_main) {
+		bool use_bones = model->nr_bones > 0 && inst->motion;
+		if (use_bones) {
+			RE_instance_upload_bones(inst);
+			bind_bone_texture(inst->bone_transforms_texture);
+		}
+		render_model(inst, r, phase, use_bones);
 	}
-	render_model(inst, r, phase, use_bones);
 
 	if (inst->shadow_volume_instance && phase == DRAW_TRANSPARENT)
 		render_static_model(inst->shadow_volume_instance, r, phase);
@@ -841,9 +973,151 @@ static void reset_draw_uniforms(struct RE_renderer *r, struct RE_plugin *plugin)
 	glUniform1i(r->diffuse_type, nolighting ? DIFFUSE_EMISSIVE : DIFFUSE_NORMAL);
 }
 
+static bool particle_batch_key_equal(const struct particle_batch_key *a, const struct particle_batch_key *b)
+{
+	return a->texture == b->texture
+		&& a->blend_type == b->blend_type
+		&& a->cull_face == b->cull_face
+		&& a->nolighting == b->nolighting
+		&& a->grayscale_rate == b->grayscale_rate
+		&& a->instance_ambient[0] == b->instance_ambient[0]
+		&& a->instance_ambient[1] == b->instance_ambient[1]
+		&& a->instance_ambient[2] == b->instance_ambient[2];
+}
+
+static void particle_batch_flush(struct RE_renderer *r, struct RE_plugin *plugin)
+{
+	struct particle_batch *b = &r->particle_batch;
+	if (b->nr_quads <= 0)
+		return;
+
+	static const mat4 ident4 = GLM_MAT4_IDENTITY_INIT;
+	static const mat3 ident3 = GLM_MAT3_IDENTITY_INIT;
+
+	reset_draw_uniforms(r, plugin);
+	glUniform1i(r->diffuse_type, DIFFUSE_EMISSIVE);
+	glUniform1i(r->fog_type, 0);
+	glUniform1i(r->use_vertex_color, GL_TRUE);
+	glUniform1i(r->nolighting, b->key.nolighting ? GL_TRUE : GL_FALSE);
+	glUniform1f(r->grayscale_rate, b->key.grayscale_rate);
+	glUniform3fv(r->instance_ambient, 1, b->key.instance_ambient);
+	glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, ident4[0]);
+	glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, ident3[0]);
+
+	if (b->key.blend_type == PARTICLE_BLEND_ADDITIVE)
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+	else
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+
+	glDepthMask(GL_FALSE);
+	if (!b->key.cull_face)
+		glDisable(GL_CULL_FACE);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, b->key.texture);
+	glBindVertexArray(r->billboard_particle_vao);
+	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_particle_attr_buffer);
+
+	if (b->vbo_needs_orphan || b->vbo_quad_offset + b->nr_quads > PARTICLE_BATCH_VBO_QUADS) {
+		glBufferData(GL_ARRAY_BUFFER,
+				(GLsizeiptr)((size_t)PARTICLE_BATCH_VBO_QUADS * 4 * sizeof(struct particle_batch_vertex)),
+				NULL, GL_STREAM_DRAW);
+		b->vbo_quad_offset = 0;
+		b->vbo_needs_orphan = false;
+	}
+
+	GLintptr byte_off = (GLintptr)((size_t)b->vbo_quad_offset * 4 * sizeof(struct particle_batch_vertex));
+	GLsizeiptr byte_sz = (GLsizeiptr)((size_t)b->nr_quads * 4 * sizeof(struct particle_batch_vertex));
+	glBufferSubData(GL_ARRAY_BUFFER, byte_off, byte_sz, b->vertices);
+
+	glDrawElements(GL_TRIANGLES, b->nr_quads * 6, GL_UNSIGNED_SHORT,
+			(const void *)(uintptr_t)((size_t)b->vbo_quad_offset * 6 * sizeof(GLushort)));
+
+	b->vbo_quad_offset += b->nr_quads;
+	b->nr_quads = 0;
+
+	if (!b->key.cull_face)
+		glEnable(GL_CULL_FACE);
+	glDepthMask(GL_TRUE);
+	glBindVertexArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+static void particle_batch_push_quad(struct RE_renderer *r, struct RE_plugin *plugin,
+		const struct particle_batch_key *key, mat4 world, const float color[4])
+{
+	vec3 rx = { world[0][0], world[0][1], world[0][2] };
+	vec3 ry = { world[1][0], world[1][1], world[1][2] };
+	vec3 rz = { world[2][0], world[2][1], world[2][2] };
+	vec3 o  = { world[3][0], world[3][1], world[3][2] };
+
+	vec3 cross_xy;
+	glm_vec3_cross(rx, ry, cross_xy);
+	float area2 = glm_vec3_norm2(cross_xy);
+	if (!isfinite(area2) || !(area2 > 1e-24f))
+		return;
+
+	if (r->cam_frustum_valid) {
+		float ex = fabsf(rx[0]) + fabsf(ry[0]);
+		float ey = fabsf(rx[1]) + fabsf(ry[1]);
+		float ez = fabsf(rx[2]) + fabsf(ry[2]);
+		vec3 quad_aabb[2] = {
+			{ o[0] - ex, o[1] - ey, o[2] - ez },
+			{ o[0] + ex, o[1] + ey, o[2] + ez },
+		};
+		if (!aabb_in_frustum(quad_aabb, r->cam_frustum, 0.0f))
+			return;
+	}
+
+	struct particle_batch *b = &r->particle_batch;
+	if (b->nr_quads > 0 && (!particle_batch_key_equal(&b->key, key) || b->nr_quads >= PARTICLE_BATCH_MAX_QUADS))
+		particle_batch_flush(r, plugin);
+	if (b->nr_quads == 0)
+		b->key = *key;
+
+	struct particle_batch_vertex *v = &b->vertices[b->nr_quads * 4];
+
+	// v0: local (-1, +1, 0), uv (0, 0)
+	v[0].pos[0] = o[0] - rx[0] + ry[0];
+	v[0].pos[1] = o[1] - rx[1] + ry[1];
+	v[0].pos[2] = o[2] - rx[2] + ry[2];
+	v[0].uv[0] = 0.0f; v[0].uv[1] = 0.0f;
+
+	// v1: local (-1, -1, 0), uv (0, 1)
+	v[1].pos[0] = o[0] - rx[0] - ry[0];
+	v[1].pos[1] = o[1] - rx[1] - ry[1];
+	v[1].pos[2] = o[2] - rx[2] - ry[2];
+	v[1].uv[0] = 0.0f; v[1].uv[1] = 1.0f;
+
+	// v2: local (+1, +1, 0), uv (1, 0)
+	v[2].pos[0] = o[0] + rx[0] + ry[0];
+	v[2].pos[1] = o[1] + rx[1] + ry[1];
+	v[2].pos[2] = o[2] + rx[2] + ry[2];
+	v[2].uv[0] = 1.0f; v[2].uv[1] = 0.0f;
+
+	// v3: local (+1, -1, 0), uv (1, 1)
+	v[3].pos[0] = o[0] + rx[0] - ry[0];
+	v[3].pos[1] = o[1] + rx[1] - ry[1];
+	v[3].pos[2] = o[2] + rx[2] - ry[2];
+	v[3].uv[0] = 1.0f; v[3].uv[1] = 1.0f;
+
+	for (int i = 0; i < 4; i++) {
+		v[i].normal[0] = rz[0];
+		v[i].normal[1] = rz[1];
+		v[i].normal[2] = rz[2];
+		v[i].color[0] = color[0];
+		v[i].color[1] = color[1];
+		v[i].color[2] = color[2];
+		v[i].color[3] = color[3];
+	}
+
+	b->nr_quads++;
+}
+
 static void render_billboard(struct RE_instance *inst, struct RE_renderer *r, mat4 view_mat, enum draw_phase phase)
 {
-	if (!inst->draw || !inst->motion)
+	if (!inst->draw || !inst->motion || inst->culled_main)
 		return;
 	int frame = inst->motion->current_frame;
 	struct billboard_texture *bt;
@@ -915,45 +1189,56 @@ static void render_billboard_particles(struct RE_renderer *r, struct RE_instance
 	if (pae_obj->nr_textures <= 0)
 		return;
 
-	glUniform1i(r->diffuse_type, DIFFUSE_EMISSIVE);
-	glUniform1i(r->fog_type, 0);
-	glUniform1i(r->use_vertex_color, GL_FALSE);
+	struct billboard_texture *single_bt = NULL;
+	if (pae_obj->nr_textures == 1) {
+		single_bt = ht_get(inst->effect->pae->textures, pae_obj->textures[0], NULL);
+		if (!single_bt)
+			return;
+	}
 
-	glActiveTexture(GL_TEXTURE0);
-	glBindVertexArray(r->billboard_particle_vao);
+	struct particle_billboard_camera cam_cache;
+	particle_billboard_camera_init(&inst->plugin->camera, &cam_cache);
+
+	struct particle_batch_key key = {
+		.texture = 0,
+		.blend_type = pae_obj->blend_type == PARTICLE_BLEND_ADDITIVE
+			? PARTICLE_BLEND_ADDITIVE : PARTICLE_BLEND_NORMAL,
+		.cull_face = true,
+		.nolighting = lighting_disabled(inst->plugin),
+		.instance_ambient = { inst->ambient[0], inst->ambient[1], inst->ambient[2] },
+		.grayscale_rate = inst->grayscale_rate,
+	};
 
 	for (int index = 0; index < pae_obj->nr_particles; index++) {
 		struct particle_instance *pi = &po->instances[index];
 		if (frame < pi->begin_frame || pi->end_frame <= frame)
 			continue;
 
-		int step = pae_obj->texture_anime_frame > 0.0f
-			? (int)((frame - pi->begin_frame) / pae_obj->texture_anime_frame)
-			: 0;
-		if (step < 0)
-			step = 0;
-		struct billboard_texture *bt = ht_get(inst->effect->pae->textures, pae_obj->textures[step % pae_obj->nr_textures], NULL);
-		if (!bt)
-			continue;
-		glBindTexture(GL_TEXTURE_2D, bt->texture);
-
 		float alpha = pae_object_calc_alpha(pae_obj, pi, frame);
+		if (!isfinite(alpha) || alpha <= 0.0f)
+			continue;
+
+		struct billboard_texture *bt = single_bt;
+		if (!bt) {
+			int step = pae_obj->texture_anime_frame > 0.0f
+				? (int)((frame - pi->begin_frame) / pae_obj->texture_anime_frame)
+				: 0;
+			if (step < 0)
+				step = 0;
+			bt = ht_get(inst->effect->pae->textures, pae_obj->textures[step % pae_obj->nr_textures], NULL);
+			if (!bt)
+				continue;
+		}
 		if (pae_obj->blend_type == PARTICLE_BLEND_ADDITIVE && !bt->has_alpha)
 			alpha *= alpha;  // why...
-		glUniform1f(r->alpha_mod, alpha);
 
 		mat4 local_transform;
-		mat3 normal_transform;
-		particle_object_calc_local_transform(inst, po, pi, frame, local_transform);
-		glm_mat4_pick3(local_transform, normal_transform);
-		glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, local_transform[0]);
-		glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, normal_transform[0]);
+		particle_object_calc_local_transform_cached(inst, po, pi, frame, &cam_cache, local_transform);
 
-		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		key.texture = bt->texture;
+		float color[4] = { 1.0f, 1.0f, 1.0f, alpha };
+		particle_batch_push_quad(r, inst->plugin, &key, local_transform, color);
 	}
-
-	glBindVertexArray(0);
-	glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 static void render_polygon_particles(struct RE_renderer *r, struct RE_instance *inst, struct particle_object *po, float frame)
@@ -967,17 +1252,27 @@ static void render_polygon_particles(struct RE_renderer *r, struct RE_instance *
 		lighting_disabled(inst->plugin) ? DIFFUSE_EMISSIVE : DIFFUSE_NORMAL);
 	glUniform1i(r->fog_type, inst->plugin->fog_mode ? inst->plugin->fog_type : 0);
 
+	bool can_cull = r->cam_frustum_valid && aabb_is_valid_finite(model->aabb);
+
 	for (int index = 0; index < pae_obj->nr_particles; index++) {
 		struct particle_instance *pi = &po->instances[index];
 		if (frame < pi->begin_frame || pi->end_frame <= frame)
 			continue;
 
 		float alpha = pae_object_calc_alpha(pae_obj, pi, frame);
-		glUniform1f(r->alpha_mod, alpha);
+		if (!isfinite(alpha) || alpha <= 0.0f)
+			continue;
 
 		mat4 local_transform;
 		mat3 normal_transform;
 		particle_object_calc_local_transform(inst, po, pi, frame, local_transform);
+		if (can_cull) {
+			vec3 world_aabb[2];
+			glm_aabb_transform(model->aabb, local_transform, world_aabb);
+			if (!aabb_in_frustum(world_aabb, r->cam_frustum, 0.0f))
+				continue;
+		}
+		glUniform1f(r->alpha_mod, alpha);
 		glm_mat4_pick3(local_transform, normal_transform);
 		glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, local_transform[0]);
 		glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, normal_transform[0]);
@@ -1006,7 +1301,7 @@ static void render_polygon_particles(struct RE_renderer *r, struct RE_instance *
 
 static void render_s3de_billboard_particles(struct RE_renderer *r, struct RE_instance *inst,
 					    struct s3de_object *obj, struct s3de_object_state *st,
-					    mat3 camera_rot, float frame)
+					    mat3 camera_rot, float frame, vec3 ambient)
 {
 	if (!obj->texture || obj->particle_count == 0)
 		return;
@@ -1016,43 +1311,36 @@ static void render_s3de_billboard_particles(struct RE_renderer *r, struct RE_ins
 	if (!bt)
 		return;
 
-	glUniform1i(r->diffuse_type, DIFFUSE_EMISSIVE);
-	glUniform1i(r->use_vertex_color, GL_FALSE);
-	switch (obj->blend_type) {
-	case S3DE_BLEND_NORMAL:
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-		break;
-	case S3DE_BLEND_ADDITIVE:
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
-		break;
-	}
-	glActiveTexture(GL_TEXTURE0);
-	glBindVertexArray(r->billboard_particle_vao);
-	glDisable(GL_CULL_FACE);
-	glBindTexture(GL_TEXTURE_2D, bt->texture);
+	struct particle_batch_key key = {
+		.texture = bt->texture,
+		.blend_type = obj->blend_type == S3DE_BLEND_ADDITIVE
+			? PARTICLE_BLEND_ADDITIVE : PARTICLE_BLEND_NORMAL,
+		.cull_face = false,
+		.nolighting = lighting_disabled(inst->plugin),
+		.instance_ambient = { ambient[0], ambient[1], ambient[2] },
+		.grayscale_rate = inst->grayscale_rate,
+	};
 
 	for (int i = 0; i < obj->particle_count; i++) {
 		struct s3de_particle *p = &st->particles[i];
 		float alpha;
 		if (!s3de_particle_alpha(st, p, frame, &alpha))
 			continue;
+		if (!isfinite(alpha) || alpha <= 0.0f)
+			continue;
 
 		mat4 world;
 		if (!s3de_billboard_world_transform(inst, obj, st, p, frame, camera_rot, world))
 			continue;
 
-		mat3 normal_transform;
-		glm_mat4_pick3(world, normal_transform);
-		glUniform1f(r->alpha_mod, alpha);
-		glUniformMatrix4fv(r->local_transform, 1, GL_FALSE, world[0]);
-		glUniformMatrix3fv(r->normal_transform, 1, GL_FALSE, normal_transform[0]);
-
-		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		float color[4] = {
+			st->multiply_color[0],
+			st->multiply_color[1],
+			st->multiply_color[2],
+			alpha,
+		};
+		particle_batch_push_quad(r, inst->plugin, &key, world, color);
 	}
-
-	glEnable(GL_CULL_FACE);
-	glBindVertexArray(0);
-	glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_instance *inst,
@@ -1073,10 +1361,14 @@ static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_insta
 	// blend modes are not yet handled.
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 
+	bool can_cull = r->cam_frustum_valid && aabb_is_valid_finite(model->aabb);
+
 	for (int i = 0; i < obj->particle_count; i++) {
 		struct s3de_particle *p = &st->particles[i];
 		float alpha;
 		if (!s3de_particle_alpha(st, p, frame, &alpha))
+			continue;
+		if (!isfinite(alpha) || alpha <= 0.0f)
 			continue;
 		if (phase == DRAW_OPAQUE && alpha < 1.0f)
 			continue;
@@ -1084,6 +1376,12 @@ static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_insta
 		mat4 world;
 		if (!s3de_mesh_world_transform(inst, obj, st, p, frame, camera_rot, camera_pos, world))
 			continue;
+		if (can_cull) {
+			vec3 world_aabb[2];
+			glm_aabb_transform(model->aabb, world, world_aabb);
+			if (!aabb_in_frustum(world_aabb, r->cam_frustum, 0.0f))
+				continue;
+		}
 
 		mat3 normal_transform;
 		glm_mat4_pick3(world, normal_transform);
@@ -1142,12 +1440,6 @@ static void render_s3de_effect(struct RE_instance *inst, struct RE_renderer *r, 
 	if (inst->local_transform_needs_update)
 		RE_instance_update_local_transform(inst);
 
-	glUniform3fv(r->instance_ambient, 1, inst->ambient);
-	reset_draw_uniforms(r, inst->plugin);
-
-	if (phase == DRAW_TRANSPARENT)
-		glDepthMask(GL_FALSE);
-
 	mat3 camera_rot;
 	glm_mat4_pick3t(view_mat, camera_rot);
 
@@ -1184,25 +1476,30 @@ static void render_s3de_effect(struct RE_instance *inst, struct RE_renderer *r, 
 
 		vec3 ambient;
 		glm_vec3_add(inst->ambient, st->additive_color, ambient);
-		glUniform3fv(r->instance_ambient, 1, ambient);
-		glUniform3fv(r->diffuse_mod, 1, st->multiply_color);
 
 		switch (obj->type) {
 		case S3DE_OBJ_BILLBOARD:
 			// Billboards are transparent-phase only.
 			if (phase == DRAW_TRANSPARENT)
-				render_s3de_billboard_particles(r, inst, obj, st, camera_rot, frame);
+				render_s3de_billboard_particles(r, inst, obj, st, camera_rot, frame, ambient);
 			break;
 		case S3DE_OBJ_POLYGON:
+			if (phase == DRAW_TRANSPARENT)
+				particle_batch_flush(r, inst->plugin);
+			reset_draw_uniforms(r, inst->plugin);
+			glUniform1f(r->grayscale_rate, inst->grayscale_rate);
+			glUniform3fv(r->instance_ambient, 1, ambient);
+			glUniform3fv(r->diffuse_mod, 1, st->multiply_color);
+			if (phase == DRAW_TRANSPARENT)
+				glDepthMask(GL_FALSE);
 			render_s3de_polygon_particles(r, inst, obj, st, camera_rot, camera_pos, frame, phase);
+			if (phase == DRAW_TRANSPARENT)
+				glDepthMask(GL_TRUE);
 			break;
 		case S3DE_OBJ_CAMERA:
 			break;
 		}
 	}
-
-	if (phase == DRAW_TRANSPARENT)
-		glDepthMask(GL_TRUE);
 }
 
 static void render_particle_effect(struct RE_instance *inst, struct RE_renderer *r, enum draw_phase phase)
@@ -1211,40 +1508,42 @@ static void render_particle_effect(struct RE_instance *inst, struct RE_renderer 
 	if (!inst->effect || !inst->motion || phase == DRAW_OPAQUE)
 		return;
 
-	glUniform3fv(r->instance_ambient, 1, inst->ambient);
-	reset_draw_uniforms(r, inst->plugin);
-
-	glDepthMask(GL_FALSE);
-
 	for (int i = 0; i < inst->effect->pae->nr_objects; i++) {
 		struct particle_object *po = &inst->effect->objects[i];
-
-		switch (po->pae_obj->blend_type) {
-		case PARTICLE_BLEND_NORMAL:
-			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-			break;
-		case PARTICLE_BLEND_ADDITIVE:
-			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
-			break;
-		}
 
 		switch (po->pae_obj->type) {
 		case PARTICLE_TYPE_BILLBOARD:
 			render_billboard_particles(r, inst, po, inst->motion->current_frame);
 			break;
 		case PARTICLE_TYPE_POLYGON_OBJECT:
+			particle_batch_flush(r, inst->plugin);
+			glUniform3fv(r->instance_ambient, 1, inst->ambient);
+			glUniform1f(r->grayscale_rate, inst->grayscale_rate);
+			reset_draw_uniforms(r, inst->plugin);
+			glDepthMask(GL_FALSE);
+			switch (po->pae_obj->blend_type) {
+			case PARTICLE_BLEND_NORMAL:
+				glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+				break;
+			case PARTICLE_BLEND_ADDITIVE:
+				glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+				break;
+			}
 			render_polygon_particles(r, inst, po, inst->motion->current_frame);
+			glDepthMask(GL_TRUE);
 			break;
 		case PARTICLE_TYPE_SWORD_BLUR:   // unused
 		case PARTICLE_TYPE_CAMERA_QUAKE: // handled in particle_effect_update()
 			break;
 		}
 	}
-	glDepthMask(GL_TRUE);
 }
 
 static void render_instance(struct RE_instance *inst, struct RE_renderer *r, mat4 view_mat, enum draw_phase phase)
 {
+	if (phase == DRAW_TRANSPARENT && inst->type != RE_ITYPE_PARTICLE_EFFECT)
+		particle_batch_flush(r, inst->plugin);
+
 	glUniform1f(r->grayscale_rate, inst->grayscale_rate);
 
 	switch (inst->type) {
@@ -1334,14 +1633,52 @@ static bool calc_shadow_light_transform(struct RE_plugin *plugin, mat4 dest)
 	return true;
 }
 
+static int build_shadow_cam_planes(const float cam_frustum[6][4], vec3 light_dir, float out[6][4])
+{
+	float len = glm_vec3_norm(light_dir);
+	if (!isfinite(len) || len <= 1e-6f)
+		return 0;
+	float inv = 1.0f / len;
+	float lx = light_dir[0] * inv;
+	float ly = light_dir[1] * inv;
+	float lz = light_dir[2] * inv;
+
+	int nr = 0;
+	for (int i = 0; i < 6; i++) {
+		const float *p = cam_frustum[i];
+		if (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f)
+			continue;
+		// Retain only camera planes facing away from light propagation:
+		// any point outside such a plane has shadow ray P + t*L (t >= 0) moving
+		// strictly further outside and can never enter the camera frustum.
+		float dot = p[0] * lx + p[1] * ly + p[2] * lz;
+		if (dot <= -1e-4f) {
+			out[nr][0] = p[0];
+			out[nr][1] = p[1];
+			out[nr][2] = p[2];
+			out[nr][3] = p[3];
+			nr++;
+		}
+	}
+	return nr;
+}
+
 static void render_shadow_map(struct RE_plugin *plugin, mat4 light_space_transform)
 {
-	if (!calc_shadow_light_transform(plugin, light_space_transform)) {
+	bool has_shadow_frustum = calc_shadow_light_transform(plugin, light_space_transform);
+	if (!has_shadow_frustum) {
 		// No shadow casters, but proceed anyway to clear the shadow texture.
 		glm_mat4_identity(light_space_transform);
 	}
 
 	struct RE_renderer *r = plugin->renderer;
+
+	float light_frustum[6][4];
+	bool light_frustum_valid = has_shadow_frustum && extract_frustum_planes(light_space_transform, light_frustum);
+	float shadow_cam_planes[6][4];
+	int nr_shadow_cam_planes = r->cam_frustum_valid
+		? build_shadow_cam_planes(r->cam_frustum, plugin->shadow_map_light_dir, shadow_cam_planes)
+		: 0;
 
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r->shadow.fbo);
 	glViewport(0, 0, SHADOW_WIDTH, SHADOW_HEIGHT);
@@ -1358,16 +1695,34 @@ static void render_shadow_map(struct RE_plugin *plugin, mat4 light_space_transfo
 		struct RE_instance *inst = plugin->instances[i];
 		if (!inst || !inst->draw || !inst->make_shadow || !inst->model)
 			continue;
+		if (inst->cull_world_aabb_valid) {
+			if (light_frustum_valid && !aabb_in_frustum(inst->cull_world_aabb, light_frustum, 0.0f))
+				continue;
+			if (nr_shadow_cam_planes > 0 &&
+			    !aabb_in_frustum_n(inst->cull_world_aabb, shadow_cam_planes, nr_shadow_cam_planes, 0.0f))
+				continue;
+		}
 		struct model *model = inst->model;
 		bool want_bones = inst->type == RE_ITYPE_SKINNED && model->nr_bones > 0 && inst->motion;
 		if (want_bones) {
+			RE_instance_upload_bones(inst);
 			bind_bone_texture(inst->bone_transforms_texture);
 		}
 		glUniformMatrix4fv(r->shadow.local_transform, 1, GL_FALSE, inst->local_transform[0]);
+		bool cull_meshes = (light_frustum_valid || nr_shadow_cam_planes > 0) && model->nr_meshes > 1;
 		for (int j = 0; j < model->nr_meshes; j++) {
 			struct mesh *mesh = &model->meshes[j];
 			if ((mesh->flags & MESH_NOMAKESHADOW) || mesh->hidden || RE_instance_is_mesh_hidden(inst, j))
 				continue;
+			if (cull_meshes && (!want_bones || !mesh->has_bones) && aabb_is_valid_finite(mesh->aabb)) {
+				vec3 mesh_world_aabb[2];
+				glm_aabb_transform(mesh->aabb, inst->local_transform, mesh_world_aabb);
+				if (light_frustum_valid && !aabb_in_frustum(mesh_world_aabb, light_frustum, 0.0f))
+					continue;
+				if (nr_shadow_cam_planes > 0 &&
+				    !aabb_in_frustum_n(mesh_world_aabb, shadow_cam_planes, nr_shadow_cam_planes, 0.0f))
+					continue;
+			}
 			glUniform1i(r->shadow.has_bones, (want_bones && mesh->has_bones) ? GL_TRUE : GL_FALSE);
 			glBindVertexArray(mesh->vao);
 			if (mesh->nr_indices > 0)
@@ -1386,7 +1741,8 @@ static void render_outlines(struct RE_plugin *plugin, mat4 view_transform)
 {
 	if (plugin->draw_options[RE_DRAW_OPTION_EDGE] == 0)
 		return;
-	struct outline_renderer *or = &plugin->renderer->outline;
+	struct RE_renderer *r = plugin->renderer;
+	struct outline_renderer *or = &r->outline;
 	if (!or->program)
 		return;
 	glUseProgram(or->program);
@@ -1396,28 +1752,40 @@ static void render_outlines(struct RE_plugin *plugin, mat4 view_transform)
 	// SealEngine ignores the per-mesh edge parameters from .opr and uses
 	// a single plugin-wide edge length and color.
 	bool seal_edge = plugin->version >= RE_SEAL_PLUGIN;
+	float seal_thickness = 0.0f;
 	if (seal_edge) {
 		glUniform3fv(or->outline_color, 1, plugin->edge_color);
-		float thickness = plugin->edge_length * (1.f - plugin->edge_reduction_rate);
-		glUniform1f(or->outline_thickness, thickness);
+		seal_thickness = plugin->edge_length * (1.f - plugin->edge_reduction_rate);
+		glUniform1f(or->outline_thickness, seal_thickness);
 	}
 
 	glCullFace(GL_FRONT);
 	for (int i = 0; i < plugin->nr_instances; i++) {
 		struct RE_instance *inst = plugin->instances[i];
-		if (!inst || !inst->draw || !inst->draw_edge || !inst->model)
+		if (!inst || !inst->draw || !inst->draw_edge || !inst->model || inst->culled_outline)
 			continue;
 		struct model *model = inst->model;
 		bool want_bones = inst->type == RE_ITYPE_SKINNED && model->nr_bones > 0 && inst->motion;
 		if (want_bones) {
+			RE_instance_upload_bones(inst);
 			bind_bone_texture(inst->bone_transforms_texture);
 		}
 		glUniformMatrix4fv(or->local_transform, 1, GL_FALSE, inst->local_transform[0]);
 		glUniformMatrix3fv(or->normal_transform, 1, GL_FALSE, inst->normal_transform[0]);
+		bool cull_meshes = r->cam_frustum_valid && model->nr_meshes > 1;
 		for (int j = 0; j < model->nr_meshes; j++) {
 			struct mesh *mesh = &model->meshes[j];
 			if ((mesh->flags & MESH_NO_EDGE) || mesh->hidden || RE_instance_is_mesh_hidden(inst, j))
 				continue;
+			if (cull_meshes && (!want_bones || !mesh->has_bones) && aabb_is_valid_finite(mesh->aabb)) {
+				float mesh_pad = seal_edge ? fabsf(seal_thickness) : fabsf(mesh->outline_thickness);
+				if (isfinite(mesh_pad)) {
+					vec3 mesh_world_aabb[2];
+					glm_aabb_transform(mesh->aabb, inst->local_transform, mesh_world_aabb);
+					if (!aabb_in_frustum(mesh_world_aabb, r->cam_frustum, mesh_pad))
+						continue;
+				}
+			}
 			glUniform1i(or->has_bones, (want_bones && mesh->has_bones) ? GL_TRUE : GL_FALSE);
 			if (!seal_edge) {
 				glUniform3fv(or->outline_color, 1, mesh->outline_color);
@@ -1432,7 +1800,7 @@ static void render_outlines(struct RE_plugin *plugin, mat4 view_transform)
 		glBindVertexArray(0);
 	}
 	glCullFace(GL_BACK);
-	glUseProgram(plugin->renderer->program);
+	glUseProgram(r->program);
 }
 
 static void render_back_cg(struct texture *dst, struct RE_back_cg *bcg, struct RE_renderer *r)
@@ -1543,7 +1911,7 @@ static int cmp_instances_by_z(const void *lhs, const void *rhs)
 	return (lz > rz) - (lz < rz);  // ascending order.
 }
 
-static struct RE_instance **sort_instances(struct RE_plugin *plugin, mat4 view_transform)
+static int sort_instances(struct RE_plugin *plugin, mat4 view_transform)
 {
 	struct RE_renderer *r = plugin->renderer;
 	if (plugin->nr_instances > r->sorted_instances_cap) {
@@ -1552,13 +1920,35 @@ static struct RE_instance **sort_instances(struct RE_plugin *plugin, mat4 view_t
 				(size_t)r->sorted_instances_cap * sizeof(struct RE_instance *));
 	}
 	struct RE_instance **instances = r->sorted_instances;
-	if (plugin->nr_instances > 0)
-		memcpy(instances, plugin->instances, plugin->nr_instances * sizeof(struct RE_instance *));
+	int nr_visible = 0;
 
 	for (int i = 0; i < plugin->nr_instances; i++) {
-		struct RE_instance *inst = instances[i];
+		struct RE_instance *inst = plugin->instances[i];
 		if (!inst)
 			continue;
+		switch (inst->type) {
+		case RE_ITYPE_STATIC:
+		case RE_ITYPE_BILLBOARD:
+			if (!inst->draw || inst->culled_main)
+				continue;
+			break;
+		case RE_ITYPE_SKINNED:
+			if (!inst->draw)
+				continue;
+			if (inst->culled_main && !(inst->shadow_volume_instance && inst->shadow_volume_instance->draw))
+				continue;
+			break;
+		case RE_ITYPE_PARTICLE_EFFECT:
+			if (inst->s3de_effect) {
+				if (!inst->draw)
+					continue;
+			} else if (!inst->effect) {
+				continue;
+			}
+			break;
+		default:
+			continue;
+		}
 		vec3 center;
 		if (inst->model) {
 			glm_aabb_center(inst->model->aabb, center);
@@ -1570,10 +1960,12 @@ static struct RE_instance **sort_instances(struct RE_plugin *plugin, mat4 view_t
 		}
 		glm_mat4_mulv3(view_transform, center, 1.0f, center);
 		inst->z_from_camera = center[2];
+		instances[nr_visible++] = inst;
 	}
 
-	qsort(instances, plugin->nr_instances, sizeof(struct RE_instance *), cmp_instances_by_z);
-	return instances;
+	if (nr_visible > 1)
+		qsort(instances, nr_visible, sizeof(struct RE_instance *), cmp_instances_by_z);
+	return nr_visible;
 }
 
 void RE_update_model(struct RE_plugin *plugin)
@@ -1611,21 +2003,91 @@ void RE_render(struct sact_sprite *sp)
 
 	reset_default_vertex_attribs();
 
-	for (int i = 0; i < plugin->nr_instances; i++) {
-		struct RE_instance *inst = plugin->instances[i];
-		if (!inst)
-			continue;
-		if (inst->local_transform_needs_update)
-			RE_instance_update_local_transform(inst);
-		if (inst->type == RE_ITYPE_SKINNED && inst->motion && inst->bones_dirty)
-			RE_instance_sync_bones(inst);
-	}
+	r->particle_batch.nr_quads = 0;
+	r->particle_batch.vbo_needs_orphan = true;
 
 	sprite_dirty(sp);
 	struct texture *texture = sprite_get_texture(sp);
 	if (!texture || texture->w <= 0 || texture->h <= 0 || !texture->handle || !r->depth_buffer) {
 		WARNING("Skipping 3D render with incomplete target texture/depth buffer");
 		return;
+	}
+
+	mat4 view_transform;
+	RE_calc_view_matrix(&plugin->camera, NULL, view_transform);
+	mat4 vp_transform;
+	glm_mat4_mul(plugin->proj_transform, view_transform, vp_transform);
+	r->cam_frustum_valid = extract_frustum_planes(vp_transform, r->cam_frustum);
+
+	mat3 bb_rot;
+	glm_mat4_pick3t(view_transform, bb_rot);
+	bool seal_edge = plugin->version >= RE_SEAL_PLUGIN;
+	float seal_outline_pad = fabsf(plugin->edge_length * (1.f - plugin->edge_reduction_rate));
+
+	for (int i = 0; i < plugin->nr_instances; i++) {
+		struct RE_instance *inst = plugin->instances[i];
+		if (!inst)
+			continue;
+		inst->cull_world_aabb_valid = false;
+		inst->culled_main = false;
+		inst->culled_outline = false;
+
+		if (!inst->draw && inst->type != RE_ITYPE_PARTICLE_EFFECT)
+			continue;
+		if (inst->type == RE_ITYPE_PARTICLE_EFFECT && inst->s3de_effect && !inst->draw)
+			continue;
+
+		if (inst->local_transform_needs_update)
+			RE_instance_update_local_transform(inst);
+		if (inst->type == RE_ITYPE_SKINNED && inst->motion && inst->bones_dirty)
+			RE_instance_sync_bones(inst);
+
+		if (inst->type == RE_ITYPE_STATIC || inst->type == RE_ITYPE_SKINNED) {
+			if (!inst->model)
+				continue;
+			bool use_anim = (inst->type == RE_ITYPE_SKINNED && inst->motion &&
+					inst->model->nr_bones > 0 && inst->anim_aabb_valid);
+			vec3 local_aabb[2];
+			if (use_anim) {
+				glm_vec3_copy(inst->anim_aabb[0], local_aabb[0]);
+				glm_vec3_copy(inst->anim_aabb[1], local_aabb[1]);
+			} else {
+				glm_vec3_copy(inst->model->aabb[0], local_aabb[0]);
+				glm_vec3_copy(inst->model->aabb[1], local_aabb[1]);
+			}
+			if (aabb_is_valid_finite(local_aabb)) {
+				glm_aabb_transform(local_aabb, inst->local_transform, inst->cull_world_aabb);
+				if (aabb_is_valid_finite(inst->cull_world_aabb)) {
+					inst->cull_world_aabb_valid = true;
+					if (r->cam_frustum_valid) {
+						inst->culled_main = !aabb_in_frustum(inst->cull_world_aabb, r->cam_frustum, 0.0f);
+						float outline_pad = seal_edge ? seal_outline_pad : inst->model->max_outline_thickness;
+						if (isfinite(outline_pad))
+							inst->culled_outline = !aabb_in_frustum(inst->cull_world_aabb, r->cam_frustum, outline_pad);
+					}
+				}
+			}
+		} else if (inst->type == RE_ITYPE_BILLBOARD) {
+			mat4 bb_transform;
+			glm_translate_make(bb_transform, inst->pos);
+			glm_mat4_ins3(bb_rot, bb_transform);
+			glm_scale(bb_transform, inst->scale);
+
+			vec3 local_aabb[2];
+			glm_aabb_invalidate(local_aabb);
+			for (int v = 0; v < 4; v++) {
+				glm_vec3_minv(local_aabb[0], inst->vertex_pos[v], local_aabb[0]);
+				glm_vec3_maxv(local_aabb[1], inst->vertex_pos[v], local_aabb[1]);
+			}
+			if (aabb_is_valid_finite(local_aabb)) {
+				glm_aabb_transform(local_aabb, bb_transform, inst->cull_world_aabb);
+				if (aabb_is_valid_finite(inst->cull_world_aabb)) {
+					inst->cull_world_aabb_valid = true;
+					if (r->cam_frustum_valid)
+						inst->culled_main = !aabb_in_frustum(inst->cull_world_aabb, r->cam_frustum, 0.0f);
+				}
+			}
+		}
 	}
 
 	mat4 shadow_transform;
@@ -1684,9 +2146,6 @@ void RE_render(struct sact_sprite *sp)
 	glEnable(GL_DEPTH_TEST);
 	glEnable(GL_CULL_FACE);
 
-	mat4 view_transform;
-	RE_calc_view_matrix(&plugin->camera, NULL, view_transform);
-
 	// Tweak the projection transform so that the rendering result is vertically
 	// flipped. If we render the scene normally, the resulting image will be
 	// bottom-up (the first pixel is at the bottom-left), but we want a top-down
@@ -1722,11 +2181,12 @@ void RE_render(struct sact_sprite *sp)
 	if (plugin->version >= RE_SEAL_PLUGIN)
 		setup_tone_mapping(plugin);
 
-	// Sort instances by z-order.
-	struct RE_instance **sorted_instances = sort_instances(plugin, view_transform);
+	// Sort visible instances by z-order.
+	int nr_sorted = sort_instances(plugin, view_transform);
+	struct RE_instance **sorted_instances = r->sorted_instances;
 
 	// Render opaque instances, from nearest to farthest.
-	for (int i = plugin->nr_instances - 1; i >= 0; i--) {
+	for (int i = nr_sorted - 1; i >= 0; i--) {
 		struct RE_instance *inst = sorted_instances[i];
 		if (!inst)
 			continue;
@@ -1734,12 +2194,13 @@ void RE_render(struct sact_sprite *sp)
 	}
 
 	// Render transparent instances, from farthest to nearest.
-	for (int i = 0; i < plugin->nr_instances; i++) {
+	for (int i = 0; i < nr_sorted; i++) {
 		struct RE_instance *inst = sorted_instances[i];
 		if (!inst)
 			continue;
 		render_instance(inst, r, view_transform, DRAW_TRANSPARENT);
 	}
+	particle_batch_flush(r, plugin);
 
 	// Restore standard alpha blend before outlines (additive transparent draws change blend func).
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);

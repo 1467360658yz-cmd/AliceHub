@@ -1,6 +1,52 @@
 #include <assert.h>
 #include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "gfx/gl.h"
+
+static int r3d_draw_arrays_calls;
+static int r3d_draw_elements_calls;
+static int r3d_draw_elements_indices;
+static int r3d_buffer_data_orphans;
+static int r3d_bone_upload_calls;
+
+static void r3d_reset_counters(void)
+{
+    r3d_draw_arrays_calls = 0;
+    r3d_draw_elements_calls = 0;
+    r3d_draw_elements_indices = 0;
+    r3d_buffer_data_orphans = 0;
+    r3d_bone_upload_calls = 0;
+}
+
+static void r3d_counted_glDrawArrays(GLenum mode, GLint first, GLsizei count)
+{
+    r3d_draw_arrays_calls++;
+    glDrawArrays(mode, first, count);
+}
+
+static void r3d_counted_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
+{
+    r3d_draw_elements_calls++;
+    r3d_draw_elements_indices += count;
+    glDrawElements(mode, count, type, indices);
+}
+
+static void r3d_counted_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage)
+{
+    if (target == GL_ARRAY_BUFFER && data == NULL && usage == GL_STREAM_DRAW)
+        r3d_buffer_data_orphans++;
+    glBufferData(target, size, data, usage);
+}
+
+#define glDrawArrays r3d_counted_glDrawArrays
+#define glDrawElements r3d_counted_glDrawElements
+#define glBufferData r3d_counted_glBufferData
 #include "../../../src/3d/renderer.c"
+#undef glDrawArrays
+#undef glDrawElements
+#undef glBufferData
 
 enum RE_plugin_version re_plugin_version;
 
@@ -598,11 +644,15 @@ void test_re_renderer_assert_valid(void *ptr, int cg_no)
     assert(r->shadow.texture && glIsTexture(r->shadow.texture));
     assert(r->outline.program && glIsProgram(r->outline.program));
     assert(r->billboard_particle_vao && glIsVertexArray(r->billboard_particle_vao));
+    assert(r->billboard_particle_attr_buffer && glIsBuffer(r->billboard_particle_attr_buffer));
+    assert(r->billboard_particle_ebo && glIsBuffer(r->billboard_particle_ebo));
     assert(r->billboard_instance_vao && glIsVertexArray(r->billboard_instance_vao));
-    GLint normal_enabled = 0;
+    GLint normal_enabled = 0, color_enabled = 0;
     glBindVertexArray(r->billboard_particle_vao);
     glGetVertexAttribiv(VATTR_NORMAL, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &normal_enabled);
+    glGetVertexAttribiv(VATTR_COLOR, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &color_enabled);
     assert(normal_enabled == GL_TRUE);
+    assert(color_enabled == GL_TRUE);
     normal_enabled = 0;
     glBindVertexArray(r->billboard_instance_vao);
     glGetVertexAttribiv(VATTR_NORMAL, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &normal_enabled);
@@ -768,4 +818,906 @@ void test_reign_disabled_vertex_color_and_billboard_gles3(void)
 void test_re_renderer_destroy(void *ptr)
 {
     RE_renderer_free((struct RE_renderer *)ptr);
+}
+
+// ---------------------------------------------------------------------------
+// Minimal runtime stubs to exercise full RE_render() in GLES3 integration tests
+// ---------------------------------------------------------------------------
+bool scene_is_dirty = false;
+void scene_register_sprite(struct sprite *sp) { (void)sp; }
+void scene_unregister_sprite(struct sprite *sp) { (void)sp; }
+
+struct texture *sprite_get_texture(struct sact_sprite *sp)
+{
+    return sp ? &sp->texture : NULL;
+}
+
+bool RE_instance_is_mesh_hidden(const struct RE_instance *inst, int mesh_index)
+{
+    (void)inst;
+    (void)mesh_index;
+    return false;
+}
+
+void RE_instance_update_local_transform(struct RE_instance *inst)
+{
+    vec3 euler = { glm_rad(inst->pitch), glm_rad(inst->yaw), glm_rad(inst->roll) };
+    mat4 rot;
+    glm_euler(euler, rot);
+    glm_translate_make(inst->local_transform, inst->pos);
+    glm_mat4_mul(inst->local_transform, rot, inst->local_transform);
+    glm_scale(inst->local_transform, inst->scale);
+    mat3 normal;
+    glm_mat4_pick3(inst->local_transform, normal);
+    glm_mat3_inv(normal, normal);
+    glm_mat3_transpose_to(normal, inst->normal_transform);
+    inst->local_transform_needs_update = false;
+}
+
+void RE_instance_sync_bones(struct RE_instance *inst)
+{
+    if (!inst || inst->type != RE_ITYPE_SKINNED || !inst->motion || !inst->bones_dirty)
+        return;
+    inst->bones_dirty = false;
+    inst->bone_texture_dirty = true;
+}
+
+void RE_instance_upload_bones(struct RE_instance *inst)
+{
+    if (!inst || !inst->model || !inst->bone_transforms || inst->model->nr_bones <= 0)
+        return;
+    if (!inst->bone_transforms_texture) {
+        inst->bone_transforms_texture = test_create_bone_texture_from_array(
+            inst->bone_transforms, inst->model->nr_bones);
+        inst->bone_texture_dirty = false;
+        r3d_bone_upload_calls++;
+        return;
+    }
+    if (!inst->bone_texture_dirty)
+        return;
+    r3d_bone_upload_calls++;
+    int n = inst->model->nr_bones > MAX_BONES ? MAX_BONES : inst->model->nr_bones;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, inst->bone_transforms_texture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, n * 3, 1, GL_RGBA, GL_FLOAT, inst->bone_transforms);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    inst->bone_texture_dirty = false;
+}
+
+void mpr_evaluate_object(const struct mpr *mpr, float frame,
+                         struct RE_instance *inst, struct mpr_modulation *out)
+{
+    (void)mpr; (void)frame;
+    out->alpha = inst->alpha;
+    glm_vec3_copy(inst->ambient, out->ambient);
+    glm_vec3_copy(inst->diffuse, out->diffuse);
+}
+
+void mpr_evaluate_mesh(const struct mpr_track_set *mt, float frame,
+                       const struct mpr_modulation *obj, struct mpr_modulation *out)
+{
+    (void)mt; (void)frame;
+    *out = *obj;
+}
+
+void mpr_build_mat_tex_index(const struct model *model, const struct RE_instance *inst,
+                             const struct mpr *mpr, float frame, int *mat_tex_index)
+{
+    (void)mpr; (void)frame;
+    for (int i = 0; i < model->nr_materials; i++)
+        mat_tex_index[i] = inst->texture_animation_index;
+}
+
+float pae_object_calc_alpha(struct pae_object *po, struct particle_instance *pi, float frame)
+{
+    (void)po;
+    if (frame < pi->begin_frame || pi->end_frame <= frame)
+        return 0.0f;
+    // Test hook: encode custom alpha in pi->roll_angle if >= 0, else 1.0f.
+    return pi->roll_angle >= 0.0f ? pi->roll_angle : 1.0f;
+}
+
+void particle_billboard_camera_init(struct RE_camera *camera, struct particle_billboard_camera *out)
+{
+    mat4 vm;
+    RE_calc_view_matrix(camera, GLM_YUP, vm);
+    glm_vec3_copy((vec3){ -vm[0][2], -vm[1][2], -vm[2][2] }, out->front);
+    glm_mat4_pick3t(vm, out->yup_rot);
+}
+
+void particle_object_calc_local_transform_cached(struct RE_instance *inst, struct particle_object *po,
+        struct particle_instance *pi, float frame, const struct particle_billboard_camera *cam_cache, mat4 dest)
+{
+    (void)inst; (void)frame;
+    vec3 pos;
+    glm_vec3_add(po->pos.begin, pi->random_offset.begin, pos);
+    glm_translate_make(dest, pos);
+    if (po->pae_obj->type == PARTICLE_TYPE_BILLBOARD && cam_cache)
+        glm_mat4_ins3((vec3 *)cam_cache->yup_rot, dest);
+    float s = pi->pitch_angle >= 0.0f ? pi->pitch_angle : po->pae_obj->size[0];
+    glm_scale_uni(dest, s);
+}
+
+void particle_object_calc_local_transform(struct RE_instance *inst, struct particle_object *po,
+        struct particle_instance *pi, float frame, mat4 dest)
+{
+    particle_object_calc_local_transform_cached(inst, po, pi, frame, NULL, dest);
+}
+
+bool s3de_particle_alpha(struct s3de_object_state *st, struct s3de_particle *p,
+                         float frame, float *alpha_out)
+{
+    if (frame < p->begin_frame || p->end_frame <= frame)
+        return false;
+    *alpha_out = st->emitter_alpha * (p->fade_in_frames >= 0.0f ? p->fade_in_frames : 1.0f);
+    return true;
+}
+
+bool s3de_billboard_world_transform(struct RE_instance *inst, struct s3de_object *obj,
+        struct s3de_object_state *st, struct s3de_particle *p, float frame, mat3 camera_rot, mat4 out)
+{
+    (void)inst; (void)obj; (void)st;
+    if (frame < p->begin_frame || p->end_frame <= frame)
+        return false;
+    glm_translate_make(out, p->world_pos);
+    glm_mat4_ins3(camera_rot, out);
+    glm_scale(out, (vec3){ p->start_size_scale, p->start_size_scale, 1.0f });
+    return true;
+}
+
+bool s3de_mesh_world_transform(struct RE_instance *inst, struct s3de_object *obj,
+        struct s3de_object_state *st, struct s3de_particle *p, float frame,
+        mat3 camera_rot, vec3 camera_pos, mat4 out)
+{
+    (void)inst; (void)obj; (void)st; (void)camera_rot; (void)camera_pos;
+    if (frame < p->begin_frame || p->end_frame <= frame)
+        return false;
+    glm_translate_make(out, p->world_pos);
+    glm_scale(out, (vec3){ p->start_size_scale, p->start_size_scale, p->start_size_scale });
+    return true;
+}
+
+static GLuint create_solid_rgba_texture(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    const uint8_t px[4] = { r, g, b, a };
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return tex;
+}
+
+static void make_textured_xy_quad_mesh(struct mesh *m, float x0, float x1, float y0, float y1, float z,
+                                       uint32_t flags, bool is_transparent, bool has_bones)
+{
+    memset(m, 0, sizeof(*m));
+    m->flags = flags;
+    m->is_transparent = is_transparent;
+    m->has_bones = has_bones;
+    m->material = 0;
+    m->outline_thickness = 0.01f;
+    m->aabb[0][0] = x0; m->aabb[0][1] = y0; m->aabb[0][2] = z;
+    m->aabb[1][0] = x1; m->aabb[1][1] = y1; m->aabb[1][2] = z;
+
+    // Winding matches RE_render()'s Y-flipped GL_CW front-face facing +Z camera!
+    struct vtx { float pos[3]; float nrm[3]; float uv[2]; int bidx[4]; float bwt[4]; };
+    const struct vtx verts[6] = {
+        { { x0, y0, z }, { 0, 0, 1 }, { 0, 1 }, { 0, -1, -1, -1 }, { 1, 0, 0, 0 } },
+        { { x1, y0, z }, { 0, 0, 1 }, { 1, 1 }, { 0, -1, -1, -1 }, { 1, 0, 0, 0 } },
+        { { x1, y1, z }, { 0, 0, 1 }, { 1, 0 }, { 0, -1, -1, -1 }, { 1, 0, 0, 0 } },
+        { { x0, y0, z }, { 0, 0, 1 }, { 0, 1 }, { 0, -1, -1, -1 }, { 1, 0, 0, 0 } },
+        { { x1, y1, z }, { 0, 0, 1 }, { 1, 0 }, { 0, -1, -1, -1 }, { 1, 0, 0, 0 } },
+        { { x0, y1, z }, { 0, 0, 1 }, { 0, 0 }, { 0, -1, -1, -1 }, { 1, 0, 0, 0 } },
+    };
+
+    glGenVertexArrays(1, &m->vao);
+    glBindVertexArray(m->vao);
+    glGenBuffers(1, &m->attr_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, m->attr_buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(VATTR_POS);
+    glVertexAttribPointer(VATTR_POS, 3, GL_FLOAT, GL_FALSE, sizeof(struct vtx), (void *)offsetof(struct vtx, pos));
+    glEnableVertexAttribArray(VATTR_NORMAL);
+    glVertexAttribPointer(VATTR_NORMAL, 3, GL_FLOAT, GL_FALSE, sizeof(struct vtx), (void *)offsetof(struct vtx, nrm));
+    glEnableVertexAttribArray(VATTR_UV);
+    glVertexAttribPointer(VATTR_UV, 2, GL_FLOAT, GL_FALSE, sizeof(struct vtx), (void *)offsetof(struct vtx, uv));
+    if (has_bones) {
+        glEnableVertexAttribArray(VATTR_BONE_INDEX);
+        glVertexAttribIPointer(VATTR_BONE_INDEX, 4, GL_INT, sizeof(struct vtx), (void *)offsetof(struct vtx, bidx));
+        glEnableVertexAttribArray(VATTR_BONE_WEIGHT);
+        glVertexAttribPointer(VATTR_BONE_WEIGHT, 4, GL_FLOAT, GL_FALSE, sizeof(struct vtx), (void *)offsetof(struct vtx, bwt));
+    }
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    m->nr_vertices = 6;
+    m->nr_indices = 0;
+}
+
+static void make_textured_xz_quad_mesh(struct mesh *m, float x0, float x1, float z0, float z1, float y,
+                                       uint32_t flags)
+{
+    memset(m, 0, sizeof(*m));
+    m->flags = flags;
+    m->material = 0;
+    m->aabb[0][0] = x0; m->aabb[0][1] = y; m->aabb[0][2] = z0;
+    m->aabb[1][0] = x1; m->aabb[1][1] = y; m->aabb[1][2] = z1;
+
+    struct vtx { float pos[3]; float nrm[3]; float uv[2]; };
+    const struct vtx verts[6] = {
+        { { x0, y, z0 }, { 0, 1, 0 }, { 0, 0 } },
+        { { x0, y, z1 }, { 0, 1, 0 }, { 0, 1 } },
+        { { x1, y, z1 }, { 0, 1, 0 }, { 1, 1 } },
+        { { x0, y, z0 }, { 0, 1, 0 }, { 0, 0 } },
+        { { x1, y, z1 }, { 0, 1, 0 }, { 1, 1 } },
+        { { x1, y, z0 }, { 0, 1, 0 }, { 1, 0 } },
+    };
+
+    glGenVertexArrays(1, &m->vao);
+    glBindVertexArray(m->vao);
+    glGenBuffers(1, &m->attr_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, m->attr_buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(VATTR_POS);
+    glVertexAttribPointer(VATTR_POS, 3, GL_FLOAT, GL_FALSE, sizeof(struct vtx), (void *)offsetof(struct vtx, pos));
+    glEnableVertexAttribArray(VATTR_NORMAL);
+    glVertexAttribPointer(VATTR_NORMAL, 3, GL_FLOAT, GL_FALSE, sizeof(struct vtx), (void *)offsetof(struct vtx, nrm));
+    glEnableVertexAttribArray(VATTR_UV);
+    glVertexAttribPointer(VATTR_UV, 2, GL_FLOAT, GL_FALSE, sizeof(struct vtx), (void *)offsetof(struct vtx, uv));
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    m->nr_vertices = 6;
+    m->nr_indices = 0;
+}
+
+static void init_test_plugin_and_sprite(struct RE_plugin *plugin, struct sact_sprite *sp,
+                                        enum RE_plugin_version version, int w, int h)
+{
+    memset(plugin, 0, sizeof(*plugin));
+    memset(sp, 0, sizeof(*sp));
+    plugin->version = version;
+    plugin->renderer = RE_renderer_new(version);
+    RE_renderer_set_viewport_size(plugin->renderer, w, h);
+    plugin->camera.pos[0] = 0.0f;
+    plugin->camera.pos[1] = 0.0f;
+    plugin->camera.pos[2] = 10.0f;
+    glm_perspective(glm_rad(60.0f), (float)w / (float)h, 1.0f, 50.0f, plugin->proj_transform);
+    plugin->draw_options[RE_DRAW_OPTION_LIGHTING] = 0; // nolighting for deterministic color readback
+    plugin->draw_options[RE_DRAW_OPTION_EDGE] = 0;
+    plugin->edge_color[0] = 1.0f;
+    plugin->edge_color[1] = 1.0f;
+    plugin->edge_color[2] = 0.0f;
+
+    sp->plugin = &plugin->plugin;
+    gfx_init_texture_blank(&sp->texture, w, h);
+}
+
+static void read_sprite_rgba(struct sact_sprite *sp, unsigned char *out)
+{
+    unsigned char *px = gfx_get_pixels(&sp->texture);
+    memcpy(out, px, (size_t)sp->texture.w * (size_t)sp->texture.h * 4);
+    free(px);
+}
+
+static void init_test_instance(struct RE_instance *inst, struct RE_plugin *plugin, enum RE_instance_type type)
+{
+    memset(inst, 0, sizeof(*inst));
+    inst->plugin = plugin;
+    inst->type = type;
+    inst->draw = true;
+    glm_vec3_one(inst->scale);
+    inst->alpha = 1.0f;
+    glm_vec3_one(inst->diffuse);
+    glm_mat4_identity(inst->local_transform);
+    glm_mat3_identity(inst->normal_transform);
+    glm_aabb_invalidate(inst->anim_aabb);
+    glm_aabb_invalidate(inst->bone_origin_aabb);
+    glm_aabb_invalidate(inst->cull_world_aabb);
+    inst->local_transform_needs_update = true;
+}
+
+void test_particle_batching_gles3(void (*trigger_context_reset)(void))
+{
+    // ---- Subtest A: 100 .3de billboard particles -> 1 draw call + HDR multiply_color > 1.0 ----
+    struct RE_plugin plugin;
+    struct sact_sprite sp;
+    init_test_plugin_and_sprite(&plugin, &sp, RE_SEAL_PLUGIN, 64, 64);
+
+    // 50% gray texture so HDR multiply_color.r = 2.0 produces ~255 (vs ~128 if clamped to u8!)
+    GLuint gray_tex = create_solid_rgba_texture(128, 128, 128, 255);
+    struct billboard_texture bt_gray = { .texture = gray_tex, .has_alpha = true };
+    struct hash_table *s3de_tex_ht = ht_create(8);
+    ht_put(s3de_tex_ht, "spark", &bt_gray);
+
+    struct s3de_particle particles_100[100];
+    memset(particles_100, 0, sizeof(particles_100));
+    for (int i = 0; i < 100; i++) {
+        particles_100[i].begin_frame = 0.0f;
+        particles_100[i].end_frame = 10.0f;
+        particles_100[i].fade_in_frames = 1.0f;
+        int gx = i % 10;
+        int gy = i / 10;
+        particles_100[i].world_pos[0] = -3.6f + gx * 0.8f;
+        particles_100[i].world_pos[1] = -3.6f + gy * 0.8f;
+        particles_100[i].world_pos[2] = 0.0f;
+        particles_100[i].start_size_scale = 0.35f;
+    }
+    // Put particle 0 dead-center at (0, 0, 0) for exact pixel verification.
+    particles_100[0].world_pos[0] = 0.0f;
+    particles_100[0].world_pos[1] = 0.0f;
+    particles_100[0].start_size_scale = 0.8f;
+
+    struct s3de_object s3de_obj = {
+        .type = S3DE_OBJ_BILLBOARD,
+        .texture = "spark",
+        .blend_type = S3DE_BLEND_NORMAL,
+        .particle_count = 100,
+    };
+    struct s3de s3de_data = {
+        .nr_objects = 1,
+        .objects = &s3de_obj,
+        .textures = s3de_tex_ht,
+    };
+    struct s3de_object_state s3de_st = {
+        .emitter_alpha = 1.0f,
+        .multiply_color = { 2.0f, 0.5f, 0.25f }, // HDR R=2.0!
+        .additive_color = { 0.0f, 0.25f, 0.0f },
+        .particles = particles_100,
+    };
+    struct s3de_effect s3de_eff = {
+        .s3de = &s3de_data,
+        .objects = &s3de_st,
+        .wav_channel = -1,
+    };
+    struct motion mot = { .current_frame = 5.0f };
+    struct RE_instance inst;
+    init_test_instance(&inst, &plugin, RE_ITYPE_PARTICLE_EFFECT);
+    inst.s3de_effect = &s3de_eff;
+    inst.motion = &mot;
+
+    struct RE_instance *insts_1[1] = { &inst };
+    plugin.instances = insts_1;
+    plugin.nr_instances = 1;
+
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(glGetError() == GL_NO_ERROR);
+    assert(r3d_draw_elements_calls == 1);
+    assert(r3d_draw_arrays_calls == 0);
+    assert(r3d_draw_elements_indices == 100 * 6);
+    assert(r3d_buffer_data_orphans == 1);
+
+    unsigned char px64[64 * 64 * 4];
+    read_sprite_rgba(&sp, px64);
+    unsigned char *ctr = &px64[(32 * 64 + 32) * 4];
+    // R = 0.502 * 2.0 = 1.00 -> 255 (HDR preserved!); G = 0.502*0.5 + 0.25 = 0.501 -> ~128; B = 0.502*0.25 = 0.125 -> ~32
+    assert(ctr[0] >= 250);
+    assert(abs((int)ctr[1] - 128) <= 4);
+    assert(abs((int)ctr[2] - 32) <= 4);
+
+    // ---- Subtest C: 5000-quad ring wraparound ----
+    struct s3de_particle *particles_5000 = calloc(5000, sizeof(*particles_5000));
+    assert(particles_5000 != NULL);
+    for (int i = 0; i < 4999; i++) {
+        particles_5000[i].begin_frame = 0.0f;
+        particles_5000[i].end_frame = 10.0f;
+        particles_5000[i].fade_in_frames = 1.0f;
+        particles_5000[i].world_pos[0] = -2.5f;
+        particles_5000[i].world_pos[1] = 0.0f;
+        particles_5000[i].world_pos[2] = 0.0f;
+        particles_5000[i].start_size_scale = 0.5f;
+    }
+    // Quad #4999 (after ring wrap at 4096) sits exclusively on the right side (+2.5, 0, 0).
+    particles_5000[4999].begin_frame = 0.0f;
+    particles_5000[4999].end_frame = 10.0f;
+    particles_5000[4999].fade_in_frames = 1.0f;
+    particles_5000[4999].world_pos[0] = 2.5f;
+    particles_5000[4999].world_pos[1] = 0.0f;
+    particles_5000[4999].world_pos[2] = 0.0f;
+    particles_5000[4999].start_size_scale = 1.0f;
+
+    s3de_obj.particle_count = 5000;
+    s3de_st.particles = particles_5000;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(glGetError() == GL_NO_ERROR);
+    // 5000 quads = 4 * 1024 + 904 -> 5 draws, 2 orphans (frame start + wraparound after 4096)
+    assert(r3d_draw_elements_calls == 5);
+    assert(r3d_draw_elements_indices == 5000 * 6);
+    assert(r3d_buffer_data_orphans == 2);
+
+    read_sprite_rgba(&sp, px64);
+    // Right side (x ~ 46, y = 32) was ONLY covered by quad #4999 after ring wraparound!
+    unsigned char *right_px = &px64[(32 * 64 + 46) * 4];
+    assert(right_px[0] >= 250 && abs((int)right_px[1] - 128) <= 4);
+    free(particles_5000);
+
+    // ---- Subtest D: GL context reset recovery for particle batching ----
+    s3de_obj.particle_count = 100;
+    s3de_st.particles = particles_100;
+    trigger_context_reset();
+    assert(plugin.renderer->billboard_particle_vao && glIsVertexArray(plugin.renderer->billboard_particle_vao));
+    assert(plugin.renderer->billboard_particle_attr_buffer && glIsBuffer(plugin.renderer->billboard_particle_attr_buffer));
+    assert(plugin.renderer->billboard_particle_ebo && glIsBuffer(plugin.renderer->billboard_particle_ebo));
+    // Re-create synthetic test textures on the replacement context
+    sp.texture.handle = 0;
+    gfx_init_texture_blank(&sp.texture, 64, 64);
+    bt_gray.texture = create_solid_rgba_texture(128, 128, 128, 255);
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(glGetError() == GL_NO_ERROR);
+    assert(r3d_draw_elements_calls == 1);
+    assert(r3d_draw_elements_indices == 100 * 6);
+    read_sprite_rgba(&sp, px64);
+    assert(px64[(32 * 64 + 32) * 4 + 0] >= 250);
+
+    glDeleteTextures(1, &bt_gray.texture);
+    ht_free(s3de_tex_ht);
+    gfx_delete_texture(&sp.texture);
+    RE_renderer_free(plugin.renderer);
+
+    // ---- Subtest B: Mixed .pae state switches, blend order, alpha<=0 / zero-area skip, polygon interleave ----
+    init_test_plugin_and_sprite(&plugin, &sp, RE_REIGN_PLUGIN, 64, 64);
+    GLuint tex_r = create_solid_rgba_texture(200, 0, 0, 255);
+    GLuint tex_g = create_solid_rgba_texture(0, 100, 0, 255);
+    GLuint tex_b = create_solid_rgba_texture(0, 0, 255, 255);
+    GLuint tex_r50 = create_solid_rgba_texture(50, 0, 0, 255);
+    struct billboard_texture bt_r = { .texture = tex_r, .has_alpha = true };
+    struct billboard_texture bt_g = { .texture = tex_g, .has_alpha = true };
+    struct billboard_texture bt_r50 = { .texture = tex_r50, .has_alpha = true };
+    struct hash_table *pae_ht = ht_create(8);
+    ht_put(pae_ht, "red", &bt_r);
+    ht_put(pae_ht, "green", &bt_g);
+    ht_put(pae_ht, "red50", &bt_r50);
+
+    // Polygon model for Obj 2 (blue quad)
+    struct mesh poly_mesh;
+    make_textured_xy_quad_mesh(&poly_mesh, -2.0f, 2.0f, -2.0f, 2.0f, 0.0f, MESH_NOLIGHTING | MESH_BOTH, true, false);
+    struct material poly_mat = {
+        .nr_color_maps = 1,
+        .color_maps = &tex_b,
+        .uv_tiling = { 1.0f, 1.0f },
+        .blend_uv_tiling = { 1.0f, 1.0f },
+        .is_transparent = true,
+    };
+    struct model poly_model = {
+        .nr_meshes = 1,
+        .meshes = &poly_mesh,
+        .nr_materials = 1,
+        .materials = &poly_mat,
+        .aabb = { { -2.0f, -2.0f, -0.1f }, { 2.0f, 2.0f, 0.1f } },
+        .has_transparent_mesh = true,
+    };
+
+    char *t_red[1] = { "red" };
+    char *t_green[1] = { "green" };
+    char *t_red50[1] = { "red50" };
+    struct pae_object pae_objs[4] = {
+        // Obj 0: normal red (1 valid + 1 alpha=0 + 1 scale=0)
+        { .type = PARTICLE_TYPE_BILLBOARD, .blend_type = PARTICLE_BLEND_NORMAL, .nr_textures = 1, .textures = t_red, .nr_particles = 3, .size = { 2.0f, 2.0f } },
+        // Obj 1: additive green (1 valid)
+        { .type = PARTICLE_TYPE_BILLBOARD, .blend_type = PARTICLE_BLEND_ADDITIVE, .nr_textures = 1, .textures = t_green, .nr_particles = 1, .size = { 2.0f, 2.0f } },
+        // Obj 2: normal blue polygon particle (alpha=0.5) sandwiched between billboards!
+        { .type = PARTICLE_TYPE_POLYGON_OBJECT, .blend_type = PARTICLE_BLEND_NORMAL, .nr_particles = 1, .size = { 1.0f, 1.0f }, .model = &poly_model },
+        // Obj 3: additive red50 (1 valid) drawn AFTER polygon!
+        { .type = PARTICLE_TYPE_BILLBOARD, .blend_type = PARTICLE_BLEND_ADDITIVE, .nr_textures = 1, .textures = t_red50, .nr_particles = 1, .size = { 2.0f, 2.0f } },
+    };
+    struct pae pae_data = { .textures = pae_ht, .nr_objects = 4, .objects = pae_objs };
+
+    struct particle_instance pi0[3] = {
+        { .begin_frame = 0, .end_frame = 10, .roll_angle = 1.0f, .pitch_angle = 2.0f }, // valid
+        { .begin_frame = 0, .end_frame = 10, .roll_angle = 0.0f, .pitch_angle = 2.0f }, // alpha=0 -> skip
+        { .begin_frame = 0, .end_frame = 10, .roll_angle = 1.0f, .pitch_angle = 0.0f }, // zero-area -> skip
+    };
+    struct particle_instance pi1[1] = {
+        { .begin_frame = 0, .end_frame = 10, .roll_angle = 1.0f, .pitch_angle = 2.0f },
+    };
+    struct particle_instance pi2[1] = {
+        { .begin_frame = 0, .end_frame = 10, .roll_angle = 0.5f, .pitch_angle = 1.0f },
+    };
+    struct particle_instance pi3[1] = {
+        { .begin_frame = 0, .end_frame = 10, .roll_angle = 1.0f, .pitch_angle = 2.0f },
+    };
+    struct particle_object po[4] = {
+        { .pae_obj = &pae_objs[0], .instances = pi0 },
+        { .pae_obj = &pae_objs[1], .instances = pi1 },
+        { .pae_obj = &pae_objs[2], .instances = pi2 },
+        { .pae_obj = &pae_objs[3], .instances = pi3 },
+    };
+    struct particle_effect peff = { .pae = &pae_data, .objects = po };
+    struct RE_instance pinst;
+    init_test_instance(&pinst, &plugin, RE_ITYPE_PARTICLE_EFFECT);
+    pinst.draw = false; // .pae ignores inst->draw!
+    pinst.effect = &peff;
+    pinst.motion = &mot;
+    struct RE_instance *pinsts[1] = { &pinst };
+    plugin.instances = pinsts;
+    plugin.nr_instances = 1;
+
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(glGetError() == GL_NO_ERROR);
+    // 3 billboard batches (Obj 0, Obj 1, Obj 3) + 1 polygon draw (Obj 2)
+    assert(r3d_draw_elements_calls == 3);
+    assert(r3d_draw_elements_indices == 3 * 6);
+    assert(r3d_draw_arrays_calls == 1);
+
+    read_sprite_rgba(&sp, px64);
+    ctr = &px64[(32 * 64 + 32) * 4];
+    // Painter's order:
+    //   1) (200, 0, 0) normal over black -> (200, 0, 0)
+    //   2) +(0, 100, 0) additive -> (200, 100, 0)
+    //   3) (0, 0, 255) alpha 0.5 normal -> (100, 50, 128)
+    //   4) +(50, 0, 0) additive -> (150, 50, 128)
+    assert(abs((int)ctr[0] - 150) <= 3);
+    assert(abs((int)ctr[1] - 50) <= 3);
+    assert(abs((int)ctr[2] - 128) <= 3);
+
+    free_quad_mesh(&poly_mesh);
+    glDeleteTextures(1, &tex_r);
+    glDeleteTextures(1, &tex_g);
+    glDeleteTextures(1, &tex_b);
+    glDeleteTextures(1, &tex_r50);
+    ht_free(pae_ht);
+    gfx_delete_texture(&sp.texture);
+    RE_renderer_free(plugin.renderer);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+void test_3d_frustum_culling_gles3(void)
+{
+    struct RE_plugin plugin;
+    struct sact_sprite sp;
+    init_test_plugin_and_sprite(&plugin, &sp, RE_SEAL_PLUGIN, 64, 64);
+
+    GLuint white_tex = create_solid_rgba_texture(255, 255, 255, 255);
+    GLuint green_tex = create_solid_rgba_texture(0, 240, 0, 255);
+    struct material mat_white = {
+        .nr_color_maps = 1, .color_maps = &white_tex,
+        .uv_tiling = { 1, 1 }, .blend_uv_tiling = { 1, 1 }, .shadow_darkness = 1.0f,
+    };
+    struct material mat_green = {
+        .nr_color_maps = 1, .color_maps = &green_tex,
+        .uv_tiling = { 1, 1 }, .blend_uv_tiling = { 1, 1 }, .shadow_darkness = 1.0f,
+    };
+
+    // ---- 1. Static model culling (1 inside, 4 outside left/right/behind/beyond-far) ----
+    struct mesh unit_mesh;
+    make_textured_xy_quad_mesh(&unit_mesh, -1.0f, 1.0f, -1.0f, 1.0f, 0.0f, MESH_NOLIGHTING | MESH_BOTH, false, false);
+    struct model unit_model = {
+        .nr_meshes = 1, .meshes = &unit_mesh, .nr_materials = 1, .materials = &mat_green,
+        .aabb = { { -1.0f, -1.0f, -0.1f }, { 1.0f, 1.0f, 0.1f } },
+    };
+    struct RE_instance stat_insts[5];
+    const vec3 stat_pos[5] = {
+        { 0.0f, 0.0f, 0.0f },     // inside
+        { -50.0f, 0.0f, 0.0f },   // outside left
+        { 50.0f, 0.0f, 0.0f },    // outside right
+        { 0.0f, 0.0f, 20.0f },    // behind camera (camera at z=10 looking -Z)
+        { 0.0f, 0.0f, -80.0f },   // beyond far=50
+    };
+    struct RE_instance *stat_ptrs[5];
+    for (int i = 0; i < 5; i++) {
+        init_test_instance(&stat_insts[i], &plugin, RE_ITYPE_STATIC);
+        stat_insts[i].model = &unit_model;
+        glm_vec3_copy((float *)stat_pos[i], stat_insts[i].pos);
+        stat_ptrs[i] = &stat_insts[i];
+    }
+    plugin.instances = stat_ptrs;
+    plugin.nr_instances = 5;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(r3d_draw_arrays_calls == 1);
+    assert(!stat_insts[0].culled_main);
+    for (int i = 1; i < 5; i++)
+        assert(stat_insts[i].culled_main);
+    unsigned char px64[64 * 64 * 4];
+    read_sprite_rgba(&sp, px64);
+    assert(px64[(32 * 64 + 32) * 4 + 1] >= 235);
+
+    // ---- 2. Negative-scale / mirrored static model culling ----
+    struct mesh asym_mesh;
+    make_textured_xy_quad_mesh(&asym_mesh, 0.0f, 2.0f, -1.0f, 1.0f, 0.0f, MESH_NOLIGHTING | MESH_BOTH, false, false);
+    struct model asym_model = {
+        .nr_meshes = 1, .meshes = &asym_mesh, .nr_materials = 1, .materials = &mat_green,
+        .aabb = { { 0.0f, -1.0f, -0.1f }, { 2.0f, 1.0f, 0.1f } },
+    };
+    struct RE_instance neg_inst;
+    init_test_instance(&neg_inst, &plugin, RE_ITYPE_STATIC);
+    neg_inst.model = &asym_model;
+    glm_vec3_copy((vec3){ 0.5f, 0.0f, 0.0f }, neg_inst.pos);
+    glm_vec3_copy((vec3){ -2.0f, 1.0f, 1.0f }, neg_inst.scale); // world X in [-3.5, +0.5] -> visible!
+    struct RE_instance *one_ptr[1] = { &neg_inst };
+    plugin.instances = one_ptr;
+    plugin.nr_instances = 1;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!neg_inst.culled_main && r3d_draw_arrays_calls == 1);
+    // Move mirrored model outside left plane
+    glm_vec3_copy((vec3){ -20.0f, 0.0f, 0.0f }, neg_inst.pos);
+    neg_inst.local_transform_needs_update = true;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(neg_inst.culled_main && r3d_draw_arrays_calls == 0);
+    free_quad_mesh(&asym_mesh);
+
+    // ---- 3. Multi-mesh per-mesh culling ----
+    struct mesh multi_meshes[2];
+    make_textured_xy_quad_mesh(&multi_meshes[0], -1.0f, 1.0f, -1.0f, 1.0f, 0.0f, MESH_NOLIGHTING | MESH_BOTH, false, false);
+    make_textured_xy_quad_mesh(&multi_meshes[1], 100.0f, 102.0f, -1.0f, 1.0f, 0.0f, MESH_NOLIGHTING | MESH_BOTH, false, false);
+    struct model multi_model = {
+        .nr_meshes = 2, .meshes = multi_meshes, .nr_materials = 1, .materials = &mat_green,
+        .aabb = { { -1.0f, -1.0f, -0.1f }, { 102.0f, 1.0f, 0.1f } },
+    };
+    struct RE_instance multi_inst;
+    init_test_instance(&multi_inst, &plugin, RE_ITYPE_STATIC);
+    multi_inst.model = &multi_model;
+    one_ptr[0] = &multi_inst;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!multi_inst.culled_main);
+    assert(r3d_draw_arrays_calls == 1); // Only mesh 0 drawn; mesh 1 culled per-mesh!
+    free_quad_mesh(&multi_meshes[0]);
+    free_quad_mesh(&multi_meshes[1]);
+
+    // ---- 4. Skinned culling + lazy bone upload + re-entry ----
+    struct mesh skin_mesh;
+    make_textured_xy_quad_mesh(&skin_mesh, -1.0f, 1.0f, -1.0f, 1.0f, 0.0f, MESH_NOLIGHTING | MESH_BOTH, false, true);
+    struct bone skin_bone = { .name = "root", .index = 0, .parent = -1, .bound_radius = 1.5f };
+    glm_mat4_identity(skin_bone.inverse_bind_matrix);
+    struct model skin_model = {
+        .nr_meshes = 1, .meshes = &skin_mesh, .nr_materials = 1, .materials = &mat_green,
+        .nr_bones = 1, .bones = &skin_bone,
+        .aabb = { { -1.0f, -1.0f, -0.1f }, { 1.0f, 1.0f, 0.1f } }, // bind pose inside frustum!
+    };
+    mat3x4 skin_bones[1];
+    test_init_identity_bones(skin_bones, 1);
+    struct motion skin_mot = { .current_frame = 1.0f };
+    struct RE_instance skin_inst;
+    init_test_instance(&skin_inst, &plugin, RE_ITYPE_SKINNED);
+    skin_inst.model = &skin_model;
+    skin_inst.motion = &skin_mot;
+    skin_inst.bone_transforms = skin_bones;
+    skin_inst.bone_transforms_texture = test_create_bone_texture_from_array(skin_bones, 1);
+    skin_inst.bones_dirty = true;
+    // Animated bounds moved far outside frustum (even though bind-pose model->aabb is at origin!)
+    glm_vec3_copy((vec3){ 80.0f, -1.0f, -0.1f }, skin_inst.anim_aabb[0]);
+    glm_vec3_copy((vec3){ 82.0f,  1.0f,  0.1f }, skin_inst.anim_aabb[1]);
+    skin_inst.anim_aabb_valid = true;
+
+    one_ptr[0] = &skin_inst;
+    r3d_reset_counters();
+    RE_render(&sp);
+    // Culled while outside: CPU sync ran (bones_dirty=false, bone_texture_dirty=true), 0 GPU uploads, 0 draws!
+    assert(skin_inst.culled_main);
+    assert(!skin_inst.bones_dirty);
+    assert(skin_inst.bone_texture_dirty);
+    assert(r3d_bone_upload_calls == 0);
+    assert(r3d_draw_arrays_calls == 0);
+
+    // Re-entry: motion stopped (bones_dirty == false), instance shifts back inside frustum -> deferred upload fires ONCE!
+    glm_vec3_copy((vec3){ -81.0f, 0.0f, 0.0f }, skin_inst.pos);
+    skin_inst.local_transform_needs_update = true;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!skin_inst.culled_main);
+    assert(!skin_inst.bone_texture_dirty);
+    assert(r3d_bone_upload_calls == 1);
+    assert(r3d_draw_arrays_calls == 1);
+
+    // Steady visible frame: 0 redundant bone uploads!
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!skin_inst.culled_main);
+    assert(r3d_bone_upload_calls == 0);
+    assert(r3d_draw_arrays_calls == 1);
+    glDeleteTextures(1, &skin_inst.bone_transforms_texture);
+    free_quad_mesh(&skin_mesh);
+
+    // ---- 5. Shadow-map culling: above-camera caster survives, below-camera caster culled ----
+    struct mesh floor_mesh, caster_mesh;
+    make_textured_xz_quad_mesh(&floor_mesh, -4.0f, 4.0f, -4.0f, 4.0f, -1.0f, MESH_NOLIGHTING | MESH_BOTH);
+    make_textured_xz_quad_mesh(&caster_mesh, -1.0f, 1.0f, -1.0f, 1.0f, 0.0f, MESH_NOLIGHTING | MESH_BOTH);
+    struct model floor_model = {
+        .nr_meshes = 1, .meshes = &floor_mesh, .nr_materials = 1, .materials = &mat_white,
+        .aabb = { { -4.0f, -1.1f, -4.0f }, { 4.0f, -0.9f, 4.0f } },
+    };
+    struct model caster_model = {
+        .nr_meshes = 1, .meshes = &caster_mesh, .nr_materials = 1, .materials = &mat_green,
+        .aabb = { { -1.0f, -0.1f, -1.0f }, { 1.0f, 0.1f, 1.0f } },
+    };
+    struct RE_instance sh_floor, sh_in, sh_above, sh_below;
+    init_test_instance(&sh_floor, &plugin, RE_ITYPE_STATIC);
+    sh_floor.model = &floor_model;
+    sh_floor.draw_shadow = true;
+    sh_floor.make_shadow = false;
+
+    init_test_instance(&sh_in, &plugin, RE_ITYPE_STATIC);
+    sh_in.model = &caster_model;
+    sh_in.make_shadow = true;
+    glm_vec3_copy((vec3){ -2.0f, 0.5f, 0.0f }, sh_in.pos);
+
+    init_test_instance(&sh_above, &plugin, RE_ITYPE_STATIC);
+    sh_above.model = &caster_model;
+    sh_above.make_shadow = true;
+    glm_vec3_copy((vec3){ 2.0f, 15.0f, 0.0f }, sh_above.pos); // ABOVE camera top plane!
+
+    init_test_instance(&sh_below, &plugin, RE_ITYPE_STATIC);
+    sh_below.model = &caster_model;
+    sh_below.make_shadow = true;
+    glm_vec3_copy((vec3){ 0.0f, -25.0f, 0.0f }, sh_below.pos); // BELOW camera bottom plane!
+
+    struct RE_instance *sh_ptrs[4] = { &sh_floor, &sh_in, &sh_above, &sh_below };
+    plugin.instances = sh_ptrs;
+    plugin.nr_instances = 4;
+    plugin.shadow_mode = 1;
+    glm_vec3_copy((vec3){ 0.0f, -1.0f, 0.0f }, plugin.shadow_map_light_dir);
+    plugin.shadow_bias = 0.005f;
+
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!sh_floor.culled_main && !sh_in.culled_main);
+    assert(sh_above.culled_main && sh_below.culled_main);
+    // Draws: shadow(sh_in, sh_above) = 2 + main(sh_floor, sh_in) = 2 => 4 total! (sh_below culled from BOTH!)
+    assert(r3d_draw_arrays_calls == 4);
+    plugin.shadow_mode = 0;
+    free_quad_mesh(&floor_mesh);
+    free_quad_mesh(&caster_mesh);
+
+    // ---- 6. Outline culling padded by outline_thickness / Seal edge length ----
+    // With camera at (0,0,10), fov=60, aspect=1, right plane normal is (-cos30, 0, -sin30), passing through (0,0,10).
+    // For unit_model AABB [-1,1]x[-1,1]x[-0.1,0.1], p-vertex selects x = pos.x - 1 and z = -0.1 (since n.z < 0).
+    // At z=-0.1, x_plane = 10.1 * tan(30 deg) = 5.831238; at pos.x = 6.90, signed distance = cos30*(6.831238 - 6.90) = -0.0596!
+    struct RE_instance edge_inst;
+    init_test_instance(&edge_inst, &plugin, RE_ITYPE_STATIC);
+    edge_inst.model = &unit_model;
+    edge_inst.draw_edge = true;
+    glm_vec3_copy((vec3){ 6.90f, 0.0f, 0.0f }, edge_inst.pos);
+    one_ptr[0] = &edge_inst;
+    plugin.instances = one_ptr;
+    plugin.nr_instances = 1;
+    plugin.draw_options[RE_DRAW_OPTION_EDGE] = 1;
+    plugin.edge_reduction_rate = 0.0f;
+
+    plugin.edge_length = 0.01f; // < 0.0596 -> culled in both main & outline!
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(edge_inst.culled_main && edge_inst.culled_outline);
+    assert(r3d_draw_arrays_calls == 0);
+
+    plugin.edge_length = 0.25f; // > 0.0596 -> culled in main, survives outline!
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(edge_inst.culled_main && !edge_inst.culled_outline);
+    assert(r3d_draw_arrays_calls == 1);
+    plugin.draw_options[RE_DRAW_OPTION_EDGE] = 0;
+
+    // ---- 7. Degenerate projection fail-open (NaN and zero matrix) ----
+    mat4 saved_proj;
+    glm_mat4_copy(plugin.proj_transform, saved_proj);
+    struct RE_instance far_inst;
+    init_test_instance(&far_inst, &plugin, RE_ITYPE_STATIC);
+    far_inst.model = &unit_model;
+    glm_vec3_copy((vec3){ 200.0f, 0.0f, 0.0f }, far_inst.pos);
+    one_ptr[0] = &far_inst;
+
+    plugin.proj_transform[0][0] = NAN;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!plugin.renderer->cam_frustum_valid);
+    assert(!far_inst.culled_main && r3d_draw_arrays_calls == 1);
+
+    memset(plugin.proj_transform, 0, sizeof(plugin.proj_transform));
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!far_inst.culled_main && r3d_draw_arrays_calls == 1);
+    glm_mat4_copy(saved_proj, plugin.proj_transform);
+
+    // ---- 8. Per-particle culling (.pae offscreen inst->pos, .3de billboards/polygons) + Billboard instance culling ----
+    struct billboard_texture bt_g = { .texture = green_tex, .has_alpha = true };
+    struct hash_table *p_ht = ht_create(8);
+    ht_put(p_ht, "g", &bt_g);
+    char *t_g[1] = { "g" };
+
+    // .pae: inst->pos=(500,0,0) far offscreen; 2 billboard particles (1 in, 1 out) + 2 polygon particles (1 in, 1 out)
+    struct pae_object pae_cull_objs[2] = {
+        { .type = PARTICLE_TYPE_BILLBOARD, .blend_type = PARTICLE_BLEND_NORMAL, .nr_textures = 1, .textures = t_g, .nr_particles = 2, .size = { 1.0f, 1.0f } },
+        { .type = PARTICLE_TYPE_POLYGON_OBJECT, .blend_type = PARTICLE_BLEND_NORMAL, .nr_particles = 2, .size = { 1.0f, 1.0f }, .model = &unit_model },
+    };
+    struct pae pae_cull = { .textures = p_ht, .nr_objects = 2, .objects = pae_cull_objs };
+    struct particle_instance p_bb[2] = {
+        { .begin_frame = 0, .end_frame = 10, .random_offset = { .begin = { 0.0f, 0.0f, 0.0f } }, .roll_angle = 1.0f, .pitch_angle = 1.0f },
+        { .begin_frame = 0, .end_frame = 10, .random_offset = { .begin = { 500.0f, 0.0f, 0.0f } }, .roll_angle = 1.0f, .pitch_angle = 1.0f },
+    };
+    struct particle_instance p_pl[2] = {
+        { .begin_frame = 0, .end_frame = 10, .random_offset = { .begin = { 0.0f, 0.0f, 0.0f } }, .roll_angle = 1.0f, .pitch_angle = 1.0f },
+        { .begin_frame = 0, .end_frame = 10, .random_offset = { .begin = { -500.0f, 0.0f, 0.0f } }, .roll_angle = 1.0f, .pitch_angle = 1.0f },
+    };
+    struct particle_object po_cull[2] = {
+        { .pae_obj = &pae_cull_objs[0], .instances = p_bb },
+        { .pae_obj = &pae_cull_objs[1], .instances = p_pl },
+    };
+    struct particle_effect pe_cull = { .pae = &pae_cull, .objects = po_cull };
+    struct motion mot5 = { .current_frame = 5.0f };
+    struct RE_instance pae_inst;
+    init_test_instance(&pae_inst, &plugin, RE_ITYPE_PARTICLE_EFFECT);
+    pae_inst.draw = false;
+    glm_vec3_copy((vec3){ 500.0f, 0.0f, 0.0f }, pae_inst.pos); // MUST NOT cull .pae by inst->pos!
+    pae_inst.effect = &pe_cull;
+    pae_inst.motion = &mot5;
+    one_ptr[0] = &pae_inst;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(r3d_draw_elements_calls == 1 && r3d_draw_elements_indices == 6); // 1 of 2 billboard particles
+    assert(r3d_draw_arrays_calls == 1); // 1 of 2 polygon particles
+
+    // .3de: 20 billboards (10 in, 10 out) + 2 polygons (1 in, 1 out)
+    struct s3de_particle s3_bb[20];
+    memset(s3_bb, 0, sizeof(s3_bb));
+    for (int i = 0; i < 20; i++) {
+        s3_bb[i].begin_frame = 0; s3_bb[i].end_frame = 10; s3_bb[i].fade_in_frames = 1.0f;
+        s3_bb[i].start_size_scale = 0.5f;
+        s3_bb[i].world_pos[0] = (i < 10) ? (-2.0f + i * 0.4f) : 200.0f;
+    }
+    struct s3de_particle s3_pl[2];
+    memset(s3_pl, 0, sizeof(s3_pl));
+    s3_pl[0].begin_frame = 0; s3_pl[0].end_frame = 10; s3_pl[0].fade_in_frames = 1.0f; s3_pl[0].start_size_scale = 1.0f;
+    s3_pl[1].begin_frame = 0; s3_pl[1].end_frame = 10; s3_pl[1].fade_in_frames = 1.0f; s3_pl[1].start_size_scale = 1.0f;
+    s3_pl[1].world_pos[0] = -200.0f;
+    struct s3de_object s3_objs[2] = {
+        { .type = S3DE_OBJ_BILLBOARD, .texture = "g", .blend_type = S3DE_BLEND_NORMAL, .particle_count = 20 },
+        { .type = S3DE_OBJ_POLYGON, .particle_count = 2, .model = &unit_model },
+    };
+    struct s3de s3_cull = { .nr_objects = 2, .objects = s3_objs, .textures = p_ht };
+    struct s3de_object_state s3_sts[2] = {
+        { .emitter_alpha = 1.0f, .multiply_color = { 1, 1, 1 }, .particles = s3_bb },
+        { .emitter_alpha = 1.0f, .multiply_color = { 1, 1, 1 }, .particles = s3_pl },
+    };
+    struct s3de_effect s3_eff = { .s3de = &s3_cull, .objects = s3_sts, .wav_channel = -1 };
+    struct RE_instance s3_inst;
+    init_test_instance(&s3_inst, &plugin, RE_ITYPE_PARTICLE_EFFECT);
+    s3_inst.s3de_effect = &s3_eff;
+    s3_inst.motion = &mot5;
+    one_ptr[0] = &s3_inst;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(r3d_draw_elements_calls == 1 && r3d_draw_elements_indices == 10 * 6);
+    assert(r3d_draw_arrays_calls == 1);
+
+    // RE_ITYPE_BILLBOARD culling: 1 inside, 1 outside
+    struct billboard_texture *bb_frames[1] = { &bt_g };
+    struct motion bb_mot = { .current_frame = 0.0f };
+    struct RE_instance bb_insts[2];
+    for (int i = 0; i < 2; i++) {
+        init_test_instance(&bb_insts[i], &plugin, RE_ITYPE_BILLBOARD);
+        bb_insts[i].motion = &bb_mot;
+        bb_insts[i].billboard_frames = bb_frames;
+        bb_insts[i].nr_billboard_frames = 1;
+        glm_vec3_copy((vec3){ -1,  1, 0 }, bb_insts[i].vertex_pos[0]);
+        glm_vec3_copy((vec3){ -1, -1, 0 }, bb_insts[i].vertex_pos[1]);
+        glm_vec3_copy((vec3){  1,  1, 0 }, bb_insts[i].vertex_pos[2]);
+        glm_vec3_copy((vec3){  1, -1, 0 }, bb_insts[i].vertex_pos[3]);
+    }
+    glm_vec3_copy((vec3){ 0.0f, 0.0f, 0.0f }, bb_insts[0].pos);
+    glm_vec3_copy((vec3){ 100.0f, 0.0f, 0.0f }, bb_insts[1].pos);
+    struct RE_instance *bb_ptrs[2] = { &bb_insts[0], &bb_insts[1] };
+    plugin.instances = bb_ptrs;
+    plugin.nr_instances = 2;
+    r3d_reset_counters();
+    RE_render(&sp);
+    assert(!bb_insts[0].culled_main && bb_insts[1].culled_main);
+    assert(r3d_draw_arrays_calls == 1);
+
+    ht_free(p_ht);
+    free_quad_mesh(&unit_mesh);
+    glDeleteTextures(1, &white_tex);
+    glDeleteTextures(1, &green_tex);
+    gfx_delete_texture(&sp.texture);
+    RE_renderer_free(plugin.renderer);
+    assert(glGetError() == GL_NO_ERROR);
 }

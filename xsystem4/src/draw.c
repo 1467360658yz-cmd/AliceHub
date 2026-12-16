@@ -444,8 +444,23 @@ static void draw_load_shaders(void)
 	load_copy_shader(&copy_shader, "shaders/copy.f.glsl");
 }
 
+static bool draw_clip_active = false;
+static Rectangle draw_clip_rect = {0};
+
+void gfx_set_draw_clip(const Rectangle *clip)
+{
+	if (clip) {
+		draw_clip_active = true;
+		draw_clip_rect = *clip;
+	} else {
+		draw_clip_active = false;
+		draw_clip_rect = (Rectangle){0};
+	}
+}
+
 static void draw_on_gl_reset(possibly_unused void *user)
 {
+	draw_clip_active = false;
 	draw_load_shaders();
 }
 
@@ -472,6 +487,16 @@ static void run_draw_shader(Shader *s, Texture *dst, Texture *src, mat4 mw_trans
 		if (sc_y0 < 0) sc_y0 = 0;
 		if (sc_x1 > dst->w) sc_x1 = dst->w;
 		if (sc_y1 > dst->h) sc_y1 = dst->h;
+	}
+	if (draw_clip_active) {
+		int64_t cx0 = draw_clip_rect.x;
+		int64_t cy0 = draw_clip_rect.y;
+		int64_t cx1 = cx0 + draw_clip_rect.w;
+		int64_t cy1 = cy0 + draw_clip_rect.h;
+		if (cx0 > sc_x0) sc_x0 = cx0;
+		if (cy0 > sc_y0) sc_y0 = cy0;
+		if (cx1 < sc_x1) sc_x1 = cx1;
+		if (cy1 < sc_y1) sc_y1 = cy1;
 	}
 	if (sc_x1 <= sc_x0 || sc_y1 <= sc_y0)
 		return;

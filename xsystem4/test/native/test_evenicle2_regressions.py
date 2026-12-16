@@ -510,6 +510,7 @@ void gfx_register_reset_callback(gfx_reset_callback cb, void *user) {}
 bool gfx_remap_texture(Texture *t) { return false; }
 void gfx_init_texture_rgba(Texture *t, int w, int h, SDL_Color color) {}
 void gfx_delete_texture(Texture *t) {}
+void gfx_set_draw_clip(const Rectangle *clip) { (void)clip; }
 void gfx_fill_with_alpha(Texture *t, int x, int y, int w, int h, int r, int g, int b, int a) {}
 void gfx_fill_amap(Texture *t, int x, int y, int w, int h, int a) {}
 float gfx_size_text(struct text_style *ts, const char *text)
@@ -1424,6 +1425,18 @@ void gfx_load_shader(struct shader *s, const char *v, const char *f) {
     s->texture = 12;
     s->vertex_pos = 0;
     s->vertex_uv = 1;
+}
+GLuint gfx_load_inline_shader(const char *label, const char *vs_body, const char *fs_body,
+        const char *const *attribs, int nr_attribs) {
+    (void)label; (void)vs_body; (void)fs_body; (void)attribs; (void)nr_attribs;
+    return 0;
+}
+void glGenVertexArrays(GLsizei n, GLuint *a) { (void)n; (void)a; }
+void glGenBuffers(GLsizei n, GLuint *b) { (void)n; (void)b; }
+void glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) { (void)t; (void)s; (void)d; (void)u; }
+void glUniform1fv(GLint l, GLsizei c, const GLfloat *v) { (void)l; (void)c; (void)v; }
+void glDrawElementsInstanced(GLenum m, GLsizei c, GLenum t, const void *i, GLsizei n) {
+    (void)m; (void)c; (void)t; (void)i; (void)n;
 }
 GLint glGetUniformLocation(GLuint p, const GLchar *n) { return 2; }
 GLuint gfx_set_framebuffer(GLenum t, Texture *tx, int x, int y, int w, int h) { return 0; }

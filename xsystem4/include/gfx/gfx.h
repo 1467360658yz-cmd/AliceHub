@@ -102,6 +102,8 @@ GLuint gfx_load_shader_file(const char *path, GLenum type, const char *defines);
 const char *gfx_glsl_preamble(void);
 char *gfx_read_shader_source(const char *path);
 GLuint gfx_compile_shader_source(const char *label, GLenum type, const char *defines, const char *body, bool optional);
+GLuint gfx_load_inline_shader(const char *label, const char *vs_body, const char *fs_body,
+		const char *const *attribs, int nr_attribs);
 
 // rendering
 void gfx_set_clear_color(int r, int g, int b, int a);
@@ -165,6 +167,7 @@ int gfx_save_texture(Texture *t, const char *path, enum cg_type);
 
 // drawing
 void gfx_draw_init(void);
+void gfx_set_draw_clip(const Rectangle *clip);
 void gfx_copy(struct texture *dst, int dx, int dy, struct texture *src, int sx, int sy, int w, int h);
 void gfx_copy_bright(struct texture *dst, int dx, int dy, struct texture *src, int sx, int sy, int w, int h, int rate);
 void gfx_copy_amap(struct texture *dst, int dx, int dy, struct texture *src, int sx, int sy, int w, int h);

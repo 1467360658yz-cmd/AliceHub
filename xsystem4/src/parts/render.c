@@ -51,6 +51,99 @@ static struct {
 	bool supports_instances;
 } parts_shader;
 
+#define PARTS_QUAD_BATCH_CAP 512
+
+struct parts_quad_vertex {
+	float pos[2];
+	float uv[2];
+	float alpha;
+	float add[3];
+	float mul[3];
+};
+_Static_assert(sizeof(struct parts_quad_vertex) == 44, "parts_quad_vertex must be 44 bytes");
+
+static const char quad_vs_src[] =
+	"uniform mat4 view_transform;\n"
+	"uniform mat4 inv_clipper_transform;\n"
+	"in vec2 a_pos;\n"
+	"in vec2 a_uv;\n"
+	"in float a_alpha;\n"
+	"in vec3 a_add;\n"
+	"in vec3 a_mul;\n"
+	"out vec2 tex_coord;\n"
+	"out vec2 clip_coord;\n"
+	"flat out float v_alpha;\n"
+	"flat out vec3 v_add;\n"
+	"flat out vec3 v_mul;\n"
+	"void main() {\n"
+	"\tvec4 world_pos = vec4(a_pos, 0.0, 1.0);\n"
+	"\tgl_Position = view_transform * world_pos;\n"
+	"\ttex_coord = a_uv;\n"
+	"\tv_alpha = a_alpha;\n"
+	"\tv_add = a_add;\n"
+	"\tv_mul = a_mul;\n"
+	"\tclip_coord = (inv_clipper_transform * world_pos).xy;\n"
+	"}\n";
+
+static const char quad_fs_src[] =
+	"uniform sampler2D tex;\n"
+	"uniform int draw_filter;\n"
+	"uniform int use_clipper;\n"
+	"uniform sampler2D clipper_tex;\n"
+	"in vec2 tex_coord;\n"
+	"in vec2 clip_coord;\n"
+	"flat in float v_alpha;\n"
+	"flat in vec3 v_add;\n"
+	"flat in vec3 v_mul;\n"
+	"out vec4 frag_color;\n"
+	"const int DRAW_FILTER_MULTIPLY = 2;\n"
+	"const int DRAW_FILTER_SCREEN = 3;\n"
+	"void main() {\n"
+	"\tfloat clip_alpha = 1.0;\n"
+	"\tif (use_clipper != 0) {\n"
+	"\t\tif (clip_coord.x < 0.0 || clip_coord.y < 0.0 || clip_coord.x >= 1.0 || clip_coord.y >= 1.0)\n"
+	"\t\t\tdiscard;\n"
+	"\t\tclip_alpha = texture(clipper_tex, clip_coord).a;\n"
+	"\t}\n"
+	"\tvec4 tex_color = texture(tex, tex_coord);\n"
+	"\tvec3 mod_color = clamp(tex_color.rgb * v_mul + v_add, 0.0, 1.0);\n"
+	"\tfloat alpha = tex_color.a * v_alpha * clip_alpha;\n"
+	"\tif (draw_filter == DRAW_FILTER_MULTIPLY) {\n"
+	"\t\tfrag_color = vec4(mix(vec3(1.0), mod_color, alpha), 1.0);\n"
+	"\t} else if (draw_filter == DRAW_FILTER_SCREEN) {\n"
+	"\t\tfrag_color = vec4(mod_color * alpha, 1.0);\n"
+	"\t} else {\n"
+	"\t\tfrag_color = vec4(mod_color, alpha);\n"
+	"\t}\n"
+	"}\n";
+
+static struct {
+	GLuint program;
+	GLuint vao;
+	GLuint vbo;
+	GLuint ebo;
+	GLint view_transform;
+	GLint inv_clipper_transform;
+	GLint tex;
+	GLint draw_filter;
+	GLint use_clipper;
+	GLint clipper_tex;
+} quad_shader;
+
+static struct {
+	int count;
+	GLuint tex;
+	int draw_filter;
+	bool want_blend;
+	bool has_clipper;
+	GLuint clip_tex;
+	int clip_no;
+	uint64_t clip_gen;
+	struct parts_context *clip_ctx;
+	mat4 clip_inv;
+	struct parts_quad_vertex verts[PARTS_QUAD_BATCH_CAP * 4];
+} quad_batch;
+
 uint64_t parts_render_gen = 1;
 float parts_message_window_mul_color_rate = 1.0f;
 float parts_message_window_alpha_rate = 1.0f;
@@ -83,8 +176,11 @@ static void apply_message_window_effect(struct parts_params *params)
 }
 
 static bool parts_pass_active = false;
+static bool pass_using_quad_shader = false;
+static bool quad_shader_view_dirty = true;
 static GLuint pass_tex0 = 0;
 static GLuint pass_tex1 = 0;
+static int pass_blend_filter = -1;
 static int pass_draw_filter = -1;
 static int pass_use_clipper = -1;
 static bool pass_blend_enabled = true;
@@ -92,6 +188,11 @@ static bool pass_flash_blend = false;
 static int pass_clip_no = 0;
 static uint64_t pass_clip_gen = 0;
 static struct parts_context *pass_clip_ctx = NULL;
+static int quad_shader_draw_filter = -1;
+static int quad_shader_use_clipper = -1;
+static int quad_shader_clip_no = 0;
+static uint64_t quad_shader_clip_gen = 0;
+static struct parts_context *quad_shader_clip_ctx = NULL;
 
 // FLAT timelines and emitters produce runs of quads from one atlas. Keep their
 // traversal order, including overlapping transparent particles. A run never
@@ -142,6 +243,101 @@ static void apply_draw_filter_blend_func(int draw_filter)
 	}
 }
 
+static void restore_parts_shader_state(void)
+{
+	if (!pass_using_quad_shader)
+		return;
+	glUseProgram(parts_shader.shader.program);
+	glBindVertexArray(sdl.gl.vao);
+	glBindBuffer(GL_ARRAY_BUFFER, sdl.gl.vbo);
+	GLint pos = parts_shader.shader.vertex_pos;
+	GLint uv = parts_shader.shader.vertex_uv;
+	if (pos >= 0) {
+		glEnableVertexAttribArray(pos);
+		glVertexAttribPointer(pos, 4, GL_FLOAT, GL_FALSE, sizeof(struct gfx_vertex), NULL);
+	}
+	if (uv >= 0) {
+		glEnableVertexAttribArray(uv);
+		glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, sizeof(struct gfx_vertex), (void*)offsetof(struct gfx_vertex, u));
+	}
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sdl.gl.rect_ibo);
+	pass_using_quad_shader = false;
+}
+
+static void flush_quad_batch(void)
+{
+	int n = quad_batch.count;
+	if (!n)
+		return;
+	quad_batch.count = 0;
+	if (!quad_shader.program)
+		return;
+
+	if (!pass_using_quad_shader) {
+		glUseProgram(quad_shader.program);
+		glBindVertexArray(quad_shader.vao);
+		pass_using_quad_shader = true;
+		if (quad_shader_view_dirty) {
+			mat4 wv_transform = WV_TRANSFORM(config.view_width, config.view_height);
+			glUniformMatrix4fv(quad_shader.view_transform, 1, GL_FALSE, wv_transform[0]);
+			glUniform1i(quad_shader.tex, 0);
+			glUniform1i(quad_shader.clipper_tex, 1);
+			quad_shader_view_dirty = false;
+		}
+	}
+
+	if (quad_batch.want_blend != pass_blend_enabled) {
+		if (quad_batch.want_blend)
+			glEnable(GL_BLEND);
+		else
+			glDisable(GL_BLEND);
+		pass_blend_enabled = quad_batch.want_blend;
+	}
+
+	if (quad_batch.draw_filter != pass_blend_filter) {
+		apply_draw_filter_blend_func(quad_batch.draw_filter);
+		pass_blend_filter = quad_batch.draw_filter;
+	}
+	if (quad_batch.draw_filter != quad_shader_draw_filter) {
+		glUniform1i(quad_shader.draw_filter, quad_batch.draw_filter);
+		quad_shader_draw_filter = quad_batch.draw_filter;
+	}
+
+	if (pass_tex0 != quad_batch.tex) {
+		glBindTexture(GL_TEXTURE_2D, quad_batch.tex);
+		pass_tex0 = quad_batch.tex;
+	}
+
+	if (quad_batch.has_clipper) {
+		if (pass_tex1 != quad_batch.clip_tex) {
+			glActiveTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, quad_batch.clip_tex);
+			glActiveTexture(GL_TEXTURE0);
+			pass_tex1 = quad_batch.clip_tex;
+		}
+		if (quad_shader_use_clipper != 1) {
+			glUniform1i(quad_shader.use_clipper, 1);
+			quad_shader_use_clipper = 1;
+		}
+		if (quad_shader_clip_no != quad_batch.clip_no ||
+				quad_shader_clip_gen != quad_batch.clip_gen ||
+				quad_shader_clip_ctx != quad_batch.clip_ctx) {
+			glUniformMatrix4fv(quad_shader.inv_clipper_transform, 1, GL_FALSE, quad_batch.clip_inv[0]);
+			quad_shader_clip_no = quad_batch.clip_no;
+			quad_shader_clip_gen = quad_batch.clip_gen;
+			quad_shader_clip_ctx = quad_batch.clip_ctx;
+		}
+	} else if (quad_shader_use_clipper != 0) {
+		glUniform1i(quad_shader.use_clipper, 0);
+		quad_shader_use_clipper = 0;
+	}
+
+	glBindBuffer(GL_ARRAY_BUFFER, quad_shader.vbo);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 4 * sizeof(struct parts_quad_vertex)),
+			quad_batch.verts, GL_STREAM_DRAW);
+	glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, NULL);
+}
+
 void parts_render_pass_begin(void)
 {
 	mat4 wv_transform = WV_TRANSFORM(config.view_width, config.view_height);
@@ -172,6 +368,7 @@ void parts_render_pass_begin(void)
 	pass_tex0 = 0;
 	pass_tex1 = 0;
 	pass_blend_enabled = true;
+	pass_blend_filter = PARTS_DRAW_FILTER_NORMAL;
 	pass_draw_filter = PARTS_DRAW_FILTER_NORMAL;
 	glUniform1i(parts_shader.draw_filter, PARTS_DRAW_FILTER_NORMAL);
 	pass_use_clipper = 0;
@@ -179,6 +376,14 @@ void parts_render_pass_begin(void)
 	pass_clip_no = 0;
 	pass_clip_gen = 0;
 	pass_clip_ctx = NULL;
+	pass_using_quad_shader = false;
+	quad_shader_view_dirty = true;
+	quad_shader_draw_filter = -1;
+	quad_shader_use_clipper = -1;
+	quad_shader_clip_no = 0;
+	quad_shader_clip_gen = 0;
+	quad_shader_clip_ctx = NULL;
+	quad_batch.count = 0;
 	parts_pass_active = true;
 }
 
@@ -187,13 +392,15 @@ void parts_render_pass_end(void)
 	if (!parts_pass_active)
 		return;
 	flush_flat_batch();
+	flush_quad_batch();
 	parts_pass_active = false;
 	if (!pass_blend_enabled) {
 		glEnable(GL_BLEND);
 		pass_blend_enabled = true;
 	}
-	if (pass_draw_filter != PARTS_DRAW_FILTER_NORMAL) {
+	if (pass_blend_filter != PARTS_DRAW_FILTER_NORMAL) {
 		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+		pass_blend_filter = PARTS_DRAW_FILTER_NORMAL;
 	}
 	if (pass_tex1 != 0) {
 		glActiveTexture(GL_TEXTURE1);
@@ -201,6 +408,10 @@ void parts_render_pass_end(void)
 		pass_tex1 = 0;
 	}
 	glActiveTexture(GL_TEXTURE0);
+	if (pass_using_quad_shader) {
+		glBindVertexArray(sdl.gl.vao);
+		pass_using_quad_shader = false;
+	}
 	if (parts_shader.shader.vertex_pos >= 0)
 		glDisableVertexAttribArray(parts_shader.shader.vertex_pos);
 	if (parts_shader.shader.vertex_uv >= 0)
@@ -318,6 +529,7 @@ static bool get_alpha_clipper_info(int alpha_clipper, GLuint *tex_out, vec4 **in
 		struct parts_state *c_state = &clipper->states[clipper->state];
 		if (c_state->type == PARTS_CONSTRUCTION_PROCESS && c_state->cproc.needs_build && !clipper->textures_suspended) {
 			flush_flat_batch();
+			flush_quad_batch();
 			parts_build_construction_process(clipper, &c_state->cproc);
 		}
 		struct parts_common *c_common = &c_state->common;
@@ -375,6 +587,9 @@ static void parts_render_texture_deform(struct texture *texture, mat4 mw_transfo
 	if (auto_pass)
 		parts_render_pass_begin();
 
+	flush_quad_batch();
+	restore_parts_shader_state();
+
 	sub_mw[0][2] = 0.0f;
 	sub_mw[1][2] = 0.0f;
 	sub_mw[2][2] = 0.0f;
@@ -385,7 +600,8 @@ static void parts_render_texture_deform(struct texture *texture, mat4 mw_transfo
 	bool clip_changed = has_clipper && (pass_clip_no != alpha_clipper ||
 			pass_clip_gen != parts_render_gen || pass_clip_ctx != parts_current);
 	if (flat_batch.count && (pass_tex0 != texture->handle || draw_filter != pass_draw_filter ||
-			want_blend != pass_blend_enabled || has_clipper != pass_use_clipper ||
+			draw_filter != pass_blend_filter || want_blend != pass_blend_enabled ||
+			has_clipper != pass_use_clipper ||
 			(has_clipper && pass_tex1 != clip_tex) || clip_changed))
 		flush_flat_batch();
 
@@ -397,8 +613,11 @@ static void parts_render_texture_deform(struct texture *texture, mat4 mw_transfo
 		pass_blend_enabled = want_blend;
 	}
 
-	if (draw_filter != pass_draw_filter) {
+	if (draw_filter != pass_blend_filter) {
 		apply_draw_filter_blend_func(draw_filter);
+		pass_blend_filter = draw_filter;
+	}
+	if (draw_filter != pass_draw_filter) {
 		glUniform1i(parts_shader.draw_filter, draw_filter);
 		pass_draw_filter = draw_filter;
 	}
@@ -1150,9 +1369,103 @@ static void parts_ensure_font_scale_layout(void)
 	free(items);
 }
 
+static void quad_batch_push_affine(struct texture *texture, mat4 base,
+		float lx0, float ly0, float lx1, float ly1,
+		float u0, float v0, float u1, float v1,
+		float blend_rate, vec3 add_color, vec3 multiply_color,
+		int draw_filter, int alpha_clipper)
+{
+	float b00 = base[0][0], b01 = base[0][1];
+	float b10 = base[1][0], b11 = base[1][1];
+	float b30 = base[3][0], b31 = base[3][1];
+	float x0 = b00 * lx0 + b10 * ly0 + b30;
+	float y0 = b01 * lx0 + b11 * ly0 + b31;
+	float x1 = b00 * lx1 + b10 * ly0 + b30;
+	float y1 = b01 * lx1 + b11 * ly0 + b31;
+	float x2 = b00 * lx0 + b10 * ly1 + b30;
+	float y2 = b01 * lx0 + b11 * ly1 + b31;
+	float x3 = b00 * lx1 + b10 * ly1 + b30;
+	float y3 = b01 * lx1 + b11 * ly1 + b31;
+
+	float q_min_x = min(min(x0, x1), min(x2, x3));
+	float q_max_x = max(max(x0, x1), max(x2, x3));
+	float q_min_y = min(min(y0, y1), min(y2, y3));
+	float q_max_y = max(max(y0, y1), max(y2, y3));
+	if (q_max_x <= 0.0f || q_min_x >= (float)config.view_width ||
+			q_max_y <= 0.0f || q_min_y >= (float)config.view_height)
+		return;
+
+	GLuint clip_tex = 0;
+	vec4 *clip_inv = NULL;
+	float clip_min_x, clip_max_x, clip_min_y, clip_max_y;
+	bool has_clipper = get_alpha_clipper_info(alpha_clipper, &clip_tex, &clip_inv,
+			&clip_min_x, &clip_max_x, &clip_min_y, &clip_max_y);
+	if (has_clipper) {
+		if (q_max_x <= clip_min_x || q_min_x >= clip_max_x ||
+				q_max_y <= clip_min_y || q_min_y >= clip_max_y)
+			return;
+	}
+
+	bool want_blend = pass_flash_blend || !(texture->opaque && blend_rate >= 1.0f &&
+			draw_filter == PARTS_DRAW_FILTER_NORMAL && !has_clipper);
+
+	if (quad_batch.count > 0 && (
+			quad_batch.tex != texture->handle ||
+			quad_batch.draw_filter != draw_filter ||
+			quad_batch.want_blend != want_blend ||
+			quad_batch.has_clipper != has_clipper ||
+			(has_clipper && (quad_batch.clip_tex != clip_tex ||
+				quad_batch.clip_no != alpha_clipper ||
+				quad_batch.clip_gen != parts_render_gen ||
+				quad_batch.clip_ctx != parts_current)))) {
+		flush_quad_batch();
+	}
+
+	if (quad_batch.count == 0) {
+		quad_batch.tex = texture->handle;
+		quad_batch.draw_filter = draw_filter;
+		quad_batch.want_blend = want_blend;
+		quad_batch.has_clipper = has_clipper;
+		if (has_clipper) {
+			quad_batch.clip_tex = clip_tex;
+			quad_batch.clip_no = alpha_clipper;
+			quad_batch.clip_gen = parts_render_gen;
+			quad_batch.clip_ctx = parts_current;
+			memcpy(quad_batch.clip_inv, clip_inv, sizeof(mat4));
+		}
+	}
+
+	struct parts_quad_vertex *v = &quad_batch.verts[quad_batch.count * 4];
+	v[0] = (struct parts_quad_vertex){
+		{ x0, y0 }, { u0, v0 }, blend_rate,
+		{ add_color[0], add_color[1], add_color[2] },
+		{ multiply_color[0], multiply_color[1], multiply_color[2] }
+	};
+	v[1] = (struct parts_quad_vertex){
+		{ x1, y1 }, { u1, v0 }, blend_rate,
+		{ add_color[0], add_color[1], add_color[2] },
+		{ multiply_color[0], multiply_color[1], multiply_color[2] }
+	};
+	v[2] = (struct parts_quad_vertex){
+		{ x2, y2 }, { u0, v1 }, blend_rate,
+		{ add_color[0], add_color[1], add_color[2] },
+		{ multiply_color[0], multiply_color[1], multiply_color[2] }
+	};
+	v[3] = (struct parts_quad_vertex){
+		{ x3, y3 }, { u1, v1 }, blend_rate,
+		{ add_color[0], add_color[1], add_color[2] },
+		{ multiply_color[0], multiply_color[1], multiply_color[2] }
+	};
+	quad_batch.count++;
+	if (quad_batch.count == PARTS_QUAD_BATCH_CAP)
+		flush_quad_batch();
+}
+
 static void parts_render_text(struct parts *parts, struct parts_text *t,
 		struct parts_message_window *message)
 {
+	if (!t->nr_lines)
+		return;
 	vec3 add_color;
 	parts_get_effective_add_color(parts, add_color);
 	vec3 multiply_color = {
@@ -1196,6 +1509,12 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 		}
 	}
 
+	bool auto_pass = !parts_pass_active;
+	if (auto_pass)
+		parts_render_pass_begin();
+
+	bool use_quad_batch = quad_shader.program != 0;
+
 	for (int pass = any_edge ? 0 : 1; pass < 2; pass++) {
 		int x = t->common.origin_offset.x;
 		int y = t->common.origin_offset.y;
@@ -1204,10 +1523,14 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 			for (int j = 0; j < line->nr_chars; j++) {
 				struct parts_text_char *ch = &line->chars[j];
 				Texture *tex = (pass == 0) ? &ch->t_edge : &ch->t;
-				if (!tex->handle) {
+				if (!tex->handle || !gfx_remap_texture(tex) || !tex->handle || tex->w <= 0 || tex->h <= 0) {
 					x += ch->advance;
 					continue;
 				}
+				Rectangle tile = (pass == 0) ? ch->t_edge_rect : ch->t_rect;
+				if (tile.w <= 0 || tile.h <= 0)
+					tile = (Rectangle){ 0, 0, tex->w, tex->h };
+
 				float alpha = blend_rate;
 				if (message && !message->fixed) {
 					double time = message->elapsed - ch->fade_start;
@@ -1215,7 +1538,7 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 				}
 				int draw_x = x - ch->pad.x;
 				int draw_y = y - ch->pad.y;
-				Rectangle r = { 0, 0, tex->w, tex->h };
+				Rectangle r = { 0, 0, tile.w, tile.h };
 				if (message) {
 					Rectangle a = message->text_area;
 					if (a.h > 0 && parts_get_modifier_font_scale() > 100) {
@@ -1229,27 +1552,50 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 						int ax0 = a.x - ch->pad.x;
 						int ax1 = a.x + a.w + ch->pad.x;
 						r.x = max(0, ax0 - draw_x);
-						r.w = min(tex->w, ax1 - draw_x) - r.x;
+						r.w = min(tile.w, ax1 - draw_x) - r.x;
 					}
 					if (a.h > 0) {
 						int ay0 = a.y - ch->pad.y;
 						int ay1 = a.y + a.h + ch->pad.y;
 						r.y = max(0, ay0 - draw_y);
-						r.h = min(tex->h, ay1 - draw_y) - r.y;
+						r.h = min(tile.h, ay1 - draw_y) - r.y;
 					}
 				}
-				if (alpha > 0 && r.w > 0 && r.h > 0) {
-					mat4 mw_transform;
-					for (int row = 0; row < 4; row++) {
-						float b0 = base[0][row];
-						float b1 = base[1][row];
-						mw_transform[0][row] = tex->w * b0;
-						mw_transform[1][row] = tex->h * b1;
-						mw_transform[2][row] = base[2][row];
-						mw_transform[3][row] = base[3][row] + draw_x * b0 + draw_y * b1;
+				if (alpha > 0.0f && r.w > 0 && r.h > 0) {
+					int sx0 = max(0, tile.x + r.x);
+					int sy0 = max(0, tile.y + r.y);
+					int sx1 = min(tex->w, tile.x + r.x + r.w);
+					int sy1 = min(tex->h, tile.y + r.y + r.h);
+					if (sx1 > sx0 && sy1 > sy0) {
+						if (use_quad_batch) {
+							float lx0 = (float)(draw_x + (sx0 - tile.x));
+							float ly0 = (float)(draw_y + (sy0 - tile.y));
+							float lx1 = (float)(draw_x + (sx1 - tile.x));
+							float ly1 = (float)(draw_y + (sy1 - tile.y));
+							float u0 = (float)sx0 / (float)tex->w;
+							float v0 = (float)sy0 / (float)tex->h;
+							float u1 = (float)sx1 / (float)tex->w;
+							float v1 = (float)sy1 / (float)tex->h;
+							quad_batch_push_affine(tex, base, lx0, ly0, lx1, ly1,
+									u0, v0, u1, v1, alpha, add_color, multiply_color,
+									PARTS_DRAW_FILTER_NORMAL, alpha_clipper);
+						} else {
+							Rectangle atlas_r = { sx0, sy0, sx1 - sx0, sy1 - sy0 };
+							int origin_x = draw_x - tile.x;
+							int origin_y = draw_y - tile.y;
+							mat4 mw_transform;
+							for (int row = 0; row < 4; row++) {
+								float b0 = base[0][row];
+								float b1 = base[1][row];
+								mw_transform[0][row] = tex->w * b0;
+								mw_transform[1][row] = tex->h * b1;
+								mw_transform[2][row] = base[2][row];
+								mw_transform[3][row] = base[3][row] + origin_x * b0 + origin_y * b1;
+							}
+							parts_render_texture(tex, mw_transform, &atlas_r, alpha, add_color,
+									multiply_color, 0, alpha_clipper);
+						}
 					}
-					parts_render_texture(tex, mw_transform, &r, alpha, add_color,
-							multiply_color, 0, alpha_clipper);
 				}
 				x += ch->advance;
 			}
@@ -1257,6 +1603,9 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 			y += line->height + line->line_space;
 		}
 	}
+
+	if (auto_pass)
+		parts_render_pass_end();
 }
 
 static void parts_render_cg(struct parts *parts, struct parts_common *common)
@@ -1825,6 +2174,9 @@ static void parts_render_flash_sprite(struct parts *parts, struct parts_flash *f
 
 static void parts_render_flash(struct parts *parts, struct parts_flash *f)
 {
+	flush_quad_batch();
+	if (parts_pass_active)
+		restore_parts_shader_state();
 	struct parts_flash_object *obj;
 	TAILQ_FOREACH(obj, &f->display_list, entry) {
 		struct swf_tag *tag = ht_get_int(f->dictionary, obj->character_id, NULL);
@@ -1832,9 +2184,11 @@ static void parts_render_flash(struct parts *parts, struct parts_flash *f)
 			WARNING("character %d is not defined", obj->character_id);
 			continue;
 		}
-		if (parts_pass_active && pass_draw_filter != PARTS_DRAW_FILTER_NORMAL) {
+		if (parts_pass_active && (pass_draw_filter != PARTS_DRAW_FILTER_NORMAL ||
+				pass_blend_filter != PARTS_DRAW_FILTER_NORMAL)) {
 			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
 			glUniform1i(parts_shader.draw_filter, PARTS_DRAW_FILTER_NORMAL);
+			pass_blend_filter = PARTS_DRAW_FILTER_NORMAL;
 			pass_draw_filter = PARTS_DRAW_FILTER_NORMAL;
 		}
 		// set blend mode
@@ -1873,6 +2227,7 @@ static void parts_render_flash(struct parts *parts, struct parts_flash *f)
 				glEnable(GL_BLEND);
 				pass_blend_enabled = true;
 			}
+			pass_blend_filter = PARTS_DRAW_FILTER_NORMAL;
 			pass_draw_filter = PARTS_DRAW_FILTER_NORMAL;
 			glUniform1i(parts_shader.draw_filter, PARTS_DRAW_FILTER_NORMAL);
 		}
@@ -2345,22 +2700,91 @@ static void parts_render_load_shader(void)
 	parts_shader.supports_instances = glGetUniformLocation(parts_shader.shader.program, last) >= 0;
 }
 
+static void parts_render_load_quad_shader(void)
+{
+	static const char *const attribs[] = {
+		"a_pos", "a_uv", "a_alpha", "a_add", "a_mul",
+	};
+	memset(&quad_shader, 0, sizeof(quad_shader));
+	quad_shader.program = gfx_load_inline_shader(
+			"parts_quad", quad_vs_src, quad_fs_src, attribs, 5);
+	if (!quad_shader.program)
+		return;
+	quad_shader.view_transform = glGetUniformLocation(quad_shader.program, "view_transform");
+	quad_shader.inv_clipper_transform = glGetUniformLocation(quad_shader.program, "inv_clipper_transform");
+	quad_shader.tex = glGetUniformLocation(quad_shader.program, "tex");
+	quad_shader.draw_filter = glGetUniformLocation(quad_shader.program, "draw_filter");
+	quad_shader.use_clipper = glGetUniformLocation(quad_shader.program, "use_clipper");
+	quad_shader.clipper_tex = glGetUniformLocation(quad_shader.program, "clipper_tex");
+
+	uint16_t indices[PARTS_QUAD_BATCH_CAP * 6];
+	for (int i = 0; i < PARTS_QUAD_BATCH_CAP; i++) {
+		uint16_t base = (uint16_t)(i * 4);
+		indices[i * 6 + 0] = base + 0;
+		indices[i * 6 + 1] = base + 1;
+		indices[i * 6 + 2] = base + 3;
+		indices[i * 6 + 3] = base + 0;
+		indices[i * 6 + 4] = base + 3;
+		indices[i * 6 + 5] = base + 2;
+	}
+
+	glGenVertexArrays(1, &quad_shader.vao);
+	glGenBuffers(1, &quad_shader.vbo);
+	glGenBuffers(1, &quad_shader.ebo);
+
+	glBindVertexArray(quad_shader.vao);
+	glBindBuffer(GL_ARRAY_BUFFER, quad_shader.vbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(quad_batch.verts), NULL, GL_STREAM_DRAW);
+
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(struct parts_quad_vertex),
+			(void *)offsetof(struct parts_quad_vertex, pos));
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(struct parts_quad_vertex),
+			(void *)offsetof(struct parts_quad_vertex, uv));
+	glEnableVertexAttribArray(2);
+	glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(struct parts_quad_vertex),
+			(void *)offsetof(struct parts_quad_vertex, alpha));
+	glEnableVertexAttribArray(3);
+	glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(struct parts_quad_vertex),
+			(void *)offsetof(struct parts_quad_vertex, add));
+	glEnableVertexAttribArray(4);
+	glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, sizeof(struct parts_quad_vertex),
+			(void *)offsetof(struct parts_quad_vertex, mul));
+
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, quad_shader.ebo);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+
+	glBindVertexArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
 static void parts_render_on_gl_reset(possibly_unused void *user)
 {
 	parts_pass_active = false;
+	pass_using_quad_shader = false;
+	quad_shader_view_dirty = true;
 	flat_batch.count = 0;
 	flat_batch.active = false;
+	quad_batch.count = 0;
 	pass_tex0 = 0;
 	pass_tex1 = 0;
+	pass_blend_filter = -1;
 	pass_draw_filter = -1;
 	pass_use_clipper = -1;
 	pass_clip_no = 0;
 	pass_clip_gen = 0;
 	pass_clip_ctx = NULL;
+	quad_shader_draw_filter = -1;
+	quad_shader_use_clipper = -1;
+	quad_shader_clip_no = 0;
+	quad_shader_clip_gen = 0;
+	quad_shader_clip_ctx = NULL;
 	font_scale_layout_gen = 0;
 	font_scale_layout_ctx = NULL;
 	font_scale_layout_pct = 100;
 	parts_render_load_shader();
+	parts_render_load_quad_shader();
 	parts_dirty(NULL);
 }
 
