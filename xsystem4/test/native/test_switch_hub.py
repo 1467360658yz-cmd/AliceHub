@@ -303,6 +303,8 @@ bool modifier_api_get_ctrl_skip(void) { return false; }
 int modifier_api_get_game_speed(void) { return 100; }
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
+static int current_upscaler_mode(void) { return 0; }
+static const char *upscaler_label(int mode) { (void)mode; return "Default"; }
 int modifier_api_get_game_lock_mask(const char *game)
 {
     assert(!strcmp(game, "rance10"));

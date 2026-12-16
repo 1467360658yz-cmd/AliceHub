@@ -1227,6 +1227,15 @@ bool hub_game_font_scale_set(const char *dir, int pct)
     return publish(dir, HUB_FONT_SCALE_SETTING, record);
 }
 
+static int clamp_int(int value, int lo, int hi)
+{
+    if (value < lo)
+        return lo;
+    if (value > hi)
+        return hi;
+    return value;
+}
+
 HubAudioMixerConfig hub_audio_mixer_defaults(void)
 {
     return (HubAudioMixerConfig){100, 100, 100, 100, 0u};
