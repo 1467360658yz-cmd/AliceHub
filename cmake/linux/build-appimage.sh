@@ -213,7 +213,6 @@ verify_appimage() {
     usr/share/alicehub/fonts/VL-Gothic-Regular.ttf \
     usr/share/alicehub/fonts/HanaMinA.ttf \
     usr/share/alicehub/fonts/MTLc3m.ttf \
-    usr/share/alicehub/fonts/mincho.ttf \
     usr/share/alicehub/soundfonts/TimGM6mb.sf2 \
     usr/share/alicehub/support/AliceHub.txt \
     usr/share/alicehub/support/xsystem4.txt \

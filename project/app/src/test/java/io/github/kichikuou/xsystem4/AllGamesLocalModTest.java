@@ -17,6 +17,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.shadows.ShadowEnvironment;
 
 import java.io.File;
@@ -38,6 +39,7 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
+@ConscryptMode(ConscryptMode.Mode.OFF)
 public class AllGamesLocalModTest {
     @Rule
     public final TemporaryFolder tmp = new TemporaryFolder();

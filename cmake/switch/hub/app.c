@@ -29,13 +29,15 @@ typedef struct {
     bool has_game;
 } Frame;
 
-enum { ARTWORK_CACHE_SLOTS = 24 };
+enum {
+    COVER_CACHE_SLOTS = 48,
+    CATALOG_ICON_CACHE_SLOTS = 96,
+};
 
 typedef struct {
     char key[HUB_PATH_SIZE];
     u16 *image;
     uint64_t last_used;
-    bool cover;
     bool used;
 } ArtworkSlot;
 
@@ -75,7 +77,8 @@ enum {
 struct HubApp {
     Picker picker;
     u16 *logo;
-    ArtworkSlot artwork[ARTWORK_CACHE_SLOTS];
+    ArtworkSlot cover_artwork[COVER_CACHE_SLOTS];
+    ArtworkSlot catalog_artwork[CATALOG_ICON_CACHE_SLOTS];
     uint64_t artwork_clock;
     bool loaded_artwork;
     bool artwork_pending;
@@ -255,12 +258,18 @@ void hub_app_resume_from_child(HubApp *app)
 }
 #endif
 
+static void clear_artwork_slots(ArtworkSlot *slots, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        free(slots[i].image);
+        slots[i] = (ArtworkSlot){0};
+    }
+}
+
 static void clear_artwork(HubApp *app)
 {
-    for (size_t i = 0; i < sizeof(app->artwork) / sizeof(*app->artwork); ++i) {
-        free(app->artwork[i].image);
-        app->artwork[i] = (ArtworkSlot){0};
-    }
+    clear_artwork_slots(app->cover_artwork, COVER_CACHE_SLOTS);
+    clear_artwork_slots(app->catalog_artwork, CATALOG_ICON_CACHE_SLOTS);
     app->artwork_clock = 0;
     app->artwork_pending = false;
 }
@@ -271,11 +280,13 @@ static const u16 *visible_artwork(HubApp *app, size_t index, HubArtworkKey looku
     char key[HUB_PATH_SIZE];
     if (!lookup || !lookup(data, index, key))
         return NULL;
+    ArtworkSlot *slots = cover ? app->cover_artwork : app->catalog_artwork;
+    size_t capacity = cover ? COVER_CACHE_SLOTS : CATALOG_ICON_CACHE_SLOTS;
     size_t victim = 0;
     uint64_t oldest = UINT64_MAX;
-    for (size_t i = 0; i < ARTWORK_CACHE_SLOTS; ++i) {
-        ArtworkSlot *s = &app->artwork[i];
-        if (s->used && s->cover == cover && !strcmp(s->key, key)) {
+    for (size_t i = 0; i < capacity; ++i) {
+        ArtworkSlot *s = &slots[i];
+        if (s->used && !strcmp(s->key, key)) {
             s->last_used = ++app->artwork_clock;
             return s->image;
         }
@@ -292,10 +303,9 @@ static const u16 *visible_artwork(HubApp *app, size_t index, HubArtworkKey looku
         return NULL;
     }
     app->loaded_artwork = true;
-    ArtworkSlot *cached = &app->artwork[victim];
+    ArtworkSlot *cached = &slots[victim];
     free(cached->image);
     snprintf(cached->key, sizeof(cached->key), "%s", key);
-    cached->cover = cover;
     cached->used = true;
     cached->last_used = ++app->artwork_clock;
     cached->image = cover ? picker_art_cover(key, ART_WIDTH, ART_HEIGHT) : picker_art_catalog(key, 48, 48);
@@ -386,7 +396,8 @@ bool hub_refresh_library(HubApp *app)
             app->library.games[count++] = app->library.games[i];
     app->library.count = count;
     hub_library_sort(&app->library, app->settings.sort);
-    clear_artwork(app);
+    clear_artwork_slots(app->cover_artwork, COVER_CACHE_SLOTS);
+    app->artwork_pending = false;
     hub_details_invalidate();
     app->dirty = true;
     return true;

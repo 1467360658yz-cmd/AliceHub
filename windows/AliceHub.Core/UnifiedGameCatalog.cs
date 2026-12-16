@@ -36,8 +36,8 @@ public sealed class UnifiedLibraryItem
     public required IReadOnlyList<GameEntry> Instances { get; init; }
     public GameEntry? PrimaryInstance { get; init; }
     public bool IsFavorite { get; set; }
-    public bool IsRunning { get; init; }
-    public string? RunningInstanceId { get; init; }
+    public bool IsRunning { get; set; }
+    public string? RunningInstanceId { get; set; }
 
     public bool IsInstalled => Instances.Count > 0;
     public bool IsUnknownGame => CatalogDescriptor is null;
@@ -180,6 +180,32 @@ public static class UnifiedGameCatalog
         }
 
         return items;
+    }
+
+    public static bool UpdateRunningState(
+        IReadOnlyList<UnifiedLibraryItem> items,
+        RunningGameState? runningState)
+    {
+        bool anyChanged = false;
+        foreach (UnifiedLibraryItem item in items)
+        {
+            bool isRunning = false;
+            if (runningState is { IsRunning: true })
+            {
+                isRunning = item.CatalogDescriptor is { } desc
+                    ? string.Equals(runningState.TitleKey, desc.Id, StringComparison.OrdinalIgnoreCase) ||
+                      item.Instances.Any(i => string.Equals(i.InstanceId, runningState.InstanceId, StringComparison.OrdinalIgnoreCase))
+                    : item.Instances.Any(i => string.Equals(i.InstanceId, runningState.InstanceId, StringComparison.OrdinalIgnoreCase));
+            }
+            string? runningId = isRunning ? runningState?.InstanceId : null;
+            if (item.IsRunning != isRunning || !string.Equals(item.RunningInstanceId, runningId, StringComparison.OrdinalIgnoreCase))
+            {
+                item.IsRunning = isRunning;
+                item.RunningInstanceId = runningId;
+                anyChanged = true;
+            }
+        }
+        return anyChanged;
     }
 
     public static LibraryCategoryCounts ComputeCounts(IReadOnlyList<UnifiedLibraryItem> allItems)

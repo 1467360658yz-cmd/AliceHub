@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 struct AllCgSavePack: Codable, Equatable, Identifiable, Sendable {
@@ -34,6 +35,12 @@ enum AllCgSaveCatalog {
         _ maxAttempts: Int,
         _ acceptJSON: Bool
     ) async throws -> (Data, HTTPURLResponse)
+
+    typealias FileFetcher = @Sendable (
+        _ url: URL,
+        _ timeoutInterval: TimeInterval,
+        _ maxAttempts: Int
+    ) async throws -> (URL, HTTPURLResponse)
 
     enum Failure: LocalizedError, Equatable, Sendable {
         case invalidManifest
@@ -375,6 +382,89 @@ enum AllCgSaveCatalog {
         }
     }
 
+    static func verifyDownloadedFile(at url: URL, for pack: AllCgSavePack) throws {
+        guard pack.size > 0, pack.size <= maxPackBytes, isValidSHA256(pack.sha256) else {
+            throw Failure.invalidManifest
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let reportedSize = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+        if reportedSize >= 0 && reportedSize != pack.size {
+            throw Failure.sizeMismatch(expected: pack.size, actual: reportedSize)
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var actualSize: Int64 = 0
+        while true {
+            let chunk = try handle.read(upToCount: 64 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            actualSize += Int64(chunk.count)
+            if actualSize > maxPackBytes || actualSize > pack.size {
+                throw Failure.sizeMismatch(expected: pack.size, actual: actualSize)
+            }
+            hasher.update(data: chunk)
+        }
+        guard actualSize == pack.size else {
+            throw Failure.sizeMismatch(expected: pack.size, actual: actualSize)
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        guard digest == pack.sha256.lowercased() else {
+            throw Failure.checksumMismatch
+        }
+    }
+
+    private static func defaultDownloadFile(
+        from url: URL,
+        timeoutInterval: TimeInterval,
+        maxAttempts: Int
+    ) async throws -> (URL, HTTPURLResponse) {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = timeoutInterval
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let fm = FileManager.default
+        let attempts = max(1, maxAttempts)
+        var lastError: Error?
+        for attempt in 0..<attempts {
+            try Task.checkCancellation()
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutInterval)
+            request.setValue("AliceHub", forHTTPHeaderField: "User-Agent")
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            do {
+                let (tempURL, response) = try await session.download(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    try? fm.removeItem(at: tempURL)
+                    throw URLError(.badServerResponse)
+                }
+                let retryable = http.statusCode == 408 || http.statusCode == 429 || (500...599).contains(http.statusCode)
+                if !retryable || attempt + 1 >= attempts {
+                    let ownedURL = fm.temporaryDirectory.appendingPathComponent("alicehub-allcg-dl-\(UUID().uuidString).zip")
+                    do {
+                        try fm.moveItem(at: tempURL, to: ownedURL)
+                    } catch {
+                        try? fm.removeItem(at: tempURL)
+                        try? fm.removeItem(at: ownedURL)
+                        throw error
+                    }
+                    return (ownedURL, http)
+                }
+                try? fm.removeItem(at: tempURL)
+                lastError = URLError(.badServerResponse)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                lastError = error
+                if attempt + 1 >= attempts { throw error }
+            }
+            try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 600_000_000)
+        }
+        throw lastError ?? URLError(.badServerResponse)
+    }
+
     static func downloadAndVerify(
         pack: AllCgSavePack,
         fetcher: DataFetcher? = nil
@@ -400,10 +490,47 @@ enum AllCgSaveCatalog {
         return data
     }
 
-    private struct ValidatedArchiveEntry {
+    static func downloadAndVerifyToFile(
+        pack: AllCgSavePack,
+        fetcher: FileFetcher? = nil
+    ) async throws -> URL {
+        guard pack.size > 0, pack.size <= maxPackBytes, isValidSHA256(pack.sha256) else {
+            throw Failure.invalidManifest
+        }
+        guard let url = payloadURL(for: pack.key) else {
+            throw Failure.invalidKey
+        }
+        let token = UUID()
+        HubTransferActivity.setActive(true, token: token)
+        defer { HubTransferActivity.setActive(false, token: token) }
+
+        let fetch: FileFetcher = fetcher ?? {
+            try await defaultDownloadFile(from: $0, timeoutInterval: $1, maxAttempts: $2)
+        }
+        let (fileURL, response) = try await fetch(url, 30, 3)
+        do {
+            guard response.statusCode == 200 else {
+                throw Failure.networkFailed
+            }
+            try verifyDownloadedFile(at: fileURL, for: pack)
+            return fileURL
+        } catch {
+            try? FileManager.default.removeItem(at: fileURL)
+            throw error
+        }
+    }
+
+    private struct ValidatedArchiveHeader {
         let components: [String]
         let relativePath: String
-        let entry: SaveZip.Entry
+        let modified: Date
+    }
+
+    private struct StagedArchiveEntry {
+        let components: [String]
+        let relativePath: String
+        let modified: Date
+        let stagedFile: URL
     }
 
     private static func validateArchiveEntryPath(_ rawName: String) throws -> [String] {
@@ -424,44 +551,164 @@ enum AllCgSaveCatalog {
         return parts
     }
 
+    private static func copyFileStreaming(from source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        guard fm.createFile(atPath: destination.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let reader = try FileHandle(forReadingFrom: source)
+        defer { try? reader.close() }
+        let writer = try FileHandle(forWritingTo: destination)
+        var writerClosed = false
+        defer { if !writerClosed { try? writer.close() } }
+        while true {
+            let chunk = try reader.read(upToCount: 64 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            try writer.write(contentsOf: chunk)
+        }
+        try writer.close()
+        writerClosed = true
+    }
+
+    private static func installFileStreaming(
+        from source: URL,
+        to destination: URL,
+        modified: Date,
+        consumeSource: Bool
+    ) throws {
+        let fm = FileManager.default
+        if consumeSource {
+            if Darwin.rename(source.path, destination.path) == 0 {
+                try? fm.setAttributes([.modificationDate: modified], ofItemAtPath: destination.path)
+                return
+            }
+            let err = errno
+            if err != EXDEV {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+            }
+        }
+        let tmpDest = destination.deletingLastPathComponent()
+            .appendingPathComponent(".allcg_\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: tmpDest) }
+        if Darwin.clonefile(source.path, tmpDest.path, 0) != 0 {
+            try copyFileStreaming(from: source, to: tmpDest)
+        }
+        guard Darwin.rename(tmpDest.path, destination.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        if consumeSource {
+            try? fm.removeItem(at: source)
+        }
+        try? fm.setAttributes([.modificationDate: modified], ofItemAtPath: destination.path)
+    }
+
     static func installVerifiedPack(
         _ zipData: Data,
         into manager: SaveManager,
         mirrorExistingSaveData: Bool = false
     ) throws -> Int {
-        let entries = try SaveZip.read(data: zipData)
-        guard !entries.isEmpty else {
+        try installVerifiedPackStream(into: manager, mirrorExistingSaveData: mirrorExistingSaveData) { validateHeaders, extract in
+            try SaveZip.extractEntries(from: zipData, validateHeaders: validateHeaders, extract: extract)
+        }
+    }
+
+    static func installVerifiedPack(
+        from zipURL: URL,
+        into manager: SaveManager,
+        mirrorExistingSaveData: Bool = false
+    ) throws -> Int {
+        try installVerifiedPackStream(into: manager, mirrorExistingSaveData: mirrorExistingSaveData) { validateHeaders, extract in
+            try SaveZip.extractEntries(from: zipURL, validateHeaders: validateHeaders, extract: extract)
+        }
+    }
+
+    private static func installVerifiedPackStream(
+        into manager: SaveManager,
+        mirrorExistingSaveData: Bool,
+        stream: (
+            ([SaveZip.EntryHeader]) throws -> Void,
+            (SaveZip.EntryHeader, ((Data) throws -> Void) throws -> Void) throws -> Void
+        ) throws -> Void
+    ) throws -> Int {
+        let fm = FileManager.default
+        var validated: [ValidatedArchiveHeader] = []
+        var staged: [StagedArchiveEntry] = []
+        var stagingRoot: URL?
+        defer {
+            if let stagingRoot {
+                try? fm.removeItem(at: stagingRoot)
+            }
+        }
+
+        var nextIndex = 0
+        try stream({ headers in
+            guard !headers.isEmpty else {
+                throw Failure.emptyArchive
+            }
+            validated.reserveCapacity(headers.count)
+            var seenPaths = Set<String>()
+            for header in headers {
+                let components = try validateArchiveEntryPath(header.name)
+                let relativePath = components.joined(separator: "/")
+                let key = relativePath.precomposedStringWithCanonicalMapping.lowercased()
+                guard seenPaths.insert(key).inserted else {
+                    throw Failure.unsafeArchiveEntry(header.name)
+                }
+                validated.append(ValidatedArchiveHeader(
+                    components: components,
+                    relativePath: relativePath,
+                    modified: header.modified
+                ))
+            }
+            for path in seenPaths {
+                var parts = path.split(separator: "/")
+                parts.removeLast()
+                while !parts.isEmpty {
+                    if seenPaths.contains(parts.joined(separator: "/")) {
+                        throw Failure.unsafeArchiveEntry(path)
+                    }
+                    parts.removeLast()
+                }
+            }
+            if (try? fm.destinationOfSymbolicLink(atPath: manager.directory.path)) != nil {
+                throw SaveManager.Failure.unsafePath
+            }
+            let dir = fm.temporaryDirectory.appendingPathComponent("alicehub-allcg-stage-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            stagingRoot = dir
+            staged.reserveCapacity(validated.count)
+        }, { _, readChunks in
+            guard nextIndex < validated.count, let root = stagingRoot else {
+                throw SaveZip.Failure.invalidArchive
+            }
+            let item = validated[nextIndex]
+            let stagedFile = root.appendingPathComponent("\(nextIndex).bin")
+            nextIndex += 1
+            guard fm.createFile(atPath: stagedFile.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let writer = try FileHandle(forWritingTo: stagedFile)
+            var closed = false
+            defer { if !closed { try? writer.close() } }
+            try readChunks { chunk in
+                if !chunk.isEmpty {
+                    try writer.write(contentsOf: chunk)
+                }
+            }
+            try writer.close()
+            closed = true
+            staged.append(StagedArchiveEntry(
+                components: item.components,
+                relativePath: item.relativePath,
+                modified: item.modified,
+                stagedFile: stagedFile
+            ))
+        })
+
+        guard staged.count == validated.count, !staged.isEmpty else {
             throw Failure.emptyArchive
         }
 
-        var validated: [ValidatedArchiveEntry] = []
-        validated.reserveCapacity(entries.count)
-        var seenPaths = Set<String>()
-        for entry in entries {
-            let components = try validateArchiveEntryPath(entry.name)
-            let relativePath = components.joined(separator: "/")
-            let key = relativePath.precomposedStringWithCanonicalMapping.lowercased()
-            guard seenPaths.insert(key).inserted else {
-                throw Failure.unsafeArchiveEntry(entry.name)
-            }
-            validated.append(ValidatedArchiveEntry(
-                components: components,
-                relativePath: relativePath,
-                entry: entry
-            ))
-        }
-        for path in seenPaths {
-            var parts = path.split(separator: "/")
-            parts.removeLast()
-            while !parts.isEmpty {
-                if seenPaths.contains(parts.joined(separator: "/")) {
-                    throw Failure.unsafeArchiveEntry(path)
-                }
-                parts.removeLast()
-            }
-        }
-
-        let fm = FileManager.default
         if (try? fm.destinationOfSymbolicLink(atPath: manager.directory.path)) != nil {
             throw SaveManager.Failure.unsafePath
         }
@@ -490,14 +737,15 @@ enum AllCgSaveCatalog {
         }
 
         struct PlannedWrite {
-            let entry: SaveZip.Entry
+            let stagedFile: URL
+            let modified: Date
             let target: URL
             let mirrorTarget: URL?
         }
 
         var plannedWrites: [PlannedWrite] = []
-        plannedWrites.reserveCapacity(validated.count)
-        for item in validated {
+        plannedWrites.reserveCapacity(staged.count)
+        for item in staged {
             var checkURL = manager.directory
             for component in item.components {
                 checkURL = checkURL.appendingPathComponent(component)
@@ -534,18 +782,31 @@ enum AllCgSaveCatalog {
                 }
                 mirrorTarget = candidateMirror
             }
-            plannedWrites.append(PlannedWrite(entry: item.entry, target: target, mirrorTarget: mirrorTarget))
+            plannedWrites.append(PlannedWrite(
+                stagedFile: item.stagedFile,
+                modified: item.modified,
+                target: target,
+                mirrorTarget: mirrorTarget
+            ))
         }
 
         for plan in plannedWrites {
             try fm.createDirectory(at: plan.target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try plan.entry.data.write(to: plan.target, options: .atomic)
-            try? fm.setAttributes([.modificationDate: plan.entry.modified], ofItemAtPath: plan.target.path)
             if let mirrorTarget = plan.mirrorTarget {
-                try plan.entry.data.write(to: mirrorTarget, options: .atomic)
-                try? fm.setAttributes([.modificationDate: plan.entry.modified], ofItemAtPath: mirrorTarget.path)
+                try installFileStreaming(
+                    from: plan.stagedFile,
+                    to: mirrorTarget,
+                    modified: plan.modified,
+                    consumeSource: false
+                )
             }
+            try installFileStreaming(
+                from: plan.stagedFile,
+                to: plan.target,
+                modified: plan.modified,
+                consumeSource: true
+            )
         }
-        return validated.count
+        return staged.count
     }
 }

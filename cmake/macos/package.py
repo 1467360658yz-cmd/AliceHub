@@ -17,11 +17,20 @@ macos.mkdir(parents=True, exist_ok=True)
 resources.mkdir(parents=True, exist_ok=True)
 for name, source in [('AliceHub', 'hub/AliceHub'), ('xsystem4', 'xsystem4/xsystem4'),
                      ('xsystem35', 'xsystem35/src/xsystem35'), ('system3', 'system3/system3')]:
-    shutil.copy2(build / source, macos / name)
-shutil.copytree(build / 'assets', resources, dirs_exist_ok=True)
+    dest = macos / name
+    shutil.copy2(build / source, dest)
+    subprocess.run(['strip', '-x', str(dest)], check=True)
+shutil.rmtree(resources / 'artwork', ignore_errors=True)
+shutil.copytree(build / 'assets', resources,
+                ignore=shutil.ignore_patterns('artwork', 'mincho.ttf'),
+                dirs_exist_ok=True)
+(resources / 'fonts' / 'mincho.ttf').unlink(missing_ok=True)
 shutil.copytree(root / 'xsystem4/shaders', resources / 'xsystem4/shaders', dirs_exist_ok=True)
 shutil.copytree(build / '_deps/system3_source-src/resources/mda', resources / 'system3/mda', dirs_exist_ok=True)
-shutil.copytree(root / 'xsystem35/fonts', resources / 'system3/fonts', dirs_exist_ok=True)
+system3_fonts = resources / 'system3/fonts'
+shutil.rmtree(system3_fonts, ignore_errors=True)
+system3_fonts.mkdir(parents=True, exist_ok=True)
+(system3_fonts / 'MTLc3m.ttf').symlink_to('../../fonts/MTLc3m.ttf')
 shutil.copy2(root / 'LICENSE', resources / 'LICENSE')
 for license_file in (build / 'system3/licenses').iterdir():
     if license_file.is_file():

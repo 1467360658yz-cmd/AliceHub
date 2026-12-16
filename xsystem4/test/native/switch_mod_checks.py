@@ -996,3 +996,154 @@ int main(int argc, char **argv)
                 text=True, check=True,
             )
             subprocess.run([str(work / "test_screen"), str(work), str(mod_zip)], check=True)
+
+    def test_single_pass_solid_archive_extraction_and_wrapper_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            game_dir = work / "xsystem4/games/Rance10"
+            game_dir.mkdir(parents=True)
+            (game_dir / "Rance10.ain").write_bytes(b"vanilla-ain")
+            (game_dir / "AliceStart.ini").write_bytes(b"vanilla-ini")
+
+            def write_tar(path, mode, items):
+                with tarfile.open(path, mode) as tf:
+                    for name, content in items:
+                        if isinstance(content, tuple) and content[0] == "symlink":
+                            info = tarfile.TarInfo(name=name)
+                            info.type = tarfile.SYMTYPE
+                            info.linkname = content[1]
+                            tf.addfile(info)
+                        else:
+                            info = tarfile.TarInfo(name=name)
+                            info.size = len(content)
+                            tf.addfile(info, io.BytesIO(content))
+
+            big_patch = bytes((i * 37 + 11) & 0xFF for i in range(300 * 1024))
+            write_tar(work / "solid-mod.tar.gz", "w:gz", [
+                ("Release_v1/Rance10.ain", b"single-pass-ain"),
+                ("Release_v1/Data/Patch.afa", big_patch),
+                ("Release_v1/cg/title.bmp", b"bmp-data"),
+                ("Release_v1/SaveData/ignored.asd", b"must-skip"),
+            ])
+            write_tar(work / "sound-pack.tar.xz", "w:xz", [
+                ("SoundPack/bgm/track01.ogg", b"ogg-payload"),
+                ("SoundPack/readme.txt", b"readme-payload"),
+            ])
+            write_tar(work / "symlink.tar.gz", "w:gz", [
+                ("Wrapper/Rance10.ain", b"evil-ain"),
+                ("Wrapper/evil_link", ("symlink", "/etc/passwd")),
+            ])
+            write_tar(work / "dup.tar.gz", "w:gz", [
+                ("Wrapper/Rance10.ain", b"first-version"),
+                ("Wrapper/Rance10.ain", b"second-version"),
+            ])
+
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB), "-I", str(ENGINE / "include"),
+                 *(str(HUB / f"{s}.c") for s in (
+                     "model", "fs_util", "install_transaction", "mods_catalog", "mods_install",
+                     "local_import", "import_zip", "import_iso", "import_fdi")),
+                 str(ENGINE / "src/cJSON.c"), "-x", "c", "-", "-o", str(work / "test_single_pass"),
+                 "-larchive", "-lz",
+                 "-Wl,--wrap=archive_read_open_filename",
+                 "-Wl,--wrap=setvbuf"],
+                input=r"""
+#include "mods.h"
+#include <archive.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define GAME "xsystem4/games/Rance10"
+
+static int g_archive_opens;
+static int g_setvbuf_256k;
+
+int __real_archive_read_open_filename(struct archive *, const char *, size_t);
+int __wrap_archive_read_open_filename(struct archive *a, const char *filename, size_t block_size)
+{
+    ++g_archive_opens;
+    return __real_archive_read_open_filename(a, filename, block_size);
+}
+
+int __real_setvbuf(FILE *, char *, int, size_t);
+int __wrap_setvbuf(FILE *stream, char *buf, int mode, size_t size)
+{
+    if (buf && mode == _IOFBF && size == 256 * 1024)
+        ++g_setvbuf_256k;
+    return __real_setvbuf(stream, buf, mode, size);
+}
+
+static void expect(const char *path, const char *value)
+{
+    char bytes[64] = {0};
+    FILE *f = fopen(path, "rb");
+    assert(f && fread(bytes, 1, sizeof(bytes) - 1, f) == strlen(value) && !fclose(f));
+    assert(!strcmp(bytes, value));
+}
+
+int main(void)
+{
+    HubGame game;
+    assert(hub_game_init(&game, HUB_XSYSTEM4, "Rance10"));
+    ModsCallbacks cb = {0};
+    char error[160];
+
+    /* 1. .tar.gz with wrapper directory + large payload: strictly 1 open pass + 256KB setvbuf */
+    g_archive_opens = 0;
+    g_setvbuf_256k = 0;
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "solid-mod.tar.gz", &cb, error));
+    assert(g_archive_opens == 1);
+    assert(g_setvbuf_256k >= 3);
+    expect(GAME "/Rance10.ain", "single-pass-ain");
+    expect(GAME "/cg/title.bmp", "bmp-data");
+    struct stat st;
+    assert(!stat(GAME "/Data/Patch.afa", &st) && st.st_size == 300 * 1024);
+    assert(access(GAME "/Release_v1", F_OK) != 0);
+    assert(access(GAME "/SaveData", F_OK) != 0);
+    assert(access("xsystem4/.install-v1/Rance10", F_OK) != 0);
+
+    /* Restore vanilla */
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, NULL, &cb, error));
+    expect(GAME "/Rance10.ain", "vanilla-ain");
+
+    /* 2. .tar.xz solid archive with non-asset wrapper directory: strictly 1 open pass */
+    g_archive_opens = 0;
+    g_setvbuf_256k = 0;
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "sound-pack.tar.xz", &cb, error));
+    assert(g_archive_opens == 1);
+    assert(g_setvbuf_256k >= 2);
+    expect(GAME "/bgm/track01.ogg", "ogg-payload");
+    expect(GAME "/readme.txt", "readme-payload");
+    assert(access(GAME "/SoundPack", F_OK) != 0);
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, NULL, &cb, error));
+
+    /* 3. Symlink entry in archive must be rejected in single-pass mode without touching game */
+    g_archive_opens = 0;
+    assert(!mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "symlink.tar.gz", &cb, error));
+    assert(g_archive_opens == 1);
+    expect(GAME "/Rance10.ain", "vanilla-ain");
+    assert(access(GAME "/evil_link", F_OK) != 0);
+    assert(access("xsystem4/.install-v1/Rance10", F_OK) != 0);
+
+    /* 4. Duplicate archive entries preserve archive order (last entry wins) in single pass */
+    g_archive_opens = 0;
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "dup.tar.gz", &cb, error));
+    assert(g_archive_opens == 1);
+    expect(GAME "/Rance10.ain", "second-version");
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, NULL, &cb, error));
+    expect(GAME "/Rance10.ain", "vanilla-ain");
+
+    puts("SINGLE_PASS_MOD_ARCHIVE_OK");
+    return 0;
+}
+""",
+                text=True, check=True,
+            )
+            res = subprocess.run([str(work / "test_single_pass")], cwd=work, check=True, capture_output=True, text=True)
+            self.assertIn("SINGLE_PASS_MOD_ARCHIVE_OK", res.stdout)
+            self.assertEqual((game_dir / "Rance10.ain").read_bytes(), b"vanilla-ain")

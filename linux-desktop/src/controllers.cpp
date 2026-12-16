@@ -452,11 +452,45 @@ QString GameTools::deleteInstance(int engine, const QString &name, bool deleteSa
 // ================================================================ DownloadQueue
 DownloadQueue::DownloadQueue(AppSettings *settings, QObject *parent) : QObject(parent), m_settings(settings)
 {
+    m_progressFlushTimer.setSingleShot(true);
+    connect(&m_progressFlushTimer, &QTimer::timeout, this, [this] {
+        if (!m_progressEmitPending) return;
+        m_progressEmitPending = false;
+        m_progressEmitTimer.restart();
+        emit tasksChanged();
+    });
     if (m_settings) {
         Core::setOnlineConsent(m_settings->onlineFeaturesEnabled());
         connect(m_settings, &AppSettings::changed, this, [this] { Core::setOnlineConsent(m_settings->onlineFeaturesEnabled()); });
     }
     restore();
+}
+
+void DownloadQueue::emitTasksChangedNow()
+{
+    m_progressFlushTimer.stop();
+    m_progressEmitPending = false;
+    m_progressEmitTimer.restart();
+    ++m_queueVersion;
+    emit queueStateChanged();
+    emit tasksChanged();
+}
+
+void DownloadQueue::emitTasksProgressThrottled()
+{
+    constexpr qint64 kProgressThrottleMs = 100;
+    if (!m_progressEmitTimer.isValid() || m_progressEmitTimer.elapsed() >= kProgressThrottleMs) {
+        m_progressFlushTimer.stop();
+        m_progressEmitPending = false;
+        m_progressEmitTimer.restart();
+        emit tasksChanged();
+        return;
+    }
+    m_progressEmitPending = true;
+    if (!m_progressFlushTimer.isActive()) {
+        const int remaining = int(qMax<qint64>(1, kProgressThrottleMs - m_progressEmitTimer.elapsed()));
+        m_progressFlushTimer.start(remaining);
+    }
 }
 
 DownloadQueue::~DownloadQueue()
@@ -467,10 +501,11 @@ DownloadQueue::~DownloadQueue()
 
 QVariantList DownloadQueue::catalog() const
 {
-    QVariantList out;
-    for (const auto &c : Core::onlineCatalog())
-        out << QVariantMap{{"id", c.id}, {"title", c.title}, {"cover", Covers::url({}, {c.id, c.title})}};
-    return out;
+    if (m_catalogCache.isEmpty()) {
+        for (const auto &c : Core::onlineCatalog())
+            m_catalogCache << QVariantMap{{"id", c.id}, {"title", c.title}, {"cover", Covers::url({}, {c.id, c.title})}};
+    }
+    return m_catalogCache;
 }
 
 QVariantList DownloadQueue::tasks() const
@@ -516,7 +551,7 @@ QString DownloadQueue::enqueue(const QString &id)
         m_tasks << nt;
     }
     persist();
-    emit tasksChanged();
+    emitTasksChangedNow();
     pump();
     return {};
 }
@@ -530,7 +565,7 @@ void DownloadQueue::pause(const QString &id)
     if (t->state == "queued") t->state = "paused";
     t->cancelRequested = false;
     persist();
-    emit tasksChanged();
+    emitTasksChangedNow();
 }
 
 void DownloadQueue::resume(const QString &id) { if (Task *t = find(id); t && (t->state == "paused" || t->state == "failed")) enqueue(id); }
@@ -542,14 +577,14 @@ void DownloadQueue::cancel(const QString &id)
     if (t->state == "running") { t->cancelRequested = true; t->stop->store(true); return; }
     m_tasks.removeIf([&](const Task &x) { return x.id == id; });
     persist();
-    emit tasksChanged();
+    emitTasksChangedNow();
 }
 
 void DownloadQueue::clearFinished()
 {
     m_tasks.removeIf([](const Task &t) { return t.state == "done" || t.state == "cancelled"; });
     persist();
-    emit tasksChanged();
+    emitTasksChangedNow();
 }
 
 QString DownloadQueue::installedId(const QString &gameDir) const
@@ -567,16 +602,29 @@ void DownloadQueue::pump()
     if (!next) return;
     m_running = true;
     next->state = "running"; next->step.clear();
-    emit tasksChanged();
+    emitTasksChangedNow();
     const QString id = next->id;
     auto stop = next->stop;
     struct R { Core::OnlinePlanInfo info; };
     runAsync(this, [this, id, stop] {
         R r;
+        QElapsedTimer workerThrottle;
+        QString lastStep;
         r.info = Core::onlineInstall(id, [stop] { return stop->load(); },
-            [this, id](const QString &step, quint64 done, quint64 total) {
+            [this, id, &workerThrottle, &lastStep](const QString &step, quint64 done, quint64 total) {
+                constexpr qint64 kProgressThrottleMs = 100;
+                const bool stepChanged = (step != lastStep);
+                if (!stepChanged && workerThrottle.isValid() && workerThrottle.elapsed() < kProgressThrottleMs)
+                    return;
+                lastStep = step;
+                workerThrottle.restart();
                 QMetaObject::invokeMethod(this, [this, id, step, done, total] {
-                    if (Task *t = find(id)) { t->step = step; t->done = done; t->total = total; emit tasksChanged(); }
+                    if (Task *t = find(id)) {
+                        t->step = step;
+                        t->done = done;
+                        t->total = total;
+                        emitTasksProgressThrottled();
+                    }
                 }, Qt::QueuedConnection);
             });
         return r;
@@ -589,7 +637,7 @@ void DownloadQueue::pump()
             else { t->state = "failed"; t->error = r.info.error; }
         }
         persist();
-        emit tasksChanged();
+        emitTasksChangedNow();
         if (r.info.ok) emit installed(r.info.game.engine, r.info.game.name);
         pump();
     });

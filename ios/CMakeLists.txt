@@ -21,7 +21,9 @@ set(common
   -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5
   -DBUILD_SHARED_LIBS=OFF
-  -DBUILD_TESTING=OFF)
+  -DBUILD_TESTING=OFF
+  "-DCMAKE_C_FLAGS_INIT=-ffunction-sections -fdata-sections"
+  "-DCMAKE_CXX_FLAGS_INIT=-ffunction-sections -fdata-sections")
 function(dependency name url hash)
   ExternalProject_Add(${name} URL ${url} URL_HASH ${hash}
     CMAKE_ARGS ${common} ${ARGN})
@@ -119,14 +121,14 @@ ExternalProject_Add(freetype
     -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON)
 ExternalProject_Add(xsystem4
   SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../xsystem4
-  CMAKE_ARGS ${common} -DALICEHUB_IOS=ON -DCMAKE_C_FLAGS=-fno-common
+  CMAKE_ARGS ${common} -DALICEHUB_IOS=ON "-DCMAKE_C_FLAGS=-fno-common -ffunction-sections -fdata-sections"
     -DCMAKE_MODULE_PATH=${CMAKE_CURRENT_LIST_DIR}/../cmake
   BUILD_ALWAYS YES)
 ExternalProject_Add_StepDependencies(xsystem4 configure
   SDL2 freetype libjpeg-turbo libwebp libpng libffi libsndfile libdeflate)
 ExternalProject_Add(xsystem35
   SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../xsystem35
-  CMAKE_ARGS ${common} -DALICEHUB_IOS=ON -DCMAKE_C_FLAGS=-fno-common
+  CMAKE_ARGS ${common} -DALICEHUB_IOS=ON "-DCMAKE_C_FLAGS=-fno-common -ffunction-sections -fdata-sections"
     -DXSYSTEM35_SDL_VERSION=2
     -DENABLE_DEBUGGER=OFF
     -DCMAKE_MODULE_PATH=${CMAKE_CURRENT_LIST_DIR}/../cmake

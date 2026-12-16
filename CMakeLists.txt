@@ -317,7 +317,7 @@ install(
   DESTINATION ${androidProjectDir}/app/src/main/assets)
 
 install(
-  FILES xsystem35/fonts/MTLc3m.ttf xsystem35/fonts/mincho.ttf
+  FILES xsystem35/fonts/MTLc3m.ttf
   DESTINATION ${androidProjectDir}/app/src/main/assets/fonts)
 
 install(DIRECTORY ${stagingDir}/share/system3/mda

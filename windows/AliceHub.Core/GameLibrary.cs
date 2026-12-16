@@ -37,6 +37,15 @@ public static class GameLibrary
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
 
+    private sealed record ScannedGameDirectory(
+        string RootDir,
+        string EffectiveDir,
+        bool IsWrapped,
+        GameEngine Engine,
+        string[] RootFiles,
+        string[] EffectiveFiles,
+        Dictionary<string, string> EffectiveFilesByName);
+
     public static List<GameEntry> ScanGames(string dataRoot) => ScanGames(dataRoot, readOnly: false);
 
     // Reviewing old saves must not trigger a reinstall recovery or populate the icon cache.
@@ -62,26 +71,47 @@ public static class GameLibrary
                 if (!seenPaths.Add(full))
                     continue;
 
-                GameEngine engine = DetectEngine(full);
-                if (engine == GameEngine.Unknown && hintEngine.HasValue && ValidateEngineTarget(hintEngine.Value, full, out _))
+                ScannedGameDirectory scanned = ResolveAndDetectDirectory(full);
+                GameEngine engine = scanned.Engine;
+                string? persistedBootEntry = engine == GameEngine.System4 ||
+                    (engine == GameEngine.Unknown && hintEngine == GameEngine.System4)
+                    ? ReadPersistedSystem4LaunchEntryFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName)
+                    : null;
+
+                if (engine == GameEngine.Unknown && hintEngine.HasValue &&
+                    ValidateEngineTargetFromFiles(hintEngine.Value, scanned.EffectiveDir, scanned.EffectiveFilesByName, persistedBootEntry, out _))
+                {
                     engine = hintEngine.Value;
+                }
                 if (engine == GameEngine.Unknown)
                     continue;
 
                 bool isLinked = IsReparsePoint(full);
-                string detectedTitle = ReadGameTitle(full) ?? name;
-                string? catalogGameId = GameCatalogMetadata.MatchCatalogGameId(full, detectedTitle, engine);
+                string? activeIni = SelectSystem4IniFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName, persistedBootEntry);
+                string? activeGameName = null;
+                string? activeSaveFolder = null;
+                if (activeIni is not null)
+                    ReadSystem4IniKeys(activeIni, out activeGameName, out activeSaveFolder);
+
+                string detectedTitle = ReadGameTitleFromFiles(scanned.EffectiveFilesByName, activeIni, activeGameName) ?? name;
                 GameSourceMetadata sourceMeta = GameInstanceIdentity.ReadSourceMetadata(full, isLinked);
+                string? catalogGameId = GameCatalogMetadata.MatchCatalogGameId(
+                    full, detectedTitle, engine, sourceMeta, scanned.EffectiveDir, scanned.EffectiveFiles);
                 string instanceId = GameInstanceIdentity.ComputeInstanceId(full, dataRoot, isLinked);
-                string saveIdentityKey = GameInstanceIdentity.ComputeSaveIdentityKey(full, dataRoot, engine, isLinked);
-                string? coverPath = FindCoverImage(full);
-                string? extractedIconPath = !readOnly && coverPath is null
-                    ? PEResourceExtractor.ExtractBestIconFromGameDirectory(full, PortablePaths.GetCacheDirectory(dataRoot))
+                string saveIdentityKey = GameInstanceIdentity.SaveKey(engine, instanceId);
+                string? coverPath = FindCoverImageFromFiles(scanned.EffectiveFilesByName, scanned.IsWrapped ? scanned.RootFiles : null);
+                // Built-in catalog WebP always wins over extracted PE icons, so skip PE parsing for catalog games.
+                string? extractedIconPath = !readOnly && coverPath is null && catalogGameId is null
+                    ? PEResourceExtractor.ExtractBestIconFromFiles(
+                        full,
+                        scanned.EffectiveFiles,
+                        scanned.IsWrapped ? scanned.RootFiles : null,
+                        PortablePaths.GetCacheDirectory(dataRoot))
                     : null;
-                string? selectedBootEntry = engine == GameEngine.System4
-                    ? ReadPersistedSystem4LaunchEntry(full)
-                    : null;
-                (bool hasMod, string? modSummary) = ReadModMarkerSummary(full);
+                string? selectedBootEntry = engine == GameEngine.System4 ? persistedBootEntry : null;
+                string? configuredSaveFolder = engine == GameEngine.System4 ? activeSaveFolder : null;
+                (bool hasMod, string? modSummary) = ReadModMarkerSummary(
+                    full, scanned.EffectiveDir, scanned.IsWrapped, scanned.EffectiveFilesByName, scanned.RootFiles);
 
                 results.Add(new GameEntry
                 {
@@ -91,7 +121,11 @@ public static class GameLibrary
                     Engine = engine,
                     CoverPath = coverPath,
                     ExtractedIconPath = extractedIconPath,
-                    SaveDirectory = ResolveSaveDirectory(full, engine, dataRoot),
+                    SaveDirectory = ResolveSaveDirectoryCore(
+                        full, engine, dataRoot, isLinked,
+                        scanned.EffectiveDir, scanned.IsWrapped,
+                        scanned.EffectiveFiles, scanned.RootFiles,
+                        configuredSaveFolder),
                     IsLinked = isLinked,
                     LastModifiedUtc = Directory.GetLastWriteTimeUtc(full),
                     OnlineInstall = OnlineInstallMetadata.Read(full),
@@ -117,90 +151,129 @@ public static class GameLibrary
         return results;
     }
 
+    private static string[] SafeEnumerateFiles(string directory)
+    {
+        try
+        {
+            return Directory.GetFiles(directory);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static Dictionary<string, string> IndexFilesByName(string[] files)
+    {
+        var map = new Dictionary<string, string>(files.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (string file in files)
+        {
+            string name = Path.GetFileName(file);
+            if (!string.IsNullOrEmpty(name))
+                map.TryAdd(name, file);
+        }
+        return map;
+    }
+
+    private static ScannedGameDirectory ResolveAndDetectDirectory(string gameDir)
+    {
+        if (!Directory.Exists(gameDir))
+        {
+            return new ScannedGameDirectory(gameDir, gameDir, false, GameEngine.Unknown, [], [],
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+        }
+
+        string[] rootFiles = SafeEnumerateFiles(gameDir);
+        GameEngine rootEngine = DetectEngineFromFiles(rootFiles);
+        if (rootEngine != GameEngine.Unknown)
+        {
+            return new ScannedGameDirectory(
+                gameDir, gameDir, IsWrapped: false, rootEngine, rootFiles, rootFiles, IndexFilesByName(rootFiles));
+        }
+
+        try
+        {
+            string? uniqueSub = null;
+            string[]? uniqueSubFiles = null;
+            GameEngine uniqueEngine = GameEngine.Unknown;
+
+            foreach (string sub in Directory.EnumerateDirectories(gameDir))
+            {
+                string subName = Path.GetFileName(sub);
+                if (string.IsNullOrWhiteSpace(subName) || subName.StartsWith('.'))
+                    continue;
+                string[] subFiles = SafeEnumerateFiles(sub);
+                GameEngine subEngine = DetectEngineFromFiles(subFiles);
+                if (subEngine != GameEngine.Unknown)
+                {
+                    if (uniqueSub is not null)
+                    {
+                        // Ambiguous: more than one child has game files.
+                        return new ScannedGameDirectory(
+                            gameDir, gameDir, IsWrapped: false, GameEngine.Unknown, rootFiles, rootFiles, IndexFilesByName(rootFiles));
+                    }
+                    uniqueSub = sub;
+                    uniqueSubFiles = subFiles;
+                    uniqueEngine = subEngine;
+                }
+            }
+
+            if (uniqueSub is not null && uniqueSubFiles is not null)
+            {
+                return new ScannedGameDirectory(
+                    gameDir, uniqueSub, IsWrapped: true, uniqueEngine, rootFiles, uniqueSubFiles, IndexFilesByName(uniqueSubFiles));
+            }
+        }
+        catch
+        {
+        }
+
+        return new ScannedGameDirectory(
+            gameDir, gameDir, IsWrapped: false, GameEngine.Unknown, rootFiles, rootFiles, IndexFilesByName(rootFiles));
+    }
+
     /// <summary>
     /// Shared game-directory resolver used by detection, launch, metadata, and save resolution.
     /// If the directory itself contains recognized game files, returns it.
     /// Otherwise checks non-hidden child directories and returns the unique child with recognized
     /// game files (so sibling SaveData folders never break wrapped-game discovery).
     /// </summary>
-    public static string ResolveEffectiveGameDirectory(string gameDir)
+    public static string ResolveEffectiveGameDirectory(string gameDir) =>
+        ResolveAndDetectDirectory(gameDir).EffectiveDir;
+
+    public static GameEngine DetectEngine(string directory) =>
+        ResolveAndDetectDirectory(directory).Engine;
+
+    private static GameEngine DetectEngineFromFiles(IReadOnlyList<string> files)
     {
-        if (!Directory.Exists(gameDir))
-            return gameDir;
+        bool hasSystem35 = false;
+        bool hasSystem4 = false;
+        bool hasSystem3 = false;
 
-        if (DetectEngineInSingleDir(gameDir) != GameEngine.Unknown)
-            return gameDir;
-
-        try
+        foreach (string file in files)
         {
-            string? uniqueMatch = null;
-            foreach (string sub in Directory.EnumerateDirectories(gameDir))
+            string name = Path.GetFileName(file);
+            if (IsSystem35Marker(name))
             {
-                string subName = Path.GetFileName(sub);
-                if (string.IsNullOrWhiteSpace(subName) || subName.StartsWith('.'))
-                    continue;
-                if (DetectEngineInSingleDir(sub) != GameEngine.Unknown)
-                {
-                    if (uniqueMatch is not null)
-                        return gameDir; // Ambiguous: more than one child has game files.
-                    uniqueMatch = sub;
-                }
+                hasSystem35 = true;
             }
-            if (uniqueMatch is not null)
-                return uniqueMatch;
-        }
-        catch
-        {
-        }
-
-        return gameDir;
-    }
-
-    public static GameEngine DetectEngine(string directory)
-    {
-        if (!Directory.Exists(directory))
-            return GameEngine.Unknown;
-
-        string effectiveDir = ResolveEffectiveGameDirectory(directory);
-        return DetectEngineInSingleDir(effectiveDir);
-    }
-
-    private static GameEngine DetectEngineInSingleDir(string directory)
-    {
-        try
-        {
-            bool hasSystem35 = false;
-            bool hasSystem4 = false;
-            bool hasSystem3 = false;
-
-            foreach (string file in Directory.EnumerateFiles(directory))
+            else if (IsSystem4Ini(name) ||
+                     (name.EndsWith(".ain", StringComparison.OrdinalIgnoreCase) &&
+                      !name.Equals("System39.ain", StringComparison.OrdinalIgnoreCase)))
             {
-                string name = Path.GetFileName(file);
-                if (IsSystem35Marker(name))
-                {
-                    hasSystem35 = true;
-                }
-                else if (IsSystem4Ini(name) ||
-                         (name.EndsWith(".ain", StringComparison.OrdinalIgnoreCase) &&
-                          !name.Equals("System39.ain", StringComparison.OrdinalIgnoreCase)))
-                {
-                    hasSystem4 = true;
-                }
-                else if (IsSystem3DiskName(name) && IsValidSystem3DiskFile(file))
-                {
-                    hasSystem3 = true;
-                }
+                hasSystem4 = true;
             }
+            else if (IsSystem3DiskName(name) && IsValidSystem3DiskFile(file))
+            {
+                hasSystem3 = true;
+            }
+        }
 
-            // System 3.5 games can contain System39.ini/System39.ain — check before System 4.
-            if (hasSystem35 && !hasSystem4) return GameEngine.System35;
-            if (hasSystem4) return GameEngine.System4;
-            if (hasSystem35) return GameEngine.System35;
-            if (hasSystem3) return GameEngine.System3;
-        }
-        catch
-        {
-        }
+        // System 3.5 games can contain System39.ini/System39.ain — check before System 4.
+        if (hasSystem35 && !hasSystem4) return GameEngine.System35;
+        if (hasSystem4) return GameEngine.System4;
+        if (hasSystem35) return GameEngine.System35;
+        if (hasSystem3) return GameEngine.System3;
         return GameEngine.Unknown;
     }
 
@@ -315,12 +388,18 @@ public static class GameLibrary
     /// </summary>
     public static string? ReadPersistedSystem4LaunchEntry(string directory)
     {
-        string effectiveDir = ResolveEffectiveGameDirectory(directory);
+        ScannedGameDirectory scanned = ResolveAndDetectDirectory(directory);
+        return ReadPersistedSystem4LaunchEntryFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName);
+    }
+
+    private static string? ReadPersistedSystem4LaunchEntryFromFiles(
+        string effectiveDir,
+        Dictionary<string, string> filesByName)
+    {
         string[] candidates = [".alicehub-launch-entry", ".alicehub-launch-entry.bak"];
         foreach (string metaName in candidates)
         {
-            string metaPath = Path.Combine(effectiveDir, metaName);
-            if (!File.Exists(metaPath))
+            if (!filesByName.TryGetValue(metaName, out string? metaPath))
                 continue;
             try
             {
@@ -333,8 +412,7 @@ public static class GameLibrary
                 {
                     return null;
                 }
-                string? resolved = FindFileIgnoreCase(effectiveDir, firstLine);
-                if (resolved is null)
+                if (!filesByName.TryGetValue(firstLine, out string? resolved))
                     return null;
                 string ext = Path.GetExtension(resolved);
                 if (ext.Equals(".ain", StringComparison.OrdinalIgnoreCase))
@@ -347,8 +425,14 @@ public static class GameLibrary
                     if (!string.IsNullOrWhiteSpace(codeName))
                     {
                         string relCode = codeName.Replace('\\', '/').Trim().TrimStart('/');
-                        if (!string.IsNullOrWhiteSpace(relCode) && FindRelativeFileIgnoreCase(effectiveDir, relCode) is null)
-                            return null;
+                        if (!string.IsNullOrWhiteSpace(relCode))
+                        {
+                            bool exists = !relCode.Contains('/')
+                                ? filesByName.ContainsKey(relCode)
+                                : FindRelativeFileIgnoreCase(effectiveDir, relCode) is not null;
+                            if (!exists)
+                                return null;
+                        }
                     }
                     return resolved;
                 }
@@ -370,9 +454,16 @@ public static class GameLibrary
     /// </summary>
     public static string? SelectSystem4Ini(string directory)
     {
-        string effectiveDir = ResolveEffectiveGameDirectory(directory);
+        ScannedGameDirectory scanned = ResolveAndDetectDirectory(directory);
+        string? persisted = ReadPersistedSystem4LaunchEntryFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName);
+        return SelectSystem4IniFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName, persisted);
+    }
 
-        string? persisted = ReadPersistedSystem4LaunchEntry(effectiveDir);
+    private static string? SelectSystem4IniFromFiles(
+        string effectiveDir,
+        Dictionary<string, string> filesByName,
+        string? persisted)
+    {
         if (persisted is not null)
         {
             string ext = Path.GetExtension(persisted);
@@ -386,18 +477,15 @@ public static class GameLibrary
             }
         }
 
-        string? chsIni = FindFileIgnoreCase(effectiveDir, "AliceStart.CHS");
-        if (chsIni is not null && FindFileIgnoreCase(effectiveDir, "CHS.TBL") is not null)
+        if (filesByName.TryGetValue("AliceStart.CHS", out string? chsIni) && filesByName.ContainsKey("CHS.TBL"))
             return chsIni;
 
-        string? altIni = FindFileIgnoreCase(effectiveDir, "AliceStart2.ini");
-        if (altIni is not null && FindFileIgnoreCase(effectiveDir, "haru_c.ain") is not null)
+        if (filesByName.TryGetValue("AliceStart2.ini", out string? altIni) && filesByName.ContainsKey("haru_c.ain"))
             return altIni;
 
         foreach (string iniName in System4IniNames)
         {
-            string? found = FindFileIgnoreCase(effectiveDir, iniName);
-            if (found is not null)
+            if (filesByName.TryGetValue(iniName, out string? found))
                 return found;
         }
 
@@ -462,24 +550,36 @@ public static class GameLibrary
         if (!Directory.Exists(gameDir))
             return false;
 
-        string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
+        ScannedGameDirectory scanned = ResolveAndDetectDirectory(gameDir);
+        string? persisted = engine == GameEngine.System4
+            ? ReadPersistedSystem4LaunchEntryFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName)
+            : null;
+        return ValidateEngineTargetFromFiles(engine, scanned.EffectiveDir, scanned.EffectiveFilesByName, persisted, out resolvedTarget);
+    }
+
+    private static bool ValidateEngineTargetFromFiles(
+        GameEngine engine,
+        string effectiveDir,
+        Dictionary<string, string> filesByName,
+        string? persisted,
+        out string resolvedTarget)
+    {
+        resolvedTarget = effectiveDir;
 
         if (engine == GameEngine.System4)
         {
-            string? persisted = ReadPersistedSystem4LaunchEntry(effectiveDir);
             if (persisted is not null)
             {
                 resolvedTarget = persisted;
                 return true;
             }
-            if (SelectSystem4Ini(effectiveDir) is not null)
+            if (SelectSystem4IniFromFiles(effectiveDir, filesByName, persisted) is not null)
             {
                 resolvedTarget = effectiveDir;
                 return true;
             }
-            foreach (string file in Directory.EnumerateFiles(effectiveDir))
+            foreach ((string name, string file) in filesByName)
             {
-                string name = Path.GetFileName(file);
                 if (name.EndsWith(".ain", StringComparison.OrdinalIgnoreCase) &&
                     !name.Equals("System39.ain", StringComparison.OrdinalIgnoreCase))
                 {
@@ -490,12 +590,10 @@ public static class GameLibrary
             return false;
         }
 
-        resolvedTarget = effectiveDir;
         if (engine == GameEngine.System35)
         {
-            foreach (string file in Directory.EnumerateFiles(effectiveDir))
+            foreach ((string name, string file) in filesByName)
             {
-                string name = Path.GetFileName(file);
                 if (IsSystem35Marker(name) && new FileInfo(file).Length > 0)
                     return true;
             }
@@ -504,9 +602,8 @@ public static class GameLibrary
 
         if (engine == GameEngine.System3)
         {
-            foreach (string file in Directory.EnumerateFiles(effectiveDir))
+            foreach ((string name, string file) in filesByName)
             {
-                string name = Path.GetFileName(file);
                 if (IsSystem3DiskName(name) && IsValidSystem3DiskFile(file))
                     return true;
             }
@@ -584,20 +681,35 @@ public static class GameLibrary
     {
         try
         {
-            string effectiveDir = ResolveEffectiveGameDirectory(directory);
-            string? activeIni = SelectSystem4Ini(effectiveDir);
-            if (activeIni is not null)
-            {
-                string? title = ReadIniKey(activeIni, "GameName");
-                if (!string.IsNullOrWhiteSpace(title))
-                    return title;
-            }
+            ScannedGameDirectory scanned = ResolveAndDetectDirectory(directory);
+            string? persisted = ReadPersistedSystem4LaunchEntryFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName);
+            string? activeIni = SelectSystem4IniFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName, persisted);
+            string? activeGameName = activeIni is not null ? ReadIniKey(activeIni, "GameName") : null;
+            return ReadGameTitleFromFiles(scanned.EffectiveFilesByName, activeIni, activeGameName);
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    private static string? ReadGameTitleFromFiles(
+        Dictionary<string, string> filesByName,
+        string? activeIni,
+        string? activeGameName)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(activeGameName))
+                return activeGameName;
 
             foreach (string iniName in System4IniNames)
             {
-                string? file = FindFileIgnoreCase(effectiveDir, iniName);
-                if (file is null || string.Equals(file, activeIni, StringComparison.OrdinalIgnoreCase))
+                if (!filesByName.TryGetValue(iniName, out string? file) ||
+                    string.Equals(file, activeIni, StringComparison.OrdinalIgnoreCase))
+                {
                     continue;
+                }
                 string? title = ReadIniKey(file, "GameName");
                 if (!string.IsNullOrWhiteSpace(title))
                     return title;
@@ -607,6 +719,58 @@ public static class GameLibrary
         {
         }
         return null;
+    }
+
+    private static void ReadSystem4IniKeys(string iniPath, out string? gameName, out string? saveFolder)
+    {
+        gameName = null;
+        saveFolder = null;
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(iniPath);
+            string text = DecodeIniBytes(bytes);
+            foreach (string rawLine in text.Split('\n'))
+            {
+                string line = rawLine.Trim().TrimStart('\uFEFF');
+                if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#') || line.StartsWith("//"))
+                    continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0)
+                    continue;
+                string key = line[..eq].Trim();
+                bool isGameName = key.Equals("GameName", StringComparison.OrdinalIgnoreCase);
+                bool isSaveFolder = !isGameName && key.Equals("SaveFolder", StringComparison.OrdinalIgnoreCase);
+                if (!isGameName && !isSaveFolder)
+                    continue;
+                string? val = ParseIniValue(line[(eq + 1)..]);
+                if (string.IsNullOrWhiteSpace(val))
+                    continue;
+                if (isGameName)
+                    gameName = val;
+                else
+                    saveFolder = val;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static string ParseIniValue(string rawValue)
+    {
+        string val = rawValue.Trim();
+        if (val.StartsWith('"'))
+        {
+            int closeQuote = val.IndexOf('"', 1);
+            return closeQuote > 0 ? val[1..closeQuote].Trim() : val.Trim('"').Trim();
+        }
+        // System 4 ini_lexer.l strips ';' and '//' inline comments, but preserves embedded '#'.
+        int cut = val.Length;
+        int semi = val.IndexOf(';');
+        if (semi >= 0 && semi < cut) cut = semi;
+        int slashes = val.IndexOf("//", StringComparison.Ordinal);
+        if (slashes >= 0 && slashes < cut) cut = slashes;
+        return val[..cut].Trim();
     }
 
     internal static string? ResolveSystem4AinForSave(string gameDirectory)
@@ -642,22 +806,7 @@ public static class GameLibrary
                 string key = line[..eq].Trim();
                 if (!key.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
                     continue;
-                string val = line[(eq + 1)..].Trim();
-                if (val.StartsWith('"'))
-                {
-                    int closeQuote = val.IndexOf('"', 1);
-                    val = closeQuote > 0 ? val[1..closeQuote].Trim() : val.Trim('"').Trim();
-                }
-                else
-                {
-                    // System 4 ini_lexer.l strips ';' and '//' inline comments, but preserves embedded '#'.
-                    int cut = val.Length;
-                    int semi = val.IndexOf(';');
-                    if (semi >= 0 && semi < cut) cut = semi;
-                    int slashes = val.IndexOf("//", StringComparison.Ordinal);
-                    if (slashes >= 0 && slashes < cut) cut = slashes;
-                    val = val[..cut].Trim();
-                }
+                string val = ParseIniValue(line[(eq + 1)..]);
                 if (!string.IsNullOrWhiteSpace(val))
                     lastVal = val;
             }
@@ -742,31 +891,27 @@ public static class GameLibrary
 
     public static string? FindCoverImage(string directory)
     {
-        string effectiveDir = ResolveEffectiveGameDirectory(directory);
-        string? cover = FindCoverImageInSingleDir(effectiveDir);
-        if (cover is not null)
-            return cover;
-        if (!string.Equals(effectiveDir, directory, StringComparison.OrdinalIgnoreCase))
-            return FindCoverImageInSingleDir(directory);
-        return null;
+        ScannedGameDirectory scanned = ResolveAndDetectDirectory(directory);
+        return FindCoverImageFromFiles(scanned.EffectiveFilesByName, scanned.IsWrapped ? scanned.RootFiles : null);
     }
 
-    private static string? FindCoverImageInSingleDir(string directory)
+    private static string? FindCoverImageFromFiles(Dictionary<string, string> effectiveFilesByName, string[]? rootFilesIfWrapped)
     {
-        try
+        foreach (string candidate in CoverCandidates)
         {
-            foreach (string file in Directory.EnumerateFiles(directory))
+            if (effectiveFilesByName.TryGetValue(candidate, out string? found))
+                return found;
+        }
+        if (rootFilesIfWrapped is not null && rootFilesIfWrapped.Length > 0)
+        {
+            foreach (string candidate in CoverCandidates)
             {
-                string name = Path.GetFileName(file);
-                foreach (string candidate in CoverCandidates)
+                foreach (string file in rootFilesIfWrapped)
                 {
-                    if (name.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+                    if (Path.GetFileName(file).Equals(candidate, StringComparison.OrdinalIgnoreCase))
                         return file;
                 }
             }
-        }
-        catch
-        {
         }
         return null;
     }
@@ -775,7 +920,11 @@ public static class GameLibrary
     /// Computes the native C Hub save directory (&lt;dataRoot&gt;/&lt;engine&gt;/saves/&lt;saveKey&gt;),
     /// matching hub_system4_save_key() in cmake/switch/hub/model.c.
     /// </summary>
-    public static string ResolveLegacyHubSaveDirectory(string dataRoot, string gameName, GameEngine engine, string effectiveDir)
+    public static string ResolveLegacyHubSaveDirectory(string dataRoot, string gameName, GameEngine engine, string effectiveDir) =>
+        ResolveLegacyHubSaveDirectoryCore(dataRoot, gameName, engine,
+            engine == GameEngine.System4 ? ReadSystem4SaveFolder(effectiveDir) : null);
+
+    private static string ResolveLegacyHubSaveDirectoryCore(string dataRoot, string gameName, GameEngine engine, string? configured)
     {
         string engineId = engine switch
         {
@@ -788,7 +937,6 @@ public static class GameLibrary
         string saveKey = gameName;
         if (engine == GameEngine.System4)
         {
-            string? configured = ReadSystem4SaveFolder(effectiveDir);
             if (!string.IsNullOrWhiteSpace(configured))
             {
                 if (configured.Equals("SaveDataDSR", StringComparison.OrdinalIgnoreCase))
@@ -823,20 +971,12 @@ public static class GameLibrary
         return false;
     }
 
-    private static bool DirectoryContainsSaveFiles(string dir, GameEngine engine)
+    private static bool FilesContainSaveFiles(IReadOnlyList<string> files, GameEngine engine)
     {
-        if (!Directory.Exists(dir))
-            return false;
-        try
+        foreach (string file in files)
         {
-            foreach (string file in Directory.EnumerateFiles(dir))
-            {
-                if (IsLooseSaveFileName(Path.GetFileName(file), engine))
-                    return true;
-            }
-        }
-        catch
-        {
+            if (IsLooseSaveFileName(Path.GetFileName(file), engine))
+                return true;
         }
         return false;
     }
@@ -864,16 +1004,45 @@ public static class GameLibrary
 
     public static string ResolveSaveDirectory(string gameDir, GameEngine engine, string? dataRoot = null)
     {
-        if (!string.IsNullOrWhiteSpace(dataRoot) && IsReparsePoint(gameDir))
-            return LinkedFolders.SavePath(dataRoot, gameDir);
+        bool isLinked = !string.IsNullOrWhiteSpace(dataRoot) && IsReparsePoint(gameDir);
+        if (isLinked)
+            return LinkedFolders.SavePath(dataRoot!, gameDir);
 
-        string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
+        ScannedGameDirectory scanned = ResolveAndDetectDirectory(gameDir);
+        string? configuredName = null;
+        if (engine == GameEngine.System4)
+        {
+            string? persisted = ReadPersistedSystem4LaunchEntryFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName);
+            string? activeIni = SelectSystem4IniFromFiles(scanned.EffectiveDir, scanned.EffectiveFilesByName, persisted);
+            if (activeIni is not null)
+                configuredName = ReadIniKey(activeIni, "SaveFolder");
+        }
+        return ResolveSaveDirectoryCore(
+            gameDir, engine, dataRoot, isLinked,
+            scanned.EffectiveDir, scanned.IsWrapped,
+            scanned.EffectiveFiles, scanned.RootFiles,
+            configuredName);
+    }
+
+    private static string ResolveSaveDirectoryCore(
+        string gameDir,
+        GameEngine engine,
+        string? dataRoot,
+        bool isLinked,
+        string effectiveDir,
+        bool isWrapped,
+        string[] effectiveFiles,
+        string[] rootFiles,
+        string? configuredSystem4SaveFolder)
+    {
+        if (!string.IsNullOrWhiteSpace(dataRoot) && isLinked)
+            return LinkedFolders.SavePath(dataRoot, gameDir);
 
         // 1. Legacy C Hub / Switch / Linux layout: <dataRoot>/<engine>/games/<name> -> <dataRoot>/<engine>/saves/<key>
         if (!string.IsNullOrWhiteSpace(dataRoot))
         {
             if (IsUnderLegacyEngineGamesDir(gameDir, dataRoot, out string legacyName))
-                return ResolveLegacyHubSaveDirectory(dataRoot, legacyName, engine, effectiveDir);
+                return ResolveLegacyHubSaveDirectoryCore(dataRoot, legacyName, engine, configuredSystem4SaveFolder);
 
             // Reuse orphaned legacy saves only when the legacy game installation itself is absent,
             // so two separate installations with the same folder name never share/clobber each other's saves.
@@ -890,7 +1059,7 @@ public static class GameLibrary
                 string legacyGamePath = Path.Combine(dataRoot, engineId, "games", name);
                 if (!Directory.Exists(legacyGamePath))
                 {
-                    string legacyCandidate = ResolveLegacyHubSaveDirectory(dataRoot, name, engine, effectiveDir);
+                    string legacyCandidate = ResolveLegacyHubSaveDirectoryCore(dataRoot, name, engine, configuredSystem4SaveFolder);
                     if (Directory.Exists(legacyCandidate) && Directory.EnumerateFileSystemEntries(legacyCandidate).Any())
                         return legacyCandidate;
                 }
@@ -900,10 +1069,9 @@ public static class GameLibrary
         // 2. System 4 INI-configured SaveFolder (e.g., SaveDataCN, SaveDataDSR) takes precedence over generic fallback.
         if (engine == GameEngine.System4)
         {
-            string? configuredName = ReadSystem4SaveFolder(effectiveDir);
-            string? configuredPath = TryResolveConfiguredSaveFolder(effectiveDir, configuredName);
+            string? configuredPath = TryResolveConfiguredSaveFolder(effectiveDir, configuredSystem4SaveFolder);
             if (configuredPath is not null &&
-                !string.Equals(configuredName?.Trim(), "SaveData", StringComparison.OrdinalIgnoreCase))
+                !string.Equals(configuredSystem4SaveFolder?.Trim(), "SaveData", StringComparison.OrdinalIgnoreCase))
             {
                 return configuredPath;
             }
@@ -919,10 +1087,6 @@ public static class GameLibrary
         }
 
         // If the game is wrapped and already has saves in the wrapper root, preserve them.
-        bool isWrapped = !string.Equals(
-            Path.GetFullPath(effectiveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            StringComparison.OrdinalIgnoreCase);
         if (isWrapped)
         {
             foreach (string sub in legacyCandidates)
@@ -934,9 +1098,9 @@ public static class GameLibrary
         }
 
         // 4. If loose save files (including System 3 ASLEEP_A.DAT / PSLEEP.DAT) exist in game root, use it.
-        if (DirectoryContainsSaveFiles(effectiveDir, engine))
+        if (FilesContainSaveFiles(effectiveFiles, engine))
             return effectiveDir;
-        if (isWrapped && DirectoryContainsSaveFiles(gameDir, engine))
+        if (isWrapped && FilesContainSaveFiles(rootFiles, engine))
             return gameDir;
 
         return Path.Combine(effectiveDir, "SaveData");
@@ -1101,14 +1265,16 @@ public static class GameLibrary
         }
     }
 
-    private static (bool HasMod, string? Summary) ReadModMarkerSummary(string folderPath)
+    private static (bool HasMod, string? Summary) ReadModMarkerSummary(
+        string folderPath,
+        string effectiveDir,
+        bool isWrapped,
+        Dictionary<string, string> effectiveFilesByName,
+        string[] rootFiles)
     {
-        string effectiveDir = ResolveEffectiveGameDirectory(folderPath);
-        string[] overlayFiles =
-        [
-            Path.Combine(effectiveDir, ".alicehub-overlays", "mod.json"),
-            Path.Combine(folderPath, ".alicehub-overlays", "mod.json"),
-        ];
+        string[] overlayFiles = isWrapped
+            ? [Path.Combine(effectiveDir, ".alicehub-overlays", "mod.json"), Path.Combine(folderPath, ".alicehub-overlays", "mod.json")]
+            : [Path.Combine(effectiveDir, ".alicehub-overlays", "mod.json")];
 
         foreach (string path in overlayFiles)
         {
@@ -1143,42 +1309,54 @@ public static class GameLibrary
             }
         }
 
-        string[] candidateFiles =
-        [
-            Path.Combine(effectiveDir, ".alicehub-mod-state.json"),
-            Path.Combine(folderPath, ".alicehub-mod-state.json"),
-            Path.Combine(effectiveDir, ".alicehub-installed-mod.json"),
-            Path.Combine(folderPath, ".alicehub-installed-mod.json"),
-            Path.Combine(effectiveDir, ".alicehub_mod.json"),
-            Path.Combine(folderPath, ".alicehub_mod.json"),
-        ];
-
-        foreach (string path in candidateFiles)
+        string[] markerNames = [".alicehub-mod-state.json", ".alicehub-installed-mod.json", ".alicehub_mod.json"];
+        foreach (string markerName in markerNames)
         {
-            if (!File.Exists(path))
-                continue;
-            try
+            if (effectiveFilesByName.TryGetValue(markerName, out string? effPath) &&
+                TryParseLegacyModMarker(effPath, out string? effSummary))
             {
-                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
-                var root = doc.RootElement;
-                if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
-                    continue;
-                string? name = null;
-                if (root.TryGetProperty("modName", out var mn) && mn.ValueKind == System.Text.Json.JsonValueKind.String)
-                    name = mn.GetString();
-                else if (root.TryGetProperty("name", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String)
-                    name = n.GetString();
-                else if (root.TryGetProperty("modId", out var mid) && mid.ValueKind == System.Text.Json.JsonValueKind.String)
-                    name = mid.GetString();
-                else if (root.TryGetProperty("id", out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String)
-                    name = id.GetString();
-                return (true, string.IsNullOrWhiteSpace(name) ? "MOD" : name.Trim());
+                return (true, effSummary);
             }
-            catch
+            if (isWrapped)
             {
+                foreach (string rootFile in rootFiles)
+                {
+                    if (Path.GetFileName(rootFile).Equals(markerName, StringComparison.OrdinalIgnoreCase) &&
+                        TryParseLegacyModMarker(rootFile, out string? rootSummary))
+                    {
+                        return (true, rootSummary);
+                    }
+                }
             }
         }
         return (false, null);
+    }
+
+    private static bool TryParseLegacyModMarker(string path, out string? summary)
+    {
+        summary = null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+            var root = doc.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return false;
+            string? name = null;
+            if (root.TryGetProperty("modName", out var mn) && mn.ValueKind == System.Text.Json.JsonValueKind.String)
+                name = mn.GetString();
+            else if (root.TryGetProperty("name", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String)
+                name = n.GetString();
+            else if (root.TryGetProperty("modId", out var mid) && mid.ValueKind == System.Text.Json.JsonValueKind.String)
+                name = mid.GetString();
+            else if (root.TryGetProperty("id", out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String)
+                name = id.GetString();
+            summary = string.IsNullOrWhiteSpace(name) ? "MOD" : name.Trim();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool TryGetJsonPropertyIgnoreCase(System.Text.Json.JsonElement obj, string propertyName, out System.Text.Json.JsonElement value)

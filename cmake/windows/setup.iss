@@ -69,6 +69,7 @@ begin
   RemoveOldFile('AliceHub.Core.pdb', '53219b23455f7c96287f23b8cc04d422330beef1effe705406821904004d548a');
   RemoveOldFile('AliceHub.pdb', '0e237198d527c1999090743476d696424a541b5e1e270754042434dd3b41a4bc');
   RemoveOldFile('libSkiaSharp.pdb', '9fa70aeff3122bcceae15cd89d9d2f3c88c8d382122ef70ad694a76d119dcc6e');
+  RemoveOldFile('engines\share\alicehub\fonts\mincho.ttf', 'a57a34b464325bce7cb2bb6bbcf7ef81c2c5eea7897cbd8acbfbdc2eb8ad695c');
   RemoveOldFile('engines\share\alicehub\xsystem35\fonts\MTLc3m.ttf', 'b9e87fd7e4e5112b7bcc8c3486c19a23379e4520b36b5c049ecfd40731556a51');
   RemoveOldFile('engines\share\alicehub\xsystem35\fonts\mincho.ttf', 'a57a34b464325bce7cb2bb6bbcf7ef81c2c5eea7897cbd8acbfbdc2eb8ad695c');
   RemoveOldFile('engines\share\alicehub\xsystem35\soundfonts\TimGM6mb.sf2', 'c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854');

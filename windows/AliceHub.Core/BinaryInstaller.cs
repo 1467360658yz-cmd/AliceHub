@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -42,7 +43,8 @@ public static class BinaryInstaller
 
     public static async Task<string> ComputeSha256Async(string filePath, CancellationToken ct = default)
     {
-        await using FileStream fs = new(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 256, useAsync: true);
+        await using FileStream fs = new(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
         byte[] hash = await SHA256.HashDataAsync(fs, ct);
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
@@ -71,17 +73,22 @@ public static class BinaryInstaller
             using IncrementalHash? sha = normalizedExpectedSha is not null
                 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256)
                 : null;
-            await using (FileStream output = new(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 256, useAsync: true))
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+            try
             {
-                byte[] buffer = new byte[256 * 1024];
+                await using FileStream output = new(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
                 int read;
-                while ((read = await source.ReadAsync(buffer, ct)) > 0)
+                while ((read = await source.ReadAsync(buffer.AsMemory(0, 64 * 1024), ct)) > 0)
                 {
                     await output.WriteAsync(buffer.AsMemory(0, read), ct);
                     sha?.AppendData(buffer, 0, read);
                     written += read;
                 }
                 await output.FlushAsync(ct);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
 
             if (expectedSize.HasValue && written != expectedSize.Value)
@@ -179,7 +186,7 @@ public static class BinaryInstaller
         };
     }
 
-    public static async Task<GameEntry> InstallFromManifestAsync(
+    public static Task<GameEntry> InstallFromManifestAsync(
         string dataRoot,
         OnlineManifest manifest,
         Func<OnlineManifestFile, CancellationToken, Task<Stream>> openFileStream,
@@ -187,7 +194,34 @@ public static class BinaryInstaller
         CancellationToken ct = default,
         Func<IDisposable?>? beforePublish = null,
         Action<string, string>? stageMetadata = null,
-        string? linkedReinstallConsent = null)
+        string? linkedReinstallConsent = null) =>
+        InstallFromManifestCoreAsync(
+            dataRoot, manifest, openFileStream, getVerifiedLocalPath: null,
+            progress, ct, beforePublish, stageMetadata, linkedReinstallConsent);
+
+    internal static Task<GameEntry> InstallFromVerifiedFilesAsync(
+        string dataRoot,
+        OnlineManifest manifest,
+        Func<OnlineManifestFile, string> getVerifiedLocalPath,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default,
+        Func<IDisposable?>? beforePublish = null,
+        Action<string, string>? stageMetadata = null,
+        string? linkedReinstallConsent = null) =>
+        InstallFromManifestCoreAsync(
+            dataRoot, manifest, openFileStream: null, getVerifiedLocalPath,
+            progress, ct, beforePublish, stageMetadata, linkedReinstallConsent);
+
+    private static async Task<GameEntry> InstallFromManifestCoreAsync(
+        string dataRoot,
+        OnlineManifest manifest,
+        Func<OnlineManifestFile, CancellationToken, Task<Stream>>? openFileStream,
+        Func<OnlineManifestFile, string>? getVerifiedLocalPath,
+        IProgress<string>? progress,
+        CancellationToken ct,
+        Func<IDisposable?>? beforePublish,
+        Action<string, string>? stageMetadata,
+        string? linkedReinstallConsent)
     {
         string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
         string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
@@ -199,6 +233,7 @@ public static class BinaryInstaller
         IDisposable? mutationLock = null;
         FileStream? installLock = null;
         bool movedToTarget = false;
+        var movedPayloads = new List<(string SourcePath, string StagedPath)>();
 
         Interlocked.Increment(ref _activeInstalls);
         try
@@ -213,7 +248,29 @@ public static class BinaryInstaller
                 ct.ThrowIfCancellationRequested();
                 progress?.Report($"Downloading {file.RelativePath}...");
 
-                await using Stream src = await openFileStream(file, ct);
+                if (getVerifiedLocalPath is not null)
+                {
+                    string localPath = getVerifiedLocalPath(file);
+                    var info = new FileInfo(localPath);
+                    if (!info.Exists || info.Length != file.SizeBytes)
+                        throw new IOException($"Verified payload size mismatch for '{file.RelativePath}': expected {file.SizeBytes} bytes.");
+
+                    if (file.ExtractZip)
+                    {
+                        // Extract directly from the already-verified downloaded archive (no extra copy to cache/<guid>.zip).
+                        await ExtractZipToStagingAsync(localPath, stagingDir, fullStageRoot, ct);
+                    }
+                    else
+                    {
+                        string dest = Path.GetFullPath(Path.Combine(stagingDir, file.RelativePath));
+                        if (!dest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException($"Unsafe manifest path: {file.RelativePath}");
+                        await StageVerifiedLocalFileAsync(localPath, dest, movedPayloads, ct);
+                    }
+                    continue;
+                }
+
+                await using Stream src = await openFileStream!(file, ct);
                 if (file.ExtractZip)
                 {
                     string tmpZip = Path.Combine(PortablePaths.GetCacheDirectory(dataRoot), $"{Guid.NewGuid():N}.zip");
@@ -221,19 +278,7 @@ public static class BinaryInstaller
                     {
                         await StageAndVerifyFileAsync(src, tmpZip, file.SizeBytes,
                             string.IsNullOrWhiteSpace(file.ExpectedSha256) ? null : file.ExpectedSha256, ct);
-                        using FileStream zfs = new(tmpZip, FileMode.Open, FileAccess.Read, FileShare.Read);
-                        using ZipArchive zip = new(zfs, ZipArchiveMode.Read, leaveOpen: false, entryNameEncoding: Encoding.GetEncoding(932));
-                        foreach (ZipArchiveEntry entry in zip.Entries)
-                        {
-                            string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
-                            if (string.IsNullOrWhiteSpace(norm) || norm.EndsWith('/'))
-                                continue;
-                            string dest = Path.GetFullPath(Path.Combine(stagingDir, norm));
-                            if (!dest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                                throw new InvalidOperationException($"Unsafe archive entry: {entry.FullName}");
-                            await using Stream entryStream = entry.Open();
-                            await StageAndVerifyFileAsync(entryStream, dest, null, null, ct);
-                        }
+                        await ExtractZipToStagingAsync(tmpZip, stagingDir, fullStageRoot, ct);
                     }
                     finally
                     {
@@ -324,6 +369,18 @@ public static class BinaryInstaller
             {
                 try { Directory.Move(prevBackupDir, targetDir); } catch { }
             }
+            if (!movedToTarget)
+            {
+                foreach ((string sourcePath, string stagedPath) in movedPayloads)
+                {
+                    try
+                    {
+                        if (File.Exists(stagedPath) && !File.Exists(sourcePath))
+                            File.Move(stagedPath, sourcePath);
+                    }
+                    catch { }
+                }
+            }
             GameLibrary.SafeDeleteTree(stagingDir);
             throw;
         }
@@ -335,6 +392,86 @@ public static class BinaryInstaller
                 try { installLock?.Dispose(); } catch { }
                 Interlocked.Decrement(ref _activeInstalls);
             }
+        }
+    }
+
+    private static async Task StageVerifiedLocalFileAsync(
+        string sourcePath,
+        string destinationPath,
+        List<(string SourcePath, string StagedPath)> movedPayloads,
+        CancellationToken ct)
+    {
+        string? dir = Path.GetDirectoryName(destinationPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        // Prefer a same-volume hard link (O(1), zero bytes copied, preserves sourcePath for instant retry on failure).
+        if (FileSystemLinks.TryCreateHardLink(destinationPath, sourcePath))
+            return;
+
+        // On filesystems without hard links (e.g. exFAT/FAT32), try same-volume File.Move and track for rollback.
+        try
+        {
+            File.Move(sourcePath, destinationPath, overwrite: true);
+            movedPayloads.Add((sourcePath, destinationPath));
+            return;
+        }
+        catch (IOException)
+        {
+        }
+
+        // Cross-volume fallback: stream copy with a pooled 64 KB buffer.
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            await using FileStream input = new(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await using FileStream output = new(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+            int read;
+            while ((read = await input.ReadAsync(buffer.AsMemory(0, 64 * 1024), ct)) > 0)
+                await output.WriteAsync(buffer.AsMemory(0, read), ct);
+            await output.FlushAsync(ct);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static async Task ExtractZipToStagingAsync(
+        string zipPath,
+        string stagingDir,
+        string fullStageRoot,
+        CancellationToken ct)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            using FileStream zfs = new(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
+            using ZipArchive zip = new(zfs, ZipArchiveMode.Read, leaveOpen: false, entryNameEncoding: Encoding.GetEncoding(932));
+            foreach (ZipArchiveEntry entry in zip.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+                if (string.IsNullOrWhiteSpace(norm) || norm.EndsWith('/'))
+                    continue;
+                string dest = Path.GetFullPath(Path.Combine(stagingDir, norm));
+                if (!dest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Unsafe archive entry: {entry.FullName}");
+                string? parent = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(parent))
+                    Directory.CreateDirectory(parent);
+
+                await using Stream entryStream = entry.Open();
+                await using FileStream output = new(dest, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+                int read;
+                while ((read = await entryStream.ReadAsync(buffer.AsMemory(0, 64 * 1024), ct)) > 0)
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

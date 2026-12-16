@@ -252,10 +252,20 @@ public static class GameCatalogMetadata
     public static string? MatchCatalogGameId(string folderPath, string? detectedTitle, GameEngine engine)
     {
         GameSourceMetadata sourceMeta = GameInstanceIdentity.ReadSourceMetadata(folderPath, GameLibrary.IsReparsePoint(folderPath));
-        if (!string.IsNullOrWhiteSpace(sourceMeta.CatalogGameId) && FindById(sourceMeta.CatalogGameId) is not null)
-            return FindById(sourceMeta.CatalogGameId)!.Id;
+        return MatchCatalogGameId(folderPath, detectedTitle, engine, sourceMeta, effectiveDir: null, effectiveFiles: null);
+    }
 
-        string effectiveDir = GameLibrary.ResolveEffectiveGameDirectory(folderPath);
+    internal static string? MatchCatalogGameId(
+        string folderPath,
+        string? detectedTitle,
+        GameEngine engine,
+        GameSourceMetadata sourceMeta,
+        string? effectiveDir,
+        IReadOnlyList<string>? effectiveFiles)
+    {
+        if (!string.IsNullOrWhiteSpace(sourceMeta.CatalogGameId) && FindById(sourceMeta.CatalogGameId) is { } recorded)
+            return recorded.Id;
+
         string folderName = Path.GetFileName(folderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? string.Empty;
         string normFolder = NormalizeMatchToken(folderName);
 
@@ -269,22 +279,38 @@ public static class GameCatalogMetadata
         }
 
         // 2. System 4 ExpectedAinName match.
-        if (engine == GameEngine.System4 && Directory.Exists(effectiveDir))
+        if (engine == GameEngine.System4)
         {
             try
             {
-                var ainNames = Directory.EnumerateFiles(effectiveDir, "*.ain")
-                    .Select(Path.GetFileName)
-                    .Where(n => !string.IsNullOrWhiteSpace(n))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (ainNames.Count > 0)
+                IEnumerable<string>? files = effectiveFiles;
+                if (files is null)
                 {
-                    foreach (CatalogGameDescriptor desc in All)
+                    string resolvedDir = effectiveDir ?? GameLibrary.ResolveEffectiveGameDirectory(folderPath);
+                    if (Directory.Exists(resolvedDir))
+                        files = Directory.EnumerateFiles(resolvedDir, "*.ain");
+                }
+                if (files is not null)
+                {
+                    HashSet<string>? ainNames = null;
+                    foreach (string file in files)
                     {
-                        if (desc.Engine == GameEngine.System4 && !string.IsNullOrWhiteSpace(desc.ExpectedAinName) &&
-                            ainNames.Contains(desc.ExpectedAinName))
+                        string? name = Path.GetFileName(file);
+                        if (!string.IsNullOrWhiteSpace(name) && name.EndsWith(".ain", StringComparison.OrdinalIgnoreCase))
                         {
-                            return desc.Id;
+                            ainNames ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            ainNames.Add(name);
+                        }
+                    }
+                    if (ainNames is not null && ainNames.Count > 0)
+                    {
+                        foreach (CatalogGameDescriptor desc in All)
+                        {
+                            if (desc.Engine == GameEngine.System4 && !string.IsNullOrWhiteSpace(desc.ExpectedAinName) &&
+                                ainNames.Contains(desc.ExpectedAinName))
+                            {
+                                return desc.Id;
+                            }
                         }
                     }
                 }
@@ -295,28 +321,43 @@ public static class GameCatalogMetadata
         }
 
         // 3. System 3.5 ALD scenario archive prefix match (e.g. KichikuRanceSA.ALD -> DefaultDirName "KichikuRance").
-        if (engine == GameEngine.System35 && Directory.Exists(effectiveDir))
+        if (engine == GameEngine.System35)
         {
             try
             {
-                var aldPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (string file in Directory.EnumerateFiles(effectiveDir, "*.ald"))
+                IEnumerable<string>? files = effectiveFiles;
+                if (files is null)
                 {
-                    string stem = Path.GetFileNameWithoutExtension(file);
-                    if (stem.EndsWith("_chs", StringComparison.OrdinalIgnoreCase) && stem.Length > 4)
-                        stem = stem[..^4];
-                    if (stem.Length > 2 && char.ToUpperInvariant(stem[^2]) == 'S' && char.IsAsciiLetter(stem[^1]))
-                        aldPrefixes.Add(NormalizeMatchToken(stem[..^2]));
+                    string resolvedDir = effectiveDir ?? GameLibrary.ResolveEffectiveGameDirectory(folderPath);
+                    if (Directory.Exists(resolvedDir))
+                        files = Directory.EnumerateFiles(resolvedDir, "*.ald");
                 }
-                if (aldPrefixes.Count > 0)
+                if (files is not null)
                 {
-                    foreach (CatalogGameDescriptor desc in All)
+                    HashSet<string>? aldPrefixes = null;
+                    foreach (string file in files)
                     {
-                        if (desc.Engine == GameEngine.System35 &&
-                            (aldPrefixes.Contains(NormalizeMatchToken(desc.DefaultDirName)) ||
-                             aldPrefixes.Contains(NormalizeMatchToken(desc.Id))))
+                        if (!file.EndsWith(".ald", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        string stem = Path.GetFileNameWithoutExtension(file);
+                        if (stem.EndsWith("_chs", StringComparison.OrdinalIgnoreCase) && stem.Length > 4)
+                            stem = stem[..^4];
+                        if (stem.Length > 2 && char.ToUpperInvariant(stem[^2]) == 'S' && char.IsAsciiLetter(stem[^1]))
                         {
-                            return desc.Id;
+                            aldPrefixes ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            aldPrefixes.Add(NormalizeMatchToken(stem[..^2]));
+                        }
+                    }
+                    if (aldPrefixes is not null && aldPrefixes.Count > 0)
+                    {
+                        foreach (CatalogGameDescriptor desc in All)
+                        {
+                            if (desc.Engine == GameEngine.System35 &&
+                                (aldPrefixes.Contains(NormalizeMatchToken(desc.DefaultDirName)) ||
+                                 aldPrefixes.Contains(NormalizeMatchToken(desc.Id))))
+                            {
+                                return desc.Id;
+                            }
                         }
                     }
                 }

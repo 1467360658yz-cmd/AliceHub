@@ -336,9 +336,11 @@ struct ModChecks {
         try data.prefix(32).write(to: part)
         try JSONSerialization.data(withJSONObject: ["url": url, "sha256": sha, "etag": "\"fixture\"", "totalBytes": data.count]).write(to: part.appendingPathExtension("meta"))
         let release = ModReleaseEntry(fileId: 7, version: "v3.0正式版", fileName: "online.zip", downloadUrl: url, expectedSize: Int64(data.count), expectedSha256: sha)
+        let diskReadsBeforeResume = installer.diskHashReadCount
         precondition(installer.installOnlinePlan([release], to: onlineGame, descriptor: ModGameDescriptor.supported[0]))
         precondition(!installer.installOnlinePlan([release], to: onlineGame, descriptor: ModGameDescriptor.supported[0]))
         awaitJob()
+        precondition(installer.diskHashReadCount == diskReadsBeforeResume + 1)
         precondition(InstalledModInfo.read(onlineGame)?.source == "online" && InstalledModInfo.read(onlineGame)?.baseFileId == 7 && !ModFiles.exists(part))
         precondition(installer.restoreVanilla(onlineGame, descriptor: ModGameDescriptor.supported[0])); awaitJob()
         let restoredOnline = try read(onlineGame, "Rance10.ain")
@@ -351,8 +353,10 @@ struct ModChecks {
         let redirectRelease = ModReleaseEntry(fileId: 9, version: "v3.5正式版", fileName: "online.zip", downloadUrl: redirectURL, expectedSize: Int64(data.count), expectedSha256: sha)
         precondition(installer.installOnlinePlan([redirectRelease], to: onlineGame, descriptor: ModGameDescriptor.supported[0])); awaitJob()
         precondition(installer.restoreVanilla(onlineGame, descriptor: ModGameDescriptor.supported[0])); awaitJob()
+        let diskReadsBeforeFreshRetry = installer.diskHashReadCount
         let retryRelease = ModReleaseEntry(fileId: 8, version: "v4.0正式版", fileName: "retry.zip", downloadUrl: url + "?retry", expectedSize: Int64(data.count), expectedSha256: sha)
         precondition(installer.installOnlinePlan([retryRelease], to: onlineGame, descriptor: ModGameDescriptor.supported[0])); awaitJob()
+        precondition(installer.diskHashReadCount == diskReadsBeforeFreshRetry)
         precondition(installer.restoreVanilla(onlineGame, descriptor: ModGameDescriptor.supported[0])); awaitJob()
         precondition(installer.installLocalArchive(root.appendingPathComponent("online.zip"), to: onlineGame, descriptor: ModGameDescriptor.supported[0])); awaitJob()
         precondition(InstalledModInfo.read(onlineGame)?.source == "local")
@@ -729,6 +733,7 @@ struct ModChecks {
         // Concurrent segmented Range download + resume with changed concurrency + 200 OK fallback
         UserDefaults.standard.removeObject(forKey: DownloadConcurrency.storageKey)
         precondition(DownloadConcurrency.current == 8)
+        precondition(ModInstaller.segmentMetaPersistBytes == 16 * 1024 * 1024)
         precondition(ModInstaller.computeSegmentCount(remainingBytes: 256 * 1024, maxConnections: 8, minSegmentedBytes: 32 * 1024) == 8)
         precondition(ModInstaller.computeSegmentCount(remainingBytes: 256 * 1024, maxConnections: 1, minSegmentedBytes: 32 * 1024) == 1)
         let segExpected = try Data(contentsOf: root.appendingPathComponent("segmented.bin"))
@@ -752,11 +757,13 @@ struct ModChecks {
         let resumedFile = try installer.downloadVerifiedFile(segRelease, cache: resumeCache, maxConnections: 1, minSegmentedBytes: 32 * 1024) { _, _ in }
         let resumedGot = try Data(contentsOf: resumedFile)
         precondition(resumedGot == segExpected)
-        // 200 OK fallback when server ignores Range
+        // 200 OK fallback when server ignores Range (inline SHA-256 avoids disk re-read)
         let fallbackCache = try directory("seg-200-cache")
         let fallbackURL = url.replacingOccurrences(of: "/online.zip", with: "/segmented-200.bin")
         let fallbackRelease = ModReleaseEntry(fileId: 100, version: "v1", fileName: "segmented.bin", downloadUrl: fallbackURL, expectedSize: Int64(segExpected.count), expectedSha256: segSha)
+        let diskReadsBefore200Fallback = installer.diskHashReadCount
         let fallbackFile = try installer.downloadVerifiedFile(fallbackRelease, cache: fallbackCache, maxConnections: 8, minSegmentedBytes: 32 * 1024) { _, _ in }
+        precondition(installer.diskHashReadCount == diskReadsBefore200Fallback)
         let fallbackGot = try Data(contentsOf: fallbackFile)
         precondition(fallbackGot == segExpected)
         // Pre-header disconnect on a resumed range must retry that range instead of discarding saved progress

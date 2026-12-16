@@ -11,6 +11,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#define ONLINE_IO_BUFFER (256 * 1024)
+
 static const uint64_t ONLINE_STALL_WINDOWS_MS[] = {
     UINT64_C(15000),
     UINT64_C(30000),
@@ -321,7 +323,7 @@ static bool write_resume(const char *meta, const char *url, const OnlineEntry *e
     if (!file)
         return false;
     bool okay = fprintf(file, "%s\n%" PRIu64 "\n%s\n", url, entry->size, tag) >= 0 &&
-                !fflush(file) && !fsync(fileno(file));
+                !fflush(file);
     return !fclose(file) && okay;
 }
 
@@ -352,14 +354,14 @@ bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTran
         return false;
     HubSha256 sha;
     hub_sha256_init(&sha);
-    unsigned char *block = malloc(256 * 1024);
+    unsigned char *block = malloc(ONLINE_IO_BUFFER);
     unsigned char hash[32];
     if (!block) {
         fclose(file);
         return false;
     }
     uint64_t read = 0;
-    for (size_t n; !stop(transfer) && (n = fread(block, 1, 256 * 1024, file));) {
+    for (size_t n; !stop(transfer) && (n = fread(block, 1, ONLINE_IO_BUFFER, file));) {
         hub_sha256_update(&sha, block, n);
         read += n;
     }
@@ -391,7 +393,7 @@ static bool hash_file_prefix(const char *path, uint64_t prefix_len, StreamSha *s
     FILE *file = fopen(path, "rb");
     if (!file)
         return false;
-    unsigned char *block = malloc(256 * 1024);
+    unsigned char *block = malloc(ONLINE_IO_BUFFER);
     if (!block) {
         fclose(file);
         return false;
@@ -404,7 +406,7 @@ static bool hash_file_prefix(const char *path, uint64_t prefix_len, StreamSha *s
             ok = false;
             break;
         }
-        size_t want = remaining > (256 * 1024) ? (256 * 1024) : (size_t)remaining;
+        size_t want = remaining > ONLINE_IO_BUFFER ? ONLINE_IO_BUFFER : (size_t)remaining;
         size_t n = fread(block, 1, want, file);
         if (n > 0) {
             hub_sha256_update(&sha->ctx, block, n);
@@ -452,6 +454,7 @@ typedef struct {
     OnlineStallDetector *stall_detector;
     StreamSha *stream_sha;
     FILE *output;
+    char *output_buf;
     uint64_t offset, present, received;
     long status;
     CURLcode result;
@@ -534,6 +537,15 @@ static bool prepare_payload(Payload *p)
         return false;
     }
     p->output = fopen(p->path, append ? "ab" : "wb");
+    if (p->output) {
+        char *buf = malloc(ONLINE_IO_BUFFER);
+        if (buf) {
+            if (setvbuf(p->output, buf, _IOFBF, ONLINE_IO_BUFFER) == 0)
+                p->output_buf = buf;
+            else
+                free(buf);
+        }
+    }
     if (!p->output || (!append && p->meta && !write_resume(p->meta, p->url, p->entry, p->tag))) {
         p->storage_error = true;
         if (p->stream_sha)
@@ -747,14 +759,28 @@ static bool fetch_payload(Payload *p)
     p->result = result;
     if (!p->status)
         p->status = status;
+    bool had_output = p->output != NULL;
     if (p->output) {
-        if (fflush(p->output) || fsync(fileno(p->output)))
+        if (fflush(p->output))
             p->storage_error = true;
+#if defined(__SWITCH__) || !defined(__linux__)
+        if (!p->storage_error && fsync(fileno(p->output)))
+            p->storage_error = true;
+#else
+        /* Cached multi-file installs (p->meta != NULL) rely on the single syncfs()
+         * durability barrier before commit in online_install.c; standalone downloads
+         * (online_fetch_verified_to, p->meta == NULL) still flush directly. */
+        if (!p->storage_error && !p->meta && fsync(fileno(p->output)))
+            p->storage_error = true;
+#endif
         if (fclose(p->output))
             p->storage_error = true;
+        p->output = NULL;
     }
+    free(p->output_buf);
+    p->output_buf = NULL;
     if (p->stream_sha && p->stream_sha->active) {
-        if (p->storage_error || (p->output && p->present != p->stream_sha->hashed_bytes))
+        if (p->storage_error || (had_output && p->present != p->stream_sha->hashed_bytes))
             p->stream_sha->active = false;
     }
     release_curl(p->transfer, curl, p->low_speed_stalled || result != CURLE_OK);

@@ -28,15 +28,17 @@ foreach ($path in $save, $backup) {
 }
 if (Get-ChildItem $destination -Filter '*.pdb' -Recurse -File) { throw 'Debug symbols installed' }
 $share = Join-Path $destination 'engines\share'
+if (Test-Path (Join-Path $share 'alicehub\fonts\mincho.ttf')) { throw 'Redundant mincho.ttf installed' }
+if (Test-Path (Join-Path $share 'alicehub\artwork')) { throw 'Unused SDL Hub artwork installed' }
 $legacy = Join-Path $share 'system3\fonts\MTLc3m.ttf'
-$custom = Join-Path $share 'xsystem35\fonts\mincho.ttf'
+$custom = Join-Path $share 'xsystem35\fonts\MTLc3m.ttf'
 foreach ($path in $legacy, $custom) {
     if (Test-Path $path) { throw "Redundant font installed: $path" }
     New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
 }
 Copy-Item (Join-Path $share 'alicehub\fonts\MTLc3m.ttf') $legacy
 # Simulate a same-size local change to a legacy font.
-$bytes = [IO.File]::ReadAllBytes((Join-Path $share 'alicehub\fonts\mincho.ttf'))
+$bytes = [IO.File]::ReadAllBytes((Join-Path $share 'alicehub\fonts\MTLc3m.ttf'))
 $bytes[-1] = $bytes[-1] -bxor 1
 [IO.File]::WriteAllBytes($custom, $bytes)
 $modifiedHash = (Get-FileHash -LiteralPath $custom).Hash

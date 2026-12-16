@@ -39,7 +39,6 @@
                     <HyperlinkButton Content="System 1–3 (system3-sdl2)"
                                      NavigateUri="https://github.com/kichikuou/system3-sdl2/blob/master/COPYING.txt" />
                     <HyperlinkButton Content="Windows App SDK" NavigateUri="https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE" />
-                    <HyperlinkButton Content="SkiaSharp" NavigateUri="https://github.com/mono/SkiaSharp/blob/main/LICENSE.md" />
                     <HyperlinkButton Content=".NET" NavigateUri="https://github.com/dotnet/runtime/blob/main/LICENSE.TXT" />
                 </StackPanel>
             </Border>

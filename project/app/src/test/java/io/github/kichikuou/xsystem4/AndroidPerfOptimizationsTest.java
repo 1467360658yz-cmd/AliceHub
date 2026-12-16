@@ -19,6 +19,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.shadows.ShadowEnvironment;
 
 import java.io.File;
@@ -45,6 +46,7 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
+@ConscryptMode(ConscryptMode.Mode.OFF)
 public class AndroidPerfOptimizationsTest {
     @Rule
     public final TemporaryFolder tmp = new TemporaryFolder();
@@ -526,6 +528,40 @@ public class AndroidPerfOptimizationsTest {
             deleteRecursively(vanillaSaveDir);
             deleteRecursively(dsrSaveDir);
         }
+    }
+
+    @Test
+    public void canRestoreVanillaDirBoundsDepthOnVanillaTreesWhilePreservingRealModDetection() throws Exception {
+        File gameDir = tmp.newFolder("BoundedVanillaBackupScan");
+        writeUtf8(new File(gameDir, "AliceStart.ini"), "GameName = \"Test\"\nCodeName = \"Game.ain\"\n");
+        writeUtf8(new File(gameDir, "Game.ain"), "vanilla");
+
+        // Vanilla game with deeply nested folders or ignored SaveData/hidden dirs: must return false
+        // without walking deep subtrees when neither journal nor MOD metadata exists.
+        writeUtf8(new File(gameDir, "SaveData/slot.asd.vanilla.bak"), "ignored-save");
+        writeUtf8(new File(gameDir, ".hidden/foo.vanilla.bak"), "ignored-hidden");
+        writeUtf8(new File(gameDir, "Data/Sub1/Sub2/Deep.afa.vanilla.bak"), "deep-orphan");
+        assertFalse(Item.Companion.canRestoreVanillaDir(gameDir));
+
+        // When real MOD metadata (.mod_version.json) is present (0 added files, deep overwrite),
+        // bounded deeper scan still detects the nested .vanilla.bak (no false negatives).
+        InstalledModInfo meta = new InstalledModInfo(
+                "v1.0", "v1.0", -1, -1, "deep.zip", "", "local", 1L, InstalledModInfo.KIND_MOD, ""
+        );
+        InstalledModInfo.Companion.write(gameDir, meta);
+        assertTrue(Item.Companion.canRestoreVanillaDir(gameDir));
+        InstalledModInfo.Companion.delete(gameDir);
+        assertFalse(Item.Companion.canRestoreVanillaDir(gameDir));
+
+        // Depth-2 backup (dir/Data/Event.alk.vanilla.bak) is detected even without journal or metadata.
+        File depth2Bak = new File(gameDir, "Data/Event.alk.vanilla.bak");
+        writeUtf8(depth2Bak, "vanilla-event");
+        assertTrue(Item.Companion.canRestoreVanillaDir(gameDir));
+
+        // NON_VANILLA_BASELINE_MARKER always takes precedence over backups and journals.
+        writeUtf8(new File(gameDir, ".mod_installed_files.txt"), "Extra.afa\n");
+        writeUtf8(new File(gameDir, Item.NON_VANILLA_BASELINE_MARKER), "preinstalled-mod\n");
+        assertFalse(Item.Companion.canRestoreVanillaDir(gameDir));
     }
 
     private static void deleteRecursively(File f) {

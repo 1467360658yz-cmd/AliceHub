@@ -77,6 +77,26 @@ private slots:
         GameLibrary lib(&s);
         QVERIFY(lib.find(2, "Alice no Yakata 3").value("cover").toString().startsWith("file://"));
     }
+    void asyncRescanAndWatcherDebounce()
+    {
+        AppSettings s;
+        GameLibrary lib(&s, nullptr, /*asyncInitialScan=*/true);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.rowCount(), 4, 3000);
+
+        QSignalSpy resets(&lib, &QAbstractItemModel::modelReset);
+        const QString extra1 = TestUtil::gameDir(2, "Zeta Async One");
+        const QString extra2 = TestUtil::gameDir(2, "Zeta Async Two");
+        QVERIFY(TestUtil::makeSystem4(extra1));
+        QVERIFY(TestUtil::makeSystem4(extra2));
+
+        QTRY_COMPARE_WITH_TIMEOUT(lib.rowCount(), 6, 3000);
+        QVERIFY2(resets.count() <= 2, qPrintable(QString::number(resets.count())));
+
+        QVERIFY(QDir(extra1).removeRecursively());
+        QVERIFY(QDir(extra2).removeRecursively());
+        lib.rescan();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.rowCount(), 4, 3000);
+    }
 };
 
 ALICEHUB_TEST_MAIN(TstLibrary)

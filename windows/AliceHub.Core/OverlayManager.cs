@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
@@ -625,11 +626,17 @@ public sealed class OverlayManager
     private static string CopyToUnique(string source, string folder)
     {
         string dest = Path.Combine(folder, $"copy-{Guid.NewGuid():N}");
+        if (FileSystemLinks.TryCreateHardLink(dest, source))
+            return dest;
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         try
         {
-            using var input = File.OpenRead(source);
-            using var output = File.Create(dest);
-            input.CopyTo(output);
+            using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
+            using var output = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024);
+            int read;
+            while ((read = input.Read(buffer, 0, 64 * 1024)) > 0)
+                output.Write(buffer, 0, read);
             output.Flush(flushToDisk: true);
             return dest;
         }
@@ -637,6 +644,10 @@ public sealed class OverlayManager
         {
             TryDelete(dest);
             throw;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

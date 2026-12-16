@@ -158,7 +158,7 @@ public static class GameInstanceIdentity
     private static string LinkedId(string safeLeaf, string canonical) =>
         $"linked/{safeLeaf}__{ShortHash(canonical.ToLowerInvariant())}";
 
-    private static string SaveKey(GameEngine engine, string instanceId)
+    internal static string SaveKey(GameEngine engine, string instanceId)
     {
         string engineTag = engine switch
         {

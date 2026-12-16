@@ -66,7 +66,8 @@ int main(int argc, char **argv)
     Maintenance::installMessageHandler();     // logs/alicehub.log (redacted), included in diagnostic bundles
 
     AppSettings settings;
-    GameLibrary library(&settings);
+    const bool syncInitialScan = cli.isSet(gameOpt) || cli.isSet(shotOpt);
+    GameLibrary library(&settings, nullptr, !syncInitialScan);
     LibraryProxy view(&library);
     DownloadQueue downloads(&settings);
     EngineLauncher launcher(&settings);
