@@ -39,8 +39,11 @@ enum GameExecutableIcon {
     }
 
     private static func statDirectory(_ directory: URL) -> DirectoryStamp? {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
         var st = stat()
-        guard Darwin.stat(directory.path, &st) == 0,
+        guard fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
         return DirectoryStamp(
             mtimeSec: st.st_mtimespec.tv_sec,

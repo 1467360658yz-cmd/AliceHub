@@ -649,7 +649,7 @@ internal static class OnlineTransfer
                         Interlocked.CompareExchange(ref fatalError, ex, null);
                         segCts.Cancel();
                     }
-                }, segCts.Token));
+                }));
             }
 
             await Task.WhenAll(tasks);
