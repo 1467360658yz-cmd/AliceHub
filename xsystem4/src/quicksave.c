@@ -1148,7 +1148,7 @@ char *quicksave_list_json(void)
 
 	char *out = cJSON_PrintUnformatted(root);
 	cJSON_Delete(root);
-	return out ? out : xstrdup("{\"supported\":true,\"maxSlots\":4,\"slots\":[]}");
+	return out ? out : xstrdup("{\"supported\":true,\"maxSlots\":10,\"slots\":[]}");
 }
 
 char *quicksave_delete_json(int slot)

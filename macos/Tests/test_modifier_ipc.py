@@ -83,11 +83,12 @@ class ModifierIPC(unittest.TestCase):
                     self.assertIn('error',send(engine,'setAudioMixer',master='bad'))
                 qs4=json.loads(send('system4','quicksaveList')['json'])
                 self.assertTrue(qs4['supported'])
-                self.assertEqual(qs4['maxSlots'],4)
-                for op in ['quicksaveSave','quicksaveLoad','quicksaveDelete']:
-                    res=json.loads(send('system4',op,slot=3)['json'])
-                    self.assertTrue(res['ok'])
-                    self.assertEqual(res['slot'],3)
+                self.assertEqual(qs4['maxSlots'],10)
+                for slot in (3, 10):
+                    for op in ['quicksaveSave','quicksaveLoad','quicksaveDelete']:
+                        res=json.loads(send('system4',op,slot=slot)['json'])
+                        self.assertTrue(res['ok'])
+                        self.assertEqual(res['slot'],slot)
                 self.assertIn('error',send('system4','quicksaveSave',slot='bad'))
                 qs35=json.loads(send('system35','quicksaveList')['json'])
                 self.assertFalse(qs35['supported'])

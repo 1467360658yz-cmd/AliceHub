@@ -34,6 +34,7 @@ import android.widget.CheckedTextView
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.SeekBar
@@ -435,11 +436,9 @@ internal object UiKit {
         }
     }
 
-    fun styleTonalAccentButton(button: Button, accent: Int) {
-        val ctx = button.context
+    private fun tonalAccentButtonBackground(ctx: Context, accent: Int, onColor: Int): Drawable {
         val night = isNight(ctx)
         val surface = surfaceColor(ctx)
-        val onColor = accentOnSurface(ctx, accent)
         val radius = ctx.resources.getDimension(R.dimen.ui_radius_button)
         val bgTint = tonalTintBackground(surface, accent, onColor, night, lightRatio = 0.11f, darkRatio = 0.22f)
         val bgStates = android.graphics.drawable.StateListDrawable().apply {
@@ -458,15 +457,28 @@ internal object UiKit {
                 }
             )
         }
-        button.background = RippleDrawable(
+        return RippleDrawable(
             ColorStateList.valueOf(ctx.getColor(R.color.ui_ripple)), bgStates, null
         )
+    }
+
+    fun styleTonalAccentButton(button: Button, accent: Int) {
+        val ctx = button.context
+        val onColor = accentOnSurface(ctx, accent)
+        button.background = tonalAccentButtonBackground(ctx, accent, onColor)
         button.setTextColor(
             ColorStateList(
                 arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
                 intArrayOf(ctx.getColor(R.color.ui_text_disabled), onColor)
             )
         )
+    }
+
+    fun styleTonalAccentImageButton(button: ImageButton, accent: Int) {
+        val ctx = button.context
+        val onColor = accentOnSurface(ctx, accent)
+        button.background = tonalAccentButtonBackground(ctx, accent, onColor)
+        button.setColorFilter(onColor)
     }
 
     /** Solid filled accent CTA button with contrast-aware foreground/ripple and disabled state. */

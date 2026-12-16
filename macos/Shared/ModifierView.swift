@@ -4,7 +4,15 @@ import SwiftUI
 private struct PendingModifierConfirmation {
     let title: String
     let message: String
+    let confirmTitle: String?
     let perform: () -> Void
+
+    init(title: String, message: String, confirmTitle: String? = nil, perform: @escaping () -> Void) {
+        self.title = title
+        self.message = message
+        self.confirmTitle = confirmTitle
+        self.perform = perform
+    }
 }
 
 struct ModifierView: View {
@@ -178,7 +186,7 @@ struct ModifierView: View {
             isPresented: Binding(get: { pendingConfirmation != nil }, set: { if !$0 { pendingConfirmation = nil } }),
             presenting: pendingConfirmation
         ) { item in
-            Button("确认执行", role: .destructive) { item.perform() }
+            Button(item.confirmTitle ?? localized("确认执行"), role: .destructive) { item.perform() }
             Button("取消", role: .cancel) {}
         } message: { item in
             Text(item.message)
@@ -334,7 +342,13 @@ struct ModifierView: View {
 
                         if slot.exists {
                             Button(role: .destructive) {
-                                performQuickSaveDelete(slot: slot.slot)
+                                requestConfirmation(
+                                    title: localized("确认删除即时存档"),
+                                    message: localized("确定要删除槽位 %lld 的即时存档吗？此操作无法撤销。", slot.slot),
+                                    confirmTitle: localized("删除")
+                                ) {
+                                    performQuickSaveDelete(slot: slot.slot)
+                                }
                             } label: {
                                 Image(systemName: "trash")
                             }
@@ -350,7 +364,7 @@ struct ModifierView: View {
         } header: {
             Text("即时存档")
         } footer: {
-            Text("即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）")
+            Text("即时保存或恢复当前进度、画面与背景音乐（10 个独立槽位，不影响游戏自带存档）")
         }
     }
 
@@ -887,8 +901,8 @@ struct ModifierView: View {
         } header: { Text("常用作弊") }
     }
 
-    private func requestConfirmation(title: String, message: String, perform: @escaping () -> Void) {
-        pendingConfirmation = PendingModifierConfirmation(title: title, message: message, perform: perform)
+    private func requestConfirmation(title: String, message: String, confirmTitle: String? = nil, perform: @escaping () -> Void) {
+        pendingConfirmation = PendingModifierConfirmation(title: title, message: message, confirmTitle: confirmTitle, perform: perform)
     }
 
     private func confirmHighRiskAction(label: String, isGlobalSave: Bool = false, perform: @escaping () -> Void) {

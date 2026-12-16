@@ -1,10 +1,14 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using AliceHub.Core;
+using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 
 namespace AliceHub.WinUI;
@@ -12,6 +16,7 @@ namespace AliceHub.WinUI;
 public sealed partial class RuntimeControlWindow : Window
 {
     private const double DefaultCaptionInsetWidth = 48;
+    private const int DefaultQuickSaveSlots = 10;
 
     private sealed record QuickSaveSlotRow(
         int Slot,
@@ -43,6 +48,7 @@ public sealed partial class RuntimeControlWindow : Window
     private int _pollTickCount;
     private bool _quickSaveLoaded;
     private bool _quickSaveBusy;
+    private bool _confirmDialogOpen;
     private bool _screenshotInFlight;
     private QuickSaveListState? _quickSaveList;
     private bool _audioMixerLoaded;
@@ -68,57 +74,13 @@ public sealed partial class RuntimeControlWindow : Window
         _session = session;
         InitializeComponent();
 
-        _quickSaveSlotRows =
-        [
-            new QuickSaveSlotRow(
-                1,
-                QuickSaveSlot1Border,
-                QuickSaveSlot1Title,
-                QuickSaveSlot1MetaText,
-                QuickSaveSlot1Badge,
-                QuickSaveSlot1BadgeText,
-                QuickSaveSlot1IncompatibleBadge,
-                QuickSaveSlot1IncompatibleBadgeText,
-                QuickSaveSlot1SaveButton,
-                QuickSaveSlot1LoadButton,
-                QuickSaveSlot1DeleteButton),
-            new QuickSaveSlotRow(
-                2,
-                QuickSaveSlot2Border,
-                QuickSaveSlot2Title,
-                QuickSaveSlot2MetaText,
-                QuickSaveSlot2Badge,
-                QuickSaveSlot2BadgeText,
-                QuickSaveSlot2IncompatibleBadge,
-                QuickSaveSlot2IncompatibleBadgeText,
-                QuickSaveSlot2SaveButton,
-                QuickSaveSlot2LoadButton,
-                QuickSaveSlot2DeleteButton),
-            new QuickSaveSlotRow(
-                3,
-                QuickSaveSlot3Border,
-                QuickSaveSlot3Title,
-                QuickSaveSlot3MetaText,
-                QuickSaveSlot3Badge,
-                QuickSaveSlot3BadgeText,
-                QuickSaveSlot3IncompatibleBadge,
-                QuickSaveSlot3IncompatibleBadgeText,
-                QuickSaveSlot3SaveButton,
-                QuickSaveSlot3LoadButton,
-                QuickSaveSlot3DeleteButton),
-            new QuickSaveSlotRow(
-                4,
-                QuickSaveSlot4Border,
-                QuickSaveSlot4Title,
-                QuickSaveSlot4MetaText,
-                QuickSaveSlot4Badge,
-                QuickSaveSlot4BadgeText,
-                QuickSaveSlot4IncompatibleBadge,
-                QuickSaveSlot4IncompatibleBadgeText,
-                QuickSaveSlot4SaveButton,
-                QuickSaveSlot4LoadButton,
-                QuickSaveSlot4DeleteButton),
-        ];
+        _quickSaveSlotRows = new QuickSaveSlotRow[DefaultQuickSaveSlots];
+        for (int slot = 1; slot <= DefaultQuickSaveSlots; slot++)
+        {
+            var row = BuildQuickSaveSlotRow(slot);
+            _quickSaveSlotRows[slot - 1] = row;
+            QuickSaveSlotsPanel.Children.Add(row.Container);
+        }
 
         ConfigureWindowChrome();
         ApplyLocalization(App.Language);
@@ -306,9 +268,9 @@ public sealed partial class RuntimeControlWindow : Window
         QuickSaveSectionTitle.Text = Strings.T(lang, "即时存档", "Quick Save", "クイックセーブ");
         QuickSaveSubtitle.Text = Strings.T(
             lang,
-            "即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）",
-            "Save or restore current progress, visuals, and BGM (4 slots, separate from in-game saves)",
-            "現在の進行・画面・BGM を即座に保存・復元します（4 スロット、ゲーム内セーブとは独立）");
+            "即时保存或恢复当前进度、画面与背景音乐（10 个独立槽位，不影响游戏自带存档）",
+            "Save or restore current progress, visuals, and BGM (10 slots, separate from in-game saves)",
+            "現在の進行・画面・BGM を即座に保存・復元します（10 スロット、ゲーム内セーブとは独立）");
         QuickSaveRefreshButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
         RenderQuickSaveSlots(lang);
 
@@ -1040,6 +1002,145 @@ public sealed partial class RuntimeControlWindow : Window
         }
     }
 
+    private QuickSaveSlotRow BuildQuickSaveSlotRow(int slot)
+    {
+        var slotCardStyle = (Style)RootGrid.Resources["QuickSaveSlotCardStyle"];
+        var badgeTextStyle = (Style)RootGrid.Resources["QuickSaveBadgeTextStyle"];
+        var badgeStyle = (Style)Application.Current.Resources["HubBadge"];
+        var primaryButtonStyle = (Style)Application.Current.Resources["HubPrimaryButton"];
+        var secondaryButtonStyle = (Style)Application.Current.Resources["HubSecondaryButton"];
+
+        var titleText = new TextBlock
+        {
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(titleText, 0);
+
+        var metaText = new TextBlock
+        {
+            FontSize = 11,
+            Opacity = 0.74,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Grid.SetColumn(metaText, 1);
+
+        var statusBadgeText = new TextBlock
+        {
+            Style = badgeTextStyle,
+        };
+        var statusBadge = new Border
+        {
+            Style = badgeStyle,
+            Padding = new Thickness(8, 2, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = statusBadgeText,
+        };
+        Grid.SetColumn(statusBadge, 2);
+
+        var incompatibleBadgeText = new TextBlock
+        {
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0xF4, 0x51, 0x1E)),
+        };
+        var incompatibleBadge = new Border
+        {
+            Background = new SolidColorBrush(ColorHelper.FromArgb(0x2E, 0xD8, 0x43, 0x15)),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(8, 2, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = incompatibleBadgeText,
+        };
+        Grid.SetColumn(incompatibleBadge, 2);
+
+        var headerGrid = new Grid { ColumnSpacing = 8 };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.Children.Add(titleText);
+        headerGrid.Children.Add(metaText);
+        headerGrid.Children.Add(statusBadge);
+        headerGrid.Children.Add(incompatibleBadge);
+
+        var saveButton = new Button
+        {
+            Tag = slot,
+            Style = primaryButtonStyle,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 30,
+            Padding = new Thickness(10, 4, 10, 4),
+            FontSize = 12,
+        };
+        saveButton.Click += QuickSaveSaveButton_Click;
+        Grid.SetColumn(saveButton, 0);
+
+        var loadButton = new Button
+        {
+            Tag = slot,
+            Style = secondaryButtonStyle,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 30,
+            Padding = new Thickness(10, 4, 10, 4),
+            FontSize = 12,
+            IsEnabled = false,
+        };
+        loadButton.Click += QuickSaveLoadButton_Click;
+        Grid.SetColumn(loadButton, 1);
+
+        var deleteButton = new Button
+        {
+            Tag = slot,
+            Style = secondaryButtonStyle,
+            MinWidth = 34,
+            MinHeight = 30,
+            Padding = new Thickness(8, 2, 8, 2),
+            Foreground = new SolidColorBrush(ColorHelper.FromArgb(0xFF, 0xE5, 0x39, 0x35)),
+            IsEnabled = false,
+            Content = new FontIcon
+            {
+                Glyph = "\uE74D",
+                FontSize = 14,
+            },
+        };
+        deleteButton.Click += QuickSaveDeleteButton_Click;
+        Grid.SetColumn(deleteButton, 2);
+
+        var buttonGrid = new Grid { ColumnSpacing = 6 };
+        buttonGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        buttonGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        buttonGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        buttonGrid.Children.Add(saveButton);
+        buttonGrid.Children.Add(loadButton);
+        buttonGrid.Children.Add(deleteButton);
+
+        var contentStack = new StackPanel { Spacing = 8 };
+        contentStack.Children.Add(headerGrid);
+        contentStack.Children.Add(buttonGrid);
+
+        var container = new Border
+        {
+            Style = slotCardStyle,
+            Child = contentStack,
+        };
+
+        return new QuickSaveSlotRow(
+            slot,
+            container,
+            titleText,
+            metaText,
+            statusBadge,
+            statusBadgeText,
+            incompatibleBadge,
+            incompatibleBadgeText,
+            saveButton,
+            loadButton,
+            deleteButton);
+    }
+
     private void ApplyQuickSaveList(QuickSaveListState list)
     {
         _quickSaveList = list;
@@ -1062,7 +1163,7 @@ public sealed partial class RuntimeControlWindow : Window
 
         string saveLabel = Strings.T(lang, "保存", "Save", "保存");
         string loadLabel = Strings.T(lang, "读取", "Load", "読込");
-        string deleteLabel = Strings.T(lang, "删除", "Delete", "削除");
+        string deleteTooltip = Strings.T(lang, "删除槽位", "Delete slot", "スロットを削除");
         string emptyBadge = Strings.T(lang, "空槽位", "Empty", "空き");
         string savedBadge = Strings.T(lang, "已保存", "Saved", "保存済み");
         string incompatibleBadge = Strings.T(lang, "不兼容", "Incompatible", "非互換");
@@ -1073,7 +1174,10 @@ public sealed partial class RuntimeControlWindow : Window
             row.TitleText.Text = Strings.T(lang, $"槽位 {row.Slot}", $"Slot {row.Slot}", $"スロット {row.Slot}");
             row.SaveButton.Content = saveLabel;
             row.LoadButton.Content = loadLabel;
-            row.DeleteButton.Content = deleteLabel;
+            ToolTipService.SetToolTip(row.DeleteButton, deleteTooltip);
+            AutomationProperties.SetName(
+                row.DeleteButton,
+                Strings.T(lang, $"删除槽位 {row.Slot}", $"Delete Slot {row.Slot}", $"スロット {row.Slot} を削除"));
 
             slotMap.TryGetValue(row.Slot, out var info);
             bool exists = info?.Exists == true;
@@ -1185,7 +1289,7 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveRefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_quickSaveBusy || _isClosed || _session.Client is not { } client)
+        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } client)
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
@@ -1220,7 +1324,7 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveSaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_quickSaveBusy || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
@@ -1264,7 +1368,7 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveLoadButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_quickSaveBusy || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
@@ -1299,10 +1403,51 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveDeleteButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_quickSaveBusy || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } || !TryGetSlotTag(sender, out int slot))
+            return;
+
+        XamlRoot? xamlRoot = Content?.XamlRoot ?? RootGrid.XamlRoot;
+        if (xamlRoot is null)
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
+        ContentDialogResult confirmResult;
+        _confirmDialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = xamlRoot,
+                RequestedTheme = RootGrid.RequestedTheme,
+                Title = Strings.T(lang, "确认删除即时存档", "Delete Quick Save", "クイックセーブを削除"),
+                Content = new TextBlock
+                {
+                    Text = Strings.T(
+                        lang,
+                        $"确定要删除槽位 {slot} 的即时存档吗？此操作无法撤销。",
+                        $"Delete quick save in Slot {slot}? This cannot be undone.",
+                        $"スロット {slot} のクイックセーブを削除しますか？この操作は取り消せません。"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = Strings.T(lang, "删除", "Delete", "削除"),
+                CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
+                DefaultButton = ContentDialogButton.Close,
+            };
+            confirmResult = await dialog.ShowAsync();
+        }
+        catch
+        {
+            return;
+        }
+        finally
+        {
+            _confirmDialogOpen = false;
+        }
+
+        if (confirmResult != ContentDialogResult.Primary || _quickSaveBusy || _isClosed || _session.Client is not { } client)
+            return;
+
+        lang = Strings.ResolveLanguage(App.Settings.Language);
         SetQuickSaveBusy(true, Strings.T(lang, $"正在删除槽位 {slot}...", $"Deleting Slot {slot}...", $"スロット {slot} を削除中…"));
         try
         {

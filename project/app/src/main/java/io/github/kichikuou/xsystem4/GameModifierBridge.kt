@@ -72,6 +72,7 @@ object GameModifierBridge {
     const val AUDIO_MIXER_CH_MAX = 200
     const val AUDIO_MIXER_DEFAULT_PCT = 100
     const val SCREENSHOT_OVERLAY_POS_UNSET = -1f
+    const val DEFAULT_QUICK_SAVE_MAX_SLOTS = 10
 
     data class AudioMixerConfig @JvmOverloads constructor(
         val masterPct: Int = AUDIO_MIXER_DEFAULT_PCT,
@@ -2495,14 +2496,11 @@ object GameModifierBridge {
         return if (diffs.size == 1) diffs[0] else tr("已调音", "カスタム", "Custom")
     }
 
-    fun listQuickSaves(): QuickSaveListResult {
-        if (!loadedEngineIsSystem4) {
-            return QuickSaveListResult(false, 0, emptyList())
-        }
+    @JvmName("parseQuickSaveListJson")
+    internal fun parseQuickSaveListJson(raw: String): QuickSaveListResult {
         return try {
-            val j = JSONObject(nativeQuickSaveListJson())
+            val j = JSONObject(raw)
             val supported = j.optBoolean("supported", false)
-            val maxSlots = j.optInt("maxSlots", 0)
             val arr = j.optJSONArray("slots")
             val list = mutableListOf<QuickSaveSlotInfo>()
             if (arr != null) {
@@ -2521,13 +2519,27 @@ object GameModifierBridge {
                     )
                 }
             }
+            val parsedMaxSlots = j.optInt("maxSlots", 0)
+            val maxSlots = if (parsedMaxSlots > 0) parsedMaxSlots else list.size
             QuickSaveListResult(supported, maxSlots, list)
         } catch (_: Throwable) {
             QuickSaveListResult(false, 0, emptyList())
         }
     }
 
-    private fun parseQuickSaveOpResult(raw: String, fallbackSlot: Int): QuickSaveOpResult {
+    fun listQuickSaves(): QuickSaveListResult {
+        if (!loadedEngineIsSystem4) {
+            return QuickSaveListResult(false, 0, emptyList())
+        }
+        return try {
+            parseQuickSaveListJson(nativeQuickSaveListJson())
+        } catch (_: Throwable) {
+            QuickSaveListResult(false, 0, emptyList())
+        }
+    }
+
+    @JvmName("parseQuickSaveOpResult")
+    internal fun parseQuickSaveOpResult(raw: String, fallbackSlot: Int): QuickSaveOpResult {
         return try {
             val j = JSONObject(raw)
             QuickSaveOpResult(

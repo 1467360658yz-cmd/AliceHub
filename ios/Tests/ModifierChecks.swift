@@ -84,7 +84,7 @@ func modifier_api_get_audio_mixer_json() -> UnsafeMutablePointer<CChar>? {
     strdup("{\"supported\":true,\"initialized\":true,\"hasVoice\":true,\"master\":\(sys4Mixer.master),\"bgm\":\(sys4Mixer.bgm),\"se\":\(sys4Mixer.se),\"voice\":\(sys4Mixer.voice),\"muteMask\":\(sys4Mixer.mute)}")
 }
 func modifier_api_quicksave_list_json() -> UnsafeMutablePointer<CChar>? {
-    strdup("{\"supported\":true,\"maxSlots\":4,\"slots\":[{\"slot\":1,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000,\"sizeBytes\":4096},{\"slot\":2,\"exists\":false,\"compatible\":false,\"timestampMs\":0}]}")
+    strdup("{\"supported\":true,\"maxSlots\":10,\"slots\":[{\"slot\":1,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000,\"sizeBytes\":4096},{\"slot\":2,\"exists\":false,\"compatible\":false,\"timestampMs\":0},{\"slot\":10,\"exists\":false,\"compatible\":false,\"timestampMs\":0}]}")
 }
 func modifier_api_quicksave_save(_ slot: Int32) -> UnsafeMutablePointer<CChar>? {
     quickSaveOps.append("save:\(slot)")
@@ -587,18 +587,25 @@ struct ModifierChecks {
         precondition(s35MixerUpdated.master == 80 && s35MixerUpdated.isMuted(AudioMixerState.muteBgm) && !s35MixerUpdated.isMuted(AudioMixerState.muteSe))
 
         let qsList = await ModifierBridge.quickSaveListAsync()
-        precondition(qsList.supported && qsList.maxSlots == 4 && qsList.slots.count == 2)
+        precondition(qsList.supported && qsList.maxSlots == 10 && qsList.slots.count == 3)
         precondition(qsList.slots[0].slot == 1 && qsList.slots[0].exists && qsList.slots[0].compatible && qsList.slots[0].timestampMs == 1700000000000 && qsList.slots[0].sizeBytes == 4096)
         precondition(qsList.slots[1].slot == 2 && !qsList.slots[1].exists)
+        precondition(qsList.slots[2].slot == 10 && !qsList.slots[2].exists)
         let saved = await ModifierBridge.quickSave(slot: 2)
         precondition(saved.ok && saved.slot == 2 && saved.timestampMs == 1700000001234 && saved.error == nil)
         let loaded = await ModifierBridge.quickLoad(slot: 2)
         precondition(loaded.ok && loaded.slot == 2 && loaded.error == nil)
         let deleted = await ModifierBridge.deleteQuickSaveAsync(slot: 2)
         precondition(deleted.ok && deleted.slot == 2 && deleted.error == nil)
-        precondition(quickSaveOps == ["save:2", "load:2", "delete:2"])
-        let failed = QuickSaveResult.parse("{\"ok\":false,\"slot\":3,\"error\":\"movie_playing\"}", fallbackSlot: 3)
-        precondition(!failed.ok && failed.slot == 3 && failed.error == "movie_playing")
+        let saved10 = await ModifierBridge.quickSave(slot: 10)
+        precondition(saved10.ok && saved10.slot == 10 && saved10.timestampMs == 1700000001234 && saved10.error == nil)
+        let loaded10 = await ModifierBridge.quickLoad(slot: 10)
+        precondition(loaded10.ok && loaded10.slot == 10 && loaded10.error == nil)
+        let deleted10 = await ModifierBridge.deleteQuickSaveAsync(slot: 10)
+        precondition(deleted10.ok && deleted10.slot == 10 && deleted10.error == nil)
+        precondition(quickSaveOps == ["save:2", "load:2", "delete:2", "save:10", "load:10", "delete:10"])
+        let failed = QuickSaveResult.parse("{\"ok\":false,\"slot\":10,\"error\":\"movie_playing\"}", fallbackSlot: 10)
+        precondition(!failed.ok && failed.slot == 10 && failed.error == "movie_playing")
 
         // Display scale routing for System 4 vs System 3.5 + System 3.5 upscaler reload
         let scaleGame4 = "ScaleTestSys4-\(UUID().uuidString)"

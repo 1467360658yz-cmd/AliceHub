@@ -27,11 +27,12 @@ Kirigami.ScrollablePage {
         if (!quickSave || !quickSave.supported) return []
         const s = quickSave.slots || []
         if (s.length > 0) return s
-        const max = quickSave.maxSlots > 0 ? quickSave.maxSlots : 4
+        const max = quickSave.maxSlots > 0 ? quickSave.maxSlots : 10
         const arr = []
         for (let i = 1; i <= max; ++i) arr.push({ slot: i, exists: false, compatible: false, timestampMs: 0, sizeBytes: 0, thumbnailPath: "" })
         return arr
     }
+    property int pendingDeleteQuickSaveSlot: 0
     property int syncedMaster: 100
     property int syncedBgm: 100
     property int syncedSe: 100
@@ -227,7 +228,7 @@ Kirigami.ScrollablePage {
         }
         PerfHud { Layout.fillWidth: true; perf: page.session ? page.session.perf : ({}) ; visible: !!page.session && page.session.perf.fps !== undefined }
 
-        // ---- quick save (System 4, 4 slots)
+        // ---- quick save (System 4, 10 slots)
         Kirigami.AbstractCard {
             Layout.fillWidth: true
             visible: !!page.quickSave.supported
@@ -247,9 +248,9 @@ Kirigami.ScrollablePage {
                 }
                 QQC2.Label {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7
-                    text: I18n.tr("4 个独立即时存档槽位（保存当前进度、画面与音频，不影响游戏自带存档）",
-                                  "4 instant save-state slots separate from in-game saves (progress, visuals & audio)",
-                                  "ゲーム内セーブとは独立した 4 つのクイックセーブスロット（進行・画面・音声）")
+                    text: I18n.tr("10 个独立即时存档槽位（保存当前进度、画面与音频，不影响游戏自带存档）",
+                                  "10 instant save-state slots separate from in-game saves (progress, visuals & audio)",
+                                  "ゲーム内セーブとは独立した 10 個のクイックセーブスロット（進行・画面・音声）")
                 }
                 Repeater {
                     model: page.quickSaveSlots
@@ -282,10 +283,19 @@ Kirigami.ScrollablePage {
                             onClicked: if (page.session) page.session.quickLoadSlot(modelData.slot)
                         }
                         QQC2.Button {
-                            text: I18n.tr("删除", "Delete", "削除")
-                            icon.name: "edit-delete"
+                            icon.name: "user-trash"
+                            display: QQC2.AbstractButton.IconOnly
                             enabled: !page.quickSaveBusy && !!modelData.exists
-                            onClicked: if (page.session) page.session.deleteQuickSaveSlot(modelData.slot)
+                            QQC2.ToolTip.text: I18n.tr("删除槽位", "Delete slot", "スロットを削除")
+                            QQC2.ToolTip.visible: hovered
+                            Accessible.name: I18n.tr(
+                                "删除槽位 " + (modelData.slot || 0),
+                                "Delete Slot " + (modelData.slot || 0),
+                                "スロット " + (modelData.slot || 0) + " を削除")
+                            onClicked: {
+                                page.pendingDeleteQuickSaveSlot = modelData.slot
+                                deleteQuickSaveDialog.open()
+                            }
                         }
                     }
                 }
@@ -516,5 +526,26 @@ Kirigami.ScrollablePage {
         subtitle: I18n.tr("未保存的进度将丢失。", "Unsaved progress will be lost.", "未保存の進行状況は失われます。")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
         onAccepted: page.session.restartGame()
+    }
+    Kirigami.PromptDialog {
+        id: deleteQuickSaveDialog
+        title: I18n.tr("确认删除即时存档", "Delete Quick Save", "クイックセーブを削除")
+        subtitle: I18n.tr(
+            "确定要删除槽位 " + page.pendingDeleteQuickSaveSlot + " 的即时存档吗？此操作无法撤销。",
+            "Delete quick save in Slot " + page.pendingDeleteQuickSaveSlot + "? This cannot be undone.",
+            "スロット " + page.pendingDeleteQuickSaveSlot + " のクイックセーブを削除しますか？この操作は取り消せません。")
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: I18n.tr("删除", "Delete", "削除")
+                icon.name: "user-trash"
+                onTriggered: {
+                    const slot = page.pendingDeleteQuickSaveSlot
+                    deleteQuickSaveDialog.close()
+                    if (page.session && slot > 0)
+                        page.session.deleteQuickSaveSlot(slot)
+                }
+            }
+        ]
     }
 }

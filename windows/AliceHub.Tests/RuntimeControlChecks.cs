@@ -230,6 +230,7 @@ internal static class RuntimeControlChecks
         string ipcDir = Path.Combine(root, "runtime-control-mixer-quicksave");
         Directory.CreateDirectory(ipcDir);
 
+        const int quickSaveMaxSlots = 10;
         int simMaster = 100;
         int simBgm = 100;
         int simSe = 100;
@@ -238,6 +239,9 @@ internal static class RuntimeControlChecks
         bool simSlot3Exists = false;
         long simSlot3Timestamp = 0;
         string? simSlot3Thumb = null;
+        bool simSlot10Exists = false;
+        long simSlot10Timestamp = 0;
+        string? simSlot10Thumb = null;
         bool simulateUnsupported = false;
         bool simulateTopLevelError = false;
         int quickLoadDelayMs = 0;
@@ -263,7 +267,7 @@ internal static class RuntimeControlChecks
 
         string BuildQuickSaveListJson()
         {
-            var slots = new object[]
+            var slots = new List<object>(quickSaveMaxSlots)
             {
                 new
                 {
@@ -299,18 +303,38 @@ internal static class RuntimeControlChecks
                         compatible = false,
                         timestampMs = 0L,
                     },
-                new
+            };
+            for (int slotNum = 4; slotNum <= 9; slotNum++)
+            {
+                slots.Add(new
                 {
-                    slot = 4,
+                    slot = slotNum,
                     exists = false,
                     compatible = false,
                     timestampMs = 0L,
-                },
-            };
+                });
+            }
+            slots.Add(simSlot10Exists
+                ? (object)new
+                {
+                    slot = 10,
+                    exists = true,
+                    compatible = true,
+                    timestampMs = simSlot10Timestamp,
+                    sizeBytes = 8192L,
+                    thumbnailPath = simSlot10Thumb,
+                }
+                : new
+                {
+                    slot = 10,
+                    exists = false,
+                    compatible = false,
+                    timestampMs = 0L,
+                });
             return JsonSerializer.Serialize(new
             {
                 supported = true,
-                maxSlots = 4,
+                maxSlots = quickSaveMaxSlots,
                 ainSig = "0123456789abcdef",
                 slots,
             });
@@ -406,6 +430,36 @@ internal static class RuntimeControlChecks
                                                 }),
                                             };
                                         }
+                                        else if (slot == 10)
+                                        {
+                                            simSlot10Exists = true;
+                                            simSlot10Timestamp = 1700000020000L;
+                                            simSlot10Thumb = @"C:\saves\qs10.png";
+                                            reply = new
+                                            {
+                                                id,
+                                                json = JsonSerializer.Serialize(new
+                                                {
+                                                    ok = true,
+                                                    slot = 10,
+                                                    timestampMs = simSlot10Timestamp,
+                                                    thumbnailPath = simSlot10Thumb,
+                                                }),
+                                            };
+                                        }
+                                        else if (slot < 1 || slot > quickSaveMaxSlots)
+                                        {
+                                            reply = new
+                                            {
+                                                id,
+                                                json = JsonSerializer.Serialize(new
+                                                {
+                                                    ok = false,
+                                                    slot,
+                                                    error = "invalid_slot",
+                                                }),
+                                            };
+                                        }
                                         else
                                         {
                                             reply = new
@@ -427,9 +481,12 @@ internal static class RuntimeControlChecks
                                         if (delay > 0)
                                             await Task.Delay(delay, cts.Token);
                                         int slot = r.GetProperty("slot").GetInt32();
-                                        reply = slot == 1
-                                            ? new { id, json = JsonSerializer.Serialize(new { ok = true, slot = 1 }) }
-                                            : new { id, json = JsonSerializer.Serialize(new { ok = false, slot, error = "ain_mismatch" }) };
+                                        if (slot == 1 || (slot == 10 && simSlot10Exists))
+                                            reply = new { id, json = JsonSerializer.Serialize(new { ok = true, slot }) };
+                                        else if (slot < 1 || slot > quickSaveMaxSlots)
+                                            reply = new { id, json = JsonSerializer.Serialize(new { ok = false, slot, error = "invalid_slot" }) };
+                                        else
+                                            reply = new { id, json = JsonSerializer.Serialize(new { ok = false, slot, error = "ain_mismatch" }) };
                                         break;
                                     }
                                     case "quicksaveDelete":
@@ -441,6 +498,13 @@ internal static class RuntimeControlChecks
                                             simSlot3Timestamp = 0;
                                             simSlot3Thumb = null;
                                             reply = new { id, json = JsonSerializer.Serialize(new { ok = true, slot = 3 }) };
+                                        }
+                                        else if (slot == 10)
+                                        {
+                                            simSlot10Exists = false;
+                                            simSlot10Timestamp = 0;
+                                            simSlot10Thumb = null;
+                                            reply = new { id, json = JsonSerializer.Serialize(new { ok = true, slot = 10 }) };
                                         }
                                         else
                                         {
@@ -531,13 +595,14 @@ internal static class RuntimeControlChecks
                 var qsList = await client.GetQuickSaveListAsync();
                 check(qsList is not null &&
                       qsList.Supported &&
-                      qsList.MaxSlots == 4 &&
+                      qsList.MaxSlots == 10 &&
                       qsList.AinSignature == "0123456789abcdef" &&
-                      qsList.Slots.Count == 4 &&
+                      qsList.Slots.Count == 10 &&
                       qsList.Slots[0] == new QuickSaveSlotInfo(1, true, true, 1700000000000L, 12345L, @"C:\saves\qs1.png") &&
                       qsList.Slots[1] == new QuickSaveSlotInfo(2, true, false, 1700000005000L, 23456L, null) &&
-                      qsList.Slots[2] == new QuickSaveSlotInfo(3, false, false, 0L, 0L, null),
-                    "RuntimeControlClient.GetQuickSaveListAsync parses compatible, incompatible, and empty slots");
+                      qsList.Slots[2] == new QuickSaveSlotInfo(3, false, false, 0L, 0L, null) &&
+                      qsList.Slots[9] == new QuickSaveSlotInfo(10, false, false, 0L, 0L, null),
+                    "RuntimeControlClient.GetQuickSaveListAsync parses 10 slots including compatible, incompatible, and empty slots");
 
                 var saveOk = await client.QuickSaveAsync(3);
                 check(saveOk is not null &&
@@ -587,12 +652,25 @@ internal static class RuntimeControlChecks
                       !afterDeleteList.Slots[2].Exists,
                     "RuntimeControlClient.DeleteQuickSaveAsync removes the slot cleanly");
 
-                var deleteErr = await client.DeleteQuickSaveAsync(99);
-                check(deleteErr is not null &&
-                      !deleteErr.Ok &&
-                      deleteErr.Slot == 99 &&
-                      deleteErr.Error == "invalid_slot",
-                    "RuntimeControlClient.DeleteQuickSaveAsync propagates invalid slot errors");
+                var save10Ok = await client.QuickSaveAsync(10);
+                var afterSave10List = await client.GetQuickSaveListAsync();
+                var load10Ok = await client.QuickLoadAsync(10);
+                var delete10Ok = await client.DeleteQuickSaveAsync(10);
+                var afterDelete10List = await client.GetQuickSaveListAsync();
+                check(save10Ok is { Ok: true, Slot: 10, TimestampMs: 1700000020000L, ThumbnailPath: @"C:\saves\qs10.png", Error: null } &&
+                      afterSave10List is not null &&
+                      afterSave10List.Slots[9] == new QuickSaveSlotInfo(10, true, true, 1700000020000L, 8192L, @"C:\saves\qs10.png") &&
+                      load10Ok is { Ok: true, Slot: 10, Error: null } &&
+                      delete10Ok is { Ok: true, Slot: 10, Error: null } &&
+                      afterDelete10List is not null &&
+                      !afterDelete10List.Slots[9].Exists,
+                    "RuntimeControlClient supports full save/load/delete round-trip on slot 10");
+
+                var save11Err = await client.QuickSaveAsync(11);
+                var deleteErr = await client.DeleteQuickSaveAsync(11);
+                check(save11Err is { Ok: false, Slot: 11, Error: "invalid_slot" } &&
+                      deleteErr is { Ok: false, Slot: 11, Error: "invalid_slot" },
+                    "RuntimeControlClient propagates invalid_slot errors for out-of-range slot 11");
 
                 Volatile.Write(ref simulateUnsupported, true);
                 var unsupMixer = await client.GetAudioMixerAsync();

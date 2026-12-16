@@ -22,7 +22,7 @@ void modifier_api_set_audio_mixer(int m, int b, int s, int v, unsigned mute) { m
 char *modifier_api_get_audio_mixer_json(void) { return strdup([[NSString stringWithFormat:@"{\"supported\":true,\"initialized\":true,\"hasVoice\":true,\"master\":%d,\"bgm\":%d,\"se\":%d,\"voice\":%d,\"muteMask\":%u}", mixMaster, mixBgm, mixSe, mixVoice, mixMute] UTF8String]); }
 char *modifier_api_quicksave_save(int slot) { return strdup([[NSString stringWithFormat:@"{\"ok\":true,\"slot\":%d,\"timestampMs\":1700000000000}", slot] UTF8String]); }
 char *modifier_api_quicksave_load(int slot) { return strdup([[NSString stringWithFormat:@"{\"ok\":true,\"slot\":%d}", slot] UTF8String]); }
-char *modifier_api_quicksave_list_json(void) { return strdup("{\"supported\":true,\"maxSlots\":4,\"slots\":[]}"); }
+char *modifier_api_quicksave_list_json(void) { return strdup("{\"supported\":true,\"maxSlots\":10,\"slots\":[]}"); }
 char *modifier_api_quicksave_delete(int slot) { return strdup([[NSString stringWithFormat:@"{\"ok\":true,\"slot\":%d}", slot] UTF8String]); }
 char *xsystem35_modifier_live_state(void) { return modifier_api_get_live_state_json(); }
 int xsystem35_modifier_get_locks(void) { return mask; }

@@ -427,13 +427,16 @@ static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *ro
     (void)context;
     if (page == SWITCH_MENU_PAGE_QUICKSAVE) {
         static const char *const save_labels[QUICKSAVE_MAX_SLOTS] = {
-            "Save slot 1", "Save slot 2", "Save slot 3", "Save slot 4"
+            "Save slot 1", "Save slot 2", "Save slot 3", "Save slot 4", "Save slot 5",
+            "Save slot 6", "Save slot 7", "Save slot 8", "Save slot 9", "Save slot 10"
         };
         static const char *const load_labels[QUICKSAVE_MAX_SLOTS] = {
-            "Load slot 1", "Load slot 2", "Load slot 3", "Load slot 4"
+            "Load slot 1", "Load slot 2", "Load slot 3", "Load slot 4", "Load slot 5",
+            "Load slot 6", "Load slot 7", "Load slot 8", "Load slot 9", "Load slot 10"
         };
         static const char *const del_labels[QUICKSAVE_MAX_SLOTS] = {
-            "Delete slot 1", "Delete slot 2", "Delete slot 3", "Delete slot 4"
+            "Delete slot 1", "Delete slot 2", "Delete slot 3", "Delete slot 4", "Delete slot 5",
+            "Delete slot 6", "Delete slot 7", "Delete slot 8", "Delete slot 9", "Delete slot 10"
         };
         QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS];
         if (!load_quicksave_slots(slots))
