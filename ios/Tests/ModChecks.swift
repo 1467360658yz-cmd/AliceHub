@@ -559,6 +559,173 @@ struct ModChecks {
         precondition(!ModOverlay.detectInstalledMod(srBackupOnly))
         print("PASS: SengokuRance DaiSengoku MOD classification, overlay, group inference, displayName and restore")
 
+        // Local-only MOD descriptor, Codable + legacy JSON decode, online guards, and System 1-3 / 3.5 / subdir-only overlay
+        let localDesc = ModGameDescriptor.localOnly(id: "local:dohnadohna", title: "多娜多娜 一起来干坏事吧")
+        precondition(!localDesc.supportsOnlineMod && !localDesc.isCnPatch && localDesc.overlayKind == "mod")
+        let fakeLocalCn = ModGameDescriptor.localOnly(id: "evenicle2", title: "夏娃年代记2")
+        precondition(!fakeLocalCn.supportsOnlineMod && !fakeLocalCn.isCnPatch && fakeLocalCn.overlayKind == "mod")
+        let encodedLocal = try JSONEncoder().encode(localDesc)
+        let decodedLocal = try JSONDecoder().decode(ModGameDescriptor.self, from: encodedLocal)
+        precondition(decodedLocal == localDesc && !decodedLocal.supportsOnlineMod)
+        let encodedOnline = try JSONEncoder().encode(ModGameDescriptor.supported[0])
+        let decodedOnline = try JSONDecoder().decode(ModGameDescriptor.self, from: encodedOnline)
+        precondition(decodedOnline == ModGameDescriptor.supported[0] && decodedOnline.supportsOnlineMod)
+        let legacyOnlineR10 = try JSONDecoder().decode(ModGameDescriptor.self, from: Data(#"{"id":"rance10","title":"兰斯10 决战"}"#.utf8))
+        precondition(legacyOnlineR10 == ModGameDescriptor.supported[0] && legacyOnlineR10.supportsOnlineMod && !legacyOnlineR10.isCnPatch)
+        let legacyOnlineE2 = try JSONDecoder().decode(ModGameDescriptor.self, from: Data(#"{"id":"evenicle2","title":"夏娃年代记2"}"#.utf8))
+        precondition(legacyOnlineE2 == ModGameDescriptor.supported[2] && legacyOnlineE2.supportsOnlineMod && legacyOnlineE2.isCnPatch)
+        let legacyUnknown = try JSONDecoder().decode(ModGameDescriptor.self, from: Data(#"{"id":"local:custom","title":"Custom"}"#.utf8))
+        precondition(!legacyUnknown.supportsOnlineMod && !legacyUnknown.isCnPatch)
+
+        let localOnlyGameDir = try directory("local-only-dohnadohna")
+        try write(localOnlyGameDir, "dohnadohna.ain", "vanilla-dd")
+        try write(localOnlyGameDir, "AliceStart.ini", "GameName = \"dohnadohna\"\n")
+        let localOnlyBefore = try snapshot(localOnlyGameDir)
+        let localModel = ModManagerModel(directory: localOnlyGameDir, descriptor: localDesc)
+        precondition(localModel.updateDisabled && !localModel.hasMod && !localModel.canRestore)
+        var localCatalogDone = false
+        Task { @MainActor in
+            await localModel.loadCatalog()
+            localCatalogDone = true
+        }
+        let localCatalogDeadline = Date().addingTimeInterval(5)
+        while !localCatalogDone && Date() < localCatalogDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(localCatalogDone && localModel.releases.isEmpty && !localModel.loadFailed && !localModel.loading)
+        precondition(!installer.installOnlinePlan([release], to: localOnlyGameDir, descriptor: localDesc))
+        localModel.install([release])
+        precondition(!localModel.busy && !localModel.installer.isRunning)
+        var localFetchThrew = false
+        var localFetchDone = false
+        Task {
+            let threw: Bool
+            do {
+                _ = try await ModCatalog.fetchModCatalog(for: localDesc)
+                threw = false
+            } catch {
+                threw = true
+            }
+            await MainActor.run {
+                localFetchThrew = threw
+                localFetchDone = true
+            }
+        }
+        let localFetchDeadline = Date().addingTimeInterval(5)
+        while !localFetchDone && Date() < localFetchDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(localFetchDone && localFetchThrew)
+
+        func awaitModel(_ model: ModManagerModel) {
+            let deadline = Date().addingTimeInterval(20)
+            while !model.busy && model.notice == nil && model.error == nil && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            while model.busy && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            precondition(!model.busy && model.error == nil, model.error ?? "ModManagerModel job timeout")
+        }
+        let localModDir = try directory("local-only-mod-stage")
+        try write(localModDir, "dohnadohna.ain", "modded-dd")
+        localModel.installLocal(localModDir, folder: true, cleanReplace: true)
+        awaitModel(localModel)
+        precondition(localModel.hasMod && localModel.canRestore && localModel.notice == hubText("MOD 安装成功"))
+        let moddedDd = try read(localOnlyGameDir, "dohnadohna.ain")
+        precondition(moddedDd == "modded-dd")
+        localModel.restore()
+        awaitModel(localModel)
+        precondition(!localModel.hasMod && !localModel.canRestore && localModel.notice == hubText("已卸载 MOD"))
+        let localOnlyAfter = try snapshot(localOnlyGameDir)
+        precondition(localOnlyAfter == localOnlyBefore)
+
+        // System 1-3 (ADISK.DAT / ACG.DAT / system3.ini / font.bmp) & loose save .dat rejection
+        for looseSave in ["ASLEEP.DAT", "asleep01.dat", "psleep.dat", "msgskip.dat", "keyfile.dat", "key0104.dat"] {
+            let saveOnlyStage = try directory("loose-save-\(looseSave)")
+            try write(saveOnlyStage, looseSave, "save-bytes")
+            do {
+                _ = try ModOverlay.findModRootDir(saveOnlyStage)
+                preconditionFailure("Accepted loose System 3 save file \(looseSave) as MOD")
+            } catch {}
+        }
+        let sys13Game = try directory("sys13-game")
+        try write(sys13Game, "ADISK.DAT", "vanilla-adisk")
+        try write(sys13Game, "ACG.DAT", "vanilla-acg")
+        try write(sys13Game, "system3.ini", "[config]\ngame = rance41\n")
+        try write(sys13Game, "font.bmp", "vanilla-font")
+        try write(sys13Game, "ASLEEP.DAT", "user-save")
+        let sys13Before = try snapshot(sys13Game)
+        let sys13StageRoot = try directory("sys13-stage")
+        let sys13StageInner = try directory("sys13-stage/Rance41_CN")
+        try write(sys13StageInner, "ADISK.DAT", "cn-adisk")
+        try write(sys13StageInner, "ACG.DAT", "cn-acg")
+        try write(sys13StageInner, "system3.ini", "[config]\ngame = rance41\nfontfile = simhei.ttf\n")
+        try write(sys13StageInner, "font.bmp", "cn-font")
+        let sys13Found = try ModOverlay.findModRootDir(sys13StageRoot)
+        precondition(sys13Found.resolvingSymlinksInPath().path == sys13StageInner.resolvingSymlinksInPath().path)
+        _ = try ModOverlay.applyModStaging(sys13StageRoot, to: sys13Game)
+        precondition(ModOverlay.detectInstalledMod(sys13Game) && ModOverlay.canRestoreVanilla(sys13Game))
+        let sys13Disk = try read(sys13Game, "ADISK.DAT")
+        let sys13Font = try read(sys13Game, "font.bmp")
+        let sys13Save = try read(sys13Game, "ASLEEP.DAT")
+        precondition(sys13Disk == "cn-adisk" && sys13Font == "cn-font" && sys13Save == "user-save")
+        try ModOverlay.restoreVanilla(sys13Game)
+        let sys13After = try snapshot(sys13Game)
+        precondition(sys13After == sys13Before && !ModOverlay.detectInstalledMod(sys13Game))
+
+        // System 3.5 (.ald / .alk / System39.ini / .xsys35rc)
+        let sys35Game = try directory("sys35-game")
+        try write(sys35Game, "KichikuSA.ald", "vanilla-sa")
+        try write(sys35Game, "System39.ini", "GameName = \"Kichikuou\"\n")
+        try write(sys35Game, ".xsys35rc", "font_device: ttf\n")
+        let sys35Before = try snapshot(sys35Game)
+        let sys35StageRoot = try directory("sys35-stage")
+        let sys35StageInner = try directory("sys35-stage/Kichiku_Mod")
+        try write(sys35StageInner, "KichikuSA.ald", "mod-sa")
+        try write(sys35StageInner, "Data/Event.alk", "mod-event")
+        try write(sys35StageInner, "System39.ini", "GameName = \"Kichikuou CN\"\n")
+        try write(sys35StageInner, ".xsys35rc", "font_device: freetype\n")
+        let sys35Found = try ModOverlay.findModRootDir(sys35StageRoot)
+        precondition(sys35Found.resolvingSymlinksInPath().path == sys35StageInner.resolvingSymlinksInPath().path)
+        _ = try ModOverlay.applyModStaging(sys35StageRoot, to: sys35Game)
+        precondition(ModOverlay.detectInstalledMod(sys35Game) && ModOverlay.canRestoreVanilla(sys35Game))
+        let sys35Sa = try read(sys35Game, "KichikuSA.ald")
+        let sys35Alk = try read(sys35Game, "Data/Event.alk")
+        let sys35Rc = try read(sys35Game, ".xsys35rc")
+        let sys35RcBak = try read(sys35Game, ".xsys35rc.vanilla.bak")
+        precondition(sys35Sa == "mod-sa" && sys35Alk == "mod-event" && sys35Rc == "font_device: freetype\n" && sys35RcBak == "font_device: ttf\n")
+        try ModOverlay.restoreVanilla(sys35Game)
+        let sys35After = try snapshot(sys35Game)
+        precondition(sys35After == sys35Before && !ModFiles.exists(sys35Game.appendingPathComponent("Data")) && !ModOverlay.detectInstalledMod(sys35Game))
+
+        // Subdir-only patch (NSPic/cg001.qnt + Data/Event.alk): preserve subdirs, detect & restore nested .vanilla.bak
+        let subdirGame = try directory("subdir-only-game")
+        try write(subdirGame, "Game.ain", "vanilla-ain")
+        try write(subdirGame, "NSPic/cg001.qnt", "vanilla-cg")
+        try write(subdirGame, "Data/Event.alk", "vanilla-event")
+        let subdirBefore = try snapshot(subdirGame)
+        let subdirStageRoot = try directory("subdir-only-stage")
+        let subdirStageWrapper = try directory("subdir-only-stage/PatchWrapper")
+        try write(subdirStageWrapper, "NSPic/cg001.qnt", "mod-cg")
+        try write(subdirStageWrapper, "Data/Event.alk", "mod-event")
+        let subdirFound = try ModOverlay.findModRootDir(subdirStageRoot)
+        precondition(subdirFound.resolvingSymlinksInPath().path == subdirStageWrapper.resolvingSymlinksInPath().path)
+        _ = try ModOverlay.applyModStaging(subdirStageRoot, to: subdirGame)
+        let subdirCg = try read(subdirGame, "NSPic/cg001.qnt")
+        let subdirEvent = try read(subdirGame, "Data/Event.alk")
+        let subdirCgBak = try read(subdirGame, "NSPic/cg001.qnt.vanilla.bak")
+        let subdirEventBak = try read(subdirGame, "Data/Event.alk.vanilla.bak")
+        precondition(subdirCg == "mod-cg" && subdirEvent == "mod-event")
+        precondition(subdirCgBak == "vanilla-cg" && subdirEventBak == "vanilla-event")
+        precondition(!ModFiles.exists(subdirGame.appendingPathComponent("cg001.qnt")) && !ModFiles.exists(subdirGame.appendingPathComponent("Event.alk")))
+        precondition(!ModFiles.exists(subdirGame.appendingPathComponent(ModOverlay.journalName)))
+        precondition(ModOverlay.detectInstalledMod(subdirGame) && ModOverlay.canRestoreVanilla(subdirGame))
+        try ModOverlay.restoreVanilla(subdirGame)
+        let subdirAfter = try snapshot(subdirGame)
+        precondition(subdirAfter == subdirBefore && !ModOverlay.detectInstalledMod(subdirGame) && !ModOverlay.canRestoreVanilla(subdirGame))
+        print("PASS: local-only ModGameDescriptor Codable/legacy decode, online guards, System 1-3/3.5/.xsys35rc and subdir-only nested .vanilla.bak overlay/restore")
+
         // Concurrent segmented Range download + resume with changed concurrency + 200 OK fallback
         UserDefaults.standard.removeObject(forKey: DownloadConcurrency.storageKey)
         precondition(DownloadConcurrency.current == 8)

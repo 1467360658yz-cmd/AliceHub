@@ -7059,11 +7059,18 @@ alicehub_patch_replace(patched_ags_cpp
   [=[#include "fileio.h"]=]
   [=[#include "fileio.h"
 #include "../sdl_upscaler.h"
+#include "../sdl_png_save.h"
 #include <vector>
 #ifndef _WIN32
 #include <dirent.h>
 #endif]=]
   "ags.cpp include <vector> and <dirent.h>")
+alicehub_patch_replace(patched_ags_cpp
+  [=[	bool ok = SDL_SaveBMP(sf, path) == 0;]=]
+  [=[	bool ok = alicehub_path_has_bmp_suffix(path)
+		? (SDL_SaveBMP(sf, path) == 0)
+		: alicehub_save_sdl_surface_png(sf, path);]=]
+  "AGS::save_screenshot save PNG by default")
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_SetWindowSize(g_window, window_width, window_height);
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
@@ -8469,6 +8476,13 @@ target_include_directories(system3 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${src}
   "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(system3 PRIVATE cxx_std_17)
 target_link_libraries(system3 PRIVATE SDL2::SDL2 Freetype::Freetype)
+if(ANDROID)
+  find_library(system3_ndk_zlib z)
+  target_link_libraries(system3 PRIVATE ${system3_ndk_zlib})
+else()
+  find_package(ZLIB REQUIRED)
+  target_link_libraries(system3 PRIVATE ZLIB::ZLIB)
+endif()
 set_target_properties(system3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
   C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)

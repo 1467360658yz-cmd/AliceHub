@@ -112,7 +112,7 @@ public class Tsumamigui3CatalogTest {
         assertTrue(desc.getSupportsOnlineBaseInstall());
         assertEquals("https://alicehub.000.moe/tsumamigui3", desc.getOnlineBaseCdnUrl());
         assertFalse(desc.getSupportsOnlineMod());
-        assertFalse(desc.getSupportsLocalMod());
+        assertTrue(desc.getSupportsLocalMod());
 
         List<String> order = GameCatalog.builtInSelectOrder();
         assertTrue(order.indexOf(GameCatalog.ID_TSUMAMIGUI3) > order.indexOf(GameCatalog.ID_TSUMASHIBORI));

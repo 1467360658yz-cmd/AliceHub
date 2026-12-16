@@ -23,6 +23,11 @@ struct Prefs {
     int system3Locks = 0;
     int fontScale = 100;
     int scrollbarScale = 100;
+    int mixerMaster = 100;
+    int mixerBgm = 100;
+    int mixerSe = 100;
+    int mixerVoice = 100;
+    int mixerMuteMask = 0;
 };
 QString prefsPath(const QString &root, const QString &instanceId);
 Prefs loadPrefs(const QString &root, const QString &instanceId);
@@ -30,9 +35,14 @@ bool savePrefs(const QString &root, const QString &instanceId, const Prefs &p);
 int clampSpeed(int speed);                          // 50..500, as RuntimeControlPreferences.cs
 int clampFontScale(int percent);                    // 75..160
 int clampScrollbarScale(int percent);               // 75..300
+int clampMixerMaster(int percent);                  // 0..150
+int clampMixerChannel(int percent);                 // 0..200
+int clampMixerMuteMask(int mask);                   // 0..0x0f
+bool isDefaultAudioMixer(int master, int bgm, int se, int voice, int muteMask);
+QString formatAudioMixerEnv(int master, int bgm, int se, int voice, int muteMask);
 bool syncSystem4UiScale(const QString &root, const QString &gameKey, int fontScale, int scrollbarScale);
 QString sanitizeScreenshotTitle(const QString &title);
-QString screenshotExtension(int engine);            // .png for system4 (2), .bmp for system35 (1) / system3 (0)
+QString screenshotExtension(int engine);            // .png for all engines (system4, system35, system3)
 QString screenshotDirectory(const QString &dataRoot, const QString &preferredPicturesDir = QString());
 QString screenshotOutputPath(const QString &title, int engine, const QString &dataRoot,
                              const QString &preferredPicturesDir = QString(),
@@ -103,6 +113,8 @@ class RuntimeSession : public QObject
     Q_PROPERTY(bool feedbackOk READ feedbackOk NOTIFY feedbackChanged)
     Q_PROPERTY(int fontScale READ fontScale NOTIFY uiScaleChanged)
     Q_PROPERTY(int scrollbarScale READ scrollbarScale NOTIFY uiScaleChanged)
+    Q_PROPERTY(QVariantMap upscaler READ upscaler NOTIFY upscalerChanged)
+    Q_PROPERTY(int upscalerMode READ upscalerMode NOTIFY upscalerChanged)
     Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY changed)    // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
     Q_PROPERTY(QVariantMap quickSave READ quickSave NOTIFY changed)      // supported, maxSlots, ainSig, slots
     Q_PROPERTY(bool quickSaveBusy READ quickSaveBusy NOTIFY changed)
@@ -136,6 +148,8 @@ public:
     bool feedbackOk() const { return m_feedbackOk; }
     int fontScale() const { return m_fontScale; }
     int scrollbarScale() const { return m_scrollbarScale; }
+    QVariantMap upscaler() const { return m_upscaler; }
+    int upscalerMode() const { return m_upscaler.value(QStringLiteral("mode")).toInt(0); }
     QVariantMap audioMixer() const { return m_audioMixer; }
     QVariantMap quickSave() const { return m_quickSave; }
     bool quickSaveBusy() const { return m_quickSaveBusy; }
@@ -154,6 +168,8 @@ public:
     Q_INVOKABLE void applyCharacter(int target, const QVariantMap &values);   // target -1 = all
     Q_INVOKABLE void boostCharacter(int target);
     Q_INVOKABLE void setUiScale(int fontPercent, int scrollbarPercent);
+    Q_INVOKABLE void setUpscaler(const QVariantMap &cfg);
+    Q_INVOKABLE void setUpscalerMode(const QString &mode);
     Q_INVOKABLE void restartGame();
     Q_INVOKABLE void setHidden(bool hidden);
     Q_INVOKABLE void refreshAudioMixer();
@@ -173,6 +189,7 @@ signals:
     void perfChanged();
     void feedbackChanged();
     void uiScaleChanged();
+    void upscalerChanged();
     void screenshotBusyChanged();
     void screenshotStatusChanged();
     void screenshotCompleted(bool ok, const QString &message);
@@ -190,6 +207,6 @@ private:
     QTimer m_poll, m_perfTimer;
     bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true, m_quickSaveBusy = false, m_screenshotBusy = false;
     int m_speed = 100, m_locks = 0, m_failures = 0, m_fontScale = 100, m_scrollbarScale = 100;
-    QVariantMap m_state, m_perf, m_audioMixer, m_quickSave;
+    QVariantMap m_state, m_perf, m_audioMixer, m_quickSave, m_upscaler;
     QVariantList m_chars;
 };

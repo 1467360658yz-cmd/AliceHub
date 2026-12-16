@@ -222,6 +222,81 @@ class XSystem4Activity : SDLActivity() {
                 }
             }
         }
+
+        @JvmField
+        internal val ALL_UPSCALING_ENV_KEYS = arrayOf(
+            GameUpscaling.ENV_MODE,
+            GameUpscaling.ENV_STRENGTH,
+            GameUpscaling.ENV_DEBLUR,
+            GameUpscaling.ENV_EDGE_THRESHOLD,
+            GameUpscaling.ENV_SOFTNESS,
+            GameUpscaling.ENV_ANTI_RING,
+            GameUpscaling.ENV_VIBRANCE,
+            GameUpscaling.ENV_GAMMA,
+            GameUpscaling.ENV_MIN_SCALE
+        )
+
+        @JvmStatic
+        @JvmName("supportsLiveUpscalingReload")
+        internal fun supportsLiveUpscalingReload(isLegacySystem3: Boolean): Boolean =
+            !isLegacySystem3
+
+        @JvmStatic
+        @JvmName("applyUpscalingEnvInternal")
+        internal fun applyUpscalingEnvInternal(
+            config: GameUpscalingConfig,
+            setEnv: (String, String) -> Unit
+        ): GameUpscalingConfig {
+            val normalized = config.normalized()
+            val envMap = normalized.toEnvironmentMap()
+            for (envKey in ALL_UPSCALING_ENV_KEYS) {
+                setEnv(envKey, envMap[envKey].orEmpty())
+            }
+            return normalized
+        }
+
+        @JvmStatic
+        @JvmName("applyLiveUpscalingInternal")
+        internal fun applyLiveUpscalingInternal(
+            isLegacySystem3: Boolean,
+            config: GameUpscalingConfig,
+            setEnv: (String, String) -> Unit,
+            writeRunningUpscaling: (GameUpscalingConfig) -> Unit,
+            reloadNative: () -> Unit,
+            requestRedraw: () -> Unit
+        ): GameUpscalingConfig? {
+            if (!supportsLiveUpscalingReload(isLegacySystem3)) return null
+            val normalized = applyUpscalingEnvInternal(config, setEnv)
+            writeRunningUpscaling(normalized)
+            reloadNative()
+            requestRedraw()
+            return normalized
+        }
+
+        @JvmStatic
+        @JvmName("syncUpscalingFromConfigInternal")
+        internal fun syncUpscalingFromConfigInternal(
+            isLegacySystem3: Boolean,
+            gameRoot: java.io.File?,
+            currentConfig: GameUpscalingConfig,
+            readConfig: (java.io.File) -> GameUpscalingConfig,
+            setEnv: (String, String) -> Unit,
+            writeRunningUpscaling: (GameUpscalingConfig) -> Unit,
+            reloadNative: () -> Unit,
+            requestRedraw: () -> Unit
+        ): GameUpscalingConfig? {
+            if (!supportsLiveUpscalingReload(isLegacySystem3) || gameRoot == null) return null
+            val latest = readConfig(gameRoot).normalized()
+            if (latest == currentConfig.normalized()) return null
+            return applyLiveUpscalingInternal(
+                isLegacySystem3 = isLegacySystem3,
+                config = latest,
+                setEnv = setEnv,
+                writeRunningUpscaling = writeRunningUpscaling,
+                reloadNative = reloadNative,
+                requestRedraw = requestRedraw
+            )
+        }
     }
 
     @Volatile
@@ -331,33 +406,51 @@ class XSystem4Activity : SDLActivity() {
 
     fun getCurrentGameRootFile(): java.io.File? = effectiveGameRootFile()
 
-    fun applyLiveSystem35Upscaling(config: GameUpscalingConfig) {
-        if (!isSystem3xGame() || isLegacySystem3Game) return
-        val normalized = config.normalized()
-        val envMap = normalized.toEnvironmentMap()
-        val allKeys = arrayOf(
-            GameUpscaling.ENV_MODE,
-            GameUpscaling.ENV_STRENGTH,
-            GameUpscaling.ENV_DEBLUR,
-            GameUpscaling.ENV_EDGE_THRESHOLD,
-            GameUpscaling.ENV_SOFTNESS,
-            GameUpscaling.ENV_ANTI_RING,
-            GameUpscaling.ENV_VIBRANCE,
-            GameUpscaling.ENV_GAMMA,
-            GameUpscaling.ENV_MIN_SCALE
-        )
+    fun supportsLiveUpscaling(): Boolean = supportsLiveUpscalingReload(isLegacySystem3Game)
+
+    private fun setProcessEnvSafely(key: String, value: String) {
         try {
-            for (envKey in allKeys) {
-                SDLActivity.nativeSetenv(envKey, "")
-            }
-            for ((envKey, envValue) in envMap) {
-                SDLActivity.nativeSetenv(envKey, envValue)
-            }
+            SDLActivity.nativeSetenv(key, value)
         } catch (_: Throwable) {
+            try {
+                android.system.Os.setenv(key, value, true)
+            } catch (_: Throwable) {
+            }
         }
-        launchedUpscaling = normalized
-        GameCatalog.writeRunningUpscaling(this, normalized)
-        GameModifierBridge.reloadUpscalerNative()
+    }
+
+    fun applyAndReloadUpscaling(config: GameUpscalingConfig): Boolean {
+        val applied = applyLiveUpscalingInternal(
+            isLegacySystem3 = isLegacySystem3Game,
+            config = config,
+            setEnv = ::setProcessEnvSafely,
+            writeRunningUpscaling = { cfg ->
+                launchedUpscaling = cfg
+                GameCatalog.writeRunningUpscaling(this, cfg)
+            },
+            reloadNative = GameModifierBridge::reloadUpscalerNative,
+            requestRedraw = ::requestNativeRedrawSafely
+        ) ?: return false
+        launchedUpscaling = applied
+        return true
+    }
+
+    fun reloadUpscalingFromConfig(): Boolean {
+        val applied = syncUpscalingFromConfigInternal(
+            isLegacySystem3 = isLegacySystem3Game,
+            gameRoot = effectiveGameRootFile(),
+            currentConfig = launchedUpscaling,
+            readConfig = { dir -> GameUpscaling.getConfig(this, dir) },
+            setEnv = ::setProcessEnvSafely,
+            writeRunningUpscaling = { cfg ->
+                launchedUpscaling = cfg
+                GameCatalog.writeRunningUpscaling(this, cfg)
+            },
+            reloadNative = GameModifierBridge::reloadUpscalerNative,
+            requestRedraw = ::requestNativeRedrawSafely
+        ) ?: return false
+        launchedUpscaling = applied
+        return true
     }
 
     private fun effectiveGameRootFile(): java.io.File? =
@@ -1680,6 +1773,10 @@ class XSystem4Activity : SDLActivity() {
             }
         }
         try {
+            reloadUpscalingFromConfig()
+        } catch (_: Throwable) {
+        }
+        try {
             GameModifierBridge.syncNativeConfigPath(this)
             val curSeq = GameModifierBridge.getConfigSeq(this)
             if (curSeq != lastSyncedConfigSeq) {
@@ -1761,12 +1858,10 @@ class XSystem4Activity : SDLActivity() {
         }
         if (isSystem3xGame()) {
             xsystem35Midi.onActivityResume()
-            currentGameRoot()?.let { rootPath ->
-                val latestCfg = GameUpscaling.getConfig(this, java.io.File(rootPath))
-                if (latestCfg != launchedUpscaling) {
-                    applyLiveSystem35Upscaling(latestCfg)
-                }
-            }
+        }
+        try {
+            reloadUpscalingFromConfig()
+        } catch (_: Throwable) {
         }
         try {
             GameModifierBridge.syncNativeConfigPath(this)
@@ -2369,9 +2464,7 @@ class XSystem4Activity : SDLActivity() {
         GameCatalog.writeRunningGameRoot(this, gameRoot)
         val devCfg = launchConfig
         devCfg.applyRenderSettings(SDLActivity::nativeSetenv, DeveloperConfig.shaderCacheDir(this))
-        for ((envKey, envValue) in launchedUpscaling.toEnvironmentMap()) {
-            SDLActivity.nativeSetenv(envKey, envValue)
-        }
+        applyUpscalingEnvInternal(launchedUpscaling, SDLActivity::nativeSetenv)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())

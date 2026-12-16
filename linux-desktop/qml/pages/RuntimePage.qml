@@ -20,6 +20,9 @@ Kirigami.ScrollablePage {
         fontScale.value = session ? session.fontScale : 100
         sbScale.value = session ? session.scrollbarScale : 100
     }
+    function syncUpscaler() {
+        runtimeUpscalerBox.currentIndex = session ? session.upscalerMode : 0
+    }
     readonly property var audioMixer: session ? session.audioMixer : ({})
     readonly property var quickSave: session ? session.quickSave : ({})
     readonly property bool quickSaveBusy: !!session && session.quickSaveBusy
@@ -108,6 +111,7 @@ Kirigami.ScrollablePage {
     title: session ? I18n.tr("运行时控制", "Runtime controls", "ランタイム制御") + " · " + session.title : ""
     Component.onCompleted: {
         syncUiScale()
+        syncUpscaler()
         syncMixer(true)
         if (session) session.active = true
     }
@@ -115,6 +119,7 @@ Kirigami.ScrollablePage {
     Connections {
         target: page.session
         function onUiScaleChanged() { page.syncUiScale() }
+        function onUpscalerChanged() { page.syncUpscaler() }
     }
 
     Timer {
@@ -258,17 +263,55 @@ Kirigami.ScrollablePage {
                         required property var modelData
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing
-                        QQC2.Label {
-                            text: I18n.tr("槽位 ", "Slot ", "スロット ") + (modelData.slot || 0)
-                            font.bold: true
-                            Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                        Rectangle {
+                            Layout.preferredWidth: 96
+                            Layout.preferredHeight: 56
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 6
+                            color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.08)
+                            border.width: 1
+                            border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.16)
+                            clip: true
+
+                            Image {
+                                id: thumbImg
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                fillMode: Image.PreserveAspectCrop
+                                cache: false
+                                asynchronous: true
+                                smooth: true
+                                sourceSize.width: 192
+                                source: (modelData.exists && modelData.thumbnailPath && modelData.thumbnailPath.length > 0)
+                                    ? ("file://" + modelData.thumbnailPath + "?v=" + (modelData.timestampMs || 0))
+                                    : ""
+                                visible: status === Image.Ready
+                            }
+                            QQC2.Label {
+                                anchors.centerIn: parent
+                                visible: thumbImg.status !== Image.Ready
+                                text: modelData.exists ? ("#" + (modelData.slot || 0)) : I18n.tr("空", "Empty", "空")
+                                font.bold: true
+                                opacity: 0.55
+                            }
                         }
-                        QQC2.Label {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: page.formatQuickSaveMeta(modelData)
-                            opacity: modelData.exists ? (modelData.compatible ? 0.9 : 1.0) : 0.6
-                            color: modelData.exists && !modelData.compatible ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                            Layout.alignment: Qt.AlignVCenter
+                            spacing: 2
+                            QQC2.Label {
+                                text: I18n.tr("槽位 ", "Slot ", "スロット ") + (modelData.slot || 0)
+                                font.bold: true
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: page.formatQuickSaveMeta(modelData)
+                                opacity: modelData.exists ? (modelData.compatible ? 0.9 : 1.0) : 0.6
+                                color: modelData.exists && !modelData.compatible ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                            }
                         }
                         QQC2.Button {
                             text: I18n.tr("保存", "Save", "保存")
@@ -331,9 +374,9 @@ Kirigami.ScrollablePage {
                 }
                 QQC2.Label {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7
-                    text: I18n.tr("实时调节主音量 / BGM / SE / 语音增益与静音，不修改游戏内音量设置",
-                                  "Adjust Master / BGM / SE / Voice gain and mute live without changing in-game volume settings",
-                                  "ゲーム内音量設定を変更せず、各チャンネルの音量とミュートをリアルタイム調整")
+                    text: I18n.tr("实时调节主音量 / BGM / SE / 语音增益与静音并按游戏自动记忆，不修改游戏内音量设置",
+                                  "Adjust Master / BGM / SE / Voice gain and mute live (remembered per game) without changing in-game volume settings",
+                                  "各チャンネルの音量とミュートをリアルタイム調整しゲームごとに保存（ゲーム内音量設定は変更しません）")
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -489,6 +532,36 @@ Kirigami.ScrollablePage {
                     } }
                 QQC2.Button { text: I18n.tr("一键强化", "Boost", "一括強化"); icon.name: "go-up"; visible: Object.keys(page.def.charBoost || {}).length > 0
                     onClicked: page.session.boostCharacter(page.session.characters[charBox.currentIndex].index) }
+            }
+
+            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("画面超分", "Image upscaling", "画面アップスケーリング"); visible: page.sys4 }
+            RowLayout {
+                Kirigami.FormData.label: I18n.tr("超分模式", "Upscaling mode", "アップスケール方式")
+                visible: page.sys4
+                QQC2.ComboBox {
+                    id: runtimeUpscalerBox
+                    implicitWidth: Kirigami.Units.gridUnit * 13
+                    model: [
+                        I18n.tr("默认（关闭）", "Default (Off)", "既定（オフ）"),
+                        "Anime4K",
+                        "AMD FSR 1.0",
+                        "FidelityFX CAS",
+                        "Lanczos",
+                        "Catmull-Rom",
+                        "xBRZ",
+                        I18n.tr("锐利双线性", "Sharp Bilinear", "シャープバイリニア"),
+                        I18n.tr("最近邻", "Nearest", "最近傍補間")
+                    ]
+                    currentIndex: page.session ? page.session.upscalerMode : 0
+                    onActivated: {
+                        if (page.session)
+                            page.session.setUpscaler(Tools.upscalerDefaults(currentIndex))
+                    }
+                }
+                QQC2.Label {
+                    opacity: 0.7
+                    text: I18n.tr("实时热切换，无需重启", "Applies live, no restart", "再起動なしで即時適用")
+                }
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("界面缩放", "UI scale", "UI スケール"); visible: page.supportsFontScale }

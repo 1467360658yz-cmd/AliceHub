@@ -261,6 +261,18 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
     if (req.vsync == "on" || req.vsync == "off") env.insert("ALICEHUB_FORCE_VSYNC", req.vsync);
     if (!req.audioDriver.isEmpty() && req.audioDriver != "auto") env.insert("SDL_AUDIODRIVER", req.audioDriver);
     else if (req.forceDummyAudio && req.dummyAudioFallback) env.insert("SDL_AUDIODRIVER", "dummy");
+    env.remove("ALICEHUB_AUDIO_MIXER");
+    if (req.engine == 2 || req.engine == 1) {
+        const int mixMaster = std::clamp(req.audioMixerMaster, 0, 150);
+        const int mixBgm = std::clamp(req.audioMixerBgm, 0, 200);
+        const int mixSe = std::clamp(req.audioMixerSe, 0, 200);
+        const int mixVoice = std::clamp(req.audioMixerVoice, 0, 200);
+        const int mixMask = req.audioMixerMuteMask & 0x0f;
+        if (mixMaster != 100 || mixBgm != 100 || mixSe != 100 || mixVoice != 100 || mixMask != 0) {
+            env.insert("ALICEHUB_AUDIO_MIXER",
+                       QStringLiteral("%1,%2,%3,%4,%5").arg(mixMaster).arg(mixBgm).arg(mixSe).arg(mixVoice).arg(mixMask));
+        }
+    }
     const bool rendererOverride = req.engine != 2 && !req.renderer2D.isEmpty() && req.renderer2D != "auto";
     if (rendererOverride) env.insert("SDL_RENDER_DRIVER", req.renderer2D);
     if (req.engine == 1 && !req.soundFont.isEmpty() && QFileInfo(req.soundFont).isFile()) env.insert("XSYSTEM35_SOUNDFONT", req.soundFont);

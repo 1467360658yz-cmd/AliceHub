@@ -79,7 +79,7 @@ public class Wave7RetroClassicsCatalogTest {
             assertEquals(id, desc.getId());
             assertTrue(desc.getSupportsOnlineBaseInstall());
             assertFalse(desc.getSupportsOnlineMod());
-            assertFalse(desc.getSupportsLocalMod());
+            assertTrue(desc.getSupportsLocalMod());
             assertFalse(desc.getHasChinese());
             assertFalse(GameCatalog.hasChineseTranslation(desc));
             assertEquals("https://alicehub.000.moe/" + id, desc.getOnlineBaseCdnUrl());

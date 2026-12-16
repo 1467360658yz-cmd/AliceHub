@@ -104,6 +104,12 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
     }
 
+    private fun isOnlineModCatalogEnabled(): Boolean =
+        ::descriptor.isInitialized &&
+            descriptor.supportsOnlineMod &&
+            descriptor.effectiveOverlayCdnUrl != null &&
+            AppSettings.isOnlineInstallEnabled(this)
+
     private fun isInstallingCurrentTarget(): Boolean {
         if (!::gameList.isInitialized) return false
         val target = currentTarget
@@ -183,7 +189,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
 
         handleRestoreDialogIntent(intent)
-        if (AppSettings.isOnlineInstallEnabled(this)) {
+        if (isOnlineModCatalogEnabled()) {
             loadCatalog()
         } else {
             updateUi()
@@ -244,7 +250,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             userPickedGroup = false
             renderedGroupKey = null
             catalogLoadError = false
-            if (AppSettings.isOnlineInstallEnabled(this)) {
+            if (isOnlineModCatalogEnabled()) {
                 loadCatalog()
             }
         }
@@ -283,7 +289,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             return
         }
         gameList.observer = this
-        val onlineEnabled = AppSettings.isOnlineInstallEnabled(this)
+        val onlineEnabled = isOnlineModCatalogEnabled()
         if (!onlineEnabled) {
             catalogLoadGen++
             catalogJob?.cancel()
@@ -425,7 +431,8 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     }
 
     private fun loadCatalog() {
-        if (!AppSettings.isOnlineInstallEnabled(this)) {
+        val rawCdnBaseUrl = if (isOnlineModCatalogEnabled()) descriptor.effectiveOverlayCdnUrl else null
+        if (rawCdnBaseUrl == null) {
             catalogLoadGen++
             catalogJob?.cancel()
             catalogJob = null
@@ -445,9 +452,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         catalogLoadError = false
         updateUi()
 
-        val cdnBaseUrl = AppSettings.canonicalCdnUrl(
-            descriptor.effectiveOverlayCdnUrl ?: OnlineInstaller.RANCE10_CDN_URL
-        )
+        val cdnBaseUrl = AppSettings.canonicalCdnUrl(rawCdnBaseUrl)
         val catalogRelPath = descriptor.overlayCatalogRelPath
         catalogJob = scope.launch {
             try {
@@ -582,7 +587,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     private fun updateUi() {
         val target = currentTarget ?: return
         applyThemeAccent(descriptor.accentColor)
-        val onlineEnabled = AppSettings.isOnlineInstallEnabled(this)
+        val onlineEnabled = isOnlineModCatalogEnabled()
         val hasMod = gameList.hasInstalledMod(target)
         val installed = gameList.getInstalledModInfo(target)
         val groups = availableGroups()
@@ -730,7 +735,9 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
 
         val emptyView = findViewById<TextView>(R.id.mod_mgr_empty_view)
-        if (visible.isEmpty()) {
+        if (!descriptor.supportsOnlineMod) {
+            emptyView.visibility = View.GONE
+        } else if (visible.isEmpty()) {
             emptyView.visibility = View.VISIBLE
             val label = when {
                 !onlineEnabled -> getString(R.string.mod_mgr_online_disabled)
@@ -884,6 +891,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             }
             return
         }
+        if (!isOnlineModCatalogEnabled()) return
         if (catalogLoadError && releases.isEmpty()) {
             loadCatalog()
             return
@@ -1137,7 +1145,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     }
 
     private fun executeSteps(steps: List<ModReleaseEntry>) {
-        if (!AppSettings.isOnlineInstallEnabled(this)) return
+        if (!isOnlineModCatalogEnabled()) return
         if (steps.isEmpty() || gameList.installState is InstallState.Installing || gameList.isRestoringMod) return
         ensureGameNotRunning(this) {
             InstallForegroundService.requestNotificationPermissionIfNeeded(this)

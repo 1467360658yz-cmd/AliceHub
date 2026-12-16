@@ -169,6 +169,20 @@ public partial class App : Application
             window.RefreshLanguage(lang);
     }
 
+    internal static void RefreshRuntimeControlUpscaler(string instanceId)
+    {
+        if (string.IsNullOrWhiteSpace(instanceId))
+            return;
+        RuntimeControlWindow[] snapshot;
+        lock (RuntimeWindowsLock)
+            snapshot = RuntimeWindows.Values.ToArray();
+        foreach (var window in snapshot)
+        {
+            if (string.Equals(window.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase))
+                window.SyncUpscalerFromSettings();
+        }
+    }
+
     public static void OpenOrFocusRuntimeControls(RuntimeGameSession session)
     {
         if (!session.IsAlive)

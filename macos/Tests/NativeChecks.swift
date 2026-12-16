@@ -45,14 +45,18 @@ import Foundation
         precondition(plan.environment["ALICEHUB_TARGET_FPS"] == "120")
         precondition(plan.environment["ALICEHUB_SYS3_MODIFIER_LOCKS"] != nil)
         precondition(plan.environment["XSYS35_FONT_SCALE"] == nil)
+        precondition(plan.environment["ALICEHUB_AUDIO_MIXER"] == nil)
         precondition(!(plan.environment["ALICEHUB_GAMEPAD_JSON"] ?? "").isEmpty)
         precondition(Array(plan.arguments.suffix(4)) == ["-ttfont_gothic", importedFont.url.path, "-ttfont_mincho", importedFont.url.path])
         GameDisplayScale.font.save(130, for: game.id)
         defer { GameDisplayScale.font.save(GameDisplayScale.defaultPercent, for: game.id) }
+        HubAudioMixerStore.save(.init(master: 80, bgm: 60, se: 110, voice: 125, muteMask: 2), for: game.id)
+        defer { HubAudioMixerStore.save(.init(), for: game.id) }
         let scaledPlan = try MacLaunchPlan(game: game, library: library, root: root,
             resources: root.appendingPathComponent("Resources"), binaries: root.appendingPathComponent("MacOS"),
             saves: root.appendingPathComponent("存檔 路徑"), errorFile: root.appendingPathComponent("error.txt"))
         precondition(scaledPlan.environment["XSYS35_FONT_SCALE"] == "130")
+        precondition(scaledPlan.environment["ALICEHUB_AUDIO_MIXER"] == "80,60,110,125,2")
         let bytes = try Data(contentsOf: game.url.appendingPathComponent("testSA.ALD"))
         library.importFolder(source); waitForImport()
         precondition(library.error != nil && library.games.count == 1)

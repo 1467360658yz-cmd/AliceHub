@@ -141,7 +141,7 @@ enum ModManagerPolicy {
         let baseLabel = language.text(!hasMod ? "安装最新" : (switchingGroup ? "切换安装" : "立即更新"))
         return baseLabel + (size.isEmpty ? "" : " · " + size)
     }
-    var updateDisabled: Bool { busy || switchBlockedByNoBackup || (visibleReleases.isEmpty ? !loadFailed : plan == nil) }
+    var updateDisabled: Bool { !descriptor.supportsOnlineMod || busy || switchBlockedByNoBackup || (visibleReleases.isEmpty ? !loadFailed : plan == nil) }
 
     func selectGroup(_ group: String) {
         selectedGroup = group
@@ -223,6 +223,7 @@ enum ModManagerPolicy {
         refreshInstalled()
     }
     @MainActor func loadCatalog() async {
+        guard descriptor.supportsOnlineMod else { releases = []; loadFailed = false; loading = false; return }
         guard !loading else { return }
         loading = true; loadFailed = false
         do {
@@ -233,6 +234,7 @@ enum ModManagerPolicy {
         loading = false
     }
     func install(_ steps: [ModReleaseEntry]) {
+        guard descriptor.supportsOnlineMod else { return }
         restoring = false; notice = nil
         DownloadQueue.shared.addMod(steps, to: directory, descriptor: descriptor)
     }

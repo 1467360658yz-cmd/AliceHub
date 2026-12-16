@@ -731,11 +731,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         padBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         fontBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         upscalingBtn.visibility = if (upscalingConfig == null) View.GONE else View.VISIBLE
-        upscalingBtn.text = if (upscalingConfig == null || upscalingConfig.mode == GameUpscaling.DEFAULT) {
-            getString(R.string.hub_upscaling)
-        } else {
-            "${getString(R.string.hub_upscaling)} · ${upscalingConfig.shortStatus(this)}"
-        }
+        upscalingBtn.text = getString(R.string.hub_upscaling)
         aiTranslateBtn.visibility = View.VISIBLE
         aiTranslateBtn.text = getString(R.string.action_ai_translate)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)

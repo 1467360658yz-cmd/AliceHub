@@ -42,6 +42,12 @@ struct MacLaunchPlan {
         } else {
             env.removeValue(forKey: HubTargetFps.envKey)
         }
+        if (info.engine == .system4 || info.engine == .system3),
+           let audioMixerEnv = HubAudioMixerStore.envValue(for: game.id) {
+            env[HubAudioMixerStore.envKey] = audioMixerEnv
+        } else {
+            env.removeValue(forKey: HubAudioMixerStore.envKey)
+        }
         env["ALICEHUB_ROOT"] = root.path
         env["ALICEHUB_DATA_DIR"] = root.path
         env["ALICEHUB_ASSET_DIR"] = resources.path

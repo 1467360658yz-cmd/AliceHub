@@ -30,7 +30,7 @@ public class MomoiroGuardianCatalogTest {
         assertEquals(904356575L, AppSettings.INSTANCE.defaultBaseGameSizeForUrl(OnlineInstaller.MOMOIROGUARDIAN_CDN_URL));
         assertFalse(desc.getHasChinese());
         assertFalse(desc.getSupportsOnlineMod());
-        assertFalse(desc.getSupportsLocalMod());
+        assertTrue(desc.getSupportsLocalMod());
 
         GameSortInfo meta = GameSortMetadata.INSTANCE.forGame(GameCatalog.ID_MOMOIROGUARDIAN);
         assertNotNull(meta);

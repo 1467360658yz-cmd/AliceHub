@@ -44,28 +44,28 @@ internal static class RuntimeControlChecks
         using var unknownSession = CreateDummySession(root, GameEngine.Unknown);
         check(s4Session.SupportsRuntimeIpc && s4Session.SupportsSpeedAndSkip && s4Session.SupportsMovieSkip &&
               s4Session.SupportsFontScale && s4Session.SupportsScrollbarScale && s4Session.SupportsUiScale &&
-              s4Session.SupportsScreenshot &&
+              s4Session.SupportsLiveUpscaler && s4Session.SupportsScreenshot &&
               GameTextEncoding.SupportsFontScale(GameEngine.System4) &&
               GameTextEncoding.SupportsScrollbarScale(GameEngine.System4) &&
               GameTextEncoding.SupportsUiScale(GameEngine.System4),
-            "System 4 session supports runtime IPC, speed/skip, movie skip, font scale, scrollbar scale, and screenshot");
+            "System 4 session supports runtime IPC, speed/skip, movie skip, font scale, scrollbar scale, live upscaler, and screenshot");
         check(s35Session.SupportsRuntimeIpc && s35Session.SupportsSpeedAndSkip && !s35Session.SupportsMovieSkip &&
               s35Session.SupportsFontScale && !s35Session.SupportsScrollbarScale && s35Session.SupportsUiScale &&
-              s35Session.SupportsScreenshot &&
+              !s35Session.SupportsLiveUpscaler && s35Session.SupportsScreenshot &&
               GameTextEncoding.SupportsFontScale(GameEngine.System35) &&
               !GameTextEncoding.SupportsScrollbarScale(GameEngine.System35) &&
               GameTextEncoding.SupportsUiScale(GameEngine.System35),
-            "System 3.5 session supports runtime IPC, speed/skip, live font scale, and screenshot without movie skip or scrollbar scale");
+            "System 3.5 session supports runtime IPC, speed/skip, live font scale, and screenshot without movie skip, scrollbar scale, or live upscaler");
         check(s3Session.SupportsRuntimeIpc && !s3Session.SupportsSpeedAndSkip && !s3Session.SupportsMovieSkip &&
               !s3Session.SupportsFontScale && !s3Session.SupportsScrollbarScale && !s3Session.SupportsUiScale &&
-              s3Session.SupportsScreenshot &&
+              !s3Session.SupportsLiveUpscaler && s3Session.SupportsScreenshot &&
               !GameTextEncoding.SupportsFontScale(GameEngine.System3) &&
               !GameTextEncoding.SupportsScrollbarScale(GameEngine.System3) &&
               !GameTextEncoding.SupportsUiScale(GameEngine.System3),
-            "System 3 session supports runtime IPC and screenshot without speed/skip, movie skip, or UI scale");
+            "System 3 session supports runtime IPC and screenshot without speed/skip, movie skip, UI scale, or live upscaler");
         check(!unknownSession.SupportsRuntimeIpc && !unknownSession.SupportsSpeedAndSkip && !unknownSession.SupportsMovieSkip &&
               !unknownSession.SupportsFontScale && !unknownSession.SupportsScrollbarScale && !unknownSession.SupportsUiScale &&
-              !unknownSession.SupportsScreenshot,
+              !unknownSession.SupportsLiveUpscaler && !unknownSession.SupportsScreenshot,
             "Unknown engine session disables all live runtime IPC capabilities including screenshot");
 
         // Target FPS 144 Hz support across DeveloperConfig, DisplayAudioSettings, and EngineLauncher
@@ -163,6 +163,58 @@ internal static class RuntimeControlChecks
         {
             Environment.SetEnvironmentVariable("XSYS35_FONT_SCALE", priorS35FontScale);
             Environment.SetEnvironmentVariable("XSYS4_FONT_SCALE", priorS4FontScale);
+        }
+
+        // Per-game Audio Mixer persistence (AppSettings.PerGameAudioMixers + ALICEHUB_AUDIO_MIXER env)
+        string? priorAudioMixer = Environment.GetEnvironmentVariable(AudioMixerConfig.EnvAudioMixer);
+        try
+        {
+            Environment.SetEnvironmentVariable(AudioMixerConfig.EnvAudioMixer, "50,50,50,50,1");
+            var mixerSettings = new AppSettings();
+            ProcessStartInfo psiS4MixerDef = EngineLauncher.BuildLaunchInfo(s4Game, mixerSettings, fpsRoot, fpsBin, devConfig: null);
+            ProcessStartInfo psiS35MixerDef = EngineLauncher.BuildLaunchInfo(s35Game, mixerSettings, fpsRoot, fpsBin, devConfig: null);
+            ProcessStartInfo psiS3MixerDef = EngineLauncher.BuildLaunchInfo(s3Game, mixerSettings, fpsRoot, fpsBin, devConfig: null);
+            check(!psiS4MixerDef.Environment.ContainsKey(AudioMixerConfig.EnvAudioMixer) &&
+                  !psiS35MixerDef.Environment.ContainsKey(AudioMixerConfig.EnvAudioMixer) &&
+                  !psiS3MixerDef.Environment.ContainsKey(AudioMixerConfig.EnvAudioMixer),
+                "EngineLauncher clears stale ALICEHUB_AUDIO_MIXER when per-game mixer is default");
+
+            GameAudioMixerSettings.Set(mixerSettings, s4Game, fpsRoot, 140, 60, 110, 130, AudioMixerState.MuteBgm);
+            GameAudioMixerSettings.Set(mixerSettings, s35Game, fpsRoot, 999, -5, 250, 180, 0xFF);
+            GameAudioMixerSettings.Set(mixerSettings, s3Game, fpsRoot, 80, 80, 80, 80, 1);
+            mixerSettings.Save(fpsRoot);
+
+            AppSettings reloadedMixerSettings = AppSettings.Load(fpsRoot);
+            AudioMixerConfig s4Mixer = GameAudioMixerSettings.Read(reloadedMixerSettings, s4Game, fpsRoot);
+            AudioMixerConfig s35Mixer = GameAudioMixerSettings.Read(reloadedMixerSettings, s35Game, fpsRoot);
+            AudioMixerConfig s3Mixer = GameAudioMixerSettings.Read(reloadedMixerSettings, s3Game, fpsRoot);
+            check(s4Mixer.Master == 140 && s4Mixer.Bgm == 60 && s4Mixer.Se == 110 && s4Mixer.Voice == 130 &&
+                  s4Mixer.MuteMask == AudioMixerState.MuteBgm &&
+                  s35Mixer.Master == 150 && s35Mixer.Bgm == 0 && s35Mixer.Se == 200 && s35Mixer.Voice == 180 &&
+                  s35Mixer.MuteMask == AudioMixerState.MuteAllMask &&
+                  s3Mixer.IsDefault,
+                "Per-game AudioMixerConfig persists, clamps ranges, and ignores unsupported System 3");
+
+            ProcessStartInfo psiS4Mixer = EngineLauncher.BuildLaunchInfo(s4Game, reloadedMixerSettings, fpsRoot, fpsBin, devConfig: null);
+            ProcessStartInfo psiS35Mixer = EngineLauncher.BuildLaunchInfo(s35Game, reloadedMixerSettings, fpsRoot, fpsBin, devConfig: null);
+            ProcessStartInfo psiS3Mixer = EngineLauncher.BuildLaunchInfo(s3Game, reloadedMixerSettings, fpsRoot, fpsBin, devConfig: null);
+            check(psiS4Mixer.Environment[AudioMixerConfig.EnvAudioMixer] == "140,60,110,130,2" &&
+                  psiS35Mixer.Environment[AudioMixerConfig.EnvAudioMixer] == "150,0,200,180,15" &&
+                  !psiS3Mixer.Environment.ContainsKey(AudioMixerConfig.EnvAudioMixer),
+                "EngineLauncher emits ALICEHUB_AUDIO_MIXER for System 4 and System 3.5 when non-default");
+
+            GameAudioMixerSettings.Set(reloadedMixerSettings, s4Game, fpsRoot, 100, 100, 100, 100, 0);
+            reloadedMixerSettings.Save(fpsRoot);
+            AppSettings resetMixerSettings = AppSettings.Load(fpsRoot);
+            ProcessStartInfo psiS4MixerReset = EngineLauncher.BuildLaunchInfo(s4Game, resetMixerSettings, fpsRoot, fpsBin, devConfig: null);
+            check(!resetMixerSettings.PerGameAudioMixers.ContainsKey(GamePreferenceKey.Get(s4Game, fpsRoot)) &&
+                  resetMixerSettings.PerGameAudioMixers.ContainsKey(GamePreferenceKey.Get(s35Game, fpsRoot)) &&
+                  !psiS4MixerReset.Environment.ContainsKey(AudioMixerConfig.EnvAudioMixer),
+                "Resetting per-game audio mixer to defaults removes the entry and omits ALICEHUB_AUDIO_MIXER");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(AudioMixerConfig.EnvAudioMixer, priorAudioMixer);
         }
 
         // AI translation 15 provider presets + Temperature + PrefetchCount + TransparentSubtitles + ParsePrefetchLines
@@ -828,17 +880,17 @@ internal static class RuntimeControlChecks
         // 4. Clean Screenshot naming, directory fallback, IPC protocol, and RuntimeSessionManager across all 3 engines
         var fixedTimestamp = new DateTimeOffset(2026, 12, 15, 18, 30, 45, 123, TimeSpan.Zero);
         check(RuntimeControlClient.GetScreenshotExtension(GameEngine.System4) == ".png" &&
-              RuntimeControlClient.GetScreenshotExtension(GameEngine.System35) == ".bmp" &&
-              RuntimeControlClient.GetScreenshotExtension(GameEngine.System3) == ".bmp",
-            "Screenshot extension selects .png for System 4 and .bmp for System 3.5 / System 3");
+              RuntimeControlClient.GetScreenshotExtension(GameEngine.System35) == ".png" &&
+              RuntimeControlClient.GetScreenshotExtension(GameEngine.System3) == ".png",
+            "Screenshot extension selects unified .png across System 4, System 3.5, and System 3");
 
         check(RuntimeControlClient.BuildScreenshotFileName("Rance 10: Kessen / Act?", GameEngine.System4, fixedTimestamp) ==
               "AliceHub_Rance_10_Kessen_Act_20261215_183045_123.png" &&
               RuntimeControlClient.BuildScreenshotFileName("鬼畜王ランス", GameEngine.System35, fixedTimestamp) ==
-              "AliceHub_鬼畜王ランス_20261215_183045_123.bmp" &&
+              "AliceHub_鬼畜王ランス_20261215_183045_123.png" &&
               RuntimeControlClient.BuildScreenshotFileName("CON", GameEngine.System3, fixedTimestamp) ==
-              "AliceHub_Game_20261215_183045_123.bmp",
-            "BuildScreenshotFileName sanitizes titles, preserves Unicode, handles reserved names, and formats timestamps");
+              "AliceHub_Game_20261215_183045_123.png",
+            "BuildScreenshotFileName sanitizes titles, preserves Unicode, handles reserved names, and formats timestamps with .png");
 
         string shotDataRoot = Path.Combine(root, "shot-data");
         string shotPictures = Path.Combine(root, "shot-pictures");
@@ -856,10 +908,10 @@ internal static class RuntimeControlChecks
               Directory.Exists(Path.Combine(shotPictures, "AliceHub")) &&
               preferredShotPath.EndsWith(".png", StringComparison.Ordinal) &&
               Path.GetDirectoryName(fallbackEmptyPath) == Path.Combine(shotDataRoot, "screenshots") &&
-              fallbackEmptyPath.EndsWith(".bmp", StringComparison.Ordinal) &&
+              fallbackEmptyPath.EndsWith(".png", StringComparison.Ordinal) &&
               Path.GetDirectoryName(fallbackBlockedPath) == Path.Combine(shotDataRoot, "screenshots") &&
-              fallbackBlockedPath.EndsWith(".bmp", StringComparison.Ordinal),
-            "PickScreenshotFilePath prefers Pictures/AliceHub and falls back to <dataRoot>/screenshots when empty or unwritable");
+              fallbackBlockedPath.EndsWith(".png", StringComparison.Ordinal),
+            "PickScreenshotFilePath prefers Pictures/AliceHub and falls back to <dataRoot>/screenshots with .png for all engines");
 
         string shotIpc = Directory.CreateDirectory(Path.Combine(root, "ipc-screenshot")).FullName;
         string? observedShotPath = null;
@@ -905,7 +957,7 @@ internal static class RuntimeControlChecks
             check(!shotBlank.Ok && shotBlank.Error == "invalid_path",
                 "RuntimeControlClient.TakeScreenshotAsync rejects blank output paths");
 
-            // RuntimeGameSession + RuntimeSessionManager across System 4 (.png), System 3.5 (.bmp), System 3 (.bmp)
+            // RuntimeGameSession + RuntimeSessionManager across System 4 (.png), System 3.5 (.png), System 3 (.png)
             Volatile.Write(ref shotMode, 0);
             var manager = new RuntimeSessionManager();
             ScreenshotResult noSessionRes = await manager.TakeCleanScreenshotAsync();
@@ -915,8 +967,8 @@ internal static class RuntimeControlChecks
             foreach (var (eng, expectedExt) in new[]
             {
                 (GameEngine.System4, ".png"),
-                (GameEngine.System35, ".bmp"),
-                (GameEngine.System3, ".bmp"),
+                (GameEngine.System35, ".png"),
+                (GameEngine.System3, ".png"),
             })
             {
                 string engDataRoot = Path.Combine(root, $"shot-session-{eng}");
@@ -957,6 +1009,95 @@ internal static class RuntimeControlChecks
                 await engCts.CancelAsync();
                 try { await engWorker; } catch { }
             }
+
+            await cts.CancelAsync();
+            try { await worker; } catch { }
+        }
+
+        // 5. System 4 Live Upscaling Hot-Reload (op="setUpscaler") via Client, Session, and SessionManager
+        string upIpc = Directory.CreateDirectory(Path.Combine(root, "ipc-upscaler")).FullName;
+        string? observedUpMode = null;
+        int observedUpStrength = -1;
+        int observedUpDeblur = -1;
+        int observedUpEdge = -1;
+        int observedUpSoftness = -1;
+        int observedUpAntiRing = -1;
+        int observedUpVibrance = -999;
+        int observedUpGamma = -1;
+        int observedUpMinScale = -1;
+        bool observedHasTuningFields = false;
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var worker = RunMailboxWorkerAsync(upIpc, (op, r, id) =>
+            {
+                if (op == "setUpscaler")
+                {
+                    observedUpMode = r.TryGetProperty("mode", out var m) ? m.GetString() : null;
+                    observedUpStrength = r.TryGetProperty("strength", out var st) ? st.GetInt32() : -1;
+                    observedUpDeblur = r.TryGetProperty("deblur", out var db) ? db.GetInt32() : -1;
+                    observedUpEdge = r.TryGetProperty("edgeThreshold", out var ed) ? ed.GetInt32() : -1;
+                    observedUpSoftness = r.TryGetProperty("softness", out var sf) ? sf.GetInt32() : -1;
+                    observedUpAntiRing = r.TryGetProperty("antiRing", out var ar) ? ar.GetInt32() : -1;
+                    observedUpVibrance = r.TryGetProperty("vibrance", out var vb) ? vb.GetInt32() : -999;
+                    observedUpGamma = r.TryGetProperty("gamma", out var gm) ? gm.GetInt32() : -1;
+                    observedUpMinScale = r.TryGetProperty("minScale", out var ms) ? ms.GetInt32() : -1;
+                    observedHasTuningFields = r.TryGetProperty("strength", out _) || r.TryGetProperty("gamma", out _);
+                    return new { id, value = true };
+                }
+                return new { id, error = "Unsupported" };
+            }, cts.Token);
+
+            using var client = new RuntimeControlClient(upIpc, TimeSpan.FromSeconds(2));
+            var animeCfg = new GameUpscalingConfig(GameUpscalingSettings.Anime4K, 130, 45, 20, 10, true, 15, 105, 140);
+            bool okAnime = await client.SetUpscalerAsync(animeCfg);
+            check(okAnime &&
+                  observedUpMode == "anime4k" &&
+                  observedUpStrength == 130 &&
+                  observedUpDeblur == 45 &&
+                  observedUpEdge == 20 &&
+                  observedUpSoftness == 10 &&
+                  observedUpAntiRing == 1 &&
+                  observedUpVibrance == 15 &&
+                  observedUpGamma == 105 &&
+                  observedUpMinScale == 140,
+                "RuntimeControlClient.SetUpscalerAsync sends op=\"setUpscaler\" with mode and full tuning fields");
+
+            bool okDefault = await client.SetUpscalerAsync(GameUpscalingConfig.Default);
+            check(okDefault && observedUpMode == "default" && !observedHasTuningFields,
+                "RuntimeControlClient.SetUpscalerAsync sends mode=\"default\" cleanly without tuning overrides");
+
+            string upDataRoot = Path.Combine(root, "up-session-data");
+            string upGameDir = Directory.CreateDirectory(Path.Combine(upDataRoot, "games", "RanceX")).FullName;
+            var upGame = new GameEntry { Id = "RanceX", Title = "Rance X", FolderPath = upGameDir, Engine = GameEngine.System4 };
+            string upInstId = RuntimeInstanceIdentity.ComputeInstanceId(upGame, upDataRoot);
+            var upManager = new RuntimeSessionManager();
+            using var upSession = new RuntimeGameSession(
+                launchId: "launch-up-s4",
+                instanceId: upInstId,
+                game: upGame,
+                dataRoot: upDataRoot,
+                ipcDirectory: upIpc,
+                modifierConfigPath: Path.Combine(upDataRoot, "mod.json"),
+                preferences: new RuntimeControlPreferences(),
+                process: null);
+            upManager.RegisterSession(upSession);
+
+            var fsrCfg = new GameUpscalingConfig(GameUpscalingSettings.Fsr, 95, 0, 15, 5, false, -10, 110, 120);
+            bool mgrApplied = await upManager.TryApplyUpscalerForGameAsync(upGame, upDataRoot, fsrCfg);
+            var s35UpGame = new GameEntry { Id = "S35", Title = "S35", FolderPath = upGameDir, Engine = GameEngine.System35 };
+            bool mgrRejectedS35 = await upManager.TryApplyUpscalerForGameAsync(s35UpGame, upDataRoot, fsrCfg);
+            check(mgrApplied &&
+                  observedUpMode == "fsr" &&
+                  observedUpStrength == 95 &&
+                  observedUpDeblur == -1 &&
+                  observedUpEdge == 15 &&
+                  observedUpSoftness == 5 &&
+                  observedUpAntiRing == 0 &&
+                  observedUpVibrance == -10 &&
+                  observedUpGamma == 110 &&
+                  observedUpMinScale == 120 &&
+                  !mgrRejectedS35,
+                "RuntimeSessionManager.TryApplyUpscalerForGameAsync hot-reloads running System 4 sessions and ignores non-System 4");
 
             await cts.CancelAsync();
             try { await worker; } catch { }

@@ -9,7 +9,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
+using Windows.Storage.Streams;
 
 namespace AliceHub.WinUI;
 
@@ -18,18 +20,56 @@ public sealed partial class RuntimeControlWindow : Window
     private const double DefaultCaptionInsetWidth = 48;
     private const int DefaultQuickSaveSlots = 10;
 
-    private sealed record QuickSaveSlotRow(
-        int Slot,
-        Border Container,
-        TextBlock TitleText,
-        TextBlock MetaText,
-        Border StatusBadge,
-        TextBlock StatusBadgeText,
-        Border IncompatibleBadge,
-        TextBlock IncompatibleBadgeText,
-        Button SaveButton,
-        Button LoadButton,
-        Button DeleteButton);
+    private sealed class QuickSaveSlotRow
+    {
+        public QuickSaveSlotRow(
+            int slot,
+            Border container,
+            Image thumbnailImage,
+            TextBlock thumbnailPlaceholderText,
+            TextBlock titleText,
+            TextBlock metaText,
+            Border statusBadge,
+            TextBlock statusBadgeText,
+            Border incompatibleBadge,
+            TextBlock incompatibleBadgeText,
+            Button saveButton,
+            Button loadButton,
+            Button deleteButton)
+        {
+            Slot = slot;
+            Container = container;
+            ThumbnailImage = thumbnailImage;
+            ThumbnailPlaceholderText = thumbnailPlaceholderText;
+            TitleText = titleText;
+            MetaText = metaText;
+            StatusBadge = statusBadge;
+            StatusBadgeText = statusBadgeText;
+            IncompatibleBadge = incompatibleBadge;
+            IncompatibleBadgeText = incompatibleBadgeText;
+            SaveButton = saveButton;
+            LoadButton = loadButton;
+            DeleteButton = deleteButton;
+        }
+
+        public int Slot { get; }
+        public Border Container { get; }
+        public Image ThumbnailImage { get; }
+        public TextBlock ThumbnailPlaceholderText { get; }
+        public TextBlock TitleText { get; }
+        public TextBlock MetaText { get; }
+        public Border StatusBadge { get; }
+        public TextBlock StatusBadgeText { get; }
+        public Border IncompatibleBadge { get; }
+        public TextBlock IncompatibleBadgeText { get; }
+        public Button SaveButton { get; }
+        public Button LoadButton { get; }
+        public Button DeleteButton { get; }
+
+        public string? LoadedThumbnailPath { get; set; }
+        public long LoadedThumbnailTimestampMs { get; set; }
+        public int ThumbnailLoadSeq { get; set; }
+    }
 
     private readonly RuntimeGameSession _session;
     private readonly DispatcherTimer _pollTimer;
@@ -68,6 +108,8 @@ public sealed partial class RuntimeControlWindow : Window
     private int _selectedCharTarget = -1;
     private (int Font, int Scrollbar)? _pendingUiScale;
     private bool _uiScaleSending;
+    private GameUpscalingConfig? _pendingUpscaler;
+    private bool _upscalerSending;
 
     public RuntimeControlWindow(RuntimeGameSession session)
     {
@@ -265,6 +307,15 @@ public sealed partial class RuntimeControlWindow : Window
         FontScaleTitle.Text = Strings.T(lang, "文本缩放", "Text Scale", "テキスト倍率");
         ScrollbarScaleTitle.Text = Strings.T(lang, "滚动条缩放", "Scrollbar Scale", "スクロールバー倍率");
         ResetUiScaleButton.Content = Strings.T(lang, "重置 (100%)", "Reset (100%)", "リセット (100%)");
+
+        UpscalerSectionTitle.Text = Strings.T(lang, "画面超分", "Image Upscaling", "画面アップスケーリング");
+        UpscalerSubtitle.Text = Strings.T(
+            lang,
+            "System 4 实时切换超分算法，无需重启游戏（自动保存为此游戏配置）",
+            "Switch upscaling live for System 4 without restarting (saved per game)",
+            "System 4 で再起動せずにアップスケーリングを即時切替（ゲームごとに保存）");
+        PopulateUpscalerCombo(lang);
+
         QuickSaveSectionTitle.Text = Strings.T(lang, "即时存档", "Quick Save", "クイックセーブ");
         QuickSaveSubtitle.Text = Strings.T(
             lang,
@@ -277,9 +328,9 @@ public sealed partial class RuntimeControlWindow : Window
         AudioMixerSectionTitle.Text = Strings.T(lang, "独立混音器", "Audio Mixer", "オーディオミキサー");
         AudioMixerSubtitle.Text = Strings.T(
             lang,
-            "仅对当前运行会话实时生效，不修改游戏自带音量设置",
-            "Live per-session mixer — applies immediately without changing in-game audio settings",
-            "実行中のセッションのみ即時適用（ゲーム内音量設定は変更しません）");
+            "实时生效并按游戏自动记忆，不修改游戏自带音量设置",
+            "Applies live and remembered per game without changing in-game audio settings",
+            "即時適用されゲームごとに記憶されます（ゲーム内音量設定は変更しません）");
         ResetAudioMixerButton.Content = Strings.T(lang, "恢复默认", "Reset", "標準に戻す");
         UpdateAudioMixerLabels(lang);
 
@@ -326,6 +377,7 @@ public sealed partial class RuntimeControlWindow : Window
             MovieSkipPanel.Visibility = _session.SupportsMovieSkip ? Visibility.Visible : Visibility.Collapsed;
             UiScaleCard.Visibility = _session.SupportsFontScale ? Visibility.Visible : Visibility.Collapsed;
             ScrollbarScalePanel.Visibility = _session.SupportsScrollbarScale ? Visibility.Visible : Visibility.Collapsed;
+            UpscalerCard.Visibility = _session.SupportsLiveUpscaler ? Visibility.Visible : Visibility.Collapsed;
             RestartGameButton.IsEnabled = _session.SupportsRuntimeIpc;
             UpdateScreenshotButtonState();
 
@@ -340,14 +392,24 @@ public sealed partial class RuntimeControlWindow : Window
                     ScrollbarScaleValueText.Text = $"{savedScrollbar}%";
                 }
             }
+            if (_session.SupportsLiveUpscaler)
+            {
+                SelectUpscalerModeInCombo(GameUpscalingSettings.Read(App.Settings, _session.Game, _session.DataRoot));
+            }
+            AudioMixerConfig savedMixer = GameAudioMixerSettings.Read(App.Settings, _session.Game, _session.DataRoot);
+            _mixerMaster = savedMixer.Master;
+            _mixerBgm = savedMixer.Bgm;
+            _mixerSe = savedMixer.Se;
+            _mixerVoice = savedMixer.Voice;
+            _mixerMuteMask = savedMixer.MuteMask;
             MasterVolumeSlider.Value = _mixerMaster;
             BgmVolumeSlider.Value = _mixerBgm;
             SeVolumeSlider.Value = _mixerSe;
             VoiceVolumeSlider.Value = _mixerVoice;
-            MasterMuteToggle.IsChecked = false;
-            BgmMuteToggle.IsChecked = false;
-            SeMuteToggle.IsChecked = false;
-            VoiceMuteToggle.IsChecked = false;
+            MasterMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteMaster) != 0;
+            BgmMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteBgm) != 0;
+            SeMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteSe) != 0;
+            VoiceMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteVoice) != 0;
             UpdateAudioMixerLabels(Strings.ResolveLanguage(App.Settings.Language));
 
             if (_session.Game.Engine == GameEngine.System35)
@@ -1117,19 +1179,62 @@ public sealed partial class RuntimeControlWindow : Window
         buttonGrid.Children.Add(loadButton);
         buttonGrid.Children.Add(deleteButton);
 
-        var contentStack = new StackPanel { Spacing = 8 };
+        var contentStack = new StackPanel
+        {
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
         contentStack.Children.Add(headerGrid);
         contentStack.Children.Add(buttonGrid);
+        Grid.SetColumn(contentStack, 1);
+
+        var thumbnailImage = new Image
+        {
+            Stretch = Stretch.UniformToFill,
+            Visibility = Visibility.Collapsed,
+        };
+        var thumbnailPlaceholderText = new TextBlock
+        {
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Opacity = 0.56,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var thumbnailContent = new Grid();
+        thumbnailContent.Children.Add(thumbnailPlaceholderText);
+        thumbnailContent.Children.Add(thumbnailImage);
+
+        var thumbnailBorder = new Border
+        {
+            Width = 104,
+            Height = 62,
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(ColorHelper.FromArgb(0x22, 0x80, 0x80, 0x80)),
+            BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(0x33, 0x80, 0x80, 0x80)),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = thumbnailContent,
+        };
+        Grid.SetColumn(thumbnailBorder, 0);
+
+        var rowGrid = new Grid { ColumnSpacing = 10 };
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        rowGrid.Children.Add(thumbnailBorder);
+        rowGrid.Children.Add(contentStack);
 
         var container = new Border
         {
             Style = slotCardStyle,
-            Child = contentStack,
+            Child = rowGrid,
         };
 
         return new QuickSaveSlotRow(
             slot,
             container,
+            thumbnailImage,
+            thumbnailPlaceholderText,
             titleText,
             metaText,
             statusBadge,
@@ -1214,9 +1319,102 @@ public sealed partial class RuntimeControlWindow : Window
             row.SaveButton.IsEnabled = !_quickSaveBusy;
             row.LoadButton.IsEnabled = !_quickSaveBusy && exists && compatible;
             row.DeleteButton.IsEnabled = !_quickSaveBusy && exists;
+
+            row.ThumbnailPlaceholderText.Text = exists
+                ? $"#{row.Slot}"
+                : Strings.T(lang, "空", "Empty", "空");
+            UpdateQuickSaveThumbnail(row, exists, info?.ThumbnailPath, info?.TimestampMs ?? 0);
         }
 
         QuickSaveRefreshButton.IsEnabled = !_quickSaveBusy;
+    }
+
+    private void UpdateQuickSaveThumbnail(QuickSaveSlotRow row, bool exists, string? thumbnailPath, long timestampMs)
+    {
+        if (!exists || string.IsNullOrWhiteSpace(thumbnailPath))
+        {
+            row.ThumbnailLoadSeq++;
+            row.LoadedThumbnailPath = null;
+            row.LoadedThumbnailTimestampMs = 0;
+            row.ThumbnailImage.Source = null;
+            row.ThumbnailImage.Visibility = Visibility.Collapsed;
+            row.ThumbnailPlaceholderText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        if (string.Equals(row.LoadedThumbnailPath, thumbnailPath, StringComparison.OrdinalIgnoreCase) &&
+            row.LoadedThumbnailTimestampMs == timestampMs &&
+            row.ThumbnailImage.Source is not null)
+        {
+            return;
+        }
+
+        int seq = ++row.ThumbnailLoadSeq;
+        _ = LoadQuickSaveThumbnailAsync(row, seq, thumbnailPath, timestampMs);
+    }
+
+    private async Task LoadQuickSaveThumbnailAsync(QuickSaveSlotRow row, int seq, string path, long timestampMs)
+    {
+        try
+        {
+            byte[]? bytes = await Task.Run(() => TryReadFileBytesUnshared(path));
+            if (_isClosed || seq != row.ThumbnailLoadSeq)
+                return;
+
+            if (bytes is null || bytes.Length == 0)
+            {
+                row.LoadedThumbnailPath = null;
+                row.LoadedThumbnailTimestampMs = 0;
+                row.ThumbnailImage.Source = null;
+                row.ThumbnailImage.Visibility = Visibility.Collapsed;
+                row.ThumbnailPlaceholderText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            using var stream = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(stream))
+            {
+                writer.WriteBytes(bytes);
+                await writer.StoreAsync();
+                writer.DetachStream();
+            }
+            stream.Seek(0);
+
+            var bitmap = new BitmapImage { DecodePixelWidth = 208 };
+            await bitmap.SetSourceAsync(stream);
+            if (_isClosed || seq != row.ThumbnailLoadSeq)
+                return;
+
+            row.LoadedThumbnailPath = path;
+            row.LoadedThumbnailTimestampMs = timestampMs;
+            row.ThumbnailImage.Source = bitmap;
+            row.ThumbnailImage.Visibility = Visibility.Visible;
+            row.ThumbnailPlaceholderText.Visibility = Visibility.Collapsed;
+        }
+        catch
+        {
+            if (_isClosed || seq != row.ThumbnailLoadSeq)
+                return;
+            row.LoadedThumbnailPath = null;
+            row.LoadedThumbnailTimestampMs = 0;
+            row.ThumbnailImage.Source = null;
+            row.ThumbnailImage.Visibility = Visibility.Collapsed;
+            row.ThumbnailPlaceholderText.Visibility = Visibility.Visible;
+        }
+    }
+
+    private static byte[]? TryReadFileBytesUnshared(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+            return File.ReadAllBytes(path);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private void SetQuickSaveStatus(string? message)
@@ -1337,6 +1535,8 @@ public sealed partial class RuntimeControlWindow : Window
 
             if (result is { Ok: true })
             {
+                if (slot >= 1 && slot <= _quickSaveSlotRows.Length)
+                    _quickSaveSlotRows[slot - 1].LoadedThumbnailPath = null;
                 var list = await client.GetQuickSaveListAsync();
                 if (_isClosed)
                     return;
@@ -1457,6 +1657,8 @@ public sealed partial class RuntimeControlWindow : Window
 
             if (result is { Ok: true })
             {
+                if (slot >= 1 && slot <= _quickSaveSlotRows.Length)
+                    _quickSaveSlotRows[slot - 1].LoadedThumbnailPath = null;
                 var list = await client.GetQuickSaveListAsync();
                 if (_isClosed)
                     return;
@@ -1588,8 +1790,32 @@ public sealed partial class RuntimeControlWindow : Window
             : Strings.T(lang, "静音", "Mute", "消音");
     }
 
+    private void PersistAudioMixerSettings()
+    {
+        if (!GameAudioMixerSettings.IsSupported(_session.Game.Engine))
+            return;
+        try
+        {
+            GameAudioMixerSettings.Set(
+                App.Settings,
+                _session.Game,
+                _session.DataRoot,
+                _mixerMaster,
+                _mixerBgm,
+                _mixerSe,
+                _mixerVoice,
+                _mixerMuteMask);
+            App.Settings.Save(_session.DataRoot);
+        }
+        catch
+        {
+            // Best-effort persistence; still apply live mixer below.
+        }
+    }
+
     private void ScheduleAudioMixerSync()
     {
+        PersistAudioMixerSettings();
         _lastAudioMixerUserEditUtc = DateTime.UtcNow;
         _audioMixerDirty = true;
         EnsureAudioMixerSyncAsync();
@@ -1885,6 +2111,126 @@ public sealed partial class RuntimeControlWindow : Window
         finally
         {
             _uiScaleSending = false;
+        }
+    }
+
+    internal void SyncUpscalerFromSettings()
+    {
+        if (_isClosed || !_session.SupportsLiveUpscaler)
+            return;
+        SelectUpscalerModeInCombo(GameUpscalingSettings.Read(App.Settings, _session.Game, _session.DataRoot));
+    }
+
+    private void PopulateUpscalerCombo(string lang)
+    {
+        string currentMode = _session.SupportsLiveUpscaler
+            ? GameUpscalingSettings.Read(App.Settings, _session.Game, _session.DataRoot)
+            : GameUpscalingSettings.Default;
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            UpscalerModeCombo.Items.Clear();
+            foreach (string mode in GameUpscalingSettings.Options)
+            {
+                UpscalerModeCombo.Items.Add(new ComboBoxItem
+                {
+                    Tag = mode,
+                    Content = Pages.GameUpscalingDialog.FormatModeLabel(mode, lang),
+                });
+            }
+            SelectUpscalerModeInComboCore(currentMode);
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+    }
+
+    private void SelectUpscalerModeInCombo(string mode)
+    {
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            SelectUpscalerModeInComboCore(mode);
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+    }
+
+    private void SelectUpscalerModeInComboCore(string mode)
+    {
+        string normalized = GameUpscalingSettings.NormalizeMode(mode);
+        foreach (ComboBoxItem item in UpscalerModeCombo.Items.OfType<ComboBoxItem>())
+        {
+            if (string.Equals(item.Tag as string, normalized, StringComparison.Ordinal))
+            {
+                UpscalerModeCombo.SelectedItem = item;
+                return;
+            }
+        }
+        if (UpscalerModeCombo.Items.Count > 0)
+            UpscalerModeCombo.SelectedIndex = 0;
+    }
+
+    private async void UpscalerModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || _updatingControls || !_session.SupportsLiveUpscaler)
+            return;
+        if (UpscalerModeCombo.SelectedItem is not ComboBoxItem { Tag: string selectedMode })
+            return;
+
+        string normalized = GameUpscalingSettings.NormalizeMode(selectedMode);
+        GameUpscalingConfig current = GameUpscalingSettings.ReadConfig(App.Settings, _session.Game, _session.DataRoot);
+        GameUpscalingConfig next = string.Equals(current.Mode, normalized, StringComparison.Ordinal)
+            ? current
+            : GameUpscalingConfig.ForMode(normalized);
+
+        try
+        {
+            GameUpscalingSettings.SetConfig(App.Settings, _session.Game, _session.DataRoot, next);
+            App.Settings.Save(_session.DataRoot);
+        }
+        catch
+        {
+            // Best-effort persistence; still apply live upscaler below.
+        }
+
+        if (_session.Client is null)
+            return;
+
+        _pendingUpscaler = next;
+        if (_upscalerSending)
+            return;
+
+        _upscalerSending = true;
+        try
+        {
+            bool lastOk = false;
+            GameUpscalingConfig lastApplied = next;
+            while (!_isClosed && _pendingUpscaler is { } target)
+            {
+                _pendingUpscaler = null;
+                lastApplied = target;
+                lastOk = await _session.SetUpscalerAsync(target);
+            }
+            if (!_isClosed)
+            {
+                string lang = Strings.ResolveLanguage(App.Settings.Language);
+                string label = Pages.GameUpscalingDialog.FormatModeLabel(lastApplied.Mode, lang);
+                ShowFeedback(
+                    lastOk
+                        ? Strings.T(lang, $"已实时切换画面超分：{label}", $"Image upscaling applied live: {label}", $"画面アップスケーリングを即時適用しました：{label}")
+                        : Strings.T(lang, "画面超分热切换失败，请确认游戏正在运行", "Failed to hot-reload upscaling — check that the game is running", "アップスケーリングの即時切替に失敗しました"),
+                    lastOk ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            }
+        }
+        finally
+        {
+            _upscalerSending = false;
         }
     }
 

@@ -364,3 +364,25 @@ struct OnlineGameManifest: Decodable {
         return try parse(data)
     }
 }
+
+extension ModGameDescriptor {
+    static func resolve(for game: Game) -> ModGameDescriptor {
+        if let exact = classifyGameRootDir(game.url) {
+            return exact
+        }
+        let catalog = OnlineGame.catalogEntry(for: game)
+        if let catalog, !supported.contains(where: { $0.id == catalog.id }) {
+            return ModGameDescriptor.localOnly(id: "local:" + catalog.id, title: catalog.title)
+        }
+        if let classified = classifyDirectory(game.url) {
+            return classified
+        }
+        if let catalog {
+            return ModGameDescriptor.localOnly(id: "local:" + catalog.id, title: catalog.title)
+        }
+        if let key = game.artworkKey, !key.isEmpty {
+            return ModGameDescriptor.localOnly(id: "local:" + key, title: game.displayName)
+        }
+        return ModGameDescriptor.localOnly(id: "local-dir:" + game.id, title: game.displayName)
+    }
+}

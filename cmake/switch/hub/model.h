@@ -31,6 +31,7 @@ const char *hub_root(void);
 #define HUB_ENCODING_SETTING ".alicehub-text-encoding"
 #define HUB_UPSCALER_SETTING ".alicehub-upscaler"
 #define HUB_FONT_SCALE_SETTING ".alicehub_font_scale"
+#define HUB_AUDIO_MIXER_SETTING ".alicehub_audio_mixer"
 #define HUB_FONT_SCALE_MIN 75
 #define HUB_FONT_SCALE_MAX 160
 #define HUB_FONT_SCALE_DEFAULT 100
@@ -119,6 +120,14 @@ typedef struct {
 } HubUpscalingConfig;
 
 typedef struct {
+    int master_pct;
+    int bgm_pct;
+    int se_pct;
+    int voice_pct;
+    unsigned mute_mask;
+} HubAudioMixerConfig;
+
+typedef struct {
     HubGame game;
     char error[512];
 } HubHandoff;
@@ -150,6 +159,11 @@ HubUpscalingConfig hub_game_upscaler_config_get(const char *dir);
 bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg);
 int hub_game_font_scale_get(const char *dir);
 bool hub_game_font_scale_set(const char *dir, int pct);
+HubAudioMixerConfig hub_audio_mixer_defaults(void);
+void hub_audio_mixer_normalize(HubAudioMixerConfig *cfg);
+bool hub_audio_mixer_is_default(const HubAudioMixerConfig *cfg);
+HubAudioMixerConfig hub_game_audio_mixer_get(const char *dir);
+bool hub_game_audio_mixer_set(const char *dir, const HubAudioMixerConfig *cfg);
 bool hub_system4_resolve(const char *dir, char target[HUB_PATH_SIZE], bool *uses_dsr);
 bool hub_system4_has_daisengoku_entry(const char *dir, bool *has_dsr);
 bool hub_system4_save_key(const char *name, const char *dir, const char *target,
