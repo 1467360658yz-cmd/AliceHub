@@ -779,6 +779,20 @@ internal static class WebDavSyncChecks
         server.OmitEtag = false;
         await sync.SyncAsync(endpoint, adapter, ct: ct); // re-cache strong ETag
 
+        // 5b. When MOVE omits ETag/Last-Modified, do not cache unverified metadata from a later PROPFIND
+        // so a same-size concurrent cloud overwrite is still detected on the next sync.
+        server.OmitMoveMetadata = true;
+        await File.WriteAllBytesAsync(localPath, [9, 9, 9, 9], ct);
+        var noMetaUpload = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        server.Set(remotePath, [7, 7, 7, 7]); // same size overwrite by another client
+        Volatile.Write(ref getCount, 0);
+        var detectSameSize = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(noMetaUpload.Uploaded == 1 && Volatile.Read(ref getCount) == 1 &&
+              detectSameSize.Downloaded == 1 &&
+              (await File.ReadAllBytesAsync(localPath, ct)).SequenceEqual(new byte[] { 7, 7, 7, 7 }),
+            "WebDAV verifies remote content on next sync when MOVE omits metadata (detects same-size concurrent overwrite)");
+        server.OmitMoveMetadata = false;
+
         // 6. Conflict resolution: Keep Local force-uploads local, updates baseline, removes .conflict-* sidecar.
         await File.WriteAllBytesAsync(localPath, [31, 32], ct);
         server.Set(remotePath, [41, 42]);
@@ -921,6 +935,7 @@ internal static class WebDavSyncChecks
         public volatile bool TruncateDownload;
         public volatile bool FailedStage;
         public volatile bool OmitEtag;
+        public volatile bool OmitMoveMetadata;
         public volatile byte[]? ChangeBeforeMove;
         public Action<string>? OnGet { get; set; }
         public Action<string, string>? OnRequest { get; set; }
@@ -1039,6 +1054,8 @@ internal static class WebDavSyncChecks
                     {
                         files[destination] = files[path];
                         files.Remove(path);
+                        if (!OmitEtag && !OmitMoveMetadata)
+                            response.Headers["ETag"] = ETag(files[destination]);
                         response.StatusCode = exists ? 204 : 201;
                     }
                 }

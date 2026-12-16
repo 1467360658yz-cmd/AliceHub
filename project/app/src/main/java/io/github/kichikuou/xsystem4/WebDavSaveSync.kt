@@ -533,22 +533,13 @@ object WebDavSaveSync {
         try {
             if (cancelHandle?.isCancelled == true) throw IOException("WebDAV request cancelled")
             client.ensureDirectory(remoteParentDir)
-            var (etag, lastMod) = client.upload(
+            val (etag, lastMod) = client.upload(
                 remoteFilePath,
                 localBytes,
                 expectedEtag = null,
                 createOnly = false
             )
-            if (etag == null && lastMod == null) {
-                val leaf = relativePath.substringAfterLast('/')
-                runCatching {
-                    client.listDirectory(remoteParentDir)
-                        ?.firstOrNull { !it.isDirectory && it.name == leaf }
-                }.getOrNull()?.let { fresh ->
-                    etag = fresh.etag
-                    lastMod = fresh.lastModified
-                }
-            }
+            val hasUploadMeta = !etag.isNullOrEmpty() || !lastMod.isNullOrEmpty()
 
             val stateFile = stateFileFor(appCtx, config, gameName)
             val records = loadRecords(stateFile)
@@ -557,7 +548,7 @@ object WebDavSaveSync {
                 hash = localHash,
                 remoteEtag = etag,
                 remoteModified = lastMod,
-                remoteSize = localBytes.size.toLong(),
+                remoteSize = if (hasUploadMeta) localBytes.size.toLong() else -1L,
                 conflictHashes = null,
                 conflictFile = null
             )

@@ -7274,14 +7274,19 @@ int main(void)
                 self.end_headers()
                 self.wfile.write(xml)
 
+        probe_cflags = subprocess.run(["pkg-config", "--cflags", "libcurl"], capture_output=True, text=True)
+        probe_libs = subprocess.run(["pkg-config", "--libs", "libcurl"], capture_output=True, text=True)
+        if probe_cflags.returncode != 0 or probe_libs.returncode != 0:
+            self.skipTest("host libcurl development package required for WebDAV conflict test")
+        curl_cflags = shlex.split(probe_cflags.stdout)
+        curl_libs = shlex.split(probe_libs.stdout)
+
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ConflictDavHandler)
         srv.state = {"lock": threading.Lock(), "dirs": {"/", "/dav"}, "files": {}, "seq": 0}
         port = srv.server_address[1]
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         try:
-            curl_cflags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "libcurl"], text=True))
-            curl_libs = shlex.split(subprocess.check_output(["pkg-config", "--libs", "libcurl"], text=True))
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 exe = root / "test_webdav_conflicts"

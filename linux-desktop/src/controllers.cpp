@@ -618,7 +618,23 @@ void DownloadQueue::restore()
 }
 
 // ================================================================ WebDavController
-WebDavController::WebDavController(SecretStore *secrets, QObject *parent) : QObject(parent), m_secrets(secrets) { reload(); }
+WebDavController::WebDavController(SecretStore *secrets, EngineLauncher *launcher, QObject *parent)
+    : QObject(parent), m_secrets(secrets), m_launcher(launcher)
+{
+    reload();
+}
+
+WebDavController::~WebDavController()
+{
+    releaseGameLock();
+}
+
+void WebDavController::releaseGameLock()
+{
+    if (m_launcher && !m_lockedGamePath.isEmpty())
+        m_launcher->releaseMutationLock(m_lockedGamePath);
+    m_lockedGamePath.clear();
+}
 
 bool WebDavController::keyringAvailable() const { return m_secrets && m_secrets->available(); }
 
@@ -747,18 +763,31 @@ QVariantList WebDavController::conflicts(int engine, const QString &name) const
 bool WebDavController::resolveConflict(int engine, const QString &name, const QString &relPath, bool keepCloud)
 {
     if (m_busy || relPath.isEmpty()) return false;
+    const QString root = Paths::dataRoot();
+    if (m_launcher) {
+        const CoreGame g = Core::describe(root, engine, name);
+        if (!g.path.isEmpty()) {
+            if (!m_launcher->acquireMutationLock(g.path)) {
+                m_status = tr("Close the running game first.");
+                emit changed();
+                emit finished(false, m_status);
+                return false;
+            }
+            m_lockedGamePath = g.path;
+        }
+    }
     m_busy = true; m_stop = false;
     m_status = keepCloud ? tr("Applying cloud save…") : tr("Uploading local save…");
     emit changed();
     const QVariantMap cfg = m_cfg;
     const QString pw = password();
-    const QString root = Paths::dataRoot();
     struct R { bool ok = false; QString error; };
     runAsync(this, [this, root, cfg, pw, engine, name, relPath, keepCloud] {
         R r;
         r.ok = Core::webdavResolveConflict(root, cfg, pw, engine, name, relPath, keepCloud, &r.error, &m_stop);
         return r;
     }, [this, relPath, keepCloud](const R &r) {
+        releaseGameLock();
         m_busy = false;
         if (r.ok) {
             m_status = keepCloud

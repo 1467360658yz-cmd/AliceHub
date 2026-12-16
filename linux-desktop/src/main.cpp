@@ -74,7 +74,7 @@ int main(int argc, char **argv)
     SaveController saves(&settings, &launcher);
     GameTools tools;
     SecretStore secrets;
-    WebDavController webdav(&secrets);
+    WebDavController webdav(&secrets, &launcher);
     TranslationManager translation(&secrets);
     launcher.setTranslation(&translation);
     launcher.setWebDav(&webdav);

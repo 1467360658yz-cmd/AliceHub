@@ -23,19 +23,6 @@
 #include <string.h>
 #include <time.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef NOGDI
-#define NOGDI
-#endif
-#include <windows.h>
-#endif
-
 #include <SDL.h>
 
 #include "system4.h"
@@ -58,6 +45,19 @@
 #include "sact.h"
 #include "savedata.h"
 #include "scene.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#include <windows.h>
+#endif
 #include "vm.h"
 #include "vm/page.h"
 #include "xsystem4.h"

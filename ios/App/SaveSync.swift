@@ -2296,7 +2296,6 @@ enum WebDavSaveSync {
         let remoteFilePath = "\(remoteGamePath)/\(relPath)"
         let parentParts = relPath.split(separator: "/").dropLast()
         let remoteParentDir = parentParts.isEmpty ? remoteGamePath : "\(remoteGamePath)/\(parentParts.joined(separator: "/"))"
-        let leaf = (relPath as NSString).lastPathComponent
 
         let client = try WebDavClient(config: config, timeout: 12)
         try client.ensureDirectory(remoteParentDir, isCancelled: isCancelled)
@@ -2307,23 +2306,17 @@ enum WebDavSaveSync {
             createOnly: false,
             isCancelled: isCancelled
         )
-        var etag = uploaded.etag
-        var lastMod = uploaded.lastModified
-        if etag == nil && lastMod == nil,
-           let fresh = try? client.listDirectory(remoteParentDir, isCancelled: isCancelled)?
-               .first(where: { !$0.isDirectory && $0.name == leaf }) {
-            etag = fresh.etag
-            lastMod = fresh.lastModified
-        }
+        let hasUploadMeta = (uploaded.etag != nil && !uploaded.etag!.isEmpty) ||
+            (uploaded.lastModified != nil && !uploaded.lastModified!.isEmpty)
 
         let stateFile = stateURL(config: config, game: game, support: support)
         var records = loadState(stateFile)
         let previousConflictFile = records[relPath]?.conflictFile
         records[relPath] = FileRecord(
             hash: localHash,
-            etag: etag,
-            lastModified: lastMod,
-            size: Int64(localData.count),
+            etag: uploaded.etag,
+            lastModified: uploaded.lastModified,
+            size: hasUploadMeta ? Int64(localData.count) : -1,
             conflict: nil,
             conflictFile: nil
         )

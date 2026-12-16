@@ -3447,14 +3447,6 @@ bool hub_webdav_resolve_conflict(const char *root,
         char etag[192] = "", lm[96] = "";
         snprintf(etag, sizeof(etag), "%s", rh.etag);
         snprintf(lm, sizeof(lm), "%s", rh.last_modified);
-        if (!etag[0] && !lm[0]) {
-            HubWebDavEntry fresh;
-            char probe_err[160] = "";
-            if (refresh_remote_file(cfg, remote_parent, remote_leaf, stop, &fresh, probe_err)) {
-                snprintf(etag, sizeof(etag), "%s", fresh.etag);
-                snprintf(lm, sizeof(lm), "%s", fresh.last_modified);
-            }
-        }
 
         SyncRecord *rec = sync_record_upsert(&records, rel_path);
         if (!rec) {
@@ -3464,7 +3456,7 @@ bool hub_webdav_resolve_conflict(const char *root,
         snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
         snprintf(rec->etag, sizeof(rec->etag), "%s", etag);
         snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", lm);
-        rec->size = (int64_t)loc_len;
+        rec->size = (etag[0] || lm[0]) ? (int64_t)loc_len : -1;
         rec->has_conflict = false;
         rec->conflict_local[0] = '\0';
         rec->conflict_remote[0] = '\0';

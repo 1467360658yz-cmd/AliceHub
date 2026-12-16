@@ -258,7 +258,6 @@ public sealed class WebDavSaveSync(string dataRoot)
 
         int uploaded = 0, downloaded = 0, conflicts = 0;
         bool backedUp = false;
-        var pendingMetadataRefresh = new List<(string RelativePath, string RemotePath, string LocalHash, long ExpectedSize)>();
         foreach (string path in local.Keys.Union(remote.Keys, StringComparer.OrdinalIgnoreCase)
                      .OrderBy(path => path, StringComparer.Ordinal))
         {
@@ -294,13 +293,12 @@ public sealed class WebDavSaveSync(string dataRoot)
                     continue;
                 }
                 uploaded++;
+                bool hasFastMeta = fastUpload.ETag is not null || fastUpload.LastModified is not null;
                 await RememberAsync(path, new Baseline(
                     localHash!,
                     RemoteEtag: fastUpload.ETag,
                     RemoteLastModified: fastUpload.LastModified,
-                    RemoteSize: localBytes!.LongLength));
-                if (fastUpload.ETag is null && fastUpload.LastModified is null)
-                    pendingMetadataRefresh.Add((path, fastRemotePath, localHash!, localBytes.LongLength));
+                    RemoteSize: hasFastMeta ? localBytes!.LongLength : null));
                 continue;
             }
 
@@ -340,13 +338,12 @@ public sealed class WebDavSaveSync(string dataRoot)
                     continue;
                 }
                 uploaded++;
+                bool hasUploadMeta = uploadResult.ETag is not null || uploadResult.LastModified is not null;
                 await RememberAsync(path, new Baseline(
                     localHash!,
                     RemoteEtag: uploadResult.ETag,
                     RemoteLastModified: uploadResult.LastModified,
-                    RemoteSize: localBytes!.LongLength));
-                if (uploadResult.ETag is null && uploadResult.LastModified is null)
-                    pendingMetadataRefresh.Add((path, remotePath, localHash!, localBytes.LongLength));
+                    RemoteSize: hasUploadMeta ? localBytes!.LongLength : null));
             }
             else if (!hasLocal || (!localChanged && remoteChanged))
             {
@@ -392,35 +389,6 @@ public sealed class WebDavSaveSync(string dataRoot)
             }
         }
 
-        if (pendingMetadataRefresh.Count > 0 && !stop.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            foreach (var group in pendingMetadataRefresh.GroupBy(item => ParentPath(item.RemotePath), StringComparer.Ordinal))
-            {
-                if (stop.IsCancellationRequested || ct.IsCancellationRequested)
-                    break;
-                IReadOnlyList<WebDavEntry>? refreshed;
-                try { refreshed = await client.ListAsync(group.Key, ct); }
-                catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException) { continue; }
-                if (refreshed is null)
-                    continue;
-                foreach (var item in group)
-                {
-                    string leaf = LeafName(item.RemotePath);
-                    var match = refreshed.FirstOrDefault(e => !e.Directory && string.Equals(e.Name, leaf, StringComparison.Ordinal))
-                        ?? refreshed.FirstOrDefault(e => !e.Directory && string.Equals(e.Name, leaf, StringComparison.OrdinalIgnoreCase));
-                    if (match is null || (match.Size is long s && s != item.ExpectedSize))
-                        continue;
-                    string? freshEtag = FormatStrongEtag(match.ETag);
-                    if (freshEtag is null && string.IsNullOrEmpty(match.LastModified))
-                        continue;
-                    await RememberAsync(item.RelativePath, new Baseline(
-                        item.LocalHash,
-                        RemoteEtag: freshEtag,
-                        RemoteLastModified: match.LastModified,
-                        RemoteSize: match.Size ?? item.ExpectedSize));
-                }
-            }
-        }
         return new WebDavSyncResult(uploaded, downloaded, conflicts);
 
         // Windows treats Save/ and SAVE/ as one directory. Reuse the longest
@@ -565,25 +533,12 @@ public sealed class WebDavSaveSync(string dataRoot)
                     throw new IOException($"Could not upload local save '{normalizedPath}' to resolve WebDAV conflict.");
             }
 
-            string? resultEtag = uploadResult.ETag;
-            string? resultLastModified = uploadResult.LastModified;
-            long resultSize = localBytes.LongLength;
-            if (resultEtag is null && resultLastModified is null)
-            {
-                var refreshed = await TryFindRemoteEntryAfterUploadAsync(client, remoteInfo.RemotePath, localBytes.LongLength, ct);
-                if (refreshed is not null)
-                {
-                    resultEtag = FormatStrongEtag(refreshed.ETag);
-                    resultLastModified = refreshed.LastModified;
-                    resultSize = refreshed.Size ?? localBytes.LongLength;
-                }
-            }
-
+            bool hasKeepLocalMeta = uploadResult.ETag is not null || uploadResult.LastModified is not null;
             baselines[localPath] = new Baseline(
                 localHash,
-                RemoteEtag: resultEtag,
-                RemoteLastModified: resultLastModified,
-                RemoteSize: resultSize);
+                RemoteEtag: uploadResult.ETag,
+                RemoteLastModified: uploadResult.LastModified,
+                RemoteSize: hasKeepLocalMeta ? localBytes.LongLength : null);
             await SaveBaselinesAsync(stateFile, baselines, aliasHintFile, remoteAlias);
             await RemoveConflictSidecarsAsync(target, normalizedPath, previousBaseline?.ConflictCopyPath, ct);
         }
@@ -724,27 +679,6 @@ public sealed class WebDavSaveSync(string dataRoot)
         return (Join(folder, Join(matchedPrefix, leaf)), null);
     }
 
-    private static async Task<WebDavEntry?> TryFindRemoteEntryAfterUploadAsync(
-        WebDavClient client, string remotePath, long expectedSize, CancellationToken ct)
-    {
-        try
-        {
-            var refreshed = await client.ListAsync(ParentPath(remotePath), ct);
-            if (refreshed is null)
-                return null;
-            string leaf = LeafName(remotePath);
-            var match = refreshed.FirstOrDefault(e => !e.Directory && string.Equals(e.Name, leaf, StringComparison.Ordinal))
-                ?? refreshed.FirstOrDefault(e => !e.Directory && string.Equals(e.Name, leaf, StringComparison.OrdinalIgnoreCase));
-            if (match is null || (match.Size is long s && s != expectedSize))
-                return null;
-            return match;
-        }
-        catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException)
-        {
-            return null;
-        }
-    }
-
     private string? FindExistingStateFile(string stateScope, IWebDavSaveTarget target)
     {
         var candidateAliases = new List<string>();
@@ -880,18 +814,6 @@ public sealed class WebDavSaveSync(string dataRoot)
         return candidateLeaf.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
             candidateLeaf.EndsWith(extension, StringComparison.OrdinalIgnoreCase) &&
             candidateLeaf.Length > prefix.Length + extension.Length;
-    }
-
-    private static string ParentPath(string remotePath)
-    {
-        int slash = remotePath.LastIndexOf('/');
-        return slash < 0 ? "" : remotePath[..slash];
-    }
-
-    private static string LeafName(string remotePath)
-    {
-        int slash = remotePath.LastIndexOf('/');
-        return slash < 0 ? remotePath : remotePath[(slash + 1)..];
     }
 
     internal static bool Ignore(string name)

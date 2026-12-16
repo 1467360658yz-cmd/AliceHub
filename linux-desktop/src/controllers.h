@@ -181,7 +181,8 @@ class WebDavController : public QObject
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool keyringAvailable READ keyringAvailable CONSTANT)
 public:
-    WebDavController(SecretStore *secrets, QObject *parent = nullptr);
+    WebDavController(SecretStore *secrets, EngineLauncher *launcher = nullptr, QObject *parent = nullptr);
+    ~WebDavController() override;
     QVariantMap config() const { return m_cfg; }
     bool hasPassword() const;
     bool busy() const { return m_busy; }
@@ -209,7 +210,10 @@ signals:
     void finished(bool ok, const QString &message);
 private:
     QString password() const;
+    void releaseGameLock();
     SecretStore *m_secrets;
+    EngineLauncher *m_launcher = nullptr;
+    QString m_lockedGamePath;
     QVariantMap m_cfg;
     bool m_busy = false;
     QString m_status;
