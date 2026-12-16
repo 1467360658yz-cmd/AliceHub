@@ -443,7 +443,7 @@ static bool is_game_asset_subdir(const char *name)
     static const char *const dirs[] = {
         "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music",
         "voice", "sound", "script", "font", "fonts", "pic", "graph", "se",
-        "midi", "wav", "ogg", "flat", "resource", "resources", "system", "patch",
+        "midi", "wav", "ogg", "flat", "resource", "resources", "system",
     };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i)
         if (!strcasecmp(name, dirs[i]))
@@ -564,6 +564,27 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         if (evenicle2 && n >= 7 && !strncasecmp(path + n - 7, "mai/sc/", 7) &&
             (n == 7 || path[n - 8] == '/'))
             n -= 7;
+        /* Preserve known game asset subdirectory prefixes (e.g. cg/, Data/, BGM/)
+           so archives like cg/image.bmp or MyMod/cg/image.bmp keep those subdirs. */
+        {
+            size_t prefix_end = 0;
+            size_t pos = 0;
+            while (pos < n) {
+                const char *slash = memchr(path + pos, '/', n - pos);
+                if (!slash) break;
+                size_t seg_len = (size_t)(slash - (path + pos));
+                if (seg_len > 0 && seg_len < 64) {
+                    char seg[64];
+                    memcpy(seg, path + pos, seg_len);
+                    seg[seg_len] = 0;
+                    if (is_game_asset_subdir(seg))
+                        break;
+                }
+                prefix_end = (size_t)(slash - path + 1);
+                pos = prefix_end;
+            }
+            n = prefix_end;
+        }
         path[n] = 0;
         unsigned depth = 0;
         for (char *p = path; *p; ++p) depth += *p == '/';

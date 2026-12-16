@@ -23,7 +23,7 @@ public sealed class OverlayManager
     {
         "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music",
         "voice", "sound", "script", "font", "fonts", "pic", "graph", "se",
-        "midi", "wav", "ogg", "flat", "resource", "resources", "system", "patch",
+        "midi", "wav", "ogg", "flat", "resource", "resources", "system",
     };
     private readonly GameEntry _game;
     private readonly string _gameDir;

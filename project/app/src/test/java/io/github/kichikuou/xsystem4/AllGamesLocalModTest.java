@@ -230,7 +230,21 @@ public class AllGamesLocalModTest {
         assertEquals("mod-playlist", readText(new File(gameDir, "playlist.txt")));
         assertTrue(Item.Companion.canRestoreVanillaDir(gameDir));
 
+        // Incidental top-level readme.txt alongside wrapper/Custom.ain must NOT prevent descending
+        // into wrapper/ even when targetDir already contains readme.txt.
         GameListKt.restoreVanillaFromModDir(gameDir);
+        writeText(new File(gameDir, "readme.txt"), "vanilla-readme");
+        File readmeAndWrapper = tmp.newFolder("ReadmeAndWrapperStaging");
+        writeText(new File(readmeAndWrapper, "readme.txt"), "mod-readme");
+        writeText(new File(readmeAndWrapper, "Patch/Custom.ain"), "mod-wrapped-ain");
+        GameListKt.applyModStagingToGameDirInternal(readmeAndWrapper, gameDir, true, false, false);
+        assertEquals("mod-wrapped-ain", readText(new File(gameDir, "Custom.ain")));
+        assertFalse("Wrapper folder must be unwrapped", new File(gameDir, "Patch/Custom.ain").exists());
+        assertEquals("Incidental outer readme must not overwrite vanilla readme",
+                "vanilla-readme", readText(new File(gameDir, "readme.txt")));
+
+        GameListKt.restoreVanillaFromModDir(gameDir);
+        assertEquals("vanilla-ain", readText(new File(gameDir, "Custom.ain")));
         assertEquals("vanilla-playlist", readText(new File(gameDir, "playlist.txt")));
         assertFalse(Item.Companion.canRestoreVanillaDir(gameDir));
     }

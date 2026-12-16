@@ -249,7 +249,7 @@ enum ModOverlay {
     private static let assetSubdirectoryNames: Set<String> = [
         "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music", "voice",
         "sound", "script", "font", "fonts", "pic", "graph", "se", "midi", "wav",
-        "ogg", "flat", "resource", "resources", "system", "patch"
+        "ogg", "flat", "resource", "resources", "system"
     ]
     private static func isAllowedHiddenLeaf(_ relative: String) -> Bool {
         let lower = relative.lowercased()
@@ -281,7 +281,8 @@ enum ModOverlay {
         try ModFiles.walk(directory).contains { isUsableModFile($0, relativeTo: directory) }
     }
     private static func isKnownAssetSubdirectory(_ directory: URL) throws -> Bool {
-        assetSubdirectoryNames.contains(directory.lastPathComponent.lowercased()) && (try hasUsableFiles(in: directory))
+        guard assetSubdirectoryNames.contains(directory.lastPathComponent.lowercased()) else { return false }
+        return try hasUsableFiles(in: directory)
     }
     private static func containsModPayload(_ directory: URL) throws -> Bool {
         for entry in try ModFiles.walk(directory) {

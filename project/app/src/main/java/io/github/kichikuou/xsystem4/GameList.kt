@@ -3588,7 +3588,7 @@ private val EXCLUDED_MOD_SAVE_DAT_FILES = setOf(
 private val KNOWN_MOD_ASSET_SUBDIRS = setOf(
     "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music",
     "voice", "sound", "script", "font", "fonts", "pic", "graph", "se",
-    "midi", "wav", "ogg", "flat", "resource", "resources", "system", "patch"
+    "midi", "wav", "ogg", "flat", "resource", "resources", "system"
 )
 
 private fun isModEngineRcName(name: String): Boolean =
@@ -3625,11 +3625,16 @@ private fun isModAssetFile(file: File): Boolean {
     return ext in MOD_ASSET_EXTENSIONS
 }
 
-private fun isEligibleModFile(file: File, relPathFromRoot: String, targetDir: File?): Boolean {
+private fun isEligibleModFile(
+    file: File,
+    relPathFromRoot: String,
+    targetDir: File?,
+    allowTargetExistingFallback: Boolean = true
+): Boolean {
     if (!file.isFile) return false
     if (isModPathSkipped(relPathFromRoot)) return false
     if (isModAssetFile(file)) return true
-    if (targetDir != null && targetDir.isDirectory) {
+    if (allowTargetExistingFallback && targetDir != null && targetDir.isDirectory) {
         val dest = resolveCaseInsensitiveDest(targetDir, relPathFromRoot)
         if (dest.isFile) return true
     }
@@ -3661,7 +3666,8 @@ private fun isProtectedModAssetSubdir(dir: File, targetDir: File?): Boolean {
 private fun subtreeContainsEligibleModFiles(
     subtreeDir: File,
     relRoot: File,
-    targetDir: File?
+    targetDir: File?,
+    allowTargetExistingFallback: Boolean = true
 ): Boolean {
     return subtreeDir.walkTopDown()
         .onEnter { d -> d == subtreeDir || !isIgnoredModDir(d) }
@@ -3669,7 +3675,8 @@ private fun subtreeContainsEligibleModFiles(
             f.isFile && isEligibleModFile(
                 f,
                 f.relativeTo(relRoot).path.replace('\\', '/'),
-                targetDir
+                targetDir,
+                allowTargetExistingFallback
             )
         }
 }
@@ -3677,20 +3684,26 @@ private fun subtreeContainsEligibleModFiles(
 private fun childDirContainsEligibleModFiles(
     childDir: File,
     parentDir: File,
-    targetDir: File?
+    targetDir: File?,
+    allowTargetExistingFallback: Boolean = true
 ): Boolean {
-    if (subtreeContainsEligibleModFiles(childDir, parentDir, targetDir)) {
+    if (subtreeContainsEligibleModFiles(childDir, parentDir, targetDir, allowTargetExistingFallback)) {
         return true
     }
     if (!isProtectedModAssetSubdir(childDir, targetDir)) {
-        if (subtreeContainsEligibleModFiles(childDir, childDir, targetDir)) {
+        if (subtreeContainsEligibleModFiles(childDir, childDir, targetDir, allowTargetExistingFallback)) {
             return true
         }
         val nestedDirs = childDir.listFiles()
             ?.filter { it.isDirectory && !isIgnoredModDir(it) }
             .orEmpty()
         if (nestedDirs.size == 1 && !isProtectedModAssetSubdir(nestedDirs[0], targetDir)) {
-            return childDirContainsEligibleModFiles(nestedDirs[0], childDir, targetDir)
+            return childDirContainsEligibleModFiles(
+                nestedDirs[0],
+                childDir,
+                targetDir,
+                allowTargetExistingFallback
+            )
         }
     }
     return false
@@ -3714,20 +3727,20 @@ private fun isStandaloneFullModDir(modRoot: File): Boolean {
     return hasAin && (hasRibuluo || hasBfyy || hasDaiSengoku)
 }
 
-private fun findModRootDir(
+private fun findModRootDirWithMode(
     stagingDir: File,
-    targetDir: File? = null,
-    isCnPatch: Boolean = false
-): File {
+    targetDir: File?,
+    allowTargetExistingFallback: Boolean
+): File? {
     var cur = stagingDir
     while (true) {
         val children = cur.listFiles() ?: break
-        if (children.any { it.isFile && isEligibleModFile(it, it.name, targetDir) }) {
+        if (children.any { it.isFile && isEligibleModFile(it, it.name, targetDir, allowTargetExistingFallback) }) {
             return cur
         }
         val nonHiddenDirs = children.filter { it.isDirectory && !isIgnoredModDir(it) }
         val dirsWithEligible = nonHiddenDirs.filter { d ->
-            childDirContainsEligibleModFiles(d, cur, targetDir)
+            childDirContainsEligibleModFiles(d, cur, targetDir, allowTargetExistingFallback)
         }
         if (dirsWithEligible.size == 1) {
             val onlyDir = dirsWithEligible[0]
@@ -3736,10 +3749,26 @@ private fun findModRootDir(
                 continue
             }
         }
-        if (dirsWithEligible.isNotEmpty() && subtreeContainsEligibleModFiles(cur, cur, targetDir)) {
+        if (dirsWithEligible.isNotEmpty() &&
+            subtreeContainsEligibleModFiles(cur, cur, targetDir, allowTargetExistingFallback)
+        ) {
             return cur
         }
         break
+    }
+    return null
+}
+
+private fun findModRootDir(
+    stagingDir: File,
+    targetDir: File? = null,
+    isCnPatch: Boolean = false
+): File {
+    // Prefer recognized engine assets first so incidental existing files (e.g. top-level readme.txt
+    // alongside wrapper/Game.ain) never prevent descending into the real payload wrapper directory.
+    findModRootDirWithMode(stagingDir, targetDir, allowTargetExistingFallback = false)?.let { return it }
+    if (targetDir != null && targetDir.isDirectory) {
+        findModRootDirWithMode(stagingDir, targetDir, allowTargetExistingFallback = true)?.let { return it }
     }
     throw GameList.InstallFailureException(
         if (isCnPatch) R.string.cn_patch_invalid_package else R.string.mod_invalid_package

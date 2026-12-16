@@ -95,6 +95,14 @@ class SwitchModsTest(unittest.TestCase):
                     "bgm/direct.ogg": b"direct-bgm",
                     "bgm/extra.ogg": b"extra-bgm",
                 },
+                "cg-subdir-asset.zip": {
+                    "cg/image.bmp": b"cg-bmp",
+                    "bgm/track.wav": b"bgm-wav",
+                },
+                "wrapped-cg-asset.zip": {
+                    "MyMod/cg/image.bmp": b"wrapped-cg-bmp",
+                    "MyMod/Data/Event.alk": b"wrapped-event-alk",
+                },
                 "empty-sys35.zip": {
                     "GameSA.ALD": b"",
                     "xsystem35.gr": b"",
@@ -360,6 +368,19 @@ int main(void)
     expect(CUSTOM4 "/bgm/extra.ogg", "extra-bgm");
     assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, NULL, &cb, error));
     assert(access(CUSTOM4 "/bgm", F_OK));
+    /* Asset-based selection must preserve known asset subdirectories (cg/, bgm/, Data/) */
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "cg-subdir-asset.zip", &cb, error));
+    expect(CUSTOM4 "/cg/image.bmp", "cg-bmp");
+    expect(CUSTOM4 "/bgm/track.wav", "bgm-wav");
+    assert(access(CUSTOM4 "/image.bmp", F_OK));
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, NULL, &cb, error));
+    assert(access(CUSTOM4 "/cg", F_OK) && access(CUSTOM4 "/bgm", F_OK));
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "wrapped-cg-asset.zip", &cb, error));
+    expect(CUSTOM4 "/cg/image.bmp", "wrapped-cg-bmp");
+    expect(CUSTOM4 "/Data/Event.alk", "wrapped-event-alk");
+    assert(access(CUSTOM4 "/MyMod", F_OK) && access(CUSTOM4 "/image.bmp", F_OK));
+    assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, NULL, &cb, error));
+    assert(access(CUSTOM4 "/cg", F_OK) && access(CUSTOM4 "/Data", F_OK));
     assert(mods_apply(".", &game, MODS_ARCHIVE, NULL, NULL, "custom-mod.tar.gz", &cb, error));
     expect(CUSTOM4 "/MyCustom.ain", "custom-tar-mod");
     expect(CUSTOM4 "/uif_config.json", "{}");
