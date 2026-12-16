@@ -36,7 +36,8 @@ public:
     };
     int mixerMaster = 100, mixerBgm = 100, mixerSe = 100, mixerVoice = 100, mixerMuteMask = 0;
     bool mixerHasVoice = true, mixerInitialized = true;
-    QuickSaveSlot quickSaves[4];
+    static constexpr int kQuickSaveMaxSlots = 10;
+    QuickSaveSlot quickSaves[kQuickSaveMaxSlots];
     QString quickSaveError;
     int quickSaveLoadCount = 0;
     QString lastScreenshotPath;
@@ -111,7 +112,7 @@ private:
         if (op == "quicksaveList") {
             if (m_engine != 2) return {{"json", QStringLiteral("{\"supported\":false,\"maxSlots\":0,\"slots\":[]}")}};
             QJsonArray slotsArr;
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < kQuickSaveMaxSlots; ++i) {
                 const QuickSaveSlot &sl = quickSaves[i];
                 QJsonObject item{{"slot", i + 1}, {"exists", sl.exists}, {"compatible", sl.exists && sl.compatible},
                                  {"timestampMs", static_cast<double>(sl.exists ? sl.timestampMs : 0)}};
@@ -121,7 +122,7 @@ private:
                 }
                 slotsArr << item;
             }
-            QJsonObject root{{"supported", true}, {"maxSlots", 4}, {"ainSig", QStringLiteral("0123456789abcdef")}, {"slots", slotsArr}};
+            QJsonObject root{{"supported", true}, {"maxSlots", kQuickSaveMaxSlots}, {"ainSig", QStringLiteral("0123456789abcdef")}, {"slots", slotsArr}};
             return {{"json", QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact))}};
         }
         if (op == "quicksaveSave") {
@@ -131,7 +132,7 @@ private:
                 QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", quickSaveError}};
                 return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
             }
-            if (slot < 1 || slot > 4) {
+            if (slot < 1 || slot > kQuickSaveMaxSlots) {
                 QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("invalid_slot")}};
                 return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
             }
@@ -148,7 +149,7 @@ private:
                 QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", quickSaveError}};
                 return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
             }
-            if (slot < 1 || slot > 4) {
+            if (slot < 1 || slot > kQuickSaveMaxSlots) {
                 QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("invalid_slot")}};
                 return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
             }
@@ -172,7 +173,7 @@ private:
                 QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", quickSaveError}};
                 return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
             }
-            if (slot < 1 || slot > 4) {
+            if (slot < 1 || slot > kQuickSaveMaxSlots) {
                 QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("invalid_slot")}};
                 return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
             }
@@ -557,8 +558,8 @@ private slots:
         eng.quickSaves[2] = FakeEngine::QuickSaveSlot{true, false, 1700000003000LL, 4096, QString()};
         RuntimeSession s("Rance X", 2, "/games/r10", "local:xsystem4:Rance10", TestUtil::root(), dir, QString());
         s.refresh();
-        QVERIFY(waitFor([&] { return s.connected() && s.quickSave().value("supported").toBool() && s.quickSave().value("slots").toList().size() == 4; }));
-        QCOMPARE(s.quickSave().value("maxSlots").toInt(), 4);
+        QVERIFY(waitFor([&] { return s.connected() && s.quickSave().value("supported").toBool() && s.quickSave().value("slots").toList().size() == 10; }));
+        QCOMPARE(s.quickSave().value("maxSlots").toInt(), 10);
         QCOMPARE(s.quickSave().value("ainSig").toString(), QString("0123456789abcdef"));
 
         auto slotAt = [&](int idx) { return s.quickSave().value("slots").toList().at(idx).toMap(); };
@@ -569,6 +570,8 @@ private slots:
         QCOMPARE(slotAt(2).value("compatible").toBool(), false);
         QCOMPARE(slotAt(2).value("timestampMs").toLongLong(), 1700000003000LL);
         QCOMPARE(slotAt(2).value("sizeBytes").toLongLong(), 4096LL);
+        QCOMPARE(slotAt(9).value("slot").toInt(), 10);
+        QCOMPARE(slotAt(9).value("exists").toBool(), false);
 
         // Save slot 1 and verify list refreshes + long expires window (>= 10s for 12000ms timeout)
         s.quickSaveSlot(1);
@@ -641,6 +644,41 @@ private slots:
         s.refreshQuickSaves();
         QVERIFY(waitFor([&] { return slotAt(3).value("exists").toBool(); }));
         QCOMPARE(slotAt(3).value("sizeBytes").toLongLong(), 8192LL);
+
+        // Save, load, and delete slot 10 (upper bound of 10-slot quick save)
+        s.quickSaveSlot(10);
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && slotAt(9).value("exists").toBool(); }));
+        QVERIFY(s.feedbackOk());
+        QCOMPARE(slotAt(9).value("compatible").toBool(), true);
+        QCOMPARE(slotAt(9).value("timestampMs").toLongLong(), 1700000010000LL);
+        QCOMPARE(slotAt(9).value("sizeBytes").toLongLong(), 13345LL);
+        QCOMPARE(slotAt(9).value("thumbnailPath").toString(), QString("/tmp/slot_10.png"));
+
+        s.quickLoadSlot(10);
+        QVERIFY(waitFor([&] { return eng.quickSaveLoadCount == 2 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(s.feedbackOk());
+
+        s.deleteQuickSaveSlot(10);
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && !slotAt(9).value("exists").toBool(); }));
+        QVERIFY(s.feedbackOk());
+
+        // Out-of-range slot 11 is rejected for save, load, and delete
+        fbSpy.clear();
+        s.quickSaveSlot(11);
+        QVERIFY(waitFor([&] { return fbSpy.count() >= 1 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(!s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+
+        fbSpy.clear();
+        s.quickLoadSlot(11);
+        QVERIFY(waitFor([&] { return fbSpy.count() >= 1 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(!s.feedbackOk());
+        QCOMPARE(eng.quickSaveLoadCount, 2);
+
+        fbSpy.clear();
+        s.deleteQuickSaveSlot(11);
+        QVERIFY(waitFor([&] { return fbSpy.count() >= 1 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(!s.feedbackOk());
 
         QDir(dir).removeRecursively();
     }

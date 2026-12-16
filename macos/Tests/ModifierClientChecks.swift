@@ -46,13 +46,15 @@ import Foundation
         precondition(mix4Reached, "Coalesced System 4 audio mixer update did not reach final value")
 
         let qsList4 = parseJSON(await MacModifierClient.readJSONAsync("quicksaveList"))
-        precondition(qsList4["supported"] as? Bool == true && qsList4["maxSlots"] as? Int == 4)
-        let qsSave4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveSave", slot: 2, timeout: 12.0))
-        precondition(qsSave4["ok"] as? Bool == true && qsSave4["slot"] as? Int == 2)
-        let qsLoad4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveLoad", slot: 2, timeout: 12.0))
-        precondition(qsLoad4["ok"] as? Bool == true && qsLoad4["slot"] as? Int == 2)
-        let qsDel4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveDelete", slot: 2, timeout: 3.0))
-        precondition(qsDel4["ok"] as? Bool == true && qsDel4["slot"] as? Int == 2)
+        precondition(qsList4["supported"] as? Bool == true && qsList4["maxSlots"] as? Int == 10)
+        for slot in [2, 10] {
+            let qsSave4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveSave", slot: slot, timeout: 12.0))
+            precondition(qsSave4["ok"] as? Bool == true && qsSave4["slot"] as? Int == slot)
+            let qsLoad4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveLoad", slot: slot, timeout: 12.0))
+            precondition(qsLoad4["ok"] as? Bool == true && qsLoad4["slot"] as? Int == slot)
+            let qsDel4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveDelete", slot: slot, timeout: 3.0))
+            precondition(qsDel4["ok"] as? Bool == true && qsDel4["slot"] as? Int == slot)
+        }
 
         let shotDir = FileManager.default.temporaryDirectory.appendingPathComponent("AliceHubShotCheck-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: shotDir) }

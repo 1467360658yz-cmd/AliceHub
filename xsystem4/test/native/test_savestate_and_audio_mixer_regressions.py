@@ -888,6 +888,18 @@ int main(int argc, char **argv) {
     assert(!quicksave_load_slot_now(1, err, sizeof(err)));
     assert(strcmp(err, "slot_empty") == 0);
 
+    // 8. Verify 10-slot capacity (slot 10 valid, slot 11 rejected)
+    assert(QUICKSAVE_MAX_SLOTS == 10);
+    assert(quicksave_write_slot_now(10, &ts, err, sizeof(err)));
+    assert(quicksave_load_slot_now(10, err, sizeof(err)));
+    char *del10 = quicksave_delete_json(10);
+    cJSON *dj10 = cJSON_Parse(del10);
+    assert(dj10 && cJSON_IsTrue(cJSON_GetObjectItem(dj10, "ok")));
+    cJSON_Delete(dj10);
+    free(del10);
+    assert(!quicksave_write_slot_now(11, NULL, err, sizeof(err)));
+    assert(strcmp(err, "invalid_slot") == 0);
+
     printf("ALL_XS4_QUICKSAVE_TESTS_PASSED\n");
     return 0;
 }

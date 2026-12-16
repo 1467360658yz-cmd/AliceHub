@@ -986,11 +986,17 @@ void mixer_set_user_volumes(int m, int b, int s, int v, unsigned mask) {
     s4_mixer.master_pct = m; s4_mixer.bgm_pct = b; s4_mixer.se_pct = s; s4_mixer.voice_pct = v; s4_mixer.mute_mask = mask;
 }
 char *quicksave_list_json(void) {
-    const char *js = "{\"supported\":true,\"maxSlots\":4,\"slots\":["
+    const char *js = "{\"supported\":true,\"maxSlots\":10,\"slots\":["
         "{\"slot\":1,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000},"
         "{\"slot\":2,\"exists\":true,\"compatible\":false,\"timestampMs\":1700000000000},"
         "{\"slot\":3,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
-        "{\"slot\":4,\"exists\":false,\"compatible\":false,\"timestampMs\":0}]}";
+        "{\"slot\":4,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
+        "{\"slot\":5,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
+        "{\"slot\":6,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
+        "{\"slot\":7,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
+        "{\"slot\":8,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
+        "{\"slot\":9,\"exists\":false,\"compatible\":false,\"timestampMs\":0},"
+        "{\"slot\":10,\"exists\":true,\"compatible\":true,\"timestampMs\":1700000000000}]}";
     char *copy = malloc(strlen(js) + 1);
     strcpy(copy, js);
     return copy;
@@ -1240,7 +1246,7 @@ int main(void)
         assert(s4->page_options != NULL);
         SwitchMenuRow qs_rows[SWITCH_MENU_ROWS] = {0};
         size_t qn = s4->page_options(NULL, SWITCH_MENU_PAGE_QUICKSAVE, qs_rows);
-        assert(qn == 12);
+        assert(qn == 30);
         /* Slot 1 exists + compatible: Save confirms overwrite, Load confirms & closes, Delete confirms. */
         assert(qs_rows[0].confirm && qs_rows[0].close_after);
         assert(qs_rows[1].confirm && qs_rows[1].close_after);
@@ -1250,6 +1256,10 @@ int main(void)
         /* Slot 3 empty: Save does NOT require overwrite confirm, Load is empty. */
         assert(!qs_rows[6].confirm && qs_rows[6].close_after);
         assert(!qs_rows[7].confirm && !qs_rows[7].close_after && !strcmp(qs_rows[7].value, "Empty"));
+        /* Slot 10 exists + compatible: Save, Load, and Delete all confirm. */
+        assert(qs_rows[27].confirm && qs_rows[27].close_after);
+        assert(qs_rows[28].confirm && qs_rows[28].close_after);
+        assert(qs_rows[29].confirm && !qs_rows[29].close_after);
         char status[SWITCH_MENU_STATUS] = {0};
         s4->activate(NULL, qs_rows[6].action, 0, status);
         assert(s4_qs_last_is_load == 0 && s4_qs_last_slot == 3);
@@ -1257,6 +1267,8 @@ int main(void)
         assert(s4_qs_last_is_load == 1 && s4_qs_last_slot == 1);
         s4->activate(NULL, qs_rows[2].action, 0, status);
         assert(s4_qs_deleted_slot == 1);
+        s4->activate(NULL, qs_rows[29].action, 0, status);
+        assert(s4_qs_deleted_slot == 10);
 
         SwitchMenuRow mx_rows[SWITCH_MENU_ROWS] = {0};
         size_t mn = s4->page_options(NULL, SWITCH_MENU_PAGE_AUDIO_MIXER, mx_rows);

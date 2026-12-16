@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -20,11 +21,27 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 object QuickSaveDialog {
 
-    private val worker = Executors.newSingleThreadExecutor { r ->
+    internal interface Backend {
+        fun listQuickSaves(): GameModifierBridge.QuickSaveListResult
+        fun quickSave(slot: Int): GameModifierBridge.QuickSaveOpResult
+        fun quickLoad(slot: Int): GameModifierBridge.QuickSaveOpResult
+        fun quickSaveDelete(slot: Int): GameModifierBridge.QuickSaveOpResult
+    }
+
+    private val defaultBackend = object : Backend {
+        override fun listQuickSaves() = GameModifierBridge.listQuickSaves()
+        override fun quickSave(slot: Int) = GameModifierBridge.quickSave(slot)
+        override fun quickLoad(slot: Int) = GameModifierBridge.quickLoad(slot)
+        override fun quickSaveDelete(slot: Int) = GameModifierBridge.quickSaveDelete(slot)
+    }
+
+    private val worker: Executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "AliceHubQuickSave").apply { isDaemon = true }
     }
 
@@ -33,6 +50,29 @@ object QuickSaveDialog {
         accentColor: Int,
         dialogBuilder: () -> AlertDialog.Builder,
         onLoaded: (() -> Unit)? = null
+    ) {
+        showInternal(activity, accentColor, dialogBuilder, onLoaded, defaultBackend, worker)
+    }
+
+    @JvmName("showForTest")
+    internal fun showForTest(
+        activity: Activity,
+        accentColor: Int,
+        dialogBuilder: () -> AlertDialog.Builder,
+        onLoaded: (() -> Unit)?,
+        backend: Backend,
+        executor: Executor
+    ) {
+        showInternal(activity, accentColor, dialogBuilder, onLoaded, backend, executor)
+    }
+
+    private fun showInternal(
+        activity: Activity,
+        accentColor: Int,
+        dialogBuilder: () -> AlertDialog.Builder,
+        onLoaded: (() -> Unit)?,
+        backend: Backend,
+        executor: Executor
     ) {
         val lang = AppSettings.resolveLocale(activity).language
         val isZh = lang.startsWith("zh")
@@ -43,10 +83,20 @@ object QuickSaveDialog {
             else -> en
         }
 
+        fun formatDesc(slotCount: Int): String {
+            val count = if (slotCount > 0) slotCount else GameModifierBridge.DEFAULT_QUICK_SAVE_MAX_SLOTS
+            return tr(
+                "即时保存或恢复当前进度、画面与背景音乐（$count 个独立槽位，不影响游戏自带存档）",
+                "現在の進行・画面・BGMを即座に保存/復元します（${count}個の独立スロット、ゲーム内セーブには影響しません）",
+                "Save or restore current progress, visuals, and BGM ($count slots, separate from in-game saves)"
+            )
+        }
+
         fun formatError(err: String?): String = when (err) {
             "movie_playing" -> tr("视频播放期间无法即时存档", "動画再生中はクイックセーブできません", "Unavailable during movie playback")
             "ain_mismatch" -> tr("该存档与当前游戏版本不匹配", "現在のゲームとバージョンが一致しません", "Incompatible with current game version")
             "slot_empty" -> tr("该槽位为空", "スロットが空です", "Slot is empty")
+            "invalid_slot" -> tr("无效槽位", "無効なスロットです", "Invalid slot")
             "timeout" -> tr("游戏正忙，请稍后重试", "ゲームがビジー状態です。再試行してください", "Game is busy, please try again")
             "busy" -> tr("操作进行中，请稍候", "処理中です", "Operation in progress")
             "unsupported" -> tr("当前引擎暂不支持即时存档", "このエンジンでは未対応です", "Not supported by this engine")
@@ -59,7 +109,10 @@ object QuickSaveDialog {
         fun dp(v: Int): Int = (v * density).toInt()
         val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
-        val scroll = ScrollView(uiCtx)
+        val scroll = ScrollView(uiCtx).apply {
+            isSmoothScrollingEnabled = true
+            scrollBarStyle = View.SCROLLBARS_OUTSIDE_OVERLAY
+        }
         val container = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(6), dp(20), dp(10))
@@ -67,11 +120,7 @@ object QuickSaveDialog {
         }
 
         val descTv = TextView(uiCtx).apply {
-            text = tr(
-                "即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）",
-                "現在の進行・画面・BGMを即座に保存/復元します（ゲーム内セーブには影響しません）",
-                "Save or restore current progress, visuals, and BGM (4 slots, separate from in-game saves)"
-            )
+            text = formatDesc(GameModifierBridge.DEFAULT_QUICK_SAVE_MAX_SLOTS)
             setTextAppearance(R.style.TextAppearance_Launcher_Caption)
             textSize = 13f
             setLineSpacing(dp(2).toFloat(), 1f)
@@ -98,9 +147,22 @@ object QuickSaveDialog {
         scroll.addView(container)
 
         val loadedBitmaps = mutableListOf<Bitmap>()
+        val reloadGeneration = AtomicInteger(0)
         var dialogRef: AlertDialog? = null
+        var confirmDialogRef: AlertDialog? = null
         var busy = false
         var dismissed = false
+
+        fun clearImageViews(view: View) {
+            if (view is ImageView) {
+                view.setImageDrawable(null)
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    clearImageViews(view.getChildAt(i))
+                }
+            }
+        }
 
         fun recycleBitmaps() {
             for (bmp in loadedBitmaps) {
@@ -110,6 +172,24 @@ object QuickSaveDialog {
                 }
             }
             loadedBitmaps.clear()
+        }
+
+        fun clearSlotViewsAndRecycleBitmaps() {
+            for (i in 0 until slotsBox.childCount) {
+                clearImageViews(slotsBox.getChildAt(i))
+            }
+            slotsBox.removeAllViews()
+            recycleBitmaps()
+        }
+
+        fun dismissConfirmDialog() {
+            confirmDialogRef?.let {
+                try {
+                    if (it.isShowing) it.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+            confirmDialogRef = null
         }
 
         fun setBusy(isBusy: Boolean, statusMessage: String? = null) {
@@ -125,9 +205,58 @@ object QuickSaveDialog {
             }
         }
 
-        fun reloadSlots() {
-            worker.execute {
-                val res = GameModifierBridge.listQuickSaves()
+        lateinit var reloadSlots: () -> Unit
+
+        fun showDeleteConfirmDialog(slot: Int) {
+            dismissConfirmDialog()
+            val confirmDlg = dialogBuilder()
+                .setTitle(tr("确认删除即时存档", "クイックセーブを削除", "Delete Quick Save"))
+                .setMessage(
+                    tr(
+                        "确定要删除槽位 $slot 的即时存档吗？此操作无法撤销。",
+                        "スロット $slot のクイックセーブを削除しますか？この操作は取り消せません。",
+                        "Delete quick save in Slot $slot? This cannot be undone."
+                    )
+                )
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(tr("删除", "削除", "Delete")) { _, _ ->
+                    if (busy || dismissed || activity.isFinishing || activity.isDestroyed) return@setPositiveButton
+                    setBusy(
+                        true,
+                        tr("正在删除槽位 $slot…", "スロット $slot を削除中…", "Deleting slot $slot…")
+                    )
+                    executor.execute {
+                        val op = backend.quickSaveDelete(slot)
+                        activity.runOnUiThread {
+                            if (dismissed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                            if (op.ok) {
+                                Toast.makeText(
+                                    activity,
+                                    tr("已清空槽位 $slot", "スロット $slot を削除しました", "Deleted Slot $slot"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                reloadSlots()
+                            } else {
+                                setBusy(false, null)
+                                Toast.makeText(activity, formatError(op.error), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                .show()
+            confirmDlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(uiCtx.getColor(R.color.tone_danger_fg))
+            confirmDlg.setOnDismissListener {
+                if (confirmDialogRef === confirmDlg) {
+                    confirmDialogRef = null
+                }
+            }
+            confirmDialogRef = confirmDlg
+        }
+
+        reloadSlots = {
+            val gen = reloadGeneration.incrementAndGet()
+            executor.execute {
+                val res = backend.listQuickSaves()
                 val thumbs = HashMap<Int, Bitmap>()
                 for (slot in res.slots) {
                     val p = slot.thumbnailPath ?: continue
@@ -140,7 +269,7 @@ object QuickSaveDialog {
                     }
                 }
                 activity.runOnUiThread {
-                    if (dismissed || activity.isFinishing || activity.isDestroyed) {
+                    if (dismissed || gen != reloadGeneration.get() || activity.isFinishing || activity.isDestroyed) {
                         thumbs.values.forEach {
                             try {
                                 if (!it.isRecycled) it.recycle()
@@ -149,9 +278,8 @@ object QuickSaveDialog {
                         }
                         return@runOnUiThread
                     }
-                    recycleBitmaps()
+                    clearSlotViewsAndRecycleBitmaps()
                     loadedBitmaps.addAll(thumbs.values)
-                    slotsBox.removeAllViews()
                     setBusy(false, null)
 
                     if (!res.supported) {
@@ -162,6 +290,11 @@ object QuickSaveDialog {
                         }
                         slotsBox.addView(tv)
                         return@runOnUiThread
+                    }
+
+                    val slotCount = if (res.maxSlots > 0) res.maxSlots else res.slots.size
+                    if (slotCount > 0) {
+                        descTv.text = formatDesc(slotCount)
                     }
 
                     val warnColor = Color.parseColor("#D84315")
@@ -261,10 +394,10 @@ object QuickSaveDialog {
                             setOnClickListener {
                                 if (busy) return@setOnClickListener
                                 setBusy(true, tr("正在保存到槽位 ${slotInfo.slot}…", "スロット ${slotInfo.slot} に保存中…", "Saving slot ${slotInfo.slot}…"))
-                                worker.execute {
-                                    val op = GameModifierBridge.quickSave(slotInfo.slot)
-                                    activity.runOnUiThread {
-                                        if (dismissed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                executor.execute {
+                                    val op = backend.quickSave(slotInfo.slot)
+                                    activity.runOnUiThread saveUi@{
+                                        if (dismissed || activity.isFinishing || activity.isDestroyed) return@saveUi
                                         if (op.ok) {
                                             Toast.makeText(
                                                 activity,
@@ -293,10 +426,10 @@ object QuickSaveDialog {
                             setOnClickListener {
                                 if (busy || !canLoad) return@setOnClickListener
                                 setBusy(true, tr("正在读取槽位 ${slotInfo.slot}…", "スロット ${slotInfo.slot} を読込中…", "Loading slot ${slotInfo.slot}…"))
-                                worker.execute {
-                                    val op = GameModifierBridge.quickLoad(slotInfo.slot)
-                                    activity.runOnUiThread {
-                                        if (dismissed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                executor.execute {
+                                    val op = backend.quickLoad(slotInfo.slot)
+                                    activity.runOnUiThread loadUi@{
+                                        if (dismissed || activity.isFinishing || activity.isDestroyed) return@loadUi
                                         if (op.ok) {
                                             Toast.makeText(
                                                 activity,
@@ -318,37 +451,25 @@ object QuickSaveDialog {
                         btnRow.addView(loadBtn)
 
                         if (slotInfo.exists) {
-                            val delBtn = Button(uiCtx, null, 0, R.style.Widget_Launcher_Button_Small).apply {
-                                text = tr("删", "消", "×")
-                                minWidth = dp(40)
-                                minimumWidth = dp(40)
-                                UiKit.styleTonalAccentButton(this, warnColor)
-                                layoutParams = LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT
-                                ).apply {
+                            val delBtn = ImageButton(uiCtx).apply {
+                                setImageResource(R.drawable.ic_action_delete)
+                                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                                contentDescription = tr(
+                                    "删除槽位 ${slotInfo.slot}",
+                                    "スロット ${slotInfo.slot} を削除",
+                                    "Delete Slot ${slotInfo.slot}"
+                                )
+                                val pad = dp(7)
+                                setPadding(pad, pad, pad, pad)
+                                UiKit.styleTonalAccentImageButton(this, warnColor)
+                                layoutParams = LinearLayout.LayoutParams(dp(38), dp(36)).apply {
                                     marginStart = dp(6)
                                 }
                                 setOnClickListener {
-                                    if (busy) return@setOnClickListener
-                                    setBusy(true, tr("正在删除槽位 ${slotInfo.slot}…", "削除中…", "Deleting…"))
-                                    worker.execute {
-                                        val op = GameModifierBridge.quickSaveDelete(slotInfo.slot)
-                                        activity.runOnUiThread {
-                                            if (dismissed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                                            if (op.ok) {
-                                                Toast.makeText(
-                                                    activity,
-                                                    tr("已清空槽位 ${slotInfo.slot}", "スロット ${slotInfo.slot} を削除しました", "Deleted Slot ${slotInfo.slot}"),
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                                reloadSlots()
-                                            } else {
-                                                setBusy(false, null)
-                                                Toast.makeText(activity, formatError(op.error), Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
+                                    if (busy || dismissed || activity.isFinishing || activity.isDestroyed) {
+                                        return@setOnClickListener
                                     }
+                                    showDeleteConfirmDialog(slotInfo.slot)
                                 }
                             }
                             btnRow.addView(delBtn)
@@ -373,7 +494,9 @@ object QuickSaveDialog {
             .show()
         dlg.setOnDismissListener {
             dismissed = true
-            recycleBitmaps()
+            reloadGeneration.incrementAndGet()
+            dismissConfirmDialog()
+            clearSlotViewsAndRecycleBitmaps()
         }
         dialogRef = dlg
         reloadSlots()

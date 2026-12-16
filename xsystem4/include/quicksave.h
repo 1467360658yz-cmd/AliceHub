@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define QUICKSAVE_MAX_SLOTS 4
+#define QUICKSAVE_MAX_SLOTS 10
 #define QUICKSAVE_FORMAT_VERSION 1
 
 struct rsave;

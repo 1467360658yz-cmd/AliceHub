@@ -649,7 +649,7 @@ void RuntimeSession::applyQuickSaveJson(const QString &raw)
     const QJsonObject j = QJsonDocument::fromJson(raw.toUtf8()).object();
     if (j.isEmpty()) return;
     const bool supported = j.value("supported").toBool(false);
-    const int maxSlots = j.value("maxSlots").toInt(supported ? 4 : 0);
+    const int maxSlots = j.value("maxSlots").toInt(supported ? 10 : 0);
     QVariantList slotsList;
     for (const QJsonValue &v : j.value("slots").toArray()) {
         const QJsonObject s = v.toObject();

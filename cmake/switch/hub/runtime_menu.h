@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define SWITCH_MENU_ROWS 16
+#define SWITCH_MENU_ROWS 36
 #define SWITCH_MENU_STATUS 96
 
 typedef enum {

@@ -1381,7 +1381,9 @@
 "忠诚度" = "Loyalty";
 "敌方兵力" = "Enemy Troops";
 "即时存档" = "Quick Save / Load";
-"即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）" = "Save or restore current progress, visuals, and BGM (4 slots, separate from in-game saves).";
+"即时保存或恢复当前进度、画面与背景音乐（10 个独立槽位，不影响游戏自带存档）" = "Save or restore current progress, visuals, and BGM (10 slots, separate from in-game saves).";
+"确认删除即时存档" = "Delete Quick Save?";
+"确定要删除槽位 %lld 的即时存档吗？此操作无法撤销。" = "Are you sure you want to delete the quick save in Slot %lld? This action cannot be undone.";
 "槽位 %lld" = "Slot %lld";
 "尚未保存" = "Empty";
 "版本不匹配（不可读取）" = "Incompatible version";
