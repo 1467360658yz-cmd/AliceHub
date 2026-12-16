@@ -45,6 +45,8 @@ public:
     QString screenshotError;
     QString screenshotTopLevelError;
     int screenshotCount = 0;
+    QJsonObject lastUpscalerRequest;
+    int upscalerSetCount = 0;
 private:
     void poll()
     {
@@ -87,6 +89,12 @@ private:
         if (op == "scale") {
             if (m_engine == 1)
                 return {{"value", true}, {"font", std::clamp(q.value("font").toInt(100), 75, 160)}};
+            return {{"value", true}};
+        }
+        if (op == "setUpscaler" || op == "reloadUpscaler") {
+            if (m_engine != 2) return {{"value", false}};
+            lastUpscalerRequest = q;
+            ++upscalerSetCount;
             return {{"value", true}};
         }
         if (op == "hide" || op == "show") { hidden = op == "hide"; return {{"value", true}}; }
@@ -234,13 +242,34 @@ private slots:
         QCOMPARE(def.system3Locks, 0);
         QCOMPARE(def.fontScale, 100);
         QCOMPARE(def.scrollbarScale, 100);
+        QCOMPARE(def.mixerMaster, 100);
+        QCOMPARE(def.mixerBgm, 100);
+        QCOMPARE(def.mixerSe, 100);
+        QCOMPARE(def.mixerVoice, 100);
+        QCOMPARE(def.mixerMuteMask, 0);
         QVERIFY(Runtime::savePrefs(TestUtil::root(), id, Runtime::Prefs{300, 5, 11, 130, 210}));
+        const QJsonObject defSavedDoc = QJsonDocument::fromJson(TestUtil::slurp(Runtime::prefsPath(TestUtil::root(), id))).object();
+        QVERIFY(!defSavedDoc.contains("audioMixer"));
         const Runtime::Prefs p = Runtime::loadPrefs(TestUtil::root(), id);
         QCOMPARE(p.speed, 300);
         QCOMPARE(p.system35Locks, 5);
         QCOMPARE(p.system3Locks, 11);
         QCOMPARE(p.fontScale, 130);
         QCOMPARE(p.scrollbarScale, 210);
+        QCOMPARE(p.mixerMaster, 100);
+        QCOMPARE(p.mixerBgm, 100);
+        QCOMPARE(p.mixerSe, 100);
+        QCOMPARE(p.mixerVoice, 100);
+        QCOMPARE(p.mixerMuteMask, 0);
+        QVERIFY(Runtime::savePrefs(TestUtil::root(), id, Runtime::Prefs{300, 5, 11, 130, 210, 999, -10, 145, 250, 0xFF}));
+        const Runtime::Prefs pm = Runtime::loadPrefs(TestUtil::root(), id);
+        QCOMPARE(pm.mixerMaster, 150);
+        QCOMPARE(pm.mixerBgm, 0);
+        QCOMPARE(pm.mixerSe, 145);
+        QCOMPARE(pm.mixerVoice, 200);
+        QCOMPARE(pm.mixerMuteMask, 15);
+        QCOMPARE(Runtime::formatAudioMixerEnv(100, 100, 100, 100, 0), QString());
+        QCOMPARE(Runtime::formatAudioMixerEnv(130, 60, 100, 120, 2), QStringLiteral("130,60,100,120,2"));
         QVERIFY(Runtime::prefsPath(TestUtil::root(), id).startsWith(TestUtil::root() + "/runtime-prefs/"));
         QVERIFY(!Runtime::prefsPath(TestUtil::root(), id).contains(':'));       // safe file name
         QCOMPARE(Runtime::clampSpeed(10), 50);
@@ -498,6 +527,12 @@ private slots:
         QCOMPARE(s4.audioMixer().value("bgm").toInt(), 80);
         QCOMPARE(s4.audioMixer().value("se").toInt(), 150);
         QCOMPARE(s4.audioMixer().value("voice").toInt(), 200);
+        const Runtime::Prefs savedS4Mixer = Runtime::loadPrefs(TestUtil::root(), "local:xsystem4:Rance10");
+        QCOMPARE(savedS4Mixer.mixerMaster, 130);
+        QCOMPARE(savedS4Mixer.mixerBgm, 80);
+        QCOMPARE(savedS4Mixer.mixerSe, 150);
+        QCOMPARE(savedS4Mixer.mixerVoice, 200);
+        QCOMPARE(savedS4Mixer.mixerMuteMask, 10);
 
         // Out-of-range values are clamped to [0..150] / [0..200] and muteMask masked to 0x0f
         s4.setAudioMixer(999, -50, 300, -1, 0xff);
@@ -513,6 +548,8 @@ private slots:
         QCOMPARE(eng4.mixerSe, 100);
         QCOMPARE(eng4.mixerVoice, 100);
         QCOMPARE(eng4.mixerMuteMask, 0);
+        const QJsonObject resetS4Prefs = QJsonDocument::fromJson(TestUtil::slurp(Runtime::prefsPath(TestUtil::root(), "local:xsystem4:Rance10"))).object();
+        QVERIFY(!resetS4Prefs.contains("audioMixer"));
 
         eng4.mixerBgm = 45;
         s4.refreshAudioMixer();
@@ -536,8 +573,14 @@ private slots:
         QCOMPARE(s35.quickSave().value("supported").toBool(), false);
         s35.setAudioMixer(90, 70, 110, 100, 4);
         QVERIFY(waitFor([&] { return eng35.mixerMaster == 90 && s35.audioMixer().value("muteMask").toInt() == 4; }));
+        const Runtime::Prefs saved35Mixer = Runtime::loadPrefs(TestUtil::root(), "local:xsystem35:Kichikuou");
+        QCOMPARE(saved35Mixer.mixerMaster, 90);
+        QCOMPARE(saved35Mixer.mixerBgm, 70);
+        QCOMPARE(saved35Mixer.mixerSe, 110);
+        QCOMPARE(saved35Mixer.mixerMuteMask, 4);
         s35.resetAudioMixer();
         QVERIFY(waitFor([&] { return s35.audioMixer().value("master").toInt() == 100 && s35.audioMixer().value("muteMask").toInt() == 0; }));
+        QCOMPARE(Runtime::loadPrefs(TestUtil::root(), "local:xsystem35:Kichikuou").mixerMaster, 100);
         QDir(dir35).removeRecursively();
 
         // System 3: neither audio mixer nor quick save supported
@@ -687,8 +730,8 @@ private slots:
     {
         const QDateTime ts(QDate(2026, 12, 15), QTime(18, 30, 45, 123));
         QCOMPARE(Runtime::screenshotExtension(2), QStringLiteral(".png"));
-        QCOMPARE(Runtime::screenshotExtension(1), QStringLiteral(".bmp"));
-        QCOMPARE(Runtime::screenshotExtension(0), QStringLiteral(".bmp"));
+        QCOMPARE(Runtime::screenshotExtension(1), QStringLiteral(".png"));
+        QCOMPARE(Runtime::screenshotExtension(0), QStringLiteral(".png"));
         QCOMPARE(Runtime::sanitizeScreenshotTitle(QStringLiteral("Rance 10: Kessen / Act?")),
                  QStringLiteral("Rance_10_Kessen_Act"));
         QCOMPARE(Runtime::sanitizeScreenshotTitle(QStringLiteral("鬼畜王ランス")),
@@ -707,18 +750,18 @@ private slots:
 
         const QString p35 = Runtime::screenshotOutputPath(QStringLiteral("鬼畜王ランス"), 1, dataRoot, QStringLiteral(""), ts);
         QCOMPARE(QFileInfo(p35).absolutePath(), dataRoot + QStringLiteral("/screenshots"));
-        QCOMPARE(QFileInfo(p35).fileName(), QStringLiteral("AliceHub_鬼畜王ランス_20261215_183045_123.bmp"));
+        QCOMPARE(QFileInfo(p35).fileName(), QStringLiteral("AliceHub_鬼畜王ランス_20261215_183045_123.png"));
 
         const QString p3 = Runtime::screenshotOutputPath(QStringLiteral("Rance 1"), 0, dataRoot, blockedPics, ts);
         QCOMPARE(QFileInfo(p3).absolutePath(), dataRoot + QStringLiteral("/screenshots"));
-        QCOMPARE(QFileInfo(p3).fileName(), QStringLiteral("AliceHub_Rance_1_20261215_183045_123.bmp"));
+        QCOMPARE(QFileInfo(p3).fileName(), QStringLiteral("AliceHub_Rance_1_20261215_183045_123.png"));
 
-        // Verify op="screenshot" across all 3 engines (System 4 -> .png, System 3.5 -> .bmp, System 3 -> .bmp)
+        // Verify op="screenshot" across all 3 engines (unified .png across System 4, System 3.5, System 3)
         struct Case { int engine; QString title; QString ext; };
         const QList<Case> cases = {
             {2, QStringLiteral("Rance X"), QStringLiteral(".png")},
-            {1, QStringLiteral("鬼畜王ランス"), QStringLiteral(".bmp")},
-            {0, QStringLiteral("Rance 1"), QStringLiteral(".bmp")},
+            {1, QStringLiteral("鬼畜王ランス"), QStringLiteral(".png")},
+            {0, QStringLiteral("Rance 1"), QStringLiteral(".png")},
         };
         for (const Case &c : cases) {
             const QString dir = Runtime::createIpcDir();
@@ -778,6 +821,75 @@ private slots:
 
             QDir(dir).removeRecursively();
         }
+    }
+
+    void system4LiveUpscalerHotReload()
+    {
+        QTemporaryDir gameTmp;
+        const QString gameDir = gameTmp.path() + QStringLiteral("/RanceX");
+        QVERIFY(TestUtil::makeSystem4(gameDir));
+
+        const QString dir = Runtime::createIpcDir();
+        FakeEngine eng(dir, 2);
+        RuntimeSession s(QStringLiteral("Rance X"), 2, gameDir, QStringLiteral("local:xsystem4:RanceX"), TestUtil::root(), dir, QString());
+        QSignalSpy upSpy(&s, &RuntimeSession::upscalerChanged);
+
+        // Full config with tuning parameters: persists to gameDir AND sends op="setUpscaler"
+        s.setUpscaler(QVariantMap{
+            {"mode", QStringLiteral("anime4k")},
+            {"strength", 130},
+            {"deblur", 45},
+            {"edgeThreshold", 20},
+            {"softness", 10},
+            {"antiRing", true},
+            {"vibrance", 15},
+            {"gamma", 105},
+            {"minScale", 140},
+        });
+        QVERIFY(waitFor([&] { return eng.upscalerSetCount == 1; }));
+        QCOMPARE(upSpy.count(), 1);
+        QCOMPARE(s.upscalerMode(), 1);
+        QCOMPARE(eng.lastUpscalerRequest.value("op").toString(), QStringLiteral("setUpscaler"));
+        QCOMPARE(eng.lastUpscalerRequest.value("mode").toString(), QStringLiteral("anime4k"));
+        QCOMPARE(eng.lastUpscalerRequest.value("strength").toInt(), 130);
+        QCOMPARE(eng.lastUpscalerRequest.value("deblur").toInt(), 45);
+        QCOMPARE(eng.lastUpscalerRequest.value("edgeThreshold").toInt(), 20);
+        QCOMPARE(eng.lastUpscalerRequest.value("softness").toInt(), 10);
+        QCOMPARE(eng.lastUpscalerRequest.value("antiRing").toInt(), 1);
+        QCOMPARE(eng.lastUpscalerRequest.value("vibrance").toInt(), 15);
+        QCOMPARE(eng.lastUpscalerRequest.value("gamma").toInt(), 105);
+        QCOMPARE(eng.lastUpscalerRequest.value("minScale").toInt(), 140);
+        const QVariantMap persisted = Core::upscalerConfig(gameDir);
+        QCOMPARE(persisted.value("mode").toInt(), 1);
+        QCOMPARE(persisted.value("strength").toInt(), 130);
+        QCOMPARE(persisted.value("deblur").toInt(), 45);
+        QVERIFY(s.feedbackOk());
+
+        // Switch via setUpscalerMode("fsr") and back to "default"
+        s.setUpscalerMode(QStringLiteral("fsr"));
+        QVERIFY(waitFor([&] { return eng.upscalerSetCount == 2; }));
+        QCOMPARE(s.upscalerMode(), 2);
+        QCOMPARE(eng.lastUpscalerRequest.value("mode").toString(), QStringLiteral("fsr"));
+        QCOMPARE(Core::upscalerConfig(gameDir).value("mode").toInt(), 2);
+
+        s.setUpscalerMode(QStringLiteral("default"));
+        QVERIFY(waitFor([&] { return eng.upscalerSetCount == 3; }));
+        QCOMPARE(s.upscalerMode(), 0);
+        QCOMPARE(eng.lastUpscalerRequest.value("mode").toString(), QStringLiteral("default"));
+        QVERIFY(!eng.lastUpscalerRequest.contains("strength"));
+        QCOMPARE(Core::upscalerConfig(gameDir).value("mode").toInt(), 0);
+
+        // Non-System 4 session ignores live setUpscaler
+        const QString dir35 = Runtime::createIpcDir();
+        FakeEngine eng35(dir35, 1);
+        RuntimeSession s35(QStringLiteral("Kichikuou"), 1, gameDir, QStringLiteral("local:xsystem35:Kichikuou"), TestUtil::root(), dir35, QString());
+        s35.setUpscalerMode(QStringLiteral("anime4k"));
+        QTest::qWait(80);
+        QCOMPARE(eng35.upscalerSetCount, 0);
+        QCOMPARE(Core::upscalerConfig(gameDir).value("mode").toInt(), 0);
+
+        QDir(dir).removeRecursively();
+        QDir(dir35).removeRecursively();
     }
 };
 

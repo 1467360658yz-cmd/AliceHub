@@ -97,6 +97,41 @@ static bool copy_tree(HubInstallTransaction *tx, const char *source, char *relat
     return ok;
 }
 
+static const char *path_leaf(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    const char *bslash = strrchr(path, '\\');
+    if (bslash && (!slash || bslash > slash))
+        slash = bslash;
+    return slash ? slash + 1 : path;
+}
+
+static bool is_ascii_alpha(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static bool is_allowed_dotfile(const char *name)
+{
+    return !strcasecmp(name, ".xsys35rc") || !strcasecmp(name, ".xsys4rc");
+}
+
+static bool is_save_dir(const char *name)
+{
+    return !strcasecmp(name, "save") || !strcasecmp(name, "saves") ||
+           !strncasecmp(name, "savedata", 8);
+}
+
+static bool is_system3_save_dat(const char *name)
+{
+    if (!strcasecmp(name, "asleep.dat") || !strcasecmp(name, "psleep.dat") ||
+        !strcasecmp(name, "msgskip.dat") || !strcasecmp(name, "keyfile.dat") ||
+        !strcasecmp(name, "key0104.dat"))
+        return true;
+    return !strncasecmp(name, "asleep_", 7) && strlen(name) == 12 &&
+           is_ascii_alpha(name[7]) && !strcasecmp(name + 8, ".dat");
+}
+
 static bool safe_overlay_path(const char *path)
 {
     if (!hub_install_relative_path(path)) return false;
@@ -106,9 +141,14 @@ static bool safe_overlay_path(const char *path)
         memcpy(name, p, n);
         name[n] = 0;
         bool dir = p[n] != 0;
-        if (*p == '.' || import_skip(name, dir) || mods_uncensored_name(name) ||
+        if ((*p == '.' && (dir || !is_allowed_dotfile(name))) ||
+            (dir && is_save_dir(name)) ||
+            import_skip(name, dir) || mods_uncensored_name(name) ||
             import_suffix(name, BACKUP) || import_suffix(name, BACKUP ".tmp") ||
             import_suffix(name, ".asd") || import_suffix(name, ".sav") ||
+            import_suffix(name, ".rsm") || import_suffix(name, ".xpe") ||
+            import_suffix(name, ".vsf") || import_suffix(name, ".msgskip") ||
+            is_system3_save_dat(name) ||
             import_suffix(name, ".exe") || import_suffix(name, ".torrent") ||
             !strcasecmp(name, "staff.png") ||
             (!strncmp(name, "请读我", strlen("请读我")) && import_suffix(name, ".png")))
@@ -263,10 +303,18 @@ static bool clear_uncensored(const char *stage)
     return ok;
 }
 
-static bool save_ledger(const char *stage, cJSON *ledger, const ModsRelease *release)
+static bool save_ledger(const char *stage, cJSON *ledger, const ModsRelease *release,
+                        const char *local_archive)
 {
     char path[HUB_PATH_SIZE];
-    const char *version = release ? release->version : "Local archive";
+    const char *version = release ? release->version : NULL;
+    if (!version && local_archive) {
+        const char *base = path_leaf(local_archive);
+        if (base && *base)
+            version = base;
+    }
+    if (!version || !*version)
+        version = "Local archive";
     cJSON_DeleteItemFromObjectCaseSensitive(ledger, "version");
     cJSON_DeleteItemFromObjectCaseSensitive(ledger, "id");
     cJSON_DeleteItemFromObjectCaseSensitive(ledger, "base");
@@ -356,7 +404,13 @@ static struct archive *open_archive(const char *path)
         archive_read_support_format_rar(a) != ARCHIVE_OK ||
         archive_read_support_format_rar5(a) != ARCHIVE_OK ||
         archive_read_support_format_7zip(a) != ARCHIVE_OK ||
-        archive_read_open_filename(a, path, BUFFER) != ARCHIVE_OK) {
+        archive_read_support_format_tar(a) != ARCHIVE_OK) {
+        archive_read_free(a);
+        return NULL;
+    }
+    archive_read_support_filter_gzip(a);
+    archive_read_support_filter_xz(a);
+    if (archive_read_open_filename(a, path, BUFFER) != ARCHIVE_OK) {
         archive_read_free(a);
         return NULL;
     }
@@ -365,9 +419,35 @@ static struct archive *open_archive(const char *path)
 
 static bool asset(const char *name)
 {
-    static const char *const ext[] = {".ain", ".afa", ".ex", ".ald", ".bgi", ".wai", ".fnl"};
+    const char *base = path_leaf(name);
+    static const char *const ext[] = {
+        ".ain", ".afa", ".ex", ".ald", ".alk", ".alm", ".bgi", ".wai", ".fnl",
+        ".chs", ".tbl", ".kld", ".s3l", ".gr", ".hel", ".inc", ".bmp",
+    };
     for (size_t i = 0; i < sizeof(ext) / sizeof(*ext); ++i)
-        if (import_suffix(name, ext[i])) return true;
+        if (import_suffix(base, ext[i])) return true;
+    if (import_suffix(base, ".dat") && !is_system3_save_dat(base))
+        return true;
+    static const char *const configs[] = {
+        "alicestart.ini", "alicestart2.ini", "system40.ini", "system39.ini",
+        "system3.ini", "asratest.ini", "uif_config.json", "font.bmp",
+        ".xsys35rc", ".xsys4rc",
+    };
+    for (size_t i = 0; i < sizeof(configs) / sizeof(*configs); ++i)
+        if (!strcasecmp(base, configs[i])) return true;
+    return false;
+}
+
+static bool is_game_asset_subdir(const char *name)
+{
+    static const char *const dirs[] = {
+        "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music",
+        "voice", "sound", "script", "font", "fonts", "pic", "graph", "se",
+        "midi", "wav", "ogg", "flat", "resource", "resources", "system",
+    };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i)
+        if (!strcasecmp(name, dirs[i]))
+            return true;
     return false;
 }
 
@@ -410,6 +490,10 @@ static ArchivePathResult archive_path(struct archive_entry *entry, char path[HUB
         return asset(name) ? ARCHIVE_PATH_UNSAFE : ARCHIVE_PATH_SKIP;
     if (has_traversal_or_absolute(path))
         return ARCHIVE_PATH_UNSAFE;
+    while (path[0] == '.' && path[1] == '/')
+        memmove(path, path + 2, strlen(path + 2) + 1);
+    if (!*path)
+        return ARCHIVE_PATH_SKIP;
     if (!hub_install_relative_path(path))
         return asset(path) ? ARCHIVE_PATH_UNSAFE : ARCHIVE_PATH_SKIP;
     return ARCHIVE_PATH_OK;
@@ -439,6 +523,9 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
     unsigned best = IMPORT_DEPTH + 1;
     bool best_daisengoku = false;
     uint64_t regular_bytes = 0;
+    size_t safe_files = 0;
+    bool common_valid = true;
+    char common_top[256] = "";
     int rc;
     while ((rc = archive_read_next_header(a, &entry)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
         if (!update(cb, "Reading archive")) { rc = ARCHIVE_FATAL; break; }
@@ -451,7 +538,25 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
             int64_t sz = archive_entry_size(entry);
             if (sz > 0) regular_bytes += (uint64_t)sz;
         }
-        if (!safe_overlay_path(path) || !asset(path)) continue;
+        if (!safe_overlay_path(path)) continue;
+        ++safe_files;
+        if (common_valid) {
+            const char *slash = strchr(path, '/');
+            if (!slash) {
+                common_valid = false;
+            } else {
+                size_t top_len = (size_t)(slash - path);
+                if (top_len >= sizeof(common_top)) {
+                    common_valid = false;
+                } else if (!*common_top) {
+                    memcpy(common_top, path, top_len);
+                    common_top[top_len] = 0;
+                } else if (strlen(common_top) != top_len || memcmp(common_top, path, top_len)) {
+                    common_valid = false;
+                }
+            }
+        }
+        if (!asset(path)) continue;
         char *leaf = strrchr(path, '/');
         const char *base = leaf ? leaf + 1 : path;
         bool marker = is_daisengoku_marker(base);
@@ -459,6 +564,27 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         if (evenicle2 && n >= 7 && !strncasecmp(path + n - 7, "mai/sc/", 7) &&
             (n == 7 || path[n - 8] == '/'))
             n -= 7;
+        /* Preserve known game asset subdirectory prefixes (e.g. cg/, Data/, BGM/)
+           so archives like cg/image.bmp or MyMod/cg/image.bmp keep those subdirs. */
+        {
+            size_t prefix_end = 0;
+            size_t pos = 0;
+            while (pos < n) {
+                const char *slash = memchr(path + pos, '/', n - pos);
+                if (!slash) break;
+                size_t seg_len = (size_t)(slash - (path + pos));
+                if (seg_len > 0 && seg_len < 64) {
+                    char seg[64];
+                    memcpy(seg, path + pos, seg_len);
+                    seg[seg_len] = 0;
+                    if (is_game_asset_subdir(seg))
+                        break;
+                }
+                prefix_end = (size_t)(slash - path + 1);
+                pos = prefix_end;
+            }
+            n = prefix_end;
+        }
         path[n] = 0;
         unsigned depth = 0;
         for (char *p = path; *p; ++p) depth += *p == '/';
@@ -471,11 +597,21 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         }
     }
     archive_read_free(a);
-    if (rc == ARCHIVE_EOF && best <= IMPORT_DEPTH) {
+    if (rc != ARCHIVE_EOF)
+        return false;
+    if (best <= IMPORT_DEPTH) {
         if (is_daisengoku) *is_daisengoku = best_daisengoku;
         if (total_bytes) *total_bytes = regular_bytes;
+        return true;
     }
-    return rc == ARCHIVE_EOF && best <= IMPORT_DEPTH;
+    if (!safe_files)
+        return false;
+    if (common_valid && *common_top && !is_game_asset_subdir(common_top))
+        snprintf(root, HUB_PATH_SIZE, "%s/", common_top);
+    else
+        root[0] = 0;
+    if (total_bytes) *total_bytes = regular_bytes;
+    return true;
 }
 
 static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *source,
@@ -552,10 +688,79 @@ typedef struct {
     HubEngine engine;
 } VerifyGame;
 
+static bool is_xsystem35_boot_name(const char *name)
+{
+    if (!strcasecmp(name, "adisk.ald") || !strcasecmp(name, "xsystem35.gr") ||
+        !strcasecmp(name, "system39.ini") || !strcasecmp(name, "system39.ain"))
+        return true;
+    size_t n = strlen(name);
+    if (n >= 6 && import_suffix(name, ".ald") &&
+        (name[n - 6] == 's' || name[n - 6] == 'S') && is_ascii_alpha(name[n - 5]))
+        return true;
+    if (n >= 10 && import_suffix(name, "_chs.ald") &&
+        (name[n - 10] == 's' || name[n - 10] == 'S') && is_ascii_alpha(name[n - 9]))
+        return true;
+    return false;
+}
+
+static bool valid_system3_disk(const char *path, off_t size)
+{
+    unsigned char h[4];
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    bool ok = fread(h, 1, sizeof(h), f) == sizeof(h);
+    fclose(f);
+    if (!ok) return false;
+    unsigned link = import_le16(h), data = import_le16(h + 2);
+    return link > 0 && data > link && (int64_t)(data - 1) * 256LL < (int64_t)size;
+}
+
+static bool verify_engine_boot(const char *stage, HubEngine engine)
+{
+    if (engine == HUB_XSYSTEM4) {
+        char script[HUB_PATH_SIZE];
+        struct stat st;
+        return hub_system4_active_script(stage, script) &&
+               !lstat(script, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+    }
+    if (engine != HUB_XSYSTEM35 && engine != HUB_SYSTEM3)
+        return false;
+    DIR *dir = opendir(stage);
+    if (!dir) return false;
+    bool ok = false;
+    for (const struct dirent *entry; (entry = readdir(dir)); ) {
+        char path[HUB_PATH_SIZE];
+        struct stat st;
+        if (engine == HUB_XSYSTEM35) {
+            if (!is_xsystem35_boot_name(entry->d_name)) continue;
+            if (mods_path(path, stage, entry->d_name) &&
+                !lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0) {
+                ok = true;
+                break;
+            }
+        } else {
+            if (strcasecmp(entry->d_name, "ADISK.DAT") &&
+                strcasecmp(entry->d_name, "GDISK.DAT") &&
+                strcasecmp(entry->d_name, "AGAME.DAT"))
+                continue;
+            if (mods_path(path, stage, entry->d_name) &&
+                !lstat(path, &st) && S_ISREG(st.st_mode) &&
+                valid_system3_disk(path, st.st_size)) {
+                ok = true;
+                break;
+            }
+        }
+    }
+    closedir(dir);
+    return ok;
+}
+
 static bool verify_game(const char *stage, void *context)
 {
     VerifyGame *verify = context;
-    return mods_game(stage, verify->engine) == verify->game;
+    if (verify->game)
+        return mods_game(stage, verify->engine) == verify->game;
+    return verify_engine_boot(stage, verify->engine);
 }
 
 bool mods_apply(const char *root, const HubGame *game, ModsKind kind,
@@ -573,11 +778,27 @@ bool mods_apply(const char *root, const HubGame *game, ModsKind kind,
     if (!tx) goto done;
     const ModsGame *descriptor = mods_game(source, game->engine);
     why = "The patch does not match this installed game.";
-    if (!descriptor || (kind != descriptor->kind &&
-        (kind != MODS_UNCENSORED || !mods_game_has_uncensored(descriptor))) ||
-        (release && (release->kind != kind || strcmp(release->id, descriptor->id))) ||
-        (local_archive && kind == MODS_UNCENSORED) || (local_archive && release))
+    if ((kind != MODS_ARCHIVE && kind != MODS_TRANSLATION && kind != MODS_UNCENSORED) ||
+        (local_archive && release) || (local_archive && kind == MODS_UNCENSORED))
         goto done;
+    if (kind == MODS_UNCENSORED) {
+        if (!descriptor || !mods_game_has_uncensored(descriptor) ||
+            (release && (release->kind != MODS_UNCENSORED || strcmp(release->id, descriptor->id))))
+            goto done;
+    } else if (release) {
+        if (!descriptor || !mods_game_has_catalog(descriptor, kind) ||
+            release->kind != kind || strcmp(release->id, descriptor->id))
+            goto done;
+    } else if (kind == MODS_TRANSLATION) {
+        bool has_translation = descriptor && descriptor->kind == MODS_TRANSLATION;
+        if (!has_translation) {
+            if (local_archive)
+                goto done;
+            ModsInstalled existing;
+            if (!mods_installed(source, MODS_TRANSLATION, &existing) || !existing.installed)
+                goto done;
+        }
+    }
     why = "Could not stage the installed game. Check free SD space.";
     if (!copy_tree(tx, source, rel, 0, cb)) goto done;
     const char *stage = hub_install_stage(tx);
@@ -616,9 +837,10 @@ bool mods_apply(const char *root, const HubGame *game, ModsKind kind,
                     goto done;
             }
             why = "Could not download, verify or apply the overlay archive.";
+            bool is_evenicle2 = descriptor && !strcmp(descriptor->id, "evenicle2");
             if (!(release ? apply_download(tx, files, release, cb) :
-                  apply_archive(tx, files, local_archive, !strcmp(descriptor->id, "evenicle2"), cb)) ||
-                !save_ledger(stage, ledger, release))
+                  apply_archive(tx, files, local_archive, is_evenicle2, cb)) ||
+                !save_ledger(stage, ledger, release, local_archive))
                 goto done;
         }
     }

@@ -89,6 +89,7 @@ try
     if (portableChecks)
     {
         Console.WriteLine("Portable subset skips NTFS junctions, Windows translation pipes and the packaged app checks.");
+        await TranslationTests.RunPortableAsync(root, Check);
         await OnlineHttpTests.RunAsync(Path.Combine(root, "http-installs"), Check);
         Console.WriteLine($"Portable workflow checks: {checks - failures}/{checks} passed (excludes Windows-only tests).");
         return failures == 0 ? 0 : 1;

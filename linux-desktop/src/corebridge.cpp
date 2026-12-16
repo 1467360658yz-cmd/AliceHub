@@ -218,6 +218,24 @@ bool Core::setUpscalerConfig(const QString &dir, const QVariantMap &m)
     return hub_game_upscaler_config_set(b(dir).constData(), &c);
 }
 
+QString Core::upscalerModeName(int mode)
+{
+    const HubUpscaler m = (mode >= 0 && mode < HUB_UPSCALER_COUNT) ? HubUpscaler(mode) : HUB_UPSCALER_DEFAULT;
+    const char *v = hub_upscaler_value(m);
+    return v ? s(v) : QStringLiteral("default");
+}
+
+int Core::upscalerModeFromName(const QString &name)
+{
+    const QString token = name.trimmed().toLower();
+    if (token.isEmpty()) return int(HUB_UPSCALER_DEFAULT);
+    for (int i = 0; i < HUB_UPSCALER_COUNT; ++i) {
+        const char *v = hub_upscaler_value(HubUpscaler(i));
+        if (v && token == QLatin1String(v)) return i;
+    }
+    return int(HUB_UPSCALER_DEFAULT);
+}
+
 QString Core::suggestInstance(const QString &root, int engine, const QString &name)
 {
     HubGame g{};
@@ -250,20 +268,40 @@ int Core::deleteInstance(const QString &root, int engine, const QString &name, b
 QVariantMap Core::modsStatus(const QString &dir, int engine)
 {
     QVariantMap m;
-    if (engine < 0 || engine >= HUB_ENGINE_COUNT) return m;
-    const ModsGame *mg = mods_game(b(dir).constData(), HubEngine(engine));
-    m["supported"] = mg != nullptr;
-    if (!mg) return m;
-    m["id"] = s(mg->id);
-    m["kind"] = int(mg->kind);
-    m["hasUncensored"] = mods_game_has_uncensored(mg);
-    static const struct { ModsKind kind; const char *key; } kinds[] = {
-        {MODS_TRANSLATION, "translation"}, {MODS_UNCENSORED, "uncensored"}, {MODS_ARCHIVE, "archive"}};
-    for (const auto &k : kinds) {
-        ModsInstalled in{};
-        const bool ok = mods_installed(b(dir).constData(), k.kind, &in);
-        m[QString::fromLatin1(k.key)] = ok && in.installed;
-        m[QString::fromLatin1(k.key) + "Version"] = ok && in.installed ? s(in.version) : QString();
+    m["supported"] = false;
+    if (engine < 0 || engine >= HUB_ENGINE_COUNT || dir.isEmpty() || !QFileInfo(dir).isDir())
+        return m;
+    const QByteArray dirUtf8 = b(dir);
+    const ModsGame *mg = mods_game(dirUtf8.constData(), HubEngine(engine));
+    const ModsKind primary = (mg && mg->kind == MODS_TRANSLATION) ? MODS_TRANSLATION : MODS_ARCHIVE;
+    const bool hasOnlineMods = mods_game_has_catalog(mg, primary);
+    const bool hasUnc = mods_game_has_uncensored(mg);
+    m["supported"] = true;
+    m["id"] = mg ? s(mg->id) : QString();
+    m["kind"] = int(primary);
+    m["hasOnlineMods"] = hasOnlineMods;
+    m["hasUncensored"] = hasUnc;
+    m["hasOnline"] = hasOnlineMods || hasUnc;
+    m["archive"] = false;
+    m["archiveVersion"] = QString();
+    m["translation"] = false;
+    m["translationVersion"] = QString();
+    m["uncensored"] = false;
+    m["uncensoredVersion"] = QString();
+
+    ModsInstalled prim{};
+    const bool primOk = mods_installed(dirUtf8.constData(), primary, &prim);
+    m["stateOk"] = primOk;
+    const QString primKey = primary == MODS_TRANSLATION
+        ? QStringLiteral("translation") : QStringLiteral("archive");
+    m[primKey] = primOk && prim.installed;
+    m[primKey + QStringLiteral("Version")] = primOk && prim.installed ? s(prim.version) : QString();
+
+    if (hasUnc) {
+        ModsInstalled unc{};
+        const bool uncOk = mods_installed(dirUtf8.constData(), MODS_UNCENSORED, &unc);
+        m["uncensored"] = uncOk && unc.installed;
+        m["uncensoredVersion"] = uncOk && unc.installed ? s(unc.version) : QString();
     }
     return m;
 }
@@ -552,11 +590,15 @@ QList<Core::ModRelease> Core::modsBrowse(const QString &gameDir, int engine, int
     if (engine < 0 || engine >= HUB_ENGINE_COUNT) return out;
     const ModsGame *mg = mods_game(b(gameDir).constData(), HubEngine(engine));
     if (!mg) { if (error) *error = QStringLiteral("No overlays are available for this game."); return out; }
+    if (kind < 0) kind = int(mg->kind);
+    if (kind < int(MODS_ARCHIVE) || kind > int(MODS_UNCENSORED) || !mods_game_has_catalog(mg, ModsKind(kind))) {
+        if (error) *error = QStringLiteral("No online catalog is available for this patch type.");
+        return out;
+    }
     ModsCtx ctx{nullptr, &stop, {}};
     ctx.transfer.stopping = modsStopping; ctx.transfer.context = &ctx;
     char *json = nullptr;
     ModsCatalog cat{};
-    if (kind < 0) kind = int(mg->kind);
     const ModsGame want{mg->id, ModsKind(kind), {}};
     const bool ok = online_fetch_json(mg->id, mods_catalog_path(ModsKind(kind)), MODS_MAX_MANIFEST, &json, &ctx.transfer) &&
                     mods_catalog_parse(&cat, &want, json);

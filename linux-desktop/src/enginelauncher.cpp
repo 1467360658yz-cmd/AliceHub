@@ -75,6 +75,13 @@ LaunchRequest EngineLauncher::request(int engine, const QString &name) const
     r.system3Locks = prefs.system3Locks;
     r.fontScale = (engine == 2 || engine == 1) ? prefs.fontScale : 100;
     r.scrollbarScale = (engine == 2) ? prefs.scrollbarScale : 100;
+    if (engine == 2 || engine == 1) {
+        r.audioMixerMaster = prefs.mixerMaster;
+        r.audioMixerBgm = prefs.mixerBgm;
+        r.audioMixerSe = prefs.mixerSe;
+        r.audioMixerVoice = prefs.mixerVoice;
+        r.audioMixerMuteMask = prefs.mixerMuteMask;
+    }
     return r;
 }
 

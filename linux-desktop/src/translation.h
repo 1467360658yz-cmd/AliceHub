@@ -16,6 +16,7 @@
 #include <QPointer>
 #include <QQueue>
 #include <QSet>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 #include <algorithm>
@@ -99,24 +100,38 @@ public:
     TranslationSession *startSession(const QString &instanceId, const QString &title);
     void endSession(TranslationSession *s);
     static QString endpointUrl(const QString &endpoint, QString *error);   // ...../chat/completions
+    static QString thinkingHintKey(const QString &endpoint, const QString &model);
+    static bool applyFastThinkingHint(QJsonObject &body, const QString &endpoint, const QString &model,
+                                      const QSet<QString> &unsupported = {});
+    static QString cleanModelOutput(const QString &raw);
+    static QHash<int, QString> parseBatchTranslatedText(const QString &rawText, int expectedCount,
+                                                        bool allowPlainLineFallback = true);
+    void setThinkingHintEndpointOverride(const QString &endpoint) { m_hintEndpointOverride = endpoint.trimmed(); }
+    const QSet<QString> &unsupportedThinkingHints() const { return m_thinkingHintUnsupported; }
     QString cacheRoot() const;
     QString settingsPath() const;
     void load();
     void save() const;
 
     using Done = std::function<void(const QString &text, const QString &error)>;
+    using BatchDone = std::function<void(const QHash<int, QString> &translated, const QString &error)>;
     void request(const QString &instanceId, const TranslationGameConfig &game, const QString &source,
                  const QList<QPair<QString, QString>> &history, const Done &done);
+    void requestBatch(const QString &instanceId, const TranslationGameConfig &game,
+                      const QStringList &items, const BatchDone &done);
 signals:
     void changed();
     void testChanged();
     void subtitlesChanged();
 private:
     template<typename T> void setField(T &f, const T &v) { if (f != v) { f = v; save(); emit changed(); } }
+    void postChat(const QJsonObject &baseBody, int maxContentBytes, const Done &done);
     friend class TranslationSession;
     SecretStore *m_secrets;
     QNetworkAccessManager m_net;
     QString m_endpoint = "https://api.deepseek.com/v1", m_model = "deepseek-flash", m_target = QStringLiteral("简体中文"), m_testResult;
+    QString m_hintEndpointOverride;
+    QSet<QString> m_thinkingHintUnsupported;
     int m_timeout = 20, m_context = 4, m_prefetchCount = 16, m_opacity = 78, m_fontSize = 15;
     double m_temperature = 0.2;
     bool m_showOriginal = true, m_transparentSubtitle = false, m_locked = false, m_testing = false;
@@ -145,6 +160,7 @@ public:
     // cache-aware translation used for socket kinds; public for tests
     void translate(const QString &source, bool cacheOnly, bool forceRefresh, const TranslationManager::Done &done);
     void prefetchBatch(const QString &payload);
+    QStringList queuedPrefetchSources() const;
 signals:
     void subtitle(const QString &source, const QString &text);
 private:

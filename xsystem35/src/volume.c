@@ -62,6 +62,7 @@ static atomic_int user_se_pct = 100;
 static atomic_int user_voice_pct = 100;
 static atomic_uint user_mute_mask = 0;
 static atomic_bool user_overrides_dirty = false;
+static atomic_bool user_overrides_explicitly_set = false;
 static atomic_bool volume_initialized = false;
 static atomic_bool volume_has_voice = false;
 
@@ -160,6 +161,7 @@ void volume_set_user_overrides(int master_pct, int bgm_pct, int se_pct, int voic
 	atomic_store_explicit(&user_se_pct, volume_clamp(se_pct, 0, 200), memory_order_relaxed);
 	atomic_store_explicit(&user_voice_pct, volume_clamp(voice_pct, 0, 200), memory_order_relaxed);
 	atomic_store_explicit(&user_mute_mask, mute_mask & 0x0fu, memory_order_relaxed);
+	atomic_store_explicit(&user_overrides_explicitly_set, true, memory_order_release);
 	atomic_store_explicit(&user_overrides_dirty, true, memory_order_release);
 }
 
@@ -248,6 +250,7 @@ void volume_fini(void) {
 	atomic_store_explicit(&volume_initialized, false, memory_order_release);
 	atomic_store_explicit(&volume_has_voice, false, memory_order_release);
 	atomic_store_explicit(&user_overrides_dirty, false, memory_order_release);
+	atomic_store_explicit(&user_overrides_explicitly_set, false, memory_order_release);
 	atomic_store_explicit(&user_master_pct, 100, memory_order_relaxed);
 	atomic_store_explicit(&user_bgm_pct, 100, memory_order_relaxed);
 	atomic_store_explicit(&user_se_pct, 100, memory_order_relaxed);
@@ -333,6 +336,15 @@ void volume_init(void) {
 	}
 	atomic_store_explicit(&volume_has_voice, has_voice, memory_order_release);
 	atomic_store_explicit(&volume_initialized, true, memory_order_release);
+	if (!atomic_load_explicit(&user_overrides_explicitly_set, memory_order_acquire)) {
+		const char *env = SDL_getenv("ALICEHUB_AUDIO_MIXER");
+		if (env && env[0]) {
+			int m = 100, b = 100, s = 100, v = 100;
+			unsigned mask = 0;
+			if (sscanf(env, "%d,%d,%d,%d,%u", &m, &b, &s, &v, &mask) == 5)
+				volume_set_user_overrides(m, b, s, v, mask);
+		}
+	}
 	atomic_store_explicit(&user_overrides_dirty, false, memory_order_release);
 	apply_volume();
 }

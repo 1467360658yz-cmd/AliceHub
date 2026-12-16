@@ -19,7 +19,17 @@ public partial class App : Application
     public static AppSettings Settings { get; private set; } = new();
     public static OnlineInstallQueue Downloads { get; private set; } = null!;
     internal static WebDavCoordinator WebDav { get; private set; } = null!;
-    public static DeveloperConfig DevConfig { get; internal set; } = new();
+    private static DeveloperConfig _devConfig = new();
+    public static DeveloperConfig DevConfig
+    {
+        get => _devConfig;
+        internal set
+        {
+            _devConfig = value;
+            DevConfigChanged?.Invoke(null, EventArgs.Empty);
+        }
+    }
+    public static event EventHandler? DevConfigChanged;
     public static DeveloperLogger Logger { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
     private static bool _isLaunched;
@@ -157,6 +167,20 @@ public partial class App : Application
             snapshot = RuntimeWindows.Values.ToArray();
         foreach (var window in snapshot)
             window.RefreshLanguage(lang);
+    }
+
+    internal static void RefreshRuntimeControlUpscaler(string instanceId)
+    {
+        if (string.IsNullOrWhiteSpace(instanceId))
+            return;
+        RuntimeControlWindow[] snapshot;
+        lock (RuntimeWindowsLock)
+            snapshot = RuntimeWindows.Values.ToArray();
+        foreach (var window in snapshot)
+        {
+            if (string.Equals(window.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase))
+                window.SyncUpscalerFromSettings();
+        }
     }
 
     public static void OpenOrFocusRuntimeControls(RuntimeGameSession session)

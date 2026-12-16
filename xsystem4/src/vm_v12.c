@@ -18,6 +18,131 @@
 #include "vm/v12.h"
 #include "xsystem4.h"
 
+#define V12_HAS_FN_CACHE 1
+
+enum v12_array_fn {
+	V12_ARR_UNKNOWN = 0,
+	V12_ARR_ALLOC,
+	V12_ARR_REALLOC,
+	V12_ARR_CLEAR,
+	V12_ARR_NUMOF,
+	V12_ARR_EMPTY,
+	V12_ARR_ANY,
+	V12_ARR_ALL,
+	V12_ARR_PUSH_BACK,
+	V12_ARR_EMPLACE_BACK,
+	V12_ARR_INSERT,
+	V12_ARR_POP_BACK,
+	V12_ARR_DUPLICATE,
+	V12_ARR_CONCAT,
+	V12_ARR_COPY,
+	V12_ARR_SHALLOW_COPY,
+	V12_ARR_WHERE,
+	V12_ARR_REMAIN,
+	V12_ARR_EQUALS,
+	V12_ARR_AT,
+	V12_ARR_FIRST,
+	V12_ARR_LAST,
+	V12_ARR_MIN,
+	V12_ARR_MAX,
+	V12_ARR_FIND,
+	V12_ARR_FIND_LAST,
+	V12_ARR_IS_EXIST,
+	V12_ARR_BINARY_SEARCH,
+	V12_ARR_LOWER_BOUND,
+	V12_ARR_UPPER_BOUND,
+	V12_ARR_ERASE,
+	V12_ARR_ERASE_ALL,
+	V12_ARR_FILL,
+	V12_ARR_REVERSE,
+	V12_ARR_SHUFFLE,
+	V12_ARR_SORT,
+	V12_ARR_DESC_SORT,
+	V12_ARR_UNIQUE,
+	V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST,
+};
+
+enum v12_string_fn {
+	V12_STR_UNKNOWN = 0,
+	V12_STR_INT,
+	V12_STR_FLOAT,
+	V12_STR_LENGTH_BYTE,
+	V12_STR_LENGTH,
+	V12_STR_EMPTY,
+	V12_STR_GET_PART,
+	V12_STR_REPLACE,
+	V12_STR_REPLACE_REGEX,
+	V12_STR_FIND,
+	V12_STR_FIND_LAST,
+	V12_STR_CONTAINS,
+	V12_STR_STARTS_WITH,
+	V12_STR_ENDS_WITH,
+	V12_STR_PUSH_BACK,
+	V12_STR_INSERT,
+	V12_STR_SPLIT,
+	V12_STR_POP_BACK,
+	V12_STR_ERASE,
+	V12_STR_TO_UPPER,
+	V12_STR_TO_LOWER,
+	V12_STR_PAD_LEFT,
+	V12_STR_PAD_RIGHT,
+	V12_STR_TRIM,
+	V12_STR_TRIM_START,
+	V12_STR_TRIM_END,
+	V12_STR_SEARCH,
+	V12_STR_SEARCH_ALL,
+	V12_STR_MATCH,
+};
+
+enum v12_delegate_fn {
+	V12_DG_UNKNOWN = 0,
+	V12_DG_SET,
+	V12_DG_ADD,
+	V12_DG_NUMOF,
+	V12_DG_EMPTY,
+	V12_DG_EXIST,
+	V12_DG_ERASE,
+	V12_DG_CLEAR,
+	V12_DG_EQUALS,
+	V12_DG_TO_STRING,
+};
+
+enum v12_int_fn {
+	V12_INT_UNKNOWN = 0,
+	V12_INT_STRING,
+	V12_INT_TO_STRING,
+	V12_INT_TO_WIDE_STRING,
+	V12_INT_TO_HEX_STRING,
+	V12_INT_TO_LOWER_HEX_STRING,
+	V12_INT_TO_CHARACTER,
+};
+
+enum v12_float_fn {
+	V12_FLT_UNKNOWN = 0,
+	V12_FLT_STRING,
+	V12_FLT_TO_STRING,
+	V12_FLT_TO_WIDE_STRING,
+};
+
+enum v12_sys_fn {
+	V12_SYS_UNKNOWN = 0,
+	V12_SYS_EXIST_SAVE_FILE,
+	V12_SYS_PEEK_ALL,
+	V12_SYS_OUTPUT_LINE,
+	V12_SYS_COPY_SAVE_FILE,
+	V12_SYS_WRITE_GROUP_SAVE_COMMENT,
+	V12_SYS_READ_GROUP_SAVE_COMMENT,
+	V12_SYS_SERIALIZE_STRUCT,
+	V12_SYS_DESERIALIZE_STRUCT,
+	V12_SYS_WRITE_SERIALIZE_STRUCT_COMMENT,
+	V12_SYS_READ_SERIALIZE_STRUCT_COMMENT,
+	V12_SYS_SYSCALL_BASE = 16,
+};
+
+_Static_assert(V12_SYS_SYSCALL_BASE + NR_SYSCALLS <= 255, "v12_sys_fn must fit in uint8_t");
+
+static uint8_t s_v12_dispatch_fn_id = 0;
+
 static int type_stride(const struct ain_type *type)
 {
 	return ain_type_slot_width(type);
@@ -700,40 +825,106 @@ static void cleanup_array_value_args(struct ain_hll_function *f, int parameter, 
 
 static bool array_call_invalid_slot(struct ain_hll_function *f, int parameter, int slot, union vm_value args[8][3])
 {
+#ifdef V12_HAS_FN_CACHE
+	uint8_t fn_id = s_v12_dispatch_fn_id;
+#else
+	enum {
+		V12_ARR_UNKNOWN = 0,
+		V12_ARR_NUMOF, V12_ARR_EMPTY, V12_ARR_ANY, V12_ARR_ALL,
+		V12_ARR_EMPLACE_BACK, V12_ARR_COPY, V12_ARR_SHALLOW_COPY,
+		V12_ARR_WHERE, V12_ARR_REMAIN, V12_ARR_EQUALS,
+		V12_ARR_AT, V12_ARR_FIRST, V12_ARR_LAST, V12_ARR_MIN, V12_ARR_MAX,
+		V12_ARR_FIND, V12_ARR_FIND_LAST, V12_ARR_IS_EXIST,
+		V12_ARR_BINARY_SEARCH, V12_ARR_LOWER_BOUND, V12_ARR_UPPER_BOUND,
+		V12_ARR_ERASE, V12_ARR_ERASE_ALL, V12_ARR_FILL,
+		V12_ARR_SORT, V12_ARR_DESC_SORT,
+		V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST,
+	};
+	uint8_t fn_id = V12_ARR_UNKNOWN;
+	const char *rname = f->name;
+	if (!strcmp(rname, "Numof") || !strcmp(rname, "Count")) fn_id = V12_ARR_NUMOF;
+	else if (!strcmp(rname, "Empty")) fn_id = V12_ARR_EMPTY;
+	else if (!strcmp(rname, "Any")) fn_id = V12_ARR_ANY;
+	else if (!strcmp(rname, "All")) fn_id = V12_ARR_ALL;
+	else if (!strcmp(rname, "EmplaceBack")) fn_id = V12_ARR_EMPLACE_BACK;
+	else if (!strcmp(rname, "Copy")) fn_id = V12_ARR_COPY;
+	else if (!strcmp(rname, "ShallowCopy")) fn_id = V12_ARR_SHALLOW_COPY;
+	else if (!strcmp(rname, "Where")) fn_id = V12_ARR_WHERE;
+	else if (!strcmp(rname, "Remain")) fn_id = V12_ARR_REMAIN;
+	else if (!strcmp(rname, "Equals")) fn_id = V12_ARR_EQUALS;
+	else if (!strcmp(rname, "At")) fn_id = V12_ARR_AT;
+	else if (!strcmp(rname, "First")) fn_id = V12_ARR_FIRST;
+	else if (!strcmp(rname, "Last")) fn_id = V12_ARR_LAST;
+	else if (!strcmp(rname, "Min")) fn_id = V12_ARR_MIN;
+	else if (!strcmp(rname, "Max")) fn_id = V12_ARR_MAX;
+	else if (!strcmp(rname, "Find")) fn_id = V12_ARR_FIND;
+	else if (!strcmp(rname, "FindLast")) fn_id = V12_ARR_FIND_LAST;
+	else if (!strcmp(rname, "IsExist")) fn_id = V12_ARR_IS_EXIST;
+	else if (!strcmp(rname, "BinarySearch")) fn_id = V12_ARR_BINARY_SEARCH;
+	else if (!strcmp(rname, "LowerBound")) fn_id = V12_ARR_LOWER_BOUND;
+	else if (!strcmp(rname, "UpperBound")) fn_id = V12_ARR_UPPER_BOUND;
+	else if (!strcmp(rname, "Erase")) fn_id = V12_ARR_ERASE;
+	else if (!strcmp(rname, "EraseAll")) fn_id = V12_ARR_ERASE_ALL;
+	else if (!strcmp(rname, "Fill")) fn_id = V12_ARR_FILL;
+	else if (!strcmp(rname, "Sort") || !strcmp(rname, "QuickSort") || !strcmp(rname, "AscSort")) fn_id = V12_ARR_SORT;
+	else if (!strcmp(rname, "DescSort")) fn_id = V12_ARR_DESC_SORT;
+	else if (!strcmp(rname, "SYSTEMONLY_GetStructPageList")) fn_id = V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST;
+#endif
 	static unsigned int warn_count = 0;
 	if (!(ain->version >= 14 && slot == -1) && warn_count++ < 64)
 		WARNING("Array.%s on invalid array slot: %d", f->name, slot);
-	const char *name = f->name;
-	if (!strcmp(name, "Numof") || !strcmp(name, "Count") || !strcmp(name, "Any")
-			|| !strcmp(name, "IsExist") || !strcmp(name, "Equals")
-			|| !strcmp(name, "Erase") || !strcmp(name, "EraseAll")
-			|| !strcmp(name, "Copy") || !strcmp(name, "Fill")
-			|| !strcmp(name, "LowerBound") || !strcmp(name, "UpperBound")) {
+	switch (fn_id) {
+	case V12_ARR_NUMOF:
+	case V12_ARR_ANY:
+	case V12_ARR_IS_EXIST:
+	case V12_ARR_EQUALS:
+	case V12_ARR_ERASE:
+	case V12_ARR_ERASE_ALL:
+	case V12_ARR_COPY:
+	case V12_ARR_FILL:
+	case V12_ARR_LOWER_BOUND:
+	case V12_ARR_UPPER_BOUND:
 		stack_push(0);
-	} else if (!strcmp(name, "Empty") || !strcmp(name, "All")) {
+		break;
+	case V12_ARR_EMPTY:
+	case V12_ARR_ALL:
 		stack_push(1);
-	} else if (!strcmp(name, "Find") || !strcmp(name, "FindLast") || !strcmp(name, "BinarySearch")
-			|| !strcmp(name, "Sort") || !strcmp(name, "QuickSort")
-			|| !strcmp(name, "AscSort") || !strcmp(name, "DescSort")
-			|| !strcmp(name, "Remain")) {
+		break;
+	case V12_ARR_FIND:
+	case V12_ARR_FIND_LAST:
+	case V12_ARR_BINARY_SEARCH:
+	case V12_ARR_SORT:
+	case V12_ARR_DESC_SORT:
+	case V12_ARR_REMAIN:
 		stack_push(-1);
-	} else if (!strcmp(name, "ShallowCopy") || !strcmp(name, "Where")
-			|| !strcmp(name, "SYSTEMONLY_GetStructPageList")) {
+		break;
+	case V12_ARR_SHALLOW_COPY:
+	case V12_ARR_WHERE:
+	case V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST: {
 		struct page *empty = alloc_page(ARRAY_PAGE, AIN_ARRAY, 0);
 		empty->array.rank = 1;
 		empty->array.struct_type = -1;
 		enum ain_data_type edata = AIN_INT;
-		if (ain->version < 14 && strcmp(name, "SYSTEMONLY_GetStructPageList") != 0) {
+		if (ain->version < 14 && fn_id != V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST) {
 			edata = (parameter == AIN_STRUCT || parameter == AIN_REF_STRUCT)
 				? AIN_REF_STRUCT : (parameter >= 0 ? parameter : AIN_INT);
 		}
 		empty->array.element_type = (struct ain_type){ .data = edata, .struc = -1 };
 		stack_push(heap_alloc_page(empty));
-	} else if (!strcmp(name, "At") || !strcmp(name, "First") || !strcmp(name, "Last")
-			|| !strcmp(name, "Min") || !strcmp(name, "Max") || !strcmp(name, "EmplaceBack")) {
+		break;
+	}
+	case V12_ARR_AT:
+	case V12_ARR_FIRST:
+	case V12_ARR_LAST:
+	case V12_ARR_MIN:
+	case V12_ARR_MAX:
+	case V12_ARR_EMPLACE_BACK:
 		stack_push(-1);
 		if (array_hll_ref_ret_is_two_slot(parameter))
 			stack_push(0);
+		break;
+	default:
+		break;
 	}
 	cleanup_array_value_args(f, parameter, args);
 	return true;
@@ -746,6 +937,66 @@ static inline bool is_hll_func_type(enum ain_data_type type)
 
 static bool array_call(struct ain_hll_function *f, int parameter)
 {
+#ifdef V12_HAS_FN_CACHE
+	uint8_t fn_id = s_v12_dispatch_fn_id;
+#else
+	enum {
+		V12_ARR_UNKNOWN = 0,
+		V12_ARR_ALLOC, V12_ARR_REALLOC, V12_ARR_CLEAR,
+		V12_ARR_NUMOF, V12_ARR_EMPTY, V12_ARR_ANY, V12_ARR_ALL,
+		V12_ARR_PUSH_BACK, V12_ARR_EMPLACE_BACK, V12_ARR_INSERT,
+		V12_ARR_POP_BACK, V12_ARR_DUPLICATE, V12_ARR_CONCAT,
+		V12_ARR_COPY, V12_ARR_SHALLOW_COPY, V12_ARR_WHERE,
+		V12_ARR_REMAIN, V12_ARR_EQUALS,
+		V12_ARR_AT, V12_ARR_FIRST, V12_ARR_LAST, V12_ARR_MIN, V12_ARR_MAX,
+		V12_ARR_FIND, V12_ARR_FIND_LAST, V12_ARR_IS_EXIST,
+		V12_ARR_BINARY_SEARCH, V12_ARR_LOWER_BOUND, V12_ARR_UPPER_BOUND,
+		V12_ARR_ERASE, V12_ARR_ERASE_ALL, V12_ARR_FILL,
+		V12_ARR_REVERSE, V12_ARR_SHUFFLE,
+		V12_ARR_SORT, V12_ARR_DESC_SORT, V12_ARR_UNIQUE,
+		V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST,
+	};
+	uint8_t fn_id = V12_ARR_UNKNOWN;
+	const char *rname = f->name;
+	if (!strcmp(rname, "Alloc")) fn_id = V12_ARR_ALLOC;
+	else if (!strcmp(rname, "Realloc")) fn_id = V12_ARR_REALLOC;
+	else if (!strcmp(rname, "Free") || !strcmp(rname, "Clear")) fn_id = V12_ARR_CLEAR;
+	else if (!strcmp(rname, "Numof") || !strcmp(rname, "Count")) fn_id = V12_ARR_NUMOF;
+	else if (!strcmp(rname, "Empty")) fn_id = V12_ARR_EMPTY;
+	else if (!strcmp(rname, "Any")) fn_id = V12_ARR_ANY;
+	else if (!strcmp(rname, "All")) fn_id = V12_ARR_ALL;
+	else if (!strcmp(rname, "PushBack") || !strcmp(rname, "Add")) fn_id = V12_ARR_PUSH_BACK;
+	else if (!strcmp(rname, "EmplaceBack")) fn_id = V12_ARR_EMPLACE_BACK;
+	else if (!strcmp(rname, "Insert")) fn_id = V12_ARR_INSERT;
+	else if (!strcmp(rname, "PopBack")) fn_id = V12_ARR_POP_BACK;
+	else if (!strcmp(rname, "Duplicate")) fn_id = V12_ARR_DUPLICATE;
+	else if (!strcmp(rname, "Concat") || !strcmp(rname, "AddRange")) fn_id = V12_ARR_CONCAT;
+	else if (!strcmp(rname, "Copy")) fn_id = V12_ARR_COPY;
+	else if (!strcmp(rname, "ShallowCopy")) fn_id = V12_ARR_SHALLOW_COPY;
+	else if (!strcmp(rname, "Where")) fn_id = V12_ARR_WHERE;
+	else if (!strcmp(rname, "Remain")) fn_id = V12_ARR_REMAIN;
+	else if (!strcmp(rname, "Equals")) fn_id = V12_ARR_EQUALS;
+	else if (!strcmp(rname, "At")) fn_id = V12_ARR_AT;
+	else if (!strcmp(rname, "First")) fn_id = V12_ARR_FIRST;
+	else if (!strcmp(rname, "Last")) fn_id = V12_ARR_LAST;
+	else if (!strcmp(rname, "Min")) fn_id = V12_ARR_MIN;
+	else if (!strcmp(rname, "Max")) fn_id = V12_ARR_MAX;
+	else if (!strcmp(rname, "Find")) fn_id = V12_ARR_FIND;
+	else if (!strcmp(rname, "FindLast")) fn_id = V12_ARR_FIND_LAST;
+	else if (!strcmp(rname, "IsExist")) fn_id = V12_ARR_IS_EXIST;
+	else if (!strcmp(rname, "BinarySearch")) fn_id = V12_ARR_BINARY_SEARCH;
+	else if (!strcmp(rname, "LowerBound")) fn_id = V12_ARR_LOWER_BOUND;
+	else if (!strcmp(rname, "UpperBound")) fn_id = V12_ARR_UPPER_BOUND;
+	else if (!strcmp(rname, "Erase")) fn_id = V12_ARR_ERASE;
+	else if (!strcmp(rname, "EraseAll")) fn_id = V12_ARR_ERASE_ALL;
+	else if (!strcmp(rname, "Fill")) fn_id = V12_ARR_FILL;
+	else if (!strcmp(rname, "Reverse")) fn_id = V12_ARR_REVERSE;
+	else if (!strcmp(rname, "Shuffle")) fn_id = V12_ARR_SHUFFLE;
+	else if (!strcmp(rname, "Sort") || !strcmp(rname, "QuickSort") || !strcmp(rname, "AscSort")) fn_id = V12_ARR_SORT;
+	else if (!strcmp(rname, "DescSort")) fn_id = V12_ARR_DESC_SORT;
+	else if (!strcmp(rname, "Unique") || !strcmp(rname, "UniqueSorted")) fn_id = V12_ARR_UNIQUE;
+	else if (!strcmp(rname, "SYSTEMONLY_GetStructPageList")) fn_id = V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST;
+#endif
 	union vm_value args[8][3] = {0};
 	if (f->nr_arguments > 8) VM_ERROR("Too many Array arguments");
 	for (int i = f->nr_arguments - 1; i >= 0; i--) {
@@ -767,22 +1018,30 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		return array_call_invalid_slot(f, parameter, slot, args);
 	int size = v12_array_length(p);
 	const char *name = f->name;
-	if (!strcmp(name, "Alloc")) {
+	switch (fn_id) {
+	case V12_ARR_ALLOC: {
 		if (f->nr_arguments < 2 || f->nr_arguments > 8)
 			VM_ERROR("Invalid Array.Alloc argument count: %d", f->nr_arguments);
 		int dimensions[7];
 		for (int i = 1; i < f->nr_arguments; i++) dimensions[i - 1] = args[i][0].i;
 		alloc_dimensions(slot, dimensions, f->nr_arguments - 1);
-	} else if (!strcmp(name, "Realloc")) {
+		break;
+	}
+	case V12_ARR_REALLOC: {
 		int new_size = max(args[1][0].i, 0);
 		resize_array(slot, new_size);
 		if (f->nr_arguments == 3)
 			for (int i = size; i < new_size && i < v12_array_length(heap_get_page(slot)); i++)
 				set_element(slot, i, args[2]);
-	} else if (!strcmp(name, "Free") || !strcmp(name, "Clear")) {
+		break;
+	}
+	case V12_ARR_CLEAR:
 		resize_array(slot, 0);
-	} else if (!strcmp(name, "Numof") || !strcmp(name, "Count")
-			|| !strcmp(name, "Empty") || !strcmp(name, "Any") || !strcmp(name, "All")) {
+		break;
+	case V12_ARR_NUMOF:
+	case V12_ARR_EMPTY:
+	case V12_ARR_ANY:
+	case V12_ARR_ALL: {
 		int count = size;
 		int checked = size;
 		if (f->nr_arguments == 2) {
@@ -793,12 +1052,15 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 				count += !!predicate(slot, i, args[1]);
 			}
 		}
-		if (!strcmp(name, "Numof") || !strcmp(name, "Count")) stack_push(count);
-		else if (!strcmp(name, "Empty")) stack_push(count == 0);
-		else if (!strcmp(name, "Any")) stack_push(count > 0);
+		if (fn_id == V12_ARR_NUMOF) stack_push(count);
+		else if (fn_id == V12_ARR_EMPTY) stack_push(count == 0);
+		else if (fn_id == V12_ARR_ANY) stack_push(count > 0);
 		else stack_push(count == checked);
-	} else if (!strcmp(name, "PushBack") || !strcmp(name, "Add") || !strcmp(name, "EmplaceBack")) {
-		bool is_emplace = !strcmp(name, "EmplaceBack");
+		break;
+	}
+	case V12_ARR_PUSH_BACK:
+	case V12_ARR_EMPLACE_BACK: {
+		bool is_emplace = (fn_id == V12_ARR_EMPLACE_BACK);
 		struct ain_type elem_t = element_type(p);
 		bool can_move = !is_emplace && can_move_array_value_temp(f, 1, parameter, slot, &elem_t, args[1][0].i);
 		resize_array_mode(slot, size + 1, is_emplace);
@@ -821,7 +1083,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			}
 			return_element(slot, size);
 		}
-	} else if (!strcmp(name, "Insert")) {
+		break;
+	}
+	case V12_ARR_INSERT: {
 		struct ain_type elem_t = element_type(p);
 		if (can_move_array_value_temp(f, 2, parameter, slot, &elem_t, args[2][0].i)) {
 			move_insert_element(slot, args[1][0].i, args[2][0].i);
@@ -829,11 +1093,15 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		} else {
 			insert_element(slot, args[1][0].i, args[2]);
 		}
-	} else if (!strcmp(name, "PopBack")) {
+		break;
+	}
+	case V12_ARR_POP_BACK:
 		if (size) resize_array(slot, size - 1);
-	} else if (!strcmp(name, "Duplicate")) {
+		break;
+	case V12_ARR_DUPLICATE:
 		heap_struct_assign(slot, args[1][0].i);
-	} else if (!strcmp(name, "Concat") || !strcmp(name, "AddRange")) {
+		break;
+	case V12_ARR_CONCAT: {
 		int source = args[1][0].i;
 		if (unlikely(!page_index_valid(source) || !heap[source].page || heap[source].page->type != ARRAY_PAGE)) {
 			WARNING("Array.%s from invalid array slot: %d", name, source);
@@ -864,7 +1132,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		memcpy(joined->values, p->values, size * width * sizeof(*p->values));
 		free_page(p);
 		heap_set_page(slot, joined);
-	} else if (!strcmp(name, "Copy")) {
+		break;
+	}
+	case V12_ARR_COPY: {
 		int dst_at = 0, source = -1, src_at = 0, count = -1;
 		if (f->nr_arguments == 2) {
 			source = args[1][0].i;
@@ -933,7 +1203,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		}
 		free(copy);
 		stack_push(count);
-	} else if (!strcmp(name, "ShallowCopy")) {
+		break;
+	}
+	case V12_ARR_SHALLOW_COPY: {
 		struct ain_type src_type = element_type(p);
 		struct ain_type dst_type = p->array.element_type;
 		if (ain->version >= 14) {
@@ -956,7 +1228,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			elem_value_copy(&copy->values[i * dst_width], &p->values[i * src_width], &dst_type);
 		}
 		stack_push(heap_alloc_page(copy));
-	} else if (!strcmp(name, "Where")) {
+		break;
+	}
+	case V12_ARR_WHERE: {
 		struct ain_type type = element_type(p);
 		int width = type_stride(&type), count = 0;
 		int result_cap = size;
@@ -982,7 +1256,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		}
 		result->nr_vars = count * width;
 		stack_push(heap_alloc_page(result));
-	} else if (!strcmp(name, "Remain")) {
+		break;
+	}
+	case V12_ARR_REMAIN:
 		for (int i = 0; i < v12_array_length(heap_get_page(slot)); ) {
 			if (!predicate(slot, i, args[1])) {
 				erase_element(slot, i);
@@ -992,7 +1268,8 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		}
 		heap_ref(slot);
 		stack_push(slot);
-	} else if (!strcmp(name, "Equals")) {
+		break;
+	case V12_ARR_EQUALS: {
 		int src_slot = args[1][0].i;
 		if (!page_index_valid(src_slot) || !heap[src_slot].page || heap[src_slot].page->type != ARRAY_PAGE) {
 			stack_push(0);
@@ -1027,22 +1304,29 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 				stack_push(eq ? 1 : 0);
 			}
 		}
-	} else if (!strcmp(name, "At") || !strcmp(name, "First") || !strcmp(name, "Last")) {
-		int index = !strcmp(name, "At") ? args[1][0].i : !strcmp(name, "Last") ? size - 1 : 0;
+		break;
+	}
+	case V12_ARR_AT:
+	case V12_ARR_FIRST:
+	case V12_ARR_LAST: {
+		int index = fn_id == V12_ARR_AT ? args[1][0].i : fn_id == V12_ARR_LAST ? size - 1 : 0;
 		if (f->nr_arguments == 2 && is_hll_func_type(f->arguments[1].type.data)) {
-			int step = !strcmp(name, "Last") ? -1 : 1;
+			int step = fn_id == V12_ARR_LAST ? -1 : 1;
 			for (; index >= 0 && index < v12_array_length(heap_get_page(slot)); index += step)
 				if (predicate(slot, index, args[1])) break;
 		}
 		return_element(slot, index);
-	} else if (!strcmp(name, "Min") || !strcmp(name, "Max")) {
+		break;
+	}
+	case V12_ARR_MIN:
+	case V12_ARR_MAX: {
 		struct ain_type type = element_type(p);
 		if (!size) {
 			return_element(slot, -1);
 		} else {
 			int best = 0;
 			int width = type_stride(&type);
-			bool maximum = !strcmp(name, "Max");
+			bool maximum = (fn_id == V12_ARR_MAX);
 			for (int i = 1; i < v12_array_length(heap_get_page(slot)); i++) {
 				p = heap_get_page(slot);
 				int cur_len = v12_array_length(p);
@@ -1058,11 +1342,15 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			}
 			return_element(slot, best);
 		}
-	} else if (!strcmp(name, "Find") || !strcmp(name, "FindLast") || !strcmp(name, "IsExist")) {
+		break;
+	}
+	case V12_ARR_FIND:
+	case V12_ARR_FIND_LAST:
+	case V12_ARR_IS_EXIST: {
 		int arg = f->nr_arguments - 1, found = -1;
 		int begin = f->nr_arguments == 4 ? max(args[1][0].i, 0) : 0;
 		int end = f->nr_arguments == 4 ? min(args[2][0].i, size) : size;
-		bool backwards = !strcmp(name, "FindLast");
+		bool backwards = (fn_id == V12_ARR_FIND_LAST);
 		for (int i = backwards ? end - 1 : begin; i >= begin && i < end; i += backwards ? -1 : 1) {
 			int cur_len = v12_array_length(heap_get_page(slot));
 			if (i >= cur_len) {
@@ -1076,11 +1364,15 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 				? predicate(slot, i, args[arg]) : equal_element(slot, i, args[arg]);
 			if (match) { found = i; break; }
 		}
-		if (!strcmp(name, "IsExist")) stack_push(found >= 0); else stack_push(found);
-	} else if (!strcmp(name, "BinarySearch") || !strcmp(name, "LowerBound") || !strcmp(name, "UpperBound")) {
+		if (fn_id == V12_ARR_IS_EXIST) stack_push(found >= 0); else stack_push(found);
+		break;
+	}
+	case V12_ARR_BINARY_SEARCH:
+	case V12_ARR_LOWER_BOUND:
+	case V12_ARR_UPPER_BOUND: {
 		int first = 0, last = size;
 		bool callback = is_hll_func_type(f->arguments[1].type.data);
-		bool upper = !strcmp(name, "UpperBound");
+		bool upper = (fn_id == V12_ARR_UPPER_BOUND);
 		while (first < last) {
 			int cur_len = v12_array_length(heap_get_page(slot));
 			if (last > cur_len) last = cur_len;
@@ -1090,13 +1382,16 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			if (cmp < 0 || (upper && cmp == 0)) first = mid + 1;
 			else last = mid;
 		}
-		if (!strcmp(name, "BinarySearch")) {
+		if (fn_id == V12_ARR_BINARY_SEARCH) {
 			int cur_len = v12_array_length(heap_get_page(slot));
 			if (first >= cur_len || (callback ? predicate(slot, first, args[1]) : compare_element(slot, first, args[1])))
 				first = -1;
 		}
 		stack_push(first);
-	} else if (!strcmp(name, "Erase") || !strcmp(name, "EraseAll")) {
+		break;
+	}
+	case V12_ARR_ERASE:
+	case V12_ARR_ERASE_ALL: {
 		bool erased = false;
 		if (f->arguments[1].type.data == AIN_INT) {
 			int index = args[1][0].i;
@@ -1109,7 +1404,7 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			for (int i = 0; i < v12_array_length(heap_get_page(slot)); ) {
 				if (predicate(slot, i, args[1])) {
 					erase_element(slot, i); erased = true;
-					if (!strcmp(name, "Erase")) break;
+					if (fn_id == V12_ARR_ERASE) break;
 				} else i++;
 			}
 		} else if (f->arguments[1].type.data == AIN_REF_ARRAY || f->arguments[1].type.data == AIN_WRAP) {
@@ -1136,7 +1431,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			}
 		} else VM_ERROR("Array.Erase overload is not implemented");
 		stack_push(erased);
-	} else if (!strcmp(name, "Fill")) {
+		break;
+	}
+	case V12_ARR_FILL: {
 		int first = f->nr_arguments == 4 ? max(args[1][0].i, 0) : 0;
 		int count = f->nr_arguments == 4 ? max(args[2][0].i, 0) : size;
 		if (first > size) first = size;
@@ -1147,7 +1444,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			filled++;
 		}
 		stack_push(filled);
-	} else if (!strcmp(name, "Reverse")) {
+		break;
+	}
+	case V12_ARR_REVERSE: {
 		struct ain_type type = element_type(p);
 		int width = type_stride(&type);
 		for (int i = 0; i < size / 2; i++) {
@@ -1157,7 +1456,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 				p->values[(size - 1 - i) * width + j] = tmp;
 			}
 		}
-	} else if (!strcmp(name, "Shuffle")) {
+		break;
+	}
+	case V12_ARR_SHUFFLE:
 		if (size > 1) {
 			struct shuffle_random random;
 			struct ain_type type = element_type(p);
@@ -1172,12 +1473,14 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 				}
 			}
 		}
-	} else if (!strcmp(name, "Sort") || !strcmp(name, "QuickSort")
-			|| !strcmp(name, "AscSort") || !strcmp(name, "DescSort")) {
-		sort_array(slot, f->nr_arguments == 2 ? args[1] : NULL, !strcmp(name, "DescSort"));
+		break;
+	case V12_ARR_SORT:
+	case V12_ARR_DESC_SORT:
+		sort_array(slot, f->nr_arguments == 2 ? args[1] : NULL, fn_id == V12_ARR_DESC_SORT);
 		heap_ref(slot);
 		stack_push(slot);
-	} else if (!strcmp(name, "Unique") || !strcmp(name, "UniqueSorted")) {
+		break;
+	case V12_ARR_UNIQUE: {
 		// Keep the first occurrence, including when equal values are separated.
 		struct ain_type type = element_type(p);
 		int width = type_stride(&type);
@@ -1192,7 +1495,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 				} else j++;
 			}
 		}
-	} else if (!strcmp(name, "SYSTEMONLY_GetStructPageList")) {
+		break;
+	}
+	case V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST: {
 		struct ain_type int_type = { .data = AIN_INT, .struc = -1 };
 		struct page *res = v12_array_new(&int_type, size, false);
 		struct ain_type type = element_type(p);
@@ -1200,7 +1505,9 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		for (int i = 0; i < size; i++)
 			res->values[i].i = p->values[i * width].i;
 		stack_push(heap_alloc_page(res));
-	} else {
+		break;
+	}
+	default:
 		VM_ERROR("Unimplemented AIN v12 Array.%s overload (%d arguments)", name, f->nr_arguments);
 	}
 	cleanup_array_value_args(f, parameter, args);
@@ -2067,7 +2374,7 @@ static struct string *replace_regex_string(struct string *s, struct string *patt
 	return res;
 }
 
-static bool string_regex_op(const char *op_name, const struct string *s, const struct string *pattern, int match_list_slot)
+static bool string_regex_op(bool full_match, bool search_all, const struct string *s, const struct string *pattern, int match_list_slot)
 {
 	if (match_list_slot >= 0 && page_index_valid(match_list_slot) &&
 	    heap[match_list_slot].page && heap[match_list_slot].page->type == ARRAY_PAGE) {
@@ -2087,8 +2394,6 @@ static bool string_regex_op(const char *op_name, const struct string *s, const s
 
 	char *text_utf = mai_sjis2utf(s->text, s->size);
 	size_t text_len = strlen(text_utf);
-	bool full_match = !strcmp(op_name, "Match");
-	bool search_all = !strcmp(op_name, "SearchAll");
 
 	size_t n_states = 0;
 	if (__builtin_mul_overflow((size_t)prog.nr_insts, text_len + 1, &n_states)
@@ -2315,7 +2620,7 @@ static struct string *ascii_to_wide_string(const char *ascii)
 	return res;
 }
 
-static bool string_call(struct ain_hll_function *f)
+static bool string_call(struct ain_hll_function *f, uint8_t fn_id)
 {
 	union vm_value args[5] = {0};
 	if (f->nr_arguments > 5) VM_ERROR("Too many String arguments");
@@ -2328,27 +2633,52 @@ static bool string_call(struct ain_hll_function *f)
 			WARNING("String.%s on invalid string slot: %d", f->name, slot);
 	}
 	struct string *s = valid_slot ? heap_get_string(slot) : &EMPTY_STRING, *result = NULL;
-	const char *name = f->name;
-	if (!strcmp(name, "Int") || !strcmp(name, "ToInt")) stack_push(string_to_integer(s));
-	else if (!strcmp(name, "Float") || !strcmp(name, "ToFloat")) stack_push((float)strtod(s->text, NULL));
-	else if (!strcmp(name, "LengthByte")) stack_push(s->size);
-	else if (!strcmp(name, "Length")) {
+	switch (fn_id) {
+	case V12_STR_INT:
+		stack_push(string_to_integer(s));
+		break;
+	case V12_STR_FLOAT:
+		stack_push((float)strtod(s->text, NULL));
+		break;
+	case V12_STR_LENGTH_BYTE:
+		stack_push(s->size);
+		break;
+	case V12_STR_LENGTH:
 		stack_push(sjis_count_char(s->text));
-	} else if (!strcmp(name, "Empty")) stack_push(s->size == 0);
-	else if (!strcmp(name, "GetPart")) result = string_copy(s, args[1].i, f->nr_arguments == 3 ? args[2].i : s->size);
-	else if (!strcmp(name, "Replace")) result = replace_string(s, string_index_valid(args[1].i) ? heap_get_string(args[1].i) : &EMPTY_STRING, string_index_valid(args[2].i) ? heap_get_string(args[2].i) : &EMPTY_STRING);
-	else if (!strcmp(name, "ReplaceRegex")) result = replace_regex_string(s, string_index_valid(args[1].i) ? heap_get_string(args[1].i) : &EMPTY_STRING, string_index_valid(args[2].i) ? heap_get_string(args[2].i) : &EMPTY_STRING);
-	else if (!strcmp(name, "Find") || !strcmp(name, "FindLast") || !strcmp(name, "Contains")) {
+		break;
+	case V12_STR_EMPTY:
+		stack_push(s->size == 0);
+		break;
+	case V12_STR_GET_PART:
+		result = string_copy(s, args[1].i, f->nr_arguments == 3 ? args[2].i : s->size);
+		break;
+	case V12_STR_REPLACE:
+		result = replace_string(s, string_index_valid(args[1].i) ? heap_get_string(args[1].i) : &EMPTY_STRING,
+			string_index_valid(args[2].i) ? heap_get_string(args[2].i) : &EMPTY_STRING);
+		break;
+	case V12_STR_REPLACE_REGEX:
+		result = replace_regex_string(s, string_index_valid(args[1].i) ? heap_get_string(args[1].i) : &EMPTY_STRING,
+			string_index_valid(args[2].i) ? heap_get_string(args[2].i) : &EMPTY_STRING);
+		break;
+	case V12_STR_FIND:
+	case V12_STR_FIND_LAST:
+	case V12_STR_CONTAINS: {
 		struct string *match = string_index_valid(args[1].i) ? heap_get_string(args[1].i) : &EMPTY_STRING;
-		int index = !strcmp(name, "FindLast") ? string_find_last(s, match) : string_find(s, match);
-		if (!strcmp(name, "Contains")) stack_push(index >= 0); else stack_push(index);
-	} else if (!strcmp(name, "StartsWith") || !strcmp(name, "EndsWith")) {
+		int index = (fn_id == V12_STR_FIND_LAST) ? string_find_last(s, match) : string_find(s, match);
+		if (fn_id == V12_STR_CONTAINS) stack_push(index >= 0); else stack_push(index);
+		break;
+	}
+	case V12_STR_STARTS_WITH:
+	case V12_STR_ENDS_WITH: {
 		struct string *match = string_index_valid(args[1].i) ? heap_get_string(args[1].i) : &EMPTY_STRING;
-		int offset = !strcmp(name, "EndsWith") ? s->size - match->size : 0;
+		int offset = (fn_id == V12_STR_ENDS_WITH) ? s->size - match->size : 0;
 		stack_push(offset >= 0 && match->size <= s->size && !memcmp(s->text + offset, match->text, match->size));
-	} else if (!strcmp(name, "PushBack")) {
+		break;
+	}
+	case V12_STR_PUSH_BACK:
 		if (valid_slot) string_push_back(&heap[slot].s, args[1].i);
-	} else if (!strcmp(name, "Insert")) {
+		break;
+	case V12_STR_INSERT:
 		if (valid_slot) {
 			struct string *ins = string_index_valid(args[2].i) ? heap_get_string(args[2].i) : &EMPTY_STRING;
 			int char_idx = max(args[1].i, 0);
@@ -2361,35 +2691,56 @@ static bool string_call(struct ain_hll_function *f)
 			free_string(heap[slot].s);
 			heap[slot].s = ns;
 		}
-	} else if (!strcmp(name, "Split")) {
+		break;
+	case V12_STR_SPLIT:
 		stack_push(heap_alloc_page(split_string(s, string_index_valid(args[1].i) ? heap_get_string(args[1].i) : &EMPTY_STRING, args[2].i)));
-	} else if (!strcmp(name, "PopBack")) {
+		break;
+	case V12_STR_POP_BACK:
 		if (valid_slot) string_pop_back(&heap[slot].s);
-	} else if (!strcmp(name, "Erase")) {
+		break;
+	case V12_STR_ERASE:
 		if (valid_slot) {
 			int count = f->nr_arguments >= 3 ? args[2].i : 1;
 			for (int i = 0; i < count; i++) string_erase(&heap[slot].s, args[1].i);
 		}
-	} else if (!strcmp(name, "ToUpper") || !strcmp(name, "ToLower")) {
+		break;
+	case V12_STR_TO_UPPER:
+	case V12_STR_TO_LOWER: {
+		bool to_upper = (fn_id == V12_STR_TO_UPPER);
 		result = string_dup(s);
 		for (int i = 0; i < result->size; i++) {
 			unsigned char c = result->text[i];
-			if (c < 0x80) result->text[i] = !strcmp(name, "ToUpper") ? toupper(c) : tolower(c);
+			if (c < 0x80) result->text[i] = to_upper ? toupper(c) : tolower(c);
 			else if (SJIS_2BYTE(c) && i + 1 < result->size) i++;
 		}
-	} else if (!strcmp(name, "PadLeft") || !strcmp(name, "PadRight")) {
+		break;
+	}
+	case V12_STR_PAD_LEFT:
+	case V12_STR_PAD_RIGHT: {
 		int pad_ch = f->nr_arguments >= 3 ? args[2].i : ' ';
-		result = pad_string_impl(s, args[1].i, pad_ch, !strcmp(name, "PadLeft"));
-	} else if (!strcmp(name, "Trim") || !strcmp(name, "TrimStart") || !strcmp(name, "TrimEnd")) {
+		result = pad_string_impl(s, args[1].i, pad_ch, fn_id == V12_STR_PAD_LEFT);
+		break;
+	}
+	case V12_STR_TRIM:
+	case V12_STR_TRIM_START:
+	case V12_STR_TRIM_END: {
 		struct string *clist = (f->nr_arguments >= 2 && string_index_valid(args[1].i))
 			? heap_get_string(args[1].i) : NULL;
-		result = trim_string_impl(s, clist, strcmp(name, "TrimEnd") != 0, strcmp(name, "TrimStart") != 0);
-	} else if (!strcmp(name, "Search") || !strcmp(name, "SearchAll") || !strcmp(name, "Match")) {
+		result = trim_string_impl(s, clist, fn_id != V12_STR_TRIM_END, fn_id != V12_STR_TRIM_START);
+		break;
+	}
+	case V12_STR_SEARCH:
+	case V12_STR_SEARCH_ALL:
+	case V12_STR_MATCH: {
 		int ml_slot = f->nr_arguments == 3 ? args[1].i : -1;
 		int pat_slot = f->nr_arguments == 3 ? args[2].i : args[1].i;
 		struct string *pat = string_index_valid(pat_slot) ? heap_get_string(pat_slot) : &EMPTY_STRING;
-		stack_push(string_regex_op(name, s, pat, ml_slot) ? 1 : 0);
-	} else VM_ERROR("Unimplemented AIN v12 String.%s overload (%d arguments)", name, f->nr_arguments);
+		stack_push(string_regex_op(fn_id == V12_STR_MATCH, fn_id == V12_STR_SEARCH_ALL, s, pat, ml_slot) ? 1 : 0);
+		break;
+	}
+	default:
+		VM_ERROR("Unimplemented AIN v12 String.%s overload (%d arguments)", f->name, f->nr_arguments);
+	}
 	for (int i = 1; i < f->nr_arguments; i++)
 		if (f->arguments[i].type.data == AIN_STRING) heap_unref(args[i].i);
 	if (result) stack_push(heap_alloc_string(result));
@@ -2398,6 +2749,32 @@ static bool string_call(struct ain_hll_function *f)
 
 static bool delegate_call_hll(struct ain_hll_function *f)
 {
+#ifdef V12_HAS_FN_CACHE
+	uint8_t fn_id = s_v12_dispatch_fn_id;
+#else
+	enum {
+		V12_DG_UNKNOWN = 0,
+		V12_DG_SET,
+		V12_DG_ADD,
+		V12_DG_NUMOF,
+		V12_DG_EMPTY,
+		V12_DG_EXIST,
+		V12_DG_ERASE,
+		V12_DG_CLEAR,
+		V12_DG_EQUALS,
+		V12_DG_TO_STRING,
+	};
+	uint8_t fn_id = V12_DG_UNKNOWN;
+	if (!strcmp(f->name, "Set")) fn_id = V12_DG_SET;
+	else if (!strcmp(f->name, "Add")) fn_id = V12_DG_ADD;
+	else if (!strcmp(f->name, "Numof")) fn_id = V12_DG_NUMOF;
+	else if (!strcmp(f->name, "Empty")) fn_id = V12_DG_EMPTY;
+	else if (!strcmp(f->name, "Exist") || !strcmp(f->name, "IsExist")) fn_id = V12_DG_EXIST;
+	else if (!strcmp(f->name, "Erase")) fn_id = V12_DG_ERASE;
+	else if (!strcmp(f->name, "Clear")) fn_id = V12_DG_CLEAR;
+	else if (!strcmp(f->name, "Equals")) fn_id = V12_DG_EQUALS;
+	else if (!strcmp(f->name, "ToString")) fn_id = V12_DG_TO_STRING;
+#endif
 	int fn = -1, object = -1, other_slot = -1;
 	bool unref_other = false;
 	if (f->nr_arguments == 2) {
@@ -2414,28 +2791,50 @@ static bool delegate_call_hll(struct ain_hll_function *f)
 		static unsigned int warn_count = 0;
 		if (!(ain->version >= 14 && slot == -1) && warn_count++ < 64)
 			WARNING("Delegate.%s on invalid delegate slot: %d", f->name, slot);
-		if (!strcmp(f->name, "Numof") || !strcmp(f->name, "Exist")
-				|| !strcmp(f->name, "IsExist") || !strcmp(f->name, "Equals"))
+		switch (fn_id) {
+		case V12_DG_NUMOF:
+		case V12_DG_EXIST:
+		case V12_DG_EQUALS:
 			stack_push(0);
-		else if (!strcmp(f->name, "Empty"))
+			break;
+		case V12_DG_EMPTY:
 			stack_push(1);
-		else if (!strcmp(f->name, "ToString"))
+			break;
+		case V12_DG_TO_STRING:
 			stack_push(heap_alloc_string(string_ref(&EMPTY_STRING)));
+			break;
+		default:
+			break;
+		}
 		if (unref_other && other_slot > 0 && page_index_valid(other_slot))
 			heap_unref(other_slot);
 		return true;
 	}
 	struct page *page = heap_get_delegate_page(slot);
-	if (!strcmp(f->name, "Set")) {
+	switch (fn_id) {
+	case V12_DG_SET:
 		page = delegate_clear(page);
 		heap_set_page(slot, delegate_append(page, object, fn));
-	} else if (!strcmp(f->name, "Add")) heap_set_page(slot, delegate_append(page, object, fn));
-	else if (!strcmp(f->name, "Numof")) stack_push(delegate_numof(page));
-	else if (!strcmp(f->name, "Empty")) stack_push(delegate_numof(page) == 0);
-	else if (!strcmp(f->name, "Exist") || !strcmp(f->name, "IsExist")) stack_push(delegate_contains(page, object, fn));
-	else if (!strcmp(f->name, "Erase")) delegate_erase(page, object, fn);
-	else if (!strcmp(f->name, "Clear")) heap_set_page(slot, delegate_clear(page));
-	else if (!strcmp(f->name, "Equals")) {
+		break;
+	case V12_DG_ADD:
+		heap_set_page(slot, delegate_append(page, object, fn));
+		break;
+	case V12_DG_NUMOF:
+		stack_push(delegate_numof(page));
+		break;
+	case V12_DG_EMPTY:
+		stack_push(delegate_numof(page) == 0);
+		break;
+	case V12_DG_EXIST:
+		stack_push(delegate_contains(page, object, fn));
+		break;
+	case V12_DG_ERASE:
+		delegate_erase(page, object, fn);
+		break;
+	case V12_DG_CLEAR:
+		heap_set_page(slot, delegate_clear(page));
+		break;
+	case V12_DG_EQUALS: {
 		struct page *other = (other_slot > 0 && page_index_valid(other_slot))
 			? heap_get_delegate_page(other_slot) : NULL;
 		int n1 = delegate_numof(page), n2 = delegate_numof(other);
@@ -2446,7 +2845,9 @@ static bool delegate_call_hll(struct ain_hll_function *f)
 				eq = false;
 		}
 		stack_push(eq ? 1 : 0);
-	} else if (!strcmp(f->name, "ToString")) {
+		break;
+	}
+	case V12_DG_TO_STRING: {
 		struct string *out = string_ref(&EMPTY_STRING);
 		int n = delegate_numof(page);
 		for (int i = 0; i < n; i++) {
@@ -2457,14 +2858,20 @@ static bool delegate_call_hll(struct ain_hll_function *f)
 				string_append_cstr(&out, ain->functions[dfn].name, strlen(ain->functions[dfn].name));
 		}
 		stack_push(heap_alloc_string(out));
-	} else VM_ERROR("Unimplemented AIN v12 Delegate.%s", f->name);
+		break;
+	}
+	default:
+		VM_ERROR("Unimplemented AIN v12 Delegate.%s", f->name);
+	}
 	if (unref_other && other_slot > 0 && page_index_valid(other_slot))
 		heap_unref(other_slot);
 	return true;
 }
 
-static bool int_call_hll(struct ain_hll_function *f)
+static bool int_call_hll(struct ain_hll_function *f, uint8_t fn_id)
 {
+	if (fn_id == V12_INT_UNKNOWN)
+		return false;
 	int pad = 0;
 	if (f->nr_arguments == 2)
 		pad = stack_pop().i;
@@ -2472,24 +2879,26 @@ static bool int_call_hll(struct ain_hll_function *f)
 	int32_t val = (page_index_valid(page) && heap[page].page && index >= 0 && index < heap[page].page->nr_vars)
 		? heap[page].page->values[index].i : 0;
 
-	if (!strcmp(f->name, "String")) {
+	switch (fn_id) {
+	case V12_INT_STRING:
 		stack_push(heap_alloc_string(integer_to_string(val)));
 		return true;
-	}
-	if (!strcmp(f->name, "ToString") || !strcmp(f->name, "ToWideString")) {
+	case V12_INT_TO_STRING:
+	case V12_INT_TO_WIDE_STRING: {
 		char buf[64];
 		if (pad > 0 && pad < 60)
 			snprintf(buf, sizeof(buf), "%0*d", pad, val);
 		else
 			snprintf(buf, sizeof(buf), "%d", val);
-		struct string *res = !strcmp(f->name, "ToWideString")
+		struct string *res = (fn_id == V12_INT_TO_WIDE_STRING)
 			? ascii_to_wide_string(buf) : make_string(buf, strlen(buf));
 		stack_push(heap_alloc_string(res));
 		return true;
 	}
-	if (!strcmp(f->name, "ToHexString") || !strcmp(f->name, "ToLowerHexString")) {
+	case V12_INT_TO_HEX_STRING:
+	case V12_INT_TO_LOWER_HEX_STRING: {
 		char buf[64];
-		const char *fmt = !strcmp(f->name, "ToHexString")
+		const char *fmt = (fn_id == V12_INT_TO_HEX_STRING)
 			? (pad > 0 && pad < 60 ? "%0*X" : "%X")
 			: (pad > 0 && pad < 60 ? "%0*x" : "%x");
 		if (pad > 0 && pad < 60)
@@ -2499,7 +2908,7 @@ static bool int_call_hll(struct ain_hll_function *f)
 		stack_push(heap_alloc_string(make_string(buf, strlen(buf))));
 		return true;
 	}
-	if (!strcmp(f->name, "ToCharacter")) {
+	case V12_INT_TO_CHARACTER: {
 		char ch[2];
 		int len = 0;
 		if ((val & 0xff00) != 0) {
@@ -2513,12 +2922,15 @@ static bool int_call_hll(struct ain_hll_function *f)
 		stack_push(heap_alloc_string(make_string(ch, len)));
 		return true;
 	}
-	return false;
+	default:
+		return false;
+	}
 }
 
-static bool float_call_hll(struct ain_hll_function *f)
+static bool float_call_hll(struct ain_hll_function *f, uint8_t fn_id)
 {
-	if (!strcmp(f->name, "String")) {
+	switch (fn_id) {
+	case V12_FLT_STRING: {
 		int precision = f->nr_arguments == 2 ? stack_pop().i : 6;
 		int index = stack_pop().i, page = stack_pop().i;
 		float val = (page_index_valid(page) && heap[page].page && index >= 0 && index < heap[page].page->nr_vars)
@@ -2526,7 +2938,8 @@ static bool float_call_hll(struct ain_hll_function *f)
 		stack_push(heap_alloc_string(float_to_string(val, precision)));
 		return true;
 	}
-	if (!strcmp(f->name, "ToString") || !strcmp(f->name, "ToWideString")) {
+	case V12_FLT_TO_STRING:
+	case V12_FLT_TO_WIDE_STRING: {
 		int pad = f->nr_arguments >= 3 ? stack_pop().i : 0;
 		int decimal = f->nr_arguments >= 2 ? stack_pop().i : 6;
 		int index = stack_pop().i, page = stack_pop().i;
@@ -2539,26 +2952,30 @@ static bool float_call_hll(struct ain_hll_function *f)
 			snprintf(buf, sizeof(buf), "%0*.*f", pad, decimal, (double)val);
 		else
 			snprintf(buf, sizeof(buf), "%.*f", decimal, (double)val);
-		struct string *res = !strcmp(f->name, "ToWideString")
+		struct string *res = (fn_id == V12_FLT_TO_WIDE_STRING)
 			? ascii_to_wide_string(buf) : make_string(buf, strlen(buf));
 		stack_push(heap_alloc_string(res));
 		return true;
 	}
-	return false;
+	default:
+		return false;
+	}
 }
 
-static bool system_call_hll(struct ain_hll_function *f)
+static bool system_call_hll(struct ain_hll_function *f, uint8_t fn_id)
 {
-	const char *name = f->name;
-	if (!strcmp(name, "ExistSaveFile")) {
+	if (fn_id >= V12_SYS_SYSCALL_BASE && fn_id < V12_SYS_SYSCALL_BASE + NR_SYSCALLS) {
+		vm_system_call((int)(fn_id - V12_SYS_SYSCALL_BASE));
+		return true;
+	}
+	switch (fn_id) {
+	case V12_SYS_EXIST_SAVE_FILE:
 		vm_system_call(SYS_EXISTS_SAVE_FILE);
 		return true;
-	}
-	if (!strcmp(name, "PeekAll")) {
+	case V12_SYS_PEEK_ALL:
 		vm_system_call(SYS_PEEK);
 		return true;
-	}
-	if (!strcmp(name, "OutputLine")) {
+	case V12_SYS_OUTPUT_LINE: {
 		int s_slot = stack_peek(0).i;
 		struct string *str = string_index_valid(s_slot) ? heap_get_string(s_slot) : &EMPTY_STRING;
 		log_message("stdout", "%s\n", display_sjis0(str->text));
@@ -2566,7 +2983,7 @@ static bool system_call_hll(struct ain_hll_function *f)
 			heap_unref(stack_pop().i);
 		return true;
 	}
-	if (!strcmp(name, "CopySaveFile") || !strcmp(name, "BackupSaveFile")) {
+	case V12_SYS_COPY_SAVE_FILE: {
 		int src = stack_pop().i;
 		int dst = stack_pop().i;
 		char *u_src = savedir_path(heap_get_string(src)->text);
@@ -2583,7 +3000,7 @@ static bool system_call_hll(struct ain_hll_function *f)
 		heap_unref(dst);
 		return true;
 	}
-	if (!strcmp(name, "WriteGroupSaveComment")) {
+	case V12_SYS_WRITE_GROUP_SAVE_COMMENT: {
 		int log_slot = stack_pop().i;
 		int file_slot = stack_pop().i;
 		int key_slot = stack_pop().i;
@@ -2597,7 +3014,7 @@ static bool system_call_hll(struct ain_hll_function *f)
 		stack_push(ok);
 		return true;
 	}
-	if (!strcmp(name, "ReadGroupSaveComment")) {
+	case V12_SYS_READ_GROUP_SAVE_COMMENT: {
 		int log_slot = stack_pop().i;
 		int file_slot = stack_pop().i;
 		int key_slot = stack_pop().i;
@@ -2619,13 +3036,14 @@ static bool system_call_hll(struct ain_hll_function *f)
 		stack_push(ok);
 		return true;
 	}
-	if (!strcmp(name, "SerializeStruct") || !strcmp(name, "DeserializeStruct")) {
+	case V12_SYS_SERIALIZE_STRUCT:
+	case V12_SYS_DESERIALIZE_STRUCT: {
 		bool save_folder = !!stack_pop().i;
 		int list_slot = stack_pop().i;
 		int file_slot = stack_pop().i;
 		struct page *list_page = page_index_valid(list_slot) ? heap_get_page(list_slot) : NULL;
 		const char *fname = string_index_valid(file_slot) ? heap_get_string(file_slot)->text : "";
-		int ok = !strcmp(name, "SerializeStruct")
+		int ok = (fn_id == V12_SYS_SERIALIZE_STRUCT)
 			? serialize_structs(fname, list_page, save_folder)
 			: deserialize_structs(fname, list_page, save_folder);
 		if (page_index_valid(list_slot))
@@ -2635,7 +3053,7 @@ static bool system_call_hll(struct ain_hll_function *f)
 		stack_push(ok);
 		return true;
 	}
-	if (!strcmp(name, "WriteSerializeStructComment")) {
+	case V12_SYS_WRITE_SERIALIZE_STRUCT_COMMENT: {
 		bool save_folder = !!stack_pop().i;
 		int comment_slot = stack_pop().i;
 		int file_slot = stack_pop().i;
@@ -2650,7 +3068,7 @@ static bool system_call_hll(struct ain_hll_function *f)
 		stack_push(ok);
 		return true;
 	}
-	if (!strcmp(name, "ReadSerializeStructComment")) {
+	case V12_SYS_READ_SERIALIZE_STRUCT_COMMENT: {
 		bool save_folder = !!stack_pop().i;
 		int comment_slot = stack_pop().i;
 		int file_slot = stack_pop().i;
@@ -2672,13 +3090,9 @@ static bool system_call_hll(struct ain_hll_function *f)
 		stack_push(ok);
 		return true;
 	}
-	for (int i = 0; i < NR_SYSCALLS; i++) {
-		if (syscalls[i].name && !strcmp(syscalls[i].name + 7, name)) {
-			vm_system_call(i);
-			return true;
-		}
+	default:
+		VM_ERROR("Unimplemented AIN v12 system.%s", f->name);
 	}
-	VM_ERROR("Unimplemented AIN v12 system.%s", name);
 }
 
 bool v12_builtin_library(const char *name)
@@ -2705,40 +3119,194 @@ enum v12_builtin_lib {
 	V12_LIB_FLOAT,
 };
 
+static uint8_t resolve_v12_fn_id(uint8_t kind, const char *name)
+{
+	if (!name)
+		return 0;
+	switch (kind) {
+	case V12_LIB_ARRAY:
+		if (!strcmp(name, "Alloc")) return V12_ARR_ALLOC;
+		if (!strcmp(name, "Realloc")) return V12_ARR_REALLOC;
+		if (!strcmp(name, "Free") || !strcmp(name, "Clear")) return V12_ARR_CLEAR;
+		if (!strcmp(name, "Numof") || !strcmp(name, "Count")) return V12_ARR_NUMOF;
+		if (!strcmp(name, "Empty")) return V12_ARR_EMPTY;
+		if (!strcmp(name, "Any")) return V12_ARR_ANY;
+		if (!strcmp(name, "All")) return V12_ARR_ALL;
+		if (!strcmp(name, "PushBack") || !strcmp(name, "Add")) return V12_ARR_PUSH_BACK;
+		if (!strcmp(name, "EmplaceBack")) return V12_ARR_EMPLACE_BACK;
+		if (!strcmp(name, "Insert")) return V12_ARR_INSERT;
+		if (!strcmp(name, "PopBack")) return V12_ARR_POP_BACK;
+		if (!strcmp(name, "Duplicate")) return V12_ARR_DUPLICATE;
+		if (!strcmp(name, "Concat") || !strcmp(name, "AddRange")) return V12_ARR_CONCAT;
+		if (!strcmp(name, "Copy")) return V12_ARR_COPY;
+		if (!strcmp(name, "ShallowCopy")) return V12_ARR_SHALLOW_COPY;
+		if (!strcmp(name, "Where")) return V12_ARR_WHERE;
+		if (!strcmp(name, "Remain")) return V12_ARR_REMAIN;
+		if (!strcmp(name, "Equals")) return V12_ARR_EQUALS;
+		if (!strcmp(name, "At")) return V12_ARR_AT;
+		if (!strcmp(name, "First")) return V12_ARR_FIRST;
+		if (!strcmp(name, "Last")) return V12_ARR_LAST;
+		if (!strcmp(name, "Min")) return V12_ARR_MIN;
+		if (!strcmp(name, "Max")) return V12_ARR_MAX;
+		if (!strcmp(name, "Find")) return V12_ARR_FIND;
+		if (!strcmp(name, "FindLast")) return V12_ARR_FIND_LAST;
+		if (!strcmp(name, "IsExist")) return V12_ARR_IS_EXIST;
+		if (!strcmp(name, "BinarySearch")) return V12_ARR_BINARY_SEARCH;
+		if (!strcmp(name, "LowerBound")) return V12_ARR_LOWER_BOUND;
+		if (!strcmp(name, "UpperBound")) return V12_ARR_UPPER_BOUND;
+		if (!strcmp(name, "Erase")) return V12_ARR_ERASE;
+		if (!strcmp(name, "EraseAll")) return V12_ARR_ERASE_ALL;
+		if (!strcmp(name, "Fill")) return V12_ARR_FILL;
+		if (!strcmp(name, "Reverse")) return V12_ARR_REVERSE;
+		if (!strcmp(name, "Shuffle")) return V12_ARR_SHUFFLE;
+		if (!strcmp(name, "Sort") || !strcmp(name, "QuickSort") || !strcmp(name, "AscSort")) return V12_ARR_SORT;
+		if (!strcmp(name, "DescSort")) return V12_ARR_DESC_SORT;
+		if (!strcmp(name, "Unique") || !strcmp(name, "UniqueSorted")) return V12_ARR_UNIQUE;
+		if (!strcmp(name, "SYSTEMONLY_GetStructPageList")) return V12_ARR_SYSTEMONLY_GET_STRUCT_PAGE_LIST;
+		return V12_ARR_UNKNOWN;
+	case V12_LIB_STRING:
+		if (!strcmp(name, "Int") || !strcmp(name, "ToInt")) return V12_STR_INT;
+		if (!strcmp(name, "Float") || !strcmp(name, "ToFloat")) return V12_STR_FLOAT;
+		if (!strcmp(name, "LengthByte")) return V12_STR_LENGTH_BYTE;
+		if (!strcmp(name, "Length")) return V12_STR_LENGTH;
+		if (!strcmp(name, "Empty")) return V12_STR_EMPTY;
+		if (!strcmp(name, "GetPart")) return V12_STR_GET_PART;
+		if (!strcmp(name, "Replace")) return V12_STR_REPLACE;
+		if (!strcmp(name, "ReplaceRegex")) return V12_STR_REPLACE_REGEX;
+		if (!strcmp(name, "Find")) return V12_STR_FIND;
+		if (!strcmp(name, "FindLast")) return V12_STR_FIND_LAST;
+		if (!strcmp(name, "Contains")) return V12_STR_CONTAINS;
+		if (!strcmp(name, "StartsWith")) return V12_STR_STARTS_WITH;
+		if (!strcmp(name, "EndsWith")) return V12_STR_ENDS_WITH;
+		if (!strcmp(name, "PushBack")) return V12_STR_PUSH_BACK;
+		if (!strcmp(name, "Insert")) return V12_STR_INSERT;
+		if (!strcmp(name, "Split")) return V12_STR_SPLIT;
+		if (!strcmp(name, "PopBack")) return V12_STR_POP_BACK;
+		if (!strcmp(name, "Erase")) return V12_STR_ERASE;
+		if (!strcmp(name, "ToUpper")) return V12_STR_TO_UPPER;
+		if (!strcmp(name, "ToLower")) return V12_STR_TO_LOWER;
+		if (!strcmp(name, "PadLeft")) return V12_STR_PAD_LEFT;
+		if (!strcmp(name, "PadRight")) return V12_STR_PAD_RIGHT;
+		if (!strcmp(name, "Trim")) return V12_STR_TRIM;
+		if (!strcmp(name, "TrimStart")) return V12_STR_TRIM_START;
+		if (!strcmp(name, "TrimEnd")) return V12_STR_TRIM_END;
+		if (!strcmp(name, "Search")) return V12_STR_SEARCH;
+		if (!strcmp(name, "SearchAll")) return V12_STR_SEARCH_ALL;
+		if (!strcmp(name, "Match")) return V12_STR_MATCH;
+		return V12_STR_UNKNOWN;
+	case V12_LIB_DELEGATE:
+		if (!strcmp(name, "Set")) return V12_DG_SET;
+		if (!strcmp(name, "Add")) return V12_DG_ADD;
+		if (!strcmp(name, "Numof")) return V12_DG_NUMOF;
+		if (!strcmp(name, "Empty")) return V12_DG_EMPTY;
+		if (!strcmp(name, "Exist") || !strcmp(name, "IsExist")) return V12_DG_EXIST;
+		if (!strcmp(name, "Erase")) return V12_DG_ERASE;
+		if (!strcmp(name, "Clear")) return V12_DG_CLEAR;
+		if (!strcmp(name, "Equals")) return V12_DG_EQUALS;
+		if (!strcmp(name, "ToString")) return V12_DG_TO_STRING;
+		return V12_DG_UNKNOWN;
+	case V12_LIB_INT:
+		if (!strcmp(name, "String")) return V12_INT_STRING;
+		if (!strcmp(name, "ToString")) return V12_INT_TO_STRING;
+		if (!strcmp(name, "ToWideString")) return V12_INT_TO_WIDE_STRING;
+		if (!strcmp(name, "ToHexString")) return V12_INT_TO_HEX_STRING;
+		if (!strcmp(name, "ToLowerHexString")) return V12_INT_TO_LOWER_HEX_STRING;
+		if (!strcmp(name, "ToCharacter")) return V12_INT_TO_CHARACTER;
+		return V12_INT_UNKNOWN;
+	case V12_LIB_FLOAT:
+		if (!strcmp(name, "String")) return V12_FLT_STRING;
+		if (!strcmp(name, "ToString")) return V12_FLT_TO_STRING;
+		if (!strcmp(name, "ToWideString")) return V12_FLT_TO_WIDE_STRING;
+		return V12_FLT_UNKNOWN;
+	case V12_LIB_SYSTEM:
+		if (!strcmp(name, "ExistSaveFile")) return V12_SYS_EXIST_SAVE_FILE;
+		if (!strcmp(name, "PeekAll")) return V12_SYS_PEEK_ALL;
+		if (!strcmp(name, "OutputLine")) return V12_SYS_OUTPUT_LINE;
+		if (!strcmp(name, "CopySaveFile") || !strcmp(name, "BackupSaveFile")) return V12_SYS_COPY_SAVE_FILE;
+		if (!strcmp(name, "WriteGroupSaveComment")) return V12_SYS_WRITE_GROUP_SAVE_COMMENT;
+		if (!strcmp(name, "ReadGroupSaveComment")) return V12_SYS_READ_GROUP_SAVE_COMMENT;
+		if (!strcmp(name, "SerializeStruct")) return V12_SYS_SERIALIZE_STRUCT;
+		if (!strcmp(name, "DeserializeStruct")) return V12_SYS_DESERIALIZE_STRUCT;
+		if (!strcmp(name, "WriteSerializeStructComment")) return V12_SYS_WRITE_SERIALIZE_STRUCT_COMMENT;
+		if (!strcmp(name, "ReadSerializeStructComment")) return V12_SYS_READ_SERIALIZE_STRUCT_COMMENT;
+		for (int i = 0; i < NR_SYSCALLS; i++) {
+			if (syscalls[i].name && !strcmp(syscalls[i].name + 7, name))
+				return (uint8_t)(V12_SYS_SYSCALL_BASE + i);
+		}
+		return V12_SYS_UNKNOWN;
+	default:
+		return 0;
+	}
+}
+
 static const struct ain *s_v12_lib_ain = NULL;
+static const struct ain_library *s_v12_lib_ptr = NULL;
 static uint8_t *s_v12_lib_kind = NULL;
-static int s_v12_lib_cap = 0;
+static uint8_t **s_v12_fn_ids = NULL;
+static int *s_v12_fn_counts = NULL;
+static int s_v12_lib_count = 0;
+
+static void free_v12_lib_cache(void)
+{
+	if (s_v12_fn_ids) {
+		for (int i = 0; i < s_v12_lib_count; i++)
+			free(s_v12_fn_ids[i]);
+		free(s_v12_fn_ids);
+		s_v12_fn_ids = NULL;
+	}
+	free(s_v12_fn_counts);
+	s_v12_fn_counts = NULL;
+	free(s_v12_lib_kind);
+	s_v12_lib_kind = NULL;
+	s_v12_lib_count = 0;
+	s_v12_lib_ain = NULL;
+	s_v12_lib_ptr = NULL;
+}
 
 static void ensure_v12_lib_cache(void)
 {
-	if (s_v12_lib_ain == ain && s_v12_lib_cap >= ain->nr_libraries)
+	if (s_v12_lib_ain == ain && s_v12_lib_ptr == ain->libraries && s_v12_lib_count == ain->nr_libraries)
 		return;
+	free_v12_lib_cache();
 	s_v12_lib_ain = ain;
-	if (ain->nr_libraries > s_v12_lib_cap) {
-		s_v12_lib_kind = xrealloc(s_v12_lib_kind, (size_t)ain->nr_libraries);
-		s_v12_lib_cap = ain->nr_libraries;
-	}
-	for (int i = 0; i < ain->nr_libraries; i++) {
+	s_v12_lib_ptr = ain->libraries;
+	s_v12_lib_count = ain->nr_libraries;
+	if (s_v12_lib_count <= 0)
+		return;
+	s_v12_lib_kind = xcalloc((size_t)s_v12_lib_count, sizeof(*s_v12_lib_kind));
+	s_v12_fn_ids = xcalloc((size_t)s_v12_lib_count, sizeof(*s_v12_fn_ids));
+	s_v12_fn_counts = xcalloc((size_t)s_v12_lib_count, sizeof(*s_v12_fn_counts));
+	for (int i = 0; i < s_v12_lib_count; i++) {
 		const char *name = ain->libraries[i].name;
 		uint8_t kind = V12_LIB_NONE;
-		if (ain->version >= 11) {
-			if (!strcmp(name, "system")) kind = V12_LIB_SYSTEM;
-			else if (!strcmp(name, "Array")) kind = V12_LIB_ARRAY;
-			else if (!strcmp(name, "Delegate")) kind = V12_LIB_DELEGATE;
-		}
-		if (kind == V12_LIB_NONE) {
-			if (!strcmp(name, "String")) kind = V12_LIB_STRING;
-			else if (!strcmp(name, "Int")) kind = V12_LIB_INT;
-			else if (!strcmp(name, "Float")) kind = V12_LIB_FLOAT;
+		if (name) {
+			if (ain->version >= 11) {
+				if (!strcmp(name, "system")) kind = V12_LIB_SYSTEM;
+				else if (!strcmp(name, "Array")) kind = V12_LIB_ARRAY;
+				else if (!strcmp(name, "Delegate")) kind = V12_LIB_DELEGATE;
+			}
+			if (kind == V12_LIB_NONE) {
+				if (!strcmp(name, "String")) kind = V12_LIB_STRING;
+				else if (!strcmp(name, "Int")) kind = V12_LIB_INT;
+				else if (!strcmp(name, "Float")) kind = V12_LIB_FLOAT;
+			}
 		}
 		s_v12_lib_kind[i] = kind;
+		int nf = ain->libraries[i].nr_functions;
+		if (kind != V12_LIB_NONE && nf > 0) {
+			uint8_t *ids = xcalloc((size_t)nf, sizeof(*ids));
+			for (int j = 0; j < nf; j++)
+				ids[j] = resolve_v12_fn_id(kind, ain->libraries[i].functions[j].name);
+			s_v12_fn_ids[i] = ids;
+			s_v12_fn_counts[i] = nf;
+		}
 	}
 }
 
 void v12_reset_caches(void)
 {
 	s_dtor_cache_ain = NULL;
-	s_v12_lib_ain = NULL;
+	free_v12_lib_cache();
 }
 
 bool v12_hll_call(int library, int function, int type_parameter)
@@ -2753,13 +3321,25 @@ bool v12_hll_call(int library, int function, int type_parameter)
 	if (kind == V12_LIB_NONE)
 		return false;
 	struct ain_hll_function *f = &ain->libraries[library].functions[function];
+	uint8_t fn_id = (s_v12_fn_ids[library] && function < s_v12_fn_counts[library])
+		? s_v12_fn_ids[library][function]
+		: resolve_v12_fn_id(kind, f->name);
 	switch (kind) {
-	case V12_LIB_SYSTEM:   return system_call_hll(f);
-	case V12_LIB_ARRAY:    return array_call(f, type_parameter);
-	case V12_LIB_DELEGATE: return delegate_call_hll(f);
-	case V12_LIB_STRING:   return string_call(f);
-	case V12_LIB_INT:      return int_call_hll(f);
-	case V12_LIB_FLOAT:    return float_call_hll(f);
-	default:               return false;
+	case V12_LIB_SYSTEM:
+		return system_call_hll(f, fn_id);
+	case V12_LIB_ARRAY:
+		s_v12_dispatch_fn_id = fn_id;
+		return array_call(f, type_parameter);
+	case V12_LIB_DELEGATE:
+		s_v12_dispatch_fn_id = fn_id;
+		return delegate_call_hll(f);
+	case V12_LIB_STRING:
+		return string_call(f, fn_id);
+	case V12_LIB_INT:
+		return int_call_hll(f, fn_id);
+	case V12_LIB_FLOAT:
+		return float_call_hll(f, fn_id);
+	default:
+		return false;
 	}
 }

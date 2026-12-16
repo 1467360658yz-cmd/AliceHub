@@ -24,7 +24,6 @@
 #include <time.h>
 
 #include <SDL.h>
-#include <zlib.h>
 
 #include "system4.h"
 #include "system4/ain.h"
@@ -33,6 +32,7 @@
 #include "system4/file.h"
 #include "system4/little_endian.h"
 #include "system4/savefile.h"
+#include "system4/zlib.h"
 
 #include "audio.h"
 #include "cJSON.h"
@@ -75,6 +75,12 @@ enum quicksave_op {
 static SDL_SpinLock qs_init_spin = 0;
 static SDL_mutex *qs_mutex = NULL;
 static SDL_cond *qs_cond = NULL;
+
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+// Weak fallback so standalone tests compiling quicksave.c without vm.c still link;
+// vm.c provides the strong definition in full builds.
+__attribute__((weak)) atomic_uint vm_interrupt_flags = 0;
+#endif
 
 static atomic_int qs_pending_op = QS_OP_NONE;
 static bool qs_busy = false;
@@ -256,11 +262,11 @@ static bool qs_add_chunk(struct qs_chunk *chunks, int *nr_chunks, const char tag
 		free(raw);
 		return false;
 	}
-	uLongf dest_len = compressBound((uLong)raw_size);
-	uint8_t *comp = xmalloc((size_t)dest_len);
-	int zrc = compress2(comp, &dest_len, raw, (uLong)raw_size, Z_BEST_SPEED);
+	size_t dest_bound = zlib_compress_bound(raw_size);
+	uint8_t *comp = xmalloc(dest_bound);
+	size_t comp_len = zlib_compress(comp, dest_bound, raw, raw_size, ZLIB_BEST_SPEED);
 	free(raw);
-	if (zrc != Z_OK) {
+	if (comp_len == 0) {
 		free(comp);
 		return false;
 	}
@@ -269,7 +275,7 @@ static bool qs_add_chunk(struct qs_chunk *chunks, int *nr_chunks, const char tag
 	c->raw = NULL;
 	c->raw_size = raw_size;
 	c->comp = comp;
-	c->comp_size = (size_t)dest_len;
+	c->comp_size = comp_len;
 	return true;
 }
 
@@ -319,7 +325,7 @@ static bool qs_capture_thumbnail(int slot)
 	Texture thumb = {0};
 	gfx_init_texture_rgb(&thumb, tw, th, (SDL_Color){ 0, 0, 0, 255 });
 	gfx_copy_stretch(&thumb, 0, 0, tw, th, ms, 0, 0, ms->w, ms->h);
-	int saved = gfx_save_texture(&thumb, tmp_png, ALCG_PNG);
+	int saved = gfx_save_texture(&thumb, tmp_png, ALCG_PNG_FAST);
 	gfx_delete_texture(&thumb);
 
 	bool ok = false;
@@ -723,10 +729,9 @@ bool quicksave_load_slot_now(int slot, char *err_buf, size_t err_size)
 		}
 
 		uint8_t *raw = xmalloc(raw_size);
-		uLongf dest_len = (uLongf)raw_size;
-		int zrc = uncompress(raw, &dest_len, file_buf + pos, (uLong)comp_size);
+		bool dec_ok = zlib_decompress_exact(raw, raw_size, file_buf + pos, comp_size);
 		pos += comp_size;
-		if (zrc != Z_OK || dest_len != raw_size) {
+		if (!dec_ok) {
 			free(raw);
 			qs_set_err(err_buf, err_size, "decompress_failed");
 			goto fail;
@@ -865,6 +870,7 @@ bool quicksave_service_vm_boundary(void)
 	qs_ensure_sync();
 	SDL_LockMutex(qs_mutex);
 	op = atomic_exchange_explicit(&qs_pending_op, QS_OP_NONE, memory_order_acq_rel);
+	vm_irq_clear(VM_IRQ_QUICKSAVE);
 	int slot = qs_req_slot;
 	SDL_UnlockMutex(qs_mutex);
 
@@ -937,6 +943,7 @@ bool quicksave_enqueue_async(bool is_load, int slot, char *err_buf, size_t err_s
 	qs_req_timestamp = 0;
 	qs_req_err[0] = '\0';
 	atomic_store_explicit(&qs_pending_op, is_load ? QS_OP_LOAD : QS_OP_SAVE, memory_order_release);
+	vm_irq_set(VM_IRQ_QUICKSAVE);
 	SDL_UnlockMutex(qs_mutex);
 	return true;
 }
@@ -963,10 +970,12 @@ void quicksave_cancel_pending(void)
 {
 	if (!qs_mutex || !qs_cond) {
 		atomic_store_explicit(&qs_pending_op, QS_OP_NONE, memory_order_release);
+		vm_irq_clear(VM_IRQ_QUICKSAVE);
 		return;
 	}
 	SDL_LockMutex(qs_mutex);
 	atomic_store_explicit(&qs_pending_op, QS_OP_NONE, memory_order_release);
+	vm_irq_clear(VM_IRQ_QUICKSAVE);
 	if (qs_busy && !qs_req_done) {
 		qs_req_ok = false;
 		snprintf(qs_req_err, sizeof(qs_req_err), "%s", "vm_stopped");
@@ -1028,6 +1037,7 @@ static char *qs_request_op_json(enum quicksave_op op, int slot)
 	qs_req_timestamp = 0;
 	qs_req_err[0] = '\0';
 	atomic_store_explicit(&qs_pending_op, (int)op, memory_order_release);
+	vm_irq_set(VM_IRQ_QUICKSAVE);
 
 	Uint64 deadline = SDL_GetTicks64() + 5000ULL;
 	while (!qs_req_done) {
@@ -1035,6 +1045,7 @@ static char *qs_request_op_json(enum quicksave_op op, int slot)
 		if (now >= deadline) {
 			int prev = atomic_exchange_explicit(&qs_pending_op, QS_OP_NONE, memory_order_acq_rel);
 			if (prev != QS_OP_NONE) {
+				vm_irq_clear(VM_IRQ_QUICKSAVE);
 				// VM had not started servicing the request; abort cleanly.
 				qs_busy = false;
 				SDL_UnlockMutex(qs_mutex);

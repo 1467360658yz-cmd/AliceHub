@@ -99,7 +99,9 @@ private slots:
         qputenv("XDG_CONFIG_HOME", m_config.path().toLocal8Bit());
         QVERIFY(TestUtil::makeSystem4(TestUtil::gameDir(2, "Rance10"), {"Rance10.ain"}));
         QVERIFY(TestUtil::makeSystem4(TestUtil::gameDir(2, "Other"), {"Other.ain"}));
+        QVERIFY(TestUtil::makeSystem4(TestUtil::gameDir(2, "Dohna"), {"dohnadohna.ain"}));
         QVERIFY(TestUtil::makeSystem35(TestUtil::gameDir(1, "Three")));
+        QVERIFY(TestUtil::makeSystem3(TestUtil::gameDir(0, "Sys3Game")));
     }
 
     // ------------------------------------------------------------------ save editor
@@ -199,10 +201,39 @@ private slots:
         QVERIFY(st.value("supported").toBool());
         QCOMPARE(st.value("id").toString(), QString("rance10"));
         QCOMPARE(st.value("kind").toInt(), int(ModsController::Archive));
+        QVERIFY(st.value("hasOnlineMods").toBool());
         QVERIFY(st.value("hasUncensored").toBool());
-        QVERIFY(!mods.state(2, "Other").value("supported").toBool());
+        QVERIFY(st.value("hasOnline").toBool());
+        QVERIFY(st.value("stateOk").toBool());
+
+        const QVariantMap otherSt = mods.state(2, "Other");
+        QVERIFY(otherSt.value("supported").toBool());
+        QCOMPARE(otherSt.value("id").toString(), QString());
+        QCOMPARE(otherSt.value("kind").toInt(), int(ModsController::Archive));
+        QVERIFY(!otherSt.value("hasOnlineMods").toBool());
+        QVERIFY(!otherSt.value("hasUncensored").toBool());
+        QVERIFY(!otherSt.value("hasOnline").toBool());
+
+        const QVariantMap dohnaSt = mods.state(2, "Dohna");
+        QVERIFY(dohnaSt.value("supported").toBool());
+        QCOMPARE(dohnaSt.value("id").toString(), QString("dohnadohna"));
+        QCOMPARE(dohnaSt.value("kind").toInt(), int(ModsController::Archive));
+        QVERIFY(!dohnaSt.value("hasOnlineMods").toBool());
+        QVERIFY(dohnaSt.value("hasUncensored").toBool());
+        QVERIFY(dohnaSt.value("hasOnline").toBool());
+
+        const QVariantMap s35St = mods.state(1, "Three");
+        QVERIFY(s35St.value("supported").toBool());
+        QCOMPARE(s35St.value("kind").toInt(), int(ModsController::Archive));
+        QVERIFY(!s35St.value("hasOnline").toBool());
+
+        const QVariantMap s3St = mods.state(0, "Sys3Game");
+        QVERIFY(s3St.value("supported").toBool());
+        QCOMPARE(s3St.value("kind").toInt(), int(ModsController::Archive));
+        QVERIFY(!s3St.value("hasOnline").toBool());
 
         QSignalSpy done(&mods, &ModsController::finished);
+        QSignalSpy changed(&mods, &ModsController::changed);
         mods.browse(2, "Rance10", -1);                                                      // online consent off
         QVERIFY(done.wait(5000));
         QCOMPARE(done.last().at(0).toBool(), false);
@@ -211,6 +242,30 @@ private slots:
         QVERIFY(done.wait(5000));
         QCOMPARE(done.last().at(0).toBool(), false);
         QCOMPARE(done.last().at(1).toString(), QString("Online features are disabled"));
+
+        // clear() resets stale releases/status cleanly
+        const int changedBeforeClear = changed.count();
+        mods.clear();
+        QVERIFY(changed.count() > changedBeforeClear);
+        QVERIFY(mods.releases().isEmpty());
+        QVERIFY(mods.status().isEmpty());
+
+        // browse() on local-only games/tabs is a synchronous no-op (no network, no finished error)
+        const int doneBeforeNoop = done.count();
+        mods.browse(2, "Other", ModsController::Archive);
+        QVERIFY(!mods.busy());
+        QVERIFY(mods.releases().isEmpty());
+        mods.browse(2, "Other", ModsController::All);
+        QVERIFY(!mods.busy());
+        QVERIFY(mods.releases().isEmpty());
+        mods.browse(2, "Dohna", ModsController::Archive);
+        QVERIFY(!mods.busy());
+        QVERIFY(mods.releases().isEmpty());
+        mods.browse(1, "Three", ModsController::All);
+        QVERIFY(!mods.busy());
+        mods.browse(0, "Sys3Game", ModsController::All);
+        QVERIFY(!mods.busy());
+        QCOMPARE(done.count(), doneBeforeNoop);
 
         QTemporaryDir d;
         const QString zip = d.path() + "/mod.zip";
@@ -221,7 +276,10 @@ private slots:
         mods.installLocal(2, "Rance10", ModsController::Archive, zip);
         QVERIFY(done.wait(15000));
         QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
-        QVERIFY(mods.state(2, "Rance10").value("archive").toBool());
+        const QVariantMap r10Installed = mods.state(2, "Rance10");
+        QVERIFY(r10Installed.value("archive").toBool());
+        QCOMPARE(r10Installed.value("archiveVersion").toString(), QString("mod.zip"));
+        QVERIFY(!r10Installed.value("translation").toBool());                                // no archive+translation double-reporting
         QCOMPARE(TestUtil::slurp(game + "/ModCG.afa"), QByteArray("hello overlay"));
         QCOMPARE(TestUtil::slurp(game + "/Rance10.ain"), QByteArray("patched ain"));
 
@@ -232,8 +290,87 @@ private slots:
         QVERIFY(!QFileInfo::exists(game + "/ModCG.afa"));
         QCOMPARE(TestUtil::slurp(game + "/Rance10.ain"), original);                         // lossless uninstall
 
+        // Non-catalog System 4 game: local MOD install + lossless restore
+        const QString otherZip = d.path() + "/other-mod.zip";
+        QVERIFY(TestUtil::put(otherZip, makeZip({{"Wrap/Other.ain", "other patched"}, {"Wrap/Extra.afa", "extra"}})));
+        const QString otherDir = TestUtil::gameDir(2, "Other");
+        const QByteArray otherOrig = TestUtil::slurp(otherDir + "/Other.ain");
+        mods.installLocal(2, "Other", ModsController::Archive, otherZip);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        const QVariantMap otherInstalled = mods.state(2, "Other");
+        QVERIFY(otherInstalled.value("archive").toBool());
+        QCOMPARE(otherInstalled.value("archiveVersion").toString(), QString("other-mod.zip"));
+        QVERIFY(!otherInstalled.value("translation").toBool());
+        QCOMPARE(TestUtil::slurp(otherDir + "/Other.ain"), QByteArray("other patched"));
+        QCOMPARE(TestUtil::slurp(otherDir + "/Extra.afa"), QByteArray("extra"));
+        mods.uninstall(2, "Other", ModsController::Archive);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        QVERIFY(!mods.state(2, "Other").value("archive").toBool());
+        QCOMPARE(TestUtil::slurp(otherDir + "/Other.ain"), otherOrig);
+        QVERIFY(!QFileInfo::exists(otherDir + "/Extra.afa"));
+
+        // Uncensored-only game (dohnadohna): local MOD install + lossless restore
+        const QString dohnaZip = d.path() + "/dohna-mod.zip";
+        QVERIFY(TestUtil::put(dohnaZip, makeZip({{"DohnaMod/dohnadohna.ain", "dohna patched"}, {"DohnaMod/Mod.afa", "dohna extra"}})));
+        const QString dohnaDir = TestUtil::gameDir(2, "Dohna");
+        const QByteArray dohnaOrig = TestUtil::slurp(dohnaDir + "/dohnadohna.ain");
+        mods.installLocal(2, "Dohna", ModsController::Archive, dohnaZip);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        const QVariantMap dohnaInstalled = mods.state(2, "Dohna");
+        QVERIFY(dohnaInstalled.value("archive").toBool());
+        QVERIFY(!dohnaInstalled.value("translation").toBool());
+        QVERIFY(!dohnaInstalled.value("uncensored").toBool());
+        QCOMPARE(TestUtil::slurp(dohnaDir + "/dohnadohna.ain"), QByteArray("dohna patched"));
+        mods.uninstall(2, "Dohna", ModsController::Archive);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        QVERIFY(!mods.state(2, "Dohna").value("archive").toBool());
+        QCOMPARE(TestUtil::slurp(dohnaDir + "/dohnadohna.ain"), dohnaOrig);
+        QVERIFY(!QFileInfo::exists(dohnaDir + "/Mod.afa"));
+
+        // System 3.5 game: local MOD install + lossless restore
+        const QString s35Zip = d.path() + "/s35-mod.zip";
+        QVERIFY(TestUtil::put(s35Zip, makeZip({{"Patch/GameSA.ALD", "s35 patched"}, {"Patch/GameGA.ALD", "s35 cg"}})));
+        const QString s35Dir = TestUtil::gameDir(1, "Three");
+        const QByteArray s35Orig = TestUtil::slurp(s35Dir + "/GameSA.ALD");
+        mods.installLocal(1, "Three", ModsController::Archive, s35Zip);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        QVERIFY(mods.state(1, "Three").value("archive").toBool());
+        QVERIFY(!mods.state(1, "Three").value("translation").toBool());
+        QCOMPARE(TestUtil::slurp(s35Dir + "/GameSA.ALD"), QByteArray("s35 patched"));
+        mods.uninstall(1, "Three", ModsController::Archive);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        QVERIFY(!mods.state(1, "Three").value("archive").toBool());
+        QCOMPARE(TestUtil::slurp(s35Dir + "/GameSA.ALD"), s35Orig);
+        QVERIFY(!QFileInfo::exists(s35Dir + "/GameGA.ALD"));
+
+        // System 1-3 game: local MOD install + lossless restore
+        const QString s3Zip = d.path() + "/s3-mod.zip";
+        QVERIFY(TestUtil::put(s3Zip, makeZip({{"Sys3Patch/ACG.DAT", "acg patched"}, {"Sys3Patch/AMUS.DAT", "amus added"}})));
+        const QString s3Dir = TestUtil::gameDir(0, "Sys3Game");
+        const QByteArray acgOrig = TestUtil::slurp(s3Dir + "/ACG.DAT");
+        mods.installLocal(0, "Sys3Game", ModsController::Archive, s3Zip);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        QVERIFY(mods.state(0, "Sys3Game").value("archive").toBool());
+        QVERIFY(!mods.state(0, "Sys3Game").value("translation").toBool());
+        QCOMPARE(TestUtil::slurp(s3Dir + "/ACG.DAT"), QByteArray("acg patched"));
+        QCOMPARE(TestUtil::slurp(s3Dir + "/AMUS.DAT"), QByteArray("amus added"));
+        mods.uninstall(0, "Sys3Game", ModsController::Archive);
+        QVERIFY(done.wait(15000));
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        QVERIFY(!mods.state(0, "Sys3Game").value("archive").toBool());
+        QCOMPARE(TestUtil::slurp(s3Dir + "/ACG.DAT"), acgOrig);
+        QVERIFY(!QFileInfo::exists(s3Dir + "/AMUS.DAT"));
+
+        const int countBeforeMissing = done.count();
         mods.installLocal(2, "Rance10", ModsController::Archive, d.path() + "/missing.zip");
-        QVERIFY(done.count() >= 5 || done.wait(2000));
+        QVERIFY(done.count() > countBeforeMissing || done.wait(2000));
         QCOMPARE(done.last().at(0).toBool(), false);
     }
 

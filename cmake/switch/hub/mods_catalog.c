@@ -86,6 +86,20 @@ bool mods_game_has_uncensored(const ModsGame *game)
                     !strcmp(game->id, "evenicle"));
 }
 
+bool mods_game_has_catalog(const ModsGame *game, ModsKind kind)
+{
+    if (!game)
+        return false;
+    switch (kind) {
+    case MODS_ARCHIVE:
+    case MODS_TRANSLATION:
+        return game->kind == kind;
+    case MODS_UNCENSORED:
+        return mods_game_has_uncensored(game);
+    }
+    return false;
+}
+
 const char *mods_catalog_path(ModsKind kind)
 {
     switch (kind) {
@@ -104,7 +118,9 @@ static bool suffix(const char *name, const char *ext)
 
 bool mods_archive_name(const char *name)
 {
-    return suffix(name, ".zip") || suffix(name, ".rar") || suffix(name, ".7z");
+    return name && (suffix(name, ".zip") || suffix(name, ".rar") || suffix(name, ".7z") ||
+                    suffix(name, ".tar") || suffix(name, ".tar.gz") || suffix(name, ".tar.xz") ||
+                    suffix(name, ".tgz") || suffix(name, ".txz"));
 }
 
 bool mods_uncensored_name(const char *name)

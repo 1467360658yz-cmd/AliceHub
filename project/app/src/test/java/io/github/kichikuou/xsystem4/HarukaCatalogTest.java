@@ -151,7 +151,7 @@ public class HarukaCatalogTest {
         assertTrue(desc.getSupportsOnlineBaseInstall());
         assertEquals(OnlineInstaller.HARUKA_CDN_URL, desc.getOnlineBaseCdnUrl());
         assertFalse(desc.getSupportsOnlineMod());
-        assertFalse(desc.getSupportsLocalMod());
+        assertTrue(desc.getSupportsLocalMod());
         assertFalse(desc.isRance10());
         assertTrue(desc.getHasChinese());
         assertTrue(GameCatalog.hasChineseTranslation(desc));

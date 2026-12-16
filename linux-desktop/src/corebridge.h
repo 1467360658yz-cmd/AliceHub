@@ -66,6 +66,8 @@ QString encodingCli(int encoding);                 // hub_text_encoding_cli (nul
 QVariantMap upscalerConfig(const QString &gameDir);
 QVariantMap upscalerDefaults(int mode);
 bool setUpscalerConfig(const QString &gameDir, const QVariantMap &cfg);
+QString upscalerModeName(int mode);
+int upscalerModeFromName(const QString &name);
 
 // ---- instances ----
 QString suggestInstance(const QString &root, int engine, const QString &name);

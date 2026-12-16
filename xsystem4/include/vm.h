@@ -17,6 +17,7 @@
 #ifndef SYSTEM4_VM_H
 #define SYSTEM4_VM_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include "system4.h"
@@ -153,6 +154,24 @@ _Noreturn void vm_exit(int code);
 _Noreturn void vm_reset(void);
 void vm_request_reset(void);
 bool vm_reset_requested(void);
+
+enum vm_irq_flag {
+	VM_IRQ_RESET      = 1u << 0,
+	VM_IRQ_QUICKSAVE  = 1u << 1,
+	VM_IRQ_SCREENSHOT = 1u << 2,
+};
+
+extern atomic_uint vm_interrupt_flags;
+
+static inline void vm_irq_set(unsigned mask)
+{
+	atomic_fetch_or_explicit(&vm_interrupt_flags, mask, memory_order_release);
+}
+
+static inline void vm_irq_clear(unsigned mask)
+{
+	atomic_fetch_and_explicit(&vm_interrupt_flags, ~mask, memory_order_acq_rel);
+}
 void vm_delegate_on_remove(struct page *page, int index);
 void vm_delegate_reset_call_stack(void);
 void vm_delegate_analyze_resumed_frames(uint32_t top_pause_ip);

@@ -2720,5 +2720,9 @@
 	<string>已匯入全CG存檔（%lld 個檔案），原存檔已自動備份</string>
 	<key>已导入全CG存档（%lld 个文件）</key>
 	<string>已匯入全CG存檔（%lld 個檔案）</string>
+	<key>空</key>
+	<string>空</string>
+	<key>System 4 游戏运行中修改超分配置将实时生效，无需重启。</key>
+	<string>System 4 遊戲執行中修改超分設定將即時生效，無需重啟。</string>
 </dict>
 </plist>

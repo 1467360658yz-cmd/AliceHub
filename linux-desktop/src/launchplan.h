@@ -32,6 +32,11 @@ struct LaunchRequest {
     quint32 system3Locks = 0;      // ALICEHUB_SYS3_MODIFIER_LOCKS
     int fontScale = 100;           // XSYS4_FONT_SCALE / XSYS35_FONT_SCALE (75..160)
     int scrollbarScale = 100;      // XSYS4_SCROLLBAR_SCALE (75..300)
+    int audioMixerMaster = 100;    // ALICEHUB_AUDIO_MIXER (System 4 & System 3.5)
+    int audioMixerBgm = 100;
+    int audioMixerSe = 100;
+    int audioMixerVoice = 100;
+    int audioMixerMuteMask = 0;
     bool fullLog = false;          // ALICEHUB_FULL_LOG_PATH + ALICEHUB_VERBOSE_LOG=1
     bool sdlVerbose = false;       // ALICEHUB_SDL_VERBOSE=1
     bool glesDebug = false;        // ALICEHUB_GLES_DEBUG=1

@@ -3678,7 +3678,7 @@ object GameModifierBridge {
     external fun nativeReloadUpscaler()
 
     fun reloadUpscalerNative() {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem3) return
         try {
             nativeReloadUpscaler()
         } catch (_: UnsatisfiedLinkError) {

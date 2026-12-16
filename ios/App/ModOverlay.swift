@@ -90,6 +90,21 @@ enum ModOverlay {
         guard !stem.isEmpty, stem != ".", stem != ".." else { return nil }
         return backup.deletingLastPathComponent().appendingPathComponent(stem)
     }
+    private static func hasVanillaBackup(in directory: URL) -> Bool {
+        guard let enumerator = ModFiles.files.enumerator(
+            at: directory.canonicalFileURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: []
+        ) else { return false }
+        for case let file as URL in enumerator {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true,
+                  originalURL(forVanillaBackup: file) != nil else { continue }
+            return true
+        }
+        return false
+    }
     static func detectInstalledMod(_ directory: URL) -> Bool {
         if ModFiles.isFile(directory.appendingPathComponent(InstalledModInfo.metaFileName)) || ModFiles.isFile(directory.appendingPathComponent(journalName)) || ModFiles.isFile(directory.appendingPathComponent(nonVanillaBaselineName)) { return true }
         for file in ModFiles.children(directory).filter(ModFiles.isFile) {
@@ -98,14 +113,15 @@ enum ModOverlay {
             if name == "rance10.ain", let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 8_000_000 { return true }
         }
         let ini = ModFiles.ini(directory), name = ini["gamename"] ?? "", saveFolder = ini["savefolder"]?.lowercased() ?? ""
-        return saveFolder == "modsavedata" || saveFolder == "savedatabfyy" || saveFolder == "savedatadsr" || name.contains("收费必是倒卖") || name.contains("日不落") || name.contains("全系列") || name.lowercased().contains("bfyy") || name.contains("大战国") || name.contains("大戦国") || name.lowercased().contains("daisengoku") || name.contains("[MOD")
+        if saveFolder == "modsavedata" || saveFolder == "savedatabfyy" || saveFolder == "savedatadsr" || name.contains("收费必是倒卖") || name.contains("日不落") || name.contains("全系列") || name.lowercased().contains("bfyy") || name.contains("大战国") || name.contains("大戦国") || name.lowercased().contains("daisengoku") || name.contains("[MOD") {
+            return true
+        }
+        return hasVanillaBackup(in: directory)
     }
     static func canRestoreVanilla(_ directory: URL) -> Bool {
         if ModFiles.isFile(directory.appendingPathComponent(nonVanillaBaselineName)) { return false }
         if ModFiles.isFile(directory.appendingPathComponent(journalName)) { return true }
-        return ((try? ModFiles.walk(directory)) ?? []).contains {
-            ModFiles.isFile($0) && originalURL(forVanillaBackup: $0) != nil
-        }
+        return hasVanillaBackup(in: directory)
     }
     private static func isKnownModOnlyRelPath(_ relLower: String) -> Bool {
         if relLower.hasPrefix("nspicdsr/") { return true }
@@ -219,7 +235,66 @@ enum ModOverlay {
         }
         return base.trimmingCharacters(in: .whitespacesAndNewlines) + " [" + tag + detail + "]"
     }
-    private static func isAsset(_ file: URL) -> Bool { ModFiles.isFile(file) && ["ain", "afa", "ex", "ald", "bgi", "wai", "fnl"].contains(file.pathExtension.lowercased()) }
+    private static let assetExtensions: Set<String> = [
+        "ain", "afa", "ex", "ald", "bgi", "wai", "fnl",
+        "alk", "alm", "dat", "chs", "tbl", "kld", "s3l", "gr", "hel", "inc"
+    ]
+    private static let assetRootFileNames: Set<String> = [
+        "alicestart.ini", "alicestart2.ini", "system40.ini", "system39.ini", "system3.ini",
+        "asratest.ini", "uif_config.json", "font.bmp", ".xsys35rc", ".xsys4rc"
+    ]
+    private static let looseSystem3SaveDatNames: Set<String> = [
+        "psleep.dat", "msgskip.dat", "keyfile.dat", "key0104.dat"
+    ]
+    private static let assetSubdirectoryNames: Set<String> = [
+        "data", "nspic", "nspicdsr", "mai", "bgm", "cg", "movie", "music", "voice",
+        "sound", "script", "font", "fonts", "pic", "graph", "se", "midi", "wav",
+        "ogg", "flat", "resource", "resources", "system"
+    ]
+    private static func isAllowedHiddenLeaf(_ relative: String) -> Bool {
+        let lower = relative.lowercased()
+        return lower == ".xsys35rc" || lower == ".xsys4rc"
+    }
+    private static func isAsset(_ file: URL) -> Bool {
+        guard ModFiles.isFile(file) else { return false }
+        let name = file.lastPathComponent.lowercased()
+        if assetRootFileNames.contains(name) { return true }
+        let ext = file.pathExtension.lowercased()
+        if ext == "dat" && (name.hasPrefix("asleep") || looseSystem3SaveDatNames.contains(name)) {
+            return false
+        }
+        return assetExtensions.contains(ext)
+    }
+    private static func isUsableModFile(_ file: URL, relativeTo root: URL) -> Bool {
+        guard ModFiles.isFile(file) else { return false }
+        let name = file.lastPathComponent
+        let lower = name.lowercased()
+        if lower.hasSuffix(".vanilla.bak") || lower.hasSuffix(".vanilla.bak.tmp") { return false }
+        if let rel = try? ModFiles.relative(file, to: root) {
+            if (rel.hasPrefix(".") && !isAllowedHiddenLeaf(rel)) || NativeGameImport.skip(rel) { return false }
+        } else if name.hasPrefix(".") && !isAllowedHiddenLeaf(lower) {
+            return false
+        }
+        return true
+    }
+    private static func hasUsableFiles(in directory: URL) throws -> Bool {
+        try ModFiles.walk(directory).contains { isUsableModFile($0, relativeTo: directory) }
+    }
+    private static func isKnownAssetSubdirectory(_ directory: URL) throws -> Bool {
+        guard assetSubdirectoryNames.contains(directory.lastPathComponent.lowercased()) else { return false }
+        return try hasUsableFiles(in: directory)
+    }
+    private static func containsModPayload(_ directory: URL) throws -> Bool {
+        for entry in try ModFiles.walk(directory) {
+            if isAsset(entry) { return true }
+            if ModFiles.isDirectory(entry),
+               assetSubdirectoryNames.contains(entry.lastPathComponent.lowercased()),
+               try hasUsableFiles(in: entry) {
+                return true
+            }
+        }
+        return false
+    }
     static func isStandaloneFullModDir(_ root: URL) -> Bool {
         let names = ModFiles.children(root).filter(ModFiles.isFile).map { $0.lastPathComponent.lowercased() }
         let hasAin = names.contains(where: { $0.hasSuffix(".ain") })
@@ -233,10 +308,24 @@ enum ModOverlay {
         while true {
             let children = ModFiles.children(current)
             if children.contains(where: isAsset) { return current }
-            let directories = children.filter { ModFiles.isDirectory($0) && !$0.lastPathComponent.hasPrefix(".") }
-            if directories.count == 1 { current = directories[0] }
-            else if let found = try directories.first(where: { try ModFiles.walk($0).contains(where: isAsset) }) { current = found }
-            else { throw ModError.message(isCnPatch ? hubText("未找到有效的汉化补丁文件") : hubText("未找到有效的 MOD 文件")) }
+            let directories = children.filter {
+                ModFiles.isDirectory($0) && !$0.lastPathComponent.hasPrefix(".") && $0.lastPathComponent != "__MACOSX"
+            }
+            if try directories.contains(where: { try isKnownAssetSubdirectory($0) }) {
+                return current
+            }
+            if directories.count == 1 {
+                current = directories[0]
+            } else {
+                let matching = try directories.filter { try containsModPayload($0) }
+                if matching.count == 1 {
+                    current = matching[0]
+                } else if matching.count > 1 {
+                    return current
+                } else {
+                    throw ModError.message(isCnPatch ? hubText("未找到有效的汉化补丁文件") : hubText("未找到有效的 MOD 文件"))
+                }
+            }
         }
     }
     static func isEvenicle2CnPatchJunkRelPath(_ relative: String) -> Bool {
@@ -400,7 +489,7 @@ enum ModOverlay {
         for file in try ModFiles.walk(root) where ModFiles.isFile(file) {
             try checkCancelled()
             let rawRelative = try ModFiles.relative(file, to: root)
-            if rawRelative.hasPrefix(".") || NativeGameImport.skip(rawRelative) { continue }
+            if (rawRelative.hasPrefix(".") && !isAllowedHiddenLeaf(rawRelative)) || NativeGameImport.skip(rawRelative) { continue }
             let relative = remapModRelativePath(rawRelative, isDaiSengokuMod: isDaiSengokuMod)
             for destination in try resolveEquivalentDestinations(target, relative, dirCache: &preDirCache) {
                 let artifacts = [destination.appendingPathExtension("vanilla.bak"), destination.appendingPathExtension("vanilla.bak.tmp"), destination.deletingLastPathComponent().appendingPathComponent(".mod_apply_" + destination.lastPathComponent + ".tmp")]
@@ -505,7 +594,7 @@ enum ModOverlay {
         let accepted = try files.compactMap { file -> (URL, String)? in
             let rawRelative = try ModFiles.relative(file, to: root)
             let relative = remapModRelativePath(rawRelative, isDaiSengokuMod: isDaiSengokuMod)
-            if relative.isEmpty || relative.hasPrefix(".") || relative.contains("..") || relative.hasSuffix(".vanilla.bak") || relative.hasSuffix(".vanilla.bak.tmp") || NativeGameImport.skip(rawRelative) || NativeGameImport.skip(relative) || (evenicle2 && isEvenicle2CnPatchJunkRelPath(relative)) { return nil }
+            if relative.isEmpty || (relative.hasPrefix(".") && !isAllowedHiddenLeaf(relative)) || relative.contains("..") || relative.hasSuffix(".vanilla.bak") || relative.hasSuffix(".vanilla.bak.tmp") || NativeGameImport.skip(rawRelative) || NativeGameImport.skip(relative) || (evenicle2 && isEvenicle2CnPatchJunkRelPath(relative)) { return nil }
             return (file, relative)
         }
         var dirCache: [String: [URL]] = [:]

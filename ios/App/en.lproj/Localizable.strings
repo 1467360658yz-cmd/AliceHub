@@ -1437,3 +1437,5 @@
 "正在下载全CG存档…" = "Downloading All-CG saves…";
 "已导入全CG存档（%lld 个文件），原存档已自动备份" = "Imported All-CG saves (%lld files). Previous saves were backed up automatically.";
 "已导入全CG存档（%lld 个文件）" = "Imported All-CG saves (%lld files).";
+"空" = "Empty";
+"System 4 游戏运行中修改超分配置将实时生效，无需重启。" = "Upscaling changes apply live to running System 4 games without restarting.";
