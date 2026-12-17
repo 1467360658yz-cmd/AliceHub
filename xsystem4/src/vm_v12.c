@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <SDL.h>
 #include "system4.h"
 #include "system4/ain.h"
@@ -1460,10 +1461,21 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 	}
 	case V12_ARR_SHUFFLE:
 		if (size > 1) {
+			static uint32_t shuffle_seq = 0;
 			struct shuffle_random random;
 			struct ain_type type = element_type(p);
-			int seed = args[1][0].i, width = type_stride(&type);
-			shuffle_random_init(&random, seed < 0 ? SDL_GetTicks() : (uint32_t)seed);
+			int seed = f->nr_arguments >= 2 ? args[1][0].i : -1;
+			int width = type_stride(&type);
+			uint32_t s = (uint32_t)seed;
+			if (seed < 0) {
+				s = (uint32_t)SDL_GetTicks() ^ (uint32_t)time(NULL) ^ (++shuffle_seq * 2654435761u);
+				s ^= s >> 16;
+				s *= 0x85ebca6bu;
+				s ^= s >> 13;
+				s *= 0xc2b2ae35u;
+				s ^= s >> 16;
+			}
+			shuffle_random_init(&random, s);
 			for (int i = 1; i < size; i++) {
 				int at = shuffle_random_next(&random) % (uint32_t)(i + 1);
 				for (int j = 0; j < width; j++) {

@@ -37,6 +37,8 @@
 #define SJIS_DIFFICULTY   "\x81\x9f\x93\xef\x88\xd5\x93\x78"
 
 #ifndef MODIFIER_OFFLINE_ONLY
+#include <stdatomic.h>
+#include "system4/mt19937int.h"
 #include "vm.h"
 #include "vm/heap.h"
 #include "vm/page.h"
@@ -3773,12 +3775,84 @@ void modifier_on_config_loaded(void)
 
 static void ex_hhr_reset_assists(void);
 
+static uint32_t mod_entropy_seed(void)
+{
+	static atomic_uint_fast32_t seq = 0;
+	uint64_t t = (uint64_t)time(NULL);
+#ifdef _MSC_VER
+	t ^= ((uint64_t)clock() << 16);
+	struct timespec ts;
+	if (timespec_get(&ts, TIME_UTC) == TIME_UTC)
+		t ^= ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec;
+#else
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+		t ^= ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec;
+	if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+		t ^= ((uint64_t)ts.tv_nsec << 11) ^ (uint64_t)ts.tv_sec;
+#endif
+	uint32_t s = (uint32_t)(t ^ (t >> 32));
+	uint32_t n = (uint32_t)atomic_fetch_add_explicit(&seq, 1, memory_order_relaxed) + 1u;
+	s ^= n * 2654435761u;
+	s ^= (uint32_t)((uintptr_t)&seq >> 4);
+	s ^= s >> 16;
+	s *= 0x85ebca6bu;
+	s ^= s >> 13;
+	s *= 0xc2b2ae35u;
+	s ^= s >> 16;
+	return s;
+}
+
+/*
+ * Legacy AliceHub builds ran FixedRandomDigit@0 before main()/initLibrary() while
+ * Math.c still fell back to hardcoded seed 4357, writing the identical 32767-float
+ * g_randomDigit.m_rand table into every Rance 10 / Never-Setting Sun savefile.
+ * Detect that exact 8-float mt19937(4357) fingerprint on save load and heal the
+ * table with fresh entropy without touching PC saves or already-random tables.
+ */
+static bool vm_heal_rance10_legacy_fixed_rng(void)
+{
+	if (!vm_globals_ready())
+		return false;
+	struct page *rd = vm_get_global_page("g_randomDigit", NULL);
+	if (!rd || rd->type != STRUCT_PAGE)
+		return false;
+	struct page *m_rand = vm_get_field_page(rd, "m_rand", NULL);
+	if (!m_rand || m_rand->type != ARRAY_PAGE || m_rand->array.rank > 1 || m_rand->nr_vars < 8)
+		return false;
+	bool is_float_arr = (m_rand->a_type == AIN_ARRAY_FLOAT) ||
+		(m_rand->a_type == AIN_ARRAY && m_rand->array.element_type.data == AIN_FLOAT);
+	if (!is_float_arr)
+		return false;
+
+	struct mt19937 ref_mt;
+	mt19937_init(&ref_mt, 4357);
+	for (int i = 0; i < 8; i++) {
+		float expected = (float)(mt19937_genrand(&ref_mt) * (1.0 / 4294967296.0));
+		if (memcmp(&m_rand->values[i].f, &expected, sizeof(float)) != 0)
+			return false;
+	}
+
+	uint32_t seed = mod_entropy_seed() | 1u;
+	if (seed == 4357u)
+		seed = (seed ^ 0x9e3779b8u) | 1u;
+	struct mt19937 fresh_mt;
+	mt19937_init(&fresh_mt, seed);
+	mt19937_genrand(&fresh_mt);
+	for (int i = 0; i < m_rand->nr_vars; i++) {
+		m_rand->values[i].f = (float)(mt19937_genrand(&fresh_mt) * (1.0 / 4294967296.0));
+	}
+	NOTICE("Rance 10: re-seeded legacy fixed-seed (4357) g_randomDigit table (%d entries)", m_rand->nr_vars);
+	return true;
+}
+
 void modifier_on_globals_loaded(void)
 {
 	ex_hhr_reset_assists();
 	if (!game_rance10 || !vm_globals_ready())
 		return;
 	vm_ensure_card_org_fallback_proc();
+	vm_heal_rance10_legacy_fixed_rng();
 	if (!vm_has_mod_streamer_mode() || !s_game_config_ready)
 		return;
 	pthread_mutex_lock(&g_mod_mutex);

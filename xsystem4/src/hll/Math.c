@@ -14,6 +14,8 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -32,6 +34,35 @@
 
 static struct mt19937 mt;
 static bool mt_initialized;
+
+uint32_t math_entropy_seed(void)
+{
+	static atomic_uint_fast32_t seq = 0;
+	uint64_t t = (uint64_t)time(NULL);
+#ifdef _MSC_VER
+	t ^= ((uint64_t)clock() << 16);
+	struct timespec ts;
+	if (timespec_get(&ts, TIME_UTC) == TIME_UTC)
+		t ^= ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec;
+#else
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+		t ^= ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec;
+	if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+		t ^= ((uint64_t)ts.tv_nsec << 11) ^ (uint64_t)ts.tv_sec;
+#endif
+	uint32_t s = (uint32_t)(t ^ (t >> 32));
+	uint32_t n = (uint32_t)atomic_fetch_add_explicit(&seq, 1, memory_order_relaxed) + 1u;
+	s ^= n * 2654435761u;
+	s ^= (uint32_t)((uintptr_t)&mt >> 4);
+	/* Murmur3 fmix32 avalanche so closely spaced startups diverge completely */
+	s ^= s >> 16;
+	s *= 0x85ebca6bu;
+	s ^= s >> 13;
+	s *= 0xc2b2ae35u;
+	s ^= s >> 16;
+	return s;
+}
 
 static uint32_t math_genrand(void)
 {
@@ -87,9 +118,17 @@ static void Math_SetSeed(int seed)
 	mt_initialized = true;
 }
 
+void math_seed_for_new_session(void)
+{
+	uint32_t seed = math_entropy_seed() | 1u;
+	if (seed == 4357u)
+		seed = (seed ^ 0x9e3779b8u) | 1u;
+	Math_SetSeed((int)seed);
+}
+
 static void Math_SetSeedByCurrentTime(void)
 {
-	Math_SetSeed(time(NULL));
+	Math_SetSeed((int)math_entropy_seed());
 }
 
 static int Math_Min(int a, int b)

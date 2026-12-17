@@ -6218,6 +6218,12 @@ int vm_execute_ain(struct ain *program)
 
 	heap_init();
 	init_libraries();
+	/* Seed Math RNG before global struct constructors run on Sys43 (AIN v12+):
+	 * Rance 10's global FixedRandomDigit (g_randomDigit) populates its 32767-entry
+	 * treasure/card RNG table via Math.RandF() before main()/initLibrary() calls
+	 * Math.SetSeedByCurrentTime(). Keep the legacy 4357 default for AIN < 12. */
+	if (ain->version >= 12)
+		math_seed_for_new_session();
 #ifdef ALICEHUB_IOS
 	session_active = true;
 #endif

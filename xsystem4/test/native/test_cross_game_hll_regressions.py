@@ -9,7 +9,7 @@ import unittest
 import zlib
 
 from test_evenicle2_regressions import LIBSYS4_CORE, ROOT, compile_and_run
-from test_vm_reign_regressions import extract_function
+from test_vm_reign_regressions import extract_case_block, extract_function
 
 
 def build_rea_archive(entries: list[tuple[bytes, bytes]], raw_index: bytes | None = None) -> bytes:
@@ -454,6 +454,340 @@ int main(void) {
             harness,
             LIBSYS4_CORE,
             ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function", "-lz", "-lm"],
+        )
+        self.assertEqual(out.strip(), "OK")
+
+    def test_rance10_sys43_rng_startup_seed_shuffle_and_save_healer(self):
+        # 1. Math.c: preserve legacy unseeded 4357 behavior for AIN < 12 while
+        #    ensuring math_seed_for_new_session() and Math_SetSeedByCurrentTime()
+        #    diverge immediately across rapid calls and never reuse legacy 4357.
+        math_harness = r"""
+#include <assert.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "hll/Math.c"
+
+int main(void) {
+    // Legacy AIN < 12 compatibility (test/Source/math.jaf):
+    // without math_seed_for_new_session(), first two Math_Rand() values match seed 4357.
+    assert(Math_Rand() == 1362922229);
+    assert(Math_Rand() == 2143450242);
+
+    // Build the legacy 4357 FixedRandomDigit@0 fingerprint (first 8 Math_RandF outputs).
+    struct mt19937 ref_mt;
+    mt19937_init(&ref_mt, 4357);
+    float legacy_fp[8];
+    for (int i = 0; i < 8; i++)
+        legacy_fp[i] = (float)(mt19937_genrand(&ref_mt) * (1.0 / 4294967296.0));
+
+    // Rapid session restarts (as in Sys43 / Rance 10 startup + vm_reset) must produce
+    // distinct, non-4357 sequences even within the same millisecond.
+    float session_first[16][4];
+    for (int s = 0; s < 16; s++) {
+        Math_ModuleFini();
+        assert(mt_initialized == false);
+        math_seed_for_new_session();
+        assert(mt_initialized == true);
+        float sample[8];
+        for (int i = 0; i < 8; i++) {
+            sample[i] = Math_RandF();
+            assert(sample[i] >= 0.0f && sample[i] < 1.0f);
+        }
+        assert(memcmp(sample, legacy_fp, sizeof(legacy_fp)) != 0);
+        memcpy(session_first[s], sample, sizeof(session_first[s]));
+        for (int prev = 0; prev < s; prev++) {
+            assert(memcmp(session_first[s], session_first[prev], sizeof(session_first[s])) != 0);
+        }
+    }
+
+    // Repeated Math_SetSeedByCurrentTime() within the same second must also diverge.
+    float time_first[8][4];
+    for (int s = 0; s < 8; s++) {
+        Math_SetSeedByCurrentTime();
+        for (int i = 0; i < 4; i++)
+            time_first[s][i] = Math_RandF();
+        for (int prev = 0; prev < s; prev++) {
+            assert(memcmp(time_first[s], time_first[prev], sizeof(time_first[s])) != 0);
+        }
+    }
+
+    puts("OK");
+    return 0;
+}
+"""
+        out = compile_and_run(
+            math_harness,
+            LIBSYS4_CORE,
+            ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function", "-lz", "-lm"],
+        )
+        self.assertEqual(out.strip(), "OK")
+
+        # 2. vm.c: Sys43 (AIN v12+) seeds Math RNG after init_libraries() and
+        #    before global struct constructors inside the setjmp(reset_buf) loop.
+        vm_src = (ROOT / "src/vm.c").read_text(encoding="utf-8")
+        reset_pos = vm_src.index("setjmp(reset_buf);")
+        init_libs_pos = vm_src.index("init_libraries();", reset_pos)
+        seed_pos = vm_src.index("math_seed_for_new_session();", init_libs_pos)
+        ctor_pos = vm_src.index("init_struct(ain->globals[i].type.struc", seed_pos)
+        self.assertLess(reset_pos, init_libs_pos)
+        self.assertLess(init_libs_pos, seed_pos)
+        self.assertLess(seed_pos, ctor_pos)
+        self.assertIn("if (ain->version >= 12)", vm_src[init_libs_pos:seed_pos])
+
+        # 3. modifier.c: legacy 4357-polluted Rance 10 saves are healed on load,
+        #    while PC/already-random saves and malformed pages stay untouched.
+        mod_src = (ROOT / "src/modifier.c").read_text(encoding="utf-8")
+        self.assertIn("vm_heal_rance10_legacy_fixed_rng();", mod_src)
+        entropy_fn = extract_function("src/modifier.c", "mod_entropy_seed")
+        healer_fn = extract_function("src/modifier.c", "vm_heal_rance10_legacy_fixed_rng")
+        healer_harness = f"""
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "system4.h"
+#include "system4/ain.h"
+#include "system4/mt19937int.h"
+#include "vm/page.h"
+
+static bool g_ready = true;
+static struct page *g_rd_page = NULL;
+static struct page *g_m_rand_page = NULL;
+
+static bool vm_globals_ready(void) {{ return g_ready; }}
+static struct page *vm_get_global_page(const char *name, int *out_idx) {{
+    (void)out_idx;
+    return (name && !strcmp(name, "g_randomDigit")) ? g_rd_page : NULL;
+}}
+static struct page *vm_get_field_page(struct page *p, const char *name, int *out_idx) {{
+    (void)out_idx;
+    return (p == g_rd_page && name && !strcmp(name, "m_rand")) ? g_m_rand_page : NULL;
+}}
+
+{entropy_fn}
+
+{healer_fn}
+
+static struct page *make_float_array_page(enum ain_data_type a_type, enum ain_data_type elem_type, int n) {{
+    struct page *p = calloc(1, sizeof(struct page) + (size_t)n * sizeof(union vm_value));
+    p->type = ARRAY_PAGE;
+    p->a_type = a_type;
+    p->array.rank = 1;
+    p->array.element_type.data = elem_type;
+    p->nr_vars = n;
+    return p;
+}}
+
+int main(void) {{
+    struct page rd = {{0}};
+    rd.type = STRUCT_PAGE;
+    g_rd_page = &rd;
+
+    // 3a. Legacy AliceHub Rance 10 save: AIN_ARRAY(AIN_FLOAT) with 32767 floats from mt19937(4357).
+    const int N = 32767;
+    struct page *legacy_arr = make_float_array_page(AIN_ARRAY, AIN_FLOAT, N);
+    struct mt19937 ref_mt;
+    mt19937_init(&ref_mt, 4357);
+    float legacy_head[8];
+    for (int i = 0; i < N; i++) {{
+        float v = (float)(mt19937_genrand(&ref_mt) * (1.0 / 4294967296.0));
+        legacy_arr->values[i].f = v;
+        if (i < 8) legacy_head[i] = v;
+    }}
+    g_m_rand_page = legacy_arr;
+    assert(vm_heal_rance10_legacy_fixed_rng() == true);
+
+    // Every entry must be valid [0, 1) and the prefix must no longer match seed 4357.
+    float healed_head[8];
+    for (int i = 0; i < N; i++) {{
+        float v = legacy_arr->values[i].f;
+        assert(v >= 0.0f && v < 1.0f);
+        if (i < 8) healed_head[i] = v;
+    }}
+    assert(memcmp(healed_head, legacy_head, sizeof(legacy_head)) != 0);
+
+    // Re-running on an already-healed table must be a no-op (bit-exact preservation).
+    union vm_value *snapshot = malloc((size_t)N * sizeof(union vm_value));
+    memcpy(snapshot, legacy_arr->values, (size_t)N * sizeof(union vm_value));
+    assert(vm_heal_rance10_legacy_fixed_rng() == false);
+    assert(memcmp(snapshot, legacy_arr->values, (size_t)N * sizeof(union vm_value)) == 0);
+    free(snapshot);
+    free(legacy_arr);
+
+    // 3b. Legacy AIN_ARRAY_FLOAT layout also heals cleanly.
+    struct page *legacy_af = make_float_array_page(AIN_ARRAY_FLOAT, AIN_VOID, 32);
+    mt19937_init(&ref_mt, 4357);
+    for (int i = 0; i < 32; i++)
+        legacy_af->values[i].f = (float)(mt19937_genrand(&ref_mt) * (1.0 / 4294967296.0));
+    g_m_rand_page = legacy_af;
+    assert(vm_heal_rance10_legacy_fixed_rng() == true);
+    free(legacy_af);
+
+    // 3c. PC / already-random save is untouched bit-for-bit.
+    struct page *pc_arr = make_float_array_page(AIN_ARRAY, AIN_FLOAT, 64);
+    struct mt19937 pc_mt;
+    mt19937_init(&pc_mt, 987654321u);
+    float pc_before[64];
+    for (int i = 0; i < 64; i++) {{
+        pc_before[i] = (float)(mt19937_genrand(&pc_mt) * (1.0 / 4294967296.0));
+        pc_arr->values[i].f = pc_before[i];
+    }}
+    g_m_rand_page = pc_arr;
+    assert(vm_heal_rance10_legacy_fixed_rng() == false);
+    for (int i = 0; i < 64; i++)
+        assert(memcmp(&pc_arr->values[i].f, &pc_before[i], sizeof(float)) == 0);
+    free(pc_arr);
+
+    // 3d. Safety guards: short array, non-float array, missing globals.
+    struct page *short_arr = make_float_array_page(AIN_ARRAY, AIN_FLOAT, 4);
+    g_m_rand_page = short_arr;
+    assert(vm_heal_rance10_legacy_fixed_rng() == false);
+    free(short_arr);
+
+    struct page *int_arr = make_float_array_page(AIN_ARRAY, AIN_INT, 32);
+    g_m_rand_page = int_arr;
+    assert(vm_heal_rance10_legacy_fixed_rng() == false);
+    free(int_arr);
+
+    struct page *rank2_arr = make_float_array_page(AIN_ARRAY, AIN_FLOAT, 32);
+    rank2_arr->array.rank = 2;
+    g_m_rand_page = rank2_arr;
+    assert(vm_heal_rance10_legacy_fixed_rng() == false);
+    free(rank2_arr);
+
+    g_ready = false;
+    assert(vm_heal_rance10_legacy_fixed_rng() == false);
+
+    puts("OK");
+    return 0;
+}}
+"""
+        out = compile_and_run(
+            healer_harness,
+            LIBSYS4_CORE,
+            ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function", "-lz", "-lm"],
+        )
+        lines = [ln.strip() for ln in out.strip().splitlines() if ln.strip()]
+        self.assertIn(
+            "Rance 10: re-seeded legacy fixed-seed (4357) g_randomDigit table (32767 entries)",
+            lines,
+        )
+        self.assertIn(
+            "Rance 10: re-seeded legacy fixed-seed (4357) g_randomDigit table (32 entries)",
+            lines,
+        )
+        self.assertEqual(lines[-1], "OK")
+
+        # 4. vm_v12.c V12_ARR_SHUFFLE: explicit seed >= 0 stays deterministic while
+        #    seed < 0 (or 1-arg default) diverges across rapid same-millisecond calls.
+        v12_src = (ROOT / "src/vm_v12.c").read_text(encoding="utf-8")
+        struct_idx = v12_src.index("struct shuffle_random {")
+        struct_end = v12_src.index("};", struct_idx) + 2
+        shuffle_struct = v12_src[struct_idx:struct_end]
+        shuffle_adv = extract_function("src/vm_v12.c", "shuffle_random_advance")
+        shuffle_init = extract_function("src/vm_v12.c", "shuffle_random_init")
+        shuffle_next = extract_function("src/vm_v12.c", "shuffle_random_next")
+        shuffle_case = extract_case_block("src/vm_v12.c", "V12_ARR_SHUFFLE")
+        shuffle_harness = f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "system4/ain.h"
+#include "vm/page.h"
+
+#define V12_ARR_SHUFFLE 1
+
+static uint32_t SDL_GetTicks(void) {{ return 1000u; }}
+static struct ain_type element_type(struct page *p) {{ return p->array.element_type; }}
+static int type_stride(const struct ain_type *t) {{ (void)t; return 1; }}
+
+{shuffle_struct}
+{shuffle_adv}
+{shuffle_init}
+{shuffle_next}
+
+static void run_shuffle(struct page *p, int nr_args, int seed_val) {{
+    struct ain_hll_function fn = {{0}};
+    fn.nr_arguments = nr_args;
+    struct ain_hll_function *f = &fn;
+    union vm_value arg0 = {{ .i = 0 }};
+    union vm_value arg1 = {{ .i = seed_val }};
+    union vm_value *args[2] = {{ &arg0, &arg1 }};
+    int size = p->nr_vars;
+    switch (V12_ARR_SHUFFLE) {{
+    {shuffle_case}
+        break;
+    }}
+}}
+
+static struct page *make_iota_page(int n) {{
+    struct page *p = calloc(1, sizeof(struct page) + (size_t)n * sizeof(union vm_value));
+    p->type = ARRAY_PAGE;
+    p->a_type = AIN_ARRAY;
+    p->array.element_type.data = AIN_INT;
+    p->nr_vars = n;
+    for (int i = 0; i < n; i++) p->values[i].i = i;
+    return p;
+}}
+
+static void assert_perm(const struct page *p, int n) {{
+    bool seen[32] = {{false}};
+    assert(n <= 32);
+    for (int i = 0; i < n; i++) {{
+        int v = p->values[i].i;
+        assert(v >= 0 && v < n && !seen[v]);
+        seen[v] = true;
+    }}
+}}
+
+int main(void) {{
+    const int N = 24;
+    // 4a. Deterministic seed >= 0 produces identical permutations.
+    struct page *a = make_iota_page(N);
+    struct page *b = make_iota_page(N);
+    run_shuffle(a, 2, 42);
+    run_shuffle(b, 2, 42);
+    assert_perm(a, N);
+    assert(memcmp(a->values, b->values, (size_t)N * sizeof(union vm_value)) == 0);
+    free(a);
+    free(b);
+
+    // 4b. seed < 0 AND omitted 1-arg call must diverge even with frozen SDL_GetTicks().
+    int results[6][24];
+    for (int k = 0; k < 6; k++) {{
+        struct page *p = make_iota_page(N);
+        run_shuffle(p, k < 3 ? 2 : 1, -1);
+        assert_perm(p, N);
+        for (int i = 0; i < N; i++) results[k][i] = p->values[i].i;
+        for (int prev = 0; prev < k; prev++) {{
+            assert(memcmp(results[k], results[prev], sizeof(results[k])) != 0);
+        }}
+        free(p);
+    }}
+
+    puts("OK");
+    return 0;
+}}
+"""
+        out = compile_and_run(
+            shuffle_harness,
+            [],
+            ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function", "-lm"],
         )
         self.assertEqual(out.strip(), "OK")
 
