@@ -371,18 +371,23 @@ static inline void picker_ensure_face_size(FT_Face face, int *cached_size, int t
 
 static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
 {
+#ifdef FT_LOAD_NO_BITMAP
+    const int load_flags = FT_LOAD_RENDER | FT_LOAD_NO_BITMAP;
+#else
+    const int load_flags = FT_LOAD_RENDER;
+#endif
 #ifdef ALICEHUB_LINUX
     for (size_t i = 0; i < picker->face_count; ++i) {
         FT_Face face = picker->faces[i];
         if (face && FT_Get_Char_Index(face, codepoint)) {
             picker_ensure_face_size(face, &picker->face_sizes[i], picker->text_size);
-            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+            if (!FT_Load_Char(face, codepoint, load_flags))
                 return face->glyph;
         }
     }
     if (picker->face_count && picker->faces[0]) {
         picker_ensure_face_size(picker->faces[0], &picker->face_sizes[0], picker->text_size);
-        if (!FT_Load_Char(picker->faces[0], '?', FT_LOAD_RENDER))
+        if (!FT_Load_Char(picker->faces[0], '?', load_flags))
             return picker->faces[0]->glyph;
     }
     return NULL;
@@ -396,7 +401,7 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
         FT_Face face = picker->shared[slot];
         if (face && FT_Get_Char_Index(face, codepoint)) {
             picker_ensure_face_size(face, &picker->shared_sizes[slot], picker->text_size);
-            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+            if (!FT_Load_Char(face, codepoint, load_flags))
                 return face->glyph;
         }
     }
@@ -406,7 +411,7 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
         FT_Face face = picker->bundled[i];
         if (face && FT_Get_Char_Index(face, codepoint)) {
             picker_ensure_face_size(face, &picker->bundled_sizes[i], picker->text_size);
-            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+            if (!FT_Load_Char(face, codepoint, load_flags))
                 return face->glyph;
         }
     }
@@ -414,16 +419,16 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
         int slot = order[i];
         if (picker->shared[slot]) {
             picker_ensure_face_size(picker->shared[slot], &picker->shared_sizes[slot], picker->text_size);
-            return !FT_Load_Char(picker->shared[slot], '?', FT_LOAD_RENDER) ? picker->shared[slot]->glyph : NULL;
+            return !FT_Load_Char(picker->shared[slot], '?', load_flags) ? picker->shared[slot]->glyph : NULL;
         }
     }
     if (picker->bundled[0]) {
         picker_ensure_face_size(picker->bundled[0], &picker->bundled_sizes[0], picker->text_size);
-        return !FT_Load_Char(picker->bundled[0], '?', FT_LOAD_RENDER) ? picker->bundled[0]->glyph : NULL;
+        return !FT_Load_Char(picker->bundled[0], '?', load_flags) ? picker->bundled[0]->glyph : NULL;
     }
     if (picker->bundled[1]) {
         picker_ensure_face_size(picker->bundled[1], &picker->bundled_sizes[1], picker->text_size);
-        return !FT_Load_Char(picker->bundled[1], '?', FT_LOAD_RENDER) ? picker->bundled[1]->glyph : NULL;
+        return !FT_Load_Char(picker->bundled[1], '?', load_flags) ? picker->bundled[1]->glyph : NULL;
     }
     return NULL;
 #endif
@@ -442,9 +447,19 @@ static inline const PickerCachedGlyph *picker_glyph_cached(Picker *picker, u32 c
         return NULL;
     const FT_Bitmap *bmp = &slot->bitmap;
     unsigned w = 0, h = 0;
-    if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->pitch >= 0 && bmp->width <= 0xffffu && bmp->rows <= 0xffffu) {
-        w = bmp->width;
-        h = bmp->rows;
+    bool is_mono = false;
+    if (bmp->buffer && bmp->pitch > 0 && bmp->width <= 0xffffu && bmp->rows <= 0xffffu) {
+        if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->pitch >= (int)bmp->width) {
+            w = bmp->width;
+            h = bmp->rows;
+#ifdef FT_LOAD_NO_BITMAP
+        } else if (bmp->pixel_mode == FT_PIXEL_MODE_MONO &&
+                   bmp->pitch >= (int)((bmp->width + 7u) / 8u)) {
+            w = bmp->width;
+            h = bmp->rows;
+            is_mono = true;
+#endif
+        }
     }
     uint32_t need = (uint32_t)w * (uint32_t)h;
     if (need > e->cap) {
@@ -456,8 +471,17 @@ static inline const PickerCachedGlyph *picker_glyph_cached(Picker *picker, u32 c
         e->bitmap = buf;
         e->cap = need;
     }
-    for (unsigned r = 0; r < h; ++r)
-        memcpy(e->bitmap + (size_t)r * w, bmp->buffer + (size_t)r * (size_t)bmp->pitch, w);
+    if (is_mono) {
+        for (unsigned r = 0; r < h; ++r) {
+            const u8 *src_row = bmp->buffer + (size_t)r * (size_t)bmp->pitch;
+            u8 *dst_row = e->bitmap + (size_t)r * w;
+            for (unsigned c = 0; c < w; ++c)
+                dst_row[c] = (src_row[c >> 3] & (0x80u >> (c & 7u))) ? 255u : 0u;
+        }
+    } else {
+        for (unsigned r = 0; r < h; ++r)
+            memcpy(e->bitmap + (size_t)r * w, bmp->buffer + (size_t)r * (size_t)bmp->pitch, w);
+    }
     e->codepoint = codepoint;
     e->size = (uint16_t)picker->text_size;
     e->advance_x = (int16_t)(slot->advance.x >> 6);
@@ -629,16 +653,25 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
         if (cropped && !(glyph = picker_glyph(picker, 0x2026)))
             break;
         const FT_Bitmap *bitmap = &glyph->bitmap;
-        if (bitmap->pixel_mode == FT_PIXEL_MODE_GRAY && bitmap->pitch >= 0) {
+        bool is_gray = bitmap->buffer && bitmap->pixel_mode == FT_PIXEL_MODE_GRAY &&
+                       bitmap->pitch > 0 && bitmap->pitch >= (int)bitmap->width;
+        bool is_mono = false;
+#ifdef FT_LOAD_NO_BITMAP
+        is_mono = !is_gray && bitmap->buffer && bitmap->pixel_mode == FT_PIXEL_MODE_MONO &&
+                  bitmap->pitch > 0 && bitmap->pitch >= (int)((bitmap->width + 7u) / 8u);
+#endif
+        if (is_gray || is_mono) {
             for (unsigned row = 0; row < bitmap->rows; ++row) {
                 int y = baseline - glyph->bitmap_top + (int)row;
                 if (y < 0 || y >= PICKER_HEIGHT)
                     continue;
                 u16 *dst = picker->pixels + y * picker->stride;
-                const u8 *src = bitmap->buffer + row * bitmap->pitch;
+                const u8 *src = bitmap->buffer + (size_t)row * (size_t)bitmap->pitch;
                 for (unsigned col = 0; col < bitmap->width; ++col) {
                     int px = x + glyph->bitmap_left + (int)col;
-                    u8 shade = src[col];
+                    u8 shade = is_mono
+                        ? ((src[col >> 3] & (0x80u >> (col & 7u))) ? 255u : 0u)
+                        : src[col];
                     if (px >= 0 && px < right && px < PICKER_WIDTH && shade) {
                         if (shade == 255) {
                             dst[px] = fg_rgb;
@@ -673,16 +706,26 @@ static inline void picker_begin(Picker *picker, bool clear)
 #endif
 }
 
-static inline void picker_present(Picker *picker)
+static inline void picker_present_buffer(Picker *picker, const u16 *src)
 {
 #ifdef ALICEHUB_LINUX
-    if (!picker->renderer || !picker->texture || !picker->staging)
+    if (!picker->renderer || !picker->texture || !src)
         return;
-    SDL_UpdateTexture(picker->texture, NULL, picker->staging, PICKER_WIDTH * (int)sizeof(uint16_t));
+    SDL_UpdateTexture(picker->texture, NULL, src, PICKER_WIDTH * (int)sizeof(uint16_t));
     SDL_SetRenderDrawColor(picker->renderer, 0x0e, 0x10, 0x14, 0xff);
     SDL_RenderClear(picker->renderer);
     SDL_RenderCopy(picker->renderer, picker->texture, NULL, NULL);
     SDL_RenderPresent(picker->renderer);
+#else
+    (void)src;
+    framebufferEnd(&picker->fb);
+#endif
+}
+
+static inline void picker_present(Picker *picker)
+{
+#ifdef ALICEHUB_LINUX
+    picker_present_buffer(picker, picker->staging);
 #else
     framebufferEnd(&picker->fb);
 #endif
@@ -981,11 +1024,13 @@ static inline void picker_ambient_bg(u16 *buf, int w, int h, unsigned accent)
         return;
     unsigned left_glow = accent ? accent : ACCENT_ROSE;
     unsigned right_glow = ACCENT_CYAN;
-    /* Pre-scale coordinates for fast radial falloff without float math. */
+    /* Pre-scale coordinates for fast radial falloff without float math or 64-bit divisions. */
     const int lx = (w * 15) / 100, ly = (h * 6) / 100;
     const int rx = (w * 86) / 100, ry = (h * 10) / 100;
     const int r_max = 460;
-    const int r_max2 = r_max * r_max;
+    const int r_max2 = r_max * r_max; /* 211600 */
+    /* Reciprocal multiplier: ((u64)k * 20298ULL) >> 24 maps k in [0, 211600] -> [0, 256]. */
+    const u64 inv_r2_mul = 20298ULL;
     for (int y = 0; y < h; ++y) {
         unsigned base = picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / (h > 1 ? h - 1 : 1)));
         u16 *row = buf + (size_t)y * (size_t)w;
@@ -1009,9 +1054,9 @@ static inline void picker_ambient_bg(u16 *buf, int w, int h, unsigned accent)
                 int dx = x - lx;
                 int d2 = dx * dx + dy_l2;
                 if (d2 < r_max2) {
-                    unsigned k = (unsigned)(r_max2 - d2);
+                    u32 t = (u32)(((u64)(unsigned)(r_max2 - d2) * inv_r2_mul) >> 24);
                     /* Quadratic smooth falloff, max ~17% tint for subtle obsidian depth */
-                    unsigned a = (unsigned)(((u64)k * (u64)k * 44u) / ((u64)r_max2 * (u64)r_max2));
+                    unsigned a = (unsigned)((t * t * 44u) >> 16);
                     if (a)
                         c = picker_mix(c, left_glow, a);
                 }
@@ -1020,13 +1065,157 @@ static inline void picker_ambient_bg(u16 *buf, int w, int h, unsigned accent)
                 int dx = x - rx;
                 int d2 = dx * dx + dy_r2;
                 if (d2 < r_max2) {
-                    unsigned k = (unsigned)(r_max2 - d2);
-                    unsigned a = (unsigned)(((u64)k * (u64)k * 30u) / ((u64)r_max2 * (u64)r_max2));
+                    u32 t = (u32)(((u64)(unsigned)(r_max2 - d2) * inv_r2_mul) >> 24);
+                    unsigned a = (unsigned)((t * t * 30u) >> 16);
                     if (a)
                         c = picker_mix(c, right_glow, a);
                 }
             }
             row[x] = picker_rgb_dither(c, x, y);
+        }
+    }
+}
+
+typedef struct {
+    int w, h;
+    int lx0, ly0, lx1, ly1;
+    u16 *bg_base;   /* w * h RGB565 static vertical gradient + constant cyan right glow */
+    u8 *left_alpha; /* (lx1 - lx0) * (ly1 - ly0) radial alpha LUT [0..44] for left glow */
+} PickerAmbientBg;
+
+static inline void picker_ambient_bg_free(PickerAmbientBg *bg)
+{
+    if (!bg)
+        return;
+    free(bg->bg_base);
+    free(bg->left_alpha);
+    memset(bg, 0, sizeof(*bg));
+}
+
+static inline bool picker_ambient_bg_init(PickerAmbientBg *bg, int w, int h)
+{
+    if (!bg || w <= 0 || h <= 0)
+        return false;
+    memset(bg, 0, sizeof(*bg));
+    const int lx = (w * 15) / 100, ly = (h * 6) / 100;
+    const int rx = (w * 86) / 100, ry = (h * 10) / 100;
+    const int r_max = 460;
+    const int r_max2 = r_max * r_max;
+    const u64 inv_r2_mul = 20298ULL;
+
+    /* Tight bounding box where left glow quadratic alpha >= 1 (radius <= 425 px). */
+    const int eff_r = 425;
+    int lx0 = lx - eff_r;
+    int ly0 = ly - eff_r;
+    int lx1 = lx + eff_r + 1;
+    int ly1 = ly + eff_r + 1;
+    if (lx0 < 0) lx0 = 0;
+    if (ly0 < 0) ly0 = 0;
+    if (lx1 > w) lx1 = w;
+    if (ly1 > h) ly1 = h;
+    /* Guard disjointness from right cyan glow (always true at 1280x720: 617 < 680). */
+    if (lx1 > rx - eff_r)
+        return false;
+
+    u16 *base_buf = malloc((size_t)w * (size_t)h * sizeof(u16));
+    int bw = lx1 - lx0;
+    int bh = ly1 - ly0;
+    u8 *alpha_lut = (bw > 0 && bh > 0) ? malloc((size_t)bw * (size_t)bh) : NULL;
+    if (!base_buf || !alpha_lut) {
+        free(base_buf);
+        free(alpha_lut);
+        return false;
+    }
+
+    for (int y = 0; y < h; ++y) {
+        unsigned base = picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / (h > 1 ? h - 1 : 1)));
+        u16 *row = base_buf + (size_t)y * (size_t)w;
+        int dy_r = y - ry;
+        int dy_r2 = dy_r * dy_r;
+        if (dy_r2 >= r_max2) {
+            u16 f0 = picker_rgb_dither(base, 0, y);
+            u16 f1 = picker_rgb_dither(base, 1, y);
+            for (int x = 0; x < w; ++x)
+                row[x] = (x & 1) ? f1 : f0;
+            continue;
+        }
+        for (int x = 0; x < w; ++x) {
+            unsigned c = base;
+            int dx = x - rx;
+            int d2 = dx * dx + dy_r2;
+            if (d2 < r_max2) {
+                u32 t = (u32)(((u64)(unsigned)(r_max2 - d2) * inv_r2_mul) >> 24);
+                unsigned a = (unsigned)((t * t * 30u) >> 16);
+                if (a)
+                    c = picker_mix(c, ACCENT_CYAN, a);
+            }
+            row[x] = picker_rgb_dither(c, x, y);
+        }
+    }
+
+    for (int y = ly0; y < ly1; ++y) {
+        int dy = y - ly;
+        int dy2 = dy * dy;
+        u8 *arow = alpha_lut + (size_t)(y - ly0) * (size_t)bw;
+        for (int x = lx0; x < lx1; ++x) {
+            int dx = x - lx;
+            int d2 = dx * dx + dy2;
+            unsigned a = 0u;
+            if (d2 < r_max2) {
+                u32 t = (u32)(((u64)(unsigned)(r_max2 - d2) * inv_r2_mul) >> 24);
+                a = (unsigned)((t * t * 44u) >> 16);
+            }
+            arow[x - lx0] = (u8)a;
+        }
+    }
+
+    bg->w = w;
+    bg->h = h;
+    bg->lx0 = lx0;
+    bg->ly0 = ly0;
+    bg->lx1 = lx1;
+    bg->ly1 = ly1;
+    bg->bg_base = base_buf;
+    bg->left_alpha = alpha_lut;
+    return true;
+}
+
+static inline void picker_ambient_bg_render(const PickerAmbientBg *bg, u16 *dst,
+                                            unsigned accent, bool copy_base)
+{
+    if (!bg || !bg->bg_base || !bg->left_alpha || !dst)
+        return;
+    if (copy_base)
+        memcpy(dst, bg->bg_base, (size_t)bg->w * (size_t)bg->h * sizeof(u16));
+    unsigned left_glow = accent ? accent : ACCENT_ROSE;
+    unsigned lr = (left_glow >> 16) & 255u;
+    unsigned lg = (left_glow >> 8) & 255u;
+    unsigned lb = left_glow & 255u;
+    int bw = bg->lx1 - bg->lx0;
+    static const unsigned bayer[4] = {0u, 4u, 6u, 2u};
+    for (int y = bg->ly0; y < bg->ly1; ++y) {
+        unsigned base = picker_mix(BG_TOP, BG_BOTTOM,
+                                   (unsigned)(y * 255 / (bg->h > 1 ? bg->h - 1 : 1)));
+        unsigned br = (base >> 16) & 255u;
+        unsigned bg_c = (base >> 8) & 255u;
+        unsigned bb = base & 255u;
+        const u8 *arow = bg->left_alpha + (size_t)(y - bg->ly0) * (size_t)bw;
+        u16 *drow = dst + (size_t)y * (size_t)bg->w + bg->lx0;
+        unsigned d0 = bayer[(y & 1) << 1];
+        unsigned d1 = bayer[((y & 1) << 1) | 1];
+        for (int i = 0; i < bw; ++i) {
+            unsigned a = arow[i];
+            if (!a)
+                continue;
+            unsigned inv = 255u - a;
+            unsigned d = ((bg->lx0 + i) & 1) ? d1 : d0;
+            unsigned r = ((br * inv + lr * a) >> 8) + d;
+            unsigned g = ((bg_c * inv + lg * a) >> 8) + (d >> 1);
+            unsigned b = ((bb * inv + lb * a) >> 8) + d;
+            if (r > 255u) r = 255u;
+            if (g > 255u) g = 255u;
+            if (b > 255u) b = 255u;
+            drow[i] = RGB565_FROM_RGB8(r, g, b);
         }
     }
 }

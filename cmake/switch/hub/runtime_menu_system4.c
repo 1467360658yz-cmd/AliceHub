@@ -817,6 +817,12 @@ static bool quicksave_picker_action(void *context, SwitchMenuQuickSaveOp op, int
     return perform_quicksave_op(op, slot, status, close_after_out);
 }
 
+static bool quicksave_picker_supported(void *context)
+{
+    (void)context;
+    return true;
+}
+
 static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *rows)
 {
     (void)context;
@@ -1103,7 +1109,7 @@ static const SwitchMenu menu = {
 #endif
     "png", gfx_switch_menu_present,
     gfx_switch_menu_capture, options, activate, page_options,
-    quicksave_picker_slots, quicksave_picker_action
+    quicksave_picker_slots, quicksave_picker_action, quicksave_picker_supported
 };
 
 bool switch_menu4_poll(void)

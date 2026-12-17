@@ -529,7 +529,7 @@ static void rm_gradient_h_tri(SDL_Surface *panel, int x, int y, int w, int h,
     }
 }
 
-static void rm_ambient_bg(SDL_Surface *panel, Uint32 accent)
+static void rm_ambient_bg_fill(SDL_Surface *panel, Uint32 accent)
 {
     if (!panel || !panel->pixels)
         return;
@@ -1208,6 +1208,8 @@ typedef struct {
     char font_key[256];
     int pixel_size;
     SDL_Surface *panel;
+    SDL_Surface *bg_cache;
+    Uint32 bg_accent;
     MenuCachedGlyph *glyphs;
 #ifndef ALICEHUB_LINUX
     bool shared_open;
@@ -1300,6 +1302,11 @@ static void cleanup_menu_cache(void)
         SDL_FreeSurface(menu_cache.panel);
         menu_cache.panel = NULL;
     }
+    if (menu_cache.bg_cache) {
+        SDL_FreeSurface(menu_cache.bg_cache);
+        menu_cache.bg_cache = NULL;
+    }
+    menu_cache.bg_accent = 0;
     clear_fallback_faces();
     if (menu_cache.face) {
         FT_Done_Face(menu_cache.face);
@@ -1317,6 +1324,45 @@ static void cleanup_menu_cache(void)
         menu_cache.shared_open = false;
     }
 #endif
+}
+
+static void rm_ambient_bg(SDL_Surface *panel, Uint32 accent)
+{
+    if (!panel || !panel->pixels)
+        return;
+    Uint32 fmt = panel->format ? panel->format->format : SDL_PIXELFORMAT_RGBA32;
+    if (!menu_cache.bg_cache || menu_cache.bg_cache->w != panel->w ||
+        menu_cache.bg_cache->h != panel->h || menu_cache.bg_accent != accent) {
+        if (!menu_cache.atexit_registered) {
+            atexit(cleanup_menu_cache);
+            menu_cache.atexit_registered = true;
+        }
+        if (menu_cache.bg_cache) {
+            SDL_FreeSurface(menu_cache.bg_cache);
+            menu_cache.bg_cache = NULL;
+        }
+        menu_cache.bg_cache = SDL_CreateRGBSurfaceWithFormat(0, panel->w, panel->h, 32, fmt);
+        if (menu_cache.bg_cache && menu_cache.bg_cache->pixels) {
+            rm_ambient_bg_fill(menu_cache.bg_cache, accent);
+            menu_cache.bg_accent = accent;
+        }
+    }
+    if (menu_cache.bg_cache && menu_cache.bg_cache->pixels) {
+        if (panel->pitch == menu_cache.bg_cache->pitch && panel->pitch > 0) {
+            memcpy(panel->pixels, menu_cache.bg_cache->pixels,
+                   (size_t)panel->h * (size_t)panel->pitch);
+        } else {
+            size_t row_bytes = (size_t)panel->w * 4u;
+            for (int y = 0; y < panel->h; ++y) {
+                memcpy((Uint8 *)panel->pixels + (ptrdiff_t)y * panel->pitch,
+                       (const Uint8 *)menu_cache.bg_cache->pixels +
+                           (ptrdiff_t)y * menu_cache.bg_cache->pitch,
+                       row_bytes);
+            }
+        }
+        return;
+    }
+    rm_ambient_bg_fill(panel, accent);
 }
 
 static bool ensure_menu_font(const char *requested_font)
@@ -1586,6 +1632,12 @@ static FT_Face select_glyph_face(FT_Face primary, uint32_t ch, int **px_slot_out
     return primary;
 }
 
+#ifdef FT_LOAD_NO_BITMAP
+#define MENU_FT_LOAD_FLAGS (FT_LOAD_RENDER | FT_LOAD_NO_BITMAP)
+#else
+#define MENU_FT_LOAD_FLAGS FT_LOAD_RENDER
+#endif
+
 static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, uint32_t ch, int size)
 {
     if (!menu_cache.glyphs)
@@ -1600,12 +1652,30 @@ static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, uint32_t ch, int s
         FT_Set_Pixel_Sizes(use_face, 0, (unsigned)size);
         *px_slot = size;
     }
-    if (FT_Load_Char(use_face, ch, FT_LOAD_RENDER))
+    if (FT_Load_Char(use_face, ch, MENU_FT_LOAD_FLAGS))
         return NULL;
     FT_GlyphSlot glyph = use_face->glyph;
     FT_Bitmap *bmp = &glyph->bitmap;
-    unsigned w = bmp->buffer && bmp->pitch >= 0 ? bmp->width : 0;
-    unsigned h = bmp->buffer && bmp->pitch >= 0 ? bmp->rows : 0;
+    unsigned w = 0, h = 0;
+    bool is_mono = false;
+    if (bmp->buffer && bmp->pitch > 0 && bmp->width > 0 && bmp->rows > 0) {
+#ifdef FT_LOAD_NO_BITMAP
+        if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->pitch >= (int)bmp->width) {
+            w = bmp->width;
+            h = bmp->rows;
+        } else if (bmp->pixel_mode == FT_PIXEL_MODE_MONO &&
+                   bmp->pitch >= (int)((bmp->width + 7u) / 8u)) {
+            w = bmp->width;
+            h = bmp->rows;
+            is_mono = true;
+        }
+#else
+        if (bmp->pitch >= (int)bmp->width) {
+            w = bmp->width;
+            h = bmp->rows;
+        }
+#endif
+    }
     size_t need = (size_t)w * (size_t)h;
     if (need > e->cap) {
         unsigned char *buf = realloc(e->bitmap, need);
@@ -1616,8 +1686,17 @@ static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, uint32_t ch, int s
         e->bitmap = buf;
         e->cap = need;
     }
-    for (unsigned r = 0; r < h; ++r)
-        memcpy(e->bitmap + (size_t)r * w, bmp->buffer + (ptrdiff_t)r * bmp->pitch, w);
+    if (is_mono) {
+        for (unsigned r = 0; r < h; ++r) {
+            const unsigned char *src_row = bmp->buffer + (ptrdiff_t)r * bmp->pitch;
+            unsigned char *dst_row = e->bitmap + (size_t)r * w;
+            for (unsigned c = 0; c < w; ++c)
+                dst_row[c] = (src_row[c >> 3] & (0x80u >> (c & 7u))) ? 255u : 0u;
+        }
+    } else {
+        for (unsigned r = 0; r < h; ++r)
+            memcpy(e->bitmap + (size_t)r * w, bmp->buffer + (ptrdiff_t)r * bmp->pitch, w);
+    }
     e->ch = ch;
     e->size = size;
     e->advance_x = glyph->advance.x >> 6;
@@ -1683,26 +1762,44 @@ static void text(SDL_Surface *panel, FT_Face face, int x, int y, int limit, int 
             FT_Set_Pixel_Sizes(use_face, 0, (unsigned)size);
             *px_slot = size;
         }
-        if (FT_Load_Char(use_face, ch, FT_LOAD_RENDER))
+        if (FT_Load_Char(use_face, ch, MENU_FT_LOAD_FLAGS))
             continue;
         FT_GlyphSlot glyph = use_face->glyph;
         FT_Bitmap *bmp = &glyph->bitmap;
-        for (unsigned j = 0; j < bmp->rows; ++j) {
-            int py = y - glyph->bitmap_top + (int)j;
-            if (py < 0 || py >= panel->h)
-                continue;
-            Uint8 *pixels = (Uint8 *)panel->pixels + py * panel->pitch;
-            for (unsigned i = 0; i < bmp->width; ++i) {
-                int px = x + glyph->bitmap_left + (int)i;
-                if (px < 0 || px >= limit)
+        bool is_gray = false, is_mono = false;
+        if (bmp->buffer && bmp->pitch > 0 && bmp->width > 0 && bmp->rows > 0) {
+#ifdef FT_LOAD_NO_BITMAP
+            if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->pitch >= (int)bmp->width)
+                is_gray = true;
+            else if (bmp->pixel_mode == FT_PIXEL_MODE_MONO &&
+                     bmp->pitch >= (int)((bmp->width + 7u) / 8u))
+                is_mono = true;
+#else
+            if (bmp->pitch >= (int)bmp->width)
+                is_gray = true;
+#endif
+        }
+        if (is_gray || is_mono) {
+            for (unsigned j = 0; j < bmp->rows; ++j) {
+                int py = y - glyph->bitmap_top + (int)j;
+                if (py < 0 || py >= panel->h)
                     continue;
-                unsigned a = bmp->buffer[(ptrdiff_t)j * bmp->pitch + i];
-                if (!a)
-                    continue;
-                for (unsigned k = 0; k < 3; ++k) {
-                    Uint8 *p = &pixels[px * 4 + k];
-                    unsigned color = (rgb >> (16 - 8 * k)) & 255;
-                    *p = (*p * (255 - a) + color * a) / 255;
+                Uint8 *pixels = (Uint8 *)panel->pixels + py * panel->pitch;
+                const unsigned char *src_row = bmp->buffer + (ptrdiff_t)j * bmp->pitch;
+                for (unsigned i = 0; i < bmp->width; ++i) {
+                    int px = x + glyph->bitmap_left + (int)i;
+                    if (px < 0 || px >= limit)
+                        continue;
+                    unsigned a = is_mono
+                        ? ((src_row[i >> 3] & (0x80u >> (i & 7u))) ? 255u : 0u)
+                        : (unsigned)src_row[i];
+                    if (!a)
+                        continue;
+                    for (unsigned k = 0; k < 3; ++k) {
+                        Uint8 *p = &pixels[px * 4 + k];
+                        unsigned color = (rgb >> (16 - 8 * k)) & 255;
+                        *p = (*p * (255 - a) + color * a) / 255;
+                    }
                 }
             }
         }
@@ -1805,6 +1902,27 @@ static void sync_switch_system_language(void)
 #endif
 }
 
+static SwitchMenuLang begin_menu_lang_session(void)
+{
+#ifndef _WIN32
+    unsetenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG");
+#endif
+    SwitchMenuLang lang = switch_menu_current_lang();
+#ifndef _WIN32
+    setenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG",
+           lang == SWITCH_MENU_LANG_ZH ? "zh" : lang == SWITCH_MENU_LANG_JA ? "ja" : "en",
+           1);
+#endif
+    return lang;
+}
+
+static void end_menu_lang_session(void)
+{
+#ifndef _WIN32
+    unsetenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG");
+#endif
+}
+
 static void clear_confirm(MenuPage *page)
 {
     page->confirm_armed = false;
@@ -1829,9 +1947,13 @@ static size_t build_rows(const SwitchMenu *menu, void *context, SwitchMenuPage k
     SwitchMenuRow probe[SWITCH_MENU_ROWS] = {0};
     bool has_quicksave = false;
     if (menu->quicksave_slots && menu->quicksave_action) {
-        SwitchMenuQuickSaveSlot qs_probe[SWITCH_MENU_QUICKSAVE_SLOTS];
-        memset(qs_probe, 0, sizeof(qs_probe));
-        has_quicksave = menu->quicksave_slots(context, qs_probe, NULL) > 0;
+        if (menu->quicksave_supported) {
+            has_quicksave = menu->quicksave_supported(context);
+        } else {
+            SwitchMenuQuickSaveSlot qs_probe[SWITCH_MENU_QUICKSAVE_SLOTS];
+            memset(qs_probe, 0, sizeof(qs_probe));
+            has_quicksave = menu->quicksave_slots(context, qs_probe, NULL) > 0;
+        }
     } else if (menu->page_options) {
         has_quicksave = menu->page_options(context, SWITCH_MENU_PAGE_QUICKSAVE, probe) > 0;
     }
@@ -2351,24 +2473,24 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
         return false;
 
     sync_switch_system_language();
+    SwitchMenuLang lang = begin_menu_lang_session();
+    bool shown = false;
     if (!ensure_menu_font(menu->font))
-        return false;
+        goto done;
     FT_Face face = menu_cache.face;
     if (!menu_cache.panel)
         menu_cache.panel = SDL_CreateRGBSurfaceWithFormat(0, PANEL_W, PANEL_H, 32, SDL_PIXELFORMAT_RGBA32);
     SDL_Surface *panel = menu_cache.panel;
-    bool shown = false;
     if (!panel)
         goto done;
 #ifdef SDL_MAJOR_VERSION
     menu_session_active = true;
 #endif
 
-    SwitchMenuLang lang = switch_menu_current_lang();
     MenuPage page = {0};
     SwitchMenuRow rows[SWITCH_MENU_ROWS] = {0};
     size_t count = 0, parent_focus = 0, parent_top = 0;
-    bool input_ready = false, dirty = true, closing = false;
+    bool input_ready = false, data_dirty = true, redraw_dirty = true, closing = false;
     unsigned previous = input.keys;
     uint64_t anim_prev_ms = monotonic_ms();
     while (!switch_menu_lifecycle_pending()) {
@@ -2380,7 +2502,7 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 page.enter_progress += (float)(dt_ms > 64u ? 64u : dt_ms) / 140.0f;
                 if (page.enter_progress >= 1.0f)
                     page.enter_progress = 1.0f;
-                dirty = true;
+                redraw_dirty = true;
             }
             float target_y = page.qs_picker
                 ? (float)(64 + (int)page.focus * 23)
@@ -2389,57 +2511,62 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 page.anim_focus_y = target_y;
                 page.anim_focus_init = true;
             } else if (ui_step_exp_f(&page.anim_focus_y, target_y, dt_ms, 26.0f, 0.35f)) {
-                dirty = true;
+                redraw_dirty = true;
             }
         }
-        if (dirty && !closing) {
-            lang = switch_menu_current_lang();
+        if ((data_dirty || redraw_dirty) && !closing) {
             if (page.qs_picker && menu->quicksave_slots && menu->quicksave_action) {
-                memset(page.qs_slots, 0, sizeof(page.qs_slots));
-                page.qs_movie = false;
-                page.qs_count = menu->quicksave_slots(context, page.qs_slots, &page.qs_movie);
-                if (page.qs_count > SWITCH_MENU_QUICKSAVE_SLOTS)
-                    page.qs_count = SWITCH_MENU_QUICKSAVE_SLOTS;
-                if (page.focus >= page.qs_count)
-                    page.focus = page.qs_count ? page.qs_count - 1 : 0;
-                if (page.qs_confirm_delete) {
-                    const SwitchMenuQuickSaveSlot *cur = page.qs_count ? &page.qs_slots[page.focus] : NULL;
-                    int cur_slot = cur ? (cur->slot > 0 ? cur->slot : (int)(page.focus + 1)) : 0;
-                    if (!cur || !cur->exists || cur_slot != page.qs_confirm_slot) {
-                        page.qs_confirm_delete = false;
-                        page.qs_confirm_slot = 0;
+                if (data_dirty) {
+                    memset(page.qs_slots, 0, sizeof(page.qs_slots));
+                    page.qs_movie = false;
+                    page.qs_count = menu->quicksave_slots(context, page.qs_slots, &page.qs_movie);
+                    if (page.qs_count > SWITCH_MENU_QUICKSAVE_SLOTS)
+                        page.qs_count = SWITCH_MENU_QUICKSAVE_SLOTS;
+                    if (page.focus >= page.qs_count)
+                        page.focus = page.qs_count ? page.qs_count - 1 : 0;
+                    if (page.qs_confirm_delete) {
+                        const SwitchMenuQuickSaveSlot *cur = page.qs_count ? &page.qs_slots[page.focus] : NULL;
+                        int cur_slot = cur ? (cur->slot > 0 ? cur->slot : (int)(page.focus + 1)) : 0;
+                        if (!cur || !cur->exists || cur_slot != page.qs_confirm_slot) {
+                            page.qs_confirm_delete = false;
+                            page.qs_confirm_slot = 0;
+                        }
                     }
+                    data_dirty = false;
                 }
                 ensure_quicksave_thumb(page.qs_count ? &page.qs_slots[page.focus] : NULL);
                 draw_quicksave_picker(panel, face, &page, lang);
             } else {
                 page.qs_picker = false;
-                count = build_rows(menu, context, page.kind, rows, lang);
-                if (page.focus >= count)
-                    page.focus = count ? count - 1 : 0;
-                if (count <= VISIBLE_ROWS)
-                    page.top = 0;
-                else if (page.top > count - VISIBLE_ROWS)
-                    page.top = count - VISIBLE_ROWS;
-                if (page.focus < page.top)
-                    page.top = page.focus;
-                if (page.confirm_armed && !row_is_armed(&page, rows, count, page.focus)) {
-                    clear_confirm(&page);
-                    page.status[0] = 0;
+                if (data_dirty) {
+                    count = build_rows(menu, context, page.kind, rows, lang);
+                    if (page.focus >= count)
+                        page.focus = count ? count - 1 : 0;
+                    if (count <= VISIBLE_ROWS)
+                        page.top = 0;
+                    else if (page.top > count - VISIBLE_ROWS)
+                        page.top = count - VISIBLE_ROWS;
+                    if (page.focus < page.top)
+                        page.top = page.focus;
+                    if (page.confirm_armed && !row_is_armed(&page, rows, count, page.focus)) {
+                        clear_confirm(&page);
+                        page.status[0] = 0;
+                    }
+                    data_dirty = false;
                 }
                 draw(panel, face, &page, rows, count, lang);
             }
             if (!menu->present(context, panel))
                 break;
             shown = true;
-            dirty = false;
+            redraw_dirty = false;
         }
         SDL_Delay(16);
         SDL_PumpEvents();
         bool window_dirty = false;
         SDL_FilterEvents(keep_engine_event, &window_dirty);
         if (window_dirty && !closing)
-            dirty = true;
+            redraw_dirty = true;
         input = read_input(true);
         if (switch_menu_lifecycle_pending())
             break;
@@ -2467,21 +2594,21 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     page.qs_confirm_delete = false;
                     snprintf(page.status, sizeof(page.status), "%s",
                              switch_menu_tr_lang(lang, "已取消。", "キャンセルしました。", "Cancelled."));
-                    dirty = true;
+                    redraw_dirty = true;
                 } else if (edge & LEFT) {
                     if (page.qs_confirm_ok) {
                         page.qs_confirm_ok = false;
-                        dirty = true;
+                        redraw_dirty = true;
                     }
                 } else if (edge & RIGHT) {
                     if (!page.qs_confirm_ok) {
                         page.qs_confirm_ok = true;
-                        dirty = true;
+                        redraw_dirty = true;
                     }
                 } else if (edge & (UP | DOWN)) {
                     page.qs_confirm_delete = false;
                     page.status[0] = 0;
-                    dirty = true;
+                    redraw_dirty = true;
                 } else if (edge & ACCEPT) {
                     int del_slot = page.qs_confirm_slot;
                     bool do_delete = page.qs_confirm_ok;
@@ -2494,27 +2621,29 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                         invalidate_thumb_cache();
                         if (ok && close_after)
                             closing = true;
+                        data_dirty = true;
                     } else {
                         snprintf(page.status, sizeof(page.status), "%s",
                                  switch_menu_tr_lang(lang, "已取消。", "キャンセルしました。", "Cancelled."));
                     }
-                    dirty = true;
+                    redraw_dirty = true;
                 }
             } else if (edge & BACK) {
                 invalidate_thumb_cache();
                 page = (MenuPage){.kind = SWITCH_MENU_PAGE_MAIN, .focus = parent_focus, .top = parent_top};
-                dirty = true;
+                data_dirty = true;
+                redraw_dirty = true;
             } else if (edge & UP) {
                 if (page.focus > 0) {
                     --page.focus;
                     page.status[0] = 0;
-                    dirty = true;
+                    redraw_dirty = true;
                 }
             } else if (edge & DOWN) {
                 if (page.focus + 1 < page.qs_count) {
                     ++page.focus;
                     page.status[0] = 0;
-                    dirty = true;
+                    redraw_dirty = true;
                 }
             } else if (page.qs_count > 0 && (edge & ACCEPT)) {
                 const SwitchMenuQuickSaveSlot *s = &page.qs_slots[page.focus];
@@ -2524,7 +2653,8 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 if (menu->quicksave_action(context, SWITCH_MENU_QS_LOAD, slot,
                                            page.status, &close_after) && close_after)
                     closing = true;
-                dirty = true;
+                data_dirty = true;
+                redraw_dirty = true;
             } else if (page.qs_count > 0 && (edge & QS_SAVE)) {
                 const SwitchMenuQuickSaveSlot *s = &page.qs_slots[page.focus];
                 int slot = s->slot > 0 ? s->slot : (int)(page.focus + 1);
@@ -2535,7 +2665,8 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 invalidate_thumb_cache();
                 if (ok && close_after)
                     closing = true;
-                dirty = true;
+                data_dirty = true;
+                redraw_dirty = true;
             } else if (page.qs_count > 0 && (edge & QS_DELETE)) {
                 const SwitchMenuQuickSaveSlot *s = &page.qs_slots[page.focus];
                 int slot = s->slot > 0 ? s->slot : (int)(page.focus + 1);
@@ -2557,41 +2688,42 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     else
                         snprintf(page.status, sizeof(page.status), "Delete Slot %d?", slot);
                 }
-                dirty = true;
+                redraw_dirty = true;
             }
         } else if (edge & BACK) {
             if (page.confirm_armed) {
                 clear_confirm(&page);
                 snprintf(page.status, sizeof(page.status), "%s",
                          switch_menu_tr_lang(lang, "已取消。", "キャンセルしました。", "Cancelled."));
-                dirty = true;
+                redraw_dirty = true;
             } else if (page.kind == SWITCH_MENU_PAGE_MAIN) {
                 closing = true;
             } else {
                 page = (MenuPage){.kind = SWITCH_MENU_PAGE_MAIN, .focus = parent_focus, .top = parent_top};
-                dirty = true;
+                data_dirty = true;
+                redraw_dirty = true;
             }
         } else if (edge & UP) {
             if (page.confirm_armed) {
                 clear_confirm(&page);
                 page.status[0] = 0;
-                dirty = true;
+                redraw_dirty = true;
             }
             if (page.focus > 0) {
                 if (--page.focus < page.top)
                     --page.top;
-                dirty = true;
+                redraw_dirty = true;
             }
         } else if (edge & DOWN) {
             if (page.confirm_armed) {
                 clear_confirm(&page);
                 page.status[0] = 0;
-                dirty = true;
+                redraw_dirty = true;
             }
             if (page.focus + 1 < count) {
                 if (++page.focus >= page.top + VISIBLE_ROWS)
                     ++page.top;
-                dirty = true;
+                redraw_dirty = true;
             }
         } else if (count && ((edge & ACCEPT) || ((edge & (LEFT | RIGHT)) && rows[page.focus].adjustable))) {
             const SwitchMenuRow *row = &rows[page.focus];
@@ -2623,7 +2755,7 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                         snprintf(page.status, sizeof(page.status),
                                  "Confirm: %s? Press A again to apply, B to cancel", act_name);
 #endif
-                    dirty = true;
+                    redraw_dirty = true;
                 } else if (edge & ACCEPT) {
                     int action = row->action;
                     bool close_after = row->close_after;
@@ -2632,7 +2764,8 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
                     if (close_after)
                         closing = true;
-                    dirty = true;
+                    data_dirty = true;
+                    redraw_dirty = true;
                 }
             } else {
                 int action = row->action;
@@ -2652,6 +2785,7 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     if (use_qs_picker)
                         invalidate_thumb_cache();
                     page = (MenuPage){.kind = next_kind, .qs_picker = use_qs_picker};
+                    data_dirty = true;
                 } else if (action == MENU_CAPTURE) {
                     char cap_path[SWITCH_MENU_STATUS] = {0};
                     if (switch_menu_capture(menu, context, cap_path, sizeof(cap_path))) {
@@ -2680,14 +2814,17 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
                     if (close_after)
                         closing = true;
+                    data_dirty = true;
                 }
-                dirty = true;
+                redraw_dirty = true;
             }
         }
     }
     open_held = (input.keys & OPEN) != 0;
 done:
+    end_menu_lang_session();
     invalidate_thumb_cache();
+    end_menu_lang_session();
 #ifdef SDL_MAJOR_VERSION
     reset_sdl_texture();
     menu_session_active = false;
@@ -2947,14 +3084,19 @@ static bool run_modal_dialog(const SwitchMenu *menu, void *context,
     if (!menu || !menu->present || switch_menu_lifecycle_pending())
         return false;
     sync_switch_system_language();
-    if (!ensure_menu_font(menu->font))
+    SwitchMenuLang lang = begin_menu_lang_session();
+    if (!ensure_menu_font(menu->font)) {
+        end_menu_lang_session();
         return false;
+    }
     FT_Face face = menu_cache.face;
     if (!menu_cache.panel)
         menu_cache.panel = SDL_CreateRGBSurfaceWithFormat(0, PANEL_W, PANEL_H, 32, SDL_PIXELFORMAT_RGBA32);
     SDL_Surface *panel = menu_cache.panel;
-    if (!panel)
+    if (!panel) {
+        end_menu_lang_session();
         return false;
+    }
 
     bool shown = false;
     bool confirmed = false;
@@ -2980,8 +3122,7 @@ static bool run_modal_dialog(const SwitchMenu *menu, void *context,
     while (!switch_menu_lifecycle_pending()) {
         if (dirty && !closing) {
             draw_dialog(panel, face, title, message, ok_label, cancel_label,
-                        ok_only, select_ok, &ev_state.cancel_rc, &ev_state.ok_rc,
-                        switch_menu_current_lang());
+                        ok_only, select_ok, &ev_state.cancel_rc, &ev_state.ok_rc, lang);
             if (!menu->present(context, panel))
                 break;
             shown = true;
@@ -3062,6 +3203,7 @@ static bool run_modal_dialog(const SwitchMenu *menu, void *context,
         }
     }
 
+    end_menu_lang_session();
 #ifdef SDL_MAJOR_VERSION
     reset_sdl_texture();
     menu_session_active = false;

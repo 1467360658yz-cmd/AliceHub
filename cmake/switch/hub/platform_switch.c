@@ -347,7 +347,10 @@ bool hub_open_url(const char *url)
 
 int hub_system_language(void)
 {
-    int lang = 0;
+    static bool cached;
+    static int lang;
+    if (cached)
+        return lang;
     if (R_SUCCEEDED(setInitialize())) {
         u64 code;
         SetLanguage system;
@@ -359,6 +362,7 @@ int hub_system_language(void)
                 lang = 2;
         }
         setExit();
+        cached = true;
     }
     return lang;
 }

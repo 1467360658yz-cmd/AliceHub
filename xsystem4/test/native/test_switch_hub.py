@@ -8813,3 +8813,601 @@ int main(void)
             res = subprocess.run([str(sw_menu_exe)], check=True, capture_output=True, text=True)
             self.assertIn("SWITCH_MENU_FONT_PRIORITY_OK", res.stdout)
 
+
+class SwitchDeepAuditFixesTest(unittest.TestCase):
+    def test_webdav_xml_next_tag_bounded_comment_scan_asan_ubsan(self):
+        """xml_next_tag() must never read past non-NUL-terminated buffer end on unclosed <!--."""
+        curl_probe = subprocess.run(["pkg-config", "--cflags", "--libs", "libcurl"], capture_output=True, text=True)
+        if curl_probe.returncode != 0:
+            self.skipTest("host libcurl required for webdav_sync ASan test")
+        curl_flags = shlex.split(curl_probe.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / "test_xml_oob"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    "-DALICEHUB_LINUX",
+                    "-I", str(HUB), "-I", str(ENGINE / "include"),
+                    str(HUB / "webdav_sync.c"), str(HUB / "model.c"),
+                    str(ENGINE / "src/cJSON.c"),
+                    "-x", "c", "-", "-o", str(exe), *curl_flags, "-lpthread",
+                ],
+                input=r"""
+#include "webdav_sync.h"
+#include "platform.h"
+#include "save_store.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const char *hub_root(void) { return "."; }
+bool hub_socket_acquire(void) { return false; }
+void hub_socket_release(void) {}
+void hub_curl_apply_ca(void *curl_handle) { (void)curl_handle; }
+void hub_sha256_init(HubSha256 *ctx) { memset(ctx, 0, sizeof(*ctx)); }
+void hub_sha256_update(HubSha256 *ctx, const void *data, size_t len) { (void)ctx;(void)data;(void)len; }
+void hub_sha256_final(HubSha256 *ctx, uint8_t hash[32]) { (void)ctx; memset(hash, 0, 32); }
+bool hub_save_run(const char *r, const HubGame *g, HubSaveOp a, const atomic_bool *s, HubSaveResult *res)
+{ (void)r;(void)g;(void)a;(void)s;(void)res; return false; }
+
+static void parse_exact_non_nul(const char *lit, size_t expected_entries)
+{
+    size_t n = strlen(lit);
+    /* Exact-size heap allocation with NO NUL terminator so any 1-byte over-read trips ASan! */
+    char *buf = malloc(n);
+    assert(buf);
+    memcpy(buf, lit, n);
+    HubWebDavEntryList out = {0};
+    assert(hub_webdav_parse_propfind(buf, n, "/dav/game/", "", &out));
+    assert(out.count == expected_entries);
+    hub_webdav_entry_list_free(&out);
+    free(buf);
+}
+
+int main(void)
+{
+    parse_exact_non_nul("<!-- unclosed comment without terminator", 0);
+    parse_exact_non_nul("<!-- trailing single dash -", 0);
+    parse_exact_non_nul("<!-- trailing double dash --", 0);
+    parse_exact_non_nul("<!--", 0);
+    parse_exact_non_nul("<!-", 0);
+    parse_exact_non_nul("<", 0);
+    parse_exact_non_nul(
+        "<!-- comment with - and -- inside -->"
+        "<d:multistatus xmlns:d=\"DAV:\">"
+        "<d:response><d:href>/dav/game/save1.asd</d:href>"
+        "<d:propstat><d:status>HTTP/1.1 200 OK</d:status>"
+        "<d:prop><d:getcontentlength>42</d:getcontentlength></d:prop>"
+        "</d:propstat></d:response>"
+        "<!-- trailing unclosed comment --",
+        1);
+    puts("XML_OOB_ASAN_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertIn("XML_OOB_ASAN_OK", res.stdout)
+
+        src = (HUB / "webdav_sync.c").read_text(encoding="utf-8")
+        self.assertNotIn('strstr(p + 4, "-->")', src)
+        self.assertIn("curl_easy_reset(", src)
+        self.assertIn("WebDavSession", src)
+        # Verify P1 #6: local_list_free runs outside scan success branches.
+        resolve_fn = src[src.index("bool hub_webdav_resolve_conflict("):]
+        self.assertIn("}\n                local_list_free(&scanned);", resolve_fn)
+        self.assertIn("}\n            local_list_free(&locals);", resolve_fn)
+
+    def test_freetype_no_bitmap_and_mono_gray_guards_asan(self):
+        """Both runtime_menu.c and picker_renderer.h must pass FT_LOAD_NO_BITMAP and guard non-gray bitmaps."""
+        sdl_probe = subprocess.run(["pkg-config", "--cflags", "--libs", "sdl2"], capture_output=True, text=True)
+        if sdl_probe.returncode != 0:
+            self.skipTest("host sdl2 required for FreeType guard ASan test")
+        sdl_cflags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True))
+        sdl_libs = shlex.split(subprocess.check_output(["pkg-config", "--libs", "sdl2"], text=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mock = root / "mock"
+            mock.mkdir()
+            (mock / "switch.h").write_text(
+                r"""#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int Result;
+#define R_SUCCEEDED(r) ((r) == 0)
+#define RGB565_FROM_RGB8(r, g, b) ((u16)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3)))
+typedef struct { int unused; } NWindow;
+typedef struct { int unused; } Framebuffer;
+typedef struct { int unused; } PadState;
+typedef struct { const unsigned char *address; size_t size; } PlFontData;
+typedef enum { SetLanguage_JA = 0, SetLanguage_ENUS = 1, SetLanguage_ZHCN = 6,
+               SetLanguage_ZHTW = 11, SetLanguage_ZHHANS = 15, SetLanguage_ZHHANT = 16 } SetLanguage;
+enum {
+    PIXEL_FORMAT_RGB_565 = 4,
+    PlServiceType_User = 0,
+    PlSharedFontType_Standard = 0, PlSharedFontType_ChineseSimplified = 1,
+    PlSharedFontType_ExtChineseSimplified = 2, PlSharedFontType_ChineseTraditional = 3,
+    PlSharedFontType_KO = 4, PlSharedFontType_NintendoExt = 5, PlSharedFontType_Total = 6,
+    HidNpadButton_A = 1ULL << 0, HidNpadButton_B = 1ULL << 1, HidNpadButton_X = 1ULL << 2,
+    HidNpadButton_Y = 1ULL << 3, HidNpadButton_L = 1ULL << 6, HidNpadButton_R = 1ULL << 7,
+    HidNpadButton_Left = 1ULL << 12, HidNpadButton_Up = 1ULL << 13,
+    HidNpadButton_Right = 1ULL << 14, HidNpadButton_Down = 1ULL << 15,
+    HidNpadButton_StickLLeft = 1ULL << 16, HidNpadButton_StickLUp = 1ULL << 17,
+    HidNpadButton_StickLRight = 1ULL << 18, HidNpadButton_StickLDown = 1ULL << 19,
+    HidNpadButton_StickRLeft = 1ULL << 20, HidNpadButton_StickRUp = 1ULL << 21,
+    HidNpadButton_StickRRight = 1ULL << 22, HidNpadButton_StickRDown = 1ULL << 23,
+    HidNpadButton_LeftSL = 1ULL << 24, HidNpadButton_LeftSR = 1ULL << 25,
+    HidNpadButton_RightSL = 1ULL << 26, HidNpadButton_RightSR = 1ULL << 27,
+    HidNpadStyleTag_NpadJoyLeft = 1, HidNpadStyleTag_NpadJoyRight = 2,
+};
+Result plInitialize(int s); void plExit(void);
+Result plGetSharedFontByType(PlFontData *f, int t);
+Result setInitialize(void); void setExit(void);
+Result setGetSystemLanguage(u64 *out); Result setMakeLanguage(u64 c, SetLanguage *out);
+NWindow *nwindowGetDefault(void);
+Result nwindowSetDimensions(NWindow *w, u32 width, u32 height);
+Result framebufferCreate(Framebuffer *fb, NWindow *w, u32 width, u32 height, int fmt, u32 num);
+Result framebufferMakeLinear(Framebuffer *fb);
+void framebufferClose(Framebuffer *fb);
+void *framebufferBegin(Framebuffer *fb, u32 *stride);
+void framebufferEnd(Framebuffer *fb);
+void padInitializeDefault(PadState *p); void padUpdate(PadState *p);
+u64 padGetButtons(const PadState *p); u32 padGetStyleSet(const PadState *p);
+ssize_t decode_utf8(u32 *out, const u8 *in);
+""",
+                encoding="utf-8",
+            )
+            (mock / "ft2build.h").write_text('#pragma once\n#define FT_FREETYPE_H "ft_mock.h"\n', encoding="utf-8")
+            (mock / "ft_mock.h").write_text(
+                r"""#pragma once
+#include <stddef.h>
+#define FREETYPE_MAJOR 2
+#define FT_LOAD_RENDER (1L << 2)
+#define FT_LOAD_NO_BITMAP (1L << 3)
+typedef enum {
+    FT_PIXEL_MODE_NONE = 0,
+    FT_PIXEL_MODE_MONO = 1,
+    FT_PIXEL_MODE_GRAY = 2,
+    FT_PIXEL_MODE_BGRA = 7
+} FT_Pixel_Mode;
+typedef unsigned int FT_UInt;
+typedef struct { unsigned rows, width; int pitch; unsigned char pixel_mode; unsigned char *buffer; } FT_Bitmap;
+typedef struct { int x, y; } FT_Vector;
+typedef struct { FT_Bitmap bitmap; int bitmap_left, bitmap_top; FT_Vector advance; } FT_GlyphSlotRec, *FT_GlyphSlot;
+typedef struct { FT_GlyphSlot glyph; } FT_FaceRec, *FT_Face;
+typedef void *FT_Library;
+int FT_Init_FreeType(FT_Library *lib);
+int FT_Done_FreeType(FT_Library lib);
+int FT_New_Face(FT_Library lib, const char *path, long idx, FT_Face *face);
+int FT_New_Memory_Face(FT_Library lib, const unsigned char *data, long size, long idx, FT_Face *face);
+int FT_Done_Face(FT_Face face);
+int FT_Set_Pixel_Sizes(FT_Face face, unsigned w, unsigned h);
+unsigned int FT_Get_Char_Index(FT_Face face, unsigned long code);
+int FT_Load_Char(FT_Face face, unsigned long code, int flags);
+""",
+                encoding="utf-8",
+            )
+
+            # Test both picker_renderer.h and runtime_menu.c under ASan/UBSan with exact-size mono & BGRA buffers
+            exe = root / "test_ft_guards"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    "-D__SWITCH__", "-DALICEHUB_SWITCH_HUB", '-DALICEHUB_ENGINE="xsystem4"',
+                    "-I", str(mock), "-I", str(HUB.parent), "-I", str(HUB),
+                    *sdl_cflags,
+                    "-x", "c", "-", "-o", str(exe), *sdl_libs,
+                ],
+                input=r"""
+#include "picker_renderer.h"
+#include "runtime_menu.c"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FT_GlyphSlotRec g_slot;
+static FT_FaceRec g_face = { .glyph = &g_slot };
+static unsigned char *g_mono_buf;
+static unsigned char *g_bgra_buf;
+static int g_load_calls;
+
+int FT_Init_FreeType(FT_Library *lib) { *lib = (void *)1; return 0; }
+int FT_Done_FreeType(FT_Library lib) { (void)lib; return 0; }
+int FT_Done_Face(FT_Face face) { (void)face; return 0; }
+int FT_Set_Pixel_Sizes(FT_Face face, unsigned w, unsigned h) { (void)face;(void)w;(void)h; return 0; }
+int FT_New_Face(FT_Library lib, const char *p, long i, FT_Face *f) { (void)lib;(void)p;(void)i; *f = &g_face; return 0; }
+int FT_New_Memory_Face(FT_Library lib, const unsigned char *d, long s, long i, FT_Face *f) { (void)lib;(void)d;(void)s;(void)i; *f = &g_face; return 0; }
+unsigned int FT_Get_Char_Index(FT_Face face, unsigned long cp) { (void)face;(void)cp; return 1u; }
+
+int FT_Load_Char(FT_Face face, unsigned long cp, int flags)
+{
+    /* Must ALWAYS pass FT_LOAD_RENDER | FT_LOAD_NO_BITMAP! */
+    assert((flags & (FT_LOAD_RENDER | FT_LOAD_NO_BITMAP)) == (FT_LOAD_RENDER | FT_LOAD_NO_BITMAP));
+    ++g_load_calls;
+    face->glyph->advance.x = 16 << 6;
+    face->glyph->bitmap_left = 0;
+    face->glyph->bitmap_top = 8;
+    if (cp == 'M') {
+        /* 1-bit mono bitmap: 16x8 => pitch = 2, exact 16-byte buffer! Over-reading as 8-bit gray crashes ASan. */
+        face->glyph->bitmap.width = 16;
+        face->glyph->bitmap.rows = 8;
+        face->glyph->bitmap.pitch = 2;
+        face->glyph->bitmap.pixel_mode = FT_PIXEL_MODE_MONO;
+        face->glyph->bitmap.buffer = g_mono_buf;
+    } else if (cp == 'B') {
+        /* Unsupported BGRA mode with short pitch must be ignored without reading past buffer. */
+        face->glyph->bitmap.width = 16;
+        face->glyph->bitmap.rows = 8;
+        face->glyph->bitmap.pitch = 4;
+        face->glyph->bitmap.pixel_mode = FT_PIXEL_MODE_BGRA;
+        face->glyph->bitmap.buffer = g_bgra_buf;
+    } else {
+        /* Negative pitch must be safely ignored. */
+        face->glyph->bitmap.width = 8;
+        face->glyph->bitmap.rows = 8;
+        face->glyph->bitmap.pitch = -8;
+        face->glyph->bitmap.pixel_mode = FT_PIXEL_MODE_GRAY;
+        face->glyph->bitmap.buffer = g_bgra_buf;
+    }
+    return 0;
+}
+
+Result plInitialize(int s) { (void)s; return 1; }
+void plExit(void) {}
+Result plGetSharedFontByType(PlFontData *f, int t) { (void)f;(void)t; return 1; }
+Result setInitialize(void) { return 1; }
+void setExit(void) {}
+Result setGetSystemLanguage(u64 *out) { (void)out; return 1; }
+Result setMakeLanguage(u64 c, SetLanguage *out) { (void)c;(void)out; return 1; }
+NWindow *nwindowGetDefault(void) { return NULL; }
+Result nwindowSetDimensions(NWindow *w, u32 a, u32 b) { (void)w;(void)a;(void)b; return 0; }
+Result framebufferCreate(Framebuffer *fb, NWindow *w, u32 a, u32 b, int c, u32 d) { (void)fb;(void)w;(void)a;(void)b;(void)c;(void)d; return 0; }
+Result framebufferMakeLinear(Framebuffer *fb) { (void)fb; return 0; }
+void framebufferClose(Framebuffer *fb) { (void)fb; }
+void *framebufferBegin(Framebuffer *fb, u32 *s) { (void)fb;(void)s; return NULL; }
+void framebufferEnd(Framebuffer *fb) { (void)fb; }
+void padInitializeDefault(PadState *p) { (void)p; }
+void padUpdate(PadState *p) { (void)p; }
+u64 padGetButtons(const PadState *p) { (void)p; return 0; }
+u32 padGetStyleSet(const PadState *p) { (void)p; return 0; }
+ssize_t decode_utf8(u32 *out, const u8 *in) { *out = *in; return 1; }
+bool switch_capture_write(const char *d, const char *e, time_t t, bool (*fn)(void *, const char *), void *c, char *f, size_t sz)
+{ (void)d;(void)e;(void)t;(void)fn;(void)c;(void)f;(void)sz; return true; }
+void switch_controls_release_touch(void) {}
+
+int main(void)
+{
+    g_mono_buf = malloc(16);
+    g_bgra_buf = malloc(4);
+    assert(g_mono_buf && g_bgra_buf);
+    memset(g_mono_buf, 0xFF, 16);
+    memset(g_bgra_buf, 0xAA, 4);
+
+    /* 1. Picker cached + uncached paths */
+    u16 *fb = calloc((size_t)PICKER_WIDTH * PICKER_HEIGHT, sizeof(u16));
+    assert(fb);
+    Picker p;
+    memset(&p, 0, sizeof(p));
+    p.pixels = fb;
+    p.stride = PICKER_WIDTH;
+    assert(picker_load_fonts(&p));
+    picker_text(&p, 10, 20, 200, 0xFFFFFFu, "MBN");
+    assert(fb[12 * PICKER_WIDTH + 10] != 0); /* Mono 'M' unpacked cleanly! */
+    /* Also test uncached fallback when glyph_cache is NULL */
+    PickerCachedGlyph *saved_picker_cache = p.glyph_cache;
+    p.glyph_cache = NULL;
+    memset(fb, 0, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+    picker_text(&p, 10, 20, 200, 0xFFFFFFu, "MBN");
+    assert(fb[12 * PICKER_WIDTH + 10] != 0);
+    p.glyph_cache = saved_picker_cache;
+    picker_close(&p);
+    free(fb);
+
+    /* 2. Runtime menu cached + uncached paths */
+    assert(ensure_menu_font("mock.ttf"));
+    SDL_Surface *panel = SDL_CreateRGBSurfaceWithFormat(0, 128, 64, 32, SDL_PIXELFORMAT_RGBA32);
+    assert(panel);
+    memset(panel->pixels, 0, (size_t)panel->h * (size_t)panel->pitch);
+    text(panel, menu_cache.face, 10, 20, 120, 16, 0xFFFFFFu, "MBN");
+    const Uint8 *px = (const Uint8 *)panel->pixels + 12 * panel->pitch + 10 * 4;
+    assert(px[0] == 255 && px[1] == 255 && px[2] == 255); /* Mono 'M' unpacked cleanly! */
+
+    /* Exercise uncached fallback path when menu_cache.glyphs == NULL */
+    MenuCachedGlyph *saved = menu_cache.glyphs;
+    menu_cache.glyphs = NULL;
+    memset(panel->pixels, 0, (size_t)panel->h * (size_t)panel->pitch);
+    text(panel, menu_cache.face, 10, 20, 120, 16, 0xFFFFFFu, "MBN");
+    assert(px[0] == 255 && px[1] == 255 && px[2] == 255);
+    menu_cache.glyphs = saved;
+
+    SDL_FreeSurface(panel);
+    cleanup_menu_cache();
+    free(g_mono_buf);
+    free(g_bgra_buf);
+    assert(g_load_calls >= 12);
+    puts("FT_GUARDS_ASAN_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertIn("FT_GUARDS_ASAN_OK", res.stdout)
+
+    def test_webdav_screen_stack_size_leak_and_conflict_reap(self):
+        """webdav_screen.c must set 512 KiB worker stack, allocate job_lib_games inside start_job, and reap in conflict_action_input."""
+        src = (HUB / "webdav_screen.c").read_text(encoding="utf-8")
+        start_job_fn = src[src.index("static bool start_job("):src.index("bool hub_webdav_worker_busy(")]
+        self.assertIn("pthread_attr_init(&attr)", start_job_fn)
+        self.assertIn("pthread_attr_setstacksize(&attr, 512 * 1024)", start_job_fn)
+        self.assertIn("pthread_create(&worker, &attr, worker_main, NULL)", start_job_fn)
+        self.assertIn("pthread_attr_destroy(&attr)", start_job_fn)
+        self.assertIn("if (kind == WD_JOB_SYNC_ALL && app)", start_job_fn)
+        # Ensure allocation occurs AFTER preconditions (worker_running & hub_https_ready checks)
+        self.assertLess(start_job_fn.index("if (worker_running)"), start_job_fn.index("malloc(lib->count"))
+        self.assertLess(start_job_fn.index("!hub_https_ready()"), start_job_fn.index("malloc(lib->count"))
+
+        # Ensure conflict_action_input reaps finished workers before checking worker_running
+        conflict_fn = src[src.index("static bool conflict_action_input("):src.index("static const char *setting_label(")]
+        self.assertLess(conflict_fn.index("finish_worker_if_done(app);"), conflict_fn.index("if (worker_running)"))
+
+    def test_sdl_upscaler_compiles_cleanly_and_caches_pool_failure(self):
+        """cmake/sdl_upscaler.c must compile cleanly with -Wall -Wextra -Werror and gate retries via pool_failed."""
+        sdl_probe = subprocess.run(["pkg-config", "--cflags", "sdl2"], capture_output=True, text=True)
+        if sdl_probe.returncode != 0:
+            self.skipTest("host sdl2 required for sdl_upscaler compile test")
+        sdl_cflags = shlex.split(sdl_probe.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = Path(tmp) / "sdl_upscaler.o"
+            subprocess.run(
+                [
+                    "gcc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-c", str(REPO / "cmake/sdl_upscaler.c"), *sdl_cflags, "-o", str(obj),
+                ],
+                check=True,
+            )
+            self.assertTrue(obj.exists())
+        hdr = (REPO / "cmake/sdl_upscaler.h").read_text(encoding="utf-8")
+        src = (REPO / "cmake/sdl_upscaler.c").read_text(encoding="utf-8")
+        self.assertIn("bool pool_failed;", hdr)
+        self.assertIn("!state->pool_failed", src)
+        self.assertIn("state->pool_failed = true;", src)
+
+    def test_hub_ambient_bg_lut_exactness_and_touch_overlay_batching_asan(self):
+        """Precomputed ambient bg LUT matches picker_ambient_bg bit-for-bit, and touch overlay batches via SDL_RenderFillRects."""
+        try:
+            cflags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "sdl2", "freetype2", "libpng"], text=True, stderr=subprocess.DEVNULL))
+            libs = shlex.split(subprocess.check_output(["pkg-config", "--libs", "sdl2", "freetype2", "libpng"], text=True, stderr=subprocess.DEVNULL))
+            has_host_gfx = True
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            cflags = []
+            libs = []
+            has_host_gfx = False
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if has_host_gfx:
+                exe_bg = root / "test_ambient_lut"
+                subprocess.run(
+                    [
+                        "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                        "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                        "-DALICEHUB_LINUX",
+                        "-I", str(HUB.parent), "-I", str(HUB), *cflags,
+                        "-x", "c", "-", "-o", str(exe_bg), *libs,
+                    ],
+                    input=r"""
+#include <SDL.h>
+#include "picker_renderer.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+bool hub_asset_path(char out[HUB_PATH_SIZE], const char *rel) { (void)out;(void)rel; return false; }
+
+int main(void)
+{
+    size_t count = (size_t)PICKER_WIDTH * PICKER_HEIGHT;
+    u16 *ref = malloc(count * sizeof(u16));
+    u16 *fast = malloc(count * sizeof(u16));
+    assert(ref && fast);
+
+    PickerAmbientBg cache;
+    assert(picker_ambient_bg_init(&cache, PICKER_WIDTH, PICKER_HEIGHT));
+
+    static const unsigned accents[] = { ACCENT_ROSE, ACCENT_CYAN, ACCENT_AMBER, PRIMARY };
+    for (size_t i = 0; i < sizeof(accents) / sizeof(*accents); ++i) {
+        picker_ambient_bg(ref, PICKER_WIDTH, PICKER_HEIGHT, accents[i]);
+        picker_ambient_bg_render(&cache, fast, accents[i], i == 0);
+        assert(memcmp(ref, fast, count * sizeof(u16)) == 0);
+    }
+
+    picker_ambient_bg_free(&cache);
+    free(ref);
+    free(fast);
+    puts("AMBIENT_LUT_EXACT_OK");
+    return 0;
+}
+""",
+                    text=True,
+                    check=True,
+                )
+                res_bg = subprocess.run([str(exe_bg)], check=True, capture_output=True, text=True)
+                self.assertIn("AMBIENT_LUT_EXACT_OK", res_bg.stdout)
+
+            # Verify switch_controls_draw_sdl batches via SDL_RenderFillRects with horizontal run coalescing
+            mock = root / "mock_sdl"
+            mock.mkdir()
+            (mock / "SDL.h").write_text(
+                r"""#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#define SDL_MAJOR_VERSION 2
+#define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
+#define SDL_TOUCH_MOUSEID ((uint32_t)-1)
+#define SDL_MOUSE_TOUCHID ((SDL_TouchID)-1)
+#define SDL_BLENDMODE_BLEND 1
+typedef int64_t SDL_TouchID;
+typedef int64_t SDL_FingerID;
+typedef int SDL_BlendMode;
+typedef struct SDL_Window { int w, h; } SDL_Window;
+typedef struct SDL_Renderer SDL_Renderer;
+typedef struct SDL_GameController SDL_GameController;
+typedef struct { int x, y, w, h; } SDL_Rect;
+typedef struct { uint8_t r, g, b, a; } SDL_Color;
+typedef enum {
+    SDL_CONTROLLER_BUTTON_A = 0, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
+    SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_GUIDE, SDL_CONTROLLER_BUTTON_START,
+    SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+    SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+    SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+    SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT
+} SDL_GameControllerButton;
+typedef enum {
+    SDL_CONTROLLER_AXIS_LEFTX = 0, SDL_CONTROLLER_AXIS_LEFTY,
+    SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY,
+    SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT
+} SDL_GameControllerAxis;
+enum {
+    SDL_APP_WILLENTERBACKGROUND = 1, SDL_APP_DIDENTERBACKGROUND,
+    SDL_MULTIGESTURE, SDL_FINGERDOWN, SDL_FINGERMOTION, SDL_FINGERUP,
+    SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION
+};
+typedef struct { SDL_TouchID touchId; SDL_FingerID fingerId; float x, y; } SDL_TouchFingerEvent;
+typedef struct { SDL_TouchID touchId; } SDL_MultiGestureEvent;
+typedef struct { uint32_t which; int x, y; } SDL_MouseButtonEvent;
+typedef struct { uint32_t which; int x, y; } SDL_MouseMotionEvent;
+typedef struct {
+    uint32_t type;
+    SDL_TouchFingerEvent tfinger;
+    SDL_MultiGestureEvent mgesture;
+    SDL_MouseButtonEvent button;
+    SDL_MouseMotionEvent motion;
+} SDL_Event;
+uint8_t SDL_GameControllerGetButton(SDL_GameController *c, SDL_GameControllerButton b);
+int16_t SDL_GameControllerGetAxis(SDL_GameController *c, SDL_GameControllerAxis a);
+int SDL_GetNumTouchFingers(SDL_TouchID t);
+void SDL_GetWindowSize(SDL_Window *w, int *pw, int *ph);
+int SDL_SetRenderDrawColor(SDL_Renderer *r, uint8_t a, uint8_t b, uint8_t c, uint8_t d);
+int SDL_RenderFillRect(SDL_Renderer *r, const SDL_Rect *rc);
+int SDL_RenderFillRects(SDL_Renderer *r, const SDL_Rect *rects, int count);
+void SDL_RenderGetLogicalSize(SDL_Renderer *r, int *w, int *h);
+int SDL_GetRendererOutputSize(SDL_Renderer *r, int *w, int *h);
+int SDL_GetRenderDrawColor(SDL_Renderer *r, uint8_t *a, uint8_t *b, uint8_t *c, uint8_t *d);
+int SDL_GetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode *m);
+int SDL_SetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode m);
+""",
+                encoding="utf-8",
+            )
+            (root / "sdmc:/switch/alicehub").mkdir(parents=True)
+            exe_touch = root / "test_touch_batch"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    "-I", str(mock), "-I", str(HUB),
+                    str(HUB / "model.c"), str(HUB / "controller_profile.c"),
+                    str(HUB / "controller_runtime.c"),
+                    "-x", "c", "-", "-o", str(exe_touch),
+                ],
+                input=r"""
+#include "controller_runtime.h"
+#include <assert.h>
+#include <stdio.h>
+
+static int g_fill_rect_calls;
+static int g_fill_rects_calls;
+static int g_total_batched_rects;
+static int g_total_glyph_area;
+static SDL_Color g_cur_color;
+
+uint8_t SDL_GameControllerGetButton(SDL_GameController *c, SDL_GameControllerButton b) { (void)c;(void)b; return 0; }
+int16_t SDL_GameControllerGetAxis(SDL_GameController *c, SDL_GameControllerAxis a) { (void)c;(void)a; return 0; }
+int SDL_GetNumTouchFingers(SDL_TouchID t) { (void)t; return 0; }
+void SDL_GetWindowSize(SDL_Window *w, int *pw, int *ph) { *pw = w->w; *ph = w->h; }
+int SDL_SetRenderDrawColor(SDL_Renderer *r, uint8_t a, uint8_t b, uint8_t c, uint8_t d) { (void)r; g_cur_color = (SDL_Color){a,b,c,d}; return 0; }
+int SDL_RenderFillRect(SDL_Renderer *r, const SDL_Rect *rc) { (void)r;(void)rc; ++g_fill_rect_calls; return 0; }
+int SDL_RenderFillRects(SDL_Renderer *r, const SDL_Rect *rects, int count) {
+    (void)r;
+    ++g_fill_rects_calls;
+    g_total_batched_rects += count;
+    if (g_cur_color.r == 244 && g_cur_color.g == 248 && g_cur_color.b == 255) {
+        for (int i = 0; i < count; ++i)
+            g_total_glyph_area += rects[i].w * rects[i].h;
+    }
+    return 0;
+}
+void SDL_RenderGetLogicalSize(SDL_Renderer *r, int *w, int *h) { (void)r; *w = 1280; *h = 720; }
+int SDL_GetRendererOutputSize(SDL_Renderer *r, int *w, int *h) { (void)r; *w = 1280; *h = 720; return 0; }
+int SDL_GetRenderDrawColor(SDL_Renderer *r, uint8_t *a, uint8_t *b, uint8_t *c, uint8_t *d) { (void)r; *a=*b=*c=*d=0; return 0; }
+int SDL_GetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode *m) { (void)r; *m = 0; return 0; }
+int SDL_SetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode m) { (void)r;(void)m; return 0; }
+
+static int g_ref_glyph_area;
+static int g_ref_glyph_rects;
+static void count_ref(void *ctx, const SDL_Rect *rect, SDL_Color color) {
+    (void)ctx;
+    if (color.r == 244 && color.g == 248 && color.b == 255) {
+        ++g_ref_glyph_rects;
+        g_ref_glyph_area += rect->w * rect->h;
+    }
+}
+
+int main(void)
+{
+    ControllerProfile profile;
+    controller_profile_defaults(&profile);
+    profile.touch_enabled = true;
+    assert(controller_profile_save(HUB_ROOT, NULL, &profile));
+    switch_controls_load("xsystem4", "xsystem4/games/Rance10");
+
+    switch_controls_draw(1280, 720, count_ref, NULL);
+    switch_controls_draw_sdl((SDL_Renderer *)1);
+
+    assert(g_fill_rect_calls == 0);
+    assert(g_fill_rects_calls == 3); /* idle: 1 border batch + 1 fill batch + 1 coalesced glyph batch */
+    assert(g_total_glyph_area == g_ref_glyph_area); /* exact same glyph pixel coverage! */
+    assert(g_total_batched_rects < g_ref_glyph_rects); /* horizontal runs coalesced! */
+    puts("TOUCH_BATCH_ASAN_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res_touch = subprocess.run([str(exe_touch)], cwd=root, check=True, capture_output=True, text=True)
+            self.assertIn("TOUCH_BATCH_ASAN_OK", res_touch.stdout)
+
+        # Structural guards for Perf #7, #9, #10, #13
+        import_src = (HUB / "import_screen.c").read_text(encoding="utf-8")
+        self.assertIn("hub_monotonic_ns()", import_src)
+        self.assertIn("UINT64_C(100000000)", import_src)
+
+        plat_sw = (HUB / "platform_switch.c").read_text(encoding="utf-8")
+        sys_lang_fn = plat_sw[plat_sw.index("int hub_system_language(void)"):plat_sw.index("static pthread_mutex_t exit_lock_mutex")]
+        self.assertIn("static bool cached;", sys_lang_fn)
+
+        support_src = (HUB / "support_ui.c").read_text(encoding="utf-8")
+        self.assertIn("log_available_cached(", support_src)
+
+        rm_src = (HUB / "runtime_menu.c").read_text(encoding="utf-8")
+        self.assertIn("data_dirty", rm_src)
+        self.assertIn("redraw_dirty", rm_src)
+        self.assertIn("menu_cache.bg_cache", rm_src)
+        self.assertIn("begin_menu_lang_session", rm_src)
+
+

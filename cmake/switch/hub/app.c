@@ -99,6 +99,7 @@ struct HubApp {
     uint64_t dialog_start_ms;
     uint64_t last_redraw_gen;
     /* Visual polish & transition animation state */
+    PickerAmbientBg ambient_bg;
     u16 *bg_cache;
     u16 *prev_frame;
     u16 *curr_frame;
@@ -1139,14 +1140,22 @@ static void draw_frame_contents(HubApp *app)
     /* Ambient obsidian backdrop (cached 1280x720 RGB565 surface) */
     if (app->bg_cache) {
         if (!app->bg_cache_valid || app->bg_cache_accent != accent) {
-            picker_ambient_bg(app->bg_cache, PICKER_WIDTH, PICKER_HEIGHT, accent);
+            if (app->ambient_bg.bg_base && app->ambient_bg.left_alpha) {
+                picker_ambient_bg_render(&app->ambient_bg, app->bg_cache, accent, !app->bg_cache_valid);
+            } else {
+                picker_ambient_bg(app->bg_cache, PICKER_WIDTH, PICKER_HEIGHT, accent);
+            }
             app->bg_cache_valid = true;
             app->bg_cache_accent = accent;
         }
-        for (int y = 0; y < PICKER_HEIGHT; ++y)
-            memcpy(p->pixels + (size_t)y * p->stride,
-                   app->bg_cache + (size_t)y * PICKER_WIDTH,
-                   (size_t)PICKER_WIDTH * sizeof(u16));
+        if (p->stride == PICKER_WIDTH) {
+            memcpy(p->pixels, app->bg_cache, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+        } else {
+            for (int y = 0; y < PICKER_HEIGHT; ++y)
+                memcpy(p->pixels + (size_t)y * p->stride,
+                       app->bg_cache + (size_t)y * PICKER_WIDTH,
+                       (size_t)PICKER_WIDTH * sizeof(u16));
+        }
     } else {
         for (int y = 0; y < PICKER_HEIGHT; ++y)
             picker_panel(p, 0, y, PICKER_WIDTH, 1, 0, picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / PICKER_HEIGHT)));
@@ -1258,10 +1267,13 @@ static void draw_frame(HubApp *app)
     bool still_anim = advance_animations(app, now_ms);
     Picker *p = &app->picker;
     if (app->curr_frame) {
-        /* Preserve the completed previous frame before drawing so mid-draw page turns slide cleanly. */
+        /* Swap previous/current frame buffers in O(1) before drawing so mid-draw page turns
+         * slide cleanly without copying 1.84 MB on every steady-state frame. */
         app->prev_frame_ready = false;
         if (!app->screen_anim_active && app->prev_frame && app->has_curr_frame) {
-            memcpy(app->prev_frame, app->curr_frame, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+            u16 *swap_tmp = app->prev_frame;
+            app->prev_frame = app->curr_frame;
+            app->curr_frame = swap_tmp;
             app->prev_frame_ready = true;
         }
         p->pixels = app->curr_frame;
@@ -1270,7 +1282,6 @@ static void draw_frame(HubApp *app)
         app->prev_frame_ready = false;
         app->has_curr_frame = true;
 
-        picker_begin(p, false);
         uint64_t comp_ms = hub_monotonic_ms();
         if (app->screen_anim_active && app->prev_frame) {
             float progress = 1.0f;
@@ -1281,17 +1292,25 @@ static void draw_frame(HubApp *app)
             }
             if (progress >= 1.0f) {
                 app->screen_anim_active = false;
-                for (int y = 0; y < PICKER_HEIGHT; ++y)
-                    memcpy(p->pixels + (size_t)y * p->stride,
-                           app->curr_frame + (size_t)y * PICKER_WIDTH,
-                           (size_t)PICKER_WIDTH * sizeof(u16));
             } else {
+                picker_begin(p, false);
                 ui_compose_slide_fade(p->pixels, (int)p->stride,
                                       app->prev_frame, app->curr_frame,
                                       PICKER_WIDTH, PICKER_HEIGHT, 97, 632,
                                       progress, app->screen_anim_dir);
                 still_anim = true;
+                picker_present(p);
+                if (still_anim || hub_has_active_animation(app, hub_monotonic_ms()))
+                    app->dirty = true;
+                return;
             }
+        }
+#ifdef ALICEHUB_LINUX
+        picker_present_buffer(p, app->curr_frame);
+#else
+        picker_begin(p, false);
+        if (p->stride == PICKER_WIDTH) {
+            memcpy(p->pixels, app->curr_frame, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
         } else {
             for (int y = 0; y < PICKER_HEIGHT; ++y)
                 memcpy(p->pixels + (size_t)y * p->stride,
@@ -1299,6 +1318,7 @@ static void draw_frame(HubApp *app)
                        (size_t)PICKER_WIDTH * sizeof(u16));
         }
         picker_present(p);
+#endif
     } else {
         app->prev_frame_ready = false;
         picker_begin(p, false);
@@ -1688,6 +1708,8 @@ int main(int argc, char **argv)
     char logo_path[HUB_PATH_SIZE];
     app.logo = hub_asset_path(logo_path, "alicehub.png") ? picker_art_load(logo_path, 54, 54) : NULL;
     app.bg_cache = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+    if (app.bg_cache)
+        (void)picker_ambient_bg_init(&app.ambient_bg, PICKER_WIDTH, PICKER_HEIGHT);
     app.prev_frame = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
     app.curr_frame = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
     app.current_accent = ACCENT_ROSE;
@@ -1981,6 +2003,7 @@ finish:
 #endif
     hub_stop_update_check();
     hub_details_invalidate();
+    picker_ambient_bg_free(&app.ambient_bg);
     free(app.bg_cache);
     free(app.prev_frame);
     free(app.curr_frame);

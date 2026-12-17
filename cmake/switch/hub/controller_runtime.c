@@ -442,10 +442,73 @@ void switch_controls_draw(int width, int height, ControllerDrawRect draw, void *
     }
 }
 
-static void draw_sdl_rect(void *context, const SDL_Rect *rect, SDL_Color color)
+typedef struct {
+    SDL_Renderer *renderer;
+    SDL_Rect border_idle[CP_TOUCH_BUTTONS];
+    SDL_Rect border_active[CP_TOUCH_BUTTONS];
+    SDL_Rect fill_idle[CP_TOUCH_BUTTONS];
+    SDL_Rect fill_active[CP_TOUCH_BUTTONS];
+    SDL_Rect glyphs[CP_TOUCH_BUTTONS * 25];
+    int n_border_idle, n_border_active;
+    int n_fill_idle, n_fill_active;
+    int n_glyphs;
+} SdlTouchBatch;
+
+static bool color_eq(SDL_Color a, SDL_Color b)
 {
-    SDL_SetRenderDrawColor(context, color.r, color.g, color.b, color.a);
-    SDL_RenderFillRect(context, rect);
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static void flush_sdl_rects(SDL_Renderer *renderer, SDL_Color color, const SDL_Rect *rects, int count)
+{
+    if (count <= 0)
+        return;
+    SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
+#ifdef SDL_MAJOR_VERSION
+    SDL_RenderFillRects(renderer, rects, count);
+#else
+    for (int i = 0; i < count; ++i)
+        SDL_RenderFillRect(renderer, &rects[i]);
+#endif
+}
+
+static void collect_sdl_rect(void *context, const SDL_Rect *rect, SDL_Color color)
+{
+    SdlTouchBatch *b = (SdlTouchBatch *)context;
+    if (color_eq(color, (SDL_Color){244, 248, 255, 255})) {
+        if (b->n_glyphs > 0) {
+            SDL_Rect *prev = &b->glyphs[b->n_glyphs - 1];
+            if (prev->y == rect->y && prev->h == rect->h && prev->x + prev->w == rect->x) {
+                prev->w += rect->w;
+                return;
+            }
+        }
+        if (b->n_glyphs < (int)(sizeof(b->glyphs) / sizeof(*b->glyphs))) {
+            b->glyphs[b->n_glyphs++] = *rect;
+            return;
+        }
+    } else if (color_eq(color, (SDL_Color){164, 185, 228, 205})) {
+        if (b->n_border_idle < CP_TOUCH_BUTTONS) {
+            b->border_idle[b->n_border_idle++] = *rect;
+            return;
+        }
+    } else if (color_eq(color, (SDL_Color){127, 206, 255, 240})) {
+        if (b->n_border_active < CP_TOUCH_BUTTONS) {
+            b->border_active[b->n_border_active++] = *rect;
+            return;
+        }
+    } else if (color_eq(color, (SDL_Color){21, 28, 49, 178})) {
+        if (b->n_fill_idle < CP_TOUCH_BUTTONS) {
+            b->fill_idle[b->n_fill_idle++] = *rect;
+            return;
+        }
+    } else if (color_eq(color, (SDL_Color){32, 80, 120, 235})) {
+        if (b->n_fill_active < CP_TOUCH_BUTTONS) {
+            b->fill_active[b->n_fill_active++] = *rect;
+            return;
+        }
+    }
+    flush_sdl_rects(b->renderer, color, rect, 1);
 }
 
 void switch_controls_draw_sdl(SDL_Renderer *renderer)
@@ -461,7 +524,13 @@ void switch_controls_draw_sdl(SDL_Renderer *renderer)
     SDL_GetRenderDrawColor(renderer, &previous.r, &previous.g, &previous.b, &previous.a);
     SDL_GetRenderDrawBlendMode(renderer, &blend);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    switch_controls_draw(w, h, draw_sdl_rect, renderer);
+    SdlTouchBatch batch = {.renderer = renderer};
+    switch_controls_draw(w, h, collect_sdl_rect, &batch);
+    flush_sdl_rects(renderer, (SDL_Color){164, 185, 228, 205}, batch.border_idle, batch.n_border_idle);
+    flush_sdl_rects(renderer, (SDL_Color){127, 206, 255, 240}, batch.border_active, batch.n_border_active);
+    flush_sdl_rects(renderer, (SDL_Color){21, 28, 49, 178}, batch.fill_idle, batch.n_fill_idle);
+    flush_sdl_rects(renderer, (SDL_Color){32, 80, 120, 235}, batch.fill_active, batch.n_fill_active);
+    flush_sdl_rects(renderer, (SDL_Color){244, 248, 255, 255}, batch.glyphs, batch.n_glyphs);
     SDL_SetRenderDrawBlendMode(renderer, blend);
     SDL_SetRenderDrawColor(renderer, previous.r, previous.g, previous.b, previous.a);
 }

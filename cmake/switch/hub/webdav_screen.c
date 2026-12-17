@@ -568,12 +568,34 @@ static bool start_job(HubApp *app, WebDavJobKind kind)
             hub_toast(app, hub_tr("网络模块未就绪", "ネットワークが利用できません", "Network not ready"));
         return false;
     }
+    free(job_lib_games);
+    job_lib_games = NULL;
+    job_lib_count = 0;
+    if (kind == WD_JOB_SYNC_ALL && app) {
+        const HubLibrary *lib = hub_library(app);
+        if (lib && lib->count > 0) {
+            job_lib_games = malloc(lib->count * sizeof(*job_lib_games));
+            if (!job_lib_games) {
+                hub_toast(app, hub_tr("内存不足", "メモリが不足しています", "Out of memory"));
+                return false;
+            }
+            memcpy(job_lib_games, lib->games, lib->count * sizeof(*job_lib_games));
+            job_lib_count = lib->count;
+        }
+    }
     active_job = kind;
     atomic_store(&worker_done, false);
     atomic_store(&worker_stop, false);
     worker_ok = false;
     worker_status[0] = '\0';
-    if (pthread_create(&worker, NULL, worker_main, NULL) != 0) {
+    pthread_attr_t attr;
+    bool started = false;
+    if (pthread_attr_init(&attr) == 0) {
+        started = pthread_attr_setstacksize(&attr, 512 * 1024) == 0 &&
+                  pthread_create(&worker, &attr, worker_main, NULL) == 0;
+        pthread_attr_destroy(&attr);
+    }
+    if (!started) {
         active_job = WD_JOB_NONE;
         free(job_lib_games);
         job_lib_games = NULL;
@@ -635,8 +657,6 @@ void hub_webdav_start_exit_upload(const char *root, const HubGame *game)
     job_game = *game;
     snprintf(job_save_dir, sizeof(job_save_dir), "%s", save_dir);
     snprintf(job_game_key, sizeof(job_game_key), "%s", key);
-    job_lib_games = NULL;
-    job_lib_count = 0;
     (void)start_job(NULL, WD_JOB_EXIT_UPLOAD);
 }
 
@@ -847,8 +867,6 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         }
         job_cfg = ui_cfg;
         snprintf(job_root, sizeof(job_root), "%s", hub_root());
-        job_lib_games = NULL;
-        job_lib_count = 0;
         (void)start_job(app, WD_JOB_TEST);
     } else if (*focus == ROW_SYNC_NOW) {
         if (!hub_webdav_config_is_configured(&ui_cfg)) {
@@ -864,16 +882,6 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         save_ui_cfg(app);
         job_cfg = ui_cfg;
         snprintf(job_root, sizeof(job_root), "%s", hub_root());
-        const HubLibrary *lib = hub_library(app);
-        job_lib_games = NULL;
-        job_lib_count = 0;
-        if (lib && lib->count > 0) {
-            job_lib_games = malloc(lib->count * sizeof(*job_lib_games));
-            if (job_lib_games) {
-                memcpy(job_lib_games, lib->games, lib->count * sizeof(*job_lib_games));
-                job_lib_count = lib->count;
-            }
-        }
         (void)start_job(app, WD_JOB_SYNC_ALL);
     } else if (*focus == ROW_CONFLICTS) {
         conflicts_refresh(app);
@@ -1082,6 +1090,7 @@ static void conflict_action_draw(HubApp *app, size_t *focus, const HubGame *unus
 static bool conflict_action_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput event)
 {
     (void)unused;
+    finish_worker_if_done(app);
     if (!has_selected_conflict)
         return false;
     if (event != HUB_CONFIRM)
@@ -1104,8 +1113,6 @@ static bool conflict_action_input(HubApp *app, size_t *focus, const HubGame *unu
     snprintf(job_save_dir, sizeof(job_save_dir), "%s", selected_conflict.local_dir);
     snprintf(job_rel_path, sizeof(job_rel_path), "%s", selected_conflict.conflict.rel_path);
     job_resolution = res;
-    job_lib_games = NULL;
-    job_lib_count = 0;
     hub_pop(app);
     (void)start_job(app, WD_JOB_RESOLVE_CONFLICT);
     return true;

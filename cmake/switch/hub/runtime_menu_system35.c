@@ -624,7 +624,7 @@ static const SwitchMenu menu = {
 #else
     "romfs:/fonts/MTLc3m.ttf",
 #endif
-    "png", present, capture, options, activate, page_options, NULL, NULL
+    "png", present, capture, options, activate, page_options, NULL, NULL, NULL
 };
 
 bool switch_menu35_poll(SDL_Renderer *renderer)

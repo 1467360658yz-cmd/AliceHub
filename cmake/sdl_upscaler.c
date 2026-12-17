@@ -713,11 +713,13 @@ static bool upscaler_dispatch(SdlUpscaler *state, const SDL_Surface *screen,
 	bool want_parallel = ((int64_t)area.w * (int64_t)area.h >= UPSCALER_PARALLEL_MIN_PIXELS) &&
 		(area.h >= UPSCALER_PARALLEL_MIN_HEIGHT);
 	UpscalerPool *pool = (UpscalerPool *)state->pool;
-	if (want_parallel && !pool) {
+	if (want_parallel && !pool && !state->pool_failed) {
 		int desired = upscaler_desired_workers();
 		if (desired > 0) {
 			pool = upscaler_pool_create(desired);
 			state->pool = pool;
+			if (!pool)
+				state->pool_failed = true;
 		}
 	}
 

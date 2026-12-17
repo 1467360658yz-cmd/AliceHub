@@ -36,6 +36,7 @@ typedef struct {
 	int min_scale_pct;
 	bool anti_ring;
 	bool output_valid;
+	bool pool_failed;
 	bool has_saved_scale_mode;
 	SDL_ScaleMode saved_scale_mode;
 	Uint8 gamma_lut[256];

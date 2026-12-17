@@ -24,6 +24,8 @@ static struct {
     pthread_t thread;
     bool running, locked, ok;
     atomic_bool cancel, done;
+    uint64_t last_progress_ns;
+    char last_progress_detail[160];
     HubLifecycleNode lifecycle;
     HubGame game;
 } screen;
@@ -151,11 +153,20 @@ static bool update(void *unused, const char *detail, uint64_t current, uint64_t 
 {
     (void)unused;
     if (atomic_load(&screen.cancel)) return false;
-    const char *slash = strrchr(detail, '/');
+    const char *label = detail ? detail : "";
+    const char *slash = strrchr(label, '/');
+    const char *short_detail = slash ? slash + 1 : label;
+    uint64_t now = hub_monotonic_ns();
+    if (screen.last_progress_ns && now - screen.last_progress_ns < UINT64_C(100000000)) {
+        if (total ? (current < total) : (strcmp(screen.last_progress_detail, short_detail) == 0))
+            return true;
+    }
+    screen.last_progress_ns = now;
+    snprintf(screen.last_progress_detail, sizeof(screen.last_progress_detail), "%s", short_detail);
     HubProgress progress = {.id = TASK_ID, .title = "Importing local game", .state = HUB_PROGRESS_ACTIVE};
     if (total)
         progress.permille = current >= total ? 1000 : (unsigned)(1000.0 * current / total);
-    snprintf(progress.detail, sizeof(progress.detail), "%s", slash ? slash + 1 : detail);
+    snprintf(progress.detail, sizeof(progress.detail), "%s", short_detail);
     hub_progress_publish(&progress);
     return true;
 }
@@ -202,6 +213,8 @@ static void start(HubApp *app, const char *path)
     strcpy(screen.source, path);
     screen.error[0] = '\0';
     screen.ok = false;
+    screen.last_progress_ns = 0;
+    screen.last_progress_detail[0] = '\0';
     atomic_store(&screen.cancel, false);
     atomic_store(&screen.done, false);
     hub_exit_lock();

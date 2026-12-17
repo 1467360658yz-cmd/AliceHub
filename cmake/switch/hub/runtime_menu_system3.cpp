@@ -220,9 +220,9 @@ void activate(void *context, int action, int direction, char *status)
 }
 
 #ifdef ALICEHUB_LINUX
-constexpr SwitchMenu menu{"fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr};
+constexpr SwitchMenu menu{"fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr, nullptr};
 #else
-constexpr SwitchMenu menu{"romfs:/fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr};
+constexpr SwitchMenu menu{"romfs:/fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr, nullptr};
 #endif
 }
 

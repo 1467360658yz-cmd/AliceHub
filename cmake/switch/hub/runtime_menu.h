@@ -65,6 +65,7 @@ typedef struct {
                               bool *movie_playing_out);
     bool (*quicksave_action)(void *, SwitchMenuQuickSaveOp op, int slot,
                              char status[SWITCH_MENU_STATUS], bool *close_after_out);
+    bool (*quicksave_supported)(void *);
 } SwitchMenu;
 
 /* Self-contained Hub language resolution shared by runtime_menu and all 3 engine adapters
@@ -323,6 +324,15 @@ static inline SwitchMenuLang switch_menu_resolve_lang(const char *root, int syst
                                     : SWITCH_MENU_LANG_EN;
         }
         int parsed = switch_menu_parse_lang_token(env_lang, elen);
+        if (parsed >= 0) {
+            return parsed == 2 ? SWITCH_MENU_LANG_ZH
+                 : parsed == 1 ? SWITCH_MENU_LANG_JA
+                               : SWITCH_MENU_LANG_EN;
+        }
+    }
+    const char *session_lang = getenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG");
+    if (session_lang && *session_lang) {
+        int parsed = switch_menu_parse_lang_token(session_lang, strlen(session_lang));
         if (parsed >= 0) {
             return parsed == 2 ? SWITCH_MENU_LANG_ZH
                  : parsed == 1 ? SWITCH_MENU_LANG_JA

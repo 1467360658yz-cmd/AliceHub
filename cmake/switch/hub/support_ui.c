@@ -352,6 +352,9 @@ static bool support_file_path(char out[HUB_PATH_SIZE], const char *name)
     return n >= 0 && (size_t)n < HUB_PATH_SIZE;
 }
 
+static bool log_avail_cached;
+static bool log_avail_value;
+
 static bool log_available(void)
 {
     char path[HUB_PATH_SIZE];
@@ -359,10 +362,19 @@ static bool log_available(void)
     return support_file_path(path, HUB_SUPPORT_LOG) && !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
 }
 
+static bool log_available_cached(bool force_refresh)
+{
+    if (force_refresh || !log_avail_cached) {
+        log_avail_value = log_available();
+        log_avail_cached = true;
+    }
+    return log_avail_value;
+}
+
 static void logs_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
     (void)game;
-    bool available = log_available();
+    bool available = log_available_cached(*focus == (size_t)-1);
     if (*focus >= 2 || !available)
         *focus = 0;
     hub_heading(app, logs_title(),
@@ -385,13 +397,19 @@ static void logs_draw(HubApp *app, size_t *focus, const HubGame *game)
 static bool logs_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
     (void)game;
-    if (!log_available())
+    if (event == HUB_BACK) {
+        log_avail_cached = false;
+        return false;
+    }
+    if (!log_available_cached(false))
         return false;
     if (event == HUB_CONFIRM && *focus == 0) {
         char log_path[HUB_PATH_SIZE];
         if (!support_file_path(log_path, HUB_SUPPORT_LOG))
             return true;
-        return show_document(app, logs_title(), log_path, false);
+        bool ok = show_document(app, logs_title(), log_path, false);
+        (void)log_available_cached(true);
+        return ok;
     }
     if (event == HUB_CONFIRM && *focus == 1) {
         char report_path[HUB_PATH_SIZE];
@@ -399,6 +417,7 @@ static bool logs_input(HubApp *app, size_t *focus, const HubGame *game, HubInput
             hub_dialog(app, support_tr("报告已导出", "書き出しました", "Report exported"), report_path);
         else
             hub_dialog(app, logs_title(), support_tr("无法导出报告", "書き出せません", "Could not export the report"));
+        (void)log_available_cached(true);
         return true;
     }
     return hub_move_focus(focus, 2, 1, 5, event);
