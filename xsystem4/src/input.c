@@ -68,6 +68,7 @@
 
 bool key_state[VK_NR_KEYCODES];
 static atomic_bool hook_close_app = false;
+static atomic_bool force_quit_requested = false;
 static unsigned pending_close_requests = 0;
 static uint32_t first_unpopped_close_tick = 0;
 static bool kbd_ctrl_down = false;
@@ -306,6 +307,26 @@ bool input_get_close_hook(void)
 	return atomic_load(&hook_close_app);
 }
 
+void input_request_force_quit(void)
+{
+	atomic_store(&force_quit_requested, true);
+	atomic_store(&touch_ctrl_skip, false);
+	SDL_Event ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.type = SDL_QUIT;
+	SDL_PushEvent(&ev);
+}
+
+bool input_is_force_quit_requested(void)
+{
+	return atomic_load(&force_quit_requested);
+}
+
+void input_clear_force_quit_request(void)
+{
+	atomic_store(&force_quit_requested, false);
+}
+
 bool input_has_system_message(void)
 {
 	return pending_close_requests != 0;
@@ -337,30 +358,35 @@ static bool input_hook_close_request(void)
 
 static void handle_quit_event(void)
 {
-	if (input_hook_close_request())
-		return;
+	bool force_quit = atomic_exchange(&force_quit_requested, false);
+	if (!force_quit) {
+		if (input_hook_close_request())
+			return;
 #ifdef __ANDROID__
-	static const SDL_MessageBoxButtonData quit_buttons[] = {
-		{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK" },
-		{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
-	};
-	const SDL_MessageBoxData mbox = {
-		SDL_MESSAGEBOX_INFORMATION,
-		NULL,
-		"__ALICEHUB_QUIT__",
-		"",
-		SDL_arraysize(quit_buttons),
-		quit_buttons,
-		NULL
-	};
-	int result = 0;
-	if (SDL_ShowMessageBox(&mbox, &result) == 0 && result != 1) {
-		pending_close_requests = 0;
-		first_unpopped_close_tick = 0;
-		gfx_reset_frame_pacer();
-		return;
-	}
+		static const SDL_MessageBoxButtonData quit_buttons[] = {
+			{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK" },
+			{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
+		};
+		const SDL_MessageBoxData mbox = {
+			SDL_MESSAGEBOX_INFORMATION,
+			NULL,
+			"__ALICEHUB_QUIT__",
+			"",
+			SDL_arraysize(quit_buttons),
+			quit_buttons,
+			NULL
+		};
+		int result = 0;
+		if (SDL_ShowMessageBox(&mbox, &result) == 0 && result != 1) {
+			pending_close_requests = 0;
+			first_unpopped_close_tick = 0;
+			gfx_reset_frame_pacer();
+			return;
+		}
 #endif
+	} else {
+		atomic_store(&touch_ctrl_skip, false);
+	}
 	mixer_flush_state(true);
 	savedata_flush_on_background();
 	vm_exit(0);
@@ -2916,6 +2942,7 @@ void input_end_session(void)
 
 	reset_gamepad_transient_state(false);
 	input_reset_close_hook();
+	atomic_store(&force_quit_requested, false);
 
 	memset(key_state, 0, sizeof(key_state));
 	memset(kbd_key_state, 0, sizeof(kbd_key_state));
@@ -3725,6 +3752,8 @@ static void handle_touch_finger_event(const SDL_TouchFingerEvent *tfinger, bool 
 
 void handle_window_events(void)
 {
+	if (atomic_load(&force_quit_requested))
+		handle_quit_event();
 	bool did_swap = false;
 	bool returned_foreground = false;
 	SDL_Event e;
@@ -3843,6 +3872,8 @@ void input_reset_after_runtime_menu(void)
 
 void handle_events(void)
 {
+	if (atomic_load(&force_quit_requested))
+		handle_quit_event();
 #ifdef __EMSCRIPTEN__
 	static uint64_t last_yield_ms = 0;
 	uint64_t now = SDL_GetTicks64();

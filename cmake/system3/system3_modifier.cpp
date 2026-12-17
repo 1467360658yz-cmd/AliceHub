@@ -89,6 +89,7 @@ bool g_preserve_locks_on_restart = false;
 int g_last_applied_locks = -1;
 std::vector<std::string> g_pending_actions;
 bool g_pending_restart = false;
+bool g_pending_quit = false;
 bool g_screenshot_pending = false;
 bool g_screenshot_busy = false;
 bool g_screenshot_done = false;
@@ -109,7 +110,7 @@ void update_active_work_flag_locked()
 	}
 	const int cur_locks = (g_active_game != SYS3_MOD_NONE) ? g_game_locks[g_active_game] : 0;
 	const bool locks_dirty = (g_active_game != SYS3_MOD_NONE) && (cur_locks != g_last_applied_locks);
-	const bool work = g_pending_restart || g_screenshot_pending || !g_pending_actions.empty() ||
+	const bool work = g_pending_restart || g_pending_quit || g_screenshot_pending || !g_pending_actions.empty() ||
 	                  cur_locks != 0 || locks_dirty || !g_live_state_published ||
 	                  (g_live_state_req_seq != g_live_state_built_seq);
 	g_has_active_work.store(work, std::memory_order_release);
@@ -500,6 +501,7 @@ void system3_modifier_reset(NACT *nact)
 		std::lock_guard<std::mutex> lock(g_mod_mutex);
 		g_pending_actions.clear();
 		g_pending_restart = false;
+		g_pending_quit = false;
 		g_last_applied_locks = -1;
 		g_live_state_published = false;
 		g_live_state_req_seq = 0;
@@ -598,6 +600,7 @@ void system3_modifier_tick(NACT *nact)
 	uint32_t built_seq = 0;
 
 	bool restart_now = false;
+	bool quit_now = false;
 	bool capture_now = false;
 	std::string capture_path;
 	{
@@ -610,7 +613,13 @@ void system3_modifier_tick(NACT *nact)
 			capture_path = g_screenshot_path;
 			update_active_work_flag_locked();
 		}
-		if (g_pending_restart) {
+		if (g_pending_quit) {
+			g_pending_quit = false;
+			g_pending_restart = false;
+			g_pending_actions.clear();
+			quit_now = true;
+			update_active_work_flag_locked();
+		} else if (g_pending_restart) {
 			g_pending_restart = false;
 			g_preserve_locks_on_restart = true;
 			g_pending_actions.clear();
@@ -637,6 +646,10 @@ void system3_modifier_tick(NACT *nact)
 			g_screenshot_done = true;
 		}
 		g_screenshot_cv.notify_all();
+	}
+	if (quit_now) {
+		nact->quit(0);
+		return;
 	}
 	if (restart_now) {
 		nact->quit(NACT_RESTART);
@@ -761,6 +774,12 @@ void system3_modifier_apply_action(const char *action_spec)
 		std::lock_guard<std::mutex> lock(g_mod_mutex);
 		if (std::strcmp(action_spec, "sys3_restart_game") == 0) {
 			g_pending_restart = true;
+			g_pending_quit = false;
+			g_pending_actions.clear();
+			update_active_work_flag_locked();
+		} else if (std::strcmp(action_spec, "sys3_quit_game") == 0) {
+			g_pending_quit = true;
+			g_pending_restart = false;
 			g_pending_actions.clear();
 			update_active_work_flag_locked();
 		} else {
@@ -777,6 +796,7 @@ void system3_modifier_request_restart()
 	{
 		std::lock_guard<std::mutex> lock(g_mod_mutex);
 		g_pending_restart = true;
+		g_pending_quit = false;
 		g_pending_actions.clear();
 		update_active_work_flag_locked();
 	}
@@ -908,6 +928,15 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeRestartGame(
 	(void)env;
 	(void)clazz;
 	system3_modifier_request_restart();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuitGame(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	system3_modifier_apply_action("sys3_quit_game");
 }
 
 // --- Stub JNI exports matching GameModifierBridge so UnsatisfiedLinkError never occurs ---

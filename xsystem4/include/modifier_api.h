@@ -51,6 +51,8 @@ bool modifier_api_is_movie_playing(void);
 uint32_t modifier_api_movie_playback_seq(void);
 bool modifier_api_request_movie_skip(void);
 void modifier_api_restart_game(void);
+void modifier_api_quit_game(void);
+bool modifier_api_is_quit_requested(void);
 void modifier_api_set_ui_scale_game_key(const char *game_key);
 void modifier_api_set_ui_scale(int font_pct, int scrollbar_pct);
 int modifier_api_get_font_scale(void);

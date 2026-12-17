@@ -743,6 +743,22 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         self.assertIn("hdc install", readme)
         self.assertIn("DevEco Studio", readme)
 
+    def test_napi_stop_game_dispatches_engine_direct_quit_before_sdl_quit(self) -> None:
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn('resolve_sym<void_fn>(handle, "modifier_api_quit_game")', napi_src)
+        m_stop = re.search(r"napi_value NapiStopGame\b(.*?)^\}", napi_src, re.S | re.M)
+        self.assertIsNotNone(m_stop)
+        body = m_stop.group(1)
+        pos_s4 = body.index("quit_game_fn()")
+        pos_s35 = body.index('"sys35_quit_game"')
+        pos_s3 = body.index('"sys3_quit_game"')
+        pos_stop = body.index("ohos_platform_request_stop()")
+        pos_sdl = body.index("push_sdl_quit_event()")
+        self.assertLess(pos_s4, pos_stop)
+        self.assertLess(pos_s35, pos_stop)
+        self.assertLess(pos_s3, pos_stop)
+        self.assertLess(pos_stop, pos_sdl)
+
 
 if __name__ == "__main__":
     unittest.main()

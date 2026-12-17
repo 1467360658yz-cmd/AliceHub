@@ -487,6 +487,9 @@ enum ModifierBridge {
 
     static func restartGame(engine: ModifierEngine) { MacModifierClient.sendAsync("restart") }
 
+    // Close the running game through the platform's normal quit path.
+    static func closeGame(engine: ModifierEngine) { MacModifierClient.closeGame() }
+
     static func audioMixerState(isSystem35: Bool) -> AudioMixerState { AudioMixerState.parse(MacModifierClient.readJSON("getAudioMixer")) }
 
     static func audioMixerStateAsync(isSystem35: Bool) async -> AudioMixerState { AudioMixerState.parse(await MacModifierClient.readJSONAsync("getAudioMixer")) }

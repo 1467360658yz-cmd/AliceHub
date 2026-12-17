@@ -809,6 +809,8 @@
     <string name="game_exit_message">Exit the current game?\nUnsaved progress will be lost.</string>
     <string name="game_reset_title">Restart Game</string>
     <string name="game_reset_message">Restart the current game?\nAny unsaved progress will be lost.</string>
+    <string name="game_close_title">Close Game</string>
+    <string name="game_close_message">Close the current game?\nAny unsaved progress will be lost.</string>
     <string name="dialog_btn_stop">Stop</string>
     <string name="dialog_btn_continue">Continue</string>
 

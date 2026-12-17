@@ -60,7 +60,13 @@ static bool s_wait_post_rcs_streamer_refresh = false;
 static bool s_pending_clear_card_cache = false;
 static bool s_pending_live_ui_refresh = false;
 static bool s_in_modifier_frame = false;
+static atomic_bool g_quit_requested = false;
 static bool s_game_config_ready = false;
+
+bool modifier_api_is_quit_requested(void)
+{
+	return atomic_load(&g_quit_requested) || input_is_force_quit_requested();
+}
 static bool s_game_config_loaded = false;
 static int s_last_observed_summary_mode = -1;
 
@@ -7956,6 +7962,8 @@ static void r02_on_rand_encount(void)
 void modifier_on_ain_init(void)
 {
 	s_in_modifier_frame = false;
+	atomic_store(&g_quit_requested, false);
+	input_clear_force_quit_request();
 	pthread_mutex_lock(&g_mod_mutex);
 	g_vm_ready_cached = false;
 	free(g_cached_live_state_json);
@@ -8012,6 +8020,8 @@ void modifier_on_ain_init(void)
 
 void modifier_end_session(void)
 {
+	atomic_store(&g_quit_requested, false);
+	input_clear_force_quit_request();
 	pthread_mutex_lock(&g_mod_mutex);
 	g_vm_ready_cached = false;
 	free(g_cached_live_state_json);
@@ -9934,10 +9944,46 @@ static char *vm_build_live_state_json(int lock_mask)
 	return out;
 }
 
+static _Noreturn void modifier_perform_clean_quit(void)
+{
+	atomic_store(&g_quit_requested, false);
+	input_clear_force_quit_request();
+	input_set_touch_ctrl_skip(false);
+	s_in_modifier_frame = false;
+	mixer_flush_state(true);
+	savedata_flush_on_background();
+	vm_exit(0);
+}
+
+static bool modifier_is_quit_action(const char *pending)
+{
+	if (!pending || !pending[0])
+		return false;
+	if (strcmp(pending, "quit_game") == 0 || strcmp(pending, "sys4_quit_game") == 0)
+		return true;
+	if (pending[0] != '{')
+		return false;
+	cJSON *root = cJSON_Parse(pending);
+	if (!root)
+		return false;
+	bool is_quit = false;
+	const cJSON *j_quit = cJSON_GetObjectItemCaseSensitive(root, "quitGame");
+	if (j_quit && cJSON_IsTrue(j_quit))
+		is_quit = true;
+	const cJSON *j_act = cJSON_GetObjectItemCaseSensitive(root, "action");
+	if (!is_quit && j_act && cJSON_IsString(j_act) && j_act->valuestring &&
+	    (strcmp(j_act->valuestring, "quit_game") == 0 || strcmp(j_act->valuestring, "sys4_quit_game") == 0))
+		is_quit = true;
+	cJSON_Delete(root);
+	return is_quit;
+}
+
 void modifier_on_frame(void)
 {
 	if (!vm_is_ready() || s_in_modifier_frame)
 		return;
+	if (modifier_api_is_quit_requested())
+		modifier_perform_clean_quit();
 	s_in_modifier_frame = true;
 
 	pthread_mutex_lock(&g_mod_mutex);
@@ -9991,6 +10037,10 @@ void modifier_on_frame(void)
 			pthread_mutex_unlock(&g_mod_mutex);
 			if (!pending)
 				break;
+			if (modifier_is_quit_action(pending)) {
+				free(pending);
+				modifier_perform_clean_quit();
+			}
 			if (game_dohnadohna) {
 				vm_execute_dohna_action(pending);
 				action_applied = true;
@@ -10181,6 +10231,10 @@ void modifier_on_frame(void)
 		pthread_mutex_unlock(&g_mod_mutex);
 		if (!pending)
 			break;
+		if (modifier_is_quit_action(pending)) {
+			free(pending);
+			modifier_perform_clean_quit();
+		}
 		vm_execute_pending_action(pending);
 		free(pending);
 		did_streamer_sync = true;
@@ -10711,11 +10765,24 @@ bool modifier_api_request_movie_skip(void)
 
 void modifier_api_restart_game(void)
 {
+	atomic_store(&g_quit_requested, false);
+	input_clear_force_quit_request();
 	input_set_touch_ctrl_skip(false);
 	pthread_mutex_lock(&g_mod_mutex);
 	modifier_clear_actions_locked();
 	pthread_mutex_unlock(&g_mod_mutex);
 	vm_request_reset();
+}
+
+void modifier_api_quit_game(void)
+{
+	vm_cancel_reset();
+	atomic_store(&g_quit_requested, true);
+	input_set_touch_ctrl_skip(false);
+	pthread_mutex_lock(&g_mod_mutex);
+	modifier_clear_actions_locked();
+	pthread_mutex_unlock(&g_mod_mutex);
+	input_request_force_quit();
 }
 
 void modifier_api_set_ui_scale_game_key(const char *game_key)
@@ -11336,6 +11403,15 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeRestartGame(
 	(void)env;
 	(void)clazz;
 	modifier_api_restart_game();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuitGame(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	modifier_api_quit_game();
 }
 
 JNIEXPORT void JNICALL

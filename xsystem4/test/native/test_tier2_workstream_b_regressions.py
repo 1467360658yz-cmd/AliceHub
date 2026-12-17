@@ -478,6 +478,11 @@ int main() {
     system3_modifier_request_restart();
     assert(g_wake_calls.load() == w + 1);
     system3_modifier_reset(&nact);
+    /* Quit action uses the deferred tick path and calls NACT::quit(0). */
+    nact.quit_code = -99;
+    system3_modifier_apply_action("sys3_quit_game");
+    system3_modifier_tick(&nact);
+    assert(nact.quit_code == 0);
 
     /* 5. Clean teardown wakeup on system3_modifier_reset(nullptr). */
     wakes_before = g_wake_calls.load();

@@ -38,6 +38,7 @@ def adapt_modifier(s, block):
  '    static func setLockMask(gameID:': '    static func setLockMask(gameID: String, _ mask: Int32) { MacModifierClient.sendAsync("setGameLocks", ["gameID": gameID, "mask": mask]) }',
  '    static func send(': '    static func send(_ action: [String: Any]) { MacModifierClient.sendAsync("action", ["action": action]) }',
  '    static func restartGame(engine:': '    static func restartGame(engine: ModifierEngine) { MacModifierClient.sendAsync("restart") }',
+ '    static func closeGame(': '    static func closeGame(engine: ModifierEngine) { MacModifierClient.closeGame() }',
  '    static func audioMixerState(': '    static func audioMixerState(isSystem35: Bool) -> AudioMixerState { AudioMixerState.parse(MacModifierClient.readJSON("getAudioMixer")) }',
  '    static func audioMixerStateAsync(': '    static func audioMixerStateAsync(isSystem35: Bool) async -> AudioMixerState { AudioMixerState.parse(await MacModifierClient.readJSONAsync("getAudioMixer")) }',
  '    static func setAudioMixer(': '''    static func setAudioMixer(isSystem35: Bool, master: Int, bgm: Int, se: Int, voice: Int, muteMask: UInt32) {

@@ -24,6 +24,22 @@ import Combine
         MacModifierClient.reloadUpscalerHandler = { [weak self] editedGameID, config in
             Task { @MainActor in self?.reloadRunningUpscaler(gameID: editedGameID, config: config) }
         }
+        MacModifierClient.closeGameHandler = { [weak self] client in
+            Task { @MainActor in
+                guard let self, let model = self.model else {
+                    MacModifierClient.postFailure(client)
+                    return
+                }
+                let directory = client.directory.standardizedFileURL
+                guard let entry = model.sessions.entries.first(where: {
+                    $0.visibilityDirectory?.standardizedFileURL == directory
+                }) else {
+                    MacModifierClient.postFailure(client)
+                    return
+                }
+                model.stop(entry.id)
+            }
+        }
         guard modelChanged || sessionsSubscription == nil else { return }
         sessionsSubscription = model.sessions.$entries.sink { [weak self] entries in
             self?.syncPolling(entries: entries)

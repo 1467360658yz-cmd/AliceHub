@@ -119,6 +119,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             }
             let panel = LandscapeHostingController(rootView: ModifierView(dismiss: {
                 weakPanel?.dismiss(animated: true, completion: restoreEngine)
+            }, dismissForClose: { [weak self] in
+                self?.screenshotModalOpen = false
+                weakPanel?.dismiss(animated: false)
             }, editScale: { [weak self, weak engine] gameID, scale in
                 weakPanel?.dismiss(animated: false) {
                     restoreEngine()

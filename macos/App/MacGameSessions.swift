@@ -14,6 +14,11 @@ import Darwin
     }
     @Published private(set) var entries: [Entry] = []
     private var paused: [Process] = []
+    private var stopping: Set<ObjectIdentifier> = []
+
+    func consumeIntentionalStop(_ process: Process) -> Bool {
+        stopping.remove(ObjectIdentifier(process)) != nil
+    }
     func pauseAll() -> Bool {
         for entry in entries where entry.process.isRunning && !paused.contains(where: { $0 === entry.process }) {
             let pid = entry.process.processIdentifier
@@ -56,6 +61,7 @@ import Darwin
                 try? entry.output?.close()
                 if let directory = entry.visibilityDirectory { try? FileManager.default.removeItem(at: directory) }
                 onExit(child)
+                self.stopping.remove(ObjectIdentifier(child))
             }
         }
         do { try process.run() }
@@ -64,17 +70,27 @@ import Darwin
     }
     func stop(_ id: String) {
         guard let entry = entries.first(where: { $0.id == id }), entry.process.isRunning else { return }
-        let pid = entry.process.processIdentifier
+        let process = entry.process
+        stopping.insert(ObjectIdentifier(process))
+        let pid = process.processIdentifier
         if pid > 0 { _ = kill(pid, SIGCONT) }
-        paused.removeAll { $0 === entry.process }
+        paused.removeAll { $0 === process }
         if let directory = entry.visibilityDirectory {
             try? ("show:" + UUID().uuidString).write(to: directory.appendingPathComponent("request"), atomically: true, encoding: .utf8)
         }
-        entry.process.terminate()
+        process.terminate()
+        if pid > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                guard process.isRunning else { return }
+                _ = kill(pid, SIGCONT)
+                _ = kill(pid, SIGKILL)
+            }
+        }
     }
     func stopAll() { for entry in entries { stop(entry.id) } }
     func forceStopAll() {
         for entry in entries where entry.process.isRunning {
+            stopping.insert(ObjectIdentifier(entry.process))
             let pid = entry.process.processIdentifier
             if pid > 0 {
                 _ = kill(pid, SIGCONT)

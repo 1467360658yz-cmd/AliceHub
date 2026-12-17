@@ -755,14 +755,19 @@
                 </Border>
 
                 <!-- Session Footer -->
-                <Grid ColumnSpacing="8">
+                <Grid ColumnSpacing="8" RowSpacing="6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <TextBlock
                         x:Name="InstanceIdText"
                         Grid.Column="0"
+                        Grid.Row="0"
                         FontSize="11"
                         Opacity="0.6"
                         VerticalAlignment="Center"
@@ -770,11 +775,23 @@
                     <Button
                         x:Name="RestartGameButton"
                         Grid.Column="1"
+                        Grid.Row="0"
                         Style="{StaticResource HubSecondaryButton}"
                         MinHeight="32"
                         Padding="12,4"
                         FontSize="12"
                         Click="RestartGameButton_Click" />
+                    <Button
+                        x:Name="CloseGameButton"
+                        Grid.Column="0"
+                        Grid.ColumnSpan="2"
+                        Grid.Row="1"
+                        HorizontalAlignment="Stretch"
+                        Style="{StaticResource HubSecondaryButton}"
+                        MinHeight="32"
+                        Padding="12,4"
+                        FontSize="12"
+                        Click="CloseGameButton_Click" />
                 </Grid>
             </StackPanel>
         </ScrollViewer>

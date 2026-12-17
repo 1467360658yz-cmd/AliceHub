@@ -1065,6 +1065,49 @@ class FloatingModifierOverlay(private val activity: Activity) {
             }
         )
         menuEntries.add(
+            tr("快速关闭游戏…", "ゲームを終了…", "Quick Close Game…") to {
+                dialogBuilder()
+                    .setTitle(R.string.game_close_title)
+                    .setMessage(R.string.game_close_message)
+                    .setPositiveButton(R.string.ok) { dialog, _ ->
+                        xsAct?.setCtrlSkipLatched(false)
+                        if (xsAct != null) {
+                            xsAct.syncLockMasksFromNativeForExit()
+                        } else {
+                            try {
+                                GameModifierBridge.syncLockMaskFromNative(activity)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        GameCatalog.clearRunningGameRoot(activity)
+                        try {
+                            dialog.dismiss()
+                        } catch (_: Throwable) {
+                        }
+                        floatingBtn?.visibility = View.GONE
+                        detach()
+                        xsAct?.resumeNativeForCleanQuit()
+                        val dispatched = GameModifierBridge.quitGame()
+                        val forceExit = Runnable {
+                            try {
+                                if (!activity.isFinishing && !activity.isDestroyed) {
+                                    activity.finishAndRemoveTask()
+                                }
+                            } catch (_: Throwable) {
+                            }
+                            android.os.Process.killProcess(android.os.Process.myPid())
+                        }
+                        if (!dispatched) {
+                            forceExit.run()
+                        } else {
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(forceExit, 1500L)
+                        }
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        )
+        menuEntries.add(
             tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
                 floatingBtn?.visibility = View.GONE
                 Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()

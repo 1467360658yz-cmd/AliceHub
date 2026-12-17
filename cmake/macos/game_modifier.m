@@ -128,6 +128,7 @@ static NSDictionary *handle(NSDictionary *q) {
         if (!json) return @{@"error":@"Invalid action"};
         modifier_api_apply_live_action(json.UTF8String);
     } else if ([op isEqual:@"restart"]) modifier_api_restart_game();
+    else if ([op isEqual:@"quit"]) modifier_api_quit_game();
     else if ([op isEqual:@"getControls"]) return @{@"speed":@(modifier_api_get_game_speed()), @"skip":@(modifier_api_get_ctrl_skip())};
     else if ([op isEqual:@"speed"]) modifier_api_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) modifier_api_set_ctrl_skip([q[@"enabled"] boolValue]);
@@ -181,6 +182,8 @@ static NSDictionary *handle(NSDictionary *q) {
         alicehub_s3_apply_action([q[@"action"] UTF8String]);
     } else if ([op isEqual:@"restart"]) {
         alicehub_s3_request_restart();
+    } else if ([op isEqual:@"quit"]) {
+        alicehub_s3_apply_action("sys3_quit_game");
     } else if ([op isEqual:@"screenshot"]) {
         if (![q[@"path"] isKindOfClass:NSString.class] || ![q[@"path"] length]) return @{@"error":@"Missing path"};
         return screenshotReply(alicehub_s3_save_screenshot([q[@"path"] UTF8String]), q[@"path"]);
@@ -201,6 +204,7 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"quicksaveSave"] || [op isEqual:@"quicksaveLoad"] || [op isEqual:@"quicksaveDelete"])
         return @{@"json":@"{\"ok\":false,\"error\":\"unsupported\"}"};
     else if ([op isEqual:@"restart"]) { xsystem35_modifier_apply_action("sys35_restart_game"); }
+    else if ([op isEqual:@"quit"]) { xsystem35_modifier_apply_action("sys35_quit_game"); }
     else if ([op isEqual:@"getControls"]) return @{@"speed":@(xsystem35_get_game_speed()), @"skip":@(xsystem35_get_ctrl_skip())};
     else if ([op isEqual:@"speed"]) xsystem35_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) xsystem35_set_ctrl_skip([q[@"enabled"] boolValue]);

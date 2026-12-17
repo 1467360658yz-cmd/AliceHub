@@ -18,6 +18,7 @@ struct Game {
 enum {
     SKIP_READ_TEXT = 0,
     RESTART_GAME = 1,
+    CLOSE_GAME = 2,
     ACT_BASE = 10,
     LOCK_BASE = 30,
     SYS3_MAX_ACTIONS = 8,
@@ -139,7 +140,16 @@ size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         SDL_strlcpy(rows[1].value,
                     switch_menu_tr_lang(lang, "重启", "再起動", "Reset"),
                     sizeof(rows[1].value));
-        return 2;
+
+        rows[2] = SwitchMenuRow{};
+        rows[2].label = switch_menu_tr_lang(lang, "关闭游戏", "ゲームを終了", "Close game");
+        rows[2].action = CLOSE_GAME;
+        rows[2].confirm = true;
+        rows[2].close_after = true;
+        SDL_strlcpy(rows[2].value,
+                    switch_menu_tr_lang(lang, "关闭", "終了", "Close"),
+                    sizeof(rows[2].value));
+        return 3;
     }
     const Sys3GameSpec *spec = current_spec();
     if (!spec)
@@ -182,6 +192,11 @@ void activate(void *context, int action, int direction, char *status)
     if (action == RESTART_GAME) {
         static_cast<Game *>(context)->skip->activate(false);
         system3_modifier_request_restart();
+        return;
+    }
+    if (action == CLOSE_GAME) {
+        static_cast<Game *>(context)->skip->activate(false);
+        system3_modifier_apply_action("sys3_quit_game");
         return;
     }
     const Sys3GameSpec *spec = current_spec();

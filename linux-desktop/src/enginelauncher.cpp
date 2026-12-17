@@ -11,6 +11,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QTimer>
 #include <QUrl>
 
 EngineLauncher::EngineLauncher(AppSettings *s, QObject *parent) : QObject(parent), m_settings(s) {}
@@ -178,7 +179,9 @@ QString EngineLauncher::start(int engine, const QString &name)
 
     auto *session = new RuntimeSession(name, engine, plan.gameDir, req.instanceId, req.root, req.ipcDir, req.perfFile, this);
     const QString key = plan.gameDir, errFile = plan.errorFile, ipc = req.ipcDir;
+    connect(session, &RuntimeSession::closeRequested, this, [this, key]() { stop(key); });
     connect(proc, &QProcess::finished, this, [this, proc, key, name, engine, errFile, ipc](int code, QProcess::ExitStatus st) {
+        const bool intentionalStop = m_stoppingKeys.remove(key);
         QString err;
         QFile f(errFile);
         if (f.open(QIODevice::ReadOnly)) { err = QString::fromUtf8(f.readAll()).trimmed(); f.close(); f.remove(); }
@@ -188,7 +191,7 @@ QString EngineLauncher::start(int engine, const QString &name)
         if (!ipc.isEmpty()) QDir(ipc).removeRecursively();
         proc->deleteLater();
         emit runningChanged();
-        emit gameFinished(name, code, st == QProcess::CrashExit, err);
+        emit gameFinished(name, intentionalStop ? 0 : code, intentionalStop ? false : (st == QProcess::CrashExit), intentionalStop ? QString() : err);
         if (m_webdav && m_webdav->autoSyncActive()) {        // upload-only after exit, as hub_webdav_start_exit_upload
             QPointer<EngineLauncher> self(this);
             m_webdav->syncGame(engine, name, true, [self](bool, const QString &msg) { if (self && !msg.isEmpty()) emit self->syncMessage(msg); });
@@ -212,11 +215,26 @@ QString EngineLauncher::start(int engine, const QString &name)
 
 void EngineLauncher::stop(const QString &gamePath)
 {
-    if (QProcess *p = m_runs.value(gamePath).proc) {
-        if (m_privacy) m_runs.value(gamePath).session->setHidden(false);
+    const Run run = m_runs.value(gamePath);
+    QProcess *p = run.proc;
+    if (!p)
+        return;
+    m_stoppingKeys.insert(gamePath);
+    if (m_privacy && run.session)
+        run.session->setHidden(false);
+    if (run.session && run.session->connected()) {
+        run.session->requestQuit();
+        QTimer::singleShot(400, p, [p]() {
+            if (p->state() != QProcess::NotRunning)
+                p->terminate();
+        });
+    } else {
         p->terminate();
-        if (!p->waitForFinished(3000)) p->kill();
     }
+    QTimer::singleShot(2500, p, [p]() {
+        if (p->state() != QProcess::NotRunning)
+            p->kill();
+    });
 }
 
 void EngineLauncher::stopAll()

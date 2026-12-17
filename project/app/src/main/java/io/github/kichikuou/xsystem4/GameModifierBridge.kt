@@ -3627,6 +3627,18 @@ object GameModifierBridge {
     }
 
     @JvmStatic
+    external fun nativeQuitGame()
+
+    fun quitGame(): Boolean {
+        return try {
+            nativeQuitGame()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
     external fun nativeSetUiScaleGameKey(gameKey: String?)
 
     @JvmStatic

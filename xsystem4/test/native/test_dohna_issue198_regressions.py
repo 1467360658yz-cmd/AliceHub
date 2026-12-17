@@ -853,6 +853,46 @@ int main(void)
 	assert(quit_calls == 1);
 	assert(!nact->is_quit);
 
+	/* sys35_quit_game uses the same deferred path with nact_quit(false). */
+	nact->is_quit = false;
+	xsystem35_modifier_apply_action("sys35_quit_game");
+	escalayer_modifier_tick();
+	assert(quit_calls == 2);
+	assert(last_restart == false);
+	assert(nact->is_quit && !nact->restart);
+
+	/* Session reset clears a queued quit as well. */
+	nact->is_quit = false;
+	xsystem35_modifier_apply_action("sys35_quit_game");
+	escalayer_modifier_reset(true);
+	escalayer_modifier_tick();
+	assert(quit_calls == 2);
+
+	/* Cross-clearing: quit after restart clears pending_restart; restart after quit clears pending_quit. */
+	nact->is_quit = false;
+	nact->restart = false;
+	xsystem35_modifier_apply_action("sys35_restart_game");
+	xsystem35_modifier_apply_action("sys35_quit_game");
+	escalayer_modifier_tick();
+	assert(quit_calls == 3);
+	assert(last_restart == false);
+	assert(nact->is_quit && !nact->restart);
+	nact->is_quit = false;
+	escalayer_modifier_tick();
+	assert(quit_calls == 3);
+
+	nact->is_quit = false;
+	nact->restart = false;
+	xsystem35_modifier_apply_action("sys35_quit_game");
+	xsystem35_modifier_apply_action("sys35_restart_game");
+	escalayer_modifier_tick();
+	assert(quit_calls == 4);
+	assert(last_restart == true);
+	assert(nact->is_quit && nact->restart);
+	nact->is_quit = false;
+	escalayer_modifier_tick();
+	assert(quit_calls == 4);
+
 	puts("OK");
 	return 0;
 }
@@ -885,12 +925,20 @@ int main(void)
     def test_modifier_restart_api_and_ain_init_cleanup(self):
         mod_c = XSYS4 / "src" / "modifier.c"
         on_init = extract_function(mod_c, "void modifier_on_ain_init(")
+        end_sess = extract_function(mod_c, "void modifier_end_session(")
         restart_fn = extract_function(mod_c, "void modifier_api_restart_game(")
+        quit_fn = extract_function(mod_c, "void modifier_api_quit_game(")
         self.assertIn("s_in_modifier_frame = false;", on_init)
         self.assertIn("modifier_clear_actions_locked();", on_init)
+        self.assertIn("atomic_store(&g_quit_requested, false);", on_init)
+        self.assertIn("atomic_store(&g_quit_requested, false);", end_sess)
         self.assertIn("input_set_touch_ctrl_skip(false);", restart_fn)
         self.assertIn("modifier_clear_actions_locked();", restart_fn)
         self.assertIn("vm_request_reset();", restart_fn)
+        self.assertIn("vm_cancel_reset();", quit_fn)
+        self.assertIn("atomic_store(&g_quit_requested, true);", quit_fn)
+        self.assertIn("input_set_touch_ctrl_skip(false);", quit_fn)
+        self.assertIn("input_request_force_quit();", quit_fn)
 
 
 if __name__ == "__main__":

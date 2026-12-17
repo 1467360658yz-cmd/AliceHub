@@ -12,7 +12,7 @@
 #include "quicksave.h"
 #include "savedata.h"
 
-enum { CTRL_SKIP, GAME_SPEED, FONT_SCALE, SCROLLBAR_SCALE, UPSCALER, RESTART_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
+enum { CTRL_SKIP, GAME_SPEED, FONT_SCALE, SCROLLBAR_SCALE, UPSCALER, RESTART_GAME, CLOSE_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
 enum { STREAMER_BIT = 11 };
 enum {
     QS_SAVE_BASE = 300,
@@ -558,7 +558,12 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
             .action = RESTART_GAME, .confirm = true, .close_after = true
         };
         SDL_strlcpy(rows[5].value, switch_menu_tr_lang(lang, "重启", "再起動", "Reset"), sizeof(rows[5].value));
-        return 6;
+        rows[6] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "关闭游戏", "ゲームを終了", "Close game"),
+            .action = CLOSE_GAME, .confirm = true, .close_after = true
+        };
+        SDL_strlcpy(rows[6].value, switch_menu_tr_lang(lang, "关闭", "終了", "Close"), sizeof(rows[6].value));
+        return 7;
     }
     const LiveLocks *locks = current_locks();
     if (!locks)
@@ -995,6 +1000,9 @@ static void activate(void *context, int action, int direction, char *status)
         apply_upscaler_mode(next);
     } else if (action == RESTART_GAME) {
         modifier_api_restart_game();
+    } else if (action == CLOSE_GAME) {
+        modifier_api_set_ctrl_skip(false);
+        modifier_api_quit_game();
     } else if (action == FONT_SCALE || action == SCROLLBAR_SCALE) {
         int font = modifier_api_get_font_scale(), scrollbar = modifier_api_get_scrollbar_scale();
         if (action == FONT_SCALE)

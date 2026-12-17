@@ -12,6 +12,15 @@ import Foundation
         precondition(first.engine == "system4" && second.engine == "system35")
         precondition(!first.initialStateJSON.isEmpty && !second.initialStateJSON.isEmpty)
         MacModifierClient.current = first
+        var closeRequests = 0
+        var closeDirectory: URL?
+        MacModifierClient.closeGameHandler = { client in
+            closeRequests += 1
+            closeDirectory = client.directory
+        }
+        MacModifierClient.closeGame()
+        precondition(closeRequests == 1 && closeDirectory == first.directory)
+        MacModifierClient.closeGameHandler = nil
         MacModifierClient.send("setLocks", ["game": 6, "mask": 23])
         precondition(MacModifierClient.number("getLocks", ["game": 6]) == 23)
         precondition(MacModifierClient.readNumber("getLocks", ["game": 999]) == nil, "Invalid game must return nil instead of 0")

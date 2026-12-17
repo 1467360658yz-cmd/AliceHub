@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QSet>
 #include <QVariantMap>
 
 class AppSettings;
@@ -68,6 +69,7 @@ private:
     TranslationManager *m_translation = nullptr;
     WebDavController *m_webdav = nullptr;
     QHash<QString, Run> m_runs;
+    QSet<QString> m_stoppingKeys;
     QStringList m_syncing;
     QStringList m_locked;
     bool m_privacy = false;

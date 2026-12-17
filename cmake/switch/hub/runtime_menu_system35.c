@@ -20,6 +20,7 @@ enum {
     FONT_SCALE = 2,
     UPSCALER = 3,
     RESTART_GAME = 4,
+    CLOSE_GAME = 5,
     ACT_BASE = 10,
     LOCK_BASE = 30,
     MIXER_MASTER = 60,
@@ -382,7 +383,12 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
             .action = RESTART_GAME, .confirm = true, .close_after = true
         };
         SDL_strlcpy(rows[4].value, switch_menu_tr_lang(lang, "重启", "再起動", "Reset"), sizeof(rows[4].value));
-        return 5;
+        rows[5] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "关闭游戏", "ゲームを終了", "Close game"),
+            .action = CLOSE_GAME, .confirm = true, .close_after = true
+        };
+        SDL_strlcpy(rows[5].value, switch_menu_tr_lang(lang, "关闭", "終了", "Close"), sizeof(rows[5].value));
+        return 6;
     }
     const Sys35GameSpec *spec = current_spec();
     if (!spec)
@@ -539,6 +545,11 @@ static void activate(void *context, int action, int direction, char *status)
     if (action == RESTART_GAME) {
         ctrl_skip = false;
         xsystem35_modifier_apply_action("sys35_restart_game");
+        return;
+    }
+    if (action == CLOSE_GAME) {
+        ctrl_skip = false;
+        xsystem35_modifier_apply_action("sys35_quit_game");
         return;
     }
     if (action >= MIXER_MASTER && action <= MIXER_RESET) {

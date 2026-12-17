@@ -4301,6 +4301,12 @@ void vm_request_reset(void)
 	vm_irq_set(VM_IRQ_RESET);
 }
 
+void vm_cancel_reset(void)
+{
+	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
+	vm_irq_clear(VM_IRQ_RESET);
+}
+
 bool vm_reset_requested(void)
 {
 	return atomic_load_explicit(&vm_pending_reset, memory_order_acquire);
@@ -6565,7 +6571,7 @@ int vm_scale_sleep_ms(int ms)
 
 void vm_sleep(int ms)
 {
-	if (ms <= 0 || vm_reset_requested() || quicksave_has_pending_request() || screenshot_has_pending_request())
+	if (ms <= 0 || vm_reset_requested() || input_is_force_quit_requested() || quicksave_has_pending_request() || screenshot_has_pending_request())
 		return;
 	gfx_android_delay((Uint32)vm_scale_sleep_ms(ms));
 }

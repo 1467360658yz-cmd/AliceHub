@@ -375,6 +375,9 @@ private slots:
         QCOMPARE(s2.scrollbarScale(), 150);
         s.restartGame();
         QVERIFY(waitFor([&] { return eng.requests.last().value("op").toString() == "restart"; }));
+        QSignalSpy closeSpy(&s, &RuntimeSession::closeRequested);
+        s.closeGame();
+        QCOMPARE(closeSpy.count(), 1);
         s.setHidden(true);
         QVERIFY(waitFor([&] { return eng.hidden && s.hidden(); }));
         s.setHidden(false);

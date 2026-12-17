@@ -12,3 +12,4 @@ _alicehub_ios_begin_game
 _alicehub_ios_finish_audio_shutdown
 _alicehub_ios_end_game
 _alicehub_ios_request_quit
+_alicehub_ios_quit_game

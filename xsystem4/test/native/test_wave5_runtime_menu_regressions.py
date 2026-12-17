@@ -383,10 +383,15 @@ int main(void)
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdint.h>
 #define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
 #define SDL_strlcpy(out, in, size) snprintf(out, size, "%s", in)
 typedef struct SDL_Surface SDL_Surface;
 typedef struct SDL_Renderer SDL_Renderer;
+typedef uint32_t Uint32;
+typedef union { Uint32 type; } SDL_Event;
+enum { SDL_QUIT = 1 };
+int SDL_PushEvent(SDL_Event *event);
 """,
                 encoding="utf-8",
             )
@@ -473,6 +478,7 @@ static struct mixer_user_state s4_mixer = {100, 100, 100, 100, 0, true, true};
 static struct volume_user_state s35_mixer = {100, 100, 100, 100, 0, true, true};
 
 bool switch_menu_poll(const SwitchMenu *menu, void *context) { (void)context; captured_menu = menu; return true; }
+int SDL_PushEvent(SDL_Event *event) { (void)event; return 1; }
 bool switch_menu_confirm_dialog(const SwitchMenu *m, void *c, const char *t, const char *ms, const char *o, const char *ca, bool *out) { (void)m;(void)c;(void)t;(void)ms;(void)o;(void)ca;(void)out; return true; }
 bool switch_menu_info_dialog(const SwitchMenu *m, void *c, const char *t, const char *ms, const char *o) { (void)m;(void)c;(void)t;(void)ms;(void)o; return true; }
 bool switch_menu_capture(const SwitchMenu *m, void *c, char *f, size_t s) { (void)m;(void)c;(void)f;(void)s; return true; }
@@ -490,6 +496,7 @@ bool modifier_api_get_ctrl_skip(void) { return false; }
 void modifier_api_set_ctrl_skip(bool v) { (void)v; }
 bool modifier_api_is_movie_playing(void) { return s4_movie; }
 void modifier_api_restart_game(void) {}
+void modifier_api_quit_game(void) {}
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
 void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
@@ -564,7 +571,7 @@ int main(void)
     setenv("ALICEHUB_LANG", "en", 1); size_t n_en = s4->options(NULL, false, r_en);
     setenv("ALICEHUB_LANG", "zh", 1); size_t n_zh = s4->options(NULL, false, r_zh);
     setenv("ALICEHUB_LANG", "ja", 1); size_t n_ja = s4->options(NULL, false, r_ja);
-    assert(n_en == 6 && n_zh == 6 && n_ja == 6);
+    assert(n_en == 7 && n_zh == 7 && n_ja == 7);
     for (size_t i = 0; i < n_en; ++i)
         assert_localized(r_zh[i].label, r_ja[i].label, r_en[i].label, "s4-main");
     assert_localized(r_zh[0].value, r_ja[0].value, r_en[0].value, "s4-off");
@@ -648,7 +655,7 @@ int main(void)
     setenv("ALICEHUB_LANG", "en", 1); n_en = s35->options(NULL, false, r_en);
     setenv("ALICEHUB_LANG", "zh", 1); n_zh = s35->options(NULL, false, r_zh);
     setenv("ALICEHUB_LANG", "ja", 1); n_ja = s35->options(NULL, false, r_ja);
-    assert(n_en == 5 && n_zh == 5 && n_ja == 5);
+    assert(n_en == 6 && n_zh == 6 && n_ja == 6);
     for (size_t i = 0; i < n_en; ++i)
         assert_localized(r_zh[i].label, r_ja[i].label, r_en[i].label, "s35-main");
 
@@ -751,7 +758,7 @@ int main()
     setenv("ALICEHUB_LANG", "en", 1); size_t ne = g_menu->options(&ctx, false, r_en);
     setenv("ALICEHUB_LANG", "zh", 1); size_t nz = g_menu->options(&ctx, false, r_zh);
     setenv("ALICEHUB_LANG", "ja", 1); size_t nj = g_menu->options(&ctx, false, r_ja);
-    assert(ne == 2 && nz == 2 && nj == 2);
+    assert(ne == 3 && nz == 3 && nj == 3);
     for (size_t i = 0; i < ne; ++i) {
         assert_loc(r_zh[i].label, r_ja[i].label, r_en[i].label);
         assert_loc(r_zh[i].value, r_ja[i].value, r_en[i].value);

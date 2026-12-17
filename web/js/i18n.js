@@ -141,6 +141,8 @@ export const MESSAGES = {
     'mod.restart': '重启当前游戏',
     'mod.restartConfirm': '确认重启游戏？',
     'mod.restarted': '正在重新启动游戏…',
+    'mod.close': '快速关闭游戏',
+    'mod.closeConfirm': '确认关闭游戏？',
     'mod.movieSkipped': '已请求跳过过场视频',
     'mod.noMovie': '当前未在播放视频',
 
@@ -362,6 +364,8 @@ export const MESSAGES = {
     'mod.restart': 'Restart Game',
     'mod.restartConfirm': 'Confirm Restart?',
     'mod.restarted': 'Restarting game…',
+    'mod.close': 'Quick Close Game',
+    'mod.closeConfirm': 'Confirm Close?',
     'mod.movieSkipped': 'Movie skip requested',
     'mod.noMovie': 'No movie is currently playing',
 
@@ -583,6 +587,8 @@ export const MESSAGES = {
     'mod.restart': 'ゲームを再起動',
     'mod.restartConfirm': '本当に再起動？',
     'mod.restarted': 'ゲームを再起動しています…',
+    'mod.close': 'ゲームを終了',
+    'mod.closeConfirm': '本当に終了？',
     'mod.movieSkipped': 'ムービースキップを要求しました',
     'mod.noMovie': '現在ムービーは再生されていません',
 

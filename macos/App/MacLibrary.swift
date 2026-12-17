@@ -247,11 +247,14 @@ struct MacLaunchPlan {
                         }
                     }
                     let detail = (try? String(contentsOf: errorFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let intentionalStop = self.sessions.consumeIntentionalStop(child)
                     self.lastStatus = macText("遊戲已結束", "Game finished")
-                    if child.terminationStatus != 0 && child.terminationReason != .uncaughtSignal {
-                        self.error = detail.isEmpty ? macText("引擎結束代碼：", "Engine exit code: ") + String(child.terminationStatus) + "\n" + log.path : detail
-                    } else if child.terminationReason == .uncaughtSignal && child.terminationStatus != SIGTERM {
-                        self.error = macText("引擎意外結束，請查看執行記錄。", "The engine stopped unexpectedly. Please check the logs.") + "\n" + log.path
+                    if !intentionalStop {
+                        if child.terminationStatus != 0 && child.terminationReason != .uncaughtSignal {
+                            self.error = detail.isEmpty ? macText("引擎結束代碼：", "Engine exit code: ") + String(child.terminationStatus) + "\n" + log.path : detail
+                        } else if child.terminationReason == .uncaughtSignal && child.terminationStatus != SIGTERM {
+                            self.error = macText("引擎意外結束，請查看執行記錄。", "The engine stopped unexpectedly. Please check the logs.") + "\n" + log.path
+                        }
                     }
             }
             library.launching = false

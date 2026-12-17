@@ -579,6 +579,19 @@ enum ModifierBridge {
         }
     }
 
+    // Close the running game through the platform's normal quit path.
+    static func closeGame(engine: ModifierEngine) {
+        switch engine {
+        case .system35:
+            xsystem35_clear_virtual_inputs()
+            xsystem35_modifier_apply_action("sys35_quit_game")
+        case .system3:
+            alicehub_s3_apply_action("sys3_quit_game")
+        case .system4:
+            alicehub_ios_quit_game()
+        }
+    }
+
     static func audioMixerState(isSystem35: Bool) -> AudioMixerState {
         let raw = isSystem35 ? xsystem35_get_audio_mixer_json() : modifier_api_get_audio_mixer_json()
         guard let raw else { return AudioMixerState() }

@@ -428,6 +428,7 @@ public sealed partial class RuntimeControlWindow : Window
         ApplyCheatCodeButton.Content = Strings.T(lang, "执行", "Apply", "実行");
 
         RestartGameButton.Content = Strings.T(lang, "重启游戏", "Restart Game", "ゲームを再起動");
+        CloseGameButton.Content = Strings.T(lang, "快速关闭游戏…", "Quick Close Game…", "ゲームを終了…");
         ConnectionStatusText.Text = _session.SupportsRuntimeIpc
             ? Strings.T(lang, "连接中...", "Connecting...", "接続中…")
             : Strings.T(lang, "运行中", "Running", "実行中");
@@ -453,6 +454,7 @@ public sealed partial class RuntimeControlWindow : Window
             ScrollbarScalePanel.Visibility = _session.SupportsScrollbarScale ? Visibility.Visible : Visibility.Collapsed;
             UpscalerCard.Visibility = _session.SupportsLiveUpscaler ? Visibility.Visible : Visibility.Collapsed;
             RestartGameButton.IsEnabled = _session.SupportsRuntimeIpc;
+            CloseGameButton.IsEnabled = _session.Process is not null;
             UpdateScreenshotButtonState();
 
             if (_session.SupportsFontScale)
@@ -2507,6 +2509,72 @@ public sealed partial class RuntimeControlWindow : Window
             ok ? Strings.T(lang, "已发送重启指令", "Restart requested", "再起動を要求しました")
                : Strings.T(lang, "重启指令发送失败", "Failed to restart game", "ゲームの再起動を要求できませんでした"),
             ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+    }
+
+    private async void CloseGameButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosed || _confirmDialogOpen)
+            return;
+
+        XamlRoot? xamlRoot = Content?.XamlRoot ?? RootGrid.XamlRoot;
+        if (xamlRoot is null)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        ContentDialogResult confirmResult;
+        _confirmDialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = xamlRoot,
+                RequestedTheme = RootGrid.RequestedTheme,
+                Title = Strings.T(lang, "关闭游戏", "Close Game", "ゲームを終了"),
+                Content = new TextBlock
+                {
+                    Text = Strings.T(
+                        lang,
+                        "要关闭当前游戏吗？未保存的进度将会丢失。",
+                        "Close the current game? Any unsaved progress will be lost.",
+                        "現在のゲームを終了しますか？未保存のデータは失われます。"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = Strings.T(lang, "关闭游戏", "Close Game", "ゲームを終了"),
+                CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
+                DefaultButton = ContentDialogButton.Close,
+            };
+            confirmResult = await dialog.ShowAsync();
+        }
+        catch
+        {
+            return;
+        }
+        finally
+        {
+            _confirmDialogOpen = false;
+        }
+
+        if (confirmResult != ContentDialogResult.Primary || _isClosed)
+            return;
+
+        // Reuse the launcher's Stop Game path: close the game window politely, then
+        // terminate the process tree if it did not exit, and clear the tracked state.
+        CloseGameButton.IsEnabled = false;
+        try
+        {
+            bool stopped = await RunningGameTracker.Shared.StopRunningAsync();
+            if (!stopped && !_isClosed)
+            {
+                ShowFeedback(
+                    Strings.T(lang, "关闭游戏失败，请重试", "Failed to close game", "ゲームの終了に失敗しました"),
+                    InfoBarSeverity.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosed)
+                CloseGameButton.IsEnabled = _session.IsAlive;
+        }
     }
 
     private void CollapseToggleButton_Click(object sender, RoutedEventArgs e)

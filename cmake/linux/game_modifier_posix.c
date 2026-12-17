@@ -378,6 +378,12 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
 	}
+	if (strcmp(op, "quit") == 0) {
+		modifier_api_quit_game();
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
 	return make_error("Unsupported operation");
 #elif defined(ALICEHUB_MODIFIER_SYSTEM35)
 	if (strcmp(op, "getControls") == 0) {
@@ -490,6 +496,12 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
 	}
+	if (strcmp(op, "quit") == 0) {
+		xsystem35_modifier_apply_action("sys35_quit_game");
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
 	return make_error("Unsupported operation");
 #else
 	if (strcmp(op, "getControls") == 0) {
@@ -551,6 +563,12 @@ static cJSON *handle_request(const cJSON *q)
 	}
 	if (strcmp(op, "restart") == 0) {
 		alicehub_s3_request_restart();
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	if (strcmp(op, "quit") == 0) {
+		alicehub_s3_apply_action("sys3_quit_game");
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;

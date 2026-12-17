@@ -17,6 +17,7 @@ var actions: [String] = []
 var sys35Actions: [String] = []
 var sys35ClearedInputs = 0
 var sys4RestartCount = 0
+var sys4QuitCount = 0
 var sys4Speed: Int32 = 100
 var sys4Skip = false
 var sys35Speed: Int32 = 100
@@ -75,6 +76,7 @@ func alicehub_s3_save_screenshot(_ path: UnsafePointer<CChar>!) -> Bool {
     return !screenshotShouldFail
 }
 func modifier_api_restart_game() { sys4RestartCount += 1 }
+func alicehub_ios_quit_game() { sys4QuitCount += 1 }
 func modifier_api_set_game_speed(_ speed: Int32) { sys4Speed = speed }
 func modifier_api_get_game_speed() -> Int32 { sys4Speed }
 func modifier_api_set_ctrl_skip(_ enabled: Bool) { sys4Skip = enabled }
@@ -523,6 +525,14 @@ struct ModifierChecks {
         precondition(sys4RestartCount == 1 && sys35Actions == ["sys35_restart_game"] && sys35ClearedInputs == 1 && sys3RestartCount == 0)
         ModifierBridge.restartGame(engine: .system3)
         precondition(sys3RestartCount == 1)
+        ModifierBridge.closeGame(engine: .system4)
+        precondition(sys4QuitCount == 1)
+        ModifierBridge.closeGame(engine: .system35)
+        precondition(sys35Actions.last == "sys35_quit_game" && sys35ClearedInputs == 2)
+        ModifierBridge.closeGame(engine: .system3)
+        precondition(sys3Actions.last == "sys3_quit_game")
+        sys35Actions.removeAll()
+        sys3Actions.removeAll()
 
         // Speed & Ctrl-Skip controls on System 4 and System 3.5
         ModifierBridge.setGameSpeed(250, system35: false)

@@ -703,10 +703,15 @@ int main(void)
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdint.h>
 #define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
 #define SDL_strlcpy(out, in, size) snprintf(out, size, "%s", in)
 typedef struct SDL_Surface SDL_Surface;
 typedef struct SDL_Renderer SDL_Renderer;
+typedef uint32_t Uint32;
+typedef union { Uint32 type; } SDL_Event;
+enum { SDL_QUIT = 1 };
+int SDL_PushEvent(SDL_Event *event);
 """,
                 encoding="utf-8",
             )
@@ -867,19 +872,23 @@ int main()
 
     SwitchMenuRow base[SWITCH_MENU_ROWS];
     size_t bn = g_menu->options(g_menu_ctx, false, base);
-    assert(bn == 2);
+    assert(bn == 3);
     assert(std::strcmp(base[0].label, "Skip read text") == 0 && base[0].adjustable && !base[0].confirm);
     assert(std::strcmp(base[0].value, "Off") == 0);
     assert(std::strcmp(base[1].label, "Restart game") == 0 && base[1].confirm && base[1].close_after);
+    assert(std::strcmp(base[2].label, "Close game") == 0 && base[2].confirm && base[2].close_after);
 
     char status[SWITCH_MENU_STATUS] = {};
     g_menu->activate(g_menu_ctx, base[0].action, 1, status);
     assert(g_skip_active);
-    assert(g_menu->options(g_menu_ctx, false, base) == 2 && std::strcmp(base[0].value, "On") == 0);
+    assert(g_menu->options(g_menu_ctx, false, base) == 3 && std::strcmp(base[0].value, "On") == 0);
 
     g_menu->activate(g_menu_ctx, base[1].action, 1, status);
     assert(g_sys3_restarts == 1);
     assert(!g_skip_active);
+    g_sys3_last_action.clear();
+    g_menu->activate(g_menu_ctx, base[2].action, 1, status);
+    assert(g_sys3_last_action == "sys3_quit_game");
 
     /* Unknown / unsupported System 3 game exposes 0 modifier rows. */
     g_sys3_game = "";
@@ -959,6 +968,8 @@ bool atomic_save_commit(FILE *fp, const char *p, char *t, bool b) { (void)fp;(vo
 void atomic_save_abort(FILE *fp, char *t) { (void)fp;(void)t; }
 
 static int s4_restart_calls = 0;
+static int s4_quit_calls = 0;
+static bool s4_ctrl_skip = false;
 static int s4_speed = 100;
 static int s4_reload_upscaler_calls = 0;
 static int s35_speed = 100;
@@ -972,12 +983,14 @@ static int s35_mixer_apply_calls = 0;
 static int s4_qs_last_slot = 0;
 static int s4_qs_last_is_load = -1;
 static int s4_qs_deleted_slot = 0;
+int SDL_PushEvent(SDL_Event *event) { (void)event; return 1; }
 const char *modifier_api_current_game(void) { return s4_game; }
 bool modifier_api_has_streamer_mode(void) { return s4_streamer; }
-bool modifier_api_get_ctrl_skip(void) { return false; }
-void modifier_api_set_ctrl_skip(bool v) { (void)v; }
+bool modifier_api_get_ctrl_skip(void) { return s4_ctrl_skip; }
+void modifier_api_set_ctrl_skip(bool v) { s4_ctrl_skip = v; }
 bool modifier_api_is_movie_playing(void) { return s4_movie_playing; }
 void modifier_api_restart_game(void) { s4_restart_calls++; }
+void modifier_api_quit_game(void) { s4_quit_calls++; }
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
 void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
@@ -1107,9 +1120,10 @@ int main(void)
     assert(!strcmp(s4->capture_extension, "png"));
     SwitchMenuRow base[SWITCH_MENU_ROWS] = {0};
     size_t bn = s4->options(NULL, false, base);
-    assert(bn == 6);
+    assert(bn == 7);
     for (size_t i = 0; i < 5; ++i)
         assert(!base[i].confirm);
+    assert(base[5].confirm && base[6].confirm);
     assert(!strcmp(base[1].label, "Game speed") && base[1].adjustable && !strcmp(base[1].value, "100%"));
     assert(!strcmp(base[4].label, "Image upscaling") && base[4].adjustable && !strcmp(base[4].value, "Default"));
     {
@@ -1124,7 +1138,7 @@ int main(void)
             s4->activate(NULL, base[1].action, -1, gstatus);
             assert(s4_speed == dn_seq[i]);
         }
-        assert(s4->options(NULL, false, base) == 6 && !strcmp(base[1].value, "50%"));
+        assert(s4->options(NULL, false, base) == 7 && !strcmp(base[1].value, "50%"));
         s4_speed = 100;
     }
     /* Verify System 4 Image upscaling live hot-reload + persistence */
@@ -1139,7 +1153,7 @@ int main(void)
         assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "anime4k"));
         assert(getenv("ALICEHUB_UPSCALER_STRENGTH") == NULL);
         assert(hub_game_upscaler_get("s4_game_dir") == HUB_UPSCALER_ANIME4K);
-        assert(s4->options(NULL, false, base) == 6 && !strcmp(base[4].value, "Anime4K"));
+        assert(s4->options(NULL, false, base) == 7 && !strcmp(base[4].value, "Anime4K"));
         s4->activate(NULL, base[4].action, -1, ustatus);
         assert(s4_reload_upscaler_calls == 2);
         assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "default"));
@@ -1153,6 +1167,15 @@ int main(void)
         s4_restart_calls = 0;
         s4->activate(NULL, base[5].action, 0, rstatus);
         assert(s4_restart_calls == 1);
+    }
+    assert(!strcmp(base[6].label, "Close game") && base[6].confirm && base[6].close_after);
+    {
+        char cstatus[SWITCH_MENU_STATUS] = {0};
+        s4_ctrl_skip = true;
+        s4_quit_calls = 0;
+        s4->activate(NULL, base[6].action, 0, cstatus);
+        assert(s4_quit_calls == 1);
+        assert(!s4_ctrl_skip);
     }
 
     static const struct { const char *game; unsigned high_risk; unsigned action_confirm; } sys4_cases[] = {
@@ -1323,8 +1346,9 @@ int main(void)
     unsetenv("ALICEHUB_UPSCALER");
     unsetenv("ALICEHUB_GAME_DIR");
     memset(base, 0, sizeof(base));
-    assert(s35->options(NULL, false, base) == 5 &&
+    assert(s35->options(NULL, false, base) == 6 &&
            !base[0].confirm && !base[1].confirm && !base[2].confirm && !base[3].confirm);
+    assert(base[4].confirm && base[5].confirm);
     assert(!strcmp(base[1].label, "Game speed") && base[1].adjustable && !strcmp(base[1].value, "100%"));
     assert(!strcmp(base[2].label, "Font size") && base[2].adjustable && !strcmp(base[2].value, "100%"));
     assert(!strcmp(base[3].label, "Image upscaling") && base[3].adjustable && !strcmp(base[3].value, "Default"));
@@ -1340,7 +1364,7 @@ int main(void)
             s35->activate(NULL, base[1].action, -1, gstatus);
             assert(s35_speed == dn_seq[i]);
         }
-        assert(s35->options(NULL, false, base) == 5 && !strcmp(base[1].value, "50%"));
+        assert(s35->options(NULL, false, base) == 6 && !strcmp(base[1].value, "50%"));
         s35_speed = 100;
     }
     /* Verify System 3.5 Font size live adjustment + persistence via ALICEHUB_GAME_DIR */
@@ -1360,7 +1384,7 @@ int main(void)
             assert(s35_font_scale == dn_seq[i]);
             assert(hub_game_font_scale_get("s35_game_dir") == dn_seq[i]);
         }
-        assert(s35->options(NULL, false, base) == 5 && !strcmp(base[2].value, "75%"));
+        assert(s35->options(NULL, false, base) == 6 && !strcmp(base[2].value, "75%"));
         /* Reset to 100% and verify default */
         s35->activate(NULL, base[2].action, 1, fstatus);
         s35->activate(NULL, base[2].action, 1, fstatus);
@@ -1388,7 +1412,7 @@ int main(void)
             const char *env_val = getenv("ALICEHUB_UPSCALER");
             assert(env_val && !strcmp(env_val, expected_modes[i].env));
             assert(getenv("ALICEHUB_UPSCALER_STRENGTH") == NULL);
-            assert(s35->options(NULL, false, base) == 5 &&
+            assert(s35->options(NULL, false, base) == 6 &&
                    !strcmp(base[3].value, expected_modes[i].label));
         }
         /* Wrapping backward from Default -> Nearest */
@@ -1405,6 +1429,13 @@ int main(void)
         s35_last_action[0] = 0;
         s35->activate(NULL, base[4].action, 0, rstatus);
         assert(!strcmp(s35_last_action, "sys35_restart_game"));
+    }
+    assert(!strcmp(base[5].label, "Close game") && base[5].confirm && base[5].close_after);
+    {
+        char cstatus[SWITCH_MENU_STATUS] = {0};
+        s35_last_action[0] = 0;
+        s35->activate(NULL, base[5].action, 0, cstatus);
+        assert(!strcmp(s35_last_action, "sys35_quit_game"));
     }
     /* Verify System 3.5 Audio Mixer subpage (and no Quick Save). */
     {

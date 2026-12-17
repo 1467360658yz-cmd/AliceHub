@@ -175,6 +175,8 @@ public:
     Q_INVOKABLE void setUpscaler(const QVariantMap &cfg);
     Q_INVOKABLE void setUpscalerMode(const QString &mode);
     Q_INVOKABLE void restartGame();
+    Q_INVOKABLE void closeGame();                         // ask the launcher to stop this game
+    void requestQuit();                                   // send clean IPC quit to the engine if connected
     Q_INVOKABLE void setHidden(bool hidden);
     Q_INVOKABLE void refreshAudioMixer();
     Q_INVOKABLE void setAudioMixer(int master, int bgm, int se, int voice, int muteMask);
@@ -195,6 +197,7 @@ public:
     RuntimeClient *client() { return &m_client; }
 signals:
     void changed();
+    void closeRequested();
     void perfChanged();
     void feedbackChanged();
     void uiScaleChanged();

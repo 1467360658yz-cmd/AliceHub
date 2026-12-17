@@ -24,6 +24,7 @@ int modifier_api_get_game_lock_mask(const char *game) { return mask; }
 void modifier_api_set_game_lock_mask(const char *game, int value) { mask = value; }
 void modifier_api_apply_live_action(const char *json) { actions++; }
 void modifier_api_restart_game(void) { actions++; }
+void modifier_api_quit_game(void) { actions++; }
 void modifier_api_set_ui_scale(int font, int scrollbar) {}
 void modifier_api_reload_upscaler(void) { upscalerReloads++; actions++; }
 bool modifier_api_set_upscaler_json(const char *json) {

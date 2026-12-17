@@ -155,6 +155,7 @@ _Noreturn void _vm_error(const char *fmt, ...);
 _Noreturn void vm_exit(int code);
 _Noreturn void vm_reset(void);
 void vm_request_reset(void);
+void vm_cancel_reset(void);
 bool vm_reset_requested(void);
 
 enum vm_irq_flag {

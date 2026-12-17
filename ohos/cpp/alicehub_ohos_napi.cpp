@@ -236,6 +236,7 @@ struct ActiveEngine {
     set_int_fn xsys35_modifier_set_locks = nullptr;
     get_int_fn xsys35_modifier_get_locks = nullptr;
     set_str_void_fn modifier_apply_action = nullptr;
+    void_fn modifier_quit_game = nullptr;
 
     /* Virtual gamepad */
     set_str_void_fn set_gamepad_config_json = nullptr;
@@ -757,6 +758,7 @@ void resolve_engine_symbols(ActiveEngine &eng, EngineKind kind, void *handle)
         eng.modifier_set_game_locks = resolve_sym<set_game_lock_fn>(handle, "modifier_api_set_game_lock_mask");
         eng.modifier_get_game_locks = resolve_sym<get_game_lock_fn>(handle, "modifier_api_get_game_lock_mask");
         eng.modifier_apply_action   = resolve_sym<set_str_void_fn>(handle, "modifier_api_apply_live_action");
+        eng.modifier_quit_game      = resolve_sym<void_fn>(handle, "modifier_api_quit_game");
         eng.set_gamepad_config_json = resolve_sym<set_str_void_fn>(handle, "input_set_gamepad_config_json");
         eng.set_virtual_stick       = resolve_sym<set_vstick_fn>(handle, "input_set_virtual_stick");
         eng.set_virtual_dpad        = resolve_sym<set_vdpad_fn>(handle, "input_set_virtual_dpad");
@@ -1249,6 +1251,26 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
 
 napi_value NapiStopGame(napi_env env, napi_callback_info /*info*/)
 {
+    EngineKind kind = EngineKind::None;
+    void_fn quit_game_fn = nullptr;
+    void_fn clear_vinputs_fn = nullptr;
+    set_str_void_fn apply_action_fn = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_engine_mutex);
+        kind = g_engine.kind;
+        quit_game_fn = g_engine.modifier_quit_game;
+        clear_vinputs_fn = g_engine.clear_virtual_inputs;
+        apply_action_fn = g_engine.modifier_apply_action;
+    }
+    if (kind == EngineKind::XSystem4 && quit_game_fn) {
+        quit_game_fn();
+    } else if (kind == EngineKind::XSystem35 && apply_action_fn) {
+        if (clear_vinputs_fn)
+            clear_vinputs_fn();
+        apply_action_fn("sys35_quit_game");
+    } else if (kind == EngineKind::System3 && apply_action_fn) {
+        apply_action_fn("sys3_quit_game");
+    }
     ohos_platform_request_stop();
     if (g_game_running.load(std::memory_order_acquire)) {
         push_sdl_quit_event();

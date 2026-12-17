@@ -17,6 +17,8 @@ void alicehub_ios_set_gamepad_callbacks(
 void alicehub_ios_begin_game(void);
 bool alicehub_ios_finish_audio_shutdown(void);
 void alicehub_ios_end_game(void);
+// Ends the running game loop through the engine's normal quit path.
+void alicehub_ios_quit_game(void);
 void alicehub_ios_request_quit(void);
 void alicehub_ios_set_background_hook(void (*hook)(SDL_bool backgrounded));
 void alicehub_ios_set_audio_retry_hook(void (*hook)(void));

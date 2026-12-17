@@ -12,6 +12,7 @@ final class MacModifierClient: @unchecked Sendable {
     static let ioQueue = DispatchQueue(label: "AliceHub.Modifier.IO", qos: .userInitiated)
     static var reloadGamepadHandler: ((String?) -> Void)?
     static var reloadUpscalerHandler: ((String, [String: Any]) -> Void)?
+    static var closeGameHandler: ((MacModifierClient) -> Void)?
     private static let coalesceLock = NSLock()
     private static var coalescedPending: [String: (client: MacModifierClient, op: String, args: [String: Any])] = [:]
     private static var coalescedScheduled: Set<String> = []
@@ -149,6 +150,12 @@ final class MacModifierClient: @unchecked Sendable {
                 postFailure(client)
             }
         }
+    }
+    /// Asks the launcher to stop this client's game process. The launcher owns the child Process.
+    static func closeGame() {
+        guard let client = current else { postFailure(); return }
+        guard let handler = closeGameHandler else { postFailure(client); return }
+        handler(client)
     }
     static func sendCoalesced(key: String, op: String, _ args: [String: Any] = [:]) {
         guard let client = current else { postFailure(); return }

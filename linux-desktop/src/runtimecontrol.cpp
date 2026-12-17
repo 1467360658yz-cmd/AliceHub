@@ -714,6 +714,16 @@ void RuntimeSession::restartGame()
     });
 }
 
+void RuntimeSession::closeGame()
+{
+    emit closeRequested();
+}
+
+void RuntimeSession::requestQuit()
+{
+    m_client.send(QStringLiteral("quit"), {}, [](const QJsonObject &, const QString &) {});
+}
+
 void RuntimeSession::setHidden(bool hidden)
 {
     QPointer<RuntimeSession> self(this);

@@ -802,6 +802,8 @@
     <string name="game_exit_message">ゲームを終了しますか？\n※未保存のデータは失われます</string>
     <string name="game_reset_title">リスタート</string>
     <string name="game_reset_message">ゲームを最初からやり直しますか？\n※未保存のデータは失われます</string>
+    <string name="game_close_title">ゲームを終了</string>
+    <string name="game_close_message">現在のゲームを終了しますか？\n※未保存のデータは失われます</string>
     <string name="dialog_btn_stop">終了</string>
     <string name="dialog_btn_continue">続行</string>
 

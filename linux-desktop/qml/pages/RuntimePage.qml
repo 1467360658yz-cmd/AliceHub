@@ -621,9 +621,15 @@ Kirigami.ScrollablePage {
                 QQC2.Button { text: I18n.tr("应用", "Apply", "適用"); onClicked: page.session.setUiScale(Math.round(fontScale.value), Math.round(sbScale.value)) }
                 QQC2.Button { icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット"); onClicked: { fontScale.value = 100; sbScale.value = 100; page.session.setUiScale(100, 100) } }
             }
+        }
+
+        Kirigami.FormLayout {
+            Layout.fillWidth: true
+            enabled: !!page.session
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("其他", "Other", "その他") }
-            QQC2.Button { text: I18n.tr("重新开始游戏…", "Restart game…", "ゲームを再起動…"); icon.name: "view-refresh"; onClicked: restartDialog.open() }
+            QQC2.Button { text: I18n.tr("重新开始游戏…", "Restart game…", "ゲームを再起動…"); icon.name: "view-refresh"; enabled: !!page.session && page.session.connected; onClicked: restartDialog.open() }
+            QQC2.Button { text: I18n.tr("快速关闭游戏…", "Quick Close Game…", "ゲームを終了…"); icon.name: "application-exit"; enabled: !!page.session; onClicked: closeGameDialog.open() }
         }
     }
 
@@ -640,7 +646,14 @@ Kirigami.ScrollablePage {
         title: I18n.tr("重新开始游戏", "Restart game", "ゲームを再起動")
         subtitle: I18n.tr("未保存的进度将丢失。", "Unsaved progress will be lost.", "未保存の進行状況は失われます。")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
-        onAccepted: page.session.restartGame()
+        onAccepted: { if (page.session) page.session.restartGame() }
+    }
+    Kirigami.PromptDialog {
+        id: closeGameDialog
+        title: I18n.tr("关闭游戏", "Close game", "ゲームを終了")
+        subtitle: I18n.tr("要关闭当前游戏吗？未保存的进度将会丢失。", "Close the current game? Any unsaved progress will be lost.", "現在のゲームを終了しますか？未保存のデータは失われます。")
+        standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+        onAccepted: { if (page.session) page.session.closeGame() }
     }
     Kirigami.PromptDialog {
         id: deleteQuickSaveDialog

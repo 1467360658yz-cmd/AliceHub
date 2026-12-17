@@ -2868,6 +2868,37 @@ class XSystem4Activity : SDLActivity() {
         return finalArgs
     }
 
+    internal fun syncLockMasksFromNativeForExit() {
+        if (launchedGameRoot == null) return
+        try {
+            val localSeq = maxOf(lastSyncedConfigSeq, GameModifierBridge.getLastWrittenConfigSeq())
+            when {
+                isLegacySystem3Game -> Unit
+                isSystem3xGame() -> {
+                    val s35Gid = currentSystem35ModifierId()
+                    when {
+                        s35Gid != null -> GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
+                        isEscalayerGame() -> GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)
+                        else -> Unit
+                    }
+                }
+                else -> GameModifierBridge.syncLockMaskFromNative(this, localSeq)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    internal fun resumeNativeForCleanQuit() {
+        try {
+            resumeNativeThread()
+        } catch (_: Throwable) {
+        }
+        try {
+            SDLActivity.nativeResume()
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun finish() {
         if (launchedGameRoot != null && isLegacySystem3Game) {
             GameCatalog.clearRunningGameRoot(this)
@@ -2916,22 +2947,7 @@ class XSystem4Activity : SDLActivity() {
         if (launchedGameRoot != null) {
             GameCatalog.clearRunningGameRoot(this)
             GameModifierBridge.clearActiveUiScaleGameKey()
-            try {
-                val localSeq = maxOf(lastSyncedConfigSeq, GameModifierBridge.getLastWrittenConfigSeq())
-                when {
-                    isLegacySystem3Game -> Unit
-                    isSystem3xGame() -> {
-                        val s35Gid = currentSystem35ModifierId()
-                        when {
-                            s35Gid != null -> GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
-                            isEscalayerGame() -> GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)
-                            else -> Unit
-                        }
-                    }
-                    else -> GameModifierBridge.syncLockMaskFromNative(this, localSeq)
-                }
-            } catch (_: Throwable) {
-            }
+            syncLockMasksFromNativeForExit()
         }
         virtualGamepadView = null
         virtualCursorView = null
