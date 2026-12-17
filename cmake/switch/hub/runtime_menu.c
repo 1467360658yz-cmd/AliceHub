@@ -1,6 +1,7 @@
 #include "runtime_menu.h"
 #include "runtime_capture.h"
 #include "controller_runtime.h"
+#include "ui_anim.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -52,6 +53,10 @@ typedef struct {
     size_t qs_count;
     SwitchMenuQuickSaveSlot qs_slots[SWITCH_MENU_QUICKSAVE_SLOTS];
     char status[SWITCH_MENU_STATUS];
+    /* Smooth UI animation state */
+    float anim_focus_y;
+    bool anim_focus_init;
+    float enter_progress;
 } MenuPage;
 
 typedef struct {
@@ -303,18 +308,269 @@ bool switch_menu_capture(const SwitchMenu *menu, void *context, char *filename, 
 #endif
 }
 
-static void fill(SDL_Surface *panel, int x, int y, int w, int h, Uint32 rgb)
+static Uint32 rm_engine_accent(void)
 {
-    SDL_Rect rect = {x, y, w, h};
-    SDL_FillRect(panel, &rect, SDL_MapRGBA(panel->format, rgb >> 16, rgb >> 8, rgb, 255));
+    if (!strcmp(ALICEHUB_ENGINE, "xsystem4"))
+        return 0xFF5D9Eu;
+    if (!strcmp(ALICEHUB_ENGINE, "xsystem35"))
+        return 0x4CC3FFu;
+    if (!strcmp(ALICEHUB_ENGINE, "system3"))
+        return 0xFFB84Du;
+    return 0x90A8FFu;
 }
 
-static void fill_border(SDL_Surface *panel, int x, int y, int w, int h, int b, Uint32 rgb)
+static uint32_t rm_isqrt32(uint32_t v)
 {
-    fill(panel, x, y, w, b, rgb);
-    fill(panel, x, y + h - b, w, b, rgb);
-    fill(panel, x, y, b, h, rgb);
-    fill(panel, x + w - b, y, b, h, rgb);
+    uint32_t res = 0;
+    uint32_t bit = 1u << 30;
+    while (bit > v)
+        bit >>= 2;
+    while (bit != 0) {
+        if (v >= res + bit) {
+            v -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+static unsigned rm_corner_alpha(int dx, int dy, int r)
+{
+    if (r <= 0)
+        return 255u;
+    int qx = 2 * dx + 1;
+    int qy = 2 * dy + 1;
+    uint32_t d2 = (uint32_t)(qx * qx + qy * qy);
+    int inner = 2 * r - 1;
+    int outer = 2 * r + 1;
+    if (inner > 0 && d2 <= (uint32_t)(inner * inner))
+        return 255u;
+    if (d2 >= (uint32_t)(outer * outer))
+        return 0u;
+    uint32_t d_fp = rm_isqrt32(d2 << 8);
+    uint32_t outer_fp = (uint32_t)outer << 4;
+    if (d_fp >= outer_fp)
+        return 0u;
+    unsigned a = (unsigned)(((outer_fp - d_fp) * 255u) >> 5);
+    return a > 255u ? 255u : a;
+}
+
+static inline void rm_blend_px(Uint8 *px, unsigned r, unsigned g, unsigned b, unsigned alpha)
+{
+    if (alpha == 0u)
+        return;
+    if (alpha >= 255u) {
+        px[0] = (Uint8)r;
+        px[1] = (Uint8)g;
+        px[2] = (Uint8)b;
+        px[3] = 255u;
+        return;
+    }
+    unsigned inv = 255u - alpha;
+    px[0] = (Uint8)((px[0] * inv + r * alpha + 127u) / 255u);
+    px[1] = (Uint8)((px[1] * inv + g * alpha + 127u) / 255u);
+    px[2] = (Uint8)((px[2] * inv + b * alpha + 127u) / 255u);
+    px[3] = 255u;
+}
+
+static void rm_fill_rounded(SDL_Surface *panel, int x, int y, int w, int h, int r,
+                            Uint32 rgb, unsigned alpha)
+{
+    if (!panel || !panel->pixels || w <= 0 || h <= 0 || alpha == 0u)
+        return;
+    if (r < 0) r = 0;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    unsigned cr = (rgb >> 16) & 0xffu;
+    unsigned cg = (rgb >> 8) & 0xffu;
+    unsigned cb = rgb & 0xffu;
+    int y0 = y < 0 ? 0 : y;
+    int y1 = y + h > panel->h ? panel->h : y + h;
+    int x0 = x < 0 ? 0 : x;
+    int x1 = x + w > panel->w ? panel->w : x + w;
+    for (int py = y0; py < y1; ++py) {
+        int j = py - y;
+        int dy = j < r ? r - 1 - j : (j >= h - r ? j - (h - r) : -1);
+        Uint8 *row = (Uint8 *)panel->pixels + py * panel->pitch;
+        for (int px = x0; px < x1; ++px) {
+            int i = px - x;
+            int dx = i < r ? r - 1 - i : (i >= w - r ? i - (w - r) : -1);
+            unsigned cov = (dx >= 0 && dy >= 0) ? rm_corner_alpha(dx, dy, r) : 255u;
+            if (!cov)
+                continue;
+            unsigned a = (cov * alpha + 127u) / 255u;
+            rm_blend_px(row + px * 4, cr, cg, cb, a);
+        }
+    }
+}
+
+static void rm_gradient_rounded(SDL_Surface *panel, int x, int y, int w, int h, int r,
+                                Uint32 top_rgb, Uint32 bot_rgb, unsigned alpha)
+{
+    if (!panel || !panel->pixels || w <= 0 || h <= 0 || alpha == 0u)
+        return;
+    if (r < 0) r = 0;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    int y0 = y < 0 ? 0 : y;
+    int y1 = y + h > panel->h ? panel->h : y + h;
+    int x0 = x < 0 ? 0 : x;
+    int x1 = x + w > panel->w ? panel->w : x + w;
+    int denom = h > 1 ? h - 1 : 1;
+    for (int py = y0; py < y1; ++py) {
+        int j = py - y;
+        unsigned rgb = ui_lerp_rgb24(top_rgb, bot_rgb, (unsigned)(j * 255 / denom));
+        unsigned cr = (rgb >> 16) & 0xffu;
+        unsigned cg = (rgb >> 8) & 0xffu;
+        unsigned cb = rgb & 0xffu;
+        int dy = j < r ? r - 1 - j : (j >= h - r ? j - (h - r) : -1);
+        Uint8 *row = (Uint8 *)panel->pixels + py * panel->pitch;
+        for (int px = x0; px < x1; ++px) {
+            int i = px - x;
+            int dx = i < r ? r - 1 - i : (i >= w - r ? i - (w - r) : -1);
+            unsigned cov = (dx >= 0 && dy >= 0) ? rm_corner_alpha(dx, dy, r) : 255u;
+            if (!cov)
+                continue;
+            unsigned a = (cov * alpha + 127u) / 255u;
+            rm_blend_px(row + px * 4, cr, cg, cb, a);
+        }
+    }
+}
+
+static void rm_stroke_rounded(SDL_Surface *panel, int x, int y, int w, int h, int r,
+                              int thickness, Uint32 rgb, unsigned alpha)
+{
+    if (!panel || !panel->pixels || w <= 0 || h <= 0 || thickness <= 0 || alpha == 0u)
+        return;
+    if (r < 0) r = 0;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    int ir = r > thickness ? r - thickness : 0;
+    int iw = w - 2 * thickness;
+    int ih = h - 2 * thickness;
+    unsigned cr = (rgb >> 16) & 0xffu;
+    unsigned cg = (rgb >> 8) & 0xffu;
+    unsigned cb = rgb & 0xffu;
+    int y0 = y < 0 ? 0 : y;
+    int y1 = y + h > panel->h ? panel->h : y + h;
+    int x0 = x < 0 ? 0 : x;
+    int x1 = x + w > panel->w ? panel->w : x + w;
+    for (int py = y0; py < y1; ++py) {
+        int j = py - y;
+        int dy = j < r ? r - 1 - j : (j >= h - r ? j - (h - r) : -1);
+        int ij = j - thickness;
+        int idy = (ij >= 0 && ij < ih)
+            ? (ij < ir ? ir - 1 - ij : (ij >= ih - ir ? ij - (ih - ir) : -1))
+            : -2;
+        Uint8 *row = (Uint8 *)panel->pixels + py * panel->pitch;
+        for (int px = x0; px < x1; ++px) {
+            int i = px - x;
+            int dx = i < r ? r - 1 - i : (i >= w - r ? i - (w - r) : -1);
+            unsigned out_cov = (dx >= 0 && dy >= 0) ? rm_corner_alpha(dx, dy, r) : 255u;
+            if (!out_cov)
+                continue;
+            unsigned in_cov = 0u;
+            int ii = i - thickness;
+            if (idy != -2 && ii >= 0 && ii < iw) {
+                int idx = ii < ir ? ir - 1 - ii : (ii >= iw - ir ? ii - (iw - ir) : -1);
+                in_cov = (idx >= 0 && idy >= 0) ? rm_corner_alpha(idx, idy, ir) : 255u;
+            }
+            if (out_cov <= in_cov)
+                continue;
+            unsigned a = ((out_cov - in_cov) * alpha + 127u) / 255u;
+            rm_blend_px(row + px * 4, cr, cg, cb, a);
+        }
+    }
+}
+
+static void rm_shadow(SDL_Surface *panel, int x, int y, int w, int h, int r,
+                      int spread, int dy, unsigned alpha)
+{
+    if (!panel || !panel->pixels || spread <= 0 || alpha == 0u)
+        return;
+    int layers = spread >= 6 ? 3 : 2;
+    for (int l = layers; l >= 1; --l) {
+        int pad = (spread * l) / layers;
+        unsigned la = alpha / (unsigned)(layers + l);
+        rm_fill_rounded(panel, x - pad / 2, y + dy + pad / 3, w + pad, h + pad / 2,
+                        r + pad / 2, 0x05070Du, la);
+    }
+}
+
+static void rm_gradient_h_tri(SDL_Surface *panel, int x, int y, int w, int h,
+                              Uint32 c0, Uint32 c1, Uint32 c2)
+{
+    if (!panel || !panel->pixels || w <= 0 || h <= 0)
+        return;
+    int half = w > 1 ? w / 2 : 1;
+    int x0 = x < 0 ? 0 : x;
+    int x1 = x + w > panel->w ? panel->w : x + w;
+    int y0 = y < 0 ? 0 : y;
+    int y1 = y + h > panel->h ? panel->h : y + h;
+    for (int px = x0; px < x1; ++px) {
+        int i = px - x;
+        unsigned rgb = i < half
+            ? ui_lerp_rgb24(c0, c1, (unsigned)(i * 255 / half))
+            : ui_lerp_rgb24(c1, c2, (unsigned)((i - half) * 255 / (w - half > 0 ? w - half : 1)));
+        Uint8 cr = (Uint8)((rgb >> 16) & 0xffu);
+        Uint8 cg = (Uint8)((rgb >> 8) & 0xffu);
+        Uint8 cb = (Uint8)(rgb & 0xffu);
+        for (int py = y0; py < y1; ++py) {
+            Uint8 *dst = (Uint8 *)panel->pixels + py * panel->pitch + px * 4;
+            dst[0] = cr;
+            dst[1] = cg;
+            dst[2] = cb;
+            dst[3] = 255u;
+        }
+    }
+}
+
+static void rm_ambient_bg(SDL_Surface *panel, Uint32 accent)
+{
+    if (!panel || !panel->pixels)
+        return;
+    int w = panel->w, h = panel->h;
+    int c1x = w / 5, c1y = h / 6;
+    int c2x = (w * 5) / 6, c2y = (h * 4) / 5;
+    int r1_sq = (w / 2) * (w / 2);
+    int r2_sq = (w / 2) * (w / 2);
+    unsigned a1_r = (accent >> 16) & 0xffu, a1_g = (accent >> 8) & 0xffu, a1_b = accent & 0xffu;
+    unsigned a2_r = 0x4Cu, a2_g = 0x7Eu, a2_b = 0xFFu;
+    for (int y = 0; y < h; ++y) {
+        unsigned base = ui_lerp_rgb24(0x13192Au, 0x0B0E17u, (unsigned)(y * 255 / (h > 1 ? h - 1 : 1)));
+        unsigned br = (base >> 16) & 0xffu, bg = (base >> 8) & 0xffu, bb = base & 0xffu;
+        int dy1 = y - c1y, dy2 = y - c2y;
+        int dy1_sq = dy1 * dy1, dy2_sq = dy2 * dy2;
+        Uint8 *row = (Uint8 *)panel->pixels + y * panel->pitch;
+        for (int x = 0; x < w; ++x) {
+            unsigned r = br, g = bg, b = bb;
+            int dx1 = x - c1x;
+            int d1 = dx1 * dx1 + dy1_sq;
+            if (d1 < r1_sq) {
+                unsigned f = (unsigned)((r1_sq - d1) * 34 / r1_sq);
+                f = (f * f) / 34u;
+                r += (a1_r * f) >> 8;
+                g += (a1_g * f) >> 8;
+                b += (a1_b * f) >> 8;
+            }
+            int dx2 = x - c2x;
+            int d2 = dx2 * dx2 + dy2_sq;
+            if (d2 < r2_sq) {
+                unsigned f = (unsigned)((r2_sq - d2) * 26 / r2_sq);
+                f = (f * f) / 26u;
+                r += (a2_r * f) >> 8;
+                g += (a2_g * f) >> 8;
+                b += (a2_b * f) >> 8;
+            }
+            row[x * 4 + 0] = (Uint8)(r > 255u ? 255u : r);
+            row[x * 4 + 1] = (Uint8)(g > 255u ? 255u : g);
+            row[x * 4 + 2] = (Uint8)(b > 255u ? 255u : b);
+            row[x * 4 + 3] = 255u;
+        }
+    }
 }
 
 enum { MENU_GLYPH_CACHE_SIZE = 1024, MENU_MAX_FALLBACK_FACES = 8 };
@@ -1639,52 +1895,95 @@ static void format_qs_slot_summary(SwitchMenuLang lang, const SwitchMenuQuickSav
         snprintf(out, cap, "%s", switch_menu_tr_lang(lang, "已保存", "保存済み", "Saved"));
 }
 
+static void rm_engine_badge(SDL_Surface *panel, FT_Face face, int right_x, int y, Uint32 accent)
+{
+    int tw = measure_text_width(face, 12, ALICEHUB_ENGINE);
+    int bw = tw + 22;
+    if (bw < 72) bw = 72;
+    int bx = right_x - bw;
+    rm_gradient_rounded(panel, bx, y, bw, 22, 11,
+                        ui_lerp_rgb24(0x1E263Du, accent, 48u),
+                        ui_lerp_rgb24(0x151B2Du, accent, 24u), 255u);
+    rm_stroke_rounded(panel, bx, y, bw, 22, 11, 1, accent, 185u);
+    text_centered(panel, face, bx, y, bw, 22, 12, ui_lerp_rgb24(accent, 0xFFFFFFu, 150u), ALICEHUB_ENGINE);
+}
+
 static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPage *page,
                                   SwitchMenuLang lang)
 {
-    fill(panel, 0, 0, PANEL_W, PANEL_H, 0x111827);
-    fill(panel, 0, 0, PANEL_W, 56, 0x18233a);
-    text(panel, face, 24, 18, 430, 12, 0x93ace0, "ALICEHUB  /  " ALICEHUB_ENGINE);
-    text(panel, face, 24, 44, 430, 22, 0xf5f7ff, page_title(SWITCH_MENU_PAGE_QUICKSAVE, lang));
+    Uint32 accent = rm_engine_accent();
+    rm_ambient_bg(panel, accent);
+
+    /* Frosted dark-glass header + animated tri-tone hairline */
+    rm_gradient_rounded(panel, 0, 0, PANEL_W, 54, 0, 0x171D30u, 0x111624u, 240u);
+    float ep = ui_ease_out_cubic(page->enter_progress);
+    int bar_w = ui_lerp_i(160, PANEL_W, ep);
+    rm_gradient_h_tri(panel, 0, 54, bar_w, 2, accent, 0x8FA6FFu, 0x4CC3FFu);
+
+    rm_fill_rounded(panel, 24, 10, 3, 10, 1, accent, 255u);
+    text(panel, face, 32, 19, 430, 11, 0x99A5C4u, "ALICEHUB");
+    text(panel, face, 24, 44, 430, 22, 0xf5f7ffu, page_title(SWITCH_MENU_PAGE_QUICKSAVE, lang));
     if (page->qs_movie) {
-        fill(panel, 446, 16, 174, 26, 0x4b2f16);
-        fill_border(panel, 446, 16, 174, 26, 1, 0xd49648);
-        text_centered(panel, face, 446, 16, 174, 26, 13, 0xffd27d,
+        rm_gradient_rounded(panel, 448, 16, 172, 24, 12, 0x523418u, 0x3D2510u, 255u);
+        rm_stroke_rounded(panel, 448, 16, 172, 24, 12, 1, 0xE6A24Cu, 220u);
+        text_centered(panel, face, 448, 16, 172, 24, 12, 0xffd27du,
                       switch_menu_tr_lang(lang, "视频播放中", "動画再生中", "Movie playback"));
+    } else {
+        rm_engine_badge(panel, face, 620, 16, accent);
     }
 
     /* Left pane: 10 slots visible simultaneously (y = 64..292). */
     size_t n = page->qs_count;
     if (n > SWITCH_MENU_QUICKSAVE_SLOTS)
         n = SWITCH_MENU_QUICKSAVE_SLOTS;
+
+    /* Pass 1: Resting glass slot pills */
+    for (size_t i = 0; i < n; ++i) {
+        int y = 64 + (int)i * 23;
+        rm_gradient_rounded(panel, 20, y, 292, 21, 6, 0x192032u, 0x141928u, 255u);
+        rm_stroke_rounded(panel, 20, y, 292, 21, 6, 1, 0x2A3550u, 150u);
+    }
+
+    /* Pass 2: Smooth gliding focus highlight */
+    if (n > 0 && page->focus < n) {
+        int fy = page->anim_focus_init ? (int)(page->anim_focus_y + 0.5f) : (64 + (int)page->focus * 23);
+        bool del_armed = page->qs_confirm_delete;
+        Uint32 f_top = del_armed ? 0x62262Eu : ui_lerp_rgb24(0x253258u, accent, 42u);
+        Uint32 f_bot = del_armed ? 0x471B22u : ui_lerp_rgb24(0x1C2544u, accent, 20u);
+        Uint32 f_bd  = del_armed ? 0xFF8A80u : ui_lerp_rgb24(accent, 0x90A8FFu, 125u);
+        rm_gradient_rounded(panel, 20, fy, 292, 21, 6, f_top, f_bot, 255u);
+        rm_fill_rounded(panel, 23, fy + 4, 3, 13, 1, del_armed ? 0xFF8A80u : accent, 255u);
+        rm_stroke_rounded(panel, 20, fy, 292, 21, 6, 1, f_bd, 240u);
+    }
+
+    /* Pass 3: Slot status indicator dots + labels */
     for (size_t i = 0; i < n; ++i) {
         const SwitchMenuQuickSaveSlot *s = &page->qs_slots[i];
         int slot_num = s->slot > 0 ? s->slot : (int)(i + 1);
         int y = 64 + (int)i * 23;
         bool focused = (i == page->focus);
-        bool del_armed = page->qs_confirm_delete && focused;
-        Uint32 bg = del_armed ? 0x5c2424 : (focused ? 0x2a4777 : 0x1a2538);
-        fill(panel, 20, y, 292, 21, bg);
-        if (focused)
-            fill_border(panel, 20, y, 292, 21, 1, del_armed ? 0xff8a80 : 0x7cb0ff);
+        Uint32 dot_col = !s->exists ? 0x45506Eu : (!s->compatible ? 0xFFB84Du : 0x4ADE80u);
+        rm_fill_rounded(panel, 30, y + 8, 5, 5, 2, dot_col, s->exists ? 255u : 180u);
 
         char name_buf[32];
         char sum_buf[32];
         format_qs_slot_label(lang, slot_num, name_buf, sizeof(name_buf));
         format_qs_slot_summary(lang, s, sum_buf, sizeof(sum_buf));
-        Uint32 name_col = focused ? 0xffffff : 0xe4ecfa;
-        Uint32 sum_col = !s->exists ? 0x7d8ea8 : (!s->compatible ? 0xffb36b : 0xafcdfd);
-        text(panel, face, 30, y + 16, 162, 14, name_col, name_buf);
-        text(panel, face, 166, y + 16, 306, 13, sum_col, sum_buf);
+        Uint32 name_col = focused ? 0xffffffu : 0xe4ecfau;
+        Uint32 sum_col = !s->exists ? 0x7d8ea8u : (!s->compatible ? 0xffb36bu : 0xafcdfdu);
+        text(panel, face, 40, y + 15, 162, 13, name_col, name_buf);
+        text(panel, face, 166, y + 15, 306, 12, sum_col, sum_buf);
     }
 
-    /* Right side panel: PNG thumbnail preview + slot metadata + action badges. */
-    fill(panel, 324, 64, 296, 228, 0x162033);
-    fill_border(panel, 324, 64, 296, 228, 1, 0x2b3c5a);
+    /* Right side panel: Elevated glass card + PNG thumbnail preview + rounded action pills. */
+    rm_shadow(panel, 324, 64, 296, 228, 12, 6, 3, 95u);
+    rm_gradient_rounded(panel, 324, 64, 296, 228, 12, 0x1B2236u, 0x131826u, 255u);
+    rm_stroke_rounded(panel, 324, 64, 296, 228, 12, 1, 0x313E5Eu, 200u);
+    rm_fill_rounded(panel, 336, 65, 272, 1, 0, 0xFFFFFFu, 32u);
 
     const SwitchMenuQuickSaveSlot *sel = (n > 0 && page->focus < n) ? &page->qs_slots[page->focus] : NULL;
-    fill(panel, 334, 74, 276, 156, 0x0d1422);
-    fill_border(panel, 334, 74, 276, 156, 1, 0x2a3b58);
+    /* Keep exact 0x0d1422 preview well interior so empty-slot contrast and pixel invariants match. */
+    rm_fill_rounded(panel, 334, 74, 276, 156, 8, 0x0d1422u, 255u);
     if (sel && sel->exists && qs_thumb_cache.loaded && qs_thumb_cache.rgba &&
         qs_thumb_cache.slot == sel->slot) {
         blit_rgba_letterbox(panel, qs_thumb_cache.rgba, qs_thumb_cache.w, qs_thumb_cache.h,
@@ -1693,50 +1992,61 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
         const char *placeholder = (!sel || !sel->exists)
             ? switch_menu_tr_lang(lang, "空槽位", "空きスロット", "Empty slot")
             : switch_menu_tr_lang(lang, "无预览图", "プレビューなし", "No preview");
-        text_centered(panel, face, 334, 74, 276, 156, 16, 0x7d8ea8, placeholder);
+        text_centered(panel, face, 334, 74, 276, 156, 15, 0x7d8ea8u, placeholder);
     }
+    rm_stroke_rounded(panel, 334, 74, 276, 156, 8, 1, 0x2E3D5Cu, 200u);
 
     if (sel) {
         int slot_num = sel->slot > 0 ? sel->slot : (int)(page->focus + 1);
         char name_buf[32], sum_buf[32], meta_buf[80];
         format_qs_slot_label(lang, slot_num, name_buf, sizeof(name_buf));
         format_qs_slot_summary(lang, sel, sum_buf, sizeof(sum_buf));
-        snprintf(meta_buf, sizeof(meta_buf), "%s  -  %s", name_buf, sum_buf);
-        text(panel, face, 334, 249, 610, 14, 0xf5f7ff, meta_buf);
+        snprintf(meta_buf, sizeof(meta_buf), "%s  ·  %s", name_buf, sum_buf);
+        text(panel, face, 336, 249, 610, 13, 0xf5f7ffu, meta_buf);
 
         bool can_load = !page->qs_movie && sel->exists && sel->compatible;
         bool can_save = !page->qs_movie;
         bool can_del = sel->exists;
 
-        fill(panel, 334, 260, 88, 22, can_load ? 0x22406d : 0x1a2232);
-        fill_border(panel, 334, 260, 88, 22, 1, can_load ? 0x5c8de0 : 0x2a364c);
-        text_centered(panel, face, 334, 260, 88, 22, 12, can_load ? 0xf5f7ff : 0x62728c,
+        rm_gradient_rounded(panel, 334, 260, 88, 22, 11,
+                            can_load ? 0x2B4D84u : 0x1A2030u,
+                            can_load ? 0x1E3864u : 0x151A28u, 255u);
+        rm_stroke_rounded(panel, 334, 260, 88, 22, 11, 1, can_load ? 0x6CA0F2u : 0x2A354Cu, 210u);
+        text_centered(panel, face, 334, 260, 88, 22, 12, can_load ? 0xf5f7ffu : 0x62728cu,
                       switch_menu_tr_lang(lang, "A 读档", "A 読込", "A Load"));
 
-        fill(panel, 428, 260, 88, 22, can_save ? 0x1f4d3a : 0x1a2232);
-        fill_border(panel, 428, 260, 88, 22, 1, can_save ? 0x4ba87d : 0x2a364c);
+        rm_gradient_rounded(panel, 428, 260, 88, 22, 11,
+                            can_save ? 0x225A42u : 0x1A2030u,
+                            can_save ? 0x184230u : 0x151A28u, 255u);
+        rm_stroke_rounded(panel, 428, 260, 88, 22, 11, 1, can_save ? 0x52C08Eu : 0x2A354Cu, 210u);
 #ifdef ALICEHUB_LINUX
-        text_centered(panel, face, 428, 260, 88, 22, 12, can_save ? 0xf5f7ff : 0x62728c,
+        text_centered(panel, face, 428, 260, 88, 22, 12, can_save ? 0xf5f7ffu : 0x62728cu,
                       switch_menu_tr_lang(lang, "X/S 存档", "X/S 保存", "X/S Save"));
 #else
-        text_centered(panel, face, 428, 260, 88, 22, 12, can_save ? 0xf5f7ff : 0x62728c,
+        text_centered(panel, face, 428, 260, 88, 22, 12, can_save ? 0xf5f7ffu : 0x62728cu,
                       switch_menu_tr_lang(lang, "X 存档", "X 保存", "X Save"));
 #endif
 
-        fill(panel, 522, 260, 88, 22, can_del ? 0x5c2424 : 0x1a2232);
-        fill_border(panel, 522, 260, 88, 22, 1, can_del ? 0xd96b6b : 0x2a364c);
+        rm_gradient_rounded(panel, 522, 260, 88, 22, 11,
+                            can_del ? 0x65272Eu : 0x1A2030u,
+                            can_del ? 0x4A1B22u : 0x151A28u, 255u);
+        rm_stroke_rounded(panel, 522, 260, 88, 22, 11, 1, can_del ? 0xE5737Au : 0x2A354Cu, 210u);
 #ifdef ALICEHUB_LINUX
-        text_centered(panel, face, 522, 260, 88, 22, 12, can_del ? 0xffd7d7 : 0x62728c,
+        text_centered(panel, face, 522, 260, 88, 22, 12, can_del ? 0xffd7d7u : 0x62728cu,
                       switch_menu_tr_lang(lang, "Y/Del 删", "Y/Del 削", "Y/Del"));
 #else
-        text_centered(panel, face, 522, 260, 88, 22, 12, can_del ? 0xffd7d7 : 0x62728c,
+        text_centered(panel, face, 522, 260, 88, 22, 12, can_del ? 0xffd7d7u : 0x62728cu,
                       switch_menu_tr_lang(lang, "Y 删除", "Y 削除", "Y Delete"));
 #endif
     }
 
-    text(panel, face, 24, 315, 616, 13, page->qs_confirm_delete ? 0xffd27d : 0xb7d5ff, page->status);
+    text(panel, face, 24, 315, 616, 13, page->qs_confirm_delete ? 0xffd27du : 0xb7d5ffu, page->status);
+
+    /* Frosted bottom control bar */
+    rm_fill_rounded(panel, 0, 326, PANEL_W, 1, 0, 0xFFFFFFu, 28u);
+    rm_gradient_rounded(panel, 0, 327, PANEL_W, PANEL_H - 327, 0, 0x131724u, 0x0D1018u, 255u);
 #ifdef ALICEHUB_LINUX
-    text(panel, face, 24, 344, 616, 13, 0xb7c3d9,
+    text(panel, face, 24, 347, 616, 13, 0xb7c3d9u,
          page->qs_confirm_delete
              ? switch_menu_tr_lang(lang,
                                    "左/右: 选择   Enter/A: 确认   Esc/B: 取消",
@@ -1747,7 +2057,7 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
                                    "Enter/A: 読込   S/X: 保存   Del/Y: 削除   Esc/B: 戻る",
                                    "Enter/A: Load   S/X: Save   Del/Y: Delete   Esc/B: Back"));
 #else
-    text(panel, face, 24, 344, 616, 14, 0xb7c3d9,
+    text(panel, face, 24, 347, 616, 14, 0xb7c3d9u,
          page->qs_confirm_delete
              ? switch_menu_tr_lang(lang,
                                    "左/右: 选择    A: 确认    B: 取消",
@@ -1759,11 +2069,13 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
                                    "A: Load    X: Save    Y: Delete    B: Back"));
 #endif
 
-    /* Explicit two-step Delete Slot N? confirmation card overlay. */
+    /* Explicit two-step Delete Slot N? rounded confirmation modal overlay. */
     if (page->qs_confirm_delete) {
         dim_surface(panel);
-        fill(panel, 120, 96, 400, 168, 0x1a2538);
-        fill_border(panel, 120, 96, 400, 168, 2, 0xe06c75);
+        rm_shadow(panel, 120, 96, 400, 168, 14, 10, 6, 175u);
+        rm_gradient_rounded(panel, 120, 96, 400, 168, 14, 0x1E2538u, 0x151A28u, 255u);
+        rm_gradient_h_tri(panel, 136, 97, 368, 2, 0xFF6B7Cu, 0xE05666u, 0xFFB84Du);
+        rm_stroke_rounded(panel, 120, 96, 400, 168, 14, 1, 0xE06C75u, 210u);
         char title_buf[64];
         if (lang == SWITCH_MENU_LANG_ZH)
             snprintf(title_buf, sizeof(title_buf), "删除槽位 %d？", page->qs_confirm_slot);
@@ -1771,23 +2083,28 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
             snprintf(title_buf, sizeof(title_buf), "スロット %d を削除しますか？", page->qs_confirm_slot);
         else
             snprintf(title_buf, sizeof(title_buf), "Delete Slot %d?", page->qs_confirm_slot);
-        text_centered(panel, face, 132, 108, 376, 32, 20, 0xffd27d, title_buf);
-        text_centered(panel, face, 132, 144, 376, 26, 14, 0xd8e2f5,
+        text_centered(panel, face, 132, 108, 376, 32, 20, 0xffd27du, title_buf);
+        text_centered(panel, face, 132, 144, 376, 26, 14, 0xd8e2f5u,
                       switch_menu_tr_lang(lang,
                                           "此操作无法撤销。",
                                           "この操作は取り消せません。",
                                           "This action cannot be undone."));
 
         bool cancel_sel = !page->qs_confirm_ok;
-        fill(panel, 148, 198, 156, 42, cancel_sel ? 0x2a4777 : 0x1f2d45);
-        fill_border(panel, 148, 198, 156, 42, cancel_sel ? 2 : 1, cancel_sel ? 0x8db6ff : 0x3a4e70);
-        text_centered(panel, face, 148, 198, 156, 42, 17, 0xf5f7ff,
+        rm_gradient_rounded(panel, 148, 198, 156, 42, 10,
+                            cancel_sel ? 0x355896u : 0x202940u,
+                            cancel_sel ? 0x243E6Fu : 0x181F32u, 255u);
+        rm_stroke_rounded(panel, 148, 198, 156, 42, 10, cancel_sel ? 2 : 1,
+                          cancel_sel ? 0x90B6FFu : 0x3A4E70u, 235u);
+        text_centered(panel, face, 148, 198, 156, 42, 16, 0xf5f7ffu,
                       switch_menu_tr_lang(lang, "取消", "キャンセル", "Cancel"));
 
-        fill(panel, 336, 198, 156, 42, page->qs_confirm_ok ? 0x8c2d2d : 0x2b1f26);
-        fill_border(panel, 336, 198, 156, 42, page->qs_confirm_ok ? 2 : 1,
-                    page->qs_confirm_ok ? 0xff8a80 : 0x5c3a40);
-        text_centered(panel, face, 336, 198, 156, 42, 17, 0xffffff,
+        rm_gradient_rounded(panel, 336, 198, 156, 42, 10,
+                            page->qs_confirm_ok ? 0xA8323Eu : 0x2E1F26u,
+                            page->qs_confirm_ok ? 0x7A2029u : 0x22171Du, 255u);
+        rm_stroke_rounded(panel, 336, 198, 156, 42, 10, page->qs_confirm_ok ? 2 : 1,
+                          page->qs_confirm_ok ? 0xFF948Eu : 0x5C3A40u, 240u);
+        text_centered(panel, face, 336, 198, 156, 42, 16, 0xffffffu,
                       switch_menu_tr_lang(lang, "确认删除", "削除", "Confirm"));
     }
 }
@@ -1795,31 +2112,88 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
 static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
                  const SwitchMenuRow *rows, size_t count, SwitchMenuLang lang)
 {
-    fill(panel, 0, 0, PANEL_W, PANEL_H, 0x111827);
-    fill(panel, 0, 0, PANEL_W, 72, 0x18233a);
-    text(panel, face, 28, 25, 612, 14, 0x93ace0, "ALICEHUB  /  " ALICEHUB_ENGINE);
-    text(panel, face, 28, 56, 612, 27, 0xf5f7ff, page_title(page->kind, lang));
+    Uint32 accent = rm_engine_accent();
+    rm_ambient_bg(panel, accent);
+
+    /* Frosted dark-glass top header + animated AliceHub tri-tone accent hairline */
+    rm_gradient_rounded(panel, 0, 0, PANEL_W, 69, 0, 0x171D30u, 0x111624u, 240u);
+    float ep = ui_ease_out_cubic(page->enter_progress);
+    int bar_w = ui_lerp_i(160, PANEL_W, ep);
+    rm_gradient_h_tri(panel, 0, 69, bar_w, 2, accent, 0x8FA6FFu, 0x4CC3FFu);
+
+    rm_fill_rounded(panel, 28, 14, 3, 11, 1, accent, 255u);
+    text(panel, face, 37, 24, 460, 12, 0x99A5C4u, "ALICEHUB");
+    text(panel, face, 28, 55, 500, 26, 0xf5f7ffu, page_title(page->kind, lang));
+    rm_engine_badge(panel, face, 614, 24, accent);
+
+    int slide_y = ui_lerp_i(8, 0, ep);
+
+    /* Pass 1: Resting glass row cards */
     for (size_t i = page->top; i < count && i < page->top + VISIBLE_ROWS; ++i) {
-        int y = 82 + (int)(i - page->top) * 36;
+        int y = 82 + (int)(i - page->top) * 36 + slide_y;
+        rm_gradient_rounded(panel, 22, y, 590, 32, 9, 0x1A2134u, 0x141928u, 255u);
+        rm_stroke_rounded(panel, 22, y, 590, 32, 9, 1, 0x2B3652u, 155u);
+    }
+
+    /* Pass 2: Smooth gliding elevated focus card */
+    if (count > 0 && page->focus >= page->top && page->focus < page->top + VISIBLE_ROWS && page->focus < count) {
+        int fy = (page->anim_focus_init
+            ? (int)(page->anim_focus_y + 0.5f)
+            : (82 + (int)(page->focus - page->top) * 36)) + slide_y;
+        bool armed = row_is_armed(page, rows, count, page->focus);
+        Uint32 f_top = armed ? 0x6A3D1Cu : ui_lerp_rgb24(0x253258u, accent, 42u);
+        Uint32 f_bot = armed ? 0x4E2B14u : ui_lerp_rgb24(0x1C2544u, accent, 20u);
+        Uint32 f_bar = armed ? 0xFFD27Du : ui_lerp_rgb24(accent, 0xFFFFFFu, 40u);
+        Uint32 f_bd  = armed ? 0xFFB84Du : ui_lerp_rgb24(accent, 0x90A8FFu, 125u);
+        rm_shadow(panel, 22, fy, 590, 32, 9, 5, 2, 100u);
+        rm_gradient_rounded(panel, 22, fy, 590, 32, 9, f_top, f_bot, 255u);
+        rm_fill_rounded(panel, 32, fy + 1, 570, 1, 0, 0xFFFFFFu, 42u);
+        rm_fill_rounded(panel, 26, fy + 6, 3, 20, 1, f_bar, 255u);
+        rm_stroke_rounded(panel, 22, fy, 590, 32, 9, 1, f_bd, 240u);
+    }
+
+    /* Pass 3: Labels, value pills, and submenu indicators */
+    for (size_t i = page->top; i < count && i < page->top + VISIBLE_ROWS; ++i) {
+        int y = 82 + (int)(i - page->top) * 36 + slide_y;
+        bool focused = (i == page->focus);
         bool armed = row_is_armed(page, rows, count, i);
-        Uint32 bg = armed ? 0x5c3818 : (i == page->focus ? 0x2a4777 : 0x1a2538);
         const char *val = armed
             ? switch_menu_tr_lang(lang, "[A] 确认", "[A] 確認", "[A] Confirm")
             : rows[i].value;
-        Uint32 val_color = armed ? 0xffd27d : 0xafcdfd;
-        fill(panel, 22, y, 590, 32, bg);
-        text(panel, face, 34, y + 22, 456, 19, 0xf5f7ff, rows[i].label);
-        text(panel, face, 462, y + 22, 604, 17, val_color, val);
+        text(panel, face, 38, y + 22, 444, 18, focused ? 0xffffffu : 0xe4e9f7u, rows[i].label);
+        if (val && *val) {
+            int vw = measure_text_width(face, 14, val);
+            int pill_w = vw + 20;
+            if (pill_w > 162) pill_w = 162;
+            if (pill_w < 46) pill_w = 46;
+            int pill_x = 602 - pill_w;
+            Uint32 p_bg = armed ? 0x4A2910u : (focused ? 0x18213Bu : 0x1D253Bu);
+            Uint32 p_bd = armed ? 0xFFB84Du : (focused ? accent : 0x324060u);
+            Uint32 p_fg = armed ? 0xFFD27Du : (focused ? 0xFFFFFFu : 0xAFCDFDu);
+            rm_fill_rounded(panel, pill_x, y + 5, pill_w, 22, 11, p_bg, 235u);
+            rm_stroke_rounded(panel, pill_x, y + 5, pill_w, 22, 11, 1, p_bd, focused || armed ? 220u : 150u);
+            text_centered(panel, face, pill_x, y + 5, pill_w, 22, 14, p_fg, val);
+        } else if (rows[i].action == MENU_QUICKSAVE || rows[i].action == MENU_AUDIO_MIXER ||
+                   rows[i].action == MENU_MODIFIERS) {
+            text(panel, face, 592, y + 22, 608, 18, focused ? ui_lerp_rgb24(accent, 0xFFFFFFu, 110u) : 0x7A87A6u, "›");
+        }
     }
+
     if (count > VISIBLE_ROWS) {
         int thumb = VISIBLE_ROWS * 212 / (int)count;
-        fill(panel, 619, 82, 3, 212, 0x273650);
-        fill(panel, 619, 82 + (212 - thumb) * (int)page->top / (int)(count - VISIBLE_ROWS),
-             3, thumb, 0x8daef0);
+        if (thumb < 24) thumb = 24;
+        rm_fill_rounded(panel, 619, 82, 4, 212, 2, 0x1F273Cu, 255u);
+        rm_fill_rounded(panel, 619, 82 + (212 - thumb) * (int)page->top / (int)(count - VISIBLE_ROWS),
+                        4, thumb, 2, ui_lerp_rgb24(accent, 0x90A8FFu, 120u), 255u);
     }
-    text(panel, face, 28, 321, 612, 13, page->confirm_armed ? 0xffd27d : 0xb7d5ff, page->status);
+
+    text(panel, face, 28, 319, 612, 13, page->confirm_armed ? 0xffd27du : 0xb7d5ffu, page->status);
+
+    /* Frosted bottom control bar */
+    rm_fill_rounded(panel, 0, 326, PANEL_W, 1, 0, 0xFFFFFFu, 28u);
+    rm_gradient_rounded(panel, 0, 327, PANEL_W, PANEL_H - 327, 0, 0x131724u, 0x0D1018u, 255u);
 #ifdef ALICEHUB_LINUX
-    text(panel, face, 28, 346, 612, 14, 0xb7c3d9,
+    text(panel, face, 28, 347, 612, 13, 0xb7c3d9u,
          page->confirm_armed
              ? switch_menu_tr_lang(lang,
                                    "Enter/A: 确认   Esc/B: 取消   方向键: 取消并移动",
@@ -1830,7 +2204,7 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
                                    "方向キー: 移動   Enter/A: 決定   Esc/B: 戻る   F1/L+R: 閉じる",
                                    "Arrows/D-pad: Move   Enter/A: Select   Esc/B: Back   F1/L+R: Close"));
 #else
-    text(panel, face, 28, 346, 612, 15, 0xb7c3d9,
+    text(panel, face, 28, 347, 612, 14, 0xb7c3d9u,
          page->confirm_armed
              ? switch_menu_tr_lang(lang,
                                    "A: 确认    B: 取消    上/下: 取消并移动",
@@ -1958,7 +2332,28 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
     size_t count = 0, parent_focus = 0, parent_top = 0;
     bool input_ready = false, dirty = true, closing = false;
     unsigned previous = input.keys;
+    uint64_t anim_prev_ms = monotonic_ms();
     while (!switch_menu_lifecycle_pending()) {
+        uint64_t tick_ms = monotonic_ms();
+        uint64_t dt_ms = tick_ms > anim_prev_ms ? (tick_ms - anim_prev_ms) : 16u;
+        anim_prev_ms = tick_ms;
+        if (!closing) {
+            if (page.enter_progress < 1.0f) {
+                page.enter_progress += (float)(dt_ms > 64u ? 64u : dt_ms) / 140.0f;
+                if (page.enter_progress >= 1.0f)
+                    page.enter_progress = 1.0f;
+                dirty = true;
+            }
+            float target_y = page.qs_picker
+                ? (float)(64 + (int)page.focus * 23)
+                : (float)(82 + (int)(page.focus >= page.top ? page.focus - page.top : 0) * 36);
+            if (!page.anim_focus_init) {
+                page.anim_focus_y = target_y;
+                page.anim_focus_init = true;
+            } else if (ui_step_exp_f(&page.anim_focus_y, target_y, dt_ms, 26.0f, 0.35f)) {
+                dirty = true;
+            }
+        }
         if (dirty && !closing) {
             lang = switch_menu_current_lang();
             if (page.qs_picker && menu->quicksave_slots && menu->quicksave_action) {
@@ -2428,43 +2823,59 @@ static void draw_dialog(SDL_Surface *panel, FT_Face face,
                         const SDL_Rect *cancel_rc, const SDL_Rect *ok_rc,
                         SwitchMenuLang lang)
 {
-    fill(panel, 0, 0, PANEL_W, PANEL_H, 0x111827);
-    fill(panel, 0, 0, PANEL_W, 64, 0x18233a);
-    text(panel, face, 28, 22, 612, 13, 0x93ace0, "ALICEHUB  /  " ALICEHUB_ENGINE);
-    text(panel, face, 28, 50, 612, 23, 0xf5f7ff,
+    Uint32 accent = rm_engine_accent();
+    rm_ambient_bg(panel, accent);
+
+    rm_gradient_rounded(panel, 0, 0, PANEL_W, 62, 0, 0x171D30u, 0x111624u, 240u);
+    rm_gradient_h_tri(panel, 0, 62, PANEL_W, 2, accent, 0x8FA6FFu, 0x4CC3FFu);
+    rm_fill_rounded(panel, 28, 12, 3, 10, 1, accent, 255u);
+    text(panel, face, 36, 21, 460, 12, 0x99A5C4u, "ALICEHUB");
+    text(panel, face, 28, 50, 500, 23, 0xf5f7ffu,
          (title && *title)
              ? title
              : (ok_only ? switch_menu_tr_lang(lang, "提示", "お知らせ", "Notice")
                         : switch_menu_tr_lang(lang, "确认", "確認", "Confirm")));
+    rm_engine_badge(panel, face, 614, 20, accent);
 
-    fill(panel, 28, 78, 584, 174, 0x162033);
-    fill_border(panel, 28, 78, 584, 174, 1, 0x2b3c5a);
-    text_wrapped(panel, face, 44, 112, 552, 28, 5, 20, 0xf5f7ff, message ? message : "");
+    rm_shadow(panel, 28, 78, 584, 174, 14, 8, 4, 105u);
+    rm_gradient_rounded(panel, 28, 78, 584, 174, 14, 0x1C2338u, 0x141928u, 255u);
+    rm_fill_rounded(panel, 44, 79, 552, 1, 0, 0xFFFFFFu, 34u);
+    rm_stroke_rounded(panel, 28, 78, 584, 174, 14, 1, 0x334062u, 205u);
+    text_wrapped(panel, face, 46, 112, 548, 28, 5, 19, 0xf5f7ffu, message ? message : "");
 
     if (!ok_only) {
         bool cancel_sel = !select_ok;
-        fill(panel, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h,
-             cancel_sel ? 0x2a4777 : 0x1f2d45);
-        fill_border(panel, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h,
-                    cancel_sel ? 2 : 1, cancel_sel ? 0x8db6ff : 0x3a4e70);
+        if (cancel_sel)
+            rm_shadow(panel, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h, 12, 6, 3, 115u);
+        rm_gradient_rounded(panel, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h, 12,
+                            cancel_sel ? 0x3A5EA0u : 0x202840u,
+                            cancel_sel ? 0x264174u : 0x171D30u, 255u);
+        rm_stroke_rounded(panel, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h, 12,
+                          cancel_sel ? 2 : 1, cancel_sel ? 0x9BBFFFu : 0x3A4A6Cu, 235u);
         text_centered(panel, face, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h,
-                      19, 0xf5f7ff,
+                      18, 0xf5f7ffu,
                       (cancel_label && *cancel_label)
                           ? cancel_label
                           : switch_menu_tr_lang(lang, "取消", "キャンセル", "Cancel"));
     }
 
-    fill(panel, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h, select_ok ? 0x2a4777 : 0x1f2d45);
-    fill_border(panel, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h,
-                select_ok ? 2 : 1, select_ok ? 0x8db6ff : 0x3a4e70);
+    if (select_ok)
+        rm_shadow(panel, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h, 12, 6, 3, 120u);
+    rm_gradient_rounded(panel, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h, 12,
+                        select_ok ? 0x94A8FFu : 0x202840u,
+                        select_ok ? 0x6F86F0u : 0x171D30u, 255u);
+    rm_stroke_rounded(panel, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h, 12,
+                      select_ok ? 2 : 1, select_ok ? 0xD4DFFFu : 0x3A4A6Cu, 235u);
     text_centered(panel, face, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h,
-                  19, 0xf5f7ff,
+                  18, select_ok ? 0x0B0F1Cu : 0xf5f7ffu,
                   (ok_label && *ok_label)
                       ? ok_label
                       : switch_menu_tr_lang(lang, "确定", "OK", "OK"));
 
+    rm_fill_rounded(panel, 0, 326, PANEL_W, 1, 0, 0xFFFFFFu, 28u);
+    rm_gradient_rounded(panel, 0, 327, PANEL_W, PANEL_H - 327, 0, 0x131724u, 0x0D1018u, 255u);
 #ifdef ALICEHUB_LINUX
-    text(panel, face, 28, 344, 612, 14, 0xb7c3d9,
+    text(panel, face, 28, 347, 612, 13, 0xb7c3d9u,
          ok_only
              ? switch_menu_tr_lang(lang,
                                    "Enter/A: 确定   Esc/B: 关闭   点击: 按钮",
@@ -2475,7 +2886,7 @@ static void draw_dialog(SDL_Surface *panel, FT_Face face,
                                    "左右: 選択   Enter/A: 決定   Esc/B: キャンセル   クリック: ボタン",
                                    "Left/Right: Select   Enter/A: Confirm   Esc/B: Cancel   Click: Button"));
 #else
-    text(panel, face, 28, 344, 612, 14, 0xb7c3d9,
+    text(panel, face, 28, 347, 612, 14, 0xb7c3d9u,
          ok_only
              ? switch_menu_tr_lang(lang,
                                    "A / B: 确定    触屏: 点击按钮",

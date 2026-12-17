@@ -14,6 +14,7 @@
 #include "hub/model.h"
 #include "hub/fs_util.h"
 #include "hub/controller_runtime.h"
+#include "hub/ui_anim.h"
 #include "launcher.h"
 #include "picker_art.h"
 #include "picker_renderer.h"
@@ -94,80 +95,167 @@ void alicehub_switch_set_launch_error(const char *message)
         snprintf(launch_error, sizeof(launch_error), "Engine startup failed");
 }
 
+static unsigned launcher_engine_accent(void)
+{
+#if defined(ALICEHUB_SWITCH_XSYSTEM4)
+    return ACCENT_ROSE;
+#elif defined(ALICEHUB_SWITCH_XSYSTEM35)
+    return ACCENT_CYAN;
+#else
+    return ACCENT_AMBER;
+#endif
+}
+
 static void picker_draw(Picker *picker, char **names, size_t count, size_t selected,
                         const u16 *logo, u16 *const covers[CARD_COUNT],
-                        const char *error_game, const char *error)
+                        const float card_lift[CARD_COUNT], const u16 *bg_cache,
+                        unsigned accent, const char *error_game, const char *error)
 {
-    for (int y = 0; y < PICKER_HEIGHT; ++y)
-        picker_panel(picker, 0, y, PICKER_WIDTH, 1, 0, picker_mix(0x171C2E, 0x0E1014, y * 255 / PICKER_HEIGHT));
-    picker_panel(picker, 0, 0, PICKER_WIDTH, 106, 0, SURFACE);
-    picker_panel(picker, 0, 106, PICKER_WIDTH, 1, 0, OUTLINE);
-    if (logo)
-        picker_image(picker, 64, 23, 58, 58, 15, logo);
-    picker_label(picker, 141, 65, 470, 36, INK, "AliceHub");
-    picker_panel(picker, 944, 32, 272, 42, 21, CHIP);
-    picker_label(picker, 969, 60, 1202, 21, PRIMARY, ALICEHUB_ENGINE "  /  SWITCH");
+    if (bg_cache) {
+        for (int y = 0; y < PICKER_HEIGHT; ++y)
+            memcpy(picker->pixels + (size_t)y * picker->stride,
+                   bg_cache + (size_t)y * PICKER_WIDTH,
+                   (size_t)PICKER_WIDTH * sizeof(u16));
+    } else {
+        for (int y = 0; y < PICKER_HEIGHT; ++y)
+            picker_panel(picker, 0, y, PICKER_WIDTH, 1, 0,
+                         picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / PICKER_HEIGHT)));
+    }
 
-    picker_label(picker, 64, 151, 450, 17, PRIMARY, "LOCAL LIBRARY");
-    picker_label(picker, 64, 203, 825, 44, INK, "Your games");
+    /* Frosted dark-glass header + tri-tone accent hairline */
+    picker_gradient_panel(picker, 0, 0, PICKER_WIDTH, 95, 0, 0x161B2B, 0x101420, 235u);
+    picker_gradient_h_bar(picker, 0, 95, PICKER_WIDTH, 2, accent, PRIMARY, ACCENT_CYAN);
+    if (logo) {
+        picker_shadow(picker, 64, 21, 54, 54, 15, 4, 2, 95u);
+        picker_image(picker, 64, 21, 54, 54, 15, logo);
+        picker_stroke_aa(picker, 64, 21, 54, 54, 15, 1, 0xFFFFFF, 55u);
+    }
+    picker_label(picker, 134, 62, 470, 36, INK, "AliceHub");
+
+    const char *badge = ALICEHUB_ENGINE "  /  SWITCH";
+    int badge_w = picker_text_width(picker, 17, badge) + 34;
+    if (badge_w < 190) badge_w = 190;
+    int badge_x = 1216 - badge_w;
+    picker_gradient_panel(picker, badge_x, 29, badge_w, 38, 19, 0x242D4B, 0x1A223B, 255u);
+    picker_stroke_aa(picker, badge_x, 29, badge_w, 38, 19, 1, ui_lerp_rgb24(accent, PRIMARY, 140u), 170u);
+    picker_label_centered(picker, badge_x, 29, badge_w, 38, 17, PRIMARY, badge);
+
+    picker_panel(picker, 64, 134, 4, 16, 2, accent);
+    picker_label(picker, 78, 148, 450, 17, ui_lerp_rgb24(accent, INK, 90u), "LOCAL LIBRARY");
+    picker_label(picker, 64, 204, 825, 42, INK, "Your games");
+
     if (count) {
         char position[64];
-        snprintf(position, sizeof(position), "%zu of %zu", selected + 1, count);
-        picker_label(picker, 1070, 200, 1216, 21, MUTED, position);
+        snprintf(position, sizeof(position), "%zu / %zu", selected + 1, count);
+        int pos_w = picker_text_width(picker, 17, position) + 26;
+        picker_pill(picker, 1216 - pos_w, 176, 30, 17, 0x1A2033, OUTLINE, MUTED, position);
+
         size_t first = selected / CARD_COUNT * CARD_COUNT;
         for (size_t i = first; i < count && i < first + CARD_COUNT; ++i) {
-            int x = 64 + (int)(i - first) * (CARD_WIDTH + 18);
+            size_t slot = i - first;
+            int x = 64 + (int)slot * (CARD_WIDTH + 18);
             bool focus = i == selected;
-            picker_panel(picker, x, 242, CARD_WIDTH, 334, 22, focus ? PRIMARY : OUTLINE);
-            picker_panel(picker, x + 3, 245, CARD_WIDTH - 6, 328, 19, focus ? 0x252C47 : SURFACE);
-            if (covers[i - first])
-                picker_image(picker, x + 12, 254, ART_WIDTH, ART_HEIGHT, 16, covers[i - first]);
-            else
-                picker_placeholder(picker, x + 12, 254, names[i]);
-            picker_label(picker, x + 18, 492, x + CARD_WIDTH - 15, 25, INK, names[i]);
-            if (focus) {
-                picker_panel(picker, x + 17, 518, 117, 34, 17, CHIP);
-                picker_label(picker, x + 31, 542, x + 129, 17, PRIMARY, "SELECTED");
+            float lift_t = card_lift ? card_lift[slot] : (focus ? 1.0f : 0.0f);
+            int lift_px = ui_lerp_i(0, 10, lift_t);
+            int y = 248 - lift_px;
+            int card_h = 328;
+
+            if (lift_t > 0.05f) {
+                picker_shadow(picker, x, y, CARD_WIDTH, card_h, 22, 12, 8 + lift_px / 2,
+                              (unsigned)(145.0f * lift_t + 55.0f));
+                picker_stroke_aa(picker, x - 3, y - 3, CARD_WIDTH + 6, card_h + 6, 25, 3,
+                                 accent, (unsigned)(72.0f * lift_t));
             } else {
-                picker_label(picker, x + 18, 542, x + CARD_WIDTH - 15, 17, MUTED, "LOCAL GAME");
+                picker_shadow(picker, x, y, CARD_WIDTH, card_h, 22, 5, 4, 65u);
+            }
+
+            unsigned top_c = ui_lerp_rgb24(0x1B2030, ui_lerp_rgb24(0x232C4A, accent, 34u),
+                                           (unsigned)(lift_t * 255.0f));
+            unsigned bot_c = ui_lerp_rgb24(0x141824, ui_lerp_rgb24(0x181F36, accent, 18u),
+                                           (unsigned)(lift_t * 255.0f));
+            picker_gradient_panel(picker, x, y, CARD_WIDTH, card_h, 22, top_c, bot_c, 255u);
+            picker_panel_alpha(picker, x + 22, y + 1, CARD_WIDTH - 44, 1, 0, 0xFFFFFF, focus ? 64u : 26u);
+
+            if (covers[slot])
+                picker_image(picker, x + 12, y + 12, ART_WIDTH, ART_HEIGHT, 16, covers[slot]);
+            else
+                picker_placeholder(picker, x + 12, y + 12, names[i]);
+            picker_stroke_aa(picker, x + 12, y + 12, ART_WIDTH, ART_HEIGHT, 16, 1,
+                             focus ? 0xFFFFFF : OUTLINE, focus ? 48u : 110u);
+
+            picker_label(picker, x + 18, y + 244, x + CARD_WIDTH - 15, 23,
+                         focus ? 0xFFFFFF : INK, names[i]);
+            if (focus) {
+                picker_pill(picker, x + 16, y + 274, 28, 15,
+                            ui_lerp_rgb24(0x182038, accent, 55u), accent,
+                            ui_lerp_rgb24(accent, 0xFFFFFF, 140u), "SELECTED");
+            } else {
+                picker_pill(picker, x + 16, y + 274, 28, 15, 0x1A2033, OUTLINE, MUTED, "LOCAL GAME");
+            }
+            picker_stroke_aa(picker, x, y, CARD_WIDTH, card_h, 22, focus ? 2 : 1,
+                             focus ? ui_lerp_rgb24(accent, 0xFFFFFF, 40u) : OUTLINE,
+                             focus ? 255u : 170u);
+        }
+
+        size_t page_count = (count + CARD_COUNT - 1) / CARD_COUNT;
+        if (page_count > 1) {
+            size_t cur_page = first / CARD_COUNT;
+            size_t max_dots = page_count > 12 ? 12 : page_count;
+            int dot_gap = 10;
+            int total_w = 0;
+            for (size_t d = 0; d < max_dots; ++d)
+                total_w += (d == (cur_page % max_dots) ? 26 : 8) + (d + 1 < max_dots ? dot_gap : 0);
+            int dx = (PICKER_WIDTH - total_w) / 2;
+            int dy = 598;
+            for (size_t d = 0; d < max_dots; ++d) {
+                bool is_cur = (d == (cur_page % max_dots));
+                int dw = is_cur ? 26 : 8;
+                picker_panel(picker, dx, dy, dw, 8, 4, is_cur ? accent : OUTLINE);
+                dx += dw + dot_gap;
             }
         }
     } else {
-        picker_panel(picker, 64, 242, 1152, 334, 22, OUTLINE);
-        picker_panel(picker, 65, 243, 1150, 332, 21, SURFACE);
-        picker_panel(picker, 596, 272, 88, 88, 23, CHIP);
-        picker_panel(picker, 615, 300, 23, 12, 4, PRIMARY);
-        picker_panel(picker, 615, 308, 50, 29, 6, PRIMARY);
-        picker_label(picker, 484, 408, 900, 32, INK, "Your library is empty");
-        picker_label(picker, 398, 447, 1080, 22, MUTED, "Copy each game into its own folder here:");
-        picker_panel(picker, 288, 471, 704, 54, 15, VARIANT);
-        picker_label(picker, 316, 505, 960, 21, PRIMARY, GAMES);
+        picker_shadow(picker, 64, 246, 1152, 330, 22, 8, 5, 90u);
+        picker_gradient_panel(picker, 64, 246, 1152, 330, 22, SURFACE_HI, SURFACE, 255u);
+        picker_stroke_aa(picker, 64, 246, 1152, 330, 22, 1, OUTLINE, 200u);
+        picker_panel_alpha(picker, 86, 247, 1108, 1, 0, 0xFFFFFF, 26u);
+        picker_gradient_panel(picker, 598, 274, 84, 84, 22, 0x262F4D, 0x1B2238, 255u);
+        picker_stroke_aa(picker, 598, 274, 84, 84, 22, 1, accent, 150u);
+        picker_panel(picker, 618, 302, 20, 10, 4, PRIMARY);
+        picker_panel(picker, 618, 309, 44, 26, 6, PRIMARY);
+        picker_label_centered(picker, 120, 376, 1040, 40, 32, INK, "Your library is empty");
+        picker_label_centered(picker, 120, 422, 1040, 32, 21, MUTED, "Copy each game into its own folder here:");
+        picker_panel(picker, 288, 470, 704, 52, 16, 0x131724);
+        picker_stroke_aa(picker, 288, 470, 704, 52, 16, 1, OUTLINE, 180u);
+        picker_label_centered(picker, 288, 470, 704, 52, 20, PRIMARY, GAMES);
     }
-    picker_panel(picker, 0, 628, PICKER_WIDTH, 1, 0, OUTLINE);
-    picker_panel(picker, 0, 629, PICKER_WIDTH, 91, 0, SURFACE);
+
+    picker_panel_alpha(picker, 0, 631, PICKER_WIDTH, 1, 0, 0xFFFFFF, 28u);
+    picker_gradient_panel(picker, 0, 632, PICKER_WIDTH, 88, 0, 0x131724, 0x0D1018, 255u);
     if (count) {
-        picker_panel(picker, 64, 652, 92, 34, 17, VARIANT);
-        picker_label(picker, 78, 676, 150, 18, INK, "D-pad");
-        picker_label(picker, 170, 676, 450, 21, MUTED, "Browse games");
-        picker_hint(picker, 930, "A", error ? "Dismiss" : "Start", true);
+        picker_gradient_panel(picker, 64, 653, 86, 36, 18, 0x242C44, 0x1A2033, 255u);
+        picker_stroke_aa(picker, 64, 653, 86, 36, 18, 1, OUTLINE, 190u);
+        picker_label_centered(picker, 64, 653, 86, 36, 17, INK, "D-pad");
+        picker_label(picker, 164, 678, 450, 20, MUTED, "Browse games");
+        picker_hint(picker, 916, "A", error ? "Dismiss" : "Start", true);
     }
-    picker_hint(picker, 1110, "B", "Exit", false);
+    picker_hint(picker, 1096, "B", "Exit", false);
 
     if (error) {
-        for (int y = 107; y < 628; ++y) {
-            u16 *row = picker->pixels + y * picker->stride;
-            for (int x = 0; x < PICKER_WIDTH; ++x)
-                row[x] = (row[x] & 0xf7de) >> 1;
-        }
-        picker_panel(picker, 222, 242, 836, 286, 23, OUTLINE);
-        picker_panel(picker, 224, 244, 832, 282, 21, VARIANT);
-        picker_panel(picker, 258, 274, 43, 43, 14, 0x3A2A0A);
-        picker_label(picker, 274, 306, 295, 27, WARN, "!");
-        picker_label(picker, 318, 305, 1022, 28, WARN, "Unable to start game");
-        picker_label(picker, 259, 365, 1020, 32, INK, error_game);
-        picker_label(picker, 259, 410, 1020, 21, MUTED, error);
-        picker_panel(picker, 258, 450, 177, 46, 16, PRIMARY);
-        picker_label(picker, 279, 479, 415, 20, ON_PRIMARY, "A   Dismiss");
+        picker_dim_rect(picker, 0, 0, PICKER_WIDTH, PICKER_HEIGHT, 165u);
+        picker_shadow(picker, 222, 228, 836, 286, 24, 16, 10, 175u);
+        picker_gradient_panel(picker, 222, 228, 836, 286, 24, 0x1E2538, 0x151A28, 255u);
+        picker_gradient_h_bar(picker, 246, 229, 788, 2, accent, PRIMARY, ACCENT_CYAN);
+        picker_stroke_aa(picker, 222, 228, 836, 286, 24, 1, OUTLINE, 225u);
+        picker_panel(picker, 258, 260, 44, 44, 14, 0x3A2A0A);
+        picker_stroke_aa(picker, 258, 260, 44, 44, 14, 1, WARN, 170u);
+        picker_label_centered(picker, 258, 260, 44, 44, 26, WARN, "!");
+        picker_label(picker, 318, 292, 1022, 28, WARN, "Unable to start game");
+        picker_label(picker, 259, 352, 1020, 30, INK, error_game);
+        picker_label(picker, 259, 396, 1020, 20, MUTED, error);
+        picker_gradient_panel(picker, 258, 438, 178, 46, 23, 0xA8B8FF, 0x7D92F8, 255u);
+        picker_stroke_aa(picker, 258, 438, 178, 46, 23, 1, 0xD2DCFF, 160u);
+        picker_label_centered(picker, 258, 438, 178, 46, 20, ON_PRIMARY, "A  Dismiss");
     }
 }
 
@@ -279,8 +367,15 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], char target[HUB
             selected = i;
             break;
         }
-    u16 *logo = picker_art_load("romfs:/alicehub.png", 58, 58);
+    u16 *logo = picker_art_load("romfs:/alicehub.png", 54, 54);
+    unsigned base_accent = launcher_engine_accent();
+    u16 *bg_cache = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+    if (bg_cache)
+        picker_ambient_bg(bg_cache, PICKER_WIDTH, PICKER_HEIGHT, base_accent);
     u16 *covers[CARD_COUNT] = {0};
+    float card_lift[CARD_COUNT] = {0};
+    if (count)
+        card_lift[selected % CARD_COUNT] = 1.0f;
     size_t page = selected / CARD_COUNT * CARD_COUNT, loaded = 0;
     int accepted = 0;
     bool redraw = true;
@@ -324,8 +419,17 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], char target[HUB
                 free(covers[i]);
                 covers[i] = NULL;
             }
+            memset(card_lift, 0, sizeof(card_lift));
             page = first;
             loaded = 0;
+        }
+        if (count) {
+            size_t active_slot = selected - first;
+            for (size_t s = 0; s < CARD_COUNT; ++s) {
+                float target_lift = (s == active_slot) ? 1.0f : 0.0f;
+                if (ui_step_exp_f(&card_lift[s], target_lift, 16u, 38.0f, 0.015f))
+                    redraw = true;
+            }
         }
         if (!redraw && loaded < CARD_COUNT && first + loaded < count) {
             char path[512];
@@ -338,12 +442,14 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], char target[HUB
         // The linear framebuffer retains its pixels between presentations.
         picker_begin(picker, false);
         if (redraw) {
-            picker_draw(picker, names, count, selected, logo, covers, error_game, error);
+            picker_draw(picker, names, count, selected, logo, covers, card_lift, bg_cache,
+                        base_accent, error_game, error);
             redraw = false;
         }
         framebufferEnd(&picker->fb);
         svcSleepThread(16000000);
     }
+    free(bg_cache);
     free(logo);
     for (size_t i = 0; i < loaded; ++i)
         free(covers[i]);

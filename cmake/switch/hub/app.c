@@ -4,6 +4,7 @@
 #include "online_download.h"
 #include "platform.h"
 #include "support_files.h"
+#include "ui_anim.h"
 #include "update_screen.h"
 #include "webdav_sync.h"
 #include "../picker_art.h"
@@ -93,8 +94,40 @@ struct HubApp {
     u64 blocked;
     bool latch_release, running;
     char dialog_title[128], dialog_detail[512], toast[256];
+    uint64_t toast_start_ms;
     uint64_t toast_until_ms;
+    uint64_t dialog_start_ms;
     uint64_t last_redraw_gen;
+    /* Visual polish & transition animation state */
+    u16 *bg_cache;
+    u16 *prev_frame;
+    u16 *curr_frame;
+    unsigned cover_accents[COVER_CACHE_SLOTS];
+    uint64_t cover_accent_sig[COVER_CACHE_SLOTS];
+    bool has_curr_frame;
+    bool prev_frame_ready;
+    bool bg_cache_valid;
+    unsigned bg_cache_accent;
+    unsigned current_accent;
+    unsigned target_accent;
+    bool screen_anim_active;
+    uint64_t screen_anim_start_ms;
+    uint64_t screen_anim_duration_ms;
+    int screen_anim_dir;
+    uint64_t last_anim_ms;
+    uint64_t frame_dt_ms;
+    float card_lift[CARD_COUNT];
+    float card_target_lift[CARD_COUNT];
+    bool grid_page_init;
+    const HubScreen *grid_last_screen;
+    size_t grid_last_first;
+    bool list_focus_init;
+    const HubScreen *list_last_screen;
+    size_t list_last_first;
+    float list_focus_y;
+    float list_target_y;
+    float online_glow;
+    float online_target_glow;
 #ifdef ALICEHUB_LINUX
     HitRect hits[MAX_HITS];
     size_t hit_count;
@@ -312,6 +345,146 @@ static const u16 *visible_artwork(HubApp *app, size_t index, HubArtworkKey looku
     return cached->image;
 }
 
+static uint64_t cover_slot_sig(const char *key, const u16 *image)
+{
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)key; *p; ++p) {
+        h ^= *p;
+        h *= 1099511628211ULL;
+    }
+    h ^= (uint64_t)(uintptr_t)image * 0x9e3779b97f4a7c15ULL;
+    h ^= ((uint64_t)image[0] << 16) ^ ((uint64_t)image[(size_t)ART_WIDTH * ART_HEIGHT / 2] << 32);
+    return h ? h : 1ULL;
+}
+
+static unsigned cached_cover_accent(HubApp *app, const u16 *image)
+{
+    if (!app || !image)
+        return 0;
+    for (size_t i = 0; i < COVER_CACHE_SLOTS; ++i) {
+        if (app->cover_artwork[i].used && app->cover_artwork[i].image == image) {
+            uint64_t sig = cover_slot_sig(app->cover_artwork[i].key, image);
+            if (app->cover_accent_sig[i] != sig || app->cover_accents[i] == 0) {
+                app->cover_accent_sig[i] = sig;
+                app->cover_accents[i] = ui_extract_cover_accent(image, ART_WIDTH, ART_HEIGHT, PRIMARY);
+            }
+            return app->cover_accents[i];
+        }
+    }
+    return ui_extract_cover_accent(image, ART_WIDTH, ART_HEIGHT, PRIMARY);
+}
+
+static void start_screen_transition(HubApp *app, int dir, uint64_t duration_ms)
+{
+    if (!app->prev_frame || !app->curr_frame || !app->has_curr_frame)
+        return;
+    memcpy(app->prev_frame, app->curr_frame, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+    app->screen_anim_active = true;
+    app->screen_anim_start_ms = hub_monotonic_ms();
+    app->screen_anim_duration_ms = duration_ms > 0 ? duration_ms : 200u;
+    app->screen_anim_dir = dir;
+}
+
+static void start_page_transition(HubApp *app, int dir, uint64_t duration_ms)
+{
+    if (!app->prev_frame || !app->prev_frame_ready)
+        return;
+    app->screen_anim_active = true;
+    app->screen_anim_start_ms = hub_monotonic_ms();
+    app->screen_anim_duration_ms = duration_ms > 0 ? duration_ms : 180u;
+    app->screen_anim_dir = dir;
+}
+
+static unsigned lookup_game_accent(HubApp *app, const HubGame *game)
+{
+    if (!app || !game)
+        return ACCENT_ROSE;
+    char key[HUB_PATH_SIZE];
+    if (!hub_game_path(hub_root(), game, key))
+        return ACCENT_ROSE;
+    for (size_t i = 0; i < COVER_CACHE_SLOTS; ++i) {
+        const ArtworkSlot *s = &app->cover_artwork[i];
+        if (s->used && s->image && !strcmp(s->key, key)) {
+            unsigned acc = cached_cover_accent(app, s->image);
+            if (acc)
+                return acc;
+        }
+    }
+    switch (game->engine) {
+    case HUB_XSYSTEM4: return ACCENT_ROSE;
+    case HUB_XSYSTEM35: return ACCENT_CYAN;
+    case HUB_SYSTEM3: return ACCENT_AMBER;
+    default: return PRIMARY;
+    }
+}
+
+static void engine_pill_colors(const char *label, unsigned *bg, unsigned *border, unsigned *fg)
+{
+    if (label && strstr(label, "System 4")) {
+        *bg = 0x34192B;
+        *border = ACCENT_ROSE;
+        *fg = 0xFF9AC2;
+    } else if (label && strstr(label, "System 3.5")) {
+        *bg = 0x152B3B;
+        *border = ACCENT_CYAN;
+        *fg = 0x8AD8FF;
+    } else if (label && (strstr(label, "System 3") || strstr(label, "System 1"))) {
+        *bg = 0x332714;
+        *border = ACCENT_AMBER;
+        *fg = 0xFFD479;
+    } else {
+        *bg = CHIP;
+        *border = PRIMARY;
+        *fg = 0xBFCBFF;
+    }
+}
+
+static const char *screen_breadcrumb_label(const Frame *frame)
+{
+    if (!frame || !frame->screen || !frame->screen->id)
+        return "";
+    const char *id = frame->screen->id;
+    if (!strcmp(id, "library"))
+        return hub_tr("游戏库", "ライブラリ", "Library");
+    if (!strcmp(id, "details"))
+        return (frame->has_game && frame->game.name[0]) ? frame->game.name : hub_tr("详情", "詳細", "Details");
+    if (!strcmp(id, "online.catalog") || !strncmp(id, "online.", 7))
+        return hub_tr("在线下载", "オンライン", "Online");
+    if (!strcmp(id, "settings"))
+        return hub_tr("设置", "設定", "Settings");
+    if (!strcmp(id, "mods") || !strncmp(id, "mods.", 5))
+        return hub_tr("MOD 管理", "MOD", "Mods");
+    if (!strcmp(id, "save.manager") || !strncmp(id, "saves.", 6))
+        return hub_tr("存档管理", "セーブ管理", "Saves");
+    if (!strncmp(id, "allcg.", 6))
+        return hub_tr("全 CG 存档", "全CGセーブ", "All-CG");
+    if (!strcmp(id, "save.editor") || !strncmp(id, "save.editor.", 12))
+        return hub_tr("修改器", "セーブ編集", "Modifier");
+    if (!strcmp(id, "official.store"))
+        return hub_tr("支持正版", "正規版", "Official");
+    if (!strncmp(id, "webdav.", 7))
+        return "WebDAV";
+    if (!strncmp(id, "controller.", 11))
+        return hub_tr("手柄", "操作", "Controls");
+    if (!strncmp(id, "import.", 7))
+        return hub_tr("导入", "インポート", "Import");
+    if (!strncmp(id, "update.", 7))
+        return hub_tr("更新", "更新", "Updates");
+    if (!strncmp(id, "support.", 8))
+        return hub_tr("支持", "サポート", "Support");
+    if (!strcmp(id, "details.upscaler"))
+        return hub_tr("画面超分", "超解像", "Upscaling");
+    if (!strcmp(id, "details.encoding"))
+        return hub_tr("编码", "文字コード", "Encoding");
+    if (!strcmp(id, "details.boot"))
+        return hub_tr("启动入口", "起動", "Boot");
+    if (!strcmp(id, "details.font_scale"))
+        return hub_tr("字体", "文字サイズ", "Font");
+    if (!strncmp(id, "instances", 9))
+        return hub_tr("多实例", "インスタンス", "Instances");
+    return id;
+}
+
 bool hub_register_screen(HubApp *app, const HubScreen *screen)
 {
     if (!screen || !screen->id || !*screen->id || !screen->draw)
@@ -359,12 +532,23 @@ bool hub_push(HubApp *app, const char *id, const HubGame *game)
         return false;
     for (size_t i = 0; i < app->screen_count; ++i) {
         if (!strcmp(app->screens[i]->id, id)) {
+            if (app->depth > 0)
+                start_screen_transition(app, +1, 210u);
             Frame *frame = &app->stack[app->depth++];
             *frame = (Frame){.screen = app->screens[i], .focus = (size_t)-1};
             if (game) {
                 frame->game = *game;
                 frame->has_game = true;
+                app->target_accent = lookup_game_accent(app, game);
+            } else if (app->depth == 1) {
+                app->target_accent = ACCENT_ROSE;
             }
+            app->list_focus_init = false;
+            app->grid_page_init = false;
+            app->online_glow = 0.0f;
+            app->online_target_glow = 0.0f;
+            memset(app->card_lift, 0, sizeof(app->card_lift));
+            memset(app->card_target_lift, 0, sizeof(app->card_target_lift));
             hub_wait_for_release(app);
             app->dirty = true;
             return true;
@@ -377,7 +561,16 @@ bool hub_pop(HubApp *app)
 {
     if (app->depth <= 1)
         return false;
+    start_screen_transition(app, -1, 210u);
     --app->depth;
+    Frame *top = &app->stack[app->depth - 1];
+    app->target_accent = top->has_game ? lookup_game_accent(app, &top->game) : ACCENT_ROSE;
+    app->list_focus_init = false;
+    app->grid_page_init = false;
+    app->online_glow = 0.0f;
+    app->online_target_glow = 0.0f;
+    memset(app->card_lift, 0, sizeof(app->card_lift));
+    memset(app->card_target_lift, 0, sizeof(app->card_target_lift));
     hub_wait_for_release(app);
     app->dirty = true;
     return true;
@@ -420,14 +613,17 @@ void hub_dialog(HubApp *app, const char *title, const char *detail)
 {
     snprintf(app->dialog_title, sizeof(app->dialog_title), "%s", title);
     snprintf(app->dialog_detail, sizeof(app->dialog_detail), "%s", detail);
+    app->dialog_start_ms = hub_monotonic_ms();
     app->dirty = true;
     hub_wait_for_release(app);
 }
 
 void hub_toast(HubApp *app, const char *message)
 {
+    uint64_t now = hub_monotonic_ms();
     snprintf(app->toast, sizeof(app->toast), "%s", message);
-    app->toast_until_ms = hub_monotonic_ms() + 2500u;
+    app->toast_start_ms = now;
+    app->toast_until_ms = now + 2600u;
     app->dirty = true;
 }
 
@@ -481,30 +677,79 @@ bool hub_move_focus(size_t *focus, size_t count, size_t columns, size_t page, Hu
 
 void hub_heading(HubApp *app, const char *title, const char *subtitle)
 {
-    picker_label(&app->picker, 64, 149, 1216, 18, PRIMARY, subtitle);
-    picker_label(&app->picker, 64, 205, 1216, 45, INK, title);
+    Picker *p = &app->picker;
+    unsigned accent = app->current_accent ? app->current_accent : PRIMARY;
+    if (subtitle && *subtitle) {
+        picker_panel(p, 64, 134, 4, 16, 2, accent);
+        picker_label(p, 78, 148, 1216, 17, ui_lerp_rgb24(accent, INK, 90u), subtitle);
+    }
+    picker_label(p, 64, 204, 1216, 42, INK, title);
 }
 
 void hub_library_heading(HubApp *app, const char *subtitle, bool online_focused)
 {
     Picker *p = &app->picker;
-    picker_panel(p, 64, 122, 1152, 58, 14, online_focused ? PRIMARY : OUTLINE);
-    picker_panel(p, 66, 124, 1148, 54, 12, online_focused ? CHIP : SURFACE);
-    picker_label(p, 88, 160, 850, 28, INK, hub_tr("在线下载", "オンラインダウンロード", "Online Download"));
-    picker_label(p, 948, 159, 1192, 20, PRIMARY, hub_tr("浏览目录  >", "カタログを見る  >", "Browse the catalog  >"));
-    picker_label(p, 64, 226, 370, 36, INK, hub_tr("我的游戏", "ゲーム一覧", "Your games"));
-    picker_label(p, 375, 223, 1030, 18, PRIMARY, subtitle);
+    if (online_focused)
+        app->target_accent = ACCENT_ROSE;
+    app->online_target_glow = online_focused ? 1.0f : 0.0f;
+    if (app->frame_dt_ms > 0)
+        ui_step_exp_f(&app->online_glow, app->online_target_glow, app->frame_dt_ms, 38.0f, 0.015f);
+    unsigned accent = app->current_accent ? app->current_accent : ACCENT_ROSE;
+    float glow = app->online_glow;
+    int lift = ui_lerp_i(0, 3, glow);
+    int by = 118 - lift;
+    if (glow > 0.05f)
+        picker_shadow(p, 64, by, 1152, 60, 16, 8, 5, (unsigned)(120.0f * glow));
+    else
+        picker_shadow(p, 64, by, 1152, 60, 16, 4, 3, 60u);
+    unsigned top_bg = ui_lerp_rgb24(0x191F30, ui_lerp_rgb24(0x212B4A, accent, 42u), (unsigned)(glow * 255.0f));
+    unsigned bot_bg = ui_lerp_rgb24(0x141826, ui_lerp_rgb24(0x18203A, accent, 22u), (unsigned)(glow * 255.0f));
+    picker_gradient_panel(p, 64, by, 1152, 60, 16, top_bg, bot_bg, 255u);
+    /* Left luminous accent rail */
+    picker_panel(p, 68, by + 11, 4, 38, 2, online_focused ? accent : ui_lerp_rgb24(accent, OUTLINE, 150u));
+    /* Crisp AA outer border */
+    unsigned border_col = online_focused ? ui_lerp_rgb24(PRIMARY, accent, 110u) : OUTLINE;
+    picker_stroke_aa(p, 64, by, 1152, 60, 16, online_focused ? 2 : 1, border_col, online_focused ? 245u : 185u);
+    /* Subtle top glass highlight */
+    picker_panel_alpha(p, 84, by + 1, 1112, 1, 0, 0xFFFFFF, online_focused ? 44u : 22u);
+
+    picker_label(p, 90, by + 39, 760, 26, INK, hub_tr("在线下载", "オンラインダウンロード", "Online Download"));
+
+    const char *cta = hub_tr("浏览目录  ›", "カタログを見る  ›", "Browse catalog  ›");
+    int cta_w = picker_text_width(p, 18, cta) + 32;
+    int cta_x = 1216 - cta_w - 16;
+    if (online_focused) {
+        picker_gradient_panel(p, cta_x, by + 12, cta_w, 36, 18,
+                              ui_lerp_rgb24(PRIMARY, 0xFFFFFF, 35u), PRIMARY, 255u);
+        picker_label_centered(p, cta_x, by + 12, cta_w, 36, 18, ON_PRIMARY, cta);
+    } else {
+        picker_panel(p, cta_x, by + 12, cta_w, 36, 18, 0x202840);
+        picker_stroke_aa(p, cta_x, by + 12, cta_w, 36, 18, 1, OUTLINE, 180u);
+        picker_label_centered(p, cta_x, by + 12, cta_w, 36, 18, PRIMARY, cta);
+    }
+
+    picker_label(p, 64, 224, 370, 34, INK, hub_tr("我的游戏", "ゲーム一覧", "Your games"));
+    if (subtitle && *subtitle) {
+        int title_w = picker_text_width(p, 34, hub_tr("我的游戏", "ゲーム一覧", "Your games"));
+        int sub_x = 64 + title_w + 22;
+        if (sub_x < 240) sub_x = 240;
+        if (sub_x > 400) sub_x = 400;
+        picker_label(p, sub_x, 221, 1020, 17, MUTED, subtitle);
+    }
 #ifdef ALICEHUB_LINUX
-    add_hit(app, 64, 122, 1152, 58, HIT_ONLINE_BANNER, 0, HUB_CONFIRM);
+    add_hit(app, 64, 115, 1152, 64, HIT_ONLINE_BANNER, 0, HUB_CONFIRM);
 #endif
 }
 
 void hub_link_card(HubApp *app, const char *detail, const char *url)
 {
     Picker *p = &app->picker;
-    picker_panel(p, 64, 242, 1152, 148, 18, SURFACE);
-    picker_label(p, 96, 298, 1184, 25, INK, detail);
-    picker_label(p, 96, 353, 1184, 22, PRIMARY, url);
+    picker_shadow(p, 64, 240, 1152, 152, 20, 6, 4, 85u);
+    picker_gradient_panel(p, 64, 240, 1152, 152, 20, SURFACE_HI, SURFACE, 255u);
+    picker_stroke_aa(p, 64, 240, 1152, 152, 20, 1, OUTLINE, 200u);
+    picker_panel_alpha(p, 84, 241, 1112, 1, 0, 0xFFFFFF, 26u);
+    picker_label(p, 96, 298, 1184, 24, INK, detail);
+    picker_label(p, 96, 353, 1184, 21, PRIMARY, url);
 }
 
 void hub_hints(HubApp *app, const char *confirm, const char *back, const char *action)
@@ -516,48 +761,62 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
                      const char *secondary, bool paging)
 {
     Picker *p = &app->picker;
-    picker_panel(p, 0, 628, PICKER_WIDTH, 1, 0, OUTLINE);
-    picker_panel(p, 0, 629, PICKER_WIDTH, 91, 0, SURFACE);
+    picker_panel_alpha(p, 0, 631, PICKER_WIDTH, 1, 0, 0xFFFFFF, 28u);
+    picker_gradient_panel(p, 0, 632, PICKER_WIDTH, 88, 0, 0x131724, 0x0D1018, 255u);
     if (paging) {
-        picker_hint(p, 64, "L", hub_tr("上一页", "前のページ", "Previous page"), false);
-        picker_hint(p, 296, "R", hub_tr("下一页", "次のページ", "Next page"), false);
+        picker_hint(p, 64, "L", hub_tr("上一页", "前のページ", "Previous"), false);
+        picker_hint(p, 268, "R", hub_tr("下一页", "次のページ", "Next"), false);
     }
     if (secondary)
-        picker_hint(p, 506, "Y", secondary, false);
+        picker_hint(p, 488, "Y", secondary, false);
     if (action)
-        picker_hint(p, 692, "X", action, false);
+        picker_hint(p, 680, "X", action, false);
     if (confirm)
-        picker_hint(p, 900, "A", confirm, true);
+        picker_hint(p, 892, "A", confirm, true);
     if (back)
         picker_hint(p, 1094, "B", back, false);
 #ifdef ALICEHUB_LINUX
     if (paging) {
-        add_hit(app, 64, 646, 220, 48, HIT_HINT, 0, HUB_PREV_PAGE);
-        add_hit(app, 296, 646, 200, 48, HIT_HINT, 0, HUB_NEXT_PAGE);
+        add_hit(app, 64, 646, 196, 48, HIT_HINT, 0, HUB_PREV_PAGE);
+        add_hit(app, 268, 646, 196, 48, HIT_HINT, 0, HUB_NEXT_PAGE);
     }
     if (secondary)
-        add_hit(app, 506, 646, 180, 48, HIT_HINT, 0, HUB_SECONDARY);
+        add_hit(app, 488, 646, 184, 48, HIT_HINT, 0, HUB_SECONDARY);
     if (action)
-        add_hit(app, 692, 646, 200, 48, HIT_HINT, 0, HUB_ACTION);
+        add_hit(app, 680, 646, 200, 48, HIT_HINT, 0, HUB_ACTION);
     if (confirm)
-        add_hit(app, 900, 646, 188, 48, HIT_HINT, 0, HUB_CONFIRM);
+        add_hit(app, 892, 646, 194, 48, HIT_HINT, 0, HUB_CONFIRM);
     if (back)
-        add_hit(app, 1094, 646, 160, 48, HIT_HINT, 0, HUB_BACK);
+        add_hit(app, 1094, 646, 152, 48, HIT_HINT, 0, HUB_BACK);
 #endif
 }
 
 void hub_empty(HubApp *app, const char *title, const char *detail)
 {
+    app->list_focus_init = false;
+    memset(app->card_lift, 0, sizeof(app->card_lift));
+    memset(app->card_target_lift, 0, sizeof(app->card_target_lift));
     Picker *p = &app->picker;
-    picker_panel(p, 64, 242, 1152, 334, 22, SURFACE);
-    picker_label(p, 322, 377, 1070, 35, INK, title);
-    picker_label(p, 322, 426, 1070, 22, MUTED, detail);
+    picker_shadow(p, 64, 246, 1152, 330, 22, 8, 5, 90u);
+    picker_gradient_panel(p, 64, 246, 1152, 330, 22, SURFACE_HI, SURFACE, 255u);
+    picker_stroke_aa(p, 64, 246, 1152, 330, 22, 1, OUTLINE, 200u);
+    picker_panel_alpha(p, 86, 247, 1108, 1, 0, 0xFFFFFF, 26u);
+    /* Decorative subtle icon badge centered above text */
+    picker_gradient_panel(p, 598, 286, 84, 84, 22, 0x262F4D, 0x1B2238, 255u);
+    picker_stroke_aa(p, 598, 286, 84, 84, 22, 1, PRIMARY, 140u);
+    picker_panel(p, 618, 314, 20, 10, 4, PRIMARY);
+    picker_panel(p, 618, 321, 44, 26, 6, PRIMARY);
+    picker_label_centered(p, 120, 386, 1040, 44, 32, INK, title);
+    picker_label_centered(p, 120, 434, 1040, 34, 21, MUTED, detail);
 }
 
 void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubArtworkKey artwork, const void *data)
 {
     Picker *p = &app->picker;
     if (!count) {
+        app->target_accent = ACCENT_ROSE;
+        memset(app->card_lift, 0, sizeof(app->card_lift));
+        memset(app->card_target_lift, 0, sizeof(app->card_target_lift));
         char empty_detail[160];
         snprintf(empty_detail, sizeof(empty_detail),
                  hub_tr("请将游戏放入对应引擎的 games 目录（%s）。",
@@ -567,31 +826,122 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
         hub_empty(app, hub_tr("暂无可显示的游戏", "表示できるゲームがありません", "No games to show"), empty_detail);
         return;
     }
+    const HubScreen *cur_screen = app->depth > 0 ? app->stack[app->depth - 1].screen : NULL;
     size_t first = focus < count ? focus / CARD_COUNT * CARD_COUNT : 0;
+    bool fresh_grid = !app->grid_page_init || app->grid_last_screen != cur_screen;
+    if (!fresh_grid && app->grid_last_first != first) {
+        start_page_transition(app, first > app->grid_last_first ? +1 : -1, 185u);
+        memset(app->card_lift, 0, sizeof(app->card_lift));
+    }
+    app->grid_page_init = true;
+    app->grid_last_screen = cur_screen;
+    app->grid_last_first = first;
+
+    size_t active_slot = (focus >= first && focus < first + CARD_COUNT && focus < count)
+        ? (focus - first)
+        : SIZE_MAX;
+    for (size_t s = 0; s < CARD_COUNT; ++s) {
+        app->card_target_lift[s] = (s == active_slot) ? 1.0f : 0.0f;
+        if (fresh_grid)
+            app->card_lift[s] = app->card_target_lift[s];
+        else if (app->frame_dt_ms > 0)
+            ui_step_exp_f(&app->card_lift[s], app->card_target_lift[s], app->frame_dt_ms, 40.0f, 0.015f);
+    }
+
     for (size_t i = first; i < count && i < first + CARD_COUNT; ++i) {
-        int x = 64 + (int)(i - first) * 292;
+        size_t slot = i - first;
+        int x = 64 + (int)slot * 292;
         bool active = i == focus;
+        float lift_t = app->card_lift[slot];
+        int lift_px = ui_lerp_i(0, 10, lift_t);
+        int y = 250 - lift_px;
+        int card_h = 326;
         HubItem item = items(data, i);
-        picker_panel(p, x, 242, CARD_WIDTH, 334, 22, active ? PRIMARY : OUTLINE);
-        picker_panel(p, x + 3, 245, CARD_WIDTH - 6, 328, 19, active ? CHIP : SURFACE);
         const u16 *image = visible_artwork(app, i, artwork, data, true);
+        unsigned cover_accent = cached_cover_accent(app, image);
+        if (active) {
+            unsigned desired = cover_accent ? cover_accent : ACCENT_ROSE;
+            if (!cover_accent && item.subtitle) {
+                unsigned bg_dummy, border_col, fg_dummy;
+                engine_pill_colors(item.subtitle, &bg_dummy, &border_col, &fg_dummy);
+                desired = border_col;
+            }
+            app->target_accent = desired;
+        }
+        unsigned card_accent = cover_accent ? cover_accent : PRIMARY;
+
+        /* Layered elevation drop shadow */
+        if (lift_t > 0.05f) {
+            picker_shadow(p, x, y, CARD_WIDTH, card_h, 22, 12, 8 + lift_px / 2, (unsigned)(145.0f * lift_t + 55.0f));
+            /* Soft outer accent halo glow */
+            picker_stroke_aa(p, x - 3, y - 3, CARD_WIDTH + 6, card_h + 6, 25, 3,
+                             card_accent, (unsigned)(72.0f * lift_t));
+        } else {
+            picker_shadow(p, x, y, CARD_WIDTH, card_h, 22, 5, 4, 65u);
+        }
+
+        /* Glass gradient card surface */
+        unsigned top_c = ui_lerp_rgb24(0x1B2030, ui_lerp_rgb24(0x232C4A, card_accent, 34u), (unsigned)(lift_t * 255.0f));
+        unsigned bot_c = ui_lerp_rgb24(0x141824, ui_lerp_rgb24(0x181F36, card_accent, 18u), (unsigned)(lift_t * 255.0f));
+        picker_gradient_panel(p, x, y, CARD_WIDTH, card_h, 22, top_c, bot_c, 255u);
+
+        /* Subtle top specular glass highlight */
+        picker_panel_alpha(p, x + 22, y + 1, CARD_WIDTH - 44, 1, 0, 0xFFFFFF, active ? 64u : 26u);
+
+        /* Cover artwork with crisp AA rounded frame */
         if (image)
-            picker_image(p, x + 12, 254, ART_WIDTH, ART_HEIGHT, 16, image);
+            picker_image(p, x + 12, y + 12, ART_WIDTH, ART_HEIGHT, 16, image);
         else
-            picker_placeholder(p, x + 12, 254, item.title);
-        picker_label(p, x + 17, 494, x + CARD_WIDTH - 17, 24, INK, item.title);
-        if (item.subtitle)
-            picker_label(p, x + 17, 550, x + CARD_WIDTH - 17, 18, MUTED, item.subtitle);
+            picker_placeholder(p, x + 12, y + 12, item.title);
+        picker_stroke_aa(p, x + 12, y + 12, ART_WIDTH, ART_HEIGHT, 16, 1,
+                         active ? 0xFFFFFF : OUTLINE, active ? 48u : 110u);
+
+        /* Title & color-coded engine pill badge */
+        picker_label(p, x + 18, y + 244, x + CARD_WIDTH - 16, 23, active ? 0xFFFFFF : INK, item.title);
+        if (item.subtitle && *item.subtitle) {
+            unsigned p_bg, p_bd, p_fg;
+            engine_pill_colors(item.subtitle, &p_bg, &p_bd, &p_fg);
+            picker_pill(p, x + 16, y + 274, 28, 15, p_bg, p_bd, p_fg, item.subtitle);
+        }
+
+        /* Crisp AA accent border around card */
+        picker_stroke_aa(p, x, y, CARD_WIDTH, card_h, 22, active ? 2 : 1,
+                         active ? ui_lerp_rgb24(card_accent, 0xFFFFFF, 40u) : OUTLINE,
+                         active ? 255u : 170u);
+
 #ifdef ALICEHUB_LINUX
-        add_hit(app, x, 242, CARD_WIDTH, 334, HIT_GRID_CARD, i, HUB_CONFIRM);
+        add_hit(app, x, 240, CARD_WIDTH, 340, HIT_GRID_CARD, i, HUB_CONFIRM);
 #endif
     }
+
+    /* Count badge pill in top-right of section header */
     char position[52];
     if (focus < count)
         snprintf(position, sizeof(position), "%zu / %zu", focus + 1, count);
     else
         snprintf(position, sizeof(position), hub_tr("共 %zu 款游戏", "%zu 本のゲーム", "%zu games"), count);
-    picker_label(p, 1070, 223, 1216, 21, MUTED, position);
+    int pos_w = picker_text_width(p, 17, position) + 24;
+    picker_pill(p, 1216 - pos_w, 200, 30, 17, 0x1A2033, OUTLINE, MUTED, position);
+
+    /* Sleek page indicator dots centered below the card shelf */
+    size_t page_count = (count + CARD_COUNT - 1) / CARD_COUNT;
+    if (page_count > 1) {
+        size_t cur_page = first / CARD_COUNT;
+        size_t max_dots = page_count > 12 ? 12 : page_count;
+        int dot_gap = 10;
+        int total_w = 0;
+        for (size_t d = 0; d < max_dots; ++d)
+            total_w += (d == (cur_page % max_dots) ? 26 : 8) + (d + 1 < max_dots ? dot_gap : 0);
+        int dx = (PICKER_WIDTH - total_w) / 2;
+        int dy = 598;
+        unsigned accent = app->current_accent ? app->current_accent : PRIMARY;
+        for (size_t d = 0; d < max_dots; ++d) {
+            bool is_cur = (d == (cur_page % max_dots));
+            int dw = is_cur ? 26 : 8;
+            picker_panel(p, dx, dy, dw, 8, 4, is_cur ? accent : OUTLINE);
+            dx += dw + dot_gap;
+        }
+    }
 }
 
 void hub_grid(HubApp *app, size_t count, size_t focus, HubItems items, const void *data)
@@ -604,25 +954,175 @@ void hub_list_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
     Picker *p = &app->picker;
     const size_t page = 5;
     size_t first = focus < count ? focus / page * page : 0;
+    const HubScreen *cur_screen = app->depth > 0 ? app->stack[app->depth - 1].screen : NULL;
+    if (app->list_focus_init && app->list_last_screen == cur_screen && app->list_last_first != first) {
+        start_page_transition(app, first > app->list_last_first ? +1 : -1, 170u);
+        app->list_focus_init = false;
+    }
+    size_t focused_slot = (focus >= first && focus < first + page && focus < count) ? (focus - first) : 0;
+    float target_y = (float)(236 + (int)focused_slot * 70);
+    app->list_target_y = target_y;
+    if (!app->list_focus_init || app->list_last_screen != cur_screen) {
+        app->list_focus_y = target_y;
+        app->list_focus_init = true;
+    } else if (app->frame_dt_ms > 0) {
+        ui_step_exp_f(&app->list_focus_y, target_y, app->frame_dt_ms, 34.0f, 0.4f);
+    }
+    app->list_last_screen = cur_screen;
+    app->list_last_first = first;
+
+    unsigned accent = app->current_accent ? app->current_accent : PRIMARY;
+    int row_w = count > page ? 1134 : 1152;
+
+    /* Pass 1: Draw all resting list row cards */
     for (size_t i = first; i < count && i < first + page; ++i) {
-        int y = 239 + (int)(i - first) * 70;
+        int y = 236 + (int)(i - first) * 70;
+        picker_gradient_panel(p, 64, y, row_w, 60, 15, 0x191F30, 0x141826, 255u);
+        picker_stroke_aa(p, 64, y, row_w, 60, 15, 1, OUTLINE, 145u);
+    }
+
+    /* Pass 2: Draw smooth gliding elevated focus card at animated `list_focus_y` */
+    if (count > 0 && focus >= first && focus < first + page && focus < count) {
+        int fy = (int)(app->list_focus_y + 0.5f);
+        picker_shadow(p, 64, fy, row_w, 60, 15, 8, 4, 115u);
+        picker_gradient_panel(p, 64, fy, row_w, 60, 15,
+                              ui_lerp_rgb24(0x232E52, accent, 38u),
+                              ui_lerp_rgb24(0x1B2340, accent, 20u), 255u);
+        picker_panel_alpha(p, 84, fy + 1, row_w - 40, 1, 0, 0xFFFFFF, 46u);
+        /* Left luminous vertical focus bar */
+        picker_panel(p, 69, fy + 11, 4, 38, 2, ui_lerp_rgb24(accent, 0xFFFFFF, 45u));
+        picker_stroke_aa(p, 64, fy, row_w, 60, 15, 2, ui_lerp_rgb24(accent, PRIMARY, 120u), 235u);
+    }
+
+    /* Pass 3: Draw row artwork, titles, value badges, and subtle trailing chevron */
+    for (size_t i = first; i < count && i < first + page; ++i) {
+        int y = 236 + (int)(i - first) * 70;
+        bool active = (i == focus);
         HubItem item = items(data, i);
-        picker_panel(p, 64, y, 1152, 60, 14, i == focus ? CHIP : SURFACE);
         const u16 *image = visible_artwork(app, i, artwork, data, false);
-        if (image)
-            picker_image(p, 74, y + 6, 48, 48, 7, image);
-        picker_label(p, artwork ? 138 : 88, y + 38, 850, 26, INK, item.title);
-        if (item.subtitle)
-            picker_label(p, 870, y + 38, 1190, 21, MUTED, item.subtitle);
+        if (image) {
+            picker_image(p, 80, y + 6, 48, 48, 10, image);
+            picker_stroke_aa(p, 80, y + 6, 48, 48, 10, 1, active ? 0xFFFFFF : OUTLINE, active ? 60u : 120u);
+        }
+        int title_x = artwork ? 144 : 90;
+        int title_right = (item.subtitle && *item.subtitle) ? 840 : (64 + row_w - 42);
+        picker_label(p, title_x, y + 38, title_right, 25, active ? 0xFFFFFF : INK, item.title);
+        if (item.subtitle && *item.subtitle) {
+            int sub_right = 64 + row_w - 38;
+            int sub_w = picker_text_width(p, 19, item.subtitle);
+            bool fits = sub_w <= sub_right - 854;
+            int sub_x = fits ? (sub_right - sub_w) : 854;
+            int draw_right = fits ? (sub_right + 14) : sub_right;
+            picker_label(p, sub_x, y + 37, draw_right, 19,
+                         active ? ui_lerp_rgb24(accent, INK, 130u) : MUTED, item.subtitle);
+        }
+        if (active)
+            picker_label(p, 64 + row_w - 28, y + 39, 64 + row_w - 8, 22, ui_lerp_rgb24(accent, INK, 120u), "›");
 #ifdef ALICEHUB_LINUX
-        add_hit(app, 64, y, 1152, 60, HIT_LIST_ROW, i, HUB_CONFIRM);
+        add_hit(app, 64, y, row_w, 60, HIT_LIST_ROW, i, HUB_CONFIRM);
 #endif
+    }
+
+    /* Vertical sleek scrollbar track + thumb when list exceeds 1 page */
+    if (count > page) {
+        int track_x = 1208;
+        int track_y = 236;
+        int track_h = 340;
+        picker_panel(p, track_x, track_y, 6, track_h, 3, 0x1D2335);
+        size_t total_pages = (count + page - 1) / page;
+        size_t cur_page = first / page;
+        int thumb_h = (int)(track_h / total_pages);
+        if (thumb_h < 34) thumb_h = 34;
+        int thumb_y = total_pages > 1
+            ? track_y + (int)(((size_t)(track_h - thumb_h) * cur_page) / (total_pages - 1))
+            : track_y;
+        picker_panel(p, track_x, thumb_y, 6, thumb_h, 3, ui_lerp_rgb24(accent, PRIMARY, 120u));
     }
 }
 
 void hub_list(HubApp *app, size_t count, size_t focus, HubItems items, const void *data)
 {
     hub_list_art(app, count, focus, items, NULL, data);
+}
+
+static bool has_active_bg_task(void)
+{
+    HubProgress snap[4];
+    size_t n = hub_progress_snapshot(snap, 4);
+    for (size_t i = 0; i < n; ++i)
+        if (snap[i].state == HUB_PROGRESS_ACTIVE)
+            return true;
+    return false;
+}
+
+static bool advance_animations(HubApp *app, uint64_t now_ms)
+{
+    uint64_t dt_ms = app->last_anim_ms && now_ms >= app->last_anim_ms ? (now_ms - app->last_anim_ms) : 16u;
+    app->last_anim_ms = now_ms;
+    app->frame_dt_ms = dt_ms > 0 ? dt_ms : 1u;
+    bool active = false;
+
+    /* Dynamic ambient accent color cross-fade */
+    if (app->target_accent == 0)
+        app->target_accent = ACCENT_ROSE;
+    if (app->current_accent == 0)
+        app->current_accent = app->target_accent;
+    if (app->current_accent != app->target_accent) {
+        unsigned step = dt_ms >= 220u ? 255u : (unsigned)((dt_ms * 255u) / 140u);
+        if (step < 14u) step = 14u;
+        if (step > 255u) step = 255u;
+        unsigned next = ui_lerp_rgb24(app->current_accent, app->target_accent, step);
+        if (next == app->current_accent)
+            next = app->target_accent;
+        app->current_accent = next;
+        if (app->current_accent != app->target_accent)
+            active = true;
+    }
+
+    /* Screen push/pop/page transition */
+    if (app->screen_anim_active) {
+        if (now_ms >= app->screen_anim_start_ms + app->screen_anim_duration_ms)
+            app->screen_anim_active = false;
+        else
+            active = true;
+    }
+
+    /* Toast slide-in / slide-out window */
+    if (app->toast_until_ms && app->toast[0]) {
+        if (now_ms < app->toast_start_ms + 220u ||
+            (app->toast_until_ms > 240u && now_ms >= app->toast_until_ms - 240u))
+            active = true;
+    }
+
+    /* Dialog entrance animation */
+    if (*app->dialog_title && now_ms < app->dialog_start_ms + 200u)
+        active = true;
+
+    return active;
+}
+
+static bool hub_has_active_animation(const HubApp *app, uint64_t now_ms)
+{
+    if (app->screen_anim_active)
+        return true;
+    if (app->current_accent && app->target_accent && app->current_accent != app->target_accent)
+        return true;
+    if (app->toast_until_ms && app->toast[0]) {
+        if (now_ms < app->toast_start_ms + 220u ||
+            (app->toast_until_ms > 240u && now_ms >= app->toast_until_ms - 240u))
+            return true;
+    }
+    if (*app->dialog_title && now_ms < app->dialog_start_ms + 200u)
+        return true;
+    if (ui_absf(app->online_glow - app->online_target_glow) > 0.015f)
+        return true;
+    for (size_t s = 0; s < CARD_COUNT; ++s) {
+        if (ui_absf(app->card_lift[s] - app->card_target_lift[s]) > 0.015f)
+            return true;
+    }
+    if (app->list_focus_init && ui_absf(app->list_focus_y - app->list_target_y) > 0.4f)
+        return true;
+    return false;
 }
 
 static void draw_frame_contents(HubApp *app)
@@ -632,43 +1132,180 @@ static void draw_frame_contents(HubApp *app)
     app->hit_count = 0;
 #endif
     Picker *p = &app->picker;
-    picker_begin(p, false);
-    for (int y = 0; y < PICKER_HEIGHT; ++y)
-        picker_panel(p, 0, y, PICKER_WIDTH, 1, 0, picker_mix(0x171C2E, 0x0E1014, y * 255 / PICKER_HEIGHT));
-    picker_panel(p, 0, 0, PICKER_WIDTH, 106, 0, SURFACE);
-    if (app->logo)
-        picker_image(p, 64, 24, 58, 58, 16, app->logo);
-    picker_label(p, 141, 69, 800, 40, INK, "AliceHub");
-    picker_panel(p, 1028, 32, 188, 42, 21, CHIP);
-    picker_label(p, 1055, 60, 1196, 21, PRIMARY, hub_platform_badge());
+    uint64_t now_ms = hub_monotonic_ms();
+    unsigned accent = app->current_accent ? app->current_accent : ACCENT_ROSE;
+
+    /* Ambient obsidian backdrop (cached 1280x720 RGB565 surface) */
+    if (app->bg_cache) {
+        if (!app->bg_cache_valid || app->bg_cache_accent != accent) {
+            picker_ambient_bg(app->bg_cache, PICKER_WIDTH, PICKER_HEIGHT, accent);
+            app->bg_cache_valid = true;
+            app->bg_cache_accent = accent;
+        }
+        for (int y = 0; y < PICKER_HEIGHT; ++y)
+            memcpy(p->pixels + (size_t)y * p->stride,
+                   app->bg_cache + (size_t)y * PICKER_WIDTH,
+                   (size_t)PICKER_WIDTH * sizeof(u16));
+    } else {
+        for (int y = 0; y < PICKER_HEIGHT; ++y)
+            picker_panel(p, 0, y, PICKER_WIDTH, 1, 0, picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / PICKER_HEIGHT)));
+    }
+
+    /* Frosted dark-glass top header + AliceHub tri-tone accent hairline */
+    picker_gradient_panel(p, 0, 0, PICKER_WIDTH, 95, 0, 0x161B2B, 0x101420, 235u);
+    picker_gradient_h_bar(p, 0, 95, PICKER_WIDTH, 2, accent, PRIMARY, ACCENT_CYAN);
+
+    if (app->logo) {
+        picker_shadow(p, 64, 21, 54, 54, 15, 4, 2, 95u);
+        picker_image(p, 64, 21, 54, 54, 15, app->logo);
+        picker_stroke_aa(p, 64, 21, 54, 54, 15, 1, 0xFFFFFF, 55u);
+    }
+    picker_label(p, 134, 62, 420, 36, INK, "AliceHub");
+
+    /* Navigation breadcrumb trail when nested inside sub-screens */
+    if (app->depth > 1) {
+        char crumb[192] = {0};
+        size_t pos = 0;
+        size_t start_d = app->depth > 3 ? app->depth - 3 : 0;
+        for (size_t d = start_d; d < app->depth; ++d) {
+            const char *seg = screen_breadcrumb_label(&app->stack[d]);
+            if (!seg || !*seg)
+                continue;
+            int n = snprintf(crumb + pos, sizeof(crumb) - pos, "%s%s", pos ? "  ›  " : "", seg);
+            if (n > 0 && pos + (size_t)n < sizeof(crumb))
+                pos += (size_t)n;
+        }
+        if (crumb[0]) {
+            int brand_w = picker_text_width(p, 36, "AliceHub");
+            int cx = 134 + brand_w + 22;
+            picker_panel(p, cx, 36, 2, 24, 1, OUTLINE);
+            picker_label(p, cx + 16, 56, 970, 18, MUTED, crumb);
+        }
+    }
+
+    /* Right-aligned platform badge pill (+ live emerald dot if background task active) */
+    const char *badge = hub_platform_badge();
+    bool busy = has_active_bg_task();
+    int badge_tw = picker_text_width(p, 17, badge);
+    int badge_w = badge_tw + (busy ? 44 : 30);
+    int badge_x = 1216 - badge_w;
+    picker_gradient_panel(p, badge_x, 29, badge_w, 38, 19, 0x242D4B, 0x1A223B, 255u);
+    picker_stroke_aa(p, badge_x, 29, badge_w, 38, 19, 1, ui_lerp_rgb24(accent, PRIMARY, 140u), 165u);
+    if (busy) {
+        picker_panel(p, badge_x + 14, 43, 10, 10, 5, ACCENT_GREEN);
+        picker_label(p, badge_x + 31, 54, badge_x + badge_w - 10, 17, PRIMARY, badge);
+    } else {
+        picker_label_centered(p, badge_x, 29, badge_w, 38, 17, PRIMARY, badge);
+    }
+
+    /* Active screen body + hints */
     Frame *top = &app->stack[app->depth - 1];
     top->screen->draw(app, &top->focus, top->has_game ? &top->game : NULL);
+
+    /* Animated floating frosted toast pill */
     if (app->toast_until_ms && app->toast[0]) {
-        picker_panel(p, 362, 558, 556, 56, 16, CHIP);
-        picker_label(p, 385, 595, 896, 22, INK, app->toast);
+        float vis = 1.0f;
+        if (now_ms >= app->toast_start_ms && now_ms < app->toast_start_ms + 200u)
+            vis = ui_ease_out_cubic((float)(now_ms - app->toast_start_ms) / 200.0f);
+        else if (app->toast_until_ms > 220u && now_ms > app->toast_until_ms - 220u)
+            vis = now_ms < app->toast_until_ms
+                ? ui_ease_out_cubic((float)(app->toast_until_ms - now_ms) / 220.0f)
+                : 0.0f;
+        unsigned ta = (unsigned)(vis * 245.0f);
+        if (ta > 10u) {
+            int tw = picker_text_width(p, 19, app->toast);
+            int box_w = tw + 68;
+            if (box_w < 260) box_w = 260;
+            if (box_w > 880) box_w = 880;
+            int box_x = (PICKER_WIDTH - box_w) / 2;
+            int box_y = 577 + ui_lerp_i(20, 0, vis);
+            picker_shadow(p, box_x, box_y, box_w, 46, 23, 8, 4, (unsigned)(135.0f * vis));
+            picker_gradient_panel(p, box_x, box_y, box_w, 46, 23, 0x20273D, 0x161B2B, ta);
+            picker_stroke_aa(p, box_x, box_y, box_w, 46, 23, 1, accent, (unsigned)(210.0f * vis));
+            picker_panel_alpha(p, box_x + 20, box_y + 18, 10, 10, 5, accent, ta);
+            picker_label(p, box_x + 40, box_y + 30, box_x + box_w - 10, 19,
+                         ui_lerp_rgb24(0x161B2B, INK, ta), app->toast);
+        }
     }
+
+    /* Animated modal dialog card */
     if (*app->dialog_title) {
-        for (int y = 107; y < 628; ++y)
-            for (int x = 0; x < PICKER_WIDTH; ++x) {
-                u16 *pixel = p->pixels + y * p->stride + x;
-                *pixel = (*pixel & 0xf7de) >> 1;
-            }
-        picker_panel(p, 222, 242, 836, 240, 22, OUTLINE);
-        picker_panel(p, 224, 244, 832, 236, 20, VARIANT);
-        picker_label(p, 260, 308, 1020, 32, WARN, app->dialog_title);
-        picker_label(p, 260, 365, 1020, 22, INK, app->dialog_detail);
-        picker_panel(p, 260, 401, 164, 45, 16, PRIMARY);
-        picker_label(p, 278, 431, 415, 20, ON_PRIMARY, hub_tr("A   关闭", "A   閉じる", "A   Dismiss"));
+        float dt = (app->dialog_start_ms && now_ms >= app->dialog_start_ms && now_ms < app->dialog_start_ms + 190u)
+            ? ui_ease_out_cubic((float)(now_ms - app->dialog_start_ms) / 190.0f)
+            : 1.0f;
+        picker_dim_rect(p, 0, 0, PICKER_WIDTH, PICKER_HEIGHT, (unsigned)(165.0f * dt));
+        int dy = 232 + ui_lerp_i(18, 0, dt);
+        picker_shadow(p, 216, dy, 848, 256, 24, 16, 10, (unsigned)(170.0f * dt));
+        picker_gradient_panel(p, 216, dy, 848, 256, 24, 0x1E2538, 0x151A28, (unsigned)(255.0f * dt));
+        picker_gradient_h_bar(p, 240, dy + 1, 800, 2, accent, PRIMARY, ACCENT_CYAN);
+        picker_stroke_aa(p, 216, dy, 848, 256, 24, 1, OUTLINE, (unsigned)(225.0f * dt));
+        picker_label(p, 256, dy + 68, 1024, 30, WARN, app->dialog_title);
+        picker_label(p, 256, dy + 124, 1024, 22, INK, app->dialog_detail);
+        picker_gradient_panel(p, 256, dy + 174, 178, 46, 23, 0xA8B8FF, 0x7D92F8, 255u);
+        picker_stroke_aa(p, 256, dy + 174, 178, 46, 23, 1, 0xD2DCFF, 160u);
+        picker_label_centered(p, 256, dy + 174, 178, 46, 20, ON_PRIMARY,
+                              hub_tr("A  关闭", "A  閉じる", "A  Dismiss"));
 #ifdef ALICEHUB_LINUX
-        add_hit(app, 222, 242, 836, 240, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
+        add_hit(app, 216, dy, 848, 256, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
 #endif
     }
 }
 
 static void draw_frame(HubApp *app)
 {
-    draw_frame_contents(app);
-    picker_present(&app->picker);
+    uint64_t now_ms = hub_monotonic_ms();
+    bool still_anim = advance_animations(app, now_ms);
+    Picker *p = &app->picker;
+    if (app->curr_frame) {
+        /* Preserve the completed previous frame before drawing so mid-draw page turns slide cleanly. */
+        app->prev_frame_ready = false;
+        if (!app->screen_anim_active && app->prev_frame && app->has_curr_frame) {
+            memcpy(app->prev_frame, app->curr_frame, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+            app->prev_frame_ready = true;
+        }
+        p->pixels = app->curr_frame;
+        p->stride = PICKER_WIDTH;
+        draw_frame_contents(app);
+        app->prev_frame_ready = false;
+        app->has_curr_frame = true;
+
+        picker_begin(p, false);
+        uint64_t comp_ms = hub_monotonic_ms();
+        if (app->screen_anim_active && app->prev_frame) {
+            float progress = 1.0f;
+            if (app->screen_anim_duration_ms > 0) {
+                progress = comp_ms >= app->screen_anim_start_ms
+                    ? (float)(comp_ms - app->screen_anim_start_ms) / (float)app->screen_anim_duration_ms
+                    : 0.0f;
+            }
+            if (progress >= 1.0f) {
+                app->screen_anim_active = false;
+                for (int y = 0; y < PICKER_HEIGHT; ++y)
+                    memcpy(p->pixels + (size_t)y * p->stride,
+                           app->curr_frame + (size_t)y * PICKER_WIDTH,
+                           (size_t)PICKER_WIDTH * sizeof(u16));
+            } else {
+                ui_compose_slide_fade(p->pixels, (int)p->stride,
+                                      app->prev_frame, app->curr_frame,
+                                      PICKER_WIDTH, PICKER_HEIGHT, 97, 632,
+                                      progress, app->screen_anim_dir);
+                still_anim = true;
+            }
+        } else {
+            for (int y = 0; y < PICKER_HEIGHT; ++y)
+                memcpy(p->pixels + (size_t)y * p->stride,
+                       app->curr_frame + (size_t)y * PICKER_WIDTH,
+                       (size_t)PICKER_WIDTH * sizeof(u16));
+        }
+        picker_present(p);
+    } else {
+        app->prev_frame_ready = false;
+        picker_begin(p, false);
+        draw_frame_contents(app);
+        picker_present(p);
+    }
+    if (still_anim || hub_has_active_animation(app, hub_monotonic_ms()))
+        app->dirty = true;
 }
 
 #ifdef ALICEHUB_LINUX
@@ -771,12 +1408,10 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
         if (backdrop_dirty || modal_dirty) {
             Picker *p = &app->picker;
             if (backdrop_dirty || !backdrop) {
+                picker_begin(p, false);
+                app->frame_dt_ms = 0;
                 draw_frame_contents(app);
-                for (int y = 0; y < PICKER_HEIGHT; ++y)
-                    for (int x = 0; x < PICKER_WIDTH; ++x) {
-                        u16 *pixel = p->pixels + y * p->stride + x;
-                        *pixel = (*pixel & 0xf7de) >> 1;
-                    }
+                picker_dim_rect(p, 0, 0, PICKER_WIDTH, PICKER_HEIGHT, 165u);
                 if (backdrop)
                     memcpy(backdrop, p->pixels, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(*backdrop));
                 backdrop_dirty = false;
@@ -784,14 +1419,17 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
                 picker_begin(p, false);
                 memcpy(p->pixels, backdrop, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(*backdrop));
             }
-            picker_panel(p, 210, 198, 860, 294, 22, OUTLINE);
-            picker_panel(p, 212, 200, 856, 290, 20, VARIANT);
+            unsigned accent = app->current_accent ? app->current_accent : ACCENT_ROSE;
+            picker_shadow(p, 210, 198, 860, 294, 24, 16, 10, 175u);
+            picker_gradient_panel(p, 210, 198, 860, 294, 24, 0x1E2538, 0x151A28, 255u);
+            picker_gradient_h_bar(p, 234, 199, 812, 2, accent, PRIMARY, ACCENT_CYAN);
+            picker_stroke_aa(p, 210, 198, 860, 294, 24, 1, OUTLINE, 225u);
             picker_label(p, 246, 250, 1034, 30, INK,
                          header && *header ? header : hub_tr("输入文本", "テキストを入力", "Enter text"));
             if (guide && *guide)
                 picker_label(p, 246, 286, 1034, 19, MUTED, guide);
-            picker_panel(p, 244, 312, 792, 60, 14, PRIMARY);
-            picker_panel(p, 246, 314, 788, 56, 12, SURFACE);
+            picker_panel(p, 244, 312, 792, 60, 14, SURFACE);
+            picker_stroke_aa(p, 244, 312, 792, 60, 14, 2, PRIMARY, 230u);
 
             char display[1024];
             const char *cursor = last_cursor_on ? "|" : "";
@@ -801,10 +1439,12 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
                 snprintf(display, sizeof(display), "%s%s", buf, cursor);
             picker_label(p, 264, 351, 1018, 24, INK, display);
 
-            picker_panel(p, 246, 412, 184, 46, 16, PRIMARY);
-            picker_label(p, 266, 442, 418, 20, ON_PRIMARY, hub_tr("Enter  确认", "Enter  決定", "Enter  Confirm"));
-            picker_panel(p, 450, 412, 168, 46, 16, CHIP);
-            picker_label(p, 474, 442, 608, 20, INK, hub_tr("Esc  取消", "Esc  キャンセル", "Esc  Cancel"));
+            picker_gradient_panel(p, 246, 412, 184, 46, 23, 0xA8B8FF, 0x7D92F8, 255u);
+            picker_stroke_aa(p, 246, 412, 184, 46, 23, 1, 0xD2DCFF, 160u);
+            picker_label_centered(p, 246, 412, 184, 46, 20, ON_PRIMARY, hub_tr("Enter  确认", "Enter  決定", "Enter  Confirm"));
+            picker_gradient_panel(p, 450, 412, 168, 46, 23, 0x262F48, 0x1D2336, 255u);
+            picker_stroke_aa(p, 450, 412, 168, 46, 23, 1, OUTLINE, 180u);
+            picker_label_centered(p, 450, 412, 168, 46, 20, INK, hub_tr("Esc  取消", "Esc  キャンセル", "Esc  Cancel"));
             picker_label(p, 646, 442, 1034, 17, MUTED,
                          hub_tr("Ctrl+V 粘贴   Ctrl+U 清空", "Ctrl+V 貼り付け   Ctrl+U クリア", "Ctrl+V Paste   Ctrl+U Clear"));
             picker_present(p);
@@ -968,6 +1608,8 @@ static int compute_wait_timeout_ms(const HubApp *app, uint64_t now_ms)
 {
     if (app->dirty || app->artwork_pending)
         return 0;
+    if (hub_has_active_animation(app, now_ms))
+        return 14;
     int timeout = 100;
     if (app->repeat_dir) {
         if (now_ms >= app->repeat_next_ms)
@@ -981,7 +1623,9 @@ static int compute_wait_timeout_ms(const HubApp *app, uint64_t now_ms)
     if (app->toast_until_ms) {
         if (now_ms >= app->toast_until_ms)
             return 0;
-        uint64_t rem = app->toast_until_ms - now_ms;
+        uint64_t fade_start = app->toast_until_ms > 240u ? app->toast_until_ms - 240u : 0;
+        uint64_t next_edge = now_ms < fade_start ? fade_start : app->toast_until_ms;
+        uint64_t rem = next_edge > now_ms ? (next_edge - now_ms) : 0;
         if (rem < (uint64_t)timeout)
             timeout = (int)rem;
     }
@@ -998,6 +1642,8 @@ static void sync_async_dirty_state(HubApp *app)
         app->toast[0] = '\0';
         app->dirty = true;
     }
+    if (hub_has_active_animation(app, now_ms))
+        app->dirty = true;
     uint64_t bg_gen = hub_redraw_generation();
     if (bg_gen != app->last_redraw_gen) {
         app->last_redraw_gen = bg_gen;
@@ -1039,7 +1685,12 @@ int main(int argc, char **argv)
     if (https_ready)
         atexit(curl_global_cleanup);
     char logo_path[HUB_PATH_SIZE];
-    app.logo = hub_asset_path(logo_path, "alicehub.png") ? picker_art_load(logo_path, 58, 58) : NULL;
+    app.logo = hub_asset_path(logo_path, "alicehub.png") ? picker_art_load(logo_path, 54, 54) : NULL;
+    app.bg_cache = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+    app.prev_frame = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+    app.curr_frame = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
+    app.current_accent = ACCENT_ROSE;
+    app.target_accent = ACCENT_ROSE;
     bool settings_ok = hub_settings_load(hub_root(), &app.settings);
     hub_language_apply(app.settings.language, hub_system_language());
     hub_register_features(&app);
@@ -1328,6 +1979,9 @@ finish:
 #endif
     hub_stop_update_check();
     hub_details_invalidate();
+    free(app.bg_cache);
+    free(app.prev_frame);
+    free(app.curr_frame);
     clear_artwork(&app);
     free(app.logo);
     hub_library_free(&app.library);
