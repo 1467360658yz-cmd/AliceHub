@@ -242,7 +242,7 @@ cmake --build build-linux --parallel
   <img src="https://contrib.rocks/image?repo=TomorrowX6/AliceHub&max=100&columns=12&anon=0" alt="Contributors" />
 </a>
 
-基于 [GNU GPL-2.0](xsystem4/COPYING) 协议开源（另见 [xsystem35/COPYING](xsystem35/COPYING)）。
+基于 [GNU GPL-2.0](xsystem4/COPYING) 协议开源
 
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FTomorrowX6%2FAliceHub.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2FTomorrowX6%2FAliceHub?ref=badge_large)
 
