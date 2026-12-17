@@ -13,6 +13,8 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -20,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
+import android.widget.ImageView
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -196,7 +199,7 @@ object ThemeTransition {
 
         try {
             val canvas = Canvas(bitmap)
-            decor.draw(canvas)
+            drawDecorSoftwareSafe(decor, canvas)
         } catch (_: Throwable) {
             bitmap.recycle()
             return null
@@ -219,6 +222,52 @@ object ThemeTransition {
             circularReveal = circularReveal && cx != null && cy != null,
             createdAtMs = SystemClock.uptimeMillis(),
         )
+    }
+
+    private data class SwappedHardwareIcon(
+        val imageView: ImageView,
+        val originalDrawable: Drawable,
+        val tempSoftwareBitmap: Bitmap?,
+    )
+
+    /**
+     * Draws [decor] into a software [canvas] while temporarily swapping any visible [ImageView]
+     * backed by a [Bitmap.Config.HARDWARE] bitmap to a short-lived software copy. Restores the
+     * original hardware drawables and recycles temporary copies immediately in `finally`.
+     */
+    internal fun drawDecorSoftwareSafe(decor: View, canvas: Canvas) {
+        val swapped = ArrayList<SwappedHardwareIcon>()
+        fun swapHardwareIcons(view: View) {
+            if (view.visibility != View.VISIBLE) return
+            if (view is ImageView) {
+                val drawable = view.drawable
+                val hwBitmap = (drawable as? BitmapDrawable)?.bitmap
+                if (hwBitmap != null && !hwBitmap.isRecycled && hwBitmap.config == Bitmap.Config.HARDWARE) {
+                    val swCopy = runCatching { hwBitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                    swapped.add(SwappedHardwareIcon(view, drawable, swCopy))
+                    view.setImageDrawable(swCopy?.let { BitmapDrawable(view.resources, it) })
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    swapHardwareIcons(view.getChildAt(i))
+                }
+            }
+        }
+
+        swapHardwareIcons(decor)
+        try {
+            decor.draw(canvas)
+        } finally {
+            for (i in swapped.indices.reversed()) {
+                val entry = swapped[i]
+                entry.imageView.setImageDrawable(entry.originalDrawable)
+                val temp = entry.tempSoftwareBitmap
+                if (temp != null && !temp.isRecycled) {
+                    temp.recycle()
+                }
+            }
+        }
     }
 
     private class ThemeRevealOverlayView(

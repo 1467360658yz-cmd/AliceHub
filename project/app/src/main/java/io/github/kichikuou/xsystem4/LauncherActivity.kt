@@ -24,6 +24,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -123,6 +124,7 @@ private class GameSelectAdapter(
     private var filterQuery: String = ""
     private var categoryFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
     private var displayItems: List<AdapterItem> = buildDisplayItems(allRows, AppSettings.getFavoriteGameIds(context))
+    internal var deferAsyncIconDecode: Boolean = false
 
     fun updateGameList(newGameList: GameList, runningGameRoot: String? = GameCatalog.getRunningGameRoot(context)) {
         gameList = newGameList
@@ -228,8 +230,32 @@ private class GameSelectAdapter(
                     matchesQuery(it.entry, filterQuery)
             }
         }
+        deferAsyncIconDecode = false
         displayItems = buildDisplayItems(filtered, favoriteIds)
         notifyDataSetChanged()
+    }
+
+    fun bindVisibleDeferredIcons(listView: ListView) {
+        val firstVisible = listView.firstVisiblePosition
+        val headerCount = listView.headerViewsCount
+        for (i in 0 until listView.childCount) {
+            val child = listView.getChildAt(i) ?: continue
+            val holder = child.tag as? RowViewHolder ?: continue
+            val adapterPos = firstVisible + i - headerCount
+            val item = displayItems.getOrNull(adapterPos) as? AdapterItem.GameRow ?: continue
+            val row = item.row
+            if (holder.boundIconKey == row.iconKey) continue
+            val entry = row.entry
+            val bound = UiKit.bindGameIcon(
+                frame = holder.iconFrame,
+                iconView = holder.icon,
+                desc = entry.descriptor,
+                item = entry.primaryItem,
+                radiusDp = 16f,
+                deferAsyncDecode = false
+            )
+            holder.boundIconKey = if (bound) row.iconKey else null
+        }
     }
 
     private fun buildDisplayItems(filtered: List<BoundRow>, favoriteIds: Set<String>): List<AdapterItem> {
@@ -521,14 +547,15 @@ private class GameSelectAdapter(
                 }
 
                 if (holder.boundIconKey != row.iconKey) {
-                    UiKit.bindGameIcon(
+                    val bound = UiKit.bindGameIcon(
                         frame = holder.iconFrame,
                         iconView = holder.icon,
                         desc = desc,
                         item = primary,
-                        radiusDp = 16f
+                        radiusDp = 16f,
+                        deferAsyncDecode = deferAsyncIconDecode
                     )
-                    holder.boundIconKey = row.iconKey
+                    holder.boundIconKey = if (bound) row.iconKey else null
                 }
 
                 if (holder.title.text != desc.title) {
@@ -815,6 +842,29 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         }
 
         listView.adapter = adapter
+        listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                when (scrollState) {
+                    AbsListView.OnScrollListener.SCROLL_STATE_FLING -> {
+                        adapter.deferAsyncIconDecode = true
+                    }
+                    AbsListView.OnScrollListener.SCROLL_STATE_IDLE,
+                    AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL -> {
+                        if (adapter.deferAsyncIconDecode) {
+                            adapter.deferAsyncIconDecode = false
+                            adapter.bindVisibleDeferredIcons(listView)
+                        }
+                    }
+                }
+            }
+
+            override fun onScroll(
+                view: AbsListView?,
+                firstVisibleItem: Int,
+                visibleItemCount: Int,
+                totalItemCount: Int
+            ) = Unit
+        })
         for ((filter, chip) in filterChips) {
             chip.setOnClickListener { selectCategoryFilter(filter) }
         }
@@ -1252,6 +1302,12 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         gameList.syncFromDiskAsync {
             if (!isFinishing && !isDestroyed) {
                 reloadEntries()
+            }
+        }
+        if (::adapter.isInitialized && adapter.deferAsyncIconDecode) {
+            adapter.deferAsyncIconDecode = false
+            if (::listView.isInitialized) {
+                adapter.bindVisibleDeferredIcons(listView)
             }
         }
         val postAction = pendingPostResumeAction

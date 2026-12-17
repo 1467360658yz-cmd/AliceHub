@@ -1,6 +1,8 @@
 package io.github.kichikuou.xsystem4;
 
 import android.content.Context;
+import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -61,7 +63,9 @@ public class LauncherRowReuseTest {
             RippleDrawable ripple = (RippleDrawable) row.getBackground();
             GradientDrawable wash = (GradientDrawable) layers(row).getDrawable(1);
             View frame = row.findViewById(R.id.icon_frame);
-            GradientDrawable shape = (GradientDrawable) frame.getBackground();
+            Object frameStateTag = frame.getTag();
+            Object outlineProvider = frame.getOutlineProvider();
+            GradientDrawable reusedPlaceholder = (GradientDrawable) frame.getBackground();
 
             row.setPressed(true);
             assertSame(row, adapter.getView(first, row, list));
@@ -72,10 +76,20 @@ public class LauncherRowReuseTest {
                 assertFalse(row.isPressed());
                 assertSame(ripple, row.getBackground());
                 assertSame(wash, layers(row).getDrawable(1));
+                assertSame(frameStateTag, frame.getTag());
+                assertSame(outlineProvider, frame.getOutlineProvider());
                 int rgb = game.getAccentColor() & 0x00FFFFFF;
-                assertArrayEquals(new int[]{0x1C000000 | rgb, rgb, rgb}, wash.getColors());
-                assertSame(shape, frame.getBackground());
-                assertEquals(game.getIconFrameColor(), shape.getColor().getDefaultColor());
+                assertArrayEquals(new int[]{0x1CFFFFFF, 0x00FFFFFF, 0x00FFFFFF}, wash.getColors());
+                assertEquals(new BlendModeColorFilter(0xFF000000 | rgb, BlendMode.SRC_IN), wash.getColorFilter());
+                if (frame.getBackground() != null) {
+                    GradientDrawable currentBg = (GradientDrawable) frame.getBackground();
+                    if (reusedPlaceholder == null) {
+                        reusedPlaceholder = currentBg;
+                    } else {
+                        assertSame(reusedPlaceholder, currentBg);
+                    }
+                    assertEquals(game.getIconFrameColor(), currentBg.getColor().getDefaultColor());
+                }
                 assertEquals(index == next ? UiKit.INSTANCE.dpInt(list.getContext(), 2) : 0, frame.getPaddingLeft());
                 assertTrue(frame.getClipToOutline());
             }

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -103,7 +104,9 @@ data class Item @JvmOverloads constructor(
     companion object {
         private val iconBitmapCache = object : LruCache<String, Bitmap>(8 * 1024) {
             override fun sizeOf(key: String, value: Bitmap): Int =
-                (value.allocationByteCount / 1024).coerceAtLeast(1)
+                runCatching { value.allocationByteCount / 1024 }
+                    .getOrElse { (value.width * value.height * 4) / 1024 }
+                    .coerceAtLeast(1)
         }
 
         internal fun invalidateIconBitmapCache(iconFile: File?) {
@@ -547,7 +550,8 @@ data class Item @JvmOverloads constructor(
     internal fun getCachedIconBitmap(reqSize: Int): Bitmap? {
         val iconFile = icon ?: return null
         val fp = cachedIconFingerprint?.takeIf { it.isNotEmpty() } ?: return null
-        val cacheKey = "${iconFile.absolutePath}:$fp:$reqSize"
+        val clampedSize = UiKit.normalizeBuiltInIconTargetPx(reqSize)
+        val cacheKey = "${iconFile.absolutePath}:$fp:$clampedSize"
         return runCatching {
             synchronized(iconBitmapCache) {
                 iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
@@ -558,11 +562,12 @@ data class Item @JvmOverloads constructor(
     fun getIconBitmap(reqSize: Int): Bitmap? {
         return try {
             val iconFile = icon ?: return null
-            getCachedIconBitmap(reqSize)?.let { return it }
+            val clampedSize = UiKit.normalizeBuiltInIconTargetPx(reqSize)
+            getCachedIconBitmap(clampedSize)?.let { return it }
             if (!iconFile.isFile) return null
             val fp = "${iconFile.lastModified()}:${iconFile.length()}"
             cachedIconFingerprint = fp
-            val cacheKey = "${iconFile.absolutePath}:$fp:$reqSize"
+            val cacheKey = "${iconFile.absolutePath}:$fp:$clampedSize"
             synchronized(iconBitmapCache) {
                 iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
             }?.let { return it }
@@ -607,7 +612,7 @@ data class Item @JvmOverloads constructor(
                     val bestMatchEntry = validEntries.minWith(compareBy({
                         val rawW = it[0].toInt() and 0xFF
                         val width = if (rawW == 0) 256 else rawW
-                        kotlin.math.abs(width - reqSize)
+                        kotlin.math.abs(width - clampedSize)
                     }, {
                         val entryBuf = ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
                         val planes = entryBuf.getShort(4).toInt() and 0xFFFF
@@ -620,13 +625,39 @@ data class Item @JvmOverloads constructor(
                 }
             }
 
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            if (decoded != null) {
-                synchronized(iconBitmapCache) {
-                    iconBitmapCache.put(cacheKey, decoded)
-                }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = UiKit.computeIconSampleSize(bounds.outWidth, bounds.outHeight, clampedSize)
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
-            decoded
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+            val maxDim = maxOf(decoded.width, decoded.height)
+            val scaled = if (maxDim > clampedSize && decoded.width > 0 && decoded.height > 0) {
+                val scale = clampedSize.toFloat() / maxDim.toFloat()
+                val outW = kotlin.math.round(decoded.width * scale).toInt().coerceAtLeast(1)
+                val outH = kotlin.math.round(decoded.height * scale).toInt().coerceAtLeast(1)
+                val resized = Bitmap.createScaledBitmap(decoded, outW, outH, true)
+                if (resized !== decoded) decoded.recycle()
+                resized
+            } else {
+                decoded
+            }
+            val finalBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val hw = runCatching { scaled.copy(Bitmap.Config.HARDWARE, false) }.getOrNull()
+                if (hw != null) {
+                    if (hw !== scaled) scaled.recycle()
+                    hw
+                } else {
+                    scaled
+                }
+            } else {
+                scaled
+            }
+            synchronized(iconBitmapCache) {
+                iconBitmapCache.put(cacheKey, finalBitmap)
+            }
+            finalBitmap
         } catch (_: Throwable) {
             null
         }
