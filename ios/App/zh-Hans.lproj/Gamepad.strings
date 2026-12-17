@@ -68,6 +68,8 @@
 "Menu" = "菜单";
 "Cursor" = "光标";
 "Screenshot" = "截图";
+"Quick Save" = "即时存档";
+"Quick Load" = "即时读档";
 "Back" = "返回";
 "Guide" = "主页键";
 "Start" = "开始";

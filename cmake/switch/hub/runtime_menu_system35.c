@@ -159,6 +159,95 @@ static const Sys35GameSpec sys35_specs[] = {
      (1u << 2)},
 };
 
+typedef struct {
+    const char *en;
+    const char *zh;
+    const char *ja;
+} Sys35ModTr;
+
+static const Sys35ModTr sys35_mod_tr_table[] = {
+    {"Best security", "治安度最大", "治安最大"},
+    {"Boost ally HP", "提升我方 HP", "味方 HP 強化"},
+    {"Boost party stats", "强化队伍属性", "パーティ能力強化"},
+    {"Boost stats", "强化属性", "能力強化"},
+    {"Clear debt", "清除债务", "借金ゼロ"},
+    {"Clear penalty & discontent", "清除惩罚与不满", "ペナルティ・不満解消"},
+    {"Credits +100", "学分 +100", "単位 +100"},
+    {"DIP +5000", "DIP +5000", "DIP +5000"},
+    {"EXP +500", "经验值 +500", "経験値 +500"},
+    {"EXP +5000", "经验值 +5000", "経験値 +5000"},
+    {"Freeze timer", "冻结计时器", "タイマー停止"},
+    {"Full heal HP & MP", "全满恢复 HP 与 MP", "HP・MP 全回復"},
+    {"Full heal HP & SP", "全满恢复 HP 与 SP", "HP・SP 全回復"},
+    {"Full heal HP & VT", "全满恢复 HP 与 VT", "HP・VT 全回復"},
+    {"Full heal HP/MP/CP", "全满恢复 HP/MP/CP", "HP/MP/CP 全回復"},
+    {"Gold +1000", "金币 +1000", "ゴールド +1000"},
+    {"Gold +10000", "金币 +10000", "ゴールド +10000"},
+    {"Gold +10M", "金币 +1000 万", "資金 +1000万"},
+    {"Heal now", "立即恢复", "今すぐ回復"},
+    {"Heal party", "恢复全队", "パーティ回復"},
+    {"Infinite capture ropes", "无限捕绳", "捕獲ロープ無限"},
+    {"Infinite dungeon actions", "无限迷宫行动", "ダンジョン行動無限"},
+    {"Infinite durability", "无限耐久度", "耐久度無限"},
+    {"Infinite gold", "无限金币", "ゴールド無限"},
+    {"Infinite stamina", "无限体力", "スタミナ無限"},
+    {"Lock HP", "锁定 HP", "HP 固定"},
+    {"Lock HP & MP", "锁定 HP 与 MP", "HP・MP 固定"},
+    {"Lock HP & SP", "锁定 HP 与 SP", "HP・SP 固定"},
+    {"Lock HP & VT", "锁定 HP 与 VT", "HP・VT 固定"},
+    {"Lock affection", "锁定好感度", "好感度固定"},
+    {"Lock ally HP", "锁定我方 HP", "味方 HP 固定"},
+    {"Lock libido", "锁定性欲值", "リビドー固定"},
+    {"Lock party HP", "锁定队伍 HP", "パーティ HP 固定"},
+    {"Lock party HP & SP", "锁定队伍 HP 与 SP", "パーティ HP・SP 固定"},
+    {"Lock party HP/MP/CP", "锁定队伍 HP/MP/CP", "パーティ HP/MP/CP 固定"},
+    {"Lock stamina", "锁定体力", "スタミナ固定"},
+    {"Lock technique levels", "锁定技巧等级", "テクニックレベル固定"},
+    {"Max Otoko", "男子气概最大", "オトコ度最大"},
+    {"Max affection", "好感度最大", "好感度最大"},
+    {"Max affection & training", "好感与调教最大", "好感度・調教最大"},
+    {"Max all stats", "全属性最大", "全能力最大"},
+    {"Max consumable items", "消耗品最大", "消費アイテム最大"},
+    {"Max durability", "耐久度最大", "耐久度最大"},
+    {"Max gold", "金币最大", "ゴールド最大"},
+    {"Max gold & EXP orbs", "金币与经验珠最大", "金塊・経験玉最大"},
+    {"Max gold bars & EXP orbs", "金条与经验珠最大", "金塊・経験玉最大"},
+    {"Max heroine affection", "女主好感最大", "ヒロイン好感度最大"},
+    {"Max heroine levels", "女主等级最大", "ヒロインレベル最大"},
+    {"Max items", "道具最大", "アイテム最大"},
+    {"Max loyalty & popularity", "忠诚与人气最大", "忠誠度・人気最大"},
+    {"Max potions", "药水最大", "回復薬最大"},
+    {"Max ropes & feathers", "捕绳与羽毛最大", "ロープ・羽最大"},
+    {"Max stamina", "体力最大", "スタミナ最大"},
+    {"Max technique levels", "技巧等级最大", "テクニックレベル最大"},
+    {"Max timer", "计时器最大", "タイマー最大"},
+    {"One-hit defeats", "一击必杀", "一撃撃破"},
+    {"Refill D2 energy", "补满 D2 能量", "D2 エネルギー全回復"},
+    {"Refill libido", "补满性欲值", "リビドー全回復"},
+    {"Refill stamina", "补满体力", "スタミナ全回復"},
+    {"Reset actions", "重置行动次数", "行動回数リセット"},
+    {"Reset party actions", "重置队伍行动", "パーティ行動リセット"},
+    {"Set enemy HP to 1", "敌方 HP 设为 1", "敵 HP を 1 に"},
+    {"Unlimited actions", "无限行动", "行動回数無限"},
+    {"Unlock all recalls", "解锁全回想", "全回想を解放"},
+    {"Unlock all skills", "解锁全技能", "全スキル解放"},
+    {"Unlock gallery", "解锁画廊", "ギャラリー解放"},
+    {"Unlock special items", "解锁特殊道具", "特殊アイテム解放"},
+    {"Zero debt", "零债务", "借金ゼロ"},
+    {"Zero penalty & discontent", "零惩罚与不满", "ペナルティ・不満ゼロ"},
+};
+
+static const char *sys35_tr_mod(SwitchMenuLang lang, const char *en)
+{
+    if (!en || lang == SWITCH_MENU_LANG_EN)
+        return en;
+    for (size_t i = 0; i < SDL_arraysize(sys35_mod_tr_table); ++i) {
+        if (!strcmp(sys35_mod_tr_table[i].en, en))
+            return switch_menu_tr_lang(lang, sys35_mod_tr_table[i].zh, sys35_mod_tr_table[i].ja, en);
+    }
+    return en;
+}
+
 static int next_step(int current, int direction, const int *steps, size_t count)
 {
     if (direction > 0) {
@@ -198,7 +287,7 @@ static HubUpscaler current_upscaler_mode(void)
     return HUB_UPSCALER_DEFAULT;
 }
 
-static const char *upscaler_label(HubUpscaler mode)
+static const char *upscaler_label_lang(HubUpscaler mode, SwitchMenuLang lang)
 {
     switch (mode) {
     case HUB_UPSCALER_ANIME4K: return "Anime4K";
@@ -207,9 +296,12 @@ static const char *upscaler_label(HubUpscaler mode)
     case HUB_UPSCALER_LANCZOS: return "Lanczos";
     case HUB_UPSCALER_CATMULL_ROM: return "Catmull-Rom";
     case HUB_UPSCALER_XBRZ: return "xBR";
-    case HUB_UPSCALER_SHARP_BILINEAR: return "Sharp Bilinear";
-    case HUB_UPSCALER_NEAREST: return "Nearest";
-    default: return "Default";
+    case HUB_UPSCALER_SHARP_BILINEAR:
+        return switch_menu_tr_lang(lang, "锐利双线性", "シャープバイリニア", "Sharp Bilinear");
+    case HUB_UPSCALER_NEAREST:
+        return switch_menu_tr_lang(lang, "最近邻", "最近傍", "Nearest");
+    default:
+        return switch_menu_tr_lang(lang, "默认", "既定", "Default");
     }
 }
 
@@ -261,17 +353,35 @@ static bool capture(void *context, const char *path)
 static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 {
     (void)context;
+    SwitchMenuLang lang = switch_menu_current_lang();
+    const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+    const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
     if (!modifiers) {
-        rows[0] = (SwitchMenuRow){.label = "Ctrl skip", .action = CTRL_SKIP, .adjustable = true};
-        SDL_strlcpy(rows[0].value, ctrl_skip ? "On" : "Off", sizeof(rows[0].value));
-        rows[1] = (SwitchMenuRow){.label = "Game speed", .action = GAME_SPEED, .adjustable = true};
+        rows[0] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "Ctrl 快进", "Ctrl スキップ", "Ctrl skip"),
+            .action = CTRL_SKIP, .adjustable = true
+        };
+        SDL_strlcpy(rows[0].value, ctrl_skip ? on_str : off_str, sizeof(rows[0].value));
+        rows[1] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "游戏倍速", "ゲーム速度", "Game speed"),
+            .action = GAME_SPEED, .adjustable = true
+        };
         snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", xsystem35_get_game_speed());
-        rows[2] = (SwitchMenuRow){.label = "Font size", .action = FONT_SCALE, .adjustable = true};
+        rows[2] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "字体大小", "フォントサイズ", "Font size"),
+            .action = FONT_SCALE, .adjustable = true
+        };
         snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", xsystem35_get_font_scale());
-        rows[3] = (SwitchMenuRow){.label = "Image upscaling", .action = UPSCALER, .adjustable = true};
-        SDL_strlcpy(rows[3].value, upscaler_label(current_upscaler_mode()), sizeof(rows[3].value));
-        rows[4] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
-        SDL_strlcpy(rows[4].value, "Reset", sizeof(rows[4].value));
+        rows[3] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "画面超分", "画面アップスケール", "Image upscaling"),
+            .action = UPSCALER, .adjustable = true
+        };
+        SDL_strlcpy(rows[3].value, upscaler_label_lang(current_upscaler_mode(), lang), sizeof(rows[3].value));
+        rows[4] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "重启游戏", "ゲームを再起動", "Restart game"),
+            .action = RESTART_GAME, .confirm = true, .close_after = true
+        };
+        SDL_strlcpy(rows[4].value, switch_menu_tr_lang(lang, "重启", "再起動", "Reset"), sizeof(rows[4].value));
         return 5;
     }
     const Sys35GameSpec *spec = current_spec();
@@ -281,7 +391,7 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     size_t n = 0;
     for (size_t i = 0; i < SYS35_MAX_ACTIONS && spec->action_labels[i] && n < SWITCH_MENU_ROWS; ++i) {
         rows[n++] = (SwitchMenuRow){
-            .label = spec->action_labels[i],
+            .label = sys35_tr_mod(lang, spec->action_labels[i]),
             .action = ACT_BASE + (int)i,
             .confirm = (spec->action_confirm_mask & (1u << i)) != 0,
         };
@@ -291,12 +401,12 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         bool enabled = (locks & (1 << i)) != 0;
         bool high_risk = (spec->lock_confirm_mask & (1u << i)) != 0;
         rows[n] = (SwitchMenuRow){
-            .label = spec->lock_labels[i],
+            .label = sys35_tr_mod(lang, spec->lock_labels[i]),
             .action = LOCK_BASE + (int)i,
             .adjustable = true,
             .confirm = high_risk && !enabled,
         };
-        SDL_strlcpy(rows[n].value, enabled ? "On" : "Off", sizeof(rows[n].value));
+        SDL_strlcpy(rows[n].value, enabled ? on_str : off_str, sizeof(rows[n].value));
         ++n;
     }
     return n;
@@ -318,46 +428,76 @@ static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *ro
     if (page != SWITCH_MENU_PAGE_AUDIO_MIXER)
         return 0;
 
+    SwitchMenuLang lang = switch_menu_current_lang();
+    const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+    const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
     struct volume_user_state st;
     memset(&st, 0, sizeof(st));
     volume_get_user_overrides(&st);
     size_t n = 0;
 
-    rows[n] = (SwitchMenuRow){.label = "Master volume", .action = MIXER_MASTER, .adjustable = true};
+    rows[n] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "主音量", "マスター音量", "Master volume"),
+        .action = MIXER_MASTER, .adjustable = true
+    };
     snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.master_pct);
     ++n;
 
-    rows[n] = (SwitchMenuRow){.label = "Mute master", .action = MIXER_MUTE_MASTER, .adjustable = true};
-    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_MASTER) ? "On" : "Off", sizeof(rows[n].value));
+    rows[n] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "静音主音量", "マスターミュート", "Mute master"),
+        .action = MIXER_MUTE_MASTER, .adjustable = true
+    };
+    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_MASTER) ? on_str : off_str, sizeof(rows[n].value));
     ++n;
 
-    rows[n] = (SwitchMenuRow){.label = "BGM volume", .action = MIXER_BGM, .adjustable = true};
+    rows[n] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "BGM 音量", "BGM 音量", "BGM volume"),
+        .action = MIXER_BGM, .adjustable = true
+    };
     snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.bgm_pct);
     ++n;
 
-    rows[n] = (SwitchMenuRow){.label = "Mute BGM", .action = MIXER_MUTE_BGM, .adjustable = true};
-    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_BGM) ? "On" : "Off", sizeof(rows[n].value));
+    rows[n] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "静音 BGM", "BGM ミュート", "Mute BGM"),
+        .action = MIXER_MUTE_BGM, .adjustable = true
+    };
+    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_BGM) ? on_str : off_str, sizeof(rows[n].value));
     ++n;
 
-    rows[n] = (SwitchMenuRow){.label = "SE volume", .action = MIXER_SE, .adjustable = true};
+    rows[n] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "音效音量", "SE 音量", "SE volume"),
+        .action = MIXER_SE, .adjustable = true
+    };
     snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.se_pct);
     ++n;
 
-    rows[n] = (SwitchMenuRow){.label = "Mute SE", .action = MIXER_MUTE_SE, .adjustable = true};
-    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_SE) ? "On" : "Off", sizeof(rows[n].value));
+    rows[n] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "静音音效", "SE ミュート", "Mute SE"),
+        .action = MIXER_MUTE_SE, .adjustable = true
+    };
+    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_SE) ? on_str : off_str, sizeof(rows[n].value));
     ++n;
 
     if (st.has_voice) {
-        rows[n] = (SwitchMenuRow){.label = "Voice volume", .action = MIXER_VOICE, .adjustable = true};
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "语音音量", "ボイス音量", "Voice volume"),
+            .action = MIXER_VOICE, .adjustable = true
+        };
         snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.voice_pct);
         ++n;
 
-        rows[n] = (SwitchMenuRow){.label = "Mute voice", .action = MIXER_MUTE_VOICE, .adjustable = true};
-        SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_VOICE) ? "On" : "Off", sizeof(rows[n].value));
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "静音语音", "ボイスミュート", "Mute voice"),
+            .action = MIXER_MUTE_VOICE, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_VOICE) ? on_str : off_str, sizeof(rows[n].value));
         ++n;
     }
 
-    rows[n] = (SwitchMenuRow){.label = "Reset audio mixer", .action = MIXER_RESET};
+    rows[n] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "重置音频混音器", "ミキサーをリセット", "Reset audio mixer"),
+        .action = MIXER_RESET
+    };
     SDL_strlcpy(rows[n].value, "100%", sizeof(rows[n].value));
     ++n;
     return n;
@@ -366,6 +506,7 @@ static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *ro
 static void activate(void *context, int action, int direction, char *status)
 {
     (void)context;
+    SwitchMenuLang lang = switch_menu_current_lang();
     if (action == CTRL_SKIP) {
         ctrl_skip = !ctrl_skip;
         return;
@@ -426,7 +567,11 @@ static void activate(void *context, int action, int direction, char *status)
             st.se_pct = 100;
             st.voice_pct = 100;
             st.mute_mask = 0;
-            snprintf(status, SWITCH_MENU_STATUS, "Audio mixer reset to 100%%.");
+            snprintf(status, SWITCH_MENU_STATUS, "%s",
+                     switch_menu_tr_lang(lang,
+                                         "独立混音器已重置为 100%。",
+                                         "オーディオミキサーを 100% に戻しました。",
+                                         "Audio mixer reset to 100%."));
         }
         volume_set_user_overrides(st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
         volume_apply_user_overrides();
@@ -450,7 +595,11 @@ static void activate(void *context, int action, int direction, char *status)
         int idx = action - ACT_BASE;
         if (spec->action_specs[idx]) {
             xsystem35_modifier_apply_action(spec->action_specs[idx]);
-            snprintf(status, SWITCH_MENU_STATUS, "Queued for when the game resumes.");
+            snprintf(status, SWITCH_MENU_STATUS, "%s",
+                     switch_menu_tr_lang(lang,
+                                         "已加入队列，返回游戏后生效。",
+                                         "予約済み：ゲーム再開時に適用されます。",
+                                         "Queued for when the game resumes."));
         }
     } else if (action >= LOCK_BASE && action < LOCK_BASE + SYS35_MAX_LOCKS) {
         int bit = action - LOCK_BASE;
@@ -464,7 +613,7 @@ static const SwitchMenu menu = {
 #else
     "romfs:/fonts/MTLc3m.ttf",
 #endif
-    "png", present, capture, options, activate, page_options
+    "png", present, capture, options, activate, page_options, NULL, NULL
 };
 
 bool switch_menu35_poll(SDL_Renderer *renderer)

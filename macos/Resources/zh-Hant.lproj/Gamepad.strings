@@ -106,6 +106,10 @@
 	<string>實體手柄</string>
 	<key>Pill</key>
 	<string>膠囊形</string>
+	<key>Quick Load</key>
+	<string>即時讀檔</string>
+	<key>Quick Save</key>
+	<string>即時存檔</string>
 	<key>Quit Game</key>
 	<string>退出遊戲</string>
 	<key>RPG / Dungeon</key>

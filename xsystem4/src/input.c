@@ -37,6 +37,7 @@
 #include "input.h"
 #include "movie.h"
 #include "parts.h"
+#include "quicksave.h"
 #include "savedata.h"
 #include "scene.h"
 #include "sprite.h"
@@ -2014,6 +2015,99 @@ static bool is_movie_skip_action(const struct input_action_spec *act)
 	return false;
 }
 
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H)
+static bool direct_quicksave_pending = false;
+#ifndef __SWITCH__
+#define INPUT_TITLE_FLASH_MS 2000
+static bool title_flash_active = false;
+static uint32_t title_flash_expire_tick = 0;
+static char title_flash_saved[256] = {0};
+static char title_flash_shown[320] = {0};
+
+static void input_flash_window_title(const char *tag)
+{
+	if (!sdl.window || !tag || !tag[0])
+		return;
+	if (!title_flash_active) {
+		const char *cur = SDL_GetWindowTitle(sdl.window);
+		snprintf(title_flash_saved, sizeof(title_flash_saved), "%s", cur ? cur : "");
+	}
+	if (title_flash_saved[0])
+		snprintf(title_flash_shown, sizeof(title_flash_shown), "[%s] %s", tag, title_flash_saved);
+	else
+		snprintf(title_flash_shown, sizeof(title_flash_shown), "%s", tag);
+	SDL_SetWindowTitle(sdl.window, title_flash_shown);
+	title_flash_active = true;
+	title_flash_expire_tick = SDL_GetTicks() + INPUT_TITLE_FLASH_MS;
+}
+
+static void input_service_title_flash(void)
+{
+	if (!title_flash_active)
+		return;
+	if ((int32_t)(SDL_GetTicks() - title_flash_expire_tick) < 0)
+		return;
+	if (sdl.window) {
+		const char *cur = SDL_GetWindowTitle(sdl.window);
+		if (cur && strcmp(cur, title_flash_shown) == 0)
+			SDL_SetWindowTitle(sdl.window, title_flash_saved);
+	}
+	title_flash_active = false;
+	title_flash_saved[0] = '\0';
+	title_flash_shown[0] = '\0';
+}
+#endif
+
+static void input_report_direct_quicksave_feedback(bool is_load, bool ok, int slot, const char *err)
+{
+	char tag[96];
+	if (ok) {
+		NOTICE("quicksave: %s slot %d succeeded", is_load ? "quickload" : "quicksave", slot);
+		snprintf(tag, sizeof(tag), is_load ? "Quick Loaded (Slot %d)" : "Quick Saved (Slot %d)", slot);
+	} else {
+		const char *reason = (err && err[0]) ? err : "failed";
+		WARNING("quicksave: %s slot %d failed (%s)", is_load ? "quickload" : "quicksave", slot, reason);
+		if (is_load && strcmp(reason, "slot_empty") == 0)
+			snprintf(tag, sizeof(tag), "Quick Load: Slot %d Empty", slot);
+		else if (strcmp(reason, "movie_playing") == 0)
+			snprintf(tag, sizeof(tag), "%s Unavailable (Movie)", is_load ? "Quick Load" : "Quick Save");
+		else if (strcmp(reason, "ain_mismatch") == 0)
+			snprintf(tag, sizeof(tag), "Quick Load: Version Mismatch");
+		else
+			snprintf(tag, sizeof(tag), "%s Failed", is_load ? "Quick Load" : "Quick Save");
+	}
+#ifndef __SWITCH__
+	input_flash_window_title(tag);
+#else
+	(void)tag;
+#endif
+}
+
+static void input_trigger_direct_quicksave(bool is_load)
+{
+	char err[128] = {0};
+	if (quicksave_enqueue_async(is_load, QUICKSAVE_DEFAULT_SLOT, err, sizeof(err))) {
+		direct_quicksave_pending = true;
+	} else {
+		input_report_direct_quicksave_feedback(is_load, false, QUICKSAVE_DEFAULT_SLOT, err);
+	}
+}
+
+static void input_poll_direct_quicksave_result(void)
+{
+	if (!direct_quicksave_pending)
+		return;
+	bool ok = false;
+	bool is_load = false;
+	int slot = QUICKSAVE_DEFAULT_SLOT;
+	char err[128] = {0};
+	if (quicksave_take_async_result(&ok, &is_load, &slot, err, sizeof(err))) {
+		direct_quicksave_pending = false;
+		input_report_direct_quicksave_feedback(is_load, ok, slot, err);
+	}
+}
+#endif
+
 static void emit_emu_cmd_to_ui(int cmd)
 {
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
@@ -2021,6 +2115,16 @@ static void emit_emu_cmd_to_ui(int cmd)
 		screenshot_save();
 		return;
 	}
+#ifdef SYSTEM4_INPUT_H
+	if (cmd == INPUT_EMU_QUICKSAVE) {
+		input_trigger_direct_quicksave(false);
+		return;
+	}
+	if (cmd == INPUT_EMU_QUICKLOAD) {
+		input_trigger_direct_quicksave(true);
+		return;
+	}
+#endif
 #endif
 	if (cmd == INPUT_EMU_TOGGLE_CURSOR) {
 		gamepad_cursor_visible = !gamepad_cursor_visible;
@@ -2869,6 +2973,15 @@ void input_end_session(void)
 #endif
 	mouse_focus = true;
 	keyboard_focus = true;
+
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H)
+	direct_quicksave_pending = false;
+#ifndef __SWITCH__
+	title_flash_active = false;
+	title_flash_saved[0] = '\0';
+	title_flash_shown[0] = '\0';
+#endif
+#endif
 
 	legacy_text_handlers = NULL;
 	parts_text_handlers = NULL;
@@ -3719,6 +3832,12 @@ void handle_events(void)
 {
 	mixer_flush_state(false);
 	screenshot_service_pending();
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H)
+	input_poll_direct_quicksave_result();
+#ifndef __SWITCH__
+	input_service_title_flash();
+#endif
+#endif
 	gfx_service_upscaler_reload();
 	s_last_handle_events_tick = SDL_GetTicks();
 	s_has_handled_events = true;
@@ -3818,6 +3937,14 @@ void handle_events(void)
 					screenshot_save();
 #endif
 				}
+			} else if ((e.key.keysym.scancode == SDL_SCANCODE_F5 ||
+			            e.key.keysym.scancode == SDL_SCANCODE_F7) &&
+			           !e.key.repeat &&
+			           !text_handlers &&
+			           (e.key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_SHIFT | KMOD_GUI)) == 0) {
+				emit_emu_cmd_to_ui(e.key.keysym.scancode == SDL_SCANCODE_F5
+					? INPUT_EMU_QUICKSAVE : INPUT_EMU_QUICKLOAD);
+				break;
 			}
 			// fallthrough
 		case SDL_KEYUP:

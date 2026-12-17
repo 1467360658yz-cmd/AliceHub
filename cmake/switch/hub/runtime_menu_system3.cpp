@@ -60,6 +60,41 @@ constexpr Sys3GameSpec sys3_specs[] = {
      (1u << 2)},
 };
 
+struct Sys3ModTr {
+    const char *en;
+    const char *zh;
+    const char *ja;
+};
+
+constexpr Sys3ModTr sys3_mod_tr_table[] = {
+    {"Boost party stats", "强化队伍属性", "パーティ能力強化"},
+    {"Boost stats", "强化属性", "能力強化"},
+    {"Fill troops & special", "补满兵力与特技", "兵力・特技全回復"},
+    {"Full heal party", "全队全满恢复", "パーティ全回復"},
+    {"Infinite money", "无限金钱", "所持金無限"},
+    {"Lock HP, Life & Spirit", "锁定 HP/生命/气力", "HP・ライフ・気力固定"},
+    {"Lock troops & special", "锁定兵力与特技", "兵力・特技固定"},
+    {"Max EXP", "经验值最大", "経験値最大"},
+    {"Max items", "道具最大", "アイテム最大"},
+    {"Max money", "金钱最大", "所持金最大"},
+    {"Money +10000", "金钱 +10000", "所持金 +10000"},
+    {"One-hit defeats", "一击必杀", "一撃撃破"},
+    {"Reserve +5000", "预备兵 +5000", "予備兵 +5000"},
+    {"Set enemy HP to 1", "敌方 HP 设为 1", "敵 HP を 1 に"},
+    {"Set enemy troops to 1", "敌方兵力设为 1", "敵兵力を 1 に"},
+};
+
+const char *sys3_tr_mod(SwitchMenuLang lang, const char *en)
+{
+    if (!en || lang == SWITCH_MENU_LANG_EN)
+        return en;
+    for (const auto &entry : sys3_mod_tr_table) {
+        if (std::strcmp(entry.en, en) == 0)
+            return switch_menu_tr_lang(lang, entry.zh, entry.ja, en);
+    }
+    return en;
+}
+
 const Sys3GameSpec *current_spec()
 {
     const char *game = system3_modifier_current_game();
@@ -84,20 +119,26 @@ bool capture(void *context, const char *path)
 
 size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 {
+    SwitchMenuLang lang = switch_menu_current_lang();
+    const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+    const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
     if (!modifiers) {
         rows[0] = SwitchMenuRow{};
-        rows[0].label = "Skip read text";
+        rows[0].label = switch_menu_tr_lang(lang, "跳过已读文本", "既読スキップ", "Skip read text");
         rows[0].action = SKIP_READ_TEXT;
         rows[0].adjustable = true;
-        SDL_strlcpy(rows[0].value, static_cast<Game *>(context)->skip->is_activated() ? "On" : "Off",
+        SDL_strlcpy(rows[0].value,
+                    static_cast<Game *>(context)->skip->is_activated() ? on_str : off_str,
                     sizeof(rows[0].value));
 
         rows[1] = SwitchMenuRow{};
-        rows[1].label = "Restart game";
+        rows[1].label = switch_menu_tr_lang(lang, "重启游戏", "ゲームを再起動", "Restart game");
         rows[1].action = RESTART_GAME;
         rows[1].confirm = true;
         rows[1].close_after = true;
-        SDL_strlcpy(rows[1].value, "Reset", sizeof(rows[1].value));
+        SDL_strlcpy(rows[1].value,
+                    switch_menu_tr_lang(lang, "重启", "再起動", "Reset"),
+                    sizeof(rows[1].value));
         return 2;
     }
     const Sys3GameSpec *spec = current_spec();
@@ -105,12 +146,13 @@ size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         return 0;
 
     size_t n = 0;
+    const char *run_str = switch_menu_tr_lang(lang, "执行", "実行", "Run");
     for (size_t i = 0; i < SYS3_MAX_ACTIONS && spec->action_labels[i] && n < SWITCH_MENU_ROWS; ++i) {
         rows[n] = SwitchMenuRow{};
-        rows[n].label = spec->action_labels[i];
+        rows[n].label = sys3_tr_mod(lang, spec->action_labels[i]);
         rows[n].action = ACT_BASE + static_cast<int>(i);
         rows[n].confirm = (spec->action_confirm_mask & (1u << i)) != 0;
-        SDL_strlcpy(rows[n].value, "Run", sizeof(rows[n].value));
+        SDL_strlcpy(rows[n].value, run_str, sizeof(rows[n].value));
         ++n;
     }
     int locks = system3_modifier_get_game_locks(spec->game);
@@ -118,11 +160,11 @@ size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         bool enabled = (locks & (1 << i)) != 0;
         bool high_risk = (spec->lock_confirm_mask & (1u << i)) != 0;
         rows[n] = SwitchMenuRow{};
-        rows[n].label = spec->lock_labels[i];
+        rows[n].label = sys3_tr_mod(lang, spec->lock_labels[i]);
         rows[n].action = LOCK_BASE + static_cast<int>(i);
         rows[n].adjustable = true;
         rows[n].confirm = high_risk && !enabled;
-        SDL_strlcpy(rows[n].value, enabled ? "On" : "Off", sizeof(rows[n].value));
+        SDL_strlcpy(rows[n].value, enabled ? on_str : off_str, sizeof(rows[n].value));
         ++n;
     }
     return n;
@@ -131,6 +173,7 @@ size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 void activate(void *context, int action, int direction, char *status)
 {
     (void)direction;
+    SwitchMenuLang lang = switch_menu_current_lang();
     if (action == SKIP_READ_TEXT) {
         MsgSkip *skip = static_cast<Game *>(context)->skip;
         skip->activate(!skip->is_activated());
@@ -148,7 +191,11 @@ void activate(void *context, int action, int direction, char *status)
         int idx = action - ACT_BASE;
         if (spec->action_specs[idx]) {
             system3_modifier_apply_action(spec->action_specs[idx]);
-            std::snprintf(status, SWITCH_MENU_STATUS, "Queued for when the game resumes.");
+            std::snprintf(status, SWITCH_MENU_STATUS, "%s",
+                          switch_menu_tr_lang(lang,
+                                              "已加入队列，返回游戏后生效。",
+                                              "予約済み：ゲーム再開時に適用されます。",
+                                              "Queued for when the game resumes."));
         }
     } else if (action >= LOCK_BASE && action < LOCK_BASE + SYS3_MAX_LOCKS) {
         int bit = action - LOCK_BASE;
@@ -158,9 +205,9 @@ void activate(void *context, int action, int direction, char *status)
 }
 
 #ifdef ALICEHUB_LINUX
-constexpr SwitchMenu menu{"fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr};
+constexpr SwitchMenu menu{"fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr};
 #else
-constexpr SwitchMenu menu{"romfs:/fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr};
+constexpr SwitchMenu menu{"romfs:/fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr};
 #endif
 }
 

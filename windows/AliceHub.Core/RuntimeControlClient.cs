@@ -59,7 +59,20 @@ public sealed record QuickSaveListState(
     bool Supported,
     int MaxSlots,
     string AinSignature,
-    IReadOnlyList<QuickSaveSlotInfo> Slots);
+    IReadOnlyList<QuickSaveSlotInfo> Slots)
+{
+    public const int DefaultSlot = 1;
+
+    public QuickSaveSlotInfo? FindSlot(int slot)
+    {
+        foreach (var item in Slots)
+        {
+            if (item.Slot == slot)
+                return item;
+        }
+        return null;
+    }
+}
 
 public sealed record QuickSaveOpResult(
     bool Ok,
@@ -185,6 +198,69 @@ public sealed class RuntimeControlClient : IDisposable
     {
         string dir = ResolveScreenshotDirectory(dataRoot, preferredPicturesDir);
         return Path.Combine(dir, BuildScreenshotFileName(gameTitle, engine, timestamp));
+    }
+
+    public static string ResolveScreenshotsFolderToOpen(
+        string? dataRoot,
+        string? lastScreenshotPath = null,
+        string? preferredPicturesDir = null)
+    {
+        if (!string.IsNullOrWhiteSpace(lastScreenshotPath))
+        {
+            try
+            {
+                string fullFile = Path.GetFullPath(lastScreenshotPath.Trim());
+                if (!fullFile.Contains('"') && File.Exists(fullFile))
+                {
+                    string? parent = Path.GetDirectoryName(fullFile);
+                    if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+                        return parent;
+                }
+            }
+            catch
+            {
+                // Ignore malformed path and fall back to the resolved screenshots directory.
+            }
+        }
+
+        string dir = ResolveScreenshotDirectory(dataRoot, preferredPicturesDir);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch
+            {
+                // Best-effort directory creation before opening.
+            }
+        }
+        return dir;
+    }
+
+    public static string BuildExplorerRevealArguments(
+        string? dataRoot,
+        string? lastScreenshotPath = null,
+        string? preferredPicturesDir = null)
+    {
+        if (!string.IsNullOrWhiteSpace(lastScreenshotPath))
+        {
+            try
+            {
+                string fullFile = Path.GetFullPath(lastScreenshotPath.Trim());
+                if (!fullFile.Contains('"') && File.Exists(fullFile))
+                    return $"/select,\"{fullFile}\"";
+            }
+            catch
+            {
+                // Ignore malformed path and fall back to opening the screenshots directory.
+            }
+        }
+
+        string dir = ResolveScreenshotsFolderToOpen(dataRoot, lastScreenshotPath: null, preferredPicturesDir);
+        if (string.IsNullOrWhiteSpace(dir) || dir.Contains('"'))
+            return string.Empty;
+        return $"\"{dir}\"";
     }
 
     private static string TryGetPicturesFolder()

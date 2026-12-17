@@ -5,6 +5,7 @@
 #include "paths.h"
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,6 +13,7 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QUuid>
 #include <sys/stat.h>
 
@@ -942,6 +944,28 @@ void RuntimeSession::quickLoadSlot(int slot)
     }, 12000);
 }
 
+void RuntimeSession::quickSaveDefaultSlot()
+{
+    if (m_quickSaveBusy) return;
+    if (!quickSaveSupported()) {
+        sayQuickSaveError(QStringLiteral("unsupported"));
+        return;
+    }
+    quickSaveSlot(1);
+}
+
+void RuntimeSession::quickLoadDefaultSlot()
+{
+    if (m_quickSaveBusy) return;
+    if (!quickSaveSupported()) {
+        sayQuickSaveError(QStringLiteral("unsupported"));
+        return;
+    }
+    // Let the engine evaluate Slot 1 authoritatively so an in-engine F5 or gamepad
+    // quick save made since the last list refresh is never rejected by stale UI state.
+    quickLoadSlot(1);
+}
+
 void RuntimeSession::deleteQuickSaveSlot(int slot)
 {
     if (m_quickSaveBusy) return;
@@ -972,6 +996,34 @@ void RuntimeSession::deleteQuickSaveSlot(int slot)
 void RuntimeSession::takeScreenshot()
 {
     takeScreenshotWithPicturesDir(QString());
+}
+
+QString RuntimeSession::screenshotsDirectory() const
+{
+    return screenshotsDirectoryWithPicturesDir(QString());
+}
+
+QString RuntimeSession::screenshotsDirectoryWithPicturesDir(const QString &preferredPicturesDir) const
+{
+    if (!m_lastScreenshotPath.isEmpty()) {
+        const QFileInfo fi(m_lastScreenshotPath);
+        if (fi.exists() && fi.isFile()) {
+            const QString parent = fi.absolutePath();
+            if (!parent.isEmpty() && QDir(parent).exists())
+                return parent;
+        }
+    }
+    const QString root = m_root.isEmpty() ? Paths::dataRoot() : m_root;
+    return Runtime::screenshotDirectory(root, preferredPicturesDir);
+}
+
+bool RuntimeSession::openScreenshotsFolder() const
+{
+    const QString dir = screenshotsDirectory();
+    if (dir.isEmpty() || !QDir().mkpath(dir))
+        return false;
+    // Goes through xdg-open, or org.freedesktop.portal.OpenURI inside Flatpak.
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
 void RuntimeSession::takeScreenshotWithPicturesDir(const QString &preferredPicturesDir)
@@ -1068,6 +1120,10 @@ void RuntimeSession::takeScreenshotWithPicturesDir(const QString &preferredPictu
         const QJsonObject j = QJsonDocument::fromJson(o.value(QStringLiteral("json")).toString().toUtf8()).object();
         if (j.value(QStringLiteral("ok")).toBool()) {
             const QString savedPath = j.value(QStringLiteral("path")).toString(outPath);
+            if (!savedPath.isEmpty() && self->m_lastScreenshotPath != savedPath) {
+                self->m_lastScreenshotPath = savedPath;
+                emit self->screenshotChanged();
+            }
             const QString fileName = QFileInfo(savedPath).fileName().isEmpty()
                 ? savedPath
                 : QFileInfo(savedPath).fileName();

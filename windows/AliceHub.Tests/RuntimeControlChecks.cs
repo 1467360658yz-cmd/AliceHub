@@ -653,7 +653,11 @@ internal static class RuntimeControlChecks
                       qsList.Slots[0] == new QuickSaveSlotInfo(1, true, true, 1700000000000L, 12345L, @"C:\saves\qs1.png") &&
                       qsList.Slots[1] == new QuickSaveSlotInfo(2, true, false, 1700000005000L, 23456L, null) &&
                       qsList.Slots[2] == new QuickSaveSlotInfo(3, false, false, 0L, 0L, null) &&
-                      qsList.Slots[9] == new QuickSaveSlotInfo(10, false, false, 0L, 0L, null),
+                      qsList.Slots[9] == new QuickSaveSlotInfo(10, false, false, 0L, 0L, null) &&
+                      QuickSaveListState.DefaultSlot == 1 &&
+                      qsList.FindSlot(QuickSaveListState.DefaultSlot) == qsList.Slots[0] &&
+                      qsList.FindSlot(2) == qsList.Slots[1] &&
+                      qsList.FindSlot(99) is null,
                     "RuntimeControlClient.GetQuickSaveListAsync parses 10 slots including compatible, incompatible, and empty slots");
 
                 var saveOk = await client.QuickSaveAsync(3);
@@ -1001,14 +1005,49 @@ internal static class RuntimeControlChecks
                 ScreenshotResult res = await session.TakeCleanScreenshotAsync(preferredPicturesDir: "");
                 check(res.Ok && parentExistedAtIpc &&
                       res.Path == capturedPath &&
+                      session.LastScreenshotPath == capturedPath &&
                       res.Path.StartsWith(Path.Combine(engDataRoot, "screenshots"), StringComparison.Ordinal) &&
                       Path.GetFileName(res.Path).StartsWith($"AliceHub_Title_{eng}_", StringComparison.Ordinal) &&
                       res.Path.EndsWith(expectedExt, StringComparison.Ordinal),
-                    $"RuntimeGameSession.TakeCleanScreenshotAsync creates parent dir and writes {expectedExt} for {eng}");
+                    $"RuntimeGameSession.TakeCleanScreenshotAsync creates parent dir, tracks LastScreenshotPath, and writes {expectedExt} for {eng}");
+
+                File.WriteAllBytes(res.Path, new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G' });
+                string revealArgs = session.BuildOpenScreenshotsArguments(preferredPicturesDir: "");
+                string revealDir = session.GetScreenshotsDirectory(preferredPicturesDir: "");
+                check(revealDir == Path.Combine(engDataRoot, "screenshots") &&
+                      revealArgs == $"/select,\"{Path.GetFullPath(res.Path)}\"",
+                    $"RuntimeGameSession builds Explorer /select arguments when captured PNG exists for {eng}");
 
                 await engCts.CancelAsync();
                 try { await engWorker; } catch { }
             }
+
+            // Open Screenshots Folder & Explorer reveal helpers (existing file, deleted/missing file, directory path, Pictures vs fallback)
+            string revealDataRoot = Path.Combine(root, "reveal-data");
+            string revealPicsRoot = Directory.CreateDirectory(Path.Combine(root, "reveal-pictures")).FullName;
+            string customShotDir = Directory.CreateDirectory(Path.Combine(root, "custom-shots")).FullName;
+            string existingShotFile = Path.Combine(customShotDir, "AliceHub_Rance_X_20261215.png");
+            File.WriteAllBytes(existingShotFile, new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G' });
+            string missingShotFile = Path.Combine(customShotDir, "deleted_shot.png");
+
+            string folderForExisting = RuntimeControlClient.ResolveScreenshotsFolderToOpen(revealDataRoot, existingShotFile, revealPicsRoot);
+            string argsForExisting = RuntimeControlClient.BuildExplorerRevealArguments(revealDataRoot, existingShotFile, revealPicsRoot);
+            string folderForMissing = RuntimeControlClient.ResolveScreenshotsFolderToOpen(revealDataRoot, missingShotFile, revealPicsRoot);
+            string argsForMissing = RuntimeControlClient.BuildExplorerRevealArguments(revealDataRoot, missingShotFile, revealPicsRoot);
+            string folderForFallback = RuntimeControlClient.ResolveScreenshotsFolderToOpen(revealDataRoot, lastScreenshotPath: null, preferredPicturesDir: "");
+            string argsForFallback = RuntimeControlClient.BuildExplorerRevealArguments(revealDataRoot, lastScreenshotPath: customShotDir, preferredPicturesDir: "");
+            string expectedPicsAliceHub = Path.Combine(revealPicsRoot, "AliceHub");
+            string expectedDataFallback = Path.Combine(revealDataRoot, "screenshots");
+
+            check(folderForExisting == Path.GetFullPath(customShotDir) &&
+                  argsForExisting == $"/select,\"{Path.GetFullPath(existingShotFile)}\"" &&
+                  folderForMissing == expectedPicsAliceHub &&
+                  Directory.Exists(expectedPicsAliceHub) &&
+                  argsForMissing == $"\"{expectedPicsAliceHub}\"" &&
+                  folderForFallback == expectedDataFallback &&
+                  Directory.Exists(expectedDataFallback) &&
+                  argsForFallback == $"\"{expectedDataFallback}\"",
+                "ResolveScreenshotsFolderToOpen and BuildExplorerRevealArguments select existing PNGs and fall back to creating/opening the screenshots directory");
 
             await cts.CancelAsync();
             try { await worker; } catch { }

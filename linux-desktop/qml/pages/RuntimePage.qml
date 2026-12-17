@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import org.alicehub.app
 import "../components"
@@ -25,7 +26,12 @@ Kirigami.ScrollablePage {
     }
     readonly property var audioMixer: session ? session.audioMixer : ({})
     readonly property var quickSave: session ? session.quickSave : ({})
+    readonly property bool quickSaveSupported: !!session && session.quickSaveSupported
     readonly property bool quickSaveBusy: !!session && session.quickSaveBusy
+    readonly property bool textInputFocused: {
+        const item = Window.activeFocusItem
+        return !!item && ((item instanceof TextInput) || (item instanceof TextEdit))
+    }
     readonly property var quickSaveSlots: {
         if (!quickSave || !quickSave.supported) return []
         const s = quickSave.slots || []
@@ -136,6 +142,17 @@ Kirigami.ScrollablePage {
         }
     }
 
+    Shortcut {
+        sequence: "F5"
+        enabled: page.visible && !!page.session && page.session.connected && page.quickSaveSupported && !page.quickSaveBusy && !page.textInputFocused
+        onActivated: if (page.session) page.session.quickSaveDefaultSlot()
+    }
+    Shortcut {
+        sequence: "F7"
+        enabled: page.visible && !!page.session && page.session.connected && page.quickSaveSupported && !page.quickSaveBusy && !page.textInputFocused
+        onActivated: if (page.session) page.session.quickLoadDefaultSlot()
+    }
+
     actions: [
         Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
         Kirigami.Action {
@@ -215,6 +232,19 @@ Kirigami.ScrollablePage {
                         QQC2.ToolTip.visible: hovered
                         onClicked: if (page.session) page.session.takeScreenshot()
                     }
+                    QQC2.Button {
+                        text: I18n.tr("打开截图目录", "Open Screenshots Folder", "スクリーンショットフォルダを開く")
+                        icon.name: "folder-open"
+                        enabled: !!page.session
+                        QQC2.ToolTip.text: !!page.session && page.session.lastScreenshotPath.length > 0
+                            ? page.session.lastScreenshotPath
+                            : I18n.tr("在文件管理器中打开截图保存目录", "Open screenshots directory in file manager", "ファイルマネージャーでスクリーンショットフォルダを開く")
+                        QQC2.ToolTip.visible: hovered
+                        onClicked: {
+                            if (page.session && !page.session.openScreenshotsFolder() && applicationWindow())
+                                applicationWindow().showMessage(I18n.tr("无法打开截图目录", "Could not open screenshots folder", "スクリーンショットフォルダを開けませんでした"))
+                        }
+                    }
                     QQC2.BusyIndicator {
                         running: !!page.session && page.session.screenshotBusy
                         visible: running
@@ -236,7 +266,7 @@ Kirigami.ScrollablePage {
         // ---- quick save (System 4, 10 slots)
         Kirigami.AbstractCard {
             Layout.fillWidth: true
-            visible: !!page.quickSave.supported
+            visible: page.quickSaveSupported
             enabled: !!page.session && page.session.connected
             contentItem: ColumnLayout {
                 spacing: Kirigami.Units.smallSpacing
@@ -253,9 +283,9 @@ Kirigami.ScrollablePage {
                 }
                 QQC2.Label {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7
-                    text: I18n.tr("10 个独立即时存档槽位（保存当前进度、画面与音频，不影响游戏自带存档）",
-                                  "10 instant save-state slots separate from in-game saves (progress, visuals & audio)",
-                                  "ゲーム内セーブとは独立した 10 個のクイックセーブスロット（進行・画面・音声）")
+                    text: I18n.tr("10 个独立即时存档槽位（保存当前进度、画面与音频，不影响游戏自带存档；快捷键：F5 保存槽位 1 / F7 读取槽位 1）",
+                                  "10 instant save-state slots separate from in-game saves (progress, visuals & audio; shortcuts: F5 Save Slot 1 / F7 Load Slot 1)",
+                                  "ゲーム内セーブとは独立した 10 個のクイックセーブスロット（進行・画面・音声；ショートカット：F5 スロット 1 保存 / F7 読込）")
                 }
                 Repeater {
                     model: page.quickSaveSlots
@@ -314,15 +344,27 @@ Kirigami.ScrollablePage {
                             }
                         }
                         QQC2.Button {
-                            text: I18n.tr("保存", "Save", "保存")
+                            text: modelData.slot === 1
+                                ? I18n.tr("保存 (F5)", "Save (F5)", "保存 (F5)")
+                                : I18n.tr("保存", "Save", "保存")
                             icon.name: "document-save"
                             enabled: !page.quickSaveBusy
+                            QQC2.ToolTip.text: modelData.slot === 1
+                                ? I18n.tr("即时保存到槽位 1（快捷键 F5）", "Quick save to Slot 1 (Shortcut: F5)", "スロット 1 にクイックセーブ（ショートカット: F5）")
+                                : ""
+                            QQC2.ToolTip.visible: hovered && modelData.slot === 1
                             onClicked: if (page.session) page.session.quickSaveSlot(modelData.slot)
                         }
                         QQC2.Button {
-                            text: I18n.tr("读取", "Load", "読込")
+                            text: modelData.slot === 1
+                                ? I18n.tr("读取 (F7)", "Load (F7)", "読込 (F7)")
+                                : I18n.tr("读取", "Load", "読込")
                             icon.name: "document-open"
                             enabled: !page.quickSaveBusy && !!modelData.exists && !!modelData.compatible
+                            QQC2.ToolTip.text: modelData.slot === 1
+                                ? I18n.tr("读取槽位 1（快捷键 F7）", "Quick load Slot 1 (Shortcut: F7)", "スロット 1 をクイックロード（ショートカット: F7）")
+                                : ""
+                            QQC2.ToolTip.visible: hovered && modelData.slot === 1
                             onClicked: if (page.session) page.session.quickLoadSlot(modelData.slot)
                         }
                         QQC2.Button {

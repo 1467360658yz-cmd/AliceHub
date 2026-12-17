@@ -69,6 +69,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-v1-${{ runner.os }}-${{ hashFiles('project/gradle/**', 'project/**/*.gradle*', 'project/gradle.properties') }}
+          restore-keys: |
+            android-gradle-v1-${{ runner.os }}-
+
       - name: Install Dependencies
         run: |
           if ! command -v ninja >/dev/null 2>&1; then
@@ -92,6 +102,41 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y $MISSING
           fi
+
+      - name: Identify Android native toolchain
+        id: toolchain
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: ${NDK}"
+          cmake --version
+          ninja --version
+          ID=$({ echo "${NDK}"; cmake --version; ninja --version; command -v ninja; } | sha256sum | cut -d ' ' -f 1)
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Android native dependencies and downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/arm64-v8a/*
+            build/arm64-v8a/.ninja_log
+            build/arm64-v8a/.ninja_deps
+            !build/arm64-v8a/archive_jni-prefix
+            !build/arm64-v8a/xsystem4-prefix
+            !build/arm64-v8a/xsystem35-prefix
+            !build/arm64-v8a/system3-prefix
+          key: android-native-v1-${{ runner.os }}-${{ env.ABI_NAMES }}-api${{ env.ANDROID_API_LEVEL }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('CMakeLists.txt', 'build-shared-libs.sh', 'cmake/patch-libsndfile-opus.cmake') }}
+
+      - name: Cache Android FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/arm64-v8a/xsystem4-prefix/src/xsystem4-build/_deps/*-subbuild/*-populate-prefix/src/*
+            !build/arm64-v8a/xsystem4-prefix/src/xsystem4-build/_deps/*-subbuild/*-populate-prefix/src/*-stamp
+            build/arm64-v8a/system3-prefix/src/system3-build/_deps/*-subbuild/*-populate-prefix/src/*
+            !build/arm64-v8a/system3-prefix/src/system3-build/_deps/*-subbuild/*-populate-prefix/src/*-stamp
+          key: android-fetchcontent-v1-${{ hashFiles('xsystem4/CMakeLists.txt', 'cmake/system3/CMakeLists.txt') }}
+          restore-keys: |
+            android-fetchcontent-v1-
 
       - name: Build Native Libraries
         run: |
@@ -221,12 +266,31 @@ jobs:
       - name: Test Switch hub model
         run: python3 -m unittest discover -s xsystem4/test/native -p test_switch_hub.py
 
+      - name: Cache Switch ExternalProject and FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-switch/libffi-prefix/src/*.tar.*
+            build-switch/libopus-prefix/src/*.tar.*
+            build-switch/libsndfile-prefix/src/*
+            !build-switch/libsndfile-prefix/src/libsndfile
+            !build-switch/libsndfile-prefix/src/libsndfile-build
+            !build-switch/libsndfile-prefix/src/libsndfile-stamp
+            build-switch/system3-prefix/src/system3-build/_deps/*-subbuild/*-populate-prefix/src/*
+            !build-switch/system3-prefix/src/system3-build/_deps/*-subbuild/*-populate-prefix/src/*-stamp
+            build-switch/xsystem4-prefix/src/xsystem4-build/_deps/*-subbuild/*-populate-prefix/src/*
+            !build-switch/xsystem4-prefix/src/xsystem4-build/_deps/*-subbuild/*-populate-prefix/src/*-stamp
+          key: switch-deps-v1-${{ hashFiles('cmake/switch/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
+          restore-keys: |
+            switch-deps-v1-
+
       - name: Build Switch NROs
         shell: bash
         run: |
           export PATH="$DEVKITPRO/portlibs/switch/bin:$DEVKITPRO/devkitA64/bin:$DEVKITPRO/tools/bin:$PATH"
           aarch64-none-elf-cmake -G Ninja -S cmake/switch -B build-switch -DCMAKE_BUILD_TYPE=Release
-          CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build-switch --parallel 2
+          NPROC=$(nproc)
+          CMAKE_BUILD_PARALLEL_LEVEL="${NPROC}" cmake --build build-switch --parallel "${NPROC}"
 
       - name: Upload Switch NROs
         uses: actions/upload-artifact@v4
@@ -267,9 +331,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ios/build/iphoneos/stage
-            ios/build/iphoneos/*-prefix/src/*.tar.*
-          key: ios-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ios/CMakeLists.txt', 'ios/*.sh', 'ios/*.cmake', 'ios/EnginePlatform.*', 'cmake/**', 'xsystem4/**') }}
+            ios/build/iphoneos/*
+            ios/build/iphoneos/.ninja_log
+            ios/build/iphoneos/.ninja_deps
+            !ios/build/iphoneos/xsystem4-prefix
+            !ios/build/iphoneos/xsystem35-prefix
+            !ios/build/iphoneos/system3-prefix
+          key: ios-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ios/CMakeLists.txt', 'ios/build-native.sh', 'ios/*.cmake', 'cmake/patch-libsndfile-opus.cmake') }}
 
       - name: Build unsigned IPA
         run: |
@@ -430,7 +498,7 @@ jobs:
         run: |
           brew install cmake ninja
           python3 -m venv "$PWD/build-macos-tools"
-          "$PWD/build-macos-tools/bin/pip" install pillow
+          "$PWD/build-macos-tools/bin/pip" install pillow==11.2.1
           echo "$PWD/build-macos-tools/bin" >> "$GITHUB_PATH"
 
       - name: Identify native toolchain
@@ -521,6 +589,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
+          cache: true
           install: >-
             git
             flex
@@ -549,6 +618,14 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: windows-nuget-v1-${{ runner.os }}-${{ hashFiles('windows/**/*.csproj') }}
+          restore-keys: |
+            windows-nuget-v1-${{ runner.os }}-
 
       - name: Configure and Build Windows x64 Engines
         run: |
@@ -709,14 +786,26 @@ jobs:
       - name: Add Flathub
         run: flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
+      - name: Cache Flatpak KDE SDK deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/fb-deps
+            .cache/fb-deps-state/*
+            !.cache/fb-deps-state/build
+          key: flatpak-test-deps-kde611-v1-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}
+          restore-keys: |
+            flatpak-test-deps-kde611-v1-
+
       - name: Build + ctest in the KDE SDK (unit tests, page/view tests, sample-data UI run)
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          FB_ARGS="--install-deps-from=flathub" linux-desktop/tools/flatpak-build-test.sh /tmp/alicehub-fb-deps "$GITHUB_WORKSPACE/build-desktop"
+          mkdir -p "$GITHUB_WORKSPACE/.cache"
+          FB_ARGS="--install-deps-from=flathub" linux-desktop/tools/flatpak-build-test.sh "$GITHUB_WORKSPACE/.cache/fb-deps" "$GITHUB_WORKSPACE/build-desktop"
 
       - name: Validate desktop file and AppStream metadata
         run: |
-          flatpak build --filesystem="$GITHUB_WORKSPACE" /tmp/alicehub-fb-deps sh -c \
+          flatpak build --filesystem="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/.cache/fb-deps" sh -c \
             'cd "$1" && desktop-file-validate linux-desktop/data/org.alicehub.AliceHub.desktop &&
              appstreamcli validate --no-net --explain linux-desktop/data/org.alicehub.AliceHub.metainfo.xml' _ "$GITHUB_WORKSPACE"
 
@@ -771,11 +860,13 @@ jobs:
       - name: Cache flatpak-builder state
         uses: actions/cache@v4
         with:
-          path: /tmp/fb-state
-          key: flatpak-kde611-v1-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-${{ github.sha }}
+          path: |
+            /tmp/fb-state/*
+            !/tmp/fb-state/build
+          key: flatpak-kde611-v2-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-${{ hashFiles('cmake/linux/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
           restore-keys: |
-            flatpak-kde611-v1-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-
-            flatpak-kde611-v1-
+            flatpak-kde611-v2-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-
+            flatpak-kde611-v2-
 
       - name: Build Flatpak
         run: |
@@ -972,18 +1063,48 @@ jobs:
       - name: Run pages.yml on main and wait for it
         run: |
           set -euo pipefail
-          START=$(date -u -d '-30 seconds' +%Y-%m-%dT%H:%M:%SZ)
-          gh workflow run pages.yml --ref main
+          MAIN_SHA=$(git rev-parse HEAD)
+          DISPATCH_ID="release-${TAG}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          START=$(date -u -d '-5 seconds' +%Y-%m-%dT%H:%M:%SZ)
+          EXISTING_IDS=$(gh run list --workflow pages.yml --branch main --event workflow_dispatch --limit 50 \
+            --json databaseId --jq '[.[].databaseId]')
+          gh workflow run pages.yml --ref main -f release_tag="$TAG" -f dispatch_id="$DISPATCH_ID"
           RUN_ID=""
-          for _ in $(seq 1 30); do
-            RUN_ID=$(gh run list --workflow pages.yml --branch main --event workflow_dispatch --limit 10 \
-              --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$START\")][0].databaseId // empty")
+          for _ in $(seq 1 36); do
+            RUNS_JSON=$(gh run list --workflow pages.yml --branch main --event workflow_dispatch --limit 50 \
+              --json databaseId,headSha,displayTitle,status,conclusion,createdAt,event)
+            RUN_ID=$(MAIN_SHA="$MAIN_SHA" DISPATCH_ID="$DISPATCH_ID" START="$START" EXISTING_IDS="$EXISTING_IDS" RUNS_JSON="$RUNS_JSON" python3 - <<'PY'
+          import json, os
+          main_sha = os.environ["MAIN_SHA"]
+          dispatch_id = os.environ["DISPATCH_ID"]
+          start = os.environ["START"]
+          existing = set(json.loads(os.environ["EXISTING_IDS"] or "[]"))
+          runs = json.loads(os.environ["RUNS_JSON"] or "[]")
+          candidates = [
+              r for r in runs
+              if r.get("event") == "workflow_dispatch"
+              and r.get("headSha") == main_sha
+              and r.get("databaseId") not in existing
+              and r.get("conclusion") != "cancelled"
+          ]
+          exact = [r for r in candidates if dispatch_id in (r.get("displayTitle") or "")]
+          chosen = exact or [r for r in candidates if (r.get("createdAt") or "") >= start]
+          if chosen:
+              chosen.sort(key=lambda r: (r.get("createdAt") or "", r.get("databaseId") or 0), reverse=True)
+              print(chosen[0]["databaseId"])
+          PY
+            )
             [ -n "$RUN_ID" ] && break
             sleep 5
           done
-          [ -n "$RUN_ID" ] || { echo "::error::pages.yml run did not start"; exit 1; }
-          echo "Pages run: $RUN_ID"
+          [ -n "$RUN_ID" ] || { echo "::error::pages.yml run for ${MAIN_SHA} (${DISPATCH_ID}) did not start"; exit 1; }
+          echo "Pages run: $RUN_ID (head_sha=${MAIN_SHA}, dispatch_id=${DISPATCH_ID})"
           gh run watch "$RUN_ID" --exit-status
+          CONCLUSION=$(gh run view "$RUN_ID" --json conclusion -q .conclusion)
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "::error::pages.yml run ${RUN_ID} finished with conclusion=${CONCLUSION}"
+            exit 1
+          fi
 
       - name: Verify the website resolves the new release
         run: |

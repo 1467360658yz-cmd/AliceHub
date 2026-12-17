@@ -1,4 +1,5 @@
 name: Deploy GitHub Pages
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.dispatch_id != '' && format('Deploy GitHub Pages ({0})', inputs.dispatch_id) || 'Deploy GitHub Pages' }}
 
 on:
   push:
@@ -8,6 +9,17 @@ on:
       - '!docs/*.md'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag that triggered this website deploy'
+        type: string
+        required: false
+        default: ''
+      dispatch_id:
+        description: 'Optional correlation ID for callers waiting on this deploy run'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -16,7 +28,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -24,6 +36,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v5

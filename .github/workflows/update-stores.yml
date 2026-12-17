@@ -45,7 +45,18 @@ jobs:
           EVENT_DRAFT: ${{ github.event.release.draft }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          LATEST_TAG=$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName -q .tagName)
+          set -euo pipefail
+          retry() {
+            local attempt=1 max=4 delay=3
+            while true; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -ge "$max" ]; then return 1; fi
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+          LATEST_TAG=$(retry gh release view --repo "${GITHUB_REPOSITORY}" --json tagName -q .tagName)
           if [ "${EVENT_NAME}" = "release" ]; then
             if [ "${EVENT_DRAFT}" = "true" ] || [ "${EVENT_PRERELEASE}" = "true" ]; then
               echo "Skipping draft/prerelease ${EVENT_TAG}"
@@ -65,7 +76,7 @@ jobs:
           fi
 
           REL_JSON="${RUNNER_TEMP}/release.json"
-          gh release view "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" \
+          retry gh release view "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" \
             --json tagName,publishedAt,body,assets > "${REL_JSON}"
 
           PUB=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["publishedAt"])' "${REL_JSON}")
@@ -94,7 +105,7 @@ jobs:
           echo "Using Android build-tools: ${BT_DIR}"
 
           if ! python3 -c "import PIL" 2>/dev/null; then
-            python3 -m pip install --quiet pillow
+            python3 -m pip install --quiet pillow==11.2.1
           fi
           if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf ]; then
             sudo apt-get update -qq
@@ -108,9 +119,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.rel.outputs.tag }}
         run: |
+          set -euo pipefail
+          retry() {
+            local attempt=1 max=4 delay=3
+            while true; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -ge "$max" ]; then return 1; fi
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
           DL_DIR="${RUNNER_TEMP}/release_assets"
           mkdir -p "${DL_DIR}"
-          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+          retry gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --clobber \
             --pattern '*.apk' \
             --pattern '*.ipa' \
             --pattern '*switch*.zip' \
@@ -131,7 +154,7 @@ jobs:
             if [ "$platform" = windows ]; then suffix=windows-x86_64-setup.exe; fi
             name="AliceHub-${TAG}-${suffix}"
             if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' "${RUNNER_TEMP}/release.json" >/dev/null; then
-              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$DL_DIR"
+              retry gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber --pattern "$name" --dir "$DL_DIR"
               echo "$platform=$DL_DIR/$name" >> "$GITHUB_OUTPUT"
             fi
           done
@@ -139,6 +162,7 @@ jobs:
           # Optional Steam Deck AppImage (SDL / gamepad build, named "Linux" before the rename)
           # and Linux Flatpak bundle (KDE desktop client); both non-fatal if absent on older releases.
           gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --clobber \
             --pattern '*.AppImage' \
             --pattern '*-linux-x86_64.flatpak' \
             --dir "${DL_DIR}" || true
@@ -208,6 +232,7 @@ jobs:
           python3 scripts/upload_stores_r2.py \
             --dir "${RUNNER_TEMP}/store_out" \
             --bucket alicehub-store \
+            --workers 4 \
             --skip-summary
 
       - name: Verify live store endpoints
@@ -220,47 +245,144 @@ jobs:
           LINUX_FLATPAK_PATH: ${{ steps.assets.outputs.linux_flatpak }}
         run: |
           python3 - << 'PY'
-          import hashlib, json, os, time, urllib.parse, urllib.request
+          import datetime, email.utils, hashlib, http.client, json, math, os, time, urllib.error, urllib.parse, urllib.request
 
           base = "https://store.000.moe"
           tag = os.environ["TAG"]
-          cb = int(time.time())
+          transient_codes = {408, 429, 500, 502, 503, 504}
 
-          def get(path):
-              req = urllib.request.Request(f"{base}{path}?cb={cb}", headers={"User-Agent": "AliceHub-CI/1.0"})
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  assert r.status == 200, f"{path} -> {r.status}"
-                  return r.read()
+          def parse_retry_after(header_value):
+              if not header_value:
+                  return None
+              raw = header_value.strip()
+              if not raw:
+                  return None
+              try:
+                  val = float(raw)
+                  if math.isfinite(val):
+                      return max(0.0, min(val, 60.0))
+              except ValueError:
+                  pass
+              try:
+                  dt = email.utils.parsedate_to_datetime(raw)
+                  if dt is not None:
+                      if dt.tzinfo is None:
+                          dt = dt.replace(tzinfo=datetime.timezone.utc)
+                      val = dt.timestamp() - time.time()
+                      if math.isfinite(val):
+                          return max(0.0, min(val, 60.0))
+              except (TypeError, ValueError, IndexError, OverflowError):
+                  pass
+              return None
 
-          landing = get("/").decode()
+          def retry_delay(attempt, exc=None):
+              if isinstance(exc, urllib.error.HTTPError) and exc.headers:
+                  ra = parse_retry_after(exc.headers.get("Retry-After"))
+                  if ra is not None:
+                      return ra
+              return min(30.0, 3.0 * (2 ** (attempt - 1)))
+
+          def get(path, *, check=None, retries=5, timeout=30):
+              last_err = None
+              for attempt in range(1, retries + 1):
+                  cb = f"{int(time.time())}-{attempt}"
+                  req = urllib.request.Request(f"{base}{path}?cb={cb}", headers={"User-Agent": "AliceHub-CI/1.0"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          assert r.status == 200, f"{path} -> {r.status}"
+                          data = r.read()
+                      if check is not None:
+                          check(data)
+                      return data
+                  except urllib.error.HTTPError as exc:
+                      last_err = exc
+                      if exc.code not in transient_codes or attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt, exc))
+                  except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, json.JSONDecodeError, AssertionError) as exc:
+                      last_err = exc
+                      if attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt))
+              raise last_err
+
+          def verify_download(path, expected_sha256, platform, *, retries=5, timeout=90):
+              last_err = None
+              for attempt in range(1, retries + 1):
+                  url = base + path + ("" if attempt == 1 else f"?cb={int(time.time())}-{attempt}")
+                  req = urllib.request.Request(url, headers={"User-Agent": "AliceHub-CI/1.0"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          assert r.status == 200, f"{path} -> {r.status}"
+                          digest = hashlib.file_digest(r, "sha256").hexdigest()
+                      assert digest == expected_sha256, f"Invalid download for {platform}: {digest} != {expected_sha256}"
+                      return digest
+                  except urllib.error.HTTPError as exc:
+                      last_err = exc
+                      if exc.code not in transient_codes or attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt, exc))
+                  except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, AssertionError) as exc:
+                      last_err = exc
+                      if attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt))
+              raise last_err
+
+          def check_landing(raw):
+              text = raw.decode("utf-8")
+              assert "AliceHub" in text, "Landing page missing AliceHub marker"
+              for platform, var in (("steamdeck", "APPIMAGE_PATH"), ("linux-flatpak", "LINUX_FLATPAK_PATH"), ("macos", "MACOS_PATH"), ("windows", "WINDOWS_PATH")):
+                  if os.environ.get(var):
+                      fname = urllib.parse.quote(os.path.basename(os.environ[var]), safe="")
+                      expected_url = f"{base}/{platform}/{fname}"
+                      assert expected_url in text, f"Landing page missing {expected_url}"
+
+          def check_idx2(raw):
+              data = json.loads(raw)
+              assert "io.github.alicehub" in data["packages"], "Missing io.github.alicehub in index-v2.json"
+
+          def check_alt(raw):
+              data = json.loads(raw)
+              assert data["apps"][0]["bundleIdentifier"] == "io.github.alicehub", "Unexpected AltStore bundleIdentifier"
+
+          def check_hbas(raw):
+              hb_obj = json.loads(raw)
+              assert hb_obj["packages"][0]["version"] == tag, f"Expected HBAS version {tag}, got {hb_obj['packages'][0]['version']}"
+
+          landing = get("/", check=check_landing).decode("utf-8")
           get("/fdroid/repo/entry.jar")
-          idx2 = json.loads(get("/fdroid/repo/index-v2.json"))
+          idx2 = json.loads(get("/fdroid/repo/index-v2.json", check=check_idx2))
           assert "io.github.alicehub" in idx2["packages"]
 
-          alt = json.loads(get("/altstore/source.json"))
+          alt = json.loads(get("/altstore/source.json", check=check_alt))
           assert alt["apps"][0]["bundleIdentifier"] == "io.github.alicehub"
 
-          hb = json.loads(get("/hbas/repo.json"))
+          hb = json.loads(get("/hbas/repo.json", check=check_hbas))
           assert hb["packages"][0]["version"] == tag, f"Expected HBAS version {tag}, got {hb['packages'][0]['version']}"
 
           if os.environ.get("APPIMAGE_PATH"):
+              expected_appimage = os.path.basename(os.environ["APPIMAGE_PATH"])
+              def check_legacy(raw):
+                  leg = json.loads(raw)
+                  assert leg["version"] == tag and leg["filename"] == expected_appimage, f"Stale /linux/latest.json: {leg}"
               # Legacy alias for pre-rename Steam Deck hubs: same metadata as /steamdeck/latest.json.
-              legacy = json.loads(get("/linux/latest.json"))
-              assert legacy["version"] == tag and legacy["filename"] == os.path.basename(os.environ["APPIMAGE_PATH"])
+              legacy = json.loads(get("/linux/latest.json", check=check_legacy))
               assert legacy["filename"].endswith(".AppImage")
               print("Verified legacy /linux/latest.json alias")
+
           for platform, var in (("steamdeck", "APPIMAGE_PATH"), ("linux-flatpak", "LINUX_FLATPAK_PATH"), ("macos", "MACOS_PATH"), ("windows", "WINDOWS_PATH")):
               if not os.environ.get(var):
                   continue
-              meta = json.loads(get(f"/{platform}/latest.json"))
-              assert meta["version"] == tag and meta["filename"] == os.path.basename(os.environ[var])
+              expected_name = os.path.basename(os.environ[var])
+              def check_platform_meta(raw, expected_name=expected_name, platform=platform):
+                  m = json.loads(raw)
+                  assert m["version"] == tag and m["filename"] == expected_name, f"Stale /{platform}/latest.json: {m}"
+              meta = json.loads(get(f"/{platform}/latest.json", check=check_platform_meta))
               assert meta["downloadUrl"] in landing
               path = f"/{platform}/{urllib.parse.quote(meta['filename'], safe='')}"
               assert meta["downloadUrl"] == base + path
-              req = urllib.request.Request(base + path, headers={"User-Agent": "AliceHub-CI/1.0"})
-              with urllib.request.urlopen(req, timeout=90) as r:
-                  digest = hashlib.file_digest(r, "sha256").hexdigest()
-                  assert digest == meta["sha256"], f"Invalid download for {platform}"
+              digest = verify_download(path, meta["sha256"], platform)
               print(f"Verified {platform} download: {digest}")
 
           print(f"Verified live https://store.000.moe for release {tag}")

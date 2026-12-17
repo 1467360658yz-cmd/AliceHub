@@ -225,6 +225,152 @@ static const LiveGameActions *find_actions(const char *game)
     return NULL;
 }
 
+#ifndef SWITCH_MENU_H_I18N
+typedef int SwitchMenuLang;
+enum { SWITCH_MENU_LANG_EN = 0, SWITCH_MENU_LANG_JA = 1, SWITCH_MENU_LANG_ZH = 2 };
+static inline SwitchMenuLang switch_menu_current_lang(void) { return SWITCH_MENU_LANG_EN; }
+static inline const char *switch_menu_tr_lang(SwitchMenuLang lang, const char *zh,
+                                              const char *ja, const char *en)
+{
+    (void)lang; (void)zh; (void)ja;
+    return en;
+}
+#endif
+
+typedef struct {
+    const char *en;
+    const char *zh;
+    const char *ja;
+} Sys4ModTr;
+
+static const Sys4ModTr sys4_mod_tr_table[] = {
+    {"100% drop rate", "100% 掉落率", "ドロップ率100%"},
+    {"Ally invulnerability", "我方无敌", "味方無敵"},
+    {"Always boost", "常驻强化", "常時ブースト"},
+    {"Best worker condition", "员工最佳状态", "人材コンディション最高"},
+    {"Block debuffs", "免疫异常状态", "状態異常無効"},
+    {"Boost leader critical rate", "提升队长暴击率", "リーダー会心率上昇"},
+    {"Casual boosts", "休闲强化", "カジュアル強化"},
+    {"Disable restrictions", "解除限制", "制限解除"},
+    {"Freeze dungeon timer", "冻结迷宫计时器", "ダンジョンタイマー停止"},
+    {"Freeze turn count", "冻结回合数", "ターン数固定"},
+    {"Freeze work timer", "冻结工作计时", "業務タイマー停止"},
+    {"Growth bonus", "成长加成", "成長ボーナス"},
+    {"Guaranteed drops", "必定掉落", "ドロップ確定"},
+    {"Guaranteed treasure", "必定出宝箱", "宝箱確定"},
+    {"Infinite AP", "无限 AP", "AP 無限"},
+    {"Infinite BP", "无限 BP", "BP 無限"},
+    {"Infinite SP", "无限 SP", "SP 無限"},
+    {"Infinite TP", "无限 TP", "TP 無限"},
+    {"Infinite Zippo", "无限打火机", "ジッポ無限"},
+    {"Infinite actions", "无限行动次数", "行動回数無限"},
+    {"Infinite condoms", "无限避孕套", "アイテム無限"},
+    {"Infinite gold", "无限金币", "ゴールド無限"},
+    {"Infinite items", "无限道具", "アイテム無限"},
+    {"Infinite magic plates", "无限魔导板", "魔法プレート無限"},
+    {"Infinite money", "无限金钱", "所持金無限"},
+    {"Infinite resources", "无限资源", "資源無限"},
+    {"Infinite skill uses", "无限技能使用次数", "スキル回数無限"},
+    {"Infinite skills", "无限技能", "スキル無限"},
+    {"Infinite technology", "无限科技点", "技術力無限"},
+    {"Lock HP", "锁定 HP", "HP 固定"},
+    {"Lock HP & MP", "锁定 HP 与 MP", "HP・MP 固定"},
+    {"Lock HP & cure palsy", "锁定 HP 并解除麻痹", "HP 固定・麻痺回復"},
+    {"Lock HP & energy", "锁定 HP 与精力", "HP・気力固定"},
+    {"Lock HP & stamina", "锁定 HP 与体力", "HP・スタミナ固定"},
+    {"Lock HP, MOV & Special", "锁定 HP/移动/特技", "HP・移動・特技固定"},
+    {"Lock HP, MP & Ki", "锁定 HP/MP/气力", "HP・MP・気固定"},
+    {"Lock Love Guard", "锁定爱心护盾", "ラブガード固定"},
+    {"Lock Peace at 100", "和平度锁定 100", "平和度100固定"},
+    {"Lock admiral HP", "锁定提督 HP", "提督 HP 固定"},
+    {"Lock ally HP", "锁定我方 HP", "味方 HP 固定"},
+    {"Lock ally HP & energy", "锁定我方 HP 与气力", "味方 HP・気力固定"},
+    {"Lock ally HP & vitality", "锁定我方 HP 与体力", "味方 HP・体力固定"},
+    {"Lock ally HP and SP", "锁定我方 HP 与 SP", "味方 HP・SP 固定"},
+    {"Lock battle round to 1", "锁定战斗回合为 1", "戦闘ラウンド1固定"},
+    {"Lock combo", "锁定连击数", "コンボ固定"},
+    {"Lock energy", "锁定精力", "精力固定"},
+    {"Lock energy & libido", "锁定精力与性欲", "気力・リビドー固定"},
+    {"Lock girl HP", "锁定女主 HP", "ヒロイン HP 固定"},
+    {"Lock mental & refresh", "锁定精神与恢复", "精神・リフレッシュ固定"},
+    {"Lock party HP", "锁定队伍 HP", "パーティ HP 固定"},
+    {"Lock party HP & AP", "锁定队伍 HP 与 AP", "パーティ HP・AP 固定"},
+    {"Lock party HP & SP", "锁定队伍 HP 与 SP", "パーティ HP・SP 固定"},
+    {"Lock party HP/MP/CP", "锁定队伍 HP/MP/CP", "パーティ HP/MP/CP 固定"},
+    {"Lock party MP", "锁定队伍 MP", "パーティ MP 固定"},
+    {"Lock party VP", "锁定队伍 VP", "パーティ VP 固定"},
+    {"Lock unit HP & SP", "锁定单位 HP 与 SP", "ユニット HP・SP 固定"},
+    {"Lock wild & humor", "锁定野性与幽默", "ワイルド・ユーモア固定"},
+    {"Max Magnum", "马格南最大", "マグナム最大"},
+    {"Max action dice (8)", "行动骰子最大 (8)", "行動ダイス最大 (8)"},
+    {"Max affection", "好感度最大", "好感度最大"},
+    {"Max affection, zero jealousy", "好感最大且零嫉妒", "好感度最大・嫉妬ゼロ"},
+    {"Max credit", "信用度最大", "信用度最大"},
+    {"Max customize stats", "自定义属性最大", "カスタム能力最大"},
+    {"Max fondness", "好感度最大", "好感度最大"},
+    {"Max loyalty", "忠诚度最大", "忠誠度最大"},
+    {"Max luck", "幸运值最大", "運最大"},
+    {"Max peace & love", "和平与爱意最大", "平和・愛情最大"},
+    {"Max resources", "资源最大", "資源最大"},
+    {"Max satisfaction", "满意度最大", "満足度最大"},
+    {"Max star peace", "星域和平最大", "星域平和度最大"},
+    {"Max win stars", "胜星最大", "勝利スター最大"},
+    {"No cooldowns", "技能无冷却", "クールダウンなし"},
+    {"No encounters", "不遇敌", "エンカウント無効"},
+    {"No spend & EXP boost", "不消耗且经验加倍", "消費なし・経験値上昇"},
+    {"One-hit defeats", "一击必杀", "一撃撃破"},
+    {"Streamer mode", "主播模式", "配信モード"},
+    {"Unlimited actions", "无限行动", "行動回数無限"},
+    {"Unlimited moves", "无限移动", "移動回数無限"},
+    {"Weaken rivals", "削弱对手", "ライバル弱体化"},
+    {"Zero Dark Point", "黑暗点数归零", "ダークポイント0"},
+    {"Zero enemy attack", "敌方攻击归零", "敵攻撃力0"},
+    {"Zero enemy power", "敌方战力归零", "敵戦力0"},
+    {"Zero fertilization", "受孕度归零", "受精値0"},
+    {"Zero pollution", "污染度归零", "汚染度0"},
+    {"Zero rival semen", "清除对手精液", "ライバル値0"},
+    /* One-shot live actions & status messages */
+    {"Allies Full HP/MP/VP", "我方全满 HP/MP/VP", "味方 HP/MP/VP 全回復"},
+    {"Boost Allies in Battle", "战斗中强化我方", "戦闘中味方強化"},
+    {"1-HP Enemies in Battle", "战斗中敌方 1 HP", "戦闘中敵 HP を 1 に"},
+    {"Add Money +1,000,000", "金钱 +1,000,000", "所持金 +1,000,000"},
+    {"Unlock NG+ & Clear Bonuses", "解锁多周目与通关奖励", "周回・クリア特典を解放"},
+    {"Unlock All CG & BGM", "解锁全 CG 与 BGM", "全 CG・BGM を解放"},
+    {"Unlock All CG & Clear Flags", "解锁全 CG 与通关标记", "全 CG・クリアフラグ解放"},
+    {"Queued: resume game to heal allies.",
+     "已加入队列：返回游戏后恢复我方。",
+     "予約済み：ゲーム再開時に味方を回復します。"},
+    {"Queued: resume game to boost allies.",
+     "已加入队列：返回游戏后强化我方。",
+     "予約済み：ゲーム再開時に味方を強化します。"},
+    {"Queued: resume game to set enemies to 1 HP.",
+     "已加入队列：返回游戏后将敌方设为 1 HP。",
+     "予約済み：ゲーム再開時に敵 HP を 1 にします。"},
+    {"Queued: resume game to add money.",
+     "已加入队列：返回游戏后增加金钱。",
+     "予約済み：ゲーム再開時に所持金を追加します。"},
+    {"Queued: resume game to save NG+ & clear bonuses.",
+     "已加入队列：返回游戏后保存多周目与通关奖励。",
+     "予約済み：ゲーム再開時に周回・クリア特典を保存します。"},
+    {"Queued: resume game to save all CG & BGM.",
+     "已加入队列：返回游戏后保存全 CG 与 BGM。",
+     "予約済み：ゲーム再開時に全 CG・BGM を保存します。"},
+    {"Queued: resume game to save unlocked gallery.",
+     "已加入队列：返回游戏后保存已解锁画廊。",
+     "予約済み：ゲーム再開時にギャラリー解放を保存します。"},
+};
+
+static const char *sys4_tr_mod(SwitchMenuLang lang, const char *en)
+{
+    if (!en || lang == SWITCH_MENU_LANG_EN)
+        return en;
+    for (size_t i = 0; i < SDL_arraysize(sys4_mod_tr_table); ++i) {
+        if (!strcmp(sys4_mod_tr_table[i].en, en))
+            return switch_menu_tr_lang(lang, sys4_mod_tr_table[i].zh, sys4_mod_tr_table[i].ja, en);
+    }
+    return en;
+}
+
 static const int font_steps[] = {75, 90, 100, 110, 125, 150, 160};
 static const int scrollbar_steps[] = {75, 100, 125, 150, 200, 250, 300};
 static const int speed_steps[] = {50, 75, 100, 125, 150, 200, 300, 400, 500};
@@ -330,7 +476,7 @@ static HubUpscaler current_upscaler_mode(void)
     return HUB_UPSCALER_DEFAULT;
 }
 
-static const char *upscaler_label(HubUpscaler mode)
+static const char *upscaler_label_lang(HubUpscaler mode, SwitchMenuLang lang)
 {
     switch (mode) {
     case HUB_UPSCALER_ANIME4K: return "Anime4K";
@@ -339,10 +485,18 @@ static const char *upscaler_label(HubUpscaler mode)
     case HUB_UPSCALER_LANCZOS: return "Lanczos";
     case HUB_UPSCALER_CATMULL_ROM: return "Catmull-Rom";
     case HUB_UPSCALER_XBRZ: return "xBR";
-    case HUB_UPSCALER_SHARP_BILINEAR: return "Sharp Bilinear";
-    case HUB_UPSCALER_NEAREST: return "Nearest";
-    default: return "Default";
+    case HUB_UPSCALER_SHARP_BILINEAR:
+        return switch_menu_tr_lang(lang, "锐利双线性", "シャープバイリニア", "Sharp Bilinear");
+    case HUB_UPSCALER_NEAREST:
+        return switch_menu_tr_lang(lang, "最近邻", "最近傍", "Nearest");
+    default:
+        return switch_menu_tr_lang(lang, "默认", "既定", "Default");
     }
+}
+
+static const char *upscaler_label(HubUpscaler mode)
+{
+    return upscaler_label_lang(mode, switch_menu_current_lang());
 }
 
 static void apply_upscaler_mode(HubUpscaler mode)
@@ -370,19 +524,40 @@ static void apply_upscaler_mode(HubUpscaler mode)
 static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 {
     (void)context;
+    SwitchMenuLang lang = switch_menu_current_lang();
+    const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+    const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
     if (!modifiers) {
-        rows[0] = (SwitchMenuRow){.label = "Ctrl skip", .action = CTRL_SKIP, .adjustable = true};
-        SDL_strlcpy(rows[0].value, modifier_api_get_ctrl_skip() ? "On" : "Off", sizeof(rows[0].value));
-        rows[1] = (SwitchMenuRow){.label = "Game speed", .action = GAME_SPEED, .adjustable = true};
+        rows[0] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "Ctrl 快进", "Ctrl スキップ", "Ctrl skip"),
+            .action = CTRL_SKIP, .adjustable = true
+        };
+        SDL_strlcpy(rows[0].value, modifier_api_get_ctrl_skip() ? on_str : off_str, sizeof(rows[0].value));
+        rows[1] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "游戏倍速", "ゲーム速度", "Game speed"),
+            .action = GAME_SPEED, .adjustable = true
+        };
         snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", modifier_api_get_game_speed());
-        rows[2] = (SwitchMenuRow){.label = "Text scale (Parts UI)", .action = FONT_SCALE, .adjustable = true};
+        rows[2] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "文字缩放 (Parts UI)", "文字サイズ (Parts UI)", "Text scale (Parts UI)"),
+            .action = FONT_SCALE, .adjustable = true
+        };
         snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", modifier_api_get_font_scale());
-        rows[3] = (SwitchMenuRow){.label = "Scrollbar scale (Parts UI)", .action = SCROLLBAR_SCALE, .adjustable = true};
+        rows[3] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "滚动条缩放 (Parts UI)", "スクロールバー拡大 (Parts UI)", "Scrollbar scale (Parts UI)"),
+            .action = SCROLLBAR_SCALE, .adjustable = true
+        };
         snprintf(rows[3].value, sizeof(rows[3].value), "%d%%", modifier_api_get_scrollbar_scale());
-        rows[4] = (SwitchMenuRow){.label = "Image upscaling", .action = UPSCALER, .adjustable = true};
+        rows[4] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "画面超分", "画面アップスケール", "Image upscaling"),
+            .action = UPSCALER, .adjustable = true
+        };
         SDL_strlcpy(rows[4].value, upscaler_label(current_upscaler_mode()), sizeof(rows[4].value));
-        rows[5] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
-        SDL_strlcpy(rows[5].value, "Reset", sizeof(rows[5].value));
+        rows[5] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "重启游戏", "ゲームを再起動", "Restart game"),
+            .action = RESTART_GAME, .confirm = true, .close_after = true
+        };
+        SDL_strlcpy(rows[5].value, switch_menu_tr_lang(lang, "重启", "再起動", "Reset"), sizeof(rows[5].value));
         return 6;
     }
     const LiveLocks *locks = current_locks();
@@ -396,25 +571,26 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         bool enabled = (mask & (1 << i)) != 0;
         bool high_risk = (locks->high_risk & (1u << i)) != 0;
         rows[count] = (SwitchMenuRow){
-            .label = locks->labels[i],
+            .label = sys4_tr_mod(lang, locks->labels[i]),
             .action = LOCK_BASE + (int)i,
             .adjustable = true,
             .confirm = high_risk && !enabled,
         };
-        SDL_strlcpy(rows[count].value, enabled ? "On" : "Off", sizeof(rows[count].value));
+        SDL_strlcpy(rows[count].value, enabled ? on_str : off_str, sizeof(rows[count].value));
         ++count;
     }
     const LiveGameActions *acts = find_actions(locks->game);
+    const char *run_str = switch_menu_tr_lang(lang, "执行", "実行", "Run");
     for (size_t i = 0; acts && i < SDL_arraysize(acts->actions) && acts->actions[i].label; ++i) {
         if (count >= SWITCH_MENU_ROWS)
             break;
         rows[count] = (SwitchMenuRow){
-            .label = acts->actions[i].label,
+            .label = sys4_tr_mod(lang, acts->actions[i].label),
             .action = ACTION_BASE + (int)i,
             .adjustable = false,
             .confirm = acts->actions[i].confirm,
         };
-        SDL_strlcpy(rows[count].value, "Run", sizeof(rows[count].value));
+        SDL_strlcpy(rows[count].value, run_str, sizeof(rows[count].value));
         ++count;
     }
     return count;
@@ -430,10 +606,11 @@ static int step_mixer_pct(int current, int direction, int max_pct)
     return next;
 }
 
-static void format_slot_time(double ts_ms, char out[24])
+static void format_slot_time(double ts_ms, char out[32], SwitchMenuLang lang)
 {
+    const char *saved_str = switch_menu_tr_lang(lang, "已保存", "保存済み", "Saved");
     if (ts_ms <= 0.0) {
-        SDL_strlcpy(out, "Saved", 24);
+        SDL_strlcpy(out, saved_str, 32);
         return;
     }
     time_t secs = (time_t)(ts_ms / 1000.0);
@@ -444,14 +621,15 @@ static void format_slot_time(double ts_ms, char out[24])
 #else
     ok = (localtime_r(&secs, &tm_buf) != NULL);
 #endif
-    if (!ok || strftime(out, 24, "%m-%d %H:%M", &tm_buf) == 0)
-        SDL_strlcpy(out, "Saved", 24);
+    if (!ok || strftime(out, 32, "%m-%d %H:%M", &tm_buf) == 0)
+        SDL_strlcpy(out, saved_str, 32);
 }
 
 typedef struct {
     bool exists;
     bool compatible;
     double timestamp_ms;
+    char thumb_path[512];
 } QuickSaveSlotInfo;
 
 static bool load_quicksave_slots(QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS])
@@ -481,28 +659,194 @@ static bool load_quicksave_slots(QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS])
             info->compatible = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "compatible"));
             const cJSON *ts = cJSON_GetObjectItemCaseSensitive(item, "timestampMs");
             info->timestamp_ms = cJSON_IsNumber(ts) ? ts->valuedouble : 0.0;
+            const cJSON *thumb = cJSON_GetObjectItemCaseSensitive(item, "thumbnailPath");
+            if (cJSON_IsString(thumb) && thumb->valuestring && thumb->valuestring[0])
+                SDL_strlcpy(info->thumb_path, thumb->valuestring, sizeof(info->thumb_path));
         }
     }
     cJSON_Delete(root);
     return ok;
 }
 
+static size_t quicksave_picker_slots(void *context,
+                                     SwitchMenuQuickSaveSlot slots[SWITCH_MENU_QUICKSAVE_SLOTS],
+                                     bool *movie_playing_out)
+{
+    (void)context;
+    if (movie_playing_out)
+        *movie_playing_out = modifier_api_is_movie_playing();
+    QuickSaveSlotInfo raw[QUICKSAVE_MAX_SLOTS];
+    if (!load_quicksave_slots(raw))
+        return 0;
+    size_t limit = QUICKSAVE_MAX_SLOTS < SWITCH_MENU_QUICKSAVE_SLOTS
+        ? QUICKSAVE_MAX_SLOTS : SWITCH_MENU_QUICKSAVE_SLOTS;
+    for (size_t i = 0; i < limit; ++i) {
+        slots[i] = (SwitchMenuQuickSaveSlot){
+            .slot = (int)(i + 1),
+            .exists = raw[i].exists,
+            .compatible = raw[i].compatible,
+            .timestamp_ms = raw[i].timestamp_ms,
+        };
+        SDL_strlcpy(slots[i].thumb_path, raw[i].thumb_path, sizeof(slots[i].thumb_path));
+    }
+    return limit;
+}
+
+static bool perform_quicksave_op(SwitchMenuQuickSaveOp op, int slot, char *status,
+                                 bool *close_after_out)
+{
+    if (close_after_out)
+        *close_after_out = false;
+    SwitchMenuLang lang = switch_menu_current_lang();
+    if (slot < 1 || slot > QUICKSAVE_MAX_SLOTS)
+        return false;
+
+    if (op == SWITCH_MENU_QS_DELETE) {
+        char *res = quicksave_delete_json(slot);
+        bool ok = false;
+        if (res) {
+            cJSON *root = cJSON_Parse(res);
+            ok = root && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"));
+            cJSON_Delete(root);
+            free(res);
+        }
+        if (ok) {
+            if (lang == SWITCH_MENU_LANG_ZH)
+                snprintf(status, SWITCH_MENU_STATUS, "已删除即时存档槽位 %d。", slot);
+            else if (lang == SWITCH_MENU_LANG_JA)
+                snprintf(status, SWITCH_MENU_STATUS, "クイックセーブスロット %d を削除しました。", slot);
+            else
+                snprintf(status, SWITCH_MENU_STATUS, "Deleted quick save slot %d.", slot);
+        } else {
+            if (lang == SWITCH_MENU_LANG_ZH)
+                snprintf(status, SWITCH_MENU_STATUS, "无法删除槽位 %d。", slot);
+            else if (lang == SWITCH_MENU_LANG_JA)
+                snprintf(status, SWITCH_MENU_STATUS, "スロット %d を削除できませんでした。", slot);
+            else
+                snprintf(status, SWITCH_MENU_STATUS, "Couldn't delete slot %d.", slot);
+        }
+        return ok;
+    }
+
+    if (modifier_api_is_movie_playing()) {
+        snprintf(status, SWITCH_MENU_STATUS, "%s",
+                 switch_menu_tr_lang(lang,
+                                     "视频播放期间无法即时存档。",
+                                     "動画再生中は利用できません。",
+                                     "Unavailable during movie playback."));
+        return false;
+    }
+
+    if (op == SWITCH_MENU_QS_LOAD) {
+        QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS];
+        if (!load_quicksave_slots(slots) || !slots[slot - 1].exists) {
+            if (lang == SWITCH_MENU_LANG_ZH)
+                snprintf(status, SWITCH_MENU_STATUS, "槽位 %d 为空。", slot);
+            else if (lang == SWITCH_MENU_LANG_JA)
+                snprintf(status, SWITCH_MENU_STATUS, "スロット %d は空です。", slot);
+            else
+                snprintf(status, SWITCH_MENU_STATUS, "Slot %d is empty.", slot);
+            return false;
+        }
+        if (!slots[slot - 1].compatible) {
+            if (lang == SWITCH_MENU_LANG_ZH)
+                snprintf(status, SWITCH_MENU_STATUS, "槽位 %d 与当前游戏版本不匹配。", slot);
+            else if (lang == SWITCH_MENU_LANG_JA)
+                snprintf(status, SWITCH_MENU_STATUS, "スロット %d は現在のゲームと一致しません。", slot);
+            else
+                snprintf(status, SWITCH_MENU_STATUS, "Slot %d does not match this game build.", slot);
+            return false;
+        }
+        char err[64] = {0};
+        if (quicksave_enqueue_async(true, slot, err, sizeof(err))) {
+            if (lang == SWITCH_MENU_LANG_ZH)
+                snprintf(status, SWITCH_MENU_STATUS, "正在读取即时存档槽位 %d…", slot);
+            else if (lang == SWITCH_MENU_LANG_JA)
+                snprintf(status, SWITCH_MENU_STATUS, "スロット %d を読み込み中…", slot);
+            else
+                snprintf(status, SWITCH_MENU_STATUS, "Loading quick save slot %d...", slot);
+            if (close_after_out)
+                *close_after_out = true;
+            return true;
+        }
+        const char *reason = err[0] ? err : switch_menu_tr_lang(lang, "正忙", "処理中", "busy");
+        if (lang == SWITCH_MENU_LANG_ZH)
+            snprintf(status, SWITCH_MENU_STATUS, "即时读档失败：%s", reason);
+        else if (lang == SWITCH_MENU_LANG_JA)
+            snprintf(status, SWITCH_MENU_STATUS, "クイックロード失敗：%s", reason);
+        else
+            snprintf(status, SWITCH_MENU_STATUS, "Quick load failed: %s", reason);
+        return false;
+    }
+
+    if (op == SWITCH_MENU_QS_SAVE) {
+        char err[64] = {0};
+        if (quicksave_enqueue_async(false, slot, err, sizeof(err))) {
+            if (lang == SWITCH_MENU_LANG_ZH)
+                snprintf(status, SWITCH_MENU_STATUS, "正在保存即时存档槽位 %d…", slot);
+            else if (lang == SWITCH_MENU_LANG_JA)
+                snprintf(status, SWITCH_MENU_STATUS, "スロット %d に保存中…", slot);
+            else
+                snprintf(status, SWITCH_MENU_STATUS, "Saving quick save slot %d...", slot);
+            if (close_after_out)
+                *close_after_out = true;
+            return true;
+        }
+        const char *reason = err[0] ? err : switch_menu_tr_lang(lang, "正忙", "処理中", "busy");
+        if (lang == SWITCH_MENU_LANG_ZH)
+            snprintf(status, SWITCH_MENU_STATUS, "即时存档失败：%s", reason);
+        else if (lang == SWITCH_MENU_LANG_JA)
+            snprintf(status, SWITCH_MENU_STATUS, "クイックセーブ失敗：%s", reason);
+        else
+            snprintf(status, SWITCH_MENU_STATUS, "Quick save failed: %s", reason);
+        return false;
+    }
+
+    return false;
+}
+
+static bool quicksave_picker_action(void *context, SwitchMenuQuickSaveOp op, int slot,
+                                    char status[SWITCH_MENU_STATUS], bool *close_after_out)
+{
+    (void)context;
+    return perform_quicksave_op(op, slot, status, close_after_out);
+}
+
 static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *rows)
 {
     (void)context;
+    SwitchMenuLang lang = switch_menu_current_lang();
     if (page == SWITCH_MENU_PAGE_QUICKSAVE) {
-        static const char *const save_labels[QUICKSAVE_MAX_SLOTS] = {
-            "Save slot 1", "Save slot 2", "Save slot 3", "Save slot 4", "Save slot 5",
-            "Save slot 6", "Save slot 7", "Save slot 8", "Save slot 9", "Save slot 10"
+        static const char *const save_labels[3][QUICKSAVE_MAX_SLOTS] = {
+            {"Save slot 1", "Save slot 2", "Save slot 3", "Save slot 4", "Save slot 5",
+             "Save slot 6", "Save slot 7", "Save slot 8", "Save slot 9", "Save slot 10"},
+            {"スロット 1 保存", "スロット 2 保存", "スロット 3 保存", "スロット 4 保存", "スロット 5 保存",
+             "スロット 6 保存", "スロット 7 保存", "スロット 8 保存", "スロット 9 保存", "スロット 10 保存"},
+            {"保存槽位 1", "保存槽位 2", "保存槽位 3", "保存槽位 4", "保存槽位 5",
+             "保存槽位 6", "保存槽位 7", "保存槽位 8", "保存槽位 9", "保存槽位 10"},
         };
-        static const char *const load_labels[QUICKSAVE_MAX_SLOTS] = {
-            "Load slot 1", "Load slot 2", "Load slot 3", "Load slot 4", "Load slot 5",
-            "Load slot 6", "Load slot 7", "Load slot 8", "Load slot 9", "Load slot 10"
+        static const char *const load_labels[3][QUICKSAVE_MAX_SLOTS] = {
+            {"Load slot 1", "Load slot 2", "Load slot 3", "Load slot 4", "Load slot 5",
+             "Load slot 6", "Load slot 7", "Load slot 8", "Load slot 9", "Load slot 10"},
+            {"スロット 1 読込", "スロット 2 読込", "スロット 3 読込", "スロット 4 読込", "スロット 5 読込",
+             "スロット 6 読込", "スロット 7 読込", "スロット 8 読込", "スロット 9 読込", "スロット 10 読込"},
+            {"读取槽位 1", "读取槽位 2", "读取槽位 3", "读取槽位 4", "读取槽位 5",
+             "读取槽位 6", "读取槽位 7", "读取槽位 8", "读取槽位 9", "读取槽位 10"},
         };
-        static const char *const del_labels[QUICKSAVE_MAX_SLOTS] = {
-            "Delete slot 1", "Delete slot 2", "Delete slot 3", "Delete slot 4", "Delete slot 5",
-            "Delete slot 6", "Delete slot 7", "Delete slot 8", "Delete slot 9", "Delete slot 10"
+        static const char *const del_labels[3][QUICKSAVE_MAX_SLOTS] = {
+            {"Delete slot 1", "Delete slot 2", "Delete slot 3", "Delete slot 4", "Delete slot 5",
+             "Delete slot 6", "Delete slot 7", "Delete slot 8", "Delete slot 9", "Delete slot 10"},
+            {"スロット 1 削除", "スロット 2 削除", "スロット 3 削除", "スロット 4 削除", "スロット 5 削除",
+             "スロット 6 削除", "スロット 7 削除", "スロット 8 削除", "スロット 9 削除", "スロット 10 削除"},
+            {"删除槽位 1", "删除槽位 2", "删除槽位 3", "删除槽位 4", "删除槽位 5",
+             "删除槽位 6", "删除槽位 7", "删除槽位 8", "删除槽位 9", "删除槽位 10"},
         };
+        int li = (lang == SWITCH_MENU_LANG_ZH) ? 2 : (lang == SWITCH_MENU_LANG_JA ? 1 : 0);
+        const char *empty_str = switch_menu_tr_lang(lang, "空槽位", "空き", "Empty");
+        const char *movie_str = switch_menu_tr_lang(lang, "视频中", "動画中", "Movie");
+        const char *mismatch_str = switch_menu_tr_lang(lang, "版本不匹配", "不一致", "Mismatch");
+        const char *clear_str = switch_menu_tr_lang(lang, "清除", "削除", "Clear");
+
         QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS];
         if (!load_quicksave_slots(slots))
             return 0;
@@ -511,91 +855,120 @@ static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *ro
         for (int i = 0; i < QUICKSAVE_MAX_SLOTS && n + 3 <= SWITCH_MENU_ROWS; ++i) {
             int slot = i + 1;
             const QuickSaveSlotInfo *info = &slots[i];
-            char ts[24];
+            char ts[32];
             if (info->exists)
-                format_slot_time(info->timestamp_ms, ts);
+                format_slot_time(info->timestamp_ms, ts, lang);
             else
-                SDL_strlcpy(ts, "Empty", sizeof(ts));
+                SDL_strlcpy(ts, empty_str, sizeof(ts));
 
             rows[n] = (SwitchMenuRow){
-                .label = save_labels[i],
+                .label = save_labels[li][i],
                 .action = QS_SAVE_BASE + slot,
                 .confirm = !movie && info->exists,
                 .close_after = !movie,
             };
-            SDL_strlcpy(rows[n].value, movie ? "Movie" : ts, sizeof(rows[n].value));
+            SDL_strlcpy(rows[n].value, movie ? movie_str : ts, sizeof(rows[n].value));
             ++n;
 
             bool loadable = !movie && info->exists && info->compatible;
             rows[n] = (SwitchMenuRow){
-                .label = load_labels[i],
+                .label = load_labels[li][i],
                 .action = QS_LOAD_BASE + slot,
                 .confirm = loadable,
                 .close_after = loadable,
             };
             if (movie)
-                SDL_strlcpy(rows[n].value, "Movie", sizeof(rows[n].value));
+                SDL_strlcpy(rows[n].value, movie_str, sizeof(rows[n].value));
             else if (!info->exists)
-                SDL_strlcpy(rows[n].value, "Empty", sizeof(rows[n].value));
+                SDL_strlcpy(rows[n].value, empty_str, sizeof(rows[n].value));
             else if (!info->compatible)
-                SDL_strlcpy(rows[n].value, "Mismatch", sizeof(rows[n].value));
+                SDL_strlcpy(rows[n].value, mismatch_str, sizeof(rows[n].value));
             else
                 SDL_strlcpy(rows[n].value, ts, sizeof(rows[n].value));
             ++n;
 
             rows[n] = (SwitchMenuRow){
-                .label = del_labels[i],
+                .label = del_labels[li][i],
                 .action = QS_DELETE_BASE + slot,
                 .confirm = info->exists,
                 .close_after = false,
             };
-            SDL_strlcpy(rows[n].value, info->exists ? "Clear" : "Empty", sizeof(rows[n].value));
+            SDL_strlcpy(rows[n].value, info->exists ? clear_str : empty_str, sizeof(rows[n].value));
             ++n;
         }
         return n;
     }
 
     if (page == SWITCH_MENU_PAGE_AUDIO_MIXER) {
+        const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+        const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
         struct mixer_user_state st;
         memset(&st, 0, sizeof(st));
         mixer_get_user_volumes(&st);
         size_t n = 0;
 
-        rows[n] = (SwitchMenuRow){.label = "Master volume", .action = MIXER_MASTER, .adjustable = true};
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "主音量", "マスター音量", "Master volume"),
+            .action = MIXER_MASTER, .adjustable = true
+        };
         snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.master_pct);
         ++n;
 
-        rows[n] = (SwitchMenuRow){.label = "Mute master", .action = MIXER_MUTE_MASTER, .adjustable = true};
-        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_MASTER) ? "On" : "Off", sizeof(rows[n].value));
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "静音主音量", "マスターミュート", "Mute master"),
+            .action = MIXER_MUTE_MASTER, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_MASTER) ? on_str : off_str, sizeof(rows[n].value));
         ++n;
 
-        rows[n] = (SwitchMenuRow){.label = "BGM volume", .action = MIXER_BGM, .adjustable = true};
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "BGM 音量", "BGM 音量", "BGM volume"),
+            .action = MIXER_BGM, .adjustable = true
+        };
         snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.bgm_pct);
         ++n;
 
-        rows[n] = (SwitchMenuRow){.label = "Mute BGM", .action = MIXER_MUTE_BGM, .adjustable = true};
-        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_BGM) ? "On" : "Off", sizeof(rows[n].value));
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "静音 BGM", "BGM ミュート", "Mute BGM"),
+            .action = MIXER_MUTE_BGM, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_BGM) ? on_str : off_str, sizeof(rows[n].value));
         ++n;
 
-        rows[n] = (SwitchMenuRow){.label = "SE volume", .action = MIXER_SE, .adjustable = true};
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "音效音量", "SE 音量", "SE volume"),
+            .action = MIXER_SE, .adjustable = true
+        };
         snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.se_pct);
         ++n;
 
-        rows[n] = (SwitchMenuRow){.label = "Mute SE", .action = MIXER_MUTE_SE, .adjustable = true};
-        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_SE) ? "On" : "Off", sizeof(rows[n].value));
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "静音音效", "SE ミュート", "Mute SE"),
+            .action = MIXER_MUTE_SE, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_SE) ? on_str : off_str, sizeof(rows[n].value));
         ++n;
 
         if (st.has_voice) {
-            rows[n] = (SwitchMenuRow){.label = "Voice volume", .action = MIXER_VOICE, .adjustable = true};
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "语音音量", "ボイス音量", "Voice volume"),
+                .action = MIXER_VOICE, .adjustable = true
+            };
             snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.voice_pct);
             ++n;
 
-            rows[n] = (SwitchMenuRow){.label = "Mute voice", .action = MIXER_MUTE_VOICE, .adjustable = true};
-            SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_VOICE) ? "On" : "Off", sizeof(rows[n].value));
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "静音语音", "ボイスミュート", "Mute voice"),
+                .action = MIXER_MUTE_VOICE, .adjustable = true
+            };
+            SDL_strlcpy(rows[n].value, (st.mute_mask & MIXER_USER_MUTE_VOICE) ? on_str : off_str, sizeof(rows[n].value));
             ++n;
         }
 
-        rows[n] = (SwitchMenuRow){.label = "Reset audio mixer", .action = MIXER_RESET};
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "重置音频混音器", "ミキサーをリセット", "Reset audio mixer"),
+            .action = MIXER_RESET
+        };
         SDL_strlcpy(rows[n].value, "100%", sizeof(rows[n].value));
         ++n;
         return n;
@@ -607,6 +980,7 @@ static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *ro
 static void activate(void *context, int action, int direction, char *status)
 {
     (void)context;
+    SwitchMenuLang lang = switch_menu_current_lang();
     if (action == CTRL_SKIP) {
         modifier_api_set_ctrl_skip(!modifier_api_get_ctrl_skip());
     } else if (action == GAME_SPEED) {
@@ -632,9 +1006,17 @@ static void activate(void *context, int action, int direction, char *status)
         modifier_api_set_ui_scale(font, scrollbar);
         if (!save_display(font, scrollbar))
 #ifdef ALICEHUB_LINUX
-            snprintf(status, SWITCH_MENU_STATUS, "Applied for this session; couldn't save settings.");
+            snprintf(status, SWITCH_MENU_STATUS, "%s",
+                     switch_menu_tr_lang(lang,
+                                         "本次会话已生效，但无法保存设置。",
+                                         "今回のみ適用しました（設定の保存に失敗）。",
+                                         "Applied for this session; couldn't save settings."));
 #else
-            snprintf(status, SWITCH_MENU_STATUS, "Applied for this session; couldn't save to SD.");
+            snprintf(status, SWITCH_MENU_STATUS, "%s",
+                     switch_menu_tr_lang(lang,
+                                         "本次会话已生效，但无法保存到 SD 卡。",
+                                         "今回のみ適用しました（SD への保存に失敗）。",
+                                         "Applied for this session; couldn't save to SD."));
 #endif
     } else if (action >= MIXER_MASTER && action <= MIXER_RESET) {
         struct mixer_user_state st;
@@ -662,7 +1044,11 @@ static void activate(void *context, int action, int direction, char *status)
             st.se_pct = 100;
             st.voice_pct = 100;
             st.mute_mask = 0;
-            snprintf(status, SWITCH_MENU_STATUS, "Audio mixer reset to 100%%.");
+            snprintf(status, SWITCH_MENU_STATUS, "%s",
+                     switch_menu_tr_lang(lang,
+                                         "独立混音器已重置为 100%。",
+                                         "オーディオミキサーを 100% に戻しました。",
+                                         "Audio mixer reset to 100%."));
         }
         mixer_set_user_volumes(st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
         const char *game_dir = getenv("ALICEHUB_GAME_DIR");
@@ -677,48 +1063,11 @@ static void activate(void *context, int action, int direction, char *status)
             hub_game_audio_mixer_set(game_dir, &mix_cfg);
         }
     } else if (action > QS_DELETE_BASE && action <= QS_DELETE_BASE + QUICKSAVE_MAX_SLOTS) {
-        int slot = action - QS_DELETE_BASE;
-        char *res = quicksave_delete_json(slot);
-        bool ok = false;
-        if (res) {
-            cJSON *root = cJSON_Parse(res);
-            ok = root && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"));
-            cJSON_Delete(root);
-            free(res);
-        }
-        snprintf(status, SWITCH_MENU_STATUS,
-                 ok ? "Deleted quick save slot %d." : "Couldn't delete slot %d.", slot);
+        (void)perform_quicksave_op(SWITCH_MENU_QS_DELETE, action - QS_DELETE_BASE, status, NULL);
     } else if (action > QS_LOAD_BASE && action <= QS_LOAD_BASE + QUICKSAVE_MAX_SLOTS) {
-        int slot = action - QS_LOAD_BASE;
-        if (modifier_api_is_movie_playing()) {
-            snprintf(status, SWITCH_MENU_STATUS, "Unavailable during movie playback.");
-            return;
-        }
-        QuickSaveSlotInfo slots[QUICKSAVE_MAX_SLOTS];
-        if (!load_quicksave_slots(slots) || !slots[slot - 1].exists) {
-            snprintf(status, SWITCH_MENU_STATUS, "Slot %d is empty.", slot);
-            return;
-        }
-        if (!slots[slot - 1].compatible) {
-            snprintf(status, SWITCH_MENU_STATUS, "Slot %d does not match this game build.", slot);
-            return;
-        }
-        char err[64] = {0};
-        if (quicksave_enqueue_async(true, slot, err, sizeof(err)))
-            snprintf(status, SWITCH_MENU_STATUS, "Loading quick save slot %d...", slot);
-        else
-            snprintf(status, SWITCH_MENU_STATUS, "Quick load failed: %s", err[0] ? err : "busy");
+        (void)perform_quicksave_op(SWITCH_MENU_QS_LOAD, action - QS_LOAD_BASE, status, NULL);
     } else if (action > QS_SAVE_BASE && action <= QS_SAVE_BASE + QUICKSAVE_MAX_SLOTS) {
-        int slot = action - QS_SAVE_BASE;
-        if (modifier_api_is_movie_playing()) {
-            snprintf(status, SWITCH_MENU_STATUS, "Unavailable during movie playback.");
-            return;
-        }
-        char err[64] = {0};
-        if (quicksave_enqueue_async(false, slot, err, sizeof(err)))
-            snprintf(status, SWITCH_MENU_STATUS, "Saving quick save slot %d...", slot);
-        else
-            snprintf(status, SWITCH_MENU_STATUS, "Quick save failed: %s", err[0] ? err : "busy");
+        (void)perform_quicksave_op(SWITCH_MENU_QS_SAVE, action - QS_SAVE_BASE, status, NULL);
     } else if (action >= ACTION_BASE) {
         const LiveLocks *locks = current_locks();
         const LiveGameActions *acts = locks ? find_actions(locks->game) : NULL;
@@ -726,7 +1075,8 @@ static void activate(void *context, int action, int direction, char *status)
         if (acts && idx < SDL_arraysize(acts->actions) && acts->actions[idx].json) {
             modifier_api_apply_live_action(acts->actions[idx].json);
             if (acts->actions[idx].status)
-                snprintf(status, SWITCH_MENU_STATUS, "%s", acts->actions[idx].status);
+                snprintf(status, SWITCH_MENU_STATUS, "%s",
+                         sys4_tr_mod(lang, acts->actions[idx].status));
         }
     } else if (action >= LOCK_BASE) {
         const LiveLocks *locks = current_locks();
@@ -744,7 +1094,8 @@ static const SwitchMenu menu = {
     "romfs:/fonts/VL-Gothic-Regular.ttf",
 #endif
     "png", gfx_switch_menu_present,
-    gfx_switch_menu_capture, options, activate, page_options
+    gfx_switch_menu_capture, options, activate, page_options,
+    quicksave_picker_slots, quicksave_picker_action
 };
 
 bool switch_menu4_poll(void)

@@ -160,6 +160,8 @@ enum input_emu_cmd {
 	INPUT_EMU_TOGGLE_CURSOR = 3,
 	INPUT_EMU_SCREENSHOT = 4,
 	INPUT_EMU_OPEN_EDITOR = 5,
+	INPUT_EMU_QUICKSAVE = 6,
+	INPUT_EMU_QUICKLOAD = 7,
 };
 
 enum input_pad_slot {

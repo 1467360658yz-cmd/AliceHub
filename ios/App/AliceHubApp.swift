@@ -18,6 +18,7 @@ final class LandscapeHostingController<Content: View>: UIHostingController<Conte
 
 extension Notification.Name {
     static let aliceHubTriggerCleanScreenshot = Notification.Name("AliceHubTriggerCleanScreenshot")
+    static let aliceHubTriggerQuickSave = Notification.Name("AliceHubTriggerQuickSave")
     static let aliceHubRuntimeOverlayBlockChanged = Notification.Name("AliceHubRuntimeOverlayBlockChanged")
 }
 
@@ -34,6 +35,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     private var screenshotModalOpen = false
     private var screenshotRuntimeBlocked = false
     private var screenshotInFlight = false
+    private var quickSaveInFlight = false
     private var screenshotToastWorkItem: DispatchWorkItem?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -158,6 +160,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             self.screenshotRuntimeBlocked = false
             self.screenshotModalOpen = false
             self.screenshotInFlight = false
+            self.quickSaveInFlight = false
             self.screenshotToastWorkItem?.cancel()
             self.screenshotToastWorkItem = nil
             self.activeGameRoot?.view.viewWithTag(Self.screenshotButtonTag)?.removeFromSuperview()
@@ -171,6 +174,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             let title = note.userInfo?["gameTitle"] as? String
             let host = note.object as? UIViewController
             self?.triggerCleanScreenshot(explicitEngine: engine, explicitTitle: title, host: host)
+        })
+        observers.append(NotificationCenter.default.addObserver(forName: .aliceHubTriggerQuickSave, object: nil, queue: .main) { [weak self] note in
+            let engine = (note.userInfo?["engine"] as? String).flatMap(ModifierEngine.init(rawValue:))
+            let isLoad = (note.userInfo?["isLoad"] as? Bool) ?? false
+            let slot = (note.userInfo?["slot"] as? Int) ?? 1
+            let host = note.object as? UIViewController
+            self?.triggerQuickSaveShortcut(explicitEngine: engine, isLoad: isLoad, slot: slot, host: host)
         })
         observers.append(NotificationCenter.default.addObserver(forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.async { self?.repositionScreenshotButton() }
@@ -358,6 +368,54 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 case "vm_stopped": reason = hubText("游戏已退出")
                 case "no_dir", "mkdir_failed": reason = hubText("无法创建截图目录")
                 default: reason = hubText("纯净截图失败")
+                }
+                self.showScreenshotToast(in: feedbackView, text: reason, isError: true)
+            }
+        }
+    }
+
+    private func triggerQuickSaveShortcut(
+        explicitEngine: ModifierEngine? = nil,
+        isLoad: Bool,
+        slot: Int = 1,
+        host: UIViewController? = nil
+    ) {
+        guard !quickSaveInFlight else { return }
+        guard let engine = explicitEngine ?? ModifierBridge.activeEngine else { return }
+        let targetHost = host ?? activeGameRoot
+        let resolvedSlot = max(1, slot)
+        if engine != .system4 {
+            if let feedbackView = targetHost?.view.window ?? activeGameWindow ?? activeGameRoot?.view {
+                showScreenshotToast(in: feedbackView, text: hubText("当前引擎暂不支持即时存档"), isError: true)
+            }
+            return
+        }
+        quickSaveInFlight = true
+        Task { @MainActor [weak self, weak targetHost] in
+            let result = isLoad
+                ? await ModifierBridge.quickLoad(slot: resolvedSlot)
+                : await ModifierBridge.quickSave(slot: resolvedSlot)
+            guard let self else { return }
+            self.quickSaveInFlight = false
+            guard let feedbackView = targetHost?.view.window ?? self.activeGameWindow ?? self.activeGameRoot?.view else { return }
+            if result.ok {
+                let impact = UIImpactFeedbackGenerator(style: .light)
+                impact.impactOccurred()
+                let msg = isLoad
+                    ? hubText("已读取即时存档 (槽位 %lld)", resolvedSlot)
+                    : hubText("已即时存档 (槽位 %lld)", resolvedSlot)
+                self.showScreenshotToast(in: feedbackView, text: msg, isError: false)
+            } else {
+                let reason: String
+                switch result.error {
+                case "slot_empty": reason = hubText("槽位 %lld 为空", resolvedSlot)
+                case "movie_playing": reason = hubText("视频播放期间无法即时存档")
+                case "ain_mismatch": reason = hubText("该存档与当前游戏版本不匹配")
+                case "timeout": reason = hubText("游戏正忙，请稍后重试")
+                case "busy": reason = hubText("操作进行中，请稍候")
+                case "unsupported": reason = hubText("当前引擎暂不支持即时存档")
+                case "vm_stopped": reason = hubText("游戏已退出")
+                default: reason = isLoad ? hubText("即时读档失败") : hubText("即时存档失败")
                 }
                 self.showScreenshotToast(in: feedbackView, text: reason, isError: true)
             }

@@ -310,6 +310,8 @@ object GamepadBridge {
     const val EMU_TOGGLE_CURSOR = 3
     const val EMU_SCREENSHOT = 4
     const val EMU_OPEN_EDITOR = 5
+    const val EMU_QUICKSAVE = 6
+    const val EMU_QUICKLOAD = 7
 
     // Physical controller slot indices (keep in sync with xsystem4/include/input.h)
     const val PAD_A = 0
@@ -833,6 +835,8 @@ object GamepadBridge {
             KeyActionEntry("布局编辑", "レイアウト編集", "Editor", "编辑", GamepadActionSpec(ACTION_EMU_CMD, EMU_OPEN_EDITOR)),
             KeyActionEntry("切换光标", "カーソル切替", "Cursor", "光标", GamepadActionSpec(ACTION_EMU_CMD, EMU_TOGGLE_CURSOR)),
             KeyActionEntry("截图", "スクショ", "Shot", "截图", GamepadActionSpec(ACTION_EMU_CMD, EMU_SCREENSHOT)),
+            KeyActionEntry("即时存档", "クイックセーブ", "Quick Save", "快存", GamepadActionSpec(ACTION_EMU_CMD, EMU_QUICKSAVE)),
+            KeyActionEntry("即时读档", "クイックロード", "Quick Load", "快读", GamepadActionSpec(ACTION_EMU_CMD, EMU_QUICKLOAD)),
             KeyActionEntry("Ctrl+S", "Ctrl+S", "Ctrl+S", "C+S", GamepadActionSpec(ACTION_COMBO, 'S'.code, VK_CONTROL)),
             KeyActionEntry("Ctrl+L", "Ctrl+L", "Ctrl+L", "C+L", GamepadActionSpec(ACTION_COMBO, 'L'.code, VK_CONTROL)),
             KeyActionEntry("Shift+Ent", "Shift+Ent", "Shift+Ent", "S+Ent", GamepadActionSpec(ACTION_COMBO, VK_RETURN, VK_SHIFT)),
@@ -872,6 +876,8 @@ object GamepadBridge {
                 EMU_TOGGLE_CURSOR -> tr(context, "光标", "カーソル", "Cursor")
                 EMU_SCREENSHOT -> tr(context, "截图", "スクショ", "Shot")
                 EMU_OPEN_EDITOR -> tr(context, "编辑", "編集", "Editor")
+                EMU_QUICKSAVE -> tr(context, "即时存档", "クイックセーブ", "Quick Save")
+                EMU_QUICKLOAD -> tr(context, "即时读档", "クイックロード", "Quick Load")
                 else -> "Emu#${spec.code}"
             }
             ACTION_VK -> vkName(spec.code)

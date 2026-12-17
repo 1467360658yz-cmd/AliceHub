@@ -81,3 +81,13 @@
 "正在截圖…" = "Capturing…";
 "純淨截圖已儲存" = "Clean screenshot saved";
 "純淨截圖失敗" = "Clean screenshot failed";
+"在 Finder 中顯示" = "Reveal in Finder";
+"開啟截圖資料夾" = "Open Screenshots Folder";
+"已即時存檔 (槽位 1)" = "Quick Saved (Slot 1)";
+"已讀取即時存檔 (槽位 1)" = "Quick Loaded (Slot 1)";
+"槽位 1 為空" = "Slot 1 is empty";
+"影片播放期間無法即時存檔" = "Unavailable during movie playback";
+"該存檔與目前遊戲版本不符" = "Incompatible with current game version";
+"遊戲正忙，請稍後重試" = "Game is busy, please try again";
+"即時存檔失敗" = "Quick Save failed";
+"即時讀檔失敗" = "Quick Load failed";

@@ -12,8 +12,11 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import email.utils
 import hashlib
+import http.client
 import json
+import math
 import os
 import plistlib
 import re
@@ -22,11 +25,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +38,92 @@ DEFAULT_BASE_URL = "https://store.000.moe"
 DEFAULT_GITHUB_REPO = "TomorrowX6/AliceHub"
 DEFAULT_WEBSITE = "https://alice.000.moe"
 DEFAULT_PACKAGE_ID = "io.github.alicehub"
+TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _parse_retry_after(
+    header_value: str | None,
+    *,
+    now: float | None = None,
+    max_delay: float = 60.0,
+) -> float | None:
+    if not header_value:
+        return None
+    raw = header_value.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        if not math.isfinite(seconds):
+            return None
+        return max(0.0, min(seconds, max_delay))
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    now_ts = time.time() if now is None else now
+    delay = dt.timestamp() - now_ts
+    if not math.isfinite(delay):
+        return None
+    return max(0.0, min(delay, max_delay))
+
+
+def fetch_url_with_retry(
+    url: str,
+    *,
+    timeout: float = 30.0,
+    retries: int = 4,
+    base_delay: float = 1.5,
+    max_delay: float = 30.0,
+    headers: dict[str, str] | None = None,
+    opener: Callable[..., Any] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    now_fn: Callable[[], float] = time.time,
+) -> bytes:
+    """Fetch a URL with bounded exponential backoff on transient HTTP/network failures."""
+    if retries < 1:
+        raise ValueError("retries must be >= 1")
+    req_headers = {"User-Agent": "AliceHub-CI/1.0"}
+    if headers:
+        req_headers.update(headers)
+    open_fn = opener if opener is not None else urllib.request.urlopen
+
+    last_exc: Exception | None = None
+    for attempt in range(1, retries + 1):
+        req = urllib.request.Request(url, headers=req_headers)
+        try:
+            with open_fn(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            is_transient = exc.code in TRANSIENT_HTTP_STATUSES
+            try:
+                exc.close()
+            except Exception:
+                pass
+            if not is_transient or attempt >= retries:
+                raise
+            delay = _parse_retry_after(retry_after, now=now_fn(), max_delay=max_delay)
+            if delay is None:
+                delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
+            sleep_fn(delay)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            last_exc = exc
+            if attempt >= retries:
+                raise
+            delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
+            sleep_fn(delay)
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def sha256_file(path: Path) -> str:
@@ -73,14 +163,19 @@ def version_tag(version_name: str) -> str:
     return re.sub(r"^main-", "", version_name.strip(), flags=re.I).lower()
 
 
-def check_version_code_monotonic(apk_info: dict[str, Any], tag: str, live_index_url: str) -> None:
+def check_version_code_monotonic(
+    apk_info: dict[str, Any],
+    tag: str,
+    live_index_url: str,
+    *,
+    fetcher: Callable[..., bytes] = fetch_url_with_retry,
+) -> None:
     """F-Droid clients only offer an APK whose versionCode is higher than the installed one, so a new
     release must never publish a lower versionCode than the live repo (re-syncing the same tag is fine,
     and "main-<sha>" / "<sha>" count as the same tag)."""
     try:
-        req = urllib.request.Request(live_index_url, headers={"User-Agent": "AliceHub-CI/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            live = json.load(r)
+        raw = fetcher(live_index_url, timeout=30.0)
+        live = json.loads(raw.decode("utf-8"))
         pkgs = live["packages"][apk_info["packageName"]]
     except Exception as exc:  # first release, repo offline: nothing to compare with
         print(f"::warning::cannot compare versionCode with live repo ({exc}); skipping monotonic check")
@@ -977,7 +1072,7 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
     for key, name, package, instructions in (
         ("macos", "macOS", "ZIP", "适用于 macOS 13 及以上的 Apple Silicon 机型。解压后将 AliceHub 拖入“应用程序”文件夹。"),
         ("windows", "Windows", "EXE", "适用于 Windows 10（内部版本 19041 及以上）和 Windows 11 x64。双击安装包，按提示安装。"),
-        ("linux-flatpak", "Linux", "Flatpak", "KDE / Kirigami 桌面客户端，功能与 Windows / macOS 版一致；适用于 x86_64 桌面发行版（需 Flatpak 及 Flathub 的 org.kde.Platform 6.8 运行时）。"),
+        ("linux-flatpak", "Linux", "Flatpak", "KDE / Kirigami 桌面客户端，功能与 Windows / macOS 版一致；适用于 x86_64 桌面发行版（需 Flatpak 及 Flathub 的 org.kde.Platform 6.11 运行时）。"),
         ("steamdeck", "Steam Deck", "AppImage", "手柄优先的掌机界面（与 Switch 版同一套 UI），适用于 Steam Deck / SteamOS 及其他 x86_64 Linux 掌机。"),
     ):
         asset = summary.get(key)

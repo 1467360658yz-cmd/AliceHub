@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using AliceHub.Core;
@@ -8,10 +9,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
 using Windows.Storage.Streams;
+using Windows.System;
 
 namespace AliceHub.WinUI;
 
@@ -90,6 +93,7 @@ public sealed partial class RuntimeControlWindow : Window
     private bool _quickSaveBusy;
     private bool _confirmDialogOpen;
     private bool _screenshotInFlight;
+    private string? _lastScreenshotPath;
     private QuickSaveListState? _quickSaveList;
     private bool _audioMixerLoaded;
     private bool _audioMixerSupported;
@@ -114,6 +118,7 @@ public sealed partial class RuntimeControlWindow : Window
     public RuntimeControlWindow(RuntimeGameSession session)
     {
         _session = session;
+        _lastScreenshotPath = session.LastScreenshotPath;
         InitializeComponent();
 
         _quickSaveSlotRows = new QuickSaveSlotRow[DefaultQuickSaveSlots];
@@ -125,6 +130,7 @@ public sealed partial class RuntimeControlWindow : Window
         }
 
         ConfigureWindowChrome();
+        ConfigureKeyboardAccelerators();
         ApplyLocalization(App.Language);
         InitializeControlsFromSession();
 
@@ -141,7 +147,7 @@ public sealed partial class RuntimeControlWindow : Window
         _compactStatusTimer.Tick += (_, _) =>
         {
             _compactStatusTimer.Stop();
-            if (!_screenshotInFlight)
+            if (!_screenshotInFlight && !_quickSaveBusy)
                 SetCompactStatus(null);
         };
 
@@ -195,6 +201,63 @@ public sealed partial class RuntimeControlWindow : Window
         UpdateHeaderCaptionInset();
 
         FitWindow(restorePosition: true);
+    }
+
+    private void ConfigureKeyboardAccelerators()
+    {
+        var quickSaveAccel = new KeyboardAccelerator
+        {
+            Key = VirtualKey.F5,
+            Modifiers = VirtualKeyModifiers.None,
+        };
+        quickSaveAccel.Invoked += QuickSaveAccelerator_Invoked;
+        RootGrid.KeyboardAccelerators.Add(quickSaveAccel);
+
+        var quickLoadAccel = new KeyboardAccelerator
+        {
+            Key = VirtualKey.F7,
+            Modifiers = VirtualKeyModifiers.None,
+        };
+        quickLoadAccel.Invoked += QuickLoadAccelerator_Invoked;
+        RootGrid.KeyboardAccelerators.Add(quickLoadAccel);
+    }
+
+    private bool IsTextInputFocused()
+    {
+        XamlRoot? xamlRoot = Content?.XamlRoot ?? RootGrid.XamlRoot;
+        if (xamlRoot is null)
+            return false;
+        DependencyObject? current = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
+        while (current is not null)
+        {
+            if (current is TextBox or PasswordBox or RichEditBox or NumberBox or AutoSuggestBox)
+                return true;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return false;
+    }
+
+    private bool CanTriggerQuickSaveShortcut() =>
+        !_isClosed &&
+        !_confirmDialogOpen &&
+        _session.Client is not null &&
+        _quickSaveList is { Supported: true } &&
+        !IsTextInputFocused();
+
+    private async void QuickSaveAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!CanTriggerQuickSaveShortcut())
+            return;
+        args.Handled = true;
+        await QuickSaveDefaultSlotAsync();
+    }
+
+    private async void QuickLoadAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!CanTriggerQuickSaveShortcut())
+            return;
+        args.Handled = true;
+        await QuickLoadDefaultSlotAsync();
     }
 
     [DllImport("user32.dll")]
@@ -251,10 +314,11 @@ public sealed partial class RuntimeControlWindow : Window
     internal void RefreshLanguage(string lang)
     {
         ApplyLocalization(lang);
+        FeedbackBar.ActionButton = null;
         FeedbackBar.IsOpen = false;
         if (!_quickSaveBusy)
             SetQuickSaveStatus(null);
-        if (!_screenshotInFlight)
+        if (!_screenshotInFlight && !_quickSaveBusy)
             SetCompactStatus(null);
         RebuildGameSpecificControls(ModifierGameCatalog.FindByGameId(_renderedGameId));
         _ = PollLiveStateAsync();
@@ -283,6 +347,16 @@ public sealed partial class RuntimeControlWindow : Window
         CompactScreenshotButtonText.Text = screenshotLabel;
         ToolTipService.SetToolTip(HeaderScreenshotButton, screenshotTooltip);
         ToolTipService.SetToolTip(CompactScreenshotButton, screenshotTooltip);
+
+        string openScreenshotsLabel = Strings.T(
+            lang,
+            "打开截图目录",
+            "Open Screenshots Folder",
+            "スクリーンショットフォルダを開く");
+        ToolTipService.SetToolTip(HeaderOpenScreenshotsButton, openScreenshotsLabel);
+        ToolTipService.SetToolTip(CompactOpenScreenshotsButton, openScreenshotsLabel);
+        AutomationProperties.SetName(HeaderOpenScreenshotsButton, openScreenshotsLabel);
+        AutomationProperties.SetName(CompactOpenScreenshotsButton, openScreenshotsLabel);
 
         PlaybackSectionTitle.Text = Strings.T(lang, "快进与跳片", "Fast-Forward & Movie Skip", "早送りと動画スキップ");
         CtrlSkipTitle.Text = Strings.T(lang, "Ctrl 快进", "Ctrl Fast-Forward", "Ctrl 早送り");
@@ -319,9 +393,9 @@ public sealed partial class RuntimeControlWindow : Window
         QuickSaveSectionTitle.Text = Strings.T(lang, "即时存档", "Quick Save", "クイックセーブ");
         QuickSaveSubtitle.Text = Strings.T(
             lang,
-            "即时保存或恢复当前进度、画面与背景音乐（10 个独立槽位，不影响游戏自带存档）",
-            "Save or restore current progress, visuals, and BGM (10 slots, separate from in-game saves)",
-            "現在の進行・画面・BGM を即座に保存・復元します（10 スロット、ゲーム内セーブとは独立）");
+            "即时保存或恢复当前进度、画面与背景音乐（10 个独立槽位，不影响游戏自带存档；快捷键：F5 保存槽位 1 / F7 读取槽位 1）",
+            "Save or restore current progress, visuals, and BGM (10 slots, separate from in-game saves; shortcuts: F5 Save Slot 1 / F7 Load Slot 1)",
+            "現在の進行・画面・BGM を即座に保存・復元します（10 スロット、ゲーム内セーブとは独立；ショートカット：F5 スロット 1 保存 / F7 読込）");
         QuickSaveRefreshButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
         RenderQuickSaveSlots(lang);
 
@@ -965,8 +1039,12 @@ public sealed partial class RuntimeControlWindow : Window
             $"接続済み · 速度 {snapshot.SpeedPercent}% · Ctrl 早送り {(snapshot.CtrlSkipEnabled ? "オン" : "オフ")}");
     }
 
-    private void ShowFeedback(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
+    private void ShowFeedback(
+        string message,
+        InfoBarSeverity severity = InfoBarSeverity.Informational,
+        ButtonBase? actionButton = null)
     {
+        FeedbackBar.ActionButton = actionButton;
         FeedbackBar.Message = message;
         FeedbackBar.Severity = severity;
         FeedbackBar.IsOpen = true;
@@ -992,10 +1070,16 @@ public sealed partial class RuntimeControlWindow : Window
     {
         bool supported = _session.SupportsScreenshot;
         bool enabled = supported && !_screenshotInFlight && !_isClosed;
+        bool openEnabled = supported && !_isClosed;
+        HeaderScreenshotActions.Visibility = supported && !_isCollapsed ? Visibility.Visible : Visibility.Collapsed;
         HeaderScreenshotButton.Visibility = supported && !_isCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        HeaderOpenScreenshotsButton.Visibility = supported && !_isCollapsed ? Visibility.Visible : Visibility.Collapsed;
         CompactScreenshotButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        CompactOpenScreenshotsButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         HeaderScreenshotButton.IsEnabled = enabled;
         CompactScreenshotButton.IsEnabled = enabled;
+        HeaderOpenScreenshotsButton.IsEnabled = openEnabled;
+        CompactOpenScreenshotsButton.IsEnabled = openEnabled;
     }
 
     private static string FormatScreenshotError(string lang, string? error) => error switch
@@ -1029,6 +1113,8 @@ public sealed partial class RuntimeControlWindow : Window
 
             if (result.Ok)
             {
+                if (!string.IsNullOrWhiteSpace(result.Path))
+                    _lastScreenshotPath = result.Path;
                 string fileName = Path.GetFileName(result.Path);
                 if (string.IsNullOrWhiteSpace(fileName))
                     fileName = result.Path;
@@ -1037,7 +1123,13 @@ public sealed partial class RuntimeControlWindow : Window
                     $"纯净截图已保存：{fileName}",
                     $"Clean screenshot saved: {fileName}",
                     $"スクリーンショットを保存しました：{fileName}");
-                ShowFeedback(msg, InfoBarSeverity.Success);
+                var openFolderButton = new Button
+                {
+                    Content = Strings.T(lang, "打开截图目录", "Open Screenshots Folder", "スクリーンショットフォルダを開く"),
+                    Style = (Style)Application.Current.Resources["HubSecondaryButton"],
+                };
+                openFolderButton.Click += OpenScreenshotsFolderButton_Click;
+                ShowFeedback(msg, InfoBarSeverity.Success, openFolderButton);
                 SetCompactStatus(msg, autoHide: true);
             }
             else
@@ -1061,6 +1153,50 @@ public sealed partial class RuntimeControlWindow : Window
             _screenshotInFlight = false;
             if (!_isClosed)
                 UpdateScreenshotButtonState();
+        }
+    }
+
+    private async void OpenScreenshotsFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        await OpenScreenshotsFolderAsync();
+    }
+
+    private async Task OpenScreenshotsFolderAsync()
+    {
+        if (_isClosed)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        try
+        {
+            string? lastPath = _lastScreenshotPath ?? _session.LastScreenshotPath;
+            string dataRoot = _session.DataRoot;
+            string args = await Task.Run(() =>
+                RuntimeControlClient.BuildExplorerRevealArguments(dataRoot, lastPath));
+            if (_isClosed)
+                return;
+            if (string.IsNullOrWhiteSpace(args))
+                throw new InvalidOperationException("Screenshot directory unavailable.");
+
+            using var _ = Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = args,
+                UseShellExecute = true,
+            });
+        }
+        catch
+        {
+            if (!_isClosed)
+            {
+                string errMsg = Strings.T(
+                    lang,
+                    "无法打开截图目录",
+                    "Could not open screenshots folder",
+                    "スクリーンショットフォルダを開けませんでした");
+                ShowFeedback(errMsg, InfoBarSeverity.Warning);
+                SetCompactStatus(errMsg, autoHide: true);
+            }
         }
     }
 
@@ -1277,8 +1413,19 @@ public sealed partial class RuntimeControlWindow : Window
         {
             row.Container.Visibility = row.Slot <= visibleSlots ? Visibility.Visible : Visibility.Collapsed;
             row.TitleText.Text = Strings.T(lang, $"槽位 {row.Slot}", $"Slot {row.Slot}", $"スロット {row.Slot}");
-            row.SaveButton.Content = saveLabel;
-            row.LoadButton.Content = loadLabel;
+            bool isDefaultSlot = row.Slot == QuickSaveListState.DefaultSlot;
+            row.SaveButton.Content = isDefaultSlot ? $"{saveLabel} (F5)" : saveLabel;
+            row.LoadButton.Content = isDefaultSlot ? $"{loadLabel} (F7)" : loadLabel;
+            ToolTipService.SetToolTip(
+                row.SaveButton,
+                isDefaultSlot
+                    ? Strings.T(lang, "即时保存到槽位 1（快捷键 F5）", "Quick Save to Slot 1 (Shortcut: F5)", "スロット 1 にクイックセーブ（ショートカット: F5）")
+                    : null);
+            ToolTipService.SetToolTip(
+                row.LoadButton,
+                isDefaultSlot
+                    ? Strings.T(lang, "读取槽位 1（快捷键 F7）", "Quick Load Slot 1 (Shortcut: F7)", "スロット 1 をクイックロード（ショートカット: F7）")
+                    : null);
             ToolTipService.SetToolTip(row.DeleteButton, deleteTooltip);
             AutomationProperties.SetName(
                 row.DeleteButton,
@@ -1522,11 +1669,22 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveSaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+        if (!TryGetSlotTag(sender, out int slot))
+            return;
+        await QuickSaveSlotAsync(slot);
+    }
+
+    private Task QuickSaveDefaultSlotAsync() => QuickSaveSlotAsync(QuickSaveListState.DefaultSlot);
+
+    private async Task QuickSaveSlotAsync(int slot)
+    {
+        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } client)
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        SetQuickSaveBusy(true, Strings.T(lang, $"正在保存到槽位 {slot}...", $"Saving to Slot {slot}...", $"スロット {slot} に保存中…"));
+        string savingMsg = Strings.T(lang, $"正在保存到槽位 {slot}...", $"Saving to Slot {slot}...", $"スロット {slot} に保存中…");
+        SetQuickSaveBusy(true, savingMsg);
+        SetCompactStatus(savingMsg, autoHide: false);
         try
         {
             var result = await client.QuickSaveAsync(slot);
@@ -1549,12 +1707,14 @@ public sealed partial class RuntimeControlWindow : Window
                 string msg = Strings.T(lang, $"已保存到槽位 {slot}", $"Saved to Slot {slot}", $"スロット {slot} に保存しました");
                 SetQuickSaveStatus(msg);
                 ShowFeedback(msg, InfoBarSeverity.Success);
+                SetCompactStatus(msg, autoHide: true);
             }
             else
             {
                 string errMsg = FormatQuickSaveError(lang, result?.Error);
                 SetQuickSaveStatus(errMsg);
                 ShowFeedback(errMsg, InfoBarSeverity.Warning);
+                SetCompactStatus(errMsg, autoHide: true);
             }
         }
         finally
@@ -1568,11 +1728,22 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveLoadButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+        if (!TryGetSlotTag(sender, out int slot))
+            return;
+        await QuickLoadSlotAsync(slot);
+    }
+
+    private Task QuickLoadDefaultSlotAsync() => QuickLoadSlotAsync(QuickSaveListState.DefaultSlot);
+
+    private async Task QuickLoadSlotAsync(int slot)
+    {
+        if (_quickSaveBusy || _confirmDialogOpen || _isClosed || _session.Client is not { } client)
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        SetQuickSaveBusy(true, Strings.T(lang, $"正在读取槽位 {slot}...", $"Loading Slot {slot}...", $"スロット {slot} を読込中…"));
+        string loadingMsg = Strings.T(lang, $"正在读取槽位 {slot}...", $"Loading Slot {slot}...", $"スロット {slot} を読込中…");
+        SetQuickSaveBusy(true, loadingMsg);
+        SetCompactStatus(loadingMsg, autoHide: false);
         try
         {
             var result = await client.QuickLoadAsync(slot);
@@ -1584,12 +1755,28 @@ public sealed partial class RuntimeControlWindow : Window
                 string msg = Strings.T(lang, $"已读取槽位 {slot}", $"Loaded Slot {slot}", $"スロット {slot} を復元しました");
                 SetQuickSaveStatus(msg);
                 ShowFeedback(msg, InfoBarSeverity.Success);
+                SetCompactStatus(msg, autoHide: true);
             }
             else
             {
                 string errMsg = FormatQuickSaveError(lang, result?.Error);
                 SetQuickSaveStatus(errMsg);
                 ShowFeedback(errMsg, InfoBarSeverity.Warning);
+                SetCompactStatus(errMsg, autoHide: true);
+            }
+
+            if (result is not null)
+            {
+                if (slot >= 1 && slot <= _quickSaveSlotRows.Length)
+                    _quickSaveSlotRows[slot - 1].LoadedThumbnailPath = null;
+                var list = await client.GetQuickSaveListAsync();
+                if (_isClosed)
+                    return;
+                if (list is not null)
+                {
+                    _quickSaveLoaded = true;
+                    ApplyQuickSaveList(list);
+                }
             }
         }
         finally

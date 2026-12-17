@@ -75,6 +75,14 @@ public sealed class RuntimeGameSession : IDisposable
 
     public bool SupportsScreenshot => SupportsRuntimeIpc;
 
+    public string? LastScreenshotPath { get; private set; }
+
+    public string GetScreenshotsDirectory(string? preferredPicturesDir = null) =>
+        RuntimeControlClient.ResolveScreenshotsFolderToOpen(DataRoot, LastScreenshotPath, preferredPicturesDir);
+
+    public string BuildOpenScreenshotsArguments(string? preferredPicturesDir = null) =>
+        RuntimeControlClient.BuildExplorerRevealArguments(DataRoot, LastScreenshotPath, preferredPicturesDir);
+
     public async Task<bool> SetUpscalerAsync(GameUpscalingConfig config, CancellationToken ct = default)
     {
         if (!SupportsLiveUpscaler || Client is null || !IsAlive)
@@ -113,7 +121,10 @@ public sealed class RuntimeGameSession : IDisposable
             }
         }
 
-        return await Client.TakeScreenshotAsync(outputPath, ct).ConfigureAwait(false);
+        ScreenshotResult result = await Client.TakeScreenshotAsync(outputPath, ct).ConfigureAwait(false);
+        if (result.Ok && !string.IsNullOrWhiteSpace(result.Path))
+            LastScreenshotPath = result.Path;
+        return result;
     }
 
     public bool IsAlive

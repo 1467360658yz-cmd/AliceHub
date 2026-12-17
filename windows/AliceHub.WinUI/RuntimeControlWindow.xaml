@@ -62,19 +62,34 @@
                     </Grid>
                 </StackPanel>
 
-                <Button
-                    x:Name="HeaderScreenshotButton"
+                <StackPanel
+                    x:Name="HeaderScreenshotActions"
                     Grid.Column="1"
-                    Style="{StaticResource HubPrimaryButton}"
-                    MinHeight="30"
-                    Padding="10,4"
-                    FontSize="12"
-                    Click="ScreenshotButton_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <FontIcon Glyph="&#xE722;" FontSize="13" />
-                        <TextBlock x:Name="HeaderScreenshotButtonText" FontSize="12" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
+                    Orientation="Horizontal"
+                    Spacing="6"
+                    VerticalAlignment="Center">
+                    <Button
+                        x:Name="HeaderScreenshotButton"
+                        Style="{StaticResource HubPrimaryButton}"
+                        MinHeight="30"
+                        Padding="10,4"
+                        FontSize="12"
+                        Click="ScreenshotButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE722;" FontSize="13" />
+                            <TextBlock x:Name="HeaderScreenshotButtonText" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        x:Name="HeaderOpenScreenshotsButton"
+                        Style="{StaticResource HubSecondaryButton}"
+                        MinWidth="32"
+                        MinHeight="30"
+                        Padding="8,4"
+                        Click="OpenScreenshotsFolderButton_Click">
+                        <FontIcon Glyph="&#xE838;" FontSize="13" />
+                    </Button>
+                </StackPanel>
                 <Button
                     x:Name="CollapseToggleButton"
                     Grid.Column="2"
@@ -115,6 +130,16 @@
                             <FontIcon Glyph="&#xE722;" FontSize="13" />
                             <TextBlock x:Name="CompactScreenshotButtonText" FontSize="12" VerticalAlignment="Center" />
                         </StackPanel>
+                    </Button>
+                    <Button
+                        x:Name="CompactOpenScreenshotsButton"
+                        Style="{StaticResource HubSecondaryButton}"
+                        CornerRadius="14"
+                        MinWidth="32"
+                        MinHeight="30"
+                        Padding="8,4"
+                        Click="OpenScreenshotsFolderButton_Click">
+                        <FontIcon Glyph="&#xE838;" FontSize="13" />
                     </Button>
                     <ToggleButton
                         x:Name="CompactCtrlSkipButton"

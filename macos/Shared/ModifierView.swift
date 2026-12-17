@@ -71,6 +71,23 @@ private struct QuickSaveThumbnailView: View {
     }
 }
 
+#if os(iOS)
+private struct SharedScreenshotItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ScreenshotShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+#endif
+
 private struct PendingModifierConfirmation {
     let title: String
     let message: String
@@ -111,6 +128,8 @@ struct ModifierView: View {
     @State private var screenshotBusy = false
     @State private var screenshotStatus: String?
     @State private var screenshotIsError = false
+    @State private var lastScreenshotURL: URL?
+    @State private var shareScreenshotItem: SharedScreenshotItem?
     @State private var screenshotOverlayEnabled = ModifierBridge.isScreenshotOverlayEnabled()
 #endif
 
@@ -194,6 +213,16 @@ struct ModifierView: View {
                         Text(screenshotStatus)
                             .font(.footnote)
                             .foregroundColor(screenshotIsError ? .red : .secondary)
+                    }
+                    if let screenshotURL = lastScreenshotURL, FileManager.default.fileExists(atPath: screenshotURL.path) {
+                        Button {
+                            shareScreenshotItem = SharedScreenshotItem(url: screenshotURL)
+                        } label: {
+                            Label("分享截图", systemImage: "square.and.arrow.up")
+                        }
+                        .sheet(item: $shareScreenshotItem) { item in
+                            ScreenshotShareSheet(url: item.url)
+                        }
                     }
                     Toggle(isOn: Binding(
                         get: { screenshotOverlayEnabled },
@@ -600,6 +629,9 @@ struct ModifierView: View {
                 screenshotStatus = fileName.isEmpty
                     ? localized("纯净截图已保存")
                     : localized("纯净截图已保存：%@", fileName)
+                if let path = result.path, !path.isEmpty {
+                    lastScreenshotURL = URL(fileURLWithPath: path)
+                }
                 screenshotIsError = false
             } else {
                 screenshotStatus = screenshotErrorMessage(result.error)

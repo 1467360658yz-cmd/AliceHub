@@ -117,9 +117,11 @@ class RuntimeSession : public QObject
     Q_PROPERTY(int upscalerMode READ upscalerMode NOTIFY upscalerChanged)
     Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY changed)    // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
     Q_PROPERTY(QVariantMap quickSave READ quickSave NOTIFY changed)      // supported, maxSlots, ainSig, slots
+    Q_PROPERTY(bool quickSaveSupported READ quickSaveSupported NOTIFY changed)
     Q_PROPERTY(bool quickSaveBusy READ quickSaveBusy NOTIFY changed)
     Q_PROPERTY(bool screenshotBusy READ screenshotBusy NOTIFY screenshotBusyChanged)
     Q_PROPERTY(QString screenshotStatus READ screenshotStatus NOTIFY screenshotStatusChanged)
+    Q_PROPERTY(QString lastScreenshotPath READ lastScreenshotPath NOTIFY screenshotChanged)
 public:
     RuntimeSession(const QString &title, int engine, const QString &gameDir, const QString &instanceId,
                    const QString &root, const QString &ipcDir, const QString &perfFile, QObject *parent = nullptr);
@@ -152,9 +154,11 @@ public:
     int upscalerMode() const { return m_upscaler.value(QStringLiteral("mode")).toInt(0); }
     QVariantMap audioMixer() const { return m_audioMixer; }
     QVariantMap quickSave() const { return m_quickSave; }
+    bool quickSaveSupported() const { return m_quickSave.value(QStringLiteral("supported")).toBool(); }
     bool quickSaveBusy() const { return m_quickSaveBusy; }
     bool screenshotBusy() const { return m_screenshotBusy; }
     QString screenshotStatus() const { return m_screenshotStatus; }
+    QString lastScreenshotPath() const { return m_lastScreenshotPath; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void setSpeed(int percent);
@@ -178,9 +182,14 @@ public:
     Q_INVOKABLE void refreshQuickSaves();
     Q_INVOKABLE void quickSaveSlot(int slot);
     Q_INVOKABLE void quickLoadSlot(int slot);
+    Q_INVOKABLE void quickSaveDefaultSlot();
+    Q_INVOKABLE void quickLoadDefaultSlot();
     Q_INVOKABLE void deleteQuickSaveSlot(int slot);
     Q_INVOKABLE void takeScreenshot();
+    Q_INVOKABLE QString screenshotsDirectory() const;
+    Q_INVOKABLE bool openScreenshotsFolder() const;
     void takeScreenshotWithPicturesDir(const QString &preferredPicturesDir);
+    QString screenshotsDirectoryWithPicturesDir(const QString &preferredPicturesDir) const;
     void readPerf();                                       // ALICEHUB_PERF_TELEMETRY_FILE
     void applySnapshot(const QJsonObject &o);              // public for tests
     RuntimeClient *client() { return &m_client; }
@@ -192,6 +201,7 @@ signals:
     void upscalerChanged();
     void screenshotBusyChanged();
     void screenshotStatusChanged();
+    void screenshotChanged();
     void screenshotCompleted(bool ok, const QString &message);
 private:
     void say(bool ok, const QString &zh, const QString &en, const QString &ja);
@@ -200,7 +210,7 @@ private:
     void applyQuickSaveJson(const QString &raw);
     void action(const QJsonObject &action, const QString &okZh, const QString &okEn, const QString &okJa);
     QString lang() const;
-    QString m_title, m_gameDir, m_instance, m_root, m_perfFile, m_liveGame, m_feedback, m_screenshotStatus;
+    QString m_title, m_gameDir, m_instance, m_root, m_perfFile, m_liveGame, m_feedback, m_screenshotStatus, m_lastScreenshotPath;
     int m_engine;
     qint64 m_pid = 0;
     RuntimeClient m_client;

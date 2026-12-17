@@ -19,6 +19,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -167,9 +168,119 @@ class XSystem4Activity : SDLActivity() {
         private const val SDL_BUTTON_ESCAPEKEY_DEFAULT = 0x00000002
         private const val SENTINEL_ALICEHUB_QUIT = "__ALICEHUB_QUIT__"
         private const val SENTINEL_ALICEHUB_RESET = "__ALICEHUB_RESET__"
+        const val QUICK_SAVE_DEFAULT_SLOT = 1
 
         private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "XSystem4Screenshot").apply { isDaemon = true }
+        }
+
+        private val quickSaveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "XSystem4QuickSave").apply { isDaemon = true }
+        }
+
+        @JvmStatic
+        @JvmName("formatQuickSaveShortcutToast")
+        internal fun formatQuickSaveShortcutToast(
+            context: Context,
+            isLoad: Boolean,
+            result: GameModifierBridge.QuickSaveOpResult
+        ): String {
+            val slot = if (result.slot > 0) result.slot else QUICK_SAVE_DEFAULT_SLOT
+            if (result.ok) {
+                return if (isLoad) {
+                    GamepadBridge.tr(
+                        context,
+                        "已读取即时存档 (槽位 $slot)",
+                        "クイックロードしました (スロット $slot)",
+                        "Quick Loaded (Slot $slot)"
+                    )
+                } else {
+                    GamepadBridge.tr(
+                        context,
+                        "已即时存档 (槽位 $slot)",
+                        "クイックセーブしました (スロット $slot)",
+                        "Quick Saved (Slot $slot)"
+                    )
+                }
+            }
+            return when (result.error) {
+                "slot_empty" -> GamepadBridge.tr(
+                    context,
+                    "槽位 $slot 暂无即时存档",
+                    "スロット $slot にクイックセーブがありません",
+                    "Slot $slot is empty"
+                )
+                "movie_playing" -> GamepadBridge.tr(
+                    context,
+                    "视频播放期间无法即时存档",
+                    "動画再生中はクイックセーブできません",
+                    "Unavailable during movie playback"
+                )
+                "ain_mismatch" -> GamepadBridge.tr(
+                    context,
+                    "槽位 $slot 存档与当前游戏版本不匹配",
+                    "スロット $slot は現在のゲームと一致しません",
+                    "Slot $slot is incompatible with this game version"
+                )
+                "timeout" -> GamepadBridge.tr(
+                    context,
+                    "游戏正忙，请稍后重试",
+                    "ゲームがビジー状態です。再試行してください",
+                    "Game is busy, please try again"
+                )
+                "busy" -> GamepadBridge.tr(
+                    context,
+                    "操作进行中，请稍候",
+                    "処理中です",
+                    "Operation in progress"
+                )
+                "unsupported" -> GamepadBridge.tr(
+                    context,
+                    "当前引擎暂不支持即时存档",
+                    "このエンジンではクイックセーブ未対応です",
+                    "Quick Save is not supported by this engine"
+                )
+                else -> if (isLoad) {
+                    GamepadBridge.tr(
+                        context,
+                        "即时读档失败",
+                        "クイックロードに失敗しました",
+                        "Quick Load failed"
+                    )
+                } else {
+                    GamepadBridge.tr(
+                        context,
+                        "即时存档失败",
+                        "クイックセーブに失敗しました",
+                        "Quick Save failed"
+                    )
+                }
+            }
+        }
+
+        @JvmStatic
+        @JvmName("formatCleanScreenshotSavedMessage")
+        internal fun formatCleanScreenshotSavedMessage(
+            context: Context,
+            displayName: String,
+            savedToGallery: Boolean,
+            locationLabel: String
+        ): String {
+            return if (savedToGallery) {
+                GamepadBridge.tr(
+                    context,
+                    "纯净截图已保存至相册 ($locationLabel)：$displayName",
+                    "クリーンショットをアルバム ($locationLabel) に保存：$displayName",
+                    "Clean screenshot saved to $locationLabel: $displayName"
+                )
+            } else {
+                GamepadBridge.tr(
+                    context,
+                    "纯净截图已保存至 $locationLabel：$displayName",
+                    "クリーンショットを $locationLabel に保存：$displayName",
+                    "Clean screenshot saved to $locationLabel: $displayName"
+                )
+            }
         }
 
         private val INVALID_FILENAME_CHARS = Regex("[/\\\\:*?\"<>|\\x00-\\x1F]+")
@@ -350,6 +461,10 @@ class XSystem4Activity : SDLActivity() {
     private var screenshotOverlayLastLayoutH: Int = 0
     @Volatile
     private var screenshotInFlight: Boolean = false
+    @Volatile
+    private var quickSaveInFlight: Boolean = false
+    private var screenshotBannerView: View? = null
+    private var screenshotBannerDismissRunnable: Runnable? = null
     @Volatile
     private var ctrlSkipLatched: Boolean = false
     @Volatile
@@ -1033,7 +1148,9 @@ class XSystem4Activity : SDLActivity() {
 
     private data class SavedScreenshotResult(
         val displayName: String,
-        val savedToGallery: Boolean
+        val savedToGallery: Boolean,
+        val locationLabel: String,
+        val contentUri: Uri? = null
     )
 
     private fun saveCleanScreenshotBitmap(
@@ -1069,7 +1186,12 @@ class XSystem4Activity : SDLActivity() {
                             resolver.update(uri, publish, null, null)
                         } catch (_: Throwable) {
                         }
-                        return SavedScreenshotResult(displayName = fileName, savedToGallery = true)
+                        return SavedScreenshotResult(
+                            displayName = fileName,
+                            savedToGallery = true,
+                            locationLabel = "Pictures/AliceHub",
+                            contentUri = uri
+                        )
                     } else {
                         try {
                             resolver.delete(uri, null, null)
@@ -1104,7 +1226,12 @@ class XSystem4Activity : SDLActivity() {
                             )
                         } catch (_: Throwable) {
                         }
-                        return SavedScreenshotResult(displayName = outFile.name, savedToGallery = true)
+                        return SavedScreenshotResult(
+                            displayName = outFile.name,
+                            savedToGallery = true,
+                            locationLabel = "Pictures/AliceHub",
+                            contentUri = null
+                        )
                     }
                 }
             }
@@ -1123,7 +1250,12 @@ class XSystem4Activity : SDLActivity() {
                     c
                 }
                 if (ok) {
-                    return SavedScreenshotResult(displayName = outFile.name, savedToGallery = false)
+                    return SavedScreenshotResult(
+                        displayName = outFile.name,
+                        savedToGallery = false,
+                        locationLabel = fallbackDir.name,
+                        contentUri = null
+                    )
                 }
             }
         } catch (_: Throwable) {
@@ -1226,22 +1358,7 @@ class XSystem4Activity : SDLActivity() {
                             val result = saveCleanScreenshotBitmap(appCtx, bmp, fileName)
                             handler.post {
                                 if (result != null) {
-                                    val msg = if (result.savedToGallery) {
-                                        GamepadBridge.tr(
-                                            appCtx,
-                                            "纯净截图已保存至相册：${result.displayName}",
-                                            "クリーンショットをアルバムに保存：${result.displayName}",
-                                            "Clean screenshot saved to Gallery: ${result.displayName}"
-                                        )
-                                    } else {
-                                        GamepadBridge.tr(
-                                            appCtx,
-                                            "纯净截图已保存：${result.displayName}",
-                                            "クリーンショットを保存：${result.displayName}",
-                                            "Clean screenshot saved: ${result.displayName}"
-                                        )
-                                    }
-                                    Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+                                    showScreenshotSavedFeedback(appCtx, result)
                                 } else {
                                     showScreenshotErrorToast(appCtx)
                                 }
@@ -1270,6 +1387,161 @@ class XSystem4Activity : SDLActivity() {
             bmp.recycle()
             screenshotInFlight = false
             showScreenshotErrorToast(appCtx)
+        }
+    }
+
+    private fun dismissScreenshotBanner() {
+        screenshotBannerDismissRunnable?.let { r ->
+            screenshotBannerView?.removeCallbacks(r)
+        }
+        screenshotBannerDismissRunnable = null
+        screenshotBannerView?.let { v ->
+            try {
+                (v.parent as? ViewGroup)?.removeView(v)
+            } catch (_: Throwable) {
+            }
+        }
+        screenshotBannerView = null
+    }
+
+    private fun openScreenshotInGallery(contentUri: Uri?) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                if (contentUri != null) {
+                    setDataAndType(contentUri, "image/png")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } else {
+                    setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+                }
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun showScreenshotSavedFeedback(appCtx: Context, result: SavedScreenshotResult) {
+        val msg = formatCleanScreenshotSavedMessage(
+            appCtx,
+            result.displayName,
+            result.savedToGallery,
+            result.locationLabel
+        )
+        val decor = if (!isFinishing && !isDestroyed) window?.decorView as? ViewGroup else null
+        if (decor == null || !result.savedToGallery) {
+            Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+            return
+        }
+        dismissScreenshotBanner()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).roundToInt()
+
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = false
+            isFocusableInTouchMode = false
+            setPadding(dp(14), dp(9), dp(10), dp(9))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(220, 20, 22, 26))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.argb(56, 255, 255, 255))
+            }
+            elevation = dp(6).toFloat()
+        }
+        val label = TextView(this).apply {
+            text = msg
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            maxLines = 2
+            maxWidth = (resources.displayMetrics.widthPixels * 0.65f).roundToInt().coerceAtLeast(dp(140))
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            isFocusable = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = dp(10)
+            }
+        }
+        val galleryBtn = TextView(this).apply {
+            text = GamepadBridge.tr(appCtx, "查看相册", "アルバム", "Gallery")
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isFocusable = false
+            isFocusableInTouchMode = false
+            background = GradientDrawable().apply {
+                setColor(Color.argb(72, 255, 255, 255))
+                cornerRadius = dp(8).toFloat()
+            }
+            setOnClickListener {
+                dismissScreenshotBanner()
+                openScreenshotInGallery(result.contentUri)
+            }
+        }
+        pill.addView(label)
+        pill.addView(galleryBtn)
+
+        val lp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply {
+            bottomMargin = dp(24)
+            marginStart = dp(20)
+            marginEnd = dp(20)
+        }
+        decor.addView(pill, lp)
+        screenshotBannerView = pill
+        val dismiss = Runnable { dismissScreenshotBanner() }
+        screenshotBannerDismissRunnable = dismiss
+        pill.postDelayed(dismiss, 3600L)
+    }
+
+    fun triggerQuickSaveShortcut(isLoad: Boolean, slot: Int = QUICK_SAVE_DEFAULT_SLOT) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { triggerQuickSaveShortcut(isLoad, slot) }
+            return
+        }
+        if (isFinishing || isDestroyed) return
+        val appCtx = applicationContext
+        if (isSystem3xGame() || isLegacySystem3Game) {
+            val unsupported = GameModifierBridge.QuickSaveOpResult(false, slot, 0L, null, "unsupported")
+            Toast.makeText(
+                appCtx,
+                formatQuickSaveShortcutToast(appCtx, isLoad, unsupported),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (quickSaveInFlight) return
+        quickSaveInFlight = true
+        try {
+            quickSaveExecutor.execute {
+                val res = try {
+                    if (isLoad) GameModifierBridge.quickLoad(slot) else GameModifierBridge.quickSave(slot)
+                } catch (_: Throwable) {
+                    GameModifierBridge.QuickSaveOpResult(false, slot, 0L, null, "jni_error")
+                }
+                runOnUiThread {
+                    quickSaveInFlight = false
+                    if (!isDestroyed) {
+                        Toast.makeText(
+                            appCtx,
+                            formatQuickSaveShortcutToast(appCtx, isLoad, res),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            quickSaveInFlight = false
         }
     }
 
@@ -2640,6 +2912,7 @@ class XSystem4Activity : SDLActivity() {
         activeInputWaitCanceller = null
         setCtrlSkipLatched(false)
         resetMovieSkipOverlay()
+        dismissScreenshotBanner()
         if (launchedGameRoot != null) {
             GameCatalog.clearRunningGameRoot(this)
             GameModifierBridge.clearActiveUiScaleGameKey()
@@ -2730,6 +3003,8 @@ class XSystem4Activity : SDLActivity() {
                         }
                         GamepadBridge.EMU_SCREENSHOT -> captureCleanScreenshot()
                         GamepadBridge.EMU_OPEN_EDITOR -> enterLayoutEditorMode()
+                        GamepadBridge.EMU_QUICKSAVE -> triggerQuickSaveShortcut(isLoad = false)
+                        GamepadBridge.EMU_QUICKLOAD -> triggerQuickSaveShortcut(isLoad = true)
                     }
                     GAMEPAD_UI_CONTROLLER_COUNT -> {
                         nativePadCount = arg

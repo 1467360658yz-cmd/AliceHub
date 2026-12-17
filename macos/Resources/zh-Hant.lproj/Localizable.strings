@@ -2738,5 +2738,17 @@
 	<string>已保留本地版本並覆寫雲端：%@</string>
 	<key>已采用云端版本：%@</key>
 	<string>已採用雲端版本：%@</string>
+	<key>已即时存档 (槽位 %lld)</key>
+	<string>已即時存檔 (槽位 %lld)</string>
+	<key>已读取即时存档 (槽位 %lld)</key>
+	<string>已讀取即時存檔 (槽位 %lld)</string>
+	<key>槽位 %lld 为空</key>
+	<string>槽位 %lld 為空</string>
+	<key>即时存档失败</key>
+	<string>即時存檔失敗</string>
+	<key>即时读档失败</key>
+	<string>即時讀檔失敗</string>
+	<key>分享截图</key>
+	<string>分享截圖</string>
 </dict>
 </plist>

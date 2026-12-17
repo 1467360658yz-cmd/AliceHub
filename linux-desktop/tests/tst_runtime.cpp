@@ -769,7 +769,9 @@ private slots:
             RuntimeSession s(c.title, c.engine, QStringLiteral("/games/g"), QStringLiteral("inst"), dataRoot, dir, QString());
             QSignalSpy busySpy(&s, &RuntimeSession::screenshotBusyChanged);
             QSignalSpy statusSpy(&s, &RuntimeSession::screenshotStatusChanged);
+            QSignalSpy pathSpy(&s, &RuntimeSession::screenshotChanged);
             QSignalSpy doneSpy(&s, &RuntimeSession::screenshotCompleted);
+            QVERIFY(s.lastScreenshotPath().isEmpty());
 
             s.takeScreenshotWithPicturesDir(picsDir.path());
             // Second tap while busy must be ignored (debounced)
@@ -781,6 +783,8 @@ private slots:
             QVERIFY(eng.lastScreenshotParentExisted);
             QVERIFY(eng.lastScreenshotPath.startsWith(picsDir.path() + QStringLiteral("/AliceHub/AliceHub_")));
             QVERIFY(eng.lastScreenshotPath.endsWith(c.ext));
+            QCOMPARE(s.lastScreenshotPath(), eng.lastScreenshotPath);
+            QCOMPARE(pathSpy.count(), 1);
             QCOMPARE(doneSpy.at(0).at(0).toBool(), true);
             const QString msg = doneSpy.at(0).at(1).toString();
             QVERIFY(msg.contains(QFileInfo(eng.lastScreenshotPath).fileName()));
@@ -788,6 +792,16 @@ private slots:
             QVERIFY(s.feedbackOk());
             QVERIFY(busySpy.count() >= 2);
             QVERIFY(statusSpy.count() >= 2);
+
+            // screenshotsDirectory() prefers the directory of an existing lastScreenshotPath,
+            // and falls back cleanly when the file is missing/deleted.
+            QVERIFY(TestUtil::put(s.lastScreenshotPath(), QByteArray("\x89PNG", 4)));
+            QCOMPARE(s.screenshotsDirectory(), picsDir.path() + QStringLiteral("/AliceHub"));
+            QVERIFY(QFile::remove(s.lastScreenshotPath()));
+            QCOMPARE(s.screenshotsDirectoryWithPicturesDir(QStringLiteral("")), dataRoot + QStringLiteral("/screenshots"));
+            QVERIFY(QDir(dataRoot + QStringLiteral("/screenshots")).exists());
+            QVERIFY(!s.screenshotsDirectory().isEmpty());
+            QVERIFY(QDir(s.screenshotsDirectory()).exists());
 
             double margin = 0.0;
             for (int i = 0; i < eng.requests.size(); ++i)
@@ -887,6 +901,77 @@ private slots:
         QTest::qWait(80);
         QCOMPARE(eng35.upscalerSetCount, 0);
         QCOMPARE(Core::upscalerConfig(gameDir).value("mode").toInt(), 0);
+
+        QDir(dir).removeRecursively();
+        QDir(dir35).removeRecursively();
+    }
+
+    void quickSaveDefaultSlotShortcuts()
+    {
+        const QString dir = Runtime::createIpcDir();
+        FakeEngine eng(dir, 2);
+        RuntimeSession s(QStringLiteral("Rance X"), 2, QStringLiteral("/games/r10"),
+                         QStringLiteral("local:xsystem4:Rance10"), TestUtil::root(), dir, QString());
+        s.refresh();
+        QVERIFY(waitFor([&] { return s.connected() && s.quickSaveSupported() && s.quickSave().value("slots").toList().size() == 10; }));
+
+        auto slotAt = [&](int idx) { return s.quickSave().value("slots").toList().at(idx).toMap(); };
+
+        // F7 on genuinely empty Slot 1: queries engine authoritatively and reports localized empty-slot error
+        s.quickLoadDefaultSlot();
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && s.client()->pending() == 0 && !s.feedback().isEmpty(); }));
+        QVERIFY(!s.feedbackOk());
+        const QString emptyMsg = s.feedback();
+        QVERIFY(!emptyMsg.isEmpty());
+        QCOMPARE(eng.quickSaveLoadCount, 0);
+
+        // Regression: Slot 1 saved directly in-engine (F5 in game window / gamepad) while launcher
+        // cache still reports empty must still load via F7 and refresh cached metadata.
+        QCOMPARE(slotAt(0).value("exists").toBool(), false);
+        eng.quickSaves[0] = FakeEngine::QuickSaveSlot{true, true, 1700000000500LL, 9999, QStringLiteral("/tmp/slot_1_ext.png")};
+        s.quickLoadDefaultSlot();
+        QVERIFY(waitFor([&] { return eng.quickSaveLoadCount == 1 && !s.quickSaveBusy() && s.client()->pending() == 0 && slotAt(0).value("exists").toBool(); }));
+        QVERIFY(s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+
+        // F5 saves Slot 1 (index 0) and refreshes slots
+        s.quickSaveDefaultSlot();
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && s.client()->pending() == 0 && slotAt(0).value("timestampMs").toLongLong() == 1700000001000LL; }));
+        QVERIFY(s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+        QCOMPARE(slotAt(0).value("slot").toInt(), 1);
+        QCOMPARE(slotAt(0).value("compatible").toBool(), true);
+
+        // F7 loads occupied compatible Slot 1
+        s.quickLoadDefaultSlot();
+        QVERIFY(waitFor([&] { return eng.quickSaveLoadCount == 2 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+
+        // Incompatible Slot 1 (even without a prior cache refresh) returns engine mismatch error and syncs cache
+        eng.quickSaves[0].compatible = false;
+        s.quickLoadDefaultSlot();
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && s.client()->pending() == 0 && !slotAt(0).value("compatible").toBool(); }));
+        QVERIFY(!s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+        QVERIFY(s.feedback() != emptyMsg);
+        QCOMPARE(eng.quickSaveLoadCount, 2);
+
+        // Non-System 4 engine (quickSaveSupported == false) rejects default quick save/load cleanly
+        const QString dir35 = Runtime::createIpcDir();
+        FakeEngine eng35(dir35, 1);
+        RuntimeSession s35(QStringLiteral("Kichikuou"), 1, QStringLiteral("/games/k"),
+                           QStringLiteral("local:xsystem35:Kichikuou"), TestUtil::root(), dir35, QString());
+        s35.refresh();
+        QVERIFY(waitFor([&] { return s35.connected() && s35.client()->pending() == 0; }));
+        QVERIFY(!s35.quickSaveSupported());
+        s35.quickSaveDefaultSlot();
+        QVERIFY(!s35.feedbackOk());
+        QVERIFY(!s35.quickSaveBusy());
+        s35.quickLoadDefaultSlot();
+        QVERIFY(!s35.feedbackOk());
+        QVERIFY(!s35.quickSaveBusy());
+        QCOMPARE(eng35.quickSaveLoadCount, 0);
 
         QDir(dir).removeRecursively();
         QDir(dir35).removeRecursively();

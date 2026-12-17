@@ -29,6 +29,8 @@ struct PadAction: Codable, Equatable, Hashable {
     static let cursor = Self(type: 7, code: 3)
     static let screenshot = Self(type: 7, code: 4)
     static let editor = Self(type: 7, code: 5)
+    static let quickSave = Self(type: 7, code: 6)
+    static let quickLoad = Self(type: 7, code: 7)
     static func key(_ code: Int32, toggle: Bool = false) -> Self { Self(type: 1, code: code, toggle: toggle) }
     static func combo(_ first: Int32, _ second: Int32, toggle: Bool = false) -> Self {
         Self(type: 6, code: second, code2: first, toggle: toggle)
@@ -67,7 +69,8 @@ struct PadAction: Codable, Equatable, Hashable {
         ("Page Up", .key(33)), ("Page Down", .key(34)),
         ("↑", .key(38)), ("↓", .key(40)), ("←", .key(37)), ("→", .key(39)),
         ("Toggle Virtual Gamepad", .togglePad), ("Menu", .menu), ("Cursor", .cursor),
-        ("Screenshot", .screenshot), ("Edit Layout", .editor)
+        ("Screenshot", .screenshot), ("Quick Save", .quickSave), ("Quick Load", .quickLoad),
+        ("Edit Layout", .editor)
     ]
 }
 

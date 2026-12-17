@@ -7,6 +7,7 @@ import Combine
 @MainActor final class MacModifierWindowController: NSObject, NSWindowDelegate {
     static let shared = MacModifierWindowController()
     private var window: NSWindow?
+    var panelWindow: NSWindow? { window }
     private var activeEntryID: String?
     private var pollTimer: Timer?
     private var sessionsSubscription: AnyCancellable?
@@ -234,6 +235,10 @@ struct MacModifierPanel: View {
     @State private var skip = false
     @State private var scale: GameDisplayScale?
     @State private var capturingScreenshot = false
+    @State private var lastScreenshotURL: URL?
+    @State private var toastRevealURL: URL?
+    @State private var quickSaveBusy = false
+    @State private var keyMonitor: Any?
     @State private var screenshotToast: String?
     @State private var screenshotToastIsError = false
     @State private var toastDismissTask: Task<Void, Never>?
@@ -275,6 +280,15 @@ struct MacModifierPanel: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(capturingScreenshot)
+                Button {
+                    revealScreenshotFolderInFinder()
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(macLocalized("開啟截圖資料夾"))
+                .accessibilityLabel(macLocalized("開啟截圖資料夾"))
             }
             .padding(.horizontal)
             .padding(.vertical, 10)
@@ -291,6 +305,16 @@ struct MacModifierPanel: View {
                             .foregroundColor(.white)
                             .lineLimit(2)
                             .truncationMode(.middle)
+                        if let revealURL = toastRevealURL {
+                            Button {
+                                revealScreenshotInFinder(revealURL)
+                            } label: {
+                                Label(macLocalized("在 Finder 中顯示"), systemImage: "folder")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                            .controlSize(.small)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -305,13 +329,17 @@ struct MacModifierPanel: View {
                     .shadow(radius: 6)
                     .padding(.bottom, 16)
                     .padding(.horizontal, 24)
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(toastRevealURL != nil)
                     .transition(.opacity)
                 }
             }
             .frame(width: min(900, (NSScreen.main?.visibleFrame.width ?? 1100) - 120), height: min(720, (NSScreen.main?.visibleFrame.height ?? 900) - 120))
+            .onAppear {
+                installQuickSaveKeyMonitor()
+            }
             .onDisappear {
                 toastDismissTask?.cancel()
+                removeQuickSaveKeyMonitor()
             }
             .task {
                 guard client.engine == "system4" || client.engine == "system35" else { return }
@@ -359,10 +387,14 @@ struct MacModifierPanel: View {
             capturingScreenshot = false
             if result.ok {
                 let fileName = result.fileName ?? ""
+                let savedURL = result.path.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+                if let savedURL {
+                    lastScreenshotURL = savedURL
+                }
                 let msg = fileName.isEmpty
                     ? macLocalized("純淨截圖已儲存")
                     : macLocalized("純淨截圖已儲存") + " · " + fileName
-                showToast(msg, isError: false)
+                showToast(msg, isError: false, revealURL: savedURL)
             } else {
                 let detail = result.error.map { " (\($0))" } ?? ""
                 showToast(macLocalized("純淨截圖失敗") + detail, isError: true)
@@ -370,18 +402,106 @@ struct MacModifierPanel: View {
         }
     }
 
+    private func revealScreenshotInFinder(_ url: URL) {
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            revealScreenshotFolderInFinder()
+        }
+    }
+
+    private func revealScreenshotFolderInFinder() {
+        if let last = lastScreenshotURL, FileManager.default.fileExists(atPath: last.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([last])
+            return
+        }
+        if let dir = MacModifierClient.defaultScreenshotsDirectory() {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(dir)
+        }
+    }
+
+    private func installQuickSaveKeyMonitor() {
+        guard keyMonitor == nil, client.engine == "system4" else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first?.value,
+                  scalar == UInt32(NSF5FunctionKey) || scalar == UInt32(NSF7FunctionKey),
+                  Thread.isMainThread else {
+                return event
+            }
+            let isLoad = (scalar == UInt32(NSF7FunctionKey))
+            let handled: Bool = MainActor.assumeIsolated {
+                guard let panel = MacModifierWindowController.shared.panelWindow,
+                      panel.isKeyWindow,
+                      panel.attachedSheet == nil,
+                      !(panel.firstResponder is NSText) else {
+                    return false
+                }
+                performQuickSaveShortcut(isLoad: isLoad)
+                return true
+            }
+            return handled ? nil : event
+        }
+    }
+
+    private func removeQuickSaveKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
     @MainActor
-    private func showToast(_ message: String, isError: Bool) {
+    private func performQuickSaveShortcut(isLoad: Bool) {
+        guard client.engine == "system4", !quickSaveBusy else { return }
+        quickSaveBusy = true
+        let targetClient = client
+        let op = isLoad ? "quicksaveLoad" : "quicksaveSave"
+        Task { @MainActor in
+            let raw: String? = await withCheckedContinuation { continuation in
+                MacModifierClient.ioQueue.async {
+                    let json = (try? targetClient.request(op, ["slot": 1], timeout: 12.0))?["json"] as? String
+                    continuation.resume(returning: json)
+                }
+            }
+            quickSaveBusy = false
+            let result = QuickSaveResult.parse(raw, fallbackSlot: 1)
+            if result.ok {
+                showToast(
+                    isLoad ? macLocalized("已讀取即時存檔 (槽位 1)") : macLocalized("已即時存檔 (槽位 1)"),
+                    isError: false
+                )
+            } else {
+                let reason: String
+                switch result.error {
+                case "slot_empty": reason = macLocalized("槽位 1 為空")
+                case "movie_playing": reason = macLocalized("影片播放期間無法即時存檔")
+                case "ain_mismatch": reason = macLocalized("該存檔與目前遊戲版本不符")
+                case "timeout", "busy": reason = macLocalized("遊戲正忙，請稍後重試")
+                default: reason = isLoad ? macLocalized("即時讀檔失敗") : macLocalized("即時存檔失敗")
+                }
+                showToast(reason, isError: true)
+            }
+        }
+    }
+
+    @MainActor
+    private func showToast(_ message: String, isError: Bool, revealURL: URL? = nil) {
         toastDismissTask?.cancel()
         withAnimation(.easeOut(duration: 0.15)) {
             screenshotToast = message
             screenshotToastIsError = isError
+            toastRevealURL = revealURL
         }
+        let durationNs: UInt64 = revealURL != nil ? 4_500_000_000 : 2_500_000_000
         toastDismissTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: durationNs)
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.2)) {
                 screenshotToast = nil
+                toastRevealURL = nil
             }
         }
     }

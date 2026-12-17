@@ -200,6 +200,8 @@ final class RuntimeGamepad: UIView {
         case Int32(INPUT_EMU_OPEN_MENU.rawValue): toggleMenu()
         case Int32(INPUT_EMU_OPEN_EDITOR.rawValue): openEditor()
         case Int32(INPUT_EMU_SCREENSHOT.rawValue): saveScreenshot()
+        case Int32(INPUT_EMU_QUICKSAVE.rawValue): triggerQuickSave(isLoad: false)
+        case Int32(INPUT_EMU_QUICKLOAD.rawValue): triggerQuickSave(isLoad: true)
         default: break
         }
     }
@@ -235,6 +237,18 @@ final class RuntimeGamepad: UIView {
             userInfo: [
                 "engine": ModifierBridge.modifierEngine(for: engine).rawValue,
                 "gameTitle": game,
+            ]
+        )
+    }
+
+    private func triggerQuickSave(isLoad: Bool) {
+        NotificationCenter.default.post(
+            name: .aliceHubTriggerQuickSave,
+            object: window?.rootViewController,
+            userInfo: [
+                "engine": ModifierBridge.modifierEngine(for: engine).rawValue,
+                "isLoad": isLoad,
+                "slot": 1,
             ]
         )
     }

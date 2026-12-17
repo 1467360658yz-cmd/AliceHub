@@ -1446,3 +1446,9 @@
 "采用云端" = "Use Cloud";
 "已保留本地版本并覆盖云端：%@" = "Kept local version and updated cloud: %@";
 "已采用云端版本：%@" = "Applied cloud version: %@";
+"已即时存档 (槽位 %lld)" = "Quick Saved (Slot %lld)";
+"已读取即时存档 (槽位 %lld)" = "Quick Loaded (Slot %lld)";
+"槽位 %lld 为空" = "Slot %lld is empty";
+"即时存档失败" = "Quick Save failed";
+"即时读档失败" = "Quick Load failed";
+"分享截图" = "Share Screenshot";
