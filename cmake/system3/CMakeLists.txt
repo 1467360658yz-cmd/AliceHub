@@ -7458,6 +7458,7 @@ alicehub_patch_replace(patched_ags_cpp
 extern "C" int system3_scale_sleep_ms(int ms);
 #endif
 #include "../sdl_png_save.h"
+#include <atomic>
 #include <vector>
 #ifndef _WIN32
 #include <dirent.h>
@@ -7511,9 +7512,9 @@ alicehub_patch_replace(patched_ags_cpp
 	}]=]
   [=[	// フォント: read entire TTF into RAM once so Android AAsset/disk seeks never stall glyph loads
 	ags_ttf_glyph_cache_clear();
-	g_ags_force_present = true;
+	g_ags_force_present.store(true, std::memory_order_release);
 	g_ags_backgrounded = false;
-	g_ags_textures_lost = false;
+	g_ags_textures_lost.store(false, std::memory_order_release);
 	g_ags_native_texture_dirty = false;
 	g_ags_native_dirty_rect = {};
 	g_ags_tex_w = sdlTexture ? screen_width : 0;
@@ -7601,9 +7602,9 @@ std::vector<uint8_t> g_font_data;
 #ifndef __EMSCRIPTEN__
 SdlUpscaler upscaler = {};
 #endif
-bool g_ags_force_present = true;
+std::atomic<bool> g_ags_force_present{true};
 bool g_ags_backgrounded = false;
-bool g_ags_textures_lost = false;
+std::atomic<bool> g_ags_textures_lost{false};
 bool g_ags_native_texture_dirty = false;
 SDL_Rect g_ags_native_dirty_rect = {};
 int g_ags_tex_w = 0;
@@ -7670,18 +7671,18 @@ void ags_set_backgrounded(bool backgrounded)
 	alicehub_sys3_reset_pacing();
 #endif
 	if (!backgrounded)
-		g_ags_force_present = true;
+		g_ags_force_present.store(true, std::memory_order_release);
 }
 
 void ags_request_present()
 {
-	g_ags_force_present = true;
+	g_ags_force_present.store(true, std::memory_order_release);
 }
 
 void ags_mark_textures_lost()
 {
-	g_ags_textures_lost = true;
-	g_ags_force_present = true;
+	g_ags_textures_lost.store(true, std::memory_order_release);
+	g_ags_force_present.store(true, std::memory_order_release);
 }]=]
   "AGS PC-98 FONT.bmp decls, RAM font buffer, and render lifecycle helpers")
 alicehub_patch_replace(patched_ags_cpp
@@ -7754,7 +7755,7 @@ alicehub_patch_replace(patched_ags_cpp
 	g_ags_native_texture_dirty = false;
 	g_ags_native_dirty_rect = {};
 	g_ags_last_scanline = NULL;
-	g_ags_force_present = true;]=]
+	g_ags_force_present.store(true, std::memory_order_release);]=]
   "AGS::~AGS destroy fonts, RAM buffer, scanline_texture, and TTF_Quit")
 alicehub_patch_replace(patched_ags_cpp
   [=[void AGS::invalidate_screen(int sx, int sy, int width, int height)
@@ -7771,7 +7772,7 @@ alicehub_patch_replace(patched_ags_cpp
 	SDL_IntersectRect(&rect, &screen_rect, &rect);
 	SDL_UnionRect(&dirty_rect, &rect, &dirty_rect);
 	if (!SDL_RectEmpty(&rect))
-		g_ags_force_present = true;
+		g_ags_force_present.store(true, std::memory_order_release);
 }]=]
   "AGS::invalidate_screen marks present needed")
 alicehub_patch_replace(patched_ags_cpp
@@ -7789,7 +7790,8 @@ alicehub_patch_replace(patched_ags_cpp
 	if (g_ags_backgrounded || !g_renderer)
 		return;
 
-	if (g_ags_textures_lost || !sdlTexture ||
+	const bool textures_lost = g_ags_textures_lost.exchange(false, std::memory_order_acq_rel);
+	if (textures_lost || !sdlTexture ||
 	    g_ags_tex_w != screen_width || g_ags_tex_h != screen_height) {
 		const bool had_scanline = (scanline_texture != NULL);
 		if (sdlTexture) {
@@ -7814,15 +7816,15 @@ alicehub_patch_replace(patched_ags_cpp
 		if (had_scanline) {
 			scanline_texture = create_scanline_texture(g_renderer, screen_width, screen_height);
 		}
-		g_ags_textures_lost = false;
 		g_ags_native_texture_dirty = false;
 		g_ags_native_dirty_rect = {};
 		dirty_rect = {0, 0, screen_width, screen_height};
-		g_ags_force_present = true;
+		g_ags_force_present.store(true, std::memory_order_release);
 	}
 
+	const bool force_present = g_ags_force_present.exchange(false, std::memory_order_acq_rel);
 	const bool has_dirty = !SDL_RectEmpty(&dirty_rect);
-	const bool state_changed = g_ags_force_present || has_dirty ||
+	const bool state_changed = force_present || has_dirty ||
 	    fade_level != g_ags_last_fade_level ||
 	    fade_color != g_ags_last_fade_color ||
 	    scroll != g_ags_last_scroll ||
@@ -7831,8 +7833,11 @@ alicehub_patch_replace(patched_ags_cpp
 		return;
 
 	if (has_dirty) {
-		if (!sdlTexture)
+		if (!sdlTexture) {
+			if (force_present)
+				g_ags_force_present.store(true, std::memory_order_release);
 			return;
+		}
 #ifndef __EMSCRIPTEN__
 		if (sdl_upscaler_is_active(&upscaler)) {
 			sdl_upscaler_dirty(&upscaler, &dirty_rect);
@@ -7846,32 +7851,43 @@ alicehub_patch_replace(patched_ags_cpp
 			SDL_Rect upload_rect = dirty_rect;
 			if (g_ags_native_texture_dirty)
 				SDL_UnionRect(&g_ags_native_dirty_rect, &dirty_rect, &upload_rect);
-			if (!upload_native_rect(sdlTexture, hBmpScreen[0], upload_rect))
+			if (!upload_native_rect(sdlTexture, hBmpScreen[0], upload_rect)) {
+				if (force_present)
+					g_ags_force_present.store(true, std::memory_order_release);
 				return;
+			}
 			g_ags_native_texture_dirty = false;
 			g_ags_native_dirty_rect = {};
 			sdl_upscaler_dirty(&upscaler, &dirty_rect);
 		}
 #else
-		if (!upload_native_rect(sdlTexture, hBmpScreen[0], dirty_rect))
+		if (!upload_native_rect(sdlTexture, hBmpScreen[0], dirty_rect)) {
+			if (force_present)
+				g_ags_force_present.store(true, std::memory_order_release);
 			return;
+		}
 #endif
 		dirty_rect = {};
 	}
 #ifndef __EMSCRIPTEN__
 	else if (g_ags_native_texture_dirty && !sdl_upscaler_is_active(&upscaler)) {
-		if (!sdlTexture)
+		if (!sdlTexture) {
+			if (force_present)
+				g_ags_force_present.store(true, std::memory_order_release);
 			return;
+		}
 		SDL_Rect flush_rect = SDL_RectEmpty(&g_ags_native_dirty_rect)
 			? SDL_Rect{0, 0, screen_width, screen_height}
 			: g_ags_native_dirty_rect;
-		if (!upload_native_rect(sdlTexture, hBmpScreen[0], flush_rect))
+		if (!upload_native_rect(sdlTexture, hBmpScreen[0], flush_rect)) {
+			if (force_present)
+				g_ags_force_present.store(true, std::memory_order_release);
 			return;
+		}
 		g_ags_native_texture_dirty = false;
 		g_ags_native_dirty_rect = {};
 	}
 #endif
-	g_ags_force_present = false;
 	g_ags_last_fade_level = fade_level;
 	g_ags_last_fade_color = fade_color;
 	g_ags_last_scroll = scroll;

@@ -4599,14 +4599,11 @@ static void vm_ex_populate_live_state_json(cJSON *root)
 	else if (game_harukaninja) ex_hn_populate(root);
 }
 
-static void vm_ex_enforce_locks(void)
+static void vm_ex_enforce_locks(int mask)
 {
 	const char *gid = ex_current_game_id();
 	if (!gid[0])
 		return;
-	pthread_mutex_lock(&g_mod_mutex);
-	int mask = ex_get_lock_mask_locked(gid);
-	pthread_mutex_unlock(&g_mod_mutex);
 	if (game_haharanman) {
 		if (mask & 0x03)
 			ex_hhr_refill(mask);

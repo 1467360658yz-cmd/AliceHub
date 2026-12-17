@@ -2039,6 +2039,7 @@ bool PE_Load(struct page **buffer)
 		}
 		parts_current->full_tree_dirty = true;
 		parts_render_gen++;
+		parts_text_layout_dirty();
 		PARTS_LIST_FOREACH(parts) {
 			parts_world_matrix(parts, parts->committed_matrix);
 		}

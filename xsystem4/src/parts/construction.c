@@ -1093,8 +1093,13 @@ static void cproc_measure_text_block(const char *source, struct text_style *ts,
 		*out_nr_lines = nr_lines;
 }
 
-static bool build_text(struct parts_construction_process *cproc, struct parts_cp_text *op,
-		enum text_render_mode mode)
+struct cproc_text_box {
+	const struct parts_cp_text *op;
+	int x0, y0, x1, y1;
+};
+
+static bool build_text_ex(struct parts_construction_process *cproc, struct parts_cp_text *op,
+		enum text_render_mode mode, const struct cproc_text_box *boxes, int nr_boxes)
 {
 	if (!cproc->common.texture.handle)
 		return false;
@@ -1140,34 +1145,57 @@ static bool build_text(struct parts_construction_process *cproc, struct parts_cp
 			int orig_x1 = op->x + (int)ceilf(orig_max_w);
 			int orig_y1 = op->y + orig_total_h;
 			int scaled_x1 = op->x + (int)ceilf(scaled_max_w);
-			struct parts_cp_op *other;
-			TAILQ_FOREACH(other, &cproc->ops, entry) {
-				if (&other->text == op || !cproc_op_is_text(other->type))
-					continue;
-				struct parts_cp_text *ot = &other->text;
-				if (!ot->text || !ot->text->size || ot->style.size <= 0.0f)
-					continue;
-				struct text_style ostyle = ot->style;
-				float ow_f = 0.0f;
-				int oh = 0;
-				cproc_measure_text_block(ot->text->text, &ostyle, ot->line_space,
-						&ow_f, &oh, NULL);
-				ow_f /= ls_scale;
-				int ox0 = ot->x;
-				int oy0 = ot->y;
-				int ox1 = ox0 + (int)ceilf(ow_f);
-				int oy1 = oy0 + oh;
-				if (min(orig_y1, oy1) > max(orig_y0, oy0) && ox0 >= orig_x1 - 1) {
-					int gap = max(0, ox0 - orig_x1);
-					int lim = ox0 - orig_x0 - min(2, gap);
-					if (lim < avail_w)
-						avail_w = lim;
+			if (boxes) {
+				for (int bi = 0; bi < nr_boxes; bi++) {
+					if (boxes[bi].op == op)
+						continue;
+					int ox0 = boxes[bi].x0;
+					int oy0 = boxes[bi].y0;
+					int ox1 = boxes[bi].x1;
+					int oy1 = boxes[bi].y1;
+					if (min(orig_y1, oy1) > max(orig_y0, oy0) && ox0 >= orig_x1 - 1) {
+						int gap = max(0, ox0 - orig_x1);
+						int lim = ox0 - orig_x0 - min(2, gap);
+						if (lim < avail_w)
+							avail_w = lim;
+					}
+					if (min(max(orig_x1, scaled_x1), ox1) > max(orig_x0, ox0) && oy0 >= orig_y1 - 1) {
+						int gap = max(0, oy0 - orig_y1);
+						int lim = oy0 - orig_y0 - min(2, gap);
+						if (lim < avail_h)
+							avail_h = lim;
+					}
 				}
-				if (min(max(orig_x1, scaled_x1), ox1) > max(orig_x0, ox0) && oy0 >= orig_y1 - 1) {
-					int gap = max(0, oy0 - orig_y1);
-					int lim = oy0 - orig_y0 - min(2, gap);
-					if (lim < avail_h)
-						avail_h = lim;
+			} else {
+				struct parts_cp_op *other;
+				TAILQ_FOREACH(other, &cproc->ops, entry) {
+					if (&other->text == op || !cproc_op_is_text(other->type))
+						continue;
+					struct parts_cp_text *ot = &other->text;
+					if (!ot->text || !ot->text->size || ot->style.size <= 0.0f)
+						continue;
+					struct text_style ostyle = ot->style;
+					float ow_f = 0.0f;
+					int oh = 0;
+					cproc_measure_text_block(ot->text->text, &ostyle, ot->line_space,
+							&ow_f, &oh, NULL);
+					ow_f /= ls_scale;
+					int ox0 = ot->x;
+					int oy0 = ot->y;
+					int ox1 = ox0 + (int)ceilf(ow_f);
+					int oy1 = oy0 + oh;
+					if (min(orig_y1, oy1) > max(orig_y0, oy0) && ox0 >= orig_x1 - 1) {
+						int gap = max(0, ox0 - orig_x1);
+						int lim = ox0 - orig_x0 - min(2, gap);
+						if (lim < avail_w)
+							avail_w = lim;
+					}
+					if (min(max(orig_x1, scaled_x1), ox1) > max(orig_x0, ox0) && oy0 >= orig_y1 - 1) {
+						int gap = max(0, oy0 - orig_y1);
+						int lim = oy0 - orig_y0 - min(2, gap);
+						if (lim < avail_h)
+							avail_h = lim;
+					}
 				}
 			}
 
@@ -1236,6 +1264,12 @@ static bool build_text(struct parts_construction_process *cproc, struct parts_cp
 	}
 	free(text);
 	return true;
+}
+
+static bool build_text(struct parts_construction_process *cproc, struct parts_cp_text *op,
+		enum text_render_mode mode)
+{
+	return build_text_ex(cproc, op, mode, NULL, 0);
 }
 
 static bool build_gray_filter(struct parts_construction_process *cproc, struct parts_cp_filter *op)
@@ -1732,6 +1766,45 @@ bool parts_build_construction_process(struct parts *parts,
 		preserve_blur_target = true;
 		gfx_begin_draw_target(&cproc->common.texture);
 	}
+	struct cproc_text_box stack_text_boxes[32];
+	struct cproc_text_box *text_boxes = NULL;
+	int nr_text_boxes = 0;
+	if (gfx_overflow_guard_enabled() &&
+			(parts_get_modifier_font_scale() > 100 || gfx_get_letter_spacing_pct() > 100)) {
+		int text_op_count = 0;
+		struct parts_cp_op *scan;
+		TAILQ_FOREACH(scan, &cproc->ops, entry) {
+			if (cproc_op_is_text(scan->type) && scan->text.text &&
+					scan->text.text->size && scan->text.style.size > 0.0f)
+				text_op_count++;
+		}
+		if (text_op_count > 1) {
+			int ls_pct = gfx_get_letter_spacing_pct();
+			float ls_scale = ls_pct > 100 ? (float)ls_pct / 100.0f : 1.0f;
+			text_boxes = (text_op_count <= (int)(sizeof(stack_text_boxes) / sizeof(stack_text_boxes[0])))
+				? stack_text_boxes
+				: xmalloc((size_t)text_op_count * sizeof(*text_boxes));
+			TAILQ_FOREACH(scan, &cproc->ops, entry) {
+				if (!cproc_op_is_text(scan->type))
+					continue;
+				struct parts_cp_text *ot = &scan->text;
+				if (!ot->text || !ot->text->size || ot->style.size <= 0.0f)
+					continue;
+				struct text_style ostyle = ot->style;
+				float ow_f = 0.0f;
+				int oh = 0;
+				cproc_measure_text_block(ot->text->text, &ostyle, ot->line_space,
+						&ow_f, &oh, NULL);
+				ow_f /= ls_scale;
+				struct cproc_text_box *b = &text_boxes[nr_text_boxes++];
+				b->op = ot;
+				b->x0 = ot->x;
+				b->y0 = ot->y;
+				b->x1 = ot->x + (int)ceilf(ow_f);
+				b->y1 = ot->y + oh;
+			}
+		}
+	}
 	struct parts_cp_op *op;
 	TAILQ_FOREACH(op, &cproc->ops, entry) {
 		switch (op->type) {
@@ -1817,19 +1890,19 @@ bool parts_build_construction_process(struct parts *parts,
 				goto done;
 			break;
 		case PARTS_CP_DRAW_TEXT:
-			if (!build_text(cproc, &op->text, RENDER_BLENDED))
+			if (!build_text_ex(cproc, &op->text, RENDER_BLENDED, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_COPY_TEXT:
-			if (!build_text(cproc, &op->text, RENDER_COPY))
+			if (!build_text_ex(cproc, &op->text, RENDER_COPY, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_ALPHA_BLEND_TEXT:
-			if (!build_text(cproc, &op->text, RENDER_BLEND_ALPHA))
+			if (!build_text_ex(cproc, &op->text, RENDER_BLEND_ALPHA, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_ONLY_ALPHA_TEXT:
-			if (!build_text(cproc, &op->text, RENDER_ALPHA_ONLY))
+			if (!build_text_ex(cproc, &op->text, RENDER_ALPHA_ONLY, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_GRAY_FILTER:
@@ -1875,6 +1948,8 @@ bool parts_build_construction_process(struct parts *parts,
 	parts_dirty(parts);
 	ok = true;
 done:
+	if (text_boxes && text_boxes != stack_text_boxes)
+		free(text_boxes);
 	gfx_end_draw_target();
 	if (ok && is_rgb_tex)
 		cproc->common.texture.opaque = true;
@@ -1886,6 +1961,45 @@ static bool cproc_determine_dims(struct parts_construction_process *cproc, int *
 {
 	bool found = false;
 	int w = 0, h = 0;
+	struct cproc_text_box stack_text_boxes[32];
+	struct cproc_text_box *text_boxes = NULL;
+	int nr_text_boxes = 0;
+	if (gfx_overflow_guard_enabled() &&
+			(parts_get_modifier_font_scale() > 100 || gfx_get_letter_spacing_pct() > 100)) {
+		int text_op_count = 0;
+		struct parts_cp_op *scan;
+		TAILQ_FOREACH(scan, &cproc->ops, entry) {
+			if (cproc_op_is_text(scan->type) && scan->text.text &&
+					scan->text.text->size && scan->text.style.size > 0.0f)
+				text_op_count++;
+		}
+		if (text_op_count > 1) {
+			int ls_pct = gfx_get_letter_spacing_pct();
+			float ls_scale = ls_pct > 100 ? (float)ls_pct / 100.0f : 1.0f;
+			text_boxes = (text_op_count <= (int)(sizeof(stack_text_boxes) / sizeof(stack_text_boxes[0])))
+				? stack_text_boxes
+				: xmalloc((size_t)text_op_count * sizeof(*text_boxes));
+			TAILQ_FOREACH(scan, &cproc->ops, entry) {
+				if (!cproc_op_is_text(scan->type))
+					continue;
+				struct parts_cp_text *ot = &scan->text;
+				if (!ot->text || !ot->text->size || ot->style.size <= 0.0f)
+					continue;
+				struct text_style ostyle = ot->style;
+				float ow_f = 0.0f;
+				int oh = 0;
+				cproc_measure_text_block(ot->text->text, &ostyle, ot->line_space,
+						&ow_f, &oh, NULL);
+				ow_f /= ls_scale;
+				struct cproc_text_box *b = &text_boxes[nr_text_boxes++];
+				b->op = ot;
+				b->x0 = ot->x;
+				b->y0 = ot->y;
+				b->x1 = ot->x + (int)ceilf(ow_f);
+				b->y1 = ot->y + oh;
+			}
+		}
+	}
 	struct parts_cp_op *op;
 	TAILQ_FOREACH(op, &cproc->ops, entry) {
 		switch (op->type) {

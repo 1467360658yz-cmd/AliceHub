@@ -2171,6 +2171,7 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 		PE_UpdateComponent(0);
 		if (parts_v2) {
 			parts_render_gen++;
+			parts_text_layout_dirty();
 			PARTS_LIST_FOREACH(parts) {
 				parts_world_matrix(parts, parts->committed_matrix);
 			}

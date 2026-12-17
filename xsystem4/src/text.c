@@ -38,7 +38,9 @@
 #endif
 #ifdef ALICEHUB_OHOS
 #include <SDL.h>
+#include <errno.h>
 #include <pthread.h>
+#include <time.h>
 #include "input.h"
 #endif
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
@@ -351,6 +353,9 @@ static struct font *load_font(enum font_face type)
 }
 
 static bool font_initialized = false;
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+static bool s_ai_inject_fonts_env = false;
+#endif
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static struct fnl *session_fnl;
 #endif
@@ -376,8 +381,7 @@ static bool fnl_uses_ttf_substitute(void)
 		return true;
 #endif
 #if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
-	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
-	if (ai_inject_env && strcmp(ai_inject_env, "1") == 0)
+	if (s_ai_inject_fonts_env)
 		return true;
 #endif
 	return sys4_text_is_gbk || sys4_has_mai_word_table() || !config.fnl_path
@@ -545,6 +549,10 @@ void gfx_font_init(void)
 	if (__atomic_load_n(&font_initialized, __ATOMIC_ACQUIRE))
 		return;
 	__atomic_store_n(&user_font_failed, false, __ATOMIC_RELEASE);
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
+	s_ai_inject_fonts_env = (ai_inject_env && strcmp(ai_inject_env, "1") == 0);
+#endif
 	ft_font_init();
 	font_ttf[FONT_GOTHIC] = load_font(FONT_GOTHIC);
 	font_ttf[FONT_MINCHO] = load_font(FONT_MINCHO);
@@ -1177,6 +1185,7 @@ void gfx_font_fini(void)
 {
 #ifdef ALICEHUB_OHOS
 	ohos_ai_reset_session();
+	s_ai_inject_fonts_env = false;
 #endif
 	text_sprite_ts.font_size = NULL;
 	for (unsigned i = 0; i < MAX_FNL_FONTS; i++) {
@@ -1894,6 +1903,8 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 static struct string **text_inject_last_prefetch_msgs = NULL;
 static int text_inject_last_prefetch_start = -1;
 static Uint32 text_inject_last_prefetch_ticks = 0;
+static uint32_t text_inject_prefetch_epoch = 0;
+static uint32_t text_inject_seen_prefetch_epoch = 0;
 
 void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
 {
@@ -1902,6 +1913,14 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 		return;
 	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
 		return;
+
+	uint32_t cur_epoch = __atomic_load_n(&text_inject_prefetch_epoch, __ATOMIC_ACQUIRE);
+	if (cur_epoch != text_inject_seen_prefetch_epoch) {
+		text_inject_seen_prefetch_epoch = cur_epoch;
+		text_inject_last_prefetch_msgs = NULL;
+		text_inject_last_prefetch_start = -1;
+		text_inject_last_prefetch_ticks = 0;
+	}
 
 	// Deduplicate only exact same start_idx within 3s; Kotlin manages sliding-window
 	// watermarks and coalescing so no lookahead window is ever silently dropped.
@@ -2106,8 +2125,7 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 		}
 	}
 	pthread_mutex_unlock(&text_inject_jni_lock);
-	text_inject_last_prefetch_msgs = NULL;
-	text_inject_last_prefetch_start = -1;
+	__atomic_add_fetch(&text_inject_prefetch_epoch, 1, __ATOMIC_RELEASE);
 	__atomic_store_n(&text_prefetch_enabled, prefetch_enabled == JNI_TRUE, __ATOMIC_RELEASE);
 	__atomic_store_n(&text_inject_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
 }
@@ -2354,22 +2372,43 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 			Uint32 start_ticks = SDL_GetTicks();
 			bool waited_significantly = false;
 			while (text_inject_is_enabled() &&
+			       !input_is_force_quit_requested() &&
+			       !vm_reset_requested() &&
 			       !input_get_touch_ctrl_skip() &&
 			       !key_is_down(VK_CONTROL) &&
-			       !msgskip_is_active() &&
-			       (Uint32)(SDL_GetTicks() - start_ticks) < 15000U) {
-				SDL_PumpEvents();
-				if (SDL_HasEvent(SDL_QUIT))
+			       !msgskip_is_active()) {
+				Uint32 elapsed = (Uint32)(SDL_GetTicks() - start_ticks);
+				if (elapsed >= 15000U)
 					break;
-				SDL_Delay(6);
-				if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
-					waited_significantly = true;
+				SDL_PumpEvents();
+				if (SDL_HasEvent(SDL_QUIT) || input_is_force_quit_requested() || vm_reset_requested())
+					break;
+
+				Uint32 remain_ms = 15000U - elapsed;
+				Uint32 slice_ms = remain_ms < 50U ? remain_ms : 50U;
+				struct timespec ts;
+				clock_gettime(CLOCK_REALTIME, &ts);
+				ts.tv_nsec += (long)slice_ms * 1000000L;
+				if (ts.tv_nsec >= 1000000000L) {
+					ts.tv_sec += ts.tv_nsec / 1000000000L;
+					ts.tv_nsec %= 1000000000L;
+				}
+
 				pthread_mutex_lock(&ohos_ai_lock);
 				const char *ready = ohos_ai_cache_find_locked(utf);
+				bool has_cb = (ohos_ai_cb != NULL);
+				if (!ready && has_cb && text_inject_is_enabled() &&
+				    !input_is_force_quit_requested() && !vm_reset_requested()) {
+					(void)pthread_cond_timedwait(&ohos_ai_cond, &ohos_ai_lock, &ts);
+					ready = ohos_ai_cache_find_locked(utf);
+					has_cb = (ohos_ai_cb != NULL);
+				}
 				if (ready)
 					translated = xstrdup(ready);
-				bool has_cb = (ohos_ai_cb != NULL);
 				pthread_mutex_unlock(&ohos_ai_lock);
+
+				if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
+					waited_significantly = true;
 				if (translated || !has_cb)
 					break;
 			}
@@ -2399,20 +2438,19 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
 		return;
 	Uint32 now = SDL_GetTicks();
-	if (msgs == ohos_prefetch_last_msgs &&
-	    start_idx == ohos_prefetch_last_start &&
-	    (Uint32)(now - ohos_prefetch_last_ticks) < 3000U)
-		return;
-
 	pthread_mutex_lock(&ohos_ai_lock);
 	ohos_ai_translate_cb_t cb = ohos_ai_cb;
+	bool dup = (msgs == ohos_prefetch_last_msgs &&
+	            start_idx == ohos_prefetch_last_start &&
+	            (Uint32)(now - ohos_prefetch_last_ticks) < 3000U);
+	if (cb && !dup) {
+		ohos_prefetch_last_msgs = msgs;
+		ohos_prefetch_last_start = start_idx;
+		ohos_prefetch_last_ticks = now;
+	}
 	pthread_mutex_unlock(&ohos_ai_lock);
-	if (!cb)
+	if (!cb || dup)
 		return;
-
-	ohos_prefetch_last_msgs = msgs;
-	ohos_prefetch_last_start = start_idx;
-	ohos_prefetch_last_ticks = now;
 
 	int sent = 0;
 	for (int i = start_idx; i < nr_messages && i < start_idx + 16 && sent < 8; i++) {

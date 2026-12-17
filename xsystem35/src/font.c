@@ -856,8 +856,12 @@ static bool glyph_key_equal(const void *a, const void *b) {
 	       ka->code == kb->code && ka->antialias == kb->antialias;
 }
 
+static Glyph temporary_glyph;
+static uint64_t glyph_destroy_count = 0;
+
 static void glyph_destroy(void *data) {
 	Glyph *glyph = data;
+	glyph_destroy_count++;
 	FT_Bitmap_Done(ft_library, &glyph->bitmap);
 	free(glyph);
 }
@@ -882,117 +886,146 @@ static const Glyph *get_glyph(FontSpec spec, FT_Face face, int code, bool antial
 	if (!load_glyph(spec, render_face, code))
 		return NULL;
 	FT_GlyphSlot slot = render_face->glyph;
-	static Glyph temporary;
-	temporary.advance = slot->advance.x;
-	FT_Bitmap_Init(&temporary.bitmap);
+	temporary_glyph.advance = slot->advance.x;
+	FT_Bitmap_Init(&temporary_glyph.bitmap);
 	if (FT_Render_Glyph(slot, antialias ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO))
-		return &temporary;
-	temporary.bitmap_left = slot->bitmap_left;
-	temporary.bitmap_top = slot->bitmap_top;
-	temporary.bitmap = slot->bitmap;
+		return &temporary_glyph;
+	temporary_glyph.bitmap_left = slot->bitmap_left;
+	temporary_glyph.bitmap_top = slot->bitmap_top;
+	temporary_glyph.bitmap = slot->bitmap;
 
 	size_t bitmap_size = slot->bitmap.rows * (size_t)abs(slot->bitmap.pitch);
 	size_t cache_size = sizeof(Glyph) + bitmap_size;
 	if (cache_size > GLYPH_CACHE_LIMIT)
-		return &temporary;
+		return &temporary_glyph;
 
 	Glyph *glyph = calloc(1, sizeof(Glyph));
 	if (!glyph)
-		return &temporary;
+		return &temporary_glyph;
 	FT_Bitmap_Init(&glyph->bitmap);
 	if (FT_Bitmap_Copy(ft_library, &slot->bitmap, &glyph->bitmap)) {
 		FT_Bitmap_Done(ft_library, &glyph->bitmap);
 		free(glyph);
-		return &temporary;
+		return &temporary_glyph;
 	}
 	glyph->advance = slot->advance.x;
 	glyph->bitmap_left = slot->bitmap_left;
 	glyph->bitmap_top = slot->bitmap_top;
 	if (cache_insert(glyph_cache, &key, glyph, cache_size) != CACHE_INSERT_OK) {
 		glyph_destroy(glyph);
-		return &temporary;
+		return &temporary_glyph;
 	}
 	return glyph;
 }
 
+// Extra advance (26.6 fixed point) added after a glyph for the letter spacing setting.
+static inline FT_Pos letter_spacing_extra_pct(FT_Pos advance, int pct) {
+	if (pct == FONT_USER_LETTER_SPACING_DEFAULT)
+		return 0;
+	return (FT_Pos)((long long)advance * (pct - 100) / 100);
+}
+
 // Total advance of `str_utf8`, in pixels. A negative `len` means the whole
 // string, otherwise only its first `len` bytes are measured.
-static FT_Pos letter_spacing_extra(FT_Pos advance);
-
 static int text_width(FontSpec spec, FT_Face face, const char *str_utf8, int len,
 		      bool antialias) {
 	const char *end = len < 0 ? NULL : str_utf8 + len;
-	int pen = 0;  // 26.6
+	int ls_pct = font_get_user_letter_spacing();
+	FT_Pos pen = 0;  // 26.6
 
 	while (*str_utf8 && (!end || str_utf8 < end)) {
 		const Glyph *glyph = get_glyph(spec, face,
 		                               utf8_next_codepoint(&str_utf8), antialias);
 		if (glyph)
-			pen += glyph->advance + letter_spacing_extra(glyph->advance);
+			pen += glyph->advance + letter_spacing_extra_pct(glyph->advance, ls_pct);
 	}
 	return FT_CEIL(pen);
 }
 
-// Surface width needed to render `str_utf8` without clipping the right edge of any
-// glyph when letter spacing < 100% tightens inter-character advance.
-static int text_surface_width(FontSpec spec, FT_Face face, const char *str_utf8, int len,
-			      bool antialias) {
-	const char *end = len < 0 ? NULL : str_utf8 + len;
-	FT_Pos pen = 0;       // 26.6
-	FT_Pos max_right = 0; // 26.6
-
-	while (*str_utf8 && (!end || str_utf8 < end)) {
-		const Glyph *glyph = get_glyph(spec, face,
-		                               utf8_next_codepoint(&str_utf8), antialias);
-		if (glyph) {
-			FT_Pos unscaled_right = pen + glyph->advance;
-			if (unscaled_right > max_right)
-				max_right = unscaled_right;
-			pen += glyph->advance + letter_spacing_extra(glyph->advance);
-			if (pen > max_right)
-				max_right = pen;
-		}
-	}
-	return FT_CEIL(max_right);
-}
-
 // Composite a rendered glyph into `dst`, which is either an ARGB8888 surface
 // (the glyph is drawn in `color`, its coverage scaled by `color.a` becoming the
-// alpha value) or an INDEX8 surface (covered pixels are set to the index 1).
+// alpha value, preserving higher alpha when glyphs overlap) or an INDEX8
+// surface (covered pixels are set to the index 1).
 static void blit_glyph(const FT_Bitmap *bmp, SDL_Surface *dst, int x, int y, SDL_Color color) {
-	int bpp = sdl_SurfaceBytesPerPixel(dst);
-	uint32_t rgb = color.r << 16 | color.g << 8 | color.b;
+	if (!bmp->width || !bmp->rows || !bmp->buffer)
+		return;
+	if (bmp->pixel_mode != FT_PIXEL_MODE_GRAY && bmp->pixel_mode != FT_PIXEL_MODE_MONO)
+		return;
 
-	for (unsigned int row = 0; row < bmp->rows; row++) {
-		int dy = y + row;
-		if (dy < 0 || dy >= dst->h)
-			continue;
-		const uint8_t *src = bmp->buffer + row * bmp->pitch;
-		uint8_t *dst_row = (uint8_t *)dst->pixels + dy * dst->pitch;
-		for (unsigned int col = 0; col < bmp->width; col++) {
-			int dx = x + col;
-			if (dx < 0 || dx >= dst->w)
-				continue;
-			uint8_t coverage;
-			switch (bmp->pixel_mode) {
-			case FT_PIXEL_MODE_MONO:
-				coverage = src[col >> 3] & (0x80 >> (col & 7)) ? 255 : 0;
-				break;
-			case FT_PIXEL_MODE_GRAY:
-				coverage = src[col];
-				break;
-			default:
-				continue;
-			}
-			if (!coverage)
-				continue;
-			uint8_t *dp = dst_row + dx * bpp;
-			if (bpp == 4) {
-				uint32_t a = (color.a == 255) ? coverage
-					: ((uint32_t)coverage * color.a + 128u + (((uint32_t)coverage * color.a + 128u) >> 8)) >> 8;
-				*(uint32_t *)dp = (a << 24) | rgb;
+	int start_row = y < 0 ? -y : 0;
+	int end_row = (int)bmp->rows;
+	if (y + end_row > dst->h)
+		end_row = dst->h - y;
+	int start_col = x < 0 ? -x : 0;
+	int end_col = (int)bmp->width;
+	if (x + end_col > dst->w)
+		end_col = dst->w - x;
+	if (start_row >= end_row || start_col >= end_col)
+		return;
+
+	int bpp = sdl_SurfaceBytesPerPixel(dst);
+	if (bpp == 4) {
+		uint32_t rgb = ((uint32_t)color.r << 16) | ((uint32_t)color.g << 8) | (uint32_t)color.b;
+		if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY) {
+			int count = end_col - start_col;
+			if (color.a == 255) {
+				for (int row = start_row; row < end_row; row++) {
+					const uint8_t *sp = bmp->buffer + row * bmp->pitch + start_col;
+					uint32_t *dp = (uint32_t *)((uint8_t *)dst->pixels + (y + row) * dst->pitch) + (x + start_col);
+					for (int i = 0; i < count; i++) {
+						uint32_t a = sp[i];
+						if (a > (dp[i] >> 24))
+							dp[i] = (a << 24) | rgb;
+					}
+				}
 			} else {
-				*dp = 1;
+				for (int row = start_row; row < end_row; row++) {
+					const uint8_t *sp = bmp->buffer + row * bmp->pitch + start_col;
+					uint32_t *dp = (uint32_t *)((uint8_t *)dst->pixels + (y + row) * dst->pitch) + (x + start_col);
+					for (int i = 0; i < count; i++) {
+						uint8_t coverage = sp[i];
+						if (!coverage)
+							continue;
+						uint32_t prod = (uint32_t)coverage * color.a + 128u;
+						uint32_t a = (prod + (prod >> 8)) >> 8;
+						if (a > (dp[i] >> 24))
+							dp[i] = (a << 24) | rgb;
+					}
+				}
+			}
+		} else {
+			uint32_t a = color.a;
+			uint32_t pixel = (a << 24) | rgb;
+			for (int row = start_row; row < end_row; row++) {
+				const uint8_t *src = bmp->buffer + row * bmp->pitch;
+				uint32_t *dst_row = (uint32_t *)((uint8_t *)dst->pixels + (y + row) * dst->pitch);
+				for (int col = start_col; col < end_col; col++) {
+					if (src[col >> 3] & (0x80 >> (col & 7))) {
+						uint32_t *dp = dst_row + (x + col);
+						if (a > (*dp >> 24))
+							*dp = pixel;
+					}
+				}
+			}
+		}
+	} else {
+		if (bmp->pixel_mode == FT_PIXEL_MODE_MONO) {
+			for (int row = start_row; row < end_row; row++) {
+				const uint8_t *src = bmp->buffer + row * bmp->pitch;
+				uint8_t *dst_row = (uint8_t *)dst->pixels + (y + row) * dst->pitch;
+				for (int col = start_col; col < end_col; col++) {
+					if (src[col >> 3] & (0x80 >> (col & 7)))
+						dst_row[x + col] = 1;
+				}
+			}
+		} else {
+			for (int row = start_row; row < end_row; row++) {
+				const uint8_t *src = bmp->buffer + row * bmp->pitch;
+				uint8_t *dst_row = (uint8_t *)dst->pixels + (y + row) * dst->pitch;
+				for (int col = start_col; col < end_col; col++) {
+					if (src[col])
+						dst_row[x + col] = 1;
+				}
 			}
 		}
 	}
@@ -1002,7 +1035,57 @@ SDL_Surface *font_render_text(FontSpec spec, const char *str_utf8, SDL_Color col
 	Font font;
 	if (!font_select(spec, &font))
 		return NULL;
-	int width = max(text_surface_width(spec, font.face, str_utf8, -1, antialias), 1);
+
+	int ls_pct = font_get_user_letter_spacing();
+	const Glyph *stack_glyphs[128];
+	const Glyph **glyphs = stack_glyphs;
+	size_t nr_glyphs = 0;
+	size_t cap_glyphs = sizeof(stack_glyphs) / sizeof(stack_glyphs[0]);
+	uint64_t start_evictions = glyph_destroy_count;
+	bool can_reuse_glyphs = true;
+
+	FT_Pos pen = 0;       // 26.6
+	FT_Pos max_right = 0; // 26.6
+	const char *p = str_utf8;
+	while (*p) {
+		const Glyph *glyph = get_glyph(spec, font.face,
+		                               utf8_next_codepoint(&p), antialias);
+		if (!glyph)
+			continue;
+		FT_Pos unscaled_right = pen + glyph->advance;
+		if (unscaled_right > max_right)
+			max_right = unscaled_right;
+		pen += glyph->advance + letter_spacing_extra_pct(glyph->advance, ls_pct);
+		if (pen > max_right)
+			max_right = pen;
+		if (glyph == &temporary_glyph) {
+			can_reuse_glyphs = false;
+		} else if (can_reuse_glyphs) {
+			if (nr_glyphs >= cap_glyphs) {
+				size_t new_cap = cap_glyphs * 2;
+				const Glyph **next;
+				if (glyphs == stack_glyphs) {
+					next = malloc(new_cap * sizeof(*next));
+					if (next)
+						memcpy(next, stack_glyphs, nr_glyphs * sizeof(*next));
+				} else {
+					next = realloc(glyphs, new_cap * sizeof(*next));
+				}
+				if (next) {
+					glyphs = next;
+					cap_glyphs = new_cap;
+				} else {
+					can_reuse_glyphs = false;
+				}
+			}
+			if (can_reuse_glyphs)
+				glyphs[nr_glyphs++] = glyph;
+		}
+	}
+	if (glyph_destroy_count != start_evictions)
+		can_reuse_glyphs = false;
+
+	int width = max(FT_CEIL(max_right), 1);
 
 	SDL_Surface *sf;
 	if (antialias) {
@@ -1019,19 +1102,33 @@ SDL_Surface *font_render_text(FontSpec spec, const char *str_utf8, SDL_Color col
 	}
 	if (!sf) {
 		WARNING("Text rendering failed: %s", SDL_GetError());
+		if (glyphs != stack_glyphs)
+			free(glyphs);
 		return NULL;
 	}
 
-	int pen = 0;  // 26.6
-	while (*str_utf8) {
-		const Glyph *glyph = get_glyph(spec, font.face,
-		                               utf8_next_codepoint(&str_utf8), antialias);
-		if (!glyph)
-			continue;
-		blit_glyph(&glyph->bitmap, sf, FT_FLOOR(pen) + glyph->bitmap_left,
-		           font.ascent - glyph->bitmap_top, color);
-		pen += glyph->advance + letter_spacing_extra(glyph->advance);
+	pen = 0;  // 26.6
+	if (can_reuse_glyphs) {
+		for (size_t i = 0; i < nr_glyphs; i++) {
+			const Glyph *glyph = glyphs[i];
+			blit_glyph(&glyph->bitmap, sf, FT_FLOOR(pen) + glyph->bitmap_left,
+			           font.ascent - glyph->bitmap_top, color);
+			pen += glyph->advance + letter_spacing_extra_pct(glyph->advance, ls_pct);
+		}
+	} else {
+		p = str_utf8;
+		while (*p) {
+			const Glyph *glyph = get_glyph(spec, font.face,
+			                               utf8_next_codepoint(&p), antialias);
+			if (!glyph)
+				continue;
+			blit_glyph(&glyph->bitmap, sf, FT_FLOOR(pen) + glyph->bitmap_left,
+			           font.ascent - glyph->bitmap_top, color);
+			pen += glyph->advance + letter_spacing_extra_pct(glyph->advance, ls_pct);
+		}
 	}
+	if (glyphs != stack_glyphs)
+		free(glyphs);
 	return sf;
 }
 
@@ -1197,14 +1294,6 @@ void font_set_user_letter_spacing(int pct) {
 
 int font_get_user_letter_spacing(void) {
 	return __atomic_load_n(&user_letter_spacing_pct, __ATOMIC_ACQUIRE);
-}
-
-// Extra advance (26.6 fixed point) added after a glyph for the letter spacing setting.
-static FT_Pos letter_spacing_extra(FT_Pos advance) {
-	int pct = font_get_user_letter_spacing();
-	if (pct == FONT_USER_LETTER_SPACING_DEFAULT)
-		return 0;
-	return (FT_Pos)((long long)advance * (pct - 100) / 100);
 }
 
 CacheStats font_get_cache_stats(void) {

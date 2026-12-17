@@ -328,7 +328,39 @@ static void typography_settings_test(void) {
 	SDL_Surface *sf50 = font_render_text(f, "W", white, true);
 	ASSERT_TRUE(sf50);
 	ASSERT_TRUE(sf50->w >= w100);
+
+	// Overlapping antialiased glyphs at <100% letter spacing must never carve holes into
+	// earlier glyphs: every pixel of glyph 1 must preserve at least its single-glyph alpha.
+	SDL_Surface *sf50_pair = font_render_text(f, "WW", white, true);
+	ASSERT_TRUE(sf50_pair);
+	ASSERT_TRUE(sf50_pair->w >= sf50->w);
+	ASSERT_EQUAL(sf50_pair->h, sf50->h);
+	int overlap_pixels_checked = 0;
+	for (int y = 0; y < sf50->h; y++) {
+		const uint32_t *p1 = (const uint32_t *)((const uint8_t *)sf50->pixels + y * sf50->pitch);
+		const uint32_t *p2 = (const uint32_t *)((const uint8_t *)sf50_pair->pixels + y * sf50_pair->pitch);
+		for (int x = 0; x < sf50->w; x++) {
+			uint32_t a1 = p1[x] >> 24;
+			uint32_t a2 = p2[x] >> 24;
+			ASSERT_TRUE(a2 >= a1);
+			if (x >= w50 && a1 > 0)
+				overlap_pixels_checked++;
+		}
+	}
+	ASSERT_TRUE(overlap_pixels_checked > 0);
 	SDL_DestroySurface(sf50);
+	SDL_DestroySurface(sf50_pair);
+
+	// Long string (> 128 chars) exercises heap fallback for cached glyphs in font_render_text().
+	font_set_user_letter_spacing(FONT_USER_LETTER_SPACING_DEFAULT);
+	char long_text[161];
+	memset(long_text, 'A', 160);
+	long_text[160] = '\0';
+	SDL_Surface *sf_long = font_render_text(f, long_text, white, true);
+	ASSERT_TRUE(sf_long);
+	ASSERT_EQUAL(sf_long->w, measure_w(f, long_text, true));
+	ASSERT_TRUE(surface_has_ink(sf_long));
+	SDL_DestroySurface(sf_long);
 
 	// font_fini() resets all user typography overrides cleanly for in-process relaunches.
 	font_set_user_scale(140);

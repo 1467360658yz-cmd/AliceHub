@@ -119,6 +119,8 @@ void parts_component_dirty(struct parts *parts)
 {
 	parts_render_gen++;
 	parts_mark_transform_dirty(parts);
+	if (parts_subtree_has_text(parts))
+		parts_text_layout_dirty();
 	if (parts->dirty)
 		return;
 	parts->dirty = true;
@@ -1601,8 +1603,11 @@ static struct text_style default_text_style = {
 
 void parts_state_reset(struct parts_state *state, enum parts_type type)
 {
+	enum parts_type old_type = state->type;
 	parts_state_free(state);
 	state->type = type;
+	if (old_type == PARTS_TEXT || type == PARTS_TEXT)
+		parts_text_layout_dirty();
 	switch (type) {
 	case PARTS_TEXT:
 		state->text.ts = default_text_style;
@@ -1781,8 +1786,11 @@ static Point calculate_offset(int mode, int w, int h)
 static void parts_common_recalculate_hitbox(struct parts *parts, struct parts_common *common)
 {
 	Point old_off = common->origin_offset;
-	if (parts->states[0].type == PARTS_LAYOUT_BOX)
+	if (parts->states[0].type == PARTS_LAYOUT_BOX) {
 		parts_render_gen++;
+		if (parts_subtree_has_text(parts))
+			parts_text_layout_dirty();
+	}
 	// v12 hitboxes stay in component space; transforms retain subpixel positions.
 	float x = parts_v2 ? 0 : parts->local.pos.x;
 	float y = parts_v2 ? 0 : parts->local.pos.y;
@@ -1791,8 +1799,11 @@ static void parts_common_recalculate_hitbox(struct parts *parts, struct parts_co
 		parts_widget_get_size(parts, &width, &height);
 		common->origin_offset = calculate_offset(parts->origin_mode, width, height);
 		common->hitbox = (Rectangle){common->origin_offset.x, common->origin_offset.y, width, height};
-		if (common->origin_offset.x != old_off.x || common->origin_offset.y != old_off.y)
+		if (common->origin_offset.x != old_off.x || common->origin_offset.y != old_off.y) {
 			parts_render_gen++;
+			if (parts_subtree_has_text(parts))
+				parts_text_layout_dirty();
+		}
 		return;
 	}
 	if (common->surface_area.w || common->surface_area.h) {
@@ -1834,6 +1845,8 @@ static void parts_common_recalculate_hitbox(struct parts *parts, struct parts_co
 	if (common->origin_offset.x != old_off.x || common->origin_offset.y != old_off.y) {
 		parts_mark_transform_dirty(parts);
 		parts_render_gen++;
+		if (parts_subtree_has_text(parts))
+			parts_text_layout_dirty();
 	}
 }
 
@@ -2125,7 +2138,10 @@ void parts_set_alpha(struct parts *parts, int alpha)
 	parts->local.alpha = clamped;
 	parts_mark_transform_dirty(parts);
 	parts_update_global_alpha(parts, parts->parent ? parts->parent->global.alpha : 255);
+	uint64_t tgen = parts_current ? parts_current->text_layout_gen : 0;
 	parts_dirty(parts);
+	if (parts_current)
+		parts_current->text_layout_gen = tgen;
 }
 
 static void parts_update_global_add_color(struct parts *parts, SDL_Color parent_color)
@@ -2151,7 +2167,10 @@ void parts_set_add_color(struct parts *parts, SDL_Color color)
 	parts_mark_transform_dirty(parts);
 	parts_update_global_add_color(parts, parts->parent ? parts->parent->global.add_color
 			: (SDL_Color){0,0,0,0});
+	uint64_t tgen = parts_current ? parts_current->text_layout_gen : 0;
 	parts_dirty(parts);
+	if (parts_current)
+		parts_current->text_layout_gen = tgen;
 }
 
 static void parts_update_global_multiply_color(struct parts *parts, SDL_Color parent_color)
@@ -2177,7 +2196,10 @@ void parts_set_multiply_color(struct parts *parts, SDL_Color color)
 	parts_mark_transform_dirty(parts);
 	parts_update_global_multiply_color(parts, parts->parent ? parts->parent->global.multiply_color
 			: (SDL_Color){255,255,255,255});
+	uint64_t tgen = parts_current ? parts_current->text_layout_gen : 0;
 	parts_dirty(parts);
+	if (parts_current)
+		parts_current->text_layout_gen = tgen;
 }
 
 void parts_set_origin_mode(struct parts *parts, int origin_mode)
@@ -2301,6 +2323,8 @@ void parts_set_dims(struct parts *parts, struct parts_common *common, int w, int
 	if (changed) {
 		parts_mark_transform_dirty(parts);
 		parts_render_gen++;
+		if (parts_subtree_has_text(parts))
+			parts_text_layout_dirty();
 	}
 }
 
@@ -2869,11 +2893,15 @@ static void parts_update_animation(int passed_time, int scaled_time)
 			 display->type == PARTS_UNINITIALIZED &&
 			 parts->states[PARTS_STATE_DEFAULT].type == PARTS_ANIMATION));
 		uint64_t gen_before = parts_render_gen;
+		uint64_t text_gen_before = parts_current ? parts_current->text_layout_gen : 0;
 		parts_update_loop(parts, parts->enable_speed_up ? scaled_time : passed_time, occluded);
 		// Visual-only animation ticks (FLAT/Flash/Movie/scrollbar skins/message window)
 		// set pe_dirty for redraw without changing transforms, layout, or clipper textures.
-		if (!is_frame_swap_anim)
+		if (!is_frame_swap_anim) {
 			parts_render_gen = gen_before;
+			if (parts_current)
+				parts_current->text_layout_gen = text_gen_before;
+		}
 	}
 }
 
@@ -3269,6 +3297,8 @@ void PE_UpdateComponent(possibly_unused int passed_time)
 				TAILQ_INSERT_TAIL(&parent->children, parts, child_list_entry);
 				parts_mark_subtree_dirty(parent);
 				parts_mark_transform_dirty(parts);
+				if (parts_subtree_has_text(parts))
+					parts_text_layout_dirty();
 
 				// if parent is layout box, mark it dirty so that it can re-layout its children
 				if (parent->states[0].type == PARTS_LAYOUT_BOX)

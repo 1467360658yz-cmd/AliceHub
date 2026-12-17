@@ -1045,6 +1045,8 @@ void xsystem35_set_ctrl_skip(bool enabled) {
 			em_ctrl_skip_forced = false;
 		}
 	}
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_OHOS)
+	alicehub_bridge_set_ctrl_skip(enabled);
 #else
 	msgskip_activate(enabled);
 #endif
@@ -1052,7 +1054,11 @@ void xsystem35_set_ctrl_skip(bool enabled) {
 
 EMSCRIPTEN_KEEPALIVE
 bool xsystem35_get_ctrl_skip(void) {
+#if !defined(__EMSCRIPTEN__) && (defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_OHOS))
+	return alicehub_bridge_get_ctrl_skip();
+#else
 	return msgskip_isActivated();
+#endif
 }
 
 EMSCRIPTEN_KEEPALIVE

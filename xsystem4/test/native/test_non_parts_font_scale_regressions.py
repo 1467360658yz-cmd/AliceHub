@@ -397,6 +397,66 @@ int main(void) {
     gfx_set_letter_spacing_pct(100);
     gfx_set_modifier_font_scale(100);
 
+    /* 10. CharSprite_Release() frees/NULLs ch & clears base_pos_set so RefreshFontScale never resurrects it! */
+    CharSpriteManager_Clear();
+    gfx_set_modifier_font_scale(100);
+    int rel = add_char("Z", 40, 100, 60, prop20);
+    assert(chars.sprites[rel]->ch != NULL);
+    assert(chars.sprites[rel]->base_pos_set == true);
+    assert(chars.sprites[rel]->sp.texture.handle != 0);
+    CharSprite_Release(rel);
+    assert(chars.sprites[rel]->ch == NULL);
+    assert(chars.sprites[rel]->base_pos_set == false);
+    assert(chars.sprites[rel]->sp.texture.handle == 0);
+    g_nr_draws = 0;
+    gfx_set_modifier_font_scale(140);
+    gfx_refresh_live_font_scale();
+    assert(g_nr_draws == 0);
+    assert(chars.sprites[rel]->ch == NULL);
+    assert(chars.sprites[rel]->sp.texture.handle == 0);
+
+    /* 11. Letter spacing < 100% (75%) at pct == 100 pulls per-char run closer without clipping texture */
+    CharSpriteManager_Clear();
+    gfx_set_modifier_font_scale(100);
+    gfx_set_letter_spacing_pct(75);
+    int ts0 = add_char("A", 40, 100, 61, prop20);
+    int ts1 = add_char("B", 60, 100, 61, prop20);
+    assert(chars.sprites[ts0]->eff_w == 15);
+    assert(chars.sprites[ts0]->sp.texture.w >= 20);
+    assert(chars.sprites[ts1]->sp.rect.x == 55);
+    gfx_set_letter_spacing_pct(100);
+
+    /* 12. Line spacing != 100% at pct == 100 expands (150%) and tightens (75%) vertical pitch */
+    CharSpriteManager_Clear();
+    gfx_set_modifier_font_scale(100);
+    gfx_set_line_spacing_pct(150);
+    int lp0 = add_char("A", 40, 100, 62, prop20);
+    int lp1 = add_char("B", 40, 124, 62, prop20);
+    assert(chars.sprites[lp0]->sp.rect.y == 100);
+    assert(chars.sprites[lp1]->sp.rect.y == 136);
+    gfx_set_line_spacing_pct(75);
+    gfx_refresh_live_font_scale();
+    assert(chars.sprites[lp1]->sp.rect.y == 118);
+    gfx_set_line_spacing_pct(100);
+
+    /* 13. Overflow binary search does NOT churn GPU textures on intermediate probes! */
+    CharSpriteManager_Clear();
+    gfx_set_modifier_font_scale(100);
+    int bs_chars[12];
+    for (int row = 0; row < 6; row++) {
+        bs_chars[row * 2 + 0] = add_char("A", 40, 340 + row * 22, 63, prop20);
+        bs_chars[row * 2 + 1] = add_char("B", 60, 340 + row * 22, 63, prop20);
+    }
+    /* Trigger binary-search bottom fit at 180% via live refresh: each of the 12 chars
+       must be rendered AT MOST ONCE at the final chosen percentage (not 6x during search)! */
+    g_nr_draws = 0;
+    gfx_set_modifier_font_scale(180);
+    gfx_refresh_live_font_scale();
+    assert(g_nr_draws <= 12);
+    assert(chars.sprites[bs_chars[11]]->sp.rect.y + chars.sprites[bs_chars[11]]->eff_h <= 472);
+    assert(chars.sprites[bs_chars[0]]->rendered_pct < 180);
+    gfx_set_modifier_font_scale(100);
+
     CharSpriteManager_Clear();
     printf("OK\n");
     return 0;

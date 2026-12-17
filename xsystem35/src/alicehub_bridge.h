@@ -15,6 +15,8 @@ void alicehub_pump_events(void);
 void alicehub_on_touch_input(void);
 void alicehub_bridge_reset(void);
 bool alicehub_has_active_continuous_input(void);
+void alicehub_bridge_set_ctrl_skip(bool enabled);
+bool alicehub_bridge_get_ctrl_skip(void);
 #else
 static inline void alicehub_pump_events(void) {}
 static inline void alicehub_on_touch_input(void) {}

@@ -467,6 +467,7 @@ extern "C" __attribute__((visibility("default"))) void alicehub_s3_notify_backgr
 extern "C" __attribute__((visibility("default"))) void alicehub_s3_reload_upscaler(void)
 {
     ags_mark_textures_lost();
+    alicehub_sys3_wake_idle();
 }
 
 extern "C" __attribute__((visibility("default"))) const char *alicehub_s3_current_game(void)

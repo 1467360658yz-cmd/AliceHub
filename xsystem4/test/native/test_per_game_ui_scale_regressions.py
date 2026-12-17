@@ -108,8 +108,11 @@ static bool file_exists(const char *path)
 	return path && stat(path, &st) == 0;
 }
 
+static int g_file_read_calls = 0;
+
 static char *file_read(const char *path, size_t *len_out)
 {
+	g_file_read_calls++;
 	FILE *fp = fopen(path, "rb");
 	if (!fp) return NULL;
 	fseek(fp, 0, SEEK_END);
@@ -257,6 +260,15 @@ int main(int argc, char **argv)
 	assert(cJSON_GetObjectItem(root, "scrollbar_scale_pct") == NULL);
 	assert(cjson_get_per_game_scale(root, "game_font_scale_pct", "DohnaDohna", 100, clamp_font_scale_pct) == 85);
 	cJSON_Delete(root);
+
+	/* 9. Corrupt JSON marks g_initial_cfg_checked = true so frame ticks never re-read disk at 60-144 Hz. */
+	assert(write_config_atomic_unique(cfg_path, "{corrupt json", 13, 99));
+	reset_state(cfg_path, "Rance10");
+	g_file_read_calls = 0;
+	for (int i = 0; i < 10; i++)
+		maybe_load_initial_modifier_config();
+	assert(g_initial_cfg_checked == true);
+	assert(g_file_read_calls == 1);
 
 	puts("ok");
 	return 0;

@@ -30,7 +30,9 @@
 
 static bool charsprite_reflow_enabled(void)
 {
-	return gfx_get_modifier_font_scale() != 100 || gfx_get_letter_spacing_pct() > 100;
+	return gfx_get_modifier_font_scale() != 100
+		|| gfx_get_letter_spacing_pct() != 100
+		|| gfx_get_line_spacing_pct() != 100;
 }
 #include "CharSpriteManager.h"
 #include "iarray.h"
@@ -218,20 +220,39 @@ static int charsprite_decode_codepoint(const char *ch)
 	return 0;
 }
 
+static void charsprite_extract_glyph(const struct charsprite *cs, char ch_out[3])
+{
+	extract_sjis_char(cs->ch->text, ch_out);
+	// XXX: this is handled here and not in gfx_render_text because of the
+	//      width calculation below
+	if (ch_out[0] == '}' && game_rance02_mg) {
+		ch_out[0] = 0x81;
+		ch_out[1] = 0x5c;
+		ch_out[2] = 0;
+	}
+}
+
+static void charsprite_measure_pct(const struct charsprite *cs, int pct,
+		int *out_adv_w, int *out_eff_h)
+{
+	char ch[3];
+	charsprite_extract_glyph(cs, ch);
+	struct text_style eff_ts = gfx_effective_text_style_pct(&cs->ts, pct);
+	float eff_adv_f = gfx_size_char(&eff_ts, ch);
+	int adv_w = max(1, (int)ceilf(eff_adv_f));
+	int eff_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
+	if (out_adv_w)
+		*out_adv_w = adv_w;
+	if (out_eff_h)
+		*out_eff_h = eff_h;
+}
+
 static void charsprite_render_pct(struct charsprite *cs, int pct)
 {
 	if (!cs || !cs->ch || !cs->ch->size)
 		return;
 	char ch[3];
-	extract_sjis_char(cs->ch->text, ch);
-
-	// XXX: this is handled here and not in gfx_render_text because of the
-	//      width calculation below
-	if (ch[0] == '}' && game_rance02_mg) {
-		ch[0] = 0x81;
-		ch[1] = 0x5c;
-		ch[2] = 0;
-	}
+	charsprite_extract_glyph(cs, ch);
 
 	cs->char_code = charsprite_decode_codepoint(ch);
 
@@ -275,6 +296,9 @@ struct csm_item {
 	int handle;
 	int base_x;
 	int base_y;
+	int eff_w;
+	int eff_h;
+	int target_pct;
 };
 
 struct csm_run {
@@ -326,7 +350,12 @@ static void charsprite_layout_para(struct csm_item *items, struct csm_run *runs,
 		const struct csm_para *para, int pct, bool compress_gap, bool allow_wrap,
 		Point *out_pos, int *out_max_right, int *out_bottom)
 {
+	int line_sp_pct = gfx_get_line_spacing_pct();
+	bool guard_active = gfx_overflow_guard_enabled()
+		&& (pct > 100 || gfx_get_letter_spacing_pct() > 100);
 	int cur_y = para->base_y;
+	int prev_line_y = para->base_y;
+	int prev_line_h = 0;
 	int prev_orig_bottom = para->base_y;
 	int prev_rendered_bottom = para->base_y;
 	int max_right = para->base_x;
@@ -334,13 +363,20 @@ static void charsprite_layout_para(struct csm_item *items, struct csm_run *runs,
 
 	for (int r = 0; r < para->nr_runs; r++) {
 		const struct csm_run *run = &runs[para->first_run + r];
-		int orig_line_gap = r > 0 ? max(0, run->base_y - prev_orig_bottom) : 0;
+		int raw_orig_gap = r > 0 ? (run->base_y - prev_orig_bottom) : 0;
+		int orig_line_gap = max(0, raw_orig_gap);
 		int eff_line_gap = compress_gap ? min(orig_line_gap, 1) : orig_line_gap;
 		if (r > 0) {
-			if ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)))
+			if (line_sp_pct != 100) {
+				int vgap = compress_gap ? min(orig_line_gap, 1) : raw_orig_gap;
+				int base_pitch = max(1, prev_line_h + vgap);
+				int scaled_pitch = max(1, (int)lroundf(gfx_scale_line_pitch((float)base_pitch)));
+				cur_y = prev_line_y + scaled_pitch;
+			} else if (guard_active) {
 				cur_y = max(run->base_y, prev_rendered_bottom + eff_line_gap);
-			else
+			} else {
 				cur_y = run->base_y;
+			}
 		} else {
 			cur_y = run->base_y;
 		}
@@ -350,6 +386,8 @@ static void charsprite_layout_para(struct csm_item *items, struct csm_run *runs,
 		for (int k = 0; k < run->count; k++) {
 			int idx = run->start + k;
 			struct charsprite *cs = items[idx].cs;
+			int item_w = items[idx].eff_w;
+			int item_h = items[idx].eff_h;
 			int gap = 0;
 			if (k > 0) {
 				struct charsprite *prev = items[idx - 1].cs;
@@ -357,26 +395,32 @@ static void charsprite_layout_para(struct csm_item *items, struct csm_run *runs,
 				gap = raw_gap > 0 ? raw_gap : 0;
 			}
 			int next_x = (k == 0) ? run->base_x : (cur_x + gap);
-			if (allow_wrap && (gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && k > 0 && para->right_limit > run->base_x + cs->eff_w
-					&& next_x + cs->eff_w > para->right_limit
+			if (allow_wrap && guard_active && k > 0 && para->right_limit > run->base_x + item_w
+					&& next_x + item_w > para->right_limit
 					&& !gfx_is_closing_punct(cs->char_code)) {
 				int wrap_gap = compress_gap ? 1 : max(2, orig_line_gap);
-				cur_y += max(line_max_h, cs->eff_h) + wrap_gap;
+				int wrap_step = max(line_max_h, item_h) + wrap_gap;
+				if (line_sp_pct != 100)
+					wrap_step = max(1, (int)lroundf(gfx_scale_line_pitch((float)wrap_step)));
+				cur_y += wrap_step;
 				next_x = run->base_x;
 				line_max_h = 0;
 			}
 			int dy = items[idx].base_y - run->base_y;
 			out_pos[idx] = POINT(next_x, cur_y + dy);
-			cur_x = next_x + cs->eff_w;
-			if (cs->eff_h > line_max_h)
-				line_max_h = cs->eff_h;
+			cur_x = next_x + item_w;
+			if (item_h > line_max_h)
+				line_max_h = item_h;
 			if (cur_x > max_right)
 				max_right = cur_x;
-			if (cur_y + dy + cs->eff_h > max_bottom)
-				max_bottom = cur_y + dy + cs->eff_h;
+			if (cur_y + dy + item_h > max_bottom)
+				max_bottom = cur_y + dy + item_h;
 		}
+		int run_line_h = max(line_max_h, run->eff_h);
+		prev_line_y = cur_y;
+		prev_line_h = run_line_h;
 		prev_orig_bottom = run->base_y + run->orig_h;
-		prev_rendered_bottom = max(prev_rendered_bottom, cur_y + max(line_max_h, run->eff_h));
+		prev_rendered_bottom = max(prev_rendered_bottom, cur_y + run_line_h);
 	}
 
 	if (out_max_right)
@@ -421,11 +465,21 @@ static void charsprite_reflow_z(int z)
 		if (!cs || !cs->ch || cs->orig_w <= 0 || !sprite_get_show(&cs->sp)
 				|| sprite_get_z(&cs->sp) != z)
 			continue;
+		int eff_w = cs->eff_w;
+		int eff_h = cs->eff_h;
 		if (cs->rendered_pct != pct || cs->rendered_letter_spacing_pct != ls_pct)
-			charsprite_render_pct(cs, pct);
+			charsprite_measure_pct(cs, pct, &eff_w, &eff_h);
 		int bx = cs->base_pos_set ? cs->base_pos.x : sprite_get_pos_x(&cs->sp);
 		int by = cs->base_pos_set ? cs->base_pos.y : sprite_get_pos_y(&cs->sp);
-		items[n++] = (struct csm_item){ .cs = cs, .handle = (int)i, .base_x = bx, .base_y = by };
+		items[n++] = (struct csm_item){
+			.cs = cs,
+			.handle = (int)i,
+			.base_x = bx,
+			.base_y = by,
+			.eff_w = eff_w,
+			.eff_h = eff_h,
+			.target_pct = pct,
+		};
 	}
 
 
@@ -455,7 +509,7 @@ static void charsprite_reflow_z(int z)
 		int r_start = (int)idx;
 		int r_base_y = items[idx].base_y;
 		int r_orig_h = items[idx].cs->orig_h;
-		int r_eff_h = items[idx].cs->eff_h;
+		int r_eff_h = items[idx].eff_h;
 		int r_right = items[idx].base_x + items[idx].cs->orig_w;
 		idx++;
 		while (idx < n) {
@@ -471,8 +525,8 @@ static void charsprite_reflow_z(int z)
 				break;
 			if (cur->orig_h > r_orig_h)
 				r_orig_h = cur->orig_h;
-			if (cur->eff_h > r_eff_h)
-				r_eff_h = cur->eff_h;
+			if (items[idx].eff_h > r_eff_h)
+				r_eff_h = items[idx].eff_h;
 			int cur_r = items[idx].base_x + cur->orig_w;
 			if (cur_r > r_right)
 				r_right = cur_r;
@@ -508,7 +562,9 @@ static void charsprite_reflow_z(int z)
 		while (r < nr_runs) {
 			int vgap = runs[r].base_y - (runs[prev_r].base_y + runs[prev_r].orig_h);
 			int max_vgap = max(runs[prev_r].orig_h, runs[r].orig_h) * 2 + 24;
-			if (vgap < -4 || vgap > max_vgap)
+			int min_vgap = gfx_get_line_spacing_pct() != 100
+				? -max(runs[prev_r].orig_h, runs[r].orig_h) : -4;
+			if (vgap < min_vgap || vgap > max_vgap)
 				break;
 			int run_right = runs[r].base_x + runs[r].orig_w;
 			bool x_aligned = abs(runs[r].base_x - p->base_x) <= max(runs[prev_r].orig_h * 2, 48);
@@ -585,7 +641,8 @@ static void charsprite_reflow_z(int z)
 		}
 
 		if (over_h || over_w) {
-			// Binary-search largest fitting scale in [min(100, pct), pct] for this paragraph.
+			// Binary-search largest fitting scale in [min(100, pct), pct] using font metrics
+			// only (no GL texture create/delete per probe), then render once at `best`.
 			int lo_bound = pct < 100 ? pct : 100;
 			int lo = lo_bound, hi = pct - 1, best = lo_bound;
 			while (lo <= hi) {
@@ -594,9 +651,10 @@ static void charsprite_reflow_z(int z)
 					struct csm_run *run = &runs[p->first_run + ri];
 					int rh = 1;
 					for (int k = 0; k < run->count; k++) {
-						charsprite_render_pct(items[run->start + k].cs, mid);
-						if (items[run->start + k].cs->eff_h > rh)
-							rh = items[run->start + k].cs->eff_h;
+						struct csm_item *it = &items[run->start + k];
+						charsprite_measure_pct(it->cs, mid, &it->eff_w, &it->eff_h);
+						if (it->eff_h > rh)
+							rh = it->eff_h;
 					}
 					run->eff_h = rh;
 				}
@@ -614,9 +672,11 @@ static void charsprite_reflow_z(int z)
 				struct csm_run *run = &runs[p->first_run + ri];
 				int rh = 1;
 				for (int k = 0; k < run->count; k++) {
-					charsprite_render_pct(items[run->start + k].cs, best);
-					if (items[run->start + k].cs->eff_h > rh)
-						rh = items[run->start + k].cs->eff_h;
+					struct csm_item *it = &items[run->start + k];
+					charsprite_measure_pct(it->cs, best, &it->eff_w, &it->eff_h);
+					it->target_pct = best;
+					if (it->eff_h > rh)
+						rh = it->eff_h;
 				}
 				run->eff_h = rh;
 			}
@@ -625,7 +685,10 @@ static void charsprite_reflow_z(int z)
 	}
 
 	for (unsigned i = 0; i < n; i++) {
-		sprite_set_pos(&items[i].cs->sp, placed[i].x, placed[i].y);
+		struct charsprite *cs = items[i].cs;
+		if (cs->rendered_pct != items[i].target_pct || cs->rendered_letter_spacing_pct != ls_pct)
+			charsprite_render_pct(cs, items[i].target_pct);
+		sprite_set_pos(&cs->sp, placed[i].x, placed[i].y);
 	}
 
 	free(placed);
@@ -661,13 +724,27 @@ static void charsprite_reflow_all(void)
 void CharSpriteManager_RefreshFontScale(void)
 {
 	int pct = gfx_get_modifier_font_scale();
-	for (unsigned i = 0; i < chars.size; i++) {
-		struct charsprite *cs = chars.sprites[i];
-		if (!cs || !cs->ch)
-			continue;
-		charsprite_render_pct(cs, pct);
+	int ls_pct = gfx_get_letter_spacing_pct();
+	if (charsprite_reflow_enabled()) {
+		for (unsigned i = 0; i < chars.size; i++) {
+			struct charsprite *cs = chars.sprites[i];
+			if (!cs || !cs->ch || sprite_get_show(&cs->sp))
+				continue;
+			if (cs->rendered_pct != pct || cs->rendered_letter_spacing_pct != ls_pct)
+				charsprite_render_pct(cs, pct);
+		}
+		charsprite_reflow_all();
+	} else {
+		for (unsigned i = 0; i < chars.size; i++) {
+			struct charsprite *cs = chars.sprites[i];
+			if (!cs || !cs->ch)
+				continue;
+			if (cs->rendered_pct != pct || cs->rendered_letter_spacing_pct != ls_pct)
+				charsprite_render_pct(cs, pct);
+			else if (cs->base_pos_set)
+				sprite_set_pos(&cs->sp, cs->base_pos.x, cs->base_pos.y);
+		}
 	}
-	charsprite_reflow_all();
 }
 
 void CharSpriteManager_Rebuild(void)
@@ -913,6 +990,11 @@ void CharSprite_Release(int handle)
 	int old_z = sprite_get_z(&sp->sp);
 	bool had_ch = sp->ch != NULL;
 	sprite_free(&sp->sp);
+	if (sp->ch) {
+		free_string(sp->ch);
+		sp->ch = NULL;
+	}
+	sp->base_pos_set = false;
 	sp->orig_w = 0;
 	sp->orig_h = 0;
 	sp->eff_w = 0;

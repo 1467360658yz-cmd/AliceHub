@@ -314,9 +314,9 @@ static void get_rendered_box(struct parts *p, float *x0, float *y0, float *x1, f
     struct parts_text *t = &p->states[0].text;
     mat4 base;
     parts_world_matrix(p, base);
-    if (parts_get_modifier_font_scale() != 100) {
+    if (parts_get_modifier_font_scale() != 100 || gfx_get_letter_spacing_pct() != 100 || gfx_get_line_spacing_pct() != 100) {
         parts_ensure_font_scale_layout();
-        if (p->font_scale_layout_gen == parts_render_gen) {
+        if (p->font_scale_layout_gen == parts_get_text_layout_gen()) {
             if (p->font_scale_offset.x != 0.0f || p->font_scale_offset.y != 0.0f)
                 glm_translate(base, (vec3){ p->font_scale_offset.x, p->font_scale_offset.y, 0.0f });
             if (p->font_scale_fit_x < 0.999f || p->font_scale_fit_y < 0.999f)
@@ -641,6 +641,87 @@ int main(void) {
         gfx_set_letter_spacing_pct(100);
     }
 
+    // -------------------------------------------------------------------------
+    // TEST 12: <100% letter spacing (75%) in per-char parts_text tightens advance
+    //          without shrinking or wrapping, and dedicated text_layout_gen skips
+    //          layout rebuild on unrelated non-text dirty while updating on text/parent dirty.
+    // -------------------------------------------------------------------------
+    {
+        clear_parts_list();
+        parts_set_modifier_font_scale(100);
+        gfx_set_letter_spacing_pct(100);
+        struct parts *parent = xcalloc(1, sizeof(*parent));
+        parent->no = 900;
+        parent->local.show = true;
+        parent->global.show = true;
+        parent->local.scale.x = 1.0f;
+        parent->local.scale.y = 1.0f;
+        parent->global.scale = parent->local.scale;
+        parent->local.alpha = 255;
+        parent->global.alpha = 255;
+        parent->origin_mode = 1;
+        parent->states[0].type = PARTS_UNINITIALIZED;
+        TAILQ_INIT(&parent->children);
+        TAILQ_INSERT_TAIL(&parts_list, parent, parts_list_entry);
+
+        struct parts *non_text = xcalloc(1, sizeof(*non_text));
+        non_text->no = 901;
+        non_text->local.show = true;
+        non_text->global.show = true;
+        non_text->local.scale.x = 1.0f;
+        non_text->local.scale.y = 1.0f;
+        non_text->global.scale = non_text->local.scale;
+        non_text->local.alpha = 255;
+        non_text->global.alpha = 255;
+        non_text->origin_mode = 1;
+        non_text->states[0].type = PARTS_CG;
+        TAILQ_INIT(&non_text->children);
+        TAILQ_INSERT_TAIL(&parts_list, non_text, parts_list_entry);
+
+        struct parts *tc[4];
+        float cx = 100.0f;
+        for (int i = 0; i < 4; i++) {
+            tc[i] = make_text_part(910 + i, cx, 200.0f, 50, 1, 24.0f, 0.0f, "\x82\xa0", false);
+            tc[i]->parent = parent;
+            TAILQ_INSERT_TAIL(&parent->children, tc[i], child_list_entry);
+            cx += (float)tc[i]->states[0].text.orig_w;
+        }
+
+        gfx_set_letter_spacing_pct(75);
+        rerender_all_text_parts();
+        float x0[4], y0[4], x1[4], y1[4];
+        for (int i = 0; i < 4; i++)
+            get_rendered_box(tc[i], &x0[i], &y0[i], &x1[i], &y1[i]);
+        // At 75% letter spacing, 24px CJK advances become 18px -> chars pull closer without shrinking/wrapping!
+        assert(approx(x0[0], 100.0f, 0.5f));
+        assert(approx(x0[1], 118.0f, 0.5f));
+        assert(approx(x0[3], 154.0f, 0.5f));
+        assert(approx(y0[3], y0[0], 0.5f));
+        assert(approx(tc[0]->font_scale_fit_x, 1.0f, 0.001f));
+
+        // Dedicated text_layout_gen: dirtying an unrelated non-text CG part must NOT bump text_layout_gen,
+        // while dirtying a text part OR its parent MUST bump text_layout_gen!
+        uint64_t rgen_before = parts_render_gen;
+        uint64_t tgen_before = parts_get_text_layout_gen();
+        parts_dirty(non_text);
+        assert(parts_render_gen == rgen_before + 1);
+        assert(parts_get_text_layout_gen() == tgen_before);
+        assert(tc[0]->font_scale_layout_gen == parts_get_text_layout_gen());
+
+        parts_dirty(parent);
+        assert(parts_get_text_layout_gen() == tgen_before + 1);
+        uint64_t tgen_after_parent = parts_get_text_layout_gen();
+        parts_dirty(tc[1]);
+        assert(parts_get_text_layout_gen() == tgen_after_parent + 1);
+
+        // Detach children before clear_parts_list()
+        for (int i = 0; i < 4; i++) {
+            TAILQ_REMOVE(&parent->children, tc[i], child_list_entry);
+            tc[i]->parent = NULL;
+        }
+        gfx_set_letter_spacing_pct(100);
+    }
+
     clear_parts_list();
     parts_text_end_session();
     puts("RENDER_LAYOUT_OK");
@@ -657,6 +738,9 @@ CPROC_HARNESS = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <GL/glew.h>
+#define glEnable(x) ((void)(x))
+#define glBlendEquationSeparate(a, b) ((void)(a), (void)(b))
+#define glBlendFuncSeparate(a, b, c, d) ((void)(a), (void)(b), (void)(c), (void)(d))
 
 #include "system4.h"
 #include "system4/string.h"
@@ -802,7 +886,7 @@ void gfx_copy_stretch_blend_straight_alpha(Texture *dst, int dx, int dy, int dw,
 
 static struct {
     int count;
-    float x[16], y[16], w[16], h[16], size[16], sx[16];
+    float x[64], y[64], w[64], h[64], size[64], sx[64];
 } rendered;
 
 static int g_letter_spacing_pct = 100;
@@ -838,13 +922,16 @@ float gfx_render_text_mode(Texture *t, float x, int y, char *msg, struct text_st
     (void)t; (void)mode;
     float w = mock_w(ts, msg);
     float h = ceilf(text_style_height(ts));
-    int i = rendered.count++;
-    rendered.x[i] = x;
-    rendered.y[i] = (float)y;
-    rendered.w[i] = w;
-    rendered.h[i] = h;
-    rendered.size[i] = ts->size;
-    rendered.sx[i] = ts->scale_x;
+    if (rendered.count < 64) {
+        int i = rendered.count;
+        rendered.x[i] = x;
+        rendered.y[i] = (float)y;
+        rendered.w[i] = w;
+        rendered.h[i] = h;
+        rendered.size[i] = ts->size;
+        rendered.sx[i] = ts->scale_x;
+    }
+    rendered.count++;
     return w;
 }
 
@@ -906,6 +993,31 @@ int main(void) {
     assert(rendered.count == 3);
     assert(rendered.x[0] + rendered.w[0] <= rendered.x[1] - 1.5f);
     gfx_set_letter_spacing_pct(100);
+
+    // Exercise O(M) pre-measured text boxes inside parts_build_construction_process()
+    // with >32 text ops (covering heap fallback above stack_text_boxes[32]).
+    parts_clear_construction_process(cproc);
+    parts_set_modifier_font_scale(170);
+    struct parts_cp_op *bg = xcalloc(1, sizeof(*bg));
+    bg->type = PARTS_CP_CREATE;
+    bg->create.w = 600;
+    bg->create.h = 480;
+    TAILQ_INSERT_TAIL(&cproc->ops, bg, entry);
+    add_text_op(cproc, 10, 10, 20.0f, "ATK:");
+    add_text_op(cproc, 56, 10, 20.0f, "999");
+    add_text_op(cproc, 10, 34, 20.0f, "DEF:");
+    for (int i = 0; i < 34; i++) {
+        int row = i / 6;
+        int col = i % 6;
+        add_text_op(cproc, 10 + col * 90, 90 + row * 40, 16.0f, "VAL");
+    }
+    rendered.count = 0;
+    parts_build_construction_process(&p, cproc);
+    assert(rendered.count == 37);
+    assert(rendered.x[0] + rendered.w[0] <= rendered.x[1] - 1.5f);
+    assert(rendered.y[0] + rendered.h[0] <= rendered.y[2] - 1.5f);
+    assert(rendered.size[1] > 20.5f);
+    parts_set_modifier_font_scale(100);
 
     parts_clear_construction_process(cproc);
     parts_text_end_session();

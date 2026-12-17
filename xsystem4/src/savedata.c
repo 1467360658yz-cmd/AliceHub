@@ -25,6 +25,16 @@
 #endif
 #include <zlib.h>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#include <windows.h>
 #include <io.h>
 #else
 #include <strings.h>
@@ -362,10 +372,25 @@ bool atomic_save_commit(FILE *fp, const char *path, char *tmp_path, bool keep_ba
 #ifdef _WIN32
 	wchar_t *wtmp = utf8_to_wchar(tmp_path);
 	wchar_t *wpath = utf8_to_wchar(path);
-	remove_utf8(path);
-	int rc = _wrename(wtmp, wpath);
+	int rc = -1;
+	DWORD win_err = 0;
+	if (wtmp && wpath) {
+		DWORD flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+		for (int attempt = 0; attempt < 5; attempt++) {
+			if (MoveFileExW(wtmp, wpath, flags)) {
+				rc = 0;
+				break;
+			}
+			win_err = GetLastError();
+			if (win_err != ERROR_ACCESS_DENIED && win_err != ERROR_SHARING_VIOLATION)
+				break;
+			Sleep((DWORD)(10u * (unsigned)(attempt + 1)));
+		}
+	}
 	free(wtmp);
 	free(wpath);
+	if (rc != 0)
+		errno = (win_err == ERROR_ACCESS_DENIED || win_err == ERROR_SHARING_VIOLATION) ? EACCES : EIO;
 #elif defined(__SWITCH__)
 	int rc = commit_switch_save(tmp_path, path);
 #else

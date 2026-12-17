@@ -8815,6 +8815,21 @@ int main(void)
 
 
 class SwitchDeepAuditFixesTest(unittest.TestCase):
+    @staticmethod
+    def _sanitizer_flags():
+        # GCC <= 12 libasan (e.g. Debian 12 devkitA64 container on high-entropy ASLR Ubuntu 24.04 kernels)
+        # intermittently SIGSEGVs during ASan shadow init; use UBSan there and ASan+UBSan on Clang / GCC >= 13.
+        try:
+            ver = subprocess.check_output(["cc", "--version"], text=True, stderr=subprocess.STDOUT)
+            if "clang" in ver.lower():
+                return ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            major = int(subprocess.check_output(["cc", "-dumpversion"], text=True).strip().split(".")[0])
+            if major >= 13:
+                return ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
+        return ["-fsanitize=undefined", "-fno-omit-frame-pointer"]
+
     def test_webdav_xml_next_tag_bounded_comment_scan_asan_ubsan(self):
         """xml_next_tag() must never read past non-NUL-terminated buffer end on unclosed <!--."""
         curl_probe = subprocess.run(["pkg-config", "--cflags", "--libs", "libcurl"], capture_output=True, text=True)
@@ -8827,7 +8842,7 @@ class SwitchDeepAuditFixesTest(unittest.TestCase):
             subprocess.run(
                 [
                     "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    *self._sanitizer_flags(),
                     "-DALICEHUB_LINUX",
                     "-I", str(HUB), "-I", str(ENGINE / "include"),
                     str(HUB / "webdav_sync.c"), str(HUB / "model.c"),
@@ -9004,7 +9019,7 @@ int FT_Load_Char(FT_Face face, unsigned long code, int flags);
             subprocess.run(
                 [
                     "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    *self._sanitizer_flags(),
                     "-D__SWITCH__", "-DALICEHUB_SWITCH_HUB", '-DALICEHUB_ENGINE="xsystem4"',
                     "-I", str(mock), "-I", str(HUB.parent), "-I", str(HUB),
                     *sdl_cflags,
@@ -9204,7 +9219,7 @@ int main(void)
                 subprocess.run(
                     [
                         "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                        "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                        *self._sanitizer_flags(),
                         "-DALICEHUB_LINUX",
                         "-I", str(HUB.parent), "-I", str(HUB), *cflags,
                         "-x", "c", "-", "-o", str(exe_bg), *libs,
@@ -9318,7 +9333,7 @@ int SDL_SetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode m);
             subprocess.run(
                 [
                     "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    *self._sanitizer_flags(),
                     "-I", str(mock), "-I", str(HUB),
                     str(HUB / "model.c"), str(HUB / "controller_profile.c"),
                     str(HUB / "controller_runtime.c"),

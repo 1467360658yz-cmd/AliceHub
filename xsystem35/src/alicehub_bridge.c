@@ -168,6 +168,12 @@ static int bridge_joy_mask = 0;
 
 #ifdef ALICEHUB_IOS
 static unsigned pending_commands;
+static bool s_ios_cursor_valid = false;
+static int s_ios_cursor_last_ix = -1;
+static int s_ios_cursor_last_iy = -1;
+static uint8_t s_ios_cursor_last_flags = 0;
+#elif defined(__ANDROID__)
+static int s_android_last_cursor_param = -1;
 #endif
 
 static void init_cfg_defaults_locked(void) {
@@ -262,23 +268,22 @@ static int vk_to_sdl_mouse_button(int vk) {
 	}
 }
 
-static void send_cursor_ui_state(bool force, bool ctrl_applied) {
+static void send_cursor_ui_state(bool force, bool vis_state, float cx_val, float cy_val, bool ctrl_applied) {
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
 	(void)force;
+	(void)vis_state;
+	(void)cx_val;
+	(void)cy_val;
 	(void)ctrl_applied;
 	return;
 #else
 #ifdef __ANDROID__
-	static int last_param = -1;
 	(void)ctrl_applied;
-	if (!force && !cursor_visible && last_param >= 0 && ((last_param >> 28) == 0))
+	if (!force && !vis_state && s_android_last_cursor_param >= 0 && ((s_android_last_cursor_param >> 28) == 0))
 		return;
 #else
-	static bool s_ios_valid = false;
-	static int s_ios_last_ix = -1, s_ios_last_iy = -1;
-	static uint8_t s_ios_last_flags = 0;
-	uint8_t cur_flags = (uint8_t)((cursor_visible ? 1 : 0) | (ctrl_applied ? 2 : 0));
-	if (!force && !cursor_visible && s_ios_valid && cur_flags == s_ios_last_flags)
+	uint8_t cur_flags = (uint8_t)((vis_state ? 1 : 0) | (ctrl_applied ? 2 : 0));
+	if (!force && !vis_state && s_ios_cursor_valid && cur_flags == s_ios_cursor_last_flags)
 		return;
 #endif
 	SDL_Window *win = gfx_getWindow();
@@ -293,8 +298,8 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 	if (vw <= 0) vw = 640;
 	if (vh <= 0) vh = 480;
 
-	int cx = (cursor_x >= 0.0f) ? (int)(cursor_x + 0.5f) : (vw / 2);
-	int cy = (cursor_y >= 0.0f) ? (int)(cursor_y + 0.5f) : (vh / 2);
+	int cx = (cx_val >= 0.0f) ? (int)(cx_val + 0.5f) : (vw / 2);
+	int cy = (cy_val >= 0.0f) ? (int)(cy_val + 0.5f) : (vh / 2);
 	SDL_Rect wrect = gfx_viewToWindowRect((SDL_Rect){cx, cy, 1, 1});
 
 	float nx = (float)wrect.x / (float)(ww - 1);
@@ -307,20 +312,20 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 	int ix = (int)(nx * 16383.0f + 0.5f);
 	int iy = (int)(ny * 16383.0f + 0.5f);
 #ifdef __ANDROID__
-	int vis = cursor_visible ? 1 : 0;
+	int vis = vis_state ? 1 : 0;
 	int param = (ix & 0x3FFF) | ((iy & 0x3FFF) << 14) | (vis << 28);
-	if (force || param != last_param) {
-		last_param = param;
+	if (force || param != s_android_last_cursor_param) {
+		s_android_last_cursor_param = param;
 		SDL_AndroidSendMessage(COMMAND_CURSOR_STATE, param);
 	}
 #elif defined(ALICEHUB_IOS)
-	if (force || !s_ios_valid || cur_flags != s_ios_last_flags ||
-	    (cursor_visible && (ix != s_ios_last_ix || iy != s_ios_last_iy))) {
-		s_ios_valid = true;
-		s_ios_last_flags = cur_flags;
-		s_ios_last_ix = ix;
-		s_ios_last_iy = iy;
-		alicehub_ios_gamepad_frame(nx, ny, cursor_visible, false, false, ctrl_applied);
+	if (force || !s_ios_cursor_valid || cur_flags != s_ios_cursor_last_flags ||
+	    (vis_state && (ix != s_ios_cursor_last_ix || iy != s_ios_cursor_last_iy))) {
+		s_ios_cursor_valid = true;
+		s_ios_cursor_last_flags = cur_flags;
+		s_ios_cursor_last_ix = ix;
+		s_ios_cursor_last_iy = iy;
+		alicehub_ios_gamepad_frame(nx, ny, vis_state, false, false, ctrl_applied);
 	}
 #endif
 #endif
@@ -342,30 +347,29 @@ static void apply_vk_or_mouse(int vk, bool *desired_vk, int *desired_mouse_mask)
 	}
 }
 
-static void dispatch_emu_cmd(int cmd) {
+static void record_emu_cmd_locked(int cmd, int vw, int vh,
+	bool *moved_cursor, bool *force_cursor_ui, unsigned *pending_emu_cmds) {
 	if (cmd == EMU_TOGGLE_CURSOR) {
-		int vw = 640, vh = 480;
-		gfx_getViewSize(&vw, &vh);
 		if (cursor_x < 0.0f || cursor_y < 0.0f) {
 			cursor_x = vw * 0.5f;
 			cursor_y = vh * 0.5f;
 		}
 		cursor_visible = !cursor_visible;
 		if (cursor_visible)
-			event_inject_mouse_motion((int)(cursor_x + 0.5f), (int)(cursor_y + 0.5f));
-		send_cursor_ui_state(true, ctrl_skip_applied);
+			*moved_cursor = true;
+		*force_cursor_ui = true;
 	} else if (cmd > 0 && cmd <= EMU_TOGGLE_ABXY_SWAP) {
-#ifdef __ANDROID__
-		SDL_AndroidSendMessage(COMMAND_GAMEPAD_UI_EVENT, GAMEPAD_UI_EMU_CMD | ((cmd & 0xFF) << 8));
-#elif defined(ALICEHUB_IOS)
-		pending_commands |= 1u << cmd;
+		*pending_emu_cmds |= (1u << cmd);
+#ifdef ALICEHUB_IOS
+		pending_commands |= (1u << cmd);
 #endif
 	}
 }
 
 static void accumulate_action(const action_spec_t *act, bool active, bool press_edge,
-	bool *desired_vk, int *desired_mouse_mask, int *desired_joy_mask,
-	int *wheel_dir, bool *want_ctrl) {
+	int vw, int vh, bool *desired_vk, int *desired_mouse_mask, int *desired_joy_mask,
+	int *wheel_dir, bool *want_ctrl, bool *moved_cursor, bool *force_cursor_ui,
+	unsigned *pending_emu_cmds) {
 	switch (act->type) {
 	case ACTION_VK:
 		if (active) {
@@ -414,7 +418,7 @@ static void accumulate_action(const action_spec_t *act, bool active, bool press_
 		break;
 	case ACTION_EMU_CMD:
 		if (press_edge)
-			dispatch_emu_cmd(act->code);
+			record_emu_cmd_locked(act->code, vw, vh, moved_cursor, force_cursor_ui, pending_emu_cmds);
 		break;
 	}
 }
@@ -482,13 +486,21 @@ static void apply_virtual_stick_deadzone(float *x, float *y) {
 #endif
 
 void alicehub_on_touch_input(void) {
+	bool was_visible = false;
+	float cx = -1.0f;
+	float cy = -1.0f;
+	bool applied = false;
+	pthread_mutex_lock(&bridge_lock);
 	if (cursor_visible) {
 		cursor_visible = false;
-		pthread_mutex_lock(&bridge_lock);
-		bool applied = ctrl_skip_applied;
-		pthread_mutex_unlock(&bridge_lock);
-		send_cursor_ui_state(true, applied);
+		was_visible = true;
+		cx = cursor_x;
+		cy = cursor_y;
+		applied = ctrl_skip_applied;
 	}
+	pthread_mutex_unlock(&bridge_lock);
+	if (was_visible)
+		send_cursor_ui_state(true, false, cx, cy, applied);
 }
 
 bool alicehub_has_active_continuous_input(void) {
@@ -550,6 +562,8 @@ void alicehub_pump_events(void) {
 	int wheel_dir = 0;
 	bool want_ctrl = false;
 	bool moved_cursor = false;
+	bool force_cursor_ui = false;
+	unsigned pending_emu_cmds = 0;
 
 	int vw = 640, vh = 480;
 	gfx_getViewSize(&vw, &vh);
@@ -590,9 +604,13 @@ void alicehub_pump_events(void) {
 		if (act.toggle_mode && act.type != ACTION_CTRL_TOGGLE) {
 			if (edge)
 				s->latched = !s->latched;
-			accumulate_action(&act, s->latched, edge, desired_vk, &desired_mouse_mask, &desired_joy_mask, &wheel_dir, &want_ctrl);
+			accumulate_action(&act, s->latched, edge, vw, vh, desired_vk, &desired_mouse_mask,
+				&desired_joy_mask, &wheel_dir, &want_ctrl, &moved_cursor, &force_cursor_ui,
+				&pending_emu_cmds);
 		} else {
-			accumulate_action(&act, down, edge, desired_vk, &desired_mouse_mask, &desired_joy_mask, &wheel_dir, &want_ctrl);
+			accumulate_action(&act, down, edge, vw, vh, desired_vk, &desired_mouse_mask,
+				&desired_joy_mask, &wheel_dir, &want_ctrl, &moved_cursor, &force_cursor_ui,
+				&pending_emu_cmds);
 		}
 	}
 
@@ -631,9 +649,13 @@ void alicehub_pump_events(void) {
 			if (act->toggle_mode && act->type != ACTION_CTRL_TOGGLE) {
 				if (edge)
 					android_pad.latched[s] = !android_pad.latched[s];
-				accumulate_action(act, android_pad.latched[s], edge, desired_vk, &desired_mouse_mask, &desired_joy_mask, &wheel_dir, &want_ctrl);
+				accumulate_action(act, android_pad.latched[s], edge, vw, vh, desired_vk,
+					&desired_mouse_mask, &desired_joy_mask, &wheel_dir, &want_ctrl,
+					&moved_cursor, &force_cursor_ui, &pending_emu_cmds);
 			} else {
-				accumulate_action(act, down, edge, desired_vk, &desired_mouse_mask, &desired_joy_mask, &wheel_dir, &want_ctrl);
+				accumulate_action(act, down, edge, vw, vh, desired_vk,
+					&desired_mouse_mask, &desired_joy_mask, &wheel_dir, &want_ctrl,
+					&moved_cursor, &force_cursor_ui, &pending_emu_cmds);
 			}
 		}
 
@@ -660,16 +682,32 @@ void alicehub_pump_events(void) {
 	bool ctrl_skip_changed = (final_ctrl != ctrl_skip_applied);
 	if (ctrl_skip_changed)
 		ctrl_skip_applied = final_ctrl;
+	bool snap_cursor_visible = cursor_visible;
+	float snap_cursor_x = cursor_x;
+	float snap_cursor_y = cursor_y;
+#ifdef ALICEHUB_IOS
+	unsigned ios_commands = pending_commands;
+	pending_commands = 0;
+#endif
 	pthread_mutex_unlock(&bridge_lock);
 
 	escalayer_modifier_tick();
 
 	// Emit cursor motion before button events
-	if (moved_cursor && cursor_x >= 0.0f && cursor_y >= 0.0f) {
-		event_inject_mouse_motion((int)(cursor_x + 0.5f), (int)(cursor_y + 0.5f));
+	if (moved_cursor && snap_cursor_x >= 0.0f && snap_cursor_y >= 0.0f) {
+		event_inject_mouse_motion((int)(snap_cursor_x + 0.5f), (int)(snap_cursor_y + 0.5f));
 	}
 #ifdef __ANDROID__
-	send_cursor_ui_state(false, final_ctrl);
+	send_cursor_ui_state(force_cursor_ui, snap_cursor_visible, snap_cursor_x, snap_cursor_y, final_ctrl);
+	if (pending_emu_cmds) {
+		for (int cmd = EMU_TOGGLE_VPAD; cmd <= EMU_TOGGLE_ABXY_SWAP; cmd++) {
+			if (pending_emu_cmds & (1u << cmd))
+				SDL_AndroidSendMessage(COMMAND_GAMEPAD_UI_EVENT, GAMEPAD_UI_EMU_CMD | ((cmd & 0xFF) << 8));
+		}
+	}
+#else
+	(void)force_cursor_ui;
+	(void)pending_emu_cmds;
 #endif
 
 	// Emit mouse buttons cleanly on edges
@@ -678,8 +716,8 @@ void alicehub_pump_events(void) {
 		bool now_down = (desired_mouse_mask & bit) != 0;
 		bool prev = (bridge_mouse_mask & bit) != 0;
 		if (now_down != prev) {
-			event_inject_mouse_button(btn, now_down, cursor_visible ? (int)(cursor_x + 0.5f) : -1,
-				cursor_visible ? (int)(cursor_y + 0.5f) : -1);
+			event_inject_mouse_button(btn, now_down, snap_cursor_visible ? (int)(snap_cursor_x + 0.5f) : -1,
+				snap_cursor_visible ? (int)(snap_cursor_y + 0.5f) : -1);
 			if (now_down) bridge_mouse_mask |= bit;
 			else bridge_mouse_mask &= ~bit;
 		}
@@ -720,11 +758,9 @@ void alicehub_pump_events(void) {
 		bridge_joy_mask = desired_joy_mask;
 	}
 #ifdef ALICEHUB_IOS
-	send_cursor_ui_state(false, final_ctrl);
-	unsigned commands = pending_commands;
-	pending_commands = 0;
+	send_cursor_ui_state(force_cursor_ui, snap_cursor_visible, snap_cursor_x, snap_cursor_y, final_ctrl);
 	for (int cmd = EMU_TOGGLE_VPAD; cmd <= EMU_TOGGLE_ABXY_SWAP; cmd++) {
-		if (commands & (1u << cmd))
+		if (ios_commands & (1u << cmd))
 			alicehub_ios_gamepad_command(cmd);
 	}
 #endif
@@ -882,6 +918,21 @@ void xsystem35_clear_virtual_inputs(void) {
 	gfx_android_wake_idle();
 }
 
+void alicehub_bridge_set_ctrl_skip(bool enabled) {
+	pthread_mutex_lock(&bridge_lock);
+	pending_ctrl_set = true;
+	pending_ctrl_val = enabled;
+	pthread_mutex_unlock(&bridge_lock);
+	gfx_android_wake_idle();
+}
+
+bool alicehub_bridge_get_ctrl_skip(void) {
+	pthread_mutex_lock(&bridge_lock);
+	bool val = pending_ctrl_set ? pending_ctrl_val : (ctrl_skip_latched || ctrl_skip_applied);
+	pthread_mutex_unlock(&bridge_lock);
+	return val;
+}
+
 void alicehub_bridge_reset(void) {
 	xsystem35_clear_virtual_inputs();
 	pthread_mutex_lock(&bridge_lock);
@@ -902,8 +953,14 @@ void alicehub_bridge_reset(void) {
 	memset(bridge_vk_down, 0, sizeof(bridge_vk_down));
 	bridge_mouse_mask = 0;
 	bridge_joy_mask = 0;
-#ifdef ALICEHUB_IOS
+#ifdef __ANDROID__
+	s_android_last_cursor_param = -1;
+#elif defined(ALICEHUB_IOS)
 	pending_commands = 0;
+	s_ios_cursor_valid = false;
+	s_ios_cursor_last_ix = -1;
+	s_ios_cursor_last_iy = -1;
+	s_ios_cursor_last_flags = 0;
 #endif
 	pthread_mutex_unlock(&bridge_lock);
 }
@@ -1253,22 +1310,14 @@ JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetCtrlSkip(
 	JNIEnv *env, jclass clazz, jboolean enabled) {
 	(void)env; (void)clazz;
-	pthread_mutex_lock(&bridge_lock);
-	pending_ctrl_set = true;
-	pending_ctrl_val = (enabled != JNI_FALSE);
-	pthread_mutex_unlock(&bridge_lock);
-	gfx_android_wake_idle();
+	alicehub_bridge_set_ctrl_skip(enabled != JNI_FALSE);
 }
 
 JNIEXPORT jboolean JNICALL
 Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetCtrlSkip(
 	JNIEnv *env, jclass clazz) {
 	(void)env; (void)clazz;
-	pthread_mutex_lock(&bridge_lock);
-	bool val = pending_ctrl_set ? pending_ctrl_val : ctrl_skip_latched;
-	bool applied = ctrl_skip_applied;
-	pthread_mutex_unlock(&bridge_lock);
-	return (val || applied) ? JNI_TRUE : JNI_FALSE;
+	return alicehub_bridge_get_ctrl_skip() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

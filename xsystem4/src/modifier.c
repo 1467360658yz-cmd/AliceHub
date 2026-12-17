@@ -3,7 +3,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#ifndef NOUSER
+#define NOUSER
+#endif
+#include <windows.h>
+#include <io.h>
+#else
 #include <strings.h>
 #include <unistd.h>
 #endif
@@ -61,6 +76,39 @@ static bool s_pending_clear_card_cache = false;
 static bool s_pending_live_ui_refresh = false;
 static bool s_in_modifier_frame = false;
 static atomic_bool g_quit_requested = false;
+static atomic_uint_fast64_t g_mod_state_ver = 1;
+static uint64_t s_mod_seen_ver = 0;
+static atomic_uint_fast32_t g_cfg_path_ver = 1;
+static uint32_t s_seen_cfg_path_ver = 0;
+static bool s_vm_ready_published = false;
+#ifndef __ANDROID__
+static bool s_env_checked = false;
+static char *s_action_file = NULL;
+static char *s_state_file = NULL;
+#endif
+static struct {
+	bool initial_cfg_checked;
+	bool has_pending_sm;
+	int font_pct;
+	int sb_pct;
+	int r10_lock_mask;
+	int dd_lock_mask;
+	int ev_lock_mask;
+	int sr_lock_mask;
+	int r01_lock_mask;
+	int r02_lock_mask;
+	int r03_lock_mask;
+	int r08_lock_mask;
+	int r09_lock_mask;
+	int ex_lock_mask;
+	uint32_t req_seq;
+	uint32_t built_seq;
+} s_mod_snap = { .font_pct = 100, .sb_pct = 100 };
+
+static inline void modifier_bump_state_ver(void)
+{
+	atomic_fetch_add_explicit(&g_mod_state_ver, 1, memory_order_release);
+}
 static bool s_game_config_ready = false;
 
 bool modifier_api_is_quit_requested(void)
@@ -315,11 +363,11 @@ static void modifier_enqueue_action_locked(char *owned_json)
 		free(g_pending_actions[g_pending_action_head]);
 		g_pending_actions[g_pending_action_head] = NULL;
 		g_pending_action_head = (g_pending_action_head + 1) % MOD_PENDING_ACTION_CAP;
-		g_pending_action_count--;
+		__atomic_fetch_sub(&g_pending_action_count, 1, __ATOMIC_RELEASE);
 	}
 	int tail = (g_pending_action_head + g_pending_action_count) % MOD_PENDING_ACTION_CAP;
 	g_pending_actions[tail] = owned_json;
-	g_pending_action_count++;
+	__atomic_fetch_add(&g_pending_action_count, 1, __ATOMIC_RELEASE);
 }
 
 static char *modifier_dequeue_action_locked(void)
@@ -329,7 +377,7 @@ static char *modifier_dequeue_action_locked(void)
 	char *item = g_pending_actions[g_pending_action_head];
 	g_pending_actions[g_pending_action_head] = NULL;
 	g_pending_action_head = (g_pending_action_head + 1) % MOD_PENDING_ACTION_CAP;
-	g_pending_action_count--;
+	__atomic_fetch_sub(&g_pending_action_count, 1, __ATOMIC_RELEASE);
 	return item;
 }
 
@@ -600,12 +648,31 @@ static void persist_streamer_mode_to_savedir(bool streamer_mode_enabled)
 	free(cfg_path);
 }
 
+#ifdef _WIN32
+static wchar_t *modifier_utf8_to_wide(const char *s)
+{
+	if (!s)
+		return NULL;
+	int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+	if (n <= 0)
+		return NULL;
+	wchar_t *w = malloc((size_t)n * sizeof(wchar_t));
+	if (!w)
+		return NULL;
+	if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) {
+		free(w);
+		return NULL;
+	}
+	return w;
+}
+#endif
+
 static bool write_config_atomic_unique(const char *cfg_path, const char *data, size_t len, uint32_t seq)
 {
 	if (!cfg_path || !cfg_path[0] || !data)
 		return false;
 #ifdef _WIN32
-	unsigned long pid_v = 0;
+	unsigned long pid_v = (unsigned long)GetCurrentProcessId();
 #else
 	unsigned long pid_v = (unsigned long)getpid();
 #endif
@@ -616,19 +683,66 @@ static bool write_config_atomic_unique(const char *cfg_path, const char *data, s
 		return false;
 	snprintf(tmp_path, cap, "%s.%lu.%lu.%u.tmp", cfg_path, pid_v, tid_v, seq);
 
+#ifdef _WIN32
+	wchar_t *wtmp = modifier_utf8_to_wide(tmp_path);
+	wchar_t *wcfg = modifier_utf8_to_wide(cfg_path);
+	if (!wtmp || !wcfg) {
+		free(wtmp);
+		free(wcfg);
+		free(tmp_path);
+		return false;
+	}
+	FILE *fp = _wfopen(wtmp, L"wb");
+	if (!fp) {
+		free(wtmp);
+		free(wcfg);
+		free(tmp_path);
+		return false;
+	}
+	bool ok = (len == 0 || fwrite(data, 1, len, fp) == len) && fflush(fp) == 0;
+	if (ok) {
+		int fd = _fileno(fp);
+		if (fd >= 0 && _commit(fd) != 0)
+			ok = false;
+	}
+	if (fclose(fp) != 0)
+		ok = false;
+	if (ok) {
+		bool moved = false;
+		DWORD flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+		for (int attempt = 0; attempt < 5; attempt++) {
+			if (MoveFileExW(wtmp, wcfg, flags)) {
+				moved = true;
+				break;
+			}
+			DWORD err = GetLastError();
+			if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION)
+				break;
+			Sleep((DWORD)(10u * (unsigned)(attempt + 1)));
+		}
+		if (!moved)
+			ok = false;
+		else
+			file_note_fs_mutation();
+	}
+	if (!ok)
+		DeleteFileW(wtmp);
+	free(wtmp);
+	free(wcfg);
+	free(tmp_path);
+	return ok;
+#else
 	FILE *fp = fopen(tmp_path, "wb");
 	if (!fp) {
 		free(tmp_path);
 		return false;
 	}
 	bool ok = (len == 0 || fwrite(data, 1, len, fp) == len) && fflush(fp) == 0;
-#ifndef _WIN32
 	if (ok) {
 		int fd = fileno(fp);
 		if (fd >= 0)
 			(void)fsync(fd);
 	}
-#endif
 	if (fclose(fp) != 0)
 		ok = false;
 	if (ok) {
@@ -641,6 +755,7 @@ static bool write_config_atomic_unique(const char *cfg_path, const char *data, s
 		remove(tmp_path);
 	free(tmp_path);
 	return ok;
+#endif
 }
 
 static void persist_modifier_config_from_native(int lock_mask)
@@ -3642,6 +3757,9 @@ static void maybe_load_initial_modifier_config(void)
 	char *raw = file_read(cfg_path, &sz);
 	free(cfg_path);
 	if (!raw) {
+		pthread_mutex_lock(&g_mod_mutex);
+		g_initial_cfg_checked = true;
+		pthread_mutex_unlock(&g_mod_mutex);
 		free(ui_game_key);
 		return;
 	}
@@ -3649,6 +3767,9 @@ static void maybe_load_initial_modifier_config(void)
 	free(raw);
 	if (!root || !cJSON_IsObject(root)) {
 		cJSON_Delete(root);
+		pthread_mutex_lock(&g_mod_mutex);
+		g_initial_cfg_checked = true;
+		pthread_mutex_unlock(&g_mod_mutex);
 		free(ui_game_key);
 		return;
 	}
@@ -3741,6 +3862,8 @@ static void modifier_mark_config_ready(void)
 	if (!vm_globals_ready())
 		return;
 	maybe_load_initial_modifier_config();
+	s_mod_seen_ver = 0;
+	modifier_bump_state_ver();
 	if (!game_rance10) {
 		s_game_config_ready = true;
 		return;
@@ -8068,6 +8191,22 @@ void modifier_end_session(void)
 	pthread_cond_broadcast(&g_mod_cond);
 	pthread_mutex_unlock(&g_mod_mutex);
 
+	s_mod_seen_ver = 0;
+	s_seen_cfg_path_ver = 0;
+	s_vm_ready_published = false;
+	memset(&s_mod_snap, 0, sizeof(s_mod_snap));
+	s_mod_snap.font_pct = 100;
+	s_mod_snap.sb_pct = 100;
+	atomic_fetch_add_explicit(&g_cfg_path_ver, 1, memory_order_release);
+	modifier_bump_state_ver();
+#ifndef __ANDROID__
+	free(s_action_file);
+	s_action_file = NULL;
+	free(s_state_file);
+	s_state_file = NULL;
+	s_env_checked = false;
+#endif
+
 	vm_reset_rcs_session_state(true);
 	s_applied_font_scale_pct = 100;
 	s_applied_letter_spacing_pct = 100;
@@ -8075,7 +8214,11 @@ void modifier_end_session(void)
 	s_applied_overflow_guard = 1;
 	s_applied_scrollbar_scale_pct = 100;
 	parts_set_modifier_font_scale(100);
+	parts_set_modifier_scrollbar_scale(100);
 	gfx_set_modifier_font_scale(100);
+	gfx_set_letter_spacing_pct(100);
+	gfx_set_line_spacing_pct(100);
+	gfx_set_overflow_guard_enabled(1);
 	s_game_config_ready = false;
 	s_game_config_loaded = false;
 	vm_idx_cache_invalidate();
@@ -9962,6 +10105,7 @@ static _Noreturn void modifier_perform_clean_quit(void)
 {
 	atomic_store(&g_quit_requested, false);
 	input_clear_force_quit_request();
+	SDL_FlushEvent(SDL_QUIT);
 	input_set_touch_ctrl_skip(false);
 	s_in_modifier_frame = false;
 	mixer_flush_state(true);
@@ -9992,6 +10136,56 @@ static bool modifier_is_quit_action(const char *pending)
 	return is_quit;
 }
 
+static void modifier_take_frame_snapshot(bool consume_pending_sm, int *out_pending_sm,
+		char **out_actions, int *out_nr_actions)
+{
+	int pending_sm = -1;
+	int nr_actions = 0;
+	const char *ex_gid = (!game_rance10 && ex_is_active_extra_game()) ? ex_current_game_id() : "";
+
+	pthread_mutex_lock(&g_mod_mutex);
+	if (!s_vm_ready_published) {
+		g_vm_ready_cached = true;
+		s_vm_ready_published = true;
+	}
+	s_mod_snap.initial_cfg_checked = g_initial_cfg_checked;
+	s_mod_snap.font_pct = g_font_scale_pct;
+	s_mod_snap.sb_pct = g_scrollbar_scale_pct;
+	s_mod_snap.r10_lock_mask = g_live_lock_mask;
+	s_mod_snap.dd_lock_mask = g_dohna_lock_mask;
+	s_mod_snap.ev_lock_mask = g_evenicle_lock_mask;
+	s_mod_snap.sr_lock_mask = g_sr_lock_mask;
+	s_mod_snap.r01_lock_mask = g_r01_lock_mask;
+	s_mod_snap.r02_lock_mask = g_r02_lock_mask;
+	s_mod_snap.r03_lock_mask = g_r03_lock_mask;
+	s_mod_snap.r08_lock_mask = g_r08_lock_mask;
+	s_mod_snap.r09_lock_mask = g_r09_lock_mask;
+	s_mod_snap.ex_lock_mask = (ex_gid && ex_gid[0]) ? ex_get_lock_mask_locked(ex_gid) : 0;
+	s_mod_snap.req_seq = g_live_state_req_seq;
+	s_mod_snap.built_seq = g_live_state_built_seq;
+	if (consume_pending_sm) {
+		pending_sm = g_pending_lock_streamer_mode;
+		g_pending_lock_streamer_mode = -1;
+		s_mod_snap.has_pending_sm = false;
+	} else {
+		s_mod_snap.has_pending_sm = (g_pending_lock_streamer_mode >= 0);
+	}
+	if (out_actions && out_nr_actions) {
+		while (nr_actions < MOD_PENDING_ACTION_CAP) {
+			char *act = modifier_dequeue_action_locked();
+			if (!act)
+				break;
+			out_actions[nr_actions++] = act;
+		}
+	}
+	pthread_mutex_unlock(&g_mod_mutex);
+
+	if (out_pending_sm)
+		*out_pending_sm = pending_sm;
+	if (out_nr_actions)
+		*out_nr_actions = nr_actions;
+}
+
 void modifier_on_frame(void)
 {
 	if (!vm_is_ready() || s_in_modifier_frame)
@@ -10000,22 +10194,17 @@ void modifier_on_frame(void)
 		modifier_perform_clean_quit();
 	s_in_modifier_frame = true;
 
-	pthread_mutex_lock(&g_mod_mutex);
-	g_vm_ready_cached = true;
-	pthread_mutex_unlock(&g_mod_mutex);
-
 	static uint32_t s_frame_tick = 0;
 	s_frame_tick++;
 
-	maybe_load_initial_modifier_config();
-
 #ifndef __ANDROID__
-	static bool s_env_checked = false;
-	static const char *s_action_file = NULL;
-	static const char *s_state_file = NULL;
 	if (!s_env_checked) {
-		s_action_file = getenv("XSYS4_MOD_ACTION_FILE");
-		s_state_file  = getenv("XSYS4_MOD_STATE_FILE");
+		const char *af = getenv("XSYS4_MOD_ACTION_FILE");
+		const char *sf = getenv("XSYS4_MOD_STATE_FILE");
+		free(s_action_file);
+		free(s_state_file);
+		s_action_file = (af && af[0]) ? strdup(af) : NULL;
+		s_state_file = (sf && sf[0]) ? strdup(sf) : NULL;
 		s_env_checked = true;
 	}
 	if (s_action_file && s_action_file[0] && (s_frame_tick % 10 == 1)) {
@@ -10040,19 +10229,51 @@ void modifier_on_frame(void)
 	}
 #endif
 
+	if (game_rance10) {
+		vm_inspect_mod_streamer_ain();
+		if (!s_game_config_ready) {
+			if (vm_callstack_any_flag(FNO_FLAG_GAMEPLAY_SCENE) || s_frame_tick >= 60) {
+				modifier_mark_config_ready();
+			}
+		}
+	}
+
+	uint64_t cur_ver = atomic_load_explicit(&g_mod_state_ver, memory_order_acquire);
+	uint32_t cur_cfg_ver = atomic_load_explicit(&g_cfg_path_ver, memory_order_acquire);
+	bool actions_pending = __atomic_load_n(&g_pending_action_count, __ATOMIC_ACQUIRE) > 0;
+	bool cfg_needs_check = !s_mod_snap.initial_cfg_checked || (cur_cfg_ver != s_seen_cfg_path_ver);
+	bool need_sync = (cur_ver != s_mod_seen_ver) ||
+		cfg_needs_check ||
+		!s_vm_ready_published ||
+		actions_pending ||
+		(game_rance10 && s_game_config_ready && s_mod_snap.has_pending_sm) ||
+		(s_mod_snap.req_seq != s_mod_snap.built_seq);
+
+	int pending_lock_sm = -1;
+	char *pending_actions[MOD_PENDING_ACTION_CAP];
+	int nr_pending_actions = 0;
+
+	if (need_sync) {
+		if (cfg_needs_check) {
+			maybe_load_initial_modifier_config();
+			s_seen_cfg_path_ver = cur_cfg_ver;
+			cur_ver = atomic_load_explicit(&g_mod_state_ver, memory_order_acquire);
+		}
+		modifier_take_frame_snapshot(game_rance10 && s_game_config_ready,
+				&pending_lock_sm, pending_actions, &nr_pending_actions);
+		s_mod_seen_ver = cur_ver;
+	}
+
 	if (!game_rance10) {
 		bool action_applied = false;
 		bool refresh_r02_hud = false;
 		int refresh_r08_hud = 0;
 		int refresh_r09_hud = 0;
-		for (;;) {
-			pthread_mutex_lock(&g_mod_mutex);
-			char *pending = modifier_dequeue_action_locked();
-			pthread_mutex_unlock(&g_mod_mutex);
-			if (!pending)
-				break;
+		for (int ai = 0; ai < nr_pending_actions; ai++) {
+			char *pending = pending_actions[ai];
 			if (modifier_is_quit_action(pending)) {
-				free(pending);
+				for (int aj = ai; aj < nr_pending_actions; aj++)
+					free(pending_actions[aj]);
 				modifier_perform_clean_quit();
 			}
 			if (game_dohnadohna) {
@@ -10086,29 +10307,22 @@ void modifier_on_frame(void)
 			}
 			free(pending);
 		}
+		if (action_applied) {
+			uint64_t post_ver = atomic_load_explicit(&g_mod_state_ver, memory_order_acquire);
+			modifier_take_frame_snapshot(false, NULL, NULL, NULL);
+			s_mod_seen_ver = post_ver;
+		}
 
-		int desired_font_pct = 100;
-		int desired_sb_pct = 100;
-		int dd_lock_mask = 0;
-		int ev_lock_mask = 0;
-		int sr_lock_mask = 0;
-		int r01_lock_mask = 0;
-		int r02_lock_mask = 0;
-		int r03_lock_mask = 0;
-		int r08_lock_mask = 0;
-		int r09_lock_mask = 0;
-		pthread_mutex_lock(&g_mod_mutex);
-		desired_font_pct = g_font_scale_pct;
-		desired_sb_pct = g_scrollbar_scale_pct;
-		dd_lock_mask = g_dohna_lock_mask;
-		ev_lock_mask = g_evenicle_lock_mask;
-		sr_lock_mask = g_sr_lock_mask;
-		r01_lock_mask = g_r01_lock_mask;
-		r02_lock_mask = g_r02_lock_mask;
-		r03_lock_mask = g_r03_lock_mask;
-		r08_lock_mask = g_r08_lock_mask;
-		r09_lock_mask = g_r09_lock_mask;
-		pthread_mutex_unlock(&g_mod_mutex);
+		int desired_font_pct = s_mod_snap.font_pct;
+		int desired_sb_pct = s_mod_snap.sb_pct;
+		int dd_lock_mask = s_mod_snap.dd_lock_mask;
+		int ev_lock_mask = s_mod_snap.ev_lock_mask;
+		int sr_lock_mask = s_mod_snap.sr_lock_mask;
+		int r01_lock_mask = s_mod_snap.r01_lock_mask;
+		int r02_lock_mask = s_mod_snap.r02_lock_mask;
+		int r03_lock_mask = s_mod_snap.r03_lock_mask;
+		int r08_lock_mask = s_mod_snap.r08_lock_mask;
+		int r09_lock_mask = s_mod_snap.r09_lock_mask;
 
 		bool ui_changed = action_applied;
 		int desired_letter_sp = gfx_get_letter_spacing_pct();
@@ -10152,7 +10366,7 @@ void modifier_on_frame(void)
 		} else if (game_rance9 && r09_lock_mask != 0) {
 			refresh_r09_hud |= vm_enforce_r09_locks(r09_lock_mask);
 		} else if (ex_is_active_extra_game()) {
-			vm_ex_enforce_locks();
+			vm_ex_enforce_locks(s_mod_snap.ex_lock_mask);
 		}
 		if (game_sengokurance && (action_applied || (sr_lock_mask & (LOCK_SR_INF_GOLD | LOCK_SR_MAX_SAT))))
 			sr_refresh_hud(action_applied);
@@ -10178,11 +10392,9 @@ void modifier_on_frame(void)
 			s_r09_applying = false;
 		}
 
-		pthread_mutex_lock(&g_mod_mutex);
-		int lock_mask = g_live_lock_mask;
-		uint32_t req_seq = g_live_state_req_seq;
-		bool need_snap = (req_seq != g_live_state_built_seq) || ui_changed;
-		pthread_mutex_unlock(&g_mod_mutex);
+		int lock_mask = s_mod_snap.r10_lock_mask;
+		uint32_t req_seq = s_mod_snap.req_seq;
+		bool need_snap = (req_seq != s_mod_snap.built_seq) || ui_changed;
 
 #ifndef __ANDROID__
 		if (s_state_file && s_state_file[0] && (ui_changed || (s_frame_tick % 15 == 1))) {
@@ -10208,6 +10420,7 @@ void modifier_on_frame(void)
 			free(g_cached_live_state_json);
 			g_cached_live_state_json = snap;
 			g_live_state_built_seq = req_seq;
+			s_mod_snap.built_seq = req_seq;
 			pthread_cond_broadcast(&g_mod_cond);
 			pthread_mutex_unlock(&g_mod_mutex);
 		}
@@ -10216,23 +10429,8 @@ void modifier_on_frame(void)
 		return;
 	}
 
-	vm_inspect_mod_streamer_ain();
-	if (!s_game_config_ready) {
-		if (vm_callstack_any_flag(FNO_FLAG_GAMEPLAY_SCENE) || s_frame_tick >= 60) {
-			modifier_mark_config_ready();
-		}
-	}
-
 	vm_restore_temp_rcs_overrides(false);
 	vm_ensure_card_org_fallback_proc();
-
-	pthread_mutex_lock(&g_mod_mutex);
-	int pending_lock_sm = -1;
-	if (s_game_config_ready) {
-		pending_lock_sm = g_pending_lock_streamer_mode;
-		g_pending_lock_streamer_mode = -1;
-	}
-	pthread_mutex_unlock(&g_mod_mutex);
 
 	bool did_streamer_sync = false;
 
@@ -10240,35 +10438,30 @@ void modifier_on_frame(void)
 		vm_clear_card_cache();
 	}
 	if (pending_lock_sm == 0 || pending_lock_sm == 1) {
-		int cur_mask;
-		pthread_mutex_lock(&g_mod_mutex);
-		cur_mask = g_live_lock_mask;
-		pthread_mutex_unlock(&g_mod_mutex);
+		int cur_mask = s_mod_snap.r10_lock_mask;
 		vm_set_streamer_mode(pending_lock_sm, true, true);
 		persist_modifier_config_from_native(cur_mask);
 		did_streamer_sync = true;
 	}
-	for (;;) {
-		pthread_mutex_lock(&g_mod_mutex);
-		char *pending = modifier_dequeue_action_locked();
-		pthread_mutex_unlock(&g_mod_mutex);
-		if (!pending)
-			break;
+	for (int ai = 0; ai < nr_pending_actions; ai++) {
+		char *pending = pending_actions[ai];
 		if (modifier_is_quit_action(pending)) {
-			free(pending);
+			for (int aj = ai; aj < nr_pending_actions; aj++)
+				free(pending_actions[aj]);
 			modifier_perform_clean_quit();
 		}
 		vm_execute_pending_action(pending);
 		free(pending);
 		did_streamer_sync = true;
 	}
+	if (nr_pending_actions > 0) {
+		uint64_t post_ver = atomic_load_explicit(&g_mod_state_ver, memory_order_acquire);
+		modifier_take_frame_snapshot(false, NULL, NULL, NULL);
+		s_mod_seen_ver = post_ver;
+	}
 
-	int desired_font_pct = 100;
-	int desired_sb_pct = 100;
-	pthread_mutex_lock(&g_mod_mutex);
-	desired_font_pct = g_font_scale_pct;
-	desired_sb_pct = g_scrollbar_scale_pct;
-	pthread_mutex_unlock(&g_mod_mutex);
+	int desired_font_pct = s_mod_snap.font_pct;
+	int desired_sb_pct = s_mod_snap.sb_pct;
 
 	int desired_letter_sp = gfx_get_letter_spacing_pct();
 	int desired_line_sp = gfx_get_line_spacing_pct();
@@ -10319,6 +10512,7 @@ void modifier_on_frame(void)
 		g_live_lock_mask |= LOCK_DISABLE_STREAMER_MODE;
 		cur_mask = g_live_lock_mask;
 		pthread_mutex_unlock(&g_mod_mutex);
+		s_mod_snap.r10_lock_mask = cur_mask;
 		vm_set_streamer_mode(0, true, true);
 		persist_modifier_config_from_native(cur_mask);
 		did_streamer_sync = true;
@@ -10336,10 +10530,7 @@ void modifier_on_frame(void)
 	    !in_rcs) {
 		int cur_sm = vm_get_live_streamer_mode(false);
 		if (cur_sm == 0 || cur_sm == 1) {
-			int cur_mask;
-			pthread_mutex_lock(&g_mod_mutex);
-			cur_mask = g_live_lock_mask;
-			pthread_mutex_unlock(&g_mod_mutex);
+			int cur_mask = s_mod_snap.r10_lock_mask;
 
 			if (cur_sm == 0) {
 				if (s_last_observed_summary_mode != 0 ||
@@ -10349,6 +10540,7 @@ void modifier_on_frame(void)
 					g_live_lock_mask |= LOCK_DISABLE_STREAMER_MODE;
 					new_mask = g_live_lock_mask;
 					pthread_mutex_unlock(&g_mod_mutex);
+					s_mod_snap.r10_lock_mask = new_mask;
 					vm_set_streamer_mode(0, true, true);
 					persist_modifier_config_from_native(new_mask);
 					did_streamer_sync = true;
@@ -10367,6 +10559,7 @@ void modifier_on_frame(void)
 						g_live_lock_mask &= ~LOCK_DISABLE_STREAMER_MODE;
 						new_mask = g_live_lock_mask;
 						pthread_mutex_unlock(&g_mod_mutex);
+						s_mod_snap.r10_lock_mask = new_mask;
 						vm_set_streamer_mode(1, true, true);
 						persist_modifier_config_from_native(new_mask);
 						did_streamer_sync = true;
@@ -10382,11 +10575,9 @@ void modifier_on_frame(void)
 		vm_refresh_live_streamer_ui();
 	}
 
-	pthread_mutex_lock(&g_mod_mutex);
-	int lock_mask = g_live_lock_mask;
-	uint32_t req_seq = g_live_state_req_seq;
-	bool need_snap = (req_seq != g_live_state_built_seq) || did_streamer_sync;
-	pthread_mutex_unlock(&g_mod_mutex);
+	int lock_mask = s_mod_snap.r10_lock_mask;
+	uint32_t req_seq = s_mod_snap.req_seq;
+	bool need_snap = (req_seq != s_mod_snap.built_seq) || did_streamer_sync;
 
 	if (lock_mask & ~LOCK_DISABLE_STREAMER_MODE) {
 		vm_enforce_locks(lock_mask);
@@ -10418,6 +10609,7 @@ void modifier_on_frame(void)
 		free(g_cached_live_state_json);
 		g_cached_live_state_json = snap;
 		g_live_state_built_seq = req_seq;
+		s_mod_snap.built_seq = req_seq;
 		pthread_cond_broadcast(&g_mod_cond);
 		pthread_mutex_unlock(&g_mod_mutex);
 	}
@@ -10436,6 +10628,7 @@ static void set_game_lock_mask(bool *init_flag, int *target, int mask)
 	*target = mask;
 	save_r10_mask = g_live_lock_mask;
 	pthread_mutex_unlock(&g_mod_mutex);
+	modifier_bump_state_ver();
 	persist_modifier_config_from_native(save_r10_mask);
 }
 
@@ -10609,6 +10802,7 @@ char *modifier_api_get_live_state_json(void)
 #else
 	if (g_vm_ready_cached) {
 		uint32_t target_seq = ++g_live_state_req_seq;
+		modifier_bump_state_ver();
 		struct timespec ts;
 		if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
 			ts.tv_nsec += 25000000L; /* 25ms max wait (~1.5 frames at 60fps) */
@@ -10637,6 +10831,8 @@ void modifier_api_set_config_path(const char *path)
 	g_modifier_config_path = strdup(path);
 	g_initial_cfg_checked = false;
 	pthread_mutex_unlock(&g_mod_mutex);
+	atomic_fetch_add_explicit(&g_cfg_path_ver, 1, memory_order_release);
+	modifier_bump_state_ver();
 }
 
 void modifier_api_apply_live_action(const char *action_json)
@@ -10667,6 +10863,7 @@ static void set_rance10_lock_mask(int mask)
 		g_pending_lock_streamer_mode = next_dis ? 0 : 1;
 	}
 	pthread_mutex_unlock(&g_mod_mutex);
+	modifier_bump_state_ver();
 }
 
 void modifier_api_set_lock_mask(enum modifier_lock_game game, int mask)
@@ -10732,8 +10929,10 @@ void modifier_api_set_game_lock_mask(const char *game_id, int mask)
 	}
 	save_r10_mask = g_live_lock_mask;
 	pthread_mutex_unlock(&g_mod_mutex);
-	if (updated)
+	if (updated) {
+		modifier_bump_state_ver();
 		persist_modifier_config_from_native(save_r10_mask);
+	}
 }
 
 int modifier_api_get_game_lock_mask(const char *game_id)
@@ -10803,6 +11002,7 @@ void modifier_api_restart_game(void)
 	pthread_mutex_lock(&g_mod_mutex);
 	modifier_clear_actions_locked();
 	pthread_mutex_unlock(&g_mod_mutex);
+	modifier_bump_state_ver();
 	vm_request_reset();
 }
 
@@ -10814,6 +11014,7 @@ void modifier_api_quit_game(void)
 	pthread_mutex_lock(&g_mod_mutex);
 	modifier_clear_actions_locked();
 	pthread_mutex_unlock(&g_mod_mutex);
+	modifier_bump_state_ver();
 	input_request_force_quit();
 }
 
@@ -10823,6 +11024,7 @@ void modifier_api_set_ui_scale_game_key(const char *game_key)
 	free(g_ui_scale_game_key);
 	g_ui_scale_game_key = (game_key && game_key[0]) ? strdup(game_key) : NULL;
 	pthread_mutex_unlock(&g_mod_mutex);
+	modifier_bump_state_ver();
 }
 
 void modifier_api_set_ui_scale(int font_pct, int scrollbar_pct)
@@ -10834,6 +11036,7 @@ void modifier_api_set_ui_scale(int font_pct, int scrollbar_pct)
 	g_font_scale_pct = fp;
 	g_scrollbar_scale_pct = sp;
 	pthread_mutex_unlock(&g_mod_mutex);
+	modifier_bump_state_ver();
 	/* Actual parts_set_modifier_* + live refresh run on SDLThread in modifier_on_frame. */
 }
 

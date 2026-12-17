@@ -24,6 +24,7 @@
 #include "config.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "portab.h"
 #include "system.h"
@@ -69,12 +70,24 @@ void dt_setfont(FontType type, int size) {
  * @return: 実際に描画した幅
  */ 
 int dt_drawtext_col(SDL_Surface *sf, int x, int y, char *buf, int r, int g, int b) {
-	SDL_Surface *glyph = ags_drawStringToSurface(buf, r, g, b, dt_spec);
-	if (glyph == NULL) return 0;
+	int ls_pct = font_get_user_letter_spacing();
+	char *utf8 = toUTF8(buf);
+	SDL_Color color = {r, g, b, 255};
+	SDL_Surface *glyph = font_render_text(dt_spec, utf8, color, true);
+	if (glyph == NULL) {
+		free(utf8);
+		return 0;
+	}
 
 	SDL_Rect rect = {x, y, glyph->w, glyph->h};
-	SDL_SetSurfaceBlendMode(glyph, SDL_BLENDMODE_NONE);
+	SDL_SetSurfaceBlendMode(glyph,
+		ls_pct < FONT_USER_LETTER_SPACING_DEFAULT ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
 	sdl_BlitSurfaceClipped(glyph, NULL, sf, &rect);
 	SDL_DestroySurface(glyph);
-	return rect.w;
+
+	int adv = rect.w;
+	if (ls_pct < FONT_USER_LETTER_SPACING_DEFAULT)
+		font_measure_text(dt_spec, utf8, -1, true, &adv, NULL);
+	free(utf8);
+	return adv;
 }

@@ -750,11 +750,39 @@ struct parts_context {
 	int next_free_no;
 	bool z_dirty;
 	uint64_t next_z_seq;
+	uint64_t text_layout_gen;
 	bool full_tree_dirty;
 	int activity_unlinked_binds;
 };
 extern struct parts_context *parts_current;
 extern uint64_t parts_render_gen;
+
+static inline bool parts_subtree_has_text(const struct parts *p)
+{
+	if (!p)
+		return false;
+	for (int i = 0; i < PARTS_NR_STATES; i++) {
+		if (p->states[i].type == PARTS_TEXT)
+			return true;
+	}
+	struct parts *child;
+	PARTS_FOREACH_CHILD(child, p) {
+		if (parts_subtree_has_text(child))
+			return true;
+	}
+	return false;
+}
+
+static inline void parts_text_layout_dirty(void)
+{
+	if (parts_current)
+		parts_current->text_layout_gen++;
+}
+
+static inline uint64_t parts_get_text_layout_gen(void)
+{
+	return parts_current ? (parts_current->text_layout_gen + 1u) : 1u;
+}
 
 #define PARTS_ACTIVITY_MULTI ((void *)(uintptr_t)1)
 

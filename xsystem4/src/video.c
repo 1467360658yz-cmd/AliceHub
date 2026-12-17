@@ -74,6 +74,7 @@ static bool effective_wait_vsync(bool requested);
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu_engines.h"
 static Texture *switch_menu_surface;
+static Texture switch_menu_tex;
 #endif
 #ifdef __SWITCH__
 #include "input.h"
@@ -1573,13 +1574,10 @@ static void bind_upscaler_uniforms(void)
 		glUniform1f(upscaler.gamma_uniform, upscaler.gamma_val);
 }
 
-static void init_upscaler(void)
+static enum upscaler_mode resolve_upscaler_target_mode(
+		const struct upscaler_override_cfg *ov, bool *implicit_default_out)
 {
-	struct upscaler_override_cfg ov;
-	SDL_AtomicLock(&upscaler_cfg_lock);
-	ov = upscaler_override;
-	SDL_AtomicUnlock(&upscaler_cfg_lock);
-	const char *mode = ov.active ? ov.mode : SDL_getenv("ALICEHUB_UPSCALER");
+	const char *mode = (ov && ov->active) ? ov->mode : SDL_getenv("ALICEHUB_UPSCALER");
 	bool implicit_default = false;
 	if (!mode || !*mode || !strcmp(mode, "default")) {
 #ifdef __EMSCRIPTEN__
@@ -1588,9 +1586,124 @@ static void init_upscaler(void)
 		mode = "lanczos";
 		implicit_default = true;
 #else
-		return;
+		if (implicit_default_out)
+			*implicit_default_out = false;
+		return UPSCALER_NONE;
 #endif
 	}
+	if (implicit_default_out)
+		*implicit_default_out = implicit_default;
+	if (!strcmp(mode, "anime4k"))
+		return UPSCALER_ANIME4K;
+	if (!strcmp(mode, "fsr"))
+		return UPSCALER_FSR;
+	if (!strcmp(mode, "cas"))
+		return UPSCALER_CAS;
+	if (!strcmp(mode, "lanczos"))
+		return UPSCALER_LANCZOS;
+	if (!strcmp(mode, "catmull_rom"))
+		return UPSCALER_CATMULL_ROM;
+	if (!strcmp(mode, "xbrz"))
+		return UPSCALER_XBRZ;
+	if (!strcmp(mode, "sharp_bilinear"))
+		return UPSCALER_SHARP_BILINEAR;
+	if (!strcmp(mode, "nearest"))
+		return UPSCALER_NEAREST;
+	return UPSCALER_NONE;
+}
+
+static void apply_upscaler_params(enum upscaler_mode mode,
+		const struct upscaler_override_cfg *ov, bool implicit_default)
+{
+	upscaler.implicit_default = (mode == UPSCALER_LANCZOS) ? implicit_default : false;
+	upscaler.vibrance = implicit_default ? 0.0f
+		: resolve_upscaler_int(ov, ov ? ov->vibrance : -1000, "ALICEHUB_UPSCALER_VIBRANCE", 0, -50, 50) / 100.0f;
+	upscaler.gamma_val = implicit_default ? 1.0f
+		: resolve_upscaler_int(ov, ov ? ov->gamma_pct : -1000, "ALICEHUB_UPSCALER_GAMMA", 100, 70, 130) / 100.0f;
+	upscaler.strength = 0.0f;
+	upscaler.deblur = 0.0f;
+	upscaler.edge_threshold = 0.0f;
+	upscaler.softness = 0.0f;
+	upscaler.anti_ring = 0.0f;
+	upscaler.min_scale_pct = 100;
+
+	switch (mode) {
+	case UPSCALER_ANIME4K:
+		upscaler.strength = resolve_upscaler_int(ov, ov ? ov->strength : -1000, "ALICEHUB_UPSCALER_STRENGTH", 80, 0, 200) / 100.0f;
+		upscaler.deblur = resolve_upscaler_int(ov, ov ? ov->deblur : -1000, "ALICEHUB_UPSCALER_DEBLUR", 0, 0, 100) / 100.0f;
+		upscaler.edge_threshold = resolve_upscaler_int(ov, ov ? ov->edge_threshold : -1000, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
+		upscaler.softness = resolve_upscaler_int(ov, ov ? ov->softness : -1000, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+		upscaler.anti_ring = resolve_upscaler_int(ov, ov ? ov->anti_ring : -1000, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+		upscaler.min_scale_pct = resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 120, 100, 200);
+		break;
+	case UPSCALER_FSR:
+		upscaler.strength = resolve_upscaler_int(ov, ov ? ov->strength : -1000, "ALICEHUB_UPSCALER_STRENGTH", 85, 0, 200) / 100.0f;
+		upscaler.edge_threshold = resolve_upscaler_int(ov, ov ? ov->edge_threshold : -1000, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
+		upscaler.softness = resolve_upscaler_int(ov, ov ? ov->softness : -1000, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+		upscaler.anti_ring = resolve_upscaler_int(ov, ov ? ov->anti_ring : -1000, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+		upscaler.min_scale_pct = resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		break;
+	case UPSCALER_CAS:
+		upscaler.strength = resolve_upscaler_int(ov, ov ? ov->strength : -1000, "ALICEHUB_UPSCALER_STRENGTH", 75, 0, 200) / 100.0f;
+		upscaler.edge_threshold = resolve_upscaler_int(ov, ov ? ov->edge_threshold : -1000, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 10, 0, 100) / 100.0f;
+		upscaler.softness = resolve_upscaler_int(ov, ov ? ov->softness : -1000, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+		upscaler.min_scale_pct = resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		break;
+	case UPSCALER_LANCZOS:
+		upscaler.strength = implicit_default ? 0.0f
+			: resolve_upscaler_int(ov, ov ? ov->strength : -1000, "ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
+		upscaler.softness = implicit_default ? 0.0f
+			: resolve_upscaler_int(ov, ov ? ov->softness : -1000, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+		upscaler.anti_ring = implicit_default ? 1.0f
+			: (resolve_upscaler_int(ov, ov ? ov->anti_ring : -1000, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f);
+		upscaler.min_scale_pct = implicit_default ? 100
+			: resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		break;
+	case UPSCALER_CATMULL_ROM:
+		upscaler.strength = resolve_upscaler_int(ov, ov ? ov->strength : -1000, "ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
+		upscaler.softness = resolve_upscaler_int(ov, ov ? ov->softness : -1000, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+		upscaler.anti_ring = resolve_upscaler_int(ov, ov ? ov->anti_ring : -1000, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+		upscaler.min_scale_pct = resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		break;
+	case UPSCALER_XBRZ:
+		upscaler.strength = resolve_upscaler_int(ov, ov ? ov->strength : -1000, "ALICEHUB_UPSCALER_STRENGTH", 100, 0, 200) / 100.0f;
+		upscaler.edge_threshold = resolve_upscaler_int(ov, ov ? ov->edge_threshold : -1000, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 20, 0, 100) / 100.0f;
+		upscaler.softness = resolve_upscaler_int(ov, ov ? ov->softness : -1000, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+		upscaler.min_scale_pct = resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		break;
+	case UPSCALER_SHARP_BILINEAR:
+		upscaler.softness = resolve_upscaler_int(ov, ov ? ov->softness : -1000, "ALICEHUB_UPSCALER_SOFTNESS", 25, 0, 100) / 100.0f;
+		upscaler.min_scale_pct = resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		break;
+	case UPSCALER_NEAREST:
+		upscaler.min_scale_pct = resolve_upscaler_int(ov, ov ? ov->min_scale_pct : -1000, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		break;
+	case UPSCALER_NONE:
+	default:
+		break;
+	}
+}
+
+static bool upscaler_programs_ready(enum upscaler_mode mode)
+{
+	if (mode == UPSCALER_NONE)
+		return upscaler.mode == UPSCALER_NONE && !upscaler.output.program;
+	if (upscaler.mode != mode || !upscaler.output.program)
+		return false;
+	if (mode == UPSCALER_ANIME4K) {
+		return upscaler.anime4k &&
+			upscaler.anime4k_passes[0].program &&
+			upscaler.anime4k_passes[1].program;
+	}
+	return true;
+}
+
+static void init_upscaler_from_cfg(const struct upscaler_override_cfg *ov)
+{
+	bool implicit_default = false;
+	enum upscaler_mode target_mode = resolve_upscaler_target_mode(ov, &implicit_default);
+	if (target_mode == UPSCALER_NONE)
+		return;
 
 	upscaler.gauss_uniform = -1;
 	upscaler.strength_uniform = -1;
@@ -1600,14 +1713,10 @@ static void init_upscaler(void)
 	upscaler.anti_ring_uniform = -1;
 	upscaler.vibrance_uniform = -1;
 	upscaler.gamma_uniform = -1;
-	upscaler.implicit_default = false;
-	upscaler.vibrance = implicit_default ? 0.0f
-		: resolve_upscaler_int(&ov, ov.vibrance, "ALICEHUB_UPSCALER_VIBRANCE", 0, -50, 50) / 100.0f;
-	upscaler.gamma_val = implicit_default ? 1.0f
-		: resolve_upscaler_int(&ov, ov.gamma_pct, "ALICEHUB_UPSCALER_GAMMA", 100, 70, 130) / 100.0f;
 
 	const char *vertex = "shaders/render.v.glsl";
-	if (!strcmp(mode, "anime4k")) {
+	switch (target_mode) {
+	case UPSCALER_ANIME4K: {
 		const char *fragment = "shaders/anime4k.f.glsl";
 		if (load_shader_program(&upscaler.anime4k_passes[0], vertex, fragment, "#define ANIME4K_HORIZONTAL\n", true) &&
 		    load_shader_program(&upscaler.anime4k_passes[1], vertex, fragment, "#define ANIME4K_VERTICAL\n", true) &&
@@ -1616,94 +1725,88 @@ static void init_upscaler(void)
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_ANIME4K;
 			upscaler.anime4k = true;
-			upscaler.strength = resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 80, 0, 200) / 100.0f;
-			upscaler.deblur = resolve_upscaler_int(&ov, ov.deblur, "ALICEHUB_UPSCALER_DEBLUR", 0, 0, 100) / 100.0f;
-			upscaler.edge_threshold = resolve_upscaler_int(&ov, ov.edge_threshold, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
-			upscaler.softness = resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
-			upscaler.anti_ring = resolve_upscaler_int(&ov, ov.anti_ring, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 120, 100, 200);
+			apply_upscaler_params(UPSCALER_ANIME4K, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
-	} else if (!strcmp(mode, "fsr")) {
+		break;
+	}
+	case UPSCALER_FSR:
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define FSR\n", true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_FSR;
-			upscaler.strength = resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 85, 0, 200) / 100.0f;
-			upscaler.edge_threshold = resolve_upscaler_int(&ov, ov.edge_threshold, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
-			upscaler.softness = resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
-			upscaler.anti_ring = resolve_upscaler_int(&ov, ov.anti_ring, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			apply_upscaler_params(UPSCALER_FSR, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
-	} else if (!strcmp(mode, "cas")) {
+		break;
+	case UPSCALER_CAS:
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define CAS\n", true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_CAS;
-			upscaler.strength = resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 75, 0, 200) / 100.0f;
-			upscaler.edge_threshold = resolve_upscaler_int(&ov, ov.edge_threshold, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 10, 0, 100) / 100.0f;
-			upscaler.softness = resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			apply_upscaler_params(UPSCALER_CAS, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
-	} else if (!strcmp(mode, "lanczos")) {
+		break;
+	case UPSCALER_LANCZOS:
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define LANCZOS\n", true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_LANCZOS;
-			upscaler.implicit_default = implicit_default;
-			upscaler.strength = implicit_default ? 0.0f
-				: resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
-			upscaler.softness = implicit_default ? 0.0f
-				: resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
-			upscaler.anti_ring = implicit_default ? 1.0f
-				: (resolve_upscaler_int(&ov, ov.anti_ring, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f);
-			upscaler.min_scale_pct = implicit_default ? 100
-				: resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			apply_upscaler_params(UPSCALER_LANCZOS, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
-	} else if (!strcmp(mode, "catmull_rom")) {
+		break;
+	case UPSCALER_CATMULL_ROM:
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define CATMULL_ROM\n", true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_CATMULL_ROM;
-			upscaler.strength = resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
-			upscaler.softness = resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
-			upscaler.anti_ring = resolve_upscaler_int(&ov, ov.anti_ring, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			apply_upscaler_params(UPSCALER_CATMULL_ROM, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
-	} else if (!strcmp(mode, "xbrz")) {
+		break;
+	case UPSCALER_XBRZ:
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define XBRZ\n", true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_XBRZ;
-			upscaler.strength = resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 100, 0, 200) / 100.0f;
-			upscaler.edge_threshold = resolve_upscaler_int(&ov, ov.edge_threshold, "ALICEHUB_UPSCALER_EDGE_THRESHOLD", 20, 0, 100) / 100.0f;
-			upscaler.softness = resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			apply_upscaler_params(UPSCALER_XBRZ, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
-	} else if (!strcmp(mode, "sharp_bilinear")) {
+		break;
+	case UPSCALER_SHARP_BILINEAR:
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define SHARP_BILINEAR\n", true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_SHARP_BILINEAR;
-			upscaler.softness = resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 25, 0, 100) / 100.0f;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			apply_upscaler_params(UPSCALER_SHARP_BILINEAR, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
-	} else if (!strcmp(mode, "nearest")) {
+		break;
+	case UPSCALER_NEAREST:
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", NULL, true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_NEAREST;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			apply_upscaler_params(UPSCALER_NEAREST, ov, implicit_default);
 		} else {
 			release_upscaler();
 		}
+		break;
+	case UPSCALER_NONE:
+	default:
+		break;
 	}
+}
+
+static void init_upscaler(void)
+{
+	struct upscaler_override_cfg ov;
+	SDL_AtomicLock(&upscaler_cfg_lock);
+	ov = upscaler_override;
+	SDL_AtomicUnlock(&upscaler_cfg_lock);
+	init_upscaler_from_cfg(&ov);
 }
 
 void gfx_request_upscaler_reload(void)
@@ -1741,8 +1844,19 @@ static bool reload_upscaler_if_pending(void)
 	if (!gfx_initialized || !ensure_current_gl_context(true))
 		return false;
 	atomic_store_explicit(&upscaler_reload_requested, false, memory_order_release);
+	struct upscaler_override_cfg ov;
+	SDL_AtomicLock(&upscaler_cfg_lock);
+	ov = upscaler_override;
+	SDL_AtomicUnlock(&upscaler_cfg_lock);
+	bool implicit_default = false;
+	enum upscaler_mode target_mode = resolve_upscaler_target_mode(&ov, &implicit_default);
+	if (upscaler_programs_ready(target_mode)) {
+		if (target_mode != UPSCALER_NONE)
+			apply_upscaler_params(target_mode, &ov, implicit_default);
+		return true;
+	}
 	release_upscaler();
-	init_upscaler();
+	init_upscaler_from_cfg(&ov);
 	return true;
 }
 
@@ -2630,6 +2744,12 @@ void gfx_fini(void)
 	pinned_draw_bound = false;
 	rgb_fbo_supported = true;
 	gfx_delete_texture(&main_surface);
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
+	if (switch_menu_tex.handle)
+		gfx_delete_texture(&switch_menu_tex);
+	memset(&switch_menu_tex, 0, sizeof(switch_menu_tex));
+	switch_menu_surface = NULL;
+#endif
 	if (SDL_GL_GetCurrentContext() == sdl.gl.context && sdl.gl.context)
 		release_upscaler();
 	else
@@ -3668,17 +3788,34 @@ void gfx_swap(void)
 bool gfx_switch_menu_present(void *context, SDL_Surface *panel)
 {
 	(void)context;
+	if (!panel || !panel->pixels || panel->w <= 0 || panel->h <= 0)
+		return false;
 	if (!gfx_initialized || !ensure_current_gl_context(true))
 		return false;
-	Texture texture = {0};
-	gfx_init_texture_with_pixels(&texture, panel->w, panel->h, panel->pixels);
-	if (!texture.handle)
-		return false;
-	texture.opaque = true;
-	switch_menu_surface = &texture;
+	if (switch_menu_tex.handle &&
+	    switch_menu_tex.ctx_gen == gfx_ctx_gen &&
+	    switch_menu_tex.w == panel->w &&
+	    switch_menu_tex.h == panel->h) {
+		glBindTexture(GL_TEXTURE_2D, switch_menu_tex.handle);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, panel->w, panel->h,
+			GL_RGBA, GL_UNSIGNED_BYTE, panel->pixels);
+		glBindTexture(GL_TEXTURE_2D, 0);
+	} else {
+		if (switch_menu_tex.handle) {
+			if (switch_menu_tex.ctx_gen == gfx_ctx_gen)
+				gfx_delete_texture(&switch_menu_tex);
+			else
+				memset(&switch_menu_tex, 0, sizeof(switch_menu_tex));
+		}
+		gfx_init_texture_with_pixels(&switch_menu_tex, panel->w, panel->h, panel->pixels);
+		if (!switch_menu_tex.handle)
+			return false;
+		set_live_texture_uniform_alpha(switch_menu_tex.handle, true);
+		switch_menu_tex.opaque = true;
+	}
+	switch_menu_surface = &switch_menu_tex;
 	gfx_swap();
 	switch_menu_surface = NULL;
-	gfx_delete_texture(&texture);
 	return true;
 }
 
@@ -3813,6 +3950,10 @@ bool gfx_recover_gl_if_needed(void)
 
 	memset(&default_shader, 0, sizeof(default_shader));
 	memset(&upscaler, 0, sizeof(upscaler));
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
+	memset(&switch_menu_tex, 0, sizeof(switch_menu_tex));
+	switch_menu_surface = NULL;
+#endif
 	sdl.gl.vao = 0;
 	sdl.gl.vbo = 0;
 	sdl.gl.quad_vbo = 0;

@@ -807,6 +807,14 @@ struct fs_text_run {
 	float orig_h, eff_h;
 };
 
+static struct fs_text_item *fs_scratch_items = NULL;
+static int fs_scratch_items_cap = 0;
+static struct fs_text_run *fs_scratch_runs = NULL;
+static int fs_scratch_runs_cap = 0;
+static float *fs_scratch_out_x = NULL;
+static float *fs_scratch_out_y = NULL;
+static int fs_scratch_out_cap = 0;
+
 static Point fs_origin_offset(int mode, int w, int h)
 {
 	switch (mode) {
@@ -1074,7 +1082,16 @@ static void fs_layout_layer_group(struct fs_text_item *items, int count, int pct
 
 	// 1. Group items into visual rows by overlapping original vertical spans,
 	//    then sort each row left-to-right and extract per-character text runs.
-	struct fs_text_run *runs = xcalloc((size_t)count, sizeof(*runs));
+	if (count > fs_scratch_runs_cap) {
+		int new_cap = fs_scratch_runs_cap ? fs_scratch_runs_cap * 2 : 64;
+		while (new_cap < count)
+			new_cap *= 2;
+		fs_scratch_runs = xrealloc_array(fs_scratch_runs, (size_t)fs_scratch_runs_cap,
+			(size_t)new_cap, sizeof(*fs_scratch_runs));
+		fs_scratch_runs_cap = new_cap;
+	}
+	struct fs_text_run *runs = fs_scratch_runs;
+	memset(runs, 0, (size_t)count * sizeof(*runs));
 	int nr_runs = 0;
 
 	int row_start = 0;
@@ -1178,8 +1195,18 @@ static void fs_layout_layer_group(struct fs_text_item *items, int count, int pct
 		if (nr_runs > 1)
 			qsort(runs, (size_t)nr_runs, sizeof(*runs), fs_cmp_run_pos);
 
-		float *out_x = xmalloc((size_t)count * sizeof(float));
-		float *out_y = xmalloc((size_t)count * sizeof(float));
+		if (count > fs_scratch_out_cap) {
+			int new_cap = fs_scratch_out_cap ? fs_scratch_out_cap * 2 : 64;
+			while (new_cap < count)
+				new_cap *= 2;
+			fs_scratch_out_x = xrealloc_array(fs_scratch_out_x, (size_t)fs_scratch_out_cap,
+				(size_t)new_cap, sizeof(float));
+			fs_scratch_out_y = xrealloc_array(fs_scratch_out_y, (size_t)fs_scratch_out_cap,
+				(size_t)new_cap, sizeof(float));
+			fs_scratch_out_cap = new_cap;
+		}
+		float *out_x = fs_scratch_out_x;
+		float *out_y = fs_scratch_out_y;
 
 		int p0 = 0;
 		while (p0 < nr_runs) {
@@ -1287,8 +1314,6 @@ static void fs_layout_layer_group(struct fs_text_item *items, int count, int pct
 			}
 			p0 = p1;
 		}
-		free(out_x);
-		free(out_y);
 	}
 
 	// 3. For standalone (non-run) text labels, prevent scaled text from overlapping
@@ -1380,8 +1405,6 @@ static void fs_layout_layer_group(struct fs_text_item *items, int count, int pct
 			a->p->font_scale_fit_y = fit_y;
 		}
 	}
-
-	free(runs);
 }
 
 static void parts_ensure_font_scale_layout(void)
@@ -1390,14 +1413,15 @@ static void parts_ensure_font_scale_layout(void)
 	int letter_spacing = gfx_get_letter_spacing_pct();
 	int line_spacing = gfx_get_line_spacing_pct();
 	int overflow_guard = gfx_overflow_guard_enabled();
-	// Letter spacing also widens per-character text runs, so the same reflow layout is
-	// needed even when the font size is still 100% (the glyph size does not change then).
-	bool spacing_layout = letter_spacing > 100 || line_spacing != 100;
+	// Letter spacing widens (>100%) or tightens (<100%) per-character text runs, so
+	// the same reflow layout is needed even when the font size is still 100%.
+	bool spacing_layout = letter_spacing != 100 || line_spacing != 100;
 	if (pct <= 0 || !parts_current || (pct == 100 && !spacing_layout))
 		return;
+	uint64_t text_gen = parts_get_text_layout_gen();
 	static int font_scale_layout_view_w = 0;
 	static int font_scale_layout_view_h = 0;
-	if (font_scale_layout_gen == parts_render_gen &&
+	if (font_scale_layout_gen == text_gen &&
 			font_scale_layout_ctx == parts_current &&
 			font_scale_layout_pct == pct &&
 			font_scale_layout_letter_spacing == letter_spacing &&
@@ -1407,7 +1431,7 @@ static void parts_ensure_font_scale_layout(void)
 			font_scale_layout_view_h == config.view_height)
 		return;
 
-	font_scale_layout_gen = parts_render_gen;
+	font_scale_layout_gen = text_gen;
 	font_scale_layout_ctx = parts_current;
 	font_scale_layout_pct = pct;
 	font_scale_layout_letter_spacing = letter_spacing;
@@ -1417,8 +1441,6 @@ static void parts_ensure_font_scale_layout(void)
 	font_scale_layout_view_h = config.view_height;
 
 	int count = 0;
-	int cap = 0;
-	struct fs_text_item *items = NULL;
 	parts_list_ensure_sorted(parts_current);
 	struct parts *p;
 	PARTS_LIST_FOREACH(p) {
@@ -1446,12 +1468,14 @@ static void parts_ensure_font_scale_layout(void)
 		p->font_scale_offset = (SDL_FPoint){ 0.0f, 0.0f };
 		p->font_scale_fit_x = 1.0f;
 		p->font_scale_fit_y = 1.0f;
-		p->font_scale_layout_gen = parts_render_gen;
+		p->font_scale_layout_gen = text_gen;
 
-		if (count >= cap) {
-			int new_cap = cap ? cap * 2 : 64;
-			items = xrealloc_array(items, (size_t)cap, (size_t)new_cap, sizeof(*items));
-			cap = new_cap;
+		if (count >= fs_scratch_items_cap) {
+			int new_cap = fs_scratch_items_cap ? fs_scratch_items_cap * 2 : 64;
+			fs_scratch_items = xrealloc_array(fs_scratch_items,
+				(size_t)fs_scratch_items_cap, (size_t)new_cap,
+				sizeof(*fs_scratch_items));
+			fs_scratch_items_cap = new_cap;
 		}
 		SDL_FPoint pos = p->local.pos;
 		if (p->position_is_ratio) {
@@ -1460,7 +1484,7 @@ static void parts_ensure_font_scale_layout(void)
 		}
 		Point orig_off = fs_origin_offset(p->origin_mode, t->orig_w, t->orig_h);
 		Point eff_off = t->common.origin_offset;
-		struct fs_text_item *it = &items[count++];
+		struct fs_text_item *it = &fs_scratch_items[count++];
 		memset(it, 0, sizeof(*it));
 		it->p = p;
 		it->t = t;
@@ -1482,11 +1506,10 @@ static void parts_ensure_font_scale_layout(void)
 		it->is_char_part = fs_is_char_run_part(p, t);
 	}
 
-	if (count < 2) {
-		free(items);
+	if (count < 2)
 		return;
-	}
 
+	struct fs_text_item *items = fs_scratch_items;
 	qsort(items, (size_t)count, sizeof(*items), fs_cmp_item_group);
 
 	int g0 = 0;
@@ -1497,8 +1520,6 @@ static void parts_ensure_font_scale_layout(void)
 		fs_layout_layer_group(&items[g0], g1 - g0, pct);
 		g0 = g1;
 	}
-
-	free(items);
 }
 
 static void quad_batch_push_affine(struct texture *texture, mat4 base,
@@ -1611,10 +1632,10 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 	mat4 base;
 	parts_world_matrix(parts, base);
 	if (!message && !parts->widget && parts->component_type != 4 &&
-			(parts_get_modifier_font_scale() != 100 || gfx_get_letter_spacing_pct() > 100
+			(parts_get_modifier_font_scale() != 100 || gfx_get_letter_spacing_pct() != 100
 				|| gfx_get_line_spacing_pct() != 100)) {
 		parts_ensure_font_scale_layout();
-		if (parts->font_scale_layout_gen == parts_render_gen) {
+		if (parts->font_scale_layout_gen == parts_get_text_layout_gen()) {
 			if (parts->font_scale_offset.x != 0.0f || parts->font_scale_offset.y != 0.0f) {
 				glm_translate(base, (vec3){
 					parts->font_scale_offset.x,
@@ -2806,6 +2827,7 @@ void parts_engine_dirty(void)
 {
 	pe_dirty = true;
 	parts_render_gen++;
+	parts_text_layout_dirty();
 }
 
 void parts_engine_clean(void)
@@ -2817,8 +2839,13 @@ void parts_dirty(struct parts *parts)
 {
 	pe_dirty = true;
 	parts_render_gen++;
-	if (parts)
+	if (parts) {
 		parts_mark_transform_dirty(parts);
+		if (parts_subtree_has_text(parts))
+			parts_text_layout_dirty();
+	} else {
+		parts_text_layout_dirty();
+	}
 }
 
 static void parts_render_load_shader(void)

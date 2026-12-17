@@ -492,6 +492,11 @@ int ags_drawStringUtf8(int x, int y, const char *utf8, int col, int size, SDL_Re
 		rect_out->w = r.w + adj.w;
 		rect_out->h = r.h + adj.h;
 	}
+	if (font_get_user_letter_spacing() < FONT_USER_LETTER_SPACING_DEFAULT) {
+		int adv = r.w;
+		font_measure_text(font, utf8, -1, font_get_antialias(), &adv, NULL);
+		return adv;
+	}
 	return r.w;
 }
 

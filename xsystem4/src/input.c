@@ -135,6 +135,12 @@ struct vpad_rt_slot_state {
 };
 
 static pthread_mutex_t gp_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool gp_active_or_dirty = true;
+
+static inline void gp_mark_dirty(void)
+{
+	atomic_store_explicit(&gp_active_or_dirty, true, memory_order_release);
+}
 static struct vpad_ui_slot_state vpad_ui_slots[MAX_VPAD_SLOTS];
 static struct vpad_rt_slot_state vpad_rt_slots[MAX_VPAD_SLOTS];
 static uint32_t vpad_latch_reset_gen = 0;
@@ -1700,6 +1706,7 @@ static void open_game_controller_index(int device_index)
 	pthread_mutex_unlock(&gp_mutex);
 
 	if (inserted) {
+		gp_mark_dirty();
 		notify_android_controller_count();
 		return;
 	}
@@ -1754,6 +1761,7 @@ static void open_generic_joystick_index(int device_index)
 	pthread_mutex_unlock(&gp_mutex);
 
 	if (inserted) {
+		gp_mark_dirty();
 		notify_android_controller_count();
 		return;
 	}
@@ -1780,6 +1788,7 @@ static void close_controller_instance(SDL_JoystickID id)
 
 	if (!found)
 		return;
+	gp_mark_dirty();
 	if (was_gc && ctrl) {
 		SDL_GameControllerClose(ctrl);
 	} else if (joy) {
@@ -1854,6 +1863,7 @@ static void controller_axis_event(SDL_ControllerAxisEvent *e)
 		break;
 	}
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 
 	if (update_raw_joyaxis) {
 		if (e->axis == SDL_CONTROLLER_AXIS_LEFTX)
@@ -1886,6 +1896,7 @@ static void controller_button_event(SDL_ControllerButtonEvent *e)
 		if (s)
 			s->btn_down[button] = pressed;
 		pthread_mutex_unlock(&gp_mutex);
+		gp_mark_dirty();
 	}
 }
 
@@ -1923,6 +1934,7 @@ static void generic_joy_axis_event(SDL_JoyAxisEvent *e)
 
 	if (!valid_generic)
 		return;
+	gp_mark_dirty();
 	if (update_raw_joyaxis) {
 		if (e->axis == 0) joyaxis_update(JOYAXIS_X, e->value);
 		else if (e->axis == 1) joyaxis_update(JOYAXIS_Y, e->value);
@@ -1955,6 +1967,8 @@ static void generic_joy_hat_event(SDL_JoyHatEvent *e)
 	}
 	pthread_mutex_unlock(&gp_mutex);
 
+	if (valid_generic)
+		gp_mark_dirty();
 	if (valid_generic && sync_raw_btns) {
 		for (int d = 0; d < 4; d++) {
 			if (next_hat[d] != prev_hat[d])
@@ -1984,6 +1998,8 @@ static void generic_joy_button_event(SDL_JoyButtonEvent *e)
 	}
 	pthread_mutex_unlock(&gp_mutex);
 
+	if (valid_generic)
+		gp_mark_dirty();
 	if (valid_generic && slot >= 0 && slot < NR_JOYBUTTON_STATES)
 		joybutton_state[slot] = pressed;
 }
@@ -2423,11 +2439,29 @@ static void reset_gamepad_transient_state(bool focus_lost)
 	memset(prev_gamepad_mouse, 0, sizeof(prev_gamepad_mouse));
 	movie_pad_holding = false;
 	vpad_cursor_btn_down = false;
+	gp_mark_dirty();
 }
 
 static void process_gamepad_frame(void)
 {
 	uint32_t now = SDL_GetTicks();
+	if (!atomic_load_explicit(&gp_active_or_dirty, memory_order_acquire)) {
+		last_cursor_step_tick = now;
+		rebuild_effective_keys(now);
+#ifdef ALICEHUB_IOS
+		if (sdl.window) {
+			bool in_movie = movie_has_active_playback();
+			uint8_t flags = (uint8_t)((in_movie ? 2 : 0) | (key_state[VK_CONTROL] ? 8 : 0));
+			if (!s_ios_frame_valid || flags != s_ios_last_flags) {
+				s_ios_frame_valid = true;
+				s_ios_last_flags = flags;
+				alicehub_ios_gamepad_frame(0.0f, 0.0f, false, in_movie, false, key_state[VK_CONTROL]);
+			}
+		}
+#endif
+		return;
+	}
+	atomic_exchange_explicit(&gp_active_or_dirty, false, memory_order_acq_rel);
 	memset(vpad_vk_down, 0, sizeof(vpad_vk_down));
 	memset(pad_vk_down, 0, sizeof(pad_vk_down));
 
@@ -2885,6 +2919,31 @@ static void process_gamepad_frame(void)
 	}
 	send_cursor_ui_state(do_cursor_reset);
 	rebuild_effective_keys(now);
+
+	bool keep_gp_active = has_sdl_pad || has_android_pad || gamepad_cursor_visible ||
+		prev_mapped_joyaxis_active || movie_pad_holding ||
+		vsx[0] != 0.0f || vsy[0] != 0.0f || vsx[1] != 0.0f || vsy[1] != 0.0f ||
+		vddir[0] || vddir[1] || vddir[2] || vddir[3];
+	if (!keep_gp_active) {
+		for (int i = 0; i < MAX_VPAD_SLOTS; i++) {
+			if (local_vpad[i].phys_down || vpad_rt_slots[i].prev_effective_phys ||
+			    vpad_rt_slots[i].latched || vpad_rt_slots[i].movie_suppressed) {
+				keep_gp_active = true;
+				break;
+			}
+		}
+	}
+	if (!keep_gp_active) {
+		for (int s = 0; s < NR_PAD_SLOTS; s++) {
+			if (phys_slot_prev_raw[s] || phys_slot_latched[s] ||
+			    phys_slot_movie_suppressed[s] || prev_mapped_joybtn[s]) {
+				keep_gp_active = true;
+				break;
+			}
+		}
+	}
+	if (keep_gp_active)
+		gp_mark_dirty();
 #ifdef ALICEHUB_IOS
 	if (sdl.window) {
 		bool vis = gamepad_cursor_visible && !in_movie;
@@ -2943,6 +3002,7 @@ void input_end_session(void)
 	reset_gamepad_transient_state(false);
 	input_reset_close_hook();
 	atomic_store(&force_quit_requested, false);
+	SDL_FlushEvent(SDL_QUIT);
 
 	memset(key_state, 0, sizeof(key_state));
 	memset(kbd_key_state, 0, sizeof(kbd_key_state));
@@ -3866,6 +3926,7 @@ void input_reset_after_runtime_menu(void)
 		memset(pad_slots[i].axes, 0, sizeof(pad_slots[i].axes));
 	}
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 	joy_clear_flag();
 }
 #endif
@@ -4306,6 +4367,7 @@ void input_set_gamepad_config_json(const char *json)
 		vpad_latch_reset_gen++;
 
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 	cJSON_Delete(root);
 }
 
@@ -4321,6 +4383,7 @@ void input_set_virtual_stick(int stick_id, float x, float y)
 	vpad_stick_x[stick_id] = x;
 	vpad_stick_y[stick_id] = y;
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 }
 
 void input_set_virtual_dpad(int stick_mode, bool left, bool right, bool up, bool down)
@@ -4332,6 +4395,7 @@ void input_set_virtual_dpad(int stick_mode, bool left, bool right, bool up, bool
 	vpad_dpad_dir[2] = up;
 	vpad_dpad_dir[3] = down;
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 }
 
 void input_set_virtual_button(int slot_id, int action_type, int code, int code2, bool toggle_mode, bool pressed)
@@ -4353,6 +4417,7 @@ void input_set_virtual_button(int slot_id, int action_type, int code, int code2,
 	st->active_action = act;
 	st->phys_down = pressed;
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 }
 
 void input_clear_virtual_inputs(void)
@@ -4370,6 +4435,7 @@ void input_clear_virtual_inputs(void)
 	vpad_stick_y[1] = vpad_stick_x[1] = 0.0f;
 	memset(vpad_dpad_dir, 0, sizeof(vpad_dpad_dir));
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 }
 
 static int android_keycode_to_pad_slot(int keycode)
@@ -4417,6 +4483,7 @@ void input_set_android_pad_key(int device_id, int android_keycode, bool pressed)
 			memset(&android_pad, 0, sizeof(android_pad));
 		}
 		pthread_mutex_unlock(&gp_mutex);
+		gp_mark_dirty();
 		return;
 	}
 	int slot = android_keycode_to_pad_slot(android_keycode);
@@ -4427,6 +4494,7 @@ void input_set_android_pad_key(int device_id, int android_keycode, bool pressed)
 	android_pad.device_id = device_id;
 	android_pad.btn_down[slot] = pressed;
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 }
 
 void input_set_android_pad_motion(int device_id, float lx, float ly, float rx, float ry,
@@ -4444,6 +4512,7 @@ void input_set_android_pad_motion(int device_id, float lx, float ly, float rx, f
 	android_pad.hat_x = hat_x;
 	android_pad.hat_y = hat_y;
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 }
 
 void input_reset_gamepad_cursor(bool visible)
@@ -4452,6 +4521,7 @@ void input_reset_gamepad_cursor(bool visible)
 	pending_cursor_reset = true;
 	pending_cursor_reset_visible = visible;
 	pthread_mutex_unlock(&gp_mutex);
+	gp_mark_dirty();
 }
 
 char *input_get_controller_status_json(void)
