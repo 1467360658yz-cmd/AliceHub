@@ -801,7 +801,13 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           mkdir -p "$GITHUB_WORKSPACE/.cache"
-          FB_ARGS="--install-deps-from=flathub" linux-desktop/tools/flatpak-build-test.sh "$GITHUB_WORKSPACE/.cache/fb-deps" "$GITHUB_WORKSPACE/build-desktop"
+          # Skip --install-deps-from=flathub when the container image already ships org.kde.Sdk/Platform 6.11:
+          # updating preinstalled Flatpak runtimes in /var/lib/flatpak over Docker overlayfs fails with EXDEV.
+          FB_DEPS_ARGS="--install-deps-from=flathub"
+          if flatpak info org.kde.Sdk//6.11 >/dev/null 2>&1 && flatpak info org.kde.Platform//6.11 >/dev/null 2>&1; then
+            FB_DEPS_ARGS=""
+          fi
+          FB_ARGS="$FB_DEPS_ARGS" linux-desktop/tools/flatpak-build-test.sh "$GITHUB_WORKSPACE/.cache/fb-deps" "$GITHUB_WORKSPACE/build-desktop"
 
       - name: Validate desktop file and AppStream metadata
         run: |
@@ -872,7 +878,11 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak-builder --force-clean --disable-rofiles-fuse --install-deps-from=flathub \
+          FB_DEPS_ARGS="--install-deps-from=flathub"
+          if flatpak info org.kde.Sdk//6.11 >/dev/null 2>&1 && flatpak info org.kde.Platform//6.11 >/dev/null 2>&1; then
+            FB_DEPS_ARGS=""
+          fi
+          flatpak-builder --force-clean --disable-rofiles-fuse $FB_DEPS_ARGS \
             --state-dir=/tmp/fb-state --repo=/tmp/fb-repo /tmp/fb-build \
             linux-desktop/packaging/org.alicehub.AliceHub.yml
 
