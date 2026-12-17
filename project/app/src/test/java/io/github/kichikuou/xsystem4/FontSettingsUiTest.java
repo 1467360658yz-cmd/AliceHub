@@ -278,4 +278,96 @@ public class FontSettingsUiTest {
             adjustments.reset(context, game);
         }
     }
+
+    @Test
+    public void persistedMd5CacheSurvivesMemoryClearInvalidatesOnEditAndPassesFontIdExtra() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        FontAdjustments adjustments = FontAdjustments.INSTANCE;
+        File root = GameFontSettings.INSTANCE.fontsRoot(context);
+        File font = new File(root, "PersistedMd5CacheTest.ttf");
+        File cacheFile = new File(context.getFilesDir(), FontAdjustments.MD5_CACHE_FILE_NAME);
+        File gameDir = tmp.newFolder("Md5ExtraGame");
+        try {
+            Files.write(font.toPath(), new byte[]{10, 20, 30, 40, 50});
+            if (cacheFile.exists()) {
+                assertTrue(cacheFile.delete());
+            }
+            adjustments.clearMemoryMd5CacheForTest$app_debug();
+
+            // Uncached font returns null from non-hashing peek and is omitted from launch intent.
+            assertNull(adjustments.peekCachedMd5(context, font));
+            assertEquals(FontAdjustments.DEFAULT_FONT_ID, adjustments.peekCachedFontIdForPath(context, null));
+
+            // Computing md5(context, file) persists to font_md5_cache.json and survives memory clear.
+            String hash = adjustments.md5(context, font);
+            assertNotNull(hash);
+            assertEquals(32, hash.length());
+            assertTrue(cacheFile.isFile());
+
+            adjustments.clearMemoryMd5CacheForTest$app_debug();
+            assertEquals(hash, adjustments.peekCachedMd5(context, font));
+            assertEquals(hash, adjustments.peekCachedFontIdForPath(context, font.getAbsolutePath()));
+
+            // Launching a game whose font MD5 is cached passes EXTRA_GAME_FONT_ID without re-hashing.
+            Files.write(new File(gameDir, "System40.ini").toPath(),
+                    "GameName = \"MD5 Test\"\nCodeName = \"Test.ain\"\n".getBytes("UTF-8"));
+            Files.write(new File(gameDir, "Test.ain").toPath(), new byte[]{1});
+            GameFontSettings.INSTANCE.setSelectedFont(context, "Md5ExtraGame", font.getName());
+            Item item = Item.Companion.fromDirectory(gameDir, tmp.getRoot(), context);
+            android.app.Activity host = Robolectric.buildActivity(android.app.Activity.class).create().get();
+            GameCatalog.INSTANCE.launchGameItem(host, item);
+            Intent launched = org.robolectric.Shadows.shadowOf(host).getNextStartedActivity();
+            assertNotNull(launched);
+            assertEquals(font.getAbsolutePath(), launched.getStringExtra(XSystem4Activity.EXTRA_GAME_FONT));
+            assertEquals(hash, launched.getStringExtra(XSystem4Activity.EXTRA_GAME_FONT_ID));
+
+            // Changing file content/length invalidates both memory and disk cache entries.
+            Files.write(font.toPath(), new byte[]{1, 2, 3, 4, 5, 6, 7});
+            assertNull(adjustments.peekCachedMd5(context, font));
+            String updatedHash = adjustments.md5(context, font);
+            assertNotNull(updatedHash);
+            assertFalse(hash.equals(updatedHash));
+            adjustments.clearMemoryMd5CacheForTest$app_debug();
+            assertEquals(updatedHash, adjustments.peekCachedMd5(context, font));
+        } finally {
+            GameFontSettings.INSTANCE.setSelectedFont(context, "Md5ExtraGame", null);
+            font.delete();
+        }
+    }
+
+    @Test
+    public void resetForFontIdClearsLegacyOverridesInSingleAtomicWrite() {
+        Context context = RuntimeEnvironment.getApplication();
+        FontAdjustments adjustments = FontAdjustments.INSTANCE;
+        GameModifierBridge bridge = GameModifierBridge.INSTANCE;
+        String game = "AtomicResetFontGame";
+        try {
+            adjustments.setFontSizePercentForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID, 120);
+            adjustments.setLetterSpacingPercentForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID, 115);
+            adjustments.setLineSpacingPercentForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID, 130);
+            adjustments.setOverflowGuardForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID, false);
+            bridge.setFontScalePercent(context, game, 140);
+            bridge.setLetterSpacingPercent(context, game, 125);
+
+            int seqBeforeReset = bridge.getConfigSeq(context);
+            adjustments.resetForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID);
+            int seqAfterReset = bridge.getConfigSeq(context);
+
+            // Both legacy per-game overrides are cleared in a single modifier_config.json write (seq + 1).
+            assertEquals(seqBeforeReset + 1, seqAfterReset);
+            assertEquals(GameModifierBridge.DEFAULT_FONT_SCALE_PCT,
+                    adjustments.effectiveFontSizePercentForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID));
+            assertEquals(GameModifierBridge.DEFAULT_LETTER_SPACING_PCT,
+                    adjustments.effectiveLetterSpacingPercentForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID));
+            assertEquals(FontAdjustments.DEFAULT_LINE_SPACING_PCT,
+                    adjustments.effectiveLineSpacingPercentForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID));
+            assertTrue(adjustments.effectiveOverflowGuardForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID));
+
+            // A second reset when already clean performs zero modifier_config.json writes.
+            adjustments.resetForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID);
+            assertEquals(seqAfterReset, bridge.getConfigSeq(context));
+        } finally {
+            adjustments.resetForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID);
+        }
+    }
 }

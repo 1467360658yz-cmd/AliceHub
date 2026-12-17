@@ -340,6 +340,13 @@ internal class FloatingTranslatorOverlay(
     private var cache: AiTranslateCache? = null
     private var cacheGameKey: String? = null
     @Volatile
+    private var loadingCacheKey: String? = null
+    private val cacheStateLock = Any()
+    private val cacheLoadGeneration = AtomicLong(0L)
+    private val cacheIoExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "AiTranslate-CacheIO").apply { isDaemon = true }
+    }
+    @Volatile
     private var isResumed = true
     @Volatile
     private var isPausedByUser = false
@@ -462,6 +469,8 @@ internal class FloatingTranslatorOverlay(
         effectiveConfig: AiTranslateConfig.EffectiveConfig,
         testCache: AiTranslateCache
     ) {
+        cacheLoadGeneration.incrementAndGet()
+        loadingCacheKey = null
         config = effectiveConfig
         cache = testCache
         cacheGameKey = effectiveConfig.gameKey.ifEmpty { "__test__" }
@@ -502,6 +511,8 @@ internal class FloatingTranslatorOverlay(
         }
 
         if (!next.enabled) {
+            cacheLoadGeneration.incrementAndGet()
+            loadingCacheKey = null
             stopPolling()
             currentSourceText = null
             pendingOverlaySource = null
@@ -517,12 +528,38 @@ internal class FloatingTranslatorOverlay(
 
         val currentCache = cache
         val effectiveCacheKey = next.gameKey.ifEmpty { "__default__" }
+        val appCtx = activity.applicationContext
         if (currentCache == null || cacheGameKey != effectiveCacheKey) {
-            flushCacheNowAsync()
-            fastHitCache.clear()
-            cache = AiTranslateCache.open(activity, effectiveCacheKey)
-            cacheGameKey = effectiveCacheKey
-        } else if (currentCache.wasClearedExternally()) {
+            if (currentCache != null) {
+                flushCacheNowAsync()
+            }
+            if (currentCache != null || cacheGameKey != effectiveCacheKey || loadingCacheKey != effectiveCacheKey) {
+                fastHitCache.clear()
+                cache = null
+                cacheGameKey = effectiveCacheKey
+                loadingCacheKey = effectiveCacheKey
+                val gen = cacheLoadGeneration.incrementAndGet()
+                try {
+                    cacheIoExecutor.execute {
+                        if (isDestroyed || cacheLoadGeneration.get() != gen) return@execute
+                        val opened = try {
+                            AiTranslateCache.open(appCtx, effectiveCacheKey)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        synchronized(cacheStateLock) {
+                            if (isDestroyed || cacheLoadGeneration.get() != gen) return@execute
+                            if (opened != null) {
+                                cache = opened
+                            }
+                            loadingCacheKey = null
+                        }
+                    }
+                } catch (_: Throwable) {
+                    loadingCacheKey = null
+                }
+            }
+        } else if (currentCache.invalidated) {
             cancelInFlight()
             synchronized(contextLock) { recentContext.clear() }
             clearErrorBackoff()
@@ -531,7 +568,62 @@ internal class FloatingTranslatorOverlay(
             handler.removeCallbacks(flushCacheRunnable)
             cacheFlushScheduled = false
             fastHitCache.clear()
-            cache = AiTranslateCache.open(activity, effectiveCacheKey)
+            cache = null
+            loadingCacheKey = effectiveCacheKey
+            val gen = cacheLoadGeneration.incrementAndGet()
+            try {
+                cacheIoExecutor.execute {
+                    if (isDestroyed || cacheLoadGeneration.get() != gen) return@execute
+                    val opened = try {
+                        AiTranslateCache.open(appCtx, effectiveCacheKey)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    synchronized(cacheStateLock) {
+                        if (isDestroyed || cacheLoadGeneration.get() != gen) return@execute
+                        if (opened != null) {
+                            cache = opened
+                        }
+                        loadingCacheKey = null
+                    }
+                }
+            } catch (_: Throwable) {
+                loadingCacheKey = null
+            }
+        } else {
+            val gen = cacheLoadGeneration.incrementAndGet()
+            try {
+                cacheIoExecutor.execute {
+                    if (isDestroyed || cacheLoadGeneration.get() != gen) return@execute
+                    val cleared = try {
+                        currentCache.wasClearedExternally()
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!cleared || isDestroyed || cacheLoadGeneration.get() != gen) return@execute
+                    val opened = try {
+                        AiTranslateCache.open(appCtx, effectiveCacheKey)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    synchronized(cacheStateLock) {
+                        if (isDestroyed || cacheLoadGeneration.get() != gen) return@execute
+                        fastHitCache.clear()
+                        synchronized(contextLock) { recentContext.clear() }
+                        cache = opened
+                    }
+                    handler.post {
+                        if (isDestroyed || cacheLoadGeneration.get() != gen) return@post
+                        cancelInFlight()
+                        clearErrorBackoff()
+                        currentSourceText = null
+                        pendingOverlaySource = null
+                        handler.removeCallbacks(flushCacheRunnable)
+                        cacheFlushScheduled = false
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
 
         val activeNow = isResumed && !isPausedByUser
@@ -602,10 +694,30 @@ internal class FloatingTranslatorOverlay(
         AiTranslateBridge.setCaptureEnabled(false)
         AiTranslateBridge.setInjectEnabled(false)
         AiTranslateBridge.setInjectTranslator(null)
-        val c = cache
-        cache = null
+        val c = synchronized(cacheStateLock) {
+            isDestroyed = true
+            cacheLoadGeneration.incrementAndGet()
+            loadingCacheKey = null
+            val existing = cache
+            cache = null
+            existing
+        }
+        cacheIoExecutor.shutdown()
         if (c != null) {
-            Thread { c.flushToDisk() }.start()
+            val flushThread = Thread({
+                try {
+                    c.flushToDisk()
+                } catch (_: Throwable) {
+                }
+            }, "AiTranslateCacheFlush").apply {
+                isDaemon = true
+                start()
+            }
+            try {
+                flushThread.join(500L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
         urgentExecutor.shutdownNow()
         prefetchExecutor.shutdownNow()

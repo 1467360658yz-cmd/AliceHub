@@ -27,6 +27,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object FontAdjustments {
     const val FILE_NAME = "font_adjustments.json"
+    const val MD5_CACHE_FILE_NAME = "font_md5_cache.json"
+    private const val MAX_PERSISTED_MD5_ENTRIES = 128
     private const val LEGACY_PREFS_NAME = "alicehub_font_adjustments"
     private const val KEY_ENTRIES = "entries_v1"
     const val DEFAULT_FONT_ID = "default"
@@ -47,7 +49,155 @@ object FontAdjustments {
     )
 
     private val md5Cache = HashMap<String, Triple<Long, Long, String>>()
+    private val md5DiskLock = Any()
+    private var md5DiskPath: String? = null
+    private var md5DiskMtime: Long = -1L
+    private var md5DiskLength: Long = -1L
+    private var md5DiskEntries: JSONObject = JSONObject()
     private val tmpSeq = AtomicLong(0L)
+
+    private fun readMd5DiskCacheLocked(context: Context): JSONObject {
+        val file = File(context.applicationContext.filesDir, MD5_CACHE_FILE_NAME)
+        if (!file.isFile) {
+            md5DiskPath = null
+            md5DiskMtime = -1L
+            md5DiskLength = -1L
+            md5DiskEntries = JSONObject()
+            return md5DiskEntries
+        }
+        val path = file.absolutePath
+        val mtime = file.lastModified()
+        val len = file.length()
+        if (md5DiskPath == path && md5DiskMtime == mtime && md5DiskLength == len) {
+            return md5DiskEntries
+        }
+        val parsed = try {
+            JSONObject(file.readText(Charsets.UTF_8))
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        md5DiskPath = path
+        md5DiskMtime = mtime
+        md5DiskLength = len
+        md5DiskEntries = parsed
+        return parsed
+    }
+
+    private fun writeMd5DiskCacheLocked(context: Context, entries: JSONObject) {
+        val dir = context.applicationContext.filesDir
+        val target = File(dir, MD5_CACHE_FILE_NAME)
+        val pid = Process.myPid()
+        val tid = Thread.currentThread().id
+        val seq = tmpSeq.incrementAndGet()
+        val tmp = File(dir, "$MD5_CACHE_FILE_NAME.$pid.$tid.$seq.tmp")
+        val payload = entries.toString()
+        try {
+            dir.mkdirs()
+            tmp.writeText(payload, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(payload, Charsets.UTF_8)
+            }
+            if (target.isFile) {
+                md5DiskPath = target.absolutePath
+                md5DiskMtime = target.lastModified()
+                md5DiskLength = target.length()
+                md5DiskEntries = entries
+            }
+        } catch (_: Throwable) {
+            md5DiskPath = null
+            md5DiskMtime = -1L
+            md5DiskLength = -1L
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete()
+            }
+        }
+    }
+
+    internal fun clearMemoryMd5CacheForTest() {
+        synchronized(md5Cache) {
+            md5Cache.clear()
+        }
+        synchronized(md5DiskLock) {
+            md5DiskPath = null
+            md5DiskMtime = -1L
+            md5DiskLength = -1L
+            md5DiskEntries = JSONObject()
+        }
+    }
+
+    /**
+     * Fast non-hashing lookup of a previously computed MD5 for [file] from in-memory or
+     * persisted [MD5_CACHE_FILE_NAME], validated by `(length, lastModified)`.
+     */
+    fun peekCachedMd5(context: Context, file: File): String? {
+        if (!file.isFile) return null
+        val path = file.absolutePath
+        val length = file.length()
+        val modified = file.lastModified()
+        synchronized(md5Cache) {
+            md5Cache[path]?.let { (cachedLength, cachedModified, value) ->
+                if (cachedLength == length && cachedModified == modified) return value
+            }
+        }
+        val fromDisk = synchronized(md5DiskLock) {
+            val disk = readMd5DiskCacheLocked(context)
+            val obj = disk.optJSONObject(path) ?: return@synchronized null
+            val cachedLength = obj.optLong("len", -1L)
+            val cachedModified = obj.optLong("mtime", Long.MIN_VALUE)
+            val hex = obj.optString("md5", "").takeIf { it.length == 32 }
+            if (hex != null && cachedLength == length && cachedModified == modified) hex else null
+        }
+        if (fromDisk != null) {
+            synchronized(md5Cache) {
+                md5Cache[path] = Triple(length, modified, fromDisk)
+            }
+        }
+        return fromDisk
+    }
+
+    /**
+     * Non-hashing font ID lookup for [fontPath]: returns [DEFAULT_FONT_ID] for default font,
+     * cached MD5 on hit, or `null` if the file has not yet been hashed for its current metadata.
+     */
+    fun peekCachedFontIdForPath(context: Context, fontPath: String?): String? {
+        val path = fontPath?.trim()?.takeIf { it.isNotEmpty() } ?: return DEFAULT_FONT_ID
+        return peekCachedMd5(context, File(path))
+    }
+
+    fun md5(context: Context, file: File): String? {
+        if (!file.isFile) return null
+        peekCachedMd5(context, file)?.let { return it }
+        val length = file.length()
+        val modified = file.lastModified()
+        val hex = md5(file) ?: return null
+        if (file.length() == length && file.lastModified() == modified) {
+            val path = file.absolutePath
+            synchronized(md5DiskLock) {
+                val disk = readMd5DiskCacheLocked(context)
+                val next = try {
+                    JSONObject(disk.toString())
+                } catch (_: Throwable) {
+                    JSONObject()
+                }
+                if (next.length() >= MAX_PERSISTED_MD5_ENTRIES && !next.has(path)) {
+                    val keys = next.keys()
+                    if (keys.hasNext()) {
+                        next.remove(keys.next())
+                    }
+                }
+                next.put(
+                    path,
+                    JSONObject()
+                        .put("len", length)
+                        .put("mtime", modified)
+                        .put("md5", hex)
+                )
+                writeMd5DiskCacheLocked(context, next)
+            }
+        }
+        return hex
+    }
 
     fun md5(file: File): String? {
         if (!file.isFile) return null
@@ -88,10 +238,16 @@ object FontAdjustments {
         return md5(File(path)) ?: DEFAULT_FONT_ID
     }
 
+    /** Resolves the font ID using the persisted cross-process MD5 cache when available. */
+    fun fontIdForPath(context: Context, fontPath: String?): String {
+        val path = fontPath?.trim()?.takeIf { it.isNotEmpty() } ?: return DEFAULT_FONT_ID
+        return md5(context, File(path)) ?: DEFAULT_FONT_ID
+    }
+
     /** MD5 of the font selected for this game, or [DEFAULT_FONT_ID] for the system default font. */
     fun fontId(context: Context, gameKey: String?): String {
         val key = GameModifierBridge.normalizeUiScaleGameKey(gameKey) ?: return DEFAULT_FONT_ID
-        return GameFontSettings.resolveFont(context, key)?.let(::md5) ?: DEFAULT_FONT_ID
+        return GameFontSettings.resolveFont(context, key)?.let { md5(context, it) } ?: DEFAULT_FONT_ID
     }
 
     private fun readEntriesLocked(context: Context): JSONObject {
@@ -171,7 +327,7 @@ object FontAdjustments {
     }
 
     fun getValuesForPath(context: Context, gameKey: String?, fontPath: String?): Values =
-        getValuesForFontId(context, gameKey, fontIdForPath(fontPath))
+        getValuesForFontId(context, gameKey, fontIdForPath(context, fontPath))
 
     fun getValues(context: Context, gameKey: String?): Values {
         val key = GameModifierBridge.normalizeUiScaleGameKey(gameKey) ?: return Values()
@@ -211,7 +367,7 @@ object FontAdjustments {
     }
 
     fun setFontSizePercentForPath(context: Context, gameKey: String?, fontPath: String?, pct: Int) {
-        setFontSizePercentForFontId(context, gameKey, fontIdForPath(fontPath), pct)
+        setFontSizePercentForFontId(context, gameKey, fontIdForPath(context, fontPath), pct)
     }
 
     fun setFontSizePercent(context: Context, gameKey: String?, pct: Int) {
@@ -287,8 +443,9 @@ object FontAdjustments {
     @Synchronized
     private fun removeEntryLocked(context: Context, key: String, fontId: String) {
         val entries = readEntriesLocked(context)
-        entries.remove(entryKey(key, fontId))
-        writeEntriesLocked(context, entries)
+        if (entries.remove(entryKey(key, fontId)) != null) {
+            writeEntriesLocked(context, entries)
+        }
     }
 
     /** Removes every override of [fontId] for this game. */
@@ -296,10 +453,9 @@ object FontAdjustments {
         val key = GameModifierBridge.normalizeUiScaleGameKey(gameKey) ?: return
         removeEntryLocked(context, key, fontId)
         // Older builds (and the in-game modifier dialog) store the font size / letter
-        // spacing per game instead of per font. Clear those too, otherwise the fallback
-        // keeps the old font size and "Reset Settings" would appear to do nothing.
-        GameModifierBridge.setFontScalePercent(context, key, GameModifierBridge.DEFAULT_FONT_SCALE_PCT)
-        GameModifierBridge.setLetterSpacingPercent(context, key, GameModifierBridge.DEFAULT_LETTER_SPACING_PCT)
+        // spacing per game instead of per font. Clear both in a single atomic update so the
+        // fallback cannot mask the reset without redundant JSON write cycles.
+        GameModifierBridge.resetLegacyFontOverrides(context, key)
     }
 
     /** Removes every override of the font currently selected for this game. */
@@ -315,7 +471,7 @@ object FontAdjustments {
     }
 
     fun effectiveFontSizePercentForPath(context: Context, gameKey: String?, fontPath: String?): Int =
-        effectiveFontSizePercentForFontId(context, gameKey, fontIdForPath(fontPath))
+        effectiveFontSizePercentForFontId(context, gameKey, fontIdForPath(context, fontPath))
 
     fun effectiveFontSizePercent(context: Context, gameKey: String?): Int {
         val key = GameModifierBridge.normalizeUiScaleGameKey(gameKey) ?: return GameModifierBridge.DEFAULT_FONT_SCALE_PCT
@@ -329,7 +485,7 @@ object FontAdjustments {
     }
 
     fun effectiveLetterSpacingPercentForPath(context: Context, gameKey: String?, fontPath: String?): Int =
-        effectiveLetterSpacingPercentForFontId(context, gameKey, fontIdForPath(fontPath))
+        effectiveLetterSpacingPercentForFontId(context, gameKey, fontIdForPath(context, fontPath))
 
     fun effectiveLetterSpacingPercent(context: Context, gameKey: String?): Int {
         val key = GameModifierBridge.normalizeUiScaleGameKey(gameKey) ?: return GameModifierBridge.DEFAULT_LETTER_SPACING_PCT
@@ -342,7 +498,7 @@ object FontAdjustments {
     }
 
     fun effectiveLineSpacingPercentForPath(context: Context, gameKey: String?, fontPath: String?): Int =
-        effectiveLineSpacingPercentForFontId(context, gameKey, fontIdForPath(fontPath))
+        effectiveLineSpacingPercentForFontId(context, gameKey, fontIdForPath(context, fontPath))
 
     fun effectiveLineSpacingPercent(context: Context, gameKey: String?): Int {
         val key = GameModifierBridge.normalizeUiScaleGameKey(gameKey) ?: return DEFAULT_LINE_SPACING_PCT
@@ -355,7 +511,7 @@ object FontAdjustments {
     }
 
     fun effectiveOverflowGuardForPath(context: Context, gameKey: String?, fontPath: String?): Boolean =
-        effectiveOverflowGuardForFontId(context, gameKey, fontIdForPath(fontPath))
+        effectiveOverflowGuardForFontId(context, gameKey, fontIdForPath(context, fontPath))
 
     fun effectiveOverflowGuard(context: Context, gameKey: String?): Boolean {
         val key = GameModifierBridge.normalizeUiScaleGameKey(gameKey) ?: return true

@@ -151,7 +151,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             ?: intent.getStringExtra(EXTRA_GAME_PATH)?.takeIf { it.isNotBlank() }
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
 
-        gameList = LauncherActivity.obtainGameList(this, refresh = false)
+        gameList = LauncherActivity.obtainGameList(this, refresh = false, allowAsyncInit = true)
         rebindGameState()
 
         findViewById<View>(R.id.btn_hub_switch_instance).setOnClickListener { showSwitchInstanceDialog() }
@@ -253,7 +253,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
     override fun onResume() {
         super.onResume()
-        val latestList = LauncherActivity.obtainGameList(this, refresh = false)
+        val latestList = LauncherActivity.obtainGameList(this, refresh = false, allowAsyncInit = true)
         val listChanged = latestList !== gameList
         gameList = latestList
         gameList.observer = this
@@ -642,7 +642,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val isRunningSameRoot = curItem != null &&
             runningState.running &&
             runningState.root == curItem.path.path
-        val upscalingChanged = isRunningSameRoot && upscalingConfig != null &&
+        val upscalingChanged = isLegacySystem3 && isRunningSameRoot && upscalingConfig != null &&
             upscalingConfig != GameUpscalingConfig.parse(runningState.upscaling)
         val needsAsyncLaunchTargetCheck = isRunningSameRoot && !isSys3x && runningState.launchTarget != null
         val initialIsRunning = isRunningSameRoot && (

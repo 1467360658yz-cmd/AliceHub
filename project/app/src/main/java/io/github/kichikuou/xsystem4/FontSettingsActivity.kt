@@ -54,9 +54,15 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
         val inUse: Boolean
     )
 
+    private data class FontFileMeta(
+        val file: File,
+        val length: Long,
+        val lastModified: Long
+    )
+
     private data class RefreshSnapshot(
         val selectedName: String?,
-        val fonts: List<File>,
+        val fonts: List<FontFileMeta>,
         val library: File,
         val fontId: String,
         val fontSizePct: Int,
@@ -129,6 +135,10 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
     private var skipInitialResumeRefresh = false
     private var gameKey: String? = null
     private var activeFontId: String = FontAdjustments.DEFAULT_FONT_ID
+    private var activeFontSizePct: Int = GameModifierBridge.DEFAULT_FONT_SCALE_PCT
+    private var activeLetterSpacingPct: Int = GameModifierBridge.DEFAULT_LETTER_SPACING_PCT
+    private var activeLineSpacingPct: Int = FontAdjustments.DEFAULT_LINE_SPACING_PCT
+    private var activeOverflowGuard: Boolean = true
     private var accentColor: Int? = null
     private lateinit var adapter: FontAdapter
     private lateinit var headerView: View
@@ -233,12 +243,14 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
         refreshJob = scope.launch {
             val snapshot = withContext(Dispatchers.IO) {
                 val sel = GameFontSettings.getSelectedFontName(appCtx, currentGameKey)
-                val list = GameFontSettings.listFonts(appCtx)
+                val list = GameFontSettings.listFonts(appCtx).map { file ->
+                    FontFileMeta(file = file, length = file.length(), lastModified = file.lastModified())
+                }
                 val root = GameFontSettings.fontsRoot(appCtx)
                 val selectedFile = sel?.let { name ->
                     File(root, name).takeIf { it.isFile && GameFontSettings.isSupportedFontName(it.name) }
                 }
-                val fontId = selectedFile?.let(FontAdjustments::md5) ?: FontAdjustments.DEFAULT_FONT_ID
+                val fontId = selectedFile?.let { FontAdjustments.md5(appCtx, it) } ?: FontAdjustments.DEFAULT_FONT_ID
                 RefreshSnapshot(
                     selectedName = sel,
                     fonts = list,
@@ -252,6 +264,10 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             }
             if (isFinishing || isDestroyed || refreshGen.get() != gen) return@launch
             activeFontId = snapshot.fontId
+            activeFontSizePct = snapshot.fontSizePct
+            activeLetterSpacingPct = snapshot.letterSpacingPct
+            activeLineSpacingPct = snapshot.lineSpacingPct
+            activeOverflowGuard = snapshot.overflowGuard
             val selectedName = snapshot.selectedName
             val fonts = snapshot.fonts
             val library = snapshot.library
@@ -264,14 +280,15 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
                         inUse = selectedName == null
                     )
                 )
-                for (file in fonts) {
-                    val size = Formatter.formatShortFileSize(this@FontSettingsActivity, file.length())
+                for (meta in fonts) {
+                    val file = meta.file
+                    val size = Formatter.formatShortFileSize(this@FontSettingsActivity, meta.length)
                     add(
                         FontEntry(
                             file = file,
                             title = file.name,
                             meta = getString(
-                                R.string.font_file_meta, size, dateFormat.format(Date(file.lastModified()))
+                                R.string.font_file_meta, size, dateFormat.format(Date(meta.lastModified))
                             ),
                             inUse = selectedName == file.name
                         )
@@ -301,17 +318,27 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
                 sw.isChecked = snapshot.overflowGuard
                 sw.setOnCheckedChangeListener { _, checked ->
                     if (!isFinishing && !isDestroyed) {
-                        FontAdjustments.setOverflowGuardForFontId(
-                            this@FontSettingsActivity,
-                            gameKey,
-                            activeFontId,
-                            checked
-                        )
-                        Toast.makeText(
-                            this@FontSettingsActivity,
-                            R.string.font_settings_saved_restart,
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val targetKey = gameKey
+                        val targetFontId = activeFontId
+                        val targetCtx = applicationContext
+                        activeOverflowGuard = checked
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                FontAdjustments.setOverflowGuardForFontId(
+                                    targetCtx,
+                                    targetKey,
+                                    targetFontId,
+                                    checked
+                                )
+                            }
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(
+                                    this@FontSettingsActivity,
+                                    R.string.font_settings_saved_restart,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     }
                 }
             }
@@ -477,9 +504,18 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
 
     /** Resets the font size, letter spacing, line spacing and overflow guard of the font selected now. */
     private fun resetFontAdjustments() {
-        FontAdjustments.resetForFontId(this, gameKey, activeFontId)
-        refreshList()
-        Toast.makeText(this, R.string.font_settings_reset_done, Toast.LENGTH_SHORT).show()
+        val currentKey = gameKey
+        val currentFontId = activeFontId
+        val appCtx = applicationContext
+        setAdjustmentActionsEnabled(false)
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                FontAdjustments.resetForFontId(appCtx, currentKey, currentFontId)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            refreshList()
+            Toast.makeText(this@FontSettingsActivity, R.string.font_settings_reset_done, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun setAdjustmentActionsEnabled(enabled: Boolean) {
@@ -513,9 +549,9 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             else -> FontAdjustments.MAX_LINE_SPACING_PCT
         }
         val current = when (kind) {
-            0 -> FontAdjustments.effectiveFontSizePercentForFontId(this, gameKey, fontId)
-            1 -> FontAdjustments.effectiveLetterSpacingPercentForFontId(this, gameKey, fontId)
-            else -> FontAdjustments.effectiveLineSpacingPercentForFontId(this, gameKey, fontId)
+            0 -> activeFontSizePct
+            1 -> activeLetterSpacingPct
+            else -> activeLineSpacingPct
         }
         val titleRes = when (kind) {
             0 -> R.string.font_setting_size_title
@@ -562,14 +598,22 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                when (kind) {
-                    0 -> FontAdjustments.clearFontSizePercentForFontId(this, gameKey, fontId)
-                    1 -> FontAdjustments.clearLetterSpacingPercentForFontId(this, gameKey, fontId)
-                    else -> FontAdjustments.clearLineSpacingPercentForFontId(this, gameKey, fontId)
-                }
+                val targetKey = gameKey
+                val appCtx = applicationContext
                 dialog.dismiss()
-                refreshList()
-                Toast.makeText(this, R.string.font_setting_reset_done, Toast.LENGTH_SHORT).show()
+                setAdjustmentActionsEnabled(false)
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        when (kind) {
+                            0 -> FontAdjustments.clearFontSizePercentForFontId(appCtx, targetKey, fontId)
+                            1 -> FontAdjustments.clearLetterSpacingPercentForFontId(appCtx, targetKey, fontId)
+                            else -> FontAdjustments.clearLineSpacingPercentForFontId(appCtx, targetKey, fontId)
+                        }
+                    }
+                    if (isFinishing || isDestroyed) return@launch
+                    refreshList()
+                    Toast.makeText(this@FontSettingsActivity, R.string.font_setting_reset_done, Toast.LENGTH_SHORT).show()
+                }
             }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val parsed = input.text.toString().trim().toIntOrNull()
@@ -578,19 +622,26 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
                     return@setOnClickListener
                 }
                 val pct: Int = when (kind) {
-                    0 -> GameModifierBridge.clampFontScale(parsed).also {
-                        FontAdjustments.setFontSizePercentForFontId(this, gameKey, fontId, it)
-                    }
-                    1 -> GameModifierBridge.clampLetterSpacing(parsed).also {
-                        FontAdjustments.setLetterSpacingPercentForFontId(this, gameKey, fontId, it)
-                    }
-                    else -> FontAdjustments.clampLineSpacing(parsed).also {
-                        FontAdjustments.setLineSpacingPercentForFontId(this, gameKey, fontId, it)
-                    }
+                    0 -> GameModifierBridge.clampFontScale(parsed)
+                    1 -> GameModifierBridge.clampLetterSpacing(parsed)
+                    else -> FontAdjustments.clampLineSpacing(parsed)
                 }
+                val targetKey = gameKey
+                val appCtx = applicationContext
                 dialog.dismiss()
-                refreshList()
-                Toast.makeText(this, getString(appliedRes, pct), Toast.LENGTH_SHORT).show()
+                setAdjustmentActionsEnabled(false)
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        when (kind) {
+                            0 -> FontAdjustments.setFontSizePercentForFontId(appCtx, targetKey, fontId, pct)
+                            1 -> FontAdjustments.setLetterSpacingPercentForFontId(appCtx, targetKey, fontId, pct)
+                            else -> FontAdjustments.setLineSpacingPercentForFontId(appCtx, targetKey, fontId, pct)
+                        }
+                    }
+                    if (isFinishing || isDestroyed) return@launch
+                    refreshList()
+                    Toast.makeText(this@FontSettingsActivity, getString(appliedRes, pct), Toast.LENGTH_SHORT).show()
+                }
             }
         }
         dialog.show()

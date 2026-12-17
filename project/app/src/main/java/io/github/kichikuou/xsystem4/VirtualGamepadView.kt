@@ -27,8 +27,8 @@ class VirtualGamepadView(context: Context) : View(context) {
         fun onControlDragChangedInEditor(dragging: Boolean) {}
     }
 
-    private data class ControlGeometry(
-        val spec: VirtualControlSpec,
+    private class ControlGeometry(
+        var spec: VirtualControlSpec,
         val cx: Float,
         val cy: Float,
         val halfW: Float,
@@ -146,12 +146,72 @@ class VirtualGamepadView(context: Context) : View(context) {
     }
 
     fun setProfile(newProfile: GamepadProfile) {
-        releaseAllInputs()
-        abxySwapped = GamepadBridge.loadVirtualAbxyNintendoLayout(context)
+        val oldProfile = profile
+        if (!editMode) {
+            releaseAllInputs()
+        }
         profile = newProfile
-        invalidateGeometryCache()
+        val existingGeoms = cachedGeoms
+        if (existingGeoms != null && oldProfile.virtual.globalScalePct == newProfile.virtual.globalScalePct) {
+            val oldControls = oldProfile.virtual.controls
+            val newControls = newProfile.virtual.controls
+            if (oldControls === newControls) {
+                // Non-geometry property change (e.g. global opacity, deadzone, gridSnap): keep cached geometry & labels.
+            } else if (canReuseGeometries(oldControls, newControls)) {
+                var labelsChanged = false
+                var geomIdx = 0
+                for (i in newControls.indices) {
+                    val oldSpec = oldControls[i]
+                    val newSpec = newControls[i]
+                    if (oldSpec.label != newSpec.label ||
+                        oldSpec.action != newSpec.action ||
+                        oldSpec.stickMode != newSpec.stickMode
+                    ) {
+                        labelsChanged = true
+                    }
+                    if (newSpec.visible || editMode) {
+                        if (geomIdx < existingGeoms.size) {
+                            existingGeoms[geomIdx].spec = newSpec
+                        }
+                        geomIdx++
+                    }
+                }
+                if (geomIdx != existingGeoms.size) {
+                    invalidateGeometryCache()
+                } else if (labelsChanged) {
+                    cachedDisplayLabels.clear()
+                }
+            } else {
+                invalidateGeometryCache()
+            }
+        } else {
+            invalidateGeometryCache()
+        }
         updateVisibilityState()
         invalidate()
+    }
+
+    private fun canReuseGeometries(
+        oldControls: List<VirtualControlSpec>,
+        newControls: List<VirtualControlSpec>
+    ): Boolean {
+        if (oldControls === newControls) return true
+        if (oldControls.size != newControls.size) return false
+        for (i in oldControls.indices) {
+            val a = oldControls[i]
+            val b = newControls[i]
+            if (a.id != b.id ||
+                a.kind != b.kind ||
+                a.visible != b.visible ||
+                a.shape != b.shape ||
+                a.scale != b.scale ||
+                a.xNorm != b.xNorm ||
+                a.yNorm != b.yNorm
+            ) {
+                return false
+            }
+        }
+        return true
     }
 
     fun getProfile(): GamepadProfile = profile
@@ -209,7 +269,7 @@ class VirtualGamepadView(context: Context) : View(context) {
         toggledLatchedIds.clear()
         activeStickIds.clear()
         dpadDirs.fill(false)
-        if (GameModifierBridge.ensureLoaded()) {
+        if (!editMode && GameModifierBridge.isLoaded()) {
             try {
                 GamepadBridge.nativeClearVirtualInputs()
             } catch (_: Throwable) {
@@ -411,9 +471,32 @@ class VirtualGamepadView(context: Context) : View(context) {
                 val active = activeTouches.get(pid)
                 if (active != null) {
                     activeTouches.remove(pid)
+                    var remainingPointerIdx = -1
+                    if (action == MotionEvent.ACTION_POINTER_UP) {
+                        for (i in 0 until activeTouches.size()) {
+                            if (activeTouches.valueAt(i).controlId == active.controlId) {
+                                val candidateIdx = event.findPointerIndex(activeTouches.keyAt(i))
+                                if (candidateIdx >= 0 && candidateIdx != actionIndex) {
+                                    remainingPointerIdx = candidateIdx
+                                    break
+                                }
+                            }
+                        }
+                    }
                     val geom = findGeomById(geoms, active.controlId)
                     if (geom != null) {
-                        applyControlTouchRelease(geom)
+                        if (remainingPointerIdx >= 0) {
+                            if (geom.spec.kind == VirtualControlKind.DPAD || geom.spec.kind == VirtualControlKind.STICK) {
+                                applyControlTouchUpdate(
+                                    geom,
+                                    event.getX(remainingPointerIdx),
+                                    event.getY(remainingPointerIdx),
+                                    true
+                                )
+                            }
+                        } else {
+                            applyControlTouchRelease(geom)
+                        }
                     }
                     invalidate()
                     return true
@@ -676,7 +759,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                     dpadDirs[2] = false
                     dpadDirs[3] = false
                 }
-                if (GameModifierBridge.ensureLoaded()) {
+                if (GameModifierBridge.isLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualDPad(
                             spec.stickMode, dpadDirs[0], dpadDirs[1], dpadDirs[2], dpadDirs[3]
@@ -704,7 +787,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
                 activeStickIds.add(spec.id)
                 val stickIdx = if (spec.id == "stick_r") 1 else 0
-                if (GameModifierBridge.ensureLoaded()) {
+                if (GameModifierBridge.isLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualStick(stickIdx, nx, ny)
                     } catch (_: Throwable) {
@@ -724,7 +807,7 @@ class VirtualGamepadView(context: Context) : View(context) {
             }
             VirtualControlKind.DPAD -> {
                 dpadDirs.fill(false)
-                if (GameModifierBridge.ensureLoaded()) {
+                if (GameModifierBridge.isLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualDPad(spec.stickMode, false, false, false, false)
                     } catch (_: Throwable) {
@@ -735,7 +818,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 activeStickIds.remove(spec.id)
                 stickPositions[spec.id]?.set(0f, 0f)
                 val stickIdx = if (spec.id == "stick_r") 1 else 0
-                if (GameModifierBridge.ensureLoaded()) {
+                if (GameModifierBridge.isLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualStick(stickIdx, 0f, 0f)
                     } catch (_: Throwable) {
@@ -746,7 +829,7 @@ class VirtualGamepadView(context: Context) : View(context) {
     }
 
     private fun sendButtonNative(spec: VirtualControlSpec, pressed: Boolean) {
-        if (!GameModifierBridge.ensureLoaded()) return
+        if (!GameModifierBridge.isLoaded()) return
         val action = effectiveActionFor(spec)
         try {
             GamepadBridge.nativeSetVirtualButton(

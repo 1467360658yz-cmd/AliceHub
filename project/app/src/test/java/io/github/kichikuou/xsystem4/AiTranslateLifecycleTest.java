@@ -402,4 +402,27 @@ public class AiTranslateLifecycleTest {
             sseServer.close();
         }
     }
+
+    @Test public void destroyJoinsCacheFlushBeforeReturning() {
+        seed("終了保存テスト", "退出保存测试");
+        assertEquals(0, AiTranslateCache.Companion.count(activity, GAME));
+        overlay.destroy();
+        assertEquals(1, AiTranslateCache.Companion.count(activity, GAME));
+    }
+
+    @Test public void reloadConfigAndSyncOpensCacheOffMainThread() throws Exception {
+        seed("非同期読込テスト", "异步加载测试");
+        cache.flushToDisk();
+        ReflectionHelpers.setField(overlay, "cache", null);
+        ReflectionHelpers.setField(overlay, "cacheGameKey", null);
+        ReflectionHelpers.setField(overlay, "loadingCacheKey", null);
+
+        overlay.reloadConfigAndSync();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (ReflectionHelpers.getField(overlay, "cache") == null && System.nanoTime() < deadline) {
+            Thread.sleep(5L);
+        }
+        assertNotNull("Expected background cache open to install cache", ReflectionHelpers.getField(overlay, "cache"));
+        assertEquals("异步加载测试", overlay.beginTranslateForInject("非同期読込テスト", true));
+    }
 }

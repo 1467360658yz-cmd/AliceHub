@@ -293,7 +293,7 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun refreshWebDavLabel() {
-        val cfg = WebDavSaveSync.loadConfig(this)
+        val cfg = WebDavSaveSync.loadConfigSummary(this)
         val label = when {
             !cfg.isConfigured -> getString(R.string.webdav_status_off)
             !cfg.enabled -> getString(R.string.webdav_status_disabled)

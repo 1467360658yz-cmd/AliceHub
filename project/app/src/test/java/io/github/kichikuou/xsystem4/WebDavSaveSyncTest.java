@@ -143,8 +143,29 @@ public class WebDavSaveSyncTest {
         assertTrue(loaded.shouldSyncGame("兰斯10"));
         assertFalse(loaded.shouldSyncGame("OtherGame"));
 
+        // loadConfigSummary returns metadata without decrypting password (safe on UI thread).
+        WebDavConfig summary = WebDavSaveSync.INSTANCE.loadConfigSummary(context);
+        assertTrue(summary.getEnabled());
+        assertFalse(summary.getAutoSync());
+        assertEquals("http://127.0.0.1:" + server.getPort() + "/dav", summary.getServerUrl());
+        assertEquals("alice", summary.getUsername());
+        assertEquals("", summary.getPassword());
+        assertEquals("/AliceHub/Saves", summary.getRemotePath());
+        assertFalse(summary.getSyncAllGames());
+        assertEquals(selected, summary.getSelectedGames());
+        assertTrue(summary.isConfigured());
+        assertTrue(summary.isActive());
+        assertFalse(summary.isAutoSyncActive());
+
+        // syncGame acquires the cross-process OS file lock (webdav_sync.lock in filesDir).
+        File saveDir = new File(context.getFilesDir(), "saves/WebDavLockTest");
+        saveDir.mkdirs();
+        WebDavSaveSync.INSTANCE.syncGame(context, saveDir, WebDavSaveSync.Mode.UPLOAD_ONLY, testConfig(false));
+        assertTrue(new File(context.getFilesDir(), "webdav_sync.lock").isFile());
+
         WebDavSaveSync.INSTANCE.clearConfig(context);
         assertFalse(WebDavSaveSync.INSTANCE.loadConfig(context).isConfigured());
+        assertFalse(WebDavSaveSync.INSTANCE.loadConfigSummary(context).isConfigured());
     }
 
     @Test

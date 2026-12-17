@@ -14,8 +14,23 @@ object GameModifierBridge {
     private const val CONFIG_FILE_NAME = "modifier_config.json"
     private val configLock = Any()
     private val configTmpSeq = AtomicLong(0L)
+    private var cachedConfigPath: String? = null
+    private var cachedConfigMtime: Long = -1L
+    private var cachedConfigLength: Long = -1L
+    private var cachedConfigRaw: String? = null
+    private var cachedConfigJson: JSONObject? = null
+    @Volatile
+    internal var configDiskReadCountForTest: Int = 0
     @Volatile
     private var lastWrittenConfigSeq: Int = -1
+
+    private fun invalidateConfigCacheLocked() {
+        cachedConfigPath = null
+        cachedConfigMtime = -1L
+        cachedConfigLength = -1L
+        cachedConfigRaw = null
+        cachedConfigJson = null
+    }
 
     fun getLastWrittenConfigSeq(): Int = lastWrittenConfigSeq
 
@@ -236,6 +251,8 @@ object GameModifierBridge {
 
     @Volatile
     private var activeAudioMixerKey: String? = null
+
+    fun isLoaded(): Boolean = loaded
 
     @JvmOverloads
     fun markAlreadyLoaded(isSystem35: Boolean = false, isSystem3: Boolean = false) {
@@ -1842,188 +1859,229 @@ object GameModifierBridge {
         }
     }
 
+    private inline fun <T> withConfigRead(context: Context, block: (JSONObject) -> T): T =
+        synchronized(configLock) {
+            block(readConfigSnapshotLocked(context))
+        }
+
     private fun readConfigJson(context: Context): JSONObject {
         synchronized(configLock) {
-            val cfgFile = File(context.filesDir, CONFIG_FILE_NAME)
-            if (cfgFile.isFile) {
+            val snap = readConfigSnapshotLocked(context)
+            val raw = cachedConfigRaw
+            return if (snap === cachedConfigJson) {
                 try {
-                    val json = JSONObject(cfgFile.readText(Charsets.UTF_8))
-                    val migratedV1 = json.optBoolean(KEY_FLOATING_DEFAULT_ON_V1, false)
-                    val ctrlDefaultOffV2 = json.optBoolean(KEY_CTRL_DEFAULT_OFF_V2, false)
-                    val disableStreamer = if (json.has(KEY_DISABLE_STREAMER_MODE)) {
-                        json.optBoolean(KEY_DISABLE_STREAMER_MODE, false)
-                    } else {
-                        (json.optInt(KEY_LOCK_MASK, 0) and LOCK_DISABLE_STREAMER_MODE) != 0
-                    }
-                    val rawMask = json.optInt(KEY_LOCK_MASK, 0)
-                    val mask = if (disableStreamer) {
-                        rawMask or LOCK_DISABLE_STREAMER_MODE
-                    } else {
-                        rawMask and LOCK_DISABLE_STREAMER_MODE.inv()
-                    }
-                    val dohnaMask = json.optInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK
-                    val evenicleMask = json.optInt(KEY_EVENICLE_LOCK_MASK, 0) and LOCK_EV_ALL_MASK
-                    val srMask = json.optInt(KEY_SR_LOCK_MASK, 0) and LOCK_SR_ALL_MASK
-                    val r01Mask = json.optInt(KEY_R01_LOCK_MASK, 0) and LOCK_R01_ALL_MASK
-                    val r02Mask = json.optInt(KEY_R02_LOCK_MASK, 0) and LOCK_R02_ALL_MASK
-                    val r03Mask = json.optInt(KEY_R03_LOCK_MASK, 0) and LOCK_R03_ALL_MASK
-                    val r08Mask = json.optInt(KEY_R08_LOCK_MASK, 0) and LOCK_R08_ALL_MASK
-                    val r09Mask = json.optInt(KEY_R09_LOCK_MASK, 0) and LOCK_R09_ALL_MASK
-                    val escMask = json.optInt(KEY_ESC_LOCK_MASK, 0) and LOCK_ESC_ALL_MASK
-                    json.put(KEY_DISABLE_STREAMER_MODE, disableStreamer)
-                    json.put(KEY_LOCK_MASK, mask)
-                    json.put(KEY_DOHNA_LOCK_MASK, dohnaMask)
-                    json.put(KEY_EVENICLE_LOCK_MASK, evenicleMask)
-                    json.put(KEY_SR_LOCK_MASK, srMask)
-                    json.put(KEY_R01_LOCK_MASK, r01Mask)
-                    json.put(KEY_R02_LOCK_MASK, r02Mask)
-                    json.put(KEY_R03_LOCK_MASK, r03Mask)
-                    json.put(KEY_R08_LOCK_MASK, r08Mask)
-                    json.put(KEY_R09_LOCK_MASK, r09Mask)
-                    json.put(KEY_ESC_LOCK_MASK, escMask)
-                    val hasLegacyUiScale = json.has(KEY_FONT_SCALE_PCT) || json.has(KEY_SCROLLBAR_SCALE_PCT)
-                    val fontScaleMap = sanitizeScaleMap(
-                        json.optJSONObject(KEY_GAME_FONT_SCALE_PCT),
-                        DEFAULT_FONT_SCALE_PCT,
-                        ::clampFontScale
-                    )
-                    val sbScaleMap = sanitizeScaleMap(
-                        json.optJSONObject(KEY_GAME_SCROLLBAR_SCALE_PCT),
-                        DEFAULT_SCROLLBAR_SCALE_PCT,
-                        ::clampScrollbarScale
-                    )
-                    val speedMap = sanitizeScaleMap(
-                        json.optJSONObject(KEY_GAME_SPEED_PCT),
-                        DEFAULT_GAME_SPEED_PCT,
-                        ::clampGameSpeed
-                    )
-                    val audioMixerMap = sanitizeAudioMixerMap(json.optJSONObject(KEY_GAME_AUDIO_MIXER))
-                    json.remove(KEY_FONT_SCALE_PCT)
-                    json.remove(KEY_SCROLLBAR_SCALE_PCT)
-                    json.put(KEY_GAME_FONT_SCALE_PCT, fontScaleMap)
-                    json.put(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap)
-                    json.put(KEY_GAME_SPEED_PCT, speedMap)
-                    json.put(KEY_GAME_AUDIO_MIXER, audioMixerMap)
-                    var needsSave = hasLegacyUiScale
-                    if (!migratedV1) {
-                        json.put(KEY_FLOATING_ENABLED, true)
-                        json.put(KEY_FLOATING_DEFAULT_ON_V1, true)
-                        needsSave = true
-                    } else if (!json.has(KEY_FLOATING_ENABLED)) {
-                        json.put(KEY_FLOATING_ENABLED, true)
-                    }
-                    if (!ctrlDefaultOffV2) {
-                        json.put(KEY_CTRL_OVERLAY_ENABLED, false)
-                        json.put(KEY_CTRL_OVERLAY_VISIBLE, false)
-                        json.put(KEY_CTRL_DEFAULT_ON_V1, true)
-                        json.put(KEY_CTRL_DEFAULT_OFF_V2, true)
-                        needsSave = true
-                    } else {
-                        if (!json.has(KEY_CTRL_OVERLAY_ENABLED)) {
-                            json.put(KEY_CTRL_OVERLAY_ENABLED, false)
-                        }
-                        if (!json.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false)) {
-                            json.put(KEY_CTRL_OVERLAY_VISIBLE, false)
-                        }
-                    }
-                    val screenshotEnabled = json.optBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
-                    val (screenshotX, screenshotY) = sanitizeScreenshotOverlayPos(
-                        json.optDouble(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble()),
-                        json.optDouble(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
-                    )
-                    json.put(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
-                    json.put(KEY_SCREENSHOT_OVERLAY_X, screenshotX.toDouble())
-                    json.put(KEY_SCREENSHOT_OVERLAY_Y, screenshotY.toDouble())
-                    if (needsSave) {
-                        writeConfigJson(context, json)
-                    }
-                    return json
+                    JSONObject(raw ?: snap.toString())
                 } catch (_: Throwable) {
+                    snap
                 }
-            }
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val migratedV1 = prefs.getBoolean(KEY_FLOATING_DEFAULT_ON_V1, false)
-            val ctrlDefaultOffV2 = prefs.getBoolean(KEY_CTRL_DEFAULT_OFF_V2, false)
-            val floatingEnabled = if (!migratedV1) true else prefs.getBoolean(KEY_FLOATING_ENABLED, true)
-            val ctrlEnabled = if (!ctrlDefaultOffV2) false else prefs.getBoolean(KEY_CTRL_OVERLAY_ENABLED, false)
-            val ctrlVisible = if (!ctrlDefaultOffV2) false else (ctrlEnabled && prefs.getBoolean(KEY_CTRL_OVERLAY_VISIBLE, false))
-            val screenshotEnabled = prefs.getBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
-            val (screenshotX, screenshotY) = sanitizeScreenshotOverlayPos(
-                prefs.getFloat(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET).toDouble(),
-                prefs.getFloat(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET).toDouble()
-            )
-            val disableStreamer = if (prefs.contains(KEY_DISABLE_STREAMER_MODE)) {
-                prefs.getBoolean(KEY_DISABLE_STREAMER_MODE, false)
             } else {
-                (prefs.getInt(KEY_LOCK_MASK, 0) and LOCK_DISABLE_STREAMER_MODE) != 0
+                snap
             }
-            val rawMask = prefs.getInt(KEY_LOCK_MASK, 0)
-            val mask = if (disableStreamer) {
-                rawMask or LOCK_DISABLE_STREAMER_MODE
-            } else {
-                rawMask and LOCK_DISABLE_STREAMER_MODE.inv()
-            }
-            val dohnaMask = prefs.getInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK
-            val evenicleMask = prefs.getInt(KEY_EVENICLE_LOCK_MASK, 0) and LOCK_EV_ALL_MASK
-            val srMask = prefs.getInt(KEY_SR_LOCK_MASK, 0) and LOCK_SR_ALL_MASK
-            val r01Mask = prefs.getInt(KEY_R01_LOCK_MASK, 0) and LOCK_R01_ALL_MASK
-            val r02Mask = prefs.getInt(KEY_R02_LOCK_MASK, 0) and LOCK_R02_ALL_MASK
-            val r03Mask = prefs.getInt(KEY_R03_LOCK_MASK, 0) and LOCK_R03_ALL_MASK
-            val r08Mask = prefs.getInt(KEY_R08_LOCK_MASK, 0) and LOCK_R08_ALL_MASK
-            val r09Mask = prefs.getInt(KEY_R09_LOCK_MASK, 0) and LOCK_R09_ALL_MASK
-            val escMask = prefs.getInt(KEY_ESC_LOCK_MASK, 0) and LOCK_ESC_ALL_MASK
-            val extraLocksMap = parseExtraLocksMap(prefs.getString(KEY_EXTRA_LOCKS, null))
-            val fontScaleMap = parseScaleMapFromPrefs(
-                prefs.getString(KEY_GAME_FONT_SCALE_PCT, null),
-                DEFAULT_FONT_SCALE_PCT,
-                ::clampFontScale
-            )
-            val sbScaleMap = parseScaleMapFromPrefs(
-                prefs.getString(KEY_GAME_SCROLLBAR_SCALE_PCT, null),
-                DEFAULT_SCROLLBAR_SCALE_PCT,
-                ::clampScrollbarScale
-            )
-            val speedMap = parseScaleMapFromPrefs(
-                prefs.getString(KEY_GAME_SPEED_PCT, null),
-                DEFAULT_GAME_SPEED_PCT,
-                ::clampGameSpeed
-            )
-            val audioMixerMap = parseAudioMixerMapFromPrefs(prefs.getString(KEY_GAME_AUDIO_MIXER, null))
-            val json = JSONObject().apply {
-                put(KEY_FLOATING_ENABLED, floatingEnabled)
-                put(KEY_FLOATING_DEFAULT_ON_V1, true)
-                put(KEY_CTRL_OVERLAY_ENABLED, ctrlEnabled)
-                put(KEY_CTRL_DEFAULT_ON_V1, true)
-                put(KEY_CTRL_DEFAULT_OFF_V2, true)
-                put(KEY_CTRL_OVERLAY_VISIBLE, ctrlVisible)
-                put(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
-                put(KEY_SCREENSHOT_OVERLAY_X, screenshotX.toDouble())
-                put(KEY_SCREENSHOT_OVERLAY_Y, screenshotY.toDouble())
-                put(KEY_DISABLE_STREAMER_MODE, disableStreamer)
-                put(KEY_LOCK_MASK, mask)
-                put(KEY_DOHNA_LOCK_MASK, dohnaMask)
-                put(KEY_EVENICLE_LOCK_MASK, evenicleMask)
-                put(KEY_SR_LOCK_MASK, srMask)
-                put(KEY_R01_LOCK_MASK, r01Mask)
-                put(KEY_R02_LOCK_MASK, r02Mask)
-                put(KEY_R03_LOCK_MASK, r03Mask)
-                put(KEY_R08_LOCK_MASK, r08Mask)
-                put(KEY_R09_LOCK_MASK, r09Mask)
-                put(KEY_ESC_LOCK_MASK, escMask)
-                if (extraLocksMap.length() > 0) put(KEY_EXTRA_LOCKS, extraLocksMap)
-                put(KEY_GAME_FONT_SCALE_PCT, fontScaleMap)
-                put(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap)
-                put(KEY_GAME_SPEED_PCT, speedMap)
-                put(KEY_GAME_AUDIO_MIXER, audioMixerMap)
-                put(KEY_CONFIG_SEQ, prefs.getInt(KEY_CONFIG_SEQ, 0))
-            }
-            if (!migratedV1 || !ctrlDefaultOffV2 ||
-                prefs.contains(KEY_FONT_SCALE_PCT) || prefs.contains(KEY_SCROLLBAR_SCALE_PCT)
-            ) {
-                writeConfigJson(context, json)
-            }
-            return json
         }
+    }
+
+    private fun readConfigSnapshotLocked(context: Context): JSONObject {
+        val cfgFile = File(context.filesDir, CONFIG_FILE_NAME)
+        if (cfgFile.isFile) {
+            val path = cfgFile.absolutePath
+            val mtime = cfgFile.lastModified()
+            val len = cfgFile.length()
+            val cached = cachedConfigJson
+            if (cached != null &&
+                cachedConfigPath == path &&
+                cachedConfigMtime == mtime &&
+                cachedConfigLength == len
+            ) {
+                return cached
+            }
+            try {
+                configDiskReadCountForTest++
+                val json = JSONObject(cfgFile.readText(Charsets.UTF_8))
+                val migratedV1 = json.optBoolean(KEY_FLOATING_DEFAULT_ON_V1, false)
+                val ctrlDefaultOffV2 = json.optBoolean(KEY_CTRL_DEFAULT_OFF_V2, false)
+                val disableStreamer = if (json.has(KEY_DISABLE_STREAMER_MODE)) {
+                    json.optBoolean(KEY_DISABLE_STREAMER_MODE, false)
+                } else {
+                    (json.optInt(KEY_LOCK_MASK, 0) and LOCK_DISABLE_STREAMER_MODE) != 0
+                }
+                val rawMask = json.optInt(KEY_LOCK_MASK, 0)
+                val mask = if (disableStreamer) {
+                    rawMask or LOCK_DISABLE_STREAMER_MODE
+                } else {
+                    rawMask and LOCK_DISABLE_STREAMER_MODE.inv()
+                }
+                val dohnaMask = json.optInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK
+                val evenicleMask = json.optInt(KEY_EVENICLE_LOCK_MASK, 0) and LOCK_EV_ALL_MASK
+                val srMask = json.optInt(KEY_SR_LOCK_MASK, 0) and LOCK_SR_ALL_MASK
+                val r01Mask = json.optInt(KEY_R01_LOCK_MASK, 0) and LOCK_R01_ALL_MASK
+                val r02Mask = json.optInt(KEY_R02_LOCK_MASK, 0) and LOCK_R02_ALL_MASK
+                val r03Mask = json.optInt(KEY_R03_LOCK_MASK, 0) and LOCK_R03_ALL_MASK
+                val r08Mask = json.optInt(KEY_R08_LOCK_MASK, 0) and LOCK_R08_ALL_MASK
+                val r09Mask = json.optInt(KEY_R09_LOCK_MASK, 0) and LOCK_R09_ALL_MASK
+                val escMask = json.optInt(KEY_ESC_LOCK_MASK, 0) and LOCK_ESC_ALL_MASK
+                json.put(KEY_DISABLE_STREAMER_MODE, disableStreamer)
+                json.put(KEY_LOCK_MASK, mask)
+                json.put(KEY_DOHNA_LOCK_MASK, dohnaMask)
+                json.put(KEY_EVENICLE_LOCK_MASK, evenicleMask)
+                json.put(KEY_SR_LOCK_MASK, srMask)
+                json.put(KEY_R01_LOCK_MASK, r01Mask)
+                json.put(KEY_R02_LOCK_MASK, r02Mask)
+                json.put(KEY_R03_LOCK_MASK, r03Mask)
+                json.put(KEY_R08_LOCK_MASK, r08Mask)
+                json.put(KEY_R09_LOCK_MASK, r09Mask)
+                json.put(KEY_ESC_LOCK_MASK, escMask)
+                val hasLegacyUiScale = json.has(KEY_FONT_SCALE_PCT) || json.has(KEY_SCROLLBAR_SCALE_PCT)
+                val fontScaleMap = sanitizeScaleMap(
+                    json.optJSONObject(KEY_GAME_FONT_SCALE_PCT),
+                    DEFAULT_FONT_SCALE_PCT,
+                    ::clampFontScale
+                )
+                val sbScaleMap = sanitizeScaleMap(
+                    json.optJSONObject(KEY_GAME_SCROLLBAR_SCALE_PCT),
+                    DEFAULT_SCROLLBAR_SCALE_PCT,
+                    ::clampScrollbarScale
+                )
+                val speedMap = sanitizeScaleMap(
+                    json.optJSONObject(KEY_GAME_SPEED_PCT),
+                    DEFAULT_GAME_SPEED_PCT,
+                    ::clampGameSpeed
+                )
+                val audioMixerMap = sanitizeAudioMixerMap(json.optJSONObject(KEY_GAME_AUDIO_MIXER))
+                json.remove(KEY_FONT_SCALE_PCT)
+                json.remove(KEY_SCROLLBAR_SCALE_PCT)
+                json.put(KEY_GAME_FONT_SCALE_PCT, fontScaleMap)
+                json.put(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap)
+                json.put(KEY_GAME_SPEED_PCT, speedMap)
+                json.put(KEY_GAME_AUDIO_MIXER, audioMixerMap)
+                var needsSave = hasLegacyUiScale
+                if (!migratedV1) {
+                    json.put(KEY_FLOATING_ENABLED, true)
+                    json.put(KEY_FLOATING_DEFAULT_ON_V1, true)
+                    needsSave = true
+                } else if (!json.has(KEY_FLOATING_ENABLED)) {
+                    json.put(KEY_FLOATING_ENABLED, true)
+                }
+                if (!ctrlDefaultOffV2) {
+                    json.put(KEY_CTRL_OVERLAY_ENABLED, false)
+                    json.put(KEY_CTRL_OVERLAY_VISIBLE, false)
+                    json.put(KEY_CTRL_DEFAULT_ON_V1, true)
+                    json.put(KEY_CTRL_DEFAULT_OFF_V2, true)
+                    needsSave = true
+                } else {
+                    if (!json.has(KEY_CTRL_OVERLAY_ENABLED)) {
+                        json.put(KEY_CTRL_OVERLAY_ENABLED, false)
+                    }
+                    if (!json.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false)) {
+                        json.put(KEY_CTRL_OVERLAY_VISIBLE, false)
+                    }
+                }
+                val screenshotEnabled = json.optBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
+                val (screenshotX, screenshotY) = sanitizeScreenshotOverlayPos(
+                    json.optDouble(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble()),
+                    json.optDouble(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
+                )
+                json.put(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
+                json.put(KEY_SCREENSHOT_OVERLAY_X, screenshotX.toDouble())
+                json.put(KEY_SCREENSHOT_OVERLAY_Y, screenshotY.toDouble())
+                if (needsSave) {
+                    writeConfigJson(context, json)
+                    return cachedConfigJson ?: json
+                }
+                cachedConfigPath = path
+                cachedConfigMtime = mtime
+                cachedConfigLength = len
+                cachedConfigRaw = json.toString()
+                cachedConfigJson = json
+                return json
+            } catch (_: Throwable) {
+                invalidateConfigCacheLocked()
+            }
+        } else {
+            invalidateConfigCacheLocked()
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val migratedV1 = prefs.getBoolean(KEY_FLOATING_DEFAULT_ON_V1, false)
+        val ctrlDefaultOffV2 = prefs.getBoolean(KEY_CTRL_DEFAULT_OFF_V2, false)
+        val floatingEnabled = if (!migratedV1) true else prefs.getBoolean(KEY_FLOATING_ENABLED, true)
+        val ctrlEnabled = if (!ctrlDefaultOffV2) false else prefs.getBoolean(KEY_CTRL_OVERLAY_ENABLED, false)
+        val ctrlVisible = if (!ctrlDefaultOffV2) false else (ctrlEnabled && prefs.getBoolean(KEY_CTRL_OVERLAY_VISIBLE, false))
+        val screenshotEnabled = prefs.getBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
+        val (screenshotX, screenshotY) = sanitizeScreenshotOverlayPos(
+            prefs.getFloat(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET).toDouble(),
+            prefs.getFloat(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET).toDouble()
+        )
+        val disableStreamer = if (prefs.contains(KEY_DISABLE_STREAMER_MODE)) {
+            prefs.getBoolean(KEY_DISABLE_STREAMER_MODE, false)
+        } else {
+            (prefs.getInt(KEY_LOCK_MASK, 0) and LOCK_DISABLE_STREAMER_MODE) != 0
+        }
+        val rawMask = prefs.getInt(KEY_LOCK_MASK, 0)
+        val mask = if (disableStreamer) {
+            rawMask or LOCK_DISABLE_STREAMER_MODE
+        } else {
+            rawMask and LOCK_DISABLE_STREAMER_MODE.inv()
+        }
+        val dohnaMask = prefs.getInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK
+        val evenicleMask = prefs.getInt(KEY_EVENICLE_LOCK_MASK, 0) and LOCK_EV_ALL_MASK
+        val srMask = prefs.getInt(KEY_SR_LOCK_MASK, 0) and LOCK_SR_ALL_MASK
+        val r01Mask = prefs.getInt(KEY_R01_LOCK_MASK, 0) and LOCK_R01_ALL_MASK
+        val r02Mask = prefs.getInt(KEY_R02_LOCK_MASK, 0) and LOCK_R02_ALL_MASK
+        val r03Mask = prefs.getInt(KEY_R03_LOCK_MASK, 0) and LOCK_R03_ALL_MASK
+        val r08Mask = prefs.getInt(KEY_R08_LOCK_MASK, 0) and LOCK_R08_ALL_MASK
+        val r09Mask = prefs.getInt(KEY_R09_LOCK_MASK, 0) and LOCK_R09_ALL_MASK
+        val escMask = prefs.getInt(KEY_ESC_LOCK_MASK, 0) and LOCK_ESC_ALL_MASK
+        val extraLocksMap = parseExtraLocksMap(prefs.getString(KEY_EXTRA_LOCKS, null))
+        val fontScaleMap = parseScaleMapFromPrefs(
+            prefs.getString(KEY_GAME_FONT_SCALE_PCT, null),
+            DEFAULT_FONT_SCALE_PCT,
+            ::clampFontScale
+        )
+        val sbScaleMap = parseScaleMapFromPrefs(
+            prefs.getString(KEY_GAME_SCROLLBAR_SCALE_PCT, null),
+            DEFAULT_SCROLLBAR_SCALE_PCT,
+            ::clampScrollbarScale
+        )
+        val speedMap = parseScaleMapFromPrefs(
+            prefs.getString(KEY_GAME_SPEED_PCT, null),
+            DEFAULT_GAME_SPEED_PCT,
+            ::clampGameSpeed
+        )
+        val audioMixerMap = parseAudioMixerMapFromPrefs(prefs.getString(KEY_GAME_AUDIO_MIXER, null))
+        val json = JSONObject().apply {
+            put(KEY_FLOATING_ENABLED, floatingEnabled)
+            put(KEY_FLOATING_DEFAULT_ON_V1, true)
+            put(KEY_CTRL_OVERLAY_ENABLED, ctrlEnabled)
+            put(KEY_CTRL_DEFAULT_ON_V1, true)
+            put(KEY_CTRL_DEFAULT_OFF_V2, true)
+            put(KEY_CTRL_OVERLAY_VISIBLE, ctrlVisible)
+            put(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
+            put(KEY_SCREENSHOT_OVERLAY_X, screenshotX.toDouble())
+            put(KEY_SCREENSHOT_OVERLAY_Y, screenshotY.toDouble())
+            put(KEY_DISABLE_STREAMER_MODE, disableStreamer)
+            put(KEY_LOCK_MASK, mask)
+            put(KEY_DOHNA_LOCK_MASK, dohnaMask)
+            put(KEY_EVENICLE_LOCK_MASK, evenicleMask)
+            put(KEY_SR_LOCK_MASK, srMask)
+            put(KEY_R01_LOCK_MASK, r01Mask)
+            put(KEY_R02_LOCK_MASK, r02Mask)
+            put(KEY_R03_LOCK_MASK, r03Mask)
+            put(KEY_R08_LOCK_MASK, r08Mask)
+            put(KEY_R09_LOCK_MASK, r09Mask)
+            put(KEY_ESC_LOCK_MASK, escMask)
+            if (extraLocksMap.length() > 0) put(KEY_EXTRA_LOCKS, extraLocksMap)
+            put(KEY_GAME_FONT_SCALE_PCT, fontScaleMap)
+            put(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap)
+            put(KEY_GAME_SPEED_PCT, speedMap)
+            put(KEY_GAME_AUDIO_MIXER, audioMixerMap)
+            put(KEY_CONFIG_SEQ, prefs.getInt(KEY_CONFIG_SEQ, 0))
+        }
+        if (!migratedV1 || !ctrlDefaultOffV2 ||
+            prefs.contains(KEY_FONT_SCALE_PCT) || prefs.contains(KEY_SCROLLBAR_SCALE_PCT)
+        ) {
+            writeConfigJson(context, json)
+            return cachedConfigJson ?: json
+        }
+        return json
     }
 
     private fun writeConfigJson(context: Context, json: JSONObject) {
@@ -2106,49 +2164,27 @@ object GameModifierBridge {
             val cfgFile = File(context.filesDir, CONFIG_FILE_NAME)
             val tmpFile = File(context.filesDir, "$CONFIG_FILE_NAME.$pid.$tid.$seq.tmp")
             val payload = json.toString()
+            invalidateConfigCacheLocked()
             try {
                 context.filesDir.mkdirs()
                 tmpFile.writeText(payload, Charsets.UTF_8)
                 if (!tmpFile.renameTo(cfgFile)) {
                     cfgFile.writeText(payload, Charsets.UTF_8)
                 }
+                if (cfgFile.isFile) {
+                    cachedConfigPath = cfgFile.absolutePath
+                    cachedConfigMtime = cfgFile.lastModified()
+                    cachedConfigLength = cfgFile.length()
+                    cachedConfigRaw = payload
+                    cachedConfigJson = JSONObject(payload)
+                }
             } catch (_: Throwable) {
+                invalidateConfigCacheLocked()
             } finally {
                 if (tmpFile.exists()) {
                     tmpFile.delete()
                 }
             }
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit()
-                .putBoolean(KEY_FLOATING_ENABLED, floatingEnabled)
-                .putBoolean(KEY_FLOATING_DEFAULT_ON_V1, true)
-                .putBoolean(KEY_CTRL_OVERLAY_ENABLED, ctrlEnabled)
-                .putBoolean(KEY_CTRL_DEFAULT_ON_V1, true)
-                .putBoolean(KEY_CTRL_DEFAULT_OFF_V2, true)
-                .putBoolean(KEY_CTRL_OVERLAY_VISIBLE, ctrlVisible)
-                .putBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, screenshotEnabled)
-                .putFloat(KEY_SCREENSHOT_OVERLAY_X, screenshotX)
-                .putFloat(KEY_SCREENSHOT_OVERLAY_Y, screenshotY)
-                .putBoolean(KEY_DISABLE_STREAMER_MODE, disableStreamer)
-                .putInt(KEY_LOCK_MASK, mask)
-                .putInt(KEY_DOHNA_LOCK_MASK, dohnaMask)
-                .putInt(KEY_EVENICLE_LOCK_MASK, evenicleMask)
-                .putInt(KEY_SR_LOCK_MASK, srMask)
-                .putInt(KEY_R01_LOCK_MASK, r01Mask)
-                .putInt(KEY_R02_LOCK_MASK, r02Mask)
-                .putInt(KEY_R03_LOCK_MASK, r03Mask)
-                .putInt(KEY_R08_LOCK_MASK, r08Mask)
-                .putInt(KEY_R09_LOCK_MASK, r09Mask)
-                .putInt(KEY_ESC_LOCK_MASK, escMask)
-                .putString(KEY_EXTRA_LOCKS, (json.optJSONObject(KEY_EXTRA_LOCKS) ?: JSONObject()).toString())
-                .remove(KEY_FONT_SCALE_PCT)
-                .remove(KEY_SCROLLBAR_SCALE_PCT)
-                .putString(KEY_GAME_FONT_SCALE_PCT, fontScaleMap.toString())
-                .putString(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap.toString())
-                .putString(KEY_GAME_SPEED_PCT, speedMap.toString())
-                .putString(KEY_GAME_AUDIO_MIXER, audioMixerMap.toString())
-                .putInt(KEY_CONFIG_SEQ, nextSeq)
-                .commit()
             lastWrittenConfigSeq = nextSeq
         }
     }
@@ -2262,9 +2298,11 @@ object GameModifierBridge {
 
     fun getFontScalePercent(context: Context, gameKey: String?): Int {
         val key = normalizeUiScaleGameKey(gameKey) ?: return DEFAULT_FONT_SCALE_PCT
-        val map = readConfigJson(context).optJSONObject(KEY_GAME_FONT_SCALE_PCT) ?: return DEFAULT_FONT_SCALE_PCT
-        val value = map.opt(key) as? Number ?: return DEFAULT_FONT_SCALE_PCT
-        return clampFontScale(value.toInt())
+        return withConfigRead(context) { json ->
+            val map = json.optJSONObject(KEY_GAME_FONT_SCALE_PCT) ?: return@withConfigRead DEFAULT_FONT_SCALE_PCT
+            val value = map.opt(key) as? Number ?: return@withConfigRead DEFAULT_FONT_SCALE_PCT
+            clampFontScale(value.toInt())
+        }
     }
 
     fun setFontScalePercent(context: Context, gameKey: String?, pct: Int) {
@@ -2288,9 +2326,11 @@ object GameModifierBridge {
 
     fun getLetterSpacingPercent(context: Context, gameKey: String?): Int {
         val key = normalizeUiScaleGameKey(gameKey) ?: return DEFAULT_LETTER_SPACING_PCT
-        val map = readConfigJson(context).optJSONObject(KEY_GAME_LETTER_SPACING_PCT) ?: return DEFAULT_LETTER_SPACING_PCT
-        val value = map.opt(key) as? Number ?: return DEFAULT_LETTER_SPACING_PCT
-        return clampLetterSpacing(value.toInt())
+        return withConfigRead(context) { json ->
+            val map = json.optJSONObject(KEY_GAME_LETTER_SPACING_PCT) ?: return@withConfigRead DEFAULT_LETTER_SPACING_PCT
+            val value = map.opt(key) as? Number ?: return@withConfigRead DEFAULT_LETTER_SPACING_PCT
+            clampLetterSpacing(value.toInt())
+        }
     }
 
     fun setLetterSpacingPercent(context: Context, gameKey: String?, pct: Int) {
@@ -2310,11 +2350,43 @@ object GameModifierBridge {
         syncUiScaleToNativeIfActive(context, key)
     }
 
+    /**
+     * Clears both legacy per-game font scale and letter spacing overrides in a single atomic
+     * config write (or zero writes if neither override was present).
+     */
+    fun resetLegacyFontOverrides(context: Context, gameKey: String?) {
+        val key = normalizeUiScaleGameKey(gameKey) ?: return
+        var changed = false
+        synchronized(configLock) {
+            val json = readConfigJson(context)
+            val fontMap = json.optJSONObject(KEY_GAME_FONT_SCALE_PCT)
+            if (fontMap != null && fontMap.has(key)) {
+                fontMap.remove(key)
+                json.put(KEY_GAME_FONT_SCALE_PCT, fontMap)
+                changed = true
+            }
+            val spacingMap = json.optJSONObject(KEY_GAME_LETTER_SPACING_PCT)
+            if (spacingMap != null && spacingMap.has(key)) {
+                spacingMap.remove(key)
+                json.put(KEY_GAME_LETTER_SPACING_PCT, spacingMap)
+                changed = true
+            }
+            if (changed) {
+                writeConfigJson(context, json)
+            }
+        }
+        if (changed) {
+            syncUiScaleToNativeIfActive(context, key)
+        }
+    }
+
     fun getScrollbarScalePercent(context: Context, gameKey: String?): Int {
         val key = normalizeUiScaleGameKey(gameKey) ?: return DEFAULT_SCROLLBAR_SCALE_PCT
-        val map = readConfigJson(context).optJSONObject(KEY_GAME_SCROLLBAR_SCALE_PCT) ?: return DEFAULT_SCROLLBAR_SCALE_PCT
-        val value = map.opt(key) as? Number ?: return DEFAULT_SCROLLBAR_SCALE_PCT
-        return clampScrollbarScale(value.toInt())
+        return withConfigRead(context) { json ->
+            val map = json.optJSONObject(KEY_GAME_SCROLLBAR_SCALE_PCT) ?: return@withConfigRead DEFAULT_SCROLLBAR_SCALE_PCT
+            val value = map.opt(key) as? Number ?: return@withConfigRead DEFAULT_SCROLLBAR_SCALE_PCT
+            clampScrollbarScale(value.toInt())
+        }
     }
 
     fun setScrollbarScalePercent(context: Context, gameKey: String?, pct: Int) {
@@ -2344,26 +2416,34 @@ object GameModifierBridge {
     }
 
     fun syncUiScaleToNative(context: Context, gameKey: String?, fontPath: String?) {
+        val fontId = FontAdjustments.fontIdForPath(context, fontPath)
+        syncUiScaleToNativeWithFontId(context, gameKey, fontPath, fontId)
+    }
+
+    fun syncUiScaleToNativeWithFontId(
+        context: Context,
+        gameKey: String?,
+        fontPath: String?,
+        fontId: String
+    ) {
         val key = normalizeUiScaleGameKey(gameKey)
         activeUiScaleGameKey = key
         activeUiScaleFontPath = fontPath
         if (!loaded || loadedEngineIsSystem3) return
         try {
-            val (fontPct, sbPct) = synchronized(configLock) {
+            val (fontPct, sbPct, letterPct) = withConfigRead(context) { json ->
                 if (key == null) {
-                    DEFAULT_FONT_SCALE_PCT to DEFAULT_SCROLLBAR_SCALE_PCT
+                    Triple(DEFAULT_FONT_SCALE_PCT, DEFAULT_SCROLLBAR_SCALE_PCT, DEFAULT_LETTER_SPACING_PCT)
                 } else {
-                    val json = readConfigJson(context)
                     val fMap = json.optJSONObject(KEY_GAME_FONT_SCALE_PCT)
                     val sMap = json.optJSONObject(KEY_GAME_SCROLLBAR_SCALE_PCT)
+                    val lMap = json.optJSONObject(KEY_GAME_LETTER_SPACING_PCT)
                     val f = (fMap?.opt(key) as? Number)?.toInt()?.let(::clampFontScale) ?: DEFAULT_FONT_SCALE_PCT
                     val s = (sMap?.opt(key) as? Number)?.toInt()?.let(::clampScrollbarScale) ?: DEFAULT_SCROLLBAR_SCALE_PCT
-                    f to s
+                    val l = (lMap?.opt(key) as? Number)?.toInt()?.let(::clampLetterSpacing) ?: DEFAULT_LETTER_SPACING_PCT
+                    Triple(f, s, l)
                 }
             }
-            // Font-specific overrides (keyed by the MD5 of the active font file passed into
-            // `:game`, never reading stale SharedPreferences) take precedence over legacy values.
-            val fontId = FontAdjustments.fontIdForPath(fontPath)
             val adj = if (key != null) {
                 FontAdjustments.getValuesForFontId(context, key, fontId)
             } else {
@@ -2372,7 +2452,7 @@ object GameModifierBridge {
             nativeSetConfigPath(getConfigFilePath(context))
             nativeSetUiScaleGameKey(key)
             nativeSetUiScale(adj.fontSizePercent ?: fontPct, sbPct)
-            nativeSetLetterSpacing(adj.letterSpacingPercent ?: getLetterSpacingPercent(context, key))
+            nativeSetLetterSpacing(adj.letterSpacingPercent ?: letterPct)
             nativeSetLineSpacing(adj.lineSpacingPercent ?: FontAdjustments.DEFAULT_LINE_SPACING_PCT)
             nativeSetOverflowGuard(adj.overflowGuard ?: true)
         } catch (_: Throwable) {
@@ -2381,9 +2461,11 @@ object GameModifierBridge {
 
     fun getGameSpeedPercent(context: Context, gameKey: String?): Int {
         val key = normalizeUiScaleGameKey(gameKey) ?: return DEFAULT_GAME_SPEED_PCT
-        val map = readConfigJson(context).optJSONObject(KEY_GAME_SPEED_PCT) ?: return DEFAULT_GAME_SPEED_PCT
-        val value = map.opt(key) as? Number ?: return DEFAULT_GAME_SPEED_PCT
-        return clampGameSpeed(value.toInt())
+        return withConfigRead(context) { json ->
+            val map = json.optJSONObject(KEY_GAME_SPEED_PCT) ?: return@withConfigRead DEFAULT_GAME_SPEED_PCT
+            val value = map.opt(key) as? Number ?: return@withConfigRead DEFAULT_GAME_SPEED_PCT
+            clampGameSpeed(value.toInt())
+        }
     }
 
     fun setGameSpeedPercent(context: Context, gameKey: String?, pct: Int) {
@@ -2427,15 +2509,17 @@ object GameModifierBridge {
 
     fun getAudioMixerConfig(context: Context, gameKey: String?): AudioMixerConfig {
         val key = normalizeUiScaleGameKey(gameKey) ?: return AudioMixerConfig()
-        val map = readConfigJson(context).optJSONObject(KEY_GAME_AUDIO_MIXER) ?: return AudioMixerConfig()
-        val entry = map.optJSONObject(key) ?: return AudioMixerConfig()
-        return AudioMixerConfig(
-            masterPct = entry.optInt("master", AUDIO_MIXER_DEFAULT_PCT),
-            bgmPct = entry.optInt("bgm", AUDIO_MIXER_DEFAULT_PCT),
-            sePct = entry.optInt("se", AUDIO_MIXER_DEFAULT_PCT),
-            voicePct = entry.optInt("voice", AUDIO_MIXER_DEFAULT_PCT),
-            muteMask = entry.optInt("muteMask", 0)
-        ).clamped()
+        return withConfigRead(context) { json ->
+            val map = json.optJSONObject(KEY_GAME_AUDIO_MIXER) ?: return@withConfigRead AudioMixerConfig()
+            val entry = map.optJSONObject(key) ?: return@withConfigRead AudioMixerConfig()
+            AudioMixerConfig(
+                masterPct = entry.optInt("master", AUDIO_MIXER_DEFAULT_PCT),
+                bgmPct = entry.optInt("bgm", AUDIO_MIXER_DEFAULT_PCT),
+                sePct = entry.optInt("se", AUDIO_MIXER_DEFAULT_PCT),
+                voicePct = entry.optInt("voice", AUDIO_MIXER_DEFAULT_PCT),
+                muteMask = entry.optInt("muteMask", 0)
+            ).clamped()
+        }
     }
 
     fun setAudioMixerConfig(context: Context, gameKey: String?, config: AudioMixerConfig) {
@@ -2637,7 +2721,7 @@ object GameModifierBridge {
     }
 
     fun getConfigSeq(context: Context): Int {
-        return readConfigJson(context).optInt(KEY_CONFIG_SEQ, 0)
+        return withConfigRead(context) { it.optInt(KEY_CONFIG_SEQ, 0) }
     }
 
     @JvmOverloads
@@ -2689,25 +2773,15 @@ object GameModifierBridge {
                         if (liveVal == 0) extraMap.remove(key) else extraMap.put(key, liveVal)
                     }
                 }
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val prefsMask = prefs.getInt(KEY_LOCK_MASK, -1)
-                val prefsDohnaMask = prefs.getInt(KEY_DOHNA_LOCK_MASK, -1)
-                val prefsEvenicleMask = prefs.getInt(KEY_EVENICLE_LOCK_MASK, -1)
-                val prefsSrMask = prefs.getInt(KEY_SR_LOCK_MASK, -1)
-                val prefsR01Mask = prefs.getInt(KEY_R01_LOCK_MASK, -1)
-                val prefsR02Mask = prefs.getInt(KEY_R02_LOCK_MASK, -1)
-                val prefsR03Mask = prefs.getInt(KEY_R03_LOCK_MASK, -1)
-                val prefsR08Mask = prefs.getInt(KEY_R08_LOCK_MASK, -1)
-                val prefsR09Mask = prefs.getInt(KEY_R09_LOCK_MASK, -1)
-                if (extraChanged || liveMask != savedMask || liveMask != prefsMask ||
-                    dohnaLiveMask != savedDohnaMask || dohnaLiveMask != prefsDohnaMask ||
-                    evenicleLiveMask != savedEvenicleMask || evenicleLiveMask != prefsEvenicleMask ||
-                    srLiveMask != savedSrMask || srLiveMask != prefsSrMask ||
-                    r01LiveMask != savedR01Mask || r01LiveMask != prefsR01Mask ||
-                    r02LiveMask != savedR02Mask || r02LiveMask != prefsR02Mask ||
-                    r03LiveMask != savedR03Mask || r03LiveMask != prefsR03Mask ||
-                    r08LiveMask != savedR08Mask || r08LiveMask != prefsR08Mask ||
-                    r09LiveMask != savedR09Mask || r09LiveMask != prefsR09Mask
+                if (extraChanged || liveMask != savedMask ||
+                    dohnaLiveMask != savedDohnaMask ||
+                    evenicleLiveMask != savedEvenicleMask ||
+                    srLiveMask != savedSrMask ||
+                    r01LiveMask != savedR01Mask ||
+                    r02LiveMask != savedR02Mask ||
+                    r03LiveMask != savedR03Mask ||
+                    r08LiveMask != savedR08Mask ||
+                    r09LiveMask != savedR09Mask
                 ) {
                     json.put(KEY_DISABLE_STREAMER_MODE, (liveMask and LOCK_DISABLE_STREAMER_MODE) != 0)
                     json.put(KEY_LOCK_MASK, liveMask)
@@ -2730,7 +2804,7 @@ object GameModifierBridge {
     }
 
     fun isFloatingEnabled(context: Context): Boolean {
-        return readConfigJson(context).optBoolean(KEY_FLOATING_ENABLED, true)
+        return withConfigRead(context) { it.optBoolean(KEY_FLOATING_ENABLED, true) }
     }
 
     fun setFloatingEnabled(context: Context, enabled: Boolean) {
@@ -2742,7 +2816,7 @@ object GameModifierBridge {
     }
 
     fun isCtrlOverlayEnabled(context: Context): Boolean {
-        return readConfigJson(context).optBoolean(KEY_CTRL_OVERLAY_ENABLED, false)
+        return withConfigRead(context) { it.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false) }
     }
 
     fun setCtrlOverlayEnabled(context: Context, enabled: Boolean) {
@@ -2755,9 +2829,8 @@ object GameModifierBridge {
     }
 
     fun isCtrlOverlayVisible(context: Context): Boolean {
-        synchronized(configLock) {
-            val json = readConfigJson(context)
-            return json.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false) &&
+        return withConfigRead(context) { json ->
+            json.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false) &&
                 json.optBoolean(KEY_CTRL_OVERLAY_VISIBLE, false)
         }
     }
@@ -2786,7 +2859,7 @@ object GameModifierBridge {
         context: Context,
         @Suppress("UNUSED_PARAMETER") dir: String? = null
     ): Boolean {
-        return readConfigJson(context).optBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false)
+        return withConfigRead(context) { it.optBoolean(KEY_SCREENSHOT_OVERLAY_ENABLED, false) }
     }
 
     fun setScreenshotOverlayEnabled(context: Context, enabled: Boolean) {
@@ -2810,11 +2883,12 @@ object GameModifierBridge {
         context: Context,
         @Suppress("UNUSED_PARAMETER") dir: String? = null
     ): Pair<Float, Float> {
-        val json = readConfigJson(context)
-        return sanitizeScreenshotOverlayPos(
-            json.optDouble(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble()),
-            json.optDouble(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
-        )
+        return withConfigRead(context) { json ->
+            sanitizeScreenshotOverlayPos(
+                json.optDouble(KEY_SCREENSHOT_OVERLAY_X, SCREENSHOT_OVERLAY_POS_UNSET.toDouble()),
+                json.optDouble(KEY_SCREENSHOT_OVERLAY_Y, SCREENSHOT_OVERLAY_POS_UNSET.toDouble())
+            )
+        }
     }
 
     fun setScreenshotOverlayPosition(context: Context, nx: Float, ny: Float) {
@@ -2848,7 +2922,7 @@ object GameModifierBridge {
     }
 
     fun getSavedLockMask(context: Context): Int {
-        return readConfigJson(context).optInt(KEY_LOCK_MASK, 0)
+        return withConfigRead(context) { it.optInt(KEY_LOCK_MASK, 0) }
     }
 
     fun getLiveLockCount(context: Context): Int {
@@ -2934,7 +3008,7 @@ object GameModifierBridge {
     }
 
     fun isDisableStreamerModeEnabled(context: Context): Boolean {
-        return readConfigJson(context).optBoolean(KEY_DISABLE_STREAMER_MODE, false)
+        return withConfigRead(context) { it.optBoolean(KEY_DISABLE_STREAMER_MODE, false) }
     }
 
     fun setDisableStreamerModeEnabled(context: Context, enabled: Boolean) {
@@ -2946,7 +3020,7 @@ object GameModifierBridge {
     }
 
     fun getSavedDohnaLockMask(context: Context): Int {
-        return readConfigJson(context).optInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK
+        return withConfigRead(context) { it.optInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK }
     }
 
     fun getDohnaLiveLockCount(context: Context): Int {
@@ -2987,7 +3061,7 @@ object GameModifierBridge {
     }
 
     fun getSavedEvenicleLockMask(context: Context): Int {
-        return readConfigJson(context).optInt(KEY_EVENICLE_LOCK_MASK, 0) and LOCK_EV_ALL_MASK
+        return withConfigRead(context) { it.optInt(KEY_EVENICLE_LOCK_MASK, 0) and LOCK_EV_ALL_MASK }
     }
 
     fun getEvenicleLiveLockCount(context: Context): Int {
@@ -3028,7 +3102,7 @@ object GameModifierBridge {
     }
 
     private fun getSavedMaskedLock(context: Context, key: String, allMask: Int): Int {
-        return readConfigJson(context).optInt(key, 0) and allMask
+        return withConfigRead(context) { it.optInt(key, 0) and allMask }
     }
 
     private fun setSavedMaskedLock(
@@ -3225,8 +3299,10 @@ object GameModifierBridge {
     fun getSavedGenericLockMask(context: Context, gameId: String): Int {
         val spec = GenericModifierRegistry.find(gameId)
         val key = normalizeGenericLockKey(gameId)
-        val map = readConfigJson(context).optJSONObject(KEY_EXTRA_LOCKS) ?: return 0
-        val raw = map.optInt(key, map.optInt(gameId, 0))
+        val raw = withConfigRead(context) { json ->
+            val map = json.optJSONObject(KEY_EXTRA_LOCKS) ?: return@withConfigRead 0
+            map.optInt(key, map.optInt(gameId, 0))
+        }
         return if (spec != null) (raw and spec.allLocksMask) else raw
     }
 
@@ -3338,9 +3414,7 @@ object GameModifierBridge {
                     return expectedConfigSeq
                 }
                 val savedEsc = json.optInt(KEY_ESC_LOCK_MASK, 0) and LOCK_ESC_ALL_MASK
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val prefsEsc = prefs.getInt(KEY_ESC_LOCK_MASK, -1)
-                if (escLive != savedEsc || escLive != prefsEsc) {
+                if (escLive != savedEsc) {
                     json.put(KEY_ESC_LOCK_MASK, escLive)
                     writeConfigJson(context, json)
                 }

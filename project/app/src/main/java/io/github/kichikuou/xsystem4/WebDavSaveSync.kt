@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.KeyStore
@@ -121,6 +122,7 @@ object WebDavSaveSync {
     private const val TAG = "WebDavSaveSync"
     private const val CONFIG_FILE_NAME = ".webdav_sync_config.json"
     private const val PENDING_UPLOAD_FILE = ".webdav_pending_upload"
+    private const val SYNC_LOCK_FILE_NAME = "webdav_sync.lock"
     private const val STATE_DIR_NAME = "webdav_sync_state"
     private const val KEYSTORE_ALIAS = "alicehub_webdav_aes_v1"
     private const val MAX_SCAN_DEPTH = 16
@@ -162,17 +164,56 @@ object WebDavSaveSync {
     private val CONFLICT_STAMP_REGEX = Regex("^\\d{8}-\\d{6}(?:-\\d+)?$")
 
     private val syncLock = Any()
+    private var lockOwnerThread: Thread? = null
     private val backgroundExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "AliceHub-WebDavSync").apply { isDaemon = true }
     }
 
-    fun loadConfig(context: Context): WebDavConfig {
+    private fun <T> withCrossProcessSyncLock(context: Context, action: () -> T): T = synchronized(syncLock) {
+        val current = Thread.currentThread()
+        if (lockOwnerThread === current) {
+            return@synchronized action()
+        }
+        val appCtx = context.applicationContext ?: context
+        val filesDir = appCtx.filesDir
+        filesDir.mkdirs()
+        val lockFile = File(filesDir, SYNC_LOCK_FILE_NAME)
+        RandomAccessFile(lockFile, "rw").use { raf ->
+            val fileLock = raf.channel.lock()
+            lockOwnerThread = current
+            try {
+                action()
+            } finally {
+                lockOwnerThread = null
+                try {
+                    fileLock.release()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    fun loadConfig(context: Context): WebDavConfig =
+        loadConfigInternal(context, includePassword = true)
+
+    /**
+     * Reads WebDAV configuration metadata (enabled/autoSync/serverUrl/remotePath/selectedGames)
+     * without touching AndroidKeyStore password decryption, safe to call on the UI thread.
+     */
+    fun loadConfigSummary(context: Context): WebDavConfig =
+        loadConfigInternal(context, includePassword = false)
+
+    private fun loadConfigInternal(context: Context, includePassword: Boolean): WebDavConfig {
         val file = configFile(context)
         if (!file.isFile) return WebDavConfig()
         return try {
             val json = JSONObject(file.readText(StandardCharsets.UTF_8))
-            val encPass = json.optString("password_enc", "")
-            val password = if (encPass.isNotEmpty()) decryptPassword(encPass) else json.optString("password", "")
+            val password = if (includePassword) {
+                val encPass = json.optString("password_enc", "")
+                if (encPass.isNotEmpty()) decryptPassword(encPass) else json.optString("password", "")
+            } else {
+                ""
+            }
             val selectedArr = json.optJSONArray("selectedGames")
             val selected = LinkedHashSet<String>()
             if (selectedArr != null) {
@@ -258,7 +299,7 @@ object WebDavSaveSync {
     }
 
     fun markGameSessionStarted(context: Context, saveDir: File) {
-        val config = loadConfig(context)
+        val config = loadConfigSummary(context)
         if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) return
         try {
             val token = UUID.randomUUID().toString()
@@ -273,10 +314,11 @@ object WebDavSaveSync {
 
     fun triggerBackgroundUploadAsync(context: Context, saveDir: File) {
         val appCtx = context.applicationContext ?: context
-        val config = loadConfig(appCtx)
-        if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) return
+        if (!configFile(appCtx).isFile) return
         backgroundExecutor.execute {
             try {
+                val config = loadConfig(appCtx)
+                if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) return@execute
                 syncGame(appCtx, saveDir, Mode.UPLOAD_ONLY, configOverride = config)
             } catch (t: Throwable) {
                 Log.w(TAG, "Background WebDAV upload failed for ${saveDir.name}: ${t.message}")
@@ -364,11 +406,11 @@ object WebDavSaveSync {
         configOverride: WebDavConfig? = null,
         isCancelled: () -> Boolean = { false },
         cancelHandle: WebDavCancelHandle? = null
-    ): Summary = synchronized(syncLock) {
+    ): Summary = withCrossProcessSyncLock(context) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
         if (!config.isConfigured || isCancelled() || cancelHandle?.isCancelled == true) {
-            return@synchronized Summary()
+            return@withCrossProcessSyncLock Summary()
         }
         val client = createClient(config)
         cancelHandle?.attach(client)
@@ -400,7 +442,7 @@ object WebDavSaveSync {
         isCancelled: () -> Boolean = { false },
         onProgress: ((current: Int, total: Int, gameName: String) -> Unit)? = null,
         cancelHandle: WebDavCancelHandle? = null
-    ): Summary = synchronized(syncLock) {
+    ): Summary = withCrossProcessSyncLock(context) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
         if (!config.isConfigured) {
@@ -442,7 +484,7 @@ object WebDavSaveSync {
             val allNames = candidateNames.toSortedSet(String.CASE_INSENSITIVE_ORDER).toList()
             val total = Summary()
             allNames.forEachIndexed { idx, name ->
-                if (isCancelled() || cancelHandle?.isCancelled == true) return@synchronized total
+                if (isCancelled() || cancelHandle?.isCancelled == true) return@withCrossProcessSyncLock total
                 onProgress?.invoke(idx + 1, allNames.size, name)
                 val localDir = localGames[name] ?: AppStorage.saveDir(appCtx, name)
                 val gameSummary = syncGameInternal(
@@ -471,10 +513,10 @@ object WebDavSaveSync {
         context: Context,
         saveDir: File,
         configOverride: WebDavConfig? = null
-    ): List<ConflictEntry> = synchronized(syncLock) {
+    ): List<ConflictEntry> = withCrossProcessSyncLock(context) {
         val appCtx = context.applicationContext ?: context
-        val config = configOverride ?: loadConfig(appCtx)
-        if (!config.isConfigured || !isSafeSegment(saveDir.name)) return@synchronized emptyList()
+        val config = configOverride ?: loadConfigSummary(appCtx)
+        if (!config.isConfigured || !isSafeSegment(saveDir.name)) return@withCrossProcessSyncLock emptyList()
         val stateFile = stateFileFor(appCtx, config, saveDir.name)
         val records = loadRecords(stateFile)
         records.entries
@@ -504,7 +546,7 @@ object WebDavSaveSync {
         relativePath: String,
         configOverride: WebDavConfig? = null,
         cancelHandle: WebDavCancelHandle? = null
-    ) = synchronized(syncLock) {
+    ) = withCrossProcessSyncLock(context) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
         if (!config.isConfigured) throw IOException("WebDAV is not configured")
@@ -568,7 +610,7 @@ object WebDavSaveSync {
         relativePath: String,
         configOverride: WebDavConfig? = null,
         cancelHandle: WebDavCancelHandle? = null
-    ) = synchronized(syncLock) {
+    ) = withCrossProcessSyncLock(context) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
         if (!config.isConfigured) throw IOException("WebDAV is not configured")

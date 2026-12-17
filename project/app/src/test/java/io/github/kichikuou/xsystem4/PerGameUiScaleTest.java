@@ -133,8 +133,19 @@ public class PerGameUiScaleTest {
         assertEquals(220, sbMap.getInt("Rance10"));
         assertEquals(150, sbMap.getInt("DohnaDohna"));
 
-        // Deleting modifier_config.json restores per-game maps from SharedPreferences.
+        // Writes persist solely to modifier_config.json without touching SharedPreferences.
+        SharedPreferences prefs = context.getSharedPreferences("game_modifier_prefs", Context.MODE_PRIVATE);
+        assertFalse(prefs.contains("game_font_scale_pct"));
+        assertFalse(prefs.contains("game_scrollbar_scale_pct"));
+
+        // Pre-seeded legacy SharedPreferences remains a read-only migration fallback when JSON is absent.
         assertTrue(configFile.delete());
+        prefs.edit()
+                .putBoolean("floating_default_on_v1", true)
+                .putBoolean("ctrl_default_off_v2", true)
+                .putString("game_font_scale_pct", fontMap.toString())
+                .putString("game_scrollbar_scale_pct", sbMap.toString())
+                .commit();
         assertEquals(100, bridge.getFontScalePercent(context, "Rance10"));
         assertEquals(220, bridge.getScrollbarScalePercent(context, "Rance10"));
         assertEquals(85, bridge.getFontScalePercent(context, "DohnaDohna"));
@@ -165,7 +176,7 @@ public class PerGameUiScaleTest {
         assertFalse(migrated.has("font_scale_pct"));
         assertFalse(migrated.has("scrollbar_scale_pct"));
 
-        // Also verify legacy SharedPreferences global keys do not leak.
+        // Also verify legacy SharedPreferences global keys do not leak and are migrated to JSON read-only.
         assertTrue(configFile.delete());
         SharedPreferences prefs = context.getSharedPreferences("game_modifier_prefs", Context.MODE_PRIVATE);
         prefs.edit()
@@ -177,8 +188,11 @@ public class PerGameUiScaleTest {
                 .commit();
         assertEquals(100, bridge.getFontScalePercent(context, "Rance10"));
         assertEquals(100, bridge.getScrollbarScalePercent(context, "Rance10"));
-        assertFalse(prefs.contains("font_scale_pct"));
-        assertFalse(prefs.contains("scrollbar_scale_pct"));
+        assertTrue(configFile.isFile());
+        JSONObject migratedFromPrefs = new JSONObject(
+                new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8));
+        assertFalse(migratedFromPrefs.has("font_scale_pct"));
+        assertFalse(migratedFromPrefs.has("scrollbar_scale_pct"));
     }
 
     @Test
@@ -309,8 +323,15 @@ public class PerGameUiScaleTest {
         assertEquals(500, speedMap.getInt("DohnaDohna"));
         assertFalse(speedMap.has("Evenicle"));
 
-        // Deleting modifier_config.json restores from SharedPreferences fallback
+        // Pre-seeded legacy SharedPreferences remains a read-only fallback when JSON is absent.
+        SharedPreferences prefs = context.getSharedPreferences("game_modifier_prefs", Context.MODE_PRIVATE);
+        assertFalse(prefs.contains("game_speed_pct"));
         assertTrue(configFile.delete());
+        prefs.edit()
+                .putBoolean("floating_default_on_v1", true)
+                .putBoolean("ctrl_default_off_v2", true)
+                .putString("game_speed_pct", speedMap.toString())
+                .commit();
         assertEquals(250, bridge.getGameSpeedPercent(context, "Rance10"));
         assertEquals(500, bridge.getGameSpeedPercent(context, "DohnaDohna"));
         assertEquals(100, bridge.getGameSpeedPercent(context, "Evenicle"));

@@ -30,6 +30,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
     private var floatingBtn: View? = null
     private var speedBadge: TextView? = null
     private var lastCheatCode: String = ""
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingForceExit: Runnable? = null
 
     private val isZh: Boolean
         get() = AppSettings.resolveLocale(activity).language.startsWith("zh")
@@ -165,7 +167,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
         )
     }
 
+    fun cancelPendingForceExit() {
+        pendingForceExit?.let { mainHandler.removeCallbacks(it) }
+        pendingForceExit = null
+    }
+
     fun detach() {
+        cancelPendingForceExit()
         dismissTrackedDialogs()
         GamepadConfigDialog.dismissForContext(activity)
         speedBadge = null
@@ -478,6 +486,52 @@ class FloatingModifierOverlay(private val activity: Activity) {
             ).show()
         }
 
+        val quickCloseActionLabel = tr("快速关闭游戏…", "ゲームを終了…", "Quick Close Game…")
+        val quickCloseAction: () -> Unit = {
+            dialogBuilder()
+                .setTitle(R.string.game_close_title)
+                .setMessage(R.string.game_close_message)
+                .setPositiveButton(R.string.ok) { dialog, _ ->
+                    xsAct?.setCtrlSkipLatched(false)
+                    if (xsAct != null) {
+                        xsAct.syncLockMasksFromNativeForExit()
+                    } else {
+                        try {
+                            GameModifierBridge.syncLockMaskFromNative(activity)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    try {
+                        dialog.dismiss()
+                    } catch (_: Throwable) {
+                    }
+                    floatingBtn?.visibility = View.GONE
+                    detach()
+                    xsAct?.resumeNativeForCleanQuit()
+                    val dispatched = GameModifierBridge.quitGame()
+                    val forceExit = Runnable {
+                        pendingForceExit = null
+                        xsAct?.flushStateBeforeForceExit()
+                        GameCatalog.clearRunningGameRoot(activity)
+                        try {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                activity.finishAndRemoveTask()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }
+                    if (!dispatched) {
+                        forceExit.run()
+                    } else {
+                        pendingForceExit = forceExit
+                        mainHandler.postDelayed(forceExit, 1500L)
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+
         val legacySys3CatalogSpec = if (isLegacySystem3) {
             xsAct?.currentGenericModifierGameId()
                 ?.let { GenericModifierRegistry.find(it) }
@@ -519,6 +573,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                             onDialogCreated = ::trackDialog
                         )
                     },
+                    quickCloseActionLabel to quickCloseAction,
                     tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
                         floatingBtn?.visibility = View.GONE
                         Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()
@@ -568,17 +623,17 @@ class FloatingModifierOverlay(private val activity: Activity) {
             j.optBoolean("isRance10", xsAct?.isRance10Game() ?: false)
         val inGame = j.optBoolean("inGame", false)
         val inBattle = j.optBoolean("inBattle", false)
-        val savedMask = GameModifierBridge.getSavedLockMask(activity)
-        val lockCount = GameModifierBridge.getLiveLockCount(activity)
-        val dohnaLockCount = GameModifierBridge.getDohnaLiveLockCount(activity)
-        val evenicleLockCount = GameModifierBridge.getEvenicleLiveLockCount(activity)
-        val srLockCount = GameModifierBridge.getSrLiveLockCount(activity)
-        val r01LockCount = GameModifierBridge.getR01LiveLockCount(activity)
-        val r02LockCount = GameModifierBridge.getR02LiveLockCount(activity)
-        val r03LockCount = GameModifierBridge.getR03LiveLockCount(activity)
-        val r08LockCount = GameModifierBridge.getR08LiveLockCount(activity)
-        val r09LockCount = GameModifierBridge.getR09LiveLockCount(activity)
-        val escLockCount = GameModifierBridge.getEscLiveLockCount(activity)
+        val savedMask = if (isRance10) GameModifierBridge.getSavedLockMask(activity) else 0
+        val lockCount = if (isRance10) GameModifierBridge.getLiveLockCount(activity) else 0
+        val dohnaLockCount = if (isDohnaDohna) GameModifierBridge.getDohnaLiveLockCount(activity) else 0
+        val evenicleLockCount = if (isEvenicle) GameModifierBridge.getEvenicleLiveLockCount(activity) else 0
+        val srLockCount = if (isSengokuRance) GameModifierBridge.getSrLiveLockCount(activity) else 0
+        val r01LockCount = if (isRance01) GameModifierBridge.getR01LiveLockCount(activity) else 0
+        val r02LockCount = if (isRance02) GameModifierBridge.getR02LiveLockCount(activity) else 0
+        val r03LockCount = if (isRance03) GameModifierBridge.getR03LiveLockCount(activity) else 0
+        val r08LockCount = if (isRance08) GameModifierBridge.getR08LiveLockCount(activity) else 0
+        val r09LockCount = if (isRance09) GameModifierBridge.getR09LiveLockCount(activity) else 0
+        val escLockCount = if (isEscalayer) GameModifierBridge.getEscLiveLockCount(activity) else 0
         val genericLockCount = genericSpec?.let { GameModifierBridge.getGenericLiveLockCount(activity, it.id) } ?: 0
         val streamerLockOff = (savedMask and GameModifierBridge.LOCK_DISABLE_STREAMER_MODE) != 0
         val liveStreamerMode = j.optInt("streamerMode", if (streamerLockOff) 0 else 1)
@@ -788,7 +843,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val speedLabel = GameModifierBridge.formatGameSpeed(speedPct)
         val audioMixerCfg = GameModifierBridge.getAudioMixerConfig(activity, uiScaleGameKey)
         val audioMixerBadge = GameModifierBridge.formatAudioMixerBadge(audioMixerCfg, ::tr)
-        val fontPct = FontAdjustments.effectiveFontSizePercentForPath(activity, uiScaleGameKey, activeFontPath)
+        val fontPct = xsAct?.currentGameFontIdOrNull()?.let {
+            FontAdjustments.effectiveFontSizePercentForFontId(activity, uiScaleGameKey, it)
+        } ?: FontAdjustments.effectiveFontSizePercentForPath(activity, uiScaleGameKey, activeFontPath)
         val sbPct = GameModifierBridge.getScrollbarScalePercent(activity, uiScaleGameKey)
 
         val menuEntries = mutableListOf<Pair<String, () -> Unit>>()
@@ -1065,49 +1122,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     .show()
             }
         )
-        menuEntries.add(
-            tr("快速关闭游戏…", "ゲームを終了…", "Quick Close Game…") to {
-                dialogBuilder()
-                    .setTitle(R.string.game_close_title)
-                    .setMessage(R.string.game_close_message)
-                    .setPositiveButton(R.string.ok) { dialog, _ ->
-                        xsAct?.setCtrlSkipLatched(false)
-                        if (xsAct != null) {
-                            xsAct.syncLockMasksFromNativeForExit()
-                        } else {
-                            try {
-                                GameModifierBridge.syncLockMaskFromNative(activity)
-                            } catch (_: Throwable) {
-                            }
-                        }
-                        GameCatalog.clearRunningGameRoot(activity)
-                        try {
-                            dialog.dismiss()
-                        } catch (_: Throwable) {
-                        }
-                        floatingBtn?.visibility = View.GONE
-                        detach()
-                        xsAct?.resumeNativeForCleanQuit()
-                        val dispatched = GameModifierBridge.quitGame()
-                        val forceExit = Runnable {
-                            try {
-                                if (!activity.isFinishing && !activity.isDestroyed) {
-                                    activity.finishAndRemoveTask()
-                                }
-                            } catch (_: Throwable) {
-                            }
-                            android.os.Process.killProcess(android.os.Process.myPid())
-                        }
-                        if (!dispatched) {
-                            forceExit.run()
-                        } else {
-                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(forceExit, 1500L)
-                        }
-                    }
-                    .setNegativeButton(R.string.cancel, null)
-                    .show()
-            }
-        )
+        menuEntries.add(quickCloseActionLabel to quickCloseAction)
         menuEntries.add(
             tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
                 floatingBtn?.visibility = View.GONE
@@ -3920,7 +3935,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
     private fun showFontScaleDialog() {
         val gameKey = currentUiScaleGameKey() ?: return
         val fontPath = currentGameFontPath()
-        val fontId = FontAdjustments.fontIdForPath(fontPath)
+        val fontId = (activity as? XSystem4Activity)?.currentGameFontIdOrNull()
+            ?: FontAdjustments.fontIdForPath(activity, fontPath)
         showScaleSliderDialog(
             title = tr("字体大小", "文字サイズ", "Font Size"),
             description = tr(

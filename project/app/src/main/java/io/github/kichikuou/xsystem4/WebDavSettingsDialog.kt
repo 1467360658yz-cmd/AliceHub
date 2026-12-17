@@ -530,7 +530,7 @@ internal object WebDavSettingsDialog {
         saveDir: File,
         onReady: () -> Unit
     ) {
-        val config = WebDavSaveSync.loadConfig(activity)
+        val config = WebDavSaveSync.loadConfigSummary(activity)
         if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) {
             if (!activity.isFinishing && !activity.isDestroyed) {
                 onReady()
@@ -609,7 +609,6 @@ internal object WebDavSettingsDialog {
                     context = appCtx,
                     saveDir = saveDir,
                     mode = WebDavSaveSync.Mode.TWO_WAY,
-                    configOverride = config,
                     cancelHandle = cancelHandle
                 )
             } catch (_: Throwable) {

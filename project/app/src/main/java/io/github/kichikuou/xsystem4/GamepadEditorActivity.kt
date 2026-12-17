@@ -1748,9 +1748,11 @@ class GamepadEditorActivity : Activity() {
             val isUp = event.action == KeyEvent.ACTION_UP
             val code = if (event.keyCode == KeyEvent.KEYCODE_BACK) KeyEvent.KEYCODE_BUTTON_B else event.keyCode
             if ((isDown && event.repeatCount == 0) || isUp) {
-                try {
-                    GamepadBridge.nativeSetAndroidControllerKey(event.deviceId, code, isDown)
-                } catch (_: Throwable) {
+                if (GameModifierBridge.isLoaded()) {
+                    try {
+                        GamepadBridge.nativeSetAndroidControllerKey(event.deviceId, code, isDown)
+                    } catch (_: Throwable) {
+                    }
                 }
                 GamepadBridge.androidKeyCodeToPadSlot(code)?.let { slot ->
                     pressedMask = if (isDown) pressedMask or (1 shl slot) else pressedMask and (1 shl slot).inv()
@@ -1775,13 +1777,15 @@ class GamepadEditorActivity : Activity() {
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         val axes = motionAxesScratch
         if (GamepadBridge.extractMotionAxesInto(ev, axes)) {
-            try {
-                GamepadBridge.nativeSetAndroidControllerMotion(
-                    ev.deviceId,
-                    axes[0], axes[1], axes[2], axes[3],
-                    axes[4], axes[5], axes[6], axes[7]
-                )
-            } catch (_: Throwable) {
+            if (GameModifierBridge.isLoaded()) {
+                try {
+                    GamepadBridge.nativeSetAndroidControllerMotion(
+                        ev.deviceId,
+                        axes[0], axes[1], axes[2], axes[3],
+                        axes[4], axes[5], axes[6], axes[7]
+                    )
+                } catch (_: Throwable) {
+                }
             }
             System.arraycopy(axes, 0, stickScopeView.axes, 0, 6)
             stickScopeView.invalidate()
@@ -1791,7 +1795,7 @@ class GamepadEditorActivity : Activity() {
 
     private fun pollNativeControllerTelemetry() {
         if (activeTab != TAB_PHYSICAL) return
-        if (!GameModifierBridge.ensureLoaded()) return
+        if (!GameModifierBridge.isLoaded()) return
         try {
             val raw = GamepadBridge.nativeGetControllerStatusJson()
             if (raw.isNotBlank()) {

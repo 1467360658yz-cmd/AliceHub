@@ -75,6 +75,7 @@ class XSystem4Activity : SDLActivity() {
         const val EXTRA_BOOT_ENTRY = "BOOT_ENTRY"
         const val EXTRA_TEXT_ENCODING = "TEXT_ENCODING"
         const val EXTRA_GAME_FONT = "GAME_FONT"
+        const val EXTRA_GAME_FONT_ID = "GAME_FONT_ID"
         const val EXTRA_INSTANCE_KEY = "INSTANCE_KEY"
         const val EXTRA_UPSCALING = "UPSCALING"
 
@@ -420,6 +421,10 @@ class XSystem4Activity : SDLActivity() {
     private var launchedTextEncoding: String? = null
     @Volatile
     private var launchedGameFont: String? = null
+    @Volatile
+    private var launchedGameFontId: String? = null
+    @Volatile
+    private var fontIdResolveInFlight: Boolean = false
     @Volatile
     private var launchedInstanceKey: String? = null
     @Volatile
@@ -805,6 +810,14 @@ class XSystem4Activity : SDLActivity() {
         launchedGameFont = (intent?.getStringExtra(EXTRA_GAME_FONT)
             ?: savedInstanceState?.getString(EXTRA_GAME_FONT))
             ?.takeIf { it.isNotBlank() }
+        launchedGameFontId = if (launchedGameFont == null) {
+            FontAdjustments.DEFAULT_FONT_ID
+        } else {
+            (intent?.getStringExtra(EXTRA_GAME_FONT_ID)
+                ?: savedInstanceState?.getString(EXTRA_GAME_FONT_ID))
+                ?.takeIf { it.isNotBlank() }
+                ?: FontAdjustments.peekCachedFontIdForPath(this, launchedGameFont)
+        }
         launchedInstanceKey = (intent?.getStringExtra(EXTRA_INSTANCE_KEY)
             ?: savedInstanceState?.getString(EXTRA_INSTANCE_KEY))
             ?.takeIf { it.isNotBlank() }
@@ -874,7 +887,7 @@ class XSystem4Activity : SDLActivity() {
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
+            syncUiScaleToNativeWithoutBlockingUi(scaleKey)
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
             GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
@@ -895,6 +908,7 @@ class XSystem4Activity : SDLActivity() {
         launchedBootEntry?.let { outState.putString(EXTRA_BOOT_ENTRY, it) }
         launchedTextEncoding?.let { outState.putString(EXTRA_TEXT_ENCODING, it) }
         launchedGameFont?.let { outState.putString(EXTRA_GAME_FONT, it) }
+        launchedGameFontId?.let { outState.putString(EXTRA_GAME_FONT_ID, it) }
         launchedInstanceKey?.let { outState.putString(EXTRA_INSTANCE_KEY, it) }
         outState.putString(EXTRA_UPSCALING, launchedUpscaling.serialize())
     }
@@ -908,6 +922,41 @@ class XSystem4Activity : SDLActivity() {
         )
 
     fun currentGameFontPath(): String? = launchedGameFont
+
+    fun currentGameFontIdOrNull(): String? = launchedGameFontId
+
+    private fun syncUiScaleToNativeWithoutBlockingUi(scaleKey: String?) {
+        val fontPath = launchedGameFont
+        val cachedFontId = launchedGameFontId ?: FontAdjustments.peekCachedFontIdForPath(this, fontPath)
+        if (cachedFontId != null) {
+            launchedGameFontId = cachedFontId
+            GameModifierBridge.syncUiScaleToNativeWithFontId(this, scaleKey, fontPath, cachedFontId)
+            return
+        }
+        if (fontIdResolveInFlight) return
+        fontIdResolveInFlight = true
+        val appCtx = applicationContext
+        Thread({
+            try {
+                val resolved = FontAdjustments.fontIdForPath(appCtx, fontPath)
+                if (!isDestroying && launchedGameFont == fontPath) {
+                    launchedGameFontId = resolved
+                    GameModifierBridge.syncUiScaleToNativeWithFontId(appCtx, scaleKey, fontPath, resolved)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            requestNativeRedrawSafely()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                fontIdResolveInFlight = false
+            }
+        }, "AliceHub-FontMd5").apply {
+            isDaemon = true
+            start()
+        }
+    }
 
     fun currentAiTranslateGameKey(): String? =
         AiTranslateConfig.normalizeGameKey(
@@ -2014,6 +2063,7 @@ class XSystem4Activity : SDLActivity() {
     override fun onNewIntent(intent: Intent) {
         traceEditorReturn("onNewIntent.begin")
         super.onNewIntent(intent)
+        modifierOverlay?.cancelPendingForceExit()
         val incomingRoot = intent.getStringExtra(EXTRA_GAME_ROOT)?.takeIf { it.isNotBlank() }
         val activeRoot = launchedGameRoot
         if (incomingRoot != null && activeRoot != null && incomingRoot == activeRoot) {
@@ -2056,7 +2106,7 @@ class XSystem4Activity : SDLActivity() {
             val curSeq = GameModifierBridge.getConfigSeq(this)
             // Always re-sync per-font adjustments (stored in font_adjustments.json) so changes
             // made in FontSettingsActivity while :game is alive apply immediately on return.
-            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
+            syncUiScaleToNativeWithoutBlockingUi(scaleKey)
             if (curSeq != lastSyncedConfigSeq) {
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
                 GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
@@ -2065,6 +2115,7 @@ class XSystem4Activity : SDLActivity() {
                 modifierOverlay?.refreshSpeedBadge()
                 lastSyncedConfigSeq = curSeq
             }
+            virtualGamepadView?.reloadAbxyLayout()
             applyGamepadProfile(GamepadBridge.loadProfile(this, currentGamepadProfileKey()))
             requestNativeRedrawSafely()
         } catch (_: Throwable) {
@@ -2145,7 +2196,7 @@ class XSystem4Activity : SDLActivity() {
             val curSeq = GameModifierBridge.getConfigSeq(this)
             // Always re-sync per-font adjustments (stored in font_adjustments.json) so changes
             // made in FontSettingsActivity while :game is alive apply immediately on resume.
-            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
+            syncUiScaleToNativeWithoutBlockingUi(scaleKey)
             if (curSeq != lastSyncedConfigSeq) {
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
                 GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
@@ -2154,6 +2205,7 @@ class XSystem4Activity : SDLActivity() {
                 modifierOverlay?.refreshSpeedBadge()
                 lastSyncedConfigSeq = curSeq
             }
+            virtualGamepadView?.reloadAbxyLayout()
             applyGamepadProfile(GamepadBridge.loadProfile(this, currentGamepadProfileKey()))
             requestNativeRedrawSafely()
         } catch (_: Throwable) {
@@ -2800,10 +2852,13 @@ class XSystem4Activity : SDLActivity() {
         }
         val sys3x = isSystem3xGame()
         GameModifierBridge.markAlreadyLoaded(isSystem35 = sys3x)
+        val resolvedFontId = launchedGameFontId ?: FontAdjustments.fontIdForPath(this, launchedGameFont).also {
+            launchedGameFontId = it
+        }
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
+            GameModifierBridge.syncUiScaleToNativeWithFontId(this, scaleKey, launchedGameFont, resolvedFontId)
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
             GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
@@ -2813,7 +2868,7 @@ class XSystem4Activity : SDLActivity() {
         }
         if (sys3x) {
             val scaleKey = currentUiScaleGameKey()
-            val fontId = FontAdjustments.fontIdForPath(launchedGameFont)
+            val fontId = resolvedFontId
             // xsystem35 resets its typography overrides at startup and reads them back from
             // these environment variables, so pass the active font's effective values directly.
             SDLActivity.nativeSetenv(
@@ -2920,6 +2975,22 @@ class XSystem4Activity : SDLActivity() {
         }
     }
 
+    internal fun flushStateBeforeForceExit() {
+        isDestroying = true
+        aiTranslatorOverlay?.destroy()
+        aiTranslatorOverlay = null
+        if (launchedGameRoot != null) {
+            GameModifierBridge.clearActiveUiScaleGameKey()
+            syncLockMasksFromNativeForExit()
+        }
+        try {
+            if (!isLegacySystem3Game && isSystem3xGame()) {
+                xsystem35Midi.release()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun finish() {
         if (launchedGameRoot != null && isLegacySystem3Game) {
             GameCatalog.clearRunningGameRoot(this)
@@ -2929,6 +3000,7 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onDestroy() {
         isDestroying = true
+        modifierOverlay?.cancelPendingForceExit()
         aiTranslatorOverlay?.destroy()
         aiTranslatorOverlay = null
         developerDebugHud?.detach()

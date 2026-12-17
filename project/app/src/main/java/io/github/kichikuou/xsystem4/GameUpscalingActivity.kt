@@ -39,6 +39,14 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
     private var accentColor: Int = 0
     private var currentConfig: GameUpscalingConfig = GameUpscalingConfig.DEFAULT
     private var bindingUi: Boolean = false
+    private var configDirty: Boolean = false
+    private var isLegacySys3: Boolean = false
+    private var isSys3x: Boolean = false
+    private var runningSameGame: Boolean = false
+    private var runningUpscalingConfig: GameUpscalingConfig? = null
+    private var lastRenderedPreset: GameUpscalingPreset? = null
+    private var lastRenderedBannerVisible: Boolean? = null
+    private var lastRenderedBannerLive: Boolean? = null
 
     private val presetChips = LinkedHashMap<GameUpscalingPreset, TextView>()
     private val modeRows = LinkedHashMap<GameUpscaling, ModeRowViews>()
@@ -82,7 +90,10 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
         val screenTitle = getString(R.string.hub_upscaling)
         title = if (!gameTitle.isNullOrBlank()) "$gameTitle · $screenTitle" else screenTitle
 
+        isLegacySys3 = GameCatalog.isLegacySystem3GameDir(dir)
+        isSys3x = isLegacySys3 || GameCatalog.isSystem3xGameDir(dir)
         currentConfig = GameUpscaling.getConfig(this, dir)
+        refreshRunningGameSnapshot()
 
         buildPresetStrip()
         buildAlgorithmList()
@@ -93,7 +104,13 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
 
     override fun onResume() {
         super.onResume()
+        refreshRunningGameSnapshot()
         renderRunningNotice()
+    }
+
+    override fun onPause() {
+        flushPendingConfig()
+        super.onPause()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -243,22 +260,22 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
     private fun bindControls() {
         findViewById<SeekBar>(R.id.upscale_strength_seek).setOnSeekBarChangeListener(seekListener { progress ->
             val value = (progress * STEP_VALUE).coerceIn(GameUpscaling.STRENGTH_MIN, GameUpscaling.STRENGTH_MAX)
-            updateConfig(currentConfig.copy(strength = value))
+            updateConfigFromSlider(currentConfig.copy(strength = value))
         })
 
         findViewById<SeekBar>(R.id.upscale_deblur_seek).setOnSeekBarChangeListener(seekListener { progress ->
             val value = (progress * STEP_VALUE).coerceIn(GameUpscaling.DEBLUR_MIN, GameUpscaling.DEBLUR_MAX)
-            updateConfig(currentConfig.copy(deblur = value))
+            updateConfigFromSlider(currentConfig.copy(deblur = value))
         })
 
         findViewById<SeekBar>(R.id.upscale_edge_seek).setOnSeekBarChangeListener(seekListener { progress ->
             val value = (progress * STEP_VALUE).coerceIn(GameUpscaling.EDGE_THRESHOLD_MIN, GameUpscaling.EDGE_THRESHOLD_MAX)
-            updateConfig(currentConfig.copy(edgeThreshold = value))
+            updateConfigFromSlider(currentConfig.copy(edgeThreshold = value))
         })
 
         findViewById<SeekBar>(R.id.upscale_softness_seek).setOnSeekBarChangeListener(seekListener { progress ->
             val value = (progress * STEP_VALUE).coerceIn(GameUpscaling.SOFTNESS_MIN, GameUpscaling.SOFTNESS_MAX)
-            updateConfig(currentConfig.copy(softness = value))
+            updateConfigFromSlider(currentConfig.copy(softness = value))
         })
 
         findViewById<Switch>(R.id.upscale_antiring_switch).setOnCheckedChangeListener { _, isChecked ->
@@ -269,19 +286,19 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
         findViewById<SeekBar>(R.id.upscale_minscale_seek).setOnSeekBarChangeListener(seekListener { progress ->
             val pct = (GameUpscaling.MIN_SCALE_MIN + progress * STEP_VALUE)
                 .coerceIn(GameUpscaling.MIN_SCALE_MIN, GameUpscaling.MIN_SCALE_MAX)
-            updateConfig(currentConfig.copy(minScalePercent = pct))
+            updateConfigFromSlider(currentConfig.copy(minScalePercent = pct))
         })
 
         findViewById<SeekBar>(R.id.upscale_vibrance_seek).setOnSeekBarChangeListener(seekListener { progress ->
             val value = (GameUpscaling.VIBRANCE_MIN + progress * STEP_VALUE)
                 .coerceIn(GameUpscaling.VIBRANCE_MIN, GameUpscaling.VIBRANCE_MAX)
-            updateConfig(currentConfig.copy(vibrance = value))
+            updateConfigFromSlider(currentConfig.copy(vibrance = value))
         })
 
         findViewById<SeekBar>(R.id.upscale_gamma_seek).setOnSeekBarChangeListener(seekListener { progress ->
             val value = (GameUpscaling.GAMMA_MIN + progress * STEP_VALUE)
                 .coerceIn(GameUpscaling.GAMMA_MIN, GameUpscaling.GAMMA_MAX)
-            updateConfig(currentConfig.copy(gammaPercent = value))
+            updateConfigFromSlider(currentConfig.copy(gammaPercent = value))
         })
 
         findViewById<Button>(R.id.btn_upscale_reset_params).setOnClickListener {
@@ -298,7 +315,9 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
             onChange(progress)
         }
         override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-        override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        override fun onStopTrackingTouch(seekBar: SeekBar?) {
+            flushPendingConfig()
+        }
     }
 
     private fun applyAccentChrome() {
@@ -310,8 +329,8 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
             gameTitle?.takeIf { it.isNotBlank() } ?: dir?.name.orEmpty()
 
         val engineRes = when {
-            dir != null && GameCatalog.isLegacySystem3GameDir(dir) -> R.string.upscaling_engine_sys13
-            dir != null && GameCatalog.isSystem3xGameDir(dir) -> R.string.upscaling_engine_sys35
+            isLegacySys3 -> R.string.upscaling_engine_sys13
+            isSys3x -> R.string.upscaling_engine_sys35
             else -> R.string.upscaling_engine_sys4
         }
         findViewById<TextView>(R.id.upscale_engine_info).text = getString(engineRes)
@@ -345,12 +364,59 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
+    private fun flushPendingConfig() {
+        if (!configDirty) return
+        configDirty = false
+        gameDir?.let { GameUpscaling.setConfig(this, it, currentConfig) }
+    }
+
     private fun updateConfig(next: GameUpscalingConfig) {
+        val normalized = next.normalized()
+        if (normalized == currentConfig && !configDirty) return
+        currentConfig = normalized
+        configDirty = false
+        gameDir?.let { GameUpscaling.setConfig(this, it, currentConfig) }
+        renderState()
+    }
+
+    private fun updateConfigFromSlider(next: GameUpscalingConfig) {
         val normalized = next.normalized()
         if (normalized == currentConfig) return
         currentConfig = normalized
-        gameDir?.let { GameUpscaling.setConfig(this, it, currentConfig) }
-        renderState()
+        configDirty = true
+        findViewById<TextView>(R.id.upscale_active_chip).text = currentConfig.shortStatus(this)
+        renderSliderValueLabels(currentConfig)
+        val matchedPreset = currentConfig.matchingPreset()
+        if (matchedPreset != lastRenderedPreset) {
+            lastRenderedPreset = matchedPreset
+            for ((preset, chip) in presetChips) {
+                styleSelectablePill(chip, selected = preset == matchedPreset)
+            }
+        }
+        findViewById<Button>(R.id.btn_upscale_reset_params).isEnabled =
+            currentConfig.mode != GameUpscaling.DEFAULT && !currentConfig.isModeDefaults()
+        renderRunningNotice()
+    }
+
+    private fun renderSliderValueLabels(cfg: GameUpscalingConfig) {
+        if (cfg.mode.supportsStrength) {
+            findViewById<TextView>(R.id.upscale_strength_value).text = "${cfg.strength}%"
+        }
+        if (cfg.mode.supportsDeblur) {
+            findViewById<TextView>(R.id.upscale_deblur_value).text = "${cfg.deblur}%"
+        }
+        if (cfg.mode.supportsEdgeThreshold) {
+            findViewById<TextView>(R.id.upscale_edge_value).text = "${cfg.edgeThreshold}%"
+        }
+        if (cfg.mode.supportsSoftness) {
+            findViewById<TextView>(R.id.upscale_softness_value).text = "${cfg.softness}%"
+        }
+        findViewById<TextView>(R.id.upscale_minscale_value).text =
+            String.format(Locale.US, "%.2f×", cfg.minScalePercent / 100f)
+        val vibSign = if (cfg.vibrance > 0) "+" else ""
+        findViewById<TextView>(R.id.upscale_vibrance_value).text = "$vibSign${cfg.vibrance}%"
+        findViewById<TextView>(R.id.upscale_gamma_value).text =
+            String.format(Locale.US, "%.2f", cfg.gammaPercent / 100f)
     }
 
     private fun renderState() {
@@ -366,6 +432,7 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
             }
 
             val matchedPreset = cfg.matchingPreset()
+            lastRenderedPreset = matchedPreset
             for ((preset, chip) in presetChips) {
                 styleSelectablePill(chip, selected = preset == matchedPreset)
             }
@@ -470,17 +537,26 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
-    private fun renderRunningNotice() {
+    private fun refreshRunningGameSnapshot() {
         val dir = gameDir ?: return
         val running = GameCatalog.getRunningGameState(this)
-        val sameRunning = running.running && running.root == dir.path
-        val changed = sameRunning && GameUpscalingConfig.parse(running.upscaling) != currentConfig
+        runningSameGame = running.running && running.root == dir.path
+        runningUpscalingConfig = if (runningSameGame) GameUpscalingConfig.parse(running.upscaling) else null
+    }
+
+    private fun renderRunningNotice() {
+        val changed = runningSameGame && runningUpscalingConfig != currentConfig
+        val liveApply = !isLegacySys3
+        if (lastRenderedBannerVisible == changed && (!changed || lastRenderedBannerLive == liveApply)) {
+            return
+        }
+        lastRenderedBannerVisible = changed
         val banner = findViewById<TextView>(R.id.upscale_restart_banner)
         if (!changed) {
             banner.visibility = View.GONE
             return
         }
-        val liveApply = !GameCatalog.isLegacySystem3GameDir(dir)
+        lastRenderedBannerLive = liveApply
         banner.setText(if (liveApply) R.string.upscaling_live_notice else R.string.upscaling_restart_notice)
         banner.setTextColor(getColor(if (liveApply) R.color.tone_info_fg else R.color.tone_warning_fg))
         banner.background = GradientDrawable().apply {

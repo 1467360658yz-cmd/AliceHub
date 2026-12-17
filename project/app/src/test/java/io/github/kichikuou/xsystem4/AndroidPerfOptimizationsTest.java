@@ -564,6 +564,244 @@ public class AndroidPerfOptimizationsTest {
         assertFalse(Item.Companion.canRestoreVanillaDir(gameDir));
     }
 
+    @Test
+    public void gameModifierBridgeCachesParsedConfigByFileMetadataAndInvalidatesOnWrite() {
+        Context ctx = RuntimeEnvironment.getApplication();
+        File cfgFile = new File(ctx.getFilesDir(), "modifier_config.json");
+        if (cfgFile.exists()) {
+            assertTrue(cfgFile.delete());
+        }
+        GameModifierBridge bridge = GameModifierBridge.INSTANCE;
+        bridge.setFontScalePercent(ctx, "CacheTestGame", 125);
+        assertTrue(cfgFile.isFile());
+
+        // After writeConfigJson populates the cache, repeated getters perform zero disk reads.
+        bridge.setConfigDiskReadCountForTest$app_debug(0);
+        for (int i = 0; i < 20; i++) {
+            assertEquals(125, bridge.getFontScalePercent(ctx, "CacheTestGame"));
+            assertEquals(100, bridge.getGameSpeedPercent(ctx, "CacheTestGame"));
+            assertTrue(bridge.isFloatingEnabled(ctx));
+            assertEquals(0, bridge.getSavedLockMask(ctx));
+            assertEquals(0, bridge.getSavedDohnaLockMask(ctx));
+        }
+        assertEquals(0, bridge.getConfigDiskReadCountForTest$app_debug());
+
+        // Writing a new value updates the cache immediately without stale reads.
+        bridge.setGameSpeedPercent(ctx, "CacheTestGame", 200);
+        assertEquals(200, bridge.getGameSpeedPercent(ctx, "CacheTestGame"));
+        assertEquals(0, bridge.getConfigDiskReadCountForTest$app_debug());
+
+        // External file modification with changed length/mtime triggers a single reload.
+        long nextMtime = cfgFile.lastModified() + 2000L;
+        assertTrue(cfgFile.setLastModified(nextMtime));
+        assertEquals(200, bridge.getGameSpeedPercent(ctx, "CacheTestGame"));
+        assertEquals(1, bridge.getConfigDiskReadCountForTest$app_debug());
+        // Subsequent reads hit the refreshed cache again.
+        assertEquals(125, bridge.getFontScalePercent(ctx, "CacheTestGame"));
+        assertEquals(1, bridge.getConfigDiskReadCountForTest$app_debug());
+    }
+
+    @Test
+    public void virtualGamepadMultiFingerOnSameControlPreservesPressAndSkipsNativeLoadInEditor() {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            assertFalse("Main process tests must not load native engine libs", GameModifierBridge.INSTANCE.isLoaded());
+
+            VirtualGamepadView view = new VirtualGamepadView(activity);
+            GamepadProfile base = new GamepadProfile();
+            VirtualPadConfig enabledVirtual = new VirtualPadConfig(
+                    true,
+                    base.getVirtual().getPresetId(),
+                    base.getVirtual().getGlobalScalePct(),
+                    base.getVirtual().getGlobalOpacityPct(),
+                    false,
+                    false,
+                    base.getVirtual().getControls(),
+                    true
+            );
+            GamepadProfile enabledProfile = new GamepadProfile(
+                    base.getVersion(),
+                    base.getSeq(),
+                    base.getPerGameOverride(),
+                    enabledVirtual,
+                    base.getPhysical()
+            );
+            view.setProfile(enabledProfile);
+            view.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY)
+            );
+            view.layout(0, 0, 1000, 600);
+
+            // Syncing profile without native engine loaded must be a safe no-op and never dlopen.
+            GamepadBridge.INSTANCE.syncProfileToNative(enabledProfile);
+            assertFalse(GameModifierBridge.INSTANCE.isLoaded());
+
+            VirtualControlSpec btnSpec = null;
+            VirtualControlSpec stickSpec = null;
+            for (VirtualControlSpec c : enabledProfile.getVirtual().getControls()) {
+                if ("btn_a".equals(c.getId())) {
+                    btnSpec = c;
+                } else if ("stick_l".equals(c.getId())) {
+                    stickSpec = c;
+                }
+            }
+            assertNotNull(btnSpec);
+            assertNotNull(stickSpec);
+
+            float bx = btnSpec.getXNorm() * 1000f;
+            float by = btnSpec.getYNorm() * 600f;
+            long downTime = 1000L;
+
+            android.view.MotionEvent down0 = obtainMultiTouch(downTime, downTime,
+                    android.view.MotionEvent.ACTION_DOWN, new int[]{0}, new float[]{bx}, new float[]{by});
+            assertTrue(view.onTouchEvent(down0));
+            down0.recycle();
+
+            java.util.Set<String> pressed = org.robolectric.util.ReflectionHelpers.getField(view, "pressedButtonIds");
+            assertTrue(pressed.contains(btnSpec.getId()));
+
+            // Second finger lands on the same button.
+            android.view.MotionEvent down1 = obtainMultiTouch(downTime, downTime + 10L,
+                    android.view.MotionEvent.ACTION_POINTER_DOWN | (1 << android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    new int[]{0, 1}, new float[]{bx, bx + 2f}, new float[]{by, by + 2f});
+            assertTrue(view.onTouchEvent(down1));
+            down1.recycle();
+            assertTrue(pressed.contains(btnSpec.getId()));
+
+            // First finger lifts while second finger still holds the button -> must NOT release!
+            android.view.MotionEvent up0 = obtainMultiTouch(downTime, downTime + 20L,
+                    android.view.MotionEvent.ACTION_POINTER_UP | (0 << android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    new int[]{0, 1}, new float[]{bx, bx + 2f}, new float[]{by, by + 2f});
+            assertTrue(view.onTouchEvent(up0));
+            up0.recycle();
+            assertTrue("Button must remain pressed while another pointer holds it", pressed.contains(btnSpec.getId()));
+
+            // Final finger lifts -> releases cleanly.
+            android.view.MotionEvent up1 = obtainMultiTouch(downTime, downTime + 30L,
+                    android.view.MotionEvent.ACTION_UP, new int[]{1}, new float[]{bx + 2f}, new float[]{by + 2f});
+            assertTrue(view.onTouchEvent(up1));
+            up1.recycle();
+            assertFalse(pressed.contains(btnSpec.getId()));
+
+            // Multi-finger on STICK: lifting pointer 0 re-applies pointer 1 coordinates instead of zeroing.
+            float sx = stickSpec.getXNorm() * 1000f;
+            float sy = stickSpec.getYNorm() * 600f;
+            android.view.MotionEvent sDown0 = obtainMultiTouch(downTime + 50L, downTime + 50L,
+                    android.view.MotionEvent.ACTION_DOWN, new int[]{0}, new float[]{sx - 20f}, new float[]{sy});
+            assertTrue(view.onTouchEvent(sDown0));
+            sDown0.recycle();
+
+            android.view.MotionEvent sDown1 = obtainMultiTouch(downTime + 50L, downTime + 60L,
+                    android.view.MotionEvent.ACTION_POINTER_DOWN | (1 << android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    new int[]{0, 1}, new float[]{sx - 20f, sx + 25f}, new float[]{sy, sy});
+            assertTrue(view.onTouchEvent(sDown1));
+            sDown1.recycle();
+
+            android.view.MotionEvent sUp0 = obtainMultiTouch(downTime + 50L, downTime + 70L,
+                    android.view.MotionEvent.ACTION_POINTER_UP | (0 << android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    new int[]{0, 1}, new float[]{sx - 20f, sx + 25f}, new float[]{sy, sy});
+            assertTrue(view.onTouchEvent(sUp0));
+            sUp0.recycle();
+
+            java.util.Set<String> activeSticks = org.robolectric.util.ReflectionHelpers.getField(view, "activeStickIds");
+            java.util.Map<String, android.graphics.PointF> stickPositions =
+                    org.robolectric.util.ReflectionHelpers.getField(view, "stickPositions");
+            assertTrue(activeSticks.contains(stickSpec.getId()));
+            assertTrue("Stick must retain remaining pointer's +X deflection",
+                    stickPositions.get(stickSpec.getId()).x > 0.1f);
+
+            android.view.MotionEvent sUp1 = obtainMultiTouch(downTime + 50L, downTime + 80L,
+                    android.view.MotionEvent.ACTION_UP, new int[]{1}, new float[]{sx + 25f}, new float[]{sy});
+            assertTrue(view.onTouchEvent(sUp1));
+            sUp1.recycle();
+            assertFalse(activeSticks.contains(stickSpec.getId()));
+            assertEquals(0f, stickPositions.get(stickSpec.getId()).x, 0.0001f);
+
+            // Edit mode opacity-only update reuses cached geometry list without invalidation.
+            view.setEditMode(true, null);
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(view, "computeGeometries");
+            Object geomsBefore = org.robolectric.util.ReflectionHelpers.getField(view, "cachedGeoms");
+            assertNotNull(geomsBefore);
+
+            VirtualPadConfig opacityOnly = new VirtualPadConfig(
+                    enabledVirtual.getEnabled(),
+                    enabledVirtual.getPresetId(),
+                    enabledVirtual.getGlobalScalePct(),
+                    82,
+                    enabledVirtual.getHapticFeedback(),
+                    enabledVirtual.getGridSnap(),
+                    enabledVirtual.getControls(),
+                    enabledVirtual.getAbxySwapMigrated()
+            );
+            view.setProfile(new GamepadProfile(
+                    enabledProfile.getVersion(),
+                    enabledProfile.getSeq(),
+                    enabledProfile.getPerGameOverride(),
+                    opacityOnly,
+                    enabledProfile.getPhysical()
+            ));
+            Object geomsAfter = org.robolectric.util.ReflectionHelpers.getField(view, "cachedGeoms");
+            assertSame("Opacity-only setProfile must keep geometry cache intact", geomsBefore, geomsAfter);
+            assertFalse(GameModifierBridge.INSTANCE.isLoaded());
+        }
+    }
+
+    @Test
+    public void floatingModifierOverlayShowsQuickCloseForLegacySystem3AndCancelsWatchdogOnDetach() throws Exception {
+        File sys3Dir = tmp.newFolder("LegacySys3QuickClose");
+        writeBytes(new File(sys3Dir, "ADISK.DAT"), new byte[]{1, 0, 2, 0});
+        writeBytes(new File(sys3Dir, "ACG.DAT"), new byte[]{1});
+
+        XSystem4Activity sys3Act = Robolectric.buildActivity(
+                XSystem4Activity.class,
+                new android.content.Intent().putExtra(XSystem4Activity.EXTRA_GAME_ROOT, sys3Dir.getPath())
+        ).get();
+        FloatingModifierOverlay overlay = new FloatingModifierOverlay(sys3Act);
+        overlay.openMainMenu();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        android.app.AlertDialog menuDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(menuDlg);
+        boolean foundQuickClose = false;
+        for (int i = 0; i < menuDlg.getListView().getCount(); i++) {
+            String row = String.valueOf(menuDlg.getListView().getItemAtPosition(i));
+            if (row.contains("Quick Close") || row.contains("快速关闭游戏") || row.contains("ゲームを終了")) {
+                foundQuickClose = true;
+                break;
+            }
+        }
+        assertTrue("Legacy System 1-3 menu must include Quick Close Game", foundQuickClose);
+
+        // Detaching cleanly cancels any armed force-exit watchdog runnable.
+        Runnable sentinel = () -> {};
+        org.robolectric.util.ReflectionHelpers.setField(overlay, "pendingForceExit", sentinel);
+        overlay.detach();
+        assertNull(org.robolectric.util.ReflectionHelpers.getField(overlay, "pendingForceExit"));
+    }
+
+    private static android.view.MotionEvent obtainMultiTouch(
+            long downTime, long eventTime, int action, int[] ids, float[] xs, float[] ys) {
+        android.view.MotionEvent.PointerProperties[] props =
+                new android.view.MotionEvent.PointerProperties[ids.length];
+        android.view.MotionEvent.PointerCoords[] coords =
+                new android.view.MotionEvent.PointerCoords[ids.length];
+        for (int i = 0; i < ids.length; i++) {
+            props[i] = new android.view.MotionEvent.PointerProperties();
+            props[i].id = ids[i];
+            props[i].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new android.view.MotionEvent.PointerCoords();
+            coords[i].x = xs[i];
+            coords[i].y = ys[i];
+            coords[i].pressure = 1f;
+            coords[i].size = 1f;
+        }
+        return android.view.MotionEvent.obtain(
+                downTime, eventTime, action, ids.length, props, coords,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0
+        );
+    }
+
     private static void deleteRecursively(File f) {
         if (f == null || !f.exists()) return;
         File[] children = f.listFiles();

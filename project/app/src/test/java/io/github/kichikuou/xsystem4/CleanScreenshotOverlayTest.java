@@ -77,8 +77,17 @@ public class CleanScreenshotOverlayTest {
         JSONObject disk = new JSONObject(new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8));
         assertTrue(disk.getBoolean("screenshot_overlay_enabled"));
 
-        // SharedPreferences fallback survives deletion of modifier_config.json
+        // Writes go solely to modifier_config.json; legacy SharedPreferences stays read-only fallback.
+        android.content.SharedPreferences prefs =
+                context.getSharedPreferences("game_modifier_prefs", Context.MODE_PRIVATE);
+        assertFalse(prefs.contains("screenshot_overlay_enabled"));
+
         assertTrue(configFile.delete());
+        prefs.edit()
+                .putBoolean("floating_default_on_v1", true)
+                .putBoolean("ctrl_default_off_v2", true)
+                .putBoolean("screenshot_overlay_enabled", true)
+                .commit();
         assertTrue(bridge.isScreenshotOverlayEnabled(context, "Rance10"));
 
         bridge.setScreenshotOverlayEnabled(context, "Rance10", false);
@@ -94,14 +103,23 @@ public class CleanScreenshotOverlayTest {
         assertEquals(GameModifierBridge.SCREENSHOT_OVERLAY_POS_UNSET, defPos.getSecond(), 0.0001f);
         assertFalse(bridge.hasCustomScreenshotOverlayPosition(defPos));
 
-        // Normal valid normalized position persists to JSON + SharedPreferences fallback
+        // Normal valid normalized position persists to JSON without writing SharedPreferences.
         bridge.setScreenshotOverlayPosition(context, "Rance10", 0.82f, 0.14f);
         Pair<Float, Float> loaded = bridge.getScreenshotOverlayPosition(context, "Rance10");
         assertTrue(bridge.hasCustomScreenshotOverlayPosition(loaded));
         assertEquals(0.82f, loaded.getFirst(), 0.0001f);
         assertEquals(0.14f, loaded.getSecond(), 0.0001f);
 
+        android.content.SharedPreferences prefs =
+                context.getSharedPreferences("game_modifier_prefs", Context.MODE_PRIVATE);
+        assertFalse(prefs.contains("screenshot_overlay_x"));
         assertTrue(configFile.delete());
+        prefs.edit()
+                .putBoolean("floating_default_on_v1", true)
+                .putBoolean("ctrl_default_off_v2", true)
+                .putFloat("screenshot_overlay_x", 0.82f)
+                .putFloat("screenshot_overlay_y", 0.14f)
+                .commit();
         Pair<Float, Float> fromPrefs = bridge.getScreenshotOverlayPosition(context, "Rance10");
         assertEquals(0.82f, fromPrefs.getFirst(), 0.0001f);
         assertEquals(0.14f, fromPrefs.getSecond(), 0.0001f);

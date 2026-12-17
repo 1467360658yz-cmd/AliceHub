@@ -731,7 +731,7 @@ object GamepadBridge {
     }
 
     fun syncProfileToNative(profile: GamepadProfile) {
-        if (!GameModifierBridge.ensureLoaded()) return
+        if (!GameModifierBridge.isLoaded()) return
         try {
             nativeSetGamepadConfigJson(profile.toJson().toString())
         } catch (_: Throwable) {

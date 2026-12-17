@@ -309,17 +309,12 @@ enum class GameUpscaling(
             val key = KEY_PREFIX + instanceKey
             synchronized(storeLock) {
                 val store = readStoreLocked(context)
-                val editor = prefs(context).edit()
                 if (normalized.mode == DEFAULT) {
                     store.remove(key)
-                    editor.remove(key)
                 } else {
-                    val serialized = normalized.serialize()
-                    store.put(key, serialized)
-                    editor.putString(key, serialized)
+                    store.put(key, normalized.serialize())
                 }
                 writeStoreLocked(context, store)
-                editor.apply()
             }
         }
 
@@ -360,33 +355,24 @@ enum class GameUpscaling(
 
             synchronized(storeLock) {
                 val store = readStoreLocked(context)
-                val sp = prefs(context)
-                val editor = sp.edit()
-                val hasLegacy = legacyKey != null && (store.has(legacyKey) || sp.contains(legacyKey))
+                val hasLegacy = legacyKey != null && store.has(legacyKey)
 
                 if (normalized.mode == DEFAULT) {
                     if (hasLegacy && hasOtherSameName) {
                         store.put(resolvedKey, DEFAULT.key)
-                        editor.putString(resolvedKey, DEFAULT.key)
                     } else {
                         store.remove(resolvedKey)
-                        editor.remove(resolvedKey)
                         if (legacyKey != null && !hasOtherSameName) {
                             store.remove(legacyKey)
-                            editor.remove(legacyKey)
                         }
                     }
                 } else {
-                    val serialized = normalized.serialize()
-                    store.put(resolvedKey, serialized)
-                    editor.putString(resolvedKey, serialized)
+                    store.put(resolvedKey, normalized.serialize())
                     if (legacyKey != null && !hasOtherSameName) {
                         store.remove(legacyKey)
-                        editor.remove(legacyKey)
                     }
                 }
                 writeStoreLocked(context, store)
-                editor.apply()
             }
         }
 
@@ -403,15 +389,11 @@ enum class GameUpscaling(
             val legacyKey = KEY_PREFIX + gameDir.name
             synchronized(storeLock) {
                 val store = readStoreLocked(context)
-                val editor = prefs(context).edit()
                 store.remove(resolvedKey)
-                editor.remove(resolvedKey)
                 if (removeLegacy) {
                     store.remove(legacyKey)
-                    editor.remove(legacyKey)
                 }
                 writeStoreLocked(context, store)
-                editor.apply()
             }
         }
     }

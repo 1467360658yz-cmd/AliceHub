@@ -12070,7 +12070,7 @@ object GameCatalog {
 
     fun waitForGameProcessExit(
         activity: Activity,
-        maxRetries: Int = 30,
+        maxRetries: Int = 45,
         intervalMs: Long = 50L,
         onExited: () -> Unit,
         onTimeout: () -> Unit = { showGameStopFailedToast(activity) }
@@ -12187,7 +12187,7 @@ object GameCatalog {
                 (!isSys3x && !isLegacySys3 && runningTarget != null && runningTarget != launchTarget.path) ||
                 (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding)) ||
                 (!isLegacySys3 && runningFont != null && runningFont != GameFontSettings.runningMarkerValue(selectedFont)) ||
-                GameUpscalingConfig.parse(runningState.upscaling) != upscaling ||
+                (isLegacySys3 && GameUpscalingConfig.parse(runningState.upscaling) != upscaling) ||
                 runningTargetFpsChanged(activity)
             )
 
@@ -12322,6 +12322,11 @@ object GameCatalog {
             }
             // Always present so a running game can tell "default font" from "no change".
             putExtra(XSystem4Activity.EXTRA_GAME_FONT, gameFont.orEmpty())
+            if (!gameFont.isNullOrBlank()) {
+                FontAdjustments.peekCachedFontIdForPath(context, gameFont)?.let { cachedFontId ->
+                    putExtra(XSystem4Activity.EXTRA_GAME_FONT_ID, cachedFontId)
+                }
+            }
             putExtra(XSystem4Activity.EXTRA_UPSCALING, upscaling.serialize())
         }
         context.startActivity(i)

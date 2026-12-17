@@ -159,44 +159,158 @@ public class GameUpscalingTest {
         }
     }
 
-    @Test public void changedUpscalerPromptsBeforeRestartingSystem4() throws Exception {
-        assertUpscalingRestart("Rance10.ain");
-    }
-
-    @Test public void changedUpscalerPromptsBeforeRestartingSystem35To39() throws Exception {
-        assertUpscalingRestart("System39.ini");
+    @Test public void changedUpscalerResumesLiveWithoutRestartForSystem4AndSystem35() throws Exception {
+        assertUpscalingLiveResume("Rance10.ain");
+        assertUpscalingLiveResume("System39.ini");
     }
 
     @Test public void changedUpscalerPromptsBeforeRestartingSystem1To3() throws Exception {
         assertUpscalingRestart("ADISK.DAT");
     }
 
-    @Test public void changedFineTuningParamPromptsRestart() throws Exception {
+    @Test public void changedFineTuningParamResumesLiveOnSystem4AndPromptsRestartOnLegacySystem3() throws Exception {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
-            Item item = game("running_tuned", "Rance10.ain");
+            Item sys4Item = game("running_tuned_sys4", "Rance10.ain");
             int pid = 9102;
             ActivityManager manager = activity.getSystemService(ActivityManager.class);
             Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
                     new ActivityManager.RunningAppProcessInfo(
                             activity.getPackageName() + ":game", pid, new String[]{activity.getPackageName()})));
-            GameCatalog.INSTANCE.writeRunningGameRoot(activity, item.getPath().getPath());
+            GameCatalog.INSTANCE.writeRunningGameRoot(activity, sys4Item.getPath().getPath());
             GameUpscalingConfig initial = GameUpscalingConfig.forMode(GameUpscaling.FSR);
             GameUpscalingConfig tuned = new GameUpscalingConfig(
                     GameUpscaling.FSR, 120, 0, 25, 10, true, 15, 110, 100);
             GameCatalog.INSTANCE.writeRunningUpscaling(activity, initial);
-            GameUpscaling.setConfig(activity, item.getPath(), tuned);
+            GameUpscaling.setConfig(activity, sys4Item.getPath(), tuned);
 
-            GameCatalog.INSTANCE.launchGameItem(activity, item);
+            // System 4 supports live hot-reload, so launching resumes directly without restart prompt or SIGKILL.
+            assertEquals(tuned.serialize(), launchUpscaler(activity, sys4Item));
+            assertNull(ShadowAlertDialog.getLatestAlertDialog());
+            assertFalse(ShadowProcess.wasKilled(pid));
+
+            // Legacy System 1-3 still requires restart confirmation when fine-tuning changes.
+            Item sys13Item = game("running_tuned_sys13", "ADISK.DAT");
+            GameCatalog.INSTANCE.writeRunningGameRoot(activity, sys13Item.getPath().getPath());
+            GameCatalog.INSTANCE.writeRunningUpscaling(activity, initial);
+            GameUpscaling.setConfig(activity, sys13Item.getPath(), tuned);
+            GameCatalog.INSTANCE.launchGameItem(activity, sys13Item);
             assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(dialog);
             assertTrue(dialog.isShowing());
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            assertFalse(ShadowProcess.wasKilled(pid));
 
             GameCatalog.INSTANCE.writeRunningUpscaling(activity, tuned);
-            assertEquals(tuned.serialize(), launchUpscaler(activity, item));
+            assertEquals(tuned.serialize(), launchUpscaler(activity, sys13Item));
             GameCatalog.INSTANCE.clearRunningGameRoot(activity);
+        }
+    }
+
+    @Test public void seekBarDragDefersDiskWriteUntilTouchReleaseOrPause() throws Exception {
+        Item item = game("seek_defer_game", "Rance10.ain");
+        GameUpscaling.setConfig(
+                org.robolectric.RuntimeEnvironment.getApplication(),
+                item.getPath(),
+                GameUpscalingConfig.forMode(GameUpscaling.FSR)
+        );
+        Intent intent = new Intent()
+                .putExtra(GameUpscalingActivity.EXTRA_GAME_PATH, item.getPath().getPath())
+                .putExtra(GameUpscalingActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10)
+                .putExtra(GameUpscalingActivity.EXTRA_GAME_TITLE, "Rance 10");
+
+        try (ActivityController<GameUpscalingActivity> controller =
+                     Robolectric.buildActivity(GameUpscalingActivity.class, intent).setup()) {
+            GameUpscalingActivity activity = controller.get();
+            SeekBar strengthSeek = activity.findViewById(R.id.upscale_strength_seek);
+            TextView strengthValue = activity.findViewById(R.id.upscale_strength_value);
+            SeekBar.OnSeekBarChangeListener listener =
+                    org.robolectric.util.ReflectionHelpers.getField(strengthSeek, "mOnSeekBarChangeListener");
+            assertNotNull(listener);
+
+            // Dragging updates the UI label immediately but does not flush to disk mid-drag.
+            listener.onStartTrackingTouch(strengthSeek);
+            listener.onProgressChanged(strengthSeek, 28, true); // 28 * 5 = 140%
+            assertEquals("140%", strengthValue.getText().toString());
+            assertEquals(GameUpscaling.FSR.getDefaultStrength(),
+                    GameUpscaling.getConfig(activity, item.getPath()).getStrength());
+
+            // Releasing the thumb persists the updated config once.
+            listener.onStopTrackingTouch(strengthSeek);
+            assertEquals(140, GameUpscaling.getConfig(activity, item.getPath()).getStrength());
+
+            // Dragging without releasing still flushes cleanly on onPause().
+            listener.onProgressChanged(strengthSeek, 32, true); // 32 * 5 = 160%
+            assertEquals(140, GameUpscaling.getConfig(activity, item.getPath()).getStrength());
+            controller.pause();
+            assertEquals(160, GameUpscaling.getConfig(activity, item.getPath()).getStrength());
+        }
+    }
+
+    @Test public void gameHubPlayButtonStaysResumeForLiveUpscalingAndSwitchesToStartForLegacySystem3() throws Exception {
+        Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        File root = AppStorage.INSTANCE.gameScanRoots(app, AppStorage.INSTANCE.gameRoots(app)).get(0);
+        File sys4Dir = new File(root, "HubUpscaleLiveSys4");
+        File sys13Dir = new File(root, "HubUpscaleRestartSys13");
+        assertTrue(sys4Dir.exists() || sys4Dir.mkdirs());
+        assertTrue(sys13Dir.exists() || sys13Dir.mkdirs());
+        try {
+            Files.write(new File(sys4Dir, "AliceStart.ini").toPath(),
+                    "GameName = \"Rance 10\"\nCodeName = \"Rance10.ain\"\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Files.write(new File(sys4Dir, "Rance10.ain").toPath(), new byte[]{1});
+            Files.write(new File(sys13Dir, "ADISK.DAT").toPath(), new byte[]{1, 0, 2, 0});
+            Files.write(new File(sys13Dir, "ACG.DAT").toPath(), new byte[]{1});
+            Files.write(new File(sys13Dir, "system3.ini").toPath(),
+                    "game = rance\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+            Activity host = Robolectric.buildActivity(Activity.class).create().get();
+            LauncherActivity.Companion.obtainGameList(host, true);
+            ActivityManager manager = app.getSystemService(ActivityManager.class);
+            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                    new ActivityManager.RunningAppProcessInfo(
+                            app.getPackageName() + ":game", 9511, new String[]{app.getPackageName()})));
+
+            // 1. Running System 4 with changed upscaling -> Hub shows "Resume Game" (live hot-reload).
+            GameCatalog.INSTANCE.writeRunningGameRoot(app, sys4Dir.getPath());
+            GameCatalog.INSTANCE.writeRunningUpscaling(app, GameUpscalingConfig.DEFAULT);
+            GameUpscaling.setConfig(app, sys4Dir, GameUpscalingConfig.forMode(GameUpscaling.FSR));
+            Intent sys4Intent = new Intent(app, GameHubActivity.class)
+                    .putExtra(GameHubActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10)
+                    .putExtra(GameHubActivity.EXTRA_GAME_PATH, sys4Dir.getPath());
+            try (ActivityController<GameHubActivity> ctrl =
+                         Robolectric.buildActivity(GameHubActivity.class, sys4Intent).setup()) {
+                GameHubActivity hub = ctrl.get();
+                Button playBtn = hub.findViewById(R.id.btn_hub_play);
+                assertTrue("Expected Resume button for live-upscaling System 4, got: " + playBtn.getText(),
+                        playBtn.getText().toString().contains(hub.getString(R.string.hub_btn_resume_game)));
+            }
+
+            // 2. Running Legacy System 1-3 with changed upscaling -> Hub shows "Start Game" (restart required).
+            GameCatalog.INSTANCE.writeRunningGameRoot(app, sys13Dir.getPath());
+            GameCatalog.INSTANCE.writeRunningUpscaling(app, GameUpscalingConfig.DEFAULT);
+            GameUpscaling.setConfig(app, sys13Dir, GameUpscalingConfig.forMode(GameUpscaling.NEAREST));
+            Intent sys13Intent = new Intent(app, GameHubActivity.class)
+                    .putExtra(GameHubActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE1CLASSIC)
+                    .putExtra(GameHubActivity.EXTRA_GAME_PATH, sys13Dir.getPath());
+            try (ActivityController<GameHubActivity> ctrl =
+                         Robolectric.buildActivity(GameHubActivity.class, sys13Intent).setup()) {
+                GameHubActivity hub = ctrl.get();
+                Button playBtn = hub.findViewById(R.id.btn_hub_play);
+                assertTrue("Expected Start button for Legacy System 1-3 restart, got: " + playBtn.getText(),
+                        playBtn.getText().toString().contains(hub.getString(R.string.hub_btn_start_game)));
+            }
+        } finally {
+            GameCatalog.INSTANCE.clearRunningGameRoot(app);
+            GameUpscaling.clear(app, sys4Dir);
+            GameUpscaling.clear(app, sys13Dir);
+            for (File dir : new File[]{sys4Dir, sys13Dir}) {
+                File[] children = dir.listFiles();
+                if (children != null) {
+                    for (File c : children) c.delete();
+                }
+                dir.delete();
+            }
         }
     }
 
@@ -543,24 +657,29 @@ public class GameUpscalingTest {
         return new String(Files.readAllBytes(marker.toPath()), java.nio.charset.StandardCharsets.UTF_8).trim();
     }
 
-    @Test public void crossProcessUpscalingFileStorePersistsAndFallsBackToPrefs() throws Exception {
+    @Test public void crossProcessUpscalingFileStoreNeverWritesPrefsAndReadsLegacyPrefsFallback() throws Exception {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             Item item = game("cross_proc", "System39.ini");
             GameUpscalingConfig custom = new GameUpscalingConfig(
                     GameUpscaling.ANIME4K, 130, 50, 20, 0, true, 10, 100, 110);
-            GameUpscaling.setConfig(activity, item.getPath(), custom);
 
+            android.content.SharedPreferences sp =
+                    activity.getSharedPreferences("alicehub_settings", Context.MODE_PRIVATE);
+            sp.edit().clear().putString("unrelated_pref_sentinel", "keep_me").commit();
+
+            // Writing config persists to upscaling_config.json only and never writes alicehub_settings.
+            GameUpscaling.setConfig(activity, item.getPath(), custom);
             File storeFile = new File(activity.getFilesDir(), "upscaling_config.json");
             assertTrue(storeFile.isFile());
-
-            // Clearing SharedPreferences simulates another process reading fresh state from disk.
-            activity.getSharedPreferences("alicehub_settings", Context.MODE_PRIVATE).edit().clear().commit();
+            String prefKey = "hub_game_upscaling_" + GameUpscaling.resolveInstanceKey(activity, item.getPath());
+            assertFalse("GameUpscaling must not write to SharedPreferences", sp.contains(prefKey));
+            assertEquals("keep_me", sp.getString("unrelated_pref_sentinel", null));
             assertEquals(custom, GameUpscaling.getConfig(activity, item.getPath()));
 
-            // Re-save to repopulate SharedPreferences, then delete JSON file to verify prefs fallback.
-            GameUpscaling.setConfig(activity, item.getPath(), custom);
+            // When upscaling_config.json is absent, legacy entries in alicehub_settings are read-only fallback.
             assertTrue(storeFile.delete());
+            sp.edit().putString(prefKey, custom.serialize()).commit();
             assertEquals(custom, GameUpscaling.getConfig(activity, item.getPath()));
         }
     }
@@ -592,6 +711,28 @@ public class GameUpscalingTest {
             assertEquals(activity.getString(expectedNoticeRes), notice.getText().toString());
 
             GameCatalog.INSTANCE.clearRunningGameRoot(activity);
+        }
+    }
+
+    private void assertUpscalingLiveResume(String entry) throws Exception {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            Item item = game("running_live_" + entry.replace('.', '_'), entry);
+            String key = LinkedGameStorage.resolveSaveDirBaseName(activity, item.getPath());
+            int pid = 8125;
+            ActivityManager manager = activity.getSystemService(ActivityManager.class);
+            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                    new ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", pid, new String[]{activity.getPackageName()})));
+            GameCatalog.INSTANCE.writeRunningGameRoot(activity, item.getPath().getPath());
+            GameCatalog.INSTANCE.writeRunningUpscaling(activity, GameUpscaling.DEFAULT);
+            GameUpscaling.set(activity, key, GameUpscaling.NEAREST);
+
+            assertEquals("nearest", launchUpscaler(activity, item));
+            assertNull(ShadowAlertDialog.getLatestAlertDialog());
+            assertFalse(ShadowProcess.wasKilled(pid));
+            GameCatalog.INSTANCE.clearRunningGameRoot(activity);
+            assertNull(GameCatalog.INSTANCE.getRunningGameState(activity).getUpscaling());
         }
     }
 

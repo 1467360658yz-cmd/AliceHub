@@ -99,16 +99,32 @@ public class SavestateAndAudioMixerTest {
         // Other games stay unaffected
         assertTrue(bridge.getAudioMixerConfig(context, "Rance10").isDefault());
 
-        // SharedPreferences fallback survives deletion of modifier_config.json
-        assertTrue(configFile.delete());
-        GameModifierBridge.AudioMixerConfig fromPrefs = bridge.getAudioMixerConfig(context, "DohnaDohna");
-        assertEquals(loaded, fromPrefs);
+        // Writes go strictly to modifier_config.json without writing cross-process SharedPreferences.
+        android.content.SharedPreferences prefs =
+                context.getSharedPreferences("game_modifier_prefs", Context.MODE_PRIVATE);
+        assertFalse(prefs.contains("game_audio_mixer"));
 
         // Resetting back to defaults removes the key from persisted JSON
         bridge.setAudioMixerConfig(context, "DohnaDohna", new GameModifierBridge.AudioMixerConfig());
         JSONObject disk = new JSONObject(new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8));
         JSONObject mixerMap = disk.getJSONObject("game_audio_mixer");
         assertFalse(mixerMap.has("DohnaDohna"));
+
+        // Legacy SharedPreferences remains a read-only migration fallback when modifier_config.json is absent.
+        assertTrue(configFile.delete());
+        JSONObject legacyEntry = new JSONObject()
+                .put("master", 150)
+                .put("bgm", 60)
+                .put("se", 0)
+                .put("voice", 180)
+                .put("muteMask", GameModifierBridge.AUDIO_MIXER_MUTE_SE);
+        prefs.edit()
+                .putBoolean("floating_default_on_v1", true)
+                .putBoolean("ctrl_default_off_v2", true)
+                .putString("game_audio_mixer", new JSONObject().put("DohnaDohna", legacyEntry).toString())
+                .commit();
+        GameModifierBridge.AudioMixerConfig fromPrefs = bridge.getAudioMixerConfig(context, "DohnaDohna");
+        assertEquals(loaded, fromPrefs);
     }
 
     @Test
