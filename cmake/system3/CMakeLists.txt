@@ -6509,6 +6509,22 @@ int decode_utf8_next(std::string_view& sv)
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+std::unordered_map<int, TTF_Font*> g_emscripten_cjk_fallback_fonts;
+
+TTF_Font* get_emscripten_cjk_fallback_font(int font_size)
+{
+	auto it = g_emscripten_cjk_fallback_fonts.find(font_size);
+	if (it != g_emscripten_cjk_fallback_fonts.end())
+		return it->second;
+	TTF_Font* fb = nullptr;
+	if (SDL_RWops* rw = open_resource("HanaMinA.ttf", "fonts"))
+		fb = TTF_OpenFontRW(rw, 1, font_size);
+	g_emscripten_cjk_fallback_fonts.emplace(font_size, fb);
+	return fb;
+}
+#endif
+
 const CachedTtfGlyph& get_cached_ttf_glyph(TTF_Font* font, int font_size, uint32_t code, bool aa, bool prefer_cjk_fallback = false)
 {
 	const uint64_t key = (static_cast<uint64_t>(prefer_cjk_fallback ? 1 : 0) << 41) |
@@ -6540,6 +6556,13 @@ const CachedTtfGlyph& get_cached_ttf_glyph(TTF_Font* font, int font_size, uint32
 			}
 		}
 #endif
+	}
+#elif defined(__EMSCRIPTEN__)
+	if (code >= 0x80 && use_font && !TTF_GlyphIsProvided32(use_font, code)) {
+		if (TTF_Font* fb = get_emscripten_cjk_fallback_font(font_size)) {
+			if (TTF_GlyphIsProvided32(fb, code))
+				use_font = fb;
+		}
 	}
 #endif
 	if (use_font) {
@@ -7100,6 +7123,12 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
 			TTF_CloseFont(kv.second);
 	}
 	g_android_cjk_fallback_fonts.clear();
+#elif defined(__EMSCRIPTEN__)
+	for (auto& kv : g_emscripten_cjk_fallback_fonts) {
+		if (kv.second)
+			TTF_CloseFont(kv.second);
+	}
+	g_emscripten_cjk_fallback_fonts.clear();
 #endif
 }
 
@@ -8957,7 +8986,7 @@ int system3_get_ctrl_skip(void) {
     -sALLOW_MEMORY_GROWTH=1
     -sNO_EXIT_RUNTIME=1
     -sEXPORTED_FUNCTIONS=_main,_malloc,_free
-    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
   )
   if(SYSTEM3_EMIT_TSD)
     target_link_options(system3 PRIVATE --emit-tsd=system3.d.ts)

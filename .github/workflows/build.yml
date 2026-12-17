@@ -974,6 +974,12 @@ jobs:
             }
             console.log(`${eng}: wasm=${(bytes.length / 1048576).toFixed(2)} MiB (valid)`);
           }
+          for (const font of ["MTLc3m.ttf", "HanaMinA.ttf"]) {
+            const fontPath = `dist-web/assets/fonts/${font}`;
+            if (!fs.existsSync(fontPath) || fs.statSync(fontPath).size === 0) {
+              throw new Error(`Missing required WASM font asset: ${fontPath}`);
+            }
+          }
           '
           ls -lh AliceHub-*-web-wasm.zip
 

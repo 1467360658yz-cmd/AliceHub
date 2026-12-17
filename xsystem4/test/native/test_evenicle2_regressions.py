@@ -2215,6 +2215,8 @@ void gfx_font_size_fini(struct font_size *size);
 #define ALICEHUB_LINUX
 #define ALICEHUB_WINDOWS
 void gfx_font_size_fini(struct font_size *size);
+#elif defined(TEST_EMSCRIPTEN_FONT_FALLBACK)
+#define __EMSCRIPTEN__
 #endif
 #include "font_freetype.c"
 #include "text.c"
@@ -2243,12 +2245,14 @@ int main(void)
     assert(get_font(256) == font_ttf[FONT_GOTHIC]);
     assert(gfx_text_advance_edges == true);
 
+#ifndef TEST_EMSCRIPTEN_FONT_FALLBACK
     if ({1 if noto_sc_exists else 0}) {{
         struct font_ft *gft = (struct font_ft *)font_ttf[FONT_GOTHIC];
         assert(gft->font && gft->font->family_name);
         assert(strstr(gft->font->family_name, " SC") != NULL);
         assert(strstr(gft->font->family_name, "Mono") != NULL);
     }}
+#endif
 
     char *mai_cn = mai_utf2sjis("请这A", strlen("请这A"));
     assert(mai_cn && strlen(mai_cn) == 5);
@@ -2335,6 +2339,38 @@ int main(void)
     assert(setenv("XSYSTEM4_FONT_FALLBACK", "/missing.ttf", 1) == 0);
     struct font_ft *missing = (struct font_ft *)load_font(FONT_GOTHIC);
     assert(missing && !missing->fallback);
+#elif defined(TEST_EMSCRIPTEN_FONT_FALLBACK)
+    /* Emscripten WASM: GBK/SC games load HanaMinA uniformly without missing-glyph dots,
+       while JP games use MTLc3m with HanaMinA per-glyph fallback (both env and CLI paths). */
+    assert(setenv("XSYSTEM4_FONT_GOTHIC", XSYS4_DATA_DIR "/../xsystem35/fonts/MTLc3m.ttf", 1) == 0);
+    assert(setenv("XSYSTEM4_FONT_MINCHO", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
+    assert(setenv("XSYSTEM4_FONT_GOTHIC_SC", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
+    assert(setenv("XSYSTEM4_FONT_MINCHO_SC", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
+    assert(setenv("XSYSTEM4_FONT_FALLBACK", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
+    /* Rance10 CN button characters that MTLc3m.ttf lacks: 头 开 载 图 鉴 战 综 队 绘 */
+    const uint32_t sc_chars[] = {{ 0x5934, 0x5f00, 0x8f7d, 0x56fe, 0x9274, 0x6218, 0x7efc, 0x961f, 0x7ed8 }};
+    sys4_reset_mai_word_table();
+    sys4_set_text_gbk(true);
+    struct font_ft *wasm_sc = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(wasm_sc && strcmp(FT_Get_Postscript_Name(wasm_sc->font), "HanaMinA") == 0);
+    assert(!wasm_sc->fallback); /* Same path as env_fallback: must not duplicate 22 MiB HanaMinA face */
+    for (size_t i = 0; i < sizeof(sc_chars) / sizeof(*sc_chars); i++) {{
+        assert(FT_Get_Char_Index(wasm_sc->font, sc_chars[i]) != 0);
+        assert(ft_font_for_char(wasm_sc, sc_chars[i]) == wasm_sc);
+    }}
+    sys4_set_text_gbk(false);
+    struct font_ft *wasm_jp = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(wasm_jp && wasm_jp->fallback);
+    assert(strcmp(FT_Get_Postscript_Name(wasm_jp->fallback->font), "HanaMinA") == 0);
+    for (size_t i = 0; i < sizeof(sc_chars) / sizeof(*sc_chars); i++) {{
+        assert(FT_Get_Char_Index(wasm_jp->font, sc_chars[i]) == 0);
+        assert(ft_font_for_char(wasm_jp, sc_chars[i]) == wasm_jp->fallback);
+    }}
+    /* Even with explicit --font-gothic CLI override, XSYSTEM4_FONT_FALLBACK still attaches */
+    config.font_paths[FONT_GOTHIC] = XSYS4_DATA_DIR "/../xsystem35/fonts/MTLc3m.ttf";
+    struct font_ft *wasm_cli = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(wasm_cli && wasm_cli->fallback);
+    assert(ft_font_for_char(wasm_cli, 0x5934) == wasm_cli->fallback);
 #else
     assert(!ft_font_load(spec));
     struct font_ft *before = (struct font_ft *)font_ttf[FONT_GOTHIC];
@@ -2349,7 +2385,7 @@ int main(void)
     return 0;
 }}
 """
-        for platform_flag in ("", "-DTEST_IOS_FONT_DEFAULTS", "-DTEST_WINDOWS_FONT_FALLBACK"):
+        for platform_flag in ("", "-DTEST_IOS_FONT_DEFAULTS", "-DTEST_WINDOWS_FONT_FALLBACK", "-DTEST_EMSCRIPTEN_FONT_FALLBACK"):
             with self.subTest(platform_flag=platform_flag):
                 out = compile_and_run(
                     harness,

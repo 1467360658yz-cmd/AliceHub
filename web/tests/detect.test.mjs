@@ -290,6 +290,15 @@ describe('runtime.js — CLI arguments builder', () => {
     assert.deepEqual(
       buildEngineArgs({
         engine: 'xsystem4',
+        saveKey: 'xsystem4/Rance10_CN',
+        activeIni: 'AliceStart.ini',
+      }, { hasGothicFont: true, hasCjkFont: true }),
+      ['--save-folder', '/save/xsystem4/Rance10_CN', '/game/AliceStart.ini'],
+    );
+
+    assert.deepEqual(
+      buildEngineArgs({
+        engine: 'xsystem4',
         saveKey: 'xsystem4/BareAin',
         activeIni: null,
         codeFile: 'Bare.ain',

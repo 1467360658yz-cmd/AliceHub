@@ -552,6 +552,8 @@ static FT_Face get_fallback_face(FontType type) {
 		"/system/fonts/NotoSerifCJK-Regular.ttc",
 #elif defined(__SWITCH__)
 		"romfs:/fonts/HanaMinA.ttf",
+#elif defined(__EMSCRIPTEN__)
+		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -573,6 +575,8 @@ static FT_Face get_fallback_face(FontType type) {
 		"/system/fonts/DroidSansFallback.ttf",
 #elif defined(__SWITCH__)
 		"romfs:/fonts/HanaMinA.ttf",
+#elif defined(__EMSCRIPTEN__)
+		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
 		"/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc",

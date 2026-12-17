@@ -230,6 +230,33 @@ int main(void) {
             subprocess.run(cmd, check=True)
             self.assertEqual(out_path.stat().st_mtime_ns, mtime1)
 
+    def test_wasm_cjk_font_fallback_and_env_export_wiring(self):
+        """All 3 WASM engines must export ENV and support HanaMinA.ttf CJK fallback."""
+        for cmake_rel in (
+            "xsystem4/CMakeLists.txt",
+            "xsystem35/src/CMakeLists.txt",
+            "cmake/system3/CMakeLists.txt",
+        ):
+            text = (REPO_ROOT / cmake_rel).read_text(encoding="utf-8")
+            self.assertIn("-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,", text, f"Missing ENV export in {cmake_rel}")
+
+        build_sh = (REPO_ROOT / "cmake/wasm/build.sh").read_text(encoding="utf-8")
+        self.assertIn("HanaMinA.ttf", build_sh)
+
+        runtime_js = (REPO_ROOT / "web/js/runtime.js").read_text(encoding="utf-8")
+        self.assertIn("HanaMinA.ttf", runtime_js)
+        self.assertIn("XSYSTEM4_FONT_GOTHIC_SC", runtime_js)
+        self.assertIn("XSYSTEM35_FONT_FALLBACK", runtime_js)
+
+        font_ft = (REPO_ROOT / "xsystem4/src/font_freetype.c").read_text(encoding="utf-8")
+        self.assertIn("defined(__EMSCRIPTEN__)", font_ft)
+
+        sys35_font = (REPO_ROOT / "xsystem35/src/font.c").read_text(encoding="utf-8")
+        self.assertIn('"/fonts/HanaMinA.ttf"', sys35_font)
+
+        sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("get_emscripten_cjk_fallback_font", sys3_cmake)
+
 
 if __name__ == "__main__":
     unittest.main()

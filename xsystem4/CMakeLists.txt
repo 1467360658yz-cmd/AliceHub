@@ -268,7 +268,7 @@ elseif(EMSCRIPTEN)
     -sNO_EXIT_RUNTIME=1
     "SHELL:--embed-file ${CMAKE_CURRENT_SOURCE_DIR}/shaders@/share/xsystem4/shaders"
     -sEXPORTED_FUNCTIONS=_main,_malloc,_free
-    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
   )
 else()
   add_library(xsystem4 SHARED)

@@ -14,12 +14,14 @@ const ENGINE_SCRIPTS = Object.freeze({
 });
 
 const GOTHIC_FONT_URL = './assets/fonts/MTLc3m.ttf';
+const CJK_FALLBACK_FONT_URL = './assets/fonts/HanaMinA.ttf';
 const MDA_MANIFEST_URL = './assets/mda/manifest.json';
 const MDA_BASE_URL = './assets/mda/';
 const SCREENSHOT_TMP_PATH = '/tmp/alicehub_shot.png';
 
 // Session-cached shared static assets
 let cachedGothicFont = null; // Uint8Array | false | null
+let cachedCjkFont = null; // Uint8Array | false | null
 let cachedMdaFiles = null; // Map<string, Uint8Array> | null
 
 /**
@@ -27,12 +29,15 @@ let cachedMdaFiles = null; // Map<string, Uint8Array> | null
  * Exported as a pure function for unit testing.
  */
 export function buildEngineArgs(game, options = {}) {
-  const { hasGothicFont = false } = options;
+  const { hasGothicFont = false, hasCjkFont = false } = options;
   const saveDir = `/save/${game.saveKey}`;
 
   if (game.engine === ENGINES.XSYSTEM4) {
     const args = ['--save-folder', saveDir];
-    if (hasGothicFont) {
+    // When HanaMinA CJK font is mounted, leave CLI font overrides unset so xsystem4
+    // selects Japanese Gothic (MTLc3m.ttf) vs. SC (HanaMinA.ttf) automatically via
+    // XSYSTEM4_FONT_* env vars while preserving per-glyph fallback.
+    if (hasGothicFont && !hasCjkFont) {
       args.push('--font-gothic', '/fonts/MTLc3m.ttf', '--font-mincho', '/fonts/MTLc3m.ttf');
     }
     if (game.activeIni) {
@@ -76,6 +81,14 @@ async function loadSharedGothicFont() {
   if (cachedGothicFont instanceof Uint8Array) return cachedGothicFont;
   const bytes = await fetchBinaryOptional(GOTHIC_FONT_URL);
   cachedGothicFont = bytes || false;
+  return bytes;
+}
+
+async function loadSharedCjkFont() {
+  if (cachedCjkFont === false) return null;
+  if (cachedCjkFont instanceof Uint8Array) return cachedCjkFont;
+  const bytes = await fetchBinaryOptional(CJK_FALLBACK_FONT_URL);
+  cachedCjkFont = bytes || false;
   return bytes;
 }
 
@@ -276,8 +289,9 @@ export async function launchGameRuntime({
   };
 
   onStatus?.('loadingAssets');
-  const [gothicFontBytes, mdaMap] = await Promise.all([
+  const [gothicFontBytes, cjkFontBytes, mdaMap] = await Promise.all([
     loadSharedGothicFont(),
+    loadSharedCjkFont(),
     game.engine === ENGINES.SYSTEM3 ? loadSystem3MdaAssets() : Promise.resolve(null),
   ]);
 
@@ -304,10 +318,20 @@ export async function launchGameRuntime({
       (mod) => {
         if (mod.ENV) {
           mod.ENV.HOME = '/save';
-          if (gothicFontBytes) {
-            mod.ENV.XSYSTEM4_FONT_GOTHIC = '/fonts/MTLc3m.ttf';
-            mod.ENV.XSYSTEM4_FONT_MINCHO = '/fonts/MTLc3m.ttf';
-            mod.ENV.XSYSTEM4_FONT_FALLBACK = '/fonts/MTLc3m.ttf';
+          const gothicPath = gothicFontBytes
+            ? '/fonts/MTLc3m.ttf'
+            : (cjkFontBytes ? '/fonts/HanaMinA.ttf' : null);
+          const cjkPath = cjkFontBytes ? '/fonts/HanaMinA.ttf' : gothicPath;
+          if (gothicPath) {
+            mod.ENV.XSYSTEM4_FONT_GOTHIC = gothicPath;
+            mod.ENV.XSYSTEM4_FONT_MINCHO = cjkPath || gothicPath;
+            mod.ENV.XSYSTEM35_FONT_GOTHIC = gothicPath;
+          }
+          if (cjkPath) {
+            mod.ENV.XSYSTEM4_FONT_GOTHIC_SC = cjkPath;
+            mod.ENV.XSYSTEM4_FONT_MINCHO_SC = cjkPath;
+            mod.ENV.XSYSTEM4_FONT_FALLBACK = cjkPath;
+            mod.ENV.XSYSTEM35_FONT_FALLBACK = cjkPath;
           }
         }
       },
@@ -321,11 +345,17 @@ export async function launchGameRuntime({
     throw new Error('Emscripten module does not expose FS');
   }
 
-  // Write shared font & System 3 MDA assets
+  // Write shared fonts & System 3 MDA assets
   ensureFsDir(FS, '/fonts');
   ensureFsDir(FS, '/tmp');
   if (gothicFontBytes) {
     FS.writeFile('/fonts/MTLc3m.ttf', gothicFontBytes);
+  } else if (cjkFontBytes) {
+    // Keep system3's default /fonts/MTLc3m.ttf lookup working if MTLc3m failed to fetch.
+    FS.writeFile('/fonts/MTLc3m.ttf', cjkFontBytes);
+  }
+  if (cjkFontBytes) {
+    FS.writeFile('/fonts/HanaMinA.ttf', cjkFontBytes);
   }
   if (mdaMap && mdaMap.size > 0) {
     ensureFsDir(FS, '/mda');
@@ -378,7 +408,10 @@ export async function launchGameRuntime({
   window.addEventListener('pagehide', handlePageHide);
 
   // Build exact CLI arguments & launch
-  const args = buildEngineArgs(game, { hasGothicFont: Boolean(gothicFontBytes) });
+  const args = buildEngineArgs(game, {
+    hasGothicFont: Boolean(gothicFontBytes),
+    hasCjkFont: Boolean(cjkFontBytes),
+  });
   onStatus?.('starting');
 
   // callMain may return a Promise (Asyncify) or run asynchronously; catch non-ExitStatus errors

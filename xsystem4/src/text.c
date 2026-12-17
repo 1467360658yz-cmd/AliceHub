@@ -112,6 +112,18 @@ static struct font *load_bundled_font(const char *rel_path)
 		if (font)
 			return font;
 	}
+#elif defined(__EMSCRIPTEN__)
+	n = snprintf(path, sizeof(path), "/%s", rel_path);
+	if (n > 0 && (size_t)n < sizeof(path)) {
+		struct font *font = ft_font_load(path);
+		if (font)
+			return font;
+	}
+	if (strcmp(rel_path, DEFAULT_FONT_GOTHIC) == 0) {
+		struct font *font = ft_font_load("/fonts/MTLc3m.ttf");
+		if (font)
+			return font;
+	}
 #endif
 	return ft_font_load(rel_path);
 }
@@ -132,6 +144,8 @@ static struct font *load_font(enum font_face type)
 		"/system/fonts/MiSans-Regular.ttf",
 		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
 		"/system/fonts/DroidSansFallback.ttf",
+#elif defined(__EMSCRIPTEN__)
+		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
@@ -143,13 +157,15 @@ static struct font *load_font(enum font_face type)
 	static const char *gbk_mincho_paths[] = {
 #ifdef __ANDROID__
 		"/system/fonts/NotoSerifCJK-Regular.ttc",
+#elif defined(__EMSCRIPTEN__)
+		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
 		"/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc",
 #endif
 	};
 
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
 	static const char *const default_font_env[2][2] = {
 		{ [FONT_GOTHIC] = "XSYSTEM4_FONT_GOTHIC", [FONT_MINCHO] = "XSYSTEM4_FONT_MINCHO" },
 		{ [FONT_GOTHIC] = "XSYSTEM4_FONT_GOTHIC_SC", [FONT_MINCHO] = "XSYSTEM4_FONT_MINCHO_SC" },
@@ -192,10 +208,14 @@ static struct font *load_font(enum font_face type)
 			fallback = load_bundled_font(local_font_paths[type]);
 		if (fallback)
 			ft_font_set_fallback(font, fallback);
-#elif defined(ALICEHUB_WINDOWS)
+#elif defined(ALICEHUB_WINDOWS) || defined(__EMSCRIPTEN__)
 		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
 		if (env_fallback && *env_fallback && strcmp(env_fallback, config.font_paths[type]) != 0)
 			ft_font_set_fallback(font, ft_font_load(env_fallback));
+#ifdef __EMSCRIPTEN__
+		else if (strcmp("/fonts/HanaMinA.ttf", config.font_paths[type]) != 0)
+			ft_font_set_fallback(font, ft_font_load("/fonts/HanaMinA.ttf"));
+#endif
 #endif
 		return font;
 	}
@@ -204,17 +224,22 @@ static struct font *load_font(enum font_face type)
 		// going with its built-in font instead of showing no text at all.
 		__atomic_store_n(&user_font_failed, true, __ATOMIC_RELEASE);
 	}
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
 	// platform default set by the launcher
 	const char *env_font = getenv(default_font_env[use_sc_fonts][type]);
 	if (env_font && *env_font && (font = ft_font_load(env_font))) {
 		struct font *fallback = NULL;
-#ifdef ALICEHUB_LINUX
+		bool skip_default_fallback = false;
+#if defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
 		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
-		if (env_fallback && *env_fallback && strcmp(env_fallback, env_font) != 0)
-			fallback = ft_font_load(env_fallback);
+		if (env_fallback && *env_fallback) {
+			if (strcmp(env_fallback, env_font) != 0)
+				fallback = ft_font_load(env_fallback);
+			else
+				skip_default_fallback = true;
+		}
 #endif
-		if (!fallback)
+		if (!fallback && !skip_default_fallback)
 			fallback = load_bundled_font(local_font_paths[FONT_MINCHO]);
 		ft_font_set_fallback(font, fallback);
 		return font;
@@ -227,7 +252,7 @@ static struct font *load_font(enum font_face type)
 			: sizeof(gbk_mincho_paths) / sizeof(gbk_mincho_paths[0]);
 		for (size_t i = 0; i < nr_paths; i++) {
 			if ((font = ft_font_load(paths[i]))) {
-#ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
 				const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
 				if (env_fallback && *env_fallback && strcmp(env_fallback, paths[i]) != 0)
 					ft_font_set_fallback(font, ft_font_load(env_fallback));
@@ -261,7 +286,7 @@ static struct font *load_font(enum font_face type)
 		if (fallback)
 			ft_font_set_fallback(font, fallback);
 #endif
-#ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
 		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
 		if (env_fallback && *env_fallback)
 			ft_font_set_fallback(font, ft_font_load(env_fallback));

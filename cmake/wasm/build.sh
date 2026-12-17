@@ -165,6 +165,12 @@ for font in MTLc3m.ttf mincho.ttf; do
     cp -f "${REPO_ROOT}/xsystem35/fonts/${font}" "${WASM_DIST_DIR}/assets/fonts/"
   fi
 done
+if [[ -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" ]]; then
+  cp -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.ttf"
+fi
+if [[ -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.license" ]]; then
+  cp -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.license" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.license"
+fi
 
 MDA_SRC="${SYS3_BUILD}/_deps/system3_source-src/resources/mda"
 if [[ -d "${MDA_SRC}" ]]; then
