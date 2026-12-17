@@ -1,0 +1,364 @@
+/**
+ * AliceHub Web Player — Asyncify Streaming LAZYFS for Emscripten 7.0.5
+ *
+ * - Files < LAZY_THRESHOLD (16 MiB) are written directly into Emscripten MEMFS for zero-latency sync I/O.
+ * - Files >= LAZY_THRESHOLD (e.g. 2GB–8GB .afa / .ald / .alk / .aar / .dlf) are mounted as custom FS nodes
+ *   backed by a shared 16 MiB LRU chunk cache (1 MiB chunks) reading via File.slice().arrayBuffer().
+ * - Strictly implements the Emscripten 7.0.5 Asyncify rewind protocol:
+ *     - Cache hit: synchronous copy into WASM buffer.
+ *     - Cache miss (Asyncify.state !== 2): Asyncify.handleSleep((wakeUp) => fetch().then(..., ...)) and return 0.
+ *     - Rewind (Asyncify.state === 2): call Asyncify.handleSleep(() => {}) FIRST, check error flag
+ *       (throw FS.ErrnoError(29) EIO on failure), copy from cache into buffer, return bytes read.
+ */
+
+export const LAZY_THRESHOLD = 16 * 1024 * 1024; // 16 MiB
+export const DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB
+export const DEFAULT_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB shared LRU cache
+
+const ERRNO_EINVAL = 28;
+const ERRNO_EIO = 29;
+const MODE_LAZY_REG = 0o100444; // S_IFREG | 0444 (read-only regular file)
+
+export class ChunkLruCache {
+  constructor(maxBytes = DEFAULT_CACHE_BYTES) {
+    this.maxBytes = Math.max(1, maxBytes);
+    this.currentBytes = 0;
+    this.map = new Map(); // key -> Uint8Array
+    this.stats = { hits: 0, misses: 0, evictions: 0 };
+  }
+
+  get(key) {
+    const val = this.map.get(key);
+    if (val === undefined) return undefined;
+    // Refresh recency (move to MRU end)
+    this.map.delete(key);
+    this.map.set(key, val);
+    this.stats.hits += 1;
+    return val;
+  }
+
+  has(key) {
+    return this.map.has(key);
+  }
+
+  set(key, bytes) {
+    const existing = this.map.get(key);
+    if (existing !== undefined) {
+      this.currentBytes -= existing.byteLength;
+      this.map.delete(key);
+    }
+    this.map.set(key, bytes);
+    this.currentBytes += bytes.byteLength;
+    while (this.currentBytes > this.maxBytes && this.map.size > 1) {
+      const oldestKey = this.map.keys().next().value;
+      const oldestVal = this.map.get(oldestKey);
+      this.map.delete(oldestKey);
+      this.currentBytes -= oldestVal.byteLength;
+      this.stats.evictions += 1;
+    }
+  }
+
+  clear() {
+    this.map.clear();
+    this.currentBytes = 0;
+  }
+}
+
+export function ensureFsDir(FS, fullPath) {
+  if (!fullPath || fullPath === '/') return;
+  const parts = fullPath.split('/').filter(Boolean);
+  let cur = '';
+  for (const part of parts) {
+    cur += `/${part}`;
+    try {
+      FS.mkdir(cur);
+    } catch (err) {
+      // Ignore EEXIST (errno 20)
+      if (!err || (err.errno !== 20 && err.code !== 'EEXIST')) {
+        let isDir = false;
+        try {
+          const st = FS.stat(cur);
+          isDir = typeof FS.isDir === 'function' ? FS.isDir(st.mode) : (st.mode & 0o170000) === 0o040000;
+        } catch {
+          isDir = false;
+        }
+        if (!isDir) throw err;
+      }
+    }
+  }
+}
+
+/**
+ * Create a LAZYFS controller bound to an Emscripten FS + Asyncify instance.
+ */
+export function createLazyFs(FS, options = {}) {
+  const {
+    Asyncify = globalThis.Asyncify,
+    threshold = LAZY_THRESHOLD,
+    chunkSize = DEFAULT_CHUNK_SIZE,
+    cacheBytes = DEFAULT_CACHE_BYTES,
+  } = options;
+
+  const cache = new ChunkLruCache(cacheBytes);
+  const maxSingleReadBytes = Math.max(chunkSize, Math.floor(cache.maxBytes / 2));
+  let nextNodeKey = 1;
+
+  function makeErrnoError(errno) {
+    if (typeof FS.ErrnoError === 'function') {
+      return new FS.ErrnoError(errno);
+    }
+    const err = new Error(`FS ErrnoError(${errno})`);
+    err.errno = errno;
+    return err;
+  }
+
+  function makeChunkKey(nodeId, chunkIdx) {
+    return `${nodeId}:${chunkIdx}`;
+  }
+
+  async function readSlice(file, start, end) {
+    if (typeof file.slice === 'function') {
+      const sliced = file.slice(start, end);
+      const buf = await sliced.arrayBuffer();
+      return new Uint8Array(buf);
+    }
+    if (file instanceof Uint8Array) {
+      return file.subarray(start, end);
+    }
+    throw new Error('LAZYFS source file does not support slice().arrayBuffer()');
+  }
+
+  function copyCachedRange(node, buffer, offset, readPos, toRead) {
+    let copied = 0;
+    while (copied < toRead) {
+      const absPos = readPos + copied;
+      const chunkIdx = Math.floor(absPos / chunkSize);
+      const chunk = cache.get(makeChunkKey(node._lazyId, chunkIdx));
+      if (!chunk) {
+        break;
+      }
+      const chunkOff = absPos - chunkIdx * chunkSize;
+      const avail = chunk.byteLength - chunkOff;
+      if (avail <= 0) break;
+      const take = Math.min(toRead - copied, avail);
+      buffer.set(chunk.subarray(chunkOff, chunkOff + take), offset + copied);
+      copied += take;
+    }
+    return copied;
+  }
+
+  const lazyNodeOps = {
+    getattr(node) {
+      const size = node._lazySize;
+      const ts = node._lazyMtime || new Date();
+      return {
+        dev: 1,
+        ino: node.id || node._lazyId,
+        mode: node.mode || MODE_LAZY_REG,
+        nlink: 1,
+        uid: 0,
+        gid: 0,
+        rdev: 0,
+        size,
+        atime: ts,
+        mtime: ts,
+        ctime: ts,
+        blksize: 4096,
+        blocks: Math.ceil(size / 4096),
+      };
+    },
+    setattr() {
+      // Read-only mounted game file — ignore metadata updates safely
+    },
+  };
+
+  const lazyStreamOps = {
+    llseek(stream, offset, whence) {
+      const size = stream.node._lazySize;
+      let position = offset;
+      if (whence === 1) {
+        position += stream.position || 0;
+      } else if (whence === 2) {
+        position += size;
+      } else if (whence !== 0) {
+        throw makeErrnoError(ERRNO_EINVAL);
+      }
+      if (position < 0) {
+        throw makeErrnoError(ERRNO_EINVAL);
+      }
+      return position;
+    },
+
+    read(stream, buffer, offset, length, position) {
+      const node = stream.node;
+      const fileSize = node._lazySize;
+      const hasPosition = position !== undefined;
+      const readPos = hasPosition ? position : (stream.position || 0);
+
+      const asyncify = typeof Asyncify === 'function' ? Asyncify() : Asyncify;
+      const isRewinding = Boolean(asyncify && asyncify.state === 2);
+
+      // Rewind path MUST stop rewinding FIRST via Asyncify.handleSleep(() => {})
+      if (isRewinding) {
+        asyncify.handleSleep(() => {});
+        if (node._lazyError) {
+          node._lazyError = null;
+          throw makeErrnoError(ERRNO_EIO);
+        }
+        if (readPos >= fileSize || length <= 0) {
+          return 0;
+        }
+        const toRead = Math.min(length, fileSize - readPos, maxSingleReadBytes);
+        const copied = copyCachedRange(node, buffer, offset, readPos, toRead);
+        if (copied === 0 && toRead > 0) {
+          throw makeErrnoError(ERRNO_EIO);
+        }
+        if (!hasPosition) {
+          stream.position = readPos + copied;
+        }
+        return copied;
+      }
+
+      // Normal path
+      if (readPos >= fileSize || length <= 0) {
+        return 0;
+      }
+
+      const toRead = Math.min(length, fileSize - readPos, maxSingleReadBytes);
+      const firstChunk = Math.floor(readPos / chunkSize);
+      const lastChunk = Math.floor((readPos + toRead - 1) / chunkSize);
+
+      // Check cache for all needed chunks; pin hits via get() so LRU keeps them warm
+      const missing = [];
+      for (let idx = firstChunk; idx <= lastChunk; idx++) {
+        const key = makeChunkKey(node._lazyId, idx);
+        if (!cache.has(key)) {
+          missing.push(idx);
+        } else {
+          cache.get(key);
+        }
+      }
+
+      if (missing.length === 0) {
+        // Fast synchronous cache hit
+        const copied = copyCachedRange(node, buffer, offset, readPos, toRead);
+        if (!hasPosition) {
+          stream.position = readPos + copied;
+        }
+        return copied;
+      }
+
+      // Cache miss — suspend via Asyncify and fetch missing chunk(s)
+      cache.stats.misses += missing.length;
+      if (!asyncify || typeof asyncify.handleSleep !== 'function') {
+        throw makeErrnoError(ERRNO_EIO);
+      }
+
+      node._lazyError = null;
+      asyncify.handleSleep((wakeUp) => {
+        Promise.all(
+          missing.map(async (idx) => {
+            const start = idx * chunkSize;
+            const end = Math.min(start + chunkSize, fileSize);
+            const data = await readSlice(node._lazyFile, start, end);
+            cache.set(makeChunkKey(node._lazyId, idx), data);
+          }),
+        ).then(
+          () => wakeUp(0),
+          (err) => {
+            node._lazyError = err || new Error('LAZYFS slice read failed');
+            wakeUp(0);
+          },
+        );
+      });
+      return 0;
+    },
+  };
+
+  function mountLazyFile(mountPath, file) {
+    const slashIdx = mountPath.lastIndexOf('/');
+    const dirPath = slashIdx > 0 ? mountPath.slice(0, slashIdx) : '/';
+    const fileName = mountPath.slice(slashIdx + 1);
+    ensureFsDir(FS, dirPath);
+
+    const parent = FS.lookupPath(dirPath).node;
+    // Replace existing node cleanly if present
+    if (parent && parent.contents && Object.prototype.hasOwnProperty.call(parent.contents, fileName)) {
+      try {
+        FS.unlink(mountPath);
+      } catch {
+        delete parent.contents[fileName];
+      }
+    }
+
+    const fileSize = typeof file.size === 'number' ? file.size : file.byteLength || 0;
+    const node = FS.createNode(parent, fileName, MODE_LAZY_REG, 0);
+    node.node_ops = lazyNodeOps;
+    node.stream_ops = lazyStreamOps;
+    node._lazyId = nextNodeKey++;
+    node._lazyFile = file;
+    node._lazySize = fileSize;
+    node._lazyMtime = file.lastModified ? new Date(file.lastModified) : new Date();
+    node._lazyError = null;
+
+    // Ensure MEMFS readdir() discovers this node alongside regular files
+    if (parent && parent.contents && typeof parent.contents === 'object') {
+      parent.contents[fileName] = node;
+    }
+    return node;
+  }
+
+  /**
+   * Mount a map/iterable of [relPath, File | Blob | Uint8Array] under `mountRoot` (default `/game`).
+   * Small files (< threshold) go straight into MEMFS; large files (>= threshold) use LAZYFS nodes.
+   */
+  async function mountGameFiles(filesIterable, mountRoot = '/game', onProgress = null) {
+    const cleanRoot = mountRoot.replace(/\/+$/, '') || '/game';
+    ensureFsDir(FS, cleanRoot);
+
+    const entries = filesIterable instanceof Map ? Array.from(filesIterable.entries()) : Array.from(filesIterable);
+    let memfsCount = 0;
+    let lazyCount = 0;
+
+    for (let i = 0; i < entries.length; i++) {
+      const [relPath, file] = entries[i];
+      const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!normalized || normalized.includes('..')) continue;
+
+      const fullPath = `${cleanRoot}/${normalized}`;
+      const size = typeof file.size === 'number' ? file.size : file.byteLength || 0;
+
+      if (size >= threshold) {
+        mountLazyFile(fullPath, file);
+        lazyCount += 1;
+      } else {
+        const slashIdx = fullPath.lastIndexOf('/');
+        const dirPath = slashIdx > 0 ? fullPath.slice(0, slashIdx) : '/';
+        ensureFsDir(FS, dirPath);
+        const bytes =
+          file instanceof Uint8Array
+            ? file
+            : new Uint8Array(await file.arrayBuffer());
+        FS.writeFile(fullPath, bytes);
+        memfsCount += 1;
+      }
+
+      if (typeof onProgress === 'function') {
+        onProgress(i + 1, entries.length, normalized);
+      }
+    }
+
+    return { total: memfsCount + lazyCount, memfsCount, lazyCount };
+  }
+
+  return {
+    cache,
+    threshold,
+    chunkSize,
+    mountLazyFile,
+    mountGameFiles,
+    dispose() {
+      cache.clear();
+    },
+  };
+}

@@ -309,7 +309,7 @@ static void afa_free(struct archive *_ar)
 	}
 #ifndef _WIN32
 	if (ar->ar.mmapped && ar->mmap_ptr && ar->mmap_ptr != MAP_FAILED)
-		munmap(ar->mmap_ptr, ar->file_size);
+		munmap(ar->mmap_ptr, (size_t)ar->file_size);
 #endif
 	if (ar->f)
 		fclose(ar->f);
@@ -492,7 +492,7 @@ static bool afa_read_metadata(FILE *f, struct afa_archive *ar, int *error, strin
 		return false;
 	}
 #endif
-	ar->file_size = (size_t)fsize;
+	ar->file_size = (uint64_t)fsize;
 
 	if (strncmp(buf, "AFAH", 4)) {
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
@@ -562,7 +562,7 @@ static bool afa_read_metadata(FILE *f, struct afa_archive *ar, int *error, strin
 struct afa_archive *afa_open_conv(const char *file, int flags, int *error,
 				  struct string *(*conv)(const char*,size_t))
 {
-#if defined(_WIN32) || defined(__SWITCH__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	flags &= ~ARCHIVE_MMAP;
 #endif
 	FILE *fp;
@@ -591,7 +591,7 @@ struct afa_archive *afa_open_conv(const char *file, int flags, int *error,
 			*error = ARCHIVE_FILE_ERROR;
 			goto exit_err;
 		}
-		ar->mmap_ptr = mmap(0, ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
+		ar->mmap_ptr = mmap(0, (size_t)ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
 		close(fd);
 		if (ar->mmap_ptr == MAP_FAILED) {
 			ar->mmap_ptr = NULL;

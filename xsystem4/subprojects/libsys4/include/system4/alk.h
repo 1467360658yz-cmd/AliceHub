@@ -30,7 +30,7 @@ struct alk_entry {
 struct alk_archive {
 	struct archive ar;
 	char *filename;
-	size_t file_size;
+	uint64_t file_size;
 	struct alk_entry *files;
 	int nr_files;
 	void *mmap_ptr;

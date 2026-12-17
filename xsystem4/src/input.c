@@ -25,6 +25,9 @@
 #include <TargetConditionals.h>
 #endif
 #include <SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #ifdef __ANDROID__
 #include <jni.h>
 #include <SDL_system.h>
@@ -3830,6 +3833,14 @@ void input_reset_after_runtime_menu(void)
 
 void handle_events(void)
 {
+#ifdef __EMSCRIPTEN__
+	static uint64_t last_yield_ms = 0;
+	uint64_t now = SDL_GetTicks64();
+	if (now - last_yield_ms >= 16) {
+		last_yield_ms = now;
+		emscripten_sleep(0);
+	}
+#endif
 	mixer_flush_state(false);
 	screenshot_service_pending();
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H)

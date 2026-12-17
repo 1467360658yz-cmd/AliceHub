@@ -27,7 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sdl_compat.h"
+#ifndef __EMSCRIPTEN__
 #include "../../cmake/android/frame_pacer.h"
+#endif
 #include "../../cmake/sdl_png_save.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -375,6 +377,7 @@ void gfx_android_wait_translating(uint32_t max_ms) {
 	SDL_Delay(max_ms);
 }
 
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 static struct android_frame_pacer s_desktop_pacer;
 static bool s_desktop_pacer_active = false;
 static bool s_desktop_vsync = true;
@@ -385,15 +388,20 @@ static void desktop_perf_pacing_init(void) {
 	if (s_desktop_pacer_active)
 		frame_pacer_init(&s_desktop_pacer, target_fps);
 }
+#endif
 
 void gfx_desktop_on_pre_swap(void) {
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 	if (s_desktop_pacer_active)
 		frame_pacer_before_swap(&s_desktop_pacer, s_desktop_vsync);
+#endif
 }
 
 void gfx_desktop_post_present_wait(void) {
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 	if (s_desktop_pacer_active)
 		frame_pacer_after_swap(&s_desktop_pacer, s_desktop_vsync, android_monotonic_ns());
+#endif
 }
 #endif
 
@@ -404,7 +412,7 @@ void gfx_reset_frame_pacer(void) {
 	android_apply_render_thread_sched();
 	if (!s_android_in_background && !s_adpf_session)
 		android_adpf_open_session();
-#else
+#elif !defined(__EMSCRIPTEN__)
 	s_desktop_pacer.last_end_ns = 0;
 #endif
 }
@@ -566,7 +574,7 @@ int gfx_Initialize(const char *render_driver) {
 #endif
 #ifdef __ANDROID__
 	android_perf_pacing_init();
-#else
+#elif !defined(__EMSCRIPTEN__)
 	desktop_perf_pacing_init();
 #endif
 #ifndef __EMSCRIPTEN__
@@ -677,7 +685,7 @@ static void window_init(const char *render_driver) {
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 	// SDL3 hides the system bars only for a fullscreen window.
 	flags |= SDL_WINDOW_FULLSCREEN;
-#else
+#elif !defined(__EMSCRIPTEN__)
 	{
 		const char *vsync_env = SDL_getenv("ALICEHUB_FORCE_VSYNC");
 		s_desktop_vsync = frame_pacer_vsync(vsync_env, false);

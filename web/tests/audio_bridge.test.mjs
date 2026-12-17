@@ -1,0 +1,426 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createXSystem35Bridge } from '../js/audio_bridge.js';
+
+function createMockAudioContextClass() {
+  const instances = [];
+
+  class MockAudioBuffer {
+    constructor(channels, length, sampleRate) {
+      this.numberOfChannels = channels;
+      this.length = length;
+      this.sampleRate = sampleRate;
+      this.duration = length / sampleRate;
+      this._data = Array.from({ length: channels }, () => new Float32Array(length));
+    }
+    getChannelData(ch) {
+      return this._data[ch];
+    }
+  }
+
+  class MockGainNode {
+    constructor() {
+      this.gain = {
+        value: 1,
+        cancelScheduledValues() {},
+        setValueAtTime(v) { this.value = v; },
+        linearRampToValueAtTime(v) { this.value = v; },
+      };
+      this.connected = false;
+    }
+    connect() { this.connected = true; }
+    disconnect() { this.connected = false; }
+  }
+
+  class MockBufferSource {
+    constructor() {
+      this.buffer = null;
+      this.loop = false;
+      this.started = false;
+      this.stopped = false;
+      this.onended = null;
+    }
+    connect() {}
+    disconnect() {}
+    start() { this.started = true; }
+    stop() { this.stopped = true; }
+    triggerEnd() { this.onended?.(); }
+  }
+
+  class MockAudioContext {
+    constructor() {
+      this.sampleRate = 44100;
+      this.state = 'running';
+      this.currentTime = 10.0;
+      this.destination = {};
+      this.closed = false;
+      this.sources = [];
+      this.scriptProcessors = [];
+      instances.push(this);
+    }
+    resume() {
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    close() {
+      this.closed = true;
+      return Promise.resolve();
+    }
+    createGain() {
+      return new MockGainNode();
+    }
+    createBuffer(ch, len, sr) {
+      return new MockAudioBuffer(ch, len, sr);
+    }
+    createBufferSource() {
+      const s = new MockBufferSource();
+      this.sources.push(s);
+      return s;
+    }
+    createScriptProcessor(bufSize, inCh, outCh) {
+      const node = {
+        bufferSize: bufSize,
+        inCh,
+        outCh,
+        onaudioprocess: null,
+        connected: false,
+        connect() { this.connected = true; },
+        disconnect() { this.connected = false; },
+      };
+      this.scriptProcessors.push(node);
+      return node;
+    }
+    async decodeAudioData(arrayBuffer) {
+      const u8 = new Uint8Array(arrayBuffer);
+      if (u8.length === 0) throw new Error('empty');
+      // Deterministic mock decoded buffer: length = 44100 (1000ms), filled with first byte / 255
+      const buf = new MockAudioBuffer(2, 44100, 44100);
+      buf.getChannelData(0).fill(u8[0] / 255);
+      buf.getChannelData(1).fill((u8[1] ?? u8[0]) / 255);
+      return buf;
+    }
+  }
+
+  return { MockAudioContext, MockAudioBuffer, instances };
+}
+
+function createMockWasmModule() {
+  const memory = new ArrayBuffer(65536);
+  const HEAPU8 = new Uint8Array(memory);
+  const HEAP16 = new Int16Array(memory);
+  const HEAP32 = new Int32Array(memory);
+
+  let nextAlloc = 1024;
+  const freed = [];
+  const aldCalls = [];
+  const fsFiles = new Map();
+  let syncCount = 0;
+
+  return {
+    HEAPU8,
+    HEAP16,
+    HEAP32,
+    freed,
+    aldCalls,
+    fsFiles,
+    get syncCount() { return syncCount; },
+    _malloc(size) {
+      const ptr = nextAlloc;
+      nextAlloc += (size + 7) & ~7;
+      return ptr;
+    },
+    _free(ptr) {
+      freed.push(ptr);
+    },
+    _ald_getdata(type, no) {
+      aldCalls.push({ type, no });
+      if (no < 0 || no === 99) return 0;
+      const dataPtr = this._malloc(16);
+      HEAPU8[dataPtr] = (no + 1) * 10;
+      HEAPU8[dataPtr + 1] = (no + 1) * 20;
+      const structPtr = this._malloc(24);
+      HEAP32[structPtr >>> 2] = 16; // size
+      HEAP32[(structPtr >>> 2) + 1] = dataPtr; // data_raw
+      HEAP32[(structPtr >>> 2) + 2] = dataPtr; // data
+      return structPtr;
+    },
+    _ald_freedata(ptr) {
+      freed.push(ptr);
+    },
+    _audio_callback(bufPtr, frames) {
+      const base = bufPtr >>> 1;
+      for (let i = 0; i < frames; i++) {
+        HEAP16[base + i * 2] = 16384; // +0.5 L
+        HEAP16[base + i * 2 + 1] = -16384; // -0.5 R
+      }
+    },
+    FS: {
+      mkdir() {},
+      analyzePath(p) { return { exists: fsFiles.has(p) }; },
+      writeFile(p, bytes) { fsFiles.set(p, bytes); },
+      readFile(p) { return fsFiles.get(p); },
+      readdir() { return ['track02.ogg']; },
+      syncfs(_populate, cb) {
+        syncCount += 1;
+        cb(null);
+      },
+    },
+  };
+}
+
+describe('audio_bridge.js — shell, texthook, lazy mincho font', () => {
+  it('handles shell callbacks, prompt clamping, debounced syncfs, and system3 onExit', async () => {
+    const mod = createMockWasmModule();
+    const { MockAudioContext } = createMockAudioContextClass();
+    const titles = [];
+    const skipStates = [];
+    const textEvents = [];
+    let promptReply = 'Alice';
+
+    const bridge = createXSystem35Bridge(mod, {
+      AudioContextClass: MockAudioContext,
+      syncDebounceMs: 10,
+      promptFn: () => promptReply,
+      onTitleChange: (title, gameId) => titles.push([title, gameId]),
+      onSkipStateChange: (en, act) => skipStates.push([en, act]),
+      onTextMessage: (ev) => textEvents.push(ev),
+      onExit: (code) => (code === 2 ? -2 : -1),
+    });
+
+    assert.equal(globalThis.xsystem35, bridge);
+    bridge.shell.setWindowTitle('Rance 4', 'rance4');
+    assert.deepEqual(titles, [['Rance 4', 'rance4']]);
+
+    bridge.shell.setSkipButtonState(1, 1);
+    assert.deepEqual(skipStates, [[true, true]]);
+
+    // inputString + maxLen clamp
+    assert.equal(bridge.shell.inputString('Name', 'Old', 3), 'Ali');
+    promptReply = null;
+    assert.equal(bridge.shell.inputString('Name', 'Old', 10), null);
+
+    // inputNumber handles both (min, max) and (max, min) order + cancel -> -1
+    assert.equal(bridge.shell.inputNumber('Num', 1, 10, 5), -1);
+    promptReply = '999';
+    assert.equal(bridge.shell.inputNumber('Num', 10, 1, 5), 10);
+    promptReply = '0';
+    assert.equal(bridge.shell.inputNumber('Num', 1, 10, 5), 1);
+
+    // onExit
+    assert.equal(bridge.shell.onExit(0), -1);
+    assert.equal(bridge.shell.onExit(2), -2);
+
+    // texthook
+    bridge.texthook.message('Hello');
+    bridge.texthook.newline();
+    bridge.texthook.nextpage();
+    bridge.texthook.keywait();
+    assert.equal(textEvents.length, 4);
+
+    // debounced syncfs + flush
+    bridge.shell.syncfs();
+    bridge.shell.syncfs();
+    await bridge.flushSyncFs();
+    assert.equal(mod.syncCount, 1);
+
+    // Verify globalThis.__alicehubTimers accepts engine `.push(setInterval(...))` and clears on dispose
+    assert.equal(Array.isArray(globalThis.__alicehubTimers), true);
+    const engineTimer = setInterval(() => {}, 60000);
+    globalThis.__alicehubTimers.push(engineTimer);
+
+    bridge.dispose();
+    assert.equal(globalThis.xsystem35, undefined);
+    assert.equal(globalThis.__alicehubTimers.length, 0);
+  });
+
+  it('lazily fetches mincho.ttf into /fonts/mincho.ttf and falls back cleanly on error', async () => {
+    const mod = createMockWasmModule();
+    const { MockAudioContext } = createMockAudioContextClass();
+    let fetchCalls = 0;
+
+    const okBridge = createXSystem35Bridge(mod, {
+      AudioContextClass: MockAudioContext,
+      fetchFn: async () => {
+        fetchCalls += 1;
+        return { ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+      },
+    });
+
+    assert.equal(await okBridge.load_mincho_font(), true);
+    assert.equal(await okBridge.load_mincho_font(), true); // cached in FS
+    assert.equal(fetchCalls, 1);
+    assert.deepEqual(mod.fsFiles.get('/fonts/mincho.ttf'), new Uint8Array([1, 2, 3]));
+    okBridge.dispose();
+
+    const mod2 = createMockWasmModule();
+    const failBridge = createXSystem35Bridge(mod2, {
+      AudioContextClass: MockAudioContext,
+      fetchFn: async () => ({ ok: false, status: 404 }),
+    });
+    assert.equal(await failBridge.load_mincho_font(), false);
+    failBridge.dispose();
+  });
+});
+
+describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
+  it('loads PCM via ALD/data/mixlr, plays with loop semantics, tracks position & waitend', async () => {
+    const mod = createMockWasmModule();
+    const { MockAudioContext, instances } = createMockAudioContextClass();
+    const bridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+
+    // pcm_load uses 1-based no -> 0-based _ald_getdata(DRIFILE_WAVE=2, no - 1)
+    assert.equal(await bridge.audio.pcm_load(1, 5, 2), true);
+    assert.deepEqual(mod.aldCalls[0], { type: 2, no: 4 });
+    assert.equal(mod.freed.length, 1);
+    assert.equal(bridge.audio.pcm_getwavelen(1), 1000);
+
+    // 3-arg pcm_load_data (system3 style)
+    const ptr = mod._malloc(8);
+    mod.HEAPU8.set([77, 88, 1, 2, 3, 4, 5, 6], ptr);
+    assert.equal(await bridge.audio.pcm_load_data(2, ptr, 8), true);
+
+    // pcm_load_mixlr combines L channel of noL and R channel of noR
+    assert.equal(await bridge.audio.pcm_load_mixlr(3, 1, 2, 1), true);
+    assert.deepEqual(mod.aldCalls.slice(1), [{ type: 2, no: 0 }, { type: 2, no: 1 }]);
+
+    // Start slot 1 once (loop=1)
+    assert.equal(bridge.audio.pcm_start(1, 1), true);
+    assert.equal(bridge.audio.pcm_isplaying(1), true);
+    const ctx = instances[0];
+    ctx.currentTime = 10.25;
+    assert.equal(bridge.audio.pcm_getpos(1), 250);
+
+    // pcm_waitend resolves when source ends
+    let ended = false;
+    const waitPromise = bridge.audio.pcm_waitend(1).then(() => { ended = true; });
+    ctx.sources[0].triggerEnd();
+    await waitPromise;
+    assert.equal(ended, true);
+    assert.equal(bridge.audio.pcm_isplaying(1), false);
+    assert.equal(bridge.audio.pcm_getpos(1), 0);
+
+    // Start slot 2 with loop=0 (infinite)
+    assert.equal(bridge.audio.pcm_start(2, 0), true);
+    assert.equal(ctx.sources[1].loop, true);
+
+    // Volume & valance update
+    bridge.audio.pcm_setvol(2, 50);
+    bridge.audio.setValance(new Int32Array(16).fill(50));
+    bridge.audio.pcm_stop(2);
+    assert.equal(bridge.audio.pcm_isplaying(2), false);
+
+    bridge.dispose();
+    assert.equal(ctx.closed, true);
+  });
+
+  it('enables System 3 FM/ymfm audio hook via ScriptProcessorNode fallback and converts int16 stereo PCM', () => {
+    const mod = createMockWasmModule();
+    const { MockAudioContext, MockAudioBuffer, instances } = createMockAudioContextClass();
+    const bridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+
+    const rate = bridge.audio.enable_audio_hook();
+    assert.equal(rate, 44100);
+    const ctx = instances[0];
+    assert.equal(ctx.scriptProcessors.length, 1);
+
+    const outBuf = new MockAudioBuffer(2, 128, 44100);
+    ctx.scriptProcessors[0].onaudioprocess({ outputBuffer: outBuf });
+    assert.equal(outBuf.getChannelData(0)[0], 0.5);
+    assert.equal(outBuf.getChannelData(1)[0], -0.5);
+
+    const freedBefore = mod.freed.length;
+    bridge.dispose();
+    assert.equal(mod.freed.length, freedBefore + 1, 'Must free WASM audio buffer on dispose');
+  });
+
+  it('encodes cdPlayer.getPosition() as (frames << 8) | track and tracks MIDI state cleanly', async () => {
+    const mod = createMockWasmModule();
+    const { MockAudioContext, instances } = createMockAudioContextClass();
+    const bridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+
+    bridge.cdPlayer.setBGMLoader(6, 0);
+    assert.equal(bridge.cdPlayer.hasAudioTrack(), 1);
+    bridge.cdPlayer.play(3, true);
+    // Allow microtask decode to finish
+    await new Promise((r) => setTimeout(r, 10));
+    const ctx = instances[0];
+    ctx.currentTime = 12.0; // 2 seconds elapsed => 150 CD frames
+    const pos = bridge.cdPlayer.getPosition();
+    assert.equal(pos & 0xff, 3);
+    assert.equal(pos >> 8, 150);
+
+    bridge.cdPlayer.stop(0);
+    assert.equal(bridge.cdPlayer.getPosition(), 0);
+
+    // MIDI state machine
+    assert.equal(bridge.midiPlayer.getPosition(), -1);
+    bridge.midiPlayer.play(1, 0, 0);
+    assert.ok(bridge.midiPlayer.getPosition() >= 0);
+    bridge.midiPlayer.pause();
+    const pausedPos = bridge.midiPlayer.getPosition();
+    bridge.midiPlayer.resume();
+    assert.ok(bridge.midiPlayer.getPosition() >= pausedPos);
+    bridge.midiPlayer.fadeStart(0, 0, 1);
+    assert.equal(bridge.midiPlayer.isFading(), false);
+    assert.equal(bridge.midiPlayer.getPosition(), -1);
+
+    bridge.dispose();
+  });
+
+  it('supports C-preloaded pcm_load_mixlr_data, cdPlayer.playData, async ccall ald_getdata, and LAZYFS tracks', async () => {
+    const mod = createMockWasmModule();
+    const { MockAudioContext, instances } = createMockAudioContextClass();
+    // Simulate Asyncify runtime where ccall({async:true}) awaits LAZYFS reads cleanly
+    let asyncCcallCount = 0;
+    mod.Asyncify = { state: 0 };
+    mod.ccall = async (name, _ret, _argTypes, args, opts) => {
+      assert.equal(name, 'ald_getdata');
+      assert.equal(opts?.async, true);
+      asyncCcallCount += 1;
+      await Promise.resolve();
+      return mod._ald_getdata(args[0], args[1]);
+    };
+
+    // Mount a LAZYFS-style _lazyFile track in /game/track05.ogg
+    mod.FS.readdir = () => ['track05.ogg'];
+    mod.FS.lookupPath = (p) =>
+      p === '/game/track05.ogg'
+        ? { node: { _lazyFile: new Blob([new Uint8Array([9, 8, 7, 6])]) } }
+        : { node: null };
+
+    const bridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+
+    // C-side preloaded stereo mixlr buffer (zero re-entrant _ald_getdata)
+    mod.HEAPU8.set([1, 2, 3, 4], 400);
+    mod.HEAPU8.set([5, 6, 7, 8], 420);
+    assert.equal(await bridge.audio.pcm_load_mixlr_data(7, 400, 4, 420, 4, 1), true);
+    assert.equal(asyncCcallCount, 0);
+
+    // C-side preloaded BGM buffer via cdPlayer.playData
+    bridge.cdPlayer.playData(4, 400, 4, 1);
+    await new Promise((r) => setTimeout(r, 10));
+    const ctx = instances[0];
+    ctx.currentTime = 11.0;
+    assert.equal(bridge.cdPlayer.getPosition() & 0xff, 4);
+    assert.equal(asyncCcallCount, 0);
+
+    // Direct JS fallback uses async ccall when Asyncify is idle
+    assert.equal(await bridge.audio.pcm_load(8, 1, 1), true);
+    assert.equal(asyncCcallCount, 1);
+
+    // Direct JS fallback refuses nested unwind while Asyncify is active
+    mod.Asyncify.state = 1;
+    assert.equal(await bridge.audio.pcm_load(9, 1, 1), false);
+    assert.equal(asyncCcallCount, 1);
+
+    // External LAZYFS track plays via _lazyFile.arrayBuffer() without calling sync FS.readFile
+    mod.Asyncify.state = 0;
+    mod._ald_getdata = () => 0;
+    bridge.cdPlayer.play(5, true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(bridge.cdPlayer.getPosition() & 0xff, 5);
+
+    bridge.dispose();
+  });
+});

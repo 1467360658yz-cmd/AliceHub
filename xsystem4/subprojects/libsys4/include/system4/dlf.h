@@ -32,7 +32,7 @@ struct dlf_entry {
 struct dlf_archive {
 	struct archive ar;
 	char *filename;
-	size_t file_size;
+	uint64_t file_size;
 	struct dlf_entry files[DLF_NR_ENTRIES];
 	void *mmap_ptr;
 	FILE *f;

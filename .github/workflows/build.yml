@@ -897,6 +897,93 @@ jobs:
           path: AliceHub-*-linux-x86_64.flatpak
           if-no-files-found: error
 
+  wasm:
+    name: Build WebAssembly (WASM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EMSDK_VERSION: '7.0.5'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build flex bison
+
+      - name: Cache Emscripten SDK
+        id: emsdk-cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Set up Emscripten SDK
+        run: |
+          if [ ! -x ".cache/emsdk/upstream/emscripten/emcc" ]; then
+            rm -rf .cache/emsdk
+            git clone --depth 1 https://github.com/emscripten-core/emsdk.git .cache/emsdk
+            (cd .cache/emsdk && ./emsdk install "${EMSDK_VERSION}" && ./emsdk activate "${EMSDK_VERSION}")
+          fi
+          echo "EMSDK=${GITHUB_WORKSPACE}/.cache/emsdk" >> "$GITHUB_ENV"
+          echo "${GITHUB_WORKSPACE}/.cache/emsdk" >> "$GITHUB_PATH"
+          echo "${GITHUB_WORKSPACE}/.cache/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
+
+      - name: Cache WASM native dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-wasm-deps/stage
+          key: wasm-deps-v1-emsdk-${{ env.EMSDK_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/wasm/deps/CMakeLists.txt', 'cmake/wasm/build-deps.sh', 'cmake/patch-libsndfile-opus.cmake') }}
+          restore-keys: |
+            wasm-deps-v1-emsdk-${{ env.EMSDK_VERSION }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run WASM unit tests (HLL dispatcher & web player)
+        run: |
+          PYTHONPATH=xsystem4/test/native python3 -B -m unittest test_wasm_hll_sigs -v
+          node --test web/tests/*.test.mjs
+
+      - name: Build all 3 WASM engines & package Web distribution
+        run: |
+          source "${GITHUB_WORKSPACE}/.cache/emsdk/emsdk_env.sh"
+          emcc --version
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          ALICEHUB_SHORT_SHA="${SHORT_SHA}" \
+            WASM_DEPS_DIR="${GITHUB_WORKSPACE}/build-wasm-deps" \
+            WASM_BUILD_DIR="${GITHUB_WORKSPACE}/build-wasm" \
+            WASM_DIST_DIR="${GITHUB_WORKSPACE}/dist-web" \
+            WASM_PACKAGE_OUT="${GITHUB_WORKSPACE}/AliceHub-${SHORT_SHA}-web-wasm.zip" \
+            bash cmake/wasm/build.sh --package --jobs "$(nproc)"
+
+      - name: Validate compiled WebAssembly binaries and package
+        run: |
+          node --input-type=module -e '
+          import fs from "node:fs";
+          for (const eng of ["xsystem4", "xsystem35", "system3"]) {
+            const wasmPath = `dist-web/engines/${eng}.wasm`;
+            const jsPath = `dist-web/engines/${eng}.js`;
+            if (!fs.existsSync(wasmPath) || !fs.existsSync(jsPath)) {
+              throw new Error(`Missing WASM engine output: ${eng}`);
+            }
+            const bytes = fs.readFileSync(wasmPath);
+            if (!WebAssembly.validate(bytes)) {
+              throw new Error(`WebAssembly.validate failed for ${wasmPath}`);
+            }
+            console.log(`${eng}: wasm=${(bytes.length / 1048576).toFixed(2)} MiB (valid)`);
+          }
+          '
+          ls -lh AliceHub-*-web-wasm.zip
+
+      - name: Upload WebAssembly package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-web-wasm
+          path: AliceHub-*-web-wasm.zip
+          if-no-files-found: error
+
   # ===== Release: GitHub Release -> self-hosted stores -> website (see RELEASING.md) =====
   # Runs only when cutting a release:
   #   gh workflow run build.yml --ref main -f release=true     (or push a 7-character commit-SHA tag)
@@ -907,7 +994,7 @@ jobs:
   # are wired up explicitly below.
   release:
     name: Publish GitHub Release
-    needs: [build, switch, ios, steamdeck, macos, windows, linux-test, linux-flatpak]
+    needs: [build, switch, ios, steamdeck, macos, windows, linux-test, linux-flatpak, wasm]
     if: >-
       always() && !cancelled() &&
       ((github.event_name == 'workflow_dispatch' && inputs.release) ||

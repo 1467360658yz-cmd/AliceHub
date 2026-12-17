@@ -30,6 +30,7 @@ ATTACHMENTS = [
     ("-steamdeck-x86_64.AppImage", "Steam Deck（SDL / 手柄版 AppImage）"),
     ("-linux-x86_64.flatpak", "Linux 桌面版（KDE，Flatpak）"),
     ("-windows-x86_64-setup.exe", "Windows 安装版（Windows 10 19041+ / 11，x64）"),
+    ("-web-wasm.zip", "Web / 浏览器版（WASM 离线包，支持 System 1–4）"),
 ]
 PR_RE = re.compile(r"\(#(\d+)\)\s*$")
 MERGE_RE = re.compile(r"^Merge pull request #(\d+) from \S+")

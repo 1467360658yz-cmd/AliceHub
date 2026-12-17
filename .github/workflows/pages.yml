@@ -41,13 +41,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Stage website and WebAssembly player (/play/)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/play
+          cp -R docs/. _site/
+
+          TAG="${RELEASE_TAG}"
+          if [ -z "${TAG}" ]; then
+            TAG=$(gh release view --repo "${GH_REPO}" --json tagName --jq '.tagName' 2>/dev/null || true)
+          fi
+
+          WASM_ZIP=""
+          if [ -n "${TAG}" ]; then
+            mkdir -p /tmp/pages-wasm
+            if gh release download "${TAG}" --repo "${GH_REPO}" --pattern 'AliceHub-*-web-wasm.zip' --dir /tmp/pages-wasm --clobber 2>/dev/null; then
+              WASM_ZIP=$(ls -1 /tmp/pages-wasm/AliceHub-*-web-wasm.zip 2>/dev/null | head -n 1 || true)
+            fi
+          fi
+
+          if [ -n "${WASM_ZIP}" ] && [ -f "${WASM_ZIP}" ]; then
+            echo "Unpacking WASM player from release ${TAG}: ${WASM_ZIP}"
+            python3 -m zipfile -e "${WASM_ZIP}" _site/play
+            rm -rf _site/play/tests
+          elif [ -d web ]; then
+            echo "No web-wasm.zip on release '${TAG:-latest}'; staging web/ frontend shell into _site/play/"
+            cp -R web/. _site/play/
+            rm -rf _site/play/tests
+          fi
+          ls -la _site/play/
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: _site
 
       - name: Deploy to GitHub Pages
         id: deployment

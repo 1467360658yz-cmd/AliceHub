@@ -52,6 +52,24 @@ struct archive_ops alk_archive_ops = {
 	.free = alk_free,
 };
 
+static inline int archive_fseek64(FILE *fp, int64_t off, int whence)
+{
+#ifdef _WIN32
+	return _fseeki64(fp, (__int64)off, whence);
+#else
+	return fseeko(fp, (off_t)off, whence);
+#endif
+}
+
+static inline int64_t archive_ftell64(FILE *fp)
+{
+#ifdef _WIN32
+	return (int64_t)_ftelli64(fp);
+#else
+	return (int64_t)ftello(fp);
+#endif
+}
+
 static bool alk_exists(struct archive *_ar, int no)
 {
 	struct alk_archive *ar = (struct alk_archive*)_ar;
@@ -87,7 +105,10 @@ static bool alk_load_file(struct archive_data *data)
 		return true;
 	}
 
-	fseek(ar->f, e->off, SEEK_SET);
+	if (archive_fseek64(ar->f, (int64_t)e->off, SEEK_SET) != 0) {
+		WARNING("Failed to seek '%s': %s", ar->filename, strerror(errno));
+		return false;
+	}
 
 	data->data = xmalloc(e->size);
 	if (fread(data->data, e->size, 1, ar->f) != 1) {
@@ -153,7 +174,7 @@ static void alk_free(struct archive *_ar)
 {
 	struct alk_archive *ar = (struct alk_archive*)_ar;
 	if (ar->mmap_ptr)
-		munmap(ar->mmap_ptr, ar->file_size);
+		munmap(ar->mmap_ptr, (size_t)ar->file_size);
 	if (ar->f)
 		fclose(ar->f);
 	free(ar->files);
@@ -184,18 +205,18 @@ static bool alk_read_header(FILE *f, struct alk_archive *ar, int *error)
 		ar->files[i].size = LittleEndian_getDW(buf, 4);
 	}
 
-	long file_size;
-	if (fseek(f, 0, SEEK_END) || (file_size = ftell(f)) < 0) {
+	int64_t file_size;
+	if (archive_fseek64(f, 0, SEEK_END) != 0 || (file_size = archive_ftell64(f)) < 0) {
 		*error = ARCHIVE_FILE_ERROR;
 		return false;
 	}
-	ar->file_size = file_size;
+	ar->file_size = (uint64_t)file_size;
 	return true;
 }
 
 struct alk_archive *alk_open(const char *file, int flags, int *error)
 {
-#if defined(_WIN32) || defined(__SWITCH__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	flags &= ~ARCHIVE_MMAP;
 #endif
 	FILE *fp;
@@ -224,7 +245,7 @@ struct alk_archive *alk_open(const char *file, int flags, int *error)
 			*error = ARCHIVE_FILE_ERROR;
 			goto exit_err;
 		}
-		ar->mmap_ptr = mmap(0, ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
+		ar->mmap_ptr = mmap(0, (size_t)ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
 		close(fd);
 		if (ar->mmap_ptr == MAP_FAILED) {
 			WARNING("mmap failed: %s", strerror(errno));

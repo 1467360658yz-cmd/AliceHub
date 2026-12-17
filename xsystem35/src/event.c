@@ -775,6 +775,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 	case SDL_RENDER_TARGETS_RESET:
 		gfx_handleRenderReset();
 		break;
+#ifndef __EMSCRIPTEN__
 	case SDL_AUDIODEVICEREMOVED:
 		if (!e->adevice.iscapture)
 			mixer_handle_device_removed();
@@ -783,6 +784,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		if (!e->adevice.iscapture)
 			mixer_retry_audio_device();
 		break;
+#endif
 #ifdef _WIN32
 	case SDL_SYSWMEVENT:
 		win_menu_onSysWMEvent(e->syswm.msg);
@@ -814,6 +816,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 	case SDL_EVENT_RENDER_TARGETS_RESET:
 		gfx_handleRenderReset();
 		break;
+#ifndef __EMSCRIPTEN__
 	case SDL_EVENT_AUDIO_DEVICE_REMOVED:
 		if (!e->adevice.recording)
 			mixer_handle_device_removed();
@@ -822,6 +825,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		if (!e->adevice.recording)
 			mixer_retry_audio_device();
 		break;
+#endif
 #endif
 	case SDL_EVENT_WILL_ENTER_BACKGROUND:
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
@@ -834,7 +838,9 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #if defined(__ANDROID__) || defined(__SWITCH__)
 		msgskip_syncFile();
 #endif
+#ifndef __EMSCRIPTEN__
 		mixer_pause_all(true);
+#endif
 		break;
 #ifdef __ANDROID__
 	case SDL_APP_DIDENTERBACKGROUND:
@@ -850,8 +856,10 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #ifdef __ANDROID__
 		gfx_android_on_foreground();
 #endif
+#ifndef __EMSCRIPTEN__
 		mixer_pause_all(false);
 		mixer_retry_audio_device();
+#endif
 		gfx_requestRedraw();
 		break;
 	case SDL_EVENT_KEY_DOWN:
@@ -1259,6 +1267,9 @@ int event_get_key(void) {
 bool event_rawkey_down(unsigned code) {
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	if (code == KEY_CTRL && switch_menu35_ctrl_skip())
+		return true;
+#elif defined(__EMSCRIPTEN__)
+	if (code == KEY_CTRL && msgskip_isSkipping())
 		return true;
 #endif
 	bool down = code < NUM_KEYCODES && RawKeyInfo[code];

@@ -13,6 +13,7 @@ const ASSET_SUFFIXES = {
   // which was called "Linux" before the rename; old releases only carry "*-x86_64.AppImage".
   linux: ['-linux-x86_64.flatpak'],
   steamdeck: ['-steamdeck-x86_64.appimage', '.appimage'],
+  web: '-web-wasm.zip',
 };
 
 /* 70 Unique Painted AliceSoft Covers (5 Rows × 14 Cols = 100% Zero Duplicates Anywhere!)
@@ -106,6 +107,7 @@ const I18N = {
     'hero.qq': 'QQ 群',
     'hero.tg': 'Telegram',
     'hero.discord': 'Discord',
+    'hero.web': '网页版',
     'hero.cta': '获取版本',
     'qq.hint': '手机 QQ 扫码加入交流群',
     'qq.copy': '复制群号',
@@ -124,6 +126,8 @@ const I18N = {
     'dl.switch': 'Homebrew · 解压至 /switch/',
     'dl.linux': 'KDE / GNOME 桌面 · Flatpak',
     'dl.steamdeck': '手柄界面 · 便携 AppImage',
+    'dl.web': '浏览器直玩 · System 1–4',
+    'dl.webPlay': '在线游玩',
     'dl.qq': 'QQ 交流群',
     'toast.qq': '已复制 QQ 群号：383917628',
     'toast.fdroid': '已复制 F-Droid 源地址：store.000.moe/fdroid/repo',
@@ -136,6 +140,7 @@ const I18N = {
     'hero.qq': 'QQ Group',
     'hero.tg': 'Telegram',
     'hero.discord': 'Discord',
+    'hero.web': 'Play Web',
     'hero.cta': 'Download',
     'qq.hint': 'Scan with QQ mobile to join',
     'qq.copy': 'Copy ID',
@@ -154,6 +159,8 @@ const I18N = {
     'dl.switch': 'Homebrew · Extract to /switch/',
     'dl.linux': 'KDE / GNOME desktop · Flatpak',
     'dl.steamdeck': 'Gamepad UI · Portable AppImage',
+    'dl.web': 'Play in browser · System 1–4',
+    'dl.webPlay': 'Play Online',
     'dl.qq': 'QQ Group',
     'toast.qq': 'Copied QQ Group: 383917628',
     'toast.fdroid': 'Copied F-Droid repo URL: store.000.moe/fdroid/repo',
@@ -166,6 +173,7 @@ const I18N = {
     'hero.qq': 'QQ 群',
     'hero.tg': 'Telegram',
     'hero.discord': 'Discord',
+    'hero.web': 'ブラウザ版',
     'hero.cta': 'ダウンロード',
     'qq.hint': 'QQ アプリでスキャンして参加',
     'qq.copy': '番号コピー',
@@ -184,6 +192,8 @@ const I18N = {
     'dl.switch': 'Homebrew · /switch/ へ展開',
     'dl.linux': 'KDE / GNOME デスクトップ · Flatpak',
     'dl.steamdeck': 'ゲームパッド UI · ポータブル AppImage',
+    'dl.web': 'ブラウザ実行 · System 1–4',
+    'dl.webPlay': 'オンライン起動',
     'dl.qq': 'QQ グループ',
     'toast.qq': 'QQ 番号をコピーしました：383917628',
     'toast.fdroid': 'F-Droid リポジトリ URL をコピーしました',

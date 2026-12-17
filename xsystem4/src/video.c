@@ -16,6 +16,9 @@
  */
 
 #include <SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #include "gfx/gl.h"
 #if defined(USE_GLES) && defined(__linux__)
 #include <GLES2/gl2ext.h>
@@ -220,7 +223,8 @@ static const GLchar glsl_preamble[] =
 	"precision highp float;\n"
 	"precision highp int;\n"
 	"precision highp sampler2D;\n"
-	"precision highp usampler2D;\n";
+	"precision highp usampler2D;\n"
+	"precision highp samplerCube;\n";
 #else
 #ifdef ALICEHUB_MACOS
 	"#version 150\n";
@@ -2640,7 +2644,7 @@ static void main_surface_init(int w, int h)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-#ifdef USE_GLES
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif
@@ -2922,6 +2926,10 @@ void gfx_android_pump_lifecycle(void)
 
 void gfx_android_delay(Uint32 ms)
 {
+#ifdef __EMSCRIPTEN__
+	emscripten_sleep(ms);
+	return;
+#endif
 #ifdef __ANDROID__
 	int64_t t0 = android_monotonic_ns();
 	if (ms > 0 && sys_is_sdl_main_thread()) {
@@ -3413,6 +3421,9 @@ void gfx_swap(void)
 	if (s_desktop_pacer_active)
 		frame_pacer_before_swap(&s_desktop_pacer, wait_vsync);
 	SDL_GL_SwapWindow(sdl.window);
+#ifdef __EMSCRIPTEN__
+	emscripten_sleep(0);
+#endif
 #ifdef ALICEHUB_LINUX
 	if (SDL_getenv("ALICEHUB_PERF_TELEMETRY_FILE"))
 		perf_record_present("xsystem4", (const char *)glGetString(GL_RENDERER));
@@ -3559,7 +3570,7 @@ static GLenum upload_backup_entry(const struct backup_tex_entry *b, GLuint handl
 	} else {
 		glTexImage2D(GL_TEXTURE_2D, 0, fmt, b->w, b->h, 0, fmt, GL_UNSIGNED_BYTE, b->pixels);
 	}
-#ifdef USE_GLES
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
 	if (!rgb_fbo_supported && b->rgb_only)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif
@@ -3913,7 +3924,7 @@ void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
 	}
 	t->opaque = false;
 	glBindTexture(GL_TEXTURE_2D, t->handle);
-#ifdef USE_GLES
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
 #endif
@@ -4034,7 +4045,7 @@ void gfx_init_texture_rgb(struct texture *t, int w, int h, SDL_Color color)
 	GLenum fmt = gfx_rgb_texture_format();
 	init_texture(t, w, h);
 	glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, NULL);
-#ifdef USE_GLES
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif
@@ -4084,7 +4095,7 @@ void gfx_copy_main_surface(struct texture *dst)
 	init_texture(dst, main_surface.w, main_surface.h);
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, main_surface_fb);
 	glCopyTexImage2D(GL_TEXTURE_2D, 0, fmt, 0, 0, main_surface.w, main_surface.h, 0);
-#ifdef USE_GLES
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif

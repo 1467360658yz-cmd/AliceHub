@@ -1,0 +1,232 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { ChunkLruCache, createLazyFs } from '../js/lazyfs.js';
+
+class MockErrnoError extends Error {
+  constructor(errno) {
+    super(`ErrnoError(${errno})`);
+    this.errno = errno;
+  }
+}
+
+function createMockEmscriptenFS() {
+  let nextId = 1;
+  const root = { id: nextId++, name: '/', mode: 0o040777, contents: {}, parent: null };
+
+  function resolveDir(path) {
+    const parts = path.split('/').filter(Boolean);
+    let cur = root;
+    for (const p of parts) {
+      if (!cur.contents[p]) throw new MockErrnoError(44);
+      cur = cur.contents[p];
+    }
+    return cur;
+  }
+
+  return {
+    root,
+    ErrnoError: MockErrnoError,
+    writtenMemfsFiles: new Map(),
+    mkdir(path) {
+      const parts = path.split('/').filter(Boolean);
+      const name = parts.pop();
+      const parent = resolveDir('/' + parts.join('/'));
+      if (parent.contents[name]) throw new MockErrnoError(20);
+      parent.contents[name] = { id: nextId++, name, mode: 0o040777, contents: {}, parent };
+    },
+    stat(path) {
+      const node = resolveDir(path);
+      return { mode: node.mode };
+    },
+    isDir(mode) {
+      return (mode & 0o170000) === 0o040000;
+    },
+    lookupPath(path) {
+      return { node: resolveDir(path) };
+    },
+    createNode(parent, name, mode) {
+      return { id: nextId++, name, mode, parent };
+    },
+    unlink(path) {
+      const parts = path.split('/').filter(Boolean);
+      const name = parts.pop();
+      const parent = resolveDir('/' + parts.join('/'));
+      delete parent.contents[name];
+    },
+    writeFile(path, bytes) {
+      const parts = path.split('/').filter(Boolean);
+      const name = parts.pop();
+      const parent = resolveDir('/' + parts.join('/'));
+      const node = { id: nextId++, name, mode: 0o100666, contents: bytes, parent };
+      parent.contents[name] = node;
+      this.writtenMemfsFiles.set(path, bytes);
+    },
+  };
+}
+
+function createMockAsyncify() {
+  return {
+    state: 0, // 0 = Normal, 1 = Unwinding, 2 = Rewinding
+    sleepCalls: 0,
+    rewindStops: 0,
+    pendingWake: null,
+    handleSleep(fn) {
+      if (this.state === 2) {
+        this.rewindStops += 1;
+        this.state = 0;
+        return 0;
+      }
+      this.sleepCalls += 1;
+      this.state = 1;
+      this.pendingWake = new Promise((resolve) => {
+        fn((val) => {
+          this.state = 2;
+          resolve(val);
+        });
+      });
+      return 0;
+    },
+  };
+}
+
+function makeSliceableFile(bytes, { fail = false } = {}) {
+  let sliceCalls = 0;
+  return {
+    size: bytes.byteLength,
+    lastModified: 1700000000000,
+    get sliceCalls() {
+      return sliceCalls;
+    },
+    async arrayBuffer() {
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    },
+    slice(start, end) {
+      sliceCalls += 1;
+      return {
+        async arrayBuffer() {
+          if (fail) throw new Error('Simulated disk read error');
+          return bytes.buffer.slice(bytes.byteOffset + start, bytes.byteOffset + end);
+        },
+      };
+    },
+  };
+}
+
+describe('lazyfs.js — ChunkLruCache', () => {
+  it('evicts least-recently-used entries when exceeding maxBytes', () => {
+    const cache = new ChunkLruCache(10);
+    cache.set('a', new Uint8Array(4));
+    cache.set('b', new Uint8Array(4));
+    // Touch 'a' so 'b' becomes LRU
+    assert.ok(cache.get('a'));
+    cache.set('c', new Uint8Array(4)); // 12 > 10 -> evicts 'b'
+    assert.equal(cache.has('b'), false);
+    assert.equal(cache.has('a'), true);
+    assert.equal(cache.has('c'), true);
+    assert.equal(cache.stats.evictions, 1);
+  });
+});
+
+describe('lazyfs.js — Emscripten 7.0.5 Asyncify streaming protocol', () => {
+  it('routes small files to MEMFS and large files to LAZYFS nodes discoverable in parent.contents', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, { Asyncify, threshold: 16, chunkSize: 8, cacheBytes: 32 });
+
+    const smallBytes = new Uint8Array([10, 20, 30, 40]);
+    const bigBytes = new Uint8Array(24);
+    for (let i = 0; i < bigBytes.length; i++) bigBytes[i] = i;
+
+    const files = new Map([
+      ['AliceStart.ini', makeSliceableFile(smallBytes)],
+      ['Data/Big.afa', makeSliceableFile(bigBytes)],
+    ]);
+
+    const res = await lazy.mountGameFiles(files, '/game');
+    assert.deepEqual(res, { total: 2, memfsCount: 1, lazyCount: 1 });
+    assert.deepEqual(FS.writtenMemfsFiles.get('/game/AliceStart.ini'), smallBytes);
+
+    const dataDir = FS.lookupPath('/game/Data').node;
+    const lazyNode = dataDir.contents['Big.afa'];
+    assert.ok(lazyNode, 'Lazy node must be attached to parent.contents for readdir');
+    assert.equal(lazyNode.node_ops.getattr(lazyNode).size, 24);
+  });
+
+  it('implements cache miss -> Asyncify unwind -> rewind stop -> sync cache hit -> cross-chunk read -> pread vs read', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, { Asyncify, threshold: 8, chunkSize: 8, cacheBytes: 32 });
+
+    const payload = new Uint8Array(24);
+    for (let i = 0; i < payload.length; i++) payload[i] = 100 + i;
+    const mockFile = makeSliceableFile(payload);
+    const node = lazy.mountLazyFile('/game/Archive.afa', mockFile);
+    const stream = { node, position: 0 };
+
+    // 1. Sequential read at offset 0 (length 6) -> cache miss -> Asyncify sleep
+    const out1 = new Uint8Array(6);
+    const r0 = node.stream_ops.read(stream, out1, 0, 6, undefined);
+    assert.equal(r0, 0);
+    assert.equal(Asyncify.sleepCalls, 1);
+    assert.equal(Asyncify.state, 1);
+
+    // Wait for async slice read to wake Asyncify (transitions state -> 2)
+    await Asyncify.pendingWake;
+    assert.equal(Asyncify.state, 2);
+
+    // Rewind call MUST stop rewinding first, copy bytes, and advance stream.position
+    const r1 = node.stream_ops.read(stream, out1, 0, 6, undefined);
+    assert.equal(Asyncify.rewindStops, 1);
+    assert.equal(Asyncify.state, 0);
+    assert.equal(r1, 6);
+    assert.equal(stream.position, 6);
+    assert.deepEqual(out1, payload.subarray(0, 6));
+
+    // 2. Second read within same cached chunk (pread at position 2, length 4) -> sync hit, no sleep, stream.position unchanged!
+    const out2 = new Uint8Array(4);
+    const r2 = node.stream_ops.read(stream, out2, 0, 4, 2);
+    assert.equal(r2, 4);
+    assert.equal(Asyncify.sleepCalls, 1); // no new sleep!
+    assert.equal(stream.position, 6); // pread must NOT move stream.position
+    assert.deepEqual(out2, payload.subarray(2, 6));
+
+    // 3. Cross-chunk sequential read (pos 6..12 spans chunk 0 [cached] and chunk 1 [missing])
+    const out3 = new Uint8Array(6);
+    const r3miss = node.stream_ops.read(stream, out3, 0, 6, undefined);
+    assert.equal(r3miss, 0);
+    assert.equal(Asyncify.sleepCalls, 2);
+    await Asyncify.pendingWake;
+    const r3hit = node.stream_ops.read(stream, out3, 0, 6, undefined);
+    assert.equal(r3hit, 6);
+    assert.equal(stream.position, 12);
+    assert.deepEqual(out3, payload.subarray(6, 12));
+
+    // 4. llseek SEEK_SET / SEEK_CUR / SEEK_END / invalid negative offset
+    assert.equal(node.stream_ops.llseek(stream, 4, 0), 4);
+    assert.equal(node.stream_ops.llseek(stream, 2, 1), 14);
+    assert.equal(node.stream_ops.llseek(stream, -4, 2), 20);
+    assert.throws(() => node.stream_ops.llseek(stream, -1, 0), (err) => err.errno === 28);
+  });
+
+  it('throws FS.ErrnoError(29) EIO on rewind when backing File slice read fails', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, { Asyncify, threshold: 4, chunkSize: 8, cacheBytes: 32 });
+
+    const failingFile = makeSliceableFile(new Uint8Array(16), { fail: true });
+    const node = lazy.mountLazyFile('/game/Corrupt.afa', failingFile);
+    const stream = { node, position: 0 };
+
+    const out = new Uint8Array(4);
+    assert.equal(node.stream_ops.read(stream, out, 0, 4, 0), 0);
+    await Asyncify.pendingWake;
+
+    assert.throws(
+      () => node.stream_ops.read(stream, out, 0, 4, 0),
+      (err) => err.errno === 29,
+    );
+    assert.equal(Asyncify.rewindStops, 1, 'Must call handleSleep(() => {}) before throwing EIO');
+    assert.equal(Asyncify.state, 0);
+  });
+});

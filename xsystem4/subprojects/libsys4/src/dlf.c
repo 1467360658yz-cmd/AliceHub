@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,8 +80,8 @@ static bool dlf_load_file(struct archive_data *data)
 	struct dlf_archive *ar = (struct dlf_archive*)data->archive;
 	struct dlf_entry *e = &ar->files[data->no];
 
-	if ((size_t)e->off > ar->file_size || (size_t)e->size > ar->file_size - (size_t)e->off) {
-		WARNING("DLF entry out of bounds in '%s' (off=%u, size=%u, file_size=%zu)",
+	if ((uint64_t)e->off > ar->file_size || (uint64_t)e->size > ar->file_size - (uint64_t)e->off) {
+		WARNING("DLF entry out of bounds in '%s' (off=%u, size=%u, file_size=%" PRIu64 ")",
 			ar->filename ? ar->filename : "<dlf>", e->off, e->size, ar->file_size);
 		return false;
 	}
@@ -95,7 +96,11 @@ static bool dlf_load_file(struct archive_data *data)
 		return true;
 	}
 
-	if (fseek(ar->f, e->off, SEEK_SET) != 0) {
+#ifdef _WIN32
+	if (_fseeki64(ar->f, (__int64)e->off, SEEK_SET) != 0) {
+#else
+	if (fseeko(ar->f, (off_t)e->off, SEEK_SET) != 0) {
+#endif
 		WARNING("Failed to seek '%s': %s", ar->filename, strerror(errno));
 		return false;
 	}
@@ -164,7 +169,7 @@ static void dlf_free(struct archive *_ar)
 {
 	struct dlf_archive *ar = (struct dlf_archive*)_ar;
 	if (ar->mmap_ptr)
-		munmap(ar->mmap_ptr, ar->file_size);
+		munmap(ar->mmap_ptr, (size_t)ar->file_size);
 	if (ar->f)
 		fclose(ar->f);
 	free(ar->filename);
@@ -192,23 +197,35 @@ static bool dlf_read_header(FILE *f, struct dlf_archive *ar, int *error)
 		ar->files[i].size = LittleEndian_getDW(buf, 4);
 	}
 
-	if (fseek(f, 0, SEEK_END) != 0) {
+#ifdef _WIN32
+	if (_fseeki64(f, 0, SEEK_END) != 0) {
 		*error = ARCHIVE_FILE_ERROR;
 		return false;
 	}
-	long fsize = ftell(f);
+	__int64 fsize = _ftelli64(f);
+#else
+	if (fseeko(f, 0, SEEK_END) != 0) {
+		*error = ARCHIVE_FILE_ERROR;
+		return false;
+	}
+	off_t fsize = ftello(f);
+#endif
 	if (fsize < 0) {
 		*error = ARCHIVE_FILE_ERROR;
 		return false;
 	}
-	ar->file_size = (size_t)fsize;
-	fseek(f, 0, SEEK_SET);
+	ar->file_size = (uint64_t)fsize;
+#ifdef _WIN32
+	_fseeki64(f, 0, SEEK_SET);
+#else
+	fseeko(f, 0, SEEK_SET);
+#endif
 	return true;
 }
 
 struct dlf_archive *dlf_open(const char *file, int flags, int *error)
 {
-#if defined(_WIN32) || defined(__SWITCH__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	flags &= ~ARCHIVE_MMAP;
 #endif
 	FILE *fp;
@@ -237,7 +254,7 @@ struct dlf_archive *dlf_open(const char *file, int flags, int *error)
 			*error = ARCHIVE_FILE_ERROR;
 			goto exit_err;
 		}
-		ar->mmap_ptr = mmap(0, ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
+		ar->mmap_ptr = mmap(0, (size_t)ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
 		close(fd);
 		if (ar->mmap_ptr == MAP_FAILED) {
 			ar->mmap_ptr = NULL;

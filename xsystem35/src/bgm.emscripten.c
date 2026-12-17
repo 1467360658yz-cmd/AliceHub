@@ -21,13 +21,19 @@
 #include <stdio.h>
 #include <emscripten.h>
 #include "portab.h"
+#include "ald_manager.h"
 #include "nact.h"
 #include "bgm.h"
 #include "audio_meta.h"
 #include "system.h"
 #include "music_private.h"
 
+static DRIFILETYPE bgm_dri_type = DRIFILE_BGM;
+static int bgm_base_no = 0;
+
 bool musbgm_init(DRIFILETYPE type, int base_no) {
+	bgm_dri_type = type;
+	bgm_base_no = base_no;
 	if (type == DRIFILE_BGM)
 		return bgi_read(nact->files.bgi);
 	else
@@ -43,11 +49,28 @@ void musbgm_reset(void) {
 	musbgm_stopall(0);
 }
 
-EM_JS(bool, musbgm_play, (int no, int time, int vol, int loop_count), {
+EM_JS(void, bgm_play_data_js, (int no, int time, int vol, int loop, const uint8_t *buf, uint32_t len), {
 	xsystem35.cdPlayer.fade(time * 10, vol / 100);
-	xsystem35.cdPlayer.play(no, loop_count == 0);
-	return 1;
+	xsystem35.cdPlayer.playData(no, buf, len, loop);
 });
+
+EM_JS(void, bgm_play_fallback_js, (int no, int time, int vol, int loop), {
+	xsystem35.cdPlayer.fade(time * 10, vol / 100);
+	xsystem35.cdPlayer.play(no, loop);
+});
+
+bool musbgm_play(int no, int time, int vol, int loop_count) {
+	dridata *dfile = ald_getdata(bgm_dri_type, no + bgm_base_no - 1);
+	if (!dfile && bgm_dri_type != DRIFILE_BGM)
+		dfile = ald_getdata(DRIFILE_BGM, no - 1);
+	if (dfile) {
+		bgm_play_data_js(no, time, vol, loop_count == 0 ? 1 : 0, dfile->data, dfile->size);
+		ald_freedata(dfile);
+		return true;
+	}
+	bgm_play_fallback_js(no, time, vol, loop_count == 0 ? 1 : 0);
+	return true;
+}
 
 EM_JS(void, musbgm_stop, (int no, int time), {
 	xsystem35.cdPlayer.stop(time * 10);
@@ -58,7 +81,7 @@ EM_JS(void, musbgm_fade, (int no, int time, int vol), {
 });
 
 int musbgm_getpos(int no) {
-	int t = EM_ASM_INT_V( return xsystem35.cdPlayer.getPosition(); );
+	int t = EM_ASM_INT({ return xsystem35.cdPlayer.getPosition(); });
 	if (!t || (t & 0xff) != no)
 		return 0;
 	return (t >> 8) * 100 / 75;  // frame -> 10ms
@@ -73,7 +96,7 @@ int musbgm_getlen(int no) {
 }
 
 bool musbgm_isplaying(int no) {
-	int t = EM_ASM_INT_V( return xsystem35.cdPlayer.getPosition(); );
+	int t = EM_ASM_INT({ return xsystem35.cdPlayer.getPosition(); });
 	return ((t & 0xff) == no);
 }
 

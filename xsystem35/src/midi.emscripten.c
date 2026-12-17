@@ -42,7 +42,7 @@ static void midi_reset(void) {
 }
 
 static bool midi_start(int no, int loop, const uint8_t *data, int datalen) {
-	EM_ASM_ARGS({ xsystem35.midiPlayer.play($0, $1, $2); }, loop, data, datalen);
+	EM_ASM({ xsystem35.midiPlayer.play($0, $1, $2); }, loop, data, datalen);
 	return true;
 }
 
@@ -55,7 +55,7 @@ EM_JS(void, midi_unpause, (void), {
 });
 
 static bool midi_get_playing_info(midiplaystate *st) {
-	int pos = EM_ASM_INT_V( return xsystem35.midiPlayer.getPosition(); );
+	int pos = EM_ASM_INT({ return xsystem35.midiPlayer.getPosition(); });
 	if (pos >= 0) {
 		st->in_play = true;
 		st->loc_ms = pos;

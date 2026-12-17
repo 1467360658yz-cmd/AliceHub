@@ -312,7 +312,7 @@ cleanup:
 
 bool input_modal_string(INPUTSTRING_PARAM *p) {
 	static char buf[256];
-	int ok = EM_ASM_({
+	int ok = EM_ASM_INT({
 			var r = xsystem35.shell.inputString(UTF8ToString($0), UTF8ToString($1), $2);
 			if (r) {
 				stringToUTF8(r, $3, $4);
@@ -333,7 +333,7 @@ bool input_modal_string_inline(INPUTSTRING_PARAM *p) {
 }
 
 bool input_modal_number(INPUTNUM_PARAM *p) {
-	int v = EM_ASM_({
+	int v = EM_ASM_INT({
 			return xsystem35.shell.inputNumber(UTF8ToString($0), $1, $2, $3);
 		}, p->title, p->min, p->max, p->def);
 	if (v < 0)

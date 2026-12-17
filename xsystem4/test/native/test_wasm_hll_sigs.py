@@ -1,0 +1,235 @@
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+XSYS4_DIR = REPO_ROOT / "xsystem4"
+TOOLS_DIR = XSYS4_DIR / "tools"
+sys.path.insert(0, str(TOOLS_DIR))
+
+import gen_wasm_hll_sigs as gen  # noqa: E402
+
+
+class TestWasmHllSigs(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.c_sigs_table, cls.dispatch_sigs, cls.stats = gen.parse_all_hll(XSYS4_DIR)
+        cls.c_sigs_map = dict(cls.c_sigs_table)
+        cls.generated_c = gen.render_c_include(cls.c_sigs_table, cls.dispatch_sigs, cls.stats)
+
+    def test_all_libraries_and_exports_resolved(self):
+        self.assertGreaterEqual(self.stats["libraries"], 130)
+        self.assertGreaterEqual(self.stats["total_exports"], 4500)
+        self.assertGreaterEqual(self.stats["fixed_table_entries"], 4400)
+        self.assertGreaterEqual(self.stats["distinct_hll_sigs"], 98)
+        self.assertGreaterEqual(self.stats["total_dispatch_sigs"], self.stats["distinct_hll_sigs"])
+
+    def test_tables_strictly_sorted_ascii(self):
+        keys = [k.encode("ascii") for k, _ in self.c_sigs_table]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(len(keys), len(set(keys)), "Duplicate keys in wasm_hll_c_sigs[]")
+
+        multi = self.stats["multi_sigs_table"]
+        multi_keys = [(k.encode("ascii"), sig) for k, sig in multi]
+        self.assertEqual(multi_keys, sorted(multi_keys))
+
+    def test_sig_bit_packing_no_collision_at_25_args(self):
+        params_25 = ("I",) + ("F",) * 24
+        for ret_kind in (gen.WASM_RET_VOID, gen.WASM_RET_I32, gen.WASM_RET_F32, gen.WASM_RET_I64):
+            encoded = gen.encode_sig(ret_kind, params_25)
+            dec_ret, dec_params = gen.decode_sig(encoded)
+            self.assertEqual(dec_ret, ret_kind)
+            self.assertEqual(dec_params, params_25)
+
+    def test_known_tricky_hll_signatures(self):
+        expected_fixed = {
+            # 25-arg float transform function (arg 0 int, args 1..24 float, returns int/bool)
+            "ChipmunkSpriteEngine.SP_SetSpriteTransformPos": "I_IFFFFFFFFFFFFFFFFFFFFFFFF",
+            # Macro-aliased SACT2 exports
+            "SACT2.SetWP": "I_I",
+            "SACT2.Init": "I_II",
+            "SACTDX.Init": "I_II",
+            "SACT2.Key_IsDown": "I_I",
+            # PartsEngine fixed & macro-generated scrollbar APIs
+            "PartsEngine.SetPartsCG": "I_IIII",
+            "PartsEngine.SetPartsMagX": "V_IF",
+            "PartsEngine.GetComponentMagX": "F_I",
+            "PartsEngine.SetVScrollbarOverrideUpCGName": "V_II",
+            "PartsEngine.GetVScrollbarScrollRate": "F_I",
+            # SystemService SERVICE_VARIABLE_EXPORTS macro
+            "SystemService.SystemVariable_IsExist": "I_I",
+            "SystemService.SystemVariable_Set": "V_II",
+            "SystemService.GameVariable_IsExist": "I_I",
+            "SystemService.GameVariable_Set": "V_II",
+            # KiwiSoundEngine vs KiwiSoundEngine_v12 disambiguation
+            "KiwiSoundEngine.Music_IsExist": "I_I",
+            "KiwiSoundEngine_v12.Fade": "I_IIFII",
+            # Multi-library export macros
+            "DrawDungeon.SetDrawFlag": "V_II",
+            "DrawDungeon2.SetDrawFlag": "V_II",
+            "DrawDungeon14.SetDrawFlag": "V_II",
+            "ReignEngine.CreatePlugin": "I_0",
+            "SealEngine.CreatePlugin": "I_0",
+            "TapirEngine.SetInstanceDrawParam": "I_IIII",
+            # Standard math functions
+            "Math.Sin": "F_F",
+            "Math.Atan2": "F_FF",
+        }
+        for key, exp in expected_fixed.items():
+            self.assertIn(key, self.c_sigs_map, f"Missing fixed sig entry: {key}")
+            self.assertEqual(gen.format_sig(self.c_sigs_map[key]), exp, f"Wrong sig for {key}")
+
+        # Overloaded / multi-signature replaced functions must be excluded from fixed table
+        # and present in multi_sig_entries with all variant signatures in dispatch_sigs.
+        dispatch_set = set(self.dispatch_sigs)
+        for key in (
+            "ChipmunkSpriteEngine.Init",
+            "PartsEngine.SetHGaugeRate",
+            "PartsEngine.Parts_SetNumeralFont",
+            "PartsEngine.GetButtonCGName",
+            "PartsEngine.GetLayoutBoxReturnSize",
+            "SystemService.IsResetOnce",
+            "MainEXFile.Int",
+            "Math.AbsF",
+        ):
+            self.assertNotIn(key, self.c_sigs_map, f"Multi-sig entry should not be in fixed table: {key}")
+            self.assertIn(key, self.stats["multi_sig_entries"], f"Missing multi-sig entry: {key}")
+            for variant_sig in self.stats["multi_sig_entries"][key]:
+                self.assertIn(variant_sig, dispatch_set)
+
+    def test_generated_c_compiles_and_dispatches_correctly(self):
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        self.assertIsNotNone(cc, "A host C compiler is required to compile-check generated dispatcher")
+
+        with tempfile.TemporaryDirectory(prefix="wasm_hll_test_") as td:
+            inc_path = Path(td) / "wasm_hll_dispatch.inc"
+            inc_path.write_text(self.generated_c, encoding="utf-8")
+
+            harness_c = Path(td) / "harness.c"
+            harness_c.write_text(
+                r"""
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "wasm_hll_dispatch.inc"
+
+static int g_void_sum = 0;
+static void fn_void_ii(int a, int b) { g_void_sum = a + b; }
+static int fn_i_if(int a, float b) { return a * 10 + (int)(b * 2.0f); }
+static float fn_f_ff(float a, float b) { return a * 3.0f + b; }
+static int fn_25(
+    int id,
+    float f0, float f1, float f2, float f3, float f4, float f5,
+    float f6, float f7, float f8, float f9, float f10, float f11,
+    float f12, float f13, float f14, float f15, float f16, float f17,
+    float f18, float f19, float f20, float f21, float f22, float f23)
+{
+    float s = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11
+            + f12 + f13 + f14 + f15 + f16 + f17 + f18 + f19 + f20 + f21 + f22 + f23;
+    return id * 1000 + (int)lroundf(s);
+}
+
+static uint32_t f2u(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+int main(void) {
+    uint32_t sig = 0;
+    assert(wasm_hll_lookup_c_sig("ChipmunkSpriteEngine", "SP_SetSpriteTransformPos", &sig));
+    assert(WASM_HLL_SIG_RET(sig) == WASM_RET_I32);
+    assert(WASM_HLL_SIG_NARGS(sig) == 25u);
+    assert(WASM_HLL_SIG_FMASK(sig) == 0x01FFFFFEu);
+
+    assert(wasm_hll_lookup_c_sig("PartsEngine", "SetPartsCG", &sig));
+    assert(sig == WASM_HLL_SIG(WASM_RET_I32, 4, 0));
+
+    assert(!wasm_hll_lookup_c_sig("NoSuchLib", "NoSuchFunc", &sig));
+    assert(!wasm_hll_lookup_c_sig("ChipmunkSpriteEngine", "Init", &sig));
+
+    // Multi-sig return-type mismatch resolution: AIN void vs C int
+    uint32_t resolved = wasm_hll_resolve_c_sig(
+        "ChipmunkSpriteEngine", "Init", WASM_HLL_SIG(WASM_RET_VOID, 1, 0), false);
+    assert(resolved == WASM_HLL_SIG(WASM_RET_I32, 1, 0));
+
+    resolved = wasm_hll_resolve_c_sig(
+        "PartsEngine", "SetHGaugeRate", WASM_HLL_SIG(WASM_RET_VOID, 4, 0x6u), true);
+    assert(resolved == WASM_HLL_SIG(WASM_RET_I32, 4, 0x6u));
+
+    // Dispatch void(int, int)
+    uint32_t wargs[32] = {0};
+    int64_t rbuf = 0;
+    wargs[0] = 17;
+    wargs[1] = 25;
+    assert(wasm_hll_invoke((void *)fn_void_ii, WASM_HLL_SIG(WASM_RET_VOID, 2, 0), WASM_RET_VOID, wargs, &rbuf));
+    assert(g_void_sum == 42);
+
+    // Dispatch int(int, float) with AIN expecting int, then with AIN expecting void
+    wargs[0] = 7;
+    wargs[1] = f2u(4.5f);
+    rbuf = 0;
+    assert(wasm_hll_invoke((void *)fn_i_if, WASM_HLL_SIG(WASM_RET_I32, 2, 0x2u), WASM_RET_I32, wargs, &rbuf));
+    int32_t ri = 0;
+    memcpy(&ri, &rbuf, sizeof(ri));
+    assert(ri == 79);
+
+    rbuf = 0x1234;
+    assert(wasm_hll_invoke((void *)fn_i_if, WASM_HLL_SIG(WASM_RET_I32, 2, 0x2u), WASM_RET_VOID, wargs, &rbuf));
+    assert(rbuf == 0x1234);
+
+    // Dispatch float(float, float)
+    wargs[0] = f2u(2.5f);
+    wargs[1] = f2u(1.25f);
+    rbuf = 0;
+    assert(wasm_hll_invoke((void *)fn_f_ff, WASM_HLL_SIG(WASM_RET_F32, 2, 0x3u), WASM_RET_F32, wargs, &rbuf));
+    float rf = 0.0f;
+    memcpy(&rf, &rbuf, sizeof(rf));
+    assert(fabsf(rf - 8.75f) < 1e-6f);
+
+    // Dispatch 25-arg function (1 int + 24 floats, bit 24 set in fmask!)
+    wargs[0] = 5;
+    for (int i = 0; i < 24; i++)
+        wargs[1 + i] = f2u((float)(i + 1)); // sum 1..24 = 300
+    rbuf = 0;
+    assert(wasm_hll_invoke((void *)fn_25, WASM_HLL_SIG(WASM_RET_I32, 25, 0x01FFFFFEu), WASM_RET_I32, wargs, &rbuf));
+    memcpy(&ri, &rbuf, sizeof(ri));
+    assert(ri == 5300);
+
+    puts("OK");
+    return 0;
+}
+""",
+                encoding="utf-8",
+            )
+
+            exe = Path(td) / "harness"
+            subprocess.run(
+                [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{td}", str(harness_c), "-lm", "-o", str(exe)],
+                check=True,
+            )
+            res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertEqual(res.stdout.strip(), "OK")
+
+    def test_cli_idempotent_generation(self):
+        with tempfile.TemporaryDirectory(prefix="wasm_hll_cli_") as td:
+            out_path = Path(td) / "wasm_hll_dispatch.inc"
+            cmd = [sys.executable, str(TOOLS_DIR / "gen_wasm_hll_sigs.py"), "--out", str(out_path)]
+            subprocess.run(cmd, check=True)
+            mtime1 = out_path.stat().st_mtime_ns
+            content1 = out_path.read_text(encoding="utf-8")
+            self.assertIn("wasm_hll_c_sigs[]", content1)
+            self.assertIn("wasm_hll_invoke(", content1)
+            # Re-running should keep identical content without rewriting
+            subprocess.run(cmd, check=True)
+            self.assertEqual(out_path.stat().st_mtime_ns, mtime1)
+
+
+if __name__ == "__main__":
+    unittest.main()

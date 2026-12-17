@@ -50,7 +50,7 @@ static void cdrom_reset(void) {
 static bool cdrom_getPlayingInfo(cd_time *info) {
 	scheduler_on_event(SCHEDULER_EVENT_AUDIO_CHECK);
 
-	int t = EM_ASM_INT_V( return xsystem35.cdPlayer.getPosition(); );
+	int t = EM_ASM_INT({ return xsystem35.cdPlayer.getPosition(); });
 	if (!t)
 		return false;
 	info->t = t & 0xff;
@@ -66,6 +66,11 @@ static bool cdrom_is_available(void) {
 	return EM_ASM_INT({ return xsystem35.cdPlayer.hasAudioTrack(); });
 }
 
+EM_JS(void, cdrom_set_volume, (int level), {
+	if (globalThis.xsystem35?.cdPlayer?.fade)
+		globalThis.xsystem35.cdPlayer.fade(0, level / 100);
+});
+
 cdromdevice_t cdrom_emscripten = {
 	.init = cdrom_init,
 	.exit = cdrom_exit,
@@ -74,4 +79,5 @@ cdromdevice_t cdrom_emscripten = {
 	.stop = cdrom_stop,
 	.getpos = cdrom_getPlayingInfo,
 	.is_available = cdrom_is_available,
+	.set_volume = cdrom_set_volume,
 };

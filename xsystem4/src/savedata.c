@@ -30,6 +30,9 @@
 #include <strings.h>
 #include <unistd.h>
 #endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #include "cJSON.h"
 
 #include "system4.h"
@@ -375,6 +378,10 @@ bool atomic_save_commit(FILE *fp, const char *path, char *tmp_path, bool keep_ba
 		return false;
 	}
 	file_note_fs_mutation();
+#ifdef __EMSCRIPTEN__
+	if (!volatile_mem)
+		EM_ASM(if (globalThis.alicehubSyncFS) globalThis.alicehubSyncFS(););
+#endif
 	free(tmp_path);
 	return true;
 }

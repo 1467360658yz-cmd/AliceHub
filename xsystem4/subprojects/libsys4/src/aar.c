@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,8 +147,8 @@ static bool aar_load_file(struct archive_data *data)
 		}
 	}
 
-	if ((size_t)e->off > ar->file_size || (size_t)e->size > ar->file_size - (size_t)e->off) {
-		WARNING("AAR entry out of bounds: '%s' (off=%u, size=%u, file_size=%zu)",
+	if ((uint64_t)e->off > ar->file_size || (uint64_t)e->size > ar->file_size - (uint64_t)e->off) {
+		WARNING("AAR entry out of bounds: '%s' (off=%u, size=%u, file_size=%" PRIu64 ")",
 			e->name, e->off, e->size, ar->file_size);
 		return false;
 	}
@@ -161,7 +162,11 @@ static bool aar_load_file(struct archive_data *data)
 		return true;
 	}
 
-	if (fseek(ar->f, e->off, SEEK_SET) != 0) {
+#ifdef _WIN32
+	if (_fseeki64(ar->f, (__int64)e->off, SEEK_SET) != 0) {
+#else
+	if (fseeko(ar->f, (off_t)e->off, SEEK_SET) != 0) {
+#endif
 		WARNING("Failed to seek '%s': %s", ar->filename, strerror(errno));
 		return false;
 	}
@@ -223,7 +228,7 @@ static void aar_release_file(struct archive_data *data)
 		return;
 	struct aar_archive *ar = (struct aar_archive*)data->archive;
 	uint8_t *mmap_ptr = ar->mmap_ptr;
-	if (!(mmap_ptr && mmap_ptr <= data->data && data->data < mmap_ptr + ar->file_size))
+	if (!(mmap_ptr && mmap_ptr <= data->data && data->data < mmap_ptr + (size_t)ar->file_size))
 		free(data->data);
 	data->data = NULL;
 }
@@ -250,7 +255,7 @@ static void aar_free(struct archive *_ar)
 {
 	struct aar_archive *ar = (struct aar_archive*)_ar;
 	if (ar->mmap_ptr)
-		munmap(ar->mmap_ptr, ar->file_size);
+		munmap(ar->mmap_ptr, (size_t)ar->file_size);
 	if (ar->f)
 		fclose(ar->f);
 	if (ar->ht)
@@ -294,23 +299,35 @@ static bool aar_read_index(FILE *f, struct aar_archive *ar, int *error)
 	ar->nr_files = LittleEndian_getDW(header, 8);
 	uint32_t first_entry_offset = LittleEndian_getDW(header, 12);
 
-	if (fseek(f, 0, SEEK_END) != 0) {
+#ifdef _WIN32
+	if (_fseeki64(f, 0, SEEK_END) != 0) {
 		*error = ARCHIVE_FILE_ERROR;
 		return false;
 	}
-	long fsize = ftell(f);
+	__int64 fsize = _ftelli64(f);
+#else
+	if (fseeko(f, 0, SEEK_END) != 0) {
+		*error = ARCHIVE_FILE_ERROR;
+		return false;
+	}
+	off_t fsize = ftello(f);
+#endif
 	if (fsize < 16) {
 		*error = ARCHIVE_FILE_ERROR;
 		return false;
 	}
-	ar->file_size = (size_t)fsize;
-	if (fseek(f, 16, SEEK_SET) != 0) {
+	ar->file_size = (uint64_t)fsize;
+#ifdef _WIN32
+	if (_fseeki64(f, 16, SEEK_SET) != 0) {
+#else
+	if (fseeko(f, 16, SEEK_SET) != 0) {
+#endif
 		*error = ARCHIVE_FILE_ERROR;
 		return false;
 	}
 
-	if (first_entry_offset < 16 || (size_t)first_entry_offset > ar->file_size) {
-		WARNING("Invalid AAR first_entry_offset %u (file_size=%zu)",
+	if (first_entry_offset < 16 || (uint64_t)first_entry_offset > ar->file_size) {
+		WARNING("Invalid AAR first_entry_offset %u (file_size=%" PRIu64 ")",
 			first_entry_offset, ar->file_size);
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
 		return false;
@@ -372,13 +389,17 @@ static bool aar_read_index(FILE *f, struct aar_archive *ar, int *error)
 		return false;
 	}
 
-	fseek(f, 0, SEEK_SET);
+#ifdef _WIN32
+	_fseeki64(f, 0, SEEK_SET);
+#else
+	fseeko(f, 0, SEEK_SET);
+#endif
 	return true;
 }
 
 struct aar_archive *aar_open(const char *file, int flags, int *error)
 {
-#if defined(_WIN32) || defined(__SWITCH__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	flags &= ~ARCHIVE_MMAP;
 #endif
 	FILE *fp;
@@ -407,7 +428,7 @@ struct aar_archive *aar_open(const char *file, int flags, int *error)
 			*error = ARCHIVE_FILE_ERROR;
 			goto exit_err;
 		}
-		ar->mmap_ptr = mmap(0, ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
+		ar->mmap_ptr = mmap(0, (size_t)ar->file_size, PROT_READ, MAP_SHARED, fd, 0);
 		close(fd);
 		if (ar->mmap_ptr == MAP_FAILED) {
 			ar->mmap_ptr = NULL;

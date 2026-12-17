@@ -38,7 +38,7 @@ struct afa_entry {
 struct afa_archive {
 	struct archive ar;
 	char *filename;
-	size_t file_size;
+	uint64_t file_size;
 	uint32_t version;
 	uint32_t unknown;
 	uint32_t data_start;

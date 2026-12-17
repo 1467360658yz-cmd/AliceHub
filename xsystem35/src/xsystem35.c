@@ -236,7 +236,19 @@ void sys35_remove(void) {
 	cmdf_reset();
 }
 
+#ifdef __EMSCRIPTEN__
+static bool em_ctrl_skip_forced = false;
+static unsigned em_ctrl_skip_saved_flags = 0;
+#endif
+
 static void sys_reset(void) {
+#ifdef __EMSCRIPTEN__
+	if (em_ctrl_skip_forced) {
+		msgskip_activate(false);
+		msgskip_setFlags(em_ctrl_skip_saved_flags, MSGSKIP_SKIP_UNSEEN);
+		em_ctrl_skip_forced = false;
+	}
+#endif
 	alicehub_bridge_reset();
 	event_reset_input_state();
 	input_reset();
@@ -883,7 +895,7 @@ int main(int argc, char **argv) {
 
 #ifdef __SWITCH__
 	switch_resolve_fonts();
-#elif defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
+#elif defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
 	const char *gothic = getenv("XSYSTEM35_FONT_GOTHIC");
 	const char *mincho = getenv("XSYSTEM35_FONT_MINCHO");
 	if (gothic && *gothic) fontname_tt[FONT_GOTHIC] = gothic;
@@ -984,26 +996,50 @@ int main(int argc, char **argv) {
 	return 0;
 }
 
+EMSCRIPTEN_KEEPALIVE
 void xsystem35_set_game_speed(int speed_pct) {
 	sys_set_game_speed_percent(speed_pct);
 }
 
+EMSCRIPTEN_KEEPALIVE
 int xsystem35_get_game_speed(void) {
 	return sys_get_game_speed_percent();
 }
 
+EMSCRIPTEN_KEEPALIVE
 void xsystem35_set_ctrl_skip(bool enabled) {
+#ifdef __EMSCRIPTEN__
+	if (enabled) {
+		if (!em_ctrl_skip_forced) {
+			em_ctrl_skip_saved_flags = msgskip_getFlags();
+			em_ctrl_skip_forced = true;
+		}
+		msgskip_setFlags(MSGSKIP_SKIP_UNSEEN, MSGSKIP_SKIP_UNSEEN);
+		msgskip_enableMenu(true);
+		msgskip_activate(true);
+	} else {
+		msgskip_activate(false);
+		if (em_ctrl_skip_forced) {
+			msgskip_setFlags(em_ctrl_skip_saved_flags, MSGSKIP_SKIP_UNSEEN);
+			em_ctrl_skip_forced = false;
+		}
+	}
+#else
 	msgskip_activate(enabled);
+#endif
 }
 
+EMSCRIPTEN_KEEPALIVE
 bool xsystem35_get_ctrl_skip(void) {
 	return msgskip_isActivated();
 }
 
+EMSCRIPTEN_KEEPALIVE
 void xsystem35_set_font_scale(int font_pct) {
 	font_set_user_scale(font_pct);
 }
 
+EMSCRIPTEN_KEEPALIVE
 int xsystem35_get_font_scale(void) {
 	return font_get_user_scale();
 }

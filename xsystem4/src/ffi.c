@@ -18,7 +18,11 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef __EMSCRIPTEN__
+#include "wasm_hll_dispatch.inc"
+#else
 #include <ffi.h>
+#endif
 #include "system4/ain.h"
 #include "system4/string.h"
 #include "system4/utfsjis.h"
@@ -120,12 +124,38 @@ enum hll_fast_sig {
 	HLL_FAST_S_S,
 };
 
+#ifdef __EMSCRIPTEN__
+enum wasm_ffi_type {
+	WASM_TYPE_VOID = 0,
+	WASM_TYPE_I32,
+	WASM_TYPE_I64,
+	WASM_TYPE_F32,
+	WASM_TYPE_PTR,
+};
+typedef enum wasm_ffi_type wasm_type_t;
+/* Compatibility alias for native test harnesses that slice ain_to_ffi_type(). */
+typedef wasm_type_t ffi_type;
+static wasm_type_t wasm_ffi_type_void = WASM_TYPE_VOID;
+static wasm_type_t wasm_ffi_type_i32  = WASM_TYPE_I32;
+static wasm_type_t wasm_ffi_type_i64  = WASM_TYPE_I64;
+static wasm_type_t wasm_ffi_type_f32  = WASM_TYPE_F32;
+static wasm_type_t wasm_ffi_type_ptr  = WASM_TYPE_PTR;
+#endif
+
 struct hll_function {
 	void *fun;
+#ifdef __EMSCRIPTEN__
+	unsigned int nr_args;
+	wasm_type_t *args;
+	wasm_type_t return_type;
+	uint32_t c_wasm_sig;
+	uint32_t ain_wasm_sig;
+#else
 	ffi_cif cif;
 	unsigned int nr_args;
 	ffi_type **args;
 	ffi_type *return_type;
+#endif
 	uint8_t fast_sig;
 	uint8_t fast_bool_mask;
 	bool warned_unimplemented;
@@ -177,7 +207,7 @@ bool library_function_exists(int libno, int fno)
  * Primitive HLL function tracing facility.
  */
 //#define TRACE_HLL
-#ifdef TRACE_HLL
+#if defined(TRACE_HLL) && !defined(__EMSCRIPTEN__)
 #include "system4/string.h"
 
 struct traced_library {
@@ -419,6 +449,7 @@ static void trace_hll_call(struct ain_library *lib, struct ain_hll_function *f,
 }
 #endif /* TRACE_HLL */
 
+#ifndef __EMSCRIPTEN__
 #define HLL_SIG_KEY(ret, n, a0, a1, a2, a3, a4, a5) \
 	(((uint32_t)(ret) << 16) | ((uint32_t)(n) << 12) | \
 	 ((uint32_t)(a0) << 10) | ((uint32_t)(a1) << 8) | ((uint32_t)(a2) << 6) | \
@@ -1135,6 +1166,7 @@ static void hll_call_fast(const struct hll_function *fun)
 	}
 }
 #endif /* !TRACE_HLL */
+#endif /* !__EMSCRIPTEN__ */
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
@@ -1143,7 +1175,12 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 {
 	bool unimplemented = !fun || !fun->fun;
 
+#ifdef __EMSCRIPTEN__
+	uint32_t wargs[HLL_MAX_ARGS];
+	memset(wargs, 0, sizeof(wargs));
+#else
 	void *args[HLL_MAX_ARGS];
+#endif
 	void *ptrs[HLL_MAX_ARGS];
 	// A native function may call back into AIN. Its popped arguments must
 	// survive reuse (or reallocation) of the VM stack until finalization.
@@ -1179,18 +1216,30 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			} else {
 				ptrs[i] = &dummy_vals[i];
 			}
+#ifdef __EMSCRIPTEN__
+			wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
+#else
 			args[i] = &ptrs[i];
+#endif
 			break;
 		}
 		case AIN_STRING: {
 			stack_ptr--;
 			int s_slot = stack[stack_ptr].i;
 			if (string_index_valid(s_slot) && heap[s_slot].s) {
+#ifdef __EMSCRIPTEN__
+				wargs[i] = (uint32_t)(uintptr_t)heap[s_slot].s;
+#else
 				args[i] = &heap[s_slot].s;
+#endif
 			} else {
 				stack[stack_ptr].i = -1;
 				heap_ptrs[i] = &EMPTY_STRING;
+#ifdef __EMSCRIPTEN__
+				wargs[i] = (uint32_t)(uintptr_t)heap_ptrs[i];
+#else
 				args[i] = &heap_ptrs[i];
+#endif
 			}
 			break;
 		}
@@ -1200,7 +1249,11 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			heap_slots[i] = s_slot;
 			heap_ptrs[i] = string_index_valid(s_slot) ? heap[s_slot].s : NULL;
 			ptrs[i] = &heap_ptrs[i];
+#ifdef __EMSCRIPTEN__
+			wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
+#else
 			args[i] = &ptrs[i];
+#endif
 			break;
 		}
 		case AIN_STRUCT:
@@ -1210,11 +1263,19 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			stack_ptr--;
 			int p_slot = stack[stack_ptr].i;
 			if (page_index_valid(p_slot)) {
+#ifdef __EMSCRIPTEN__
+				wargs[i] = (uint32_t)(uintptr_t)heap[p_slot].page;
+#else
 				args[i] = &heap[p_slot].page;
+#endif
 			} else {
 				stack[stack_ptr].i = -1;
 				heap_ptrs[i] = NULL;
+#ifdef __EMSCRIPTEN__
+				wargs[i] = 0;
+#else
 				args[i] = &heap_ptrs[i];
+#endif
 			}
 			break;
 		}
@@ -1227,7 +1288,11 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			heap_slots[i] = p_slot;
 			heap_ptrs[i] = page_index_valid(p_slot) ? heap[p_slot].page : NULL;
 			ptrs[i] = &heap_ptrs[i];
+#ifdef __EMSCRIPTEN__
+			wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
+#else
 			args[i] = &ptrs[i];
+#endif
 			break;
 		}
 		case AIN_WRAP: {
@@ -1240,7 +1305,11 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 				heap_slots[i] = s_slot;
 				heap_ptrs[i] = string_index_valid(s_slot) ? heap[s_slot].s : NULL;
 				ptrs[i] = &heap_ptrs[i];
+#ifdef __EMSCRIPTEN__
+				wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
+#else
 				args[i] = &ptrs[i];
+#endif
 				break;
 			}
 			case AIN_STRUCT:
@@ -1252,7 +1321,11 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 				heap_slots[i] = p_slot;
 				heap_ptrs[i] = page_index_valid(p_slot) ? heap[p_slot].page : NULL;
 				ptrs[i] = &heap_ptrs[i];
+#ifdef __EMSCRIPTEN__
+				wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
+#else
 				args[i] = &ptrs[i];
+#endif
 				break;
 			}
 			default: {
@@ -1265,7 +1338,11 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 				} else {
 					ptrs[i] = &dummy_vals[i];
 				}
+#ifdef __EMSCRIPTEN__
+				wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
+#else
 				args[i] = &ptrs[i];
+#endif
 				break;
 			}
 			}
@@ -1274,11 +1351,29 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 		case AIN_LONG_INT:
 			stack_ptr--;
 			long_vals[i] = (int64_t)stack[stack_ptr].i;
+#ifdef __EMSCRIPTEN__
+			wargs[i] = (uint32_t)stack[stack_ptr].i;
+#else
 			args[i] = &long_vals[i];
+#endif
 			break;
+#ifdef __EMSCRIPTEN__
+		case AIN_BOOL:
+			stack_ptr--;
+			wargs[i] = (uint32_t)(stack[stack_ptr].i != 0);
+			break;
+		case AIN_FLOAT:
+			stack_ptr--;
+			memcpy(&wargs[i], &stack[stack_ptr].f, sizeof(uint32_t));
+			break;
+#endif
 		default:
 			stack_ptr--;
+#ifdef __EMSCRIPTEN__
+			wargs[i] = (uint32_t)stack[stack_ptr].i;
+#else
 			args[i] = &argument_values[i];
+#endif
 			break;
 		}
 		argument_values[i] = stack[stack_ptr];
@@ -1287,7 +1382,9 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 	union {
 		union vm_value v;
 		int64_t i64;
+#ifndef __EMSCRIPTEN__
 		ffi_arg arg;
+#endif
 	} r_buf = { .i64 = 0 };
 	union vm_value r = { .i = 0 };
 	if (unimplemented) {
@@ -1342,7 +1439,13 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			break;
 		}
 	} else {
-#ifdef TRACE_HLL
+#ifdef __EMSCRIPTEN__
+		uint32_t ain_ret_kind = WASM_HLL_SIG_RET(fun->ain_wasm_sig);
+		if (!wasm_hll_invoke(fun->fun, fun->c_wasm_sig, ain_ret_kind, wargs, &r_buf)) {
+			VM_ERROR("Unsupported WASM HLL signature 0x%08x for %s.%s (ain=0x%08x)",
+				fun->c_wasm_sig, ain->libraries[libno].name, f->name, fun->ain_wasm_sig);
+		}
+#elif defined(TRACE_HLL)
 		trace_hll_call(&ain->libraries[libno], f, fun, &r_buf.v, args);
 #else
 		ffi_call(&fun->cif, (void*)fun->fun, &r_buf, args);
@@ -1435,9 +1538,13 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 		stack_push((int32_t)r_buf.i64);
 		break;
 	case AIN_BOOL: {
+#ifdef __EMSCRIPTEN__
+		stack_push(r.i != 0);
+#else
 		uint8_t b = 0;
 		memcpy(&b, &r, sizeof(b));
 		stack_push(b != 0);
+#endif
 		break;
 	}
 	default:
@@ -1483,7 +1590,7 @@ void hll_call(int libno, int fno)
 	struct hll_function *fun = (libraries && libraries[libno]) ? &libraries[libno][fno] : NULL;
 
 #ifdef FFI_HAS_FAST_DISPATCH
-#ifndef TRACE_HLL
+#if !defined(TRACE_HLL) && !defined(__EMSCRIPTEN__)
 	if (likely(fun && fun->fun && fun->fast_sig != HLL_FAST_NONE)) {
 		hll_call_fast(fun);
 		current_hll_libno = prev_hll_libno;
@@ -2098,17 +2205,33 @@ static ffi_type *ain_to_ffi_type(enum ain_data_type type)
 {
 	switch (type) {
 	case AIN_VOID:
+#ifdef __EMSCRIPTEN__
+		return &wasm_ffi_type_void;
+#else
 		return &ffi_type_void;
+#endif
 	case AIN_INT:
 	case AIN_BOOL:
 	case AIN_FUNC_TYPE:
 	case AIN_ENUM:
 	case AIN_ENUM2:
+#ifdef __EMSCRIPTEN__
+		return &wasm_ffi_type_i32;
+#else
 		return &ffi_type_sint32;
+#endif
 	case AIN_LONG_INT:
+#ifdef __EMSCRIPTEN__
+		return &wasm_ffi_type_i64;
+#else
 		return &ffi_type_sint64;
+#endif
 	case AIN_FLOAT:
+#ifdef __EMSCRIPTEN__
+		return &wasm_ffi_type_f32;
+#else
 		return &ffi_type_float;
+#endif
 	case AIN_STRING:
 	case AIN_STRUCT:
 	case AIN_DELEGATE:
@@ -2117,7 +2240,11 @@ static ffi_type *ain_to_ffi_type(enum ain_data_type type)
 	case AIN_REF_TYPE:
 	case AIN_WRAP:
 	case AIN_IMAIN_SYSTEM: // ???
+#ifdef __EMSCRIPTEN__
+		return &wasm_ffi_type_ptr;
+#else
 		return &ffi_type_pointer;
+#endif
 	default:
 		ERROR("Unhandled type in HLL function: %d", type);
 	}
@@ -2127,6 +2254,27 @@ static void link_static_library_function(struct hll_function *dst, struct ain_hl
 {
 	dst->fun = funcptr;
 	dst->nr_args = src->nr_arguments;
+#ifdef __EMSCRIPTEN__
+	dst->args = dst->nr_args ? xcalloc(dst->nr_args, sizeof(wasm_type_t)) : NULL;
+	uint32_t fmask = 0;
+	for (unsigned int i = 0; i < dst->nr_args; i++) {
+		dst->args[i] = *ain_to_ffi_type(src->arguments[i].type.data);
+		if (dst->args[i] == WASM_TYPE_F32 && i < 25)
+			fmask |= (1u << i);
+	}
+	dst->return_type = *ain_to_ffi_type(src->return_type.data);
+	uint32_t ret_kind;
+	switch (dst->return_type) {
+	case WASM_TYPE_VOID: ret_kind = WASM_RET_VOID; break;
+	case WASM_TYPE_F32:  ret_kind = WASM_RET_F32;  break;
+	case WASM_TYPE_I64:  ret_kind = WASM_RET_I64;  break;
+	default:             ret_kind = WASM_RET_I32;  break;
+	}
+	dst->ain_wasm_sig = WASM_HLL_SIG(ret_kind, dst->nr_args, fmask);
+	dst->c_wasm_sig = dst->ain_wasm_sig;
+	dst->fast_sig = HLL_FAST_NONE;
+	dst->fast_bool_mask = 0;
+#else
 	dst->args = xcalloc(dst->nr_args, sizeof(ffi_type*));
 
 	for (unsigned int i = 0; i < dst->nr_args; i++) {
@@ -2138,6 +2286,7 @@ static void link_static_library_function(struct hll_function *dst, struct ain_hl
 		ERROR("Failed to link HLL function");
 
 	dst->fast_sig = classify_hll_fast_sig(src, &dst->fast_bool_mask);
+#endif
 }
 
 /*
@@ -2154,8 +2303,15 @@ static struct hll_function *link_static_library(struct ain_library *ainlib, stru
 			if (!strcmp(ainlib->functions[i].name, lib->functions[j].name)) {
 				struct static_hll_function *entry = &lib->functions[j];
 				void *function = entry->resolve ? entry->resolve(&ainlib->functions[i]) : entry->fun;
-				if (function)
+				if (function) {
 					link_static_library_function(&dst[i], &ainlib->functions[i], function);
+#ifdef __EMSCRIPTEN__
+					const char *sig_lib = (lib == &lib_KiwiSoundEngine_v12)
+						? "KiwiSoundEngine_v12" : lib->name;
+					dst[i].c_wasm_sig = wasm_hll_resolve_c_sig(
+						sig_lib, entry->name, dst[i].ain_wasm_sig, entry->resolve != NULL);
+#endif
+				}
 				break;
 			}
 		}

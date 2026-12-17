@@ -39,7 +39,7 @@ struct aar_entry {
 struct aar_archive {
 	struct archive ar;
 	char *filename;
-	size_t file_size;
+	uint64_t file_size;
 	uint32_t version;
 	uint32_t nr_files;
 	struct aar_entry *files;

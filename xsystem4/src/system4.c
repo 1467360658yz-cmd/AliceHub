@@ -32,7 +32,7 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#if !defined(__SWITCH__)
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
 #define HAVE_POSIX_CRASH_HANDLER
 #ifndef ALICEHUB_IOS
 #ifdef ALICEHUB_MACOS

@@ -1105,6 +1105,10 @@ void parts_cg_async_shutdown(void);
 
 static bool parts_cg_async_ensure_started(void)
 {
+#ifdef __EMSCRIPTEN__
+	// WebAssembly build runs single-threaded; decode CG synchronously.
+	return false;
+#endif
 #ifdef __SWITCH__
 	// Dohna Dohna polls for completion during scene changes. Keep both
 	// SetPartsCGThread and loop-frame prefetch on the synchronous path

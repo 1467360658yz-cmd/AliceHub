@@ -12,6 +12,7 @@ Reproduces the asset names of the existing releases (tag = 7-character commit SH
   AliceHub-<tag>-steamdeck-x86_64.AppImage     Steam Deck (SDL / gamepad AppImage)
   AliceHub-<tag>-linux-x86_64.flatpak          Linux (KDE desktop client)
   AliceHub-<tag>-windows-x86_64-setup.exe      Windows installer
+  AliceHub-<tag>-web-wasm.zip                  Web / Browser (WASM static bundle)
   SHA256SUMS.txt                               sha256sum -c compatible
 
 Exit status is non-zero when a required artifact is missing, ambiguous or only debug-signed.
@@ -35,6 +36,7 @@ PLATFORMS = [
     ("AliceHub-steamdeck-x86_64", "AliceHub-*-steamdeck-x86_64.AppImage", "AliceHub-{tag}-steamdeck-x86_64.AppImage"),
     ("AliceHub-linux-x86_64", "AliceHub-*-linux-x86_64.flatpak", "AliceHub-{tag}-linux-x86_64.flatpak"),
     ("AliceHub-windows-x86_64-setup", "AliceHub-*-windows-x86_64-setup.exe", "AliceHub-{tag}-windows-x86_64-setup.exe"),
+    ("AliceHub-web-wasm", "AliceHub-*-web-wasm.zip", "AliceHub-{tag}-web-wasm.zip"),
 ]
 TAG_RE = re.compile(r"^[0-9a-f]{7}$")
 

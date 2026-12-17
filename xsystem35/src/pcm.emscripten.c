@@ -22,6 +22,7 @@
 #include <emscripten.h>
 
 #include "portab.h"
+#include "ald_manager.h"
 #include "music_pcm.h"
 #include "music_private.h"
 #include "nact.h"
@@ -50,36 +51,51 @@ EM_JS(void, muspcm_reset, (void), {
 	xsystem35.audio.pcm_reset();
 });
 
-EM_ASYNC_JS(bool, pcm_load_no_js, (int slot, int no, int ch), {
-	return await xsystem35.audio.pcm_load(slot, no, ch);
+EM_ASYNC_JS(bool, pcm_load_data_js, (int slot, const uint8_t *buf, uint32_t len, int ch), {
+	return await xsystem35.audio.pcm_load_data(slot, buf, len, ch);
+});
+
+EM_ASYNC_JS(bool, pcm_load_mixlr_data_js,
+            (int slot, const uint8_t *bufL, uint32_t lenL, const uint8_t *bufR, uint32_t lenR, int ch), {
+	return await xsystem35.audio.pcm_load_mixlr_data(slot, bufL, lenL, bufR, lenR, ch);
 });
 
 bool muspcm_load_no(int slot, int no) {
-	return pcm_load_no_js(slot, no, pcm_channel(no));
+	dridata *dfile = ald_getdata(DRIFILE_WAVE, no - 1);
+	if (!dfile)
+		return false;
+	bool ok = pcm_load_data_js(slot, dfile->data, dfile->size, pcm_channel(no));
+	ald_freedata(dfile);
+	return ok;
 }
-
-EM_ASYNC_JS(bool, pcm_load_bgm_js, (int slot, int no, int ch), {
-	return await xsystem35.audio.pcm_load_bgm(slot, no, ch);
-});
 
 bool muspcm_load_bgm(int slot, int no) {
-	return pcm_load_bgm_js(slot, no, BGM_VOLVAL_CH);
+	dridata *dfile = ald_getdata(DRIFILE_BGM, no - 1);
+	if (!dfile)
+		return false;
+	bool ok = pcm_load_data_js(slot, dfile->data, dfile->size, BGM_VOLVAL_CH);
+	ald_freedata(dfile);
+	return ok;
 }
-
-EM_ASYNC_JS(bool, pcm_load_data_js, (int slot, uint8_t *buf, uint32_t len, int ch), {
-	return await xsystem35.audio.pcm_load_data(slot, buf, len, ch);
-});
 
 bool muspcm_load_data(int slot, uint8_t *buf, uint32_t len) {
 	return pcm_load_data_js(slot, buf, len, SE_VOLVAL_CH);
 }
 
-EM_ASYNC_JS(bool, pcm_load_mixlr_js, (int slot, int noL, int noR, int ch), {
-	return await xsystem35.audio.pcm_load_mixlr(slot, noL, noR, ch);
-});
-
 bool muspcm_load_mixlr(int slot, int noL, int noR) {
-	return pcm_load_mixlr_js(slot, noL, noR, SE_VOLVAL_CH);
+	dridata *dfileL = ald_getdata(DRIFILE_WAVE, noL - 1);
+	if (!dfileL)
+		return false;
+	dridata *dfileR = ald_getdata(DRIFILE_WAVE, noR - 1);
+	if (!dfileR) {
+		ald_freedata(dfileL);
+		return false;
+	}
+	bool ok = pcm_load_mixlr_data_js(slot, dfileL->data, dfileL->size,
+	                                 dfileR->data, dfileR->size, SE_VOLVAL_CH);
+	ald_freedata(dfileR);
+	ald_freedata(dfileL);
+	return ok;
 }
 
 EM_JS(void, muspcm_unload, (int slot), {

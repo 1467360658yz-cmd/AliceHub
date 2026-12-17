@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="alice-grad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e14b86"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="16" fill="#0d0d13" stroke="url(#alice-grad)" stroke-width="2.5"/>
+  <path d="M18 45L32 15L46 45" stroke="#f3f3f5" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M23.5 36.5H40.5" stroke="url(#alice-grad)" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="25.5" cy="43.5" r="3" fill="#e14b86"/>
+  <circle cx="38.5" cy="43.5" r="3" fill="#38bdf8"/>
+</svg>

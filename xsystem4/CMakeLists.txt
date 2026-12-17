@@ -15,7 +15,45 @@ if(NINTENDO_SWITCH)
 endif()
 
 include(FetchContent)
-if(ALICEHUB_MACOS)
+if(EMSCRIPTEN)
+  add_compile_options(-sSUPPORT_LONGJMP=wasm)
+  if(CMAKE_STAGING_PREFIX)
+    list(PREPEND CMAKE_PREFIX_PATH "${CMAKE_STAGING_PREFIX}")
+    list(PREPEND CMAKE_FIND_ROOT_PATH "${CMAKE_STAGING_PREFIX}")
+  endif()
+
+  add_library(wasm_emscripten_ports INTERFACE)
+  target_compile_options(wasm_emscripten_ports INTERFACE
+    -sUSE_SDL=2 -sUSE_FREETYPE=1 -sUSE_ZLIB=1 -sUSE_LIBPNG=1)
+  target_link_options(wasm_emscripten_ports INTERFACE
+    -sUSE_SDL=2 -sUSE_FREETYPE=1 -sUSE_ZLIB=1 -sUSE_LIBPNG=1)
+  set(XSYS4_SDL2_TARGET wasm_emscripten_ports)
+
+  find_library(WASM_CGLM_LIB NAMES cglm libcglm REQUIRED)
+  find_path(WASM_CGLM_INCLUDE NAMES cglm/cglm.h REQUIRED)
+  add_library(wasm_cglm INTERFACE)
+  target_include_directories(wasm_cglm INTERFACE "${WASM_CGLM_INCLUDE}")
+  target_compile_definitions(wasm_cglm INTERFACE CGLM_ALL_UNALIGNED)
+  target_link_libraries(wasm_cglm INTERFACE "${WASM_CGLM_LIB}")
+  set(XSYS4_CGLM_TARGET wasm_cglm)
+
+  find_library(WASM_SNDFILE_LIB NAMES sndfile libsndfile REQUIRED)
+  find_library(WASM_VORBISENC_LIB NAMES vorbisenc libvorbisenc REQUIRED)
+  find_library(WASM_VORBIS_LIB NAMES vorbis libvorbis REQUIRED)
+  find_library(WASM_OPUS_LIB NAMES opus libopus REQUIRED)
+  find_library(WASM_OGG_LIB NAMES ogg libogg REQUIRED)
+  find_path(WASM_SNDFILE_INCLUDE NAMES sndfile.h REQUIRED)
+  add_library(wasm_sndfile INTERFACE)
+  target_include_directories(wasm_sndfile INTERFACE "${WASM_SNDFILE_INCLUDE}")
+  target_link_libraries(wasm_sndfile INTERFACE
+    "${WASM_SNDFILE_LIB}"
+    "${WASM_VORBISENC_LIB}"
+    "${WASM_VORBIS_LIB}"
+    "${WASM_OPUS_LIB}"
+    "${WASM_OGG_LIB}")
+  set(XSYS4_SNDFILE_TARGET wasm_sndfile)
+  set(XSYS4_FFI_TARGET "")
+elseif(ALICEHUB_MACOS)
   set(BUILD_SHARED_LIBS OFF)
   set(CGLM_SHARED OFF CACHE BOOL "" FORCE)
   set(CGLM_STATIC ON CACHE BOOL "" FORCE)
@@ -182,6 +220,56 @@ elseif(ALICEHUB_LINUX)
   else()
     target_sources(xsystem4 PRIVATE ../cmake/switch/hub/platform_linux.c)
   endif()
+elseif(EMSCRIPTEN)
+  add_executable(xsystem4)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  file(GLOB XSYS4_HLL_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/hll/*.c")
+  set(XSYS4_WASM_HLL_DISPATCH_INC "${CMAKE_CURRENT_BINARY_DIR}/wasm_hll_dispatch.inc")
+  add_custom_command(
+    OUTPUT "${XSYS4_WASM_HLL_DISPATCH_INC}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_wasm_hll_sigs.py"
+      --src-dir "${CMAKE_CURRENT_SOURCE_DIR}"
+      --out "${XSYS4_WASM_HLL_DISPATCH_INC}"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_wasm_hll_sigs.py"
+      ${XSYS4_HLL_SOURCES}
+    COMMENT "Generating pure-C WASM32 HLL signature dispatcher"
+  )
+  target_sources(xsystem4 PRIVATE
+    src/wasm_bridge.c
+    "${XSYS4_WASM_HLL_DISPATCH_INC}"
+  )
+  target_compile_definitions(xsystem4 PRIVATE
+    USE_GLES
+    CGLM_ALL_UNALIGNED
+    HAVE_OPUS=1
+    XSYS4_DATA_DIR="/share/xsystem4"
+  )
+  set_target_properties(xsystem4 PROPERTIES SUFFIX ".js")
+  target_link_options(xsystem4 PRIVATE
+    -lidbfs.js
+    -sUSE_SDL=2
+    -sUSE_FREETYPE=1
+    -sUSE_ZLIB=1
+    -sUSE_LIBPNG=1
+    -sMIN_WEBGL_VERSION=2
+    -sMAX_WEBGL_VERSION=2
+    -sFULL_ES3=1
+    -sASYNCIFY=1
+    -sASYNCIFY_STACK_SIZE=131072
+    -sSUPPORT_LONGJMP=wasm
+    -sASYNCIFY_IMPORTS=wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
+    -sENVIRONMENT=web
+    -sMODULARIZE=1
+    -sEXPORT_ES6=1
+    -sALLOW_MEMORY_GROWTH=1
+    -sINITIAL_MEMORY=67108864
+    -sSTACK_SIZE=4194304
+    -sNO_EXIT_RUNTIME=1
+    "SHELL:--embed-file ${CMAKE_CURRENT_SOURCE_DIR}/shaders@/share/xsystem4/shaders"
+    -sEXPORTED_FUNCTIONS=_main,_malloc,_free
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
+  )
 else()
   add_library(xsystem4 SHARED)
   if(ANDROID)
@@ -404,9 +492,16 @@ target_sources(xsystem4 PRIVATE
   src/hll/VSFile.c
   )
 
-target_link_libraries(xsystem4 PRIVATE
-  m ZLIB::ZLIB ${XSYS4_SDL2_TARGET} Freetype::Freetype ${XSYS4_FFI_TARGET} ${XSYS4_CGLM_TARGET} ${XSYS4_SNDFILE_TARGET} sys4)
-if(ALICEHUB_IOS)
+if(EMSCRIPTEN)
+  target_link_libraries(xsystem4 PRIVATE
+    m ${XSYS4_SDL2_TARGET} ${XSYS4_CGLM_TARGET} ${XSYS4_SNDFILE_TARGET} sys4)
+else()
+  target_link_libraries(xsystem4 PRIVATE
+    m ZLIB::ZLIB ${XSYS4_SDL2_TARGET} Freetype::Freetype ${XSYS4_FFI_TARGET} ${XSYS4_CGLM_TARGET} ${XSYS4_SNDFILE_TARGET} sys4)
+endif()
+if(EMSCRIPTEN)
+  # WebGL 2.0 and Emscripten ports are configured via target_link_options above.
+elseif(ALICEHUB_IOS)
   target_link_libraries(xsystem4 PRIVATE "-framework OpenGLES")
   install(TARGETS sys4 cglm)
   install(FILES include/xsystem4_main.h include/modifier_api.h DESTINATION include)

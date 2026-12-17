@@ -413,6 +413,10 @@ bool file_write(const char *path, uint8_t *data, size_t data_size)
 	int r = data_size == 0 ? 1 : (int)fwrite(data, data_size, 1, fp);
 	int tmp = errno;
 	fclose(fp);
+#ifdef __EMSCRIPTEN__
+	if (r == 1)
+		EM_ASM(if (globalThis.alicehubSyncFS) globalThis.alicehubSyncFS(););
+#endif
 	errno = tmp;
 	return r == 1;
 }

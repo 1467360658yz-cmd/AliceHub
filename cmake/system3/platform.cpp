@@ -5,7 +5,13 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#ifndef __EMSCRIPTEN__
 #include "../android/frame_pacer.h"
+#else
+#include <climits>
+#include <cstdlib>
+#include <emscripten.h>
+#endif
 #if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
 #include <errno.h>
 #include <pthread.h>
@@ -40,6 +46,16 @@ extern "C" uint64_t alicehub_sys3_get_rendered_frame_count(void)
 
 extern "C" void alicehub_sys3_wake_idle(void);
 
+#ifdef __EMSCRIPTEN__
+extern "C" void alicehub_sys3_wake_idle(void)
+{
+}
+
+extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
+{
+    (void)max_ms;
+}
+#else
 namespace {
 
 #if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
@@ -177,6 +193,7 @@ extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
     g_sys3_idle_wake_pending = false;
 #endif
 }
+#endif
 
 // mode: 0 = active (50us), 1 = idle (4ms), 2 = background (10ms)
 extern "C" void alicehub_sys3_set_timerslack_mode(int mode)
@@ -212,7 +229,82 @@ extern "C" void alicehub_sys3_on_background(bool bg)
 #endif
 }
 
-#if !defined(__ANDROID__)
+#if defined(__EMSCRIPTEN__)
+bool alicehub_sys3_init_pacing()
+{
+    return false;
+}
+
+void alicehub_sys3_before_present()
+{
+}
+
+void alicehub_sys3_frame_presented()
+{
+    sys3_rendered_frames.fetch_add(1, std::memory_order_relaxed);
+}
+
+namespace {
+int g_sys3_game_speed_pct = 100;
+bool g_sys3_game_speed_env_checked = false;
+
+int clamp_sys3_game_speed(int pct)
+{
+    if (pct < 50)
+        return 50;
+    if (pct > 500)
+        return 500;
+    return pct;
+}
+
+void ensure_sys3_game_speed_init()
+{
+    if (g_sys3_game_speed_env_checked)
+        return;
+    g_sys3_game_speed_env_checked = true;
+    const char *env = std::getenv("ALICEHUB_GAME_SPEED");
+    if (env && env[0]) {
+        int parsed = std::atoi(env);
+        if (parsed > 0)
+            g_sys3_game_speed_pct = clamp_sys3_game_speed(parsed);
+    }
+}
+}  // namespace
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE
+void system3_set_game_speed(int pct)
+{
+    g_sys3_game_speed_env_checked = true;
+    g_sys3_game_speed_pct = clamp_sys3_game_speed(pct);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int system3_get_game_speed(void)
+{
+    ensure_sys3_game_speed_init();
+    return g_sys3_game_speed_pct;
+}
+
+int system3_scale_sleep_ms(int ms)
+{
+    if (ms <= 0)
+        return 0;
+    ensure_sys3_game_speed_init();
+    int pct = g_sys3_game_speed_pct;
+    if (pct == 100)
+        return ms;
+    long long scaled = (static_cast<long long>(ms) * 100LL + pct / 2) / pct;
+    if (scaled < 1)
+        scaled = 1;
+    if (scaled > INT_MAX)
+        scaled = INT_MAX;
+    return static_cast<int>(scaled);
+}
+
+}  // extern "C"
+#elif !defined(__ANDROID__)
 static android_frame_pacer sys3_desktop_pacer;
 static bool sys3_desktop_pacer_active = false;
 static bool sys3_desktop_vsync = true;
@@ -362,7 +454,9 @@ static SDL_RWops *open_switch_shared_font()
 
 SDL_RWops *open_resource(const char *name, const char *type)
 {
-#if defined(__SWITCH__)
+#if defined(__EMSCRIPTEN__)
+    return SDL_RWFromFile((std::string("/") + type + "/" + name).c_str(), "rb");
+#elif defined(__SWITCH__)
     if (SDL_RWops *rw = SDL_RWFromFile((std::string("romfs:/") + type + "/" + name).c_str(), "rb"))
         return rw;
     if (std::string(type) == "fonts") {

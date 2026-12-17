@@ -101,7 +101,7 @@ void msgskip_init(const char *msgskip_file) {
 	}
 
 #ifdef __EMSCRIPTEN__
-	EM_ASM({ setInterval(() => _msgskip_syncFile(), 5000); });
+	EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => _msgskip_syncFile(), 5000)); });
 #endif
 }
 
@@ -188,7 +188,7 @@ void msgskip_syncFile(void) {
 		return;
 	sync_mapped_file(msgskip.map);
 #ifdef __EMSCRIPTEN__
-	EM_ASM( xsystem35.shell.syncfs(); );
+	EM_ASM(if (globalThis.xsystem35?.shell?.syncfs) globalThis.xsystem35.shell.syncfs(););
 #endif
 	msgskip.dirty = false;
 }

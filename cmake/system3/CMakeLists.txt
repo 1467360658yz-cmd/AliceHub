@@ -20,10 +20,25 @@ FetchContent_Declare(sdl2_ttf
   SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(system3_source ymfm sdl2_ttf)
 
-if(NOT TARGET SDL2::SDL2)
-  find_package(SDL2 CONFIG REQUIRED)
+if(EMSCRIPTEN)
+  add_library(SDL2::SDL2 INTERFACE IMPORTED)
+  set_target_properties(SDL2::SDL2 PROPERTIES
+    INTERFACE_COMPILE_OPTIONS "-sUSE_SDL=2"
+    INTERFACE_LINK_OPTIONS "-sUSE_SDL=2")
+  add_library(Freetype::Freetype INTERFACE IMPORTED)
+  set_target_properties(Freetype::Freetype PROPERTIES
+    INTERFACE_COMPILE_OPTIONS "-sUSE_FREETYPE=1"
+    INTERFACE_LINK_OPTIONS "-sUSE_FREETYPE=1")
+  add_library(ZLIB::ZLIB INTERFACE IMPORTED)
+  set_target_properties(ZLIB::ZLIB PROPERTIES
+    INTERFACE_COMPILE_OPTIONS "-sUSE_ZLIB=1"
+    INTERFACE_LINK_OPTIONS "-sUSE_ZLIB=1")
+else()
+  if(NOT TARGET SDL2::SDL2)
+    find_package(SDL2 CONFIG REQUIRED)
+  endif()
+  find_package(Freetype REQUIRED)
 endif()
-find_package(Freetype REQUIRED)
 
 set(src "${system3_source_SOURCE_DIR}/src")
 file(GLOB vm_sources "${src}/sys/*.cpp")
@@ -1153,6 +1168,7 @@ alicehub_patch_replace(patched_makofm_cpp
   "MakoFM::ExecHWLFO write OPNA HW LFO register 0x22 instead of assert")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.cpp" CONTENT "${patched_makofm_cpp}" @ONLY)
 
+if(NOT EMSCRIPTEN)
 # --- Patch generic/mako.cpp ---
 set(orig_mako_cpp "${src}/generic/mako.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_cpp}")
@@ -1655,6 +1671,197 @@ alicehub_patch_replace(patched_mako_music_cpp
   "MakoMusic::mix consecutive-EOF deadlock guard without resampler false positives")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako_music.cpp" CONTENT "${patched_mako_music_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/mako_music.cpp")
+else()
+# --- Patch emscripten/mako.cpp (AMSE bounds, NISE_NAGURI 4-bit PCM, FM header guard, Emscripten 7.0.5 EM_ASM, audio stubs) ---
+set(orig_mako_cpp "${src}/emscripten/mako.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_cpp}")
+file(READ "${orig_mako_cpp}" patched_mako_cpp)
+alicehub_patch_replace(patched_mako_cpp
+  [=[	for (int i = 1; i <= 99; i++)
+		cd_track[i] = 0;]=]
+  [=[	for (int i = 0; i <= 99; i++)
+		cd_track[i] = 0;]=]
+  "Emscripten MAKO::MAKO zero-initialize cd_track[0]")
+alicehub_patch_replace(patched_mako_cpp
+  [=[void MAKO::play_music(int page)
+{
+	if (current_music == page)
+		return;
+
+	stop_music();
+
+	int track = page < 100 ? cd_track[page] : 0;
+	if (track && is_cd_available()) {
+		EM_ASM_ARGS({ xsystem35.cdPlayer.play($0, $1); },
+					cd_track[page] + 1, next_loop ? 0 : 1);
+	} else {
+		std::vector<uint8_t> data = amus.load(page);
+		if (data.empty())
+			return;
+		int rate = EM_ASM_INT({ return xsystem35.audio.enable_audio_hook(); });
+		fm = std::make_unique<MakoYmfm>(rate, std::move(data));
+	}]=]
+  [=[void MAKO::play_music(int page)
+{
+	if (page <= 0) {
+		stop_music();
+		return;
+	}
+	if (current_music == page)
+		return;
+
+	stop_music();
+
+	int track = (page >= 0 && page < 100) ? cd_track[page] : 0;
+	if (track && is_cd_available()) {
+		EM_ASM({ if (globalThis.xsystem35?.cdPlayer?.play) globalThis.xsystem35.cdPlayer.play($0, $1); },
+			   cd_track[page] + 1, next_loop ? 0 : 1);
+	} else {
+		std::vector<uint8_t> data = amus.load(page);
+		if (data.size() < 4 + 9 * 4 ||
+		    (data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 0))
+			return;
+		int rate = EM_ASM_INT({ return globalThis.xsystem35?.audio?.enable_audio_hook ? globalThis.xsystem35.audio.enable_audio_hook() : 0; });
+		if (rate <= 0)
+			return;
+		fm = std::make_unique<MakoYmfm>(rate, std::move(data));
+	}]=]
+  "Emscripten MAKO::play_music page/FM header validation and EM_ASM modernization")
+alicehub_patch_replace(patched_mako_cpp
+  [=[	return EM_ASM_INT_V( return xsystem35.cdPlayer.getPosition(); ) != 0;]=]
+  [=[	return EM_ASM_INT({ return globalThis.xsystem35?.cdPlayer?.getPosition ? globalThis.xsystem35.cdPlayer.getPosition() : 0; }) != 0;]=]
+  "Emscripten MAKO::check_music modernize EM_ASM_INT_V")
+alicehub_patch_replace(patched_mako_cpp
+  [=[	// WAV形式 (Only You)
+	std::vector<uint8_t> wav_buffer = awav.load(page);
+	if (wav_buffer.empty()) {
+		std::vector<uint8_t> buffer = amse.load(page);
+		if (!buffer.empty()) {
+			// AMSE形式 (乙女戦記)
+			uint32_t amse_size = SDL_SwapLE32(*reinterpret_cast<uint32_t*>(&buffer[8]));
+			int samples = (amse_size - 12) * 2;
+			int total = samples + 0x24;
+
+			wav_buffer.resize(total + 8);
+			memcpy(wav_buffer.data(), header, 44);
+			wav_buffer[ 4] = (total >>  0) & 0xff;
+			wav_buffer[ 5] = (total >>  8) & 0xff;
+			wav_buffer[ 6] = (total >> 16) & 0xff;
+			wav_buffer[ 7] = (total >> 24) & 0xff;
+			wav_buffer[40] = (samples >>  0) & 0xff;
+			wav_buffer[41] = (samples >>  8) & 0xff;
+			wav_buffer[42] = (samples >> 16) & 0xff;
+			wav_buffer[43] = (samples >> 24) & 0xff;
+			for (uint32_t i = 12, p = 44; i < amse_size; i++) {
+				wav_buffer[p++] = buffer[i] & 0xf0;
+				wav_buffer[p++] = (buffer[i] & 0x0f) << 4;
+			}
+		}
+	}
+	if (muspcm_load_data(wav_buffer.data(), wav_buffer.size()))
+		EM_ASM({ xsystem35.audio.pcm_start(0, $0); }, loops);]=]
+  [=[	// WAV形式 (Only You)
+	std::vector<uint8_t> wav_buffer = awav.load(page);
+	if (wav_buffer.empty() && game_id.is(GameId::NISE_NAGURI)) {
+		// Zero-terminated 4-bit PCM in AMUS.DAT (にせなぐりまくりたわあ).
+		std::vector<uint8_t> data = amus.load(page);
+		if (!data.empty()) {
+			size_t pos = 0;
+			uint32_t freq = 8000;
+			if (data.size() >= 16 && data[0] == 'M' && data[1] == 'P' &&
+			    data[2] == 100 && data[3] == 0) {
+				freq = static_cast<uint32_t>(data[4] | (data[5] << 8)) * 100u;
+				pos = 16;
+			}
+			if (freq > 0) {
+				size_t end = pos;
+				while (end < data.size() && data[end] != 0)
+					end++;
+				if (end < data.size() && end > pos) {
+					uint32_t samples = static_cast<uint32_t>((end - pos) * 2);
+					uint32_t total = samples + 0x24u;
+					wav_buffer.resize(static_cast<size_t>(total) + 8);
+					memcpy(wav_buffer.data(), header, 44);
+					wav_buffer[ 4] = (total >>  0) & 0xff;
+					wav_buffer[ 5] = (total >>  8) & 0xff;
+					wav_buffer[ 6] = (total >> 16) & 0xff;
+					wav_buffer[ 7] = (total >> 24) & 0xff;
+					wav_buffer[24] = (freq >>  0) & 0xff;
+					wav_buffer[25] = (freq >>  8) & 0xff;
+					wav_buffer[26] = (freq >> 16) & 0xff;
+					wav_buffer[27] = (freq >> 24) & 0xff;
+					wav_buffer[28] = (freq >>  0) & 0xff;
+					wav_buffer[29] = (freq >>  8) & 0xff;
+					wav_buffer[30] = (freq >> 16) & 0xff;
+					wav_buffer[31] = (freq >> 24) & 0xff;
+					wav_buffer[40] = (samples >>  0) & 0xff;
+					wav_buffer[41] = (samples >>  8) & 0xff;
+					wav_buffer[42] = (samples >> 16) & 0xff;
+					wav_buffer[43] = (samples >> 24) & 0xff;
+					for (size_t i = pos, p = 44; i < end; i++) {
+						wav_buffer[p++] = data[i] & 0xf0;
+						wav_buffer[p++] = (data[i] & 0x0f) << 4;
+					}
+				}
+			}
+		}
+	} else if (wav_buffer.empty()) {
+		std::vector<uint8_t> buffer = amse.load(page);
+		if (buffer.size() >= 12) {
+			// AMSE形式 (乙女戦記)
+			uint32_t amse_size = SDL_SwapLE32(*reinterpret_cast<uint32_t*>(&buffer[8]));
+			if (amse_size > buffer.size())
+				amse_size = static_cast<uint32_t>(buffer.size());
+			if (amse_size > 12) {
+				uint32_t samples = (amse_size - 12) * 2;
+				uint32_t total = samples + 0x24u;
+
+				wav_buffer.resize(static_cast<size_t>(total) + 8);
+				memcpy(wav_buffer.data(), header, 44);
+				wav_buffer[ 4] = (total >>  0) & 0xff;
+				wav_buffer[ 5] = (total >>  8) & 0xff;
+				wav_buffer[ 6] = (total >> 16) & 0xff;
+				wav_buffer[ 7] = (total >> 24) & 0xff;
+				wav_buffer[40] = (samples >>  0) & 0xff;
+				wav_buffer[41] = (samples >>  8) & 0xff;
+				wav_buffer[42] = (samples >> 16) & 0xff;
+				wav_buffer[43] = (samples >> 24) & 0xff;
+				for (uint32_t i = 12, p = 44; i < amse_size; i++) {
+					wav_buffer[p++] = buffer[i] & 0xf0;
+					wav_buffer[p++] = (buffer[i] & 0x0f) << 4;
+				}
+			}
+		}
+	}
+	if (!wav_buffer.empty() && muspcm_load_data(wav_buffer.data(), wav_buffer.size()))
+		EM_ASM({ if (globalThis.xsystem35?.audio?.pcm_start) globalThis.xsystem35.audio.pcm_start(0, $0); }, loops);]=]
+  "Emscripten MAKO::play_pcm AMSE bounds check and NISE_NAGURI 4-bit PCM support")
+alicehub_patch_replace(patched_mako_cpp
+  [=[extern "C" {
+
+EMSCRIPTEN_KEEPALIVE
+bool audio_callback(Uint8 *stream, int len) {]=]
+  [=[void system3_set_audio_paused(bool paused)
+{
+	(void)paused;
+}
+
+void system3_handle_audio_device_removed(uint32_t dev)
+{
+	(void)dev;
+}
+
+void system3_retry_audio_device()
+{
+}
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE
+bool audio_callback(Uint8 *stream, int len) {]=]
+  "Emscripten MAKO audio lifecycle stubs")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako.cpp" CONTENT "${patched_mako_cpp}" @ONLY)
+endif()
 
 # --- Patch encoding.cpp ---
 set(orig_encoding_cpp "${src}/encoding.cpp")
@@ -2260,7 +2467,7 @@ FILEIO::~FILEIO(void)
 	fclose(fp);
 #ifdef __EMSCRIPTEN__
 	if (mode_ & FILEIO_WRITE_BINARY)
-		EM_ASM( xsystem35.shell.syncfs(); );
+		EM_ASM({ if (globalThis.xsystem35?.shell?.syncfs) globalThis.xsystem35.shell.syncfs(); });
 #endif
 }
 
@@ -2562,6 +2769,7 @@ file(READ "${_nact_h_src}" patched_nact_h)
 alicehub_patch_replace(patched_nact_h
   [=[	int get_scenario_page() const { return sco.page(); }]=]
   [=[	int get_scenario_page() const { return sco.page(); }
+	MsgSkip* get_msgskip() const { return msgskip; }
 	void sys_sleep_interruptible(int ms);
 	bool is_msgskip_active() const;
 #ifdef __ANDROID__
@@ -2582,7 +2790,47 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.h" CONTENT "${patched_na
 
 set(_msgskip_src "${src}/sys/msgskip.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_msgskip_src}")
-configure_file("${_msgskip_src}" "${CMAKE_CURRENT_BINARY_DIR}/msgskip.cpp" COPYONLY)
+file(READ "${_msgskip_src}" patched_msgskip_cpp)
+alicehub_patch_replace(patched_msgskip_cpp
+  [=[void MsgSkip::activate(bool enable)
+{
+	if (activated != enable) {
+		activated = enable;
+		g_nact->set_skip_menu_state(enabled, activated);
+	}
+}]=]
+  [=[void MsgSkip::activate(bool enable)
+{
+	bool changed = false;
+	if (enable && (flags & MSGSKIP_SKIP_UNSEEN) && !enabled) {
+		enabled = true;
+		changed = true;
+	}
+	if (activated != enable) {
+		activated = enable;
+		changed = true;
+	}
+	if (changed && g_nact) {
+		g_nact->set_skip_menu_state(enabled, activated);
+	}
+}]=]
+  "MsgSkip::activate unlock enabled when MSGSKIP_SKIP_UNSEEN is set")
+alicehub_patch_replace(patched_msgskip_cpp
+  [=[void MsgSkip::set_flags(unsigned val, unsigned mask) {
+	flags &= ~mask;
+	flags |= (val & mask);
+}]=]
+  [=[void MsgSkip::set_flags(unsigned val, unsigned mask) {
+	flags &= ~mask;
+	flags |= (val & mask);
+	if ((flags & MSGSKIP_SKIP_UNSEEN) && !enabled) {
+		enabled = true;
+		if (g_nact)
+			g_nact->set_skip_menu_state(enabled, activated);
+	}
+}]=]
+  "MsgSkip::set_flags re-enable skip menu when MSGSKIP_SKIP_UNSEEN is set")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/msgskip.cpp" CONTENT "${patched_msgskip_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/msgskip.cpp")
 
 # --- Patch sys/dri.cpp (prevent page<=0 buffer underflow & invalid header sector crash) ---
@@ -2686,7 +2934,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_gakuenkin
 file(READ "${orig_gakuenking_cpp}" patched_gakuenking_cpp)
 alicehub_patch_replace(patched_gakuenking_cpp
   [=[#include "nact.h"]=]
-  [=[#include "nact.h"
+  [=[#include <cstdlib>
+#include "nact.h"
 
 bool system3_last_key_from_pointer();]=]
   "Gakuen KING declare system3_last_key_from_pointer")
@@ -4228,6 +4477,9 @@ extern "C" {
 void alicehub_sys3_idle_wait_ms(Uint32 max_ms);
 void alicehub_sys3_set_timerslack_mode(int mode);
 uint64_t alicehub_sys3_get_rendered_frame_count(void);
+#ifdef __EMSCRIPTEN__
+int system3_scale_sleep_ms(int ms);
+#endif
 }]=]
   "NACT input state reset decl")
 alicehub_patch_replace(patched_nact_cpp
@@ -4270,7 +4522,7 @@ alicehub_patch_replace(patched_nact_cpp
 		g_debugger->on_sleep();
 #endif
 #ifdef __EMSCRIPTEN__
-	emscripten_sleep(ms);
+	emscripten_sleep(system3_scale_sleep_ms(ms));
 #else
 	Uint32 elapsed = SDL_GetTicks() - t0;
 	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
@@ -4288,7 +4540,7 @@ void NACT::sys_sleep_interruptible(int ms) {
 		g_debugger->on_sleep();
 #endif
 #ifdef __EMSCRIPTEN__
-	emscripten_sleep(ms);
+	emscripten_sleep(system3_scale_sleep_ms(ms));
 #else
 	Uint32 elapsed = SDL_GetTicks() - t0;
 	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
@@ -5524,6 +5776,14 @@ alicehub_patch_replace(patched_nact_cpp
 	system3_modifier_tick(this);
 	ags->update_screen();]=]
   "NACT::sys_sleep tick system3 modifier")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	Uint32 dwTime = SDL_GetTicks() + text_wait_time;]=]
+  [=[#ifdef __EMSCRIPTEN__
+	Uint32 dwTime = SDL_GetTicks() + system3_scale_sleep_ms(text_wait_time);
+#else
+	Uint32 dwTime = SDL_GetTicks() + text_wait_time;
+#endif]=]
+  "NACT::text_wait scale duration by game speed on Emscripten")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp" CONTENT "${patched_nact_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp")
 
@@ -7122,7 +7382,11 @@ file(READ "${orig_ags_cpp}" patched_ags_cpp)
 alicehub_patch_replace(patched_ags_cpp
   [=[#include "fileio.h"]=]
   [=[#include "fileio.h"
+#ifndef __EMSCRIPTEN__
 #include "../sdl_upscaler.h"
+#else
+extern "C" int system3_scale_sleep_ms(int ms);
+#endif
 #include "../sdl_png_save.h"
 #include <vector>
 #ifndef _WIN32
@@ -7147,7 +7411,9 @@ alicehub_patch_replace(patched_ags_cpp
 alicehub_patch_replace(patched_ags_cpp
   [=[	sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);]=]
   [=[	sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
-	sdl_upscaler_reset(&upscaler, sdlTexture);]=]
+#ifndef __EMSCRIPTEN__
+	sdl_upscaler_reset(&upscaler, sdlTexture);
+#endif]=]
   "AGS::AGS initialize the game upscaler")
 alicehub_patch_replace(patched_ags_cpp
   [=[	// フォント
@@ -7262,7 +7528,9 @@ void ags_ttf_glyph_cache_clear();
 
 namespace {
 std::vector<uint8_t> g_font_data;
+#ifndef __EMSCRIPTEN__
 SdlUpscaler upscaler = {};
+#endif
 bool g_ags_force_present = true;
 bool g_ags_backgrounded = false;
 bool g_ags_textures_lost = false;
@@ -7404,7 +7672,9 @@ alicehub_patch_replace(patched_ags_cpp
 		SDL_DestroyTexture(scanline_texture);
 		scanline_texture = NULL;
 	}
+#ifndef __EMSCRIPTEN__
 	sdl_upscaler_reset(&upscaler, NULL);
+#endif
 	if (sdlTexture) {
 		SDL_DestroyTexture(sdlTexture);
 		sdlTexture = NULL;
@@ -7466,7 +7736,9 @@ alicehub_patch_replace(patched_ags_cpp
 #endif
 		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
 		sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
+#ifndef __EMSCRIPTEN__
 		sdl_upscaler_reset(&upscaler, sdlTexture);
+#endif
 		g_ags_tex_w = sdlTexture ? screen_width : 0;
 		g_ags_tex_h = sdlTexture ? screen_height : 0;
 		if (had_scanline) {
@@ -7491,6 +7763,7 @@ alicehub_patch_replace(patched_ags_cpp
 	if (has_dirty) {
 		if (!sdlTexture)
 			return;
+#ifndef __EMSCRIPTEN__
 		if (sdl_upscaler_is_active(&upscaler)) {
 			sdl_upscaler_dirty(&upscaler, &dirty_rect);
 			if (!g_ags_native_texture_dirty) {
@@ -7509,8 +7782,14 @@ alicehub_patch_replace(patched_ags_cpp
 			g_ags_native_dirty_rect = {};
 			sdl_upscaler_dirty(&upscaler, &dirty_rect);
 		}
+#else
+		if (!upload_native_rect(sdlTexture, hBmpScreen[0], dirty_rect))
+			return;
+#endif
 		dirty_rect = {};
-	} else if (g_ags_native_texture_dirty && !sdl_upscaler_is_active(&upscaler)) {
+	}
+#ifndef __EMSCRIPTEN__
+	else if (g_ags_native_texture_dirty && !sdl_upscaler_is_active(&upscaler)) {
 		if (!sdlTexture)
 			return;
 		SDL_Rect flush_rect = SDL_RectEmpty(&g_ags_native_dirty_rect)
@@ -7521,6 +7800,7 @@ alicehub_patch_replace(patched_ags_cpp
 		g_ags_native_texture_dirty = false;
 		g_ags_native_dirty_rect = {};
 	}
+#endif
 	g_ags_force_present = false;
 	g_ags_last_fade_level = fade_level;
 	g_ags_last_fade_color = fade_color;
@@ -7529,7 +7809,8 @@ alicehub_patch_replace(patched_ags_cpp
   "AGS::update_screen dirty-gated present, background guard, texture resize/reset recovery")
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_RenderCopy(g_renderer, sdlTexture, &src, &dest);]=]
-  [=[	SDL_Texture *display = sdl_upscaler_texture(&upscaler, g_renderer, sdlTexture, hBmpScreen[0], &src);
+  [=[#ifndef __EMSCRIPTEN__
+	SDL_Texture *display = sdl_upscaler_texture(&upscaler, g_renderer, sdlTexture, hBmpScreen[0], &src);
 	if (display == sdlTexture && g_ags_native_texture_dirty) {
 		SDL_Rect flush_rect = SDL_RectEmpty(&g_ags_native_dirty_rect)
 			? SDL_Rect{0, 0, screen_width, screen_height}
@@ -7539,7 +7820,10 @@ alicehub_patch_replace(patched_ags_cpp
 			g_ags_native_dirty_rect = {};
 		}
 	}
-	SDL_RenderCopy(g_renderer, display, &src, &dest);]=]
+	SDL_RenderCopy(g_renderer, display, &src, &dest);
+#else
+	SDL_RenderCopy(g_renderer, sdlTexture, &src, &dest);
+#endif]=]
   "AGS::update_screen upscale the scrolled game image before fades, scanlines and controls")
 alicehub_patch_replace(patched_ags_cpp
   [=[void AGS::fade_out(int duration_ms, bool white)
@@ -7576,6 +7860,9 @@ void AGS::fade_in(int duration_ms)
 	if (fade_level)
 		return;
 
+#ifdef __EMSCRIPTEN__
+	duration_ms = system3_scale_sleep_ms(duration_ms);
+#endif
 	fade_color = white ? 255 : 0;
 
 	Uint32 dwStart = SDL_GetTicks();
@@ -7595,6 +7882,9 @@ void AGS::fade_in(int duration_ms)
 	if (fade_level == 0)
 		return;
 
+#ifdef __EMSCRIPTEN__
+	duration_ms = system3_scale_sleep_ms(duration_ms);
+#endif
 	Uint32 dwStart = SDL_GetTicks();
 	while (fade_level > 0) {
 		if (g_nact->is_terminating())
@@ -7607,6 +7897,26 @@ void AGS::fade_in(int duration_ms)
 	update_screen();
 }]=]
   "AGS::fade_out and fade_in terminate and zero-duration guards")
+alicehub_patch_replace(patched_ags_cpp
+  [=[bool EMSCRIPTEN_KEEPALIVE save_screenshot(const char* path) {
+	return g_nact->ags->save_screenshot(path);
+}
+
+void EMSCRIPTEN_KEEPALIVE load_censor_list(const char *path) {
+	return g_nact->ags->load_censor_list(path);
+}]=]
+  [=[bool EMSCRIPTEN_KEEPALIVE save_screenshot(const char* path) {
+	if (!g_nact || !g_nact->ags || !path || !path[0])
+		return false;
+	return g_nact->ags->save_screenshot(path);
+}
+
+void EMSCRIPTEN_KEEPALIVE load_censor_list(const char *path) {
+	if (!g_nact || !g_nact->ags)
+		return;
+	g_nact->ags->load_censor_list(path);
+}]=]
+  "ags.cpp null-guard save_screenshot and load_censor_list")
 
 # --- Patch sys/nact_input.cpp (orphan-safe touch tracking, rapid-tap wait_key_release, lifecycle hooks; Switch/Linux layer on top) ---
 set(orig_nact_input "${src}/sys/nact_input.cpp")
@@ -7627,6 +7937,9 @@ void ags_mark_textures_lost();
 void system3_set_audio_paused(bool paused);
 void system3_handle_audio_device_removed(uint32_t dev);
 void system3_retry_audio_device();
+#ifdef __EMSCRIPTEN__
+void system3_set_ctrl_key_held(bool held);
+#endif
 extern "C" void alicehub_sys3_on_background(bool bg);
 
 struct ActiveTouchFinger {
@@ -7744,6 +8057,9 @@ void system3_reset_input_state()
 	wheel = 0;
 	last_key_from_pointer = false;
 	clear_touch_tracking();
+#ifdef __EMSCRIPTEN__
+	system3_set_ctrl_key_held(false);
+#endif
 }
 
 extern "C" void system3_drain_stale_taps_after_wait(void)
@@ -7787,6 +8103,9 @@ alicehub_patch_replace(patched_nact_input
 	if (e.type == SDL_APP_WILLENTERBACKGROUND ||
 	    e.type == SDL_APP_DIDENTERBACKGROUND) {
 		clear_touch_tracking();
+#ifdef __EMSCRIPTEN__
+		system3_set_ctrl_key_held(false);
+#endif
 		ags_set_backgrounded(true);
 		system3_set_audio_paused(true);
 		if (e.type == SDL_APP_DIDENTERBACKGROUND) {
@@ -7820,6 +8139,11 @@ alicehub_patch_replace(patched_nact_input
 		    e.window.event == SDL_WINDOWEVENT_MINIMIZED ||
 		    e.window.event == SDL_WINDOWEVENT_LEAVE) {
 			clear_touch_tracking();
+#ifdef __EMSCRIPTEN__
+			if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+			    e.window.event == SDL_WINDOWEVENT_MINIMIZED)
+				system3_set_ctrl_key_held(false);
+#endif
 		}
 		if (e.window.event == SDL_WINDOWEVENT_EXPOSED ||
 		    e.window.event == SDL_WINDOWEVENT_RESIZED ||
@@ -7827,6 +8151,20 @@ alicehub_patch_replace(patched_nact_input
 		    e.window.event == SDL_WINDOWEVENT_RESTORED) {
 			ags_request_present();
 		}
+#ifdef __EMSCRIPTEN__
+	} else if (e.type == SDL_KEYDOWN) {
+		if (e.key.keysym.scancode == SDL_SCANCODE_LCTRL ||
+		    e.key.keysym.scancode == SDL_SCANCODE_RCTRL) {
+			system3_set_ctrl_key_held(true);
+		}
+	} else if (e.type == SDL_KEYUP) {
+		if (e.key.keysym.scancode == SDL_SCANCODE_LCTRL ||
+		    e.key.keysym.scancode == SDL_SCANCODE_RCTRL) {
+			const Uint8* ks = SDL_GetKeyboardState(NULL);
+			bool held = ks && (ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL]);
+			system3_set_ctrl_key_held(held);
+		}
+#endif
 	}
 	if (handle_platform_event(e))
 		return;]=]
@@ -8027,6 +8365,8 @@ alicehub_patch_replace(patched_sdlmain_cpp
   [=[	g_renderer = SDL_CreateRenderer(g_window, -1, 0);]=]
   [=[#ifdef __ANDROID__
 	g_renderer = alicehub_sys3_create_android_renderer(g_window);
+#elif defined(__EMSCRIPTEN__)
+	g_renderer = SDL_CreateRenderer(g_window, -1, 0);
 #else
 	extern bool alicehub_sys3_init_pacing();
 	bool sys3_vsync = alicehub_sys3_init_pacing();
@@ -8051,6 +8391,14 @@ alicehub_patch_replace(patched_sdlmain_cpp
 		FILEIO::set_savedir(".");
 	}]=]
   "sdlmain.cpp reset FILEIO::savedir when save_dir is empty")
+alicehub_patch_replace(patched_sdlmain_cpp
+  [=[	EM_ASM_ARGS({ xsystem35.shell.setWindowTitle(UTF8ToString($0), UTF8ToString($1)); }, title.c_str(), game_id.name);]=]
+  [=[	EM_ASM({ if (globalThis.xsystem35?.shell?.setWindowTitle) globalThis.xsystem35.shell.setWindowTitle(UTF8ToString($0), UTF8ToString($1)); }, title.c_str(), game_id.name ? game_id.name : "");]=]
+  "sdlmain.cpp modernize EM_ASM_ARGS for Emscripten 7.0.5")
+alicehub_patch_replace(patched_sdlmain_cpp
+  [=[	EM_ASM( xsystem35.shell.windowSizeChanged(); );]=]
+  [=[	EM_ASM({ if (globalThis.xsystem35?.shell?.windowSizeChanged) globalThis.xsystem35.shell.windowSizeChanged(); });]=]
+  "sdlmain.cpp safe windowSizeChanged call on Emscripten")
 
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_RenderPresent(g_renderer);]=]
@@ -8445,6 +8793,175 @@ elseif(ALICEHUB_LINUX)
     target_sources(system3 PRIVATE ../switch/hub/platform_linux.c)
     target_link_libraries(system3 PRIVATE ZLIB::ZLIB Threads::Threads m)
   endif()
+elseif(EMSCRIPTEN)
+  option(SYSTEM3_EMIT_TSD "Emit TypeScript declaration file" OFF)
+  set(em_nact "${src}/emscripten/nact_emscripten.cpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${em_nact}")
+  file(READ "${em_nact}" patched_em_nact)
+  alicehub_patch_replace(patched_em_nact
+    [=[Uint32 custom_event_type = static_cast<Uint32>(-1);
+
+} // namespace]=]
+    [=[Uint32 custom_event_type = static_cast<Uint32>(-1);
+bool g_ctrl_skip_forced = false;
+bool g_ctrl_key_held = false;
+bool g_ctrl_skip_applied = false;
+unsigned g_ctrl_skip_saved_flags = 0;
+
+void apply_ctrl_skip_state(MsgSkip* ms)
+{
+	if (!ms)
+		return;
+	const bool want = g_ctrl_skip_forced || g_ctrl_key_held;
+	if (want) {
+		if (!g_ctrl_skip_applied) {
+			g_ctrl_skip_saved_flags = ms->get_flags();
+			g_ctrl_skip_applied = true;
+		}
+		ms->set_flags(MSGSKIP_SKIP_UNSEEN, MSGSKIP_SKIP_UNSEEN);
+		ms->activate(true);
+	} else if (g_ctrl_skip_applied) {
+		ms->activate(false);
+		ms->set_flags(g_ctrl_skip_saved_flags, MSGSKIP_SKIP_UNSEEN);
+		g_ctrl_skip_applied = false;
+	}
+}
+
+} // namespace
+
+void system3_set_ctrl_key_held(bool held)
+{
+	if (g_ctrl_key_held == held)
+		return;
+	g_ctrl_key_held = held;
+	if (g_nact)
+		apply_ctrl_skip_state(g_nact->get_msgskip());
+}]=]
+    "nact_emscripten.cpp ctrl-skip state and physical Ctrl key helper")
+  alicehub_patch_replace(patched_em_nact
+    [=[void NACT::text_dialog()
+{
+	static char buf[256];
+	std::string oldstr = encoding->toUtf8(tvar[tvar_index - 1]);
+	int ok = EM_ASM_({
+			var r = xsystem35.shell.inputString("文字列を入力してください", UTF8ToString($0), $1);
+			if (r) {
+				stringToUTF8(r, $2, $3);
+				return 1;
+			}
+			return 0;
+		}, oldstr.c_str(), tvar_maxlen, buf, sizeof buf);]=]
+    [=[void NACT::text_dialog()
+{
+	if (tvar_index < 1 || tvar_index > MAX_STRVAR)
+		return;
+	static char buf[256];
+	std::string oldstr = encoding->toUtf8(tvar[tvar_index - 1]);
+	int ok = EM_ASM_INT({
+			var r = globalThis.xsystem35?.shell?.inputString ? globalThis.xsystem35.shell.inputString("文字列を入力してください", UTF8ToString($0), $1) : null;
+			if (r) {
+				stringToUTF8(r, $2, $3);
+				return 1;
+			}
+			return 0;
+		}, oldstr.c_str(), tvar_maxlen, buf, sizeof buf);]=]
+    "nact_emscripten.cpp text_dialog bounds check and EM_ASM_INT")
+  alicehub_patch_replace(patched_em_nact
+    [=[void NACT::platform_initialize()
+{
+	mouse_move_enabled = false;
+	if (custom_event_type == static_cast<Uint32>(-1)) {
+		custom_event_type = SDL_RegisterEvents(1);
+		EM_ASM({ setInterval(() => _msgskip_syncFile(), 5000); });
+	}
+}]=]
+    [=[void NACT::platform_initialize()
+{
+	mouse_move_enabled = false;
+	g_ctrl_skip_forced = false;
+	g_ctrl_key_held = false;
+	g_ctrl_skip_applied = false;
+	if (custom_event_type == static_cast<Uint32>(-1)) {
+		custom_event_type = SDL_RegisterEvents(1);
+		EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => _msgskip_syncFile(), 5000)); });
+	}
+}]=]
+    "nact_emscripten.cpp track setInterval timer handle and reset ctrl skip")
+  alicehub_patch_replace(patched_em_nact
+    [=[void NACT::set_skip_menu_state(bool enabled, bool checked)
+{
+	EM_ASM({ xsystem35.shell.setSkipButtonState($0, $1); }, enabled, checked);
+}]=]
+    [=[void NACT::set_skip_menu_state(bool enabled, bool checked)
+{
+	if (!checked && !g_ctrl_key_held && g_ctrl_skip_applied) {
+		g_ctrl_skip_forced = false;
+		g_ctrl_skip_applied = false;
+		if (msgskip)
+			msgskip->set_flags(g_ctrl_skip_saved_flags, MSGSKIP_SKIP_UNSEEN);
+	}
+	EM_ASM({ if (globalThis.xsystem35?.shell?.setSkipButtonState) globalThis.xsystem35.shell.setSkipButtonState($0, $1); }, enabled, checked);
+}]=]
+    "nact_emscripten.cpp sync ctrl skip state on skip menu state change")
+  alicehub_patch_replace(patched_em_nact
+    [=[	case SET_MESSAGESKIP_FLAGS:
+		msgskip->set_flags(reinterpret_cast<unsigned>(e.user.data1),
+						   reinterpret_cast<unsigned>(e.user.data2));
+		break;
+	case SYNC_MESSAGESKIP_FILE:
+		if (msgskip->write_to_file())
+			EM_ASM( xsystem35.shell.syncfs(); );
+		break;]=]
+    [=[	case SET_MESSAGESKIP_FLAGS:
+		msgskip->set_flags(static_cast<unsigned>(reinterpret_cast<uintptr_t>(e.user.data1)),
+						   static_cast<unsigned>(reinterpret_cast<uintptr_t>(e.user.data2)));
+		break;
+	case SYNC_MESSAGESKIP_FILE:
+		if (msgskip->write_to_file())
+			EM_ASM({ if (globalThis.xsystem35?.shell?.syncfs) globalThis.xsystem35.shell.syncfs(); });
+		break;]=]
+    "nact_emscripten.cpp clean uintptr_t cast and safe syncfs")
+  alicehub_patch_replace(patched_em_nact
+    [=[} // extern "C"]=]
+    [=[EMSCRIPTEN_KEEPALIVE
+void system3_set_ctrl_skip(int enabled) {
+	g_ctrl_skip_forced = (enabled != 0);
+	if (g_nact)
+		apply_ctrl_skip_state(g_nact->get_msgskip());
+}
+
+EMSCRIPTEN_KEEPALIVE
+int system3_get_ctrl_skip(void) {
+	if (g_nact)
+		return g_nact->is_msgskip_active() ? 1 : 0;
+	return g_ctrl_skip_forced ? 1 : 0;
+}
+
+} // extern "C"]=]
+    "nact_emscripten.cpp export system3_set_ctrl_skip and system3_get_ctrl_skip")
+  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_emscripten.cpp" CONTENT "${patched_em_nact}" @ONLY)
+  add_executable(system3 "${CMAKE_CURRENT_BINARY_DIR}/nact_emscripten.cpp")
+  target_compile_options(system3 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+  target_link_libraries(system3 PRIVATE idbfs.js)
+  target_link_options(system3 PRIVATE
+    $<$<CONFIG:Debug>:-O1>
+    -sASYNCIFY=1
+    -sSUPPORT_LONGJMP=wasm
+    -sASYNCIFY_IMPORTS=wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
+    -sASYNCIFY_IGNORE_INDIRECT=1
+    -sASYNCIFY_REMOVE=SDL_Delay
+    "-sASYNCIFY_ADD=NACT::execute()"
+    -sENVIRONMENT=web
+    -sMODULARIZE=1
+    -sEXPORT_ES6=1
+    -sALLOW_MEMORY_GROWTH=1
+    -sNO_EXIT_RUNTIME=1
+    -sEXPORTED_FUNCTIONS=_main,_malloc,_free
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
+  )
+  if(SYSTEM3_EMIT_TSD)
+    target_link_options(system3 PRIVATE --emit-tsd=system3.d.ts)
+  endif()
 else()
   add_executable(system3 "${src}/generic/nact_generic.cpp")
 endif()
@@ -8530,8 +9047,11 @@ if(ALICEHUB_IOS)
   target_sources(system3 PRIVATE ../windows/game_modifier_system3_bridge.cpp)
 endif()
 
+if(NOT EMSCRIPTEN)
+  target_sources(system3 PRIVATE ../sdl_upscaler.c)
+endif()
+
 target_sources(system3 PRIVATE
-  ../sdl_upscaler.c
   platform.cpp
   system3_modifier.cpp
   "${sdlmain_source}"
@@ -8553,16 +9073,26 @@ target_include_directories(system3 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${src}
   "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(system3 PRIVATE cxx_std_17)
 target_link_libraries(system3 PRIVATE SDL2::SDL2 Freetype::Freetype)
-if(ANDROID)
+if(EMSCRIPTEN)
+  target_link_libraries(system3 PRIVATE ZLIB::ZLIB)
+elseif(ANDROID)
   find_library(system3_ndk_zlib z)
   target_link_libraries(system3 PRIVATE ${system3_ndk_zlib})
 else()
   find_package(ZLIB REQUIRED)
   target_link_libraries(system3 PRIVATE ZLIB::ZLIB)
 endif()
-set_target_properties(system3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
-  C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
-  VISIBILITY_INLINES_HIDDEN ON)
+if(NOT MSVC)
+  set_source_files_properties("${ymfm_SOURCE_DIR}/src/ymfm_opn.cpp" PROPERTIES
+    COMPILE_OPTIONS "-Wno-array-bounds")
+endif()
+if(EMSCRIPTEN)
+  set_target_properties(system3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+else()
+  set_target_properties(system3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+    C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+endif()
 
 install(TARGETS system3)
 install(DIRECTORY "${system3_source_SOURCE_DIR}/resources/mda" DESTINATION share/system3)

@@ -202,10 +202,15 @@ void volume_apply_user_overrides(void) {
 	apply_volume();
 }
 
+EMSCRIPTEN_KEEPALIVE
 void xsystem35_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask) {
 	volume_set_user_overrides(master_pct, bgm_pct, se_pct, voice_pct, mute_mask);
+#ifdef __EMSCRIPTEN__
+	volume_apply_user_overrides();
+#endif
 }
 
+EMSCRIPTEN_KEEPALIVE
 char *xsystem35_get_audio_mixer_json(void) {
 	struct volume_user_state st;
 	volume_get_user_overrides(&st);
@@ -377,6 +382,9 @@ static void volume_save(void) {
 		fwrite(&ch, sizeof(ch), 1, fp);
 	}
 	fclose(fp);
+#ifdef __EMSCRIPTEN__
+	EM_ASM(if (globalThis.xsystem35?.shell?.syncfs) globalThis.xsystem35.shell.syncfs(););
+#endif
 }
 
 // The volume controller dialog.

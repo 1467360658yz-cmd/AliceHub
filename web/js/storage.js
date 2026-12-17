@@ -1,0 +1,717 @@
+/**
+ * AliceHub Web Player — Browser Storage Layer
+ *  1. IndexedDB (`alicehub-web-library-v1`) for game library metadata + FileSystemDirectoryHandle persistence
+ *  2. OPFS (`alicehub-games/<id>/...`) for streaming ZIP / webkitdirectory persistence
+ *  3. In-memory session fallback when OPFS is unavailable
+ *  4. Emscripten IDBFS (`/save` DB, `FILE_DATA` store) direct Save Manager inspection / ZIP export / ZIP import / delete
+ */
+
+import { shouldSkipEntry } from './detect.js';
+import { createZip, openZip, sanitizeZipPath } from './zip.js';
+
+export const LIBRARY_DB_NAME = 'alicehub-web-library-v1';
+export const LIBRARY_DB_VERSION = 1;
+export const LIBRARY_STORE_NAME = 'games';
+
+export const IDBFS_DB_NAME = '/save';
+export const IDBFS_DB_VERSION = 21;
+export const IDBFS_STORE_NAME = 'FILE_DATA';
+
+const S_IFMT = 0o170000;
+const S_IFDIR = 0o040000;
+const S_IFREG = 0o100000;
+const MODE_DIR = S_IFDIR | 0o777;
+const MODE_FILE = S_IFREG | 0o666;
+
+const OPFS_ROOT_DIR = 'alicehub-games';
+
+// In-memory store for session-only games (browsers without OPFS)
+const sessionFileStore = new Map(); // gameId -> Map<relPath, File | Blob>
+
+export function setSessionFiles(id, fileMap) {
+  sessionFileStore.set(id, fileMap);
+}
+
+export function getSessionFiles(id) {
+  return sessionFileStore.get(id) || null;
+}
+
+export function deleteSessionFiles(id) {
+  sessionFileStore.delete(id);
+}
+
+/* ==========================================================================
+   IndexedDB — Library Store
+   ========================================================================== */
+
+let libraryDbPromise = null;
+
+function openLibraryDb() {
+  if (libraryDbPromise) return libraryDbPromise;
+  libraryDbPromise = new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is not available in this browser'));
+      return;
+    }
+    const req = indexedDB.open(LIBRARY_DB_NAME, LIBRARY_DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(LIBRARY_STORE_NAME)) {
+        db.createObjectStore(LIBRARY_STORE_NAME, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () => {
+      libraryDbPromise = null;
+      reject(req.error || new Error('Failed to open library database'));
+    };
+  });
+  return libraryDbPromise;
+}
+
+function idbReq(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('IndexedDB request failed'));
+  });
+}
+
+function idbTxDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+}
+
+export async function listLibraryGames() {
+  const db = await openLibraryDb();
+  const tx = db.transaction(LIBRARY_STORE_NAME, 'readonly');
+  const rows = await idbReq(tx.objectStore(LIBRARY_STORE_NAME).getAll());
+  return rows.sort((a, b) => (b.lastPlayedAt || b.addedAt || 0) - (a.lastPlayedAt || a.addedAt || 0));
+}
+
+export async function getLibraryGame(id) {
+  const db = await openLibraryDb();
+  const tx = db.transaction(LIBRARY_STORE_NAME, 'readonly');
+  return (await idbReq(tx.objectStore(LIBRARY_STORE_NAME).get(id))) || null;
+}
+
+export async function saveLibraryGame(record) {
+  const db = await openLibraryDb();
+  const tx = db.transaction(LIBRARY_STORE_NAME, 'readwrite');
+  tx.objectStore(LIBRARY_STORE_NAME).put(record);
+  await idbTxDone(tx);
+  return record;
+}
+
+export async function removeLibraryGame(id) {
+  const existing = await getLibraryGame(id).catch(() => null);
+  if (existing?.sourceType === 'opfs' && existing.opfsDirName) {
+    await deleteOpfsGame(existing.opfsDirName).catch(() => {});
+  }
+  deleteSessionFiles(id);
+  const db = await openLibraryDb();
+  const tx = db.transaction(LIBRARY_STORE_NAME, 'readwrite');
+  tx.objectStore(LIBRARY_STORE_NAME).delete(id);
+  await idbTxDone(tx);
+}
+
+/* ==========================================================================
+   OPFS (Origin Private File System) Helpers
+   ========================================================================== */
+
+export function isOpfsSupported() {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.storage?.getDirectory === 'function'
+  );
+}
+
+async function getOpfsGamesRoot(create = true) {
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(OPFS_ROOT_DIR, { create });
+}
+
+export async function getOpfsGameDir(opfsDirName, create = true) {
+  const gamesRoot = await getOpfsGamesRoot(create);
+  return gamesRoot.getDirectoryHandle(opfsDirName, { create });
+}
+
+/**
+ * Stream a ReadableStream<Uint8Array>, Blob/File, or Uint8Array directly into OPFS
+ * without buffering multi-GB files in RAM.
+ */
+export async function writeFileToOpfs(gameDirHandle, relPath, source) {
+  const clean = sanitizeZipPath(relPath);
+  if (!clean) throw new Error(`Invalid relative path: ${relPath}`);
+  const parts = clean.split('/');
+  const fileName = parts.pop();
+
+  let dir = gameDirHandle;
+  for (const seg of parts) {
+    dir = await dir.getDirectoryHandle(seg, { create: true });
+  }
+
+  const fileHandle = await dir.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  try {
+    if (source && typeof source.getReader === 'function') {
+      const reader = source.getReader();
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            await writable.write(value);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } else if (source && typeof source.stream === 'function') {
+      const reader = source.stream().getReader();
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            await writable.write(value);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } else if (source instanceof Uint8Array || ArrayBuffer.isView(source) || source instanceof ArrayBuffer) {
+      await writable.write(source);
+    } else {
+      throw new TypeError('Unsupported OPFS write source');
+    }
+    await writable.close();
+  } catch (err) {
+    await writable.abort?.().catch(() => {});
+    throw err;
+  }
+}
+
+export async function listOpfsGameFiles(opfsDirName) {
+  const gameDir = await getOpfsGameDir(opfsDirName, false);
+  const files = new Map();
+  await collectHandleRecursive(gameDir, '', files, false);
+  return files;
+}
+
+export async function deleteOpfsGame(opfsDirName) {
+  if (!isOpfsSupported() || !opfsDirName) return;
+  try {
+    const gamesRoot = await getOpfsGamesRoot(false);
+    await gamesRoot.removeEntry(opfsDirName, { recursive: true });
+  } catch {
+    // ignore NotFoundError
+  }
+}
+
+/* ==========================================================================
+   FileSystemDirectoryHandle Helpers
+   ========================================================================== */
+
+export async function ensureDirectoryPermission(dirHandle, { request = true } = {}) {
+  if (!dirHandle) return false;
+  if (typeof dirHandle.queryPermission !== 'function') return true;
+  const opts = { mode: 'read' };
+  const status = await dirHandle.queryPermission(opts);
+  if (status === 'granted') return true;
+  if (!request || typeof dirHandle.requestPermission !== 'function') return false;
+  const next = await dirHandle.requestPermission(opts);
+  return next === 'granted';
+}
+
+async function collectHandleRecursive(dirHandle, prefix, outMap, applySkip = true) {
+  for await (const [name, handle] of dirHandle.entries()) {
+    const isDir = handle.kind === 'directory';
+    if (applySkip && shouldSkipEntry(name, isDir)) continue;
+    const relPath = prefix ? `${prefix}/${name}` : name;
+    if (isDir) {
+      await collectHandleRecursive(handle, relPath, outMap, applySkip);
+    } else if (handle.kind === 'file') {
+      const file = await handle.getFile();
+      outMap.set(relPath, file);
+    }
+  }
+}
+
+export async function collectFilesFromDirectoryHandle(dirHandle, rootPrefix = '') {
+  let targetDir = dirHandle;
+  if (rootPrefix) {
+    for (const seg of rootPrefix.split('/').filter(Boolean)) {
+      targetDir = await targetDir.getDirectoryHandle(seg, { create: false });
+    }
+  }
+  const files = new Map();
+  await collectHandleRecursive(targetDir, '', files, true);
+  return files;
+}
+
+/**
+ * Scan a FileSystemDirectoryHandle into lightweight detection entries (with lazy readBytes).
+ */
+export async function scanDirectoryHandleEntries(dirHandle) {
+  const list = [];
+  async function walk(handle, prefix) {
+    for await (const [name, child] of handle.entries()) {
+      const isDir = child.kind === 'directory';
+      if (shouldSkipEntry(name, isDir)) continue;
+      const relPath = prefix ? `${prefix}/${name}` : name;
+      if (isDir) {
+        await walk(child, relPath);
+      } else if (child.kind === 'file') {
+        const file = await child.getFile();
+        list.push({
+          path: relPath,
+          size: file.size,
+          file,
+          readBytes: async (maxBytes = 256 * 1024) => {
+            const buf = await file.slice(0, maxBytes).arrayBuffer();
+            return new Uint8Array(buf);
+          },
+        });
+      }
+    }
+  }
+  await walk(dirHandle, '');
+  return list;
+}
+
+/**
+ * Resolve all mountable files (Map<relPath, File | Blob>) for a stored library game.
+ */
+export async function resolveGameFiles(game) {
+  if (!game) throw new Error('Invalid game entry');
+  if (game.sourceType === 'handle') {
+    if (!game.dirHandle) {
+      throw new Error('Directory handle missing');
+    }
+    const granted = await ensureDirectoryPermission(game.dirHandle, { request: true });
+    if (!granted) {
+      const err = new Error('Permission denied');
+      err.code = 'PERMISSION_DENIED';
+      throw err;
+    }
+    return collectFilesFromDirectoryHandle(game.dirHandle, game.rootPrefix || '');
+  }
+  if (game.sourceType === 'opfs') {
+    return listOpfsGameFiles(game.opfsDirName);
+  }
+  if (game.sourceType === 'session') {
+    const files = getSessionFiles(game.id);
+    if (!files) {
+      const err = new Error('Session expired');
+      err.code = 'SESSION_EXPIRED';
+      throw err;
+    }
+    return files;
+  }
+  throw new Error(`Unknown sourceType: ${game.sourceType}`);
+}
+
+/* ==========================================================================
+   Emscripten IDBFS Save Manager (`/save` DB -> `FILE_DATA` object store)
+   ========================================================================== */
+
+const IDBFS_TIMESTAMP_INDEX = 'timestamp';
+
+function idbfsHasTimestampIndex(db) {
+  if (!db.objectStoreNames.contains(IDBFS_STORE_NAME)) return false;
+  const tx = db.transaction(IDBFS_STORE_NAME, 'readonly');
+  const store = tx.objectStore(IDBFS_STORE_NAME);
+  return store.indexNames.contains(IDBFS_TIMESTAMP_INDEX);
+}
+
+function readAllIdbfsRecords(db) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDBFS_STORE_NAME, 'readonly');
+    const store = tx.objectStore(IDBFS_STORE_NAME);
+    const records = [];
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve(records);
+        return;
+      }
+      records.push([cursor.key, cursor.value]);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error || new Error('Failed to back up IDBFS records'));
+  });
+}
+
+function deleteIdbDatabase(idb, name) {
+  return new Promise((resolve, reject) => {
+    const req = idb.deleteDatabase(name);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error || new Error(`Failed to reset ${name} database`));
+    req.onblocked = () => reject(new Error(`IndexedDB ${name} reset blocked by another open tab`));
+  });
+}
+
+function openOrCreateIdbfsVersion(idb, version) {
+  return new Promise((resolve, reject) => {
+    const req = idb.open(IDBFS_DB_NAME, version);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      const store = db.objectStoreNames.contains(IDBFS_STORE_NAME)
+        ? req.transaction.objectStore(IDBFS_STORE_NAME)
+        : db.createObjectStore(IDBFS_STORE_NAME);
+      if (!store.indexNames.contains(IDBFS_TIMESTAMP_INDEX)) {
+        store.createIndex(IDBFS_TIMESTAMP_INDEX, IDBFS_TIMESTAMP_INDEX, { unique: false });
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error || new Error('Failed to initialize IDBFS store'));
+  });
+}
+
+export async function openIdbfsDb(idb = globalThis.indexedDB) {
+  if (!idb) throw new Error('IndexedDB is unavailable');
+
+  // Probe existing DB without version first to avoid VersionError if Emscripten uses a newer schema.
+  const existing = await new Promise((resolve, reject) => {
+    const req = idb.open(IDBFS_DB_NAME);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error || new Error('Failed to open IDBFS database'));
+  });
+
+  if (existing.objectStoreNames.contains(IDBFS_STORE_NAME)) {
+    if (idbfsHasTimestampIndex(existing)) {
+      return existing;
+    }
+
+    // Repair path: a DB initialized without Emscripten's required `timestamp` index would cause
+    // `FS.syncfs(true)` to fail. Back up existing records and rebuild at the same version (>= 21)
+    // so Emscripten's `indexedDB.open('/save', 21)` never hits a VersionError.
+    const targetVersion = Math.max(existing.version, IDBFS_DB_VERSION);
+    const backup = await readAllIdbfsRecords(existing);
+    existing.close();
+    await deleteIdbDatabase(idb, IDBFS_DB_NAME);
+    const rebuilt = await openOrCreateIdbfsVersion(idb, targetVersion);
+    if (backup.length > 0) {
+      try {
+        const tx = rebuilt.transaction(IDBFS_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(IDBFS_STORE_NAME);
+        for (const [key, value] of backup) {
+          store.put(value, key);
+        }
+        await idbTxDone(tx);
+      } catch (err) {
+        rebuilt.close();
+        throw err;
+      }
+    }
+    return rebuilt;
+  }
+
+  // Newly created empty DB (version 1) without FILE_DATA — upgrade to Emscripten's v21 schema
+  // including the required `timestamp` index.
+  const nextVersion = Math.max(existing.version + 1, IDBFS_DB_VERSION);
+  existing.close();
+  return openOrCreateIdbfsVersion(idb, nextVersion);
+}
+
+export function parseSaveRecordPath(fullKey) {
+  const key = String(fullKey || '');
+  if (!key.startsWith('/save/')) return null;
+  const rest = key.slice('/save/'.length);
+  if (!rest) return null;
+
+  // xsystem4/.launch-entries/<gameId>/<hash>/<relPath>
+  const launchEntryMatch = rest.match(/^(xsystem4\/\.launch-entries\/[^/]+\/[^/]+)\/(.+)$/);
+  if (launchEntryMatch) {
+    const saveKey = launchEntryMatch[1];
+    const parts = saveKey.split('/');
+    return {
+      saveKey,
+      engine: 'xsystem4',
+      gameId: parts[2],
+      relPath: launchEntryMatch[2],
+    };
+  }
+
+  // <engine>/<gameId>/<relPath>
+  const stdMatch = rest.match(/^((xsystem4|xsystem35|system3)\/[^/]+)\/(.+)$/);
+  if (stdMatch) {
+    const saveKey = stdMatch[1];
+    const parts = saveKey.split('/');
+    return {
+      saveKey,
+      engine: stdMatch[2],
+      gameId: parts[1],
+      relPath: stdMatch[3],
+    };
+  }
+
+  // Fallback for custom save trees under /save/<slot>/<file>
+  const parts = rest.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  return {
+    saveKey: parts[0],
+    engine: 'unknown',
+    gameId: parts[0],
+    relPath: parts.slice(1).join('/'),
+  };
+}
+
+function isRegularIdbfsEntry(val) {
+  if (!val || typeof val !== 'object') return false;
+  if (typeof val.mode === 'number') {
+    return (val.mode & S_IFMT) === S_IFREG;
+  }
+  return val.contents instanceof Uint8Array || ArrayBuffer.isView(val.contents);
+}
+
+/**
+ * List all populated save slots in Emscripten's IDBFS (`/save` DB).
+ */
+export async function listAllSaveSlots(idb = globalThis.indexedDB) {
+  const db = await openIdbfsDb(idb);
+  try {
+    const tx = db.transaction(IDBFS_STORE_NAME, 'readonly');
+    const store = tx.objectStore(IDBFS_STORE_NAME);
+    const groups = new Map();
+
+    await new Promise((resolve, reject) => {
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const key = String(cursor.key);
+        const val = cursor.value;
+        if (isRegularIdbfsEntry(val)) {
+          const parsed = parseSaveRecordPath(key);
+          if (parsed) {
+            const size = val.contents ? val.contents.byteLength : 0;
+            const ts = val.timestamp instanceof Date ? val.timestamp.getTime() : Number(val.timestamp) || 0;
+            let group = groups.get(parsed.saveKey);
+            if (!group) {
+              group = {
+                saveKey: parsed.saveKey,
+                engine: parsed.engine,
+                gameId: parsed.gameId,
+                files: [],
+                fileCount: 0,
+                totalBytes: 0,
+                lastModified: 0,
+              };
+              groups.set(parsed.saveKey, group);
+            }
+            group.files.push({
+              key,
+              relPath: parsed.relPath,
+              size,
+              timestamp: ts,
+            });
+            group.fileCount += 1;
+            group.totalBytes += size;
+            if (ts > group.lastModified) group.lastModified = ts;
+          }
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('Failed to iterate IDBFS saves'));
+    });
+
+    return Array.from(groups.values()).sort((a, b) => b.lastModified - a.lastModified);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Export all files under `/save/<saveKey>/...` into a Uint8Array ZIP archive.
+ */
+export async function exportSaveSlotZip(saveKey, idb = globalThis.indexedDB) {
+  const cleanKey = sanitizeZipPath(saveKey);
+  if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
+  const prefix = `/save/${cleanKey}/`;
+
+  const db = await openIdbfsDb(idb);
+  try {
+    const tx = db.transaction(IDBFS_STORE_NAME, 'readonly');
+    const store = tx.objectStore(IDBFS_STORE_NAME);
+    const zipEntries = [];
+
+    await new Promise((resolve, reject) => {
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const key = String(cursor.key);
+        const val = cursor.value;
+        if (key.startsWith(prefix) && isRegularIdbfsEntry(val)) {
+          const relPath = key.slice(prefix.length);
+          const bytes =
+            val.contents instanceof Uint8Array
+              ? val.contents
+              : val.contents
+                ? new Uint8Array(val.contents)
+                : new Uint8Array(0);
+          zipEntries.push({
+            name: relPath,
+            data: bytes,
+            mtime: val.timestamp instanceof Date ? val.timestamp : new Date(),
+          });
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('Failed to read IDBFS saves'));
+    });
+
+    if (zipEntries.length === 0) return null;
+    return createZip(zipEntries);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Import a ZIP archive directly into `/save/<saveKey>/...` inside Emscripten's IDBFS.
+ * Returns { count, totalBytes }.
+ */
+export async function importSaveZipToSlot(saveKey, zipBlobOrBytes, idb = globalThis.indexedDB) {
+  const cleanKey = sanitizeZipPath(saveKey);
+  if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
+
+  const { entries } = await openZip(zipBlobOrBytes);
+  const filtered = entries.filter((e) => !e.path.startsWith('__MACOSX/') && !e.path.split('/').some((s) => s.startsWith('.')));
+  if (filtered.length === 0) {
+    throw new Error('ZIP archive contains no save files');
+  }
+
+  // Strip a single common SaveData / SaveDataDSR wrapper folder if all entries sit inside it
+  let stripPrefix = '';
+  const topSegments = new Set(filtered.map((e) => (e.path.includes('/') ? e.path.split('/')[0] : '')));
+  if (topSegments.size === 1) {
+    const onlyTop = Array.from(topSegments)[0];
+    if (onlyTop && /^savedata/i.test(onlyTop)) {
+      stripPrefix = `${onlyTop}/`;
+    }
+  }
+
+  const extracted = [];
+  let totalBytes = 0;
+  for (const entry of filtered) {
+    const relPath = stripPrefix && entry.path.startsWith(stripPrefix)
+      ? entry.path.slice(stripPrefix.length)
+      : entry.path;
+    const safeRel = sanitizeZipPath(relPath);
+    if (!safeRel) continue;
+    const contents = await entry.extract();
+    totalBytes += contents.byteLength;
+    extracted.push({ relPath: safeRel, contents });
+  }
+
+  if (extracted.length === 0) {
+    throw new Error('ZIP archive contains no valid save paths');
+  }
+
+  const db = await openIdbfsDb(idb);
+  try {
+    const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(IDBFS_STORE_NAME);
+    const now = new Date();
+    const createdDirs = new Set();
+
+    const ensureDirsForPath = (fullPath) => {
+      const segs = fullPath.split('/').filter(Boolean);
+      segs.pop(); // drop filename
+      let cur = '';
+      for (const seg of segs) {
+        cur += `/${seg}`;
+        if (!createdDirs.has(cur)) {
+          createdDirs.add(cur);
+          store.put({ timestamp: now, mode: MODE_DIR }, cur);
+        }
+      }
+    };
+
+    // Always ensure /save and /save/<saveKey> parent chain exist
+    ensureDirsForPath(`/save/${cleanKey}/_placeholder`);
+
+    for (const item of extracted) {
+      const fullPath = `/save/${cleanKey}/${item.relPath}`;
+      ensureDirsForPath(fullPath);
+      store.put(
+        {
+          timestamp: now,
+          mode: MODE_FILE,
+          contents: item.contents,
+        },
+        fullPath,
+      );
+    }
+
+    await idbTxDone(tx);
+    return { count: extracted.length, totalBytes };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Delete all IDBFS records belonging to `/save/<saveKey>`.
+ * Returns count of removed records.
+ */
+export async function deleteSaveSlot(saveKey, idb = globalThis.indexedDB) {
+  const cleanKey = sanitizeZipPath(saveKey);
+  if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
+  const exact = `/save/${cleanKey}`;
+  const prefix = `${exact}/`;
+
+  const db = await openIdbfsDb(idb);
+  try {
+    const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(IDBFS_STORE_NAME);
+    let deleted = 0;
+
+    await new Promise((resolve, reject) => {
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const key = String(cursor.key);
+        if (key === exact || key.startsWith(prefix)) {
+          cursor.delete();
+          deleted += 1;
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('Failed to delete IDBFS saves'));
+    });
+
+    await idbTxDone(tx);
+    return deleted;
+  } finally {
+    db.close();
+  }
+}

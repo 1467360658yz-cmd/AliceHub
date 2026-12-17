@@ -164,22 +164,24 @@ if (TARGET sdl_mixer)
 endif()
 
 if (EMSCRIPTEN)
+  option(XSYSTEM35_EMIT_TSD "Emit TypeScript declaration file" OFF)
   target_link_libraries(xsystem35 PRIVATE idbfs.js)
 
   # Without optimizations, Asyncify generates very large code.
-  list(APPEND CMAKE_EXE_LINKER_FLAGS_DEBUG "-O1")
+  target_link_options(xsystem35 PRIVATE $<$<CONFIG:Debug>:-O1>)
 
   if (JSPI)
     target_link_options(xsystem35 PRIVATE
       -sJSPI
-      -sJSPI_IMPORTS=wait_vsync
+      -sJSPI_IMPORTS=wait_vsync,wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
       )
   else()
     target_link_options(xsystem35 PRIVATE
       -sASYNCIFY=1
+      -sSUPPORT_LONGJMP=wasm
       -sASYNCIFY_IGNORE_INDIRECT=1
       -sASYNCIFY_REMOVE=SDL_Delay
-      -sASYNCIFY_IMPORTS=wait_vsync
+      -sASYNCIFY_IMPORTS=wait_vsync,wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
       # Functions that call an asynchronous function via a function pointer must
       # be added to ASYNCIFY_ADD, even if it had a direct call to another
       # asynchronous function, so that the indirect call itself is instrumented.
@@ -193,10 +195,12 @@ if (EMSCRIPTEN)
     -sEXPORT_ES6=1
     -sALLOW_MEMORY_GROWTH=1
     -sNO_EXIT_RUNTIME=1
-    -sEXPORTED_FUNCTIONS=_main,_malloc
-    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,HEAPU8,HEAP16,getValue,addRunDependency,removeRunDependency,stringToUTF8OnStack
-    --emit-tsd=xsystem35.d.ts
+    -sEXPORTED_FUNCTIONS=_main,_malloc,_free
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
     )
+  if (XSYSTEM35_EMIT_TSD)
+    target_link_options(xsystem35 PRIVATE --emit-tsd=xsystem35.d.ts)
+  endif()
 
 elseif (ANDROID)
   target_sources(xsystem35 PRIVATE alicehub_bridge.c escalayer_modifier.c cJSON.c)
