@@ -11,7 +11,7 @@ const DRIFILE_BGM = 6;
 const CD_FPS = 75;
 const FM_BUFFER_FRAMES = 2048;
 
-const WORKLET_PROCESSOR_CODE = `
+export const WORKLET_PROCESSOR_CODE = `
 class AliceHubFmProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -21,10 +21,19 @@ class AliceHubFmProcessor extends AudioWorkletProcessor {
     this.requested = 0;
     this.port.onmessage = (e) => {
       const msg = e.data;
-      if (!msg || !msg.left || !msg.right) return;
+      if (!msg) return;
+      if (this.requested > 0) this.requested--;
+      if (typeof msg.silence === 'number') {
+        const frames = msg.silence | 0;
+        if (frames > 0) {
+          this.queue.push({ silence: frames });
+          this.queuedFrames += frames;
+        }
+        return;
+      }
+      if (!msg.left || !msg.right) return;
       this.queue.push(msg);
       this.queuedFrames += msg.left.length;
-      if (this.requested > 0) this.requested--;
     };
   }
   process(inputs, outputs) {
@@ -36,16 +45,30 @@ class AliceHubFmProcessor extends AudioWorkletProcessor {
     let written = 0;
     while (written < need && this.queue.length > 0) {
       const cur = this.queue[0];
-      const avail = cur.left.length - this.offset;
-      const take = Math.min(need - written, avail);
-      outL.set(cur.left.subarray(this.offset, this.offset + take), written);
-      outR.set(cur.right.subarray(this.offset, this.offset + take), written);
-      written += take;
-      this.offset += take;
-      this.queuedFrames -= take;
-      if (this.offset >= cur.left.length) {
-        this.queue.shift();
-        this.offset = 0;
+      if (cur.silence) {
+        const avail = cur.silence - this.offset;
+        const take = Math.min(need - written, avail);
+        outL.fill(0, written, written + take);
+        if (outR !== outL) outR.fill(0, written, written + take);
+        written += take;
+        this.offset += take;
+        this.queuedFrames -= take;
+        if (this.offset >= cur.silence) {
+          this.queue.shift();
+          this.offset = 0;
+        }
+      } else {
+        const avail = cur.left.length - this.offset;
+        const take = Math.min(need - written, avail);
+        outL.set(cur.left.subarray(this.offset, this.offset + take), written);
+        outR.set(cur.right.subarray(this.offset, this.offset + take), written);
+        written += take;
+        this.offset += take;
+        this.queuedFrames -= take;
+        if (this.offset >= cur.left.length) {
+          this.queue.shift();
+          this.offset = 0;
+        }
       }
     }
     for (let i = written; i < need; i++) {
@@ -73,6 +96,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     promptFn = typeof globalThis.prompt === 'function' ? globalThis.prompt.bind(globalThis) : null,
     minchoFontUrl = './assets/fonts/mincho.ttf',
     mixerMode = 'engine', // 'bridge' applies user master/bgm/se/mute directly (System 3); 'engine' delegates to C volume_set_user_overrides
+    enableWebAudio = true, // false for xsystem4 (which manages its own SDL2/OpenAL AudioContext)
     syncDebounceMs = 400,
     onTitleChange = null,
     onWindowSizeChanged = null,
@@ -152,7 +176,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   }
 
   function ensureAudioContext() {
-    if (disposed) return null;
+    if (disposed || !enableWebAudio) return null;
     if (!audioCtx && AudioContextClass) {
       audioCtx = new AudioContextClass();
       masterGain = audioCtx.createGain();
@@ -163,7 +187,12 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       masterGain.connect(audioCtx.destination);
       applyBusGains();
     }
-    if (audioCtx && audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
+    if (
+      audioCtx &&
+      audioCtx.state !== 'running' &&
+      audioCtx.state !== 'closed' &&
+      typeof audioCtx.resume === 'function'
+    ) {
       audioCtx.resume().catch(() => {});
     }
     return audioCtx;
@@ -235,17 +264,27 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   }
 
   /* ------------------------------------------------------------------------
-     IDBFS Debounced Sync
+     IDBFS Leading-Edge Sync (immediate flush when idle, coalesced follow-ups)
      ------------------------------------------------------------------------ */
   let syncTimer = null;
+  let syncPendingMicrotask = false;
   let syncInFlight = false;
   let syncQueuedAgain = false;
   const syncWaiters = [];
 
+  function settleSyncWaiters(err) {
+    while (syncWaiters.length) {
+      const w = syncWaiters.shift();
+      if (err) w.reject(err);
+      else w.resolve();
+    }
+  }
+
   function runSyncNow() {
     const mod = getModule();
     if (!mod?.FS || typeof mod.FS.syncfs !== 'function') {
-      while (syncWaiters.length) syncWaiters.shift().resolve();
+      syncQueuedAgain = false;
+      settleSyncWaiters(null);
       return;
     }
     if (syncInFlight) {
@@ -253,38 +292,57 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       return;
     }
     syncInFlight = true;
-    mod.FS.syncfs(false, (err) => {
-      syncInFlight = false;
-      if (err) {
-        onSyncError?.(err);
-      } else {
-        onSyncComplete?.();
-      }
-      if (syncQueuedAgain && !disposed) {
+    try {
+      mod.FS.syncfs(false, (err) => {
+        syncInFlight = false;
+        if (err) {
+          onSyncError?.(err);
+        } else {
+          onSyncComplete?.();
+        }
+        if (syncQueuedAgain && !disposed) {
+          syncQueuedAgain = false;
+          runSyncNow();
+          return;
+        }
         syncQueuedAgain = false;
-        runSyncNow();
-        return;
-      }
-      while (syncWaiters.length) {
-        const w = syncWaiters.shift();
-        if (err) w.reject(err);
-        else w.resolve();
-      }
-    });
+        settleSyncWaiters(err || null);
+      });
+    } catch (err) {
+      syncInFlight = false;
+      syncQueuedAgain = false;
+      onSyncError?.(err);
+      settleSyncWaiters(err);
+    }
   }
 
   function scheduleSyncFs() {
     if (disposed) return;
+    if (syncInFlight) {
+      // Coalesce all writes arriving while an IDB sync is already running
+      syncQueuedAgain = true;
+      return;
+    }
+    if (syncPendingMicrotask) {
+      // Coalesce burst writes within the same JS turn before starting leading-edge sync
+      return;
+    }
     if (syncTimer !== null) {
       clearTrackedTimer(syncTimer);
-    }
-    syncTimer = trackTimeout(() => {
       syncTimer = null;
-      runSyncNow();
-    }, syncDebounceMs);
+    }
+    syncPendingMicrotask = true;
+    queueMicrotask(() => {
+      if (!syncPendingMicrotask) return;
+      syncPendingMicrotask = false;
+      if (!disposed) {
+        runSyncNow();
+      }
+    });
   }
 
   function flushSyncFs() {
+    syncPendingMicrotask = false;
     if (syncTimer !== null) {
       clearTrackedTimer(syncTimer);
       syncTimer = null;
@@ -295,6 +353,10 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     });
   }
 
+  function hasPendingSync() {
+    return Boolean(syncInFlight || syncQueuedAgain || syncPendingMicrotask || syncTimer !== null);
+  }
+
   /* ------------------------------------------------------------------------
      Multi-slot PCM Manager + System 3 FM/ymfm Audio Hook
      ------------------------------------------------------------------------ */
@@ -302,8 +364,10 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   const pcmSlots = new Map(); // slot -> state
 
   let fmHookNode = null;
+  let fmHookPending = false;
   let fmWorkletUrl = null;
   let fmWasmBufPtr = 0;
+  let fmWasmBufFrames = FM_BUFFER_FRAMES;
 
   function computeSlotGain(slotState) {
     const ch = slotState.ch >= 0 && slotState.ch < valance.length ? slotState.ch : 1;
@@ -429,16 +493,40 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
 
   function pumpFmBuffer(frames) {
     const mod = getModule();
-    if (disposed || !mod || typeof mod._audio_callback !== 'function' || !fmWasmBufPtr) {
+    if (disposed || !mod || typeof mod._audio_callback !== 'function' || !fmWasmBufPtr || frames <= 0) {
       return null;
     }
-    mod._audio_callback(fmWasmBufPtr, frames);
+    let nFrames = frames | 0;
+    if (nFrames > fmWasmBufFrames) {
+      if (typeof mod._malloc === 'function') {
+        const nextPtr = mod._malloc(nFrames * 4);
+        if (nextPtr) {
+          if (typeof mod._free === 'function') {
+            try {
+              mod._free(fmWasmBufPtr);
+            } catch {
+              // ignore
+            }
+          }
+          fmWasmBufPtr = nextPtr;
+          fmWasmBufFrames = nFrames;
+        } else {
+          nFrames = fmWasmBufFrames;
+        }
+      } else {
+        nFrames = fmWasmBufFrames;
+      }
+    }
+    const rendered = mod._audio_callback(fmWasmBufPtr, nFrames);
+    if (rendered === 0 || rendered === false) {
+      return null;
+    }
     const heap16 = mod.HEAP16;
     if (!heap16) return null;
-    const left = new Float32Array(frames);
-    const right = new Float32Array(frames);
+    const left = new Float32Array(nFrames);
+    const right = new Float32Array(nFrames);
     const base = fmWasmBufPtr >>> 1;
-    for (let i = 0; i < frames; i++) {
+    for (let i = 0; i < nFrames; i++) {
       left[i] = heap16[base + i * 2] / 32768;
       right[i] = heap16[base + i * 2 + 1] / 32768;
     }
@@ -656,8 +744,9 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       const mod = getModule();
       if (!fmWasmBufPtr && mod && typeof mod._malloc === 'function') {
         fmWasmBufPtr = mod._malloc(FM_BUFFER_FRAMES * 4);
+        fmWasmBufFrames = FM_BUFFER_FRAMES;
       }
-      if (fmHookNode) {
+      if (fmHookNode || fmHookPending) {
         return ctx.sampleRate || 44100;
       }
 
@@ -668,10 +757,12 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
         typeof globalThis.URL?.createObjectURL === 'function';
 
       if (canWorklet) {
+        fmHookPending = true;
         const blob = new Blob([WORKLET_PROCESSOR_CODE], { type: 'application/javascript' });
-        fmWorkletUrl = URL.createObjectURL(blob);
+        const workletUrl = URL.createObjectURL(blob);
+        fmWorkletUrl = workletUrl;
         ctx.audioWorklet
-          .addModule(fmWorkletUrl)
+          .addModule(workletUrl)
           .then(() => {
             if (disposed || fmHookNode) return;
             const node = new globalThis.AudioWorkletNode(ctx, 'alicehub-fm-processor', {
@@ -679,26 +770,41 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
               numberOfOutputs: 1,
               outputChannelCount: [2],
             });
-            node.port.onmessage = (ev) => {
-              const frames = ev.data?.need || FM_BUFFER_FRAMES;
-              const samples = pumpFmBuffer(frames);
+            const postFmChunk = (nFrames) => {
+              const samples = pumpFmBuffer(nFrames);
               if (samples) {
                 node.port.postMessage(samples, [samples.left.buffer, samples.right.buffer]);
+              } else {
+                node.port.postMessage({ silence: nFrames });
               }
+            };
+            node.port.onmessage = (ev) => {
+              const frames = ev.data?.need || FM_BUFFER_FRAMES;
+              postFmChunk(frames);
             };
             node.connect(bgmBusGain || masterGain || ctx.destination);
             fmHookNode = node;
             // Prime two buffers immediately
             for (let i = 0; i < 2; i++) {
-              const samples = pumpFmBuffer(FM_BUFFER_FRAMES);
-              if (samples) {
-                node.port.postMessage(samples, [samples.left.buffer, samples.right.buffer]);
-              }
+              postFmChunk(FM_BUFFER_FRAMES);
             }
           })
           .catch(() => {
             if (!disposed && !fmHookNode) {
               attachScriptProcessorFmHook(ctx);
+            }
+          })
+          .finally(() => {
+            fmHookPending = false;
+            if (workletUrl) {
+              try {
+                URL.revokeObjectURL(workletUrl);
+              } catch {
+                // ignore
+              }
+              if (fmWorkletUrl === workletUrl) {
+                fmWorkletUrl = null;
+              }
             }
           });
       } else {
@@ -1244,6 +1350,9 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   function dispose({ keepStub = false } = {}) {
     if (disposed) return;
     disposed = true;
+    syncPendingMicrotask = false;
+    syncQueuedAgain = false;
+    fmHookPending = false;
 
     audioApi.pcm_reset();
     stopCdImmediate();
@@ -1262,6 +1371,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
 
     if (fmHookNode) {
       try {
+        if (fmHookNode.port) fmHookNode.port.onmessage = null;
         fmHookNode.disconnect();
       } catch {
         // ignore
@@ -1284,6 +1394,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
         // ignore
       }
       fmWasmBufPtr = 0;
+      fmWasmBufFrames = FM_BUFFER_FRAMES;
     }
 
     if (audioCtx) {
@@ -1316,6 +1427,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     midiPlayer: midiPlayerApi,
     load_mincho_font: loadMinchoFont,
     flushSyncFs,
+    hasPendingSync,
     unlockAudio,
     setMuted,
     setUserMixer,

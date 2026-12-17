@@ -54,6 +54,7 @@ import {
   getModifierSpec,
   loadPlayerPrefs,
   MIXER_MUTE_MASTER,
+  normalizePlayerPrefs,
   savePlayerPrefs,
   translateModifierLabel,
   UPSCALER_MODES,
@@ -69,7 +70,11 @@ const state = {
   searchQuery: '',
   activeRuntime: null,
   activeGame: null,
+  launching: false,
+  launchToken: 0,
   prefs: loadPlayerPrefs(),
+  prefsSaveTimer: null,
+  upscalerSelectLang: null,
   hudCollapsed: false,
   hudDrawerOpen: false,
   vpadVisible: false,
@@ -232,6 +237,24 @@ async function refreshStorageInfo() {
     els.btnClearCache.hidden = true;
   }
   els.storageInfo.hidden = !shown;
+}
+
+async function refreshLibrary() {
+  state.games = await listLibraryGames().catch(() => []);
+  renderLibrary();
+  refreshStorageInfo();
+  if (!els.saveModal.hidden) {
+    renderSaveModal();
+  }
+}
+
+async function refreshSaves() {
+  state.saveSlots = await listAllSaveSlots().catch(() => []);
+  renderLibrary();
+  refreshStorageInfo();
+  if (!els.saveModal.hidden) {
+    renderSaveModal();
+  }
 }
 
 async function refreshData() {
@@ -399,7 +422,7 @@ function renderLibrary() {
       await deleteCustomFont(game.id).catch(() => {});
       await removeLibraryGame(game.id);
       showToast(t('toast.removed', { title: game.title }));
-      await refreshData();
+      await refreshLibrary();
     });
 
     actions.append(playBtn, settingsBtn, savesBtn, removeBtn);
@@ -451,7 +474,7 @@ async function importFromDirectoryHandle(dirHandle) {
 
     await saveLibraryGame(record);
     showToast(t('toast.imported', { title: record.title, engine: engineDisplayName(record.engine) }));
-    await refreshData();
+    await refreshLibrary();
   } catch (err) {
     if (err?.name === 'AbortError') {
       hideToast();
@@ -482,19 +505,72 @@ async function persistExtractedFiles(detected, items, sourceLabel) {
   let totalBytes = 0;
   let record = null;
   try {
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (i === 0 || (i + 1) % 8 === 0 || i === items.length - 1) {
-        showToast(
-          t('toast.extracting', { name: sourceLabel, done: i + 1, total: items.length }),
-          { persist: true },
-        );
+    if (useOpfs) {
+      const dirCache = new Map();
+      const OPFS_SMALL_FILE_LIMIT = 4 * 1024 * 1024; // 4 MiB
+      const OPFS_SMALL_CONCURRENCY = 4;
+      const smallItems = [];
+      const largeItems = [];
+      for (const item of items) {
+        if ((item.size || 0) < OPFS_SMALL_FILE_LIMIT) {
+          smallItems.push(item);
+        } else {
+          largeItems.push(item);
+        }
       }
-      if (useOpfs) {
+
+      let doneCount = 0;
+      let lastToastAt = 0;
+      const reportProgress = (force = false) => {
+        const now = Date.now();
+        if (force || doneCount === 1 || doneCount === items.length || now - lastToastAt >= 80) {
+          lastToastAt = now;
+          showToast(
+            t('toast.extracting', { name: sourceLabel, done: doneCount, total: items.length }),
+            { persist: true },
+          );
+        }
+      };
+
+      const writeOne = async (item) => {
         const streamOrBlob = typeof item.getStream === 'function' ? await item.getStream() : item.file;
-        await writeFileToOpfs(opfsDir, item.relPath, streamOrBlob);
+        await writeFileToOpfs(opfsDir, item.relPath, streamOrBlob, { dirCache });
         totalBytes += item.size || 0;
-      } else {
+        doneCount += 1;
+        reportProgress();
+      };
+
+      if (smallItems.length > 0) {
+        let cursor = 0;
+        let firstError = null;
+        const workerCount = Math.min(OPFS_SMALL_CONCURRENCY, smallItems.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (!firstError && cursor < smallItems.length) {
+              const item = smallItems[cursor++];
+              try {
+                await writeOne(item);
+              } catch (err) {
+                if (!firstError) firstError = err;
+                return;
+              }
+            }
+          }),
+        );
+        if (firstError) throw firstError;
+      }
+      for (const item of largeItems) {
+        await writeOne(item);
+      }
+    } else {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (i === 0 || (i + 1) % 8 === 0 || i === items.length - 1) {
+          showToast(
+            t('toast.extracting', { name: sourceLabel, done: i + 1, total: items.length }),
+            { persist: true },
+          );
+        }
         const blob = item.file || new Blob([await item.extract()]);
         sessionMap.set(item.relPath, blob);
         totalBytes += blob.size;
@@ -538,7 +614,7 @@ async function persistExtractedFiles(detected, items, sourceLabel) {
   }
 
   showToast(t('toast.imported', { title: record.title, engine: engineDisplayName(record.engine) }));
-  await refreshData();
+  await refreshLibrary();
 }
 
 async function importFromZipFile(zipFile) {
@@ -662,16 +738,27 @@ async function readWebkitEntryTree(rootEntry) {
 async function handleDropEvent(event) {
   event.preventDefault();
   els.dropzone.classList.remove('is-dragover');
-  if (state.activeRuntime) return;
+  if (state.activeRuntime || state.launching) return;
 
   const dt = event.dataTransfer;
   if (!dt) return;
 
+  // Snapshot ALL DataTransfer data synchronously before the first `await`, because
+  // browsers clear DataTransfer items/files once the drop event turn completes.
   const items = Array.from(dt.items || []);
+  const droppedFiles = Array.from(dt.files || []);
+  const webkitEntries = items
+    .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+    .filter(Boolean);
+  const fsHandlePromise =
+    items.length === 1 && typeof items[0].getAsFileSystemHandle === 'function'
+      ? items[0].getAsFileSystemHandle().catch(() => null)
+      : null;
+
   // Prefer File System Access handle for zero-copy folders on Chromium/Edge
-  if (items.length === 1 && typeof items[0].getAsFileSystemHandle === 'function') {
+  if (fsHandlePromise) {
     try {
-      const handle = await items[0].getAsFileSystemHandle();
+      const handle = await fsHandlePromise;
       if (handle?.kind === 'directory') {
         await importFromDirectoryHandle(handle);
         return;
@@ -684,17 +771,14 @@ async function handleDropEvent(event) {
         }
       }
     } catch {
-      // Fall through to webkitGetAsEntry / FileList
+      // Fall through to pre-snapshotted webkitEntries / droppedFiles
     }
   }
 
-  // Try webkitGetAsEntry for dropped folder(s) on Safari / Firefox
-  const entries = items
-    .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
-    .filter(Boolean);
-  if (entries.some((e) => e.isDirectory)) {
+  // Try pre-snapshotted webkitGetAsEntry for dropped folder(s) on Safari / Firefox
+  if (webkitEntries.some((e) => e.isDirectory)) {
     const collected = [];
-    for (const entry of entries) {
+    for (const entry of webkitEntries) {
       const list = await readWebkitEntryTree(entry);
       for (const item of list) {
         // Attach relative path cleanly via lightweight wrapper array
@@ -706,12 +790,12 @@ async function handleDropEvent(event) {
         );
       }
     }
-    await importFromFileList(collected, entries[0].name);
+    await importFromFileList(collected, webkitEntries[0].name);
     return;
   }
 
-  if (dt.files && dt.files.length > 0) {
-    await importFromFileList(dt.files);
+  if (droppedFiles.length > 0) {
+    await importFromFileList(droppedFiles);
   }
 }
 
@@ -773,6 +857,8 @@ function fitCanvasToStage() {
   els.canvas.classList.toggle('is-pixelated', Boolean(state.prefs.display.pixelArt));
 
   if (state.activeRuntime?.supportsHiDpiDisplay?.()) {
+    const mobileCaps = detectMobileCapabilities();
+    const isMobileGpu = mobileCaps.coarsePointer || mobileCaps.isPortraitMobile || mobileCaps.isCompactLandscape;
     const backing = computeCanvasBackingSize(
       fitted.width,
       fitted.height,
@@ -782,6 +868,7 @@ function fitCanvasToStage() {
       {
         pixelArt: state.prefs.display.pixelArt,
         upscalerMode: state.prefs.display.upscalerMode,
+        mobile: isMobileGpu,
       },
     );
     if (backing.width !== state.lastDisplayBackingW || backing.height !== state.lastDisplayBackingH) {
@@ -864,173 +951,222 @@ function updateSpeedUi(pct) {
 }
 
 async function startGame(game) {
-  if (state.activeRuntime) return;
-
-  let fileMap;
-  try {
-    fileMap = await resolveGameFiles(game);
-  } catch (err) {
-    if (err?.code === 'PERMISSION_DENIED') {
-      showToast(t('toast.permissionDenied'), { duration: 4000 });
-      return;
-    }
-    if (err?.code === 'SESSION_EXPIRED') {
-      showToast(t('toast.sessionExpired'), { duration: 4500 });
-      return;
-    }
-    showToast(t('toast.launchFailed', { reason: err?.message || String(err) }), { duration: 4500 });
-    return;
-  }
-
-  // Switch to Player View
-  state.activeGame = game;
-  els.libraryView.hidden = true;
-  els.playerView.hidden = false;
-  const cleanInitialTitle = formatPlayerTitle(game.title, game.gameId);
-  els.playerTitle.textContent = cleanInitialTitle;
-  els.playerTitle.title = cleanInitialTitle;
-  els.playerEngineBadge.textContent = engineDisplayName(game.engine);
-  els.playerEngineBadge.className = `badge badge-engine badge-${game.engine}`;
-  updateSpeedUi(100);
-  updateCtrlSkipUi(false);
-  updateMixerHudBadge();
-  updateHudDrawerOpen(false);
-  if (els.btnQuickSave) els.btnQuickSave.hidden = game.engine !== 'xsystem4';
-  const mobileCaps = detectMobileCapabilities();
-  updateHudCollapsed(mobileCaps.isTouch && mobileCaps.isCompactLandscape);
-  updateVpadVisible(mobileCaps.isTouch);
-  syncViewportHeight();
-  state.lastDisplayBackingW = 0;
-  state.lastDisplayBackingH = 0;
-  startCanvasFitObservers();
-  setPlayerLoading(true, t('player.loading'));
-
-  // Update lastPlayedAt asynchronously
-  saveLibraryGame({ ...game, lastPlayedAt: Date.now() }).catch(() => {});
-
-  // Load optional per-game custom font if configured
-  const customFontRow = game.customFontName ? await getCustomFont(game.id).catch(() => null) : null;
-
-  // Compute initial physical HiDPI drawing-buffer target for System 4 fit mode
-  const initialStageRect = els.playerStage?.getBoundingClientRect?.();
-  const initDpr = Math.max(1, Math.min(3, Number(window.devicePixelRatio) || 1));
-  const initCssPixelArt =
-    Boolean(state.prefs.display.pixelArt) &&
-    (!state.prefs.display.upscalerMode || state.prefs.display.upscalerMode === 'default');
-  const initialDisplaySize =
-    game.engine === 'xsystem4' &&
-    state.prefs.display.scaleMode === 'fit' &&
-    !initCssPixelArt &&
-    initialStageRect &&
-    initialStageRect.width > 0 &&
-    initialStageRect.height > 0
-      ? {
-          width: Math.min(3840, Math.max(1, Math.round(initialStageRect.width * initDpr))),
-          height: Math.min(3840, Math.max(1, Math.round(initialStageRect.height * initDpr))),
-        }
-      : null;
+  if (state.activeRuntime || state.launching) return;
+  state.launching = true;
+  const myToken = ++state.launchToken;
+  const isCancelled = () => myToken !== state.launchToken;
 
   try {
-    const runtime = await launchGameRuntime({
-      game,
-      fileMap,
-      canvas: els.canvas,
-      launchOptions: {
-        encoding: game.encoding || 'auto',
-        customFontBytes: customFontRow?.bytes || null,
-        audioMixer: state.prefs.audioMixer,
-        upscaler: {
-          mode: state.prefs.display.upscalerMode,
-          strength: state.prefs.display.upscalerStrength,
-          vibrance: state.prefs.display.upscalerVibrance,
-          gamma: state.prefs.display.upscalerGamma,
+    let fileMap;
+    try {
+      fileMap = await resolveGameFiles(game);
+    } catch (err) {
+      if (isCancelled()) return;
+      if (err?.code === 'PERMISSION_DENIED') {
+        showToast(t('toast.permissionDenied'), { duration: 4000 });
+        return;
+      }
+      if (err?.code === 'SESSION_EXPIRED') {
+        showToast(t('toast.sessionExpired'), { duration: 4500 });
+        return;
+      }
+      showToast(t('toast.launchFailed', { reason: err?.message || String(err) }), { duration: 4500 });
+      return;
+    }
+    if (isCancelled()) return;
+
+    // Switch to Player View
+    state.activeGame = game;
+    els.libraryView.hidden = true;
+    els.playerView.hidden = false;
+    const cleanInitialTitle = formatPlayerTitle(game.title, game.gameId);
+    els.playerTitle.textContent = cleanInitialTitle;
+    els.playerTitle.title = cleanInitialTitle;
+    els.playerEngineBadge.textContent = engineDisplayName(game.engine);
+    els.playerEngineBadge.className = `badge badge-engine badge-${game.engine}`;
+    updateSpeedUi(100);
+    updateCtrlSkipUi(false);
+    updateMixerHudBadge();
+    updateHudDrawerOpen(false);
+    if (els.btnQuickSave) els.btnQuickSave.hidden = game.engine !== 'xsystem4';
+    const mobileCaps = detectMobileCapabilities();
+    const isMobileGpu = mobileCaps.coarsePointer || mobileCaps.isPortraitMobile || mobileCaps.isCompactLandscape;
+    updateHudCollapsed(mobileCaps.isTouch && mobileCaps.isCompactLandscape);
+    updateVpadVisible(mobileCaps.isTouch);
+    syncViewportHeight();
+    state.lastDisplayBackingW = 0;
+    state.lastDisplayBackingH = 0;
+    startCanvasFitObservers();
+    setPlayerLoading(true, t('player.loading'));
+
+    // Update lastPlayedAt asynchronously
+    saveLibraryGame({ ...game, lastPlayedAt: Date.now() }).catch(() => {});
+
+    // Load optional per-game custom font if configured
+    const customFontRow = game.customFontName ? await getCustomFont(game.id).catch(() => null) : null;
+    if (isCancelled()) {
+      stopCanvasFitObservers();
+      setPlayerLoading(false);
+      els.playerView.hidden = true;
+      els.libraryView.hidden = false;
+      state.activeGame = null;
+      return;
+    }
+
+    // Compute initial physical HiDPI drawing-buffer target for System 4 fit mode
+    // (capped at DPR <= 2 and 2560px desktop / 1920px mobile to avoid wasteful fillrate)
+    const initialStageRect = els.playerStage?.getBoundingClientRect?.();
+    const initDpr = Math.max(1, Math.min(2, Number(window.devicePixelRatio) || 1));
+    const initMaxDim = isMobileGpu ? 1920 : 2560;
+    const initCssPixelArt =
+      Boolean(state.prefs.display.pixelArt) &&
+      (!state.prefs.display.upscalerMode || state.prefs.display.upscalerMode === 'default');
+    let initialDisplaySize = null;
+    if (
+      game.engine === 'xsystem4' &&
+      state.prefs.display.scaleMode === 'fit' &&
+      !initCssPixelArt &&
+      initialStageRect &&
+      initialStageRect.width > 0 &&
+      initialStageRect.height > 0
+    ) {
+      const rawW = Math.max(1, Math.round(initialStageRect.width * initDpr));
+      const rawH = Math.max(1, Math.round(initialStageRect.height * initDpr));
+      const clampScale = Math.min(1, initMaxDim / Math.max(rawW, rawH));
+      initialDisplaySize = {
+        width: Math.max(1, Math.round(rawW * clampScale)),
+        height: Math.max(1, Math.round(rawH * clampScale)),
+      };
+    }
+
+    try {
+      const runtime = await launchGameRuntime({
+        game,
+        fileMap,
+        canvas: els.canvas,
+        shouldAbort: isCancelled,
+        launchOptions: {
+          encoding: game.encoding || 'auto',
+          customFontBytes: customFontRow?.bytes || null,
+          audioMixer: state.prefs.audioMixer,
+          upscaler: {
+            mode: state.prefs.display.upscalerMode,
+            strength: state.prefs.display.upscalerStrength,
+            vibrance: state.prefs.display.upscalerVibrance,
+            gamma: state.prefs.display.upscalerGamma,
+          },
+          uiScale: state.prefs.uiScale,
+          initialDisplaySize,
         },
-        uiScale: state.prefs.uiScale,
-        initialDisplaySize,
-      },
-      onStatus: (stage, vars) => {
-        if (stage === 'loadingEngine') {
-          setPlayerLoading(true, t('player.loadingEngine', { engine: engineDisplayName(game.engine) }));
-        } else if (stage === 'loadingAssets') {
-          if (vars && vars.total > 0 && vars.percent >= 0) {
-            setPlayerLoading(
-              true,
-              t('player.loadingAssetsProgress', {
-                loaded: formatBytes(vars.loaded),
-                total: formatBytes(vars.total),
-                pct: vars.percent,
-              }),
-              vars.percent,
-            );
-          } else if (vars && vars.loaded > 0) {
-            setPlayerLoading(true, t('player.loadingAssetsBytes', { loaded: formatBytes(vars.loaded) }));
-          } else {
-            setPlayerLoading(true, t('player.loadingAssets'));
+        onStatus: (stage, vars) => {
+          if (isCancelled()) return;
+          if (stage === 'loadingEngine') {
+            setPlayerLoading(true, t('player.loadingEngine', { engine: engineDisplayName(game.engine) }));
+          } else if (stage === 'loadingAssets') {
+            if (vars && vars.total > 0 && vars.percent >= 0) {
+              setPlayerLoading(
+                true,
+                t('player.loadingAssetsProgress', {
+                  loaded: formatBytes(vars.loaded),
+                  total: formatBytes(vars.total),
+                  pct: vars.percent,
+                }),
+                vars.percent,
+              );
+            } else if (vars && vars.loaded > 0) {
+              setPlayerLoading(true, t('player.loadingAssetsBytes', { loaded: formatBytes(vars.loaded) }));
+            } else {
+              setPlayerLoading(true, t('player.loadingAssets'));
+            }
+          } else if (stage === 'syncingSaves') {
+            setPlayerLoading(true, t('player.syncingSaves'));
+          } else if (stage === 'mountingGame') {
+            setPlayerLoading(true, t('player.mountingGame', { count: vars?.count ?? fileMap.size }));
+          } else if (stage === 'starting') {
+            setPlayerLoading(true, t('player.starting', { title: cleanInitialTitle }));
+            setTimeout(() => {
+              if (isCancelled()) return;
+              setPlayerLoading(false);
+              fitCanvasToStage();
+            }, 650);
           }
-        } else if (stage === 'syncingSaves') {
-          setPlayerLoading(true, t('player.syncingSaves'));
-        } else if (stage === 'mountingGame') {
-          setPlayerLoading(true, t('player.mountingGame', { count: vars?.count ?? fileMap.size }));
-        } else if (stage === 'starting') {
-          setPlayerLoading(true, t('player.starting', { title: cleanInitialTitle }));
-          setTimeout(() => {
-            setPlayerLoading(false);
-            fitCanvasToStage();
-          }, 650);
-        }
-      },
-      onTitleChange: (newTitle) => {
-        const cleaned = formatPlayerTitle(newTitle, cleanInitialTitle);
-        if (cleaned) {
-          els.playerTitle.textContent = cleaned;
-          els.playerTitle.title = cleaned;
-          document.title = `${cleaned} — AliceHub`;
-        }
-      },
-      onWindowSizeChanged: () => {
-        fitCanvasToStage();
-      },
-      onSkipStateChange: (_enabled, activated) => {
-        updateCtrlSkipUi(activated);
-      },
-      onSyncComplete: () => {
-        // Subtle indicator via button pulse without noisy toast on auto-sync
-        els.btnSaveSync.classList.add('is-synced');
-        setTimeout(() => els.btnSaveSync.classList.remove('is-synced'), 900);
-      },
-      onExit: (code) => {
-        showToast(t('toast.gameExited', { code: code ?? 0 }));
-      },
-    });
+        },
+        onTitleChange: (newTitle) => {
+          if (isCancelled()) return;
+          const cleaned = formatPlayerTitle(newTitle, cleanInitialTitle);
+          if (cleaned) {
+            els.playerTitle.textContent = cleaned;
+            els.playerTitle.title = cleaned;
+            document.title = `${cleaned} — AliceHub`;
+          }
+        },
+        onWindowSizeChanged: () => {
+          if (isCancelled()) return;
+          fitCanvasToStage();
+        },
+        onSkipStateChange: (_enabled, activated) => {
+          if (isCancelled()) return;
+          updateCtrlSkipUi(activated);
+        },
+        onSyncComplete: () => {
+          // Subtle indicator via button pulse without noisy toast on auto-sync
+          els.btnSaveSync.classList.add('is-synced');
+          setTimeout(() => els.btnSaveSync.classList.remove('is-synced'), 900);
+        },
+        onExit: (code) => {
+          if (isCancelled()) return;
+          showToast(t('toast.gameExited', { code: code ?? 0 }));
+        },
+      });
 
-    state.activeRuntime = runtime;
-    if (els.btnQuickSave) els.btnQuickSave.hidden = !runtime.supportsQuickSave();
-    setPlayerLoading(false);
-    fitCanvasToStage();
-    setTimeout(fitCanvasToStage, 250);
-    els.canvas.focus();
-    startGamepadPolling();
-  } catch (err) {
-    stopCanvasFitObservers();
-    setPlayerLoading(false);
-    els.playerView.hidden = true;
-    els.libraryView.hidden = false;
-    state.activeGame = null;
-    if (err?.code === 'ENGINE_MISSING') {
-      showToast(
-        t('toast.engineMissing', { engine: engineDisplayName(game.engine), url: err.url }),
-        { duration: 6000 },
-      );
-    } else {
-      showToast(t('toast.launchFailed', { reason: err?.message || String(err) }), { duration: 5000 });
+      if (isCancelled()) {
+        // User exited right after WASM entered callMain(); reload cleanly so no ghost runtime leaks
+        await runtime.stop({ reload: true });
+        return;
+      }
+
+      state.activeRuntime = runtime;
+      if (els.btnQuickSave) els.btnQuickSave.hidden = !runtime.supportsQuickSave();
+      setPlayerLoading(false);
+      fitCanvasToStage();
+      setTimeout(() => {
+        if (!isCancelled()) fitCanvasToStage();
+      }, 250);
+      els.canvas.focus();
+      startGamepadPolling();
+    } catch (err) {
+      if (err?.code === 'LAUNCH_ABORTED' || isCancelled()) {
+        return;
+      }
+      stopCanvasFitObservers();
+      setPlayerLoading(false);
+      els.playerView.hidden = true;
+      els.libraryView.hidden = false;
+      state.activeGame = null;
+      if (err?.code === 'ENGINE_MISSING') {
+        showToast(
+          t('toast.engineMissing', { engine: engineDisplayName(game.engine), url: err.url }),
+          { duration: 6000 },
+        );
+      } else {
+        showToast(t('toast.launchFailed', { reason: err?.message || String(err) }), { duration: 5000 });
+      }
+    }
+  } finally {
+    if (myToken === state.launchToken) {
+      state.launching = false;
     }
   }
 }
 
 async function exitToLibrary() {
+  state.launchToken += 1;
+  state.launching = false;
+  flushPersistPrefs();
   closePanelModal();
   stopGamepadPolling();
   stopCanvasFitObservers();
+  setPlayerLoading(false);
   state.lastDisplayBackingW = 0;
   state.lastDisplayBackingH = 0;
   releaseAllVirtualInputs();
@@ -1133,17 +1269,60 @@ function bindHoldKeyButton(btn, code, key, keyCode, { rightClick = false, minHol
 }
 
 /* ==========================================================================
-   HTML5 Gamepad API Polling
+   HTML5 Gamepad API Polling (Event-driven RAF + Disconnect Key Release)
    ========================================================================== */
+const GAMEPAD_KEY_MAP = Object.freeze([
+  ['up', 'ArrowUp', 'ArrowUp', 38],
+  ['down', 'ArrowDown', 'ArrowDown', 40],
+  ['left', 'ArrowLeft', 'ArrowLeft', 37],
+  ['right', 'ArrowRight', 'ArrowRight', 39],
+  ['a', 'Enter', 'Enter', 13],
+  ['b', 'Escape', 'Escape', 27],
+  ['x', 'Space', ' ', 32],
+  ['start', 'Escape', 'Escape', 27],
+]);
+
+function hasConnectedGamepad() {
+  if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return false;
+  const pads = navigator.getGamepads() || [];
+  for (const pad of pads) {
+    if (pad && pad.connected) return true;
+  }
+  return false;
+}
+
+function releaseGamepadState(padIndex) {
+  const prev = state.gamepadPrev.get(padIndex);
+  if (!prev) return;
+  for (const [field, code, key, keyCode] of GAMEPAD_KEY_MAP) {
+    if (prev[field]) {
+      state.activeRuntime?.sendKey(code, key, keyCode, false);
+      prev[field] = false;
+    }
+  }
+  if (prev.rb) {
+    state.activeRuntime?.setCtrlSkip(false);
+    updateCtrlSkipUi(false);
+    prev.rb = false;
+  }
+  state.gamepadPrev.delete(padIndex);
+}
+
 function startGamepadPolling() {
-  stopGamepadPolling();
+  if (!state.activeRuntime || !hasConnectedGamepad()) return;
+  if (state.gamepadRaf) return;
   const DEADZONE = 0.35;
 
   function poll() {
-    if (!state.activeRuntime) return;
+    if (!state.activeRuntime) {
+      state.gamepadRaf = 0;
+      return;
+    }
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const activeIndices = new Set();
     for (const pad of pads) {
       if (!pad || !pad.connected) continue;
+      activeIndices.add(pad.index);
       let prev = state.gamepadPrev.get(pad.index);
       if (!prev) {
         prev = {
@@ -1200,6 +1379,18 @@ function startGamepadPolling() {
         prev.rb = next.rb;
       }
     }
+
+    // Release any gamepad that disappeared without firing gamepaddisconnected
+    for (const idx of Array.from(state.gamepadPrev.keys())) {
+      if (!activeIndices.has(idx)) {
+        releaseGamepadState(idx);
+      }
+    }
+
+    if (activeIndices.size === 0) {
+      state.gamepadRaf = 0;
+      return;
+    }
     state.gamepadRaf = requestAnimationFrame(poll);
   }
 
@@ -1210,6 +1401,9 @@ function stopGamepadPolling() {
   if (state.gamepadRaf) {
     cancelAnimationFrame(state.gamepadRaf);
     state.gamepadRaf = 0;
+  }
+  for (const idx of Array.from(state.gamepadPrev.keys())) {
+    releaseGamepadState(idx);
   }
   state.gamepadPrev.clear();
 }
@@ -1342,7 +1536,7 @@ function renderSaveModal() {
       state.confirmDeleteSaveKey = null;
       await deleteSaveSlot(slot.saveKey);
       showToast(t('toast.saveDeleted', { key: slot.saveKey }));
-      await refreshData();
+      await refreshSaves();
     });
 
     actions.append(exportBtn, importBtn, delBtn);
@@ -1402,8 +1596,27 @@ function openPanelModal(tab = 'audio') {
   selectPanelTab(tab);
 }
 
+function schedulePersistPrefs() {
+  if (state.prefsSaveTimer !== null) {
+    clearTimeout(state.prefsSaveTimer);
+  }
+  state.prefsSaveTimer = setTimeout(() => {
+    state.prefsSaveTimer = null;
+    state.prefs = savePlayerPrefs(state.prefs);
+  }, 250);
+}
+
+function flushPersistPrefs() {
+  if (state.prefsSaveTimer !== null) {
+    clearTimeout(state.prefsSaveTimer);
+    state.prefsSaveTimer = null;
+    state.prefs = savePlayerPrefs(state.prefs);
+  }
+}
+
 function closePanelModal() {
   if (!els.panelModal || els.panelModal.hidden) return;
+  flushPersistPrefs();
   els.panelModal.hidden = true;
   clearModifierConfirmTimers();
   state.qsConfirmDeleteSlot = null;
@@ -1433,11 +1646,19 @@ function selectPanelTab(tab) {
   else if (tab === 'modifier') renderModifierTab();
 }
 
-function applyAndPersistAudioMixer(next) {
-  state.prefs = savePlayerPrefs({ ...state.prefs, audioMixer: { ...state.prefs.audioMixer, ...next } });
+function applyAndPersistAudioMixer(next, { deferPersist = false } = {}) {
+  if (deferPersist) {
+    state.prefs = normalizePlayerPrefs({ ...state.prefs, audioMixer: { ...state.prefs.audioMixer, ...next } });
+    schedulePersistPrefs();
+  } else {
+    flushPersistPrefs();
+    state.prefs = savePlayerPrefs({ ...state.prefs, audioMixer: { ...state.prefs.audioMixer, ...next } });
+  }
   state.activeRuntime?.setAudioMixer?.(state.prefs.audioMixer);
   updateMixerHudBadge();
-  renderMixerTab();
+  if (!deferPersist) {
+    renderMixerTab();
+  }
 }
 
 function renderMixerTab() {
@@ -1620,22 +1841,26 @@ async function handleQuickSaveDelete(slot) {
   }
 }
 
-function populateUpscalerSelect() {
+function populateUpscalerSelect(force = false) {
   if (!els.selectUpscaler) return;
   const lang = getLang();
   const cur = state.prefs.display.upscalerMode;
-  els.selectUpscaler.innerHTML = '';
-  for (const mode of UPSCALER_MODES) {
-    const opt = document.createElement('option');
-    opt.value = mode.id;
-    opt.textContent = mode[lang] || mode.en;
-    if (mode.id === cur) opt.selected = true;
-    els.selectUpscaler.appendChild(opt);
+  if (force || els.selectUpscaler.options.length === 0 || state.upscalerSelectLang !== lang) {
+    els.selectUpscaler.innerHTML = '';
+    for (const mode of UPSCALER_MODES) {
+      const opt = document.createElement('option');
+      opt.value = mode.id;
+      opt.textContent = mode[lang] || mode.en;
+      els.selectUpscaler.appendChild(opt);
+    }
+    state.upscalerSelectLang = lang;
+  }
+  if (els.selectUpscaler.value !== cur) {
+    els.selectUpscaler.value = cur;
   }
 }
 
-function applyDisplayPrefsToRuntime() {
-  fitCanvasToStage();
+function applyUpscalerPrefsToRuntime() {
   const d = state.prefs.display;
   if (state.activeRuntime?.supportsUpscaler?.()) {
     state.activeRuntime.setUpscaler({
@@ -1645,8 +1870,24 @@ function applyDisplayPrefsToRuntime() {
       gamma: d.upscalerGamma,
     });
   }
+}
+
+function applyUiScalePrefsToRuntime() {
   const u = state.prefs.uiScale;
   state.activeRuntime?.setUiScale?.(u.fontPct, u.scrollbarPct);
+}
+
+function applyDisplayPrefsToRuntime() {
+  fitCanvasToStage();
+  applyUpscalerPrefsToRuntime();
+  applyUiScalePrefsToRuntime();
+}
+
+function formatUpscalerReadout(prefKey, value) {
+  if (prefKey === 'upscalerStrength') return `${value}%`;
+  if (prefKey === 'upscalerVibrance') return value > 0 ? `+${value}` : String(value);
+  if (prefKey === 'upscalerGamma') return (value / 100).toFixed(2);
+  return String(value);
 }
 
 function renderDisplayTab() {
@@ -1996,7 +2237,7 @@ function bindEvents() {
     try {
       const res = await importSaveZipToSlot(saveKey, file);
       showToast(t('toast.saveImported', { count: res.count }));
-      await refreshData();
+      await refreshSaves();
     } catch (err) {
       showToast(t('toast.saveImportFailed', { reason: err?.message || String(err) }), { duration: 4500 });
     }
@@ -2077,9 +2318,14 @@ function bindEvents() {
 
   // Audio Mixer sliders & mute toggles
   for (const key of ['master', 'bgm', 'se', 'voice']) {
-    $(`mixer-${key}`)?.addEventListener('input', (e) => {
-      applyAndPersistAudioMixer({ [key]: Number(e.target.value) || 0 });
+    const sliderEl = $(`mixer-${key}`);
+    const valEl = $(`mixer-${key}-val`);
+    sliderEl?.addEventListener('input', (e) => {
+      const val = Number(e.target.value) || 0;
+      applyAndPersistAudioMixer({ [key]: val }, { deferPersist: true });
+      if (valEl) valEl.textContent = `${state.prefs.audioMixer[key]}%`;
     });
+    sliderEl?.addEventListener('change', flushPersistPrefs);
   }
   for (const muteBtn of document.querySelectorAll('.mixer-mute-btn')) {
     muteBtn.addEventListener('click', () => {
@@ -2092,62 +2338,77 @@ function bindEvents() {
     applyAndPersistAudioMixer({ ...DEFAULT_AUDIO_MIXER });
   });
 
-  // Display, Upscaler & Font Scale controls
+  // Display, Upscaler & Font Scale controls (decoupled per subsystem; no <select> DOM wipe on drag)
   for (const seg of document.querySelectorAll('[data-scale-mode]')) {
     seg.addEventListener('click', () => {
+      flushPersistPrefs();
       state.prefs = savePlayerPrefs({
         ...state.prefs,
         display: { ...state.prefs.display, scaleMode: seg.dataset.scaleMode },
       });
-      applyDisplayPrefsToRuntime();
-      renderDisplayTab();
+      for (const btn of document.querySelectorAll('[data-scale-mode]')) {
+        btn.classList.toggle('is-active', btn.dataset.scaleMode === state.prefs.display.scaleMode);
+      }
+      fitCanvasToStage();
     });
   }
   els.togglePixelArt?.addEventListener('change', (e) => {
+    flushPersistPrefs();
     state.prefs = savePlayerPrefs({
       ...state.prefs,
       display: { ...state.prefs.display, pixelArt: Boolean(e.target.checked) },
     });
-    applyDisplayPrefsToRuntime();
+    fitCanvasToStage();
   });
   els.selectUpscaler?.addEventListener('change', (e) => {
+    flushPersistPrefs();
     state.prefs = savePlayerPrefs({
       ...state.prefs,
       display: { ...state.prefs.display, upscalerMode: e.target.value || 'default' },
     });
-    applyDisplayPrefsToRuntime();
+    fitCanvasToStage();
+    applyUpscalerPrefsToRuntime();
   });
-  for (const [elKey, prefKey] of [
-    ['upscalerStrength', 'upscalerStrength'],
-    ['upscalerVibrance', 'upscalerVibrance'],
-    ['upscalerGamma', 'upscalerGamma'],
+  for (const [elKey, valKey, prefKey] of [
+    ['upscalerStrength', 'upscalerStrengthVal', 'upscalerStrength'],
+    ['upscalerVibrance', 'upscalerVibranceVal', 'upscalerVibrance'],
+    ['upscalerGamma', 'upscalerGammaVal', 'upscalerGamma'],
   ]) {
     els[elKey]?.addEventListener('input', (e) => {
-      state.prefs = savePlayerPrefs({
+      state.prefs = normalizePlayerPrefs({
         ...state.prefs,
         display: { ...state.prefs.display, [prefKey]: Number(e.target.value) },
       });
-      applyDisplayPrefsToRuntime();
-      renderDisplayTab();
+      if (els[valKey]) {
+        els[valKey].textContent = formatUpscalerReadout(prefKey, state.prefs.display[prefKey]);
+      }
+      schedulePersistPrefs();
+      applyUpscalerPrefsToRuntime();
     });
+    els[elKey]?.addEventListener('change', flushPersistPrefs);
   }
   els.uiscaleFont?.addEventListener('input', (e) => {
-    state.prefs = savePlayerPrefs({
+    state.prefs = normalizePlayerPrefs({
       ...state.prefs,
       uiScale: { ...state.prefs.uiScale, fontPct: Number(e.target.value) || 100 },
     });
-    applyDisplayPrefsToRuntime();
-    renderDisplayTab();
+    if (els.uiscaleFontVal) els.uiscaleFontVal.textContent = `${state.prefs.uiScale.fontPct}%`;
+    schedulePersistPrefs();
+    applyUiScalePrefsToRuntime();
   });
+  els.uiscaleFont?.addEventListener('change', flushPersistPrefs);
   els.uiscaleScrollbar?.addEventListener('input', (e) => {
-    state.prefs = savePlayerPrefs({
+    state.prefs = normalizePlayerPrefs({
       ...state.prefs,
       uiScale: { ...state.prefs.uiScale, scrollbarPct: Number(e.target.value) || 100 },
     });
-    applyDisplayPrefsToRuntime();
-    renderDisplayTab();
+    if (els.uiscaleScrollbarVal) els.uiscaleScrollbarVal.textContent = `${state.prefs.uiScale.scrollbarPct}%`;
+    schedulePersistPrefs();
+    applyUiScalePrefsToRuntime();
   });
+  els.uiscaleScrollbar?.addEventListener('change', flushPersistPrefs);
   $('btn-display-reset')?.addEventListener('click', () => {
+    flushPersistPrefs();
     state.prefs = savePlayerPrefs({
       ...state.prefs,
       display: { ...DEFAULT_DISPLAY_PREFS },
@@ -2241,7 +2502,7 @@ function bindEvents() {
       const existing = state.games.find((g) => g.id === gameId);
       if (existing) {
         await saveLibraryGame({ ...existing, customFontName: saved.name });
-        await refreshData();
+        await refreshLibrary();
       }
       showToast(t('gameSettings.fontSaved', { name: saved.name }));
     } catch (err) {
@@ -2258,7 +2519,7 @@ function bindEvents() {
     const existing = state.games.find((g) => g.id === gameId);
     if (existing) {
       await saveLibraryGame({ ...existing, customFontName: null });
-      await refreshData();
+      await refreshLibrary();
     }
     showToast(t('gameSettings.fontCleared'));
   });
@@ -2279,7 +2540,7 @@ function bindEvents() {
     });
     showToast(t('gameSettings.saved', { title: nextTitle }));
     closeGameSettingsModal();
-    await refreshData();
+    await refreshLibrary();
   });
 
   els.btnVpad.addEventListener('click', () => updateVpadVisible(!state.vpadVisible));
@@ -2313,11 +2574,15 @@ function bindEvents() {
     els.btnFullscreen.title = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
     const label = els.btnFullscreen.querySelector('.hud-drawer-only-label');
     if (label) label.textContent = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
+    requestAnimationFrame(fitCanvasToStage);
   };
 
   els.btnFullscreen.addEventListener('click', async () => {
     updateHudDrawerOpen(false);
-    const reqFs = els.playerView.requestFullscreen || els.playerView.webkitRequestFullscreen;
+    // Request fullscreen on document.documentElement so sibling overlays (#panel-modal, #save-modal, #toast)
+    // remain visible in the Top Layer instead of being clipped out of #player-view.
+    const fsTarget = document.documentElement;
+    const reqFs = fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen;
     const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
     if (typeof reqFs !== 'function') {
       // iPhone Safari fallback: toggle clean immersive HUD collapse
@@ -2328,7 +2593,7 @@ function bindEvents() {
     }
     try {
       if (!getFullscreenElement()) {
-        await reqFs.call(els.playerView);
+        await reqFs.call(fsTarget);
         if (isTouchDevice()) {
           screen.orientation?.lock?.('landscape').catch(() => {});
         }
@@ -2380,20 +2645,33 @@ function bindEvents() {
     fitCanvasToStage();
   }, 120));
   window.addEventListener('blur', releaseAllVirtualInputs);
+  window.addEventListener('pagehide', flushPersistPrefs);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) releaseAllVirtualInputs();
   });
 
-  // Gamepad connect/disconnect notifications
+  // Gamepad connect/disconnect lifecycle (event-driven polling + stuck-key release)
   window.addEventListener('gamepadconnected', (e) => {
     showToast(t('toast.gamepadConnected', { name: e.gamepad?.id || 'Gamepad' }));
+    if (state.activeRuntime && !state.gamepadRaf) {
+      startGamepadPolling();
+    }
   });
-  window.addEventListener('gamepaddisconnected', () => {
+  window.addEventListener('gamepaddisconnected', (e) => {
+    if (e.gamepad && typeof e.gamepad.index === 'number') {
+      releaseGamepadState(e.gamepad.index);
+    }
+    if (!hasConnectedGamepad()) {
+      stopGamepadPolling();
+    }
     showToast(t('toast.gamepadDisconnected'));
   });
 
-  // Escape closes open modals/drawers; non-colliding player shortcuts when playing
+  // Escape closes open modals/drawers; unlock audio for keyboard-only users; non-colliding player shortcuts
   window.addEventListener('keydown', (e) => {
+    if (state.activeRuntime) {
+      state.activeRuntime.unlockAudio?.();
+    }
     if (e.key === 'Escape') {
       if (!els.panelModal.hidden) {
         closePanelModal();

@@ -26,6 +26,7 @@ export async function fetchAssetWithCache(url, options = {}) {
     cacheStorage = resolveCacheStorage(undefined),
     onProgress = null,
     forceRefresh = false,
+    progressThrottleMs = 60,
   } = options;
 
   let cache = null;
@@ -75,22 +76,47 @@ export async function fetchAssetWithCache(url, options = {}) {
   let bytes;
   if (resp.body && typeof resp.body.getReader === 'function') {
     const reader = resp.body.getReader();
-    const chunks = [];
+    let prealloc = total > 0 ? new Uint8Array(total) : null;
+    let chunks = prealloc ? null : [];
     let loaded = 0;
+    let lastProgressAt = 0;
+    let lastReportedLoaded = -1;
+    const throttleMs = Math.max(0, Number(progressThrottleMs) || 0);
+    const emitProgress = (force = false) => {
+      if (typeof onProgress !== 'function') return;
+      const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+      if (!force && lastReportedLoaded >= 0 && throttleMs > 0 && now - lastProgressAt < throttleMs) {
+        return;
+      }
+      lastProgressAt = now;
+      lastReportedLoaded = loaded;
+      onProgress({
+        url,
+        loaded,
+        total,
+        percent: total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : force ? 100 : -1,
+        fromCache: false,
+      });
+    };
     try {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         if (!value || value.byteLength === 0) continue;
-        chunks.push(value);
+        if (prealloc) {
+          if (loaded + value.byteLength <= prealloc.byteLength) {
+            prealloc.set(value, loaded);
+          } else {
+            chunks = [prealloc.subarray(0, loaded), value];
+            prealloc = null;
+          }
+        } else {
+          chunks.push(value);
+        }
         loaded += value.byteLength;
-        onProgress?.({
-          url,
-          loaded,
-          total,
-          percent: total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : -1,
-          fromCache: false,
-        });
+        emitProgress(false);
       }
     } finally {
       try {
@@ -99,11 +125,18 @@ export async function fetchAssetWithCache(url, options = {}) {
         // ignore
       }
     }
-    bytes = new Uint8Array(loaded);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
+    if (loaded !== lastReportedLoaded) {
+      emitProgress(true);
+    }
+    if (prealloc) {
+      bytes = loaded === prealloc.byteLength ? prealloc : prealloc.slice(0, loaded);
+    } else {
+      bytes = new Uint8Array(loaded);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
     }
   } else {
     const buf = await resp.arrayBuffer();
@@ -182,7 +215,8 @@ let fontDbPromise = null;
 
 function openFontDb(idb = globalThis.indexedDB) {
   if (!idb) return Promise.reject(new Error('IndexedDB unavailable'));
-  if (idb === globalThis.indexedDB && fontDbPromise) return fontDbPromise;
+  const isGlobal = idb === globalThis.indexedDB;
+  if (isGlobal && fontDbPromise) return fontDbPromise;
   const p = new Promise((resolve, reject) => {
     const req = idb.open(CUSTOM_FONT_DB_NAME, 1);
     req.onupgradeneeded = () => {
@@ -193,15 +227,30 @@ function openFontDb(idb = globalThis.indexedDB) {
     };
     req.onsuccess = () => {
       const db = req.result;
-      db.onversionchange = () => db.close();
+      db.onversionchange = () => {
+        if (isGlobal && fontDbPromise === p) fontDbPromise = null;
+        db.close();
+      };
+      db.onclose = () => {
+        if (isGlobal && fontDbPromise === p) fontDbPromise = null;
+      };
       resolve(db);
     };
     req.onerror = () => {
-      if (idb === globalThis.indexedDB) fontDbPromise = null;
+      if (isGlobal && fontDbPromise === p) fontDbPromise = null;
       reject(req.error || new Error('Failed to open custom font database'));
     };
+    req.onblocked = () => {
+      if (isGlobal && fontDbPromise === p) fontDbPromise = null;
+      reject(new Error('Custom font database open blocked by another tab'));
+    };
   });
-  if (idb === globalThis.indexedDB) fontDbPromise = p;
+  if (isGlobal) {
+    fontDbPromise = p;
+    p.catch(() => {
+      if (fontDbPromise === p) fontDbPromise = null;
+    });
+  }
   return p;
 }
 

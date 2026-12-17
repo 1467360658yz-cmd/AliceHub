@@ -229,4 +229,111 @@ describe('lazyfs.js — Emscripten 7.0.5 Asyncify streaming protocol', () => {
     assert.equal(Asyncify.rewindStops, 1, 'Must call handleSleep(() => {}) before throwing EIO');
     assert.equal(Asyncify.state, 0);
   });
+
+  it('prevents multi-iovec fd_read stream corruption at chunk boundary via lookahead unwind on iov[0]', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const chunkSize = 131072; // 128 KiB -> effective lookahead = 16384 bytes
+    const fileSize = chunkSize * 2 + 4096;
+    const payload = new Uint8Array(fileSize);
+    for (let i = 0; i < fileSize; i++) payload[i] = (i * 131 + 17) & 0xff;
+
+    const lazy = createLazyFs(FS, {
+      Asyncify,
+      threshold: 1024,
+      chunkSize,
+      cacheBytes: chunkSize * 4,
+    });
+    const node = lazy.mountLazyFile('/game/Rance10CG.afa', makeSliceableFile(payload));
+    const stream = { node, position: 0 };
+
+    // Warm chunk 0 ONLY (chunk 1 remains uncached)
+    const warmup = new Uint8Array(64);
+    assert.equal(node.stream_ops.read(stream, warmup, 0, 64, undefined), 0);
+    await Asyncify.pendingWake;
+    assert.equal(node.stream_ops.read(stream, warmup, 0, 64, undefined), 64);
+    assert.equal(lazy.cache.has(`${node._lazyId}:0`), true);
+    assert.equal(lazy.cache.has(`${node._lazyId}:1`), false);
+
+    // Seek near the end of chunk 0 so iov[0] ends within 512 bytes of chunk 1,
+    // and iov[1] (musl stdio BUFSIZ = 1024) crosses into chunk 1.
+    const startPos = chunkSize - 1000;
+    stream.position = startPos;
+    const iov0 = new Uint8Array(600); // [chunkSize - 1000 .. chunkSize - 400) -> 400 bytes from chunk 1
+    const iov1 = new Uint8Array(1024); // [chunkSize - 400 .. chunkSize + 624) -> crosses into chunk 1!
+
+    // Simulate Emscripten's WASI fd_read multi-iovec loop (restarts from i=0 on Asyncify rewind)
+    const runFdRead = () => {
+      const iovs = [iov0, iov1];
+      let total = 0;
+      for (let i = 0; i < iovs.length; i++) {
+        const n = node.stream_ops.read(stream, iovs[i], 0, iovs[i].length, undefined);
+        if (Asyncify.state === 1) {
+          // Unwound mid-syscall
+          return { unwoundAtIov: i, total };
+        }
+        total += n;
+      }
+      return { unwoundAtIov: -1, total };
+    };
+
+    // First invocation MUST unwind on iov[0] BEFORE mutating stream.position!
+    const firstPass = runFdRead();
+    assert.equal(firstPass.unwoundAtIov, 0, 'Must unwind on iov[0] before stream.position advances');
+    assert.equal(stream.position, startPos, 'stream.position must remain untouched before rewind');
+
+    await Asyncify.pendingWake;
+    assert.equal(Asyncify.state, 2);
+    assert.equal(lazy.cache.has(`${node._lazyId}:0`), true, 'Chunk 0 must not be evicted by lookahead');
+    assert.equal(lazy.cache.has(`${node._lazyId}:1`), true, 'Chunk 1 must be pre-cached by lookahead');
+
+    // Rewind invocation MUST complete BOTH iov[0] and iov[1] synchronously with exact uncorrupted bytes!
+    const rewindPass = runFdRead();
+    assert.equal(rewindPass.unwoundAtIov, -1, 'Both iov[0] and iov[1] must complete without a second unwind');
+    assert.equal(rewindPass.total, iov0.length + iov1.length);
+    assert.equal(stream.position, startPos + iov0.length + iov1.length);
+    assert.deepEqual(iov0, payload.subarray(startPos, startPos + iov0.length));
+    assert.deepEqual(iov1, payload.subarray(startPos + iov0.length, startPos + iov0.length + iov1.length));
+    lazy.dispose();
+  });
+
+  it('enforces cumulative MEMFS budget and routes overflow files to LAZYFS while prioritizing smallest files', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, {
+      Asyncify,
+      threshold: 100,
+      maxMemfsBytes: 60,
+      chunkSize: 32,
+      cacheBytes: 128,
+    });
+
+    const f50 = makeSliceableFile(new Uint8Array(50).fill(5));
+    const f40 = makeSliceableFile(new Uint8Array(40).fill(4));
+    const f20 = makeSliceableFile(new Uint8Array(20).fill(2));
+    const f10 = makeSliceableFile(new Uint8Array(10).fill(1));
+    const f120 = makeSliceableFile(new Uint8Array(120).fill(9));
+
+    const files = new Map([
+      ['mid50.dat', f50],
+      ['mid40.dat', f40],
+      ['small20.ain', f20],
+      ['AliceStart.ini', f10],
+      ['huge120.afa', f120],
+    ]);
+
+    const res = await lazy.mountGameFiles(files, '/game');
+    // Smallest files (10 + 20 = 30 <= 60) fit in MEMFS; next smallest is 40 (30+40=70 > 60) so 40, 50, and 120 go to LAZYFS!
+    assert.deepEqual(res, { total: 5, memfsCount: 2, lazyCount: 3 });
+    assert.equal(FS.writtenMemfsFiles.has('/game/AliceStart.ini'), true);
+    assert.equal(FS.writtenMemfsFiles.has('/game/small20.ain'), true);
+    assert.equal(FS.writtenMemfsFiles.has('/game/mid40.dat'), false);
+    assert.equal(FS.writtenMemfsFiles.has('/game/mid50.dat'), false);
+
+    const gameDir = FS.lookupPath('/game').node;
+    assert.equal(gameDir.contents['mid40.dat']._lazySize, 40);
+    assert.equal(gameDir.contents['mid50.dat']._lazySize, 50);
+    assert.equal(gameDir.contents['huge120.afa']._lazySize, 120);
+    lazy.dispose();
+  });
 });

@@ -322,8 +322,7 @@ function createZipEntry(source, meta) {
     const dataOffset = await resolveDataOffset();
 
     if (meta.method === 0) {
-      const slice = await source.readRange(dataOffset, dataOffset + limit);
-      return new Uint8Array(slice);
+      return source.readRange(dataOffset, dataOffset + limit);
     }
 
     const stream = await openStream();

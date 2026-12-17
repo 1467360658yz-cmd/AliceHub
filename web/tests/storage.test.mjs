@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { openIdbfsDb, listAllSaveSlots } from '../js/storage.js';
+import {
+  deleteSaveSlot,
+  exportSaveSlotZip,
+  listAllSaveSlots,
+  openIdbfsDb,
+  writeFileToOpfs,
+} from '../js/storage.js';
+import { openZip } from '../js/zip.js';
 
 function createFakeIndexedDB() {
   const dbs = new Map();
@@ -16,7 +23,17 @@ function createFakeIndexedDB() {
     };
   }
 
-  function makeStoreHandle(storeDef) {
+  function matchesKeyOrRange(key, query) {
+    if (query === undefined || query === null) return true;
+    if (typeof query === 'object' && 'lower' in query && 'upper' in query) {
+      const aboveLower = query.lowerOpen ? key > query.lower : key >= query.lower;
+      const belowUpper = query.upperOpen ? key < query.upper : key <= query.upper;
+      return aboveLower && belowUpper;
+    }
+    return key === query;
+  }
+
+  function makeStoreHandle(storeDef, stats) {
     return {
       get indexNames() {
         return makeNameList([...storeDef.indexes.keys()]);
@@ -31,8 +48,30 @@ function createFakeIndexedDB() {
         queueMicrotask(() => req.onsuccess?.());
         return req;
       },
-      openCursor() {
-        const entries = [...storeDef.records.entries()];
+      count(query) {
+        const req = { result: 0 };
+        let c = 0;
+        for (const k of storeDef.records.keys()) {
+          if (matchesKeyOrRange(k, query)) c += 1;
+        }
+        req.result = c;
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+      delete(query) {
+        for (const k of [...storeDef.records.keys()]) {
+          if (matchesKeyOrRange(k, query)) {
+            storeDef.records.delete(k);
+          }
+        }
+        const req = {};
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+      openCursor(query) {
+        const entries = [...storeDef.records.entries()]
+          .filter(([k]) => matchesKeyOrRange(k, query))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         let i = 0;
         const req = {};
         const step = () => {
@@ -42,9 +81,11 @@ function createFakeIndexedDB() {
             return;
           }
           const [key, value] = entries[i++];
+          stats.cursorVisitedKeys.push(key);
           req.result = {
             key,
             value,
+            delete: () => storeDef.records.delete(key),
             continue: () => queueMicrotask(step),
           };
           req.onsuccess?.();
@@ -54,6 +95,8 @@ function createFakeIndexedDB() {
       },
     };
   }
+
+  const stats = { cursorVisitedKeys: [] };
 
   function makeDbHandle(def) {
     return {
@@ -66,13 +109,13 @@ function createFakeIndexedDB() {
       createObjectStore(name) {
         const storeDef = { records: new Map(), indexes: new Map() };
         def.stores.set(name, storeDef);
-        return makeStoreHandle(storeDef);
+        return makeStoreHandle(storeDef, stats);
       },
       transaction(storeName) {
         const storeDef = def.stores.get(storeName);
         if (!storeDef) throw new Error(`Missing store ${storeName}`);
         const tx = {
-          objectStore: () => makeStoreHandle(storeDef),
+          objectStore: () => makeStoreHandle(storeDef, stats),
           oncomplete: null,
           onerror: null,
           onabort: null,
@@ -86,6 +129,7 @@ function createFakeIndexedDB() {
 
   return {
     _dbs: dbs,
+    _stats: stats,
     open(name, version) {
       const req = { result: null, error: null, transaction: null, onupgradeneeded: null, onsuccess: null, onerror: null };
       queueMicrotask(() => {
@@ -110,7 +154,7 @@ function createFakeIndexedDB() {
         req.result = handle;
         if (needsUpgrade && req.onupgradeneeded) {
           req.transaction = {
-            objectStore: (s) => makeStoreHandle(def.stores.get(s)),
+            objectStore: (s) => makeStoreHandle(def.stores.get(s), stats),
           };
           req.onupgradeneeded();
         }
@@ -177,5 +221,126 @@ describe('storage.js — Emscripten IDBFS schema & repair', () => {
     assert.deepEqual(fileStore.indexes.get('timestamp'), { keyPath: 'timestamp', unique: false });
     const preserved = fileStore.records.get('/save/xsystem4/rance10/slot1.asd');
     assert.deepEqual(preserved.contents, legacyPayload);
+  });
+
+  it('scopes exportSaveSlotZip() and deleteSaveSlot() via IDBKeyRange without scanning other games', async () => {
+    const prevKeyRange = globalThis.IDBKeyRange;
+    globalThis.IDBKeyRange = {
+      bound(lower, upper, lowerOpen = false, upperOpen = false) {
+        return { lower, upper, lowerOpen, upperOpen };
+      },
+    };
+    try {
+      const idb = createFakeIndexedDB();
+      const ts = new Date('2026-12-17T00:00:00Z');
+      const r10Payload = new Uint8Array([10, 20, 30, 40]);
+      const otherPayload = new Uint8Array([99, 98, 97]);
+      const siblingPayload = new Uint8Array([55, 66]);
+
+      idb._dbs.set('/save', {
+        version: 21,
+        stores: new Map([
+          [
+            'FILE_DATA',
+            {
+              records: new Map([
+                ['/save/xsystem4/rance10', { timestamp: ts, mode: 0o040777 }],
+                ['/save/xsystem4/rance10/slot1.asd', { timestamp: ts, mode: 0o100644, contents: r10Payload }],
+                ['/save/xsystem4/rance10_2/slot1.asd', { timestamp: ts, mode: 0o100644, contents: siblingPayload }],
+                ['/save/xsystem4/huge_other/quicksave.qsv', { timestamp: ts, mode: 0o100644, contents: otherPayload }],
+              ]),
+              indexes: new Map([['timestamp', { keyPath: 'timestamp', unique: false }]]),
+            },
+          ],
+        ]),
+      });
+
+      // 1. Export only xsystem4/rance10 -> cursor MUST visit ONLY /save/xsystem4/rance10/*
+      const zipBytes = await exportSaveSlotZip('xsystem4/rance10', idb);
+      assert.ok(zipBytes);
+      assert.deepEqual(idb._stats.cursorVisitedKeys, ['/save/xsystem4/rance10/slot1.asd']);
+
+      const zip = await openZip(zipBytes);
+      assert.equal(zip.entries.length, 1);
+      assert.equal(zip.entries[0].path, 'slot1.asd');
+      assert.deepEqual(await zip.entries[0].extract(), r10Payload);
+
+      // 2. Delete xsystem4/rance10 -> MUST NOT open a value cursor, MUST return exact deleted count (2),
+      //    and MUST leave both rance10_2 (prefix sibling) and huge_other untouched!
+      idb._stats.cursorVisitedKeys.length = 0;
+      const deletedCount = await deleteSaveSlot('xsystem4/rance10', idb);
+      assert.equal(deletedCount, 2);
+      assert.equal(idb._stats.cursorVisitedKeys.length, 0, 'deleteSaveSlot must not scan via value cursor');
+
+      const remaining = [...idb._dbs.get('/save').stores.get('FILE_DATA').records.keys()].sort();
+      assert.deepEqual(remaining, [
+        '/save/xsystem4/huge_other/quicksave.qsv',
+        '/save/xsystem4/rance10_2/slot1.asd',
+      ]);
+    } finally {
+      globalThis.IDBKeyRange = prevKeyRange;
+    }
+  });
+
+  it('caches OPFS directory handles and uses fast Blob write / pipeTo(writable) paths', async () => {
+    let dirLookupCount = 0;
+    const writtenBlobs = [];
+    const pipedPayloads = [];
+
+    function makeDirHandle() {
+      const subdirs = new Map();
+      const files = new Map();
+      return {
+        async getDirectoryHandle(name) {
+          dirLookupCount += 1;
+          if (!subdirs.has(name)) subdirs.set(name, makeDirHandle());
+          return subdirs.get(name);
+        },
+        async getFileHandle(name) {
+          if (!files.has(name)) {
+            files.set(name, {
+              async createWritable() {
+                const chunks = [];
+                const ws = new WritableStream({
+                  write(chunk) {
+                    chunks.push(chunk);
+                  },
+                  close() {
+                    pipedPayloads.push({ name, chunks });
+                  },
+                });
+                ws.write = async (data) => {
+                  writtenBlobs.push({ name, data });
+                };
+                ws.close = async () => {};
+                return ws;
+              },
+            });
+          }
+          return files.get(name);
+        },
+      };
+    }
+
+    const rootDir = makeDirHandle();
+    const dirCache = new Map();
+
+    // Two files in the same nested directory share cached dir handles (only 2 lookups total, not 4!)
+    const blob = new Blob([new Uint8Array([1, 2, 3])]);
+    await writeFileToOpfs(rootDir, 'Data/Sub/a.dat', blob, { dirCache });
+    await writeFileToOpfs(rootDir, 'Data/Sub/b.dat', new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array([4, 5]));
+        c.close();
+      },
+    }), { dirCache });
+
+    assert.equal(dirLookupCount, 2, 'dirCache must reuse Data and Data/Sub directory handles');
+    assert.equal(writtenBlobs.length, 1);
+    assert.equal(writtenBlobs[0].name, 'a.dat');
+    assert.equal(writtenBlobs[0].data, blob, 'Blob source must be written directly via writable.write(blob)');
+    assert.equal(pipedPayloads.length, 1);
+    assert.equal(pipedPayloads[0].name, 'b.dat');
+    assert.deepEqual(pipedPayloads[0].chunks[0], new Uint8Array([4, 5]));
   });
 });

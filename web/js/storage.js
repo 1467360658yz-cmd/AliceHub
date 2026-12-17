@@ -48,7 +48,7 @@ let libraryDbPromise = null;
 
 function openLibraryDb() {
   if (libraryDbPromise) return libraryDbPromise;
-  libraryDbPromise = new Promise((resolve, reject) => {
+  const p = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB is not available in this browser'));
       return;
@@ -62,15 +62,29 @@ function openLibraryDb() {
     };
     req.onsuccess = () => {
       const db = req.result;
-      db.onversionchange = () => db.close();
+      db.onversionchange = () => {
+        if (libraryDbPromise === p) libraryDbPromise = null;
+        db.close();
+      };
+      db.onclose = () => {
+        if (libraryDbPromise === p) libraryDbPromise = null;
+      };
       resolve(db);
     };
     req.onerror = () => {
-      libraryDbPromise = null;
+      if (libraryDbPromise === p) libraryDbPromise = null;
       reject(req.error || new Error('Failed to open library database'));
     };
+    req.onblocked = () => {
+      if (libraryDbPromise === p) libraryDbPromise = null;
+      reject(new Error('Library database open blocked by another tab'));
+    };
   });
-  return libraryDbPromise;
+  libraryDbPromise = p;
+  p.catch(() => {
+    if (libraryDbPromise === p) libraryDbPromise = null;
+  });
+  return p;
 }
 
 function idbReq(request) {
@@ -142,23 +156,49 @@ export async function getOpfsGameDir(opfsDirName, create = true) {
   return gamesRoot.getDirectoryHandle(opfsDirName, { create });
 }
 
+async function resolveOpfsSubdir(gameDirHandle, parts, dirCache) {
+  let dir = gameDirHandle;
+  let pathKey = '';
+  for (const seg of parts) {
+    pathKey = pathKey ? `${pathKey}/${seg}` : seg;
+    if (dirCache) {
+      let pending = dirCache.get(pathKey);
+      if (!pending) {
+        const parentDir = dir;
+        pending = parentDir.getDirectoryHandle(seg, { create: true });
+        dirCache.set(pathKey, pending);
+        pending.catch(() => {
+          if (dirCache.get(pathKey) === pending) dirCache.delete(pathKey);
+        });
+      }
+      dir = await pending;
+    } else {
+      dir = await dir.getDirectoryHandle(seg, { create: true });
+    }
+  }
+  return dir;
+}
+
 /**
  * Stream a ReadableStream<Uint8Array>, Blob/File, or Uint8Array directly into OPFS
  * without buffering multi-GB files in RAM.
  */
-export async function writeFileToOpfs(gameDirHandle, relPath, source) {
+export async function writeFileToOpfs(gameDirHandle, relPath, source, options = {}) {
   const clean = sanitizeZipPath(relPath);
   if (!clean) throw new Error(`Invalid relative path: ${relPath}`);
   const parts = clean.split('/');
   const fileName = parts.pop();
 
-  let dir = gameDirHandle;
-  for (const seg of parts) {
-    dir = await dir.getDirectoryHandle(seg, { create: true });
-  }
-
+  const dir = await resolveOpfsSubdir(gameDirHandle, parts, options?.dirCache || null);
   const fileHandle = await dir.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable();
+
+  // Fast path: stream directly into WritableStream via native pipeTo() with backpressure
+  if (source && typeof source.pipeTo === 'function' && typeof writable.getWriter === 'function') {
+    await source.pipeTo(writable);
+    return;
+  }
+
   try {
     if (source && typeof source.getReader === 'function') {
       const reader = source.getReader();
@@ -173,7 +213,14 @@ export async function writeFileToOpfs(gameDirHandle, relPath, source) {
       } finally {
         reader.releaseLock();
       }
+    } else if (typeof Blob !== 'undefined' && source instanceof Blob) {
+      // Fast path: let browser copy Blob/File directly without JS chunk-pumping
+      await writable.write(source);
     } else if (source && typeof source.stream === 'function') {
+      if (typeof writable.getWriter === 'function') {
+        await source.stream().pipeTo(writable);
+        return;
+      }
       const reader = source.stream().getReader();
       try {
         while (true) {
@@ -555,8 +602,13 @@ export async function exportSaveSlotZip(saveKey, idb = globalThis.indexedDB) {
     const store = tx.objectStore(IDBFS_STORE_NAME);
     const zipEntries = [];
 
+    const prefixRange =
+      typeof globalThis.IDBKeyRange?.bound === 'function'
+        ? globalThis.IDBKeyRange.bound(prefix, `${prefix}\uffff`)
+        : undefined;
+
     await new Promise((resolve, reject) => {
-      const req = store.openCursor();
+      const req = prefixRange ? store.openCursor(prefixRange) : store.openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
         if (!cursor) {
@@ -689,10 +741,61 @@ export async function deleteSaveSlot(saveKey, idb = globalThis.indexedDB) {
   try {
     const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
     const store = tx.objectStore(IDBFS_STORE_NAME);
+    const prefixRange =
+      typeof globalThis.IDBKeyRange?.bound === 'function'
+        ? globalThis.IDBKeyRange.bound(prefix, `${prefix}\uffff`)
+        : null;
     let deleted = 0;
 
+    if (prefixRange && typeof store.delete === 'function' && typeof store.count === 'function') {
+      // Queue counts + range deletes synchronously in FIFO order on the same transaction
+      // so zero record values are deserialized and the transaction never auto-commits mid-op.
+      const exactCountReq = store.count(exact);
+      const prefixCountReq = store.count(prefixRange);
+      store.delete(exact);
+      store.delete(prefixRange);
+      const [exactCount, prefixCount] = await Promise.all([
+        idbReq(exactCountReq),
+        idbReq(prefixCountReq),
+        idbTxDone(tx),
+      ]);
+      deleted = (Number(exactCount) || 0) + (Number(prefixCount) || 0);
+      return deleted;
+    }
+
+    if (typeof store.openKeyCursor === 'function') {
+      // Key-only cursor fallback: never deserializes multi-MB file payloads.
+      const exactRange =
+        prefixRange && typeof globalThis.IDBKeyRange?.bound === 'function'
+          ? globalThis.IDBKeyRange.bound(exact, `${prefix}\uffff`)
+          : undefined;
+      await new Promise((resolve, reject) => {
+        const req = exactRange ? store.openKeyCursor(exactRange) : store.openKeyCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) {
+            resolve();
+            return;
+          }
+          const key = String(cursor.key);
+          if (key === exact || key.startsWith(prefix)) {
+            if (typeof store.delete === 'function') {
+              store.delete(cursor.key);
+            } else if (typeof cursor.delete === 'function') {
+              cursor.delete();
+            }
+            deleted += 1;
+          }
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error || new Error('Failed to delete IDBFS saves'));
+      });
+      await idbTxDone(tx);
+      return deleted;
+    }
+
     await new Promise((resolve, reject) => {
-      const req = store.openCursor();
+      const req = prefixRange ? store.openCursor(globalThis.IDBKeyRange.bound(exact, `${prefix}\uffff`)) : store.openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
         if (!cursor) {

@@ -149,6 +149,8 @@ export function computeCanvasDisplaySize(stageW, stageH, canvasW, canvasH, scale
 /**
  * Compute crisp physical WebGL2 drawing-buffer dimensions matching CSS layout size * devicePixelRatio,
  * preserving exact logical aspect ratio and clamping within [logicalSize .. maxDim].
+ * Caps DPR <= 2 and default maxDim to 2560 (1920 on mobile/coarse-pointer GPUs) to avoid wasteful
+ * 3x/4K fragment fillrate while keeping razor-sharp HiDPI text.
  * Keeps 1:1 logical dimensions when CSS Nearest pixel-art mode is active without a WebGL2 upscaler.
  */
 export function computeCanvasBackingSize(
@@ -157,7 +159,7 @@ export function computeCanvasBackingSize(
   logicalW,
   logicalH,
   dpr = 1,
-  { pixelArt = false, upscalerMode = 'default', maxDim = 3840 } = {},
+  { pixelArt = false, upscalerMode = 'default', mobile = false, maxDim = undefined } = {},
 ) {
   const lw = Math.max(1, Math.round(Number(logicalW) || 1));
   const lh = Math.max(1, Math.round(Number(logicalH) || 1));
@@ -170,10 +172,11 @@ export function computeCanvasBackingSize(
     return { width: lw, height: lh };
   }
   const rawDpr = Number(dpr);
-  const safeDpr = Number.isFinite(rawDpr) ? Math.max(1, Math.min(3, rawDpr)) : 1;
+  const safeDpr = Number.isFinite(rawDpr) ? Math.max(1, Math.min(2, rawDpr)) : 1;
   const physW = cw * safeDpr;
   const physH = ch * safeDpr;
-  const cap = Math.max(lw, lh, Math.round(Number(maxDim) || 3840));
+  const defaultMaxDim = mobile ? 1920 : 2560;
+  const cap = Math.max(lw, lh, Math.round(Number(maxDim) || defaultMaxDim));
 
   let scale = Math.min(physW / lw, physH / lh);
   if (scale < 1) scale = 1;

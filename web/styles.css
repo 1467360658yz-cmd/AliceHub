@@ -734,7 +734,6 @@ button { cursor: pointer; touch-action: manipulation; }
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: rgba(12, 12, 18, 0.72);
-  backdrop-filter: blur(10px);
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-2);
@@ -989,8 +988,7 @@ button { cursor: pointer; touch-action: manipulation; }
 .vpad-btn {
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(12, 12, 18, 0.56);
-  backdrop-filter: blur(8px);
+  background: rgba(12, 12, 18, 0.72);
   color: rgba(243, 243, 245, 0.85);
   font-size: 14px;
   display: grid;
@@ -1027,8 +1025,7 @@ button { cursor: pointer; touch-action: manipulation; }
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(12, 12, 18, 0.56);
-  backdrop-filter: blur(8px);
+  background: rgba(12, 12, 18, 0.72);
   font-size: 11.5px;
   color: var(--text);
   user-select: none;
@@ -1049,8 +1046,7 @@ button { cursor: pointer; touch-action: manipulation; }
   height: 62px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.26);
-  background: rgba(12, 12, 18, 0.62);
-  backdrop-filter: blur(8px);
+  background: rgba(12, 12, 18, 0.72);
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
@@ -2085,7 +2081,7 @@ button { cursor: pointer; touch-action: manipulation; }
   .vpad-btn {
     border-radius: 10px;
     font-size: 12.5px;
-    background: rgba(12, 12, 18, 0.44);
+    background: rgba(12, 12, 18, 0.62);
   }
 
   .vpad-actions {
@@ -2095,7 +2091,7 @@ button { cursor: pointer; touch-action: manipulation; }
   .vpad-pill {
     padding: 4px 9px;
     font-size: 10.5px;
-    background: rgba(12, 12, 18, 0.44);
+    background: rgba(12, 12, 18, 0.62);
   }
 
   .vpad-main-row {
@@ -2106,7 +2102,7 @@ button { cursor: pointer; touch-action: manipulation; }
     width: 52px;
     height: 52px;
     font-size: 11.5px;
-    background: rgba(12, 12, 18, 0.48);
+    background: rgba(12, 12, 18, 0.66);
   }
 }
 

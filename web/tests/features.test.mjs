@@ -121,6 +121,55 @@ describe('asset_cache.js — Cache Storage & streaming progress', () => {
     assert.equal(cleared, true);
     assert.equal(await cacheStorage.has(ASSET_CACHE_NAME), false);
   });
+
+  it('preallocates Uint8Array(total), throttles progress updates, and handles Content-Length overflow cleanly', async () => {
+    const cacheStorage = createMockCacheStorage();
+    const total = 100;
+    const payload = new Uint8Array(total);
+    for (let i = 0; i < total; i++) payload[i] = (i * 7) & 0xff;
+
+    const makeStreamFetch = (declaredLength) => async () => {
+      let off = 0;
+      const stream = new ReadableStream({
+        pull(controller) {
+          if (off >= payload.length) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(payload.subarray(off, off + 10));
+          off += 10;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(declaredLength),
+        },
+      });
+    };
+
+    // 10 synchronous-ish chunks within < 1ms with 60ms throttle -> only first + final progress events!
+    const events = [];
+    const exactRes = await fetchAssetWithCache('./assets/test-prealloc.bin', {
+      fetchFn: makeStreamFetch(total),
+      cacheStorage,
+      progressThrottleMs: 60,
+      onProgress: (p) => events.push(p),
+    });
+    assert.deepEqual(exactRes.bytes, payload);
+    assert.equal(events.length, 2, '10 rapid chunks should throttle to first + final progress event');
+    assert.equal(events[0].loaded, 10);
+    assert.equal(events[1].loaded, 100);
+    assert.equal(events[1].percent, 100);
+
+    // Declared Content-Length smaller than decoded body (e.g. compressed transfer) falls back cleanly
+    const overflowRes = await fetchAssetWithCache('./assets/test-overflow.bin', {
+      fetchFn: makeStreamFetch(32),
+      cacheStorage,
+    });
+    assert.deepEqual(overflowRes.bytes, payload);
+  });
 });
 
 describe('detect.js — mixed Shift-JIS comment + GBK GameName INI parsing', () => {
@@ -245,14 +294,18 @@ describe('modifiers.js — title cleaning, canvas scaling, prefs & modifier cata
     // 1.21x desktop (2000x927 viewport with 1547x870 canvas CSS, 1280x720 game, DPR=1)
     assert.deepEqual(computeCanvasBackingSize(1547, 870, 1280, 720, 1), { width: 1547, height: 870 });
 
-    // 2x Retina desktop (1440x810 CSS -> 2880x1620 physical)
-    assert.deepEqual(computeCanvasBackingSize(1440, 810, 1280, 720, 2), { width: 2880, height: 1620 });
+    // 2x Retina desktop (1440x810 CSS -> capped at 2560x1440 QHD to preserve crisp 2x text without 4K fillrate waste)
+    assert.deepEqual(computeCanvasBackingSize(1440, 810, 1280, 720, 2), { width: 2560, height: 1440 });
 
-    // 3x mobile landscape phone (698x393 CSS -> 2094x1178 physical, preserving 16:9)
-    assert.deepEqual(computeCanvasBackingSize(698, 393, 1280, 720, 3), { width: 2094, height: 1178 });
+    // 3x mobile landscape phone (698x393 CSS -> DPR capped at 2 -> 1396x785, crisp >1x Lanczos-2 with 2.25x less fillrate)
+    assert.deepEqual(computeCanvasBackingSize(698, 393, 1280, 720, 3, { mobile: true }), { width: 1396, height: 785 });
 
-    // 4K cap at 3840x2160
-    assert.deepEqual(computeCanvasBackingSize(2560, 1440, 1280, 720, 2), { width: 3840, height: 2160 });
+    // Large mobile/tablet screen with mobile: true caps at 1920x1080
+    assert.deepEqual(computeCanvasBackingSize(1100, 619, 1280, 720, 2, { mobile: true }), { width: 1920, height: 1080 });
+
+    // 4K/5K desktop caps at 2560x1440 by default (and honors explicit maxDim override)
+    assert.deepEqual(computeCanvasBackingSize(2560, 1440, 1280, 720, 2), { width: 2560, height: 1440 });
+    assert.deepEqual(computeCanvasBackingSize(2560, 1440, 1280, 720, 2, { maxDim: 3840 }), { width: 3840, height: 2160 });
 
     // Never downscales below logical game size on small 1x windows
     assert.deepEqual(computeCanvasBackingSize(800, 450, 1280, 720, 1), { width: 1280, height: 720 });
@@ -265,10 +318,10 @@ describe('modifiers.js — title cleaning, canvas scaling, prefs & modifier cata
       computeCanvasBackingSize(1440, 810, 1280, 720, 2, { pixelArt: true, upscalerMode: 'default' }),
       { width: 1280, height: 720 },
     );
-    // Explicit WebGL2 upscaler (e.g. xBRZ) still renders at full HiDPI physical resolution
+    // Explicit WebGL2 upscaler (e.g. xBRZ) still renders at full HiDPI QHD resolution
     assert.deepEqual(
       computeCanvasBackingSize(1440, 810, 1280, 720, 2, { pixelArt: true, upscalerMode: 'xbrz' }),
-      { width: 2880, height: 1620 },
+      { width: 2560, height: 1440 },
     );
   });
 

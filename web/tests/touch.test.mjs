@@ -114,6 +114,38 @@ describe('touch.js — pointer-captured thumb-sliding D-pad controller', () => {
     ctrl.releaseAll();
     assert.equal(buttons.down.classList.contains('is-pressed'), false);
   });
+
+  it('caches dpadEl.getBoundingClientRect() on pointerdown instead of reflowing on every pointermove', () => {
+    let rectCalls = 0;
+    const baseEl = createMockElement({ left: 0, top: 0, width: 120, height: 120 });
+    baseEl.getBoundingClientRect = () => {
+      rectCalls += 1;
+      return { left: 0, top: 0, width: 120, height: 120 };
+    };
+    const buttons = {
+      up: createMockElement({}),
+      down: createMockElement({}),
+      left: createMockElement({}),
+      right: createMockElement({}),
+    };
+    const ctrl = attachDpadController({ dpadEl: baseEl, buttons });
+
+    baseEl.emit('pointerdown', { pointerId: 1, target: buttons.up, clientX: 60, clientY: 15 });
+    assert.equal(rectCalls, 1);
+
+    // 5 consecutive pointermove events must reuse cached rect with 0 additional getBoundingClientRect() calls
+    for (let i = 0; i < 5; i++) {
+      baseEl.emit('pointermove', { pointerId: 1, clientX: 90 + i, clientY: 60 });
+    }
+    assert.equal(rectCalls, 1);
+
+    // Invalidation forces fresh rect read on next move
+    ctrl.invalidateRect();
+    baseEl.emit('pointermove', { pointerId: 1, clientX: 60, clientY: 110 });
+    assert.equal(rectCalls, 2);
+
+    ctrl.releaseAll();
+  });
 });
 
 describe('touch.js — mobile viewport & capability detection', () => {

@@ -74,10 +74,27 @@ export function detectMobileCapabilities(win = globalThis.window, nav = globalTh
  * Attach a pointer-captured, thumb-sliding 8-way virtual D-pad controller.
  */
 export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInteract }) {
-  if (!dpadEl) return { releaseAll() {} };
+  if (!dpadEl) return { releaseAll() {}, invalidateRect() {} };
 
   const held = { up: false, down: false, left: false, right: false };
   let activePointerId = null;
+  let cachedRect = null;
+
+  function invalidateRect() {
+    cachedRect = null;
+  }
+
+  function getDpadRect() {
+    if (!cachedRect || !cachedRect.width || !cachedRect.height) {
+      cachedRect = dpadEl.getBoundingClientRect();
+    }
+    return cachedRect;
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', invalidateRect);
+    window.addEventListener('orientationchange', invalidateRect);
+  }
 
   function applyDirections(next) {
     for (const dir of ['up', 'down', 'left', 'right']) {
@@ -93,6 +110,7 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
 
   function releaseAll() {
     activePointerId = null;
+    cachedRect = null;
     applyDirections({ up: false, down: false, left: false, right: false });
   }
 
@@ -103,8 +121,8 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
       applyDirections(next);
       return;
     }
-    const rect = dpadEl.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
+    const rect = getDpadRect();
+    if (!rect || !rect.width || !rect.height) return;
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
     const radius = Math.min(rect.width, rect.height) * 0.5;
@@ -126,6 +144,8 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
     onInteract?.();
     if (activePointerId !== null && activePointerId !== e.pointerId) return;
     activePointerId = e.pointerId;
+    // Snapshot geometry once on gesture start so 120 Hz pointermove never forces reflow
+    cachedRect = dpadEl.getBoundingClientRect();
     try {
       dpadEl.setPointerCapture?.(e.pointerId);
     } catch {
@@ -162,5 +182,5 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
     }
   });
 
-  return { releaseAll };
+  return { releaseAll, invalidateRect };
 }

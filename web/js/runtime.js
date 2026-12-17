@@ -167,24 +167,7 @@ async function loadEngineFactory(engine) {
     throw new Error(`Unknown engine: ${engine}`);
   }
 
-  // Probe availability first so 404 yields a crisp localized error
-  let headOk = true;
-  try {
-    const check = await fetch(url, { method: 'HEAD' });
-    if (!check.ok && check.status === 404) {
-      headOk = false;
-    }
-  } catch {
-    // Ignore HEAD restrictions on static servers that only allow GET
-  }
-  if (!headOk) {
-    const err = new Error(`Engine script not found: ${url}`);
-    err.code = 'ENGINE_MISSING';
-    err.url = url;
-    throw err;
-  }
-
-  // Try native ES module import first (Emscripten -sEXPORT_ES6=1 -sMODULARIZE=1)
+  // Try native ES module import directly (no upfront HEAD RTT probe)
   try {
     const resolvedUrl =
       typeof document !== 'undefined' && document.baseURI
@@ -198,6 +181,13 @@ async function loadEngineFactory(engine) {
   } catch (importErr) {
     // Fall through to classic script-tag modularized loader if file is not an ES module
     if (importErr?.code === 'ENGINE_MISSING') throw importErr;
+  }
+
+  if (typeof document === 'undefined') {
+    const err = new Error(`Engine script not found: ${url}`);
+    err.code = 'ENGINE_MISSING';
+    err.url = url;
+    throw err;
   }
 
   // Fallback: load as classic script and inspect global factory
@@ -367,6 +357,7 @@ export async function launchGameRuntime({
   fileMap,
   canvas,
   launchOptions = {},
+  shouldAbort = null,
   onStatus = null,
   onTitleChange = null,
   onSkipStateChange = null,
@@ -377,246 +368,396 @@ export async function launchGameRuntime({
   onLog = null,
 }) {
   let wasmModule = null;
+  let FS = null;
   let lazyFs = null;
+  let bridge = null;
   let stopped = false;
+  let stopping = false;
   let ctrlSkipActive = false;
   let currentSpeedPct = 100;
+  let listenersAttached = false;
+  let handleVisibility = null;
+  let handlePageHide = null;
+  let handleBeforeUnload = null;
+  let syncHookRef = null;
 
   const encoding = launchOptions.encoding || game.encoding || 'auto';
-  const customFontBytes =
+  let customFontBytes =
     launchOptions.customFontBytes instanceof Uint8Array && launchOptions.customFontBytes.byteLength > 0
       ? launchOptions.customFontBytes
       : null;
+  const hasCustomFont = Boolean(customFontBytes);
   const initialMixer = launchOptions.audioMixer || null;
   const initialUpscaler = launchOptions.upscaler || null;
   const initialUiScale = launchOptions.uiScale || null;
   const initialDisplaySize = launchOptions.initialDisplaySize || null;
 
-  onStatus?.('loadingEngine');
-  const factory = await loadEngineFactory(game.engine);
-
-  // Install unified xsystem35 / system3 shell & WebAudio bridge before instantiation
-  const bridge = createXSystem35Bridge(() => wasmModule, {
-    mixerMode: game.engine === ENGINES.SYSTEM3 ? 'bridge' : 'engine',
-    onTitleChange,
-    onWindowSizeChanged,
-    onSkipStateChange,
-    onSyncComplete,
-    onSyncError,
-    onExit: (code) => {
-      onExit?.(code);
-      return -1;
-    },
-  });
-  if (initialMixer && game.engine === ENGINES.SYSTEM3) {
-    bridge.setUserMixer(initialMixer);
-  }
-
-  // Expose global debounced save sync hook for xsystem4 WASM builds
-  globalThis.alicehubSyncFS = () => {
-    bridge.shell.syncfs();
-  };
-
-  onStatus?.('loadingAssets');
-  const assetProgress = { gothicLoaded: 0, gothicTotal: 0, cjkLoaded: 0, cjkTotal: 0 };
-  const emitAssetProgress = () => {
-    const loaded = assetProgress.gothicLoaded + assetProgress.cjkLoaded;
-    const total = assetProgress.gothicTotal + assetProgress.cjkTotal;
-    onStatus?.('loadingAssets', {
-      loaded,
-      total,
-      percent: total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : -1,
-    });
-  };
-  const [gothicFontBytes, cjkFont, mdaMap] = await Promise.all([
-    loadSharedGothicFont((p) => {
-      assetProgress.gothicLoaded = p.loaded || 0;
-      assetProgress.gothicTotal = p.total || 0;
-      if (!p.fromCache) emitAssetProgress();
-    }),
-    loadSharedCjkFont((p) => {
-      assetProgress.cjkLoaded = p.loaded || 0;
-      assetProgress.cjkTotal = p.total || 0;
-      if (!p.fromCache) emitAssetProgress();
-    }),
-    game.engine === ENGINES.SYSTEM3 ? loadSystem3MdaAssets() : Promise.resolve(null),
-  ]);
-  const cjkFontPath = cjkFont ? `/fonts/${cjkFont.filename}` : null;
-
-  const moduleConfig = {
-    canvas,
-    noInitialRun: true,
-    noExitRuntime: true,
-    locateFile(path) {
-      if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('./') || path.startsWith('/')) {
-        return path;
-      }
-      return `./engines/${path}`;
-    },
-    print(text) {
-      onLog?.('info', text);
-    },
-    printErr(text) {
-      onLog?.('warn', text);
-    },
-    onExit(code) {
-      onExit?.(code);
-    },
-    preRun: [
-      (mod) => {
-        if (mod.ENV) {
-          const initialEnv = buildInitialEnv(game.engine, {
-            customFontPath: customFontBytes ? '/fonts/custom.ttf' : null,
-            gothicFontPath: gothicFontBytes ? '/fonts/MTLc3m.ttf' : null,
-            cjkFontPath,
-            initialMixer,
-            initialUpscaler,
-            initialUiScale,
-          });
-          Object.assign(mod.ENV, initialEnv);
-        }
-      },
-    ],
-  };
-
-  wasmModule = await factory(moduleConfig);
-  const FS = wasmModule.FS;
-  if (!FS) {
-    bridge.dispose();
-    throw new Error('Emscripten module does not expose FS');
-  }
-
-  // Write shared fonts & System 3 MDA assets
-  ensureFsDir(FS, '/fonts');
-  ensureFsDir(FS, '/tmp');
-  if (customFontBytes) {
-    FS.writeFile('/fonts/custom.ttf', customFontBytes);
-    if (game.engine === ENGINES.SYSTEM3) {
-      // System 3 loads /fonts/MTLc3m.ttf as its primary TTF font
-      FS.writeFile('/fonts/MTLc3m.ttf', customFontBytes);
+  const checkAborted = () => {
+    if (shouldAbort?.()) {
+      const err = new Error('Launch aborted');
+      err.code = 'LAUNCH_ABORTED';
+      throw err;
     }
+  };
+
+  function unlockAudio() {
+    if (stopped) return;
+    if (game.engine === ENGINES.XSYSTEM4) {
+      const sdlCtx = wasmModule?.SDL2?.audioContext || wasmModule?.AL?.currentCtx?.audioCtx;
+      if (
+        sdlCtx &&
+        sdlCtx.state !== 'running' &&
+        sdlCtx.state !== 'closed' &&
+        typeof sdlCtx.resume === 'function'
+      ) {
+        sdlCtx.resume().catch(() => {});
+      }
+      return;
+    }
+    bridge?.unlockAudio();
   }
-  if (!(customFontBytes && game.engine === ENGINES.SYSTEM3)) {
-    if (gothicFontBytes) {
+
+  const cleanupOnLaunchFailure = () => {
+    stopped = true;
+    stopping = true;
+    if (listenersAttached) {
+      if (handleVisibility) document.removeEventListener('visibilitychange', handleVisibility);
+      if (handlePageHide) window.removeEventListener('pagehide', handlePageHide);
+      if (handleBeforeUnload) window.removeEventListener('beforeunload', handleBeforeUnload);
+      listenersAttached = false;
+    }
+    if (syncHookRef && globalThis.alicehubSyncFS === syncHookRef) {
+      delete globalThis.alicehubSyncFS;
+    }
+    lazyFs?.dispose();
+    lazyFs = null;
+    bridge?.dispose();
+    bridge = null;
+    customFontBytes = null;
+  };
+
+  try {
+    checkAborted();
+    onStatus?.('loadingEngine');
+
+    // Install unified xsystem35 / system3 shell & WebAudio bridge before instantiation.
+    // Skip creating audio_bridge's unused WebAudio AudioContext for xsystem4 (SDL2/OpenAL).
+    bridge = createXSystem35Bridge(() => wasmModule, {
+      mixerMode: game.engine === ENGINES.SYSTEM3 ? 'bridge' : 'engine',
+      enableWebAudio: game.engine !== ENGINES.XSYSTEM4,
+      onTitleChange,
+      onWindowSizeChanged,
+      onSkipStateChange,
+      onSyncComplete,
+      onSyncError,
+      onExit: (code) => {
+        onExit?.(code);
+        return -1;
+      },
+    });
+    if (initialMixer && game.engine === ENGINES.SYSTEM3) {
+      bridge.setUserMixer(initialMixer);
+    }
+
+    // Expose global debounced save sync hook for xsystem4 WASM builds
+    syncHookRef = () => {
+      bridge?.shell.syncfs();
+    };
+    globalThis.alicehubSyncFS = syncHookRef;
+
+    // Overlap engine JS + WASM instantiation with font fetching, System 3 MDA fetch,
+    // and IDBFS schema preflight instead of serializing them into a startup waterfall.
+    const needGothicFont = !hasCustomFont;
+    const needCjkFont = game.engine !== ENGINES.SYSTEM3;
+    const assetProgress = { gothicLoaded: 0, gothicTotal: 0, cjkLoaded: 0, cjkTotal: 0 };
+    const emitAssetProgress = () => {
+      if (shouldAbort?.()) return;
+      const loaded = assetProgress.gothicLoaded + assetProgress.cjkLoaded;
+      const total = assetProgress.gothicTotal + assetProgress.cjkTotal;
+      onStatus?.('loadingAssets', {
+        loaded,
+        total,
+        percent: total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : -1,
+      });
+    };
+
+    let resolvedAssets = null;
+    let envApplied = false;
+    let assetsPromise = Promise.all([
+      needGothicFont
+        ? loadSharedGothicFont((p) => {
+            assetProgress.gothicLoaded = p.loaded || 0;
+            assetProgress.gothicTotal = p.total || 0;
+            if (!p.fromCache) emitAssetProgress();
+          })
+        : Promise.resolve(null),
+      needCjkFont
+        ? loadSharedCjkFont((p) => {
+            assetProgress.cjkLoaded = p.loaded || 0;
+            assetProgress.cjkTotal = p.total || 0;
+            if (!p.fromCache) emitAssetProgress();
+          })
+        : Promise.resolve(null),
+      game.engine === ENGINES.SYSTEM3 ? loadSystem3MdaAssets() : Promise.resolve(null),
+    ]).then(([gothicFontBytes, cjkFont, mdaMap]) => {
+      if (stopped) {
+        clearRuntimeAssetMemoryCache();
+        return null;
+      }
+      resolvedAssets = {
+        gothicFontBytes,
+        cjkFont,
+        cjkFontPath: cjkFont ? `/fonts/${cjkFont.filename}` : null,
+        mdaMap,
+      };
+      return resolvedAssets;
+    });
+
+    // Preflight `/save` IndexedDB schema (timestamp index) in parallel with WASM load
+    const idbfsPreflightPromise = openIdbfsDb()
+      .then((db) => {
+        db.close();
+      })
+      .catch(() => {
+        // Fall back to IDBFS's own DB initialization if IndexedDB preflight fails.
+      });
+
+    const applyInitialEnv = (mod, assets) => {
+      if (!mod?.ENV || envApplied) return;
+      envApplied = true;
+      const initialEnv = buildInitialEnv(game.engine, {
+        customFontPath: hasCustomFont ? '/fonts/custom.ttf' : null,
+        gothicFontPath: assets?.gothicFontBytes ? '/fonts/MTLc3m.ttf' : null,
+        cjkFontPath: assets?.cjkFontPath || null,
+        initialMixer,
+        initialUpscaler,
+        initialUiScale,
+      });
+      Object.assign(mod.ENV, initialEnv);
+    };
+
+    const moduleConfig = {
+      canvas,
+      noInitialRun: true,
+      noExitRuntime: true,
+      locateFile(path) {
+        if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('./') || path.startsWith('/')) {
+          return path;
+        }
+        return `./engines/${path}`;
+      },
+      print(text) {
+        onLog?.('info', text);
+      },
+      printErr(text) {
+        onLog?.('warn', text);
+      },
+      onExit(code) {
+        onExit?.(code);
+      },
+      preRun: [
+        (mod) => {
+          if (resolvedAssets) {
+            applyInitialEnv(mod, resolvedAssets);
+            return;
+          }
+          const pendingAssets = assetsPromise;
+          if (
+            pendingAssets &&
+            typeof mod.addRunDependency === 'function' &&
+            typeof mod.removeRunDependency === 'function'
+          ) {
+            mod.addRunDependency('alicehub-assets');
+            pendingAssets.then(
+              (assets) => {
+                applyInitialEnv(mod, assets);
+                mod.removeRunDependency('alicehub-assets');
+              },
+              () => {
+                applyInitialEnv(mod, null);
+                mod.removeRunDependency('alicehub-assets');
+              },
+            );
+          }
+        },
+      ],
+    };
+
+    const wasmInitPromise = loadEngineFactory(game.engine).then((factory) => {
+      checkAborted();
+      return factory(moduleConfig);
+    });
+
+    const [loadedModule, assets] = await Promise.all([
+      wasmInitPromise,
+      assetsPromise,
+      idbfsPreflightPromise,
+    ]);
+    moduleConfig.preRun.length = 0;
+    assetsPromise = null;
+    checkAborted();
+
+    wasmModule = loadedModule;
+    if (!envApplied) {
+      applyInitialEnv(wasmModule, assets);
+    }
+    FS = wasmModule.FS;
+    if (!FS) {
+      throw new Error('Emscripten module does not expose FS');
+    }
+
+    // Write shared fonts & System 3 MDA assets into MEMFS, then drop module-level
+    // JS heap caches (~22 MiB) since Cache Storage already persists them on disk.
+    let gothicFontBytes = assets?.gothicFontBytes || null;
+    let cjkFont = assets?.cjkFont || null;
+    const cjkFontPath = assets?.cjkFontPath || null;
+    let mdaMap = assets?.mdaMap || null;
+    const hasGothicFont = Boolean(gothicFontBytes);
+    const hasCjkFont = Boolean(cjkFont?.bytes);
+
+    ensureFsDir(FS, '/fonts');
+    ensureFsDir(FS, '/tmp');
+    if (customFontBytes) {
+      FS.writeFile('/fonts/custom.ttf', customFontBytes);
+      if (game.engine === ENGINES.SYSTEM3) {
+        // System 3 loads /fonts/MTLc3m.ttf as its primary TTF font
+        FS.writeFile('/fonts/MTLc3m.ttf', customFontBytes);
+      }
+    } else if (gothicFontBytes) {
       FS.writeFile('/fonts/MTLc3m.ttf', gothicFontBytes);
     } else if (cjkFont?.bytes) {
       FS.writeFile('/fonts/MTLc3m.ttf', cjkFont.bytes);
     }
-  }
-  if (cjkFont?.bytes && cjkFontPath) {
-    FS.writeFile(cjkFontPath, cjkFont.bytes);
-  }
-  if (mdaMap && mdaMap.size > 0) {
-    ensureFsDir(FS, '/mda');
-    for (const [name, bytes] of mdaMap.entries()) {
-      FS.writeFile(`/mda/${name}`, bytes);
+    if (cjkFont?.bytes && cjkFontPath) {
+      FS.writeFile(cjkFontPath, cjkFont.bytes);
     }
-  }
-
-  // Mount /save as IDBFS and populate from IndexedDB BEFORE launching engine
-  onStatus?.('syncingSaves');
-  ensureFsDir(FS, '/save');
-  const idbfs = FS.filesystems?.IDBFS || wasmModule.IDBFS;
-  if (idbfs) {
-    // Ensure `/save` IndexedDB has Emscripten's required `timestamp` index before syncfs.
-    try {
-      const db = await openIdbfsDb();
-      db.close();
-    } catch {
-      // Fall back to IDBFS's own DB initialization if IndexedDB preflight fails.
-    }
-    FS.mount(idbfs, {}, '/save');
-    await new Promise((resolve, reject) => {
-      FS.syncfs(true, (err) => (err ? reject(err) : resolve()));
-    });
-  }
-  ensureFsDir(FS, `/save/${game.saveKey}`);
-
-  // Mount /game via Asyncify streaming LAZYFS
-  onStatus?.('mountingGame', { count: fileMap.size });
-  lazyFs = createLazyFs(FS, {
-    Asyncify: wasmModule.Asyncify || globalThis.Asyncify,
-  });
-  await lazyFs.mountGameFiles(fileMap, '/game');
-
-  // Lifecycle listeners for save durability & background mute
-  const handleVisibility = () => {
-    if (stopped) return;
-    const isHidden = Boolean(document.hidden);
-    bridge.setMuted(isHidden);
-    if (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule?._alicehub_xsystem4_set_backgrounded === 'function') {
-      try {
-        wasmModule._alicehub_xsystem4_set_backgrounded(isHidden ? 1 : 0);
-      } catch {
-        // ignore
+    if (mdaMap && mdaMap.size > 0) {
+      ensureFsDir(FS, '/mda');
+      for (const [name, bytes] of mdaMap.entries()) {
+        FS.writeFile(`/mda/${name}`, bytes);
       }
     }
-    if (isHidden) {
-      bridge.flushSyncFs().catch(() => {});
-    }
-  };
-  const handlePageHide = () => {
-    if (stopped) return;
-    bridge.flushSyncFs().catch(() => {});
-  };
-  document.addEventListener('visibilitychange', handleVisibility);
-  window.addEventListener('pagehide', handlePageHide);
+    customFontBytes = null;
+    gothicFontBytes = null;
+    cjkFont = null;
+    mdaMap = null;
+    resolvedAssets = null;
+    clearRuntimeAssetMemoryCache();
 
-  // Build exact CLI arguments & launch
-  const args = buildEngineArgs(game, {
-    hasGothicFont: Boolean(gothicFontBytes),
-    hasCjkFont: Boolean(cjkFont?.bytes),
-    hasCustomFont: Boolean(customFontBytes),
-    encoding,
-  });
-  onStatus?.('starting');
-
-  // Pre-seed System 4 UI scale before callMain() so modifier_on_config_loaded()
-  // observes g_has_ui_scale_init = true even if startup suspends on LAZYFS reads.
-  if (game.engine === ENGINES.XSYSTEM4 && initialUiScale && typeof wasmModule._alicehub_xsystem4_set_ui_scale === 'function') {
-    const fPct = Math.max(80, Math.min(160, Math.round(initialUiScale.fontPct ?? 100)));
-    const sPct = Math.max(80, Math.min(180, Math.round(initialUiScale.scrollbarPct ?? 100)));
-    if (fPct !== 100 || sPct !== 100) {
-      wasmModule._alicehub_xsystem4_set_ui_scale(fPct, sPct);
-    }
-  }
-
-  // Pre-seed HiDPI physical drawing-buffer size so the first presented frame is already crisp.
-  if (
-    game.engine === ENGINES.XSYSTEM4 &&
-    initialDisplaySize &&
-    initialDisplaySize.width > 0 &&
-    initialDisplaySize.height > 0 &&
-    typeof wasmModule._alicehub_xsystem4_set_display_size === 'function'
-  ) {
-    wasmModule._alicehub_xsystem4_set_display_size(
-      Math.round(initialDisplaySize.width),
-      Math.round(initialDisplaySize.height),
-    );
-  }
-
-  // callMain may return a Promise (Asyncify) or run asynchronously; catch non-ExitStatus errors
-  try {
-    const maybePromise = wasmModule.callMain(args);
-    if (maybePromise && typeof maybePromise.catch === 'function') {
-      maybePromise.catch((err) => {
-        if (err && err.name === 'ExitStatus') {
-          onExit?.(err.status ?? 0);
-        } else if (!stopped) {
-          onLog?.('error', String(err?.message || err));
-        }
+    // Mount /save as IDBFS and populate from IndexedDB BEFORE launching engine
+    onStatus?.('syncingSaves');
+    ensureFsDir(FS, '/save');
+    const idbfs = FS.filesystems?.IDBFS || wasmModule.IDBFS;
+    if (idbfs) {
+      FS.mount(idbfs, {}, '/save');
+      await new Promise((resolve, reject) => {
+        FS.syncfs(true, (err) => (err ? reject(err) : resolve()));
       });
     }
-  } catch (err) {
-    if (err && err.name === 'ExitStatus') {
-      onExit?.(err.status ?? 0);
-    } else {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
-      lazyFs?.dispose();
-      bridge.dispose();
-      throw err;
+    checkAborted();
+    ensureFsDir(FS, `/save/${game.saveKey}`);
+
+    // Mount /game via Asyncify streaming LAZYFS
+    onStatus?.('mountingGame', { count: fileMap.size });
+    lazyFs = createLazyFs(FS, {
+      Asyncify: wasmModule.Asyncify || globalThis.Asyncify,
+    });
+    await lazyFs.mountGameFiles(fileMap, '/game');
+    checkAborted();
+
+    // Lifecycle listeners for save durability, foreground audio unlock, & background mute
+    handleVisibility = () => {
+      if (stopped) return;
+      const isHidden = Boolean(document.hidden);
+      bridge.setMuted(isHidden);
+      if (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule?._alicehub_xsystem4_set_backgrounded === 'function') {
+        try {
+          wasmModule._alicehub_xsystem4_set_backgrounded(isHidden ? 1 : 0);
+        } catch {
+          // ignore
+        }
+      }
+      if (isHidden) {
+        bridge.flushSyncFs().catch(() => {});
+      } else {
+        unlockAudio();
+      }
+    };
+    handlePageHide = () => {
+      if (stopped) return;
+      bridge.flushSyncFs().catch(() => {});
+    };
+    handleBeforeUnload = (e) => {
+      if (stopped || stopping) return;
+      if (bridge?.hasPendingSync?.()) {
+        bridge.flushSyncFs().catch(() => {});
+        e.preventDefault();
+        e.returnValue = '';
+        return '';
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    listenersAttached = true;
+
+    // Build exact CLI arguments & launch
+    const args = buildEngineArgs(game, {
+      hasGothicFont,
+      hasCjkFont,
+      hasCustomFont,
+      encoding,
+    });
+    onStatus?.('starting');
+
+    // Pre-seed System 4 UI scale before callMain() so modifier_on_config_loaded()
+    // observes g_has_ui_scale_init = true even if startup suspends on LAZYFS reads.
+    if (game.engine === ENGINES.XSYSTEM4 && initialUiScale && typeof wasmModule._alicehub_xsystem4_set_ui_scale === 'function') {
+      const fPct = Math.max(80, Math.min(160, Math.round(initialUiScale.fontPct ?? 100)));
+      const sPct = Math.max(80, Math.min(180, Math.round(initialUiScale.scrollbarPct ?? 100)));
+      if (fPct !== 100 || sPct !== 100) {
+        wasmModule._alicehub_xsystem4_set_ui_scale(fPct, sPct);
+      }
     }
+
+    // Pre-seed HiDPI physical drawing-buffer size so the first presented frame is already crisp.
+    if (
+      game.engine === ENGINES.XSYSTEM4 &&
+      initialDisplaySize &&
+      initialDisplaySize.width > 0 &&
+      initialDisplaySize.height > 0 &&
+      typeof wasmModule._alicehub_xsystem4_set_display_size === 'function'
+    ) {
+      wasmModule._alicehub_xsystem4_set_display_size(
+        Math.round(initialDisplaySize.width),
+        Math.round(initialDisplaySize.height),
+      );
+    }
+
+    checkAborted();
+
+    // callMain may return a Promise (Asyncify) or run asynchronously; catch non-ExitStatus errors
+    try {
+      const maybePromise = wasmModule.callMain(args);
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch((err) => {
+          if (err && err.name === 'ExitStatus') {
+            onExit?.(err.status ?? 0);
+          } else if (!stopped) {
+            onLog?.('error', String(err?.message || err));
+          }
+        });
+      }
+    } catch (err) {
+      if (err && err.name === 'ExitStatus') {
+        onExit?.(err.status ?? 0);
+      } else {
+        throw err;
+      }
+    }
+  } catch (err) {
+    cleanupOnLaunchFailure();
+    throw err;
   }
 
   function setSpeed(pct) {
@@ -849,6 +990,9 @@ export async function launchGameRuntime({
       return { ok: false, slot, error: enq?.error || 'enqueue_failed' };
     }
     if (typeof wasmModule._alicehub_xsystem4_quicksave_poll_json !== 'function') {
+      if (!isLoad) {
+        await bridge.flushSyncFs().catch(() => {});
+      }
       return { ok: true, slot };
     }
     const deadline = Date.now() + timeoutMs;
@@ -859,7 +1003,7 @@ export async function launchGameRuntime({
       const resObj = safeParseJson(pollText, { ready: false });
       if (resObj?.ready) {
         if (!isLoad && resObj.ok) {
-          bridge.flushSyncFs().catch(() => {});
+          await bridge.flushSyncFs().catch(() => {});
         }
         return resObj;
       }
@@ -981,20 +1125,25 @@ export async function launchGameRuntime({
   }
 
   async function stop({ reload = true } = {}) {
-    if (stopped) return;
+    if (stopped || stopping) return;
+    stopping = true;
     try {
       await syncSaves();
     } catch {
       // ensure teardown proceeds even if sync fails
     }
     stopped = true;
-    document.removeEventListener('visibilitychange', handleVisibility);
-    window.removeEventListener('pagehide', handlePageHide);
+    if (listenersAttached) {
+      if (handleVisibility) document.removeEventListener('visibilitychange', handleVisibility);
+      if (handlePageHide) window.removeEventListener('pagehide', handlePageHide);
+      if (handleBeforeUnload) window.removeEventListener('beforeunload', handleBeforeUnload);
+      listenersAttached = false;
+    }
 
     if (globalThis.alicehubSyncFS) {
       if (reload) {
         globalThis.alicehubSyncFS = () => {};
-      } else {
+      } else if (globalThis.alicehubSyncFS === syncHookRef) {
         delete globalThis.alicehubSyncFS;
       }
     }
@@ -1077,7 +1226,7 @@ export async function launchGameRuntime({
     getLazyFsStats: () => (lazyFs ? { ...lazyFs.cache.stats } : null),
     captureScreenshot,
     syncSaves,
-    unlockAudio: () => bridge.unlockAudio(),
+    unlockAudio,
     sendKey: (code, key, keyCode, down) => dispatchSyntheticKey(canvas, code, key, keyCode, down),
     stop,
   };

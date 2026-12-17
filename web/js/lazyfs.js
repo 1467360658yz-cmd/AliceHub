@@ -12,8 +12,11 @@
  */
 
 export const LAZY_THRESHOLD = 16 * 1024 * 1024; // 16 MiB
+export const DEFAULT_MAX_MEMFS_BYTES = 64 * 1024 * 1024; // 64 MiB cumulative MEMFS budget
 export const DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB
 export const DEFAULT_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB shared LRU cache
+export const IOVEC_LOOKAHEAD_BYTES = 16384; // Covers musl stdio BUFSIZ (1024) + multi-iovec fd_read tail
+const MEMFS_LOAD_CONCURRENCY = 8;
 
 const ERRNO_EINVAL = 28;
 const ERRNO_EIO = 29;
@@ -95,12 +98,22 @@ export function createLazyFs(FS, options = {}) {
   const {
     Asyncify = globalThis.Asyncify,
     threshold = LAZY_THRESHOLD,
+    maxMemfsBytes = DEFAULT_MAX_MEMFS_BYTES,
     chunkSize = DEFAULT_CHUNK_SIZE,
     cacheBytes = DEFAULT_CACHE_BYTES,
+    lookaheadBytes = undefined,
   } = options;
 
   const cache = new ChunkLruCache(cacheBytes);
-  const maxSingleReadBytes = Math.max(chunkSize, Math.floor(cache.maxBytes / 2));
+  // Leave room for at least 1 extra lookahead chunk (plus unaligned boundary span) so LRU never evicts firstChunk.
+  const maxSingleReadBytes = Math.max(
+    chunkSize,
+    Math.min(Math.floor(cache.maxBytes / 2), Math.max(chunkSize, cache.maxBytes - 2 * chunkSize)),
+  );
+  const effectiveLookaheadBytes =
+    typeof lookaheadBytes === 'number'
+      ? Math.max(0, Math.min(lookaheadBytes, chunkSize))
+      : Math.min(IOVEC_LOOKAHEAD_BYTES, Math.floor(chunkSize / 8));
   const inFlight = new Map(); // key -> Promise<Uint8Array>
   let disposed = false;
   let nextNodeKey = 1;
@@ -281,6 +294,28 @@ export function createLazyFs(FS, options = {}) {
         }
       }
 
+      // Multi-iovec fd_read guard: musl stdio fread() issues readv(iov[0]=userBuf, iov[1]=BUFSIZ).
+      // If iov[0] ends near an uncached next chunk boundary, include lastChunk + 1 now so
+      // Asyncify.handleSleep unwinds on iov[0] BEFORE stream.position is mutated, ensuring both
+      // iov[0] and iov[1] hit cache synchronously on rewind with zero stream corruption.
+      if (
+        !hasPosition &&
+        effectiveLookaheadBytes > 0 &&
+        asyncify &&
+        typeof asyncify.handleSleep === 'function'
+      ) {
+        const nextChunk = lastChunk + 1;
+        const nextChunkStart = nextChunk * chunkSize;
+        if (
+          nextChunkStart < fileSize &&
+          nextChunkStart - (readPos + toRead) <= effectiveLookaheadBytes &&
+          (nextChunk - firstChunk + 1) * chunkSize <= cache.maxBytes &&
+          !cache.has(makeChunkKey(node._lazyId, nextChunk))
+        ) {
+          missing.push(nextChunk);
+        }
+      }
+
       if (missing.length === 0) {
         // Fast synchronous cache hit
         const copied = copyCachedRange(node, buffer, offset, readPos, toRead);
@@ -349,18 +384,19 @@ export function createLazyFs(FS, options = {}) {
 
   /**
    * Mount a map/iterable of [relPath, File | Blob | Uint8Array] under `mountRoot` (default `/game`).
-   * Small files (< threshold) go straight into MEMFS; large files (>= threshold) use LAZYFS nodes.
+   * Small files (< threshold) go into MEMFS up to the cumulative `maxMemfsBytes` budget (smallest
+   * files prioritized so config/scripts stay in MEMFS); large or overflow files use LAZYFS nodes.
    */
   async function mountGameFiles(filesIterable, mountRoot = '/game', onProgress = null) {
     const cleanRoot = mountRoot.replace(/\/+$/, '') || '/game';
     ensureFsDir(FS, cleanRoot);
 
-    const entries = filesIterable instanceof Map ? Array.from(filesIterable.entries()) : Array.from(filesIterable);
-    let memfsCount = 0;
-    let lazyCount = 0;
+    const rawEntries = filesIterable instanceof Map ? Array.from(filesIterable.entries()) : Array.from(filesIterable);
+    const smallCandidates = [];
+    const lazyQueue = [];
 
-    for (let i = 0; i < entries.length; i++) {
-      const [relPath, file] = entries[i];
+    for (let i = 0; i < rawEntries.length; i++) {
+      const [relPath, file] = rawEntries[i];
       const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
       if (!normalized || normalized.includes('..')) continue;
 
@@ -368,23 +404,72 @@ export function createLazyFs(FS, options = {}) {
       const size = typeof file.size === 'number' ? file.size : file.byteLength || 0;
 
       if (size >= threshold) {
-        mountLazyFile(fullPath, file);
-        lazyCount += 1;
+        lazyQueue.push({ normalized, fullPath, file, size });
       } else {
-        const slashIdx = fullPath.lastIndexOf('/');
-        const dirPath = slashIdx > 0 ? fullPath.slice(0, slashIdx) : '/';
-        ensureFsDir(FS, dirPath);
-        const bytes =
-          file instanceof Uint8Array
-            ? file
-            : new Uint8Array(await file.arrayBuffer());
-        FS.writeFile(fullPath, bytes);
-        memfsCount += 1;
+        smallCandidates.push({ normalized, fullPath, file, size });
       }
+    }
 
-      if (typeof onProgress === 'function') {
-        onProgress(i + 1, entries.length, normalized);
+    // Prioritize smallest files for MEMFS so .ini / .gr / .ain / small assets never spill to LAZYFS
+    smallCandidates.sort((a, b) => a.size - b.size);
+    const memfsQueue = [];
+    let memfsBytes = 0;
+    const budget = Math.max(0, Number(maxMemfsBytes) || 0);
+    for (const item of smallCandidates) {
+      if (memfsBytes + item.size <= budget) {
+        memfsBytes += item.size;
+        memfsQueue.push(item);
+      } else {
+        lazyQueue.push(item);
       }
+    }
+
+    const totalValid = lazyQueue.length + memfsQueue.length;
+    let doneCount = 0;
+    let memfsCount = 0;
+    let lazyCount = 0;
+
+    for (const item of lazyQueue) {
+      if (disposed) break;
+      mountLazyFile(item.fullPath, item.file);
+      lazyCount += 1;
+      doneCount += 1;
+      if (typeof onProgress === 'function') {
+        onProgress(doneCount, totalValid, item.normalized);
+      }
+    }
+
+    let cursor = 0;
+    let firstError = null;
+    const workerCount = Math.min(MEMFS_LOAD_CONCURRENCY, memfsQueue.length);
+    async function memfsWorker() {
+      while (!disposed && !firstError && cursor < memfsQueue.length) {
+        const item = memfsQueue[cursor++];
+        try {
+          const bytes =
+            item.file instanceof Uint8Array
+              ? item.file
+              : new Uint8Array(await item.file.arrayBuffer());
+          if (disposed || firstError) break;
+          const slashIdx = item.fullPath.lastIndexOf('/');
+          const dirPath = slashIdx > 0 ? item.fullPath.slice(0, slashIdx) : '/';
+          ensureFsDir(FS, dirPath);
+          FS.writeFile(item.fullPath, bytes);
+          memfsCount += 1;
+          doneCount += 1;
+          if (typeof onProgress === 'function') {
+            onProgress(doneCount, totalValid, item.normalized);
+          }
+        } catch (err) {
+          if (!firstError) firstError = err;
+          return;
+        }
+      }
+    }
+
+    if (workerCount > 0) {
+      await Promise.all(Array.from({ length: workerCount }, () => memfsWorker()));
+      if (firstError) throw firstError;
     }
 
     return { total: memfsCount + lazyCount, memfsCount, lazyCount };
@@ -393,6 +478,7 @@ export function createLazyFs(FS, options = {}) {
   return {
     cache,
     threshold,
+    maxMemfsBytes,
     chunkSize,
     mountLazyFile,
     mountGameFiles,

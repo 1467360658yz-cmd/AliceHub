@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createXSystem35Bridge } from '../js/audio_bridge.js';
+import { createXSystem35Bridge, WORKLET_PROCESSOR_CODE } from '../js/audio_bridge.js';
 
 function createMockAudioContextClass() {
   const instances = [];
@@ -154,6 +154,7 @@ function createMockWasmModule() {
         HEAP16[base + i * 2] = 16384; // +0.5 L
         HEAP16[base + i * 2 + 1] = -16384; // -0.5 R
       }
+      return 1;
     },
     FS: {
       mkdir() {},
@@ -329,9 +330,216 @@ describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
     assert.equal(outBuf.getChannelData(0)[0], 0.5);
     assert.equal(outBuf.getChannelData(1)[0], -0.5);
 
+    // When stop_music() causes _audio_callback to return 0 without overwriting the WASM buffer,
+    // ScriptProcessorNode MUST emit zeros instead of buzzing with stale PCM samples.
+    mod._audio_callback = () => 0;
+    ctx.scriptProcessors[0].onaudioprocess({ outputBuffer: outBuf });
+    assert.equal(outBuf.getChannelData(0)[0], 0);
+    assert.equal(outBuf.getChannelData(1)[0], 0);
+
     const freedBefore = mod.freed.length;
     bridge.dispose();
     assert.equal(mod.freed.length, freedBefore + 1, 'Must free WASM audio buffer on dispose');
+  });
+
+  it('prevents System 3 FM stale buzz & AudioWorklet permanent silence deadlock, guards addModule race, and revokes Blob URL', async () => {
+    const mod = createMockWasmModule();
+    let playingFm = false;
+    mod._audio_callback = (bufPtr, frames) => {
+      if (!playingFm) return 0; // stop_music() leaves previous buffer untouched and returns false/0
+      const base = bufPtr >>> 1;
+      for (let i = 0; i < frames; i++) {
+        mod.HEAP16[base + i * 2] = 16384;
+        mod.HEAP16[base + i * 2 + 1] = -16384;
+      }
+      return 1;
+    };
+
+    // Instantiate the actual AliceHubFmProcessor class from WORKLET_PROCESSOR_CODE
+    let RegisteredProcessor = null;
+    class FakeAudioWorkletProcessor {
+      constructor() {
+        this.port = {
+          onmessage: null,
+          postMessage: () => {},
+        };
+      }
+    }
+    const loader = new Function('AudioWorkletProcessor', 'registerProcessor', WORKLET_PROCESSOR_CODE);
+    loader(FakeAudioWorkletProcessor, (name, cls) => {
+      assert.equal(name, 'alicehub-fm-processor');
+      RegisteredProcessor = cls;
+    });
+    assert.ok(RegisteredProcessor);
+
+    const { MockAudioContext, instances } = createMockAudioContextClass();
+    let addModuleCalls = 0;
+    let resolveAddModule;
+    class WorkletAudioContext extends MockAudioContext {
+      constructor() {
+        super();
+        this.audioWorklet = {
+          addModule() {
+            addModuleCalls += 1;
+            return new Promise((resolve) => {
+              resolveAddModule = resolve;
+            });
+          },
+        };
+      }
+    }
+
+    const postedToWorklet = [];
+    let activeProcessor = null;
+    const prevWorkletNode = globalThis.AudioWorkletNode;
+    const prevCreateObjUrl = URL.createObjectURL;
+    const prevRevokeObjUrl = URL.revokeObjectURL;
+    const revokedUrls = [];
+
+    globalThis.AudioWorkletNode = class MockAudioWorkletNode {
+      constructor() {
+        activeProcessor = new RegisteredProcessor();
+        this.port = {
+          onmessage: null,
+          postMessage: (msg) => {
+            postedToWorklet.push(msg);
+            activeProcessor.port.onmessage?.({ data: msg });
+          },
+        };
+        activeProcessor.port.postMessage = (msg) => {
+          this.port.onmessage?.({ data: msg });
+        };
+      }
+      connect() {}
+      disconnect() {}
+    };
+    URL.createObjectURL = () => 'blob:alicehub-test-worklet';
+    URL.revokeObjectURL = (u) => {
+      revokedUrls.push(u);
+    };
+
+    const bridge = createXSystem35Bridge(mod, { AudioContextClass: WorkletAudioContext });
+    try {
+      // Concurrent enable_audio_hook() calls must only invoke addModule() ONCE (fmHookPending guard)
+      assert.equal(bridge.audio.enable_audio_hook(), 44100);
+      assert.equal(bridge.audio.enable_audio_hook(), 44100);
+      assert.equal(addModuleCalls, 1);
+
+      resolveAddModule();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(revokedUrls, ['blob:alicehub-test-worklet'], 'Blob URL must be revoked in .finally()');
+      assert.ok(activeProcessor);
+
+      // Priming while silent posts { silence: 2048 } (no Float32Array allocations!)
+      assert.equal(postedToWorklet.length, 2);
+      assert.deepEqual(postedToWorklet[0], { silence: 2048 });
+      assert.deepEqual(postedToWorklet[1], { silence: 2048 });
+
+      // Drive 48 render quanta (6144 frames > 4096 queued) while music is stopped:
+      // processor MUST keep requesting & decrementing `requested` back to 0, outputting pure zeros!
+      const outL = new Float32Array(128).fill(99);
+      const outR = new Float32Array(128).fill(99);
+      for (let q = 0; q < 48; q++) {
+        activeProcessor.process([], [[outL, outR]]);
+        assert.equal(outL[0], 0);
+        assert.equal(outR[0], 0);
+        assert.equal(activeProcessor.requested, 0, 'requested must decrement on { silence } replies (no deadlock)');
+      }
+      assert.ok(postedToWorklet.every((m) => typeof m.silence === 'number' && !m.left));
+
+      // Now start FM music -> subsequent chunks deliver live PCM and worklet outputs +0.5 / -0.5!
+      playingFm = true;
+      let sawLiveAudio = false;
+      for (let q = 0; q < 40; q++) {
+        activeProcessor.process([], [[outL, outR]]);
+        if (outL[0] === 0.5 && outR[0] === -0.5) {
+          sawLiveAudio = true;
+          break;
+        }
+      }
+      assert.equal(sawLiveAudio, true, 'AudioWorklet must resume live FM playback after silence without deadlock');
+
+      // Stop FM music again -> previously filled HEAP16 stays non-zero, but worklet MUST return to silence!
+      playingFm = false;
+      let returnedToSilence = false;
+      for (let q = 0; q < 48; q++) {
+        activeProcessor.process([], [[outL, outR]]);
+        if (outL[0] === 0 && outR[0] === 0) {
+          returnedToSilence = true;
+        }
+      }
+      assert.equal(returnedToSilence, true, 'Stopping FM music must output zeros instead of stale-buffer buzz');
+      assert.equal(activeProcessor.requested, 0);
+    } finally {
+      bridge.dispose();
+      globalThis.AudioWorkletNode = prevWorkletNode;
+      URL.createObjectURL = prevCreateObjUrl;
+      URL.revokeObjectURL = prevRevokeObjUrl;
+      assert.equal(instances[0].closed, true);
+    }
+  });
+
+  it('skips dead AudioContext when enableWebAudio is false, resumes interrupted iOS Safari context, and handles syncfs errors cleanly', async () => {
+    const mod = createMockWasmModule();
+    const { MockAudioContext, instances } = createMockAudioContextClass();
+
+    // 1. xsystem4 mode (enableWebAudio: false) must NEVER allocate an unused AudioContext
+    const s4Bridge = createXSystem35Bridge(mod, {
+      AudioContextClass: MockAudioContext,
+      enableWebAudio: false,
+    });
+    s4Bridge.unlockAudio();
+    assert.equal(instances.length, 0);
+    s4Bridge.dispose();
+
+    // 2. iOS Safari 'interrupted' state must be resumed by unlockAudio()
+    let resumeCalls = 0;
+    class InterruptedAudioCtx extends MockAudioContext {
+      constructor() {
+        super();
+        this.state = 'interrupted';
+      }
+      resume() {
+        resumeCalls += 1;
+        this.state = 'running';
+        return Promise.resolve();
+      }
+    }
+    const iosBridge = createXSystem35Bridge(mod, { AudioContextClass: InterruptedAudioCtx });
+    iosBridge.unlockAudio();
+    assert.equal(resumeCalls, 1);
+
+    // 3. Leading-edge syncfs coalescing + hasPendingSync + synchronous throw recovery
+    let pendingCb = null;
+    let asyncSyncCalls = 0;
+    mod.FS.syncfs = (_pop, cb) => {
+      asyncSyncCalls += 1;
+      pendingCb = cb;
+    };
+    assert.equal(iosBridge.hasPendingSync(), false);
+    iosBridge.shell.syncfs();
+    assert.equal(iosBridge.hasPendingSync(), true);
+    await Promise.resolve(); // leading-edge microtask fires immediately (no 400ms wait!)
+    assert.equal(asyncSyncCalls, 1);
+    assert.equal(iosBridge.hasPendingSync(), true);
+
+    // Follow-up write during in-flight sync coalesces via syncQueuedAgain
+    iosBridge.shell.syncfs();
+    iosBridge.shell.syncfs();
+    assert.equal(asyncSyncCalls, 1);
+    pendingCb(null); // finishes sync 1 -> immediately launches coalesced sync 2
+    assert.equal(asyncSyncCalls, 2);
+    pendingCb(null); // finishes sync 2
+    assert.equal(iosBridge.hasPendingSync(), false);
+
+    // Synchronous throw inside FS.syncfs must clear syncInFlight and reject waiters instead of hanging
+    mod.FS.syncfs = () => {
+      throw new Error('IDB unavailable');
+    };
+    await assert.rejects(() => iosBridge.flushSyncFs(), /IDB unavailable/);
+    assert.equal(iosBridge.hasPendingSync(), false);
+
+    iosBridge.dispose();
   });
 
   it('encodes cdPlayer.getPosition() as (frames << 8) | track and tracks MIDI state cleanly', async () => {
