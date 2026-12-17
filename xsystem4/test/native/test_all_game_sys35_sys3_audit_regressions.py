@@ -2108,6 +2108,22 @@ void xsystem35_modifier_set_locks(int m) { (void)m; }
 int xsystem35_modifier_get_locks(void) { return 0; }
 void xsystem35_modifier_apply_action(const char *a) { (void)a; }
 const char *xsystem35_modifier_current_game(void) { return ""; }
+void xsystem35_set_font_scale(int pct) { (void)pct; }
+int xsystem35_get_font_scale(void) { return 100; }
+void font_set_user_letter_spacing(int pct) { (void)pct; }
+int font_get_user_letter_spacing(void) { return 100; }
+void font_set_user_line_spacing(int pct) { (void)pct; }
+int font_get_user_line_spacing(void) { return 100; }
+void font_set_overflow_guard_enabled(bool enabled) { (void)enabled; }
+bool font_overflow_guard_enabled(void) { return true; }
+void xsystem35_reload_upscaler(void) {}
+#include "volume.h"
+void volume_set_user_overrides(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask) {
+    (void)master_pct; (void)bgm_pct; (void)se_pct; (void)voice_pct; (void)mute_mask;
+}
+void volume_get_user_overrides(struct volume_user_state *out) {
+    if (out) memset(out, 0, sizeof(*out));
+}
 SDL_Window *gfx_getWindow(void) { return NULL; }
 void gfx_getViewSize(int *w, int *h) { *w = 640; *h = 480; }
 SDL_Rect gfx_viewToWindowRect(SDL_Rect r) { return r; }

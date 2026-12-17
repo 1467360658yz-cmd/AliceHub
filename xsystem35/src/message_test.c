@@ -20,6 +20,9 @@ static SDL_Point drawn[16];
 static int drawn_size[16];
 static int draws, updates, waits, fills;
 static int test_font_scale_pct = FONT_USER_SCALE_DEFAULT;
+static int test_letter_spacing_pct = FONT_USER_LETTER_SPACING_DEFAULT;
+static int test_line_spacing_pct = FONT_USER_LINE_SPACING_DEFAULT;
+static bool test_overflow_guard = true;
 
 void font_set_user_scale(int pct) {
 	if (pct < FONT_USER_SCALE_MIN) pct = FONT_USER_SCALE_MIN;
@@ -32,6 +35,21 @@ int font_scale_size(int base_size) {
 	int scaled = (base_size * test_font_scale_pct + 50) / 100;
 	return scaled < 6 ? 6 : scaled;
 }
+void font_set_user_letter_spacing(int pct) {
+	if (pct < FONT_USER_LETTER_SPACING_MIN) pct = FONT_USER_LETTER_SPACING_MIN;
+	if (pct > FONT_USER_LETTER_SPACING_MAX) pct = FONT_USER_LETTER_SPACING_MAX;
+	test_letter_spacing_pct = pct;
+}
+int font_get_user_letter_spacing(void) { return test_letter_spacing_pct; }
+void font_set_user_line_spacing(int pct) {
+	if (pct < FONT_USER_LINE_SPACING_MIN) pct = FONT_USER_LINE_SPACING_MIN;
+	if (pct > FONT_USER_LINE_SPACING_MAX) pct = FONT_USER_LINE_SPACING_MAX;
+	test_line_spacing_pct = pct;
+}
+int font_get_user_line_spacing(void) { return test_line_spacing_pct; }
+int font_line_height(FontSpec spec) { return spec.size; }
+void font_set_overflow_guard_enabled(bool enabled) { test_overflow_guard = enabled; }
+bool font_overflow_guard_enabled(void) { return test_overflow_guard; }
 char *advance_char(const char *s, CharacterEncoding enc) {
 	(void)enc;
 	if (!s || !*s) return (char *)s;
@@ -77,6 +95,9 @@ static void reset(bool capture, bool display, int policy_r) {
 	memset(strings, 0, sizeof(strings));
 	draws = updates = waits = fills = 0;
 	font_set_user_scale(FONT_USER_SCALE_DEFAULT);
+	font_set_user_letter_spacing(FONT_USER_LETTER_SPACING_DEFAULT);
+	font_set_user_line_spacing(FONT_USER_LINE_SPACING_DEFAULT);
+	font_set_overflow_guard_enabled(true);
 	msg_init();
 	state.msg.mg_getString = capture;
 	state.msg.mg_dspMsg = display;
@@ -166,6 +187,32 @@ static void font_scale_non_overlap_and_wrap_test(void) {
 	msg_putMessage("small");
 	assert(draws == 1 && drawn_size[0] == 12);
 	font_set_user_scale(100);
+
+	// Line spacing scales line advance at 100% font size.
+	reset(false, true, 0);
+	font_set_user_line_spacing(150);
+	msg_putMessage("a");
+	msg_nextLine();
+	msg_putMessage("b");
+	assert(draws == 2);
+	assert(drawn[1].y == 250 + 27); // round((16 + 2) * 1.5) = 27
+
+	// Letter spacing > 100% triggers soft wrap when overflow guard is enabled,
+	// and skips wrap when overflow guard is disabled.
+	reset(false, true, 0);
+	state.msg.win->width = 100;
+	state.msg.win->height = 120;
+	font_set_user_letter_spacing(150); // 16px half-width 8 -> 12px/char, 10 chars = 120px > 100px
+	msg_putMessage("0123456789AB");
+	assert(draws >= 2);
+
+	reset(false, true, 0);
+	state.msg.win->width = 100;
+	state.msg.win->height = 120;
+	font_set_user_letter_spacing(150);
+	font_set_overflow_guard_enabled(false);
+	msg_putMessage("0123456789AB");
+	assert(draws == 1);
 }
 
 int main(void) {

@@ -783,11 +783,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
         }
 
         val uiScaleGameKey = currentUiScaleGameKey()
+        val activeFontPath = currentGameFontPath()
         val speedPct = GameModifierBridge.getGameSpeedPercent(activity, uiScaleGameKey)
         val speedLabel = GameModifierBridge.formatGameSpeed(speedPct)
         val audioMixerCfg = GameModifierBridge.getAudioMixerConfig(activity, uiScaleGameKey)
         val audioMixerBadge = GameModifierBridge.formatAudioMixerBadge(audioMixerCfg, ::tr)
-        val fontPct = GameModifierBridge.getFontScalePercent(activity, uiScaleGameKey)
+        val fontPct = FontAdjustments.effectiveFontSizePercentForPath(activity, uiScaleGameKey, activeFontPath)
         val sbPct = GameModifierBridge.getScrollbarScalePercent(activity, uiScaleGameKey)
 
         val menuEntries = mutableListOf<Pair<String, () -> Unit>>()
@@ -3913,8 +3914,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
             .show()
     }
 
+    private fun currentGameFontPath(): String? =
+        (activity as? XSystem4Activity)?.currentGameFontPath()
+
     private fun showFontScaleDialog() {
         val gameKey = currentUiScaleGameKey() ?: return
+        val fontPath = currentGameFontPath()
+        val fontId = FontAdjustments.fontIdForPath(fontPath)
         showScaleSliderDialog(
             title = tr("字体大小", "文字サイズ", "Font Size"),
             description = tr(
@@ -3926,9 +3932,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
             maxPct = GameModifierBridge.MAX_FONT_SCALE_PCT,
             defaultPct = GameModifierBridge.DEFAULT_FONT_SCALE_PCT,
             stepPct = 5,
-            currentPct = GameModifierBridge.getFontScalePercent(activity, gameKey),
+            currentPct = FontAdjustments.effectiveFontSizePercentForFontId(activity, gameKey, fontId),
             presets = listOf(80, 90, 100, 115, 130, 150),
-            applyPct = { pct -> GameModifierBridge.setFontScalePercent(activity, gameKey, pct) },
+            applyPct = { pct ->
+                FontAdjustments.setFontSizePercentForFontId(activity, gameKey, fontId, pct)
+                GameModifierBridge.syncUiScaleToNative(activity, gameKey, fontPath)
+            },
             onConfirmedToast = { pct, isReset ->
                 val msg = if (isReset) {
                     tr("已恢复默认 100%", "100% に戻しました", "Reset to 100%")

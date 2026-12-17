@@ -163,7 +163,7 @@ static int vmDrawMsg_Draw(int handle)
 #ifdef SYSTEM4_FONT_H
 			struct text_style eff_ts = gfx_effective_text_style_pct(&dm->style.ts, font_pct);
 			int eff_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
-			if (font_pct > 100 && dm->w > 0 && dm->h > 0) {
+			if ((gfx_overflow_guard_enabled() && (font_pct > 100 || gfx_get_letter_spacing_pct() > 100)) && dm->w > 0 && dm->h > 0) {
 				if (dm->pos.y >= 0 && dm->h - dm->pos.y > 0 && eff_h > dm->h - dm->pos.y) {
 					float pad = text_style_height(&eff_ts) - eff_ts.size;
 					float target = max(8.0f, (float)(dm->h - dm->pos.y) - pad);
@@ -180,16 +180,16 @@ static int vmDrawMsg_Draw(int handle)
 					int avail_w = dm->w - dm->pos.x;
 					float w = gfx_size_text(&eff_ts, s);
 					if (w > (float)avail_w) {
-						float base_sz = dm->style.ts.size;
+						float min_sz = fminf(dm->style.ts.size, eff_ts.size);
 						float target = floorf(eff_ts.size * ((float)avail_w / w));
-						if (target < base_sz)
-							target = base_sz;
+						if (target < min_sz)
+							target = min_sz;
 						if (target < 8.0f)
 							target = 8.0f;
 						eff_ts.size = target;
 						eff_ts.font_size = NULL;
 						w = gfx_size_text(&eff_ts, s);
-						while (w > (float)avail_w && eff_ts.size > base_sz && eff_ts.size > 8.0f) {
+						while (w > (float)avail_w && eff_ts.size > min_sz && eff_ts.size > 8.0f) {
 							eff_ts.size -= 1.0f;
 							eff_ts.font_size = NULL;
 							w = gfx_size_text(&eff_ts, s);

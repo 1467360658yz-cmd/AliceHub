@@ -965,6 +965,18 @@ int main(int argc, char **argv) {
 			font_scale_env = getenv("XSYS4_FONT_SCALE");
 		if (font_scale_env && font_scale_env[0])
 			font_set_user_scale(atoi(font_scale_env));
+		font_set_user_letter_spacing(FONT_USER_LETTER_SPACING_DEFAULT);
+		const char *letter_sp_env = getenv("XSYS35_LETTER_SPACING");
+		if (letter_sp_env && letter_sp_env[0])
+			font_set_user_letter_spacing(atoi(letter_sp_env));
+		font_set_user_line_spacing(FONT_USER_LINE_SPACING_DEFAULT);
+		const char *line_sp_env = getenv("XSYS35_LINE_SPACING");
+		if (line_sp_env && line_sp_env[0])
+			font_set_user_line_spacing(atoi(line_sp_env));
+		font_set_overflow_guard_enabled(true);
+		const char *og_env = getenv("XSYS35_OVERFLOW_GUARD");
+		if (og_env && og_env[0])
+			font_set_overflow_guard_enabled(atoi(og_env) != 0);
 #if defined(ALICEHUB_MACOS) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		const char *gp_env = getenv("ALICEHUB_GAMEPAD_JSON");
 		if (gp_env && gp_env[0])

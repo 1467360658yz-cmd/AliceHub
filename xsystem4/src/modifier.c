@@ -246,6 +246,9 @@ static int g_scrollbar_scale_pct = 100;
 static bool g_has_ui_scale_init = false;
 static char *g_ui_scale_game_key = NULL;
 static int s_applied_font_scale_pct = 100;
+static int s_applied_letter_spacing_pct = 100;
+static int s_applied_line_spacing_pct = 100;
+static int s_applied_overflow_guard = 1;
 static int s_applied_scrollbar_scale_pct = 100;
 static int g_pending_lock_streamer_mode = -1;
 
@@ -757,7 +760,15 @@ static void persist_modifier_config_from_native(int lock_mask)
 	int disk_r01_mask = (j_r01_mask && cJSON_IsNumber(j_r01_mask)) ? j_r01_mask->valueint : 0;
 	int disk_r02_mask = (j_r02_mask && cJSON_IsNumber(j_r02_mask)) ? j_r02_mask->valueint : 0;
 	bool persist_per_game_ui = has_ui_init && ui_game_key && ui_game_key[0];
-	int disk_font = persist_per_game_ui
+#ifdef __ANDROID__
+	/* On Android, FontAdjustments owns per-font sizes while nativeSetUiScale
+	 * pushes the active font's effective percentage. Never overwrite the legacy
+	 * per-game game_font_scale_pct fallback map from native persistence. */
+	bool persist_per_game_font = false;
+#else
+	bool persist_per_game_font = persist_per_game_ui;
+#endif
+	int disk_font = persist_per_game_font
 		? cjson_get_per_game_scale(root, "game_font_scale_pct", ui_game_key, 100, clamp_font_scale_pct)
 		: cur_font_pct;
 	int disk_sb = persist_per_game_ui
@@ -827,10 +838,10 @@ static void persist_modifier_config_from_native(int lock_mask)
 	ex_save_locks_to_json(root, cur_ex_masks, has_ex_init);
 	cJSON_DeleteItemFromObject(root, "font_scale_pct");
 	cJSON_DeleteItemFromObject(root, "scrollbar_scale_pct");
-	if (persist_per_game_ui) {
+	if (persist_per_game_font)
 		cjson_set_per_game_scale(root, "game_font_scale_pct", ui_game_key, cur_font_pct, 100);
+	if (persist_per_game_ui)
 		cjson_set_per_game_scale(root, "game_scrollbar_scale_pct", ui_game_key, cur_sb_pct, 100);
-	}
 	cJSON_DeleteItemFromObject(root, "config_seq");
 	cJSON_AddNumberToObject(root, "config_seq", next_seq);
 	if (!cJSON_GetObjectItem(root, "floating_default_on_v1"))
@@ -8059,6 +8070,9 @@ void modifier_end_session(void)
 
 	vm_reset_rcs_session_state(true);
 	s_applied_font_scale_pct = 100;
+	s_applied_letter_spacing_pct = 100;
+	s_applied_line_spacing_pct = 100;
+	s_applied_overflow_guard = 1;
 	s_applied_scrollbar_scale_pct = 100;
 	parts_set_modifier_font_scale(100);
 	gfx_set_modifier_font_scale(100);
@@ -10097,8 +10111,17 @@ void modifier_on_frame(void)
 		pthread_mutex_unlock(&g_mod_mutex);
 
 		bool ui_changed = action_applied;
-		if (s_applied_font_scale_pct != desired_font_pct) {
+		int desired_letter_sp = gfx_get_letter_spacing_pct();
+		int desired_line_sp = gfx_get_line_spacing_pct();
+		int desired_overflow_guard = gfx_overflow_guard_enabled();
+		if (s_applied_font_scale_pct != desired_font_pct ||
+				s_applied_letter_spacing_pct != desired_letter_sp ||
+				s_applied_line_spacing_pct != desired_line_sp ||
+				s_applied_overflow_guard != desired_overflow_guard) {
 			s_applied_font_scale_pct = desired_font_pct;
+			s_applied_letter_spacing_pct = desired_letter_sp;
+			s_applied_line_spacing_pct = desired_line_sp;
+			s_applied_overflow_guard = desired_overflow_guard;
 			parts_set_modifier_font_scale(desired_font_pct);
 			gfx_set_modifier_font_scale(desired_font_pct);
 			parts_refresh_live_font_scale();
@@ -10247,8 +10270,17 @@ void modifier_on_frame(void)
 	desired_sb_pct = g_scrollbar_scale_pct;
 	pthread_mutex_unlock(&g_mod_mutex);
 
-	if (s_applied_font_scale_pct != desired_font_pct) {
+	int desired_letter_sp = gfx_get_letter_spacing_pct();
+	int desired_line_sp = gfx_get_line_spacing_pct();
+	int desired_overflow_guard = gfx_overflow_guard_enabled();
+	if (s_applied_font_scale_pct != desired_font_pct ||
+			s_applied_letter_spacing_pct != desired_letter_sp ||
+			s_applied_line_spacing_pct != desired_line_sp ||
+			s_applied_overflow_guard != desired_overflow_guard) {
 		s_applied_font_scale_pct = desired_font_pct;
+		s_applied_letter_spacing_pct = desired_letter_sp;
+		s_applied_line_spacing_pct = desired_line_sp;
+		s_applied_overflow_guard = desired_overflow_guard;
 		parts_set_modifier_font_scale(desired_font_pct);
 		gfx_set_modifier_font_scale(desired_font_pct);
 		parts_refresh_live_font_scale();
@@ -11437,6 +11469,60 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetUiScale(
 	(void)env;
 	(void)clazz;
 	modifier_api_set_ui_scale((int)font_pct, (int)scrollbar_pct);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetLetterSpacing(
+	JNIEnv *env, jclass clazz, jint pct)
+{
+	(void)env;
+	(void)clazz;
+	gfx_set_letter_spacing_pct((int)pct);
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetLetterSpacing(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	return (jint)gfx_get_letter_spacing_pct();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetOverflowGuard(
+	JNIEnv *env, jclass clazz, jboolean enabled)
+{
+	(void)env;
+	(void)clazz;
+	gfx_set_overflow_guard_enabled(enabled ? 1 : 0);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetOverflowGuard(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	return gfx_overflow_guard_enabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetLineSpacing(
+	JNIEnv *env, jclass clazz, jint pct)
+{
+	(void)env;
+	(void)clazz;
+	gfx_set_line_spacing_pct((int)pct);
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetLineSpacing(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	return (jint)gfx_get_line_spacing_pct();
 }
 
 JNIEXPORT void JNICALL

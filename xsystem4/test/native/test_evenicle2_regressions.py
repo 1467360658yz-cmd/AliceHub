@@ -530,6 +530,10 @@ float gfx_render_text_core_only(Texture *t, float x, int y, char *ch, struct tex
     string_append_cstr(&drawn, ch, strlen(ch));
     return 12;
 }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 void parts_set_dims(struct parts *parts, struct parts_common *common, int w, int h) {}
 void parts_dirty(struct parts *parts) {}
 
@@ -1484,6 +1488,10 @@ bool parts_is_visible(struct parts *parts) { return true; }
 struct parts_state *parts_display_state(struct parts *parts) { return parts ? &parts->states[0] : NULL; }
 int parts_get_modifier_font_scale(void) { return 1; }
 int parts_get_modifier_scrollbar_scale(void) { return 1; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 bool parts_build_construction_process(struct parts *parts, struct parts_construction_process *cproc) { return true; }
 int parts_scrollbar_range(struct parts_scrollbar *s) { return 0; }
 int parts_scrollbar_skin_state(struct parts_scrollbar *s, int piece) { return 0; }

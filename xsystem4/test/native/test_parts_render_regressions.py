@@ -45,6 +45,16 @@ class FontSessionTests(unittest.TestCase):
 #define FONT_MINCHO 1
 #define FW_BOLD 1
 #define ERROR(...) abort()
+#define GFX_HAS_OPTIONAL_FN(fn) ((fn) != NULL)
+static void gfx_glyph_atlas_fini(void) {}
+static int s_modifier_font_scale_pct = 100;
+static int s_modifier_letter_spacing_pct = 100;
+static int s_overflow_guard_enabled = 1;
+static int s_modifier_line_spacing_pct = 100;
+static int draw_text_track[4];
+static int draw_text_track_next;
+static uint32_t s_draw_text_track_gen;
+static uint32_t s_draw_text_track_seen_gen;
 struct font { int id; };
 static struct { int face, size; struct font *font_size; } text_sprite_ts = {0, 16, NULL};
 struct fnl { unsigned nr_fonts; };
@@ -103,8 +113,20 @@ int main(void) {
     glyph_lru_clock = 7;
     user_font_loaded[0] = user_font_loaded[1] = user_font_failed = true;
     font_metrics.size = 99;
+    s_modifier_font_scale_pct = 135;
+    s_modifier_letter_spacing_pct = 120;
+    s_modifier_line_spacing_pct = 130;
+    s_overflow_guard_enabled = 0;
+    draw_text_track[0] = 42;
+    draw_text_track_next = 2;
+    s_draw_text_track_gen = 5;
+    s_draw_text_track_seen_gen = 3;
     gfx_font_fini();
     assert(!glyph_lru_clock && !user_font_loaded[0] && !user_font_loaded[1] && !user_font_failed);
+    assert(s_modifier_font_scale_pct == 100 && s_modifier_letter_spacing_pct == 100);
+    assert(s_modifier_line_spacing_pct == 100 && s_overflow_guard_enabled == 1);
+    assert(draw_text_track[0] == 0 && draw_text_track_next == 0);
+    assert(s_draw_text_track_gen == 0 && s_draw_text_track_seen_gen == 0);
     assert(released == 2 && !glyph_cache_trackers && !nr_glyph_cache_trackers);
     assert(!font_ttf[0] && !gfx_text_advance_edges && font_metrics.size == 16);
     assert(!text_sprite_ts.font_size && text_sprite_ts.face == 0 && text_sprite_ts.size == 16);

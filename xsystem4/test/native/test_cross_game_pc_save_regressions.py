@@ -1246,6 +1246,10 @@ struct config config = { .view_width = 800, .view_height = 600 };
 bool scene_is_dirty = false;
 bool game_rance02_mg = false;
 int gfx_get_modifier_font_scale(void) { return 100; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 void gfx_register_font_scale_refresh_callback(void (*cb)(void)) { (void)cb; }
 const char *display_utf0(const char *s) { return s ? s : ""; }
 bool save_symbols_equal(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }

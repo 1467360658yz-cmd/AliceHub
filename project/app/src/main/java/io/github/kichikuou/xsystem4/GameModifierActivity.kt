@@ -146,6 +146,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     private var scopedGameId: String? = null
     private var currentAccentColor: Int? = null
     private lateinit var currentTarget: SaveTarget
+    private var activeFontId: String = FontAdjustments.DEFAULT_FONT_ID
     private lateinit var adapter: ModSaveSlotAdapter
     private var updatingSwitches = false
     private val trackedDialogs = mutableListOf<android.app.Dialog>()
@@ -857,6 +858,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val floatingEnabled: Boolean,
         val ctrlEnabled: Boolean,
         val screenshotEnabled: Boolean,
+        val fontId: String,
         val fontPercent: Int,
         val scrollbarPercent: Int,
         val audioMixerConfig: GameModifierBridge.AudioMixerConfig,
@@ -905,12 +907,14 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                         .count { it.isFile && it.name.endsWith(".asd", ignoreCase = true) }
                     choice to getString(R.string.save_dir_item_count, choice.dirName, count)
                 } else null
+                val fontId = FontAdjustments.fontId(this, key)
                 ModifierSnapshot(
                     selected, slots, readSummary(selected, slots?.size ?: 0), accent,
                     GameModifierBridge.isFloatingEnabled(this),
                     GameModifierBridge.isCtrlOverlayEnabled(this),
                     GameModifierBridge.isScreenshotOverlayEnabled(this, key),
-                    GameModifierBridge.getFontScalePercent(this, key),
+                    fontId,
+                    FontAdjustments.effectiveFontSizePercentForFontId(this, key, fontId),
                     GameModifierBridge.getScrollbarScalePercent(this, key),
                     GameModifierBridge.getAudioMixerConfig(this, key),
                     choices
@@ -919,6 +923,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             render = { snapshot ->
                 if (!isFinishing && !isDestroyed) {
                     currentTarget = snapshot.target
+                    activeFontId = snapshot.fontId
                     applyThemeAccent(snapshot.accentColor)
                     syncTopSwitches(snapshot.floatingEnabled, snapshot.ctrlEnabled, snapshot.screenshotEnabled)
                     renderUiScaleButtons(snapshot.fontPercent, snapshot.scrollbarPercent, snapshot.audioMixerConfig)
@@ -2069,6 +2074,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     // =========================================================================
     private fun showFontScaleDialog() {
         val gameKey = currentUiScaleGameKey() ?: return
+        val fontId = activeFontId
         showScaleSliderDialog(
             title = tr("字体大小", "文字サイズ", "Font Size"),
             description = tr(
@@ -2080,10 +2086,14 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             maxPct = GameModifierBridge.MAX_FONT_SCALE_PCT,
             defaultPct = GameModifierBridge.DEFAULT_FONT_SCALE_PCT,
             stepPct = 5,
-            currentPct = GameModifierBridge.getFontScalePercent(this, gameKey),
+            currentPct = FontAdjustments.effectiveFontSizePercentForFontId(this, gameKey, fontId),
             presets = listOf(80, 90, 100, 115, 130, 150),
             onApply = { pct, isReset ->
-                GameModifierBridge.setFontScalePercent(this, gameKey, pct)
+                if (isReset) {
+                    FontAdjustments.clearFontSizePercentForFontId(this, gameKey, fontId)
+                } else {
+                    FontAdjustments.setFontSizePercentForFontId(this, gameKey, fontId, pct)
+                }
                 refreshList()
                 val msg = if (isReset) {
                     tr("已恢复默认 100%", "100% に戻しました", "Reset to 100%")

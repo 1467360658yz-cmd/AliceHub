@@ -869,6 +869,10 @@ int gfx_render_text(Texture *dst, float x, int y, char *msg, struct text_style *
 float gfx_size_char(struct text_style *ts, const char *ch) { (void)ts; (void)ch; return 0.f; }
 float gfx_size_text(struct text_style *ts, const char *text) { (void)ts; (void)text; return 0.f; }
 int gfx_get_modifier_font_scale(void) { return 100; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 void gfx_draw_text_to_pm(Texture *dst, int x, int y, char *text) { (void)dst; (void)x; (void)y; (void)text; }
 void gfx_draw_text_to_am(Texture *dst, int x, int y, char *text) { (void)dst; (void)x; (void)y; (void)text; }
 void gfx_copy(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h) {

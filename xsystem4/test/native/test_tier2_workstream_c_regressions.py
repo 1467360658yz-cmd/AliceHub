@@ -1076,6 +1076,10 @@ int gfx_render_text(Texture *t, float x, int y, char *s, struct text_style *ts, 
 float gfx_size_char(struct text_style *ts, const char *ch) { (void)ts;(void)ch; return 0.f; }
 float gfx_size_text(struct text_style *ts, const char *s) { (void)ts;(void)s; return 0.f; }
 int gfx_get_modifier_font_scale(void) { return 100; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 struct cJSON;
 struct cJSON *sprite_to_json(struct sact_sprite *sp, bool verbose) { (void)sp;(void)verbose; return NULL; }
 void RE_plugin_detach_sprite(struct draw_plugin *plugin) { (void)plugin; }

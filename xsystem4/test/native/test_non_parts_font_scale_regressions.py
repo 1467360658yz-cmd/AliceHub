@@ -73,6 +73,9 @@ def compile_and_run(c_source: str, extra_sources=None, extra_flags=None) -> str:
 
 SHARED_SCALE_RUNTIME = r"""
 static int g_mod_font_scale_pct = 100;
+static int g_mod_letter_spacing_pct = 100;
+static int g_mod_line_spacing_pct = 100;
+static int g_mod_overflow_guard = 1;
 static void (*g_refresh_cbs[8])(void);
 static int g_nr_refresh_cbs = 0;
 
@@ -82,6 +85,24 @@ void gfx_set_modifier_font_scale(int pct) {
     g_mod_font_scale_pct = pct;
 }
 int gfx_get_modifier_font_scale(void) { return g_mod_font_scale_pct; }
+void gfx_set_letter_spacing_pct(int pct) {
+    if (pct < 50) pct = 50;
+    if (pct > 200) pct = 200;
+    g_mod_letter_spacing_pct = pct;
+}
+int gfx_get_letter_spacing_pct(void) { return g_mod_letter_spacing_pct; }
+void gfx_set_line_spacing_pct(int pct) {
+    if (pct < 50) pct = 50;
+    if (pct > 200) pct = 200;
+    g_mod_line_spacing_pct = pct;
+}
+int gfx_get_line_spacing_pct(void) { return g_mod_line_spacing_pct; }
+float gfx_scale_line_pitch(float pitch) {
+    if (g_mod_line_spacing_pct == 100 || pitch <= 0.0f) return pitch;
+    return pitch * (float)g_mod_line_spacing_pct / 100.0f;
+}
+void gfx_set_overflow_guard_enabled(int enabled) { g_mod_overflow_guard = enabled ? 1 : 0; }
+int gfx_overflow_guard_enabled(void) { return g_mod_overflow_guard; }
 void gfx_register_font_scale_refresh_callback(void (*cb)(void)) {
     if (!cb) return;
     for (int i = 0; i < g_nr_refresh_cbs; i++) {
@@ -193,7 +214,8 @@ void sprite_init_color(struct sact_sprite *sp, int w, int h, int r, int g, int b
 /* Proportional glyph sizing: ASCII = size, full-width = size */
 float gfx_size_char(struct text_style *ts, const char *ch) {
     (void)ch;
-    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f);
+    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f)
+        * ((float)gfx_get_letter_spacing_pct() / 100.0f);
 }
 float gfx_size_text(struct text_style *ts, const char *s) {
     float w = 0.f;
@@ -340,6 +362,41 @@ int main(void) {
     int col2_left = chars.sprites[col2[0]]->sp.rect.x;
     assert(col1_right <= col2_left);
 
+    /* 7. Letter spacing > 100% at pct == 100: no infinite recursion and no O(N^2) re-render! */
+    CharSpriteManager_Clear();
+    gfx_set_modifier_font_scale(100);
+    gfx_set_letter_spacing_pct(150);
+    g_nr_draws = 0;
+    int ls0 = add_char("A", 40, 100, 50, prop20);
+    int draws_after_ls0 = g_nr_draws;
+    int ls1 = add_char("B", 60, 100, 50, prop20);
+    /* Adding ls1 should only render ls1 once (not re-render ls0!) */
+    assert(g_nr_draws == draws_after_ls0 + 1);
+    assert(chars.sprites[ls0]->orig_w == 20 && chars.sprites[ls0]->eff_w == 30);
+    assert(chars.sprites[ls1]->sp.rect.x >= chars.sprites[ls0]->sp.rect.x + 30);
+
+    /* 8. Letter spacing < 100% (50%) tightens advance without clipping glyph texture width! */
+    CharSpriteManager_Clear();
+    gfx_set_modifier_font_scale(100);
+    gfx_set_letter_spacing_pct(50);
+    int tight = add_char("W", 40, 100, 51, prop20);
+    assert(chars.sprites[tight]->eff_w == 10);
+    assert(chars.sprites[tight]->sp.texture.w >= 20);
+
+    /* 9. pct < 100 (80%) + letter_spacing > 100 (150%) must NEVER enlarge shrunk text! */
+    CharSpriteManager_Clear();
+    gfx_set_modifier_font_scale(80);
+    gfx_set_letter_spacing_pct(150);
+    int sh1[3], sh2[3];
+    for (int i = 0; i < 3; i++) {
+        sh1[i] = add_char("L", 40 + i * 20, 200, 52, prop20);
+        sh2[i] = add_char("R", 104 + i * 20, 200, 52, prop20);
+    }
+    assert(chars.sprites[sh1[0]]->rendered_pct <= 80);
+    assert(chars.sprites[sh2[0]]->rendered_pct <= 80);
+    gfx_set_letter_spacing_pct(100);
+    gfx_set_modifier_font_scale(100);
+
     CharSpriteManager_Clear();
     printf("OK\n");
     return 0;
@@ -424,7 +481,8 @@ char *unix_path(const char *p) { return strdup(p); }
 
 float gfx_size_char(struct text_style *ts, const char *ch) {
     (void)ch;
-    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f);
+    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f)
+        * ((float)gfx_get_letter_spacing_pct() / 100.0f);
 }
 float gfx_size_text(struct text_style *ts, const char *s) {
     float w = 0.f;
@@ -1056,7 +1114,8 @@ int sact_SYSTEM_GetConfigEffectVolume(void) { return 100; }
 
 float gfx_size_char(struct text_style *ts, const char *ch) {
     (void)ch;
-    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f);
+    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f)
+        * ((float)gfx_get_letter_spacing_pct() / 100.0f);
 }
 float gfx_size_text(struct text_style *ts, const char *s) {
     float w = 0.f;
@@ -1129,6 +1188,15 @@ int main(void) {
     gfx_refresh_live_font_scale();
     assert(ms->sp.rect.w == 200 && ms->sp.rect.x == 220);
 
+    /* Letter spacing < 100% (50%) tightens inter-char advance without clipping last glyph */
+    gfx_set_letter_spacing_pct(50);
+    gfx_refresh_live_font_scale();
+    /* 10 chars * 10px advance = 100, plus 10px unspaced tail for final glyph => 110 */
+    assert(ms->sp.rect.w == 110);
+    gfx_set_letter_spacing_pct(100);
+    gfx_refresh_live_font_scale();
+    assert(ms->sp.rect.w == 200);
+
     free_string(ch); free_string(label); free_string(huge);
     StoatSpriteEngine_ModuleFini();
     printf("OK\n");
@@ -1186,7 +1254,8 @@ float gfx_get_actual_font_size_round_down(unsigned f, float s) { (void)f; return
 
 float gfx_size_char(struct text_style *ts, const char *ch) {
     (void)ch;
-    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f);
+    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f)
+        * ((float)gfx_get_letter_spacing_pct() / 100.0f);
 }
 float gfx_size_text(struct text_style *ts, const char *s) {
     float w = 0.f;
@@ -1355,7 +1424,8 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm) 
 
 float gfx_size_char(struct text_style *ts, const char *ch) {
     (void)ch;
-    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f);
+    return ts->size * (ts->scale_x > 0.f ? ts->scale_x : 1.f)
+        * ((float)gfx_get_letter_spacing_pct() / 100.0f);
 }
 float gfx_size_text(struct text_style *ts, const char *s) {
     float w = 0.f;
@@ -1587,6 +1657,9 @@ struct font_metrics {
     char name[128];
 };
 static struct font_metrics font_metrics = { .size = 14, .face = FONT_GOTHIC, .weight = FW_NORMAL };
+static int s_modifier_letter_spacing_pct = 100;
+static int s_modifier_line_spacing_pct = 100;
+static int s_overflow_guard_enabled = 1;
 
 static struct font_size g_fs[16];
 static int g_fs_idx = 0;

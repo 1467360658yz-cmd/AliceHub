@@ -261,9 +261,9 @@
     <string name="font_settings_default_desc">Let the engine render text with its built-in font</string>
     <string name="font_settings_in_use">In use</string>
     <string name="font_settings_import">Import Font</string>
-    <string name="font_settings_reset">Reset to Default</string>
+    <string name="font_settings_reset">Reset Settings</string>
     <string name="font_settings_applied">Now using %1$s for this game</string>
-    <string name="font_settings_reset_done">Switched back to the system default font</string>
+    <string name="font_settings_reset_done">Reset the size, letter spacing, line spacing and overflow guard of this font to defaults</string>
     <string name="font_settings_restart_hint">The game is running. Quit the game and relaunch it from the hub to apply the font.</string>
     <string name="font_settings_import_done">Imported font: %1$s</string>
     <string name="font_settings_import_failed">Import failed: %1$s</string>
@@ -274,7 +274,28 @@
     <string name="font_delete_in_use">That font was in use; the game now uses the system default font</string>
     <string name="font_file_meta">%1$s · %2$s</string>
     <string name="font_settings_hint">Long-press a font to delete it. Fonts are stored in the folder shown above.</string>
-
+    <string name="font_settings_font_size">Font Size</string>
+    <string name="font_settings_font_spacing">Letter Spacing</string>
+    <string name="font_settings_font_size_value">Font size: %1$d%%</string>
+    <string name="font_settings_font_spacing_value">Letter spacing: %1$d%%</string>
+    <string name="font_setting_size_title">Font Size</string>
+    <string name="font_setting_spacing_title">Letter Spacing</string>
+    <string name="font_setting_size_hint">Relative to the default font size (%1$d–%2$d%%), 100 = default</string>
+    <string name="font_setting_spacing_hint">Relative to the default letter spacing (%1$d–%2$d%%), 100 = default</string>
+    <string name="font_setting_invalid">Please enter a number</string>
+    <string name="font_settings_line_spacing">Line Spacing</string>
+    <string name="font_settings_line_spacing_value">Line spacing: %1$d%%</string>
+    <string name="font_setting_line_spacing_title">Line Spacing</string>
+    <string name="font_setting_line_spacing_hint">Relative to the default line spacing (%1$d–%2$d%%), 100 = default</string>
+    <string name="font_setting_line_spacing_applied">Line spacing set to %1$d%%; restart the game to apply</string>
+    <string name="font_setting_reset_default">Reset to default</string>
+    <string name="font_setting_reset_done">Reset to the default value</string>
+    <string name="font_settings_overflow_guard">Prevent text overflow</string>
+    <string name="font_settings_overflow_guard_desc">Wrap / shrink text automatically when a larger font would overflow the window (experimental)</string>
+    <string name="font_settings_default_font_selected">Switched to the system default font</string>
+    <string name="font_settings_saved_restart">Saved; restart the game to apply</string>
+    <string name="font_setting_size_applied">Font size set to %1$d%%; restart the game to apply</string>
+    <string name="font_setting_spacing_applied">Letter spacing set to %1$d%%; restart the game to apply</string>
     <string name="save_tag_global">Global</string>
     <string name="save_tag_collection">Collection</string>
     <string name="save_tag_msgskip">Skip Data</string>

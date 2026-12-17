@@ -668,11 +668,30 @@ static int s35_effective_line_increment(void) {
 	return inc;
 }
 
+// Height actually occupied by one line: the scaled request size or the font's
+// deepest glyph extent if that is larger. Scaling only the font size while using
+// the requested size as the line height made the next line overlap the previous
+// glyphs with fonts whose ascent + descent exceed the nominal size.
+static int s35_effective_line_height(void) {
+	FontSpec spec = { nact->ags.font_type, nact->ags.font_weight, s35_effective_msg_font_size() };
+	return font_line_height(spec);
+}
+
+// Distance between consecutive line tops: the real line height plus the scaled line
+// increment, multiplied by the user's line-spacing percentage (100 = default).
+static int s35_effective_line_advance(void) {
+	int base = s35_effective_line_height() + s35_effective_line_increment();
+	int pct = font_get_user_line_spacing();
+	if (pct == 100)
+		return base;
+	long long v = ((long long)base * pct + 50) / 100;
+	return v < 1 ? 1 : (int)v;
+}
+
 static void s35_advance_cursor_line(void) {
-	int fs = s35_effective_msg_font_size();
-	int li = s35_effective_line_increment();
+	int fs = s35_effective_line_height();
 	msgcur.x  = msg.win->x;
-	msgcur.y += (fs + li);
+	msgcur.y += s35_effective_line_advance();
 
 	if ((msgcur.y + fs) > (msg.win->y + msg.win->height)) {
 		nextLineIsAfterKaigyou = true;
@@ -708,8 +727,11 @@ static void s35_draw_raw_message_ex(const char *m, bool allow_wait) {
 	if (!m || !*m)
 		return;
 	int pct = font_get_user_scale();
+	int ls_pct = font_get_user_letter_spacing();
 	int fs = s35_effective_msg_font_size();
-	bool wrap_in_win = pct > FONT_USER_SCALE_DEFAULT && msg.win &&
+	bool wrap_in_win = font_overflow_guard_enabled()
+		&& (pct > FONT_USER_SCALE_DEFAULT || ls_pct > FONT_USER_LETTER_SPACING_DEFAULT)
+		&& msg.win &&
 		msg.win->width > fs && msg.win->height >= fs &&
 		msgcur.x >= msg.win->x && msgcur.x < msg.win->x + msg.win->width &&
 		msgcur.y >= msg.win->y && msgcur.y < msg.win->y + msg.win->height;
@@ -732,6 +754,11 @@ static void s35_draw_raw_message_ex(const char *m, bool allow_wait) {
 		unsigned char b = (unsigned char)*p;
 		bool half_width = (b < 0x80) || (nact->encoding == SHIFT_JIS && b >= 0xa1 && b <= 0xdf);
 		int est_w = half_width ? max(1, (fs + 1) / 2) : fs;
+		if (ls_pct != FONT_USER_LETTER_SPACING_DEFAULT) {
+			est_w = (est_w * ls_pct + 50) / 100;
+			if (est_w < 1)
+				est_w = 1;
+		}
 		if (est_cur_x > msg.win->x && est_cur_x + est_w > max_x) {
 			if (linelen > 0) {
 				linebuf[linelen] = '\0';
@@ -813,6 +840,12 @@ static void s35_draw_utf8_message(const char *tr_utf) {
 		else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
 		else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
 		int est_w = (b < 0x80) ? max(1, (fs + 1) / 2) : fs;
+		int ls_pct = font_get_user_letter_spacing();
+		if (ls_pct != FONT_USER_LETTER_SPACING_DEFAULT) {
+			est_w = (est_w * ls_pct + 50) / 100;
+			if (est_w < 1)
+				est_w = 1;
+		}
 		if (est_cur_x > msg.win->x && est_cur_x + est_w > max_x) {
 			if (linelen > 0) {
 				linebuf[linelen] = '\0';
@@ -945,8 +978,7 @@ void msg_flushInjectParagraph(bool next_is_a) {
 				if ((Uint32)(SDL_GetTicks() - join_start) >= 20U) {
 					event_drain_stale_input_after_wait();
 				}
-				int eff_fs = s35_effective_msg_font_size();
-				int eff_li = s35_effective_line_increment();
+				int eff_fs = s35_effective_line_height();
 				bool fits_single_page = !nextLineIsAfterKaigyou && msg.win &&
 				    msg.win->width > 0 && msg.win->height > 0 &&
 				    (msgcur.y + eff_fs) <= (msg.win->y + msg.win->height) &&
@@ -954,7 +986,7 @@ void msg_flushInjectParagraph(bool next_is_a) {
 				if (fits_single_page) {
 					int sim_y = msgcur.y;
 					for (int i = 0; i + 1 < para.count; i++) {
-						sim_y += (eff_fs + eff_li);
+						sim_y += s35_effective_line_advance();
 						if ((sim_y + eff_fs) > (msg.win->y + msg.win->height)) {
 							fits_single_page = false;
 							break;
@@ -1155,9 +1187,8 @@ void msg_nextLine() {
 #ifdef __ANDROID__
 	bool script_overflow = false;
 	if (s35_para_buf.active) {
-		int eff_fs = s35_effective_msg_font_size();
-		int eff_li = s35_effective_line_increment();
-		int next_y = s35_para_buf.script_cursor_y + (eff_fs + eff_li);
+		int eff_fs = s35_effective_line_height();
+		int next_y = s35_para_buf.script_cursor_y + s35_effective_line_advance();
 		bool overflows = (next_y + eff_fs) > (msg.win->y + msg.win->height);
 		if (!s35_para_buf.trailing_newline) {
 			if (!overflows) {

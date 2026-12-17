@@ -518,9 +518,29 @@ static void multisprite_render_text(struct multisprite *ms)
 	if (!ms || ms->type != 5 || !ms->text)
 		return;
 	struct text_style eff_ts = gfx_effective_text_style(&ms->ts);
-	int w = max(1, (int)ceilf(gfx_size_text(&eff_ts, ms->text->text)));
+	float scaled_w = gfx_size_text(&eff_ts, ms->text->text);
+	int w = max(1, (int)ceilf(scaled_w));
+	int ls_pct = gfx_get_letter_spacing_pct();
+	if (ls_pct > 0 && ls_pct < 100 && ms->text->size > 0) {
+		const char *p = ms->text->text;
+		const char *last = p;
+		while (*p) {
+			last = p;
+			p += (SJIS_2BYTE(*p) && p[1] != '\0') ? 2 : 1;
+		}
+		char last_ch[3] = { 0, 0, 0 };
+		size_t clen = (size_t)(p - last);
+		if (clen > 2)
+			clen = 2;
+		memcpy(last_ch, last, clen);
+		float last_scaled = gfx_size_char(&eff_ts, last_ch);
+		float last_unscaled = last_scaled * 100.0f / (float)ls_pct;
+		int min_w = max(1, (int)ceilf(scaled_w - last_scaled + last_unscaled));
+		if (min_w > w)
+			w = min_w;
+	}
 	int h = max(1, (int)ceilf(text_style_height(&eff_ts)));
-	if (gfx_get_modifier_font_scale() > 100 && config.view_width > 0 && w > config.view_width) {
+	if ((gfx_overflow_guard_enabled() && (gfx_get_modifier_font_scale() > 100 || gfx_get_letter_spacing_pct() > 100)) && config.view_width > 0 && w > config.view_width) {
 		float ratio = (float)config.view_width / (float)w;
 		eff_ts.scale_x *= ratio;
 		w = config.view_width;

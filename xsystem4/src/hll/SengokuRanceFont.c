@@ -359,7 +359,7 @@ static float sp_text_draw(struct sact_sprite *sp, struct sr_text_properties *tp,
 	float x = *x_io;
 	int y = *y_io;
 
-	if (pct > 100 && sp->rect.w > 0 && sp->rect.h > 0) {
+	if ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && sp->rect.w > 0 && sp->rect.h > 0) {
 		// Vertical boundary clamp
 		if (y >= 0) {
 			int avail_h = sp->rect.h - y;
@@ -386,21 +386,21 @@ static float sp_text_draw(struct sact_sprite *sp, struct sr_text_properties *tp,
 					y += line_step;
 					tp->current_line_height = 0;
 				} else {
-					float base_size = tp->ts.size;
+					float min_size = fminf(tp->ts.size, eff_ts.size);
 					float target = floorf(eff_ts.size * ((float)avail_w / w));
-					if (target < base_size)
-						target = base_size;
+					if (target < min_size)
+						target = min_size;
 					if (target < 8.0f)
 						target = 8.0f;
 					eff_ts.size = target;
 					eff_ts.font_size = NULL;
 					w = gfx_size_text(&eff_ts, text->text);
-					while (w > (float)avail_w && eff_ts.size > base_size && eff_ts.size > 8.0f) {
+					while (w > (float)avail_w && eff_ts.size > min_size && eff_ts.size > 8.0f) {
 						eff_ts.size -= 1.0f;
 						eff_ts.font_size = NULL;
 						w = gfx_size_text(&eff_ts, text->text);
 					}
-					if (w > (float)avail_w && eff_ts.size > base_size) {
+					if (w > (float)avail_w && eff_ts.size > min_size) {
 						float sx = (float)avail_w / w;
 						if (sx >= 0.78f)
 							eff_ts.scale_x *= sx;

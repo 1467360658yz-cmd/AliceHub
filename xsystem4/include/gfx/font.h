@@ -207,6 +207,13 @@ float gfx_get_actual_font_size_round_down(unsigned face, float size);
 
 void gfx_set_modifier_font_scale(int pct);
 int gfx_get_modifier_font_scale(void);
+void gfx_set_letter_spacing_pct(int pct);
+int gfx_get_letter_spacing_pct(void);
+void gfx_set_line_spacing_pct(int pct);
+int gfx_get_line_spacing_pct(void);
+float gfx_scale_line_pitch(float pitch);
+void gfx_set_overflow_guard_enabled(int enabled);
+int gfx_overflow_guard_enabled(void);
 void gfx_register_font_scale_refresh_callback(void (*cb)(void));
 void gfx_refresh_live_font_scale(void);
 

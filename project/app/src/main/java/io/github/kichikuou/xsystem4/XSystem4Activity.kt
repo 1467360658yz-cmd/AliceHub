@@ -874,7 +874,7 @@ class XSystem4Activity : SDLActivity() {
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            GameModifierBridge.syncUiScaleToNative(this, scaleKey)
+            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
             GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
@@ -906,6 +906,8 @@ class XSystem4Activity : SDLActivity() {
         GameModifierBridge.normalizeUiScaleGameKey(
             launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
         )
+
+    fun currentGameFontPath(): String? = launchedGameFont
 
     fun currentAiTranslateGameKey(): String? =
         AiTranslateConfig.normalizeGameKey(
@@ -2050,10 +2052,12 @@ class XSystem4Activity : SDLActivity() {
         }
         try {
             GameModifierBridge.syncNativeConfigPath(this)
+            val scaleKey = currentUiScaleGameKey()
             val curSeq = GameModifierBridge.getConfigSeq(this)
+            // Always re-sync per-font adjustments (stored in font_adjustments.json) so changes
+            // made in FontSettingsActivity while :game is alive apply immediately on return.
+            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
             if (curSeq != lastSyncedConfigSeq) {
-                val scaleKey = currentUiScaleGameKey()
-                GameModifierBridge.syncUiScaleToNative(this, scaleKey)
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
                 GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
                 syncAllLocksToNative()
@@ -2137,10 +2141,12 @@ class XSystem4Activity : SDLActivity() {
         }
         try {
             GameModifierBridge.syncNativeConfigPath(this)
+            val scaleKey = currentUiScaleGameKey()
             val curSeq = GameModifierBridge.getConfigSeq(this)
+            // Always re-sync per-font adjustments (stored in font_adjustments.json) so changes
+            // made in FontSettingsActivity while :game is alive apply immediately on resume.
+            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
             if (curSeq != lastSyncedConfigSeq) {
-                val scaleKey = currentUiScaleGameKey()
-                GameModifierBridge.syncUiScaleToNative(this, scaleKey)
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
                 GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
                 syncAllLocksToNative()
@@ -2797,7 +2803,7 @@ class XSystem4Activity : SDLActivity() {
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            GameModifierBridge.syncUiScaleToNative(this, scaleKey)
+            GameModifierBridge.syncUiScaleToNative(this, scaleKey, launchedGameFont)
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
             GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
@@ -2807,9 +2813,24 @@ class XSystem4Activity : SDLActivity() {
         }
         if (sys3x) {
             val scaleKey = currentUiScaleGameKey()
+            val fontId = FontAdjustments.fontIdForPath(launchedGameFont)
+            // xsystem35 resets its typography overrides at startup and reads them back from
+            // these environment variables, so pass the active font's effective values directly.
             SDLActivity.nativeSetenv(
                 "XSYS35_FONT_SCALE",
-                GameModifierBridge.getFontScalePercent(this, scaleKey).toString()
+                FontAdjustments.effectiveFontSizePercentForFontId(this, scaleKey, fontId).toString()
+            )
+            SDLActivity.nativeSetenv(
+                "XSYS35_LETTER_SPACING",
+                FontAdjustments.effectiveLetterSpacingPercentForFontId(this, scaleKey, fontId).toString()
+            )
+            SDLActivity.nativeSetenv(
+                "XSYS35_LINE_SPACING",
+                FontAdjustments.effectiveLineSpacingPercentForFontId(this, scaleKey, fontId).toString()
+            )
+            SDLActivity.nativeSetenv(
+                "XSYS35_OVERFLOW_GUARD",
+                if (FontAdjustments.effectiveOverflowGuardForFontId(this, scaleKey, fontId)) "1" else "0"
             )
             val s35Gid = currentSystem35ModifierId()
             val s35ModGame = s35Gid ?: if (isEscalayerGame()) "escalayer" else ""

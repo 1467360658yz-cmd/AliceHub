@@ -335,6 +335,11 @@ float gfx_render_text_core_only(Texture *dst, float x, int y, char *msg, struct 
 	return gfx_size_char(ts, msg) + ts->font_spacing;
 }
 
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
+
 #include "parts/text.c"
 #include "parts/render.c"
 

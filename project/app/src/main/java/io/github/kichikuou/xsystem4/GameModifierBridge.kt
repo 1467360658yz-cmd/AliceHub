@@ -47,6 +47,7 @@ object GameModifierBridge {
     private const val KEY_SCROLLBAR_SCALE_PCT = "scrollbar_scale_pct"
     private const val KEY_GAME_FONT_SCALE_PCT = "game_font_scale_pct"
     private const val KEY_GAME_SCROLLBAR_SCALE_PCT = "game_scrollbar_scale_pct"
+    private const val KEY_GAME_LETTER_SPACING_PCT = "game_letter_spacing_pct"
     private const val KEY_GAME_SPEED_PCT = "game_speed_pct"
     private const val KEY_GAME_AUDIO_MIXER = "game_audio_mixer"
     private const val KEY_CONFIG_SEQ = "config_seq"
@@ -56,6 +57,9 @@ object GameModifierBridge {
     const val DEFAULT_FONT_SCALE_PCT = 100
     const val MIN_FONT_SCALE_PCT = 75
     const val MAX_FONT_SCALE_PCT = 160
+    const val DEFAULT_LETTER_SPACING_PCT = 100
+    const val MIN_LETTER_SPACING_PCT = 50
+    const val MAX_LETTER_SPACING_PCT = 200
     const val DEFAULT_SCROLLBAR_SCALE_PCT = 100
     const val MIN_SCROLLBAR_SCALE_PCT = 100
     const val MAX_SCROLLBAR_SCALE_PCT = 300
@@ -223,6 +227,9 @@ object GameModifierBridge {
 
     @Volatile
     private var activeUiScaleGameKey: String? = null
+
+    @Volatile
+    private var activeUiScaleFontPath: String? = null
 
     @Volatile
     private var activeGameSpeedKey: String? = null
@@ -2248,6 +2255,7 @@ object GameModifierBridge {
 
     fun clearActiveUiScaleGameKey() {
         activeUiScaleGameKey = null
+        activeUiScaleFontPath = null
         activeGameSpeedKey = null
         activeAudioMixerKey = null
     }
@@ -2271,6 +2279,32 @@ object GameModifierBridge {
                 map.put(key, clamped)
             }
             json.put(KEY_GAME_FONT_SCALE_PCT, map)
+            writeConfigJson(context, json)
+        }
+        syncUiScaleToNativeIfActive(context, key)
+    }
+
+    fun clampLetterSpacing(pct: Int): Int = pct.coerceIn(MIN_LETTER_SPACING_PCT, MAX_LETTER_SPACING_PCT)
+
+    fun getLetterSpacingPercent(context: Context, gameKey: String?): Int {
+        val key = normalizeUiScaleGameKey(gameKey) ?: return DEFAULT_LETTER_SPACING_PCT
+        val map = readConfigJson(context).optJSONObject(KEY_GAME_LETTER_SPACING_PCT) ?: return DEFAULT_LETTER_SPACING_PCT
+        val value = map.opt(key) as? Number ?: return DEFAULT_LETTER_SPACING_PCT
+        return clampLetterSpacing(value.toInt())
+    }
+
+    fun setLetterSpacingPercent(context: Context, gameKey: String?, pct: Int) {
+        val key = normalizeUiScaleGameKey(gameKey) ?: return
+        val clamped = clampLetterSpacing(pct)
+        synchronized(configLock) {
+            val json = readConfigJson(context)
+            val map = json.optJSONObject(KEY_GAME_LETTER_SPACING_PCT) ?: JSONObject()
+            if (clamped == DEFAULT_LETTER_SPACING_PCT) {
+                map.remove(key)
+            } else {
+                map.put(key, clamped)
+            }
+            json.put(KEY_GAME_LETTER_SPACING_PCT, map)
             writeConfigJson(context, json)
         }
         syncUiScaleToNativeIfActive(context, key)
@@ -2306,8 +2340,13 @@ object GameModifierBridge {
     }
 
     fun syncUiScaleToNative(context: Context, gameKey: String?) {
+        syncUiScaleToNative(context, gameKey, activeUiScaleFontPath)
+    }
+
+    fun syncUiScaleToNative(context: Context, gameKey: String?, fontPath: String?) {
         val key = normalizeUiScaleGameKey(gameKey)
         activeUiScaleGameKey = key
+        activeUiScaleFontPath = fontPath
         if (!loaded || loadedEngineIsSystem3) return
         try {
             val (fontPct, sbPct) = synchronized(configLock) {
@@ -2322,9 +2361,20 @@ object GameModifierBridge {
                     f to s
                 }
             }
+            // Font-specific overrides (keyed by the MD5 of the active font file passed into
+            // `:game`, never reading stale SharedPreferences) take precedence over legacy values.
+            val fontId = FontAdjustments.fontIdForPath(fontPath)
+            val adj = if (key != null) {
+                FontAdjustments.getValuesForFontId(context, key, fontId)
+            } else {
+                FontAdjustments.Values()
+            }
             nativeSetConfigPath(getConfigFilePath(context))
             nativeSetUiScaleGameKey(key)
-            nativeSetUiScale(fontPct, sbPct)
+            nativeSetUiScale(adj.fontSizePercent ?: fontPct, sbPct)
+            nativeSetLetterSpacing(adj.letterSpacingPercent ?: getLetterSpacingPercent(context, key))
+            nativeSetLineSpacing(adj.lineSpacingPercent ?: FontAdjustments.DEFAULT_LINE_SPACING_PCT)
+            nativeSetOverflowGuard(adj.overflowGuard ?: true)
         } catch (_: Throwable) {
         }
     }
@@ -3649,6 +3699,24 @@ object GameModifierBridge {
 
     @JvmStatic
     external fun nativeGetScrollbarScale(): Int
+
+    @JvmStatic
+    external fun nativeSetLetterSpacing(pct: Int)
+
+    @JvmStatic
+    external fun nativeGetLetterSpacing(): Int
+
+    @JvmStatic
+    external fun nativeSetLineSpacing(pct: Int)
+
+    @JvmStatic
+    external fun nativeGetLineSpacing(): Int
+
+    @JvmStatic
+    external fun nativeSetOverflowGuard(enabled: Boolean)
+
+    @JvmStatic
+    external fun nativeGetOverflowGuard(): Boolean
 
     @JvmStatic
     external fun nativeReloadUpscaler()

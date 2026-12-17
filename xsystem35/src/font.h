@@ -66,12 +66,29 @@ extern bool font_get_antialias(void);
 extern void font_set_user_scale(int pct);
 extern int font_get_user_scale(void);
 extern int font_scale_size(int base_size);
+// Letter-spacing multiplier on the glyph advance (100 = default).
+#define FONT_USER_LETTER_SPACING_MIN 50
+#define FONT_USER_LETTER_SPACING_MAX 200
+#define FONT_USER_LETTER_SPACING_DEFAULT 100
+extern void font_set_user_letter_spacing(int pct);
+extern int font_get_user_letter_spacing(void);
 extern struct SDL_Surface *font_render_text(FontSpec spec, const char *str_utf8, SDL_Color color, bool antialias);
 extern void font_measure_text(FontSpec spec, const char *str_utf8, int len, bool antialias,
 			      int *w, int *h);
 // Rows by which a rendered surface extends above the character cell. Subtract
 // it from a Y coordinate that denotes the cell top before blitting.
 extern int font_cell_overhang(FontSpec spec);
+// Vertical extent (from the cell top position) needed by a line of this font, so the
+// next line is advanced past the deepest glyph instead of only the requested size.
+extern int font_line_height(FontSpec spec);
+// Extra line spacing multiplier on top of the font's line height (100 = default).
+#define FONT_USER_LINE_SPACING_MIN     50
+#define FONT_USER_LINE_SPACING_MAX     200
+#define FONT_USER_LINE_SPACING_DEFAULT 100
+extern void font_set_user_line_spacing(int pct);
+extern int font_get_user_line_spacing(void);
+extern void font_set_overflow_guard_enabled(bool enabled);
+extern bool font_overflow_guard_enabled(void);
 extern CacheStats font_get_cache_stats(void);
 
 #ifdef __EMSCRIPTEN__

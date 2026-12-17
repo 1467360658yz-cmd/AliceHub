@@ -133,6 +133,19 @@ void gfx_begin_draw_target(Texture *t) { (void)t; }
 void gfx_end_draw_target(void) {}
 Texture *gfx_main_surface(void) { return NULL; }
 bool scene_is_dirty = false;
+static int g_letter_spacing_pct = 100;
+static int g_line_spacing_pct = 100;
+static int g_overflow_guard = 1;
+void gfx_set_letter_spacing_pct(int pct) { g_letter_spacing_pct = pct; }
+int gfx_get_letter_spacing_pct(void) { return g_letter_spacing_pct; }
+void gfx_set_line_spacing_pct(int pct) { g_line_spacing_pct = pct; }
+int gfx_get_line_spacing_pct(void) { return g_line_spacing_pct; }
+float gfx_scale_line_pitch(float pitch) {
+    if (g_line_spacing_pct == 100 || pitch <= 0.0f) return pitch;
+    return pitch * (float)g_line_spacing_pct / 100.0f;
+}
+void gfx_set_overflow_guard_enabled(int enabled) { g_overflow_guard = enabled ? 1 : 0; }
+int gfx_overflow_guard_enabled(void) { return g_overflow_guard; }
 
 static float mock_glyph_width(struct text_style *ts, const char *ch) {
     float base = (ch && (unsigned char)ch[0] < 0x80) ? (ts->size * 0.5f) : ts->size;
@@ -140,7 +153,7 @@ static float mock_glyph_width(struct text_style *ts, const char *ch) {
         base += text_style_side_pad(ts->edge_left, ts->bold_width)
               + text_style_side_pad(ts->edge_right, ts->bold_width);
     float sx = ts->scale_x > 0.0f ? ts->scale_x : 1.0f;
-    return base * sx;
+    return base * sx * ((float)g_letter_spacing_pct / 100.0f);
 }
 
 float gfx_size_char(struct text_style *ts, const char *ch) {
@@ -557,6 +570,76 @@ int main(void) {
     get_rendered_box(r_lbl, &rx0, &ry0, &rx1, &ry1);
     assert(lx1 <= rx0 - 1.5f); // Symmetrically split gap, zero overlap!
     assert(approx(rx1, 210.0f, 0.5f)); // Right-aligned anchor preserved!
+    clear_parts_list();
+
+    // -------------------------------------------------------------------------
+    // TEST 9: parts_text_update_dims must NOT double-count line heights (P0 #2)
+    // -------------------------------------------------------------------------
+    parts_set_modifier_font_scale(100);
+    gfx_set_letter_spacing_pct(100);
+    gfx_set_line_spacing_pct(100);
+    gfx_set_overflow_guard_enabled(1);
+    {
+        struct parts *ml = make_text_part(900, 20.0f, 20.0f, 50, 1, 24.0f, 0.0f, "", false);
+        struct parts_text *mt = &ml->states[0].text;
+        parts_text_free(mt);
+        mt->lines = NULL;
+        mt->nr_lines = 0;
+        mt->line_space = 4;
+        struct string *s3 = cstr_to_string("A\nB\nC");
+        parts_text_append(ml, mt, s3);
+        free_string(s3);
+        // 3 lines of height 24 with line_space=4 -> exact 24*3 + 4*2 = 80!
+        assert(mt->nr_lines == 3);
+        assert(mt->common.h == 80);
+        assert(mt->orig_h == 80);
+        // At 150% line spacing: 2 pitches of (24+4)*1.5=42 + final line 24 = 108!
+        gfx_set_line_spacing_pct(150);
+        parts_text_update_dims(ml, mt);
+        assert(mt->common.h == 108);
+        assert(mt->orig_h == 80);
+        gfx_set_line_spacing_pct(100);
+    }
+    clear_parts_list();
+
+    // -------------------------------------------------------------------------
+    // TEST 10: <100% letter spacing tightens advance without clipping glyph tile
+    //          AND parts_glyph_key tracks letter_spacing_pct (P1 #6, P1 #9)
+    // -------------------------------------------------------------------------
+    {
+        gfx_set_letter_spacing_pct(50);
+        struct parts *tp50 = make_text_part(901, 20.0f, 20.0f, 50, 1, 24.0f, 0.0f, "\x82\xa0", false);
+        struct parts_text_char *ch50 = &tp50->states[0].text.lines[0].chars[0];
+        assert(ch50->advance == 12);
+        // Tile width must cover full unspaced glyph (24) + 2*pad_x so glyph is NOT clipped.
+        assert(ch50->t_rect.w >= 24 + ch50->pad.x * 2);
+
+        // Changing letter spacing must miss the old cache entry and update advance immediately.
+        gfx_set_letter_spacing_pct(150);
+        struct parts *tp150 = make_text_part(902, 20.0f, 60.0f, 50, 1, 24.0f, 0.0f, "\x82\xa0", false);
+        struct parts_text_char *ch150 = &tp150->states[0].text.lines[0].chars[0];
+        assert(ch150->advance == 36);
+        gfx_set_letter_spacing_pct(100);
+    }
+    clear_parts_list();
+
+    // -------------------------------------------------------------------------
+    // TEST 11: pct < 100 + letter_spacing > 100 never enlarges shrunk text (P1 #7)
+    // -------------------------------------------------------------------------
+    {
+        parts_set_modifier_font_scale(80);
+        gfx_set_letter_spacing_pct(150);
+        gfx_set_overflow_guard_enabled(1);
+        struct parts *sa = make_text_part(903, 100.0f, 100.0f, 50, 1, 24.0f, 0.0f, "ABCD", false);
+        struct parts *sb = make_text_part(904, 152.0f, 100.0f, 50, 1, 24.0f, 0.0f, "EFGH", false);
+        float tx0, ty0, tx1, ty1;
+        get_rendered_box(sa, &tx0, &ty0, &tx1, &ty1);
+        get_rendered_box(sb, &tx0, &ty0, &tx1, &ty1);
+        assert(sa->font_scale_fit_x <= 1.0001f);
+        assert(sa->font_scale_fit_y <= 1.0001f);
+        parts_set_modifier_font_scale(100);
+        gfx_set_letter_spacing_pct(100);
+    }
 
     clear_parts_list();
     parts_text_end_session();
@@ -722,10 +805,24 @@ static struct {
     float x[16], y[16], w[16], h[16], size[16], sx[16];
 } rendered;
 
+static int g_letter_spacing_pct = 100;
+static int g_line_spacing_pct = 100;
+static int g_overflow_guard = 1;
+void gfx_set_letter_spacing_pct(int pct) { g_letter_spacing_pct = pct; }
+int gfx_get_letter_spacing_pct(void) { return g_letter_spacing_pct; }
+void gfx_set_line_spacing_pct(int pct) { g_line_spacing_pct = pct; }
+int gfx_get_line_spacing_pct(void) { return g_line_spacing_pct; }
+float gfx_scale_line_pitch(float pitch) {
+    if (g_line_spacing_pct == 100 || pitch <= 0.0f) return pitch;
+    return pitch * (float)g_line_spacing_pct / 100.0f;
+}
+void gfx_set_overflow_guard_enabled(int enabled) { g_overflow_guard = enabled ? 1 : 0; }
+int gfx_overflow_guard_enabled(void) { return g_overflow_guard; }
+
 static float mock_w(struct text_style *ts, const char *s) {
     int n = sjis_count_char(s);
     float sx = ts->scale_x > 0.0f ? ts->scale_x : 1.0f;
-    return n * (ts->size * 0.5f) * sx;
+    return n * (ts->size * 0.5f) * sx * ((float)g_letter_spacing_pct / 100.0f);
 }
 
 float gfx_size_char(struct text_style *ts, const char *ch) { return mock_w(ts, ch); }
@@ -797,6 +894,18 @@ int main(void) {
     assert(rendered.y[0] + rendered.h[0] <= rendered.y[2] - 1.5f);
     // Op 1 (has plenty of room to the right and below) gets larger scaled font!
     assert(rendered.size[1] > 20.5f);
+
+    // Also verify pct == 100 + letter_spacing > 100 still invokes build_text collision guard!
+    parts_set_modifier_font_scale(100);
+    gfx_set_letter_spacing_pct(160);
+    rendered.count = 0;
+    TAILQ_FOREACH(op, &cproc->ops, entry) {
+        if (cproc_op_is_text(op->type))
+            assert(build_text(cproc, &op->text, RENDER_BLENDED));
+    }
+    assert(rendered.count == 3);
+    assert(rendered.x[0] + rendered.w[0] <= rendered.x[1] - 1.5f);
+    gfx_set_letter_spacing_pct(100);
 
     parts_clear_construction_process(cproc);
     parts_text_end_session();

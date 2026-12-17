@@ -239,6 +239,10 @@ struct parts_state *parts_display_state(struct parts *parts) {
 }
 int parts_get_modifier_font_scale(void) { return 100; }
 int parts_get_modifier_scrollbar_scale(void) { return 100; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 bool parts_build_construction_process(struct parts *parts, struct parts_construction_process *cproc) {
     last_cproc_build_parts = parts;
     cproc_build_calls++;
@@ -1137,6 +1141,10 @@ float gfx_render_text_edge_only(Texture *t, float x, int y, char *ch, struct tex
 float gfx_render_text_core_only(Texture *t, float x, int y, char *ch, struct text_style *ts) {
     (void)t; (void)x; (void)y; (void)ch; (void)ts; return 16.0f;
 }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 void parts_set_dims(struct parts *p, struct parts_common *c, int w, int h) { (void)p; c->w = w; c->h = h; }
 void parts_dirty(struct parts *p) { (void)p; }
 void parts_component_dirty(struct parts *p) { (void)p; }

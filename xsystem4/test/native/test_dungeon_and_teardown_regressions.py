@@ -1353,6 +1353,10 @@ int gfx_render_text(Texture *t, float x, int y, char *msg, struct text_style *ts
 float gfx_size_text(struct text_style *ts, const char *s) { (void)ts; (void)s; return 0.f; }
 float gfx_size_char(struct text_style *ts, const char *c) { (void)ts; (void)c; return 8.f; }
 int gfx_get_modifier_font_scale(void) { return 100; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 void gfx_register_font_scale_refresh_callback(void (*cb)(void)) { (void)cb; }
 float gfx_get_actual_font_size(unsigned f, float s) { (void)f; return s; }
 float gfx_get_actual_font_size_round_down(unsigned f, float s) { (void)f; return s; }
@@ -1674,6 +1678,10 @@ int gfx_render_text(Texture *d, float x, int y, char *m, struct text_style *ts, 
 float gfx_size_text(struct text_style *ts, const char *s) { (void)ts; (void)s; return 0.f; }
 float gfx_size_char(struct text_style *ts, const char *c) { (void)ts; (void)c; return 8.f; }
 int gfx_get_modifier_font_scale(void) { return 100; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 void gfx_register_font_scale_refresh_callback(void (*cb)(void)) { (void)cb; }
 bool gfx_set_font_size(unsigned int s) { (void)s; return true; }
 int gfx_get_font_size(void) { return 16; }

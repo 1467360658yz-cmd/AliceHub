@@ -310,6 +310,38 @@ static void utf8_encoding_test(void) {
 	font_set_encoding(SHIFT_JIS);
 }
 
+static void typography_settings_test(void) {
+	FontSpec f = {FONT_GOTHIC, FONT_WEIGHT_NORMAL, 24};
+
+	// Default 100% scale preserves nominal spec.size line height (never inflated by overhang).
+	font_set_user_scale(FONT_USER_SCALE_DEFAULT);
+	font_set_user_line_spacing(FONT_USER_LINE_SPACING_DEFAULT);
+	font_set_user_letter_spacing(FONT_USER_LETTER_SPACING_DEFAULT);
+	ASSERT_EQUAL(font_line_height(f), 24);
+
+	// Letter spacing < 100% tightens measured advance without clipping single-glyph surface width.
+	int w100 = measure_w(f, "W", true);
+	ASSERT_TRUE(w100 >= 8);
+	font_set_user_letter_spacing(50);
+	int w50 = measure_w(f, "W", true);
+	ASSERT_TRUE(w50 < w100);
+	SDL_Surface *sf50 = font_render_text(f, "W", white, true);
+	ASSERT_TRUE(sf50);
+	ASSERT_TRUE(sf50->w >= w100);
+	SDL_DestroySurface(sf50);
+
+	// font_fini() resets all user typography overrides cleanly for in-process relaunches.
+	font_set_user_scale(140);
+	font_set_user_letter_spacing(130);
+	font_set_user_line_spacing(125);
+	font_set_overflow_guard_enabled(false);
+	font_fini();
+	ASSERT_EQUAL(font_get_user_scale(), FONT_USER_SCALE_DEFAULT);
+	ASSERT_EQUAL(font_get_user_letter_spacing(), FONT_USER_LETTER_SPACING_DEFAULT);
+	ASSERT_EQUAL(font_get_user_line_spacing(), FONT_USER_LINE_SPACING_DEFAULT);
+	ASSERT_TRUE(font_overflow_guard_enabled());
+}
+
 void font_test(void) {
 	font_init();
 	font_set_name_and_index(FONT_GOTHIC, TEST_FONT_DIR "/MTLc3m.ttf", 0);
@@ -318,4 +350,5 @@ void font_test(void) {
 	invariants_test();
 	glyph_cache_test();
 	utf8_encoding_test();
+	typography_settings_test();
 }

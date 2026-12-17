@@ -1115,18 +1115,21 @@ static bool build_text(struct parts_construction_process *cproc, struct parts_cp
 	struct text_style style = op->style;
 	int line_space = op->line_space;
 	int pct = parts_get_modifier_font_scale();
-	if (pct != 100 && style.size > 0.0f && op->text && op->text->size > 0) {
+	int ls_pct = gfx_get_letter_spacing_pct();
+	if ((pct != 100 || ls_pct > 100) && style.size > 0.0f && op->text && op->text->size > 0) {
 		style = parts_get_effective_text_style_pct(&op->style, pct);
-		if (pct > 100) {
+		if (gfx_overflow_guard_enabled() && (pct > 100 || ls_pct > 100)) {
 			int avail_w = cproc->common.texture.w - op->x;
 			int avail_h = cproc->common.texture.h - op->y;
 			float orig_max_w = 0.0f;
 			float scaled_max_w = 0.0f;
 			int nr_lines = 0;
 			int orig_total_h = 0;
+			float ls_scale = ls_pct > 100 ? (float)ls_pct / 100.0f : 1.0f;
 			struct text_style orig_style = op->style;
 			cproc_measure_text_block(source, &orig_style, op->line_space,
 					&orig_max_w, &orig_total_h, &nr_lines);
+			orig_max_w /= ls_scale;
 			cproc_measure_text_block(source, &style, line_space,
 					&scaled_max_w, NULL, NULL);
 
@@ -1149,6 +1152,7 @@ static bool build_text(struct parts_construction_process *cproc, struct parts_cp
 				int oh = 0;
 				cproc_measure_text_block(ot->text->text, &ostyle, ot->line_space,
 						&ow_f, &oh, NULL);
+				ow_f /= ls_scale;
 				int ox0 = ot->x;
 				int oy0 = ot->y;
 				int ox1 = ox0 + (int)ceilf(ow_f);

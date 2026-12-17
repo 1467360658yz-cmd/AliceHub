@@ -966,6 +966,10 @@ void parts_text_ensure_glyph_ready(struct parts_text_char *ch, struct text_style
 void parts_text_touch_glyph(struct parts_text_char *ch) { (void)ch; }
 bool parts_text_has_atlas_backing(const struct parts_text_char *ch) { (void)ch; return false; }
 int parts_get_modifier_font_scale(void) { return 100; }
+int gfx_get_letter_spacing_pct(void) { return 100; }
+int gfx_get_line_spacing_pct(void) { return 100; }
+float gfx_scale_line_pitch(float pitch) { return pitch; }
+int gfx_overflow_guard_enabled(void) { return 1; }
 bool parts_flat_emitter_get_align_offset(struct parts_flat *f, int idx, vec2 out) {
 	(void)f; (void)idx; out[0] = out[1] = 0.0f; return false;
 }

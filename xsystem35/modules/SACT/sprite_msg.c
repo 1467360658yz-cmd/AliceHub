@@ -249,6 +249,20 @@ void smsg_newline(int wNum, int size) {
   @param wRLineSpace: ルビと本文の文字間隔
   @param vLength: ???
 */
+
+// SACT draws with dt_setfont(wFont, size): FontSpec weight stays FONT_WEIGHT_BOLD.
+static int sact_line_height(int font, int size) {
+	FontSpec spec = { (FontType)font, FONT_WEIGHT_BOLD, size };
+	return font_line_height(spec);
+}
+
+static int sact_apply_line_spacing(int base) {
+	int pct = font_get_user_line_spacing();
+	if (pct == 100)
+		return base;
+	long long v = ((long long)base * pct + 50) / 100;
+	return v < 1 ? 1 : (int)v;
+}
 void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wFont, int wSpeed, int wLineSpace, int wAlign, int wRSize, int wRFont, int wRLineSpace, vmvar_t *wLength) {
 	char *msg;
 	sprite_t *sp;
@@ -276,6 +290,9 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 		: (wLineSpace * scale_pct + 50) / 100;
 	if (scale_pct > FONT_USER_SCALE_DEFAULT && eff_linespace < 2 && wLineSpace >= 0)
 		eff_linespace = 2;
+	int eff_lineheight = sact_line_height(wFont, eff_size);
+	if (eff_lineheight < eff_size)
+		eff_lineheight = eff_size;
 	
 	// update開始Y座標 (X座標は0固定)
 	uparea.y = sp->u.msg.dspcur.y;
@@ -300,7 +317,10 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 			int nl_step = font_scale_size((unsigned char)mbuf[1]);
 			if (nl_step < eff_size)
 				nl_step = eff_size;
-			sp->u.msg.dspcur.y += (nl_step + eff_linespace + eff_rsize + wRLineSpace);
+			int nl_h = sact_line_height(wFont, nl_step);
+			if (nl_h < nl_step)
+				nl_h = nl_step;
+			sp->u.msg.dspcur.y += sact_apply_line_spacing(nl_h + eff_linespace + eff_rsize + wRLineSpace);
 			set_align(msg, sp, eff_size, wAlign);
 			
 			sactlog_newline();
@@ -308,13 +328,21 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 			continue;
 		}
 		
-		if (scale_pct > FONT_USER_SCALE_DEFAULT && sp->width > eff_size && sp->u.msg.dspcur.x > 0) {
+		int ls_pct = font_get_user_letter_spacing();
+		if (font_overflow_guard_enabled()
+				&& (scale_pct > FONT_USER_SCALE_DEFAULT || ls_pct > FONT_USER_LETTER_SPACING_DEFAULT)
+				&& sp->width > eff_size && sp->u.msg.dspcur.x > 0) {
 			int est_cw = cjk_display_width(mbuf, nact->encoding) * eff_size / 2;
 			if (est_cw < 1)
 				est_cw = eff_size / 2;
+			if (ls_pct != FONT_USER_LETTER_SPACING_DEFAULT) {
+				est_cw = (est_cw * ls_pct + 50) / 100;
+				if (est_cw < 1)
+					est_cw = 1;
+			}
 			if (sp->u.msg.dspcur.x + est_cw > sp->width) {
 				sp->u.msg.dspcur.x = 0;
-				sp->u.msg.dspcur.y += (eff_size + eff_linespace + eff_rsize + wRLineSpace);
+				sp->u.msg.dspcur.y += sact_apply_line_spacing(eff_lineheight + eff_linespace + eff_rsize + wRLineSpace);
 			}
 		}
 

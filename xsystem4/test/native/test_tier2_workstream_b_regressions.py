@@ -984,6 +984,14 @@ void xsystem35_modifier_apply_action(const char *a) { (void)a; }
 const char *xsystem35_modifier_current_game(void) { return ""; }
 void xsystem35_set_font_scale(int p) { (void)p; }
 int xsystem35_get_font_scale(void) { return 100; }
+static int g_letter_spacing = 100, g_line_spacing = 100;
+static bool g_overflow_guard = true;
+void font_set_user_letter_spacing(int p) { g_letter_spacing = p; }
+int font_get_user_letter_spacing(void) { return g_letter_spacing; }
+void font_set_user_line_spacing(int p) { g_line_spacing = p; }
+int font_get_user_line_spacing(void) { return g_line_spacing; }
+void font_set_overflow_guard_enabled(bool e) { g_overflow_guard = e; }
+bool font_overflow_guard_enabled(void) { return g_overflow_guard; }
 void xsystem35_reload_upscaler(void) {}
 bool mus_vol_set_valance(int *vols, int num) { (void)vols; (void)num; return true; }
 bool sys_isCharacterEncodingLocked(void) { return true; }
@@ -1015,6 +1023,9 @@ extern void xsystem35_set_virtual_button(int slotId, int actionType, int code, i
 extern void xsystem35_clear_virtual_inputs(void);
 extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetCtrlSkip(JNIEnv *, jclass, jboolean);
 extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetUiScale(JNIEnv *, jclass, jint, jint);
+extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetLetterSpacing(JNIEnv *, jclass, jint);
+extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetLineSpacing(JNIEnv *, jclass, jint);
+extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetOverflowGuard(JNIEnv *, jclass, jboolean);
 extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeReloadUpscaler(JNIEnv *, jclass);
 
 int main(void) {
@@ -1072,6 +1083,13 @@ int main(void) {
     Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetUiScale(NULL, NULL, 120, 100);
     Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeReloadUpscaler(NULL, NULL);
     assert(atomic_load(&g_wakes) == w + 2);
+
+    w = atomic_load(&g_wakes);
+    Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetLetterSpacing(NULL, NULL, 115);
+    Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetLineSpacing(NULL, NULL, 125);
+    Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetOverflowGuard(NULL, NULL, JNI_FALSE);
+    assert(atomic_load(&g_wakes) == w + 3);
+    assert(g_letter_spacing == 115 && g_line_spacing == 125 && !g_overflow_guard);
 
     puts("OK");
     return 0;

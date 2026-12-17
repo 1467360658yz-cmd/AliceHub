@@ -169,6 +169,7 @@ struct parts_glyph_key {
 	float space_scale_x;
 	float font_spacing;
 	bool advance_edges;
+	int letter_spacing_pct;
 };
 
 struct parts_glyph_cache_entry {
@@ -692,8 +693,15 @@ static inline float canon_zero(float v)
 static void parts_text_char_orig_metrics(struct text_style *ts, const char *glyph_bytes,
 		int eff_adv, int eff_h, float *out_adv, unsigned *out_h)
 {
+	// The "orig" metrics describe the unscaled 100% layout used for run grouping and
+	// original-gap comparisons. They must NOT include the modifier letter spacing:
+	// gfx_size_char() already multiplies by it, which would make orig_w wider than the
+	// game's original positions, turn orig_gap negative and split every character run
+	// (so the font-scale reflow never runs and enlarged text overlaps itself).
+	int ls_pct = gfx_get_letter_spacing_pct();
+	float ls_scale = (ls_pct > 0 && ls_pct != 100) ? (float)ls_pct / 100.0f : 1.0f;
 	if (s_modifier_font_scale_pct == 100 || ts->size <= 0.0f) {
-		*out_adv = (float)eff_adv;
+		*out_adv = (float)eff_adv / ls_scale;
 		*out_h = (unsigned)max(1, eff_h);
 		return;
 	}
@@ -703,7 +711,7 @@ static void parts_text_char_orig_metrics(struct text_style *ts, const char *glyp
 	if (base_sx <= 0.0f)
 		base_sx = orig_ts.scale_x > 0.0f ? orig_ts.scale_x : 1.0f;
 	orig_ts.scale_x = base_sx * cfg_sx;
-	float raw = gfx_size_char(&orig_ts, glyph_bytes);
+	float raw = gfx_size_char(&orig_ts, glyph_bytes) / ls_scale;
 	ts->font_size = orig_ts.font_size;
 	*out_adv = max(1.0f, ceilf(raw + orig_ts.font_spacing));
 	*out_h = (unsigned)max(1, (int)ceilf(text_style_height(&orig_ts)));
@@ -764,6 +772,7 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	key.space_scale_x = canon_zero(eff_ts.space_scale_x);
 	key.font_spacing = canon_zero(eff_ts.font_spacing);
 	key.advance_edges = gfx_text_advance_edges;
+	key.letter_spacing_pct = gfx_get_letter_spacing_pct();
 
 	uint32_t hash = glyph_key_hash(&key);
 	uint32_t bucket = hash & (PARTS_GLYPH_HASH_BUCKETS - 1);
@@ -868,7 +877,10 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	int pad_x = (int)ceilf(text_style_edge_pad(&eff_ts) * sx) + 2;
 	int pad_y = (int)ceilf(max(text_style_side_pad(eff_ts.edge_up, eff_ts.bold_width),
 			text_style_side_pad(eff_ts.edge_down, eff_ts.bold_width))) + 2;
-	int base_w = max(1, (int)ceilf(gfx_size_char(&eff_ts, glyph_bytes)));
+	float char_w = gfx_size_char(&eff_ts, glyph_bytes);
+	int ls_pct = gfx_get_letter_spacing_pct();
+	float unspaced_w = (ls_pct > 0 && ls_pct < 100) ? (char_w * 100.0f / (float)ls_pct) : char_w;
+	int base_w = max(1, (int)ceilf(max(char_w, unspaced_w)));
 	int height = max(1, (int)ceilf(text_style_height(&eff_ts)));
 	int tex_w = base_w + pad_x * 2;
 	int tex_h = height + pad_y * 2;
@@ -1010,19 +1022,24 @@ void parts_text_update_dims(struct parts *parts, struct parts_text *t)
 	}
 	// calculate dimensions of the text
 	float f_width = 0;
-	int height = 0;
+	float f_height = 0.0f;
 	float f_orig_width = 0;
 	int orig_height = 0;
 	for (int i = 0; i < t->nr_lines; i++) {
 		f_width = max(f_width, t->lines[i].width);
 		f_orig_width = max(f_orig_width, t->lines[i].orig_width);
+		if (i + 1 < t->nr_lines) {
+			// Vertical pitch between this line and the next, scaled by the line-spacing setting.
+			f_height += gfx_scale_line_pitch((float)t->lines[i].height + t->lines[i].line_space);
+		} else {
+			f_height += t->lines[i].height;
+		}
 		if (i > 0) {
-			height += t->lines[i - 1].line_space;
 			orig_height += t->lines[i - 1].line_space;
 		}
-		height += t->lines[i].height;
 		orig_height += t->lines[i].orig_height;
 	}
+	int height = (int)ceilf(f_height);
 	int width = ceilf(f_width);
 	t->orig_w = max(0, (int)ceilf(f_orig_width));
 	t->orig_h = max(0, orig_height);

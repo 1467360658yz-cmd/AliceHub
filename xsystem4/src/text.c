@@ -75,6 +75,20 @@ struct font *font_fnl[MAX_FNL_FONTS] = {0};
 // Controls whether edge widths are taken into account during text layout.
 bool gfx_text_advance_edges = false;
 
+// Modifier letter spacing: scales the font's default character advance (100 = default).
+// It only stretches the gap between glyphs; the glyphs themselves keep their size.
+static int s_modifier_letter_spacing_pct = 100;
+
+static int s_modifier_line_spacing_pct = 100;
+// User-controlled text overflow guard: when disabled none of the automatic wrap/fit
+// protections that are normally enabled for enlarged/scaled text are applied.
+static int s_overflow_guard_enabled = 1;
+
+static inline float letter_spacing_scale(void)
+{
+	return (float)__atomic_load_n(&s_modifier_letter_spacing_pct, __ATOMIC_RELAXED) / 100.0f;
+}
+
 // Set when a font picked by the user (--font-gothic/--font-mincho) loaded or
 // failed to load. Queried by the Android UI (cross-thread) so it can tell the
 // player whether the chosen font is actually in use, and checked before
@@ -812,7 +826,7 @@ float gfx_size_char(struct text_style *ts, const char *ch)
 	if (gfx_text_advance_edges)
 		w += text_style_side_pad(ts->edge_left, ts->bold_width)
 			+ text_style_side_pad(ts->edge_right, ts->bold_width);
-	return w * ts->scale_x;
+	return w * ts->scale_x * letter_spacing_scale();
 }
 
 float gfx_size_text(struct text_style *ts, const char *text)
@@ -826,7 +840,7 @@ float gfx_size_text(struct text_style *ts, const char *text)
 		: 0.0f;
 	float x = 0.0f;
 	while (*text) {
-		x += font_size_char(size, char_to_code(text, size->font->charmap));
+		x += font_size_char(size, char_to_code(text, size->font->charmap)) * letter_spacing_scale();
 		x += edge_advance;
 		text += (SJIS_2BYTE(*text) && text[1] != '\0') ? 2 : 1;
 	}
@@ -921,7 +935,7 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 		}
 
 		// advance
-		pos_x += glyph->advance * draw_scale_x + tm->font_spacing;
+		pos_x += glyph->advance * draw_scale_x * letter_spacing_scale() + tm->font_spacing;
 		pos_x += edge_spacing;
 	}
 	if (batch_active)
@@ -1143,6 +1157,8 @@ struct draw_text_track_entry {
 
 static struct draw_text_track_entry draw_text_track[DRAW_TEXT_TRACK_SLOTS];
 static int draw_text_track_next = 0;
+static uint32_t s_draw_text_track_gen = 0;
+static uint32_t s_draw_text_track_seen_gen = 0;
 
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #ifdef ALICEHUB_OHOS
@@ -1187,8 +1203,13 @@ void gfx_font_fini(void)
 	font_metrics = (struct font_metrics){ .size = 16, .face = FONT_GOTHIC, .weight = FW_BOLD,
 		.color = { 255, 255, 255, 255 } };
 	s_modifier_font_scale_pct = 100;
+	__atomic_store_n(&s_modifier_letter_spacing_pct, 100, __ATOMIC_RELEASE);
+	__atomic_store_n(&s_overflow_guard_enabled, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&s_modifier_line_spacing_pct, 100, __ATOMIC_RELEASE);
 	memset(draw_text_track, 0, sizeof(draw_text_track));
 	draw_text_track_next = 0;
+	__atomic_store_n(&s_draw_text_track_gen, 0, __ATOMIC_RELEASE);
+	s_draw_text_track_seen_gen = 0;
 	user_font_loaded[FONT_GOTHIC] = false;
 	user_font_loaded[FONT_MINCHO] = false;
 	__atomic_store_n(&user_font_failed, false, __ATOMIC_RELEASE);
@@ -1204,14 +1225,70 @@ void gfx_set_modifier_font_scale(int pct)
 		pct = 180;
 	if (s_modifier_font_scale_pct != pct) {
 		s_modifier_font_scale_pct = pct;
-		memset(draw_text_track, 0, sizeof(draw_text_track));
-		draw_text_track_next = 0;
+		__atomic_add_fetch(&s_draw_text_track_gen, 1, __ATOMIC_RELEASE);
 	}
 }
 
 int gfx_get_modifier_font_scale(void)
 {
 	return s_modifier_font_scale_pct;
+}
+
+void gfx_set_letter_spacing_pct(int pct)
+{
+	if (pct < 50)
+		pct = 50;
+	if (pct > 200)
+		pct = 200;
+	if (__atomic_load_n(&s_modifier_letter_spacing_pct, __ATOMIC_RELAXED) == pct)
+		return;
+	__atomic_store_n(&s_modifier_letter_spacing_pct, pct, __ATOMIC_RELEASE);
+	__atomic_add_fetch(&s_draw_text_track_gen, 1, __ATOMIC_RELEASE);
+}
+
+int gfx_get_letter_spacing_pct(void)
+{
+	return __atomic_load_n(&s_modifier_letter_spacing_pct, __ATOMIC_RELAXED);
+}
+
+void gfx_set_line_spacing_pct(int pct)
+{
+	if (pct < 50)
+		pct = 50;
+	if (pct > 200)
+		pct = 200;
+	if (__atomic_load_n(&s_modifier_line_spacing_pct, __ATOMIC_RELAXED) == pct)
+		return;
+	__atomic_store_n(&s_modifier_line_spacing_pct, pct, __ATOMIC_RELEASE);
+	__atomic_add_fetch(&s_draw_text_track_gen, 1, __ATOMIC_RELEASE);
+}
+
+int gfx_get_line_spacing_pct(void)
+{
+	return __atomic_load_n(&s_modifier_line_spacing_pct, __ATOMIC_RELAXED);
+}
+
+// Scales the vertical pitch between two text lines (line height + line space).
+float gfx_scale_line_pitch(float pitch)
+{
+	int pct = gfx_get_line_spacing_pct();
+	if (pct == 100 || pitch <= 0.0f)
+		return pitch;
+	return pitch * (float)pct / 100.0f;
+}
+
+void gfx_set_overflow_guard_enabled(int enabled)
+{
+	int val = enabled ? 1 : 0;
+	if (__atomic_load_n(&s_overflow_guard_enabled, __ATOMIC_RELAXED) == val)
+		return;
+	__atomic_store_n(&s_overflow_guard_enabled, val, __ATOMIC_RELEASE);
+	__atomic_add_fetch(&s_draw_text_track_gen, 1, __ATOMIC_RELEASE);
+}
+
+int gfx_overflow_guard_enabled(void)
+{
+	return __atomic_load_n(&s_overflow_guard_enabled, __ATOMIC_RELAXED);
 }
 
 void gfx_register_font_scale_refresh_callback(void (*cb)(void))
@@ -1248,6 +1325,12 @@ static uint32_t draw_text_hash(const char *s)
 
 static void gfx_draw_text(Texture *dst, int x, int y, char *text, enum text_render_mode mode)
 {
+	uint32_t track_gen = __atomic_load_n(&s_draw_text_track_gen, __ATOMIC_ACQUIRE);
+	if (track_gen != s_draw_text_track_seen_gen) {
+		memset(draw_text_track, 0, sizeof(draw_text_track));
+		draw_text_track_next = 0;
+		s_draw_text_track_seen_gen = track_gen;
+	}
 	int pct = s_modifier_font_scale_pct;
 	float base_size = (float)font_metrics.size;
 	float eff_size = gfx_scale_modifier_font_size_pct(base_size, pct);
@@ -1256,7 +1339,7 @@ static void gfx_draw_text(Texture *dst, int x, int y, char *text, enum text_rend
 	bool paired_match = false;
 	uint32_t hash = draw_text_hash(text);
 
-	if (pct > 100 && dst && base_size > 0.0f) {
+	if ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && dst && base_size > 0.0f) {
 		// 1. Reuse layout for paired PMAP/AMAP or small drop-shadow offset draws of the same string.
 		for (int i = 0; i < DRAW_TEXT_TRACK_SLOTS; i++) {
 			struct draw_text_track_entry *e = &draw_text_track[i];
@@ -1324,22 +1407,23 @@ static void gfx_draw_text(Texture *dst, int x, int y, char *text, enum text_rend
 					};
 					float w = gfx_size_text(&measure_ts, text);
 					if (w > (float)avail_w) {
+						float min_size = fminf(base_size, eff_size);
 						float target_size = floorf(eff_size * ((float)avail_w / w));
-						if (target_size < base_size)
-							target_size = base_size;
+						if (target_size < min_size)
+							target_size = min_size;
 						if (target_size < 8.0f)
 							target_size = 8.0f;
 						eff_size = target_size;
 						measure_ts.size = eff_size;
 						measure_ts.font_size = NULL;
 						w = gfx_size_text(&measure_ts, text);
-						while (w > (float)avail_w && eff_size > base_size && eff_size > 8.0f) {
+						while (w > (float)avail_w && eff_size > min_size && eff_size > 8.0f) {
 							eff_size -= 1.0f;
 							measure_ts.size = eff_size;
 							measure_ts.font_size = NULL;
 							w = gfx_size_text(&measure_ts, text);
 						}
-						if (w > (float)avail_w && eff_size > base_size) {
+						if (w > (float)avail_w && eff_size > min_size) {
 							float sx = (float)avail_w / w;
 							if (sx >= 0.78f)
 								eff_scale_x = sx;
@@ -1366,7 +1450,7 @@ static void gfx_draw_text(Texture *dst, int x, int y, char *text, enum text_rend
 	// TODO: underline and strikethrough
 	float adv = _gfx_render_text(dst, text, &metrics);
 
-	if (pct > 100 && dst && base_size > 0.0f && !paired_match) {
+	if ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && dst && base_size > 0.0f && !paired_match) {
 		// Invalidate stale entries on the same texture if cursor jumped back to top.
 		for (int i = 0; i < DRAW_TEXT_TRACK_SLOTS; i++) {
 			struct draw_text_track_entry *e = &draw_text_track[i];

@@ -1157,7 +1157,7 @@ static void sprite_text_run_block(struct sact_sprite *sp, int start, int end,
 			int raw_step = op->size > 0 ? op->size : cur_orig_lh;
 			int scaled_step = raw_step > 0
 				? (int)ceilf(gfx_scale_modifier_font_size_pct((float)raw_step, pct)) : 0;
-			int step = (pct > 100 || op->size <= 0) ? max(scaled_step, cur_eff_lh) : scaled_step;
+			int step = ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) || op->size <= 0) ? max(scaled_step, cur_eff_lh) : scaled_step;
 			cur_x = op->x;
 			line_home_x = op->x;
 			cur_y += step + op->space;
@@ -1176,7 +1176,7 @@ static void sprite_text_run_block(struct sact_sprite *sp, int start, int end,
 			int orig_h = max(1, (int)ceilf(text_style_height(&orig_ts)));
 			int eff_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
 			int right_limit = avail_w > 0 ? bx + avail_w : 0;
-			bool can_wrap_here = allow_wrap && pct > 100 && right_limit > line_home_x + eff_h
+			bool can_wrap_here = allow_wrap && (gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && right_limit > line_home_x + eff_h
 				&& avail_h >= eff_h * 2;
 
 			if (!can_wrap_here) {
@@ -1340,7 +1340,7 @@ static void sprite_text_replay(struct sact_sprite *sp)
 	}
 
 	// Sibling SET_POS block collision guards (horizontal & vertical neighbors that did not overlap at 100%).
-	if (pct > 100 && nr_blocks > 1) {
+	if ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && nr_blocks > 1) {
 		for (int b = 0; b < nr_blocks; b++) {
 			for (int o = 0; o < nr_blocks; o++) {
 				if (o == b)
@@ -1377,9 +1377,10 @@ static void sprite_text_replay(struct sact_sprite *sp)
 	for (int b = 0; b < nr_blocks; b++) {
 		int fit_pct = pct;
 		float extra_sx = 1.0f;
-		if (pct > 100 && blocks[b].orig_w > 0 && blocks[b].orig_h > 0) {
+		if ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && blocks[b].orig_w > 0 && blocks[b].orig_h > 0) {
 			int meas_w = 0, meas_h = 0;
-			int lo = 100, hi = pct, best = 100;
+			int lo_bound = pct < 100 ? pct : 100;
+			int lo = lo_bound, hi = pct, best = lo_bound;
 			// Quick check at full pct first
 			sprite_text_run_block(sp, blocks[b].start, blocks[b].end,
 					blocks[b].bx, blocks[b].by, blocks[b].avail_w, blocks[b].avail_h,
@@ -1509,7 +1510,8 @@ void sprite_text_draw(struct sact_sprite *sp, struct string *text, struct text_s
 	sprite_text_ops_push(sp, &op);
 
 	int pct = gfx_get_modifier_font_scale();
-	if (pct == 100 && (!sp->text.applied_pct || sp->text.applied_pct == 100)) {
+	bool ls_guard = gfx_overflow_guard_enabled() && gfx_get_letter_spacing_pct() > 100;
+	if (pct == 100 && !ls_guard && (!sp->text.applied_pct || sp->text.applied_pct == 100)) {
 		sp->text.pos.x += gfx_render_text(&sp->text.texture, sp->text.pos.x, sp->text.pos.y, text->text, ts, false);
 		int orig_h = max(1, (int)ceilf(text_style_height(ts)));
 		if (sp->text.current_line_height < (int)ts->size)
@@ -1531,7 +1533,7 @@ void sprite_text_draw(struct sact_sprite *sp, struct string *text, struct text_s
 		struct text_style eff_ts = gfx_effective_text_style_pct(&canon_ts, cur_fit);
 		int eff_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
 		int chunk_w = lroundf(gfx_size_text(&eff_ts, text->text));
-		if (pct > 100 && ((sp->rect.w > 0 && sp->text.pos.x + chunk_w > sp->rect.w)
+		if ((gfx_overflow_guard_enabled() && (pct > 100 || gfx_get_letter_spacing_pct() > 100)) && ((sp->rect.w > 0 && sp->text.pos.x + chunk_w > sp->rect.w)
 				|| (sp->rect.h > 0 && sp->text.pos.y + eff_h > sp->rect.h))) {
 			need_replay = true;
 		} else {
