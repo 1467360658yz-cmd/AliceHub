@@ -7929,3 +7929,766 @@ int main(void)
         store_qml = (desktop / "qml/pages/StorePage.qml").read_text(encoding="utf-8")
         self.assertIn("Downloads.queueVersion", store_qml)
         self.assertNotIn("Downloads.tasks", store_qml)
+
+
+class SwitchDeckUnifiedFontWeightTest(unittest.TestCase):
+    def test_picker_and_runtime_menu_linux_unified_cjk_and_weight_consistency(self):
+        """Hub (picker_renderer.h) & In-Game Menu (runtime_menu.c) must select a single unified
+        CJK face (Noto Sans CJK SC/JP when installed, else unified HanaMinA) so UI strings never
+        mix bold Gothic (VL-Gothic/MTLc3m) with thin MingTi (HanaMinA)."""
+        probe_cflags = subprocess.run(
+            ["pkg-config", "--cflags", "sdl2", "freetype2", "libpng", "zlib"],
+            capture_output=True, text=True)
+        probe_libs = subprocess.run(
+            ["pkg-config", "--libs", "sdl2", "freetype2", "libpng", "zlib"],
+            capture_output=True, text=True)
+        if probe_cflags.returncode != 0 or probe_libs.returncode != 0:
+            self.skipTest("host sdl2/freetype2/libpng/zlib packages required for Linux font test")
+        cflags = shlex.split(probe_cflags.stdout)
+        libs = shlex.split(probe_libs.stdout)
+
+        noto_paths = [
+            Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/noto/NotoSansCJK-Regular.ttc"),
+        ]
+        host_has_noto = any(p.is_file() for p in noto_paths)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets = root / "assets"
+            (assets / "fonts").mkdir(parents=True)
+            for src, name in (
+                (ENGINE / "fonts/VL-Gothic-Regular.ttf", "VL-Gothic-Regular.ttf"),
+                (ENGINE / "fonts/HanaMinA.ttf", "HanaMinA.ttf"),
+                (REPO / "xsystem35/fonts/MTLc3m.ttf", "MTLc3m.ttf"),
+            ):
+                (assets / "fonts" / name).symlink_to(src)
+
+            picker_exe = root / "test_picker_fonts"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_LINUX",
+                    "-I", str(HUB.parent), "-I", str(HUB),
+                    *cflags, "-x", "c", "-", "-o", str(picker_exe), *libs,
+                ],
+                input=r"""
+#include <SDL.h>
+#include "picker_renderer.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *g_assets;
+bool hub_asset_path(char out[HUB_PATH_SIZE], const char *rel)
+{
+    int n = snprintf(out, HUB_PATH_SIZE, "%s/%s", g_assets, rel);
+    return n > 0 && (size_t)n < HUB_PATH_SIZE;
+}
+
+static double glyph_ink_sum(const FT_Bitmap *bmp)
+{
+    double sum = 0.0;
+    for (unsigned r = 0; r < bmp->rows; ++r) {
+        const unsigned char *row = bmp->buffer + (size_t)r * (size_t)bmp->pitch;
+        for (unsigned c = 0; c < bmp->width; ++c)
+            sum += row[c] / 255.0;
+    }
+    return sum;
+}
+
+static FT_Face resolve_picker_face(Picker *p, u32 cp)
+{
+    for (size_t i = 0; i < p->face_count; ++i) {
+        if (p->faces[i] && FT_Get_Char_Index(p->faces[i], cp))
+            return p->faces[i];
+    }
+    return NULL;
+}
+
+static void verify_picker_uniform_strings(Picker *p, const char *mode)
+{
+    static const char *const ui_strings[] = {
+        "继续游戏",
+        "保存截图",
+        "我的游戏",
+        "兰斯10 -决战-",
+        "兰斯4.1 拯救药厂",
+        "在线下载",
+        "独立混音器",
+    };
+    assert(p->face_count > 0 && p->faces[0] != NULL);
+    FT_Face primary = p->faces[0];
+    for (size_t s = 0; s < sizeof(ui_strings) / sizeof(*ui_strings); ++s) {
+        const u8 *cur = (const u8 *)ui_strings[s];
+        while (*cur) {
+            u32 cp = 0;
+            ssize_t nb = decode_utf8(&cp, cur);
+            assert(nb > 0);
+            cur += nb;
+            if (cp >= 0x80u) {
+                FT_Face f = resolve_picker_face(p, cp);
+                if (f != primary) {
+                    fprintf(stderr, "Picker [%s] char U+%04X in '%s' fell back from '%s' to '%s'\n",
+                            mode, cp, ui_strings[s],
+                            primary->family_name ? primary->family_name : "?",
+                            f && f->family_name ? f->family_name : "NULL");
+                    abort();
+                }
+            }
+        }
+    }
+
+    /* Compare rendered ink density at 24px: JIS-common vs SC-only characters. */
+    static const u32 jis_common[] = { 0x6E38, 0x4FDD, 0x5B58, 0x622A, 0x6211, 0x7684, 0x65AF, 0x72EC, 0x7ACB, 0x6DF7, 0x97F3, 0x5668 };
+    static const u32 sc_only[]    = { 0x7EE7, 0x7EED, 0x620F, 0x56FE, 0x5170, 0x6218, 0x836F, 0x5382, 0x7EBF, 0x8F7D };
+    picker_font_size(p, 24);
+    double sum_common = 0.0, sum_sc = 0.0;
+    for (size_t i = 0; i < sizeof(jis_common) / sizeof(*jis_common); ++i) {
+        FT_GlyphSlot g = picker_glyph(p, jis_common[i]);
+        assert(g && g->bitmap.width > 0);
+        sum_common += glyph_ink_sum(&g->bitmap);
+    }
+    for (size_t i = 0; i < sizeof(sc_only) / sizeof(*sc_only); ++i) {
+        FT_GlyphSlot g = picker_glyph(p, sc_only[i]);
+        assert(g && g->bitmap.width > 0);
+        sum_sc += glyph_ink_sum(&g->bitmap);
+    }
+    double avg_common = sum_common / (double)(sizeof(jis_common) / sizeof(*jis_common));
+    double avg_sc = sum_sc / (double)(sizeof(sc_only) / sizeof(*sc_only));
+    double ratio = avg_common / (avg_sc > 1.0 ? avg_sc : 1.0);
+    if (ratio < 0.75 || ratio > 1.35) {
+        fprintf(stderr, "Picker [%s] inconsistent stroke density: common=%.1f sc=%.1f ratio=%.2f\n",
+                mode, avg_common, avg_sc, ratio);
+        abort();
+    }
+}
+
+static void verify_ttc_scoring(void)
+{
+    assert(ui_font_has_tag("Noto Sans CJK SC", "SC"));
+    assert(!ui_font_has_tag("Noto Sans CJK JP", "SC"));
+    assert(!ui_font_has_tag("Script Regular", "SC"));
+    assert(ui_font_has_tag("Source Han Sans CN", "CN"));
+    assert(ui_font_has_tag("PingFang SC", "SC"));
+
+    FT_FaceRec f_jp       = { .family_name = "Noto Sans CJK JP",      .style_name = "Regular" };
+    FT_FaceRec f_sc       = { .family_name = "Noto Sans CJK SC",      .style_name = "Regular" };
+    FT_FaceRec f_mono_sc  = { .family_name = "Noto Sans Mono CJK SC", .style_name = "Regular" };
+    FT_FaceRec f_pf_ultra = { .family_name = "PingFang SC",           .style_name = "Ultralight" };
+    FT_FaceRec f_pf_reg   = { .family_name = "PingFang SC",           .style_name = "Regular" };
+    FT_FaceRec f_wqy_prop = { .family_name = "WenQuanYi Zen Hei",     .style_name = "Regular" };
+    FT_FaceRec f_wqy_mono = { .family_name = "WenQuanYi Zen Hei Mono",.style_name = "Regular" };
+
+    /* Default (SC): proportional SC beats JP and beats Mono SC */
+    assert(ui_font_score_ttc_face(&f_sc, false) > ui_font_score_ttc_face(&f_jp, false));
+    assert(ui_font_score_ttc_face(&f_sc, false) > ui_font_score_ttc_face(&f_mono_sc, false));
+    /* Japanese UI: proportional JP beats SC */
+    assert(ui_font_score_ttc_face(&f_jp, true) > ui_font_score_ttc_face(&f_sc, true));
+    /* PingFang: Regular beats Ultralight; WQY: proportional beats Mono */
+    assert(ui_font_score_ttc_face(&f_pf_reg, false) > ui_font_score_ttc_face(&f_pf_ultra, false));
+    assert(ui_font_score_ttc_face(&f_wqy_prop, false) > ui_font_score_ttc_face(&f_wqy_mono, false));
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    g_assets = argv[1];
+    int expect_noto = atoi(argv[2]);
+
+    verify_ttc_scoring();
+
+    /* 1. Standard Linux / Steam Deck path */
+    unsetenv("ALICEHUB_NO_SYSTEM_FONTS");
+    unsetenv("ALICEHUB_UI_FONT");
+    Picker p;
+    memset(&p, 0, sizeof(p));
+    assert(picker_load_fonts(&p));
+    assert(p.face_count > 0 && p.faces[0] && p.faces[0]->family_name);
+    if (expect_noto) {
+        assert(strstr(p.faces[0]->family_name, "Noto Sans CJK SC") != NULL);
+        assert(strstr(p.faces[0]->family_name, "Mono") == NULL);
+        /* Verify runtime switch to JP face and back to SC face */
+        picker_set_prefer_jp(&p, true);
+        assert(p.faces[0] && strstr(p.faces[0]->family_name, "Noto Sans CJK JP") != NULL);
+        picker_set_prefer_jp(&p, false);
+        assert(p.faces[0] && strstr(p.faces[0]->family_name, "Noto Sans CJK SC") != NULL);
+    } else {
+        assert(strstr(p.faces[0]->family_name, "VL Gothic") == NULL);
+        assert(strstr(p.faces[0]->family_name, "MTLc3m") == NULL);
+    }
+    verify_picker_uniform_strings(&p, "default");
+    picker_free_faces(&p);
+    if (p.glyph_cache) {
+        for (size_t i = 0; i < PICKER_GLYPH_CACHE_SIZE; ++i) free(p.glyph_cache[i].bitmap);
+        free(p.glyph_cache);
+    }
+    FT_Done_FreeType(p.library);
+
+    /* 2. Bundled-only fallback path (no system CJK fonts installed) */
+    setenv("ALICEHUB_NO_SYSTEM_FONTS", "1", 1);
+    memset(&p, 0, sizeof(p));
+    assert(picker_load_fonts(&p));
+    assert(p.face_count > 0 && p.faces[0] && p.faces[0]->family_name);
+    assert(strstr(p.faces[0]->family_name, "HanaMinA") != NULL);
+    verify_picker_uniform_strings(&p, "bundled-only");
+    picker_free_faces(&p);
+    if (p.glyph_cache) {
+        for (size_t i = 0; i < PICKER_GLYPH_CACHE_SIZE; ++i) free(p.glyph_cache[i].bitmap);
+        free(p.glyph_cache);
+    }
+    FT_Done_FreeType(p.library);
+
+    puts("PICKER_UNIFIED_FONT_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run(
+                [str(picker_exe), str(assets), "1" if host_has_noto else "0"],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertIn("PICKER_UNIFIED_FONT_OK", res.stdout)
+
+            menu_exe = root / "test_menu_fonts"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_LINUX", '-DALICEHUB_ENGINE="xsystem4"',
+                    "-I", str(HUB.parent), "-I", str(HUB),
+                    *cflags, "-x", "c", "-", "-o", str(menu_exe), *libs,
+                ],
+                input=r"""
+#include "runtime_menu.c"
+#include <assert.h>
+#include <stdio.h>
+
+static const char *g_assets;
+bool hub_asset_path(char out[HUB_PATH_SIZE], const char *rel)
+{
+    int n = snprintf(out, HUB_PATH_SIZE, "%s/%s", g_assets, rel);
+    return n > 0 && (size_t)n < HUB_PATH_SIZE;
+}
+const char *hub_root(void) { return "/tmp"; }
+bool switch_capture_write(const char *d, const char *e, time_t t,
+                          bool (*fn)(void *, const char *), void *c, char *f, size_t sz)
+{ (void)d;(void)e;(void)t;(void)fn;(void)c;(void)f;(void)sz; return true; }
+void switch_controls_release_touch(void) {}
+
+static double cached_glyph_ink(const MenuCachedGlyph *g)
+{
+    double sum = 0.0;
+    for (unsigned r = 0; r < g->rows; ++r) {
+        const unsigned char *row = g->bitmap + (size_t)r * g->width;
+        for (unsigned c = 0; c < g->width; ++c)
+            sum += row[c] / 255.0;
+    }
+    return sum;
+}
+
+static void verify_menu_uniform_strings(const char *mode)
+{
+    static const char *const ui_strings[] = {
+        "继续游戏",
+        "保存截图",
+        "我的游戏",
+        "兰斯10 -决战-",
+        "兰斯4.1 拯救药厂",
+        "在线下载",
+        "独立混音器",
+    };
+    assert(menu_cache.face != NULL);
+    for (size_t s = 0; s < sizeof(ui_strings) / sizeof(*ui_strings); ++s) {
+        const char *p = ui_strings[s];
+        while (*p) {
+            uint32_t cp = next_utf8(&p);
+            if (cp >= 0x80u) {
+                int *px_slot = NULL;
+                FT_Face used = select_glyph_face(menu_cache.face, cp, &px_slot);
+                if (used != menu_cache.face) {
+                    fprintf(stderr, "Menu [%s] char U+%04X in '%s' fell back from '%s' to '%s'\n",
+                            mode, cp, ui_strings[s],
+                            menu_cache.face->family_name ? menu_cache.face->family_name : "?",
+                            used && used->family_name ? used->family_name : "NULL");
+                    abort();
+                }
+            }
+        }
+    }
+
+    static const uint32_t jis_common[] = { 0x6E38, 0x4FDD, 0x5B58, 0x622A, 0x6211, 0x7684, 0x65AF, 0x72EC, 0x7ACB, 0x6DF7, 0x97F3, 0x5668 };
+    static const uint32_t sc_only[]    = { 0x7EE7, 0x7EED, 0x620F, 0x56FE, 0x5170, 0x6218, 0x836F, 0x5382, 0x7EBF, 0x8F7D };
+    double sum_common = 0.0, sum_sc = 0.0;
+    for (size_t i = 0; i < sizeof(jis_common) / sizeof(*jis_common); ++i) {
+        const MenuCachedGlyph *g = menu_glyph_cached(menu_cache.face, jis_common[i], 24);
+        assert(g && g->width > 0);
+        sum_common += cached_glyph_ink(g);
+    }
+    for (size_t i = 0; i < sizeof(sc_only) / sizeof(*sc_only); ++i) {
+        const MenuCachedGlyph *g = menu_glyph_cached(menu_cache.face, sc_only[i], 24);
+        assert(g && g->width > 0);
+        sum_sc += cached_glyph_ink(g);
+    }
+    double avg_common = sum_common / (double)(sizeof(jis_common) / sizeof(*jis_common));
+    double avg_sc = sum_sc / (double)(sizeof(sc_only) / sizeof(*sc_only));
+    double ratio = avg_common / (avg_sc > 1.0 ? avg_sc : 1.0);
+    if (ratio < 0.75 || ratio > 1.35) {
+        fprintf(stderr, "Menu [%s] inconsistent stroke density: common=%.1f sc=%.1f ratio=%.2f\n",
+                mode, avg_common, avg_sc, ratio);
+        abort();
+    }
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    g_assets = argv[1];
+    int expect_noto = atoi(argv[2]);
+
+    unsetenv("ALICEHUB_NO_SYSTEM_FONTS");
+    unsetenv("ALICEHUB_UI_FONT");
+    unsetenv("XSYSTEM4_FONT_FALLBACK");
+    unsetenv("XSYSTEM35_FONT_FALLBACK");
+    setenv("ALICEHUB_LANG", "zh", 1);
+
+    /* 1. Even when engine requests VL-Gothic or MTLc3m, system unified CJK Sans wins */
+    assert(ensure_menu_font("fonts/VL-Gothic-Regular.ttf"));
+    assert(menu_cache.face && menu_cache.face->family_name);
+    if (expect_noto) {
+        assert(strstr(menu_cache.face->family_name, "Noto Sans CJK SC") != NULL);
+        assert(strstr(menu_cache.face->family_name, "Mono") == NULL);
+    } else {
+        assert(strstr(menu_cache.face->family_name, "VL Gothic") == NULL);
+    }
+    verify_menu_uniform_strings("linux-xs4-zh");
+
+    assert(ensure_menu_font("fonts/MTLc3m.ttf"));
+    if (expect_noto)
+        assert(strstr(menu_cache.face->family_name, "Noto Sans CJK SC") != NULL);
+    verify_menu_uniform_strings("linux-xs35-zh");
+
+    if (expect_noto) {
+        setenv("ALICEHUB_LANG", "ja", 1);
+        assert(ensure_menu_font("fonts/VL-Gothic-Regular.ttf"));
+        assert(strstr(menu_cache.face->family_name, "Noto Sans CJK JP") != NULL);
+        setenv("ALICEHUB_LANG", "zh", 1);
+    }
+
+    /* 2. Bundled-only fallback (no system CJK fonts): HanaMinA wins over VL-Gothic & MTLc3m */
+    cleanup_menu_cache();
+    setenv("ALICEHUB_NO_SYSTEM_FONTS", "1", 1);
+    assert(ensure_menu_font("fonts/VL-Gothic-Regular.ttf"));
+    assert(menu_cache.face && strstr(menu_cache.face->family_name, "HanaMinA") != NULL);
+    verify_menu_uniform_strings("bundled-xs4");
+
+    assert(ensure_menu_font("fonts/MTLc3m.ttf"));
+    assert(menu_cache.face && strstr(menu_cache.face->family_name, "HanaMinA") != NULL);
+    verify_menu_uniform_strings("bundled-xs35");
+
+    puts("MENU_UNIFIED_FONT_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run(
+                [str(menu_exe), str(assets), "1" if host_has_noto else "0"],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertIn("MENU_UNIFIED_FONT_OK", res.stdout)
+
+    def test_switch_shared_font_priority_in_picker_and_runtime_menu(self):
+        """On Nintendo Switch, both picker_renderer.h and runtime_menu.c must prioritize Switch
+        OS shared fonts (ChineseSimplified/Standard unified sans) ahead of bundled VL-Gothic/HanaMinA,
+        and fall back to unified HanaMinA before VL-Gothic if plInitialize fails."""
+        probe_sdl_cflags = subprocess.run(["pkg-config", "--cflags", "sdl2"], capture_output=True, text=True)
+        probe_sdl_libs = subprocess.run(["pkg-config", "--libs", "sdl2"], capture_output=True, text=True)
+        if probe_sdl_cflags.returncode != 0 or probe_sdl_libs.returncode != 0:
+            self.skipTest("host sdl2 package required for Switch runtime_menu font priority test")
+        sdl_cflags = shlex.split(probe_sdl_cflags.stdout)
+        sdl_libs = shlex.split(probe_sdl_libs.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mock = root / "mock"
+            mock.mkdir()
+            (mock / "switch.h").write_text(
+                r"""#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int Result;
+#define R_SUCCEEDED(r) ((r) == 0)
+#define R_FAILED(r) ((r) != 0)
+#define RGB565_FROM_RGB8(r, g, b) ((u16)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3)))
+typedef struct { int unused; } NWindow;
+typedef struct { int unused; } Framebuffer;
+typedef struct { int unused; } PadState;
+typedef struct { const unsigned char *address; size_t size; } PlFontData;
+typedef int SetLanguage;
+enum {
+    PIXEL_FORMAT_RGB_565 = 4,
+    PlServiceType_User = 0,
+    PlSharedFontType_Standard = 0,
+    PlSharedFontType_ChineseSimplified = 1,
+    PlSharedFontType_ExtChineseSimplified = 2,
+    PlSharedFontType_ChineseTraditional = 3,
+    PlSharedFontType_KO = 4,
+    PlSharedFontType_NintendoExt = 5,
+    PlSharedFontType_Total = 6,
+    SetLanguage_JA = 0,
+    SetLanguage_ZHCN = 6,
+    SetLanguage_ZHTW = 11,
+    SetLanguage_ZHHANS = 15,
+    SetLanguage_ZHHANT = 16,
+    HidNpadButton_A = 1ULL << 0,
+    HidNpadButton_B = 1ULL << 1,
+    HidNpadButton_X = 1ULL << 2,
+    HidNpadButton_Y = 1ULL << 3,
+    HidNpadButton_L = 1ULL << 6,
+    HidNpadButton_R = 1ULL << 7,
+    HidNpadButton_Left = 1ULL << 12,
+    HidNpadButton_Up = 1ULL << 13,
+    HidNpadButton_Right = 1ULL << 14,
+    HidNpadButton_Down = 1ULL << 15,
+    HidNpadButton_StickLLeft = 1ULL << 16,
+    HidNpadButton_StickLUp = 1ULL << 17,
+    HidNpadButton_StickLRight = 1ULL << 18,
+    HidNpadButton_StickLDown = 1ULL << 19,
+    HidNpadButton_StickRLeft = 1ULL << 20,
+    HidNpadButton_StickRUp = 1ULL << 21,
+    HidNpadButton_StickRRight = 1ULL << 22,
+    HidNpadButton_StickRDown = 1ULL << 23,
+    HidNpadButton_LeftSL = 1ULL << 24,
+    HidNpadButton_LeftSR = 1ULL << 25,
+    HidNpadButton_RightSL = 1ULL << 26,
+    HidNpadButton_RightSR = 1ULL << 27,
+    HidNpadStyleTag_NpadJoyLeft = 1,
+    HidNpadStyleTag_NpadJoyRight = 2,
+};
+Result plInitialize(int s);
+void plExit(void);
+Result plGetSharedFontByType(PlFontData *f, int t);
+Result setInitialize(void);
+void setExit(void);
+Result setGetSystemLanguage(u64 *out);
+Result setMakeLanguage(u64 code, SetLanguage *out);
+NWindow *nwindowGetDefault(void);
+Result nwindowSetDimensions(NWindow *w, u32 width, u32 height);
+Result framebufferCreate(Framebuffer *fb, NWindow *w, u32 width, u32 height, int fmt, u32 num);
+Result framebufferMakeLinear(Framebuffer *fb);
+void framebufferClose(Framebuffer *fb);
+void *framebufferBegin(Framebuffer *fb, u32 *stride);
+void framebufferEnd(Framebuffer *fb);
+void padInitializeDefault(PadState *p);
+void padUpdate(PadState *p);
+u64 padGetButtons(const PadState *p);
+u32 padGetStyleSet(const PadState *p);
+ssize_t decode_utf8(u32 *out, const u8 *in);
+""",
+                encoding="utf-8",
+            )
+            (mock / "ft2build.h").write_text('#pragma once\n#define FT_FREETYPE_H "ft_mock.h"\n', encoding="utf-8")
+            (mock / "ft_mock.h").write_text(
+                r"""#pragma once
+#include <stddef.h>
+#define FREETYPE_MAJOR 2
+#define FT_LOAD_RENDER 0
+#define FT_PIXEL_MODE_GRAY 2
+typedef unsigned int FT_UInt;
+typedef struct { unsigned rows, width; int pitch; unsigned char pixel_mode; unsigned char *buffer; } FT_Bitmap;
+typedef struct { int x, y; } FT_Vector;
+typedef struct { FT_Bitmap bitmap; int bitmap_left, bitmap_top; FT_Vector advance; int tag; } FT_GlyphSlotRec, *FT_GlyphSlot;
+typedef struct { FT_GlyphSlot glyph; int tag; } FT_FaceRec, *FT_Face;
+typedef void *FT_Library;
+int FT_Init_FreeType(FT_Library *lib);
+int FT_Done_FreeType(FT_Library lib);
+int FT_New_Face(FT_Library lib, const char *path, long idx, FT_Face *face);
+int FT_New_Memory_Face(FT_Library lib, const unsigned char *data, long size, long idx, FT_Face *face);
+int FT_Done_Face(FT_Face face);
+int FT_Set_Pixel_Sizes(FT_Face face, unsigned w, unsigned h);
+unsigned int FT_Get_Char_Index(FT_Face face, unsigned long code);
+int FT_Load_Char(FT_Face face, unsigned long code, int flags);
+""",
+                encoding="utf-8",
+            )
+
+            # 1. Switch Picker test
+            sw_picker_exe = root / "test_sw_picker"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-D__SWITCH__", "-DALICEHUB_SWITCH_HUB",
+                    "-I", str(mock), "-I", str(HUB.parent), "-I", str(HUB),
+                    "-x", "c", "-", "-o", str(sw_picker_exe),
+                ],
+                input=r"""
+#include "picker_renderer.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+enum {
+    TAG_STD = 100, TAG_SC = 101, TAG_EXT_SC = 102, TAG_TC = 103, TAG_KO = 104, TAG_NX = 105,
+    TAG_HANA = 200, TAG_VLG = 201,
+};
+
+static FT_GlyphSlotRec g_slots[8];
+static FT_FaceRec g_faces[8];
+static bool g_pl_ok = true;
+static int g_bundled_opens = 0;
+
+static FT_Face make_face(int idx, int tag)
+{
+    g_slots[idx].tag = tag;
+    g_faces[idx].glyph = &g_slots[idx];
+    g_faces[idx].tag = tag;
+    return &g_faces[idx];
+}
+
+int FT_Init_FreeType(FT_Library *lib) { *lib = (void *)1; return 0; }
+int FT_Done_FreeType(FT_Library lib) { (void)lib; return 0; }
+int FT_Done_Face(FT_Face face) { (void)face; return 0; }
+int FT_Set_Pixel_Sizes(FT_Face face, unsigned w, unsigned h) { (void)face;(void)w;(void)h; return 0; }
+
+int FT_New_Face(FT_Library lib, const char *path, long idx, FT_Face *face)
+{
+    (void)lib; (void)idx;
+    g_bundled_opens++;
+    if (strstr(path, "HanaMinA")) { *face = make_face(6, TAG_HANA); return 0; }
+    if (strstr(path, "VL-Gothic")) { *face = make_face(7, TAG_VLG); return 0; }
+    return 1;
+}
+
+int FT_New_Memory_Face(FT_Library lib, const unsigned char *data, long size, long idx, FT_Face *face)
+{
+    (void)lib; (void)size; (void)idx;
+    int t = (int)data[0];
+    *face = make_face(t, TAG_STD + t);
+    return 0;
+}
+
+unsigned int FT_Get_Char_Index(FT_Face face, unsigned long cp)
+{
+    switch (face->tag) {
+    case TAG_STD:    return (cp < 0x80u || (cp >= 0x3040u && cp <= 0x30FFu) || cp == 0x6E38u) ? 1u : 0u;
+    case TAG_SC:     return (cp < 0x80u || (cp >= 0x4E00u && cp <= 0x9FFFu)) ? 1u : 0u;
+    case TAG_EXT_SC: return (cp == 0x3400u) ? 1u : 0u;
+    case TAG_HANA:   return (cp < 0x80u || (cp >= 0x4E00u && cp <= 0x9FFFu) || cp == 0x20000u) ? 1u : 0u;
+    case TAG_VLG:    return (cp < 0x80u || cp == 0x6E38u) ? 1u : 0u;
+    default:         return 0u;
+    }
+}
+
+int FT_Load_Char(FT_Face face, unsigned long cp, int flags)
+{
+    (void)cp; (void)flags;
+    face->glyph->tag = face->tag;
+    return 0;
+}
+
+Result plInitialize(int s) { (void)s; return g_pl_ok ? 0 : 1; }
+void plExit(void) {}
+Result plGetSharedFontByType(PlFontData *f, int t)
+{
+    static const unsigned char ids[PlSharedFontType_Total] = {0, 1, 2, 3, 4, 5};
+    if (!g_pl_ok || t < 0 || t >= PlSharedFontType_Total) return 1;
+    f->address = &ids[t];
+    f->size = 1;
+    return 0;
+}
+NWindow *nwindowGetDefault(void) { return NULL; }
+Result nwindowSetDimensions(NWindow *w, u32 a, u32 b) { (void)w;(void)a;(void)b; return 0; }
+Result framebufferCreate(Framebuffer *fb, NWindow *w, u32 a, u32 b, int c, u32 d) { (void)fb;(void)w;(void)a;(void)b;(void)c;(void)d; return 0; }
+Result framebufferMakeLinear(Framebuffer *fb) { (void)fb; return 0; }
+void framebufferClose(Framebuffer *fb) { (void)fb; }
+void *framebufferBegin(Framebuffer *fb, u32 *s) { (void)fb;(void)s; return NULL; }
+void framebufferEnd(Framebuffer *fb) { (void)fb; }
+ssize_t decode_utf8(u32 *out, const u8 *in) { *out = *in; return 1; }
+
+int main(void)
+{
+    /* Case 1: Switch OS shared fonts available -> prioritized FIRST; bundled not opened eagerly! */
+    g_pl_ok = true;
+    g_bundled_opens = 0;
+    Picker p;
+    memset(&p, 0, sizeof(p));
+    assert(picker_load_fonts(&p));
+    assert(g_bundled_opens == 0);
+
+    /* SC/default mode: BOTH common JIS+SC ('游' 0x6E38) and SC-only ('戏' 0x620F, '继' 0x7EE7, '兰' 0x5170)
+     * resolve from PlSharedFontType_ChineseSimplified (100% uniform!). ASCII uses Standard! */
+    assert(picker_glyph(&p, 0x6E38u)->tag == TAG_SC);
+    assert(picker_glyph(&p, 0x620Fu)->tag == TAG_SC);
+    assert(picker_glyph(&p, 0x7EE7u)->tag == TAG_SC);
+    assert(picker_glyph(&p, 0x5170u)->tag == TAG_SC);
+    assert(picker_glyph(&p, 'A')->tag == TAG_STD);
+    assert(picker_glyph(&p, 0x3042u)->tag == TAG_STD); /* Hiragana falls through cleanly to Standard */
+    assert(picker_glyph(&p, 0x3400u)->tag == TAG_EXT_SC);
+    assert(g_bundled_opens == 0);
+
+    /* Japanese UI mode: '游' prefers Standard (Japanese UD Shin Go) */
+    picker_set_prefer_jp(&p, true);
+    assert(picker_glyph(&p, 0x6E38u)->tag == TAG_STD);
+    assert(picker_glyph(&p, 0x620Fu)->tag == TAG_SC);
+
+    /* Rare Ext-B glyph missing from all Switch shared fonts lazy-loads bundled HanaMinA */
+    assert(picker_glyph(&p, 0x20000u)->tag == TAG_HANA);
+    assert(g_bundled_opens > 0);
+    picker_close(&p);
+
+    /* Case 2: plInitialize fails -> falls back to unified HanaMinA FIRST (bundled[0]), NOT VL-Gothic */
+    g_pl_ok = false;
+    memset(&p, 0, sizeof(p));
+    assert(picker_load_fonts(&p));
+    assert(p.bundled[0] && p.bundled[0]->tag == TAG_HANA);
+    assert(p.bundled[1] && p.bundled[1]->tag == TAG_VLG);
+    assert(picker_glyph(&p, 0x6E38u)->tag == TAG_HANA);
+    assert(picker_glyph(&p, 0x620Fu)->tag == TAG_HANA);
+    picker_close(&p);
+
+    puts("SWITCH_PICKER_FONT_PRIORITY_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(sw_picker_exe)], check=True, capture_output=True, text=True)
+            self.assertIn("SWITCH_PICKER_FONT_PRIORITY_OK", res.stdout)
+
+            # 2. Switch Runtime Menu test
+            sw_menu_exe = root / "test_sw_menu"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-D__SWITCH__", '-DALICEHUB_ENGINE="xsystem4"',
+                    "-I", str(mock), "-I", str(HUB.parent), "-I", str(HUB),
+                    *sdl_cflags,
+                    "-x", "c", "-", "-o", str(sw_menu_exe), *sdl_libs,
+                ],
+                input=r"""
+#include "runtime_menu.c"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+enum {
+    TAG_STD = 100, TAG_SC = 101, TAG_EXT_SC = 102, TAG_TC = 103, TAG_KO = 104, TAG_NX = 105,
+    TAG_HANA = 200, TAG_VLG = 201,
+};
+
+static FT_GlyphSlotRec g_slots[8];
+static FT_FaceRec g_faces[8];
+static bool g_pl_ok = true;
+
+static FT_Face make_face(int idx, int tag)
+{
+    g_slots[idx].tag = tag;
+    g_faces[idx].glyph = &g_slots[idx];
+    g_faces[idx].tag = tag;
+    return &g_faces[idx];
+}
+
+int FT_Init_FreeType(FT_Library *lib) { *lib = (void *)1; return 0; }
+int FT_Done_FreeType(FT_Library lib) { (void)lib; return 0; }
+int FT_Done_Face(FT_Face face) { (void)face; return 0; }
+int FT_Set_Pixel_Sizes(FT_Face face, unsigned w, unsigned h) { (void)face;(void)w;(void)h; return 0; }
+int FT_Load_Char(FT_Face face, unsigned long cp, int flags) { (void)face;(void)cp;(void)flags; return 0; }
+int FT_New_Face(FT_Library lib, const char *path, long idx, FT_Face *face)
+{
+    (void)lib; (void)idx;
+    if (strstr(path, "HanaMinA")) { *face = make_face(6, TAG_HANA); return 0; }
+    if (strstr(path, "VL-Gothic")) { *face = make_face(7, TAG_VLG); return 0; }
+    return 1;
+}
+int FT_New_Memory_Face(FT_Library lib, const unsigned char *data, long size, long idx, FT_Face *face)
+{
+    (void)lib; (void)size; (void)idx;
+    int t = (int)data[0];
+    *face = make_face(t, TAG_STD + t);
+    return 0;
+}
+unsigned int FT_Get_Char_Index(FT_Face face, unsigned long cp)
+{
+    switch (face->tag) {
+    case TAG_STD:  return (cp < 0x80u || cp == 0x6E38u) ? 1u : 0u;
+    case TAG_SC:   return (cp < 0x80u || (cp >= 0x4E00u && cp <= 0x9FFFu)) ? 1u : 0u;
+    case TAG_HANA: return (cp < 0x80u || (cp >= 0x4E00u && cp <= 0x9FFFu)) ? 1u : 0u;
+    case TAG_VLG:  return (cp < 0x80u || cp == 0x6E38u) ? 1u : 0u;
+    default:       return 0u;
+    }
+}
+Result plInitialize(int s) { (void)s; return g_pl_ok ? 0 : 1; }
+void plExit(void) {}
+Result plGetSharedFontByType(PlFontData *f, int t)
+{
+    static const unsigned char ids[PlSharedFontType_Total] = {0, 1, 2, 3, 4, 5};
+    if (!g_pl_ok || t < 0 || t >= PlSharedFontType_Total) return 1;
+    f->address = &ids[t];
+    f->size = 1;
+    return 0;
+}
+Result setInitialize(void) { return 1; }
+void setExit(void) {}
+Result setGetSystemLanguage(u64 *out) { (void)out; return 1; }
+Result setMakeLanguage(u64 c, SetLanguage *out) { (void)c;(void)out; return 1; }
+void padInitializeDefault(PadState *p) { (void)p; }
+void padUpdate(PadState *p) { (void)p; }
+u64 padGetButtons(const PadState *p) { (void)p; return 0; }
+u32 padGetStyleSet(const PadState *p) { (void)p; return 0; }
+bool switch_capture_write(const char *d, const char *e, time_t t,
+                          bool (*fn)(void *, const char *), void *c, char *f, size_t sz)
+{ (void)d;(void)e;(void)t;(void)fn;(void)c;(void)f;(void)sz; return true; }
+void switch_controls_release_touch(void) {}
+
+int main(void)
+{
+    int *px = NULL;
+    /* Case 1: Switch OS shared fonts available (ZH mode) */
+    g_pl_ok = true;
+    setenv("ALICEHUB_LANG", "zh", 1);
+    assert(ensure_menu_font("romfs:/fonts/VL-Gothic-Regular.ttf"));
+    assert(menu_cache.face && menu_cache.face->tag == TAG_SC);
+    assert(select_glyph_face(menu_cache.face, 0x6E38u, &px)->tag == TAG_SC);
+    assert(select_glyph_face(menu_cache.face, 0x620Fu, &px)->tag == TAG_SC);
+    assert(select_glyph_face(menu_cache.face, 'A', &px)->tag == TAG_STD);
+
+    /* Case 2: Switch OS shared fonts available (JA mode) */
+    setenv("ALICEHUB_LANG", "ja", 1);
+    assert(ensure_menu_font("romfs:/fonts/VL-Gothic-Regular.ttf"));
+    assert(menu_cache.face && menu_cache.face->tag == TAG_STD);
+    assert(select_glyph_face(menu_cache.face, 0x6E38u, &px)->tag == TAG_STD);
+
+    /* Case 3: plInitialize fails -> unified HanaMinA wins over VL-Gothic */
+    cleanup_menu_cache();
+    g_pl_ok = false;
+    setenv("ALICEHUB_LANG", "zh", 1);
+    assert(ensure_menu_font("romfs:/fonts/VL-Gothic-Regular.ttf"));
+    assert(menu_cache.face && menu_cache.face->tag == TAG_HANA);
+    assert(select_glyph_face(menu_cache.face, 0x6E38u, &px)->tag == TAG_HANA);
+    assert(select_glyph_face(menu_cache.face, 0x620Fu, &px)->tag == TAG_HANA);
+
+    puts("SWITCH_MENU_FONT_PRIORITY_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(sw_menu_exe)], check=True, capture_output=True, text=True)
+            self.assertIn("SWITCH_MENU_FONT_PRIORITY_OK", res.stdout)
+

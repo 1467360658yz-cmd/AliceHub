@@ -603,6 +603,7 @@ bool hub_apply_settings(HubApp *app, const HubSettings *settings)
         return false;
     app->settings = *settings;
     hub_language_apply(settings->language, hub_system_language());
+    picker_set_prefer_jp(&app->picker, hub_effective_language() == HUB_LANG_JA);
     hub_library_sort(&app->library, settings->sort);
     app->dirty = true;
     return true;
@@ -1193,7 +1194,7 @@ static void draw_frame_contents(HubApp *app)
     picker_stroke_aa(p, badge_x, 29, badge_w, 38, 19, 1, ui_lerp_rgb24(accent, PRIMARY, 140u), 165u);
     if (busy) {
         picker_panel(p, badge_x + 14, 43, 10, 10, 5, ACCENT_GREEN);
-        picker_label(p, badge_x + 31, 54, badge_x + badge_w - 10, 17, PRIMARY, badge);
+        picker_label(p, badge_x + 31, 54, badge_x + badge_w, 17, PRIMARY, badge);
     } else {
         picker_label_centered(p, badge_x, 29, badge_w, 38, 17, PRIMARY, badge);
     }
@@ -1693,6 +1694,7 @@ int main(int argc, char **argv)
     app.target_accent = ACCENT_ROSE;
     bool settings_ok = hub_settings_load(hub_root(), &app.settings);
     hub_language_apply(app.settings.language, hub_system_language());
+    picker_set_prefer_jp(&app.picker, hub_effective_language() == HUB_LANG_JA);
     hub_register_features(&app);
     if (!hub_push(&app, "library", NULL))
         goto finish;

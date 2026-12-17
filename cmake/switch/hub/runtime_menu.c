@@ -18,6 +18,7 @@
 #endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include "ui_font.h"
 
 enum { PANEL_W = 640, PANEL_H = 360, VISIBLE_ROWS = 6 };
 enum {
@@ -1203,6 +1204,7 @@ typedef struct {
     FT_Face fallbacks[MENU_MAX_FALLBACK_FACES];
     int fallback_pixel_sizes[MENU_MAX_FALLBACK_FACES];
     size_t nr_fallbacks;
+    int ascii_face_idx;
     char font_key[256];
     int pixel_size;
     SDL_Surface *panel;
@@ -1213,7 +1215,7 @@ typedef struct {
     bool atexit_registered;
 } MenuRenderCache;
 
-static MenuRenderCache menu_cache;
+static MenuRenderCache menu_cache = { .ascii_face_idx = -1 };
 
 #ifdef SDL_MAJOR_VERSION
 static bool menu_session_active;
@@ -1254,25 +1256,28 @@ static void clear_fallback_faces(void)
         menu_cache.fallback_pixel_sizes[i] = 0;
     }
     menu_cache.nr_fallbacks = 0;
+    menu_cache.ascii_face_idx = -1;
 }
 
-static void add_fallback_face(FT_Face fb)
+static int add_fallback_face(FT_Face fb)
 {
     if (!fb)
-        return;
+        return -1;
     if (fb == menu_cache.face)
-        return;
+        return -1;
     for (size_t i = 0; i < menu_cache.nr_fallbacks; ++i) {
         if (menu_cache.fallbacks[i] == fb)
-            return;
+            return (int)i;
     }
     if (menu_cache.nr_fallbacks >= MENU_MAX_FALLBACK_FACES) {
         FT_Done_Face(fb);
-        return;
+        return -1;
     }
+    int idx = (int)menu_cache.nr_fallbacks;
     menu_cache.fallbacks[menu_cache.nr_fallbacks] = fb;
     menu_cache.fallback_pixel_sizes[menu_cache.nr_fallbacks] = 0;
     menu_cache.nr_fallbacks++;
+    return idx;
 }
 
 static void cleanup_menu_cache(void)
@@ -1317,7 +1322,10 @@ static void cleanup_menu_cache(void)
 static bool ensure_menu_font(const char *requested_font)
 {
     const char *key = requested_font ? requested_font : "";
-    if (menu_cache.library && menu_cache.face && !strcmp(menu_cache.font_key, key))
+    bool prefer_jp = (switch_menu_current_lang() == SWITCH_MENU_LANG_JA);
+    char cache_key[256];
+    snprintf(cache_key, sizeof(cache_key), "%.250s#%d", key, prefer_jp ? 1 : 0);
+    if (menu_cache.library && menu_cache.face && !strcmp(menu_cache.font_key, cache_key))
         return true;
 
     if (!menu_cache.atexit_registered) {
@@ -1339,24 +1347,148 @@ static bool ensure_menu_font(const char *requested_font)
     FT_Face face = NULL;
 #ifdef ALICEHUB_LINUX
     char font_path[HUB_PATH_SIZE];
-    if (requested_font && hub_asset_path(font_path, requested_font))
-        FT_New_Face(menu_cache.library, font_path, 0, &face);
-    if (!face && hub_asset_path(font_path, "fonts/VL-Gothic-Regular.ttf"))
-        FT_New_Face(menu_cache.library, font_path, 0, &face);
-    if (!face && hub_asset_path(font_path, "fonts/MTLc3m.ttf"))
-        FT_New_Face(menu_cache.library, font_path, 0, &face);
+    char primary_path[HUB_PATH_SIZE] = "";
+
+    /* Tier 1: Unified system/user CJK sans-serif (SC or JP proportional Regular sub-face). */
+    bool has_unified_sys = ui_font_open_system_cjk(menu_cache.library, prefer_jp, &face);
+
+    /* Tier 2: When no unified system CJK sans exists, prefer unified bundled CJK (HanaMinA)
+     * BEFORE Japanese-only Gothic (VL-Gothic / MTLc3m) so UI strings never mix bold Gothic
+     * with thin MingTi. */
     if (!face) {
-        static const char *const fallbacks[] = {
+        static const char *const env_cjk[] = {
+            "XSYSTEM4_FONT_FALLBACK",
+            "XSYSTEM35_FONT_FALLBACK",
+        };
+        for (size_t i = 0; !face && i < SDL_arraysize(env_cjk); ++i) {
+            const char *ev = getenv(env_cjk[i]);
+            if (ev && *ev) {
+                size_t elen = strlen(ev);
+                if ((elen < 3 || strcmp(ev + elen - 3, ".gz") != 0) &&
+                    ui_font_open_face(menu_cache.library, ev, prefer_jp, &face))
+                    snprintf(primary_path, sizeof(primary_path), "%s", ev);
+            }
+        }
+    }
+    if (!face && hub_asset_path(font_path, "fonts/HanaMinA.ttf") &&
+        ui_font_open_face(menu_cache.library, font_path, prefer_jp, &face)) {
+        snprintf(primary_path, sizeof(primary_path), "%s", font_path);
+    }
+    if (!face && requested_font) {
+        if (hub_asset_path(font_path, requested_font) &&
+            ui_font_open_face(menu_cache.library, font_path, prefer_jp, &face))
+            snprintf(primary_path, sizeof(primary_path), "%s", font_path);
+        else if (ui_font_open_face(menu_cache.library, requested_font, prefer_jp, &face))
+            snprintf(primary_path, sizeof(primary_path), "%s", requested_font);
+    }
+    if (!face && hub_asset_path(font_path, "fonts/VL-Gothic-Regular.ttf") &&
+        ui_font_open_face(menu_cache.library, font_path, prefer_jp, &face)) {
+        snprintf(primary_path, sizeof(primary_path), "%s", font_path);
+    }
+    if (!face && hub_asset_path(font_path, "fonts/MTLc3m.ttf") &&
+        ui_font_open_face(menu_cache.library, font_path, prefer_jp, &face)) {
+        snprintf(primary_path, sizeof(primary_path), "%s", font_path);
+    }
+    if (!face) {
+        static const char *const latin_fallbacks[] = {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
         };
-        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
-            FT_New_Face(menu_cache.library, fallbacks[i], 0, &face);
+        for (size_t i = 0; !face && i < SDL_arraysize(latin_fallbacks); ++i) {
+            if (ui_font_open_face(menu_cache.library, latin_fallbacks[i], prefer_jp, &face))
+                snprintf(primary_path, sizeof(primary_path), "%s", latin_fallbacks[i]);
+        }
+    }
+    if (!face)
+        return false;
+    menu_cache.face = face;
+    snprintf(menu_cache.font_key, sizeof(menu_cache.font_key), "%s", cache_key);
+
+    /* Secondary fallbacks for rare extended CJK / Western symbols not in primary. */
+    {
+        static const char *const env_cjk[] = {
+            "XSYSTEM4_FONT_FALLBACK",
+            "XSYSTEM35_FONT_FALLBACK",
+        };
+        for (size_t i = 0; i < SDL_arraysize(env_cjk) && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
+            const char *ev = getenv(env_cjk[i]);
+            if (ev && *ev && strcmp(ev, primary_path) != 0) {
+                size_t elen = strlen(ev);
+                if (elen < 3 || strcmp(ev + elen - 3, ".gz") != 0) {
+                    FT_Face fb = NULL;
+                    if (ui_font_open_face(menu_cache.library, ev, prefer_jp, &fb))
+                        (void)add_fallback_face(fb);
+                }
+            }
+        }
+        char fb_path[HUB_PATH_SIZE];
+        static const char *const rel_fallbacks[] = {
+            "fonts/HanaMinA.ttf",
+            "fonts/VL-Gothic-Regular.ttf",
+            "fonts/MTLc3m.ttf",
+        };
+        size_t rel_limit = has_unified_sys ? 1 : SDL_arraysize(rel_fallbacks);
+        for (size_t i = 0; i < rel_limit && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
+            if (hub_asset_path(fb_path, rel_fallbacks[i]) && strcmp(fb_path, primary_path) != 0) {
+                FT_Face fb = NULL;
+                if (ui_font_open_face(menu_cache.library, fb_path, prefer_jp, &fb))
+                    (void)add_fallback_face(fb);
+            }
+        }
+        static const char *const latin_fb[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        };
+        for (size_t i = 0; i < SDL_arraysize(latin_fb) && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
+            if (strcmp(latin_fb[i], primary_path) != 0) {
+                FT_Face fb = NULL;
+                if (ui_font_open_face(menu_cache.library, latin_fb[i], prefer_jp, &fb))
+                    (void)add_fallback_face(fb);
+            }
+        }
     }
 #else
-    if (requested_font)
+    /* Tier 1: Prefer Nintendo Switch's unified OS shared sans-serif font family FIRST! */
+    if (!menu_cache.shared_open && R_SUCCEEDED(plInitialize(PlServiceType_User)))
+        menu_cache.shared_open = true;
+    if (menu_cache.shared_open) {
+        int shared_order[PlSharedFontType_Total];
+        ui_font_switch_shared_order(prefer_jp, false, shared_order);
+        for (int i = 0; i < PlSharedFontType_Total; ++i) {
+            PlFontData font;
+            FT_Face sh = NULL;
+            if (R_SUCCEEDED(plGetSharedFontByType(&font, shared_order[i])) &&
+                FT_New_Memory_Face(menu_cache.library, font.address, font.size, 0, &sh) == 0 && sh) {
+                if (!menu_cache.face) {
+                    menu_cache.face = sh;
+                    face = sh;
+                } else {
+                    int fb_idx = add_fallback_face(sh);
+#if defined(__SWITCH__) || defined(SDL_MAJOR_VERSION)
+                    if (!prefer_jp && shared_order[i] == PlSharedFontType_Standard && fb_idx >= 0)
+                        menu_cache.ascii_face_idx = fb_idx;
+#else
+                    (void)fb_idx;
+#endif
+                }
+            }
+        }
+    }
+
+    /* Tier 2: When Switch shared fonts are unavailable, prefer unified CJK (HanaMinA) BEFORE
+     * Japanese-only Gothic (VL-Gothic / MTLc3m) to avoid mixed bold/thin weights. */
+    bool loaded_hana_primary = false;
+    if (!face) {
+        static const char *const unified_bundled[] = {
+            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
+            "romfs:/fonts/HanaMinA.ttf",
+        };
+        for (size_t i = 0; !face && i < SDL_arraysize(unified_bundled); ++i) {
+            if (FT_New_Face(menu_cache.library, unified_bundled[i], 0, &face) == 0 && face)
+                loaded_hana_primary = true;
+        }
+    }
+    if (!face && requested_font)
         FT_New_Face(menu_cache.library, requested_font, 0, &face);
     if (!face && requested_font && !strncmp(requested_font, "romfs:/fonts/", 13)) {
         char sd_font[256];
@@ -1366,125 +1498,23 @@ static bool ensure_menu_font(const char *requested_font)
             FT_New_Face(menu_cache.library, sd_font, 0, &face);
     }
     if (!face) {
-        static const char *const fallbacks[] = {
+        static const char *const last_resort[] = {
             "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
             "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
-            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
             "romfs:/fonts/mincho.ttf",
         };
-        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
-            FT_New_Face(menu_cache.library, fallbacks[i], 0, &face);
+        for (size_t i = 0; !face && i < SDL_arraysize(last_resort); ++i)
+            FT_New_Face(menu_cache.library, last_resort[i], 0, &face);
     }
-    if (!face) {
-        if (!menu_cache.shared_open && R_SUCCEEDED(plInitialize(PlServiceType_User)))
-            menu_cache.shared_open = true;
-        if (menu_cache.shared_open) {
-            for (int i = 0; !face && i < PlSharedFontType_Total; ++i) {
-                PlFontData font;
-                if (R_SUCCEEDED(plGetSharedFontByType(&font, i)))
-                    FT_New_Memory_Face(menu_cache.library, font.address, font.size, 0, &face);
-            }
-        }
-    }
-#endif
     if (!face)
         return false;
     menu_cache.face = face;
-    snprintf(menu_cache.font_key, sizeof(menu_cache.font_key), "%s", key);
+    snprintf(menu_cache.font_key, sizeof(menu_cache.font_key), "%s", cache_key);
 
-    /* Load CJK fallback faces so UTF-8 Chinese/Japanese dialogs render without missing glyphs. */
-#ifdef ALICEHUB_LINUX
-    {
-        static const char *const env_cjk[] = {
-            "XSYSTEM4_FONT_FALLBACK",
-            "XSYSTEM35_FONT_FALLBACK",
-        };
-        for (size_t i = 0; i < SDL_arraysize(env_cjk) && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
-            const char *ev = getenv(env_cjk[i]);
-            if (ev && *ev) {
-                size_t elen = strlen(ev);
-                if (elen < 3 || strcmp(ev + elen - 3, ".gz") != 0) {
-                    FT_Face fb = NULL;
-                    if (FT_New_Face(menu_cache.library, ev, 0, &fb) == 0 && fb)
-                        add_fallback_face(fb);
-                }
-            }
-        }
-        char fb_path[HUB_PATH_SIZE];
-        static const char *const rel_cjk[] = {
-            "fonts/HanaMinA.ttf",
-            "fonts/MTLc3m.ttf",
-        };
-        for (size_t i = 0; i < SDL_arraysize(rel_cjk) && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
-            if (hub_asset_path(fb_path, rel_cjk[i])) {
-                FT_Face fb = NULL;
-                if (FT_New_Face(menu_cache.library, fb_path, 0, &fb) == 0 && fb)
-                    add_fallback_face(fb);
-            }
-        }
-        static const char *const sys_cjk[] = {
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-#ifdef ALICEHUB_MACOS
-            "/System/Library/Fonts/PingFang.ttc",
-            "/System/Library/Fonts/Hiragino Sans GB.ttc",
-#endif
-#ifdef ALICEHUB_WINDOWS
-            "C:/Windows/Fonts/msyh.ttc",
-            "C:/Windows/Fonts/msgothic.ttc",
-#endif
-        };
-        for (size_t i = 0; i < SDL_arraysize(sys_cjk) && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
-            FT_Face fb = NULL;
-            if (FT_New_Face(menu_cache.library, sys_cjk[i], 0, &fb) == 0 && fb)
-                add_fallback_face(fb);
-        }
-    }
-#else
-    if (!menu_cache.shared_open && R_SUCCEEDED(plInitialize(PlServiceType_User)))
-        menu_cache.shared_open = true;
-    if (menu_cache.shared_open) {
-#ifdef SDL_MAJOR_VERSION
-        static const int shared_order[] = {
-            PlSharedFontType_ChineseSimplified,
-            PlSharedFontType_ExtChineseSimplified,
-            PlSharedFontType_Standard,
-            PlSharedFontType_ChineseTraditional,
-            PlSharedFontType_KO,
-        };
-        for (size_t i = 0; i < SDL_arraysize(shared_order); ++i) {
-            PlFontData font;
-            FT_Face fb = NULL;
-            if (R_SUCCEEDED(plGetSharedFontByType(&font, shared_order[i])) &&
-                FT_New_Memory_Face(menu_cache.library, font.address, font.size, 0, &fb) == 0 && fb)
-                add_fallback_face(fb);
-        }
-#else
-        for (int i = 0; i < PlSharedFontType_Total; ++i) {
-            PlFontData font;
-            FT_Face fb = NULL;
-            if (R_SUCCEEDED(plGetSharedFontByType(&font, i)) &&
-                FT_New_Memory_Face(menu_cache.library, font.address, font.size, 0, &fb) == 0 && fb)
-                add_fallback_face(fb);
-        }
-#endif
-    }
-    if (menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES) {
-        static const char *const sd_cjk[] = {
-            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
-            "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
-        };
-        for (size_t i = 0; i < SDL_arraysize(sd_cjk) && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
-            FT_Face fb = NULL;
-            if (FT_New_Face(menu_cache.library, sd_cjk[i], 0, &fb) == 0 && fb)
-                add_fallback_face(fb);
-        }
+    if (!loaded_hana_primary && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES) {
+        FT_Face fb = NULL;
+        if (FT_New_Face(menu_cache.library, "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf", 0, &fb) == 0 && fb)
+            (void)add_fallback_face(fb);
     }
 #endif
 
@@ -1534,6 +1564,14 @@ static FT_Face select_glyph_face(FT_Face primary, uint32_t ch, int **px_slot_out
 {
     *px_slot_out = &menu_cache.pixel_size;
 #ifdef FREETYPE_MAJOR
+    if (ch < 0x80u && menu_cache.ascii_face_idx >= 0 &&
+        (size_t)menu_cache.ascii_face_idx < menu_cache.nr_fallbacks) {
+        FT_Face af = menu_cache.fallbacks[menu_cache.ascii_face_idx];
+        if (af && FT_Get_Char_Index(af, ch) != 0) {
+            *px_slot_out = &menu_cache.fallback_pixel_sizes[menu_cache.ascii_face_idx];
+            return af;
+        }
+    }
     if (FT_Get_Char_Index(primary, ch) == 0) {
         for (size_t i = 0; i < menu_cache.nr_fallbacks; ++i) {
             if (menu_cache.fallbacks[i] && FT_Get_Char_Index(menu_cache.fallbacks[i], ch) != 0) {

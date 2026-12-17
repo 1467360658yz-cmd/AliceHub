@@ -258,6 +258,12 @@ typedef struct { const unsigned char *address; size_t size; } PlFontData;
 enum {
     PIXEL_FORMAT_RGB_565 = 4,
     PlServiceType_User = 0,
+    PlSharedFontType_Standard = 0,
+    PlSharedFontType_ChineseSimplified = 1,
+    PlSharedFontType_ExtChineseSimplified = 2,
+    PlSharedFontType_ChineseTraditional = 3,
+    PlSharedFontType_KO = 4,
+    PlSharedFontType_NintendoExt = 5,
     PlSharedFontType_Total = 6,
     HidNpadStyleSet_NpadStandard = 1,
     HidNpadButton_A = 1ULL << 0,

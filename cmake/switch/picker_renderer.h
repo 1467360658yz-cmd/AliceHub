@@ -28,6 +28,7 @@ typedef uint64_t u64;
 #include FT_FREETYPE_H
 #include <stdlib.h>
 #include <string.h>
+#include "hub/ui_font.h"
 #if defined(ALICEHUB_PICKER_COMPRESSED_FONT_SIZE) || defined(ALICEHUB_LINUX)
 #include <zlib.h>
 #endif
@@ -76,6 +77,7 @@ typedef struct {
     int face_sizes[PICKER_MAX_FACES];
     size_t face_count;
     unsigned char *fallback_data;
+    bool prefer_jp;
     int text_size;
     PickerCachedGlyph *glyph_cache;
     u16 *pixels;
@@ -123,16 +125,38 @@ static inline ssize_t decode_utf8(u32 *out, const u8 *in)
     return -1;
 }
 
+static inline void picker_add_face(Picker *picker, FT_Face face)
+{
+    if (!face)
+        return;
+    if (picker->face_count >= PICKER_MAX_FACES) {
+        FT_Done_Face(face);
+        return;
+    }
+    int sz = picker->text_size > 0 ? picker->text_size : 24;
+    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)sz);
+    picker->face_sizes[picker->face_count] = sz;
+    picker->faces[picker->face_count++] = face;
+}
+
 static inline void picker_add_font_file(Picker *picker, const char *path)
 {
     if (!path || !*path || picker->face_count >= PICKER_MAX_FACES)
         return;
     FT_Face face = NULL;
-    if (!FT_New_Face(picker->library, path, 0, &face)) {
-        FT_Set_Pixel_Sizes(face, 0, (FT_UInt)picker->text_size);
-        picker->face_sizes[picker->face_count] = picker->text_size;
-        picker->faces[picker->face_count++] = face;
+    if (ui_font_open_face(picker->library, path, picker->prefer_jp, &face))
+        picker_add_face(picker, face);
+}
+
+static inline void picker_free_faces(Picker *picker)
+{
+    for (size_t i = 0; i < picker->face_count; ++i) {
+        if (picker->faces[i])
+            FT_Done_Face(picker->faces[i]);
+        picker->faces[i] = NULL;
+        picker->face_sizes[i] = 0;
     }
+    picker->face_count = 0;
 }
 
 static inline void picker_set_window_icon(SDL_Window *window, const char *path)
@@ -174,6 +198,8 @@ typedef struct {
     int shared_sizes[PlSharedFontType_Total];
     bool shared_attempted;
     bool shared_open;
+    bool bundled_attempted;
+    bool prefer_jp;
     int text_size;
     PickerCachedGlyph *glyph_cache;
     u16 *pixels;
@@ -181,29 +207,30 @@ typedef struct {
 } Picker;
 #endif
 
-static inline bool picker_load_fonts(Picker *picker)
+static inline void picker_invalidate_glyph_cache(Picker *picker)
 {
-    picker->text_size = 24;
-    if (!picker->glyph_cache)
-        picker->glyph_cache = calloc(PICKER_GLYPH_CACHE_SIZE, sizeof(*picker->glyph_cache));
-    if (FT_Init_FreeType(&picker->library))
-        return false;
+    if (!picker || !picker->glyph_cache)
+        return;
+    for (size_t i = 0; i < PICKER_GLYPH_CACHE_SIZE; ++i)
+        picker->glyph_cache[i].valid = false;
+}
+
 #ifdef ALICEHUB_LINUX
-    static const char *const system_cjk_fonts[] = {
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    };
-    for (size_t i = 0; i < sizeof(system_cjk_fonts) / sizeof(*system_cjk_fonts); ++i)
-        picker_add_font_file(picker, system_cjk_fonts[i]);
+static inline bool picker_load_faces(Picker *picker)
+{
+    picker_free_faces(picker);
+
+    /* Tier 1: Unified system/user CJK sans-serif (SC or JP proportional Regular sub-face). */
+    FT_Face sys_cjk = NULL;
+    if (ui_font_open_system_cjk(picker->library, picker->prefer_jp, &sys_cjk))
+        picker_add_face(picker, sys_cjk);
+
+    /* Tier 2: Bundled fonts — unified CJK (HanaMinA) BEFORE Japanese-only Gothic (VL-Gothic /
+     * MTLc3m) so even on minimal systems without Noto/WQY/SourceHan, CJK strings never mix
+     * bold Gothic with thin MingTi. */
     static const char *const bundled_rels[] = {
-        "fonts/VL-Gothic-Regular.ttf",
         "fonts/HanaMinA.ttf",
+        "fonts/VL-Gothic-Regular.ttf",
         "fonts/MTLc3m.ttf",
     };
     for (size_t i = 0; i < sizeof(bundled_rels) / sizeof(*bundled_rels); ++i) {
@@ -211,6 +238,7 @@ static inline bool picker_load_fonts(Picker *picker)
         if (hub_asset_path(path, bundled_rels[i]))
             picker_add_font_file(picker, path);
     }
+
     static const char *const system_fallback_fonts[] = {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -218,58 +246,10 @@ static inline bool picker_load_fonts(Picker *picker)
     for (size_t i = 0; i < sizeof(system_fallback_fonts) / sizeof(*system_fallback_fonts); ++i)
         picker_add_font_file(picker, system_fallback_fonts[i]);
     return picker->face_count > 0;
+}
 #else
-#if defined(ALICEHUB_SWITCH_XSYSTEM4) || defined(ALICEHUB_SWITCH_HUB)
-    static const char *const primary_candidates[] = {
-        "romfs:/fonts/VL-Gothic-Regular.ttf",
-        "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
-        "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
-    };
-#else
-    static const char *const primary_candidates[] = {
-        "romfs:/fonts/MTLc3m.ttf",
-        "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
-        "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
-    };
-#endif
-    for (size_t i = 0; i < sizeof(primary_candidates) / sizeof(*primary_candidates); ++i) {
-        if (!FT_New_Face(picker->library, primary_candidates[i], 0, &picker->bundled[0])) {
-            FT_Set_Pixel_Sizes(picker->bundled[0], 0, 24);
-            picker->bundled_sizes[0] = 24;
-            break;
-        }
-    }
-
-#ifdef ALICEHUB_PICKER_COMPRESSED_FONT_SIZE
-    gzFile compressed = gzopen("romfs:/fonts/HanaMinA.ttf.gz", "rb");
-    if (compressed) {
-        const int size = ALICEHUB_PICKER_COMPRESSED_FONT_SIZE;
-        unsigned char *data = malloc(size);
-        int bytes = data ? gzread(compressed, data, size) : -1;
-        if (gzclose(compressed) == Z_OK && bytes == size &&
-            !FT_New_Memory_Face(picker->library, data, size, 0, &picker->bundled[1]))
-            picker->fallback_data = data;
-        else
-            free(data);
-    }
-#endif
-    if (!picker->bundled[1]) {
-        static const char *const fallback_candidates[] = {
-            "romfs:/fonts/HanaMinA.ttf",
-            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
-        };
-        for (size_t i = 0; i < sizeof(fallback_candidates) / sizeof(*fallback_candidates); ++i) {
-            if (!FT_New_Face(picker->library, fallback_candidates[i], 0, &picker->bundled[1]))
-                break;
-        }
-    }
-    if (picker->bundled[1]) {
-        FT_Set_Pixel_Sizes(picker->bundled[1], 0, 24);
-        picker->bundled_sizes[1] = 24;
-    }
-    if (picker->bundled[0] || picker->bundled[1])
-        return true;
-
+static inline bool picker_load_shared_fonts(Picker *picker)
+{
     if (!picker->shared_attempted) {
         picker->shared_attempted = true;
         picker->shared_open = R_SUCCEEDED(plInitialize(PlServiceType_User));
@@ -278,16 +258,106 @@ static inline bool picker_load_fonts(Picker *picker)
                 PlFontData font;
                 if (R_SUCCEEDED(plGetSharedFontByType(&font, i)) &&
                     !FT_New_Memory_Face(picker->library, font.address, font.size, 0, &picker->shared[i])) {
-                    FT_Set_Pixel_Sizes(picker->shared[i], 0, picker->text_size);
+                    FT_Set_Pixel_Sizes(picker->shared[i], 0, (FT_UInt)picker->text_size);
                     picker->shared_sizes[i] = picker->text_size;
                 }
             }
         }
     }
-    for (int i = 0; i < PlSharedFontType_Total; ++i)
+    for (int i = 0; i < PlSharedFontType_Total; ++i) {
         if (picker->shared[i])
             return true;
+    }
     return false;
+}
+
+static inline void picker_load_bundled_fonts(Picker *picker)
+{
+    if (picker->bundled_attempted)
+        return;
+    picker->bundled_attempted = true;
+    int sz = picker->text_size > 0 ? picker->text_size : 24;
+
+    /* Slot 0: Unified CJK (HanaMinA) first so fallback never mixes bold Gothic + thin MingTi. */
+#ifdef ALICEHUB_PICKER_COMPRESSED_FONT_SIZE
+    gzFile compressed = gzopen("romfs:/fonts/HanaMinA.ttf.gz", "rb");
+    if (compressed) {
+        const int size = ALICEHUB_PICKER_COMPRESSED_FONT_SIZE;
+        unsigned char *data = malloc(size);
+        int bytes = data ? gzread(compressed, data, size) : -1;
+        if (gzclose(compressed) == Z_OK && bytes == size &&
+            !FT_New_Memory_Face(picker->library, data, size, 0, &picker->bundled[0]))
+            picker->fallback_data = data;
+        else
+            free(data);
+    }
+#endif
+    if (!picker->bundled[0]) {
+        static const char *const unified_candidates[] = {
+            "romfs:/fonts/HanaMinA.ttf",
+            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
+        };
+        for (size_t i = 0; i < sizeof(unified_candidates) / sizeof(*unified_candidates); ++i) {
+            if (!FT_New_Face(picker->library, unified_candidates[i], 0, &picker->bundled[0]))
+                break;
+        }
+    }
+    if (picker->bundled[0]) {
+        FT_Set_Pixel_Sizes(picker->bundled[0], 0, (FT_UInt)sz);
+        picker->bundled_sizes[0] = sz;
+    }
+
+    /* Slot 1: Last-resort bundled Japanese Gothic when HanaMinA is unavailable. */
+#if defined(ALICEHUB_SWITCH_XSYSTEM4) || defined(ALICEHUB_SWITCH_HUB)
+    static const char *const secondary_candidates[] = {
+        "romfs:/fonts/VL-Gothic-Regular.ttf",
+        "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
+        "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
+    };
+#else
+    static const char *const secondary_candidates[] = {
+        "romfs:/fonts/MTLc3m.ttf",
+        "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
+        "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
+    };
+#endif
+    for (size_t i = 0; i < sizeof(secondary_candidates) / sizeof(*secondary_candidates); ++i) {
+        if (!FT_New_Face(picker->library, secondary_candidates[i], 0, &picker->bundled[1])) {
+            FT_Set_Pixel_Sizes(picker->bundled[1], 0, (FT_UInt)sz);
+            picker->bundled_sizes[1] = sz;
+            break;
+        }
+    }
+}
+#endif
+
+static inline bool picker_load_fonts(Picker *picker)
+{
+    picker->text_size = 24;
+    if (!picker->glyph_cache)
+        picker->glyph_cache = calloc(PICKER_GLYPH_CACHE_SIZE, sizeof(*picker->glyph_cache));
+    if (!picker->library && FT_Init_FreeType(&picker->library))
+        return false;
+#ifdef ALICEHUB_LINUX
+    return picker_load_faces(picker);
+#else
+    /* Prefer Nintendo Switch's unified OS shared sans-serif font family FIRST! */
+    if (picker_load_shared_fonts(picker))
+        return true;
+    picker_load_bundled_fonts(picker);
+    return picker->bundled[0] || picker->bundled[1];
+#endif
+}
+
+static inline void picker_set_prefer_jp(Picker *picker, bool prefer_jp)
+{
+    if (!picker || picker->prefer_jp == prefer_jp)
+        return;
+    picker->prefer_jp = prefer_jp;
+    picker_invalidate_glyph_cache(picker);
+#ifdef ALICEHUB_LINUX
+    if (picker->library)
+        (void)picker_load_faces(picker);
 #endif
 }
 
@@ -317,6 +387,21 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
     }
     return NULL;
 #else
+    if (!picker->shared_attempted)
+        (void)picker_load_shared_fonts(picker);
+    int order[PlSharedFontType_Total];
+    ui_font_switch_shared_order(picker->prefer_jp, codepoint < 0x80u, order);
+    for (int i = 0; i < PlSharedFontType_Total; ++i) {
+        int slot = order[i];
+        FT_Face face = picker->shared[slot];
+        if (face && FT_Get_Char_Index(face, codepoint)) {
+            picker_ensure_face_size(face, &picker->shared_sizes[slot], picker->text_size);
+            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+                return face->glyph;
+        }
+    }
+    if (!picker->bundled_attempted)
+        picker_load_bundled_fonts(picker);
     for (size_t i = 0; i < sizeof(picker->bundled) / sizeof(*picker->bundled); ++i) {
         FT_Face face = picker->bundled[i];
         if (face && FT_Get_Char_Index(face, codepoint)) {
@@ -325,26 +410,11 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
                 return face->glyph;
         }
     }
-    if (!picker->shared_attempted) {
-        picker->shared_attempted = true;
-        picker->shared_open = R_SUCCEEDED(plInitialize(PlServiceType_User));
-        if (picker->shared_open) {
-            for (int i = 0; i < PlSharedFontType_Total; ++i) {
-                PlFontData font;
-                if (R_SUCCEEDED(plGetSharedFontByType(&font, i)) &&
-                    !FT_New_Memory_Face(picker->library, font.address, font.size, 0, &picker->shared[i])) {
-                    FT_Set_Pixel_Sizes(picker->shared[i], 0, picker->text_size);
-                    picker->shared_sizes[i] = picker->text_size;
-                }
-            }
-        }
-    }
     for (int i = 0; i < PlSharedFontType_Total; ++i) {
-        FT_Face face = picker->shared[i];
-        if (face && FT_Get_Char_Index(face, codepoint)) {
-            picker_ensure_face_size(face, &picker->shared_sizes[i], picker->text_size);
-            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
-                return face->glyph;
+        int slot = order[i];
+        if (picker->shared[slot]) {
+            picker_ensure_face_size(picker->shared[slot], &picker->shared_sizes[slot], picker->text_size);
+            return !FT_Load_Char(picker->shared[slot], '?', FT_LOAD_RENDER) ? picker->shared[slot]->glyph : NULL;
         }
     }
     if (picker->bundled[0]) {
@@ -354,12 +424,6 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
     if (picker->bundled[1]) {
         picker_ensure_face_size(picker->bundled[1], &picker->bundled_sizes[1], picker->text_size);
         return !FT_Load_Char(picker->bundled[1], '?', FT_LOAD_RENDER) ? picker->bundled[1]->glyph : NULL;
-    }
-    for (int i = 0; i < PlSharedFontType_Total; ++i) {
-        if (picker->shared[i]) {
-            picker_ensure_face_size(picker->shared[i], &picker->shared_sizes[i], picker->text_size);
-            return !FT_Load_Char(picker->shared[i], '?', FT_LOAD_RENDER) ? picker->shared[i]->glyph : NULL;
-        }
     }
     return NULL;
 #endif
