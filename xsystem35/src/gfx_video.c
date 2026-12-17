@@ -668,7 +668,14 @@ static void window_init(const char *render_driver) {
 	const char title[] = "XSystem35 Version " VERSION;
 #endif
 
+#ifdef __EMSCRIPTEN__
+	// Web Player manages canvas layout via ResizeObserver; omitting SDL_WINDOW_RESIZABLE
+	// prevents SDL's Emscripten resize handler from shrinking the drawing buffer to CSS pixels
+	// on high-DPI mobile viewports.
+	Uint32 flags = 0;
+#else
 	Uint32 flags = SDL_WINDOW_RESIZABLE;
+#endif
 #ifdef ALICEHUB_IOS
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");

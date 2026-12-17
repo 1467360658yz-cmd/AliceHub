@@ -6511,6 +6511,7 @@ int decode_utf8_next(std::string_view& sv)
 
 #ifdef __EMSCRIPTEN__
 std::unordered_map<int, TTF_Font*> g_emscripten_cjk_fallback_fonts;
+long g_emscripten_noto_sc_face_idx = -1;
 
 TTF_Font* get_emscripten_cjk_fallback_font(int font_size)
 {
@@ -6518,8 +6519,47 @@ TTF_Font* get_emscripten_cjk_fallback_font(int font_size)
 	if (it != g_emscripten_cjk_fallback_fonts.end())
 		return it->second;
 	TTF_Font* fb = nullptr;
-	if (SDL_RWops* rw = open_resource("HanaMinA.ttf", "fonts"))
-		fb = TTF_OpenFontRW(rw, 1, font_size);
+	const char* noto_path = "/fonts/NotoSansCJK-Regular.ttc";
+	if (g_emscripten_noto_sc_face_idx >= 0) {
+		fb = TTF_OpenFontIndex(noto_path, font_size, g_emscripten_noto_sc_face_idx);
+	} else if (TTF_Font* probe = TTF_OpenFontIndex(noto_path, font_size, 0)) {
+		long best_idx = 0;
+		bool best_is_mono = false;
+		long faces = TTF_FontFaces(probe);
+		for (long i = 0; i < faces; ++i) {
+			TTF_Font* cand = (i == 0) ? probe : TTF_OpenFontIndex(noto_path, font_size, i);
+			if (!cand)
+				continue;
+			const char* fam = TTF_FontFaceFamilyName(cand);
+			bool is_sc = fam && (strstr(fam, " SC") != nullptr || strstr(fam, "CN") != nullptr);
+			bool is_mono = is_sc && strstr(fam, "Mono") != nullptr;
+			if (is_mono) {
+				if (cand != probe) {
+					TTF_CloseFont(probe);
+					probe = cand;
+				}
+				best_idx = i;
+				best_is_mono = true;
+				break;
+			}
+			if (is_sc && best_idx == 0)
+				best_idx = i;
+			if (cand != probe)
+				TTF_CloseFont(cand);
+		}
+		if (!best_is_mono && best_idx > 0) {
+			if (TTF_Font* sc = TTF_OpenFontIndex(noto_path, font_size, best_idx)) {
+				TTF_CloseFont(probe);
+				probe = sc;
+			}
+		}
+		g_emscripten_noto_sc_face_idx = best_idx;
+		fb = probe;
+	}
+	if (!fb) {
+		if (SDL_RWops* rw = open_resource("HanaMinA.ttf", "fonts"))
+			fb = TTF_OpenFontRW(rw, 1, font_size);
+	}
 	g_emscripten_cjk_fallback_fonts.emplace(font_size, fb);
 	return fb;
 }

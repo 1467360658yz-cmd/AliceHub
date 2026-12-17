@@ -146,6 +146,46 @@ export function computeCanvasDisplaySize(stageW, stageH, canvasW, canvasH, scale
   };
 }
 
+/**
+ * Compute crisp physical WebGL2 drawing-buffer dimensions matching CSS layout size * devicePixelRatio,
+ * preserving exact logical aspect ratio and clamping within [logicalSize .. maxDim].
+ * Keeps 1:1 logical dimensions when CSS Nearest pixel-art mode is active without a WebGL2 upscaler.
+ */
+export function computeCanvasBackingSize(
+  cssW,
+  cssH,
+  logicalW,
+  logicalH,
+  dpr = 1,
+  { pixelArt = false, upscalerMode = 'default', maxDim = 3840 } = {},
+) {
+  const lw = Math.max(1, Math.round(Number(logicalW) || 1));
+  const lh = Math.max(1, Math.round(Number(logicalH) || 1));
+  if (pixelArt && (!upscalerMode || upscalerMode === 'default')) {
+    return { width: lw, height: lh };
+  }
+  const cw = Math.max(0, Number(cssW) || 0);
+  const ch = Math.max(0, Number(cssH) || 0);
+  if (cw <= 0 || ch <= 0) {
+    return { width: lw, height: lh };
+  }
+  const rawDpr = Number(dpr);
+  const safeDpr = Number.isFinite(rawDpr) ? Math.max(1, Math.min(3, rawDpr)) : 1;
+  const physW = cw * safeDpr;
+  const physH = ch * safeDpr;
+  const cap = Math.max(lw, lh, Math.round(Number(maxDim) || 3840));
+
+  let scale = Math.min(physW / lw, physH / lh);
+  if (scale < 1) scale = 1;
+  const maxScale = Math.min(cap / lw, cap / lh);
+  if (scale > maxScale) scale = maxScale;
+
+  return {
+    width: Math.max(lw, Math.round(lw * scale)),
+    height: Math.max(lh, Math.round(lh * scale)),
+  };
+}
+
 /* ==========================================================================
    Live Modifier Specifications (System 4 + System 3)
    ========================================================================== */

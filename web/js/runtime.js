@@ -15,14 +15,15 @@ const ENGINE_SCRIPTS = Object.freeze({
 });
 
 const GOTHIC_FONT_URL = './assets/fonts/MTLc3m.ttf';
-const CJK_FALLBACK_FONT_URL = './assets/fonts/HanaMinA.ttf';
+const CJK_FONT_URL = './assets/fonts/NotoSansCJK-Regular.ttc';
+const LEGACY_CJK_FALLBACK_FONT_URL = './assets/fonts/HanaMinA.ttf';
 const MDA_MANIFEST_URL = './assets/mda/manifest.json';
 const MDA_BASE_URL = './assets/mda/';
 const SCREENSHOT_TMP_PATH = '/tmp/alicehub_shot.png';
 
 // Session-cached shared static assets
 let cachedGothicFont = null; // Uint8Array | false | null
-let cachedCjkFont = null; // Uint8Array | false | null
+let cachedCjkFont = null; // { bytes: Uint8Array, filename: string } | false | null
 let cachedMdaFiles = null; // Map<string, Uint8Array> | null
 
 /**
@@ -45,8 +46,9 @@ export function buildEngineArgs(game, options = {}) {
       // substitute cleanly and overrides .xsys4rc font paths while retaining CJK fallback.
       args.push('--font-gothic', '/fonts/custom.ttf', '--font-mincho', '/fonts/custom.ttf');
     } else if (hasGothicFont && !hasCjkFont) {
-      // When HanaMinA CJK font is mounted without a custom font, leave CLI font overrides
-      // unset so xsystem4 selects primary vs. SC fallback automatically via XSYSTEM4_FONT_* env vars.
+      // When the bundled CJK font (NotoSansCJK-Regular.ttc / HanaMinA.ttf) is mounted
+      // without a custom font, leave CLI font overrides unset so xsystem4 selects
+      // primary vs. SC fallback automatically via XSYSTEM4_FONT_* env vars.
       args.push('--font-gothic', '/fonts/MTLc3m.ttf', '--font-mincho', '/fonts/MTLc3m.ttf');
     }
     if (game.activeIni) {
@@ -100,10 +102,19 @@ async function loadSharedGothicFont(onProgress = null) {
 
 async function loadSharedCjkFont(onProgress = null) {
   if (cachedCjkFont === false) return null;
-  if (cachedCjkFont instanceof Uint8Array) return cachedCjkFont;
-  const bytes = await fetchBinaryOptional(CJK_FALLBACK_FONT_URL, onProgress);
-  cachedCjkFont = bytes || false;
-  return bytes;
+  if (cachedCjkFont && cachedCjkFont.bytes instanceof Uint8Array) return cachedCjkFont;
+  const notoBytes = await fetchBinaryOptional(CJK_FONT_URL, onProgress);
+  if (notoBytes) {
+    cachedCjkFont = { bytes: notoBytes, filename: 'NotoSansCJK-Regular.ttc' };
+    return cachedCjkFont;
+  }
+  const legacyBytes = await fetchBinaryOptional(LEGACY_CJK_FALLBACK_FONT_URL, onProgress);
+  if (legacyBytes) {
+    cachedCjkFont = { bytes: legacyBytes, filename: 'HanaMinA.ttf' };
+    return cachedCjkFont;
+  }
+  cachedCjkFont = false;
+  return null;
 }
 
 export function clearRuntimeAssetMemoryCache() {
@@ -379,6 +390,7 @@ export async function launchGameRuntime({
   const initialMixer = launchOptions.audioMixer || null;
   const initialUpscaler = launchOptions.upscaler || null;
   const initialUiScale = launchOptions.uiScale || null;
+  const initialDisplaySize = launchOptions.initialDisplaySize || null;
 
   onStatus?.('loadingEngine');
   const factory = await loadEngineFactory(game.engine);
@@ -416,7 +428,7 @@ export async function launchGameRuntime({
       percent: total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : -1,
     });
   };
-  const [gothicFontBytes, cjkFontBytes, mdaMap] = await Promise.all([
+  const [gothicFontBytes, cjkFont, mdaMap] = await Promise.all([
     loadSharedGothicFont((p) => {
       assetProgress.gothicLoaded = p.loaded || 0;
       assetProgress.gothicTotal = p.total || 0;
@@ -429,6 +441,7 @@ export async function launchGameRuntime({
     }),
     game.engine === ENGINES.SYSTEM3 ? loadSystem3MdaAssets() : Promise.resolve(null),
   ]);
+  const cjkFontPath = cjkFont ? `/fonts/${cjkFont.filename}` : null;
 
   const moduleConfig = {
     canvas,
@@ -455,7 +468,7 @@ export async function launchGameRuntime({
           const initialEnv = buildInitialEnv(game.engine, {
             customFontPath: customFontBytes ? '/fonts/custom.ttf' : null,
             gothicFontPath: gothicFontBytes ? '/fonts/MTLc3m.ttf' : null,
-            cjkFontPath: cjkFontBytes ? '/fonts/HanaMinA.ttf' : null,
+            cjkFontPath,
             initialMixer,
             initialUpscaler,
             initialUiScale,
@@ -486,12 +499,12 @@ export async function launchGameRuntime({
   if (!(customFontBytes && game.engine === ENGINES.SYSTEM3)) {
     if (gothicFontBytes) {
       FS.writeFile('/fonts/MTLc3m.ttf', gothicFontBytes);
-    } else if (cjkFontBytes) {
-      FS.writeFile('/fonts/MTLc3m.ttf', cjkFontBytes);
+    } else if (cjkFont?.bytes) {
+      FS.writeFile('/fonts/MTLc3m.ttf', cjkFont.bytes);
     }
   }
-  if (cjkFontBytes) {
-    FS.writeFile('/fonts/HanaMinA.ttf', cjkFontBytes);
+  if (cjkFont?.bytes && cjkFontPath) {
+    FS.writeFile(cjkFontPath, cjkFont.bytes);
   }
   if (mdaMap && mdaMap.size > 0) {
     ensureFsDir(FS, '/mda');
@@ -552,7 +565,7 @@ export async function launchGameRuntime({
   // Build exact CLI arguments & launch
   const args = buildEngineArgs(game, {
     hasGothicFont: Boolean(gothicFontBytes),
-    hasCjkFont: Boolean(cjkFontBytes),
+    hasCjkFont: Boolean(cjkFont?.bytes),
     hasCustomFont: Boolean(customFontBytes),
     encoding,
   });
@@ -566,6 +579,20 @@ export async function launchGameRuntime({
     if (fPct !== 100 || sPct !== 100) {
       wasmModule._alicehub_xsystem4_set_ui_scale(fPct, sPct);
     }
+  }
+
+  // Pre-seed HiDPI physical drawing-buffer size so the first presented frame is already crisp.
+  if (
+    game.engine === ENGINES.XSYSTEM4 &&
+    initialDisplaySize &&
+    initialDisplaySize.width > 0 &&
+    initialDisplaySize.height > 0 &&
+    typeof wasmModule._alicehub_xsystem4_set_display_size === 'function'
+  ) {
+    wasmModule._alicehub_xsystem4_set_display_size(
+      Math.round(initialDisplaySize.width),
+      Math.round(initialDisplaySize.height),
+    );
   }
 
   // callMain may return a Promise (Asyncify) or run asynchronously; catch non-ExitStatus errors
@@ -980,6 +1007,37 @@ export async function launchGameRuntime({
     }
   }
 
+  function getLogicalSize() {
+    if (
+      !stopped &&
+      game.engine === ENGINES.XSYSTEM4 &&
+      typeof wasmModule?._alicehub_xsystem4_get_logical_width === 'function' &&
+      typeof wasmModule?._alicehub_xsystem4_get_logical_height === 'function'
+    ) {
+      const w = wasmModule._alicehub_xsystem4_get_logical_width() | 0;
+      const h = wasmModule._alicehub_xsystem4_get_logical_height() | 0;
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+    if (canvas && canvas.width > 0 && canvas.height > 0) {
+      return { width: canvas.width, height: canvas.height };
+    }
+    return null;
+  }
+
+  function setDisplaySize(width, height) {
+    const w = Math.round(Number(width) || 0);
+    const h = Math.round(Number(height) || 0);
+    if (w <= 0 || h <= 0 || !wasmModule || stopped) return false;
+    if (
+      game.engine === ENGINES.XSYSTEM4 &&
+      typeof wasmModule._alicehub_xsystem4_set_display_size === 'function'
+    ) {
+      wasmModule._alicehub_xsystem4_set_display_size(w, h);
+      return true;
+    }
+    return false;
+  }
+
   return {
     engine: game.engine,
     game,
@@ -994,6 +1052,10 @@ export async function launchGameRuntime({
     setUpscaler,
     supportsUpscaler: () =>
       game.engine === ENGINES.XSYSTEM4 && typeof wasmModule?._alicehub_xsystem4_set_upscaler_json === 'function',
+    getLogicalSize,
+    setDisplaySize,
+    supportsHiDpiDisplay: () =>
+      game.engine === ENGINES.XSYSTEM4 && typeof wasmModule?._alicehub_xsystem4_set_display_size === 'function',
     restart,
     supportsRestart: () =>
       (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule?._alicehub_xsystem4_restart === 'function') ||

@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
+#include "gfx/gfx.h"
 #include "input.h"
 #include "mixer.h"
 #include "modifier_api.h"
@@ -204,6 +205,24 @@ EMSCRIPTEN_KEEPALIVE
 int alicehub_xsystem4_skip_movie(void)
 {
 	return modifier_api_request_movie_skip() ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_get_logical_width(void)
+{
+	return gfx_get_logical_width();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_get_logical_height(void)
+{
+	return gfx_get_logical_height();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_set_display_size(int w, int h)
+{
+	gfx_request_display_size(w, h);
 }
 
 #endif /* __EMSCRIPTEN__ */

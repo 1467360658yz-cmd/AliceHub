@@ -165,11 +165,38 @@ for font in MTLc3m.ttf mincho.ttf; do
     cp -f "${REPO_ROOT}/xsystem35/fonts/${font}" "${WASM_DIST_DIR}/assets/fonts/"
   fi
 done
-if [[ -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" ]]; then
-  cp -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.ttf"
+
+# Bundle crisp Gothic Sans-Serif CJK collection (NotoSansCJK-Regular.ttc, SIL OFL 1.1)
+# instead of hairline serif HanaMinA.ttf. Smaller (~18.6 MiB vs 21.7 MiB) and provides
+# both Noto Sans Mono CJK SC and Noto Sans Mono CJK JP matching Android/Linux/Desktop.
+NOTO_CJK_SRC="${WASM_CJK_FONT:-}"
+if [[ -z "${NOTO_CJK_SRC}" || ! -f "${NOTO_CJK_SRC}" ]]; then
+  for candidate in \
+    /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+    /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc \
+    /usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc \
+    /usr/share/fonts/truetype/NotoSansCJK-Regular.ttc; do
+    if [[ -f "${candidate}" ]]; then
+      NOTO_CJK_SRC="${candidate}"
+      break
+    fi
+  done
 fi
-if [[ -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.license" ]]; then
-  cp -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.license" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.license"
+
+if [[ -n "${NOTO_CJK_SRC}" && -f "${NOTO_CJK_SRC}" ]]; then
+  cp -f "${NOTO_CJK_SRC}" "${WASM_DIST_DIR}/assets/fonts/NotoSansCJK-Regular.ttc"
+  rm -f "${WASM_DIST_DIR}/assets/fonts/HanaMinA.ttf" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.license"
+  if [[ -f /usr/share/doc/fonts-noto-cjk/copyright ]]; then
+    cp -f /usr/share/doc/fonts-noto-cjk/copyright "${WASM_DIST_DIR}/assets/fonts/NotoSansCJK-Regular.license"
+  fi
+else
+  echo "[wasm-build] WARNING: NotoSansCJK-Regular.ttc not found (install fonts-noto-cjk or set WASM_CJK_FONT); falling back to HanaMinA.ttf" >&2
+  if [[ -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" ]]; then
+    cp -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.ttf"
+  fi
+  if [[ -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.license" ]]; then
+    cp -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.license" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.license"
+  fi
 fi
 
 MDA_SRC="${SYS3_BUILD}/_deps/system3_source-src/resources/mda"

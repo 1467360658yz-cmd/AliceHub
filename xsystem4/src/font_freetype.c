@@ -352,13 +352,29 @@ static bool is_sc_face_name(const char *family)
 	return strstr(family, " SC") != NULL || strstr(family, "CN") != NULL;
 }
 
+static bool is_jp_face_name(const char *family)
+{
+	if (!family)
+		return false;
+	return strstr(family, " JP") != NULL;
+}
+
 static void select_gbk_ttc_face(const char *path, const FT_Byte *mem, FT_Long mem_size, FT_Face *face_io)
 {
 	FT_Face cur = *face_io;
-	if ((!sys4_text_is_gbk && !sys4_has_mai_word_table()) || !cur || cur->num_faces <= 1)
+	if (!cur || cur->num_faces <= 1)
 		return;
-	if (is_sc_face_name(cur->family_name) && strstr(cur->family_name, "Mono") != NULL)
-		return;
+	bool want_sc = sys4_text_is_gbk || sys4_has_mai_word_table();
+	if (want_sc) {
+		if (is_sc_face_name(cur->family_name) && strstr(cur->family_name, "Mono") != NULL)
+			return;
+	} else {
+		// For Japanese multi-face CJK collections (e.g. NotoSansCJK-Regular.ttc),
+		// prefer the Mono JP face (0.5em half-width ASCII + full-width JP CJK)
+		// matching MS Gothic fixed-cell metrics.
+		if (!is_jp_face_name(cur->family_name) || strstr(cur->family_name, "Mono") != NULL)
+			return;
+	}
 
 	FT_Long num_faces = cur->num_faces;
 	FT_Face fallback_sc = NULL;
@@ -369,8 +385,9 @@ static void select_gbk_ttc_face(const char *path, const FT_Byte *mem, FT_Long me
 			: FT_New_Face(ft_lib, path, i, &cand);
 		if (err || !cand)
 			continue;
-		if (cand->charmap && is_sc_face_name(cand->family_name)) {
-			// Prefer the Mono SC face (0.5em half-width ASCII + full-width SC CJK,
+		bool lang_match = cand->charmap && (want_sc ? is_sc_face_name(cand->family_name) : is_jp_face_name(cand->family_name));
+		if (lang_match) {
+			// Prefer the Mono face (0.5em half-width ASCII + full-width CJK,
 			// matching Windows SimHei / MS Gothic fixed-cell metrics).
 			if (strstr(cand->family_name, "Mono") != NULL) {
 				if (fallback_sc)
@@ -379,7 +396,7 @@ static void select_gbk_ttc_face(const char *path, const FT_Byte *mem, FT_Long me
 				*face_io = cand;
 				return;
 			}
-			if (!fallback_sc) {
+			if (want_sc && !fallback_sc) {
 				fallback_sc = cand;
 				continue;
 			}

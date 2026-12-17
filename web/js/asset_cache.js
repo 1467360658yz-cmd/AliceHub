@@ -5,7 +5,9 @@
  * (e.g. GitHub Pages' 10-minute max-age) and provides byte-level streaming progress.
  */
 
-export const ASSET_CACHE_NAME = 'alicehub-static-assets-v1';
+export const ASSET_CACHE_NAME = 'alicehub-static-assets-v2';
+const LEGACY_ASSET_CACHE_NAMES = Object.freeze(['alicehub-static-assets-v1']);
+let legacyCachesCleaned = false;
 export const CUSTOM_FONT_DB_NAME = 'alicehub-web-fonts-v1';
 export const CUSTOM_FONT_STORE_NAME = 'fonts';
 
@@ -15,7 +17,7 @@ function resolveCacheStorage(explicit) {
 }
 
 /**
- * Fetch a static binary asset (e.g. HanaMinA.ttf, MTLc3m.ttf) using persistent Cache Storage,
+ * Fetch a static binary asset (e.g. NotoSansCJK-Regular.ttc, MTLc3m.ttf) using persistent Cache Storage,
  * falling back cleanly to network fetch with ReadableStream byte-level progress.
  */
 export async function fetchAssetWithCache(url, options = {}) {
@@ -28,6 +30,12 @@ export async function fetchAssetWithCache(url, options = {}) {
 
   let cache = null;
   if (cacheStorage && typeof cacheStorage.open === 'function') {
+    if (!legacyCachesCleaned && typeof cacheStorage.delete === 'function') {
+      legacyCachesCleaned = true;
+      for (const oldName of LEGACY_ASSET_CACHE_NAMES) {
+        cacheStorage.delete(oldName).catch?.(() => {});
+      }
+    }
     try {
       cache = await cacheStorage.open(ASSET_CACHE_NAME);
       if (!forceRefresh) {

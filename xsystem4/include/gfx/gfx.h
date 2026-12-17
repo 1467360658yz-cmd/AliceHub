@@ -81,6 +81,9 @@ void gfx_android_fini(void);
 
 Texture *gfx_main_surface(void);
 void gfx_set_window_logical_size(int w, int h);
+int gfx_get_logical_width(void);
+int gfx_get_logical_height(void);
+void gfx_request_display_size(int w, int h);
 bool gfx_set_fullscreen(bool enable);
 bool gfx_is_fullscreen(void);
 void gfx_toggle_fullscreen(void);

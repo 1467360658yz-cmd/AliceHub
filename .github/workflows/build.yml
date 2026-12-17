@@ -912,7 +912,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build flex bison
+          sudo apt-get install -y ninja-build flex bison fonts-noto-cjk
 
       - name: Cache Emscripten SDK
         id: emsdk-cache
@@ -974,7 +974,7 @@ jobs:
             }
             console.log(`${eng}: wasm=${(bytes.length / 1048576).toFixed(2)} MiB (valid)`);
           }
-          for (const font of ["MTLc3m.ttf", "HanaMinA.ttf"]) {
+          for (const font of ["MTLc3m.ttf", "NotoSansCJK-Regular.ttc"]) {
             const fontPath = `dist-web/assets/fonts/${font}`;
             if (!fs.existsSync(fontPath) || fs.statSync(fontPath).size === 0) {
               throw new Error(`Missing required WASM font asset: ${fontPath}`);

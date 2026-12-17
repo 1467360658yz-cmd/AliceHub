@@ -553,6 +553,7 @@ static FT_Face get_fallback_face(FontType type) {
 #elif defined(__SWITCH__)
 		"romfs:/fonts/HanaMinA.ttf",
 #elif defined(__EMSCRIPTEN__)
+		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -576,6 +577,7 @@ static FT_Face get_fallback_face(FontType type) {
 #elif defined(__SWITCH__)
 		"romfs:/fonts/HanaMinA.ttf",
 #elif defined(__EMSCRIPTEN__)
+		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",

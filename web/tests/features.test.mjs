@@ -8,6 +8,7 @@ import {
   getAssetCacheStats,
 } from '../js/asset_cache.js';
 import {
+  computeCanvasBackingSize,
   computeCanvasDisplaySize,
   formatPlayerTitle,
   getModifierSpec,
@@ -86,8 +87,12 @@ describe('asset_cache.js — Cache Storage & streaming progress', () => {
       });
     };
 
+    // Legacy v1 cache should be evicted automatically when opening v2 cache
+    await cacheStorage.open('alicehub-static-assets-v1');
+    assert.equal(await cacheStorage.has('alicehub-static-assets-v1'), true);
+
     const events = [];
-    const first = await fetchAssetWithCache('./assets/fonts/HanaMinA.ttf', {
+    const first = await fetchAssetWithCache('./assets/fonts/NotoSansCJK-Regular.ttc', {
       fetchFn,
       cacheStorage,
       onProgress: (p) => events.push(p),
@@ -97,9 +102,10 @@ describe('asset_cache.js — Cache Storage & streaming progress', () => {
     assert.deepEqual(first.bytes, payload);
     assert.ok(events.length >= 2);
     assert.equal(events[events.length - 1].percent, 100);
+    assert.equal(await cacheStorage.has('alicehub-static-assets-v1'), false);
 
     // Second fetch MUST come from Cache Storage with 0 network requests
-    const second = await fetchAssetWithCache('./assets/fonts/HanaMinA.ttf', {
+    const second = await fetchAssetWithCache('./assets/fonts/NotoSansCJK-Regular.ttc', {
       fetchFn,
       cacheStorage,
     });
@@ -190,7 +196,7 @@ describe('detect.js — mixed Shift-JIS comment + GBK GameName INI parsing', () 
   it('seeds XSYS35_FONT_SCALE in preRun ENV so async LAZYFS startup preserves custom font scale', () => {
     const envCustom = buildInitialEnv('xsystem35', {
       gothicFontPath: '/fonts/MTLc3m.ttf',
-      cjkFontPath: '/fonts/HanaMinA.ttf',
+      cjkFontPath: '/fonts/NotoSansCJK-Regular.ttc',
       initialUiScale: { fontPct: 125, scrollbarPct: 140 },
     });
     assert.equal(envCustom.XSYS35_FONT_SCALE, '125');
@@ -233,6 +239,37 @@ describe('modifiers.js — title cleaning, canvas scaling, prefs & modifier cata
     const nativeShrink = computeCanvasDisplaySize(390, 600, 640, 400, 'native');
     assert.equal(nativeShrink.width, 390);
     assert.equal(nativeShrink.height, 243);
+  });
+
+  it('computes HiDPI physical WebGL2 backing sizes cleanly across desktop, Retina, mobile, 4K, and pixelArt modes', () => {
+    // 1.21x desktop (2000x927 viewport with 1547x870 canvas CSS, 1280x720 game, DPR=1)
+    assert.deepEqual(computeCanvasBackingSize(1547, 870, 1280, 720, 1), { width: 1547, height: 870 });
+
+    // 2x Retina desktop (1440x810 CSS -> 2880x1620 physical)
+    assert.deepEqual(computeCanvasBackingSize(1440, 810, 1280, 720, 2), { width: 2880, height: 1620 });
+
+    // 3x mobile landscape phone (698x393 CSS -> 2094x1178 physical, preserving 16:9)
+    assert.deepEqual(computeCanvasBackingSize(698, 393, 1280, 720, 3), { width: 2094, height: 1178 });
+
+    // 4K cap at 3840x2160
+    assert.deepEqual(computeCanvasBackingSize(2560, 1440, 1280, 720, 2), { width: 3840, height: 2160 });
+
+    // Never downscales below logical game size on small 1x windows
+    assert.deepEqual(computeCanvasBackingSize(800, 450, 1280, 720, 1), { width: 1280, height: 720 });
+
+    // Classic 640x480 scaled to 1080p
+    assert.deepEqual(computeCanvasBackingSize(1360, 1020, 640, 480, 1), { width: 1360, height: 1020 });
+
+    // CSS Nearest pixel-art mode with default upscaler keeps 1:1 logical drawing buffer
+    assert.deepEqual(
+      computeCanvasBackingSize(1440, 810, 1280, 720, 2, { pixelArt: true, upscalerMode: 'default' }),
+      { width: 1280, height: 720 },
+    );
+    // Explicit WebGL2 upscaler (e.g. xBRZ) still renders at full HiDPI physical resolution
+    assert.deepEqual(
+      computeCanvasBackingSize(1440, 810, 1280, 720, 2, { pixelArt: true, upscalerMode: 'xbrz' }),
+      { width: 2880, height: 1620 },
+    );
   });
 
   it('persists and clamps audio/display/uiScale preferences cleanly', () => {
@@ -438,14 +475,22 @@ describe('runtime.js & i18n.js — encoding args, single key dispatch & English 
       '-ttfont_mincho', '/fonts/custom.ttf',
     ]);
 
-    // Fallback env stays pointed at bundled CJK font when custom font is mounted
+    // Fallback env stays pointed at bundled Noto Sans CJK font when custom font is mounted
     const envWithCustom = buildInitialEnv('xsystem4', {
       customFontPath: '/fonts/custom.ttf',
       gothicFontPath: '/fonts/MTLc3m.ttf',
-      cjkFontPath: '/fonts/HanaMinA.ttf',
+      cjkFontPath: '/fonts/NotoSansCJK-Regular.ttc',
     });
-    assert.equal(envWithCustom.XSYSTEM4_FONT_FALLBACK, '/fonts/HanaMinA.ttf');
-    assert.equal(envWithCustom.XSYSTEM35_FONT_FALLBACK, '/fonts/HanaMinA.ttf');
+    assert.equal(envWithCustom.XSYSTEM4_FONT_FALLBACK, '/fonts/NotoSansCJK-Regular.ttc');
+    assert.equal(envWithCustom.XSYSTEM35_FONT_FALLBACK, '/fonts/NotoSansCJK-Regular.ttc');
+
+    const envDefaultNoto = buildInitialEnv('xsystem4', {
+      gothicFontPath: '/fonts/MTLc3m.ttf',
+      cjkFontPath: '/fonts/NotoSansCJK-Regular.ttc',
+    });
+    assert.equal(envDefaultNoto.XSYSTEM4_FONT_GOTHIC, '/fonts/MTLc3m.ttf');
+    assert.equal(envDefaultNoto.XSYSTEM4_FONT_GOTHIC_SC, '/fonts/NotoSansCJK-Regular.ttc');
+    assert.equal(envDefaultNoto.XSYSTEM4_FONT_FALLBACK, '/fonts/NotoSansCJK-Regular.ttc');
   });
 
   it('dispatches synthetic keys ONCE on connected target (no double input)', () => {

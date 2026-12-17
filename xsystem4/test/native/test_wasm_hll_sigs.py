@@ -231,7 +231,7 @@ int main(void) {
             self.assertEqual(out_path.stat().st_mtime_ns, mtime1)
 
     def test_wasm_cjk_font_fallback_and_env_export_wiring(self):
-        """All 3 WASM engines must export ENV and support HanaMinA.ttf CJK fallback."""
+        """All 3 WASM engines must export ENV and support crisp NotoSansCJK-Regular.ttc + HanaMinA fallback."""
         for cmake_rel in (
             "xsystem4/CMakeLists.txt",
             "xsystem35/src/CMakeLists.txt",
@@ -241,21 +241,34 @@ int main(void) {
             self.assertIn("-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,", text, f"Missing ENV export in {cmake_rel}")
 
         build_sh = (REPO_ROOT / "cmake/wasm/build.sh").read_text(encoding="utf-8")
+        self.assertIn("NotoSansCJK-Regular.ttc", build_sh)
         self.assertIn("HanaMinA.ttf", build_sh)
 
+        workflow = (REPO_ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        self.assertIn("fonts-noto-cjk", workflow)
+        self.assertIn('"NotoSansCJK-Regular.ttc"', workflow)
+
         runtime_js = (REPO_ROOT / "web/js/runtime.js").read_text(encoding="utf-8")
+        self.assertIn("NotoSansCJK-Regular.ttc", runtime_js)
         self.assertIn("HanaMinA.ttf", runtime_js)
         self.assertIn("XSYSTEM4_FONT_GOTHIC_SC", runtime_js)
         self.assertIn("XSYSTEM35_FONT_FALLBACK", runtime_js)
 
         font_ft = (REPO_ROOT / "xsystem4/src/font_freetype.c").read_text(encoding="utf-8")
         self.assertIn("defined(__EMSCRIPTEN__)", font_ft)
+        self.assertIn("is_jp_face_name", font_ft)
+
+        sys4_text = (REPO_ROOT / "xsystem4/src/text.c").read_text(encoding="utf-8")
+        self.assertIn('"/fonts/NotoSansCJK-Regular.ttc"', sys4_text)
 
         sys35_font = (REPO_ROOT / "xsystem35/src/font.c").read_text(encoding="utf-8")
+        self.assertIn('"/fonts/NotoSansCJK-Regular.ttc"', sys35_font)
         self.assertIn('"/fonts/HanaMinA.ttf"', sys35_font)
 
         sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("get_emscripten_cjk_fallback_font", sys3_cmake)
+        self.assertIn("/fonts/NotoSansCJK-Regular.ttc", sys3_cmake)
+        self.assertIn("TTF_OpenFontIndex", sys3_cmake)
 
     def test_wasm_feature_bridges_and_guards(self):
         """Verify WASM C/C++ bridges export mixer, quicksave, UI scale, upscaler, and modifiers."""
@@ -275,6 +288,9 @@ int main(void) {
             "alicehub_xsystem4_modifier_apply_action",
             "alicehub_xsystem4_is_movie_playing",
             "alicehub_xsystem4_skip_movie",
+            "alicehub_xsystem4_get_logical_width",
+            "alicehub_xsystem4_get_logical_height",
+            "alicehub_xsystem4_set_display_size",
         ):
             self.assertIn(sym, wasm_bridge, f"Missing WASM export {sym}")
 
@@ -285,6 +301,9 @@ int main(void) {
 
         video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
         self.assertIn("viewport[2] >= source->w && viewport[3] >= source->h", video_c)
+        self.assertIn("apply_pending_display_resize", video_c)
+        self.assertIn("upscaler.implicit_default", video_c)
+        self.assertIn("gfx_request_display_size", video_c)
 
         sys3_mod = (REPO_ROOT / "cmake/system3/system3_modifier.cpp").read_text(encoding="utf-8")
         for sym in (

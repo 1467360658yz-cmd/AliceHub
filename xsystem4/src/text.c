@@ -145,6 +145,7 @@ static struct font *load_font(enum font_face type)
 		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
 		"/system/fonts/DroidSansFallback.ttf",
 #elif defined(__EMSCRIPTEN__)
+		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -158,6 +159,7 @@ static struct font *load_font(enum font_face type)
 #ifdef __ANDROID__
 		"/system/fonts/NotoSerifCJK-Regular.ttc",
 #elif defined(__EMSCRIPTEN__)
+		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
@@ -213,8 +215,15 @@ static struct font *load_font(enum font_face type)
 		if (env_fallback && *env_fallback && strcmp(env_fallback, config.font_paths[type]) != 0)
 			ft_font_set_fallback(font, ft_font_load(env_fallback));
 #ifdef __EMSCRIPTEN__
-		else if (strcmp("/fonts/HanaMinA.ttf", config.font_paths[type]) != 0)
-			ft_font_set_fallback(font, ft_font_load("/fonts/HanaMinA.ttf"));
+		else {
+			struct font *fb = NULL;
+			if (strcmp("/fonts/NotoSansCJK-Regular.ttc", config.font_paths[type]) != 0)
+				fb = ft_font_load("/fonts/NotoSansCJK-Regular.ttc");
+			if (!fb && strcmp("/fonts/HanaMinA.ttf", config.font_paths[type]) != 0)
+				fb = ft_font_load("/fonts/HanaMinA.ttf");
+			if (fb)
+				ft_font_set_fallback(font, fb);
+		}
 #endif
 #endif
 		return font;

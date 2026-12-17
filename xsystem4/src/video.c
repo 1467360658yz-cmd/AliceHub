@@ -290,6 +290,7 @@ static struct {
 	float gamma_val;
 	int min_scale_pct;
 	bool anime4k;
+	bool implicit_default;
 } upscaler;
 
 static GLuint main_surface_fb;
@@ -1575,8 +1576,17 @@ static void init_upscaler(void)
 	ov = upscaler_override;
 	SDL_AtomicUnlock(&upscaler_cfg_lock);
 	const char *mode = ov.active ? ov.mode : SDL_getenv("ALICEHUB_UPSCALER");
-	if (!mode || !*mode || !strcmp(mode, "default"))
+	bool implicit_default = false;
+	if (!mode || !*mode || !strcmp(mode, "default")) {
+#ifdef __EMSCRIPTEN__
+		// Use anti-ringing Lanczos-2 when upscaling onto a HiDPI WebGL2 canvas
+		// so CJK UI text stays crisp instead of bilinearly blurred.
+		mode = "lanczos";
+		implicit_default = true;
+#else
 		return;
+#endif
+	}
 
 	upscaler.gauss_uniform = -1;
 	upscaler.strength_uniform = -1;
@@ -1586,8 +1596,11 @@ static void init_upscaler(void)
 	upscaler.anti_ring_uniform = -1;
 	upscaler.vibrance_uniform = -1;
 	upscaler.gamma_uniform = -1;
-	upscaler.vibrance = resolve_upscaler_int(&ov, ov.vibrance, "ALICEHUB_UPSCALER_VIBRANCE", 0, -50, 50) / 100.0f;
-	upscaler.gamma_val = resolve_upscaler_int(&ov, ov.gamma_pct, "ALICEHUB_UPSCALER_GAMMA", 100, 70, 130) / 100.0f;
+	upscaler.implicit_default = false;
+	upscaler.vibrance = implicit_default ? 0.0f
+		: resolve_upscaler_int(&ov, ov.vibrance, "ALICEHUB_UPSCALER_VIBRANCE", 0, -50, 50) / 100.0f;
+	upscaler.gamma_val = implicit_default ? 1.0f
+		: resolve_upscaler_int(&ov, ov.gamma_pct, "ALICEHUB_UPSCALER_GAMMA", 100, 70, 130) / 100.0f;
 
 	const char *vertex = "shaders/render.v.glsl";
 	if (!strcmp(mode, "anime4k")) {
@@ -1635,10 +1648,15 @@ static void init_upscaler(void)
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define LANCZOS\n", true)) {
 			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_LANCZOS;
-			upscaler.strength = resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
-			upscaler.softness = resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
-			upscaler.anti_ring = resolve_upscaler_int(&ov, ov.anti_ring, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
-			upscaler.min_scale_pct = resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+			upscaler.implicit_default = implicit_default;
+			upscaler.strength = implicit_default ? 0.0f
+				: resolve_upscaler_int(&ov, ov.strength, "ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
+			upscaler.softness = implicit_default ? 0.0f
+				: resolve_upscaler_int(&ov, ov.softness, "ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.anti_ring = implicit_default ? 1.0f
+				: (resolve_upscaler_int(&ov, ov.anti_ring, "ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f);
+			upscaler.min_scale_pct = implicit_default ? 100
+				: resolve_upscaler_int(&ov, ov.min_scale_pct, "ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 		} else {
 			release_upscaler();
 		}
@@ -1724,9 +1742,18 @@ static bool reload_upscaler_if_pending(void)
 	return true;
 }
 
+#ifdef __EMSCRIPTEN__
+static bool apply_pending_display_resize(void);
+#endif
+
 void gfx_service_upscaler_reload(void)
 {
-	if (reload_upscaler_if_pending())
+	bool need_swap = reload_upscaler_if_pending();
+#ifdef __EMSCRIPTEN__
+	if (apply_pending_display_resize())
+		need_swap = true;
+#endif
+	if (need_swap)
 		gfx_swap();
 }
 
@@ -2049,7 +2076,7 @@ void gfx_trace_resume(const char *phase)
  */
 static void init_window_size(void)
 {
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
 	if (SDL_GetWindowFlags(sdl.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP))
 		return;
 
@@ -2255,7 +2282,15 @@ int gfx_init(void)
 #endif
 
 	sdl.format = SDL_AllocFormat(SDL_PIXELFORMAT_RGBA32);
+#ifdef __EMSCRIPTEN__
+	// Web Player owns canvas layout via ResizeObserver and requests exact
+	// HiDPI drawing-buffer dimensions via gfx_request_display_size(); omitting
+	// SDL_WINDOW_RESIZABLE avoids Emscripten's resize callback shrinking the
+	// drawing buffer back to 1x CSS pixels on high-DPI/mobile screens.
+	uint32_t window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN;
+#else
 	uint32_t window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
+#endif
 #ifdef ALICEHUB_IOS
 	window_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
 #elif defined(__SWITCH__)
@@ -2507,6 +2542,12 @@ void parts_cg_async_shutdown(void);
 
 static int viewport_last_display_w = 0, viewport_last_display_h = 0;
 static int viewport_last_logical_w = 0, viewport_last_logical_h = 0;
+#ifdef __EMSCRIPTEN__
+static SDL_SpinLock display_resize_lock = 0;
+static int pending_display_w = 0;
+static int pending_display_h = 0;
+static atomic_bool display_resize_requested = false;
+#endif
 
 void gfx_fini(void)
 {
@@ -2514,6 +2555,13 @@ void gfx_fini(void)
 	memset(&upscaler_override, 0, sizeof(upscaler_override));
 	SDL_AtomicUnlock(&upscaler_cfg_lock);
 	atomic_store_explicit(&upscaler_reload_requested, false, memory_order_release);
+#ifdef __EMSCRIPTEN__
+	SDL_AtomicLock(&display_resize_lock);
+	pending_display_w = 0;
+	pending_display_h = 0;
+	SDL_AtomicUnlock(&display_resize_lock);
+	atomic_store_explicit(&display_resize_requested, false, memory_order_release);
+#endif
 #ifdef ALICEHUB_IOS
 	bool quit_sdl = mixer_fini();
 	if (!sdl.gl.context) {
@@ -2685,7 +2733,113 @@ void gfx_set_window_logical_size(int w, int h)
 	viewport_last_display_h = 0;
 	gfx_update_screen_scale();
 	main_surface_init(w, h);
+#ifdef __EMSCRIPTEN__
+	SDL_AtomicLock(&display_resize_lock);
+	bool has_pending = pending_display_w > 0 && pending_display_h > 0;
+	SDL_AtomicUnlock(&display_resize_lock);
+	if (has_pending)
+		atomic_store_explicit(&display_resize_requested, true, memory_order_release);
+	EM_ASM({
+		if (globalThis.xsystem35 && globalThis.xsystem35.shell && globalThis.xsystem35.shell.windowSizeChanged) {
+			globalThis.xsystem35.shell.windowSizeChanged();
+		}
+	});
+#endif
 }
+
+int gfx_get_logical_width(void)
+{
+	return sdl.w > 0 ? sdl.w : config.view_width;
+}
+
+int gfx_get_logical_height(void)
+{
+	return sdl.h > 0 ? sdl.h : config.view_height;
+}
+
+void gfx_request_display_size(int w, int h)
+{
+#ifdef __EMSCRIPTEN__
+	if (w <= 0 || h <= 0)
+		return;
+	SDL_AtomicLock(&display_resize_lock);
+	pending_display_w = w;
+	pending_display_h = h;
+	SDL_AtomicUnlock(&display_resize_lock);
+	atomic_store_explicit(&display_resize_requested, true, memory_order_release);
+#else
+	(void)w;
+	(void)h;
+#endif
+}
+
+#ifdef __EMSCRIPTEN__
+static bool apply_pending_display_resize(void)
+{
+	if (!atomic_load_explicit(&display_resize_requested, memory_order_acquire))
+		return false;
+	if (!gfx_initialized || !sdl.window || sdl.w <= 0 || sdl.h <= 0)
+		return false;
+	SDL_AtomicLock(&display_resize_lock);
+	int req_w = pending_display_w;
+	int req_h = pending_display_h;
+	SDL_AtomicUnlock(&display_resize_lock);
+	atomic_store_explicit(&display_resize_requested, false, memory_order_release);
+	if (req_w <= 0 || req_h <= 0)
+		return false;
+
+	int max_dim = (max_texture_size > 0 && max_texture_size < 3840) ? max_texture_size : 3840;
+	int min_w = sdl.w;
+	int min_h = sdl.h;
+	if (max_dim < min_w)
+		max_dim = min_w;
+	if (max_dim < min_h)
+		max_dim = min_h;
+
+	double scale_w = (double)req_w / (double)sdl.w;
+	double scale_h = (double)req_h / (double)sdl.h;
+	double scale = scale_w < scale_h ? scale_w : scale_h;
+	if (scale < 1.0)
+		scale = 1.0;
+	double max_scale_w = (double)max_dim / (double)sdl.w;
+	double max_scale_h = (double)max_dim / (double)sdl.h;
+	double max_scale = max_scale_w < max_scale_h ? max_scale_w : max_scale_h;
+	if (scale > max_scale)
+		scale = max_scale;
+
+	int target_w = max(min_w, (int)(scale * (double)sdl.w + 0.5));
+	int target_h = max(min_h, (int)(scale * (double)sdl.h + 0.5));
+
+	int cur_w = 0, cur_h = 0;
+	SDL_GL_GetDrawableSize(sdl.window, &cur_w, &cur_h);
+	if (cur_w == target_w && cur_h == target_h)
+		return false;
+
+	// Preserve CSS layout dimensions while SDL_SetWindowSize resizes the
+	// WebGL2 drawing buffer (pixel_ratio == 1.0 keeps mouse/touch coords exact).
+	EM_ASM({
+		var c = Module && Module.canvas;
+		if (c) {
+			Module._alicehubSavedCssW = c.style.width || '';
+			Module._alicehubSavedCssH = c.style.height || '';
+		}
+	});
+	SDL_SetWindowSize(sdl.window, target_w, target_h);
+	EM_ASM({
+		var c = Module && Module.canvas;
+		if (c) {
+			if (Module._alicehubSavedCssW && c.style.width !== Module._alicehubSavedCssW)
+				c.style.width = Module._alicehubSavedCssW;
+			if (Module._alicehubSavedCssH && c.style.height !== Module._alicehubSavedCssH)
+				c.style.height = Module._alicehubSavedCssH;
+		}
+	});
+	viewport_last_display_w = 0;
+	viewport_last_display_h = 0;
+	gfx_update_screen_scale();
+	return true;
+}
+#endif
 
 bool gfx_set_fullscreen(bool enable)
 {
@@ -3132,9 +3286,10 @@ static bool upscaler_meets_scale(const GLint viewport[4], const Texture *source)
 {
 	int pct = upscaler.min_scale_pct > 0 ? upscaler.min_scale_pct : 100;
 #ifdef __EMSCRIPTEN__
-	// In WebGL, the SDL canvas drawable typically matches native game resolution while
-	// CSS scales the canvas to fill the browser viewport; still allow explicit shaders
-	// (Anime4K / CAS / FSR / Lanczos / tone) to run when min_scale_pct <= 100.
+	if (upscaler.implicit_default)
+		return viewport[2] > source->w || viewport[3] > source->h;
+	// In WebGL, allow explicit shaders (Anime4K / CAS / FSR / Lanczos / tone)
+	// to run even at 1.0x when min_scale_pct <= 100.
 	if (pct <= 100)
 		return viewport[2] >= source->w && viewport[3] >= source->h;
 #endif
@@ -3243,6 +3398,9 @@ void gfx_swap(void)
 	    !main_surface_fb || !main_surface.handle)
 		return;
 	reload_upscaler_if_pending();
+#ifdef __EMSCRIPTEN__
+	apply_pending_display_resize();
+#endif
 	if (!view)
 		view = &main_surface;
 	else if (view != &main_surface && !gfx_remap_texture(view))

@@ -2340,15 +2340,44 @@ int main(void)
     struct font_ft *missing = (struct font_ft *)load_font(FONT_GOTHIC);
     assert(missing && !missing->fallback);
 #elif defined(TEST_EMSCRIPTEN_FONT_FALLBACK)
-    /* Emscripten WASM: GBK/SC games load HanaMinA uniformly without missing-glyph dots,
-       while JP games use MTLc3m with HanaMinA per-glyph fallback (both env and CLI paths). */
+    /* Emscripten WASM: GBK/SC games load crisp Gothic Sans (NotoSansCJK-Regular.ttc ->
+       Noto Sans Mono CJK SC, or HanaMinA fallback when Noto is absent) uniformly without
+       missing-glyph dots, while JP games use MTLc3m with Mono JP / CJK per-glyph fallback. */
+    const uint32_t sc_chars[] = {{ 0x5934, 0x5f00, 0x8f7d, 0x56fe, 0x9274, 0x6218, 0x7efc, 0x961f, 0x7ed8 }};
+    if ({1 if noto_sc_exists else 0}) {{
+        const char *noto = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+        assert(setenv("XSYSTEM4_FONT_GOTHIC", XSYS4_DATA_DIR "/../xsystem35/fonts/MTLc3m.ttf", 1) == 0);
+        assert(setenv("XSYSTEM4_FONT_MINCHO", noto, 1) == 0);
+        assert(setenv("XSYSTEM4_FONT_GOTHIC_SC", noto, 1) == 0);
+        assert(setenv("XSYSTEM4_FONT_MINCHO_SC", noto, 1) == 0);
+        assert(setenv("XSYSTEM4_FONT_FALLBACK", noto, 1) == 0);
+        sys4_reset_mai_word_table();
+        sys4_set_text_gbk(true);
+        struct font_ft *noto_sc = (struct font_ft *)load_font(FONT_GOTHIC);
+        assert(noto_sc && noto_sc->font && noto_sc->font->family_name);
+        assert(strstr(noto_sc->font->family_name, " SC") != NULL);
+        assert(strstr(noto_sc->font->family_name, "Mono") != NULL);
+        assert(!noto_sc->fallback); /* Same path as env_fallback: must not duplicate TTC face */
+        for (size_t i = 0; i < sizeof(sc_chars) / sizeof(*sc_chars); i++) {{
+            assert(FT_Get_Char_Index(noto_sc->font, sc_chars[i]) != 0);
+            assert(ft_font_for_char(noto_sc, sc_chars[i]) == noto_sc);
+        }}
+        sys4_set_text_gbk(false);
+        struct font_ft *noto_jp = (struct font_ft *)load_font(FONT_GOTHIC);
+        assert(noto_jp && noto_jp->fallback && noto_jp->fallback->font && noto_jp->fallback->font->family_name);
+        assert(strstr(noto_jp->fallback->font->family_name, " JP") != NULL);
+        assert(strstr(noto_jp->fallback->font->family_name, "Mono") != NULL);
+        for (size_t i = 0; i < sizeof(sc_chars) / sizeof(*sc_chars); i++) {{
+            assert(FT_Get_Char_Index(noto_jp->font, sc_chars[i]) == 0);
+            assert(ft_font_for_char(noto_jp, sc_chars[i]) == noto_jp->fallback);
+        }}
+    }}
+    /* Legacy HanaMinA fallback path must also continue working seamlessly */
     assert(setenv("XSYSTEM4_FONT_GOTHIC", XSYS4_DATA_DIR "/../xsystem35/fonts/MTLc3m.ttf", 1) == 0);
     assert(setenv("XSYSTEM4_FONT_MINCHO", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
     assert(setenv("XSYSTEM4_FONT_GOTHIC_SC", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
     assert(setenv("XSYSTEM4_FONT_MINCHO_SC", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
     assert(setenv("XSYSTEM4_FONT_FALLBACK", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
-    /* Rance10 CN button characters that MTLc3m.ttf lacks: 头 开 载 图 鉴 战 综 队 绘 */
-    const uint32_t sc_chars[] = {{ 0x5934, 0x5f00, 0x8f7d, 0x56fe, 0x9274, 0x6218, 0x7efc, 0x961f, 0x7ed8 }};
     sys4_reset_mai_word_table();
     sys4_set_text_gbk(true);
     struct font_ft *wasm_sc = (struct font_ft *)load_font(FONT_GOTHIC);

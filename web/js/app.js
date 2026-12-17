@@ -45,6 +45,7 @@ import {
   saveCustomFont,
 } from './asset_cache.js';
 import {
+  computeCanvasBackingSize,
   computeCanvasDisplaySize,
   DEFAULT_AUDIO_MIXER,
   DEFAULT_DISPLAY_PREFS,
@@ -92,6 +93,8 @@ const state = {
   holdButtonControllers: [],
   canvasResizeObserver: null,
   canvasMutationObserver: null,
+  lastDisplayBackingW: 0,
+  lastDisplayBackingH: 0,
 };
 
 const els = {};
@@ -749,8 +752,9 @@ function setPlayerLoading(visible, message = '', progressPct = null) {
 function fitCanvasToStage() {
   if (!els.canvas || !els.playerStage || els.playerView.hidden) return;
   const stageRect = els.playerStage.getBoundingClientRect();
-  const cw = els.canvas.width || 0;
-  const ch = els.canvas.height || 0;
+  const logical = state.activeRuntime?.getLogicalSize?.();
+  const cw = logical?.width || els.canvas.width || 0;
+  const ch = logical?.height || els.canvas.height || 0;
   if (!stageRect.width || !stageRect.height || cw <= 0 || ch <= 0) return;
   const fitted = computeCanvasDisplaySize(
     stageRect.width,
@@ -759,9 +763,30 @@ function fitCanvasToStage() {
     ch,
     state.prefs.display.scaleMode,
   );
-  els.canvas.style.width = `${fitted.width}px`;
-  els.canvas.style.height = `${fitted.height}px`;
+  const nextStyleW = `${fitted.width}px`;
+  const nextStyleH = `${fitted.height}px`;
+  if (els.canvas.style.width !== nextStyleW) els.canvas.style.width = nextStyleW;
+  if (els.canvas.style.height !== nextStyleH) els.canvas.style.height = nextStyleH;
   els.canvas.classList.toggle('is-pixelated', Boolean(state.prefs.display.pixelArt));
+
+  if (state.activeRuntime?.supportsHiDpiDisplay?.()) {
+    const backing = computeCanvasBackingSize(
+      fitted.width,
+      fitted.height,
+      cw,
+      ch,
+      window.devicePixelRatio || 1,
+      {
+        pixelArt: state.prefs.display.pixelArt,
+        upscalerMode: state.prefs.display.upscalerMode,
+      },
+    );
+    if (backing.width !== state.lastDisplayBackingW || backing.height !== state.lastDisplayBackingH) {
+      state.lastDisplayBackingW = backing.width;
+      state.lastDisplayBackingH = backing.height;
+      state.activeRuntime.setDisplaySize(backing.width, backing.height);
+    }
+  }
 }
 
 function startCanvasFitObservers() {
@@ -872,6 +897,8 @@ async function startGame(game) {
   updateHudCollapsed(mobileCaps.isTouch && mobileCaps.isCompactLandscape);
   updateVpadVisible(mobileCaps.isTouch);
   syncViewportHeight();
+  state.lastDisplayBackingW = 0;
+  state.lastDisplayBackingH = 0;
   startCanvasFitObservers();
   setPlayerLoading(true, t('player.loading'));
 
@@ -880,6 +907,25 @@ async function startGame(game) {
 
   // Load optional per-game custom font if configured
   const customFontRow = game.customFontName ? await getCustomFont(game.id).catch(() => null) : null;
+
+  // Compute initial physical HiDPI drawing-buffer target for System 4 fit mode
+  const initialStageRect = els.playerStage?.getBoundingClientRect?.();
+  const initDpr = Math.max(1, Math.min(3, Number(window.devicePixelRatio) || 1));
+  const initCssPixelArt =
+    Boolean(state.prefs.display.pixelArt) &&
+    (!state.prefs.display.upscalerMode || state.prefs.display.upscalerMode === 'default');
+  const initialDisplaySize =
+    game.engine === 'xsystem4' &&
+    state.prefs.display.scaleMode === 'fit' &&
+    !initCssPixelArt &&
+    initialStageRect &&
+    initialStageRect.width > 0 &&
+    initialStageRect.height > 0
+      ? {
+          width: Math.min(3840, Math.max(1, Math.round(initialStageRect.width * initDpr))),
+          height: Math.min(3840, Math.max(1, Math.round(initialStageRect.height * initDpr))),
+        }
+      : null;
 
   try {
     const runtime = await launchGameRuntime({
@@ -897,6 +943,7 @@ async function startGame(game) {
           gamma: state.prefs.display.upscalerGamma,
         },
         uiScale: state.prefs.uiScale,
+        initialDisplaySize,
       },
       onStatus: (stage, vars) => {
         if (stage === 'loadingEngine') {
@@ -981,6 +1028,8 @@ async function exitToLibrary() {
   closePanelModal();
   stopGamepadPolling();
   stopCanvasFitObservers();
+  state.lastDisplayBackingW = 0;
+  state.lastDisplayBackingH = 0;
   releaseAllVirtualInputs();
   updateHudDrawerOpen(false);
   if (!state.activeRuntime) {
