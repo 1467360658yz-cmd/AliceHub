@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>AliceHub Web Player</title>
   <meta name="description" content="AliceHub Web Player — Play AliceSoft System 4, System 3.5, and System 3 games directly in your browser with zero uploads." />
   <meta name="theme-color" content="#070709" />
@@ -43,9 +46,9 @@
           </div>
           <a href="../" class="nav-link nav-hide-sm" data-i18n="nav.home">官网</a>
           <a href="https://github.com/TomorrowX6/AliceHub" target="_blank" rel="noopener" class="nav-link nav-hide-sm" data-i18n="nav.github">GitHub</a>
-          <button type="button" id="btn-open-saves" class="nav-btn">
+          <button type="button" id="btn-open-saves" class="nav-btn nav-btn-saves" data-i18n-title="nav.saves" data-i18n-aria="nav.saves">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-            <span data-i18n="nav.saves">存档管理</span>
+            <span class="nav-saves-label" data-i18n="nav.saves">存档管理</span>
           </button>
           <button type="button" id="btn-import-folder" class="nav-btn nav-hide-xs" data-i18n="nav.importFolder">导入文件夹</button>
           <button type="button" id="btn-import-zip" class="nav-btn nav-btn-primary" data-i18n="nav.importZip">导入 ZIP</button>
@@ -70,7 +73,7 @@
             <line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
         </div>
-        <h1 class="dropzone-title" data-i18n="drop.title">拖放游戏文件夹或 .zip 压缩包到此处</h1>
+        <h1 id="dropzone-title" class="dropzone-title" data-i18n="drop.title">拖放游戏文件夹或 .zip 压缩包到此处</h1>
         <p class="dropzone-sub" data-i18n="drop.subtitle">自动识别 System 4 / System 3.5 / System 3 · 支持 GB 级大文件流式读取</p>
         <div class="dropzone-actions">
           <button type="button" id="drop-btn-folder" class="btn btn-primary">
@@ -82,7 +85,7 @@
             <span data-i18n="drop.btnZip">选择 ZIP 压缩包</span>
           </button>
         </div>
-        <p class="dropzone-hint" data-i18n="drop.hint">Chromium / Edge 支持直接挂载本地文件夹（零复制）；Safari / Firefox 自动回退到浏览器本地存储。</p>
+        <p id="dropzone-hint" class="dropzone-hint" data-i18n="drop.hint">Chromium / Edge 支持直接挂载本地文件夹（零复制）；Safari / Firefox 自动回退到浏览器本地存储。</p>
       </section>
 
       <!-- Library Controls: Engine Filter Pills + Search -->
@@ -137,9 +140,9 @@
     <!-- Collapsible Top HUD Toolbar -->
     <header id="player-hud" class="player-hud">
       <div class="hud-left">
-        <button type="button" id="btn-back-library" class="hud-btn hud-btn-back" data-i18n-title="player.back">
+        <button type="button" id="btn-back-library" class="hud-btn hud-btn-back" data-i18n-title="player.back" data-i18n-aria="player.back">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
-          <span data-i18n="player.back">返回游戏库</span>
+          <span class="hud-btn-label" data-i18n="player.back">返回游戏库</span>
         </button>
         <div class="hud-game-id">
           <span id="player-title" class="hud-title">AliceHub</span>
@@ -148,52 +151,67 @@
       </div>
 
       <div class="hud-controls">
-        <!-- Speed Control -->
-        <div class="hud-speed" aria-label="Game speed">
-          <span class="hud-label" data-i18n="player.speed">倍速</span>
-          <input id="speed-slider" type="range" min="50" max="500" step="25" value="100" class="speed-slider" />
-          <span id="speed-value" class="speed-value">100%</span>
-          <div class="speed-presets">
-            <button type="button" class="speed-preset is-active" data-speed="100">1×</button>
-            <button type="button" class="speed-preset" data-speed="150">1.5×</button>
-            <button type="button" class="speed-preset" data-speed="200">2×</button>
-            <button type="button" class="speed-preset" data-speed="300">3×</button>
+        <div id="hud-drawer" class="hud-drawer">
+          <!-- Speed Control -->
+          <div class="hud-speed" aria-label="Game speed">
+            <span class="hud-label" data-i18n="player.speed">倍速</span>
+            <input id="speed-slider" type="range" min="50" max="500" step="25" value="100" class="speed-slider" />
+            <span id="speed-value" class="speed-value">100%</span>
+            <div class="speed-presets">
+              <button type="button" class="speed-preset is-active" data-speed="100">1×</button>
+              <button type="button" class="speed-preset" data-speed="150">1.5×</button>
+              <button type="button" class="speed-preset" data-speed="200">2×</button>
+              <button type="button" class="speed-preset" data-speed="300">3×</button>
+            </div>
           </div>
+
+          <div class="hud-divider" aria-hidden="true"></div>
+
+          <div class="hud-drawer-actions">
+            <button type="button" id="btn-screenshot" class="hud-btn" data-i18n-title="player.screenshot">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span data-i18n="player.screenshot">截图</span>
+            </button>
+
+            <button type="button" id="btn-save-sync" class="hud-btn" data-i18n-title="player.saveSync">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+              <span data-i18n="player.saveSync">同步存档</span>
+            </button>
+
+            <button type="button" id="btn-save-export" class="hud-btn hud-btn-icon" data-i18n-title="player.saveExport" data-i18n-aria="player.saveExport">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span class="hud-drawer-only-label" data-i18n="player.saveExport">导出存档</span>
+            </button>
+
+            <button type="button" id="btn-fullscreen" class="hud-btn hud-btn-icon" data-i18n-title="player.fullscreen" data-i18n-aria="player.fullscreen">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              <span class="hud-drawer-only-label" data-i18n="player.fullscreen">全屏</span>
+            </button>
+          </div>
+
+          <p class="hud-touch-hint" data-i18n="player.touchHint">单指轻点＝左键 · 双指轻点＝右键菜单</p>
         </div>
 
-        <div class="hud-divider" aria-hidden="true"></div>
+        <div class="hud-quick-actions">
+          <button type="button" id="btn-ctrl-skip" class="hud-btn" data-i18n-title="player.ctrlSkip" data-i18n-aria="player.ctrlSkip">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>
+            <span class="hud-btn-label" data-i18n="player.ctrlSkip">快进</span>
+          </button>
 
-        <button type="button" id="btn-ctrl-skip" class="hud-btn" data-i18n-title="player.ctrlSkip">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>
-          <span data-i18n="player.ctrlSkip">快进</span>
-        </button>
+          <button type="button" id="btn-vpad" class="hud-btn" data-i18n-title="player.vpad" data-i18n-aria="player.vpad">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4"/><circle cx="16" cy="11" r="1"/><circle cx="18" cy="13" r="1"/></svg>
+            <span class="hud-btn-label" data-i18n="player.vpad">虚拟手柄</span>
+          </button>
 
-        <button type="button" id="btn-screenshot" class="hud-btn" data-i18n-title="player.screenshot">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-          <span data-i18n="player.screenshot">截图</span>
-        </button>
+          <button type="button" id="btn-hud-more" class="hud-btn hud-btn-more" aria-expanded="false" aria-controls="hud-drawer" data-i18n-title="player.moreTools" data-i18n-aria="player.moreTools">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="hud-btn-label" data-i18n="player.moreTools">工具</span>
+          </button>
 
-        <button type="button" id="btn-vpad" class="hud-btn" data-i18n-title="player.vpad">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4"/><circle cx="16" cy="11" r="1"/><circle cx="18" cy="13" r="1"/></svg>
-          <span data-i18n="player.vpad">虚拟手柄</span>
-        </button>
-
-        <button type="button" id="btn-save-sync" class="hud-btn" data-i18n-title="player.saveSync">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
-          <span data-i18n="player.saveSync">同步存档</span>
-        </button>
-
-        <button type="button" id="btn-save-export" class="hud-btn hud-btn-icon" data-i18n-title="player.saveExport" aria-label="Export Saves">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        </button>
-
-        <button type="button" id="btn-fullscreen" class="hud-btn hud-btn-icon" data-i18n-title="player.fullscreen" aria-label="Fullscreen">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-        </button>
-
-        <button type="button" id="btn-hud-collapse" class="hud-btn hud-btn-icon" data-i18n-title="player.hudToggle" aria-label="Collapse HUD">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
-        </button>
+          <button type="button" id="btn-hud-collapse" class="hud-btn hud-btn-icon" data-i18n-title="player.hudToggle" data-i18n-aria="player.hudToggle">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
+          </button>
+        </div>
       </div>
     </header>
 
@@ -211,25 +229,25 @@
         <div class="spinner" aria-hidden="true"></div>
         <p id="player-loading-text" class="player-loading-text" data-i18n="player.loading">正在初始化引擎…</p>
       </div>
+    </div>
 
-      <!-- Translucent Virtual Touch Controls -->
-      <div id="vpad-overlay" class="vpad-overlay" hidden>
-        <div class="vpad-dpad" aria-label="Direction pad">
-          <button type="button" id="vpad-up" class="vpad-btn vpad-up" aria-label="Up">▲</button>
-          <button type="button" id="vpad-left" class="vpad-btn vpad-left" aria-label="Left">◀</button>
-          <button type="button" id="vpad-right" class="vpad-btn vpad-right" aria-label="Right">▶</button>
-          <button type="button" id="vpad-down" class="vpad-btn vpad-down" aria-label="Down">▼</button>
+    <!-- Responsive Virtual Touch Controls (docked below canvas in mobile portrait; translucent overlay in landscape/desktop) -->
+    <div id="vpad-overlay" class="vpad-overlay" hidden>
+      <div id="vpad-dpad" class="vpad-dpad" aria-label="Direction pad">
+        <button type="button" id="vpad-up" class="vpad-btn vpad-up" aria-label="Up">▲</button>
+        <button type="button" id="vpad-left" class="vpad-btn vpad-left" aria-label="Left">◀</button>
+        <button type="button" id="vpad-right" class="vpad-btn vpad-right" aria-label="Right">▶</button>
+        <button type="button" id="vpad-down" class="vpad-btn vpad-down" aria-label="Down">▼</button>
+      </div>
+
+      <div class="vpad-actions" aria-label="Action buttons">
+        <div class="vpad-utility-row">
+          <button type="button" id="vpad-skip" class="vpad-pill" data-i18n="vpad.skip">Ctrl 快进</button>
+          <button type="button" id="vpad-hide-hud" class="vpad-pill" data-i18n="vpad.hideHud">隐藏界面</button>
         </div>
-
-        <div class="vpad-actions" aria-label="Action buttons">
-          <div class="vpad-utility-row">
-            <button type="button" id="vpad-skip" class="vpad-pill" data-i18n="vpad.skip">Ctrl 快进</button>
-            <button type="button" id="vpad-hide-hud" class="vpad-pill" data-i18n="vpad.hideHud">隐藏界面</button>
-          </div>
-          <div class="vpad-main-row">
-            <button type="button" id="vpad-cancel" class="vpad-circle vpad-cancel" data-i18n="vpad.cancel">取消</button>
-            <button type="button" id="vpad-confirm" class="vpad-circle vpad-confirm" data-i18n="vpad.confirm">确认</button>
-          </div>
+        <div class="vpad-main-row">
+          <button type="button" id="vpad-cancel" class="vpad-circle vpad-cancel" data-i18n="vpad.cancel">取消</button>
+          <button type="button" id="vpad-confirm" class="vpad-circle vpad-confirm" data-i18n="vpad.confirm">确认</button>
         </div>
       </div>
     </div>

@@ -33,6 +33,10 @@ import {
   writeFileToOpfs,
 } from './storage.js';
 import { launchGameRuntime } from './runtime.js';
+import {
+  attachDpadController,
+  detectMobileCapabilities,
+} from './touch.js';
 
 /* ==========================================================================
    Application State
@@ -45,6 +49,7 @@ const state = {
   activeRuntime: null,
   activeGame: null,
   hudCollapsed: false,
+  hudDrawerOpen: false,
   vpadVisible: false,
   ctrlSkipOn: false,
   saveModalTargetKey: null,
@@ -53,6 +58,8 @@ const state = {
   toastTimer: null,
   gamepadRaf: 0,
   gamepadPrev: new Map(),
+  dpadController: null,
+  holdButtonControllers: [],
 };
 
 const els = {};
@@ -126,11 +133,33 @@ function triggerDownload(blobOrBytes, filename, mime = 'application/octet-stream
 }
 
 function isTouchDevice() {
-  return (
-    (typeof window !== 'undefined' && 'ontouchstart' in window) ||
-    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
-    Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
-  );
+  return detectMobileCapabilities().isTouch;
+}
+
+function syncViewportHeight() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const h = Math.round(window.visualViewport?.height || window.innerHeight || 0);
+  if (h > 0) {
+    document.documentElement.style.setProperty('--app-height', `${h}px`);
+  }
+}
+
+function applyMobileDropzoneHints() {
+  const caps = detectMobileCapabilities();
+  const isMobileUi = caps.isTouch && (caps.coarsePointer || caps.isNarrowScreen);
+  const preferMobileZip = caps.isTouch && (!caps.supportsDirectoryPicker || caps.coarsePointer);
+  if (els.dropzoneTitle) {
+    els.dropzoneTitle.textContent = t(isMobileUi ? 'drop.titleMobile' : 'drop.title');
+  }
+  if (els.dropzoneHint) {
+    els.dropzoneHint.textContent = t(isMobileUi ? 'drop.hintMobile' : 'drop.hint');
+  }
+  if (els.dropBtnZip && els.dropBtnFolder) {
+    els.dropBtnZip.classList.toggle('btn-primary', preferMobileZip);
+    els.dropBtnZip.classList.toggle('btn-secondary', !preferMobileZip);
+    els.dropBtnFolder.classList.toggle('btn-primary', !preferMobileZip);
+    els.dropBtnFolder.classList.toggle('btn-secondary', preferMobileZip);
+  }
 }
 
 /* ==========================================================================
@@ -629,16 +658,34 @@ function setPlayerLoading(visible, message = '') {
   if (message) els.playerLoadingText.textContent = message;
 }
 
+function updateHudDrawerOpen(open) {
+  state.hudDrawerOpen = Boolean(open);
+  els.hudDrawer?.classList.toggle('is-open', state.hudDrawerOpen);
+  els.btnHudMore?.classList.toggle('is-active', state.hudDrawerOpen);
+  els.btnHudMore?.setAttribute('aria-expanded', state.hudDrawerOpen ? 'true' : 'false');
+}
+
 function updateHudCollapsed(collapsed) {
   state.hudCollapsed = collapsed;
+  if (collapsed) updateHudDrawerOpen(false);
   els.playerHud.classList.toggle('is-collapsed', collapsed);
   els.hudRevealBtn.hidden = !collapsed;
+}
+
+function releaseAllVirtualInputs() {
+  state.dpadController?.releaseAll();
+  for (const ctrl of state.holdButtonControllers) {
+    ctrl?.release?.();
+  }
 }
 
 function updateVpadVisible(visible) {
   state.vpadVisible = visible;
   els.vpadOverlay.hidden = !visible;
   els.btnVpad.classList.toggle('is-active', visible);
+  if (!visible) {
+    releaseAllVirtualInputs();
+  }
 }
 
 function updateCtrlSkipUi(active) {
@@ -683,8 +730,11 @@ async function startGame(game) {
   els.playerEngineBadge.className = `badge badge-engine badge-${game.engine}`;
   updateSpeedUi(100);
   updateCtrlSkipUi(false);
-  updateHudCollapsed(false);
-  updateVpadVisible(isTouchDevice());
+  updateHudDrawerOpen(false);
+  const mobileCaps = detectMobileCapabilities();
+  updateHudCollapsed(mobileCaps.isTouch && mobileCaps.isCompactLandscape);
+  updateVpadVisible(mobileCaps.isTouch);
+  syncViewportHeight();
   setPlayerLoading(true, t('player.loading'));
 
   // Update lastPlayedAt asynchronously
@@ -750,6 +800,8 @@ async function startGame(game) {
 
 async function exitToLibrary() {
   stopGamepadPolling();
+  releaseAllVirtualInputs();
+  updateHudDrawerOpen(false);
   if (!state.activeRuntime) {
     els.playerView.hidden = true;
     els.libraryView.hidden = false;
@@ -765,10 +817,10 @@ async function exitToLibrary() {
 /* ==========================================================================
    Virtual Touch Pad Bindings
    ========================================================================== */
-function sendCanvasMouseClick(button) {
+function sendCanvasMouseClick(button, overrideX = null, overrideY = null) {
   const rect = els.canvas.getBoundingClientRect();
-  const clientX = rect.left + rect.width * 0.5;
-  const clientY = rect.top + rect.height * 0.5;
+  const clientX = Number.isFinite(overrideX) ? overrideX : rect.left + rect.width * 0.5;
+  const clientY = Number.isFinite(overrideY) ? overrideY : rect.top + rect.height * 0.5;
   const common = {
     bubbles: true,
     cancelable: true,
@@ -784,27 +836,41 @@ function sendCanvasMouseClick(button) {
 }
 
 function bindHoldKeyButton(btn, code, key, keyCode, { rightClick = false } = {}) {
-  let pressed = false;
+  if (!btn) return { release() {} };
+  let activePointerId = null;
   const down = (e) => {
     e.preventDefault();
     state.activeRuntime?.unlockAudio?.();
-    if (pressed) return;
-    pressed = true;
+    if (activePointerId !== null) return;
+    activePointerId = e.pointerId;
+    try {
+      btn.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointer id
+    }
     btn.classList.add('is-pressed');
     state.activeRuntime?.sendKey(code, key, keyCode, true);
     if (rightClick) sendCanvasMouseClick(2);
   };
-  const up = (e) => {
-    if (!pressed) return;
-    e.preventDefault();
-    pressed = false;
+  const release = (e = null) => {
+    if (activePointerId === null || (e && e.pointerId !== undefined && e.pointerId !== activePointerId)) return;
+    e?.preventDefault?.();
+    try {
+      if (btn.hasPointerCapture?.(activePointerId)) {
+        btn.releasePointerCapture?.(activePointerId);
+      }
+    } catch {
+      // ignore
+    }
+    activePointerId = null;
     btn.classList.remove('is-pressed');
     state.activeRuntime?.sendKey(code, key, keyCode, false);
   };
   btn.addEventListener('pointerdown', down);
-  btn.addEventListener('pointerup', up);
-  btn.addEventListener('pointercancel', up);
-  btn.addEventListener('pointerleave', up);
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', release);
+  btn.addEventListener('lostpointercapture', release);
+  return { release: () => release(null) };
 }
 
 /* ==========================================================================
@@ -1055,6 +1121,10 @@ function initDomRefs() {
   els.libraryView = $('library-view');
   els.playerView = $('player-view');
   els.dropzone = $('dropzone');
+  els.dropzoneTitle = $('dropzone-title');
+  els.dropzoneHint = $('dropzone-hint');
+  els.dropBtnFolder = $('drop-btn-folder');
+  els.dropBtnZip = $('drop-btn-zip');
   els.folderInput = $('folder-input');
   els.zipInput = $('zip-input');
   els.saveZipInput = $('save-zip-input');
@@ -1067,6 +1137,8 @@ function initDomRefs() {
 
   els.canvas = $('canvas');
   els.playerHud = $('player-hud');
+  els.hudDrawer = $('hud-drawer');
+  els.btnHudMore = $('btn-hud-more');
   els.hudRevealBtn = $('hud-reveal-btn');
   els.playerTitle = $('player-title');
   els.playerEngineBadge = $('player-engine-badge');
@@ -1084,6 +1156,7 @@ function initDomRefs() {
   els.btnHudCollapse = $('btn-hud-collapse');
 
   els.vpadOverlay = $('vpad-overlay');
+  els.vpadDpad = $('vpad-dpad');
   els.vpadSkipBtn = $('vpad-skip');
   els.vpadHideHudBtn = $('vpad-hide-hud');
 
@@ -1099,6 +1172,7 @@ function bindEvents() {
       setLang(btn.dataset.lang);
       updateLangButtons();
       applyI18nToDOM();
+      applyMobileDropzoneHints();
       renderLibrary();
       if (!els.saveModal.hidden) renderSaveModal();
     });
@@ -1174,8 +1248,19 @@ function bindEvents() {
   els.btnBackLibrary.addEventListener('click', exitToLibrary);
   els.btnHudCollapse.addEventListener('click', () => updateHudCollapsed(true));
   els.hudRevealBtn.addEventListener('click', () => updateHudCollapsed(false));
+  els.btnHudMore?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    updateHudDrawerOpen(!state.hudDrawerOpen);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!state.hudDrawerOpen) return;
+    const target = e.target;
+    if (els.hudDrawer?.contains(target) || els.btnHudMore?.contains(target)) return;
+    updateHudDrawerOpen(false);
+  });
 
   els.canvas.addEventListener('pointerdown', () => {
+    if (state.hudDrawerOpen) updateHudDrawerOpen(false);
     state.activeRuntime?.unlockAudio?.();
     els.canvas.focus();
   });
@@ -1208,6 +1293,7 @@ function bindEvents() {
   });
 
   els.btnScreenshot.addEventListener('click', async () => {
+    updateHudDrawerOpen(false);
     if (!state.activeRuntime || !state.activeGame) return;
     try {
       const blob = await state.activeRuntime.captureScreenshot();
@@ -1237,35 +1323,86 @@ function bindEvents() {
   });
 
   els.btnSaveExport.addEventListener('click', () => {
+    updateHudDrawerOpen(false);
     if (!state.activeGame) return;
     handleExportSave(state.activeGame.saveKey, state.activeGame.gameId);
   });
 
+  const getFullscreenElement = () =>
+    document.fullscreenElement || document.webkitFullscreenElement || null;
+
+  const syncFullscreenUi = () => {
+    const isFs = Boolean(getFullscreenElement());
+    els.btnFullscreen.classList.toggle('is-active', isFs);
+    els.btnFullscreen.title = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
+    const label = els.btnFullscreen.querySelector('.hud-drawer-only-label');
+    if (label) label.textContent = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
+  };
+
   els.btnFullscreen.addEventListener('click', async () => {
+    updateHudDrawerOpen(false);
+    const reqFs = els.playerView.requestFullscreen || els.playerView.webkitRequestFullscreen;
+    const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
+    if (typeof reqFs !== 'function') {
+      // iPhone Safari fallback: toggle clean immersive HUD collapse
+      updateHudCollapsed(true);
+      window.scrollTo?.(0, 1);
+      showToast(t('player.immersiveHint'), { duration: 2800 });
+      return;
+    }
     try {
-      if (!document.fullscreenElement) {
-        await els.playerView.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
+      if (!getFullscreenElement()) {
+        await reqFs.call(els.playerView);
+        if (isTouchDevice()) {
+          screen.orientation?.lock?.('landscape').catch(() => {});
+        }
+      } else if (typeof exitFs === 'function') {
+        await exitFs.call(document);
+        screen.orientation?.unlock?.();
       }
     } catch {
-      // ignore browser fullscreen denial
+      // Fallback gracefully on mobile browsers that deny fullscreen
+      if (isTouchDevice()) {
+        updateHudCollapsed(true);
+        showToast(t('player.immersiveHint'), { duration: 2800 });
+      }
     }
   });
 
-  document.addEventListener('fullscreenchange', () => {
-    const isFs = Boolean(document.fullscreenElement);
-    els.btnFullscreen.classList.toggle('is-active', isFs);
-    els.btnFullscreen.title = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
-  });
+  document.addEventListener('fullscreenchange', syncFullscreenUi);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenUi);
 
-  // Virtual touch D-pad & action buttons
-  bindHoldKeyButton($('vpad-up'), 'ArrowUp', 'ArrowUp', 38);
-  bindHoldKeyButton($('vpad-down'), 'ArrowDown', 'ArrowDown', 40);
-  bindHoldKeyButton($('vpad-left'), 'ArrowLeft', 'ArrowLeft', 37);
-  bindHoldKeyButton($('vpad-right'), 'ArrowRight', 'ArrowRight', 39);
-  bindHoldKeyButton($('vpad-confirm'), 'Enter', 'Enter', 13);
-  bindHoldKeyButton($('vpad-cancel'), 'Escape', 'Escape', 27, { rightClick: true });
+  // Virtual touch D-pad (8-way thumb-sliding with pointer capture) & action buttons
+  state.dpadController = attachDpadController({
+    dpadEl: els.vpadDpad,
+    buttons: {
+      up: $('vpad-up'),
+      down: $('vpad-down'),
+      left: $('vpad-left'),
+      right: $('vpad-right'),
+    },
+    onInteract: () => state.activeRuntime?.unlockAudio?.(),
+    onDirectionChange: (_dir, spec, down) => {
+      state.activeRuntime?.sendKey(spec.code, spec.key, spec.keyCode, down);
+    },
+  });
+  state.holdButtonControllers = [
+    bindHoldKeyButton($('vpad-confirm'), 'Enter', 'Enter', 13),
+    bindHoldKeyButton($('vpad-cancel'), 'Escape', 'Escape', 27, { rightClick: true }),
+  ];
+
+  // Viewport height sync (iOS Safari / Android Chrome dynamic address bars) & blur cleanup
+  syncViewportHeight();
+  window.visualViewport?.addEventListener('resize', syncViewportHeight);
+  window.addEventListener('resize', () => {
+    syncViewportHeight();
+    applyMobileDropzoneHints();
+  });
+  window.addEventListener('orientationchange', () => setTimeout(syncViewportHeight, 120));
+  window.addEventListener('blur', releaseAllVirtualInputs);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releaseAllVirtualInputs();
+  });
 
   // Gamepad connect/disconnect notifications
   window.addEventListener('gamepadconnected', (e) => {
@@ -1275,19 +1412,25 @@ function bindEvents() {
     showToast(t('toast.gamepadDisconnected'));
   });
 
-  // Escape closes Save Manager modal
+  // Escape closes Save Manager modal or mobile HUD drawer
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !els.saveModal.hidden) {
-      closeSaveModal();
+    if (e.key === 'Escape') {
+      if (!els.saveModal.hidden) {
+        closeSaveModal();
+      } else if (state.hudDrawerOpen) {
+        updateHudDrawerOpen(false);
+      }
     }
   });
 }
 
 async function boot() {
   initDomRefs();
+  syncViewportHeight();
   setLang(getLang());
   updateLangButtons();
   applyI18nToDOM();
+  applyMobileDropzoneHints();
   bindEvents();
   await refreshData();
 }
