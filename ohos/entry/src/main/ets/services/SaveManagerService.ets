@@ -4,11 +4,12 @@ import alicehub, { ExtractResult } from 'libalicehub_ohos.so';
 import { SaveFileEntry } from '../model/Types';
 import {
   baseName,
-  copyFileStreamSync,
-  copyFileToUriSync,
+  copyFileStreamAsync,
+  copyFileToUriAsync,
   ensureDirSync,
   isDirectoryPath,
   joinPath,
+  removeRecursiveAsync,
   removeRecursiveSync,
   uriToLocalPath
 } from './FileUtil';
@@ -105,18 +106,18 @@ export class SaveManagerService {
         const tempArchive: string = joinPath(tempDir, cleanName);
         ensureDirSync(tempDir);
         try {
-          copyFileStreamSync(uri, tempArchive);
+          await copyFileStreamAsync(uri, tempArchive);
           const res: ExtractResult = await alicehub.extractArchive(tempArchive, saveDir);
           if (!res.ok) {
             throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '存档压缩包解压失败');
           }
           importedCount += res.filesExtracted > 0 ? res.filesExtracted : 1;
         } finally {
-          removeRecursiveSync(tempDir);
+          await removeRecursiveAsync(tempDir);
         }
       } else {
         const targetName: string = cleanName.length > 0 ? cleanName : ('save_' + Date.now().toString());
-        copyFileStreamSync(uri, joinPath(saveDir, targetName));
+        await copyFileStreamAsync(uri, joinPath(saveDir, targetName));
         importedCount++;
       }
     }
@@ -132,7 +133,7 @@ export class SaveManagerService {
     if (uris.length === 0) {
       return false;
     }
-    copyFileToUriSync(entry.fullPath, uris[0]);
+    await copyFileToUriAsync(entry.fullPath, uris[0]);
     return true;
   }
 

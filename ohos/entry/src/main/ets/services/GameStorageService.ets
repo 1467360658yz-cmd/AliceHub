@@ -13,14 +13,16 @@ import {
 } from '../model/Types';
 import {
   baseName,
+  calculateDirSizeAsync,
   calculateDirSizeSync,
-  copyDirectoryRecursiveSync,
-  copyFileStreamSync,
+  copyDirectoryRecursiveAsync,
+  copyFileStreamAsync,
   ensureDirSync,
   isDirectoryPath,
   isFilePath,
   joinPath,
   readTextFileSync,
+  removeRecursiveAsync,
   removeRecursiveSync,
   sanitizeDirName,
   shouldSkipImportedEntry,
@@ -38,6 +40,7 @@ interface RawModMeta {
 
 export class GameStorageService {
   private static instance: GameStorageService | null = null;
+  private dirSizeCache: Map<string, number> = new Map<string, number>();
 
   public static getInstance(): GameStorageService {
     if (GameStorageService.instance === null) {
@@ -112,7 +115,12 @@ export class GameStorageService {
         hasSystem39 = true;
       } else if (lower.endsWith('.ain')) {
         hasSystem4Ain = true;
-      } else if (lower === 'system40.ini' || lower === 'aliceini.ini') {
+      } else if (
+        lower === 'system40.ini' ||
+        lower === 'alicestart.ini' ||
+        lower === 'alicestart2.ini' ||
+        lower === 'alicestart.chs'
+      ) {
         hasSystem4Ini = true;
       } else if (lower.endsWith('sa.ald') || lower === 'adisk.ald' || lower.endsWith('.ald')) {
         hasSystem35Ald = true;
@@ -215,6 +223,8 @@ export class GameStorageService {
       const modMeta: InstalledModInfo | null = this.readModMetadata(dirPath);
       const hasUncensored: boolean = this.hasUncensoredOverlay(dirPath);
 
+      const cachedSize: number | undefined = this.dirSizeCache.get(dirPath);
+
       result.push({
         id: stableId,
         catalogId: catalogId,
@@ -223,7 +233,7 @@ export class GameStorageService {
         saveDir: saveDir,
         engine: engine,
         displayName: matchedCatalog !== null ? catalogSvc.getLocalizedTitle(matchedCatalog) : dirName,
-        sizeBytes: calculateDirSizeSync(dirPath),
+        sizeBytes: cachedSize !== undefined ? cachedSize : 0,
         hasMod: modMeta !== null,
         modVersion: modMeta !== null ? modMeta.version : '',
         hasUncensored: hasUncensored
@@ -350,7 +360,16 @@ export class GameStorageService {
       if (onProgress !== undefined) {
         onProgress({ message: '正在读取压缩包: ' + pickedFileName, completedBytes: 0, totalBytes: 0, percent: 5 });
       }
-      copyFileStreamSync(pickedUri, tempArchive);
+      await copyFileStreamAsync(pickedUri, tempArchive, (copiedBytes: number) => {
+        if (onProgress !== undefined) {
+          onProgress({
+            message: '正在读取压缩包: ' + pickedFileName,
+            completedBytes: copiedBytes,
+            totalBytes: 0,
+            percent: 10
+          });
+        }
+      });
 
       if (onProgress !== undefined) {
         onProgress({ message: '正在解压游戏文件…', completedBytes: 0, totalBytes: 0, percent: 15 });
@@ -392,8 +411,9 @@ export class GameStorageService {
       try {
         fs.renameSync(detectedRoot, finalDirPath);
       } catch (_renameErr) {
-        copyDirectoryRecursiveSync(detectedRoot, finalDirPath);
+        await copyDirectoryRecursiveAsync(detectedRoot, finalDirPath);
       }
+      this.invalidateDirSizeCache(finalDirPath);
 
       if (onProgress !== undefined) {
         onProgress({ message: '导入完成', completedBytes: 1, totalBytes: 1, percent: 100 });
@@ -404,7 +424,7 @@ export class GameStorageService {
       }
       return info;
     } finally {
-      removeRecursiveSync(tempBase);
+      await removeRecursiveAsync(tempBase);
     }
   }
 
@@ -438,7 +458,7 @@ export class GameStorageService {
     const finalDirPath: string = joinPath(this.getGamesRootDir(), finalDirName);
 
     try {
-      copyDirectoryRecursiveSync(detectedSrc, finalDirPath, (relPath: string, totalBytes: number) => {
+      await copyDirectoryRecursiveAsync(detectedSrc, finalDirPath, (relPath: string, totalBytes: number) => {
         if (onProgress !== undefined) {
           onProgress({
             message: '正在复制: ' + relPath,
@@ -448,6 +468,7 @@ export class GameStorageService {
           });
         }
       });
+      this.invalidateDirSizeCache(finalDirPath);
       if (onProgress !== undefined) {
         onProgress({ message: '文件夹导入完成', completedBytes: 1, totalBytes: 1, percent: 100 });
       }
@@ -457,16 +478,46 @@ export class GameStorageService {
       }
       return info;
     } catch (err) {
-      removeRecursiveSync(finalDirPath);
+      await removeRecursiveAsync(finalDirPath);
       throw err instanceof Error ? err : new Error(String(err));
     }
   }
 
+  public invalidateDirSizeCache(dirPath?: string): void {
+    if (dirPath !== undefined && dirPath.length > 0) {
+      this.dirSizeCache.delete(dirPath);
+    } else {
+      this.dirSizeCache.clear();
+    }
+  }
+
+  public async getGameSizeBytesAsync(dirPath: string, forceRefresh: boolean = false): Promise<number> {
+    if (!forceRefresh) {
+      const cached: number | undefined = this.dirSizeCache.get(dirPath);
+      if (cached !== undefined) {
+        return cached;
+      }
+    }
+    const computed: number = await calculateDirSizeAsync(dirPath);
+    this.dirSizeCache.set(dirPath, computed);
+    return computed;
+  }
+
   public deleteInstalledGame(game: InstalledGameInfo, deleteSaves: boolean): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'Deleting game %{public}s (deleteSaves=%{public}s)', game.dirPath, deleteSaves ? 'true' : 'false');
+    this.dirSizeCache.delete(game.dirPath);
     removeRecursiveSync(game.dirPath);
     if (deleteSaves) {
       removeRecursiveSync(game.saveDir);
+    }
+  }
+
+  public async deleteInstalledGameAsync(game: InstalledGameInfo, deleteSaves: boolean): Promise<void> {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'Deleting game async %{public}s (deleteSaves=%{public}s)', game.dirPath, deleteSaves ? 'true' : 'false');
+    this.dirSizeCache.delete(game.dirPath);
+    await removeRecursiveAsync(game.dirPath);
+    if (deleteSaves) {
+      await removeRecursiveAsync(game.saveDir);
     }
   }
 
@@ -474,21 +525,51 @@ export class GameStorageService {
     return calculateDirSizeSync(this.getGamesRootDir());
   }
 
+  public async getTotalGamesSizeBytesAsync(): Promise<number> {
+    return await calculateDirSizeAsync(this.getGamesRootDir());
+  }
+
   public getTotalSavesSizeBytes(): number {
     return calculateDirSizeSync(this.getSavesRootDir());
   }
 
+  public async getTotalSavesSizeBytesAsync(): Promise<number> {
+    return await calculateDirSizeAsync(this.getSavesRootDir());
+  }
+
   private resolveSystem4Target(gameDir: string): string {
-    const iniPath: string = joinPath(gameDir, 'System40.ini');
-    if (isFilePath(iniPath)) {
-      return iniPath;
-    }
+    const iniPriority: string[] = [
+      'alicestart.chs',
+      'alicestart2.ini',
+      'alicestart.ini',
+      'system40.ini'
+    ];
     try {
       const files: string[] = fs.listFileSync(gameDir);
+      const lowerToActual: Map<string, string> = new Map<string, string>();
+      let fallbackAin: string = '';
       for (let i = 0; i < files.length; i++) {
-        if (files[i].toLowerCase().endsWith('.ain') && files[i].toLowerCase() !== 'system39.ain') {
-          return joinPath(gameDir, files[i]);
+        const entry: string = files[i];
+        const full: string = joinPath(gameDir, entry);
+        if (!isFilePath(full)) {
+          continue;
         }
+        const lower: string = entry.toLowerCase();
+        if (!lowerToActual.has(lower)) {
+          lowerToActual.set(lower, entry);
+        }
+        if (fallbackAin.length === 0 && lower.endsWith('.ain') && lower !== 'system39.ain') {
+          fallbackAin = full;
+        }
+      }
+      for (let i = 0; i < iniPriority.length; i++) {
+        const matched: string | undefined = lowerToActual.get(iniPriority[i]);
+        if (matched !== undefined) {
+          return joinPath(gameDir, matched);
+        }
+      }
+      if (fallbackAin.length > 0) {
+        return fallbackAin;
       }
     } catch (_e) {
       // Fall back to directory

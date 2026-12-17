@@ -25,6 +25,8 @@ static bool g_cond_uses_monotonic = false;
 static bool g_surface_ready = false;
 static bool g_stop_requested = false;
 static bool g_callbacks_registered = false;
+static sdl_ohos_set_surface_cbs_fn g_set_surface_cbs = NULL;
+static void *g_sdl3_handle = NULL;
 static ohos_surface_destroyed_hook_t g_destroy_hook = NULL;
 
 static char g_files_dir[PATH_MAX] = { 0 };
@@ -81,46 +83,81 @@ static void on_sdl_surface_destroyed(void)
 
 static sdl_ohos_set_surface_cbs_fn resolve_set_surface_callbacks(void)
 {
+    pthread_mutex_lock(&g_plat_mutex);
+    if (g_set_surface_cbs) {
+        sdl_ohos_set_surface_cbs_fn cached = g_set_surface_cbs;
+        pthread_mutex_unlock(&g_plat_mutex);
+        return cached;
+    }
+    pthread_mutex_unlock(&g_plat_mutex);
+
     void *sym = dlsym(RTLD_DEFAULT, "SDL_OpenHarmonySetSurfaceCallbacks");
-    if (sym)
-        return (sdl_ohos_set_surface_cbs_fn)sym;
-
-    void *handle = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
-    if (!handle)
-        handle = dlopen("libSDL3.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!handle) {
-        OHOS_LOGW("libSDL3.so not loaded yet: %{public}s", dlerror() ? dlerror() : "unknown");
-        return NULL;
-    }
-
-    sym = dlsym(handle, "SDL_OpenHarmonySetSurfaceCallbacks");
+    void *opened_handle = NULL;
     if (!sym) {
-        OHOS_LOGW("SDL_OpenHarmonySetSurfaceCallbacks symbol not found in libSDL3.so");
+        void *handle = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!handle)
+            handle = dlopen("libSDL3.so", RTLD_NOW | RTLD_GLOBAL);
+        if (!handle) {
+            OHOS_LOGW("libSDL3.so not loaded yet: %{public}s", dlerror() ? dlerror() : "unknown");
+            return NULL;
+        }
+        opened_handle = handle;
+        sym = dlsym(handle, "SDL_OpenHarmonySetSurfaceCallbacks");
+        if (!sym) {
+            OHOS_LOGW("SDL_OpenHarmonySetSurfaceCallbacks symbol not found in libSDL3.so");
+            dlclose(handle);
+            return NULL;
+        }
     }
-    return (sdl_ohos_set_surface_cbs_fn)sym;
+
+    pthread_mutex_lock(&g_plat_mutex);
+    if (!g_set_surface_cbs) {
+        g_set_surface_cbs = (sdl_ohos_set_surface_cbs_fn)sym;
+        if (opened_handle) {
+            g_sdl3_handle = opened_handle;
+            opened_handle = NULL;
+        }
+    }
+    sdl_ohos_set_surface_cbs_fn resolved = g_set_surface_cbs;
+    pthread_mutex_unlock(&g_plat_mutex);
+
+    if (opened_handle) {
+        dlclose(opened_handle);
+    }
+    return resolved;
 }
 
 bool ohos_platform_ensure_surface_callbacks(void)
 {
     pthread_mutex_lock(&g_plat_mutex);
     ensure_cond_initialized_locked();
-    if (g_callbacks_registered) {
-        pthread_mutex_unlock(&g_plat_mutex);
-        return true;
-    }
+    const bool already_registered = g_callbacks_registered;
+    const bool already_ready = g_surface_ready;
+    sdl_ohos_set_surface_cbs_fn set_cbs = g_set_surface_cbs;
     pthread_mutex_unlock(&g_plat_mutex);
 
-    sdl_ohos_set_surface_cbs_fn set_cbs = resolve_set_surface_callbacks();
-    if (!set_cbs)
-        return false;
+    if (already_registered && already_ready) {
+        return true;
+    }
 
+    if (!set_cbs) {
+        set_cbs = resolve_set_surface_callbacks();
+        if (!set_cbs)
+            return false;
+    }
+
+    /* Re-registering when !g_surface_ready lets SDL_OpenHarmonySetSurfaceCallbacks
+     * invoke on_sdl_surface_created() immediately if a valid surface already exists. */
     set_cbs(on_sdl_surface_created, on_sdl_surface_destroyed);
 
     pthread_mutex_lock(&g_plat_mutex);
+    const bool first_time = !g_callbacks_registered;
     g_callbacks_registered = true;
     pthread_mutex_unlock(&g_plat_mutex);
 
-    OHOS_LOGI("Registered SDL_OpenHarmonySetSurfaceCallbacks");
+    if (first_time) {
+        OHOS_LOGI("Registered SDL_OpenHarmonySetSurfaceCallbacks");
+    }
     return true;
 }
 

@@ -10,8 +10,10 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <pthread.h>
+#include <shared_mutex>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -181,17 +184,18 @@ using set_ai_cb_fn = void (*)(ohos_ai_cb_t);
 using submit_ai_fn = void (*)(const char *, const char *);
 using set_ai_enabled_fn = void (*)(bool, bool);
 
-/* SDL2 dynamic symbols */
+/* SDL2/SDL3 dynamic symbols (only thread-safe event queue entrypoints) */
 using sdl_push_event_fn = int (*)(SDL_Event *);
 using sdl_peep_events_fn = int (*)(SDL_Event *, int, int, Uint32, Uint32);
-using sdl_get_key_from_scancode_fn = SDL_Keycode (*)(SDL_Scancode);
-using sdl_get_mouse_state_fn = Uint32 (*)(int *, int *);
-using sdl_get_focus_fn = SDL_Window *(*)(void);
-using sdl_get_window_id_fn = Uint32 (*)(SDL_Window *);
+using sdl3_push_event_fn = bool (*)(void *);
 
-struct ActiveEngine {
+/* Ref-counted engine session keeping the dlopen handle alive until the last
+ * concurrent NAPI / async-worker caller finishes and drops its shared_ptr. */
+struct EngineSession {
     EngineKind kind = EngineKind::None;
     void *handle = nullptr;
+    std::atomic<bool> active{ true };
+    mutable std::shared_mutex call_mutex;
 
     /* Common lifecycle */
     get_str_fn get_last_error = nullptr;
@@ -249,6 +253,18 @@ struct ActiveEngine {
     set_ai_cb_fn set_ai_callback = nullptr;
     submit_ai_fn submit_ai_translation = nullptr;
     set_ai_enabled_fn set_ai_enabled = nullptr;
+
+    EngineSession() = default;
+    EngineSession(const EngineSession &) = delete;
+    EngineSession &operator=(const EngineSession &) = delete;
+
+    ~EngineSession()
+    {
+        if (handle) {
+            dlclose(handle);
+            handle = nullptr;
+        }
+    }
 };
 
 struct CachedRuntimeOptions {
@@ -314,19 +330,40 @@ struct ExtractWorkData {
     napi_deferred deferred = nullptr;
     napi_async_work work = nullptr;
     napi_threadsafe_function progress_tsfn = nullptr;
+    alignas(4) int cancel_flag = 0;
     int files_extracted = -1;
     std::string error_message;
 };
 
+struct AsyncBoolWorkData {
+    enum class Op {
+        SaveScreenshot,
+        QuickSaveSlot,
+        QuickLoadSlot,
+    };
+    Op op = Op::SaveScreenshot;
+    std::string path;
+    int32_t slot = 1;
+    bool result = false;
+    napi_deferred deferred = nullptr;
+    napi_async_work work = nullptr;
+};
+
 /* Global bridge state */
 std::mutex g_engine_mutex;
-ActiveEngine g_engine;
+std::shared_ptr<EngineSession> g_engine_session;
 CachedRuntimeOptions g_cached;
 
 std::mutex g_thread_mutex;
+std::mutex g_exit_wait_mutex;
+std::condition_variable g_exit_wait_cv;
 pthread_t g_game_thread;
 bool g_has_unjoined_thread = false;
 std::atomic<bool> g_game_running{ false };
+std::atomic<bool> g_stop_requested{ false };
+
+std::mutex g_extract_mutex;
+std::vector<ExtractWorkData *> g_active_extracts;
 
 std::mutex g_ai_tsfn_mutex;
 napi_threadsafe_function g_ai_tsfn = nullptr;
@@ -334,6 +371,14 @@ napi_threadsafe_function g_ai_tsfn = nullptr;
 /* System 3 synthetic D-pad key tracking */
 std::mutex g_s3_dpad_mutex;
 bool g_s3_dpad_state[4] = { false, false, false, false }; /* up, down, left, right */
+
+std::shared_ptr<EngineSession> acquire_active_session()
+{
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    if (!g_engine_session || !g_engine_session->active.load(std::memory_order_acquire))
+        return nullptr;
+    return g_engine_session;
+}
 
 /* ------------------------------------------------------------------------- */
 /* String & JSON helpers                                                     */
@@ -513,42 +558,100 @@ bool copy_file_bytes(const std::string &src_path, const std::string &dst_path)
 }
 
 /* ------------------------------------------------------------------------- */
-/* SDL2 dynamic event dispatch helpers                                       */
+/* SDL2 dynamic event dispatch helpers (cached handles, thread-safe only)    */
 /* ------------------------------------------------------------------------- */
 
-void *get_sdl2_handle()
+struct CachedSdlSymbols {
+    void *sdl2_handle = nullptr;
+    sdl_push_event_fn push_event = nullptr;
+    sdl_peep_events_fn peep_events = nullptr;
+    void *sdl3_handle = nullptr;
+    sdl3_push_event_fn sdl3_push_event = nullptr;
+};
+
+std::mutex g_sdl_sym_mutex;
+CachedSdlSymbols g_sdl_syms;
+std::atomic<bool> g_sdl2_syms_ready{ false };
+std::atomic<bool> g_sdl3_syms_ready{ false };
+
+bool ensure_sdl2_symbols(bool allow_load)
 {
+    if (g_sdl2_syms_ready.load(std::memory_order_acquire))
+        return g_sdl_syms.push_event != nullptr;
+
+    std::lock_guard<std::mutex> lock(g_sdl_sym_mutex);
+    if (g_sdl2_syms_ready.load(std::memory_order_relaxed))
+        return g_sdl_syms.push_event != nullptr;
+
     void *h = dlopen("libSDL2.so", RTLD_NOW | RTLD_NOLOAD);
-    if (!h)
+    if (!h && allow_load)
         h = dlopen("libSDL2.so", RTLD_NOW | RTLD_GLOBAL);
-    return h;
+    if (!h)
+        return false;
+
+    g_sdl_syms.sdl2_handle = h;
+    g_sdl_syms.push_event = reinterpret_cast<sdl_push_event_fn>(dlsym(h, "SDL_PushEvent"));
+    g_sdl_syms.peep_events = reinterpret_cast<sdl_peep_events_fn>(dlsym(h, "SDL_PeepEvents"));
+    g_sdl2_syms_ready.store(true, std::memory_order_release);
+    return g_sdl_syms.push_event != nullptr;
+}
+
+bool ensure_sdl3_push_symbol()
+{
+    if (g_sdl3_syms_ready.load(std::memory_order_acquire))
+        return g_sdl_syms.sdl3_push_event != nullptr;
+
+    std::lock_guard<std::mutex> lock(g_sdl_sym_mutex);
+    if (g_sdl3_syms_ready.load(std::memory_order_relaxed))
+        return g_sdl_syms.sdl3_push_event != nullptr;
+
+    void *h = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!h)
+        return false;
+
+    g_sdl_syms.sdl3_handle = h;
+    g_sdl_syms.sdl3_push_event = reinterpret_cast<sdl3_push_event_fn>(dlsym(h, "SDL_PushEvent"));
+    g_sdl3_syms_ready.store(true, std::memory_order_release);
+    return g_sdl_syms.sdl3_push_event != nullptr;
+}
+
+/* Thread-safe US-QWERTY scancode -> SDL2 keycode mapping (avoids querying
+ * non-thread-safe SDL_GetKeyFromScancode / SDL_GetKeyboardFocus on UI thread). */
+SDL_Keycode scancode_to_sdl2_keycode(int scancode)
+{
+    if (scancode >= 4 && scancode <= 29)
+        return static_cast<SDL_Keycode>('a' + (scancode - 4));
+    if (scancode >= 30 && scancode <= 38)
+        return static_cast<SDL_Keycode>('1' + (scancode - 30));
+    if (scancode == 39)
+        return static_cast<SDL_Keycode>('0');
+    switch (scancode) {
+    case 40: return static_cast<SDL_Keycode>('\r');  /* SDL_SCANCODE_RETURN */
+    case 41: return static_cast<SDL_Keycode>(27);    /* SDL_SCANCODE_ESCAPE */
+    case 42: return static_cast<SDL_Keycode>('\b');  /* SDL_SCANCODE_BACKSPACE */
+    case 43: return static_cast<SDL_Keycode>('\t');  /* SDL_SCANCODE_TAB */
+    case 44: return static_cast<SDL_Keycode>(' ');   /* SDL_SCANCODE_SPACE */
+    default: return static_cast<SDL_Keycode>(scancode | (1 << 30));
+    }
 }
 
 void push_sdl_quit_event()
 {
-    void *sdl2 = dlopen("libSDL2.so", RTLD_NOW | RTLD_NOLOAD);
-    auto push2 = reinterpret_cast<sdl_push_event_fn>(
-        sdl2 ? dlsym(sdl2, "SDL_PushEvent") : dlsym(RTLD_DEFAULT, "SDL_PushEvent"));
-    if (push2) {
+    if (ensure_sdl2_symbols(false) && g_sdl_syms.push_event) {
         SDL_Event ev;
         std::memset(&ev, 0, sizeof(ev));
         ev.type = SDL_QUIT;
-        push2(&ev);
+        g_sdl_syms.push_event(&ev);
         return;
     }
 
     /* Fallback to libSDL3.so directly (SDL_EVENT_QUIT == 0x100) */
-    void *sdl3 = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
-    if (sdl3) {
-        using sdl3_push_fn = bool (*)(void *);
-        auto push3 = reinterpret_cast<sdl3_push_fn>(dlsym(sdl3, "SDL_PushEvent"));
-        if (push3) {
-            uint8_t ev3[128];
-            std::memset(ev3, 0, sizeof(ev3));
-            uint32_t quit_type = 0x100;
-            std::memcpy(ev3, &quit_type, sizeof(quit_type));
-            push3(ev3);
-        }
+    if (ensure_sdl3_push_symbol() && g_sdl_syms.sdl3_push_event) {
+        uint8_t ev3[128];
+        std::memset(ev3, 0, sizeof(ev3));
+        uint32_t quit_type = 0x100;
+        std::memcpy(ev3, &quit_type, sizeof(quit_type));
+        g_sdl_syms.sdl3_push_event(ev3);
     }
 }
 
@@ -557,99 +660,59 @@ void push_sdl2_lifecycle_event(bool in_background)
     if (!g_game_running.load(std::memory_order_acquire))
         return;
 
-    void *sdl2 = dlopen("libSDL2.so", RTLD_NOW | RTLD_NOLOAD);
-    if (!sdl2)
+    if (!ensure_sdl2_symbols(false) || !g_sdl_syms.push_event)
         return;
-    auto push_ev = reinterpret_cast<sdl_push_event_fn>(dlsym(sdl2, "SDL_PushEvent"));
-    if (!push_ev)
-        return;
-    auto peep_ev = reinterpret_cast<sdl_peep_events_fn>(dlsym(sdl2, "SDL_PeepEvents"));
 
     const Uint32 types[2] = {
         static_cast<Uint32>(in_background ? SDL_APP_WILLENTERBACKGROUND : SDL_APP_WILLENTERFOREGROUND),
         static_cast<Uint32>(in_background ? SDL_APP_DIDENTERBACKGROUND : SDL_APP_DIDENTERFOREGROUND),
     };
     for (Uint32 ev_type : types) {
-        if (peep_ev) {
+        if (g_sdl_syms.peep_events) {
             SDL_Event peek;
             std::memset(&peek, 0, sizeof(peek));
-            if (peep_ev(&peek, 1, SDL_PEEKEVENT, ev_type, ev_type) > 0)
+            if (g_sdl_syms.peep_events(&peek, 1, SDL_PEEKEVENT, ev_type, ev_type) > 0)
                 continue;
         }
         SDL_Event ev;
         std::memset(&ev, 0, sizeof(ev));
         ev.type = ev_type;
-        push_ev(&ev);
+        g_sdl_syms.push_event(&ev);
     }
 }
 
 void push_sdl2_key_event(int scancode, bool pressed)
 {
-    void *sdl2 = get_sdl2_handle();
-    if (!sdl2)
+    if (!ensure_sdl2_symbols(true) || !g_sdl_syms.push_event)
         return;
-    auto push_ev = reinterpret_cast<sdl_push_event_fn>(dlsym(sdl2, "SDL_PushEvent"));
-    if (!push_ev)
-        return;
-    auto key_from_sc = reinterpret_cast<sdl_get_key_from_scancode_fn>(
-        dlsym(sdl2, "SDL_GetKeyFromScancode"));
-    auto get_kbd_focus = reinterpret_cast<sdl_get_focus_fn>(
-        dlsym(sdl2, "SDL_GetKeyboardFocus"));
-    auto get_win_id = reinterpret_cast<sdl_get_window_id_fn>(
-        dlsym(sdl2, "SDL_GetWindowID"));
 
     SDL_Event ev;
     std::memset(&ev, 0, sizeof(ev));
     ev.type = pressed ? SDL_KEYDOWN : SDL_KEYUP;
+    ev.key.windowID = 0;
     ev.key.state = pressed ? SDL_PRESSED : SDL_RELEASED;
     ev.key.repeat = 0;
     ev.key.keysym.scancode = static_cast<SDL_Scancode>(scancode);
-    ev.key.keysym.sym = key_from_sc
-        ? key_from_sc(static_cast<SDL_Scancode>(scancode))
-        : static_cast<SDL_Keycode>(scancode);
+    ev.key.keysym.sym = scancode_to_sdl2_keycode(scancode);
     ev.key.keysym.mod = 0;
-    if (get_kbd_focus && get_win_id) {
-        SDL_Window *w = get_kbd_focus();
-        if (w)
-            ev.key.windowID = get_win_id(w);
-    }
-    push_ev(&ev);
+    g_sdl_syms.push_event(&ev);
 }
 
 void push_sdl2_mouse_button_event(int button, bool pressed)
 {
-    void *sdl2 = get_sdl2_handle();
-    if (!sdl2)
+    if (!ensure_sdl2_symbols(true) || !g_sdl_syms.push_event)
         return;
-    auto push_ev = reinterpret_cast<sdl_push_event_fn>(dlsym(sdl2, "SDL_PushEvent"));
-    if (!push_ev)
-        return;
-    auto get_mouse_state = reinterpret_cast<sdl_get_mouse_state_fn>(
-        dlsym(sdl2, "SDL_GetMouseState"));
-    auto get_mouse_focus = reinterpret_cast<sdl_get_focus_fn>(
-        dlsym(sdl2, "SDL_GetMouseFocus"));
-    auto get_win_id = reinterpret_cast<sdl_get_window_id_fn>(
-        dlsym(sdl2, "SDL_GetWindowID"));
-
-    int mx = 0;
-    int my = 0;
-    if (get_mouse_state)
-        get_mouse_state(&mx, &my);
 
     SDL_Event ev;
     std::memset(&ev, 0, sizeof(ev));
     ev.type = pressed ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+    ev.button.windowID = 0;
     ev.button.button = static_cast<Uint8>(button);
     ev.button.state = pressed ? SDL_PRESSED : SDL_RELEASED;
     ev.button.clicks = 1;
-    ev.button.x = mx;
-    ev.button.y = my;
-    if (get_mouse_focus && get_win_id) {
-        SDL_Window *w = get_mouse_focus();
-        if (w)
-            ev.button.windowID = get_win_id(w);
-    }
-    push_ev(&ev);
+    ev.button.x = 0;
+    ev.button.y = 0;
+    g_sdl_syms.push_event(&ev);
 }
 
 void on_surface_destroyed_bridge_hook(void)
@@ -728,9 +791,8 @@ Fn resolve_sym(void *handle, const char *name)
     return reinterpret_cast<Fn>(dlsym(handle, name));
 }
 
-void resolve_engine_symbols(ActiveEngine &eng, EngineKind kind, void *handle)
+void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
 {
-    eng = ActiveEngine{};
     eng.kind = kind;
     eng.handle = handle;
 
@@ -781,6 +843,7 @@ void resolve_engine_symbols(ActiveEngine &eng, EngineKind kind, void *handle)
         eng.get_font_scale          = resolve_sym<get_int_fn>(handle, "xsystem35_get_font_scale");
         eng.reload_upscaler         = resolve_sym<void_fn>(handle, "xsystem35_reload_upscaler");
         eng.xsys35_set_upscaler_config = resolve_sym<xsys35_set_upscaler_fn>(handle, "xsystem35_set_upscaler_config");
+        eng.modifier_current_game   = resolve_sym<get_str_fn>(handle, "xsystem35_modifier_current_game");
         eng.modifier_live_state_json = resolve_sym<get_alloc_str_fn>(handle, "xsystem35_modifier_live_state");
         eng.xsys35_modifier_set_locks = resolve_sym<set_int_fn>(handle, "xsystem35_modifier_set_locks");
         eng.xsys35_modifier_get_locks = resolve_sym<get_int_fn>(handle, "xsystem35_modifier_get_locks");
@@ -803,7 +866,38 @@ void resolve_engine_symbols(ActiveEngine &eng, EngineKind kind, void *handle)
     }
 }
 
-void apply_cached_options_to_engine(const ActiveEngine &eng, const CachedRuntimeOptions &opt)
+void apply_upscaler_to_engine(const EngineSession &eng, const std::string &mode,
+                              int strength, int vibrance, int gamma_pct, bool trigger_reload)
+{
+    if (eng.kind == EngineKind::XSystem4 && eng.xsys4_set_upscaler_json) {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "{\"mode\":\"%s\",\"strength\":%d,\"vibrance\":%d,\"gamma\":%d}",
+                 json_escape(mode).c_str(), strength, vibrance, gamma_pct);
+        eng.xsys4_set_upscaler_json(buf);
+        return;
+    }
+    if (eng.kind == EngineKind::XSystem35 && eng.xsys35_set_upscaler_config) {
+        XSystem35UpscalerConfig cfg;
+        std::memset(&cfg, 0, sizeof(cfg));
+        snprintf(cfg.mode, sizeof(cfg.mode), "%s", mode.c_str());
+        cfg.has_strength = true;
+        cfg.strength = strength;
+        cfg.has_vibrance = true;
+        cfg.vibrance = vibrance;
+        cfg.has_gamma = true;
+        cfg.gamma_pct = gamma_pct;
+        eng.xsys35_set_upscaler_config(&cfg);
+        if (trigger_reload && eng.reload_upscaler)
+            eng.reload_upscaler();
+        return;
+    }
+    if (eng.kind == EngineKind::System3 && trigger_reload && eng.reload_upscaler) {
+        eng.reload_upscaler();
+    }
+}
+
+void apply_cached_options_to_engine(const EngineSession &eng, const CachedRuntimeOptions &opt)
 {
     if (opt.speed_set && eng.set_game_speed)
         eng.set_game_speed(opt.game_speed);
@@ -824,12 +918,20 @@ void apply_cached_options_to_engine(const ActiveEngine &eng, const CachedRuntime
             eng.xsys35_set_font_scale(opt.font_scale);
         }
     }
+    if (opt.upscaler_set) {
+        apply_upscaler_to_engine(eng, opt.upscaler_mode, opt.upscaler_strength,
+                                 opt.upscaler_vibrance, opt.upscaler_gamma, false);
+    }
     if (opt.gamepad_cfg_set && eng.set_gamepad_config_json)
         eng.set_gamepad_config_json(opt.gamepad_cfg_json.c_str());
 
     if (eng.set_ai_callback) {
-        std::lock_guard<std::mutex> ai_lock(g_ai_tsfn_mutex);
-        eng.set_ai_callback(g_ai_tsfn ? ohos_ai_native_trampoline : nullptr);
+        bool has_ai_cb = false;
+        {
+            std::lock_guard<std::mutex> ai_lock(g_ai_tsfn_mutex);
+            has_ai_cb = (g_ai_tsfn != nullptr);
+        }
+        eng.set_ai_callback(has_ai_cb ? ohos_ai_native_trampoline : nullptr);
     }
     if (opt.ai_enabled_set && eng.set_ai_enabled) {
         eng.set_ai_enabled(opt.ai_enabled, opt.ai_prefetch);
@@ -899,7 +1001,7 @@ void *game_thread_main(void *arg)
         }
     }
 
-    /* 3. Apply environment variables */
+    /* 3. Apply environment variables (strictly on the game thread before engine start) */
     {
         char dir_buf[PATH_MAX];
         if (ohos_platform_get_files_dir(dir_buf, sizeof(dir_buf)))
@@ -908,6 +1010,17 @@ void *game_thread_main(void *arg)
             set_env_tracked("ALICEHUB_CACHE_DIR", dir_buf);
         for (const auto &kv : session->env) {
             set_env_tracked(kv.first, kv.second);
+        }
+        CachedRuntimeOptions pre_upscaler;
+        {
+            std::lock_guard<std::mutex> lock(g_engine_mutex);
+            pre_upscaler = g_cached;
+        }
+        if (pre_upscaler.upscaler_set) {
+            set_env_tracked("ALICEHUB_UPSCALER", pre_upscaler.upscaler_mode);
+            set_env_tracked("ALICEHUB_UPSCALER_STRENGTH", std::to_string(pre_upscaler.upscaler_strength));
+            set_env_tracked("ALICEHUB_UPSCALER_VIBRANCE", std::to_string(pre_upscaler.upscaler_vibrance));
+            set_env_tracked("ALICEHUB_UPSCALER_GAMMA", std::to_string(pre_upscaler.upscaler_gamma));
         }
     }
 
@@ -944,28 +1057,29 @@ void *game_thread_main(void *arg)
             goto finish;
         }
 
+        auto eng_session = std::make_shared<EngineSession>();
+        eng_session->handle = handle;
+
         auto main_fn = resolve_sym<engine_main_fn>(handle, entry_sym);
         if (!main_fn) {
             const char *dle = dlerror();
             err_msg = std::string("dlsym(") + entry_sym + ") failed: " + (dle ? dle : "unknown");
             OHOS_LOGE("%{public}s", err_msg.c_str());
-            dlclose(handle);
             exit_code = 1;
             goto finish;
         }
 
-        ActiveEngine resolved;
-        resolve_engine_symbols(resolved, session->kind, handle);
+        resolve_engine_symbols(*eng_session, session->kind, handle);
 
         CachedRuntimeOptions cached_copy;
         {
             std::lock_guard<std::mutex> lock(g_engine_mutex);
-            g_engine = resolved;
+            g_engine_session = eng_session;
             cached_copy = g_cached;
         }
 
         /* Apply any runtime options configured before dlopen completed */
-        apply_cached_options_to_engine(resolved, cached_copy);
+        apply_cached_options_to_engine(*eng_session, cached_copy);
 
         /* Build argc/argv, prepending engine name as argv[0] if not already present */
         std::vector<std::string> argv_storage;
@@ -989,20 +1103,23 @@ void *game_thread_main(void *arg)
         exit_code = main_fn(static_cast<int>(argv_storage.size()), argv_ptrs.data());
         OHOS_LOGI("%{public}s returned %{public}d", entry_sym, exit_code);
 
-        if (resolved.get_last_error) {
-            const char *last = resolved.get_last_error();
+        if (eng_session->get_last_error) {
+            const char *last = eng_session->get_last_error();
             if (last && last[0])
                 err_msg = last;
         }
 
-        /* Detach AI callback and clear active engine table before closing handle */
-        if (resolved.set_ai_callback) {
-            resolved.set_ai_callback(nullptr);
+        /* Detach AI callback and mark session inactive before draining in-flight calls */
+        if (eng_session->set_ai_callback) {
+            eng_session->set_ai_callback(nullptr);
         }
 
+        eng_session->active.store(false, std::memory_order_release);
         {
             std::lock_guard<std::mutex> lock(g_engine_mutex);
-            g_engine = ActiveEngine{};
+            if (g_engine_session == eng_session) {
+                g_engine_session.reset();
+            }
             g_cached = CachedRuntimeOptions{};
         }
 
@@ -1012,7 +1129,11 @@ void *game_thread_main(void *arg)
             std::memset(g_s3_dpad_state, 0, sizeof(g_s3_dpad_state));
         }
 
-        dlclose(handle);
+        /* Drain all concurrent NAPI / async-worker calls using this session before
+         * dropping eng_session (whose destructor executes dlclose(handle)). */
+        {
+            std::unique_lock<std::shared_mutex> drain_lock(eng_session->call_mutex);
+        }
     }
 
 finish:
@@ -1021,7 +1142,12 @@ finish:
         g_cached = CachedRuntimeOptions{};
     }
     restore_env();
-    g_game_running.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+        g_game_running.store(false, std::memory_order_release);
+        g_stop_requested.store(false, std::memory_order_release);
+    }
+    g_exit_wait_cv.notify_all();
 
     if (session->on_exit_tsfn) {
         auto *payload = new ExitPayload();
@@ -1191,11 +1317,20 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
         }
     }
 
-    /* Ensure only one engine runs at a time, and join any prior finished thread */
+    /* Ensure only one engine runs at a time, waiting briefly if a previous session
+     * is actively shutting down, and join any prior finished thread. */
     std::lock_guard<std::mutex> tlock(g_thread_mutex);
     if (g_game_running.load(std::memory_order_acquire)) {
-        OHOS_LOGW("launchGame rejected: a game session is already running");
-        return make_bool(env, false);
+        if (g_stop_requested.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> wlock(g_exit_wait_mutex);
+            g_exit_wait_cv.wait_for(wlock, std::chrono::milliseconds(1500), []() {
+                return !g_game_running.load(std::memory_order_acquire);
+            });
+        }
+        if (g_game_running.load(std::memory_order_acquire)) {
+            OHOS_LOGW("launchGame rejected: a game session is already running");
+            return make_bool(env, false);
+        }
     }
     if (g_has_unjoined_thread) {
         pthread_join(g_game_thread, nullptr);
@@ -1224,6 +1359,7 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
     ohos_platform_set_destroy_hook(on_surface_destroyed_bridge_hook);
     (void)ohos_platform_ensure_surface_callbacks();
     ohos_platform_reset_stop_flag();
+    g_stop_requested.store(false, std::memory_order_release);
     g_game_running.store(true, std::memory_order_release);
 
     /* Use 8 MB stack: musl default pthread stack is only 128 KB! */
@@ -1236,7 +1372,11 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
     pthread_attr_destroy(&attr);
 
     if (rc != 0) {
-        g_game_running.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+            g_game_running.store(false, std::memory_order_release);
+        }
+        g_exit_wait_cv.notify_all();
         if (raw_session->on_exit_tsfn) {
             napi_release_threadsafe_function(raw_session->on_exit_tsfn, napi_tsfn_abort);
         }
@@ -1251,25 +1391,25 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
 
 napi_value NapiStopGame(napi_env env, napi_callback_info /*info*/)
 {
-    EngineKind kind = EngineKind::None;
-    void_fn quit_game_fn = nullptr;
-    void_fn clear_vinputs_fn = nullptr;
-    set_str_void_fn apply_action_fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        kind = g_engine.kind;
-        quit_game_fn = g_engine.modifier_quit_game;
-        clear_vinputs_fn = g_engine.clear_virtual_inputs;
-        apply_action_fn = g_engine.modifier_apply_action;
-    }
-    if (kind == EngineKind::XSystem4 && quit_game_fn) {
-        quit_game_fn();
-    } else if (kind == EngineKind::XSystem35 && apply_action_fn) {
-        if (clear_vinputs_fn)
-            clear_vinputs_fn();
-        apply_action_fn("sys35_quit_game");
-    } else if (kind == EngineKind::System3 && apply_action_fn) {
-        apply_action_fn("sys3_quit_game");
+    g_stop_requested.store(true, std::memory_order_release);
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            EngineKind kind = session->kind;
+            void_fn quit_game_fn = session->modifier_quit_game;
+            void_fn clear_vinputs_fn = session->clear_virtual_inputs;
+            set_str_void_fn apply_action_fn = session->modifier_apply_action;
+            if (kind == EngineKind::XSystem4 && quit_game_fn) {
+                quit_game_fn();
+            } else if (kind == EngineKind::XSystem35 && apply_action_fn) {
+                if (clear_vinputs_fn)
+                    clear_vinputs_fn();
+                apply_action_fn("sys35_quit_game");
+            } else if (kind == EngineKind::System3 && apply_action_fn) {
+                apply_action_fn("sys3_quit_game");
+            }
+        }
     }
     ohos_platform_request_stop();
     if (g_game_running.load(std::memory_order_acquire)) {
@@ -1299,16 +1439,16 @@ napi_value NapiNotifyBackground(napi_env env, napi_callback_info info)
      * work (save flush, SDL_RenderFlush, audio pause/resume) onto the engine
      * thread via SDL's thread-safe event queue. */
     EngineKind kind = EngineKind::None;
-    notify_bg_fn atomic_flag_fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        kind = g_engine.kind;
-        if (kind == EngineKind::XSystem4) {
-            atomic_flag_fn = g_engine.notify_background;
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            kind = session->kind;
+            if (kind == EngineKind::XSystem4 && session->notify_background) {
+                session->notify_background(in_bg);
+            }
         }
     }
-    if (atomic_flag_fn)
-        atomic_flag_fn(in_bg);
     if (kind != EngineKind::None)
         push_sdl2_lifecycle_event(in_bg);
 
@@ -1316,8 +1456,19 @@ napi_value NapiNotifyBackground(napi_env env, napi_callback_info info)
 }
 
 /* ------------------------------------------------------------------------- */
-/* 2. Archive extraction (async Promise + progress TSFN)                     */
+/* 2. Archive extraction (async Promise + progress TSFN + cancellation)      */
 /* ------------------------------------------------------------------------- */
+
+void unregister_active_extract(ExtractWorkData *wd)
+{
+    std::lock_guard<std::mutex> lock(g_extract_mutex);
+    for (auto it = g_active_extracts.begin(); it != g_active_extracts.end(); ++it) {
+        if (*it == wd) {
+            g_active_extracts.erase(it);
+            break;
+        }
+    }
+}
 
 void call_js_extract_progress(napi_env env, napi_value js_cb, void * /*context*/, void *data)
 {
@@ -1341,6 +1492,8 @@ int extract_progress_trampoline(int files_done, int64_t bytes_done,
                                 const char *current_entry, void *userdata)
 {
     auto *wd = static_cast<ExtractWorkData *>(userdata);
+    if (wd && __atomic_load_n(&wd->cancel_flag, __ATOMIC_ACQUIRE) != 0)
+        return 0;
     if (wd && wd->progress_tsfn) {
         auto *p = new ExtractProgressPayload();
         p->files_done = files_done;
@@ -1364,7 +1517,7 @@ void extract_execute_cb(napi_env /*env*/, void *data)
         wd->dest_dir.c_str(),
         wd->progress_tsfn ? extract_progress_trampoline : nullptr,
         wd,
-        nullptr,
+        &wd->cancel_flag,
         err_buf,
         sizeof(err_buf));
 
@@ -1376,6 +1529,7 @@ void extract_execute_cb(napi_env /*env*/, void *data)
 void extract_complete_cb(napi_env env, napi_status status, void *data)
 {
     auto *wd = static_cast<ExtractWorkData *>(data);
+    unregister_active_extract(wd);
 
     if (wd->progress_tsfn) {
         napi_release_threadsafe_function(wd->progress_tsfn, napi_tsfn_release);
@@ -1441,11 +1595,17 @@ napi_value NapiExtractArchive(napi_env env, napi_callback_info info)
         }
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_extract_mutex);
+        g_active_extracts.push_back(wd);
+    }
+
     napi_value work_name = make_string(env, "AliceHubExtractArchive");
     if (napi_create_async_work(env, nullptr, work_name,
                                extract_execute_cb, extract_complete_cb,
                                wd, &wd->work) != napi_ok ||
         napi_queue_async_work(env, wd->work) != napi_ok) {
+        unregister_active_extract(wd);
         if (wd->progress_tsfn)
             napi_release_threadsafe_function(wd->progress_tsfn, napi_tsfn_abort);
         if (wd->work)
@@ -1462,6 +1622,15 @@ napi_value NapiExtractArchive(napi_env env, napi_callback_info info)
     return promise;
 }
 
+napi_value NapiCancelArchiveExtraction(napi_env env, napi_callback_info /*info*/)
+{
+    std::lock_guard<std::mutex> lock(g_extract_mutex);
+    for (ExtractWorkData *wd : g_active_extracts) {
+        __atomic_store_n(&wd->cancel_flag, 1, __ATOMIC_RELEASE);
+    }
+    return make_undefined(env);
+}
+
 /* ------------------------------------------------------------------------- */
 /* 3. Speed & Ctrl-skip                                                      */
 /* ------------------------------------------------------------------------- */
@@ -1476,29 +1645,39 @@ napi_value NapiSetGameSpeed(napi_env env, napi_callback_info info)
     if (argc >= 1 && argv[0])
         napi_get_value_int32(env, argv[0], &pct);
 
-    set_int_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.speed_set = true;
         g_cached.game_speed = pct;
-        fn = g_engine.set_game_speed;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
     }
-    if (fn)
-        fn(pct);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_game_speed)
+            session->set_game_speed(pct);
+    }
 
     return make_undefined(env);
 }
 
 napi_value NapiGetGameSpeed(napi_env env, napi_callback_info /*info*/)
 {
-    get_int_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     int cached_val = 100;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.get_game_speed;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
         cached_val = g_cached.game_speed;
     }
-    return make_int32(env, fn ? fn() : cached_val);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->get_game_speed)
+            return make_int32(env, session->get_game_speed());
+    }
+    return make_int32(env, cached_val);
 }
 
 napi_value NapiSetCtrlSkip(napi_env env, napi_callback_info info)
@@ -1511,29 +1690,39 @@ napi_value NapiSetCtrlSkip(napi_env env, napi_callback_info info)
     if (argc >= 1 && argv[0])
         napi_get_value_bool(env, argv[0], &enabled);
 
-    set_bool_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.ctrl_skip_set = true;
         g_cached.ctrl_skip = enabled;
-        fn = g_engine.set_ctrl_skip;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
     }
-    if (fn)
-        fn(enabled);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_ctrl_skip)
+            session->set_ctrl_skip(enabled);
+    }
 
     return make_undefined(env);
 }
 
 napi_value NapiGetCtrlSkip(napi_env env, napi_callback_info /*info*/)
 {
-    get_bool_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     bool cached_val = false;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.get_ctrl_skip;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
         cached_val = g_cached.ctrl_skip;
     }
-    return make_bool(env, fn ? fn() : cached_val);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->get_ctrl_skip)
+            return make_bool(env, session->get_ctrl_skip());
+    }
+    return make_bool(env, cached_val);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1554,7 +1743,7 @@ napi_value NapiSetAudioMixer(napi_env env, napi_callback_info info)
     if (argc >= 4 && argv[3]) napi_get_value_int32(env, argv[3], &voice);
     if (argc >= 5 && argv[4]) napi_get_value_uint32(env, argv[4], &mute_mask);
 
-    set_mixer_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.mixer_set = true;
@@ -1563,29 +1752,37 @@ napi_value NapiSetAudioMixer(napi_env env, napi_callback_info info)
         g_cached.mixer_se = se;
         g_cached.mixer_voice = voice;
         g_cached.mixer_mute_mask = mute_mask;
-        fn = g_engine.set_audio_mixer;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
     }
-    if (fn)
-        fn(master, bgm, se, voice, mute_mask);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_audio_mixer)
+            session->set_audio_mixer(master, bgm, se, voice, mute_mask);
+    }
 
     return make_undefined(env);
 }
 
 napi_value NapiGetAudioMixerJson(napi_env env, napi_callback_info /*info*/)
 {
-    get_alloc_str_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     CachedRuntimeOptions opt;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.get_audio_mixer_json;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
         opt = g_cached;
     }
-    if (fn) {
-        char *raw = fn();
-        if (raw) {
-            std::string s(raw);
-            std::free(raw);
-            return make_string(env, s);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->get_audio_mixer_json) {
+            char *raw = session->get_audio_mixer_json();
+            if (raw) {
+                std::string s(raw);
+                std::free(raw);
+                return make_string(env, s);
+            }
         }
     }
     char buf[256];
@@ -1596,8 +1793,134 @@ napi_value NapiGetAudioMixerJson(napi_env env, napi_callback_info /*info*/)
 }
 
 /* ------------------------------------------------------------------------- */
-/* 5. Screenshot                                                             */
+/* 5. Screenshot & Async Blocking-Bridge Helpers                             */
 /* ------------------------------------------------------------------------- */
+
+bool perform_save_screenshot(const std::string &out_path)
+{
+    if (out_path.empty())
+        return false;
+    mkdir_parent_for_file(out_path);
+
+    auto session = acquire_active_session();
+    if (!session)
+        return false;
+
+    std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+    if (!session->active.load(std::memory_order_acquire))
+        return false;
+
+    if (session->save_screenshot_json) {
+        char *raw = session->save_screenshot_json(out_path.c_str());
+        if (!raw)
+            return false;
+        std::string resp(raw);
+        std::free(raw);
+        return json_extract_bool(resp, "ok", false);
+    }
+    if (session->save_screenshot_bool) {
+        return session->save_screenshot_bool(out_path.c_str());
+    }
+    return false;
+}
+
+bool perform_quick_save_slot(int32_t slot, const std::string &thumb_path)
+{
+    auto session = acquire_active_session();
+    if (!session)
+        return false;
+
+    std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+    if (!session->active.load(std::memory_order_acquire) || !session->quicksave_save)
+        return false;
+
+    char *raw = session->quicksave_save(slot);
+    if (!raw)
+        return false;
+
+    std::string resp(raw);
+    std::free(raw);
+
+    bool ok = json_extract_bool(resp, "ok", false);
+    if (ok && !thumb_path.empty()) {
+        std::string generated_thumb;
+        if (json_extract_string(resp, "thumbnailPath", &generated_thumb) && !generated_thumb.empty()) {
+            copy_file_bytes(generated_thumb, thumb_path);
+        } else if (session->save_screenshot_json) {
+            mkdir_parent_for_file(thumb_path);
+            char *shot_raw = session->save_screenshot_json(thumb_path.c_str());
+            if (shot_raw)
+                std::free(shot_raw);
+        }
+    }
+    return ok;
+}
+
+bool perform_quick_load_slot(int32_t slot)
+{
+    auto session = acquire_active_session();
+    if (!session)
+        return false;
+
+    std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+    if (!session->active.load(std::memory_order_acquire) || !session->quicksave_load)
+        return false;
+
+    char *raw = session->quicksave_load(slot);
+    if (!raw)
+        return false;
+    std::string resp(raw);
+    std::free(raw);
+    return json_extract_bool(resp, "ok", false);
+}
+
+void async_bool_execute_cb(napi_env /*env*/, void *data)
+{
+    auto *wd = static_cast<AsyncBoolWorkData *>(data);
+    switch (wd->op) {
+    case AsyncBoolWorkData::Op::SaveScreenshot:
+        wd->result = perform_save_screenshot(wd->path);
+        break;
+    case AsyncBoolWorkData::Op::QuickSaveSlot:
+        wd->result = perform_quick_save_slot(wd->slot, wd->path);
+        break;
+    case AsyncBoolWorkData::Op::QuickLoadSlot:
+        wd->result = perform_quick_load_slot(wd->slot);
+        break;
+    }
+}
+
+void async_bool_complete_cb(napi_env env, napi_status status, void *data)
+{
+    auto *wd = static_cast<AsyncBoolWorkData *>(data);
+    bool ok = (status == napi_ok && wd->result);
+    napi_resolve_deferred(env, wd->deferred, make_bool(env, ok));
+    napi_delete_async_work(env, wd->work);
+    delete wd;
+}
+
+napi_value queue_async_bool_work(napi_env env, const char *work_label,
+                                 std::unique_ptr<AsyncBoolWorkData> wd)
+{
+    napi_deferred deferred = nullptr;
+    napi_value promise = nullptr;
+    napi_create_promise(env, &deferred, &promise);
+    wd->deferred = deferred;
+
+    napi_value work_name = make_string(env, work_label);
+    AsyncBoolWorkData *raw = wd.get();
+    if (napi_create_async_work(env, nullptr, work_name,
+                               async_bool_execute_cb, async_bool_complete_cb,
+                               raw, &raw->work) != napi_ok ||
+        napi_queue_async_work(env, raw->work) != napi_ok) {
+        if (raw->work)
+            napi_delete_async_work(env, raw->work);
+        napi_resolve_deferred(env, deferred, make_bool(env, false));
+        return promise;
+    }
+    wd.release();
+    return promise;
+}
 
 napi_value NapiSaveScreenshot(napi_env env, napi_callback_info info)
 {
@@ -1609,28 +1932,28 @@ napi_value NapiSaveScreenshot(napi_env env, napi_callback_info info)
     if (argc < 1 || !argv[0] || !get_napi_string(env, argv[0], &out_path) || out_path.empty())
         return make_bool(env, false);
 
-    mkdir_parent_for_file(out_path);
+    return make_bool(env, perform_save_screenshot(out_path));
+}
 
-    save_screenshot_json_fn fn_json = nullptr;
-    save_screenshot_bool_fn fn_bool = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn_json = g_engine.save_screenshot_json;
-        fn_bool = g_engine.save_screenshot_bool;
+napi_value NapiSaveScreenshotAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    std::string out_path;
+    if (argc < 1 || !argv[0] || !get_napi_string(env, argv[0], &out_path) || out_path.empty()) {
+        napi_deferred deferred = nullptr;
+        napi_value promise = nullptr;
+        napi_create_promise(env, &deferred, &promise);
+        napi_resolve_deferred(env, deferred, make_bool(env, false));
+        return promise;
     }
 
-    if (fn_json) {
-        char *raw = fn_json(out_path.c_str());
-        if (!raw)
-            return make_bool(env, false);
-        std::string resp(raw);
-        std::free(raw);
-        return make_bool(env, json_extract_bool(resp, "ok", false));
-    }
-    if (fn_bool) {
-        return make_bool(env, fn_bool(out_path.c_str()));
-    }
-    return make_bool(env, false);
+    auto wd = std::make_unique<AsyncBoolWorkData>();
+    wd->op = AsyncBoolWorkData::Op::SaveScreenshot;
+    wd->path = std::move(out_path);
+    return queue_async_bool_work(env, "AliceHubSaveScreenshot", std::move(wd));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1658,9 +1981,7 @@ napi_value NapiSetFontScale(napi_env env, napi_callback_info info)
         }
     }
 
-    set_ui_scale_fn fn_s4 = nullptr;
-    get_int_fn fn_sb = nullptr;
-    set_int_fn fn_s35 = nullptr;
+    std::shared_ptr<EngineSession> session;
     bool cached_has_sb = false;
     int cached_sb = 100;
     {
@@ -1673,15 +1994,22 @@ napi_value NapiSetFontScale(napi_env env, napi_callback_info info)
         }
         cached_has_sb = g_cached.scrollbar_scale_set;
         cached_sb = g_cached.scrollbar_scale;
-        fn_s4 = g_engine.xsys4_set_ui_scale;
-        fn_sb = g_engine.xsys4_get_scrollbar_scale;
-        fn_s35 = g_engine.xsys35_set_font_scale;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
     }
-    if (fn_s4) {
-        int sb = has_sb ? sb_pct : (cached_has_sb ? cached_sb : (fn_sb ? fn_sb() : 100));
-        fn_s4(pct, sb);
-    } else if (fn_s35) {
-        fn_s35(pct);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            if (session->xsys4_set_ui_scale) {
+                int sb = has_sb
+                    ? sb_pct
+                    : (cached_has_sb ? cached_sb
+                                     : (session->xsys4_get_scrollbar_scale ? session->xsys4_get_scrollbar_scale() : 100));
+                session->xsys4_set_ui_scale(pct, sb);
+            } else if (session->xsys35_set_font_scale) {
+                session->xsys35_set_font_scale(pct);
+            }
+        }
     }
 
     return make_undefined(env);
@@ -1689,14 +2017,20 @@ napi_value NapiSetFontScale(napi_env env, napi_callback_info info)
 
 napi_value NapiGetFontScale(napi_env env, napi_callback_info /*info*/)
 {
-    get_int_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     int cached_val = 100;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.get_font_scale;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
         cached_val = g_cached.font_scale;
     }
-    return make_int32(env, fn ? fn() : cached_val);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->get_font_scale)
+            return make_int32(env, session->get_font_scale());
+    }
+    return make_int32(env, cached_val);
 }
 
 napi_value NapiSetUpscaler(napi_env env, napi_callback_info info)
@@ -1718,16 +2052,10 @@ napi_value NapiSetUpscaler(napi_env env, napi_callback_info info)
     if (mode.empty())
         mode = "default";
 
-    /* Update env vars so System 3 and any subsequent reload picks them up */
-    setenv("ALICEHUB_UPSCALER", mode.c_str(), 1);
-    setenv("ALICEHUB_UPSCALER_STRENGTH", std::to_string(strength).c_str(), 1);
-    setenv("ALICEHUB_UPSCALER_VIBRANCE", std::to_string(vibrance).c_str(), 1);
-    setenv("ALICEHUB_UPSCALER_GAMMA", std::to_string(gamma_pct).c_str(), 1);
-
-    EngineKind kind = EngineKind::None;
-    set_str_bool_fn fn_s4 = nullptr;
-    xsys35_set_upscaler_fn fn_s35 = nullptr;
-    void_fn fn_reload = nullptr;
+    /* Never call setenv() from the ArkTS UI thread while engine threads may read
+     * process environment; store in g_cached for game_thread_main() startup and
+     * invoke thread-safe engine setters for live hot-switch. */
+    std::shared_ptr<EngineSession> session;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.upscaler_set = true;
@@ -1735,39 +2063,29 @@ napi_value NapiSetUpscaler(napi_env env, napi_callback_info info)
         g_cached.upscaler_strength = strength;
         g_cached.upscaler_vibrance = vibrance;
         g_cached.upscaler_gamma = gamma_pct;
-        kind = g_engine.kind;
-        fn_s4 = g_engine.xsys4_set_upscaler_json;
-        fn_s35 = g_engine.xsys35_set_upscaler_config;
-        fn_reload = g_engine.reload_upscaler;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
     }
 
-    if (kind == EngineKind::XSystem4 && fn_s4) {
-        char buf[256];
-        snprintf(buf, sizeof(buf),
-                 "{\"mode\":\"%s\",\"strength\":%d,\"vibrance\":%d,\"gamma\":%d}",
-                 json_escape(mode).c_str(), strength, vibrance, gamma_pct);
-        return make_bool(env, fn_s4(buf));
-    }
-
-    if (kind == EngineKind::XSystem35 && fn_s35) {
-        XSystem35UpscalerConfig cfg;
-        std::memset(&cfg, 0, sizeof(cfg));
-        snprintf(cfg.mode, sizeof(cfg.mode), "%s", mode.c_str());
-        cfg.has_strength = true;
-        cfg.strength = strength;
-        cfg.has_vibrance = true;
-        cfg.vibrance = vibrance;
-        cfg.has_gamma = true;
-        cfg.gamma_pct = gamma_pct;
-        fn_s35(&cfg);
-        if (fn_reload)
-            fn_reload();
-        return make_bool(env, true);
-    }
-
-    if (kind == EngineKind::System3 && fn_reload) {
-        fn_reload();
-        return make_bool(env, true);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            if (session->kind == EngineKind::XSystem4 && session->xsys4_set_upscaler_json) {
+                char buf[256];
+                snprintf(buf, sizeof(buf),
+                         "{\"mode\":\"%s\",\"strength\":%d,\"vibrance\":%d,\"gamma\":%d}",
+                         json_escape(mode).c_str(), strength, vibrance, gamma_pct);
+                return make_bool(env, session->xsys4_set_upscaler_json(buf));
+            }
+            if (session->kind == EngineKind::XSystem35 && session->xsys35_set_upscaler_config) {
+                apply_upscaler_to_engine(*session, mode, strength, vibrance, gamma_pct, true);
+                return make_bool(env, true);
+            }
+            if (session->kind == EngineKind::System3 && session->reload_upscaler) {
+                session->reload_upscaler();
+                return make_bool(env, true);
+            }
+        }
     }
 
     /* Cached for upcoming launch */
@@ -1789,37 +2107,25 @@ napi_value NapiQuickSaveSlot(napi_env env, napi_callback_info info)
     if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &slot);
     if (argc >= 2 && argv[1]) get_napi_string(env, argv[1], &thumb_path);
 
-    quicksave_slot_fn fn_save = nullptr;
-    save_screenshot_json_fn fn_shot = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn_save = g_engine.quicksave_save;
-        fn_shot = g_engine.save_screenshot_json;
-    }
+    return make_bool(env, perform_quick_save_slot(slot, thumb_path));
+}
 
-    if (!fn_save)
-        return make_bool(env, false);
+napi_value NapiQuickSaveSlotAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
 
-    char *raw = fn_save(slot);
-    if (!raw)
-        return make_bool(env, false);
+    int32_t slot = 1;
+    std::string thumb_path;
+    if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &slot);
+    if (argc >= 2 && argv[1]) get_napi_string(env, argv[1], &thumb_path);
 
-    std::string resp(raw);
-    std::free(raw);
-
-    bool ok = json_extract_bool(resp, "ok", false);
-    if (ok && !thumb_path.empty()) {
-        std::string generated_thumb;
-        if (json_extract_string(resp, "thumbnailPath", &generated_thumb) && !generated_thumb.empty()) {
-            copy_file_bytes(generated_thumb, thumb_path);
-        } else if (fn_shot) {
-            mkdir_parent_for_file(thumb_path);
-            char *shot_raw = fn_shot(thumb_path.c_str());
-            if (shot_raw)
-                std::free(shot_raw);
-        }
-    }
-    return make_bool(env, ok);
+    auto wd = std::make_unique<AsyncBoolWorkData>();
+    wd->op = AsyncBoolWorkData::Op::QuickSaveSlot;
+    wd->slot = slot;
+    wd->path = std::move(thumb_path);
+    return queue_async_bool_work(env, "AliceHubQuickSaveSlot", std::move(wd));
 }
 
 napi_value NapiQuickLoadSlot(napi_env env, napi_callback_info info)
@@ -1831,20 +2137,22 @@ napi_value NapiQuickLoadSlot(napi_env env, napi_callback_info info)
     int32_t slot = 1;
     if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &slot);
 
-    quicksave_slot_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.quicksave_load;
-    }
-    if (!fn)
-        return make_bool(env, false);
+    return make_bool(env, perform_quick_load_slot(slot));
+}
 
-    char *raw = fn(slot);
-    if (!raw)
-        return make_bool(env, false);
-    std::string resp(raw);
-    std::free(raw);
-    return make_bool(env, json_extract_bool(resp, "ok", false));
+napi_value NapiQuickLoadSlotAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    int32_t slot = 1;
+    if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &slot);
+
+    auto wd = std::make_unique<AsyncBoolWorkData>();
+    wd->op = AsyncBoolWorkData::Op::QuickLoadSlot;
+    wd->slot = slot;
+    return queue_async_bool_work(env, "AliceHubQuickLoadSlot", std::move(wd));
 }
 
 napi_value NapiQuickDeleteSlot(napi_env env, napi_callback_info info)
@@ -1856,15 +2164,15 @@ napi_value NapiQuickDeleteSlot(napi_env env, napi_callback_info info)
     int32_t slot = 1;
     if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &slot);
 
-    quicksave_slot_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.quicksave_delete;
-    }
-    if (!fn)
+    auto session = acquire_active_session();
+    if (!session)
         return make_bool(env, false);
 
-    char *raw = fn(slot);
+    std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+    if (!session->active.load(std::memory_order_acquire) || !session->quicksave_delete)
+        return make_bool(env, false);
+
+    char *raw = session->quicksave_delete(slot);
     if (!raw)
         return make_bool(env, false);
     std::string resp(raw);
@@ -1874,17 +2182,16 @@ napi_value NapiQuickDeleteSlot(napi_env env, napi_callback_info info)
 
 napi_value NapiQuickListSlotsJson(napi_env env, napi_callback_info /*info*/)
 {
-    get_alloc_str_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.quicksave_list_json;
-    }
-    if (fn) {
-        char *raw = fn();
-        if (raw) {
-            std::string s(raw);
-            std::free(raw);
-            return make_string(env, s);
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->quicksave_list_json) {
+            char *raw = session->quicksave_list_json();
+            if (raw) {
+                std::string s(raw);
+                std::free(raw);
+                return make_string(env, s);
+            }
         }
     }
     return make_string(env, "{\"supported\":false,\"maxSlots\":10,\"slots\":[]}");
@@ -1896,17 +2203,16 @@ napi_value NapiQuickListSlotsJson(napi_env env, napi_callback_info /*info*/)
 
 napi_value NapiGetModifierStateJson(napi_env env, napi_callback_info /*info*/)
 {
-    get_alloc_str_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.modifier_live_state_json;
-    }
-    if (fn) {
-        char *raw = fn();
-        if (raw) {
-            std::string s(raw);
-            std::free(raw);
-            return make_string(env, s);
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->modifier_live_state_json) {
+            char *raw = session->modifier_live_state_json();
+            if (raw) {
+                std::string s(raw);
+                std::free(raw);
+                return make_string(env, s);
+            }
         }
     }
     return make_string(env, "{\"inGame\":false}");
@@ -1914,29 +2220,25 @@ napi_value NapiGetModifierStateJson(napi_env env, napi_callback_info /*info*/)
 
 napi_value NapiGetModifierLocksJson(napi_env env, napi_callback_info /*info*/)
 {
-    EngineKind kind = EngineKind::None;
-    get_str_fn fn_game = nullptr;
-    get_game_lock_fn fn_get_game = nullptr;
-    get_int_fn fn_get_s35 = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        kind = g_engine.kind;
-        fn_game = g_engine.modifier_current_game;
-        fn_get_game = g_engine.modifier_get_game_locks;
-        fn_get_s35 = g_engine.xsys35_modifier_get_locks;
-    }
-
     std::string game_id;
     int mask = 0;
 
-    if ((kind == EngineKind::XSystem4 || kind == EngineKind::System3) && fn_get_game) {
-        const char *gid = fn_game ? fn_game() : "";
-        game_id = gid ? gid : "";
-        if (!game_id.empty())
-            mask = fn_get_game(game_id.c_str());
-    } else if (kind == EngineKind::XSystem35 && fn_get_s35) {
-        game_id = "escalayer";
-        mask = fn_get_s35();
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            EngineKind kind = session->kind;
+            if ((kind == EngineKind::XSystem4 || kind == EngineKind::System3) && session->modifier_get_game_locks) {
+                const char *gid = session->modifier_current_game ? session->modifier_current_game() : "";
+                game_id = gid ? gid : "";
+                if (!game_id.empty())
+                    mask = session->modifier_get_game_locks(game_id.c_str());
+            } else if (kind == EngineKind::XSystem35 && session->xsys35_modifier_get_locks) {
+                const char *gid = session->modifier_current_game ? session->modifier_current_game() : nullptr;
+                game_id = (gid && gid[0]) ? gid : "escalayer";
+                mask = session->xsys35_modifier_get_locks();
+            }
+        }
     }
 
     char buf[256];
@@ -1956,17 +2258,15 @@ napi_value NapiSetModifierLocksJson(napi_env env, napi_callback_info info)
     if (argc < 1 || !argv[0] || !get_napi_string(env, argv[0], &locks_json))
         return make_bool(env, false);
 
-    EngineKind kind = EngineKind::None;
-    get_str_fn fn_game = nullptr;
-    set_game_lock_fn fn_set_game = nullptr;
-    set_int_fn fn_set_s35 = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        kind = g_engine.kind;
-        fn_game = g_engine.modifier_current_game;
-        fn_set_game = g_engine.modifier_set_game_locks;
-        fn_set_s35 = g_engine.xsys35_modifier_set_locks;
-    }
+    auto session = acquire_active_session();
+    if (!session)
+        return make_bool(env, false);
+
+    std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+    if (!session->active.load(std::memory_order_acquire))
+        return make_bool(env, false);
+
+    EngineKind kind = session->kind;
 
     int mask = 0;
     bool has_mask = json_extract_int(locks_json, "mask", &mask);
@@ -1978,8 +2278,8 @@ napi_value NapiSetModifierLocksJson(napi_env env, napi_callback_info info)
     std::string game_id;
     if (!json_extract_string(locks_json, "gameId", &game_id))
         json_extract_string(locks_json, "game", &game_id);
-    if (game_id.empty() && fn_game) {
-        const char *gid = fn_game();
+    if (game_id.empty() && session->modifier_current_game) {
+        const char *gid = session->modifier_current_game();
         if (gid)
             game_id = gid;
     }
@@ -1992,14 +2292,14 @@ napi_value NapiSetModifierLocksJson(napi_env env, napi_callback_info info)
     if (!has_mask)
         return make_bool(env, false);
 
-    if ((kind == EngineKind::XSystem4 || kind == EngineKind::System3) && fn_set_game) {
+    if ((kind == EngineKind::XSystem4 || kind == EngineKind::System3) && session->modifier_set_game_locks) {
         if (game_id.empty())
             return make_bool(env, false);
-        fn_set_game(game_id.c_str(), mask);
+        session->modifier_set_game_locks(game_id.c_str(), mask);
         return make_bool(env, true);
     }
-    if (kind == EngineKind::XSystem35 && fn_set_s35) {
-        fn_set_s35(mask);
+    if (kind == EngineKind::XSystem35 && session->xsys35_modifier_set_locks) {
+        session->xsys35_modifier_set_locks(mask);
         return make_bool(env, true);
     }
     return make_bool(env, false);
@@ -2015,15 +2315,15 @@ napi_value NapiApplyModifierAction(napi_env env, napi_callback_info info)
     if (argc < 1 || !argv[0] || !get_napi_string(env, argv[0], &action_json) || action_json.empty())
         return make_string(env, "{\"ok\":false}");
 
-    set_str_void_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.modifier_apply_action;
-    }
-    if (!fn)
+    auto session = acquire_active_session();
+    if (!session)
         return make_string(env, "{\"ok\":false}");
 
-    fn(action_json.c_str());
+    std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+    if (!session->active.load(std::memory_order_acquire) || !session->modifier_apply_action)
+        return make_string(env, "{\"ok\":false}");
+
+    session->modifier_apply_action(action_json.c_str());
     return make_string(env, "{\"ok\":true}");
 }
 
@@ -2041,15 +2341,19 @@ napi_value NapiSetGamepadConfigJson(napi_env env, napi_callback_info info)
     if (argc >= 1 && argv[0])
         get_napi_string(env, argv[0], &cfg);
 
-    set_str_void_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.gamepad_cfg_set = true;
         g_cached.gamepad_cfg_json = cfg;
-        fn = g_engine.set_gamepad_config_json;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
     }
-    if (fn)
-        fn(cfg.c_str());
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_gamepad_config_json)
+            session->set_gamepad_config_json(cfg.c_str());
+    }
 
     return make_undefined(env);
 }
@@ -2066,13 +2370,12 @@ napi_value NapiSetVirtualStick(napi_env env, napi_callback_info info)
     if (argc >= 2 && argv[1]) napi_get_value_double(env, argv[1], &x);
     if (argc >= 3 && argv[2]) napi_get_value_double(env, argv[2], &y);
 
-    set_vstick_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.set_virtual_stick;
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_virtual_stick)
+            session->set_virtual_stick(stick_id, static_cast<float>(x), static_cast<float>(y));
     }
-    if (fn)
-        fn(stick_id, static_cast<float>(x), static_cast<float>(y));
 
     return make_undefined(env);
 }
@@ -2089,17 +2392,21 @@ napi_value NapiSetVirtualDpad(napi_env env, napi_callback_info info)
     if (argc >= 3 && argv[2]) napi_get_value_bool(env, argv[2], &left);
     if (argc >= 4 && argv[3]) napi_get_value_bool(env, argv[3], &right);
 
-    EngineKind kind = EngineKind::None;
-    set_vdpad_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        kind = g_engine.kind;
-        fn = g_engine.set_virtual_dpad;
+    EngineKind fallback_kind = EngineKind::None;
+    bool dispatched = false;
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            fallback_kind = session->kind;
+            if (session->set_virtual_dpad) {
+                /* Engine signature is (stick_mode, left, right, up, down) */
+                session->set_virtual_dpad(kStickModeArrows, left, right, up, down);
+                dispatched = true;
+            }
+        }
     }
-    if (fn) {
-        /* Engine signature is (stick_mode, left, right, up, down) */
-        fn(kStickModeArrows, left, right, up, down);
-    } else if (kind == EngineKind::System3) {
+    if (!dispatched && fallback_kind == EngineKind::System3) {
         /* System 3 has no vpad hook: emit Arrow SDL key transitions */
         const bool next[4] = { up, down, left, right };
         const int codes[4] = { kScancodeUp, kScancodeDown, kScancodeLeft, kScancodeRight };
@@ -2126,15 +2433,34 @@ napi_value NapiSetVirtualButton(napi_env env, napi_callback_info info)
     if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &button_id);
     if (argc >= 2 && argv[1]) napi_get_value_bool(env, argv[1], &pressed);
 
-    set_vbtn_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.set_virtual_button;
-    }
-    if (fn && button_id >= 0 && button_id < 32) {
-        /* Route as Joypad button action so we never duplicate synthetic key/mouse events
-         * pushed alongside virtual buttons by VirtualGamepadOverlay.ets */
-        fn(button_id, kInputActionJoypadBtn, button_id, 0, false, pressed);
+    if (button_id < 0 || button_id >= 32)
+        return make_undefined(env);
+
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_virtual_button) {
+            int joy_code = button_id;
+            if (session->kind == EngineKind::XSystem35) {
+                /* In xsystem35, ACTION_JOYPAD_BTN bits 0..3 are D-pad UP/DOWN/LEFT/RIGHT;
+                 * map virtual face/menu buttons to SYS35KEY_RET (bit 4), SYS35KEY_SPC (bit 5),
+                 * SYS35KEY_ESC (bit 6), and SYS35KEY_TAB (bit 7). */
+                switch (button_id) {
+                case 0: joy_code = 4; break; /* VBTN_A -> SYS35KEY_RET */
+                case 1: joy_code = 5; break; /* VBTN_B -> SYS35KEY_SPC */
+                case 2: joy_code = 6; break; /* VBTN_MENU -> SYS35KEY_ESC */
+                case 6: joy_code = 6; break; /* VirtualGamepadOverlay VBTN_MENU -> SYS35KEY_ESC */
+                case 3: joy_code = 7; break; /* VBTN_TAB -> SYS35KEY_TAB */
+                default:
+                    if (button_id < 4 || button_id > 7)
+                        return make_undefined(env);
+                    break;
+                }
+            }
+            /* Route as Joypad button action so we never duplicate synthetic key/mouse events
+             * pushed alongside virtual buttons by VirtualGamepadOverlay.ets */
+            session->set_virtual_button(button_id, kInputActionJoypadBtn, joy_code, 0, false, pressed);
+        }
     }
 
     return make_undefined(env);
@@ -2143,14 +2469,15 @@ napi_value NapiSetVirtualButton(napi_env env, napi_callback_info info)
 napi_value NapiClearVirtualInputs(napi_env env, napi_callback_info /*info*/)
 {
     EngineKind kind = EngineKind::None;
-    void_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        kind = g_engine.kind;
-        fn = g_engine.clear_virtual_inputs;
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            kind = session->kind;
+            if (session->clear_virtual_inputs)
+                session->clear_virtual_inputs();
+        }
     }
-    if (fn)
-        fn();
 
     if (kind == EngineKind::System3) {
         const int codes[4] = { kScancodeUp, kScancodeDown, kScancodeLeft, kScancodeRight };
@@ -2230,13 +2557,12 @@ napi_value NapiSetAiTranslateCallback(napi_env env, napi_callback_info info)
         g_ai_tsfn = new_tsfn;
     }
 
-    set_ai_cb_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.set_ai_callback;
-    }
-    if (fn) {
-        fn(new_tsfn ? ohos_ai_native_trampoline : nullptr);
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_ai_callback) {
+            session->set_ai_callback(new_tsfn ? ohos_ai_native_trampoline : nullptr);
+        }
     }
 
     if (old_tsfn) {
@@ -2260,13 +2586,12 @@ napi_value NapiSubmitAiTranslation(napi_env env, napi_callback_info info)
         return make_undefined(env);
     }
 
-    submit_ai_fn fn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_engine_mutex);
-        fn = g_engine.submit_ai_translation;
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->submit_ai_translation)
+            session->submit_ai_translation(source_text.c_str(), translated_text.c_str());
     }
-    if (fn)
-        fn(source_text.c_str(), translated_text.c_str());
 
     return make_undefined(env);
 }
@@ -2282,16 +2607,20 @@ napi_value NapiSetAiTranslateEnabled(napi_env env, napi_callback_info info)
     if (argc >= 1 && argv[0]) napi_get_value_bool(env, argv[0], &enabled);
     if (argc >= 2 && argv[1]) napi_get_value_bool(env, argv[1], &prefetch);
 
-    set_ai_enabled_fn fn = nullptr;
+    std::shared_ptr<EngineSession> session;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.ai_enabled_set = true;
         g_cached.ai_enabled = enabled;
         g_cached.ai_prefetch = prefetch;
-        fn = g_engine.set_ai_enabled;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
     }
-    if (fn)
-        fn(enabled, prefetch);
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_ai_enabled)
+            session->set_ai_enabled(enabled, prefetch);
+    }
 
     return make_undefined(env);
 }
@@ -2303,40 +2632,44 @@ napi_value NapiSetAiTranslateEnabled(napi_env env, napi_callback_info info)
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
-        { "initBridge",             nullptr, NapiInitBridge,             nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "launchGame",             nullptr, NapiLaunchGame,             nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "stopGame",               nullptr, NapiStopGame,               nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "isGameRunning",          nullptr, NapiIsGameRunning,          nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "notifyBackground",       nullptr, NapiNotifyBackground,       nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "extractArchive",         nullptr, NapiExtractArchive,         nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setGameSpeed",           nullptr, NapiSetGameSpeed,           nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "getGameSpeed",           nullptr, NapiGetGameSpeed,           nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setCtrlSkip",            nullptr, NapiSetCtrlSkip,            nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "getCtrlSkip",            nullptr, NapiGetCtrlSkip,            nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setAudioMixer",          nullptr, NapiSetAudioMixer,          nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "getAudioMixerJson",      nullptr, NapiGetAudioMixerJson,      nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "saveScreenshot",         nullptr, NapiSaveScreenshot,         nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setFontScale",           nullptr, NapiSetFontScale,           nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "getFontScale",           nullptr, NapiGetFontScale,           nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setUpscaler",            nullptr, NapiSetUpscaler,            nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "quickSaveSlot",          nullptr, NapiQuickSaveSlot,          nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "quickLoadSlot",          nullptr, NapiQuickLoadSlot,          nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "quickDeleteSlot",        nullptr, NapiQuickDeleteSlot,        nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "quickListSlotsJson",     nullptr, NapiQuickListSlotsJson,     nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "getModifierStateJson",   nullptr, NapiGetModifierStateJson,   nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "getModifierLocksJson",   nullptr, NapiGetModifierLocksJson,   nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setModifierLocksJson",   nullptr, NapiSetModifierLocksJson,   nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "applyModifierAction",    nullptr, NapiApplyModifierAction,    nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setGamepadConfigJson",   nullptr, NapiSetGamepadConfigJson,   nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setVirtualStick",        nullptr, NapiSetVirtualStick,        nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setVirtualDpad",         nullptr, NapiSetVirtualDpad,         nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setVirtualButton",       nullptr, NapiSetVirtualButton,       nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "clearVirtualInputs",     nullptr, NapiClearVirtualInputs,     nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "sendKeyEvent",           nullptr, NapiSendKeyEvent,           nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "sendMouseButton",        nullptr, NapiSendMouseButton,        nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setAiTranslateCallback", nullptr, NapiSetAiTranslateCallback, nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "submitAiTranslation",    nullptr, NapiSubmitAiTranslation,    nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setAiTranslateEnabled",  nullptr, NapiSetAiTranslateEnabled,  nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "initBridge",              nullptr, NapiInitBridge,              nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "launchGame",              nullptr, NapiLaunchGame,              nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "stopGame",                nullptr, NapiStopGame,                nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "isGameRunning",           nullptr, NapiIsGameRunning,           nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "notifyBackground",        nullptr, NapiNotifyBackground,        nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "extractArchive",          nullptr, NapiExtractArchive,          nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "cancelArchiveExtraction", nullptr, NapiCancelArchiveExtraction, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setGameSpeed",            nullptr, NapiSetGameSpeed,            nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getGameSpeed",            nullptr, NapiGetGameSpeed,            nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setCtrlSkip",             nullptr, NapiSetCtrlSkip,             nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getCtrlSkip",             nullptr, NapiGetCtrlSkip,             nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setAudioMixer",           nullptr, NapiSetAudioMixer,           nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getAudioMixerJson",       nullptr, NapiGetAudioMixerJson,       nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "saveScreenshot",          nullptr, NapiSaveScreenshot,          nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "saveScreenshotAsync",     nullptr, NapiSaveScreenshotAsync,     nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setFontScale",            nullptr, NapiSetFontScale,            nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getFontScale",            nullptr, NapiGetFontScale,            nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setUpscaler",             nullptr, NapiSetUpscaler,             nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "quickSaveSlot",           nullptr, NapiQuickSaveSlot,           nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "quickSaveSlotAsync",      nullptr, NapiQuickSaveSlotAsync,      nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "quickLoadSlot",           nullptr, NapiQuickLoadSlot,           nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "quickLoadSlotAsync",      nullptr, NapiQuickLoadSlotAsync,      nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "quickDeleteSlot",         nullptr, NapiQuickDeleteSlot,         nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "quickListSlotsJson",      nullptr, NapiQuickListSlotsJson,      nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getModifierStateJson",    nullptr, NapiGetModifierStateJson,    nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getModifierLocksJson",    nullptr, NapiGetModifierLocksJson,    nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setModifierLocksJson",    nullptr, NapiSetModifierLocksJson,    nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "applyModifierAction",     nullptr, NapiApplyModifierAction,     nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setGamepadConfigJson",    nullptr, NapiSetGamepadConfigJson,    nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setVirtualStick",         nullptr, NapiSetVirtualStick,         nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setVirtualDpad",          nullptr, NapiSetVirtualDpad,          nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setVirtualButton",        nullptr, NapiSetVirtualButton,        nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "clearVirtualInputs",      nullptr, NapiClearVirtualInputs,      nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "sendKeyEvent",            nullptr, NapiSendKeyEvent,            nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "sendMouseButton",         nullptr, NapiSendMouseButton,         nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setAiTranslateCallback",  nullptr, NapiSetAiTranslateCallback,  nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "submitAiTranslation",     nullptr, NapiSubmitAiTranslation,     nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setAiTranslateEnabled",   nullptr, NapiSetAiTranslateEnabled,   nullptr, nullptr, nullptr, napi_default, nullptr },
     };
 
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

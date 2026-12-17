@@ -121,11 +121,14 @@ struct GameDetailPage {
   @State private showDeleteDialog: boolean = false;
   @State private showUncensoredDialog: boolean = false;
   @State private showModifierDialog: boolean = false;
+  @State private instanceSizes: Record<string, number> = {};
 
   private activeCancelToken: CancelToken | null = null;
   private disclaimerController: CustomDialogController | null = null;
   private storeController: CustomDialogController | null = null;
   private touchGuideController: CustomDialogController | null = null;
+  private pageDisappeared: boolean = false;
+  private sizeLoadToken: number = 0;
 
   private palette(): ThemePalette {
     return resolveActivePalette(
@@ -232,7 +235,7 @@ struct GameDetailPage {
     if (this.gameSettings.upscaler.mode === 'nearest') {
       return name;
     }
-    const pct: number = Math.max(0, Math.min(100, this.gameSettings.upscaler.strength));
+    const pct: number = Math.max(0, Math.min(200, this.gameSettings.upscaler.strength));
     return name + ' ' + pct.toString() + '%';
   }
 
@@ -245,10 +248,51 @@ struct GameDetailPage {
 
   private modifierRowValue(): string {
     const speedStr: string = (this.gameSettings.gameSpeedPercent / 100.0).toFixed(1) + 'x';
-    if (this.gameSettings.floatingOverlayEnabled || this.gameSettings.modifierOverlayEnabled) {
+    if (this.gameSettings.floatingOverlayEnabled && this.gameSettings.modifierOverlayEnabled) {
+      return '悬浮球与修改器开 · ' + speedStr;
+    }
+    if (this.gameSettings.floatingOverlayEnabled) {
       return '悬浮球开 · ' + speedStr;
     }
+    if (this.gameSettings.modifierOverlayEnabled) {
+      return '修改器开 · ' + speedStr;
+    }
     return '已关闭 · ' + speedStr;
+  }
+
+  private displaySizeFor(inst: InstalledGameInfo): string {
+    const computed: number | undefined = this.instanceSizes[inst.dirPath];
+    const bytes: number = computed !== undefined ? computed : inst.sizeBytes;
+    return bytes > 0 ? formatBytes(bytes) : '计算中…';
+  }
+
+  private refreshInstalledSizesAsync(targets: InstalledGameInfo[]): void {
+    const token: number = ++this.sizeLoadToken;
+    if (targets.length === 0) {
+      this.instanceSizes = {};
+      return;
+    }
+    const loadAll = async (): Promise<void> => {
+      const storage: GameStorageService = GameStorageService.getInstance();
+      const nextMap: Record<string, number> = {};
+      for (let i = 0; i < targets.length; i++) {
+        if (this.pageDisappeared || token !== this.sizeLoadToken) {
+          return;
+        }
+        const dirPath: string = targets[i].dirPath;
+        try {
+          nextMap[dirPath] = await storage.getGameSizeBytesAsync(dirPath);
+        } catch (_e) {
+          nextMap[dirPath] = 0;
+        }
+      }
+      if (!this.pageDisappeared && token === this.sizeLoadToken) {
+        this.instanceSizes = nextMap;
+      }
+    };
+    loadAll().catch((_err: Error) => {
+      // Ignore background size estimation failure
+    });
   }
 
   private audioMixerSummary(): string {
@@ -259,6 +303,7 @@ struct GameDetailPage {
   }
 
   aboutToAppear(): void {
+    this.pageDisappeared = false;
     const rawParams: Object | undefined = router.getParams();
     if (rawParams !== undefined && rawParams !== null) {
       const p: GameDetailParams = rawParams as GameDetailParams;
@@ -269,10 +314,13 @@ struct GameDetailPage {
   }
 
   onPageShow(): void {
+    CatalogService.getInstance().notifyIconViewsVisible();
     this.reloadState();
   }
 
   aboutToDisappear(): void {
+    this.pageDisappeared = true;
+    this.sizeLoadToken++;
     if (this.activeCancelToken !== null) {
       this.activeCancelToken.cancel();
       this.activeCancelToken = null;
@@ -379,6 +427,7 @@ struct GameDetailPage {
       this.installedUncensored = null;
       this.saves = [];
     }
+    this.refreshInstalledSizesAsync(matchedInstances);
   }
 
   private persistSettings(next: PerGameSettings): void {
@@ -697,14 +746,27 @@ struct GameDetailPage {
       ]
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
       if (res.index === 1) {
-        try {
-          ModAndPatchService.getInstance().restoreVanilla(dirPath);
-          this.reloadState();
-          promptAction.showToast({ message: '已还原原版文件' });
-        } catch (err) {
-          const msg: string = err instanceof Error ? err.message : String(err);
-          promptAction.showToast({ message: '还原失败: ' + msg });
+        if (this.busy) {
+          return;
         }
+        this.busy = true;
+        this.busyTitle = '正在还原原版文件';
+        this.busyMessage = '正在恢复备份文件…';
+        this.busyPercent = 50;
+        this.busyBytesInfo = '';
+        this.hasCancelToken = false;
+        ModAndPatchService.getInstance().restoreVanillaAsync(dirPath).then(() => {
+          this.busy = false;
+          if (!this.pageDisappeared) {
+            this.reloadState();
+            promptAction.showToast({ message: '已还原原版文件' });
+          }
+        }).catch((err: Error) => {
+          this.busy = false;
+          if (!this.pageDisappeared) {
+            promptAction.showToast({ message: '还原失败: ' + err.message });
+          }
+        });
       }
     }).catch((_e: Error) => {
       // Cancelled
@@ -933,14 +995,33 @@ struct GameDetailPage {
       ]
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
       if (res.index === 1) {
-        GameStorageService.getInstance().deleteInstalledGame(target, deleteSaves);
-        promptAction.showToast({ message: '已删除游戏' });
-        if (this.catalog === null) {
-          router.back();
-        } else {
-          this.requestedDirName = '';
-          this.reloadState();
+        if (this.busy) {
+          return;
         }
+        this.busy = true;
+        this.busyTitle = deleteSaves ? '正在删除游戏与存档' : '正在删除游戏本体';
+        this.busyMessage = '正在移除本地文件: ' + target.dirName;
+        this.busyPercent = 50;
+        this.busyBytesInfo = '';
+        this.hasCancelToken = false;
+        GameStorageService.getInstance().deleteInstalledGameAsync(target, deleteSaves).then(() => {
+          this.busy = false;
+          if (this.pageDisappeared) {
+            return;
+          }
+          promptAction.showToast({ message: '已删除游戏' });
+          if (this.catalog === null) {
+            router.back();
+          } else {
+            this.requestedDirName = '';
+            this.reloadState();
+          }
+        }).catch((err: Error) => {
+          this.busy = false;
+          if (!this.pageDisappeared) {
+            promptAction.showToast({ message: '删除失败: ' + err.message });
+          }
+        });
       }
     }).catch((_e: Error) => {
       // Cancelled
@@ -1741,7 +1822,7 @@ struct GameDetailPage {
                             : this.palette().textPrimary
                         )
                       Text(
-                        formatBytes(inst.sizeBytes) +
+                        this.displaySizeFor(inst) +
                         (inst.hasMod && inst.modVersion.length > 0 ? ' · MOD: ' + inst.modVersion : ' · 原版')
                       )
                         .fontSize(12)
@@ -2044,7 +2125,7 @@ struct GameDetailPage {
                   .fontSize(19)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette().textPrimary)
-                Text(this.installed.dirName + ' · ' + formatBytes(this.installed.sizeBytes))
+                Text(this.installed.dirName + ' · ' + this.displaySizeFor(this.installed))
                   .fontSize(12)
                   .fontColor(this.palette().textSecondary)
               }
@@ -2297,7 +2378,7 @@ struct GameDetailPage {
                 .border({ width: 1, color: this.palette().cardBorder })
                 .clip(true)
 
-                // Game Speed Slider (50%~400%)
+                // Game Speed Slider (50%~500%)
                 Column({ space: 8 }) {
                   Row() {
                     Text('默认游戏倍速')
@@ -2317,7 +2398,7 @@ struct GameDetailPage {
                   Slider({
                     value: this.gameSettings.gameSpeedPercent,
                     min: 50,
-                    max: 400,
+                    max: 500,
                     step: 25,
                     style: SliderStyle.OutSet
                   })
@@ -2393,7 +2474,7 @@ struct GameDetailPage {
                       .fontSize(13)
                       .fontColor(this.palette().textSecondary)
                       .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.master, min: 0, max: 100, step: 5 })
+                    Slider({ value: this.gameSettings.audioMixer.master, min: 0, max: 200, step: 5 })
                       .layoutWeight(1)
                       .selectedColor(this.tunedGameAccent())
                       .onChange((v: number, _mode: SliderChangeMode) => {
@@ -2405,7 +2486,7 @@ struct GameDetailPage {
                       .fontSize(12)
                       .fontFamily('monospace')
                       .fontColor(this.palette().textPrimary)
-                      .width(38)
+                      .width(44)
                       .textAlign(TextAlign.End)
                   }
                   .width('100%')
@@ -2416,7 +2497,7 @@ struct GameDetailPage {
                       .fontSize(13)
                       .fontColor(this.palette().textSecondary)
                       .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.bgm, min: 0, max: 100, step: 5 })
+                    Slider({ value: this.gameSettings.audioMixer.bgm, min: 0, max: 200, step: 5 })
                       .layoutWeight(1)
                       .selectedColor(this.tunedGameAccent())
                       .onChange((v: number, _mode: SliderChangeMode) => {
@@ -2428,7 +2509,7 @@ struct GameDetailPage {
                       .fontSize(12)
                       .fontFamily('monospace')
                       .fontColor(this.palette().textPrimary)
-                      .width(38)
+                      .width(44)
                       .textAlign(TextAlign.End)
                   }
                   .width('100%')
@@ -2439,7 +2520,7 @@ struct GameDetailPage {
                       .fontSize(13)
                       .fontColor(this.palette().textSecondary)
                       .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.se, min: 0, max: 100, step: 5 })
+                    Slider({ value: this.gameSettings.audioMixer.se, min: 0, max: 200, step: 5 })
                       .layoutWeight(1)
                       .selectedColor(this.tunedGameAccent())
                       .onChange((v: number, _mode: SliderChangeMode) => {
@@ -2451,7 +2532,7 @@ struct GameDetailPage {
                       .fontSize(12)
                       .fontFamily('monospace')
                       .fontColor(this.palette().textPrimary)
-                      .width(38)
+                      .width(44)
                       .textAlign(TextAlign.End)
                   }
                   .width('100%')
@@ -2462,7 +2543,7 @@ struct GameDetailPage {
                       .fontSize(13)
                       .fontColor(this.palette().textSecondary)
                       .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.voice, min: 0, max: 100, step: 5 })
+                    Slider({ value: this.gameSettings.audioMixer.voice, min: 0, max: 200, step: 5 })
                       .layoutWeight(1)
                       .selectedColor(this.tunedGameAccent())
                       .onChange((v: number, _mode: SliderChangeMode) => {
@@ -2474,7 +2555,7 @@ struct GameDetailPage {
                       .fontSize(12)
                       .fontFamily('monospace')
                       .fontColor(this.palette().textPrimary)
-                      .width(38)
+                      .width(44)
                       .textAlign(TextAlign.End)
                   }
                   .width('100%')

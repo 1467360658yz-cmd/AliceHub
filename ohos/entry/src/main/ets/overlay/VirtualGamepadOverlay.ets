@@ -59,6 +59,7 @@ interface RawGamepadLayout {
   btnMenu?: RawPointPos;
   btnCtrl?: RawPointPos;
   abxySwap?: boolean;
+  hasCustomLayout?: boolean;
   dpadX?: number;
   dpadY?: number;
   actionsX?: number;
@@ -149,6 +150,7 @@ export struct VirtualGamepadOverlay {
 
   @State layoutOpacityOverride: number = -1;
   @State layoutScaleOverride: number = -1;
+  private activeDpadTouchId: number = -1;
 
   aboutToAppear(): void {
     this.parseLayoutJson();
@@ -201,24 +203,13 @@ export struct VirtualGamepadOverlay {
           const pct: number = parsed.scale <= 3.0 ? parsed.scale * 100 : parsed.scale;
           this.layoutScaleOverride = Math.round(clampFloat(pct, 70, 140));
         }
-        if (parsed.abxySwap !== undefined) {
+        if (parsed.abxySwap !== undefined && parsed.hasCustomLayout !== false) {
           this.abxySwap = parsed.abxySwap === true;
         }
       }
 
       const dpadX: number | null = extractPointX(parsed.dpad);
       const dpadY: number | null = extractPointY(parsed.dpad);
-      if (dpadX !== null && dpadY !== null) {
-        this.customDpadXNorm = dpadX;
-        this.customDpadYNorm = dpadY;
-        this.hasCustomDpadPos = true;
-      } else if (parsed.dpadX !== undefined && parsed.dpadY !== undefined) {
-        this.customDpadXNorm = clampFloat(parsed.dpadX, 0.04, 0.96);
-        this.customDpadYNorm = clampFloat(parsed.dpadY, 0.06, 0.94);
-        this.hasCustomDpadPos = true;
-      }
-
-      // Per-button coordinates from GamepadSettingsSheet ({ dpad, btnA, btnB, btnMenu, btnCtrl })
       const aX: number | null = extractPointX(parsed.btnA);
       const aY: number | null = extractPointY(parsed.btnA);
       const bX: number | null = extractPointX(parsed.btnB);
@@ -227,37 +218,69 @@ export struct VirtualGamepadOverlay {
       const mY: number | null = extractPointY(parsed.btnMenu);
       const cX: number | null = extractPointX(parsed.btnCtrl);
       const cY: number | null = extractPointY(parsed.btnCtrl);
-      if (aX !== null && aY !== null) {
-        this.customAXNorm = aX;
-        this.customAYNorm = aY;
-        this.hasPerButtonLayout = true;
-      }
-      if (bX !== null && bY !== null) {
-        this.customBXNorm = bX;
-        this.customBYNorm = bY;
-        this.hasPerButtonLayout = true;
-      }
-      if (mX !== null && mY !== null) {
-        this.customMenuXNorm = mX;
-        this.customMenuYNorm = mY;
-        this.hasPerButtonLayout = true;
-      }
-      if (cX !== null && cY !== null) {
-        this.customCtrlXNorm = cX;
-        this.customCtrlYNorm = cY;
-        this.hasPerButtonLayout = true;
-      }
 
-      const actX: number | null = extractPointX(parsed.actions);
-      const actY: number | null = extractPointY(parsed.actions);
-      if (actX !== null && actY !== null) {
-        this.customActionsXNorm = actX;
-        this.customActionsYNorm = actY;
-        this.hasCustomActionsCluster = true;
-      } else if (parsed.actionsX !== undefined && parsed.actionsY !== undefined) {
-        this.customActionsXNorm = clampFloat(parsed.actionsX, 0.04, 0.96);
-        this.customActionsYNorm = clampFloat(parsed.actionsY, 0.06, 0.94);
-        this.hasCustomActionsCluster = true;
+      const isLegacyDefaultSheetJson: boolean =
+        parsed.hasCustomLayout === undefined &&
+        virt === undefined &&
+        parsed.controls === undefined &&
+        parsed.actions === undefined &&
+        dpadX !== null && dpadY !== null &&
+        aX !== null && aY !== null &&
+        bX !== null && bY !== null &&
+        mX !== null && mY !== null &&
+        cX !== null && cY !== null &&
+        Math.abs(dpadX - 0.16) <= 0.001 && Math.abs(dpadY - 0.66) <= 0.001 &&
+        Math.abs(aX - 0.88) <= 0.001 && Math.abs(aY - 0.72) <= 0.001 &&
+        Math.abs(bX - 0.76) <= 0.001 && Math.abs(bY - 0.76) <= 0.001 &&
+        Math.abs(mX - 0.64) <= 0.001 && Math.abs(mY - 0.78) <= 0.001 &&
+        Math.abs(cX - 0.82) <= 0.001 && Math.abs(cY - 0.44) <= 0.001;
+
+      const allowCustomPositions: boolean = parsed.hasCustomLayout !== false && !isLegacyDefaultSheetJson;
+
+      if (allowCustomPositions) {
+        if (dpadX !== null && dpadY !== null) {
+          this.customDpadXNorm = dpadX;
+          this.customDpadYNorm = dpadY;
+          this.hasCustomDpadPos = true;
+        } else if (parsed.dpadX !== undefined && parsed.dpadY !== undefined) {
+          this.customDpadXNorm = clampFloat(parsed.dpadX, 0.04, 0.96);
+          this.customDpadYNorm = clampFloat(parsed.dpadY, 0.06, 0.94);
+          this.hasCustomDpadPos = true;
+        }
+
+        // Per-button coordinates from GamepadSettingsSheet ({ dpad, btnA, btnB, btnMenu, btnCtrl })
+        if (aX !== null && aY !== null) {
+          this.customAXNorm = aX;
+          this.customAYNorm = aY;
+          this.hasPerButtonLayout = true;
+        }
+        if (bX !== null && bY !== null) {
+          this.customBXNorm = bX;
+          this.customBYNorm = bY;
+          this.hasPerButtonLayout = true;
+        }
+        if (mX !== null && mY !== null) {
+          this.customMenuXNorm = mX;
+          this.customMenuYNorm = mY;
+          this.hasPerButtonLayout = true;
+        }
+        if (cX !== null && cY !== null) {
+          this.customCtrlXNorm = cX;
+          this.customCtrlYNorm = cY;
+          this.hasPerButtonLayout = true;
+        }
+
+        const actX: number | null = extractPointX(parsed.actions);
+        const actY: number | null = extractPointY(parsed.actions);
+        if (actX !== null && actY !== null) {
+          this.customActionsXNorm = actX;
+          this.customActionsYNorm = actY;
+          this.hasCustomActionsCluster = true;
+        } else if (parsed.actionsX !== undefined && parsed.actionsY !== undefined) {
+          this.customActionsXNorm = clampFloat(parsed.actionsX, 0.04, 0.96);
+          this.customActionsYNorm = clampFloat(parsed.actionsY, 0.06, 0.94);
+          this.hasCustomActionsCluster = true;
+        }
       }
 
       // Android GamepadProfile controls[] compatibility
@@ -415,7 +438,17 @@ export struct VirtualGamepadOverlay {
     return Math.max(10, this.viewportH - h - 18);
   }
 
-  private releaseAll(): void {
+  private releaseAll(includeCtrlSkip: boolean = true): void {
+    const wasA: boolean = this.pressedA;
+    const wasB: boolean = this.pressedB;
+    const wasMenu: boolean = this.pressedMenu;
+    const wasAuto: boolean = this.pressedAuto;
+    const wasHide: boolean = this.pressedHide;
+    const wasLClick: boolean = this.pressedLClick;
+    const wasRClick: boolean = this.pressedRClick;
+    const wasCtrl: boolean = this.ctrlSkipActive;
+
+    this.activeDpadTouchId = -1;
     this.dpadUp = false;
     this.dpadDown = false;
     this.dpadLeft = false;
@@ -427,6 +460,46 @@ export struct VirtualGamepadOverlay {
     this.pressedHide = false;
     this.pressedLClick = false;
     this.pressedRClick = false;
+
+    if (wasA) {
+      if (this.abxySwap) {
+        this.dispatchFaceB(false);
+      } else {
+        this.dispatchFaceA(false);
+      }
+    }
+    if (wasB) {
+      if (this.abxySwap) {
+        this.dispatchFaceA(false);
+      } else {
+        this.dispatchFaceB(false);
+      }
+    }
+    if (wasMenu) {
+      this.sendVirtualBtn(VBTN_MENU, false);
+      this.sendKey(SDL_SCANCODE_ESCAPE, false);
+    }
+    if (wasAuto) {
+      this.sendKey(SDL_SCANCODE_A, false);
+    }
+    if (wasHide) {
+      this.sendKey(SDL_SCANCODE_SPACE, false);
+    }
+    if (wasLClick) {
+      this.sendMouse(SDL_BUTTON_LEFT, false);
+    }
+    if (wasRClick) {
+      this.sendMouse(SDL_BUTTON_RIGHT, false);
+    }
+    if (includeCtrlSkip && wasCtrl) {
+      this.ctrlSkipActive = false;
+      this.sendKey(SDL_SCANCODE_LCTRL, false);
+      try {
+        alicehub.setCtrlSkip(false);
+      } catch (_err) {
+        // Ignore during teardown
+      }
+    }
     try {
       alicehub.setVirtualDpad(false, false, false, false);
       alicehub.clearVirtualInputs();
@@ -450,16 +523,60 @@ export struct VirtualGamepadOverlay {
     }
   }
 
+  private findTouchById(list: TouchObject[], touchId: number): TouchObject | null {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === touchId) {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
   private handleDpadTouch(event: TouchEvent): void {
+    const changed: TouchObject[] = event.changedTouches;
+    const touches: TouchObject[] = event.touches;
+
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      let activeEnded: boolean = this.activeDpadTouchId < 0 || changed.length === 0;
+      if (!activeEnded) {
+        activeEnded = this.findTouchById(changed, this.activeDpadTouchId) !== null;
+      }
+      if (activeEnded) {
+        this.activeDpadTouchId = -1;
+        this.updateDpad(false, false, false, false);
+      }
+      return;
+    }
+
+    if (event.type === TouchType.Down && this.activeDpadTouchId < 0) {
+      if (changed.length > 0) {
+        this.activeDpadTouchId = changed[0].id;
+      } else if (touches.length > 0) {
+        this.activeDpadTouchId = touches[0].id;
+      }
+    }
+
+    let touch: TouchObject | null = null;
+    if (this.activeDpadTouchId >= 0) {
+      touch = this.findTouchById(changed, this.activeDpadTouchId);
+      if (touch === null) {
+        touch = this.findTouchById(touches, this.activeDpadTouchId);
+      }
+      if (touch === null) {
+        if (touches.length === 0) {
+          this.activeDpadTouchId = -1;
+          this.updateDpad(false, false, false, false);
+        }
+        return;
+      }
+    } else if (touches.length > 0) {
+      touch = touches[0];
+      this.activeDpadTouchId = touch.id;
+    } else {
       this.updateDpad(false, false, false, false);
       return;
     }
-    if (event.touches.length === 0) {
-      this.updateDpad(false, false, false, false);
-      return;
-    }
-    const touch: TouchObject = event.touches[0];
+
     const center: number = this.dpadDiameter() * 0.5;
     const deadzone: number = this.dpadDeadzone();
     const dx: number = touch.x - center;
@@ -508,7 +625,7 @@ export struct VirtualGamepadOverlay {
 
   private toggleAbxySwap(): void {
     const wasCtrlSkip: boolean = this.ctrlSkipActive;
-    this.releaseAll();
+    this.releaseAll(false);
     if (wasCtrlSkip) {
       this.ctrlSkipActive = true;
       try {

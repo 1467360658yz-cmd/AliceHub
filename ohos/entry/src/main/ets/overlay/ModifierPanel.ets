@@ -698,6 +698,24 @@ export struct ModifierPanel {
     return field.defaultVal.toString();
   }
 
+  private getFieldDraftReactive(field: NumericFieldSpec): string {
+    const _rev: number = this.numericFormRevision;
+    const val: string | undefined = this.draftValues.get(field.actionKey);
+    if (val !== undefined) {
+      return _rev >= 0 ? val : val;
+    }
+    return field.defaultVal.toString();
+  }
+
+  private getStatValue(statKey: string, fallback: string): string {
+    for (let i = 0; i < this.stats.length; i++) {
+      if (this.stats[i].key === statKey) {
+        return this.stats[i].value;
+      }
+    }
+    return fallback;
+  }
+
   private resetNumericForm(): void {
     this.editedFields.clear();
     for (let i = 0; i < this.numericFields.length; i++) {
@@ -769,7 +787,10 @@ export struct ModifierPanel {
     if (rawStateText && rawStateText.trim().length > 0) {
       this.rawStatePreview = rawStateText.length > 480 ? rawStateText.substring(0, 480) + '…' : rawStateText;
       try {
-        const stateObj: RawModifierState = JSON.parse(rawStateText) as RawModifierState;
+        const parsedState: Object = JSON.parse(rawStateText) as Object;
+        const stateObj: RawModifierState = parsedState as RawModifierState;
+        const stateRec: Record<string, Object> = parsedState as Record<string, Object>;
+        parsedStateRec = stateRec;
         if (stateObj.inGame !== undefined) {
           resolvedInGame = stateObj.inGame === true;
         }
@@ -799,8 +820,6 @@ export struct ModifierPanel {
           }
         }
 
-        const stateRec: Record<string, Object> = JSON.parse(rawStateText) as Record<string, Object>;
-        parsedStateRec = stateRec;
         const keys: string[] = Object.keys(stateRec);
         for (let i = 0; i < keys.length; i++) {
           const k: string = keys[i];
@@ -824,13 +843,14 @@ export struct ModifierPanel {
 
     if (rawLocksText && rawLocksText.trim().length > 0) {
       try {
-        const locksObj: RawLocksObject = JSON.parse(rawLocksText) as RawLocksObject;
+        const parsedLocks: Object = JSON.parse(rawLocksText) as Object;
+        const locksObj: RawLocksObject = parsedLocks as RawLocksObject;
         if (locksObj.mask !== undefined) {
           resolvedMask = Math.floor(locksObj.mask);
         } else if (locksObj.lockMask !== undefined) {
           resolvedMask = Math.floor(locksObj.lockMask);
         } else {
-          const lockMap: Record<string, Object> = JSON.parse(rawLocksText) as Record<string, Object>;
+          const lockMap: Record<string, Object> = parsedLocks as Record<string, Object>;
           const mappedVal: Object | undefined = lockMap[resolvedGame];
           if (mappedVal !== undefined && typeof mappedVal === 'number') {
             resolvedMask = Math.floor(mappedVal as number);
@@ -866,6 +886,10 @@ export struct ModifierPanel {
   }
 
   private toggleLockBit(bit: number, enabled: boolean): void {
+    const currentlyEnabled: boolean = (this.lockMask & bit) !== 0;
+    if (currentlyEnabled === enabled) {
+      return;
+    }
     const nextMask: number = enabled ? (this.lockMask | bit) : (this.lockMask & (~bit));
     this.lockMask = nextMask;
 
@@ -1023,7 +1047,7 @@ export struct ModifierPanel {
                       Text(st.label)
                         .fontSize(11)
                         .fontColor('#8F9AB0')
-                      Text(st.value)
+                      Text(this.getStatValue(st.key, st.value))
                         .fontSize(11)
                         .fontWeight(FontWeight.Bold)
                         .fontColor('#F2F4F8')
@@ -1083,7 +1107,7 @@ export struct ModifierPanel {
                         .alignItems(HorizontalAlign.Start)
 
                         TextInput({
-                          text: this.getFieldDraft(field),
+                          text: this.getFieldDraftReactive(field),
                           placeholder: field.defaultVal.toString()
                         })
                           .type(InputType.Number)
@@ -1104,7 +1128,7 @@ export struct ModifierPanel {
                       .width('100%')
                       .alignItems(VerticalAlign.Center)
                     },
-                    (field: NumericFieldSpec) => `${field.actionKey}_${this.numericFormRevision}`
+                    (field: NumericFieldSpec) => field.actionKey
                   )
                 }
                 .width('100%')
@@ -1169,7 +1193,7 @@ export struct ModifierPanel {
                       .fontColor('#F2F4F8')
                       .layoutWeight(1)
 
-                    Toggle({ type: ToggleType.Switch, isOn: item.enabled })
+                    Toggle({ type: ToggleType.Switch, isOn: (this.lockMask & item.bit) !== 0 })
                       .selectedColor(this.readableAccent())
                       .onChange((isOn: boolean) => {
                         this.toggleLockBit(item.bit, isOn);
@@ -1179,7 +1203,7 @@ export struct ModifierPanel {
                   .padding({ top: 3, bottom: 3 })
                   .alignItems(VerticalAlign.Center)
                 },
-                (item: ModifierLockItem) => `${item.bit}_${item.enabled ? 1 : 0}`
+                (item: ModifierLockItem) => item.bit.toString()
               )
             }
             .width('100%')

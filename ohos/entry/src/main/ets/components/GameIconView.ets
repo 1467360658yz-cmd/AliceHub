@@ -19,6 +19,8 @@ export struct GameIconView {
   @Prop cornerRadius: number = 14;
   @Prop innerPadding: number = 0;
   @Prop isDark: boolean = false;
+  @StorageProp('alicehub_icon_epoch') @Watch('onIconEpochChange') iconEpoch: number = 0;
+  @StorageProp('alicehub_icon_visible_rev') @Watch('onIconVisibleChange') iconVisibleRev: number = 0;
   @State private pixelMap: image.PixelMap | null = null;
   private activeIconKey: string = '';
 
@@ -28,6 +30,16 @@ export struct GameIconView {
 
   private onIconFileChange(): void {
     this.loadIcon();
+  }
+
+  private onIconEpochChange(): void {
+    this.pixelMap = null;
+  }
+
+  private onIconVisibleChange(): void {
+    if (this.pixelMap === null && this.iconFile.trim().length > 0) {
+      this.loadIcon();
+    }
   }
 
   private loadIcon(): void {

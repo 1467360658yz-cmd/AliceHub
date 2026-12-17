@@ -129,13 +129,28 @@ struct GamePage {
   private hasExplicitEnv: boolean = false;
   private gameRunning: boolean = false;
   private userRequestedExit: boolean = false;
+  private exitInProgress: boolean = false;
   private hasNavigatedBack: boolean = false;
   private pageDisappeared: boolean = false;
+  private launchRetryTimerId: number = -1;
+  private exitWaitTimerId: number = -1;
+
+  private clearLifecycleTimers(): void {
+    if (this.launchRetryTimerId !== -1) {
+      clearTimeout(this.launchRetryTimerId);
+      this.launchRetryTimerId = -1;
+    }
+    if (this.exitWaitTimerId !== -1) {
+      clearTimeout(this.exitWaitTimerId);
+      this.exitWaitTimerId = -1;
+    }
+  }
 
   aboutToAppear(): void {
     this.pageDisappeared = false;
     this.hasNavigatedBack = false;
     this.userRequestedExit = false;
+    this.exitInProgress = false;
 
     const ctx: common.UIAbilityContext | undefined = this.resolveAbilityContext();
     if (ctx !== undefined) {
@@ -151,11 +166,32 @@ struct GamePage {
 
     this.loadRouterParamsAndSettings();
     this.enterImmersiveLandscape();
-    this.startNativeGame();
+    this.launchWhenPreviousSessionStopped(0);
+  }
+
+  private launchWhenPreviousSessionStopped(attempt: number): void {
+    if (this.pageDisappeared || this.userRequestedExit) {
+      return;
+    }
+    let prevRunning: boolean = false;
+    try {
+      prevRunning = alicehub.isGameRunning();
+    } catch (_err) {
+      prevRunning = false;
+    }
+    if (!prevRunning || attempt >= 80) {
+      this.startNativeGame();
+      return;
+    }
+    this.launchRetryTimerId = setTimeout(() => {
+      this.launchRetryTimerId = -1;
+      this.launchWhenPreviousSessionStopped(attempt + 1);
+    }, 50);
   }
 
   aboutToDisappear(): void {
     this.pageDisappeared = true;
+    this.clearLifecycleTimers();
     this.persistRuntimeSettings();
     try {
       AiTranslateService.getInstance().detachFromNativeBridge();
@@ -362,6 +398,7 @@ struct GamePage {
         const saved: PerGameSettings = SettingsService.getInstance().getPerGameSettings(this.gameId);
         this.showGamepad = saved.gamepadOverlayEnabled;
         this.floatingOverlayEnabled = saved.floatingOverlayEnabled;
+        this.showModifier = saved.modifierOverlayEnabled;
         this.gamepadOpacity = saved.virtualGamepadOpacity;
         this.gamepadScale = saved.virtualGamepadScale;
         this.gamepadAbxySwap = saved.virtualGamepadAbxySwap;
@@ -381,9 +418,10 @@ struct GamePage {
       } catch (_err) {
         // Use built-in defaults
       }
-      this.gamepadConfigJson = this.loadCustomGamepadConfigJson();
-      if (this.gamepadConfigJson.length > 0) {
-        this.gamepadAbxySwap = SettingsService.getInstance().getGamepadLayoutConfig(this.gameId).abxySwap;
+      if (SettingsService.getInstance().hasCustomGamepadLayout(this.gameId)) {
+        this.gamepadConfigJson = this.loadCustomGamepadConfigJson();
+      } else {
+        this.gamepadConfigJson = '';
       }
     }
 
@@ -525,9 +563,11 @@ struct GamePage {
     }
     try {
       const svc: SettingsService = SettingsService.getInstance();
-      const layout: GamepadLayoutConfig = svc.getGamepadLayoutConfig(this.gameId);
-      layout.abxySwap = swapped;
-      this.gamepadConfigJson = svc.saveGamepadLayoutConfig(this.gameId, layout);
+      if (svc.hasCustomGamepadLayout(this.gameId)) {
+        const layout: GamepadLayoutConfig = svc.getGamepadLayoutConfig(this.gameId);
+        layout.abxySwap = swapped;
+        this.gamepadConfigJson = svc.saveGamepadLayoutConfig(this.gameId, layout);
+      }
       const next: PerGameSettings = clonePerGameSettings(svc.getPerGameSettings(this.gameId));
       next.virtualGamepadAbxySwap = swapped;
       svc.savePerGameSettings(this.gameId, next);
@@ -668,16 +708,23 @@ struct GamePage {
   }
 
   private requestExitGame(): void {
+    if (this.exitInProgress) {
+      return;
+    }
+    this.exitInProgress = true;
     this.userRequestedExit = true;
+    this.clearLifecycleTimers();
     this.persistRuntimeSettings();
     try {
       AiTranslateService.getInstance().detachFromNativeBridge();
     } catch (_err) {
       // Ignore
     }
+    let wasRunning: boolean = false;
     try {
       alicehub.clearVirtualInputs();
       if (this.gameRunning || alicehub.isGameRunning()) {
+        wasRunning = true;
         alicehub.stopGame();
       }
     } catch (err) {
@@ -685,13 +732,38 @@ struct GamePage {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'requestExitGame stopGame warning: %{public}s', msg);
     }
     this.gameRunning = false;
-    this.navigateBackSafely();
+    if (!wasRunning) {
+      this.navigateBackSafely();
+      return;
+    }
+    this.waitExitBeforeNavigateBack(0);
+  }
+
+  private waitExitBeforeNavigateBack(attempt: number): void {
+    if (this.hasNavigatedBack || this.pageDisappeared) {
+      return;
+    }
+    let stillRunning: boolean = false;
+    try {
+      stillRunning = alicehub.isGameRunning();
+    } catch (_err) {
+      stillRunning = false;
+    }
+    if (!stillRunning || attempt >= 10) {
+      this.navigateBackSafely();
+      return;
+    }
+    this.exitWaitTimerId = setTimeout(() => {
+      this.exitWaitTimerId = -1;
+      this.waitExitBeforeNavigateBack(attempt + 1);
+    }, 40);
   }
 
   private navigateBackSafely(): void {
     if (this.hasNavigatedBack || this.pageDisappeared) {
       return;
     }
+    this.clearLifecycleTimers();
     this.hasNavigatedBack = true;
     this.restoreWindowState();
     try {

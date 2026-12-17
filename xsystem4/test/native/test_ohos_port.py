@@ -249,11 +249,11 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
             "setCtrlSkip",
             "setAudioMixer",
             "getAudioMixerJson",
-            "saveScreenshot",
+            "saveScreenshotAsync",
             "setUpscaler",
             "setFontScale",
-            "quickSaveSlot",
-            "quickLoadSlot",
+            "quickSaveSlotAsync",
+            "quickLoadSlotAsync",
             "quickDeleteSlot",
             "quickListSlotsJson",
             "getModifierStateJson",
@@ -829,6 +829,204 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         self.assertLess(pos_s35, pos_stop)
         self.assertLess(pos_s3, pos_stop)
         self.assertLess(pos_stop, pos_sdl)
+
+    def test_resolve_system4_target_ini_priority_and_no_aliceini_typo(self) -> None:
+        storage_src = (ETS_DIR / "services/GameStorageService.ets").read_text(encoding="utf-8")
+        self.assertNotIn("aliceini.ini", storage_src)
+
+        m_detect = re.search(r"public detectEngineInDir\b(.*?)^  \}", storage_src, re.S | re.M)
+        self.assertIsNotNone(m_detect)
+        detect_body = m_detect.group(1)
+        for ini_name in ("system40.ini", "alicestart.ini", "alicestart2.ini", "alicestart.chs"):
+            self.assertIn(ini_name, detect_body)
+
+        m_resolve = re.search(r"private resolveSystem4Target\b(.*?)^  \}", storage_src, re.S | re.M)
+        self.assertIsNotNone(m_resolve)
+        resolve_body = m_resolve.group(1)
+        p_chs = resolve_body.index("'alicestart.chs'")
+        p_ini2 = resolve_body.index("'alicestart2.ini'")
+        p_ini = resolve_body.index("'alicestart.ini'")
+        p_s40 = resolve_body.index("'system40.ini'")
+        self.assertLess(p_chs, p_ini2)
+        self.assertLess(p_ini2, p_ini)
+        self.assertLess(p_ini, p_s40)
+        self.assertIn("toLowerCase()", resolve_body)
+
+    def test_engine_session_refcounting_and_drain_prevents_dlclose_uaf(self) -> None:
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("struct EngineSession", napi_src)
+        self.assertIn("std::atomic<bool> active", napi_src)
+        self.assertIn("std::shared_mutex call_mutex", napi_src)
+        self.assertIn("~EngineSession()", napi_src)
+        self.assertIn("std::shared_ptr<EngineSession> g_engine_session", napi_src)
+        self.assertIn("acquire_active_session", napi_src)
+        self.assertIn("std::unique_lock<std::shared_mutex> drain_lock(eng_session->call_mutex)", napi_src)
+        self.assertIn("std::shared_lock<std::shared_mutex>", napi_src)
+
+    def test_virtual_button_xsystem35_sys35key_mapping(self) -> None:
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        m_vbtn = re.search(r"napi_value NapiSetVirtualButton\b(.*?)^\}", napi_src, re.S | re.M)
+        self.assertIsNotNone(m_vbtn)
+        body = m_vbtn.group(1)
+        self.assertIn("EngineKind::XSystem35", body)
+        self.assertIn("SYS35KEY_RET", body)
+        self.assertIn("SYS35KEY_SPC", body)
+        self.assertIn("SYS35KEY_ESC", body)
+        self.assertIn("case 0: joy_code = 4;", body)
+        self.assertIn("case 1: joy_code = 5;", body)
+        self.assertIn("case 2: joy_code = 6;", body)
+        self.assertIn("case 6: joy_code = 6;", body)
+
+    def test_async_screenshot_quicksave_and_cancel_archive_exports(self) -> None:
+        dts_src = NAPI_DTS.read_text(encoding="utf-8")
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        for sym in ("saveScreenshotAsync", "quickSaveSlotAsync", "quickLoadSlotAsync", "cancelArchiveExtraction"):
+            self.assertRegex(dts_src, rf"export (?:const|function)\s+{sym}\b")
+            self.assertIn(f'"{sym}"', napi_src)
+
+        overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        self.assertIn("alicehub.saveScreenshotAsync(", overlay_src)
+        self.assertNotIn("alicehub.saveScreenshot(", overlay_src)
+
+        qs_src = (OVERLAY_DIR / "QuickSavePanel.ets").read_text(encoding="utf-8")
+        self.assertIn("alicehub.quickSaveSlotAsync(", qs_src)
+        self.assertIn("alicehub.quickLoadSlotAsync(", qs_src)
+        self.assertNotIn("alicehub.quickSaveSlot(", qs_src)
+        self.assertNotIn("alicehub.quickLoadSlot(", qs_src)
+
+    def test_surface_lifecycle_and_relaunch_guards(self) -> None:
+        patch_src = (OHOS_DIR / "patch-sdl3-ohos.cmake").read_text(encoding="utf-8")
+        self.assertIn("SDL_OpenHarmonyVideoSurfaceDestroyedMatched", patch_src)
+        self.assertIn("const bool matched_active = SDL_OpenHarmonyVideoSurfaceDestroyedMatched", patch_src)
+        self.assertIn("SDL_OpenHarmonyHasValidSurface()", patch_src)
+
+        plat_src = (OHOS_DIR / "cpp/ohos_engine_platform.c").read_text(encoding="utf-8")
+        self.assertIn("g_set_surface_cbs", plat_src)
+        self.assertIn("already_registered && already_ready", plat_src)
+
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("g_exit_wait_cv", napi_src)
+
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("launchWhenPreviousSessionStopped", game_page_src)
+        self.assertIn("waitExitBeforeNavigateBack", game_page_src)
+
+    def test_upscaler_no_ui_thread_setenv_and_live_modifier_game_id_and_cached_sdl2(self) -> None:
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        m_up = re.search(r"napi_value NapiSetUpscaler\b(.*?)^\}", napi_src, re.S | re.M)
+        self.assertIsNotNone(m_up)
+        up_code = re.sub(r"/\*.*?\*/", "", m_up.group(1), flags=re.S)
+        up_code = re.sub(r"//.*", "", up_code)
+        self.assertNotIn("setenv(", up_code, "NapiSetUpscaler must not call setenv() on UI thread")
+
+        self.assertRegex(
+            napi_src,
+            r'modifier_current_game\s*=\s*resolve_sym<\w+>\(handle,\s*"xsystem35_modifier_current_game"\)',
+        )
+        m_locks = re.search(r"napi_value NapiGetModifierLocksJson\b(.*?)^\}", napi_src, re.S | re.M)
+        self.assertIsNotNone(m_locks)
+        self.assertIn("kind == EngineKind::XSystem35", m_locks.group(1))
+        self.assertEqual(m_locks.group(1).count("session->modifier_current_game()"), 2)
+
+        self.assertIn("ensure_sdl2_symbols", napi_src)
+        napi_code = re.sub(r"/\*.*?\*/", "", napi_src, flags=re.S)
+        napi_code = re.sub(r"//.*", "", napi_code)
+        for unsafe_fn in ("SDL_GetKeyboardFocus", "SDL_GetMouseFocus", "SDL_GetMouseState", "SDL_GetWindowID"):
+            self.assertNotIn(unsafe_fn, napi_code, f"Thread-unsafe SDL2 query {unsafe_fn} must not be called")
+
+    def test_archive_ohos_hash_table_eisdir_and_atomic_cancel(self) -> None:
+        arc_src = (OHOS_DIR / "cpp/archive_ohos.c").read_text(encoding="utf-8")
+        self.assertIn("__atomic_load_n", arc_src)
+        self.assertIn("format_may_have_hardlinks", arc_src)
+        self.assertIn("extracted_path_table", arc_src)
+        self.assertIn("remove_existing_for_file", arc_src)
+        self.assertIn("EISDIR", arc_src)
+
+    def test_async_io_download_concurrency_and_resource_leak_guards(self) -> None:
+        storage_src = (ETS_DIR / "services/GameStorageService.ets").read_text(encoding="utf-8")
+        m_scan = re.search(r"public scanInstalledGames\b(.*?)^  \}", storage_src, re.S | re.M)
+        self.assertIsNotNone(m_scan)
+        self.assertNotIn("calculateDirSizeSync", m_scan.group(1))
+        self.assertIn("getGameSizeBytesAsync", storage_src)
+        self.assertIn("deleteInstalledGameAsync", storage_src)
+
+        file_util_src = (ETS_DIR / "services/FileUtil.ets").read_text(encoding="utf-8")
+        for fn in (
+            "export async function copyFileStreamAsync",
+            "export async function copyFileToUriAsync",
+            "export async function computeFileSha256Async",
+            "export async function copyDirectoryRecursiveAsync",
+            "export async function removeRecursiveAsync",
+            "export async function calculateDirSizeAsync",
+        ):
+            self.assertIn(fn, file_util_src)
+
+        installer_src = (ETS_DIR / "services/OnlineInstallerService.ets").read_text(encoding="utf-8")
+        self.assertIn("downloadConcurrency", installer_src)
+        self.assertIn("computeFileSha256Async", installer_src)
+        self.assertIn("cancelArchiveExtraction()", installer_src)
+        self.assertNotIn("computeFileSha256Sync", installer_src)
+
+    def test_virtual_gamepad_release_multitouch_and_abxy_swap_no_teleport(self) -> None:
+        vpad_src = (OVERLAY_DIR / "VirtualGamepadOverlay.ets").read_text(encoding="utf-8")
+        self.assertIn("activeDpadTouchId", vpad_src)
+        self.assertIn("changedTouches", vpad_src)
+        self.assertIn("hasCustomLayout", vpad_src)
+        m_rel = re.search(r"private releaseAll\b(.*?)^  \}", vpad_src, re.S | re.M)
+        self.assertIsNotNone(m_rel)
+        for token in ("SDL_SCANCODE_ESCAPE", "SDL_SCANCODE_A", "SDL_SCANCODE_SPACE", "SDL_SCANCODE_LCTRL", "SDL_BUTTON_LEFT", "SDL_BUTTON_RIGHT"):
+            self.assertIn(token, m_rel.group(1))
+
+        overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        m_ctrl = re.search(r"private applyCtrlSkip\b(.*?)^  \}", overlay_src, re.S | re.M)
+        self.assertIsNotNone(m_ctrl)
+        self.assertIn("sendKeyEvent(SDL_SCANCODE_LCTRL, enabled)", m_ctrl.group(1))
+
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("this.showModifier = saved.modifierOverlayEnabled", game_page_src)
+        self.assertIn("hasCustomGamepadLayout", game_page_src)
+
+        gp_sheet_src = (ETS_DIR / "components/GamepadSettingsSheet.ets").read_text(encoding="utf-8")
+        self.assertIn("@Watch('onPadAbxySwapPropChange') padAbxySwap", gp_sheet_src)
+        self.assertIn("hasCustomLayout", gp_sheet_src)
+
+    def test_unified_slider_bounds_and_perf_memoization_foreach_keys(self) -> None:
+        up_sheet_src = (ETS_DIR / "components/UpscalingSheet.ets").read_text(encoding="utf-8")
+        self.assertIn("Math.min(200,", up_sheet_src)
+        self.assertIn("max: 200", up_sheet_src)
+        self.assertNotIn("Math.min(100, this.upscaler.strength)", up_sheet_src)
+
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        self.assertIn("Math.min(200, this.gameSettings.upscaler.strength)", detail_src)
+        self.assertIn("max: 500", detail_src)
+        self.assertNotIn("Slider({ value: this.gameSettings.audioMixer.master, min: 0, max: 100", detail_src)
+        self.assertIn("Slider({ value: this.gameSettings.audioMixer.master, min: 0, max: 200", detail_src)
+
+        theme_src = (ETS_DIR / "model/Theme.ets").read_text(encoding="utf-8")
+        for cache_name in ("paletteMemoCache", "accentOnSurfaceCache", "accentChipColorsCache", "contrastOnColorCache"):
+            self.assertIn(cache_name, theme_src)
+
+        index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        self.assertNotIn("listItemKey", index_src)
+        self.assertIn("(item: GameListItem) => item.key", index_src)
+
+        qs_src = (OVERLAY_DIR / "QuickSavePanel.ets").read_text(encoding="utf-8")
+        self.assertIn("(item: QuickSaveSlotItem) => item.slot.toString()", qs_src)
+        self.assertNotIn("${this.listRevision}", qs_src)
+
+        mod_src = (OVERLAY_DIR / "ModifierPanel.ets").read_text(encoding="utf-8")
+        self.assertIn("(field: NumericFieldSpec) => field.actionKey", mod_src)
+        self.assertIn("(item: ModifierLockItem) => item.bit.toString()", mod_src)
+        self.assertNotIn("${this.numericFormRevision}", mod_src)
+        self.assertNotIn("${item.enabled ? 1 : 0}", mod_src)
+        self.assertEqual(mod_src.count("JSON.parse(rawStateText)"), 1)
+        self.assertEqual(mod_src.count("JSON.parse(rawLocksText)"), 1)
+
+        catalog_src = (ETS_DIR / "services/CatalogService.ets").read_text(encoding="utf-8")
+        self.assertIn("public releaseIconCache()", catalog_src)
+        self.assertIn("pm.release()", catalog_src)
+        ability_src = (ETS_DIR / "entryability/EntryAbility.ets").read_text(encoding="utf-8")
+        self.assertIn("CatalogService.getInstance().releaseIconCache()", ability_src)
 
 
 if __name__ == "__main__":

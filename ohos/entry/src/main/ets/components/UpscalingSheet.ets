@@ -148,13 +148,13 @@ export struct UpscalingSheet {
   }
 
   private clampedStrength(): number {
-    return Math.max(0, Math.min(100, this.upscaler.strength));
+    return Math.max(0, Math.min(200, this.upscaler.strength));
   }
 
   private emitUpscaler(mode: UpscalerMode, strength: number, vibrance: number, gamma: number): void {
     this.onUpdateUpscaler({
       mode: mode,
-      strength: Math.max(0, Math.min(100, Math.round(strength))),
+      strength: Math.max(0, Math.min(200, Math.round(strength))),
       vibrance: Math.max(-50, Math.min(50, Math.round(vibrance))),
       gamma: Math.max(70, Math.min(130, Math.round(gamma)))
     });
@@ -395,7 +395,7 @@ export struct UpscalingSheet {
           })
 
           Column() {
-            // 1. Sharpness / Upscale Strength (0~100%)
+            // 1. Sharpness / Upscale Strength (0~200%)
             if (this.currentAlgoInfo().supportsStrength) {
               Column({ space: 6 }) {
                 Row() {
@@ -415,7 +415,7 @@ export struct UpscalingSheet {
                 Slider({
                   value: this.clampedStrength(),
                   min: 0,
-                  max: 100,
+                  max: 200,
                   step: 5,
                   style: SliderStyle.OutSet
                 })
@@ -426,7 +426,7 @@ export struct UpscalingSheet {
                     this.emitUpscaler(this.upscaler.mode, val, this.upscaler.vibrance, this.upscaler.gamma);
                   })
 
-                Text('数值越高边缘线条与细节越锐利，建议 60%–90% 之间。')
+                Text('数值越高边缘线条与细节越锐利，建议 60%–100% 之间（最高 200%）。')
                   .fontSize(11.5)
                   .fontColor(this.palette.textMuted)
                   .width('100%')

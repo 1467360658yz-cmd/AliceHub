@@ -60,6 +60,7 @@ export class CatalogService {
   private loaded: boolean = false;
   private iconCache: Map<string, image.PixelMap | null> = new Map<string, image.PixelMap | null>();
   private pendingIcons: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
+  private iconCacheEpoch: number = 0;
 
   public static getInstance(): CatalogService {
     if (CatalogService.instance === null) {
@@ -407,6 +408,31 @@ export class CatalogService {
     return filtered;
   }
 
+  public releaseIconCache(): void {
+    this.iconCacheEpoch++;
+    const toRelease: image.PixelMap[] = [];
+    this.iconCache.forEach((pm: image.PixelMap | null) => {
+      if (pm !== null) {
+        toRelease.push(pm);
+      }
+    });
+    this.iconCache.clear();
+    this.pendingIcons.clear();
+    AppStorage.setOrCreate<number>('alicehub_icon_epoch', this.iconCacheEpoch);
+    for (let i = 0; i < toRelease.length; i++) {
+      const pm: image.PixelMap = toRelease[i];
+      pm.release().catch((_e: Error) => {
+        // Ignore PixelMap release warnings during memory pressure
+      });
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'Released %{public}d cached icon PixelMaps', toRelease.length);
+  }
+
+  public notifyIconViewsVisible(): void {
+    const cur: number | undefined = AppStorage.get<number>('alicehub_icon_visible_rev');
+    AppStorage.setOrCreate<number>('alicehub_icon_visible_rev', (cur !== undefined ? cur : 0) + 1);
+  }
+
   public getCachedIcon(iconFile: string): image.PixelMap | null | undefined {
     if (iconFile.length === 0) {
       return null;
@@ -427,14 +453,25 @@ export class CatalogService {
       return inflight;
     }
 
+    const startEpoch: number = this.iconCacheEpoch;
     const promise: Promise<image.PixelMap | null> = this.decodeIconFromRawfile(iconFile);
     this.pendingIcons.set(iconFile, promise);
     try {
       const pm: image.PixelMap | null = await promise;
+      if (this.iconCacheEpoch !== startEpoch) {
+        if (pm !== null) {
+          pm.release().catch((_e: Error) => {
+            // Ignore
+          });
+        }
+        return null;
+      }
       this.iconCache.set(iconFile, pm);
       return pm;
     } finally {
-      this.pendingIcons.delete(iconFile);
+      if (this.pendingIcons.get(iconFile) === promise) {
+        this.pendingIcons.delete(iconFile);
+      }
     }
   }
 

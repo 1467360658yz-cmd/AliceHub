@@ -50,7 +50,7 @@ export struct GamepadSettingsSheet {
   @Prop gamepadEnabled: boolean = true;
   @Prop padOpacity: number = 72;
   @Prop padScale: number = 100;
-  @Prop padAbxySwap: boolean = false;
+  @Prop @Watch('onPadAbxySwapPropChange') padAbxySwap: boolean = false;
   @Prop palette: ThemePalette = createDefaultLightPalette();
 
   onClose: () => void = () => {};
@@ -70,6 +70,7 @@ export struct GamepadSettingsSheet {
   @State private btnCtrlX: number = 0.82;
   @State private btnCtrlY: number = 0.44;
   @State private abxySwap: boolean = false;
+  private hasCustomLayout: boolean = false;
 
   @State private canvasW: number = 320;
   @State private canvasH: number = 186;
@@ -88,7 +89,12 @@ export struct GamepadSettingsSheet {
     this.btnMenuY = cfg.btnMenu.y;
     this.btnCtrlX = cfg.btnCtrl.x;
     this.btnCtrlY = cfg.btnCtrl.y;
-    this.abxySwap = cfg.abxySwap;
+    this.hasCustomLayout = cfg.hasCustomLayout === true;
+    this.abxySwap = this.padAbxySwap;
+  }
+
+  private onPadAbxySwapPropChange(): void {
+    this.abxySwap = this.padAbxySwap;
   }
 
   private resolvedAccent(): string {
@@ -138,7 +144,8 @@ export struct GamepadSettingsSheet {
       btnB: { x: this.btnBX, y: this.btnBY },
       btnMenu: { x: this.btnMenuX, y: this.btnMenuY },
       btnCtrl: { x: this.btnCtrlX, y: this.btnCtrlY },
-      abxySwap: this.abxySwap
+      abxySwap: this.abxySwap,
+      hasCustomLayout: this.hasCustomLayout
     };
   }
 
@@ -193,6 +200,7 @@ export struct GamepadSettingsSheet {
     }
     const nx: number = clampNorm(tx / this.canvasW, 0.08, 0.92);
     const ny: number = clampNorm(ty / this.canvasH, 0.14, 0.86);
+    this.hasCustomLayout = true;
     if (this.draggingId === 'dpad') {
       this.dpadX = nx;
       this.dpadY = ny;
@@ -255,6 +263,7 @@ export struct GamepadSettingsSheet {
     this.btnCtrlX = def.btnCtrl.x;
     this.btnCtrlY = def.btnCtrl.y;
     this.abxySwap = def.abxySwap;
+    this.hasCustomLayout = false;
     saveGamepadLayout(this.gameKey, def);
     this.onUpdateOpacity(72);
     this.onUpdateScale(100);
@@ -324,7 +333,9 @@ export struct GamepadSettingsSheet {
               palette: this.palette,
               onToggleChange: (checked: boolean) => {
                 this.abxySwap = checked;
-                saveGamepadLayout(this.gameKey, this.currentLayoutConfig());
+                if (this.hasCustomLayout) {
+                  saveGamepadLayout(this.gameKey, this.currentLayoutConfig());
+                }
                 this.onToggleAbxySwap(checked);
                 this.statusHint = checked ? '已开启 A/B 键位互换' : '已恢复默认 A/B 键位';
               }

@@ -52,19 +52,22 @@ export async function httpGetText(
     if (cancelToken !== undefined) {
       cancelToken.throwIfCancelled();
     }
-    const req: http.HttpRequest = http.createHttp();
+    let req: http.HttpRequest | null = null;
     const abortFn = (): void => {
-      try {
-        req.destroy();
-      } catch (_e) {
-        // Ignore
+      if (req !== null) {
+        try {
+          req.destroy();
+        } catch (_e) {
+          // Ignore
+        }
       }
     };
-    if (cancelToken !== undefined) {
-      cancelToken.onCancel(abortFn);
-    }
 
     try {
+      req = http.createHttp();
+      if (cancelToken !== undefined) {
+        cancelToken.onCancel(abortFn);
+      }
       const headers: Record<string, string> = {
         'User-Agent': 'AliceHub',
         'Accept': acceptHeader,
@@ -100,10 +103,12 @@ export async function httpGetText(
       if (cancelToken !== undefined) {
         cancelToken.removeOnCancel(abortFn);
       }
-      try {
-        req.destroy();
-      } catch (_e) {
-        // Ignore
+      if (req !== null) {
+        try {
+          req.destroy();
+        } catch (_e) {
+          // Ignore
+        }
       }
     }
 
@@ -122,18 +127,21 @@ export async function httpPostJson(
   if (cancelToken !== undefined) {
     cancelToken.throwIfCancelled();
   }
-  const req: http.HttpRequest = http.createHttp();
+  let req: http.HttpRequest | null = null;
   const abortFn = (): void => {
-    try {
-      req.destroy();
-    } catch (_e) {
-      // Ignore
+    if (req !== null) {
+      try {
+        req.destroy();
+      } catch (_e) {
+        // Ignore
+      }
     }
   };
-  if (cancelToken !== undefined) {
-    cancelToken.onCancel(abortFn);
-  }
   try {
+    req = http.createHttp();
+    if (cancelToken !== undefined) {
+      cancelToken.onCancel(abortFn);
+    }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'User-Agent': 'AliceHub'
@@ -161,10 +169,12 @@ export async function httpPostJson(
     if (cancelToken !== undefined) {
       cancelToken.removeOnCancel(abortFn);
     }
-    try {
-      req.destroy();
-    } catch (_e) {
-      // Ignore
+    if (req !== null) {
+      try {
+        req.destroy();
+      } catch (_e) {
+        // Ignore
+      }
     }
   }
 }
@@ -188,19 +198,15 @@ export async function downloadFileToPath(
       cancelToken.throwIfCancelled();
     }
     removeRecursiveSync(partPath);
-    const req: http.HttpRequest = http.createHttp();
-    const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
-    const outFile: fs.File = fs.openSync(
-      partPath,
-      fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
-    );
+    let req: http.HttpRequest | null = null;
+    let outFile: fs.File | null = null;
     let fileClosed: boolean = false;
     let written: number = 0;
     let writeErrorMsg: string = '';
     let lastEmitMs: number = 0;
 
     const closeOut = (): void => {
-      if (!fileClosed) {
+      if (!fileClosed && outFile !== null) {
         fileClosed = true;
         try {
           fs.closeSync(outFile.fd);
@@ -211,19 +217,28 @@ export async function downloadFileToPath(
     };
 
     const abortFn = (): void => {
-      try {
-        req.destroy();
-      } catch (_e) {
-        // Ignore
+      if (req !== null) {
+        try {
+          req.destroy();
+        } catch (_e) {
+          // Ignore
+        }
       }
     };
-    if (cancelToken !== undefined) {
-      cancelToken.onCancel(abortFn);
-    }
 
     try {
+      req = http.createHttp();
+      const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
+      outFile = fs.openSync(
+        partPath,
+        fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
+      );
+      if (cancelToken !== undefined) {
+        cancelToken.onCancel(abortFn);
+      }
+
       req.on('dataReceive', (chunk: ArrayBuffer) => {
-        if (writeErrorMsg.length > 0) {
+        if (writeErrorMsg.length > 0 || fileClosed || outFile === null) {
           return;
         }
         if (cancelToken !== undefined && cancelToken.isCancelled()) {
@@ -313,14 +328,17 @@ export async function downloadFileToPath(
       }
       await delayMs((attempt + 1) * 700);
     } finally {
+      closeOut();
       if (cancelToken !== undefined) {
         cancelToken.removeOnCancel(abortFn);
       }
-      try {
-        req.off('dataReceive');
-        req.destroy();
-      } catch (_e) {
-        // Ignore
+      if (req !== null) {
+        try {
+          req.off('dataReceive');
+          req.destroy();
+        } catch (_e) {
+          // Ignore
+        }
       }
     }
   }

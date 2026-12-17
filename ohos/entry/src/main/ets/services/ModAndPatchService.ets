@@ -15,6 +15,7 @@ import {
 } from '../model/Types';
 import {
   baseName,
+  copyFileStreamAsync,
   copyFileStreamSync,
   encodePathSegments,
   ensureDirSync,
@@ -25,6 +26,7 @@ import {
   joinPath,
   parentDir,
   readTextFileSync,
+  removeRecursiveAsync,
   removeRecursiveSync,
   shouldSkipImportedEntry,
   uriToLocalPath,
@@ -357,25 +359,36 @@ export class ModAndPatchService {
 
       cancelToken.throwIfCancelled();
       onProgress({ message: '正在解压 ' + release.fileName, completedBytes: 0, totalBytes: 0, percent: 80 });
-      const res: ExtractResult = await alicehub.extractArchive(
-        archivePath,
-        stagingDir,
-        (filesDone: number, _bytesDone: number, entry: string) => {
-          onProgress({
-            message: '正在解压 (' + filesDone.toString() + '): ' + (entry.length > 0 ? entry : release.fileName),
-            completedBytes: 0,
-            totalBytes: 0,
-            percent: 85
-          });
-        }
-      );
+      const abortExtract = (): void => {
+        alicehub.cancelArchiveExtraction();
+      };
+      cancelToken.onCancel(abortExtract);
+      let res: ExtractResult;
+      try {
+        res = await alicehub.extractArchive(
+          archivePath,
+          stagingDir,
+          (filesDone: number, _bytesDone: number, entry: string) => {
+            onProgress({
+              message: '正在解压 (' + filesDone.toString() + '): ' + (entry.length > 0 ? entry : release.fileName),
+              completedBytes: 0,
+              totalBytes: 0,
+              percent: 85
+            });
+          }
+        );
+      } finally {
+        cancelToken.removeOnCancel(abortExtract);
+      }
+      cancelToken.throwIfCancelled();
       if (!res.ok) {
         throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '解压补丁包失败');
       }
 
       cancelToken.throwIfCancelled();
       onProgress({ message: '正在应用补丁文件…', completedBytes: 0, totalBytes: 0, percent: 92 });
-      this.applyOverlayWithBackup(stagingDir, installed.dirPath);
+      await this.applyOverlayWithBackup(stagingDir, installed.dirPath, cancelToken);
+      storage.invalidateDirSizeCache(installed.dirPath);
 
       const meta: InstalledModInfo = {
         version: release.version,
@@ -393,7 +406,7 @@ export class ModAndPatchService {
       onProgress({ message: '已应用 ' + release.version, completedBytes: 1, totalBytes: 1, percent: 100 });
       return meta;
     } finally {
-      removeRecursiveSync(tempDir);
+      await removeRecursiveAsync(tempDir);
     }
   }
 
@@ -427,7 +440,7 @@ export class ModAndPatchService {
 
     try {
       onProgress({ message: '正在读取补丁压缩包…', completedBytes: 0, totalBytes: 0, percent: 15 });
-      copyFileStreamSync(pickedUri, archivePath);
+      await copyFileStreamAsync(pickedUri, archivePath);
 
       onProgress({ message: '正在解压补丁文件…', completedBytes: 0, totalBytes: 0, percent: 40 });
       const res: ExtractResult = await alicehub.extractArchive(
@@ -447,7 +460,8 @@ export class ModAndPatchService {
       }
 
       onProgress({ message: '正在备份原版文件并写入补丁…', completedBytes: 0, totalBytes: 0, percent: 90 });
-      this.applyOverlayWithBackup(stagingDir, installed.dirPath);
+      await this.applyOverlayWithBackup(stagingDir, installed.dirPath);
+      storage.invalidateDirSizeCache(installed.dirPath);
 
       const label: string = pickedName.replace(/\.(tar\.gz|tar\.xz|zip|7z|rar|tar|tgz)$/i, '');
       const meta: InstalledModInfo = {
@@ -466,7 +480,7 @@ export class ModAndPatchService {
       onProgress({ message: '本地补丁安装完成', completedBytes: 1, totalBytes: 1, percent: 100 });
       return meta;
     } finally {
-      removeRecursiveSync(tempDir);
+      await removeRecursiveAsync(tempDir);
     }
   }
 
@@ -533,7 +547,11 @@ export class ModAndPatchService {
     return cur;
   }
 
-  private applyOverlayWithBackup(stagingDir: string, gameDir: string): void {
+  private async applyOverlayWithBackup(
+    stagingDir: string,
+    gameDir: string,
+    cancelToken?: CancelToken
+  ): Promise<void> {
     const overlayRoot: string = this.unwrapOverlayRoot(stagingDir, gameDir);
     const backupDir: string = joinPath(gameDir, VANILLA_BACKUP_DIR);
     ensureDirSync(backupDir);
@@ -544,9 +562,15 @@ export class ModAndPatchService {
       addedSet.add(addedList[i]);
     }
 
-    const walk = (srcCur: string, relPrefix: string): void => {
-      const entries: string[] = fs.listFileSync(srcCur);
+    const walk = async (srcCur: string, relPrefix: string): Promise<void> => {
+      if (cancelToken !== undefined) {
+        cancelToken.throwIfCancelled();
+      }
+      const entries: string[] = await fs.listFile(srcCur);
       for (let i = 0; i < entries.length; i++) {
+        if (cancelToken !== undefined) {
+          cancelToken.throwIfCancelled();
+        }
         const name: string = entries[i];
         if (shouldSkipImportedEntry(name)) {
           continue;
@@ -554,24 +578,24 @@ export class ModAndPatchService {
         const rel: string = relPrefix.length > 0 ? relPrefix + '/' + name : name;
         const srcPath: string = joinPath(srcCur, name);
         const dstPath: string = joinPath(gameDir, rel);
-        const st: fs.Stat = fs.statSync(srcPath);
+        const st: fs.Stat = await fs.stat(srcPath);
         if (st.isDirectory()) {
           ensureDirSync(dstPath);
-          walk(srcPath, rel);
+          await walk(srcPath, rel);
         } else if (st.isFile()) {
           const backupPath: string = joinPath(backupDir, rel);
           if (isFilePath(dstPath)) {
             if (!isFilePath(backupPath) && !addedSet.has(rel)) {
-              copyFileStreamSync(dstPath, backupPath);
+              await copyFileStreamAsync(dstPath, backupPath, undefined, cancelToken);
             }
           } else {
             addedSet.add(rel);
           }
-          copyFileStreamSync(srcPath, dstPath);
+          await copyFileStreamAsync(srcPath, dstPath, undefined, cancelToken);
         }
       }
     };
-    walk(overlayRoot, '');
+    await walk(overlayRoot, '');
 
     const outAdded: string[] = [];
     addedSet.forEach((p: string) => {
@@ -623,6 +647,41 @@ export class ModAndPatchService {
     }
     removeRecursiveSync(joinPath(gameDir, MOD_ADDED_FILE));
     removeRecursiveSync(joinPath(gameDir, MOD_META_FILE));
+    GameStorageService.getInstance().invalidateDirSizeCache(gameDir);
+  }
+
+  public async restoreVanillaAsync(gameDir: string): Promise<void> {
+    const backupDir: string = joinPath(gameDir, VANILLA_BACKUP_DIR);
+    const addedFiles: string[] = this.readAddedFilesList(gameDir);
+    for (let i = 0; i < addedFiles.length; i++) {
+      const rel: string = addedFiles[i];
+      if (isSafeRelativePath(rel)) {
+        await removeRecursiveAsync(joinPath(gameDir, rel));
+      }
+    }
+    if (isDirectoryPath(backupDir)) {
+      const restoreWalk = async (srcCur: string, relPrefix: string): Promise<void> => {
+        const entries: string[] = await fs.listFile(srcCur);
+        for (let i = 0; i < entries.length; i++) {
+          const name: string = entries[i];
+          const rel: string = relPrefix.length > 0 ? relPrefix + '/' + name : name;
+          const srcPath: string = joinPath(srcCur, name);
+          const dstPath: string = joinPath(gameDir, rel);
+          const st: fs.Stat = await fs.stat(srcPath);
+          if (st.isDirectory()) {
+            ensureDirSync(dstPath);
+            await restoreWalk(srcPath, rel);
+          } else if (st.isFile()) {
+            await copyFileStreamAsync(srcPath, dstPath);
+          }
+        }
+      };
+      await restoreWalk(backupDir, '');
+      await removeRecursiveAsync(backupDir);
+    }
+    await removeRecursiveAsync(joinPath(gameDir, MOD_ADDED_FILE));
+    await removeRecursiveAsync(joinPath(gameDir, MOD_META_FILE));
+    GameStorageService.getInstance().invalidateDirSizeCache(gameDir);
   }
 
   public readInstalledUncensored(gameDir: string): InstalledUncensoredInfo | null {
@@ -730,6 +789,7 @@ export class ModAndPatchService {
     };
     ensureDirSync(parentDir(joinPath(installed.dirPath, UNCENSORED_META_FILE)));
     writeTextFileSync(joinPath(installed.dirPath, UNCENSORED_META_FILE), JSON.stringify(meta));
+    GameStorageService.getInstance().invalidateDirSizeCache(installed.dirPath);
     onProgress({ message: '反和谐补丁安装完成', completedBytes: manifest.size, totalBytes: manifest.size, percent: 100 });
     return meta;
   }
@@ -742,5 +802,6 @@ export class ModAndPatchService {
     removeRecursiveSync(joinPath(installed.dirPath, 'AliceHubUncensoredCG.afa'));
     removeRecursiveSync(joinPath(installed.dirPath, 'AliceHubUncensoredCG.ald'));
     removeRecursiveSync(joinPath(installed.dirPath, UNCENSORED_META_FILE));
+    GameStorageService.getInstance().invalidateDirSizeCache(installed.dirPath);
   }
 }

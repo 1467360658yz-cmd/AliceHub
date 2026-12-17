@@ -34,6 +34,7 @@ export const extractArchive: (
   destDir: string,
   onProgress?: (filesDone: number, bytesDone: number, currentEntry: string) => void
 ) => Promise<ExtractResult>;
+export const cancelArchiveExtraction: () => void;
 
 // Runtime speed & Ctrl fast-forward
 export const setGameSpeed: (percent: number) => void;
@@ -47,6 +48,7 @@ export const getAudioMixerJson: () => string;
 
 // Pure screenshot to PNG file
 export const saveScreenshot: (outputPath: string) => boolean;
+export const saveScreenshotAsync: (outputPath: string) => Promise<boolean>;
 
 // Font scale, scrollbar scale & upscaler hot-switch
 export const setFontScale: (percent: number, scrollbarPercent?: number) => void;
@@ -55,7 +57,9 @@ export const setUpscaler: (mode: string, strength: number, vibrance: number, gam
 
 // Quick-save 10 slots (System 4)
 export const quickSaveSlot: (slot: number, thumbPath: string) => boolean;
+export const quickSaveSlotAsync: (slot: number, thumbPath: string) => Promise<boolean>;
 export const quickLoadSlot: (slot: number) => boolean;
+export const quickLoadSlotAsync: (slot: number) => Promise<boolean>;
 export const quickDeleteSlot: (slot: number) => boolean;
 export const quickListSlotsJson: () => string;
 

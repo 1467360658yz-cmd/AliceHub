@@ -141,6 +141,8 @@ struct SettingsPage {
   private disclaimerController: CustomDialogController | null = null;
   private customPaletteController: CustomDialogController | null = null;
   private touchGuideController: CustomDialogController | null = null;
+  private pageDisappeared: boolean = false;
+  private storageRefreshToken: number = 0;
 
   private palette(): ThemePalette {
     return resolveActivePalette(
@@ -152,7 +154,13 @@ struct SettingsPage {
   }
 
   aboutToAppear(): void {
+    this.pageDisappeared = false;
     this.reloadData();
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisappeared = true;
+    this.storageRefreshToken++;
   }
 
   onPageShow(): void {
@@ -191,15 +199,29 @@ struct SettingsPage {
     this.refreshStorageStats();
   }
 
-  private refreshStorageStats(): void {
+  private async refreshStorageStats(): Promise<void> {
+    const reqToken: number = ++this.storageRefreshToken;
+    let gamesBytes: number = 0;
+    let savesBytes: number = 0;
+    let cacheBytes: number = 0;
     try {
-      this.gamesSizeBytes = GameStorageService.getInstance().getTotalGamesSizeBytes();
-      this.savesSizeBytes = GameStorageService.getInstance().getTotalSavesSizeBytes();
+      gamesBytes = await GameStorageService.getInstance().getTotalGamesSizeBytesAsync();
+      savesBytes = await GameStorageService.getInstance().getTotalSavesSizeBytesAsync();
     } catch (_e) {
-      this.gamesSizeBytes = 0;
-      this.savesSizeBytes = 0;
+      gamesBytes = 0;
+      savesBytes = 0;
     }
-    this.cacheSizeBytes = SettingsService.getInstance().getCacheSizeBytes();
+    try {
+      cacheBytes = await SettingsService.getInstance().getCacheSizeBytesAsync();
+    } catch (_e) {
+      cacheBytes = 0;
+    }
+    if (this.pageDisappeared || reqToken !== this.storageRefreshToken) {
+      return;
+    }
+    this.gamesSizeBytes = gamesBytes;
+    this.savesSizeBytes = savesBytes;
+    this.cacheSizeBytes = cacheBytes;
   }
 
   private saveSettings(next: GlobalSettings, showToast: boolean = false): void {
@@ -321,10 +343,17 @@ struct SettingsPage {
       ]
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
       if (res.index === 1) {
-        SettingsService.getInstance().clearCache();
-        AiTranslateService.getInstance().clearCache();
-        this.refreshStorageStats();
-        promptAction.showToast({ message: '缓存已清理' });
+        SettingsService.getInstance().clearCacheAsync().then(() => {
+          AiTranslateService.getInstance().clearCache();
+          if (!this.pageDisappeared) {
+            this.refreshStorageStats();
+            promptAction.showToast({ message: '缓存已清理' });
+          }
+        }).catch((err: Error) => {
+          if (!this.pageDisappeared) {
+            promptAction.showToast({ message: '清理缓存失败: ' + err.message });
+          }
+        });
       }
     }).catch((_e: Error) => {
       // Cancelled
@@ -453,7 +482,7 @@ struct SettingsPage {
                           this.handleSelectPalette(pKey);
                         }
                       })
-                    }, (pKey: ColorPaletteKey) => pKey + '_' + this.settings.customPaletteColor + '_' + (this.palette().isDark ? 'd' : 'l'))
+                    }, (pKey: ColorPaletteKey) => pKey)
                   }
                   .padding({ left: 12, right: 12, top: 2, bottom: 12 })
                   .alignItems(VerticalAlign.Center)

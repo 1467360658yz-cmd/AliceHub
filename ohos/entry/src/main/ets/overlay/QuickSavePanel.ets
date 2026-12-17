@@ -67,9 +67,25 @@ export struct QuickSavePanel {
   @State busySlot: number = 0;
   @State listRevision: number = 0;
   @State pendingDeleteSlot: number = 0;
+  private isDisposed: boolean = false;
 
   aboutToAppear(): void {
+    this.isDisposed = false;
     this.refreshSlots();
+  }
+
+  aboutToDisappear(): void {
+    this.isDisposed = true;
+  }
+
+  private getSlot(slotNum: number): QuickSaveSlotItem {
+    const _rev: number = this.listRevision;
+    for (let i = 0; i < this.slots.length; i++) {
+      if (this.slots[i].slot === slotNum) {
+        return this.slots[i];
+      }
+    }
+    return new QuickSaveSlotItem(slotNum, false, false, 0, '', _rev >= 0 ? 0 : 0);
   }
 
   private readableAccent(): string {
@@ -241,14 +257,17 @@ export struct QuickSavePanel {
     }
   }
 
-  private handleSave(slot: number): void {
+  private async handleSave(slot: number): Promise<void> {
     if (!this.supported || this.busySlot !== 0) {
       return;
     }
     this.busySlot = slot;
     try {
       const thumbPath: string = this.buildThumbPath(slot);
-      const ok: boolean = alicehub.quickSaveSlot(slot, thumbPath);
+      const ok: boolean = await alicehub.quickSaveSlotAsync(slot, thumbPath);
+      if (this.isDisposed) {
+        return;
+      }
       if (ok) {
         this.showToast(`已保存至槽位 #${slot}`);
       } else {
@@ -256,21 +275,28 @@ export struct QuickSavePanel {
       }
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'quickSaveSlot failed: %{public}s', msg);
-      this.showToast(`槽位 #${slot} 存档异常`);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'quickSaveSlotAsync failed: %{public}s', msg);
+      if (!this.isDisposed) {
+        this.showToast(`槽位 #${slot} 存档异常`);
+      }
     } finally {
-      this.busySlot = 0;
-      this.refreshSlots();
+      if (!this.isDisposed) {
+        this.busySlot = 0;
+        this.refreshSlots();
+      }
     }
   }
 
-  private handleLoad(slot: number): void {
+  private async handleLoad(slot: number): Promise<void> {
     if (!this.supported || this.busySlot !== 0) {
       return;
     }
     this.busySlot = slot;
     try {
-      const ok: boolean = alicehub.quickLoadSlot(slot);
+      const ok: boolean = await alicehub.quickLoadSlotAsync(slot);
+      if (this.isDisposed) {
+        return;
+      }
       if (ok) {
         this.showToast(`已读取槽位 #${slot}`);
         this.onLoaded();
@@ -279,10 +305,14 @@ export struct QuickSavePanel {
       }
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'quickLoadSlot failed: %{public}s', msg);
-      this.showToast(`槽位 #${slot} 读档异常`);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'quickLoadSlotAsync failed: %{public}s', msg);
+      if (!this.isDisposed) {
+        this.showToast(`槽位 #${slot} 读档异常`);
+      }
     } finally {
-      this.busySlot = 0;
+      if (!this.isDisposed) {
+        this.busySlot = 0;
+      }
     }
   }
 
@@ -319,19 +349,19 @@ export struct QuickSavePanel {
   }
 
   @Builder
-  private buildSlotCard(item: QuickSaveSlotItem): void {
+  private buildSlotCard(slotNum: number): void {
     Column() {
       Row({ space: 10 }) {
         // 16:9 thumbnail (76vp x 44vp, 8vp radius) or muted empty placeholder
         Stack({ alignContent: Alignment.Center }) {
-          if (item.exists && item.thumbnailPath.length > 0) {
-            Image(this.toImageUri(item.thumbnailPath))
+          if (this.getSlot(slotNum).exists && this.getSlot(slotNum).thumbnailPath.length > 0) {
+            Image(this.toImageUri(this.getSlot(slotNum).thumbnailPath))
               .width(76)
               .height(44)
               .objectFit(ImageFit.Cover)
               .borderRadius(8)
-          } else if (item.exists) {
-            Text(`#${item.slot}`)
+          } else if (this.getSlot(slotNum).exists) {
+            Text(`#${slotNum}`)
               .fontSize(13)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.readableAccent())
@@ -343,23 +373,23 @@ export struct QuickSavePanel {
         }
         .width(76)
         .height(44)
-        .backgroundColor(item.exists ? '#141720' : '#151822')
+        .backgroundColor(this.getSlot(slotNum).exists ? '#141720' : '#151822')
         .borderRadius(8)
-        .border({ width: 1, color: item.exists ? '#33FFFFFF' : '#18FFFFFF' })
+        .border({ width: 1, color: this.getSlot(slotNum).exists ? '#33FFFFFF' : '#18FFFFFF' })
         .clip(true)
         .flexShrink(0)
 
         // Slot title, timestamp, and actions
         Column({ space: 5 }) {
           Row({ space: 6 }) {
-            Text(`槽位 #${item.slot}`)
+            Text(`槽位 #${slotNum}`)
               .fontSize(13.5)
               .fontWeight(FontWeight.Bold)
-              .fontColor(item.exists ? '#F2F4F8' : '#C2CADC')
+              .fontColor(this.getSlot(slotNum).exists ? '#F2F4F8' : '#C2CADC')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-            if (item.exists && !item.compatible) {
+            if (this.getSlot(slotNum).exists && !this.getSlot(slotNum).compatible) {
               Text('版本不兼容')
                 .fontSize(10)
                 .fontWeight(FontWeight.Bold)
@@ -367,8 +397,8 @@ export struct QuickSavePanel {
                 .backgroundColor('#45201D')
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(100)
-            } else if (item.exists && item.sizeBytes > 0) {
-              Text(this.formatSize(item.sizeBytes))
+            } else if (this.getSlot(slotNum).exists && this.getSlot(slotNum).sizeBytes > 0) {
+              Text(this.formatSize(this.getSlot(slotNum).sizeBytes))
                 .fontSize(10.5)
                 .fontColor('#8F9AB0')
             }
@@ -376,16 +406,16 @@ export struct QuickSavePanel {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
-          Text(item.exists
-            ? (item.compatible ? this.formatTime(item.timestampMs) : '版本不匹配（不可读取）')
+          Text(this.getSlot(slotNum).exists
+            ? (this.getSlot(slotNum).compatible ? this.formatTime(this.getSlot(slotNum).timestampMs) : '版本不匹配（不可读取）')
             : '空槽位')
             .fontSize(11)
-            .fontColor(item.exists ? (item.compatible ? '#A4AAB8' : '#FF9C92') : '#6E778B')
+            .fontColor(this.getSlot(slotNum).exists ? (this.getSlot(slotNum).compatible ? '#A4AAB8' : '#FF9C92') : '#6E778B')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
 
-          if (item.exists) {
+          if (this.getSlot(slotNum).exists) {
             Row({ space: 6 }) {
               Button('读取')
                 .type(ButtonType.Capsule)
@@ -393,11 +423,11 @@ export struct QuickSavePanel {
                 .height(28)
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(item.compatible ? this.accentButtonInk() : '#6D7484')
-                .backgroundColor(item.compatible ? this.accentColor : '#242834')
-                .enabled(this.supported && this.busySlot === 0 && item.compatible)
+                .fontColor(this.getSlot(slotNum).compatible ? this.accentButtonInk() : '#6D7484')
+                .backgroundColor(this.getSlot(slotNum).compatible ? this.accentColor : '#242834')
+                .enabled(this.supported && this.busySlot === 0 && this.getSlot(slotNum).compatible)
                 .onClick(() => {
-                  this.handleLoad(item.slot);
+                  this.handleLoad(slotNum);
                 })
 
               Button('覆盖')
@@ -410,7 +440,7 @@ export struct QuickSavePanel {
                 .backgroundColor(this.tonalButtonBgColor())
                 .enabled(this.supported && this.busySlot === 0)
                 .onClick(() => {
-                  this.handleSave(item.slot);
+                  this.handleSave(slotNum);
                 })
 
               Stack({ alignContent: Alignment.Center }) {
@@ -429,7 +459,7 @@ export struct QuickSavePanel {
               .flexShrink(0)
               .onClick(() => {
                 if (this.supported && this.busySlot === 0) {
-                  this.pendingDeleteSlot = item.slot;
+                  this.pendingDeleteSlot = slotNum;
                 }
               })
             }
@@ -447,7 +477,7 @@ export struct QuickSavePanel {
                 .backgroundColor(this.accentColor)
                 .enabled(this.supported && this.busySlot === 0)
                 .onClick(() => {
-                  this.handleSave(item.slot);
+                  this.handleSave(slotNum);
                 })
             }
             .width('100%')
@@ -461,7 +491,7 @@ export struct QuickSavePanel {
       .alignItems(VerticalAlign.Center)
       .linearGradient({
         direction: GradientDirection.Right,
-        colors: item.exists
+        colors: this.getSlot(slotNum).exists
           ? [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.62], ['#00000000', 1.0]]
           : [['#00000000', 0.0], ['#00000000', 1.0]]
       })
@@ -471,7 +501,7 @@ export struct QuickSavePanel {
     .borderRadius(16)
     .border({
       width: 1,
-      color: item.exists ? withAlphaHex(this.readableAccent(), 0x3A) : '#1EFFFFFF'
+      color: this.getSlot(slotNum).exists ? withAlphaHex(this.readableAccent(), 0x3A) : '#1EFFFFFF'
     })
     .clip(true)
   }
@@ -527,9 +557,9 @@ export struct QuickSavePanel {
               ForEach(
                 this.slots,
                 (item: QuickSaveSlotItem) => {
-                  this.buildSlotCard(item);
+                  this.buildSlotCard(item.slot);
                 },
-                (item: QuickSaveSlotItem) => `${item.slot}_${item.exists ? 1 : 0}_${item.timestampMs}_${this.listRevision}`
+                (item: QuickSaveSlotItem) => item.slot.toString()
               )
             }
             .width('100%')

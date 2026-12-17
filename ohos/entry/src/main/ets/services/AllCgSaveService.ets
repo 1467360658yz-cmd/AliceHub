@@ -8,15 +8,15 @@ import {
   TransferProgressCallback
 } from '../model/Types';
 import {
-  copyDirectoryRecursiveSync,
-  copyFileStreamSync,
+  copyDirectoryRecursiveAsync,
+  copyFileStreamAsync,
   ensureDirSync,
   isDirectoryPath,
   isFilePath,
   isSafeRelativePath,
   isValidSha256Hex,
   joinPath,
-  removeRecursiveSync,
+  removeRecursiveAsync,
   shouldSkipImportedEntry
 } from './FileUtil';
 import { downloadFileToPath, httpGetText, HttpTextResponse } from './HttpUtil';
@@ -174,13 +174,23 @@ export class AllCgSaveService {
 
       cancelToken.throwIfCancelled();
       onProgress({ message: '正在解压全 CG 存档…', completedBytes: 0, totalBytes: 0, percent: 78 });
-      const res: ExtractResult = await alicehub.extractArchive(zipPath, stagingDir);
+      const abortExtract = (): void => {
+        alicehub.cancelArchiveExtraction();
+      };
+      cancelToken.onCancel(abortExtract);
+      let res: ExtractResult;
+      try {
+        res = await alicehub.extractArchive(zipPath, stagingDir);
+      } finally {
+        cancelToken.removeOnCancel(abortExtract);
+      }
+      cancelToken.throwIfCancelled();
       if (!res.ok) {
         throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '全 CG 存档解压失败');
       }
 
       // Backup existing saves before writing
-      const existing: string[] = fs.listFileSync(saveDir);
+      const existing: string[] = await fs.listFile(saveDir);
       let hasExisting: boolean = false;
       for (let i = 0; i < existing.length; i++) {
         if (!existing[i].startsWith('.')) {
@@ -192,6 +202,7 @@ export class AllCgSaveService {
         const backupDir: string = joinPath(saveDir, '.backup_before_allcg_' + Date.now().toString());
         ensureDirSync(backupDir);
         for (let i = 0; i < existing.length; i++) {
+          cancelToken.throwIfCancelled();
           const name: string = existing[i];
           if (name.startsWith('.')) {
             continue;
@@ -199,18 +210,20 @@ export class AllCgSaveService {
           const src: string = joinPath(saveDir, name);
           const dst: string = joinPath(backupDir, name);
           if (isDirectoryPath(src)) {
-            copyDirectoryRecursiveSync(src, dst);
+            await copyDirectoryRecursiveAsync(src, dst, undefined, cancelToken);
           } else if (isFilePath(src)) {
-            copyFileStreamSync(src, dst);
+            await copyFileStreamAsync(src, dst, undefined, cancelToken);
           }
         }
       }
 
       onProgress({ message: '正在写入存档目录…', completedBytes: 0, totalBytes: 0, percent: 92 });
       let installedFiles: number = 0;
-      const copyWalk = (srcCur: string, relPrefix: string): void => {
-        const entries: string[] = fs.listFileSync(srcCur);
+      const copyWalk = async (srcCur: string, relPrefix: string): Promise<void> => {
+        cancelToken.throwIfCancelled();
+        const entries: string[] = await fs.listFile(srcCur);
         for (let i = 0; i < entries.length; i++) {
+          cancelToken.throwIfCancelled();
           const name: string = entries[i];
           if (shouldSkipImportedEntry(name) || name.startsWith('.')) {
             continue;
@@ -221,17 +234,17 @@ export class AllCgSaveService {
           }
           const srcPath: string = joinPath(srcCur, name);
           const dstPath: string = joinPath(saveDir, rel);
-          const st: fs.Stat = fs.statSync(srcPath);
+          const st: fs.Stat = await fs.stat(srcPath);
           if (st.isDirectory()) {
             ensureDirSync(dstPath);
-            copyWalk(srcPath, rel);
+            await copyWalk(srcPath, rel);
           } else if (st.isFile()) {
-            copyFileStreamSync(srcPath, dstPath);
+            await copyFileStreamAsync(srcPath, dstPath, undefined, cancelToken);
             installedFiles++;
           }
         }
       };
-      copyWalk(stagingDir, '');
+      await copyWalk(stagingDir, '');
 
       if (installedFiles <= 0) {
         throw new Error('全 CG 存档包为空');
@@ -239,7 +252,7 @@ export class AllCgSaveService {
       onProgress({ message: '全 CG 存档已安装', completedBytes: 1, totalBytes: 1, percent: 100 });
       return installedFiles;
     } finally {
-      removeRecursiveSync(tempDir);
+      await removeRecursiveAsync(tempDir);
     }
   }
 }

@@ -6,6 +6,7 @@
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <iconv.h>
@@ -20,9 +21,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define OHOS_EXTRACT_WBUF_SIZE       (256 * 1024)
-#define OHOS_EXTRACT_PROGRESS_BYTES  (512 * 1024)
-#define OHOS_EXTRACT_PROGRESS_MS     150
+#define OHOS_EXTRACT_WBUF_SIZE            (256 * 1024)
+#define OHOS_EXTRACT_PROGRESS_BYTES       (512 * 1024)
+#define OHOS_EXTRACT_PROGRESS_MS          150
+#define OHOS_EXTRACT_MAX_HARDLINK_ENTRIES 131072U
 
 static uint64_t extract_monotonic_ms(void)
 {
@@ -34,7 +36,13 @@ static uint64_t extract_monotonic_ms(void)
 
 static bool is_cancelled(const volatile int *cancel_flag)
 {
-    return cancel_flag && (*cancel_flag != 0);
+    if (!cancel_flag)
+        return false;
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n((const int *)(const void *)cancel_flag, __ATOMIC_ACQUIRE) != 0;
+#else
+    return *cancel_flag != 0;
+#endif
 }
 
 static int write_all(int fd, const void *buf, size_t len)
@@ -65,6 +73,27 @@ static int is_zip_format(struct archive *a)
     (void)a;
     return 0;
 #endif
+}
+
+static bool format_may_have_hardlinks(struct archive *a)
+{
+#if defined(ARCHIVE_FORMAT_BASE_MASK)
+    int base = archive_format(a) & ARCHIVE_FORMAT_BASE_MASK;
+#  if defined(ARCHIVE_FORMAT_ZIP)
+    if (base == ARCHIVE_FORMAT_ZIP)
+        return false;
+#  endif
+#  if defined(ARCHIVE_FORMAT_7ZIP)
+    if (base == ARCHIVE_FORMAT_7ZIP)
+        return false;
+#  endif
+#  if defined(ARCHIVE_FORMAT_ISO9660)
+    if (base == ARCHIVE_FORMAT_ISO9660)
+        return false;
+#  endif
+#endif
+    (void)a;
+    return true;
 }
 
 static bool is_valid_utf8(const unsigned char *s, size_t len)
@@ -384,8 +413,177 @@ static char *join_dest_path(const char *dest_dir, const char *rel_path)
 struct extracted_path {
     char *rel_name;
     char *full_path;
+    uint64_t hash;
     struct extracted_path *next;
 };
+
+struct extracted_path_table {
+    struct extracted_path **buckets;
+    size_t bucket_count;
+    size_t count;
+};
+
+static uint64_t hash_string_fnv1a(const char *s)
+{
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static struct extracted_path *extracted_table_find(
+    const struct extracted_path_table *table, const char *rel_name)
+{
+    if (!table || !table->buckets || table->bucket_count == 0 || !rel_name)
+        return NULL;
+    uint64_t h = hash_string_fnv1a(rel_name);
+    size_t idx = (size_t)(h & (uint64_t)(table->bucket_count - 1));
+    struct extracted_path *node = table->buckets[idx];
+    while (node) {
+        if (node->hash == h && strcmp(node->rel_name, rel_name) == 0)
+            return node;
+        node = node->next;
+    }
+    return NULL;
+}
+
+static int extracted_table_grow(struct extracted_path_table *table, size_t new_buckets)
+{
+    struct extracted_path **nb = (struct extracted_path **)calloc(new_buckets, sizeof(*nb));
+    if (!nb)
+        return -1;
+    if (table->buckets) {
+        for (size_t i = 0; i < table->bucket_count; i++) {
+            struct extracted_path *node = table->buckets[i];
+            while (node) {
+                struct extracted_path *next = node->next;
+                size_t idx = (size_t)(node->hash & (uint64_t)(new_buckets - 1));
+                node->next = nb[idx];
+                nb[idx] = node;
+                node = next;
+            }
+        }
+        free(table->buckets);
+    }
+    table->buckets = nb;
+    table->bucket_count = new_buckets;
+    return 0;
+}
+
+/* Takes ownership of rel_name and full_path on success (returns 0), or frees
+ * them if capped (returns 0). Returns -1 on allocation failure without freeing. */
+static int extracted_table_insert(
+    struct extracted_path_table *table, char *rel_name, char *full_path)
+{
+    if (table->count >= OHOS_EXTRACT_MAX_HARDLINK_ENTRIES) {
+        free(rel_name);
+        free(full_path);
+        return 0;
+    }
+    if (table->bucket_count == 0) {
+        if (extracted_table_grow(table, 256) < 0)
+            return -1;
+    } else if (table->count * 4 >= table->bucket_count * 3 && table->bucket_count < 65536) {
+        if (extracted_table_grow(table, table->bucket_count * 2) < 0)
+            return -1;
+    }
+
+    uint64_t h = hash_string_fnv1a(rel_name);
+    size_t idx = (size_t)(h & (uint64_t)(table->bucket_count - 1));
+    struct extracted_path *existing = table->buckets[idx];
+    while (existing) {
+        if (existing->hash == h && strcmp(existing->rel_name, rel_name) == 0) {
+            free(existing->full_path);
+            existing->full_path = full_path;
+            free(rel_name);
+            return 0;
+        }
+        existing = existing->next;
+    }
+
+    struct extracted_path *node = (struct extracted_path *)malloc(sizeof(*node));
+    if (!node)
+        return -1;
+    node->rel_name = rel_name;
+    node->full_path = full_path;
+    node->hash = h;
+    node->next = table->buckets[idx];
+    table->buckets[idx] = node;
+    table->count++;
+    return 0;
+}
+
+static void extracted_table_free(struct extracted_path_table *table)
+{
+    if (!table || !table->buckets)
+        return;
+    for (size_t i = 0; i < table->bucket_count; i++) {
+        struct extracted_path *node = table->buckets[i];
+        while (node) {
+            struct extracted_path *next = node->next;
+            free(node->rel_name);
+            free(node->full_path);
+            free(node);
+            node = next;
+        }
+    }
+    free(table->buckets);
+    table->buckets = NULL;
+    table->bucket_count = 0;
+    table->count = 0;
+}
+
+static int remove_dir_recursive(const char *dir_path)
+{
+    DIR *d = opendir(dir_path);
+    if (!d)
+        return (errno == ENOENT) ? 0 : -1;
+    struct dirent *ent = NULL;
+    int rc = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+            continue;
+        char *child = join_dest_path(dir_path, ent->d_name);
+        if (!child) {
+            errno = ENOMEM;
+            rc = -1;
+            break;
+        }
+        struct stat st;
+        if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (remove_dir_recursive(child) < 0)
+                rc = -1;
+        } else {
+            if (unlink(child) < 0 && errno != ENOENT)
+                rc = -1;
+        }
+        free(child);
+        if (rc < 0)
+            break;
+    }
+    int saved = errno;
+    closedir(d);
+    if (rc < 0) {
+        errno = saved;
+        return -1;
+    }
+    return (rmdir(dir_path) < 0 && errno != ENOENT) ? -1 : 0;
+}
+
+static int remove_existing_for_file(const char *path)
+{
+    if (unlink(path) == 0 || errno == ENOENT)
+        return 0;
+    if (errno == EISDIR || errno == EPERM) {
+        struct stat st;
+        if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            return remove_dir_recursive(path);
+        }
+    }
+    return -1;
+}
 
 static int replace_hard_link(const char *source, const char *destination)
 {
@@ -505,7 +703,7 @@ int ohos_extract_archive(
     char *decoded_name = NULL;
     char *rel_path = NULL;
     char *full_path = NULL;
-    struct extracted_path *paths = NULL;
+    struct extracted_path_table paths = { NULL, 0, 0 };
     int out_fd = -1;
     int result_count = -1;
     int files_done = 0;
@@ -643,14 +841,14 @@ int ohos_extract_archive(
                 failure = "Archive contains an unsafe hardlink target";
                 goto done;
             }
-            struct extracted_path *src_node = paths;
-            while (src_node && strcmp(src_node->rel_name, hl_rel) != 0)
-                src_node = src_node->next;
+            struct extracted_path *src_node = extracted_table_find(&paths, hl_rel);
             free(hl_rel);
             if (!src_node) {
                 failure = "Archive hardlink target was not extracted yet";
                 goto done;
             }
+            if (remove_existing_for_file(full_path) < 0)
+                goto system_error;
             if (replace_hard_link(src_node->full_path, full_path) < 0)
                 goto system_error;
             if (skip_entry(a, progress_cb, userdata, cancel_flag, files_done, bytes_done,
@@ -664,7 +862,7 @@ int ohos_extract_archive(
             goto entry_complete;
         }
 
-        if (unlink(full_path) < 0 && errno != ENOENT)
+        if (remove_existing_for_file(full_path) < 0)
             goto system_error;
 
         out_fd = open(full_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
@@ -747,19 +945,6 @@ int ohos_extract_archive(
         out_fd = -1;
 
 entry_complete:
-        if (!is_zip_format(a)) {
-            struct extracted_path *node = (struct extracted_path *)malloc(sizeof(*node));
-            if (!node) {
-                failure = "Out of memory";
-                goto done;
-            }
-            node->rel_name = rel_path;
-            node->full_path = full_path;
-            node->next = paths;
-            paths = node;
-            rel_path = NULL;
-            full_path = NULL;
-        }
         files_done++;
 
         if (progress_cb) {
@@ -767,12 +952,21 @@ entry_complete:
             if (now_ms >= last_progress_ms && now_ms - last_progress_ms >= OHOS_EXTRACT_PROGRESS_MS) {
                 last_progress_bytes = bytes_done;
                 last_progress_ms = now_ms;
-                const char *entry_label = rel_path ? rel_path : (paths ? paths->rel_name : "");
+                const char *entry_label = rel_path ? rel_path : "";
                 if (!progress_cb(files_done, bytes_done, entry_label, userdata)) {
                     failure = "Extraction cancelled";
                     goto done;
                 }
             }
+        }
+
+        if (format_may_have_hardlinks(a)) {
+            if (extracted_table_insert(&paths, rel_path, full_path) < 0) {
+                failure = "Out of memory";
+                goto done;
+            }
+            rel_path = NULL;
+            full_path = NULL;
         }
     }
 
@@ -813,13 +1007,7 @@ done:
     free(full_path);
     free(wbuf);
 
-    while (paths) {
-        struct extracted_path *next = paths->next;
-        free(paths->rel_name);
-        free(paths->full_path);
-        free(paths);
-        paths = next;
-    }
+    extracted_table_free(&paths);
 
     if (a)
         archive_read_free(a);

@@ -8,6 +8,7 @@ import pointer from '@ohos.multimodalInput.pointer';
 import sdl from 'libSDL3.so';
 import alicehub from 'libalicehub_ohos.so';
 import { SettingsService } from '../services/SettingsService';
+import { CatalogService } from '../services/CatalogService';
 import { resolveActivePalette, ThemePalette } from '../model/Theme';
 import { GlobalSettings } from '../model/Types';
 
@@ -116,6 +117,11 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
     try {
+      CatalogService.getInstance().releaseIconCache();
+    } catch (_err) {
+      // Ignore
+    }
+    try {
       sdl.onDestroy();
     } catch (_err) {
       // Ignore
@@ -123,6 +129,11 @@ export default class EntryAbility extends UIAbility {
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    try {
+      CatalogService.getInstance().releaseIconCache();
+    } catch (_err) {
+      // Ignore
+    }
     try {
       sdl.onMemoryLevel(level as number);
     } catch (_err) {

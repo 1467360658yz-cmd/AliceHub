@@ -34,6 +34,29 @@ function(sdl3_patch_exact file_path desc old_str new_str)
   file(WRITE "${file_path}" "${content}")
 endfunction()
 
+function(sdl3_patch_exact_or_upgrade file_path desc old_str prev_str new_str)
+  if(NOT EXISTS "${file_path}")
+    message(FATAL_ERROR "Missing SDL3 source file for patch (${desc}): ${file_path}")
+  endif()
+  file(READ "${file_path}" content)
+  string(FIND "${content}" "${new_str}" already_pos)
+  if(NOT already_pos EQUAL -1)
+    return()
+  endif()
+  string(FIND "${content}" "${prev_str}" prev_pos)
+  if(NOT prev_pos EQUAL -1)
+    string(REPLACE "${prev_str}" "${new_str}" content "${content}")
+    file(WRITE "${file_path}" "${content}")
+    return()
+  endif()
+  string(FIND "${content}" "${old_str}" old_pos)
+  if(old_pos EQUAL -1)
+    message(FATAL_ERROR "Expected SDL3 source pattern not found (${desc}) in ${file_path}:\n${old_str}")
+  endif()
+  string(REPLACE "${old_str}" "${new_str}" content "${content}")
+  file(WRITE "${file_path}" "${content}")
+endfunction()
+
 # ---------------------------------------------------------------------------
 # 1. src/core/openharmony/SDL_openharmony.c
 # ---------------------------------------------------------------------------
@@ -172,7 +195,7 @@ sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver null window_re
 }]=])
 
 # Fix 2: Export SDL_OpenHarmonySetSurfaceCallbacks and dispatch custom surface callbacks
-sdl3_patch_exact("${ohos_core_c}" "Fix 2: SDL_OpenHarmonySetSurfaceCallbacks and XComponent hooks"
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 2: SDL_OpenHarmonySetSurfaceCallbacks and XComponent hooks"
 [=[// Callbacks into our custom XComponent.
 static void SDL_XComponent_OnSurfaceCreatedCallback(OH_NativeXComponent* component, void* window)
 {
@@ -238,6 +261,62 @@ static void SDL_XComponent_OnSurfaceChangedCallback(OH_NativeXComponent* compone
 static void SDL_XComponent_OnSurfaceDestroyedCallback(OH_NativeXComponent* component, void* window)
 {
     SDL_OpenHarmonyVideoSurfaceDestroyed(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    SDL_OpenHarmonyLockActivityMutex();
+    void (*cb)(void) = alicehub_surface_destroyed_cb;
+    SDL_OpenHarmonyUnlockActivityMutex();
+    if (cb) {
+        cb();
+    }
+}]=]
+[=[static void (*alicehub_surface_created_cb)(void) = NULL;
+static void (*alicehub_surface_destroyed_cb)(void) = NULL;
+
+SDL_DECLSPEC void SDLCALL SDL_OpenHarmonySetSurfaceCallbacks(void (*on_created)(void), void (*on_destroyed)(void))
+{
+    bool already_valid = false;
+    SDL_OpenHarmonyLockActivityMutex();
+    alicehub_surface_created_cb = on_created;
+    alicehub_surface_destroyed_cb = on_destroyed;
+    already_valid = (on_created != NULL) && SDL_OpenHarmonyHasValidSurface();
+    SDL_OpenHarmonyUnlockActivityMutex();
+    if (already_valid) {
+        on_created();
+    }
+}
+
+// Callbacks into our custom XComponent.
+static void SDL_XComponent_OnSurfaceCreatedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_assert(native_resource_mgr != NULL);   // ArkTS should have sent us this at startup. Are you using our startup scripts?
+    extern void SDL_OpenHarmonyMainSurfaceCreated(void);  // this is in src/main/openharmony/SDL_sysmain_runapp.c
+    SDL_OpenHarmonyVideoSurfaceCreated(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    SDL_OpenHarmonyLockActivityMutex();
+    void (*cb)(void) = alicehub_surface_created_cb;
+    SDL_OpenHarmonyUnlockActivityMutex();
+    if (cb) {
+        cb();
+    } else {
+        SDL_OpenHarmonyMainSurfaceCreated();  // start the actual native code app if this is the first surface.
+    }
+}
+
+static void SDL_XComponent_OnFrameCallback(OH_NativeXComponent* component, uint64_t timestamp, uint64_t targetTimestamp)
+{
+    extern void SDL_OpenHarmonyOnFrameCallback(void);  // this is in src/main/openharmony/SDL_sysmain_callbacks.c
+    SDL_OpenHarmonyOnFrameCallback();  // This fires SDL_AppInterate.
+}
+
+static void SDL_XComponent_OnSurfaceChangedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_OpenHarmonyVideoSurfaceChanged(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+}
+
+static void SDL_XComponent_OnSurfaceDestroyedCallback(OH_NativeXComponent* component, void* window)
+{
+    const bool matched_active = SDL_OpenHarmonyVideoSurfaceDestroyedMatched(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    if (!matched_active) {
+        return;
+    }
     SDL_OpenHarmonyLockActivityMutex();
     void (*cb)(void) = alicehub_surface_destroyed_cb;
     SDL_OpenHarmonyUnlockActivityMutex();
@@ -652,7 +731,7 @@ sdl3_patch_exact("${sdl_dynapi_sym}" "Fix 2: Export SDL_OpenHarmonySetSurfaceCal
 # 3. src/video/openharmony/SDL_openharmonyvideo.h & .c (Fix 4 + Fix 5)
 # ---------------------------------------------------------------------------
 set(ohos_video_h "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.h")
-sdl3_patch_exact("${ohos_video_h}" "Fix 5: Declare OpenHarmony activity mutex & surface state helpers"
+sdl3_patch_exact_or_upgrade("${ohos_video_h}" "Fix 5: Declare OpenHarmony activity mutex & surface state helpers"
 [=[// Get the app's current native window.
 extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);]=]
 [=[// Get the app's current native window.
@@ -663,7 +742,17 @@ extern void SDL_OpenHarmonyUnlockActivityMutex(void);
 extern void SDL_OpenHarmonySetBackgroundState(bool in_background);
 extern bool SDL_OpenHarmonyIsInBackground(void);
 extern bool SDL_OpenHarmonyHasValidSurface(void);
-extern bool SDL_OpenHarmonyConsumeSurfaceChanged(void);]=])
+extern bool SDL_OpenHarmonyConsumeSurfaceChanged(void);]=]
+[=[// Get the app's current native window.
+extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyGetNativeWindowPointersLocked(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyLockActivityMutex(void);
+extern void SDL_OpenHarmonyUnlockActivityMutex(void);
+extern void SDL_OpenHarmonySetBackgroundState(bool in_background);
+extern bool SDL_OpenHarmonyIsInBackground(void);
+extern bool SDL_OpenHarmonyHasValidSurface(void);
+extern bool SDL_OpenHarmonyConsumeSurfaceChanged(void);
+extern bool SDL_OpenHarmonyVideoSurfaceDestroyedMatched(void *component, void *window);]=])
 
 set(ohos_video_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.c")
 sdl3_patch_exact("${ohos_video_c}" "Fix 5: Include pthread.h in SDL_openharmonyvideo.c"
@@ -671,7 +760,7 @@ sdl3_patch_exact("${ohos_video_c}" "Fix 5: Include pthread.h in SDL_openharmonyv
 [=[#include <pthread.h>
 #include <window_manager/oh_display_manager.h>]=])
 
-sdl3_patch_exact("${ohos_video_c}" "Fix 4+5: Mutex-guarded surface/background state & VideoSurfaceChanged null guard"
+sdl3_patch_exact_or_upgrade("${ohos_video_c}" "Fix 4+5: Mutex-guarded surface/background state & VideoSurfaceChanged null guard"
 [=[static OH_NativeXComponent *native_xcomponent = NULL;
 static void *native_window = NULL;
 
@@ -772,6 +861,122 @@ void SDL_OpenHarmonyVideoSurfaceDestroyed(void *component, void *window)
         }
     }
     pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonyVideoSurfaceChanged(void *component, void *window)
+{
+    if (!OPENHARMONY_Window) {
+        return;
+    }
+    pthread_mutex_lock(&ohos_activity_mutex);
+    if (!OPENHARMONY_Window || !native_xcomponent || !native_window ||
+        native_xcomponent != ((OH_NativeXComponent *) component)) {
+        pthread_mutex_unlock(&ohos_activity_mutex);
+        return;
+    }
+    uint64_t w = 0, h = 0;
+    OH_NativeXComponent_GetXComponentSize(native_xcomponent, native_window, &w, &h);
+    if (w > 0 && h > 0) {
+        SDL_SendWindowEvent(OPENHARMONY_Window, SDL_EVENT_WINDOW_RESIZED, (int) w, (int) h);
+    }
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonyVideoSurfaceCreated(void *component, void *window)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    native_xcomponent = (OH_NativeXComponent *) component;
+    native_window = window;
+    ohos_surface_valid = (native_xcomponent != NULL && native_window != NULL);
+    if (OPENHARMONY_Window && OPENHARMONY_Window->internal) {
+        SDL_WindowData *data = OPENHARMONY_Window->internal;
+        if (data->native_window != window) {
+            ohos_surface_changed = true;
+        }
+        data->native_xcomponent = native_xcomponent;
+        data->native_window = native_window;
+    }
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}]=]
+[=[static pthread_mutex_t ohos_activity_mutex = PTHREAD_MUTEX_INITIALIZER;
+static OH_NativeXComponent *native_xcomponent = NULL;
+static void *native_window = NULL;
+static bool ohos_in_background = false;
+static bool ohos_surface_valid = false;
+static bool ohos_surface_changed = false;
+
+void SDL_OpenHarmonyLockActivityMutex(void)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonyUnlockActivityMutex(void)
+{
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonySetBackgroundState(bool in_background)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    ohos_in_background = in_background;
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+bool SDL_OpenHarmonyIsInBackground(void)
+{
+    return ohos_in_background;
+}
+
+bool SDL_OpenHarmonyHasValidSurface(void)
+{
+    return ohos_surface_valid && native_xcomponent != NULL && native_window != NULL;
+}
+
+bool SDL_OpenHarmonyConsumeSurfaceChanged(void)
+{
+    const bool changed = ohos_surface_changed;
+    ohos_surface_changed = false;
+    return changed;
+}
+
+void SDL_OpenHarmonyGetNativeWindowPointersLocked(void **xcomponent, void **window)
+{
+    *xcomponent = (void *) native_xcomponent;
+    *window = (void *) native_window;
+}
+
+void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    *xcomponent = (void *) native_xcomponent;
+    *window = (void *) native_window;
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+bool SDL_OpenHarmonyVideoSurfaceDestroyedMatched(void *component, void *window)
+{
+    bool matched = false;
+    pthread_mutex_lock(&ohos_activity_mutex);
+    if ((component != NULL && native_xcomponent == ((OH_NativeXComponent *) component)) ||
+        (window != NULL && native_window == window)) {
+        matched = true;
+        native_xcomponent = NULL;
+        native_window = NULL;
+        ohos_surface_valid = false;
+        if (OPENHARMONY_Window && OPENHARMONY_Window->internal) {
+            SDL_WindowData *data = OPENHARMONY_Window->internal;
+            data->native_xcomponent = NULL;
+            data->native_window = NULL;
+            ohos_surface_changed = true;
+        }
+    }
+    pthread_mutex_unlock(&ohos_activity_mutex);
+    return matched;
+}
+
+void SDL_OpenHarmonyVideoSurfaceDestroyed(void *component, void *window)
+{
+    (void) SDL_OpenHarmonyVideoSurfaceDestroyedMatched(component, window);
 }
 
 void SDL_OpenHarmonyVideoSurfaceChanged(void *component, void *window)

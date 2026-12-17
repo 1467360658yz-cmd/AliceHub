@@ -174,6 +174,29 @@ const LIGHT_SURFACE_PASS_CONTRAST: number = 4.75;
 const LIGHT_SURFACE_TARGET_CONTRAST: number = 5.15;
 const DARK_SURFACE_PASS_CONTRAST: number = 6.5;
 const DARK_SURFACE_TARGET_CONTRAST: number = 6.8;
+const MAX_PALETTE_CACHE_SIZE: number = 64;
+const MAX_COLOR_CACHE_SIZE: number = 512;
+
+const paletteMemoCache: Map<string, ThemePalette> = new Map<string, ThemePalette>();
+const contrastOnColorCache: Map<string, string> = new Map<string, string>();
+const accentOnSurfaceCache: Map<string, string> = new Map<string, string>();
+const accentOnDarkSurfaceCache: Map<string, string> = new Map<string, string>();
+const accentChipColorsCache: Map<string, ToneColors> = new Map<string, ToneColors>();
+
+function putBoundedCache<V>(cache: Map<string, V>, key: string, value: V, maxSize: number): void {
+  if (cache.size >= maxSize && !cache.has(key)) {
+    let firstKey: string | null = null;
+    cache.forEach((_v: V, k: string) => {
+      if (firstKey === null) {
+        firstKey = k;
+      }
+    });
+    if (firstKey !== null) {
+      cache.delete(firstKey);
+    }
+  }
+  cache.set(key, value);
+}
 
 function clampFloat(val: number, min: number, max: number): number {
   if (val < min) {
@@ -360,10 +383,16 @@ export function blendRgb(a: RgbColor, b: RgbColor, ratio: number): RgbColor {
  * Returns #FFFFFF or #10141C for high contrast on a colored fill.
  */
 export function contrastOnColor(bgHex: string): string {
+  const cached: string | undefined = contrastOnColorCache.get(bgHex);
+  if (cached !== undefined) {
+    return cached;
+  }
   const bg: RgbColor = parseHexColor(bgHex, '#3F51B5');
   const whiteContrast: number = contrastRatio(WHITE_RGB, bg);
   const darkContrast: number = contrastRatio(DARK_INK_RGB, bg);
-  return (whiteContrast >= 3.5 || whiteContrast >= darkContrast) ? '#FFFFFF' : '#10141C';
+  const resolved: string = (whiteContrast >= 3.5 || whiteContrast >= darkContrast) ? '#FFFFFF' : '#10141C';
+  putBoundedCache<string>(contrastOnColorCache, bgHex, resolved, MAX_COLOR_CACHE_SIZE);
+  return resolved;
 }
 
 /**
@@ -449,22 +478,28 @@ function evalDarkAccentCandidate(
  * Exact port of Android UiKit.accentOnSurface().
  */
 export function accentOnSurface(rawAccentHex: string, palette: ThemePalette): string {
-  if (palette.isDark) {
-    return tuneAccentForBackground(
+  const cacheKey: string = rawAccentHex + '|' + (palette.isDark ? '1' : '0') + '|' + palette.surface;
+  const cached: string | undefined = accentOnSurfaceCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const resolved: string = palette.isDark
+    ? tuneAccentForBackground(
       rawAccentHex,
       palette.surface,
       true,
       DARK_SURFACE_TARGET_CONTRAST,
       DARK_SURFACE_PASS_CONTRAST
+    )
+    : tuneAccentForBackground(
+      rawAccentHex,
+      palette.surface,
+      false,
+      LIGHT_SURFACE_TARGET_CONTRAST,
+      LIGHT_SURFACE_PASS_CONTRAST
     );
-  }
-  return tuneAccentForBackground(
-    rawAccentHex,
-    palette.surface,
-    false,
-    LIGHT_SURFACE_TARGET_CONTRAST,
-    LIGHT_SURFACE_PASS_CONTRAST
-  );
+  putBoundedCache<string>(accentOnSurfaceCache, cacheKey, resolved, MAX_COLOR_CACHE_SIZE);
+  return resolved;
 }
 
 /**
@@ -474,13 +509,20 @@ export function accentOnDarkSurface(
   rawAccentHex: string,
   darkSurfaceHex: string = DEFAULT_DARK_SURFACE_HEX
 ): string {
-  return tuneAccentForBackground(
+  const cacheKey: string = rawAccentHex + '|' + darkSurfaceHex;
+  const cached: string | undefined = accentOnDarkSurfaceCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const resolved: string = tuneAccentForBackground(
     rawAccentHex,
     darkSurfaceHex,
     true,
     DARK_SURFACE_TARGET_CONTRAST,
     DARK_SURFACE_PASS_CONTRAST
   );
+  putBoundedCache<string>(accentOnDarkSurfaceCache, cacheKey, resolved, MAX_COLOR_CACHE_SIZE);
+  return resolved;
 }
 
 /**
@@ -571,6 +613,11 @@ export function tonalButtonBg(rawAccentHex: string, palette: ThemePalette): stri
  * Exact port of Android UiKit.styleAccentChip() colors.
  */
 export function accentChipColors(rawAccentHex: string, palette: ThemePalette): ToneColors {
+  const cacheKey: string = rawAccentHex + '|' + (palette.isDark ? '1' : '0') + '|' + palette.surface;
+  const cached: ToneColors | undefined = accentChipColorsCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
   const surfaceFg: string = accentOnSurface(rawAccentHex, palette);
   const bg: string = tonalTintBackgroundHex(palette.surface, rawAccentHex, surfaceFg, palette.isDark, 0.15, 0.30);
   const fg: string = tuneAccentForBackground(
@@ -580,7 +627,9 @@ export function accentChipColors(rawAccentHex: string, palette: ThemePalette): T
     palette.isDark ? 4.8 : 4.75,
     4.5
   );
-  return { bg: bg, fg: fg };
+  const resolved: ToneColors = { bg: bg, fg: fg };
+  putBoundedCache<ToneColors>(accentChipColorsCache, cacheKey, resolved, MAX_COLOR_CACHE_SIZE);
+  return resolved;
 }
 
 /**
@@ -952,12 +1001,20 @@ export function resolveActivePalette(
     isDark = false;
   }
 
+  const paletteCacheKey: string = (isDark ? '1' : '0') + '|' + resolvedPaletteKey + '|' +
+    (resolvedPaletteKey === 'custom' ? resolvedSeed : '');
+  const cachedPalette: ThemePalette | undefined = paletteMemoCache.get(paletteCacheKey);
+  if (cachedPalette !== undefined) {
+    return cachedPalette;
+  }
+
   const tokens: CustomPaletteTokens = resolvedPaletteKey === 'custom'
     ? deriveCustomPaletteTokens(resolvedSeed, isDark)
     : builtInPaletteTokens(resolvedPaletteKey, isDark);
 
+  let builtPalette: ThemePalette;
   if (isDark) {
-    return {
+    builtPalette = {
       isDark: true,
       paletteKey: resolvedPaletteKey,
       background: tokens.bg,
@@ -988,39 +1045,42 @@ export function resolveActivePalette(
       favoriteStar: '#FFC947',
       divider: '#14FFFFFF'
     };
+  } else {
+    builtPalette = {
+      isDark: false,
+      paletteKey: resolvedPaletteKey,
+      background: tokens.bg,
+      surface: tokens.surface,
+      surfaceVariant: tokens.surfaceVariant,
+      surfaceDialog: tokens.surfaceDialog,
+      cardBorder: '#14101828',
+      textPrimary: '#171A21',
+      textSecondary: '#505666',
+      textMuted: '#666D7D',
+      textDisabled: '#A9AEBA',
+      accent: tokens.primary,
+      onAccent: tokens.onPrimary,
+      btnTonal: tokens.btnTonal,
+      btnDisabled: '#EEF0F4',
+      chipBg: tokens.tonePrimaryBg,
+      chipText: tokens.tonePrimaryFg,
+      neutralBg: '#ECEEF3',
+      neutralFg: '#5B6170',
+      infoBg: '#E1EEFD',
+      infoFg: '#1463C4',
+      danger: '#BF2B23',
+      dangerBg: '#FCE5E3',
+      success: '#1F7A3D',
+      successBg: '#E0F4E6',
+      warning: '#9A5B00',
+      warningBg: '#FFF0D1',
+      favoriteStar: '#CC7A00',
+      divider: '#12101828'
+    };
   }
 
-  return {
-    isDark: false,
-    paletteKey: resolvedPaletteKey,
-    background: tokens.bg,
-    surface: tokens.surface,
-    surfaceVariant: tokens.surfaceVariant,
-    surfaceDialog: tokens.surfaceDialog,
-    cardBorder: '#14101828',
-    textPrimary: '#171A21',
-    textSecondary: '#505666',
-    textMuted: '#666D7D',
-    textDisabled: '#A9AEBA',
-    accent: tokens.primary,
-    onAccent: tokens.onPrimary,
-    btnTonal: tokens.btnTonal,
-    btnDisabled: '#EEF0F4',
-    chipBg: tokens.tonePrimaryBg,
-    chipText: tokens.tonePrimaryFg,
-    neutralBg: '#ECEEF3',
-    neutralFg: '#5B6170',
-    infoBg: '#E1EEFD',
-    infoFg: '#1463C4',
-    danger: '#BF2B23',
-    dangerBg: '#FCE5E3',
-    success: '#1F7A3D',
-    successBg: '#E0F4E6',
-    warning: '#9A5B00',
-    warningBg: '#FFF0D1',
-    favoriteStar: '#CC7A00',
-    divider: '#12101828'
-  };
+  putBoundedCache<ThemePalette>(paletteMemoCache, paletteCacheKey, builtPalette, MAX_PALETTE_CACHE_SIZE);
+  return builtPalette;
 }
 
 export function getThemePalette(colorMode: number): ThemePalette {

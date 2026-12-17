@@ -65,6 +65,7 @@ struct Index {
   @StorageProp('alicehub_settings_rev') @Watch('onSettingsRevChange') settingsRev: number = 0;
 
   @State private items: GameListItem[] = [];
+  @State private itemsVersion: number = 0;
   @State private activeFilter: CatalogFilter = 'all';
   @State private activeSort: CatalogSort = 'default';
   @State private searchQuery: string = '';
@@ -77,6 +78,7 @@ struct Index {
   @State private availableUpdate: UpdateReleaseInfo | null = null;
 
   private installedCache: InstalledGameInfo[] = [];
+  private itemsByKey: Map<string, GameListItem> = new Map<string, GameListItem>();
   private lastDefaultFilter: CatalogFilter = 'all';
   private lastDefaultSort: CatalogSort = 'default';
   private hasCheckedStartupUpdate: boolean = false;
@@ -117,6 +119,7 @@ struct Index {
 
   onPageShow(): void {
     this.syncDefaultsIfChanged();
+    CatalogService.getInstance().notifyIconViewsVisible();
     this.refreshLibrary();
   }
 
@@ -167,12 +170,28 @@ struct Index {
   }
 
   private rebuildVisibleList(): void {
-    this.items = CatalogService.getInstance().buildUnifiedList(
+    const nextItems: GameListItem[] = CatalogService.getInstance().buildUnifiedList(
       this.installedCache,
       this.activeFilter,
       this.activeSort,
       this.searchQuery
     );
+    const nextMap: Map<string, GameListItem> = new Map<string, GameListItem>();
+    for (let i = 0; i < nextItems.length; i++) {
+      nextMap.set(nextItems[i].key, nextItems[i]);
+    }
+    this.itemsByKey = nextMap;
+    this.items = nextItems;
+    this.itemsVersion += 1;
+  }
+
+  private currentItem(itemKey: string, fallback: GameListItem): GameListItem {
+    const _v: number = this.itemsVersion;
+    const found: GameListItem | undefined = this.itemsByKey.get(itemKey);
+    if (found !== undefined) {
+      return _v >= 0 ? found : found;
+    }
+    return fallback;
   }
 
   private openGameDetail(item: GameListItem): void {
@@ -255,30 +274,22 @@ struct Index {
     return item.installed !== null && item.installed.hasMod;
   }
 
-  private listItemKey(item: GameListItem): string {
-    return item.key + '_' +
-      (item.isInstalled ? '1' : '0') + '_' +
-      (item.isFavorite ? '1' : '0') + '_' +
-      (this.itemHasMod(item) ? 'm' : 'n') + '_' +
-      this.settingsRev.toString();
-  }
-
   @Builder
-  private buildGameCard(item: GameListItem) {
+  private buildGameCard(itemKey: string, fallback: GameListItem) {
     Row() {
       GameIconView({
-        iconFile: item.iconFile,
-        title: item.title,
-        accentColor: item.accentColor,
-        frameBorderColor: item.borderColor,
-        frameColor: this.itemFrameColor(item),
+        iconFile: this.currentItem(itemKey, fallback).iconFile,
+        title: this.currentItem(itemKey, fallback).title,
+        accentColor: this.currentItem(itemKey, fallback).accentColor,
+        frameBorderColor: this.currentItem(itemKey, fallback).borderColor,
+        frameColor: this.itemFrameColor(this.currentItem(itemKey, fallback)),
         iconSize: 64,
         cornerRadius: 16,
         isDark: this.palette().isDark
       })
 
       Column() {
-        Text(item.title)
+        Text(this.currentItem(itemKey, fallback).title)
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
@@ -288,22 +299,22 @@ struct Index {
 
         Row({ space: 6 }) {
           StatusChip({
-            label: item.isInstalled ? '已安装' : '未安装',
-            tone: item.isInstalled ? 'success' : 'neutral',
+            label: this.currentItem(itemKey, fallback).isInstalled ? '已安装' : '未安装',
+            tone: this.currentItem(itemKey, fallback).isInstalled ? 'success' : 'neutral',
             showDot: true,
             palette: this.palette()
           })
 
           StatusChip({
-            label: item.hasChinese ? '熟肉' : '生肉',
-            tone: item.hasChinese ? 'primary' : 'warning',
+            label: this.currentItem(itemKey, fallback).hasChinese ? '熟肉' : '生肉',
+            tone: this.currentItem(itemKey, fallback).hasChinese ? 'primary' : 'warning',
             palette: this.palette()
           })
 
-          if (this.itemHasMod(item)) {
+          if (this.itemHasMod(this.currentItem(itemKey, fallback))) {
             StatusChip({
               label: 'MOD',
-              customAccentHex: item.accentColor,
+              customAccentHex: this.currentItem(itemKey, fallback).accentColor,
               palette: this.palette()
             })
           }
@@ -330,15 +341,15 @@ struct Index {
     .linearGradient({
       direction: GradientDirection.Right,
       colors: [
-        [accentCardWashStart(item.accentColor, this.palette().isDark), 0.0],
-        [withAlphaHex(item.accentColor, 0), 0.55],
-        [withAlphaHex(item.accentColor, 0), 1.0]
+        [accentCardWashStart(this.currentItem(itemKey, fallback).accentColor, this.palette().isDark), 0.0],
+        [withAlphaHex(this.currentItem(itemKey, fallback).accentColor, 0), 0.55],
+        [withAlphaHex(this.currentItem(itemKey, fallback).accentColor, 0), 1.0]
       ]
     })
     .border({ width: 1, color: this.palette().cardBorder })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      this.openGameDetail(item);
+      this.openGameDetail(this.currentItem(itemKey, fallback));
     })
   }
 
@@ -572,9 +583,9 @@ struct Index {
           List({ space: 12 }) {
             ForEach(this.items, (item: GameListItem) => {
               ListItem() {
-                this.buildGameCard(item)
+                this.buildGameCard(item.key, item)
               }
-            }, (item: GameListItem) => this.listItemKey(item))
+            }, (item: GameListItem) => item.key)
           }
           .width('100%')
           .layoutWeight(1)

@@ -30,12 +30,14 @@ import {
 import { resolveActivePalette, sanitizeHexColor, ThemePalette } from '../model/Theme';
 import {
   baseName,
+  calculateDirSizeAsync,
   calculateDirSizeSync,
-  copyFileStreamSync,
+  copyFileStreamAsync,
   ensureDirSync,
   isDirectoryPath,
   isFilePath,
   joinPath,
+  removeRecursiveAsync,
   removeRecursiveSync,
   uriToLocalPath
 } from './FileUtil';
@@ -115,6 +117,7 @@ interface RawGamepadLayoutConfig {
   btnMenu?: RawGamepadButtonPos;
   btnCtrl?: RawGamepadButtonPos;
   abxySwap?: boolean;
+  hasCustomLayout?: boolean;
 }
 
 function normalizeLanguage(raw: string | undefined): AppLanguage {
@@ -216,6 +219,18 @@ function normalizeButtonPos(raw: RawGamepadButtonPos | undefined, fallback: Game
     x: clampNormCoord(raw.x, 0.08, 0.92),
     y: clampNormCoord(raw.y, 0.14, 0.86)
   };
+}
+
+function isSameButtonPos(a: GamepadButtonPos, b: GamepadButtonPos): boolean {
+  return Math.abs(a.x - b.x) <= 0.001 && Math.abs(a.y - b.y) <= 0.001;
+}
+
+function matchesDefaultGamepadCoords(cfg: GamepadLayoutConfig, def: GamepadLayoutConfig): boolean {
+  return isSameButtonPos(cfg.dpad, def.dpad) &&
+    isSameButtonPos(cfg.btnA, def.btnA) &&
+    isSameButtonPos(cfg.btnB, def.btnB) &&
+    isSameButtonPos(cfg.btnMenu, def.btnMenu) &&
+    isSameButtonPos(cfg.btnCtrl, def.btnCtrl);
 }
 
 function isSupportedFontExtension(name: string): boolean {
@@ -462,7 +477,7 @@ export class SettingsService {
         virtualGamepadScale: clampNumber(parsed.virtualGamepadScale, 70, 140, 100),
         virtualGamepadAbxySwap: parsed.virtualGamepadAbxySwap === true,
         aiTranslateEnabled: parsed.aiTranslateEnabled === true,
-        modifierOverlayEnabled: parsed.modifierOverlayEnabled === true,
+        modifierOverlayEnabled: parsed.modifierOverlayEnabled !== undefined ? parsed.modifierOverlayEnabled === true : true,
         gameSpeedPercent: clampNumber(parsed.gameSpeedPercent, 50, 500, 100)
       };
       this.gameCache.set(normKey, loaded);
@@ -481,6 +496,9 @@ export class SettingsService {
     copy.fontScale = clampNumber(copy.fontScale, 75, 160, 100);
     copy.scrollbarScale = clampNumber(copy.scrollbarScale, 75, 300, 100);
     copy.gameSpeedPercent = clampNumber(copy.gameSpeedPercent, 50, 500, 100);
+    copy.upscaler.strength = clampNumber(copy.upscaler.strength, 0, 200, 80);
+    copy.upscaler.vibrance = clampNumber(copy.upscaler.vibrance, -50, 50, 0);
+    copy.upscaler.gamma = clampNumber(copy.upscaler.gamma, 70, 130, 100);
     copy.audioMixer.master = clampNumber(copy.audioMixer.master, 0, 200, 100);
     copy.audioMixer.bgm = clampNumber(copy.audioMixer.bgm, 0, 200, 100);
     copy.audioMixer.se = clampNumber(copy.audioMixer.se, 0, 200, 100);
@@ -544,29 +562,42 @@ export class SettingsService {
     }
     try {
       const parsed: RawGamepadLayoutConfig = JSON.parse(rawStr) as RawGamepadLayoutConfig;
-      return {
+      const loaded: GamepadLayoutConfig = {
         dpad: normalizeButtonPos(parsed.dpad, def.dpad),
         btnA: normalizeButtonPos(parsed.btnA, def.btnA),
         btnB: normalizeButtonPos(parsed.btnB, def.btnB),
         btnMenu: normalizeButtonPos(parsed.btnMenu, def.btnMenu),
         btnCtrl: normalizeButtonPos(parsed.btnCtrl, def.btnCtrl),
-        abxySwap: parsed.abxySwap === true
+        abxySwap: parsed.abxySwap === true,
+        hasCustomLayout: false
       };
+      loaded.hasCustomLayout = parsed.hasCustomLayout !== undefined
+        ? parsed.hasCustomLayout === true
+        : !matchesDefaultGamepadCoords(loaded, def);
+      return loaded;
     } catch (_err) {
       return def;
     }
   }
 
+  public hasCustomGamepadLayout(gameKey: string): boolean {
+    return this.getGamepadLayoutConfig(gameKey).hasCustomLayout === true;
+  }
+
   public saveGamepadLayoutConfig(gameKey: string, cfg: GamepadLayoutConfig): string {
     this.ensureInit();
     const normKey: string = gameKey.trim().toLowerCase();
+    const def: GamepadLayoutConfig = createDefaultGamepadLayoutConfig();
     const normalized: GamepadLayoutConfig = {
       dpad: { x: clampNormCoord(cfg.dpad.x, 0.08, 0.92), y: clampNormCoord(cfg.dpad.y, 0.14, 0.86) },
       btnA: { x: clampNormCoord(cfg.btnA.x, 0.08, 0.92), y: clampNormCoord(cfg.btnA.y, 0.14, 0.86) },
       btnB: { x: clampNormCoord(cfg.btnB.x, 0.08, 0.92), y: clampNormCoord(cfg.btnB.y, 0.14, 0.86) },
       btnMenu: { x: clampNormCoord(cfg.btnMenu.x, 0.08, 0.92), y: clampNormCoord(cfg.btnMenu.y, 0.14, 0.86) },
       btnCtrl: { x: clampNormCoord(cfg.btnCtrl.x, 0.08, 0.92), y: clampNormCoord(cfg.btnCtrl.y, 0.14, 0.86) },
-      abxySwap: cfg.abxySwap === true
+      abxySwap: cfg.abxySwap === true,
+      hasCustomLayout: cfg.hasCustomLayout !== undefined
+        ? cfg.hasCustomLayout === true
+        : !matchesDefaultGamepadCoords(cfg, def)
     };
     const jsonStr: string = JSON.stringify(normalized);
     if (normKey.length === 0) {
@@ -650,9 +681,9 @@ export class SettingsService {
       ? localName.replace(/[\\/:*?"<>|]/g, '_')
       : 'custom_font_' + Date.now().toString() + '.ttf';
     const destPath: string = joinPath(this.getFontsDir(), safeName);
-    const size: number = copyFileStreamSync(pickedUri, destPath);
+    const size: number = await copyFileStreamAsync(pickedUri, destPath);
     if (size <= 0) {
-      removeRecursiveSync(destPath);
+      await removeRecursiveAsync(destPath);
       throw new Error('所选字体文件为空');
     }
     return {
@@ -670,6 +701,14 @@ export class SettingsService {
     return calculateDirSizeSync(this.context.cacheDir);
   }
 
+  public async getCacheSizeBytesAsync(): Promise<number> {
+    this.ensureInit();
+    if (this.context === null) {
+      return 0;
+    }
+    return await calculateDirSizeAsync(this.context.cacheDir);
+  }
+
   public clearCache(): void {
     this.ensureInit();
     if (this.context === null) {
@@ -683,6 +722,25 @@ export class SettingsService {
       const entries: string[] = fs.listFileSync(cacheDir);
       for (let i = 0; i < entries.length; i++) {
         removeRecursiveSync(joinPath(cacheDir, entries[i]));
+      }
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  public async clearCacheAsync(): Promise<void> {
+    this.ensureInit();
+    if (this.context === null) {
+      return;
+    }
+    const cacheDir: string = this.context.cacheDir;
+    if (!isDirectoryPath(cacheDir)) {
+      return;
+    }
+    try {
+      const entries: string[] = await fs.listFile(cacheDir);
+      for (let i = 0; i < entries.length; i++) {
+        await removeRecursiveAsync(joinPath(cacheDir, entries[i]));
       }
     } catch (_err) {
       // Ignore

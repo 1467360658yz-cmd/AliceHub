@@ -28,6 +28,7 @@ const ORB_MARGIN: number = 10;
 const CARD_SURFACE_DARK: string = '#1C202B';
 const SPEED_MIN_PCT: number = 50;
 const SPEED_MAX_PCT: number = 500;
+const SDL_SCANCODE_LCTRL: number = 224;
 
 type OverlayTab = 'quick' | 'quicksave' | 'audio' | 'display' | 'modifier';
 
@@ -126,6 +127,12 @@ export struct InGameOverlay {
 
   private dragStartX: number = 14;
   private dragStartY: number = 20;
+  private isTakingScreenshot: boolean = false;
+  private isDisposed: boolean = false;
+
+  aboutToDisappear(): void {
+    this.isDisposed = true;
+  }
 
   private darkPalette(): ThemePalette {
     return resolveActivePalette(ConfigurationConstant.ColorMode.COLOR_MODE_DARK, 'dark');
@@ -195,6 +202,7 @@ export struct InGameOverlay {
     this.ctrlSkipActive = enabled;
     try {
       alicehub.setCtrlSkip(enabled);
+      alicehub.sendKeyEvent(SDL_SCANCODE_LCTRL, enabled);
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'setCtrlSkip failed: %{public}s', msg);
@@ -227,7 +235,11 @@ export struct InGameOverlay {
     return `${y}${mon}${day}_${h}${min}${sec}`;
   }
 
-  private takeCleanScreenshot(): void {
+  private async takeCleanScreenshot(): Promise<void> {
+    if (this.isTakingScreenshot) {
+      return;
+    }
+    this.isTakingScreenshot = true;
     const baseDir: string = this.filesDir.length > 0 ? this.filesDir : '/data/storage/el2/base/haps/entry/files';
     const shotDir: string = baseDir + '/screenshots';
     try {
@@ -244,7 +256,10 @@ export struct InGameOverlay {
     const fileName: string = `${this.sanitizeSegment(this.gameId)}_${this.formatTimestampForFile()}.png`;
     const fullPath: string = `${shotDir}/${fileName}`;
     try {
-      const ok: boolean = alicehub.saveScreenshot(fullPath);
+      const ok: boolean = await alicehub.saveScreenshotAsync(fullPath);
+      if (this.isDisposed) {
+        return;
+      }
       if (ok) {
         this.showToast(`截图已保存：screenshots/${fileName}`);
       } else {
@@ -252,8 +267,12 @@ export struct InGameOverlay {
       }
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'saveScreenshot failed: %{public}s', msg);
-      this.showToast('截图调用异常');
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'saveScreenshotAsync failed: %{public}s', msg);
+      if (!this.isDisposed) {
+        this.showToast('截图调用异常');
+      }
+    } finally {
+      this.isTakingScreenshot = false;
     }
   }
 

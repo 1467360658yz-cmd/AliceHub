@@ -123,6 +123,7 @@ export interface GamepadLayoutConfig {
   btnMenu: GamepadButtonPos;
   btnCtrl: GamepadButtonPos;
   abxySwap: boolean;
+  hasCustomLayout?: boolean;
 }
 
 export interface PerGameSettings {
@@ -398,7 +399,8 @@ export function createDefaultGamepadLayoutConfig(): GamepadLayoutConfig {
     btnB: { x: 0.76, y: 0.76 },
     btnMenu: { x: 0.64, y: 0.78 },
     btnCtrl: { x: 0.82, y: 0.44 },
-    abxySwap: false
+    abxySwap: false,
+    hasCustomLayout: false
   };
 }
 
@@ -419,7 +421,7 @@ export function createDefaultPerGameSettings(): PerGameSettings {
     virtualGamepadScale: 100,
     virtualGamepadAbxySwap: false,
     aiTranslateEnabled: false,
-    modifierOverlayEnabled: false,
+    modifierOverlayEnabled: true,
     gameSpeedPercent: 100
   };
 }

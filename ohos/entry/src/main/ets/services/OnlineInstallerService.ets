@@ -10,9 +10,9 @@ import {
   TransferProgressCallback
 } from '../model/Types';
 import {
-  computeFileSha256Sync,
-  copyDirectoryRecursiveSync,
-  copyFileStreamSync,
+  computeFileSha256Async,
+  copyDirectoryRecursiveAsync,
+  copyFileStreamAsync,
   encodePathSegments,
   ensureDirSync,
   isFilePath,
@@ -20,7 +20,7 @@ import {
   isValidSha256Hex,
   joinPath,
   parentDir,
-  removeRecursiveSync
+  removeRecursiveAsync
 } from './FileUtil';
 import { canonicalCdnUrl, downloadFileToPath, httpGetText, HttpTextResponse } from './HttpUtil';
 import { GameStorageService } from './GameStorageService';
@@ -148,68 +148,147 @@ export class OnlineInstallerService {
     const stagingDir: string = joinPath(workDir, 'staging');
 
     ensureDirSync(cacheDir);
-    removeRecursiveSync(stagingDir);
+    await removeRecursiveAsync(stagingDir);
     ensureDirSync(stagingDir);
 
     const baseUrl: string = this.resolveBaseCdnUrl(game);
     const totalBytes: number = manifest.totalBytes;
     const totalFiles: number = manifest.files.length;
     const downloadedPaths: string[] = [];
-    let completedBytes: number = 0;
+    const fileProgress: number[] = [];
+    for (let i = 0; i < totalFiles; i++) {
+      downloadedPaths.push('');
+      fileProgress.push(0);
+    }
+
+    const configuredConcurrency: number = SettingsService.getInstance().getGlobalSettings().downloadConcurrency;
+    const workerCount: number = Math.max(1, Math.min(4, Math.min(totalFiles, configuredConcurrency)));
+    let nextIdx: number = 0;
+    let completedFiles: number = 0;
+    let lastEmitMs: number = 0;
+    let firstErrorMsg: string = '';
+
+    const sumDownloadedBytes = (): number => {
+      let sum: number = 0;
+      for (let k = 0; k < fileProgress.length; k++) {
+        sum += fileProgress[k];
+      }
+      return Math.min(totalBytes, sum);
+    };
+
+    const emitPhase1Progress = (message: string, force: boolean): void => {
+      const now: number = Date.now();
+      if (!force && now - lastEmitMs < 80) {
+        return;
+      }
+      lastEmitMs = now;
+      const curTotal: number = sumDownloadedBytes();
+      const pct: number = totalBytes > 0 ? Math.min(90, Math.round((curTotal / totalBytes) * 90)) : 0;
+      onProgress({
+        message: message,
+        completedBytes: curTotal,
+        totalBytes: totalBytes,
+        percent: pct
+      });
+    };
 
     try {
-      // Phase 1: Download & SHA-256 verify each file (reusing cached verified files)
-      for (let i = 0; i < totalFiles; i++) {
-        cancelToken.throwIfCancelled();
-        const entry: OnlineManifestEntry = manifest.files[i];
-        const cacheFileName: string = entry.sha256.substring(0, 16) + '_' + i.toString() + '.bin';
-        const cacheFilePath: string = joinPath(cacheDir, cacheFileName);
+      // Phase 1: Bounded concurrent download & async SHA-256 verification (1..4 workers)
+      const phaseCancel: CancelToken = new CancelToken();
+      const forwardCancel = (): void => {
+        phaseCancel.cancel();
+      };
+      cancelToken.onCancel(forwardCancel);
 
-        let cacheValid: boolean = false;
-        if (isFilePath(cacheFilePath)) {
+      const runWorker = async (): Promise<void> => {
+        while (true) {
+          if (firstErrorMsg.length > 0 || phaseCancel.isCancelled()) {
+            break;
+          }
+          const idx: number = nextIdx;
+          if (idx >= totalFiles) {
+            break;
+          }
+          nextIdx++;
+
+          const entry: OnlineManifestEntry = manifest.files[idx];
+          const cacheFileName: string = entry.sha256.substring(0, 16) + '_' + idx.toString() + '.bin';
+          const cacheFilePath: string = joinPath(cacheDir, cacheFileName);
+
           try {
-            const st: fs.Stat = fs.statSync(cacheFilePath);
-            if (st.size === entry.size) {
-              onProgress({
-                message: '正在校验缓存 (' + (i + 1).toString() + '/' + totalFiles.toString() + ')\n' + entry.path,
-                completedBytes: completedBytes,
-                totalBytes: totalBytes,
-                percent: totalBytes > 0 ? Math.min(90, Math.round((completedBytes / totalBytes) * 90)) : 0
-              });
-              const actualSha: string = computeFileSha256Sync(cacheFilePath);
-              if (actualSha === entry.sha256) {
-                cacheValid = true;
+            let cacheValid: boolean = false;
+            if (isFilePath(cacheFilePath)) {
+              try {
+                const st: fs.Stat = await fs.stat(cacheFilePath);
+                if (st.size === entry.size) {
+                  emitPhase1Progress(
+                    '正在校验缓存 (' + (completedFiles + 1).toString() + '/' + totalFiles.toString() + ')\n' + entry.path,
+                    true
+                  );
+                  const actualSha: string = await computeFileSha256Async(cacheFilePath, phaseCancel);
+                  if (actualSha === entry.sha256) {
+                    cacheValid = true;
+                  }
+                }
+              } catch (cacheErr) {
+                if (phaseCancel.isCancelled()) {
+                  throw cacheErr instanceof Error ? cacheErr : new Error(String(cacheErr));
+                }
+                cacheValid = false;
               }
             }
-          } catch (_e) {
-            cacheValid = false;
+
+            if (!cacheValid) {
+              const fileUrl: string = baseUrl + '/files/' + encodePathSegments(entry.key);
+              await downloadFileToPath(
+                fileUrl,
+                cacheFilePath,
+                entry.size,
+                entry.sha256,
+                (received: number, _fileTotal: number) => {
+                  fileProgress[idx] = Math.min(entry.size, received);
+                  emitPhase1Progress(
+                    '正在下载 (' + Math.min(totalFiles, completedFiles + 1).toString() + '/' + totalFiles.toString() + ')\n' + entry.path,
+                    false
+                  );
+                },
+                phaseCancel
+              );
+            }
+
+            fileProgress[idx] = entry.size;
+            downloadedPaths[idx] = cacheFilePath;
+            completedFiles++;
+            emitPhase1Progress(
+              '已就绪 (' + completedFiles.toString() + '/' + totalFiles.toString() + ')\n' + entry.path,
+              true
+            );
+          } catch (workerErr) {
+            if (firstErrorMsg.length === 0) {
+              firstErrorMsg = workerErr instanceof Error ? workerErr.message : String(workerErr);
+              if (firstErrorMsg.length === 0) {
+                firstErrorMsg = '在线安装下载失败';
+              }
+              phaseCancel.cancel();
+            }
+            break;
           }
         }
+      };
 
-        if (!cacheValid) {
-          const fileUrl: string = baseUrl + '/files/' + encodePathSegments(entry.key);
-          const beforeBytes: number = completedBytes;
-          await downloadFileToPath(
-            fileUrl,
-            cacheFilePath,
-            entry.size,
-            entry.sha256,
-            (received: number, _fileTotal: number) => {
-              const curTotal: number = Math.min(totalBytes, beforeBytes + received);
-              const pct: number = totalBytes > 0 ? Math.min(90, Math.round((curTotal / totalBytes) * 90)) : 0;
-              onProgress({
-                message: '正在下载 (' + (i + 1).toString() + '/' + totalFiles.toString() + ')\n' + entry.path,
-                completedBytes: curTotal,
-                totalBytes: totalBytes,
-                percent: pct
-              });
-            },
-            cancelToken
-          );
+      try {
+        const workers: Promise<void>[] = [];
+        for (let w = 0; w < workerCount; w++) {
+          workers.push(runWorker());
         }
+        await Promise.all(workers);
+      } finally {
+        cancelToken.removeOnCancel(forwardCancel);
+      }
 
-        completedBytes = Math.min(totalBytes, completedBytes + entry.size);
-        downloadedPaths.push(cacheFilePath);
+      cancelToken.throwIfCancelled();
+      if (firstErrorMsg.length > 0) {
+        throw new Error(firstErrorMsg);
       }
 
       // Phase 2: Stage / extract strictly in manifest order
@@ -224,26 +303,36 @@ export class OnlineInstallerService {
             totalBytes: totalBytes,
             percent: 92
           });
-          const res: ExtractResult = await alicehub.extractArchive(
-            srcFile,
-            stagingDir,
-            (filesDone: number, _bytesDone: number, currentEntry: string) => {
-              const label: string = currentEntry.length > 0 ? currentEntry : entry.path;
-              onProgress({
-                message: '正在解压 (' + filesDone.toString() + ' 个文件)\n' + label,
-                completedBytes: totalBytes,
-                totalBytes: totalBytes,
-                percent: 94
-              });
-            }
-          );
+          const abortExtract = (): void => {
+            alicehub.cancelArchiveExtraction();
+          };
+          cancelToken.onCancel(abortExtract);
+          let res: ExtractResult;
+          try {
+            res = await alicehub.extractArchive(
+              srcFile,
+              stagingDir,
+              (filesDone: number, _bytesDone: number, currentEntry: string) => {
+                const label: string = currentEntry.length > 0 ? currentEntry : entry.path;
+                onProgress({
+                  message: '正在解压 (' + filesDone.toString() + ' 个文件)\n' + label,
+                  completedBytes: totalBytes,
+                  totalBytes: totalBytes,
+                  percent: 94
+                });
+              }
+            );
+          } finally {
+            cancelToken.removeOnCancel(abortExtract);
+          }
+          cancelToken.throwIfCancelled();
           if (!res.ok) {
             throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '解压安装包失败');
           }
         } else {
           const destFile: string = joinPath(stagingDir, entry.path);
           ensureDirSync(parentDir(destFile));
-          copyFileStreamSync(srcFile, destFile);
+          await copyFileStreamAsync(srcFile, destFile, undefined, cancelToken);
           onProgress({
             message: '正在写入文件 (' + (i + 1).toString() + '/' + totalFiles.toString() + ')\n' + entry.path,
             completedBytes: totalBytes,
@@ -262,10 +351,11 @@ export class OnlineInstallerService {
       try {
         fs.renameSync(detectedRoot, destinationDir);
       } catch (_renameErr) {
-        copyDirectoryRecursiveSync(detectedRoot, destinationDir);
+        await copyDirectoryRecursiveAsync(detectedRoot, destinationDir, undefined, cancelToken);
       }
+      storage.invalidateDirSizeCache(destinationDir);
 
-      removeRecursiveSync(workDir);
+      await removeRecursiveAsync(workDir);
       onProgress({
         message: '安装完成',
         completedBytes: totalBytes,
@@ -279,7 +369,7 @@ export class OnlineInstallerService {
       }
       return installed;
     } catch (err) {
-      removeRecursiveSync(stagingDir);
+      await removeRecursiveAsync(stagingDir);
       throw err instanceof Error ? err : new Error(String(err));
     }
   }
