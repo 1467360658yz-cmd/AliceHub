@@ -5,9 +5,12 @@ export type TextEncoding = 'auto' | 'sjis' | 'gbk' | 'utf8';
 export type UpscalerMode =
   'default' | 'anime4k' | 'fsr' | 'cas' | 'sharp_bilinear' | 'lanczos' | 'catmull_rom' | 'xbrz' | 'nearest';
 export type AppLanguage = 'system' | 'zh' | 'en' | 'ja';
+export type ThemeMode = 'auto' | 'light' | 'dark';
+export type ColorPaletteKey = 'indigo' | 'sakura' | 'ocean' | 'forest' | 'amber' | 'violet' | 'custom';
 export type CatalogFilter = 'all' | 'favorite' | 'installed' | 'xsystem4' | 'xsystem35' | 'system3';
 export type CatalogSort = 'default' | 'name' | 'releaseDate' | 'recent';
 
+export const DEFAULT_CUSTOM_PALETTE_COLOR: string = '#D84374';
 export const APP_VERSION_NAME: string = '1.0.0';
 export const APP_BUILD_COMMIT: string = 'harmonyos';
 export const ALICEHUB_CDN_ORIGIN: string = 'https://alicehub.000.moe';
@@ -116,8 +119,12 @@ export interface PerGameSettings {
   fontPath: string;
   fontName: string;
   fontScale: number;
+  scrollbarScale: number;
   audioMixer: AudioMixerConfig;
   gamepadOverlayEnabled: boolean;
+  floatingOverlayEnabled: boolean;
+  virtualGamepadOpacity: number;
+  virtualGamepadScale: number;
   aiTranslateEnabled: boolean;
   modifierOverlayEnabled: boolean;
   gameSpeedPercent: number;
@@ -125,8 +132,16 @@ export interface PerGameSettings {
 
 export interface GlobalSettings {
   language: AppLanguage;
+  themeMode: ThemeMode;
+  colorPalette: ColorPaletteKey;
+  customPaletteColor: string;
+  defaultSort: CatalogSort;
+  defaultHomeFilter: CatalogFilter;
   highRefreshRate: boolean;
   onlineDisclaimerAgreed: boolean;
+  onlineInstallEnabled: boolean;
+  autoCheckUpdates: boolean;
+  aiProviderPreset: string;
   aiApiUrl: string;
   aiApiKey: string;
   aiModel: string;
@@ -370,8 +385,12 @@ export function createDefaultPerGameSettings(): PerGameSettings {
     fontPath: '',
     fontName: '',
     fontScale: 100,
+    scrollbarScale: 100,
     audioMixer: createDefaultAudioMixer(),
     gamepadOverlayEnabled: true,
+    floatingOverlayEnabled: true,
+    virtualGamepadOpacity: 72,
+    virtualGamepadScale: 100,
     aiTranslateEnabled: false,
     modifierOverlayEnabled: false,
     gameSpeedPercent: 100
@@ -392,6 +411,7 @@ export function clonePerGameSettings(src: PerGameSettings): PerGameSettings {
     fontPath: src.fontPath,
     fontName: src.fontName,
     fontScale: src.fontScale,
+    scrollbarScale: src.scrollbarScale,
     audioMixer: {
       master: src.audioMixer.master,
       bgm: src.audioMixer.bgm,
@@ -400,6 +420,9 @@ export function clonePerGameSettings(src: PerGameSettings): PerGameSettings {
       muteMask: src.audioMixer.muteMask
     },
     gamepadOverlayEnabled: src.gamepadOverlayEnabled,
+    floatingOverlayEnabled: src.floatingOverlayEnabled,
+    virtualGamepadOpacity: src.virtualGamepadOpacity,
+    virtualGamepadScale: src.virtualGamepadScale,
     aiTranslateEnabled: src.aiTranslateEnabled,
     modifierOverlayEnabled: src.modifierOverlayEnabled,
     gameSpeedPercent: src.gameSpeedPercent
@@ -409,22 +432,38 @@ export function clonePerGameSettings(src: PerGameSettings): PerGameSettings {
 export function createDefaultGlobalSettings(): GlobalSettings {
   return {
     language: 'system',
+    themeMode: 'auto',
+    colorPalette: 'indigo',
+    customPaletteColor: DEFAULT_CUSTOM_PALETTE_COLOR,
+    defaultSort: 'default',
+    defaultHomeFilter: 'all',
     highRefreshRate: true,
     onlineDisclaimerAgreed: false,
+    onlineInstallEnabled: false,
+    autoCheckUpdates: true,
+    aiProviderPreset: 'deepseek',
     aiApiUrl: 'https://api.deepseek.com/v1',
     aiApiKey: '',
     aiModel: 'deepseek-chat',
     aiPrompt: '',
     aiPrefetch: true,
-    downloadConcurrency: 4
+    downloadConcurrency: 8
   };
 }
 
 export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
   return {
     language: src.language,
+    themeMode: src.themeMode,
+    colorPalette: src.colorPalette,
+    customPaletteColor: src.customPaletteColor,
+    defaultSort: src.defaultSort,
+    defaultHomeFilter: src.defaultHomeFilter,
     highRefreshRate: src.highRefreshRate,
     onlineDisclaimerAgreed: src.onlineDisclaimerAgreed,
+    onlineInstallEnabled: src.onlineInstallEnabled,
+    autoCheckUpdates: src.autoCheckUpdates,
+    aiProviderPreset: src.aiProviderPreset,
     aiApiUrl: src.aiApiUrl,
     aiApiKey: src.aiApiKey,
     aiModel: src.aiModel,
@@ -467,5 +506,46 @@ export function encodingLabel(enc: TextEncoding): string {
       return 'UTF-8';
     default:
       return '自动检测';
+  }
+}
+
+export function themeModeLabel(mode: ThemeMode): string {
+  switch (mode) {
+    case 'light':
+      return '浅色';
+    case 'dark':
+      return '深色';
+    default:
+      return '跟随系统';
+  }
+}
+
+export function catalogSortLabel(sort: CatalogSort): string {
+  switch (sort) {
+    case 'name':
+      return '按名称';
+    case 'releaseDate':
+      return '按发售日期';
+    case 'recent':
+      return '按最近游玩';
+    default:
+      return '官方顺序';
+  }
+}
+
+export function catalogFilterLabel(filter: CatalogFilter): string {
+  switch (filter) {
+    case 'favorite':
+      return '收藏';
+    case 'installed':
+      return '已安装';
+    case 'xsystem4':
+      return 'System 4';
+    case 'xsystem35':
+      return 'System 3.5';
+    case 'system3':
+      return 'System 1–3';
+    default:
+      return '全部';
   }
 }

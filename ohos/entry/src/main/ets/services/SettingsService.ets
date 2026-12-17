@@ -1,23 +1,30 @@
-import { common } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { window } from '@kit.ArkUI';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AppLanguage,
   AudioMixerConfig,
+  CatalogFilter,
+  CatalogSort,
   cloneGlobalSettings,
   clonePerGameSettings,
+  ColorPaletteKey,
   createDefaultAudioMixer,
   createDefaultGlobalSettings,
   createDefaultPerGameSettings,
   createDefaultUpscaler,
+  DEFAULT_CUSTOM_PALETTE_COLOR,
   FontFileEntry,
   GlobalSettings,
   PerGameSettings,
   TextEncoding,
+  ThemeMode,
   UpscalerConfig,
   UpscalerMode
 } from '../model/Types';
+import { resolveActivePalette, sanitizeHexColor, ThemePalette } from '../model/Theme';
 import {
   baseName,
   calculateDirSizeSync,
@@ -38,8 +45,16 @@ const LOG_TAG: string = 'SettingsService';
 
 interface RawGlobalSettings {
   language?: string;
+  themeMode?: string;
+  colorPalette?: string;
+  customPaletteColor?: string;
+  defaultSort?: string;
+  defaultHomeFilter?: string;
   highRefreshRate?: boolean;
   onlineDisclaimerAgreed?: boolean;
+  onlineInstallEnabled?: boolean;
+  autoCheckUpdates?: boolean;
+  aiProviderPreset?: string;
   aiApiUrl?: string;
   aiApiKey?: string;
   aiModel?: string;
@@ -71,8 +86,12 @@ interface RawPerGameSettings {
   fontPath?: string;
   fontName?: string;
   fontScale?: number;
+  scrollbarScale?: number;
   audioMixer?: RawAudioMixerConfig;
   gamepadOverlayEnabled?: boolean;
+  floatingOverlayEnabled?: boolean;
+  virtualGamepadOpacity?: number;
+  virtualGamepadScale?: number;
   aiTranslateEnabled?: boolean;
   modifierOverlayEnabled?: boolean;
   gameSpeedPercent?: number;
@@ -83,6 +102,47 @@ function normalizeLanguage(raw: string | undefined): AppLanguage {
     return raw;
   }
   return 'system';
+}
+
+function normalizeThemeMode(raw: string | undefined): ThemeMode {
+  if (raw === 'light' || raw === 'dark') {
+    return raw;
+  }
+  return 'auto';
+}
+
+function normalizeColorPalette(raw: string | undefined): ColorPaletteKey {
+  if (
+    raw === 'sakura' ||
+    raw === 'ocean' ||
+    raw === 'forest' ||
+    raw === 'amber' ||
+    raw === 'violet' ||
+    raw === 'custom'
+  ) {
+    return raw;
+  }
+  return 'indigo';
+}
+
+function normalizeCatalogSort(raw: string | undefined): CatalogSort {
+  if (raw === 'name' || raw === 'releaseDate' || raw === 'recent') {
+    return raw;
+  }
+  return 'default';
+}
+
+function normalizeCatalogFilter(raw: string | undefined): CatalogFilter {
+  if (
+    raw === 'favorite' ||
+    raw === 'installed' ||
+    raw === 'xsystem4' ||
+    raw === 'xsystem35' ||
+    raw === 'system3'
+  ) {
+    return raw;
+  }
+  return 'all';
 }
 
 function normalizeEncoding(raw: string | undefined): TextEncoding {
@@ -151,11 +211,55 @@ export class SettingsService {
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'Failed to open preferences: %{public}s', msg);
+      this.syncReactiveAppStorage(false);
     }
+  }
+
+  private syncReactiveAppStorage(incrementRev: boolean): void {
+    AppStorage.setOrCreate<string>('alicehub_theme_mode', this.globalCache.themeMode);
+    AppStorage.setOrCreate<string>('alicehub_color_palette', this.globalCache.colorPalette);
+    AppStorage.setOrCreate<string>('alicehub_custom_palette_color', this.globalCache.customPaletteColor);
+
+    const existingRev: number | undefined = AppStorage.get<number>('alicehub_settings_rev');
+    if (incrementRev) {
+      const nextRev: number = existingRev !== undefined ? existingRev + 1 : 1;
+      AppStorage.setOrCreate<number>('alicehub_settings_rev', nextRev);
+    } else if (existingRev === undefined) {
+      AppStorage.setOrCreate<number>('alicehub_settings_rev', 0);
+    }
+
+    this.refreshWindowSystemBars();
+  }
+
+  private refreshWindowSystemBars(): void {
+    const win: window.Window | undefined = AppStorage.get<window.Window>('alicehub_window');
+    if (win === undefined) {
+      return;
+    }
+    const sysMode: number | undefined = AppStorage.get<number>('alicehub_color_mode');
+    const resolvedSysMode: number = sysMode !== undefined
+      ? sysMode
+      : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+    const palette: ThemePalette = resolveActivePalette(
+      resolvedSysMode,
+      this.globalCache.themeMode,
+      this.globalCache.colorPalette,
+      this.globalCache.customPaletteColor
+    );
+    const props: window.SystemBarProperties = {
+      statusBarColor: palette.background,
+      statusBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21',
+      navigationBarColor: palette.background,
+      navigationBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21'
+    };
+    win.setWindowSystemBarProperties(props).catch((_err: Error) => {
+      // Ignore transient system bar update warnings
+    });
   }
 
   private loadGlobalFromPrefs(): void {
     if (this.prefStore === null) {
+      this.syncReactiveAppStorage(false);
       return;
     }
     try {
@@ -163,24 +267,42 @@ export class SettingsService {
       const rawStr: string = typeof rawVal === 'string' ? rawVal : '';
       if (rawStr.length === 0) {
         this.globalCache = createDefaultGlobalSettings();
+        this.syncReactiveAppStorage(false);
         return;
       }
       const parsed: RawGlobalSettings = JSON.parse(rawStr) as RawGlobalSettings;
       const defaults: GlobalSettings = createDefaultGlobalSettings();
+      const onlineEnabled: boolean = parsed.onlineInstallEnabled !== undefined
+        ? parsed.onlineInstallEnabled === true
+        : parsed.onlineDisclaimerAgreed === true;
+
       this.globalCache = {
         language: normalizeLanguage(parsed.language),
+        themeMode: normalizeThemeMode(parsed.themeMode),
+        colorPalette: normalizeColorPalette(parsed.colorPalette),
+        customPaletteColor: parsed.customPaletteColor !== undefined
+          ? sanitizeHexColor(parsed.customPaletteColor, DEFAULT_CUSTOM_PALETTE_COLOR)
+          : defaults.customPaletteColor,
+        defaultSort: normalizeCatalogSort(parsed.defaultSort),
+        defaultHomeFilter: normalizeCatalogFilter(parsed.defaultHomeFilter),
         highRefreshRate: parsed.highRefreshRate !== undefined ? parsed.highRefreshRate : defaults.highRefreshRate,
-        onlineDisclaimerAgreed: parsed.onlineDisclaimerAgreed === true,
+        onlineDisclaimerAgreed: onlineEnabled,
+        onlineInstallEnabled: onlineEnabled,
+        autoCheckUpdates: parsed.autoCheckUpdates !== undefined ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,
+        aiProviderPreset: parsed.aiProviderPreset !== undefined && parsed.aiProviderPreset.length > 0
+          ? parsed.aiProviderPreset
+          : defaults.aiProviderPreset,
         aiApiUrl: parsed.aiApiUrl !== undefined ? parsed.aiApiUrl : defaults.aiApiUrl,
         aiApiKey: parsed.aiApiKey !== undefined ? parsed.aiApiKey : '',
         aiModel: parsed.aiModel !== undefined ? parsed.aiModel : defaults.aiModel,
         aiPrompt: parsed.aiPrompt !== undefined ? parsed.aiPrompt : '',
         aiPrefetch: parsed.aiPrefetch !== undefined ? parsed.aiPrefetch : defaults.aiPrefetch,
-        downloadConcurrency: clampNumber(parsed.downloadConcurrency, 1, 8, defaults.downloadConcurrency)
+        downloadConcurrency: clampNumber(parsed.downloadConcurrency, 1, 16, defaults.downloadConcurrency)
       };
     } catch (_err) {
       this.globalCache = createDefaultGlobalSettings();
     }
+    this.syncReactiveAppStorage(false);
   }
 
   public getGlobalSettings(): GlobalSettings {
@@ -190,7 +312,34 @@ export class SettingsService {
 
   public saveGlobalSettings(settings: GlobalSettings): void {
     this.ensureInit();
-    this.globalCache = cloneGlobalSettings(settings);
+    const prevAgreed: boolean = this.globalCache.onlineDisclaimerAgreed;
+    const prevEnabled: boolean = this.globalCache.onlineInstallEnabled;
+    const next: GlobalSettings = cloneGlobalSettings(settings);
+
+    next.language = normalizeLanguage(next.language);
+    next.themeMode = normalizeThemeMode(next.themeMode);
+    next.colorPalette = normalizeColorPalette(next.colorPalette);
+    next.customPaletteColor = sanitizeHexColor(next.customPaletteColor, DEFAULT_CUSTOM_PALETTE_COLOR);
+    next.defaultSort = normalizeCatalogSort(next.defaultSort);
+    next.defaultHomeFilter = normalizeCatalogFilter(next.defaultHomeFilter);
+    next.downloadConcurrency = clampNumber(next.downloadConcurrency, 1, 16, 8);
+    if (next.aiProviderPreset.trim().length === 0) {
+      next.aiProviderPreset = 'deepseek';
+    }
+
+    if (next.onlineInstallEnabled !== prevEnabled && next.onlineDisclaimerAgreed === prevAgreed) {
+      next.onlineDisclaimerAgreed = next.onlineInstallEnabled;
+    } else if (next.onlineDisclaimerAgreed !== prevAgreed && next.onlineInstallEnabled === prevEnabled) {
+      next.onlineInstallEnabled = next.onlineDisclaimerAgreed;
+    } else if (next.onlineInstallEnabled !== next.onlineDisclaimerAgreed) {
+      const synced: boolean = next.onlineInstallEnabled || next.onlineDisclaimerAgreed;
+      next.onlineInstallEnabled = synced;
+      next.onlineDisclaimerAgreed = synced;
+    }
+
+    this.globalCache = next;
+    this.syncReactiveAppStorage(true);
+
     if (this.prefStore === null) {
       return;
     }
@@ -208,7 +357,12 @@ export class SettingsService {
   public setOnlineDisclaimerAgreed(agreed: boolean): void {
     const next: GlobalSettings = this.getGlobalSettings();
     next.onlineDisclaimerAgreed = agreed;
+    next.onlineInstallEnabled = agreed;
     this.saveGlobalSettings(next);
+  }
+
+  public setOnlineInstallEnabled(enabled: boolean): void {
+    this.setOnlineDisclaimerAgreed(enabled);
   }
 
   public getPerGameSettings(gameKey: string): PerGameSettings {
@@ -242,10 +396,10 @@ export class SettingsService {
       const defMix: AudioMixerConfig = createDefaultAudioMixer();
       const rawMix: RawAudioMixerConfig | undefined = parsed.audioMixer;
       const audioMixer: AudioMixerConfig = {
-        master: clampNumber(rawMix !== undefined ? rawMix.master : undefined, 0, 100, defMix.master),
-        bgm: clampNumber(rawMix !== undefined ? rawMix.bgm : undefined, 0, 100, defMix.bgm),
-        se: clampNumber(rawMix !== undefined ? rawMix.se : undefined, 0, 100, defMix.se),
-        voice: clampNumber(rawMix !== undefined ? rawMix.voice : undefined, 0, 100, defMix.voice),
+        master: clampNumber(rawMix !== undefined ? rawMix.master : undefined, 0, 200, defMix.master),
+        bgm: clampNumber(rawMix !== undefined ? rawMix.bgm : undefined, 0, 200, defMix.bgm),
+        se: clampNumber(rawMix !== undefined ? rawMix.se : undefined, 0, 200, defMix.se),
+        voice: clampNumber(rawMix !== undefined ? rawMix.voice : undefined, 0, 200, defMix.voice),
         muteMask: rawMix !== undefined && rawMix.muteMask !== undefined ? rawMix.muteMask : 0
       };
 
@@ -257,11 +411,15 @@ export class SettingsService {
         fontPath: parsed.fontPath !== undefined ? parsed.fontPath : '',
         fontName: parsed.fontName !== undefined ? parsed.fontName : '',
         fontScale: clampNumber(parsed.fontScale, 75, 160, 100),
+        scrollbarScale: clampNumber(parsed.scrollbarScale, 75, 300, 100),
         audioMixer: audioMixer,
         gamepadOverlayEnabled: parsed.gamepadOverlayEnabled !== undefined ? parsed.gamepadOverlayEnabled : true,
+        floatingOverlayEnabled: parsed.floatingOverlayEnabled !== undefined ? parsed.floatingOverlayEnabled : true,
+        virtualGamepadOpacity: clampNumber(parsed.virtualGamepadOpacity, 20, 100, 72),
+        virtualGamepadScale: clampNumber(parsed.virtualGamepadScale, 70, 140, 100),
         aiTranslateEnabled: parsed.aiTranslateEnabled === true,
         modifierOverlayEnabled: parsed.modifierOverlayEnabled === true,
-        gameSpeedPercent: clampNumber(parsed.gameSpeedPercent, 25, 400, 100)
+        gameSpeedPercent: clampNumber(parsed.gameSpeedPercent, 50, 500, 100)
       };
       this.gameCache.set(normKey, loaded);
       return clonePerGameSettings(loaded);
@@ -274,6 +432,15 @@ export class SettingsService {
     this.ensureInit();
     const normKey: string = gameKey.trim().toLowerCase();
     const copy: PerGameSettings = clonePerGameSettings(settings);
+    copy.virtualGamepadOpacity = clampNumber(copy.virtualGamepadOpacity, 20, 100, 72);
+    copy.virtualGamepadScale = clampNumber(copy.virtualGamepadScale, 70, 140, 100);
+    copy.fontScale = clampNumber(copy.fontScale, 75, 160, 100);
+    copy.scrollbarScale = clampNumber(copy.scrollbarScale, 75, 300, 100);
+    copy.gameSpeedPercent = clampNumber(copy.gameSpeedPercent, 50, 500, 100);
+    copy.audioMixer.master = clampNumber(copy.audioMixer.master, 0, 200, 100);
+    copy.audioMixer.bgm = clampNumber(copy.audioMixer.bgm, 0, 200, 100);
+    copy.audioMixer.se = clampNumber(copy.audioMixer.se, 0, 200, 100);
+    copy.audioMixer.voice = clampNumber(copy.audioMixer.voice, 0, 200, 100);
     this.gameCache.set(normKey, copy);
     if (this.prefStore === null) {
       return;

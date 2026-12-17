@@ -1,5 +1,9 @@
 import { ConfigurationConstant } from '@kit.AbilityKit';
-import { GameEngine } from './Types';
+import {
+  ColorPaletteKey,
+  DEFAULT_CUSTOM_PALETTE_COLOR,
+  GameEngine
+} from './Types';
 
 export interface RgbColor {
   r: number;
@@ -7,74 +11,184 @@ export interface RgbColor {
   b: number;
 }
 
+export interface HsvColor {
+  h: number;
+  s: number;
+  v: number;
+}
+
+export interface CustomPaletteTokens {
+  bg: string;
+  surface: string;
+  surfaceVariant: string;
+  surfaceDialog: string;
+  primary: string;
+  onPrimary: string;
+  btnTonal: string;
+  tonePrimaryBg: string;
+  tonePrimaryFg: string;
+}
+
+export interface PalettePresetInfo {
+  key: ColorPaletteKey;
+  label: string;
+  shortLabel: string;
+  primaryLight: string;
+  tonalLight: string;
+  bgLight: string;
+  primaryDark: string;
+  tonalDark: string;
+  bgDark: string;
+}
+
+export interface PaletteSwatchColors {
+  primary: string;
+  onPrimary: string;
+  tonalBg: string;
+  canvasBg: string;
+}
+
+export type ChipTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'primary';
+
+export interface ToneColors {
+  bg: string;
+  fg: string;
+}
+
 export interface ThemePalette {
   isDark: boolean;
+  paletteKey: ColorPaletteKey;
   background: string;
   surface: string;
   surfaceVariant: string;
+  surfaceDialog: string;
   cardBorder: string;
   textPrimary: string;
   textSecondary: string;
   textMuted: string;
+  textDisabled: string;
   accent: string;
   onAccent: string;
+  btnTonal: string;
+  btnDisabled: string;
   chipBg: string;
   chipText: string;
+  neutralBg: string;
+  neutralFg: string;
+  infoBg: string;
+  infoFg: string;
   danger: string;
   dangerBg: string;
   success: string;
   successBg: string;
   warning: string;
   warningBg: string;
+  favoriteStar: string;
   divider: string;
 }
 
-export function getThemePalette(colorMode: number): ThemePalette {
-  const isDark: boolean = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-  if (isDark) {
-    return {
-      isDark: true,
-      background: '#0E1014',
-      surface: '#181B21',
-      surfaceVariant: '#242832',
-      cardBorder: '#2D3240',
-      textPrimary: '#F2F4F8',
-      textSecondary: '#B8C0D0',
-      textMuted: '#8892A6',
-      accent: '#8FA2FF',
-      onAccent: '#0E153A',
-      chipBg: '#273056',
-      chipText: '#CED8FF',
-      danger: '#FF7A7A',
-      dangerBg: '#3A1D22',
-      success: '#6AE0A7',
-      successBg: '#163526',
-      warning: '#FFCA6C',
-      warningBg: '#3B2D14',
-      divider: '#282C38'
-    };
+export const PALETTE_PRESETS: PalettePresetInfo[] = [
+  {
+    key: 'indigo',
+    label: '经典靛蓝',
+    shortLabel: '靛蓝',
+    primaryLight: '#3F51B5',
+    tonalLight: '#E4E7F8',
+    bgLight: '#F3F4F8',
+    primaryDark: '#A9B6FF',
+    tonalDark: '#2B3568',
+    bgDark: '#0E1014'
+  },
+  {
+    key: 'sakura',
+    label: '樱花粉',
+    shortLabel: '樱粉',
+    primaryLight: '#C43E78',
+    tonalLight: '#FBDCE9',
+    bgLight: '#FAF2F5',
+    primaryDark: '#FFAFD0',
+    tonalDark: '#56203B',
+    bgDark: '#140F12'
+  },
+  {
+    key: 'ocean',
+    label: '晴海蓝',
+    shortLabel: '晴海',
+    primaryLight: '#0277BD',
+    tonalLight: '#D7ECFB',
+    bgLight: '#F0F6FA',
+    primaryDark: '#8AD0FF',
+    tonalDark: '#123B58',
+    bgDark: '#0D1318'
+  },
+  {
+    key: 'forest',
+    label: '森屿绿',
+    shortLabel: '森绿',
+    primaryLight: '#287A56',
+    tonalLight: '#D5EFE2',
+    bgLight: '#F1F7F4',
+    primaryDark: '#8EDDB5',
+    tonalDark: '#14422E',
+    bgDark: '#0E1411'
+  },
+  {
+    key: 'amber',
+    label: '琥珀金',
+    shortLabel: '琥珀',
+    primaryLight: '#A66000',
+    tonalLight: '#FCE5C5',
+    bgLight: '#FAF5EE',
+    primaryDark: '#FFB95C',
+    tonalDark: '#53360B',
+    bgDark: '#15120D'
+  },
+  {
+    key: 'violet',
+    label: '丁香紫',
+    shortLabel: '丁香',
+    primaryLight: '#6E46B8',
+    tonalLight: '#E6DCFB',
+    bgLight: '#F5F2FA',
+    primaryDark: '#D2BCFF',
+    tonalDark: '#462B78',
+    bgDark: '#120F17'
   }
-  return {
-    isDark: false,
-    background: '#F3F4F8',
-    surface: '#FFFFFF',
-    surfaceVariant: '#ECEEF5',
-    cardBorder: '#E1E5F0',
-    textPrimary: '#161922',
-    textSecondary: '#4B5263',
-    textMuted: '#727B8E',
-    accent: '#3F51B5',
-    onAccent: '#FFFFFF',
-    chipBg: '#E4E7F8',
-    chipText: '#2A3998',
-    danger: '#C62828',
-    dangerBg: '#FDECEC',
-    success: '#1B7A4B',
-    successBg: '#E4F7ED',
-    warning: '#9A5B00',
-    warningBg: '#FFF3DF',
-    divider: '#E6E9F2'
-  };
+];
+
+export const ALL_PALETTE_KEYS: ColorPaletteKey[] = [
+  'indigo',
+  'sakura',
+  'ocean',
+  'forest',
+  'amber',
+  'violet',
+  'custom'
+];
+
+const DARK_INK_RGB: RgbColor = { r: 16, g: 20, b: 28 };
+const WHITE_RGB: RgbColor = { r: 255, g: 255, b: 255 };
+const BLACK_RGB: RgbColor = { r: 0, g: 0, b: 0 };
+const DEFAULT_DARK_SURFACE_HEX: string = '#181B21';
+const LIGHT_SURFACE_PASS_CONTRAST: number = 4.75;
+const LIGHT_SURFACE_TARGET_CONTRAST: number = 5.15;
+const DARK_SURFACE_PASS_CONTRAST: number = 6.5;
+const DARK_SURFACE_TARGET_CONTRAST: number = 6.8;
+
+function clampFloat(val: number, min: number, max: number): number {
+  if (val < min) {
+    return min;
+  }
+  if (val > max) {
+    return max;
+  }
+  return val;
+}
+
+function toHexByte(v: number): string {
+  const clamped: number = Math.max(0, Math.min(255, Math.round(v)));
+  const s: string = clamped.toString(16).toUpperCase();
+  return s.length === 1 ? '0' + s : s;
 }
 
 export function parseHexColor(rawHex: string, fallbackHex: string = '#3F51B5'): RgbColor {
@@ -107,19 +221,114 @@ export function parseHexColor(rawHex: string, fallbackHex: string = '#3F51B5'): 
   };
 }
 
-function toHexByte(v: number): string {
-  const clamped: number = Math.max(0, Math.min(255, Math.round(v)));
-  const s: string = clamped.toString(16).toUpperCase();
-  return s.length === 1 ? '0' + s : s;
-}
-
 export function formatRgbHex(rgb: RgbColor): string {
   return '#' + toHexByte(rgb.r) + toHexByte(rgb.g) + toHexByte(rgb.b);
 }
 
+export function sanitizeHexColor(rawHex: string, fallbackHex: string = DEFAULT_CUSTOM_PALETTE_COLOR): string {
+  return formatRgbHex(parseHexColor(rawHex, fallbackHex));
+}
+
+export function parseStrictHexColor(raw: string): string | null {
+  let cleaned: string = raw.trim();
+  if (cleaned.startsWith('#')) {
+    cleaned = cleaned.substring(1);
+  }
+  if (cleaned.length === 3) {
+    cleaned = cleaned.charAt(0) + cleaned.charAt(0) +
+      cleaned.charAt(1) + cleaned.charAt(1) +
+      cleaned.charAt(2) + cleaned.charAt(2);
+  }
+  if (cleaned.length !== 6) {
+    return null;
+  }
+  for (let i = 0; i < 6; i++) {
+    const ch: string = cleaned.charAt(i).toUpperCase();
+    const isDigit: boolean = ch >= '0' && ch <= '9';
+    const isHexAlpha: boolean = ch >= 'A' && ch <= 'F';
+    if (!isDigit && !isHexAlpha) {
+      return null;
+    }
+  }
+  return '#' + cleaned.toUpperCase();
+}
+
+export function withAlphaHex(rawHex: string, alphaByte: number): string {
+  const rgb: RgbColor = parseHexColor(rawHex, '#3F51B5');
+  return '#' + toHexByte(alphaByte) + toHexByte(rgb.r) + toHexByte(rgb.g) + toHexByte(rgb.b);
+}
+
+export function rgbToHsv(rgb: RgbColor): HsvColor {
+  const r: number = clampFloat(rgb.r, 0, 255) / 255.0;
+  const g: number = clampFloat(rgb.g, 0, 255) / 255.0;
+  const b: number = clampFloat(rgb.b, 0, 255) / 255.0;
+  const maxC: number = Math.max(r, Math.max(g, b));
+  const minC: number = Math.min(r, Math.min(g, b));
+  const delta: number = maxC - minC;
+
+  let h: number = 0.0;
+  if (delta > 0.000001) {
+    if (maxC === r) {
+      h = 60.0 * (((g - b) / delta) % 6.0);
+    } else if (maxC === g) {
+      h = 60.0 * ((b - r) / delta + 2.0);
+    } else {
+      h = 60.0 * ((r - g) / delta + 4.0);
+    }
+    if (h < 0.0) {
+      h += 360.0;
+    }
+  }
+  const s: number = maxC <= 0.000001 ? 0.0 : delta / maxC;
+  return { h: h, s: s, v: maxC };
+}
+
+export function hsvToRgb(h: number, s: number, v: number): RgbColor {
+  const hNorm: number = ((h % 360.0) + 360.0) % 360.0;
+  const sClamped: number = clampFloat(s, 0.0, 1.0);
+  const vClamped: number = clampFloat(v, 0.0, 1.0);
+  const c: number = vClamped * sClamped;
+  const x: number = c * (1.0 - Math.abs(((hNorm / 60.0) % 2.0) - 1.0));
+  const m: number = vClamped - c;
+
+  let r1: number = 0.0;
+  let g1: number = 0.0;
+  let b1: number = 0.0;
+  if (hNorm < 60.0) {
+    r1 = c;
+    g1 = x;
+    b1 = 0.0;
+  } else if (hNorm < 120.0) {
+    r1 = x;
+    g1 = c;
+    b1 = 0.0;
+  } else if (hNorm < 180.0) {
+    r1 = 0.0;
+    g1 = c;
+    b1 = x;
+  } else if (hNorm < 240.0) {
+    r1 = 0.0;
+    g1 = x;
+    b1 = c;
+  } else if (hNorm < 300.0) {
+    r1 = x;
+    g1 = 0.0;
+    b1 = c;
+  } else {
+    r1 = c;
+    g1 = 0.0;
+    b1 = x;
+  }
+  return {
+    r: Math.round((r1 + m) * 255.0),
+    g: Math.round((g1 + m) * 255.0),
+    b: Math.round((b1 + m) * 255.0)
+  };
+}
+
 function linearizeChannel(channel255: number): number {
   const s: number = channel255 / 255.0;
-  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
 }
 
 export function relativeLuminance(rgb: RgbColor): number {
@@ -137,56 +346,719 @@ export function contrastRatio(a: RgbColor, b: RgbColor): number {
 }
 
 export function blendRgb(a: RgbColor, b: RgbColor, ratio: number): RgbColor {
-  const t: number = Math.max(0, Math.min(1, ratio));
+  const t: number = clampFloat(ratio, 0.0, 1.0);
+  const inv: number = 1.0 - t;
   return {
-    r: a.r + (b.r - a.r) * t,
-    g: a.g + (b.g - a.g) * t,
-    b: a.b + (b.b - a.b) * t
+    r: Math.round(a.r * inv + b.r * t),
+    g: Math.round(a.g * inv + b.g * t),
+    b: Math.round(a.b * inv + b.b * t)
   };
 }
 
 /**
- * Tunes a game accent hex color so it achieves WCAG AA contrast against either
- * light white cards or dark slate cards (prevents unreadable yellow-on-white).
+ * Exact port of Android UiKit.contrastOn():
+ * Returns #FFFFFF or #10141C for high contrast on a colored fill.
  */
-export function computeReadableAccent(rawHex: string, isDark: boolean): string {
-  const base: RgbColor = parseHexColor(rawHex, isDark ? '#8FA2FF' : '#3F51B5');
-  const surface: RgbColor = isDark ? { r: 24, g: 27, b: 33 } : { r: 255, g: 255, b: 255 };
-  const targetRatio: number = isDark ? 5.2 : 4.7;
-  if (contrastRatio(base, surface) >= targetRatio) {
-    return formatRgbHex(base);
+export function contrastOnColor(bgHex: string): string {
+  const bg: RgbColor = parseHexColor(bgHex, '#3F51B5');
+  const whiteContrast: number = contrastRatio(WHITE_RGB, bg);
+  const darkContrast: number = contrastRatio(DARK_INK_RGB, bg);
+  return (whiteContrast >= 3.5 || whiteContrast >= darkContrast) ? '#FFFFFF' : '#10141C';
+}
+
+/**
+ * Exact port of Android UiKit.tuneAccentForBackground():
+ * Binary-search HSV contrast tuner with Bezold-Brücke warm hue shift on yellows.
+ */
+export function tuneAccentForBackground(
+  rawAccentHex: string,
+  bgHex: string,
+  darkBackground: boolean,
+  targetContrast: number,
+  passThroughContrast: number = targetContrast
+): string {
+  const opaque: RgbColor = parseHexColor(rawAccentHex, darkBackground ? '#A9B6FF' : '#3F51B5');
+  const opaqueBg: RgbColor = parseHexColor(bgHex, darkBackground ? DEFAULT_DARK_SURFACE_HEX : '#FFFFFF');
+  if (contrastRatio(opaque, opaqueBg) >= passThroughContrast) {
+    return formatRgbHex(opaque);
   }
-  const anchor: RgbColor = isDark ? { r: 244, g: 246, b: 252 } : { r: 18, g: 20, b: 28 };
+
+  const hsv: HsvColor = rgbToHsv(opaque);
+  const hDeg: number = hsv.h;
+  const sat: number = hsv.s;
+  const value: number = hsv.v;
+
+  if (!darkBackground) {
+    let lo: number = 0.0;
+    let hi: number = value;
+    for (let i = 0; i < 18; i++) {
+      const mid: number = (lo + hi) * 0.5;
+      const cand: RgbColor = evalLightAccentCandidate(hDeg, sat, value, mid);
+      if (contrastRatio(cand, opaqueBg) >= targetContrast) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return formatRgbHex(evalLightAccentCandidate(hDeg, sat, value, lo));
+  }
+
+  const targetV: number = Math.max(value, 0.96);
   let lo: number = 0.0;
   let hi: number = 1.0;
-  let best: RgbColor = base;
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 18; i++) {
     const mid: number = (lo + hi) * 0.5;
-    const candidate: RgbColor = blendRgb(base, anchor, mid);
-    if (contrastRatio(candidate, surface) >= targetRatio) {
-      best = candidate;
+    const cand: RgbColor = evalDarkAccentCandidate(hDeg, sat, value, targetV, mid);
+    if (contrastRatio(cand, opaqueBg) >= targetContrast) {
       hi = mid;
     } else {
       lo = mid;
     }
   }
-  return formatRgbHex(best);
+  return formatRgbHex(evalDarkAccentCandidate(hDeg, sat, value, targetV, hi));
+}
+
+function evalLightAccentCandidate(hDeg: number, sat: number, origVal: number, v: number): RgbColor {
+  const drop: number = Math.max(0.0, origVal - v);
+  let hAdj: number = hDeg;
+  let sAdj: number = sat;
+  if (sat >= 0.25 && hDeg >= 38.0 && hDeg <= 72.0) {
+    const weight: number = hDeg <= 55.0 ? (hDeg - 38.0) / 17.0 : (72.0 - hDeg) / 17.0;
+    const shift: number = Math.min(14.0, drop * 32.0) * weight;
+    hAdj = Math.max(34.0, hDeg - shift);
+    sAdj = Math.min(1.0, sat + drop * 0.45 * weight);
+  } else if (sat >= 0.25) {
+    sAdj = Math.min(0.95, sat + drop * 0.25);
+  }
+  return hsvToRgb(hAdj, sAdj, v);
+}
+
+function evalDarkAccentCandidate(
+  hDeg: number,
+  sat: number,
+  origVal: number,
+  targetV: number,
+  t: number
+): RgbColor {
+  const vAdj: number = clampFloat(origVal + (targetV - origVal) * Math.min(1.0, t * 2.0), 0.0, 1.0);
+  const desat: number = clampFloat((t - 0.35) / 0.65, 0.0, 1.0) * 0.85;
+  return hsvToRgb(hDeg, sat * (1.0 - desat), vAdj);
 }
 
 /**
- * Computes a high-contrast foreground color (#FFFFFF or #111318) on top of a colored button/badge.
+ * Exact port of Android UiKit.accentOnSurface().
+ */
+export function accentOnSurface(rawAccentHex: string, palette: ThemePalette): string {
+  if (palette.isDark) {
+    return tuneAccentForBackground(
+      rawAccentHex,
+      palette.surface,
+      true,
+      DARK_SURFACE_TARGET_CONTRAST,
+      DARK_SURFACE_PASS_CONTRAST
+    );
+  }
+  return tuneAccentForBackground(
+    rawAccentHex,
+    palette.surface,
+    false,
+    LIGHT_SURFACE_TARGET_CONTRAST,
+    LIGHT_SURFACE_PASS_CONTRAST
+  );
+}
+
+/**
+ * Exact port of Android UiKit.accentOnDarkSurface().
+ */
+export function accentOnDarkSurface(
+  rawAccentHex: string,
+  darkSurfaceHex: string = DEFAULT_DARK_SURFACE_HEX
+): string {
+  return tuneAccentForBackground(
+    rawAccentHex,
+    darkSurfaceHex,
+    true,
+    DARK_SURFACE_TARGET_CONTRAST,
+    DARK_SURFACE_PASS_CONTRAST
+  );
+}
+
+/**
+ * Backwards-compatible alias for existing HarmonyOS pages.
+ */
+export function computeReadableAccent(rawHex: string, isDark: boolean): string {
+  return tuneAccentForBackground(
+    rawHex,
+    isDark ? DEFAULT_DARK_SURFACE_HEX : '#FFFFFF',
+    isDark,
+    isDark ? DARK_SURFACE_TARGET_CONTRAST : LIGHT_SURFACE_TARGET_CONTRAST,
+    isDark ? DARK_SURFACE_PASS_CONTRAST : LIGHT_SURFACE_PASS_CONTRAST
+  );
+}
+
+/**
+ * Backwards-compatible alias for existing HarmonyOS pages.
  */
 export function computeOnColor(bgHex: string): string {
-  const bg: RgbColor = parseHexColor(bgHex, '#3F51B5');
-  const white: RgbColor = { r: 255, g: 255, b: 255 };
-  const dark: RgbColor = { r: 17, g: 19, b: 24 };
-  return contrastRatio(bg, white) >= contrastRatio(bg, dark) ? '#FFFFFF' : '#111318';
+  return contrastOnColor(bgHex);
 }
 
 export function computeSoftTintBg(rawHex: string, isDark: boolean): string {
   const accent: RgbColor = parseHexColor(rawHex, '#3F51B5');
-  const base: RgbColor = isDark ? { r: 24, g: 27, b: 33 } : { r: 255, g: 255, b: 255 };
+  const base: RgbColor = isDark ? { r: 24, g: 27, b: 33 } : WHITE_RGB;
   return formatRgbHex(blendRgb(base, accent, isDark ? 0.24 : 0.14));
+}
+
+/**
+ * Exact port of Android UiKit.tonalIcon() plate background calculation.
+ */
+export function tonalIconPlateBg(rawAccentHex: string, palette: ThemePalette): string {
+  const surfaceRgb: RgbColor = parseHexColor(
+    palette.surface,
+    palette.isDark ? DEFAULT_DARK_SURFACE_HEX : '#FFFFFF'
+  );
+  const fgHex: string = accentOnSurface(rawAccentHex, palette);
+  const opaqueRgb: RgbColor = parseHexColor(rawAccentHex, palette.accent);
+  const opaqueHex: string = formatRgbHex(opaqueRgb);
+
+  if (palette.isDark) {
+    return withAlphaHex(fgHex, 0x30);
+  }
+  if (opaqueHex !== fgHex && contrastRatio(opaqueRgb, surfaceRgb) >= 1.25) {
+    const fgRgb: RgbColor = parseHexColor(fgHex, palette.accent);
+    const blendedHex: string = formatRgbHex(blendRgb(opaqueRgb, fgRgb, 0.20));
+    return withAlphaHex(blendedHex, 0x26);
+  }
+  return withAlphaHex(fgHex, 0x1F);
+}
+
+function tonalTintBackgroundHex(
+  surfaceHex: string,
+  rawAccentHex: string,
+  fgHex: string,
+  isDark: boolean,
+  lightRatio: number,
+  darkRatio: number
+): string {
+  const surfaceRgb: RgbColor = parseHexColor(surfaceHex, isDark ? DEFAULT_DARK_SURFACE_HEX : '#FFFFFF');
+  const opaqueRgb: RgbColor = parseHexColor(rawAccentHex, '#3F51B5');
+  const fgRgb: RgbColor = parseHexColor(fgHex, '#3F51B5');
+  if (isDark) {
+    const tintBase: RgbColor = contrastRatio(opaqueRgb, surfaceRgb) < 2.0 ? fgRgb : opaqueRgb;
+    return formatRgbHex(blendRgb(surfaceRgb, tintBase, darkRatio));
+  }
+  const baseContrast: number = contrastRatio(opaqueRgb, surfaceRgb);
+  if (baseContrast < 1.25) {
+    return formatRgbHex(blendRgb(surfaceRgb, fgRgb, lightRatio));
+  }
+  if (baseContrast < 2.2) {
+    return formatRgbHex(
+      blendRgb(surfaceRgb, blendRgb(opaqueRgb, fgRgb, 0.25), Math.min(0.18, lightRatio + 0.03))
+    );
+  }
+  return formatRgbHex(blendRgb(surfaceRgb, opaqueRgb, lightRatio));
+}
+
+/**
+ * Exact port of Android UiKit.styleTonalAccentButton() background color.
+ */
+export function tonalButtonBg(rawAccentHex: string, palette: ThemePalette): string {
+  const fgHex: string = accentOnSurface(rawAccentHex, palette);
+  return tonalTintBackgroundHex(palette.surface, rawAccentHex, fgHex, palette.isDark, 0.11, 0.22);
+}
+
+/**
+ * Exact port of Android UiKit.styleAccentChip() colors.
+ */
+export function accentChipColors(rawAccentHex: string, palette: ThemePalette): ToneColors {
+  const surfaceFg: string = accentOnSurface(rawAccentHex, palette);
+  const bg: string = tonalTintBackgroundHex(palette.surface, rawAccentHex, surfaceFg, palette.isDark, 0.15, 0.30);
+  const fg: string = tuneAccentForBackground(
+    rawAccentHex,
+    bg,
+    palette.isDark,
+    palette.isDark ? 4.8 : 4.75,
+    4.5
+  );
+  return { bg: bg, fg: fg };
+}
+
+/**
+ * Exact port of Android UiKit.AccentCard left-to-right wash start color (#1CRRGGBB / #30RRGGBB).
+ */
+export function accentCardWashStart(rawAccentHex: string, isDark: boolean): string {
+  return withAlphaHex(rawAccentHex, isDark ? 0x30 : 0x1C);
+}
+
+export function getToneColors(tone: ChipTone, palette: ThemePalette): ToneColors {
+  switch (tone) {
+    case 'primary':
+      return { bg: palette.chipBg, fg: palette.chipText };
+    case 'info':
+      return { bg: palette.infoBg, fg: palette.infoFg };
+    case 'success':
+      return { bg: palette.successBg, fg: palette.success };
+    case 'warning':
+      return { bg: palette.warningBg, fg: palette.warning };
+    case 'danger':
+      return { bg: palette.dangerBg, fg: palette.danger };
+    default:
+      return { bg: palette.neutralBg, fg: palette.neutralFg };
+  }
+}
+
+function tuneCustomLightPrimary(hue: number, rawSat: number, rawVal: number, original: RgbColor): string {
+  let baseHex: string = formatRgbHex(original);
+  if (rawVal < 0.20) {
+    const sat: number = rawSat < 0.08 ? rawSat : clampFloat(rawSat, 0.35, 0.92);
+    baseHex = formatRgbHex(hsvToRgb(hue, sat, 0.24));
+  }
+  return tuneAccentForBackground(baseHex, '#FFFFFF', false, 5.15, 4.75);
+}
+
+function tuneCustomDarkPrimary(hue: number, sat: number): string {
+  const darkSurface: RgbColor = { r: 24, g: 27, b: 33 };
+  let v: number = 0.96;
+  let s: number = sat;
+  let candidate: RgbColor = hsvToRgb(hue, s, v);
+  let steps: number = 0;
+  while (contrastRatio(candidate, darkSurface) < 6.5 && steps < 16) {
+    s = Math.max(0.18, s - 0.03);
+    v = Math.min(1.0, v + 0.02);
+    candidate = hsvToRgb(hue, s, v);
+    steps++;
+  }
+  return formatRgbHex(candidate);
+}
+
+/**
+ * Exact 1:1 port of Android CustomPalette.derive(seedColor, night).
+ */
+export function deriveCustomPaletteTokens(seedHex: string, isDark: boolean): CustomPaletteTokens {
+  const opaqueSeed: RgbColor = parseHexColor(seedHex, DEFAULT_CUSTOM_PALETTE_COLOR);
+  const hsv: HsvColor = rgbToHsv(opaqueSeed);
+  const hue: number = hsv.h;
+  const rawSat: number = hsv.s;
+  const rawVal: number = hsv.v;
+  const isNeutral: boolean = rawSat < 0.08;
+  const tintSat: number = isNeutral ? rawSat : clampFloat(rawSat, 0.30, 0.85);
+
+  if (!isDark) {
+    const primaryHex: string = tuneCustomLightPrimary(hue, rawSat, rawVal, opaqueSeed);
+    const primaryRgb: RgbColor = parseHexColor(primaryHex, DEFAULT_CUSTOM_PALETTE_COLOR);
+    const onPrimaryHex: string = contrastOnColor(primaryHex);
+    const hueTint: RgbColor = hsvToRgb(hue, tintSat, 0.90);
+    const bgHex: string = formatRgbHex(
+      blendRgb({ r: 0xF5, g: 0xF6, b: 0xF9 }, hueTint, isNeutral ? 0.02 : 0.06)
+    );
+    const surfaceVariantHex: string = formatRgbHex(
+      blendRgb({ r: 0xEC, g: 0xEE, b: 0xF3 }, hueTint, isNeutral ? 0.04 : 0.12)
+    );
+    const surfaceDialogHex: string = formatRgbHex(
+      blendRgb(WHITE_RGB, hueTint, isNeutral ? 0.01 : 0.025)
+    );
+    const btnTonalHex: string = formatRgbHex(blendRgb(WHITE_RGB, primaryRgb, 0.12));
+    const tonePrimaryBgHex: string = formatRgbHex(blendRgb(WHITE_RGB, primaryRgb, 0.17));
+    const tonePrimaryFgHex: string = formatRgbHex(blendRgb(primaryRgb, BLACK_RGB, 0.24));
+    return {
+      bg: bgHex,
+      surface: '#FFFFFF',
+      surfaceVariant: surfaceVariantHex,
+      surfaceDialog: surfaceDialogHex,
+      primary: primaryHex,
+      onPrimary: onPrimaryHex,
+      btnTonal: btnTonalHex,
+      tonePrimaryBg: tonePrimaryBgHex,
+      tonePrimaryFg: tonePrimaryFgHex
+    };
+  }
+
+  const darkPrimarySat: number = isNeutral ? rawSat : clampFloat(rawSat, 0.28, 0.54);
+  const darkPrimaryHex: string = tuneCustomDarkPrimary(hue, darkPrimarySat);
+  const darkPrimaryRgb: RgbColor = parseHexColor(darkPrimaryHex, '#FFAFD0');
+  const onPrimaryHex: string = formatRgbHex(
+    hsvToRgb(hue, isNeutral ? rawSat : clampFloat(rawSat, 0.45, 0.85), 0.28)
+  );
+  const darkHue: RgbColor = hsvToRgb(hue, isNeutral ? 0.0 : 0.48, 0.26);
+  const bgHex: string = formatRgbHex(
+    blendRgb({ r: 0x0E, g: 0x10, b: 0x14 }, darkHue, isNeutral ? 0.02 : 0.18)
+  );
+  const surfaceHex: string = formatRgbHex(
+    blendRgb({ r: 0x18, g: 0x1B, b: 0x21 }, darkHue, isNeutral ? 0.03 : 0.20)
+  );
+  const surfaceVariantRgb: RgbColor = blendRgb(
+    { r: 0x24, g: 0x28, b: 0x32 },
+    darkHue,
+    isNeutral ? 0.04 : 0.24
+  );
+  const surfaceVariantHex: string = formatRgbHex(surfaceVariantRgb);
+  const surfaceDialogHex: string = formatRgbHex(
+    blendRgb({ r: 0x1F, g: 0x23, b: 0x2B }, darkHue, isNeutral ? 0.03 : 0.22)
+  );
+  const btnTonalHex: string = formatRgbHex(blendRgb(surfaceVariantRgb, darkPrimaryRgb, 0.18));
+  const tonePrimaryBgHex: string = formatRgbHex(
+    blendRgb({ r: 0x1A, g: 0x1E, b: 0x26 }, darkPrimaryRgb, 0.28)
+  );
+  const tonePrimaryFgHex: string = formatRgbHex(blendRgb(darkPrimaryRgb, WHITE_RGB, 0.42));
+  return {
+    bg: bgHex,
+    surface: surfaceHex,
+    surfaceVariant: surfaceVariantHex,
+    surfaceDialog: surfaceDialogHex,
+    primary: darkPrimaryHex,
+    onPrimary: onPrimaryHex,
+    btnTonal: btnTonalHex,
+    tonePrimaryBg: tonePrimaryBgHex,
+    tonePrimaryFg: tonePrimaryFgHex
+  };
+}
+
+function builtInPaletteTokens(key: ColorPaletteKey, isDark: boolean): CustomPaletteTokens {
+  if (!isDark) {
+    switch (key) {
+      case 'sakura':
+        return {
+          bg: '#FAF2F5',
+          surface: '#FFFFFF',
+          surfaceVariant: '#F4E6EC',
+          surfaceDialog: '#FFFBFD',
+          primary: '#C43E78',
+          onPrimary: '#FFFFFF',
+          btnTonal: '#F8E3EC',
+          tonePrimaryBg: '#FBDCE9',
+          tonePrimaryFg: '#9A2258'
+        };
+      case 'ocean':
+        return {
+          bg: '#F0F6FA',
+          surface: '#FFFFFF',
+          surfaceVariant: '#E3EEF5',
+          surfaceDialog: '#FAFDFF',
+          primary: '#0277BD',
+          onPrimary: '#FFFFFF',
+          btnTonal: '#E1F0FA',
+          tonePrimaryBg: '#D7ECFB',
+          tonePrimaryFg: '#01579B'
+        };
+      case 'forest':
+        return {
+          bg: '#F1F7F4',
+          surface: '#FFFFFF',
+          surfaceVariant: '#E3EFE9',
+          surfaceDialog: '#FAFEFC',
+          primary: '#287A56',
+          onPrimary: '#FFFFFF',
+          btnTonal: '#E0F2E9',
+          tonePrimaryBg: '#D5EFE2',
+          tonePrimaryFg: '#185B3E'
+        };
+      case 'amber':
+        return {
+          bg: '#FAF5EE',
+          surface: '#FFFFFF',
+          surfaceVariant: '#F3E9DC',
+          surfaceDialog: '#FFFDF9',
+          primary: '#A66000',
+          onPrimary: '#FFFFFF',
+          btnTonal: '#F8EBD8',
+          tonePrimaryBg: '#FCE5C5',
+          tonePrimaryFg: '#7C4500'
+        };
+      case 'violet':
+        return {
+          bg: '#F5F2FA',
+          surface: '#FFFFFF',
+          surfaceVariant: '#ECE5F6',
+          surfaceDialog: '#FDFBFF',
+          primary: '#6E46B8',
+          onPrimary: '#FFFFFF',
+          btnTonal: '#ECE4F8',
+          tonePrimaryBg: '#E6DCFB',
+          tonePrimaryFg: '#512DA8'
+        };
+      default:
+        return {
+          bg: '#F3F4F8',
+          surface: '#FFFFFF',
+          surfaceVariant: '#ECEEF5',
+          surfaceDialog: '#FFFFFF',
+          primary: '#3F51B5',
+          onPrimary: '#FFFFFF',
+          btnTonal: '#ECEEF7',
+          tonePrimaryBg: '#E4E7F8',
+          tonePrimaryFg: '#2F3FA6'
+        };
+    }
+  }
+
+  switch (key) {
+    case 'sakura':
+      return {
+        bg: '#140F12',
+        surface: '#1F181C',
+        surfaceVariant: '#2D2228',
+        surfaceDialog: '#271E23',
+        primary: '#FFAFD0',
+        onPrimary: '#5E0D34',
+        btnTonal: '#3A2530',
+        tonePrimaryBg: '#56203B',
+        tonePrimaryFg: '#FFD8E7'
+      };
+    case 'ocean':
+      return {
+        bg: '#0D1318',
+        surface: '#161F27',
+        surfaceVariant: '#212E3A',
+        surfaceDialog: '#1C2731',
+        primary: '#8AD0FF',
+        onPrimary: '#00344F',
+        btnTonal: '#1F3242',
+        tonePrimaryBg: '#123B58',
+        tonePrimaryFg: '#C7E7FF'
+      };
+    case 'forest':
+      return {
+        bg: '#0E1411',
+        surface: '#17201B',
+        surfaceVariant: '#223029',
+        surfaceDialog: '#1D2822',
+        primary: '#8EDDB5',
+        onPrimary: '#003822',
+        btnTonal: '#20342A',
+        tonePrimaryBg: '#14422E',
+        tonePrimaryFg: '#C0F3D8'
+      };
+    case 'amber':
+      return {
+        bg: '#15120D',
+        surface: '#201B14',
+        surfaceVariant: '#30271C',
+        surfaceDialog: '#292219',
+        primary: '#FFB95C',
+        onPrimary: '#482900',
+        btnTonal: '#382C1B',
+        tonePrimaryBg: '#53360B',
+        tonePrimaryFg: '#FFE0B2'
+      };
+    case 'violet':
+      return {
+        bg: '#120F17',
+        surface: '#1C1824',
+        surfaceVariant: '#292336',
+        surfaceDialog: '#231E2E',
+        primary: '#D2BCFF',
+        onPrimary: '#3A1970',
+        btnTonal: '#312845',
+        tonePrimaryBg: '#462B78',
+        tonePrimaryFg: '#EADDFF'
+      };
+    default:
+      return {
+        bg: '#0E1014',
+        surface: '#181B21',
+        surfaceVariant: '#242832',
+        surfaceDialog: '#1F232B',
+        primary: '#A9B6FF',
+        onPrimary: '#0F1A5C',
+        btnTonal: '#2A2F3C',
+        tonePrimaryBg: '#2B3568',
+        tonePrimaryFg: '#C3CCFF'
+      };
+  }
+}
+
+function normalizePaletteKeyArg(raw: string | undefined): ColorPaletteKey {
+  if (
+    raw === 'sakura' ||
+    raw === 'ocean' ||
+    raw === 'forest' ||
+    raw === 'amber' ||
+    raw === 'violet' ||
+    raw === 'custom'
+  ) {
+    return raw;
+  }
+  return 'indigo';
+}
+
+export function getPaletteSwatchColors(
+  key: ColorPaletteKey,
+  isDark: boolean,
+  customSeed: string = DEFAULT_CUSTOM_PALETTE_COLOR
+): PaletteSwatchColors {
+  const tokens: CustomPaletteTokens = key === 'custom'
+    ? deriveCustomPaletteTokens(customSeed, isDark)
+    : builtInPaletteTokens(key, isDark);
+  return {
+    primary: tokens.primary,
+    onPrimary: tokens.onPrimary,
+    tonalBg: tokens.tonePrimaryBg,
+    canvasBg: tokens.bg
+  };
+}
+
+export function colorPaletteLabel(
+  key: ColorPaletteKey,
+  customSeed: string = DEFAULT_CUSTOM_PALETTE_COLOR
+): string {
+  if (key === 'custom') {
+    return '自定义 ' + sanitizeHexColor(customSeed, DEFAULT_CUSTOM_PALETTE_COLOR);
+  }
+  for (let i = 0; i < PALETTE_PRESETS.length; i++) {
+    if (PALETTE_PRESETS[i].key === key) {
+      return PALETTE_PRESETS[i].label;
+    }
+  }
+  return '经典靛蓝';
+}
+
+export function colorPaletteShortLabel(key: ColorPaletteKey): string {
+  if (key === 'custom') {
+    return '自定义';
+  }
+  for (let i = 0; i < PALETTE_PRESETS.length; i++) {
+    if (PALETTE_PRESETS[i].key === key) {
+      return PALETTE_PRESETS[i].shortLabel;
+    }
+  }
+  return '靛蓝';
+}
+
+export function resolveActivePalette(
+  systemColorMode: number,
+  themeMode?: string,
+  paletteKey?: string,
+  customSeed?: string
+): ThemePalette {
+  const storedMode: string | undefined = AppStorage.get<string>('alicehub_theme_mode');
+  const resolvedMode: string = themeMode !== undefined && themeMode.length > 0
+    ? themeMode
+    : (storedMode !== undefined && storedMode.length > 0 ? storedMode : 'auto');
+
+  const storedPalette: string | undefined = AppStorage.get<string>('alicehub_color_palette');
+  const resolvedPaletteKey: ColorPaletteKey = normalizePaletteKeyArg(
+    paletteKey !== undefined && paletteKey.length > 0 ? paletteKey : storedPalette
+  );
+
+  const storedSeed: string | undefined = AppStorage.get<string>('alicehub_custom_palette_color');
+  const resolvedSeed: string = customSeed !== undefined && customSeed.length > 0
+    ? customSeed
+    : (storedSeed !== undefined && storedSeed.length > 0 ? storedSeed : DEFAULT_CUSTOM_PALETTE_COLOR);
+
+  let isDark: boolean = systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+  if (resolvedMode === 'dark') {
+    isDark = true;
+  } else if (resolvedMode === 'light') {
+    isDark = false;
+  }
+
+  const tokens: CustomPaletteTokens = resolvedPaletteKey === 'custom'
+    ? deriveCustomPaletteTokens(resolvedSeed, isDark)
+    : builtInPaletteTokens(resolvedPaletteKey, isDark);
+
+  if (isDark) {
+    return {
+      isDark: true,
+      paletteKey: resolvedPaletteKey,
+      background: tokens.bg,
+      surface: tokens.surface,
+      surfaceVariant: tokens.surfaceVariant,
+      surfaceDialog: tokens.surfaceDialog,
+      cardBorder: '#1AFFFFFF',
+      textPrimary: '#ECEEF4',
+      textSecondary: '#A4AAB8',
+      textMuted: '#8B92A3',
+      textDisabled: '#555B68',
+      accent: tokens.primary,
+      onAccent: tokens.onPrimary,
+      btnTonal: tokens.btnTonal,
+      btnDisabled: '#22262E',
+      chipBg: tokens.tonePrimaryBg,
+      chipText: tokens.tonePrimaryFg,
+      neutralBg: '#262A33',
+      neutralFg: '#A4AAB8',
+      infoBg: '#132C4A',
+      infoFg: '#8CC1FF',
+      danger: '#FF9C92',
+      dangerBg: '#45201D',
+      success: '#7FD79A',
+      successBg: '#12301D',
+      warning: '#FFCB6B',
+      warningBg: '#3A2A0A',
+      favoriteStar: '#FFC947',
+      divider: '#14FFFFFF'
+    };
+  }
+
+  return {
+    isDark: false,
+    paletteKey: resolvedPaletteKey,
+    background: tokens.bg,
+    surface: tokens.surface,
+    surfaceVariant: tokens.surfaceVariant,
+    surfaceDialog: tokens.surfaceDialog,
+    cardBorder: '#14101828',
+    textPrimary: '#171A21',
+    textSecondary: '#505666',
+    textMuted: '#666D7D',
+    textDisabled: '#A9AEBA',
+    accent: tokens.primary,
+    onAccent: tokens.onPrimary,
+    btnTonal: tokens.btnTonal,
+    btnDisabled: '#EEF0F4',
+    chipBg: tokens.tonePrimaryBg,
+    chipText: tokens.tonePrimaryFg,
+    neutralBg: '#ECEEF3',
+    neutralFg: '#5B6170',
+    infoBg: '#E1EEFD',
+    infoFg: '#1463C4',
+    danger: '#BF2B23',
+    dangerBg: '#FCE5E3',
+    success: '#1F7A3D',
+    successBg: '#E0F4E6',
+    warning: '#9A5B00',
+    warningBg: '#FFF0D1',
+    favoriteStar: '#CC7A00',
+    divider: '#12101828'
+  };
+}
+
+export function getThemePalette(colorMode: number): ThemePalette {
+  return resolveActivePalette(colorMode);
+}
+
+export function createDefaultLightPalette(): ThemePalette {
+  return {
+    isDark: false,
+    paletteKey: 'indigo',
+    background: '#F3F4F8',
+    surface: '#FFFFFF',
+    surfaceVariant: '#ECEEF5',
+    surfaceDialog: '#FFFFFF',
+    cardBorder: '#14101828',
+    textPrimary: '#171A21',
+    textSecondary: '#505666',
+    textMuted: '#666D7D',
+    textDisabled: '#A9AEBA',
+    accent: '#3F51B5',
+    onAccent: '#FFFFFF',
+    btnTonal: '#ECEEF7',
+    btnDisabled: '#EEF0F4',
+    chipBg: '#E4E7F8',
+    chipText: '#2F3FA6',
+    neutralBg: '#ECEEF3',
+    neutralFg: '#5B6170',
+    infoBg: '#E1EEFD',
+    infoFg: '#1463C4',
+    danger: '#BF2B23',
+    dangerBg: '#FCE5E3',
+    success: '#1F7A3D',
+    successBg: '#E0F4E6',
+    warning: '#9A5B00',
+    warningBg: '#FFF0D1',
+    favoriteStar: '#CC7A00',
+    divider: '#12101828'
+  };
 }
 
 export function engineDisplayName(engine: GameEngine): string {
@@ -196,28 +1068,28 @@ export function engineDisplayName(engine: GameEngine): string {
     case 'xsystem35':
       return 'System 3.5';
     case 'system3':
-      return 'System 3';
+      return 'System 1–3';
   }
 }
 
 export function engineBadgeBg(engine: GameEngine, isDark: boolean): string {
   if (engine === 'xsystem4') {
-    return isDark ? '#25315E' : '#E3E9FC';
+    return isDark ? '#132C4A' : '#E1EEFD';
   }
   if (engine === 'xsystem35') {
-    return isDark ? '#1B3A35' : '#DEF4EE';
+    return isDark ? '#12301D' : '#E0F4E6';
   }
-  return isDark ? '#3D2B1A' : '#FCECD8';
+  return isDark ? '#3A2A0A' : '#FFF0D1';
 }
 
 export function engineBadgeFg(engine: GameEngine, isDark: boolean): string {
   if (engine === 'xsystem4') {
-    return isDark ? '#B9C8FF' : '#263B9E';
+    return isDark ? '#8CC1FF' : '#1463C4';
   }
   if (engine === 'xsystem35') {
-    return isDark ? '#8AE6CE' : '#146652';
+    return isDark ? '#7FD79A' : '#1F7A3D';
   }
-  return isDark ? '#FFD094' : '#8C4E00';
+  return isDark ? '#FFCB6B' : '#9A5B00';
 }
 
 export function formatBytes(bytes: number): string {

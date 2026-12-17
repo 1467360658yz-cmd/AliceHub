@@ -1,7 +1,18 @@
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
+import { StatusChip } from '../components/AndroidUiKit';
+import {
+  accentCardWashStart,
+  accentOnDarkSurface,
+  ChipTone,
+  contrastOnColor,
+  resolveActivePalette,
+  ThemePalette,
+  withAlphaHex
+} from '../model/Theme';
 import { QuickSavePanel } from './QuickSavePanel';
 import { AudioMixerPanel, AudioMixerSnapshot } from './AudioMixerPanel';
 import { DisplaySettingsPanel, DisplaySettingsSnapshot } from './DisplaySettingsPanel';
@@ -10,8 +21,13 @@ import { ModifierPanel } from './ModifierPanel';
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubInGameOverlay';
 
-const ORB_SIZE: number = 46;
+const ORB_SIZE: number = 44;
+const ORB_WRAPPER_W: number = 56;
+const ORB_WRAPPER_H: number = 52;
 const ORB_MARGIN: number = 10;
+const CARD_SURFACE_DARK: string = '#1C202B';
+const SPEED_MIN_PCT: number = 50;
+const SPEED_MAX_PCT: number = 500;
 
 type OverlayTab = 'quick' | 'quicksave' | 'audio' | 'display' | 'modifier';
 
@@ -28,14 +44,17 @@ class SpeedPreset {
 class TabItem {
   id: OverlayTab;
   label: string;
+  iconRes: Resource;
 
-  constructor(id: OverlayTab, label: string) {
+  constructor(id: OverlayTab, label: string, iconRes: Resource) {
     this.id = id;
     this.label = label;
+    this.iconRes = iconRes;
   }
 }
 
 const SPEED_PRESETS: SpeedPreset[] = [
+  new SpeedPreset(50, '0.5x'),
   new SpeedPreset(100, '1.0x'),
   new SpeedPreset(150, '1.5x'),
   new SpeedPreset(200, '2.0x'),
@@ -43,12 +62,31 @@ const SPEED_PRESETS: SpeedPreset[] = [
 ];
 
 const OVERLAY_TABS: TabItem[] = [
-  new TabItem('quick', '快捷'),
-  new TabItem('quicksave', '存档'),
-  new TabItem('audio', '混音'),
-  new TabItem('display', '画面'),
-  new TabItem('modifier', '修改器')
+  new TabItem('quick', '快捷', $r('app.media.ic_menu')),
+  new TabItem('quicksave', '存档', $r('app.media.ic_save')),
+  new TabItem('audio', '混音', $r('app.media.ic_volume_up')),
+  new TabItem('display', '画面', $r('app.media.ic_upscale')),
+  new TabItem('modifier', '修改器', $r('app.media.ic_tune'))
 ];
+
+function formatCompactSpeed(pct: number): string {
+  const clamped: number = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct)));
+  if (clamped % 100 === 0) {
+    return `${Math.round(clamped / 100)}x`;
+  }
+  if (clamped % 10 === 0) {
+    return `${(clamped / 100.0).toFixed(1)}x`;
+  }
+  return `${(clamped / 100.0).toFixed(2)}x`;
+}
+
+function formatFullSpeed(pct: number): string {
+  const clamped: number = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct)));
+  if (clamped % 10 === 0) {
+    return `${(clamped / 100.0).toFixed(1)}x`;
+  }
+  return `${(clamped / 100.0).toFixed(2)}x`;
+}
 
 @Component
 export struct InGameOverlay {
@@ -58,6 +96,7 @@ export struct InGameOverlay {
   @Prop filesDir: string = '';
   @Prop accentColor: string = '#E14B86';
   @Prop showModifierEntry: boolean = true;
+  @Prop showFloatingOrb: boolean = true;
 
   @Link panelExpanded: boolean;
   @Link showGamepad: boolean;
@@ -75,24 +114,37 @@ export struct InGameOverlay {
   @Link mixerMuteMask: number;
   @Link showExitConfirm: boolean;
 
+  onFloatingOrbChanged: (enabled: boolean) => void = (_enabled: boolean) => {};
   onRequestExit: () => void = () => {};
 
   @State activeTab: OverlayTab = 'quick';
-  @State orbX: number = 16;
-  @State orbY: number = 22;
+  @State orbX: number = 14;
+  @State orbY: number = 20;
   @State viewportW: number = 800;
   @State viewportH: number = 400;
   @State isDraggingOrb: boolean = false;
 
-  private dragStartX: number = 16;
-  private dragStartY: number = 22;
+  private dragStartX: number = 14;
+  private dragStartY: number = 20;
+
+  private darkPalette(): ThemePalette {
+    return resolveActivePalette(ConfigurationConstant.ColorMode.COLOR_MODE_DARK, 'dark');
+  }
+
+  private readableAccent(): string {
+    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+  }
+
+  private accentInk(): string {
+    return contrastOnColor(this.accentColor);
+  }
 
   private maxOrbX(): number {
-    return Math.max(ORB_MARGIN, this.viewportW - ORB_SIZE - ORB_MARGIN);
+    return Math.max(ORB_MARGIN, this.viewportW - ORB_WRAPPER_W - ORB_MARGIN);
   }
 
   private maxOrbY(): number {
-    return Math.max(ORB_MARGIN, this.viewportH - ORB_SIZE - ORB_MARGIN);
+    return Math.max(ORB_MARGIN, this.viewportH - ORB_WRAPPER_H - ORB_MARGIN);
   }
 
   private clampOrbPosition(): void {
@@ -113,15 +165,26 @@ export struct InGameOverlay {
       return 'System 3.5';
     }
     if (this.engine === 'system3') {
-      return 'System 3';
+      return 'System 1–3';
     }
     return 'System 4';
   }
 
+  private engineBadgeTone(): ChipTone {
+    if (this.engine === 'xsystem35') {
+      return 'success';
+    }
+    if (this.engine === 'system3') {
+      return 'warning';
+    }
+    return 'info';
+  }
+
   private applySpeed(pct: number): void {
-    this.gameSpeedPct = pct;
+    const clamped: number = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct)));
+    this.gameSpeedPct = clamped;
     try {
-      alicehub.setGameSpeed(pct);
+      alicehub.setGameSpeed(clamped);
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'setGameSpeed failed: %{public}s', msg);
@@ -198,56 +261,115 @@ export struct InGameOverlay {
   private buildQuickTab(): void {
     Scroll() {
       Column({ space: 12 }) {
-        // Speed control
-        Column({ space: 8 }) {
-          Row() {
-            Text('游戏倍速')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#F2F4F8')
-              .layoutWeight(1)
-            Text(`${(this.gameSpeedPct / 100.0).toFixed(1)}x`)
-              .fontSize(12)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.accentColor)
-          }
-          .width('100%')
+        // Game Speed card (0.5x/1.0x/1.5x/2.0x/3.0x presets + 50%~500% fine slider)
+        Column() {
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              Text('游戏倍速')
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#F2F4F8')
+                .layoutWeight(1)
 
-          Row({ space: 6 }) {
-            ForEach(
-              SPEED_PRESETS,
-              (preset: SpeedPreset) => {
-                Button(preset.label)
+              Text(formatFullSpeed(this.gameSpeedPct))
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.readableAccent())
+                .backgroundColor(withAlphaHex(this.readableAccent(), 0x26))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(100)
+
+              if (this.gameSpeedPct !== 100) {
+                Button('恢复')
                   .type(ButtonType.Capsule)
-                  .layoutWeight(1)
-                  .height(32)
-                  .fontSize(12)
-                  .fontColor(this.gameSpeedPct === preset.pct ? '#FFFFFF' : '#C2CADC')
-                  .backgroundColor(this.gameSpeedPct === preset.pct ? this.accentColor : '#252B3B')
+                  .height(24)
+                  .fontSize(10.5)
+                  .fontColor('#D6DCF0')
+                  .backgroundColor('#252B3B')
+                  .padding({ left: 8, right: 8 })
                   .onClick(() => {
-                    this.applySpeed(preset.pct);
+                    this.applySpeed(100);
                   })
-              },
-              (preset: SpeedPreset) => preset.pct.toString()
-            )
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row({ space: 5 }) {
+              ForEach(
+                SPEED_PRESETS,
+                (preset: SpeedPreset) => {
+                  Button(preset.label)
+                    .type(ButtonType.Capsule)
+                    .layoutWeight(1)
+                    .height(30)
+                    .fontSize(11.5)
+                    .fontWeight(this.gameSpeedPct === preset.pct ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.gameSpeedPct === preset.pct ? this.accentInk() : '#C2CADC')
+                    .backgroundColor(this.gameSpeedPct === preset.pct ? this.accentColor : '#252B3B')
+                    .padding({ left: 2, right: 2 })
+                    .onClick(() => {
+                      this.applySpeed(preset.pct);
+                    })
+                },
+                (preset: SpeedPreset) => preset.pct.toString()
+              )
+            }
+            .width('100%')
+
+            Slider({
+              value: Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, this.gameSpeedPct)),
+              min: SPEED_MIN_PCT,
+              max: SPEED_MAX_PCT,
+              step: 5,
+              style: SliderStyle.OutSet
+            })
+              .blockColor('#FFFFFF')
+              .trackColor('#32394D')
+              .selectedColor(this.readableAccent())
+              .width('100%')
+              .onChange((val: number, _mode: SliderChangeMode) => {
+                const rounded: number = Math.round(val / 5) * 5;
+                this.applySpeed(rounded);
+              })
+
+            Row() {
+              Text('0.5x')
+                .fontSize(10.5)
+                .fontColor('#8F9AB0')
+              Blank()
+              Text('微调 50%~500%（不影响音频）')
+                .fontSize(10.5)
+                .fontColor('#8F9AB0')
+              Blank()
+              Text('5.0x')
+                .fontSize(10.5)
+                .fontColor('#8F9AB0')
+            }
+            .width('100%')
           }
           .width('100%')
+          .padding(14)
+          .linearGradient({
+            direction: GradientDirection.Right,
+            colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+          })
         }
         .width('100%')
-        .padding(12)
-        .backgroundColor('#1A1E27')
-        .borderRadius(12)
-        .border({ width: 1, color: '#24FFFFFF' })
+        .backgroundColor(CARD_SURFACE_DARK)
+        .borderRadius(16)
+        .border({ width: 1, color: '#22FFFFFF' })
+        .clip(true)
 
-        // Ctrl Skip + Virtual Gamepad switches
+        // Ctrl Skip + Virtual Gamepad + Floating Orb switches
         Column({ space: 10 }) {
           Row() {
             Column({ space: 2 }) {
               Text('Ctrl 剧情快进')
-                .fontSize(13)
+                .fontSize(13.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#F2F4F8')
-              Text('持续按住 Ctrl 键加速跳过已读/对话文本')
+              Text('持续按住 Ctrl 键加速跳过已读 / 对话文本')
                 .fontSize(11)
                 .fontColor('#8F9AB0')
             }
@@ -255,19 +377,20 @@ export struct InGameOverlay {
             .alignItems(HorizontalAlign.Start)
 
             Toggle({ type: ToggleType.Switch, isOn: this.ctrlSkipActive })
-              .selectedColor(this.accentColor)
+              .selectedColor(this.readableAccent())
               .onChange((isOn: boolean) => {
                 this.applyCtrlSkip(isOn);
               })
           }
           .width('100%')
+          .alignItems(VerticalAlign.Center)
 
-          Divider().color('#1FFFFFFF')
+          Divider().color('#1AFFFFFF')
 
           Row() {
             Column({ space: 2 }) {
               Text('虚拟手柄与快捷键层')
-                .fontSize(13)
+                .fontSize(13.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#F2F4F8')
               Text('显示方向盘、A/B/Menu 及快捷控制按钮')
@@ -278,7 +401,7 @@ export struct InGameOverlay {
             .alignItems(HorizontalAlign.Start)
 
             Toggle({ type: ToggleType.Switch, isOn: this.showGamepad })
-              .selectedColor(this.accentColor)
+              .selectedColor(this.readableAccent())
               .onChange((isOn: boolean) => {
                 this.showGamepad = isOn;
                 if (!isOn) {
@@ -291,43 +414,78 @@ export struct InGameOverlay {
               })
           }
           .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Divider().color('#1AFFFFFF')
+
+          Row() {
+            Column({ space: 2 }) {
+              Text('悬浮控制球')
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#F2F4F8')
+              Text('关闭后仍可通过系统返回手势呼出此菜单')
+                .fontSize(11)
+                .fontColor('#8F9AB0')
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.showFloatingOrb })
+              .selectedColor(this.readableAccent())
+              .onChange((isOn: boolean) => {
+                this.onFloatingOrbChanged(isOn);
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
-        .padding(12)
-        .backgroundColor('#1A1E27')
-        .borderRadius(12)
-        .border({ width: 1, color: '#24FFFFFF' })
+        .padding(14)
+        .backgroundColor(CARD_SURFACE_DARK)
+        .borderRadius(16)
+        .border({ width: 1, color: '#22FFFFFF' })
 
-        // Clean screenshot action
-        Button('📷  一键纯净截图（不含悬浮 UI）')
-          .type(ButtonType.Capsule)
-          .width('100%')
-          .height(40)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#F2F4F8')
-          .backgroundColor('#27314A')
-          .border({ width: 1, color: '#38FFFFFF' })
-          .onClick(() => {
-            this.takeCleanScreenshot();
-          })
+        // Pure Screenshot button with ic_camera icon
+        Row({ space: 8 }) {
+          Image($r('app.media.ic_camera'))
+            .width(18)
+            .height(18)
+            .objectFit(ImageFit.Contain)
+            .fillColor('#F2F4F8')
 
-        // Exit game danger button
+          Text('一键纯净截图（不含悬浮 UI）')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2F4F8')
+        }
+        .width('100%')
+        .height(42)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor('#252E44')
+        .borderRadius(21)
+        .border({ width: 1, color: '#33FFFFFF' })
+        .onClick(() => {
+          this.takeCleanScreenshot();
+        })
+
+        // Exit game danger button (Android #3A1D22 / #FF9C92 styling)
         Button('退出当前游戏')
           .type(ButtonType.Capsule)
           .width('100%')
-          .height(40)
+          .height(42)
           .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#FF9E9E')
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FF9C92')
           .backgroundColor('#3A1D22')
-          .border({ width: 1, color: '#55FF7A7A' })
+          .border({ width: 1, color: '#55FF9C92' })
           .onClick(() => {
             this.showExitConfirm = true;
           })
       }
       .width('100%')
-      .padding({ bottom: 12 })
+      .padding({ bottom: 14 })
     }
     .width('100%')
     .height('100%')
@@ -346,64 +504,88 @@ export struct InGameOverlay {
           this.panelExpanded = false;
         })
 
-      // Crisp side drawer
-      Column({ space: 10 }) {
-        // Drawer header
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
+      // Android-aligned rounded side drawer
+      Column({ space: 12 }) {
+        // Drawer header: title + StatusChip engine badge + circular ic_close button
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
             Text(this.gameTitle.length > 0 ? this.gameTitle : 'AliceHub')
-              .fontSize(15)
+              .fontSize(15.5)
               .fontWeight(FontWeight.Bold)
               .fontColor('#F2F4F8')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-            Text(this.engineBadgeLabel())
-              .fontSize(11)
-              .fontColor('#9AA4B8')
+            StatusChip({
+              label: this.engineBadgeLabel(),
+              tone: this.engineBadgeTone(),
+              palette: this.darkPalette(),
+              showDot: true,
+              chipFontSize: 10.5
+            })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
-          Button('✕')
-            .type(ButtonType.Circle)
-            .width(32)
-            .height(32)
-            .fontSize(14)
-            .fontColor('#D6DCF0')
-            .backgroundColor('#252B3B')
-            .onClick(() => {
-              this.panelExpanded = false;
-            })
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_close'))
+              .width(18)
+              .height(18)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#D6DCF0')
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor('#252B3B')
+          .border({ width: 1, color: '#24FFFFFF' })
+          .onClick(() => {
+            this.panelExpanded = false;
+          })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
 
-        // Tab bar
-        Row({ space: 4 }) {
+        // 5-tab segmented bar with Material SVG icons + readable contrast
+        Row({ space: 3 }) {
           ForEach(
             OVERLAY_TABS,
             (tab: TabItem) => {
               if (tab.id !== 'modifier' || this.showModifierEntry) {
-                Button(tab.label)
-                  .type(ButtonType.Capsule)
-                  .layoutWeight(1)
-                  .height(30)
-                  .fontSize(11)
-                  .fontWeight(this.activeTab === tab.id ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.activeTab === tab.id ? '#FFFFFF' : '#A9B3C7')
-                  .backgroundColor(this.activeTab === tab.id ? this.accentColor : '#1E2330')
-                  .padding({ left: 4, right: 4 })
-                  .onClick(() => {
-                    this.activeTab = tab.id;
-                  })
+                Column({ space: 2 }) {
+                  Image(tab.iconRes)
+                    .width(15)
+                    .height(15)
+                    .objectFit(ImageFit.Contain)
+                    .fillColor(this.activeTab === tab.id ? this.accentInk() : '#A4AAB8')
+
+                  Text(tab.label)
+                    .fontSize(10.5)
+                    .fontWeight(this.activeTab === tab.id ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.activeTab === tab.id ? this.accentInk() : '#A4AAB8')
+                    .maxLines(1)
+                }
+                .layoutWeight(1)
+                .height(44)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+                .borderRadius(11)
+                .backgroundColor(this.activeTab === tab.id ? this.accentColor : '#00000000')
+                .onClick(() => {
+                  this.activeTab = tab.id;
+                })
               }
             },
             (tab: TabItem) => tab.id
           )
         }
         .width('100%')
+        .padding(3)
+        .backgroundColor(CARD_SURFACE_DARK)
+        .borderRadius(14)
+        .border({ width: 1, color: '#1EFFFFFF' })
 
-        // Tab body
+        // Tab content body
         Column() {
           if (this.activeTab === 'quick') {
             this.buildQuickTab();
@@ -419,6 +601,7 @@ export struct InGameOverlay {
             })
           } else if (this.activeTab === 'audio') {
             AudioMixerPanel({
+              engine: this.engine,
               initialMaster: this.mixerMaster,
               initialBgm: this.mixerBgm,
               initialSe: this.mixerSe,
@@ -460,11 +643,12 @@ export struct InGameOverlay {
         .width('100%')
         .layoutWeight(1)
       }
-      .width(380)
-      .constraintSize({ maxWidth: '88%' })
+      .width(390)
+      .constraintSize({ maxWidth: '90%' })
       .height('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-      .backgroundColor('#E812151E')
+      .backgroundColor('#F2141720')
+      .borderRadius({ topLeft: 24, bottomLeft: 24 })
       .border({ width: { left: 1 }, color: '#29FFFFFF' })
     }
     .width('100%')
@@ -502,6 +686,7 @@ export struct InGameOverlay {
             .layoutWeight(1)
             .height(36)
             .fontSize(13)
+            .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')
             .backgroundColor('#C62828')
             .onClick(() => {
@@ -516,7 +701,7 @@ export struct InGameOverlay {
       .constraintSize({ maxWidth: '86%' })
       .padding(20)
       .backgroundColor('#F21A1E29')
-      .borderRadius(16)
+      .borderRadius(20)
       .border({ width: 1, color: '#40FFFFFF' })
     }
     .width('100%')
@@ -528,23 +713,42 @@ export struct InGameOverlay {
 
   build() {
     Stack() {
-      // Draggable floating orb button (shown when side drawer is collapsed)
-      if (!this.panelExpanded) {
-        Stack({ alignContent: Alignment.Center }) {
-          Column()
-            .width(ORB_SIZE)
-            .height(ORB_SIZE)
-            .borderRadius(ORB_SIZE * 0.5)
-            .backgroundColor(this.isDraggingOrb ? '#CC1B2030' : '#8C141824')
-            .border({ width: 1.5, color: this.ctrlSkipActive ? this.accentColor : '#66FFFFFF' })
+      // Android FloatingModifierOverlay-aligned draggable orb + speed pill badge
+      if (!this.panelExpanded && this.showFloatingOrb) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          // 44vp x 44vp translucent dark circular orb with ic_tune
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_tune'))
+              .width(20)
+              .height(20)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#FFFFFF')
+          }
+          .width(ORB_SIZE)
+          .height(ORB_SIZE)
+          .borderRadius(ORB_SIZE * 0.5)
+          .backgroundColor(this.isDraggingOrb ? '#CC0E1014' : '#990E1014')
+          .border({
+            width: 1.2,
+            color: this.ctrlSkipActive ? this.readableAccent() : '#55FFFFFF'
+          })
 
-          Text(this.gameSpeedPct > 100 ? `${(this.gameSpeedPct / 100.0).toFixed(1)}x` : '≡')
-            .fontSize(this.gameSpeedPct > 100 ? 12 : 18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#F2F4F8')
+          // Compact game-accent speed pill badge when gameSpeedPct !== 100
+          if (this.gameSpeedPct !== 100) {
+            Text(formatCompactSpeed(this.gameSpeedPct))
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.accentInk())
+              .backgroundColor(this.accentColor)
+              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+              .borderRadius(8)
+              .border({ width: 1, color: '#AA000000' })
+              .position({ x: 24, y: 32 })
+          }
         }
-        .width(ORB_SIZE)
-        .height(ORB_SIZE)
+        .width(ORB_WRAPPER_W)
+        .height(ORB_WRAPPER_H)
+        .opacity(this.isDraggingOrb ? 1.0 : 0.85)
         .position({ x: this.orbX, y: this.orbY })
         .onClick(() => {
           if (!this.isDraggingOrb) {

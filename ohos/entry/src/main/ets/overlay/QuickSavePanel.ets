@@ -2,10 +2,17 @@ import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
+import {
+  accentCardWashStart,
+  accentOnDarkSurface,
+  contrastOnColor,
+  withAlphaHex
+} from '../model/Theme';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubQuickSave';
 const DEFAULT_MAX_SLOTS: number = 10;
+const CARD_SURFACE_DARK: string = '#1C202B';
 
 interface RawQuickSaveSlot {
   slot?: number;
@@ -63,6 +70,18 @@ export struct QuickSavePanel {
 
   aboutToAppear(): void {
     this.refreshSlots();
+  }
+
+  private readableAccent(): string {
+    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+  }
+
+  private accentButtonInk(): string {
+    return contrastOnColor(this.accentColor);
+  }
+
+  private tonalButtonBgColor(): string {
+    return withAlphaHex(this.readableAccent(), 0x2E);
   }
 
   private showToast(message: string): void {
@@ -123,7 +142,7 @@ export struct QuickSavePanel {
 
   private formatTime(ms: number): string {
     if (ms <= 0) {
-      return '时间未知';
+      return '已保存';
     }
     const d: Date = new Date(ms);
     const y: string = d.getFullYear().toString();
@@ -285,7 +304,7 @@ export struct QuickSavePanel {
         } catch (_e) {
           // Ignore thumbnail cleanup failure
         }
-        this.showToast(`已删除槽位 #${slot} 的即时存档`);
+        this.showToast(`已清空槽位 #${slot}`);
       } else {
         this.showToast(`删除槽位 #${slot} 失败`);
       }
@@ -301,150 +320,207 @@ export struct QuickSavePanel {
 
   @Builder
   private buildSlotCard(item: QuickSaveSlotItem): void {
-    Row({ space: 10 }) {
-      // Thumbnail or empty slot badge
-      Stack({ alignContent: Alignment.Center }) {
-        if (item.exists && item.thumbnailPath.length > 0) {
-          Image(this.toImageUri(item.thumbnailPath))
-            .width(84)
-            .height(52)
-            .objectFit(ImageFit.Cover)
-            .borderRadius(8)
-        } else {
-          Column({ space: 2 }) {
+    Column() {
+      Row({ space: 10 }) {
+        // 16:9 thumbnail (76vp x 44vp, 8vp radius) or muted empty placeholder
+        Stack({ alignContent: Alignment.Center }) {
+          if (item.exists && item.thumbnailPath.length > 0) {
+            Image(this.toImageUri(item.thumbnailPath))
+              .width(76)
+              .height(44)
+              .objectFit(ImageFit.Cover)
+              .borderRadius(8)
+          } else if (item.exists) {
             Text(`#${item.slot}`)
-              .fontSize(14)
+              .fontSize(13)
               .fontWeight(FontWeight.Bold)
-              .fontColor(item.exists ? '#F2F4F8' : '#70788A')
-            Text(item.exists ? '已存档' : '空槽位')
-              .fontSize(10)
-              .fontColor(item.exists ? '#B8C0D0' : '#5E6678')
+              .fontColor(this.readableAccent())
+          } else {
+            Text('空槽位')
+              .fontSize(10.5)
+              .fontColor('#6E778B')
           }
         }
-      }
-      .width(84)
-      .height(52)
-      .backgroundColor('#1E222D')
-      .borderRadius(8)
-      .border({ width: 1, color: item.exists ? '#38FFFFFF' : '#1AFFFFFF' })
+        .width(76)
+        .height(44)
+        .backgroundColor(item.exists ? '#141720' : '#151822')
+        .borderRadius(8)
+        .border({ width: 1, color: item.exists ? '#33FFFFFF' : '#18FFFFFF' })
+        .clip(true)
+        .flexShrink(0)
 
-      // Slot metadata + action row
-      Column({ space: 6 }) {
-        Row({ space: 6 }) {
-          Text(`槽位 ${item.slot}`)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#F2F4F8')
+        // Slot title, timestamp, and actions
+        Column({ space: 5 }) {
+          Row({ space: 6 }) {
+            Text(`槽位 #${item.slot}`)
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(item.exists ? '#F2F4F8' : '#C2CADC')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-          if (item.exists && !item.compatible) {
-            Text('版本不兼容')
-              .fontSize(10)
-              .fontColor('#FF9E9E')
-              .backgroundColor('#4D1E24')
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .borderRadius(4)
-          } else if (item.exists && item.sizeBytes > 0) {
-            Text(this.formatSize(item.sizeBytes))
-              .fontSize(10)
-              .fontColor('#9AA4B8')
+            if (item.exists && !item.compatible) {
+              Text('版本不兼容')
+                .fontSize(10)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FF9C92')
+                .backgroundColor('#45201D')
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(100)
+            } else if (item.exists && item.sizeBytes > 0) {
+              Text(this.formatSize(item.sizeBytes))
+                .fontSize(10.5)
+                .fontColor('#8F9AB0')
+            }
           }
-        }
-        .width('100%')
-
-        Text(item.exists ? this.formatTime(item.timestampMs) : '点击「存」保存当前画面与进度')
-          .fontSize(11)
-          .fontColor(item.exists ? '#A9B3C7' : '#6A7285')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
+          .alignItems(VerticalAlign.Center)
 
-        Row({ space: 6 }) {
-          Button('存')
-            .type(ButtonType.Capsule)
-            .height(26)
+          Text(item.exists
+            ? (item.compatible ? this.formatTime(item.timestampMs) : '版本不匹配（不可读取）')
+            : '空槽位')
             .fontSize(11)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.accentColor)
-            .padding({ left: 12, right: 12 })
-            .enabled(this.supported && this.busySlot === 0)
-            .onClick(() => {
-              this.handleSave(item.slot);
-            })
+            .fontColor(item.exists ? (item.compatible ? '#A4AAB8' : '#FF9C92') : '#6E778B')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
 
-          Button('读')
-            .type(ButtonType.Capsule)
-            .height(26)
-            .fontSize(11)
-            .fontColor(item.exists && item.compatible ? '#F2F4F8' : '#6D7484')
-            .backgroundColor(item.exists && item.compatible ? '#2D3548' : '#1C1F28')
-            .padding({ left: 12, right: 12 })
-            .enabled(this.supported && this.busySlot === 0 && item.exists && item.compatible)
-            .onClick(() => {
-              this.handleLoad(item.slot);
-            })
+          if (item.exists) {
+            Row({ space: 6 }) {
+              Button('读取')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(28)
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(item.compatible ? this.accentButtonInk() : '#6D7484')
+                .backgroundColor(item.compatible ? this.accentColor : '#242834')
+                .enabled(this.supported && this.busySlot === 0 && item.compatible)
+                .onClick(() => {
+                  this.handleLoad(item.slot);
+                })
 
-          Blank()
+              Button('覆盖')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(28)
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.readableAccent())
+                .backgroundColor(this.tonalButtonBgColor())
+                .enabled(this.supported && this.busySlot === 0)
+                .onClick(() => {
+                  this.handleSave(item.slot);
+                })
 
-          Button('🗑')
-            .type(ButtonType.Circle)
-            .width(28)
-            .height(28)
-            .fontSize(12)
-            .fontColor(item.exists ? '#FF7A7A' : '#4E5566')
-            .backgroundColor(item.exists ? '#3A1D22' : '#1A1D24')
-            .enabled(this.supported && this.busySlot === 0 && item.exists)
-            .onClick(() => {
-              this.pendingDeleteSlot = item.slot;
-            })
+              Stack({ alignContent: Alignment.Center }) {
+                Image($r('app.media.ic_action_delete'))
+                  .width(16)
+                  .height(16)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor('#FF9C92')
+              }
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor('#45201D')
+              .border({ width: 1, color: '#4DFF9C92' })
+              .opacity(this.supported && this.busySlot === 0 ? 1.0 : 0.45)
+              .flexShrink(0)
+              .onClick(() => {
+                if (this.supported && this.busySlot === 0) {
+                  this.pendingDeleteSlot = item.slot;
+                }
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          } else {
+            Row({ space: 6 }) {
+              Button('保存')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(28)
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.accentButtonInk())
+                .backgroundColor(this.accentColor)
+                .enabled(this.supported && this.busySlot === 0)
+                .onClick(() => {
+                  this.handleSave(item.slot);
+                })
+            }
+            .width('100%')
+          }
         }
-        .width('100%')
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding(11)
+      .alignItems(VerticalAlign.Center)
+      .linearGradient({
+        direction: GradientDirection.Right,
+        colors: item.exists
+          ? [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.62], ['#00000000', 1.0]]
+          : [['#00000000', 0.0], ['#00000000', 1.0]]
+      })
     }
     .width('100%')
-    .padding(10)
-    .backgroundColor('#1A1E27')
-    .borderRadius(12)
-    .border({ width: 1, color: '#24FFFFFF' })
+    .backgroundColor(CARD_SURFACE_DARK)
+    .borderRadius(16)
+    .border({
+      width: 1,
+      color: item.exists ? withAlphaHex(this.readableAccent(), 0x3A) : '#1EFFFFFF'
+    })
+    .clip(true)
   }
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Column({ space: 10 }) {
-        Row() {
-          Text('即时存档（10 独立槽位，不影响游戏存档）')
-            .fontSize(12)
+        Row({ space: 8 }) {
+          Text('即时保存或恢复当前进度、画面与背景音乐（10 个独立槽位，不影响游戏自带存档）')
+            .fontSize(11.5)
             .fontColor('#9AA4B8')
+            .lineHeight(17)
             .layoutWeight(1)
-          Button('刷新')
-            .type(ButtonType.Capsule)
-            .height(24)
-            .fontSize(11)
-            .fontColor('#D6DCF0')
-            .backgroundColor('#252B3B')
-            .padding({ left: 10, right: 10 })
-            .onClick(() => {
-              this.refreshSlots();
-            })
+
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_refresh'))
+              .width(16)
+              .height(16)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#D6DCF0')
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor('#252B3B')
+          .flexShrink(0)
+          .onClick(() => {
+            this.refreshSlots();
+          })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Top)
 
         if (!this.supported) {
           Column({ space: 6 }) {
             Text('当前引擎暂不支持即时存档')
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFCA6C')
+              .fontColor('#FFCB6B')
             Text('即时存档目前支持 System 4 引擎作品；System 3.5 / System 3 请使用游戏内存档功能。')
               .fontSize(12)
-              .fontColor('#9AA4B8')
+              .fontColor('#A4AAB8')
+              .lineHeight(18)
           }
           .width('100%')
           .padding(14)
-          .backgroundColor('#2B2418')
-          .borderRadius(12)
-          .border({ width: 1, color: '#4DFFCA6C' })
+          .backgroundColor('#3A2A0A')
+          .borderRadius(16)
+          .border({ width: 1, color: '#4DFFCB6B' })
         } else {
           Scroll() {
             Column({ space: 8 }) {
@@ -467,25 +543,43 @@ export struct QuickSavePanel {
       .width('100%')
       .height('100%')
 
-      // Secondary confirmation dialog for trash delete
+      // In-panel secondary confirmation prompt before deleting a quick-save slot
       if (this.pendingDeleteSlot > 0) {
         Column() {
           Column({ space: 14 }) {
-            Text('确认删除即时存档')
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#F2F4F8')
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Image($r('app.media.ic_action_delete'))
+                  .width(18)
+                  .height(18)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor('#FF9C92')
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor('#45201D')
+
+              Text(`确定删除槽位 #${this.pendingDeleteSlot}？`)
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#F2F4F8')
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
 
             Text(`确定要删除槽位 #${this.pendingDeleteSlot} 的即时存档吗？此操作无法撤销。`)
-              .fontSize(13)
+              .fontSize(12.5)
               .fontColor('#B8C0D0')
               .lineHeight(19)
+              .width('100%')
 
             Row({ space: 10 }) {
               Button('取消')
                 .type(ButtonType.Capsule)
                 .layoutWeight(1)
-                .height(34)
+                .height(36)
                 .fontSize(13)
                 .fontColor('#D6DCF0')
                 .backgroundColor('#2A3040')
@@ -496,8 +590,9 @@ export struct QuickSavePanel {
               Button('确认删除')
                 .type(ButtonType.Capsule)
                 .layoutWeight(1)
-                .height(34)
+                .height(36)
                 .fontSize(13)
+                .fontWeight(FontWeight.Bold)
                 .fontColor('#FFFFFF')
                 .backgroundColor('#C62828')
                 .onClick(() => {
@@ -506,18 +601,18 @@ export struct QuickSavePanel {
             }
             .width('100%')
           }
-          .width('90%')
+          .width('92%')
           .padding(18)
           .backgroundColor('#1E222E')
-          .borderRadius(16)
-          .border({ width: 1, color: '#40FF7A7A' })
+          .borderRadius(20)
+          .border({ width: 1, color: '#55FF9C92' })
         }
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
         .backgroundColor('#B3000000')
-        .borderRadius(12)
+        .borderRadius(16)
       }
     }
     .width('100%')

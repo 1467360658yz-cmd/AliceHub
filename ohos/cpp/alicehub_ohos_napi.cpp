@@ -266,6 +266,8 @@ struct CachedRuntimeOptions {
 
     bool font_scale_set = false;
     int font_scale = 100;
+    bool scrollbar_scale_set = false;
+    int scrollbar_scale = 100;
 
     bool upscaler_set = false;
     std::string upscaler_mode = "default";
@@ -807,11 +809,16 @@ void apply_cached_options_to_engine(const ActiveEngine &eng, const CachedRuntime
         eng.set_ctrl_skip(opt.ctrl_skip);
     if (opt.mixer_set && eng.set_audio_mixer)
         eng.set_audio_mixer(opt.mixer_master, opt.mixer_bgm, opt.mixer_se, opt.mixer_voice, opt.mixer_mute_mask);
-    if (opt.font_scale_set) {
+    if (opt.font_scale_set || opt.scrollbar_scale_set) {
         if (eng.xsys4_set_ui_scale) {
-            int sb = eng.xsys4_get_scrollbar_scale ? eng.xsys4_get_scrollbar_scale() : 100;
-            eng.xsys4_set_ui_scale(opt.font_scale, sb);
-        } else if (eng.xsys35_set_font_scale) {
+            int fs = opt.font_scale_set
+                ? opt.font_scale
+                : (eng.get_font_scale ? eng.get_font_scale() : 100);
+            int sb = opt.scrollbar_scale_set
+                ? opt.scrollbar_scale
+                : (eng.xsys4_get_scrollbar_scale ? eng.xsys4_get_scrollbar_scale() : 100);
+            eng.xsys4_set_ui_scale(fs, sb);
+        } else if (opt.font_scale_set && eng.xsys35_set_font_scale) {
             eng.xsys35_set_font_scale(opt.font_scale);
         }
     }
@@ -1610,27 +1617,46 @@ napi_value NapiSaveScreenshot(napi_env env, napi_callback_info info)
 
 napi_value NapiSetFontScale(napi_env env, napi_callback_info info)
 {
-    size_t argc = 1;
-    napi_value argv[1] = { nullptr };
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
 
     int32_t pct = 100;
     if (argc >= 1 && argv[0])
         napi_get_value_int32(env, argv[0], &pct);
 
+    bool has_sb = false;
+    int32_t sb_pct = 100;
+    if (argc >= 2 && argv[1]) {
+        napi_valuetype sb_type = napi_undefined;
+        if (napi_typeof(env, argv[1], &sb_type) == napi_ok && sb_type == napi_number) {
+            if (napi_get_value_int32(env, argv[1], &sb_pct) == napi_ok) {
+                has_sb = true;
+            }
+        }
+    }
+
     set_ui_scale_fn fn_s4 = nullptr;
     get_int_fn fn_sb = nullptr;
     set_int_fn fn_s35 = nullptr;
+    bool cached_has_sb = false;
+    int cached_sb = 100;
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.font_scale_set = true;
         g_cached.font_scale = pct;
+        if (has_sb) {
+            g_cached.scrollbar_scale_set = true;
+            g_cached.scrollbar_scale = sb_pct;
+        }
+        cached_has_sb = g_cached.scrollbar_scale_set;
+        cached_sb = g_cached.scrollbar_scale;
         fn_s4 = g_engine.xsys4_set_ui_scale;
         fn_sb = g_engine.xsys4_get_scrollbar_scale;
         fn_s35 = g_engine.xsys35_set_font_scale;
     }
     if (fn_s4) {
-        int sb = fn_sb ? fn_sb() : 100;
+        int sb = has_sb ? sb_pct : (cached_has_sb ? cached_sb : (fn_sb ? fn_sb() : 100));
         fn_s4(pct, sb);
     } else if (fn_s35) {
         fn_s35(pct);

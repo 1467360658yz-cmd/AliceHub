@@ -1,7 +1,10 @@
 import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
 import { promptAction, router, window } from '@kit.ArkUI';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub, { LaunchConfig } from 'libalicehub_ohos.so';
+import { contrastOnColor } from '../model/Theme';
 import {
   clonePerGameSettings,
   EngineLaunchBundle,
@@ -29,12 +32,17 @@ export interface GameLaunchParams {
   envJson?: string;
   showGamepad?: boolean;
   showModifier?: boolean;
+  floatingOverlayEnabled?: boolean;
+  virtualGamepadOpacity?: number;
+  virtualGamepadScale?: number;
+  gamepadConfigJson?: string;
   aiTranslateEnabled?: boolean;
   upscalerMode?: string;
   upscalerStrength?: number;
   upscalerVibrance?: number;
   upscalerGamma?: number;
   fontScale?: number;
+  scrollbarScale?: number;
   mixerMaster?: number;
   mixerBgm?: number;
   mixerSe?: number;
@@ -58,6 +66,21 @@ function toUpscalerMode(raw: string): UpscalerMode {
   return 'default';
 }
 
+function sanitizeFileSegment(raw: string): string {
+  let out: string = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch: string = raw.charAt(i);
+    const code: number = ch.charCodeAt(0);
+    const ok: boolean =
+      (code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      ch === '_' || ch === '-';
+    out += ok ? ch : '_';
+  }
+  return out.length > 0 ? out : 'default';
+}
+
 @Entry
 @Component
 struct GamePage {
@@ -71,6 +94,10 @@ struct GamePage {
 
   @State panelExpanded: boolean = false;
   @State showGamepad: boolean = false;
+  @State floatingOverlayEnabled: boolean = true;
+  @State gamepadOpacity: number = 72;
+  @State gamepadScale: number = 100;
+  @State gamepadConfigJson: string = '';
   @State showModifier: boolean = true;
   @State aiTranslateEnabled: boolean = false;
   @State ctrlSkipActive: boolean = false;
@@ -81,6 +108,7 @@ struct GamePage {
   @State upscalerVibrance: number = 0;
   @State upscalerGamma: number = 100;
   @State fontScale: number = 100;
+  @State scrollbarScale: number = 100;
 
   @State mixerMaster: number = 100;
   @State mixerBgm: number = 100;
@@ -181,6 +209,7 @@ struct GamePage {
       this.panelExpanded = false;
       return true;
     }
+    // Always allow system back press to reveal the overlay/exit menu even when the floating orb is hidden
     this.panelExpanded = true;
     return true;
   }
@@ -254,6 +283,42 @@ struct GamePage {
     });
   }
 
+  private loadCustomGamepadConfigJson(): string {
+    const normKey: string = this.gameId.trim().toLowerCase();
+    if (normKey.length > 0) {
+      const stored: string | undefined = AppStorage.get<string>('alicehub_gamepad_config_' + normKey);
+      if (stored !== undefined && stored.trim().length > 0) {
+        return stored;
+      }
+      const ctx: common.UIAbilityContext | undefined = this.resolveAbilityContext();
+      if (ctx !== undefined) {
+        try {
+          const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: 'alicehub_gamepad_layout' });
+          const rawVal: preferences.ValueType = store.getSync('gamepadConfigJson_' + normKey, '');
+          if (typeof rawVal === 'string' && rawVal.trim().length > 0) {
+            return rawVal;
+          }
+        } catch (_err) {
+          // Ignore preferences read errors
+        }
+      }
+    }
+    if (this.filesDir.length > 0 && normKey.length > 0) {
+      const path: string = this.filesDir + '/gamepad_layouts/' + sanitizeFileSegment(normKey) + '.json';
+      try {
+        if (fs.accessSync(path)) {
+          const text: string = fs.readTextSync(path);
+          if (text.trim().length > 0) {
+            return text;
+          }
+        }
+      } catch (_err) {
+        // Optional per-game layout file does not exist
+      }
+    }
+    return '';
+  }
+
   private loadRouterParamsAndSettings(): void {
     let rawParams: GameLaunchParams | undefined = undefined;
     try {
@@ -293,6 +358,9 @@ struct GamePage {
       try {
         const saved: PerGameSettings = SettingsService.getInstance().getPerGameSettings(this.gameId);
         this.showGamepad = saved.gamepadOverlayEnabled;
+        this.floatingOverlayEnabled = saved.floatingOverlayEnabled;
+        this.gamepadOpacity = saved.virtualGamepadOpacity;
+        this.gamepadScale = saved.virtualGamepadScale;
         this.aiTranslateEnabled = saved.aiTranslateEnabled;
         this.gameSpeedPct = saved.gameSpeedPercent;
         this.upscalerMode = saved.upscaler.mode;
@@ -300,6 +368,7 @@ struct GamePage {
         this.upscalerVibrance = saved.upscaler.vibrance;
         this.upscalerGamma = saved.upscaler.gamma;
         this.fontScale = saved.fontScale;
+        this.scrollbarScale = saved.scrollbarScale;
         this.mixerMaster = saved.audioMixer.master;
         this.mixerBgm = saved.audioMixer.bgm;
         this.mixerSe = saved.audioMixer.se;
@@ -308,12 +377,25 @@ struct GamePage {
       } catch (_err) {
         // Use built-in defaults
       }
+      this.gamepadConfigJson = this.loadCustomGamepadConfigJson();
     }
 
     // Apply explicit flat router param overrides if supplied
     if (rawParams !== undefined) {
       if (rawParams.showGamepad !== undefined) {
         this.showGamepad = rawParams.showGamepad;
+      }
+      if (rawParams.floatingOverlayEnabled !== undefined) {
+        this.floatingOverlayEnabled = rawParams.floatingOverlayEnabled;
+      }
+      if (rawParams.virtualGamepadOpacity !== undefined) {
+        this.gamepadOpacity = rawParams.virtualGamepadOpacity;
+      }
+      if (rawParams.virtualGamepadScale !== undefined) {
+        this.gamepadScale = rawParams.virtualGamepadScale;
+      }
+      if (rawParams.gamepadConfigJson !== undefined && rawParams.gamepadConfigJson.trim().length > 0) {
+        this.gamepadConfigJson = rawParams.gamepadConfigJson;
       }
       if (rawParams.showModifier !== undefined) {
         this.showModifier = rawParams.showModifier;
@@ -335,6 +417,9 @@ struct GamePage {
       }
       if (rawParams.fontScale !== undefined) {
         this.fontScale = rawParams.fontScale;
+      }
+      if (rawParams.scrollbarScale !== undefined) {
+        this.scrollbarScale = rawParams.scrollbarScale;
       }
       if (rawParams.mixerMaster !== undefined) {
         this.mixerMaster = rawParams.mixerMaster;
@@ -397,8 +482,12 @@ struct GamePage {
       const svc: SettingsService = SettingsService.getInstance();
       const next: PerGameSettings = clonePerGameSettings(svc.getPerGameSettings(this.gameId));
       next.gamepadOverlayEnabled = this.showGamepad;
+      next.floatingOverlayEnabled = this.floatingOverlayEnabled;
+      next.virtualGamepadOpacity = this.gamepadOpacity;
+      next.virtualGamepadScale = this.gamepadScale;
       next.gameSpeedPercent = this.gameSpeedPct;
       next.fontScale = this.fontScale;
+      next.scrollbarScale = this.scrollbarScale;
       next.upscaler = {
         mode: toUpscalerMode(this.upscalerMode),
         strength: this.upscalerStrength,
@@ -429,13 +518,16 @@ struct GamePage {
         this.mixerVoice,
         this.mixerMuteMask
       );
-      alicehub.setFontScale(this.fontScale);
+      alicehub.setFontScale(this.fontScale, this.scrollbarScale);
       alicehub.setUpscaler(
         this.upscalerMode,
         this.upscalerStrength,
         this.upscalerVibrance,
         this.upscalerGamma
       );
+      if (this.gamepadConfigJson.length > 0) {
+        alicehub.setGamepadConfigJson(this.gamepadConfigJson);
+      }
       AiTranslateService.getInstance().attachToNativeBridge(this.aiTranslateEnabled && this.engine === 'xsystem4');
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
@@ -594,18 +686,21 @@ struct GamePage {
         .focusable(true)
         .defaultFocus(true)
 
-      // Toggleable virtual gamepad overlay
+      // Toggleable virtual gamepad overlay with custom opacity, scale, and layout support
       if (this.showGamepad && !this.panelExpanded && !this.showExitConfirm && !this.errorDialogVisible) {
         VirtualGamepadOverlay({
           ctrlSkipActive: $ctrlSkipActive,
           accentColor: this.accentColor,
+          gamepadOpacity: this.gamepadOpacity,
+          gamepadScale: this.gamepadScale,
+          layoutJson: this.gamepadConfigJson,
           onOpenMenu: () => {
             this.panelExpanded = true;
           }
         })
       }
 
-      // Draggable floating orb & side control sheet
+      // Draggable floating orb (honoring floatingOverlayEnabled) & Android-aligned side sheet
       InGameOverlay({
         gameId: this.gameId,
         gameTitle: this.gameTitle,
@@ -613,6 +708,7 @@ struct GamePage {
         filesDir: this.filesDir,
         accentColor: this.accentColor,
         showModifierEntry: this.showModifier,
+        showFloatingOrb: this.floatingOverlayEnabled,
         panelExpanded: $panelExpanded,
         showGamepad: $showGamepad,
         ctrlSkipActive: $ctrlSkipActive,
@@ -628,6 +724,9 @@ struct GamePage {
         mixerVoice: $mixerVoice,
         mixerMuteMask: $mixerMuteMask,
         showExitConfirm: $showExitConfirm,
+        onFloatingOrbChanged: (enabled: boolean) => {
+          this.floatingOverlayEnabled = enabled;
+        },
         onRequestExit: () => {
           this.requestExitGame();
         }
@@ -640,7 +739,7 @@ struct GamePage {
             Text('引擎退出提示')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#FF8A8A')
+              .fontColor('#FF9C92')
 
             Text(this.errorDialogMessage)
               .fontSize(13)
@@ -652,7 +751,8 @@ struct GamePage {
               .width('100%')
               .height(38)
               .fontSize(13)
-              .fontColor('#FFFFFF')
+              .fontWeight(FontWeight.Bold)
+              .fontColor(contrastOnColor(this.accentColor))
               .backgroundColor(this.accentColor)
               .onClick(() => {
                 this.errorDialogVisible = false;
@@ -663,8 +763,8 @@ struct GamePage {
           .constraintSize({ maxWidth: '88%' })
           .padding(20)
           .backgroundColor('#F21A1E29')
-          .borderRadius(16)
-          .border({ width: 1, color: '#55FF7A7A' })
+          .borderRadius(20)
+          .border({ width: 1, color: '#55FF9C92' })
         }
         .width('100%')
         .height('100%')

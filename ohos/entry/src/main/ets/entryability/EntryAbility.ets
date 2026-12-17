@@ -8,6 +8,8 @@ import pointer from '@ohos.multimodalInput.pointer';
 import sdl from 'libSDL3.so';
 import alicehub from 'libalicehub_ohos.so';
 import { SettingsService } from '../services/SettingsService';
+import { resolveActivePalette, ThemePalette } from '../model/Theme';
+import { GlobalSettings } from '../model/Types';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubEntryAbility';
@@ -142,12 +144,19 @@ export default class EntryAbility extends UIAbility {
   }
 
   private applySystemBarStyle(win: window.Window, colorMode: number): void {
-    const isDark: boolean = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    SettingsService.getInstance().ensureInit(this.context);
+    const settings: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    const palette: ThemePalette = resolveActivePalette(
+      colorMode,
+      settings.themeMode,
+      settings.colorPalette,
+      settings.customPaletteColor
+    );
     const props: window.SystemBarProperties = {
-      statusBarColor: isDark ? '#0E1014' : '#F3F4F8',
-      statusBarContentColor: isDark ? '#F2F4F8' : '#161922',
-      navigationBarColor: isDark ? '#0E1014' : '#F3F4F8',
-      navigationBarContentColor: isDark ? '#F2F4F8' : '#161922'
+      statusBarColor: palette.background,
+      statusBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21',
+      navigationBarColor: palette.background,
+      navigationBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21'
     };
     win.setWindowSystemBarProperties(props).catch((err: Error) => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties warning: %{public}s', err.message);

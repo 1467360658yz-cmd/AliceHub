@@ -12,12 +12,14 @@ Single sources of truth:
   - docs/game-sort-vndb-snapshot.json (VNDB release date / alt title metadata)
   - data/official_store_links.json
   - project/app/src/main/res/drawable-nodpi/ic_game_*.webp
+  - project/app/src/main/res/drawable/ic_*.xml
 
 Targets written by --sync:
   - ohos/entry/src/main/resources/rawfile/catalog.json
   - ohos/entry/src/main/resources/rawfile/official_store_links.json
   - ohos/entry/src/main/resources/rawfile/build_info.json
   - ohos/entry/src/main/resources/rawfile/icons/ic_game_*.webp
+  - ohos/entry/src/main/resources/base/media/ic_*.svg
 
 Use --check to validate parsing and assets without modifying files.
 """
@@ -32,6 +34,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -45,12 +48,79 @@ IOS_CATALOG_SWIFT = ROOT / "ios/App/OnlineGameCatalog.swift"
 VNDB_SNAPSHOT_JSON = ROOT / "docs/game-sort-vndb-snapshot.json"
 STORE_LINKS_JSON = ROOT / "data/official_store_links.json"
 DRAWABLE_NODPI_DIR = ROOT / "project/app/src/main/res/drawable-nodpi"
+DRAWABLE_DIR = ROOT / "project/app/src/main/res/drawable"
 
 OHOS_RAWFILE_DIR = ROOT / "ohos/entry/src/main/resources/rawfile"
+OHOS_MEDIA_DIR = ROOT / "ohos/entry/src/main/resources/base/media"
 OHOS_CATALOG_OUT = OHOS_RAWFILE_DIR / "catalog.json"
 OHOS_STORES_OUT = OHOS_RAWFILE_DIR / "official_store_links.json"
 OHOS_BUILD_INFO_OUT = OHOS_RAWFILE_DIR / "build_info.json"
 OHOS_ICONS_OUT_DIR = OHOS_RAWFILE_DIR / "icons"
+
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+ANDROID_VECTOR_ICONS: tuple[str, ...] = (
+    "ic_action_delete",
+    "ic_add",
+    "ic_camera",
+    "ic_chevron_right",
+    "ic_clear_cache",
+    "ic_close",
+    "ic_cloud_download",
+    "ic_cloud_sync",
+    "ic_developer_mode",
+    "ic_download",
+    "ic_download_concurrency",
+    "ic_error_report",
+    "ic_export",
+    "ic_extension",
+    "ic_folder_open",
+    "ic_font",
+    "ic_gamepad",
+    "ic_github",
+    "ic_home",
+    "ic_hub_official_store",
+    "ic_info",
+    "ic_language",
+    "ic_licenses",
+    "ic_open_in_new",
+    "ic_palette",
+    "ic_play_arrow",
+    "ic_refresh",
+    "ic_save",
+    "ic_search",
+    "ic_settings",
+    "ic_share",
+    "ic_sort",
+    "ic_star_filled",
+    "ic_star_outline",
+    "ic_theme",
+    "ic_touch_guide",
+    "ic_tune",
+    "ic_upscale",
+)
+
+FALLBACK_MATERIAL_ICONS: dict[str, str] = {
+    "ic_arrow_back": "M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z",
+    "ic_check": "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z",
+    "ic_volume_up": (
+        "M3,9v6h4l5,5V4L7,9H3zm13.5,3c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05"
+        "c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71"
+        "s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z"
+    ),
+    "ic_volume_off": (
+        "M16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v2.21l2.45,2.45"
+        "c0.03,-0.2 0.05,-0.41 0.05,-0.63zm2.5,0c0,0.94 -0.2,1.82 -0.54,2.64"
+        "l1.51,1.51C20.63,14.91 21,13.5 21,12c0,-4.28 -2.99,-7.86 -7,-8.77v2.06"
+        "c2.89,0.86 5,3.54 5,6.71zM4.27,3L3,4.27 7.73,9H3v6h4l5,5v-6.73"
+        "l4.25,4.25c-0.67,0.52 -1.42,0.93 -2.25,1.18v2.06"
+        "c1.38,-0.31 2.63,-0.95 3.69,-1.81L19.73,21 21,19.73l-9,-9L4.27,3z"
+        "M12,4L9.91,6.09 12,8.18V4z"
+    ),
+    "ic_menu": "M3,18h18v-2H3v2zm0,-5h18v-2H3v2zm0,-7v2h18V6H3z",
+}
+
+EXPECTED_SVG_ICONS: tuple[str, ...] = ANDROID_VECTOR_ICONS + tuple(FALLBACK_MATERIAL_ICONS.keys())
 
 REQUIRED_SAMPLE_IDS = ("rance10", "dohnadohna", "rance41", "kichikuou")
 MIN_GAME_COUNT = 170
@@ -446,6 +516,215 @@ def write_build_info(out_path: Path, commit_sha: str | None = None) -> dict[str,
     return payload
 
 
+def _format_svg_number(raw: str | None, default: str = "24") -> str:
+    if not raw:
+        return default
+    cleaned = re.sub(r"(?:dp|dip|px|sp)$", "", raw.strip(), flags=re.IGNORECASE)
+    if not cleaned:
+        return default
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return cleaned
+    if val.is_integer():
+        return str(int(val))
+    return f"{val:g}"
+
+
+def _normalize_vector_color(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    val = raw.strip()
+    if not val:
+        return None
+    lower = val.lower()
+    if lower in ("@android:color/transparent", "none", "#00000000", "#0000"):
+        return "none"
+    # HarmonyOS ArkUI Image($r('app.media.ic_*')).fillColor(color) tints solid
+    # monochrome SVG paths cleanly when paths use #000000.
+    return "#000000"
+
+
+def _android_group_transform(elem: ET.Element) -> str:
+    parts: list[str] = []
+    tx = elem.attrib.get(f"{ANDROID_NS}translateX")
+    ty = elem.attrib.get(f"{ANDROID_NS}translateY")
+    if tx is not None or ty is not None:
+        parts.append(f"translate({_format_svg_number(tx, '0')} {_format_svg_number(ty, '0')})")
+    rot = elem.attrib.get(f"{ANDROID_NS}rotation")
+    px = elem.attrib.get(f"{ANDROID_NS}pivotX")
+    py = elem.attrib.get(f"{ANDROID_NS}pivotY")
+    if rot is not None:
+        if px is not None or py is not None:
+            parts.append(
+                f"rotate({_format_svg_number(rot, '0')} {_format_svg_number(px, '0')} {_format_svg_number(py, '0')})"
+            )
+        else:
+            parts.append(f"rotate({_format_svg_number(rot, '0')})")
+    sx = elem.attrib.get(f"{ANDROID_NS}scaleX")
+    sy = elem.attrib.get(f"{ANDROID_NS}scaleY")
+    if sx is not None or sy is not None:
+        parts.append(f"scale({_format_svg_number(sx, '1')} {_format_svg_number(sy, '1')})")
+    return " ".join(parts)
+
+
+def _render_vector_node_lines(elem: ET.Element, indent: str = "  ") -> list[str]:
+    lines: list[str] = []
+    for child in elem:
+        tag = child.tag.split("}")[-1]
+        if tag == "group":
+            transform = _android_group_transform(child)
+            inner = _render_vector_node_lines(child, indent + "  ")
+            if not inner:
+                continue
+            if transform:
+                lines.append(f'{indent}<g transform="{xml_escape(transform)}">')
+            else:
+                lines.append(f"{indent}<g>")
+            lines.extend(inner)
+            lines.append(f"{indent}</g>")
+        elif tag == "path":
+            path_data = child.attrib.get(f"{ANDROID_NS}pathData", "").strip()
+            if not path_data:
+                continue
+            fill_color = _normalize_vector_color(child.attrib.get(f"{ANDROID_NS}fillColor"))
+            stroke_color = _normalize_vector_color(child.attrib.get(f"{ANDROID_NS}strokeColor"))
+            fill_alpha = child.attrib.get(f"{ANDROID_NS}fillAlpha")
+            fill_type = child.attrib.get(f"{ANDROID_NS}fillType")
+            stroke_width = child.attrib.get(f"{ANDROID_NS}strokeWidth")
+            stroke_alpha = child.attrib.get(f"{ANDROID_NS}strokeAlpha")
+            stroke_cap = child.attrib.get(f"{ANDROID_NS}strokeLineCap")
+            stroke_join = child.attrib.get(f"{ANDROID_NS}strokeLineJoin")
+            stroke_miter = child.attrib.get(f"{ANDROID_NS}strokeMiterLimit")
+
+            attrs: list[str] = []
+            if fill_color is not None and fill_color != "none":
+                attrs.append(f'fill="{fill_color}"')
+            elif stroke_color is not None and stroke_color != "none":
+                attrs.append('fill="none"')
+            elif fill_color == "none":
+                attrs.append('fill="none"')
+            else:
+                attrs.append('fill="#000000"')
+
+            if fill_type and fill_type.strip().lower() == "evenodd":
+                attrs.append('fill-rule="evenodd"')
+            if fill_alpha is not None:
+                norm_alpha = _format_svg_number(fill_alpha, "1")
+                if norm_alpha != "1":
+                    attrs.append(f'fill-opacity="{xml_escape(norm_alpha)}"')
+
+            if stroke_color is not None and stroke_color != "none":
+                attrs.append(f'stroke="{stroke_color}"')
+                if stroke_width is not None:
+                    attrs.append(f'stroke-width="{xml_escape(_format_svg_number(stroke_width, "1"))}"')
+                if stroke_alpha is not None:
+                    norm_salpha = _format_svg_number(stroke_alpha, "1")
+                    if norm_salpha != "1":
+                        attrs.append(f'stroke-opacity="{xml_escape(norm_salpha)}"')
+                if stroke_cap:
+                    attrs.append(f'stroke-linecap="{xml_escape(stroke_cap.strip().lower())}"')
+                if stroke_join:
+                    attrs.append(f'stroke-linejoin="{xml_escape(stroke_join.strip().lower())}"')
+                if stroke_miter is not None:
+                    attrs.append(f'stroke-miterlimit="{xml_escape(_format_svg_number(stroke_miter, "4"))}"')
+
+            attrs.append(f'd="{xml_escape(path_data)}"')
+            lines.append(f'{indent}<path {" ".join(attrs)} />')
+    return lines
+
+
+def convert_android_vector_to_svg(xml_path: Path) -> str:
+    root = ET.parse(xml_path).getroot()
+    if root.tag.split("}")[-1] != "vector":
+        raise ValueError(f"{xml_path}: root element is not <vector>")
+    vw = _format_svg_number(root.attrib.get(f"{ANDROID_NS}viewportWidth"), "24")
+    vh = _format_svg_number(root.attrib.get(f"{ANDROID_NS}viewportHeight"), "24")
+    width = _format_svg_number(root.attrib.get(f"{ANDROID_NS}width"), vw)
+    height = _format_svg_number(root.attrib.get(f"{ANDROID_NS}height"), vh)
+    body_lines = _render_vector_node_lines(root)
+    if not body_lines:
+        raise ValueError(f"{xml_path}: vector drawable contains no <path> elements")
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {vw} {vh}">\n'
+        + "\n".join(body_lines)
+        + "\n</svg>\n"
+    )
+
+
+def render_material_svg(path_data: str) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">\n'
+        f'  <path fill="#000000" d="{xml_escape(path_data)}" />\n'
+        "</svg>\n"
+    )
+
+
+def build_svg_icons() -> dict[str, str]:
+    svgs: dict[str, str] = {}
+    for icon_name in ANDROID_VECTOR_ICONS:
+        src = DRAWABLE_DIR / f"{icon_name}.xml"
+        if not src.is_file():
+            raise RuntimeError(f"Missing Android vector drawable: {src}")
+        svgs[icon_name] = convert_android_vector_to_svg(src)
+
+    for icon_name, path_data in FALLBACK_MATERIAL_ICONS.items():
+        src = DRAWABLE_DIR / f"{icon_name}.xml"
+        if src.is_file():
+            svgs[icon_name] = convert_android_vector_to_svg(src)
+        else:
+            svgs[icon_name] = render_material_svg(path_data)
+    return svgs
+
+
+def _assert_valid_svg_xml(svg_text: str, label: str) -> None:
+    try:
+        root = ET.fromstring(svg_text)
+    except ET.ParseError as exc:
+        raise AssertionError(f"{label}: invalid SVG XML: {exc}") from exc
+    if root.tag.split("}")[-1] != "svg":
+        raise AssertionError(f"{label}: expected <svg> root, got {root.tag}")
+    if not root.attrib.get("viewBox"):
+        raise AssertionError(f"{label}: missing viewBox attribute")
+    paths = [el for el in root.iter() if el.tag.split("}")[-1] == "path"]
+    if not paths:
+        raise AssertionError(f"{label}: SVG contains no <path> elements")
+    for idx, path_el in enumerate(paths):
+        if not path_el.attrib.get("d", "").strip():
+            raise AssertionError(f"{label}: <path> #{idx} has empty d attribute")
+
+
+def validate_svg_icons(check_on_disk: bool = True) -> dict[str, str]:
+    svgs = build_svg_icons()
+    for icon_name in EXPECTED_SVG_ICONS:
+        if icon_name not in svgs:
+            raise AssertionError(f"Missing generated SVG for {icon_name}")
+        _assert_valid_svg_xml(svgs[icon_name], f"generated:{icon_name}.svg")
+        if check_on_disk:
+            out_path = OHOS_MEDIA_DIR / f"{icon_name}.svg"
+            if not out_path.is_file():
+                raise AssertionError(
+                    f"Missing tracked OHOS SVG icon {out_path.relative_to(ROOT)} "
+                    "(run `python3 scripts/generate_ohos_catalog.py --sync`)"
+                )
+            _assert_valid_svg_xml(out_path.read_text(encoding="utf-8"), str(out_path.relative_to(ROOT)))
+    return svgs
+
+
+def sync_svg_icons() -> tuple[int, int]:
+    svgs = build_svg_icons()
+    OHOS_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    updated = 0
+    for icon_name in EXPECTED_SVG_ICONS:
+        svg_text = svgs[icon_name]
+        _assert_valid_svg_xml(svg_text, f"generated:{icon_name}.svg")
+        dst = OHOS_MEDIA_DIR / f"{icon_name}.svg"
+        if not dst.is_file() or dst.read_text(encoding="utf-8") != svg_text:
+            dst.write_text(svg_text, encoding="utf-8")
+            updated += 1
+    return len(EXPECTED_SVG_ICONS), updated
+
+
 def sync_files(games: list[dict[str, Any]], commit_sha: str | None = None) -> None:
     OHOS_RAWFILE_DIR.mkdir(parents=True, exist_ok=True)
     OHOS_ICONS_OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -481,19 +760,22 @@ def sync_files(games: list[dict[str, Any]], commit_sha: str | None = None) -> No
         if existing.name not in expected_icons:
             existing.unlink()
 
+    svg_total, svg_updated = sync_svg_icons()
+
     print(
         f"Synced {len(games)} games -> {OHOS_CATALOG_OUT.relative_to(ROOT)}, "
         f"stores -> {OHOS_STORES_OUT.relative_to(ROOT)}, "
         f"build_info ({build_info['commit']}) -> {OHOS_BUILD_INFO_OUT.relative_to(ROOT)}, "
-        f"icons -> {OHOS_ICONS_OUT_DIR.relative_to(ROOT)} ({len(expected_icons)} total, {copied} updated)"
+        f"icons -> {OHOS_ICONS_OUT_DIR.relative_to(ROOT)} ({len(expected_icons)} total, {copied} updated), "
+        f"svgs -> {OHOS_MEDIA_DIR.relative_to(ROOT)} ({svg_total} total, {svg_updated} updated)"
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--sync", action="store_true", help="Write catalog.json, official_store_links.json, build_info.json, and icons/")
-    mode.add_argument("--check", action="store_true", help="Validate parsing, icons, engines, and JSON schema without writing")
+    mode.add_argument("--sync", action="store_true", help="Write catalog.json, official_store_links.json, build_info.json, icons/, and base/media/ic_*.svg")
+    mode.add_argument("--check", action="store_true", help="Validate parsing, icons, SVGs, engines, and JSON schema without writing")
     ap.add_argument("--commit", default=None, help="Short commit SHA to stamp into rawfile/build_info.json during --sync")
     args = ap.parse_args(argv)
 
@@ -505,10 +787,11 @@ def main(argv: list[str] | None = None) -> int:
 
     counts = {e: sum(1 for g in games if g["engine"] == e) for e in VALID_ENGINES}
     if args.check:
+        svgs = validate_svg_icons(check_on_disk=True)
         print(
             f"OHOS catalog check OK: {len(games)} games "
             f"(xsystem4={counts['xsystem4']}, xsystem35={counts['xsystem35']}, system3={counts['system3']}), "
-            f"0 missing icons, valid JSON"
+            f"0 missing icons, {len(svgs)} valid SVGs, valid JSON"
         )
         return 0
 

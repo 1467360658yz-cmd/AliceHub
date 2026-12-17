@@ -1,5 +1,11 @@
 import { image } from '@kit.ImageKit';
-import { computeOnColor, computeReadableAccent } from '../model/Theme';
+import {
+  computeReadableAccent,
+  computeSoftTintBg,
+  contrastOnColor,
+  sanitizeHexColor,
+  withAlphaHex
+} from '../model/Theme';
 import { CatalogService } from '../services/CatalogService';
 
 @Component
@@ -7,9 +13,11 @@ export struct GameIconView {
   @Prop @Watch('onIconFileChange') iconFile: string = '';
   @Prop title: string = '';
   @Prop accentColor: string = '#3F51B5';
-  @Prop frameBorderColor: string = '#3F51B5';
+  @Prop frameBorderColor: string = '';
+  @Prop frameColor: string = '';
   @Prop iconSize: number = 56;
   @Prop cornerRadius: number = 14;
+  @Prop innerPadding: number = 0;
   @Prop isDark: boolean = false;
   @State private pixelMap: image.PixelMap | null = null;
   private activeIconKey: string = '';
@@ -58,20 +66,39 @@ export struct GameIconView {
     return computeReadableAccent(this.accentColor, this.isDark);
   }
 
+  private getFrameBackdrop(): string {
+    if (this.frameColor.trim().length > 0) {
+      return sanitizeHexColor(this.frameColor, this.accentColor);
+    }
+    return computeSoftTintBg(this.accentColor, this.isDark);
+  }
+
+  private getOutlineColor(): string {
+    if (this.frameBorderColor.trim().length > 0) {
+      return withAlphaHex(this.frameBorderColor, this.isDark ? 0x38 : 0x22);
+    }
+    return this.isDark ? '#1AFFFFFF' : '#14101828';
+  }
+
+  private innerImageSize(): number {
+    const pad: number = Math.max(0, this.innerPadding);
+    return Math.max(16, this.iconSize - pad * 2);
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.pixelMap !== null) {
         Image(this.pixelMap)
-          .width(this.iconSize)
-          .height(this.iconSize)
+          .width(this.innerImageSize())
+          .height(this.innerImageSize())
           .objectFit(ImageFit.Cover)
-          .borderRadius(this.cornerRadius)
+          .borderRadius(Math.max(0, this.cornerRadius - this.innerPadding))
       } else {
         Column() {
           Text(this.getInitialChar())
             .fontSize(Math.max(16, Math.round(this.iconSize * 0.42)))
             .fontWeight(FontWeight.Bold)
-            .fontColor(computeOnColor(this.getFallbackBg()))
+            .fontColor(contrastOnColor(this.getFallbackBg()))
         }
         .width(this.iconSize)
         .height(this.iconSize)
@@ -84,9 +111,10 @@ export struct GameIconView {
     .width(this.iconSize)
     .height(this.iconSize)
     .borderRadius(this.cornerRadius)
+    .backgroundColor(this.getFrameBackdrop())
     .border({
       width: 1,
-      color: this.isDark ? '#343A4A' : '#DDE2EE'
+      color: this.getOutlineColor()
     })
     .clip(true)
   }

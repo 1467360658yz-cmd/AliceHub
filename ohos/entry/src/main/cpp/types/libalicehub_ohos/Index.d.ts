@@ -48,8 +48,8 @@ export const getAudioMixerJson: () => string;
 // Pure screenshot to PNG file
 export const saveScreenshot: (outputPath: string) => boolean;
 
-// Font scale & upscaler hot-switch
-export const setFontScale: (percent: number) => void;
+// Font scale, scrollbar scale & upscaler hot-switch
+export const setFontScale: (percent: number, scrollbarPercent?: number) => void;
 export const getFontScale: () => number;
 export const setUpscaler: (mode: string, strength: number, vibrance: number, gamma: number) => boolean;
 

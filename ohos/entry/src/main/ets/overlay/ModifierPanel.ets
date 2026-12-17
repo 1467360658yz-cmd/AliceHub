@@ -1,9 +1,16 @@
 import { promptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
+import {
+  accentCardWashStart,
+  accentOnDarkSurface,
+  contrastOnColor,
+  withAlphaHex
+} from '../model/Theme';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubModifier';
+const CARD_SURFACE_DARK: string = '#1C202B';
 
 interface DynamicLockEntry {
   bit?: number;
@@ -15,12 +22,22 @@ interface DynamicActionEntry {
   label?: string;
   payload?: string;
   action?: string;
+  highRisk?: boolean;
 }
 
 interface RawModifierState {
   inGame?: boolean;
   game?: string;
   gameId?: string;
+  isRance10?: boolean;
+  isDohnaDohna?: boolean;
+  isEvenicle?: boolean;
+  isSengokuRance?: boolean;
+  isRance01?: boolean;
+  isRance02?: boolean;
+  isRance03?: boolean;
+  isRance08?: boolean;
+  isRance09?: boolean;
   lockMask?: number;
   mask?: number;
   locks?: DynamicLockEntry[];
@@ -39,6 +56,11 @@ interface LockUpdatePayload {
   gameId: string;
   mask: number;
   lockMask: number;
+}
+
+interface ActionResponsePayload {
+  ok?: boolean;
+  error?: string;
 }
 
 class ModifierLockItem {
@@ -79,6 +101,80 @@ class ModifierStatItem {
   }
 }
 
+class NumericFieldSpec {
+  actionKey: string;
+  stateKey: string;
+  label: string;
+  rangeHint: string;
+  minVal: number;
+  maxVal: number;
+  defaultVal: number;
+
+  constructor(
+    actionKey: string,
+    stateKey: string,
+    label: string,
+    rangeHint: string,
+    minVal: number,
+    maxVal: number,
+    defaultVal: number
+  ) {
+    this.actionKey = actionKey;
+    this.stateKey = stateKey;
+    this.label = label;
+    this.rangeHint = rangeHint;
+    this.minVal = minVal;
+    this.maxVal = maxVal;
+    this.defaultVal = defaultVal;
+  }
+}
+
+class NumericFormSpec {
+  sectionTitle: string;
+  fields: NumericFieldSpec[];
+
+  constructor(sectionTitle: string, fields: NumericFieldSpec[]) {
+    this.sectionTitle = sectionTitle;
+    this.fields = fields;
+  }
+}
+
+function isEvenicleId(id: string): boolean {
+  return id === 'evenicle' ||
+    id === 'evenicle2' ||
+    id === 'eveniclerance' ||
+    id === 'evenicle_rance' ||
+    id === 'evenicle2rance' ||
+    id === 'evenicle2_rance' ||
+    id === 'eveniclegaiden' ||
+    id === 'evenicle_gaiden';
+}
+
+function parseStrictInt(raw: string): number | null {
+  const s: string = raw.trim();
+  if (s.length === 0) {
+    return null;
+  }
+  let startIdx: number = 0;
+  if (s.charAt(0) === '-') {
+    if (s.length === 1) {
+      return null;
+    }
+    startIdx = 1;
+  }
+  for (let i = startIdx; i < s.length; i++) {
+    const code: number = s.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return null;
+    }
+  }
+  const parsed: number = Number.parseInt(s, 10);
+  if (Number.isNaN(parsed) || !Number.isFinite(parsed)) {
+    return null;
+  }
+  return parsed;
+}
+
 function defaultLocksForGame(gameId: string): ModifierLockItem[] {
   const id: string = gameId.trim().toLowerCase();
   if (id === 'rance10') {
@@ -108,7 +204,7 @@ function defaultLocksForGame(gameId: string): ModifierLockItem[] {
       new ModifierLockItem(1 << 7, '春销计时冻结', false)
     ];
   }
-  if (id === 'evenicle' || id === 'eveniclerance' || id === 'eveniclegaiden' || id === 'evenicle2' || id === 'evenicle2rance') {
+  if (isEvenicleId(id)) {
     return [
       new ModifierLockItem(1 << 0, '禁止随机遇敌', false),
       new ModifierLockItem(1 << 1, '我方全员满 HP', false),
@@ -211,11 +307,6 @@ function defaultLocksForGame(gameId: string): ModifierLockItem[] {
   return [];
 }
 
-interface ActionResponsePayload {
-  ok?: boolean;
-  error?: string;
-}
-
 function defaultActionsForGame(gameId: string): ModifierActionItem[] {
   const id: string = gameId.trim().toLowerCase();
   if (id === 'rance10') {
@@ -241,16 +332,16 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
       new ModifierActionItem('sr_gold', '国库资金 +10 万', '{"srAddGold":100000}'),
       new ModifierActionItem('sr_heal', '我方全员补满兵力', '{"srHealAllTroops":true}'),
       new ModifierActionItem('sr_1hp', '敌方兵力设为 1', '{"srBattle1HpEnemies":true}'),
-      new ModifierActionItem('sr_ap', '恢复行动次数', '{"srRefillAp":true,"srResetAllActions":true}')
+      new ModifierActionItem('sr_ap', '恢复行动次数', '{"srRefillAp":true,"srResetAllActions":true}'),
+      new ModifierActionItem('sr_boost', '全军武将超强化', '{"srBoostAllParty":true}', true)
     ];
   }
-  if (id === 'evenicle' || id === 'evenicle2' || id === 'evenicle_rance' ||
-      id === 'evenicle2_rance' || id === 'evenicle_gaiden') {
+  if (isEvenicleId(id)) {
     return [
       new ModifierActionItem('ev_heal', '全员回满 HP', '{"evCheatPartyFullHeal":true,"evBattleHealAllies":true}'),
       new ModifierActionItem('ev_1hp', '敌方 HP 设为 1', '{"evBattle1HpEnemies":true}'),
       new ModifierActionItem('ev_gold', '金钱 +10 万', '{"evCheatAddMoney":100000}'),
-      new ModifierActionItem('ev_sp', '技能点补满 999', '{"evCheatPartySkillP999":true}')
+      new ModifierActionItem('ev_sp', '技能点补满 999', '{"evCheatPartySkillP999":true}', true)
     ];
   }
   if (id === 'rance01') {
@@ -264,7 +355,7 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
     return [
       new ModifierActionItem('r02_heal', '全员回满状态', '{"r02HealAll":true}'),
       new ModifierActionItem('r02_gold', '金钱 +10 万', '{"r02AddGold":100000}'),
-      new ModifierActionItem('r02_items', '补给道具补满', '{"r02SupplyItems":true}')
+      new ModifierActionItem('r02_items', '补给道具补满', '{"r02SupplyItems":true}', true)
     ];
   }
   if (id === 'rance03') {
@@ -291,19 +382,117 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
   return [];
 }
 
+function numericFormForGame(gameId: string): NumericFormSpec | null {
+  const id: string = gameId.trim().toLowerCase();
+  if (id === 'dohnadohna') {
+    return new NumericFormSpec('经营与资源', [
+      new NumericFieldSpec('ddMoney', 'money', '持有资金', '0~999999999', 0, 999999999, 0),
+      new NumericFieldSpec('ddTurn', 'turn', '当前天数', '1~99999', 1, 99999, 1),
+      new NumericFieldSpec('ddTp', 'tp', '当前调教点 TP', '0~99', 0, 99, 0),
+      new NumericFieldSpec('ddTpMax', 'tpMax', '调教点上限', '1~99', 1, 99, 3),
+      new NumericFieldSpec('ddWorkerLimit', 'workerLimit', '店面单间上限', '1~10', 1, 10, 5)
+    ]);
+  }
+  if (id === 'rance10') {
+    return new NumericFormSpec('战斗与资源数值', [
+      new NumericFieldSpec('turn', 'turn', '当前回合', '1~999', 1, 999, 1),
+      new NumericFieldSpec('difficulty', 'difficulty', '游戏难度', '0~10', 0, 10, 1),
+      new NumericFieldSpec('battleAp', 'battleAp', '战斗 AP', '0~99', 0, 99, 0),
+      new NumericFieldSpec('foodTicket', 'foodTicket', '食券数量', '0~99999', 0, 99999, 0),
+      new NumericFieldSpec('honor', 'honor', '勋章数量', '0~99999', 0, 99999, 0),
+      new NumericFieldSpec('friendPoint', 'friendPoint', '友情点数', '0~99999', 0, 99999, 0),
+      new NumericFieldSpec('totalExp', 'totalExp', '累计经验值', '0~99999999', 0, 99999999, 0),
+      new NumericFieldSpec('partyRank', 'partyRank', '部队等级', '1~999', 1, 999, 1),
+      new NumericFieldSpec('itemStar', 'itemStar', '装备星级加成', '0~99', 0, 99, 0),
+      new NumericFieldSpec('hannyZippo', 'hannyZippo', '悔棋打火机次数', '0~99', 0, 99, 0),
+      new NumericFieldSpec('partyHp', 'partyHp', '部队当前生命', '0~9999999', 0, 9999999, 1000),
+      new NumericFieldSpec('partyMaxHp', 'partyMaxHp', '部队最大生命', '1~9999999', 1, 9999999, 1000),
+      new NumericFieldSpec('humanCount', 'humanCount', '人类存活人口', '0~9999999', 0, 9999999, 300000)
+    ]);
+  }
+  if (id === 'sengokurance') {
+    return new NumericFormSpec('内政与国库数值', [
+      new NumericFieldSpec('srGold', 'gold', '国库资金 GOLD', '0~99999999', 0, 99999999, 0),
+      new NumericFieldSpec('srAp', 'ap', '当前行动次数 AP', '0~99', 0, 99, 0),
+      new NumericFieldSpec('srApMax', 'apMax', '最大行动次数', '1~99', 1, 99, 3),
+      new NumericFieldSpec('srSatisfaction', 'satisfaction', '满足度', '0~999', 0, 999, 0),
+      new NumericFieldSpec('srTroopLimit', 'troopLimit', '个人兵数上限', '1~99999', 1, 99999, 0)
+    ]);
+  }
+  if (isEvenicleId(id)) {
+    return new NumericFormSpec('角色与金钱数值', [
+      new NumericFieldSpec('evMoney', 'money', '所持金 GOLD', '0~999999999', 0, 999999999, 0)
+    ]);
+  }
+  if (id === 'rance01') {
+    return new NumericFormSpec('角色与金钱数值', [
+      new NumericFieldSpec('r01Gold', 'gold', '所持金 GOLD', '0~99999999', 0, 99999999, 0),
+      new NumericFieldSpec('r01Level', 'level', '当前等级 Lv', '1~999', 1, 999, 1),
+      new NumericFieldSpec('r01MaxLevelCap', 'maxLevel', '等级上限 MaxLv', '1~999', 1, 999, 10),
+      new NumericFieldSpec('r01Exp', 'exp', '经验值 EXP', '0~99999999', 0, 99999999, 0),
+      new NumericFieldSpec('r01Hp', 'hp', '当前 HP', '0~99999', 0, 99999, 0),
+      new NumericFieldSpec('r01MaxHp', 'maxHp', '最大 HP', '1~99999', 1, 99999, 0),
+      new NumericFieldSpec('r01Luck', 'luck', '幸运 Luck', '0~999', 0, 999, 0)
+    ]);
+  }
+  if (id === 'rance02') {
+    return new NumericFormSpec('角色与金钱数值', [
+      new NumericFieldSpec('r02Gold', 'gold', '所持金 GOLD', '0~99999999', 0, 99999999, 0),
+      new NumericFieldSpec('r02Karma', 'karma', '因果律 Karma', '0~9999', 0, 9999, 0),
+      new NumericFieldSpec('r02EncountRate', 'encountRate', '遇敌率 %', '0~300', 0, 300, 100)
+    ]);
+  }
+  if (id === 'rance03') {
+    return new NumericFormSpec('角色与金钱数值', [
+      new NumericFieldSpec('r03Gold', 'gold', '所持金 GOLD', '0~99999999', 0, 99999999, 0)
+    ]);
+  }
+  if (id === 'rance08') {
+    return new NumericFormSpec('角色与金钱数值', [
+      new NumericFieldSpec('r08Gold', 'gold', '所持金 GOLD', '0~99999999', 0, 99999999, 0),
+      new NumericFieldSpec('r08Fame', 'fame', '当前声望 Fame', '0~99999', 0, 99999, 0),
+      new NumericFieldSpec('r08FameMax', 'fameMax', '声望上限 FameMax', '0~99999', 0, 99999, 0)
+    ]);
+  }
+  if (id === 'rance09') {
+    return new NumericFormSpec('角色与金钱数值', [
+      new NumericFieldSpec('r09Gold', 'gold', '军资金 GOLD', '0~99999999', 0, 99999999, 0),
+      new NumericFieldSpec('r09SeimaPoint', 'seimaPoint', '圣魔点数 SeimaPt', '0~99999', 0, 99999, 0),
+      new NumericFieldSpec('r09SeimaStone', 'seimaStone', '圣魔石 SeimaStone', '0~9999', 0, 9999, 0)
+    ]);
+  }
+  return null;
+}
+
 function statLabelForKey(key: string): string {
   switch (key) {
     case 'gold':
     case 'money':
       return '资金 / 金钱';
     case 'turn':
-      return '当前回合';
+      return '回合 / 天数';
     case 'ap':
+    case 'battleAp':
       return '行动点 (AP)';
+    case 'apMax':
+      return 'AP 上限';
     case 'tp':
-      return 'TP';
+      return '调教点 TP';
+    case 'tpMax':
+      return 'TP 上限';
+    case 'workerLimit':
+      return '单间上限';
     case 'food':
+    case 'foodTicket':
       return '食券';
+    case 'honor':
+      return '勋章';
+    case 'friendPoint':
+      return '友情点';
+    case 'partyRank':
+      return '部队等级';
+    case 'humanCount':
+      return '人类存活';
     case 'resource':
       return '资源';
     case 'technology':
@@ -311,7 +500,19 @@ function statLabelForKey(key: string): string {
     case 'credits':
       return '学分';
     case 'luck':
-      return '开运值';
+      return '幸运';
+    case 'karma':
+      return '因果律';
+    case 'encountRate':
+      return '遇敌率%';
+    case 'fame':
+      return '声望';
+    case 'magnum':
+      return '魔剑蓄力';
+    case 'seimaPoint':
+      return '圣魔点';
+    case 'seimaStone':
+      return '圣魔石';
     case 'battleCount':
       return '战斗次数';
     case 'difficulty':
@@ -322,6 +523,8 @@ function statLabelForKey(key: string): string {
       return '队伍最大 HP';
     case 'satisfaction':
       return '满意度';
+    case 'troopLimit':
+      return '兵数上限';
     default:
       return key;
   }
@@ -339,12 +542,21 @@ export struct ModifierPanel {
   @State locks: ModifierLockItem[] = [];
   @State actions: ModifierActionItem[] = [];
   @State stats: ModifierStatItem[] = [];
+  @State numericSectionTitle: string = '';
+  @State numericFields: NumericFieldSpec[] = [];
+  @State numericFormRevision: number = 0;
+  @State pendingHighRiskLabel: string = '';
+  @State pendingHighRiskPayload: string = '';
   @State rawStatePreview: string = '';
   @State customActionInput: string = '';
   @State showAdvanced: boolean = false;
   @State lastActionResult: string = '';
 
   private refreshTimerId: number = -1;
+  private lastFormGameId: string = '';
+  private liveValues: Map<string, number> = new Map<string, number>();
+  private draftValues: Map<string, string> = new Map<string, string>();
+  private editedFields: Set<string> = new Set<string>();
 
   aboutToAppear(): void {
     this.detectedGame = this.gameId;
@@ -361,9 +573,17 @@ export struct ModifierPanel {
     }
   }
 
+  private readableAccent(): string {
+    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+  }
+
+  private accentInk(): string {
+    return contrastOnColor(this.accentColor);
+  }
+
   private showToast(msg: string): void {
     try {
-      promptAction.showToast({ message: msg, duration: 1800 });
+      promptAction.showToast({ message: msg, duration: 2000 });
     } catch (_err) {
       // Ignore
     }
@@ -374,6 +594,152 @@ export struct ModifierPanel {
       return this.detectedGame;
     }
     return this.gameId;
+  }
+
+  private detectGameFromFlags(stateObj: RawModifierState, fallback: string): string {
+    if (stateObj.game !== undefined && stateObj.game.trim().length > 0) {
+      return stateObj.game.trim();
+    }
+    if (stateObj.gameId !== undefined && stateObj.gameId.trim().length > 0) {
+      return stateObj.gameId.trim();
+    }
+    if (stateObj.isDohnaDohna === true) {
+      return 'dohnadohna';
+    }
+    if (stateObj.isRance10 === true) {
+      return 'rance10';
+    }
+    if (stateObj.isSengokuRance === true) {
+      return 'sengokurance';
+    }
+    if (stateObj.isEvenicle === true) {
+      return 'evenicle';
+    }
+    if (stateObj.isRance01 === true) {
+      return 'rance01';
+    }
+    if (stateObj.isRance02 === true) {
+      return 'rance02';
+    }
+    if (stateObj.isRance03 === true) {
+      return 'rance03';
+    }
+    if (stateObj.isRance08 === true) {
+      return 'rance08';
+    }
+    if (stateObj.isRance09 === true) {
+      return 'rance09';
+    }
+    return fallback;
+  }
+
+  private syncNumericFormFromState(gameId: string, stateRec: Record<string, Object> | null): void {
+    const normGame: string = gameId.trim().toLowerCase();
+    const form: NumericFormSpec | null = numericFormForGame(normGame);
+    if (normGame !== this.lastFormGameId) {
+      this.lastFormGameId = normGame;
+      this.editedFields.clear();
+      this.liveValues.clear();
+      this.draftValues.clear();
+      this.numericSectionTitle = form !== null ? form.sectionTitle : '';
+      this.numericFields = form !== null ? form.fields : [];
+      if (form !== null) {
+        for (let i = 0; i < form.fields.length; i++) {
+          const f: NumericFieldSpec = form.fields[i];
+          const liveNum: number = this.extractLiveInt(stateRec, f.stateKey, f.defaultVal);
+          this.liveValues.set(f.actionKey, liveNum);
+          this.draftValues.set(f.actionKey, liveNum.toString());
+        }
+      }
+      this.numericFormRevision += 1;
+      return;
+    }
+
+    if (form === null) {
+      return;
+    }
+
+    let untouchedChanged: boolean = false;
+    for (let i = 0; i < this.numericFields.length; i++) {
+      const f: NumericFieldSpec = this.numericFields[i];
+      const prevLive: number | undefined = this.liveValues.get(f.actionKey);
+      const fallback: number = prevLive !== undefined ? prevLive : f.defaultVal;
+      const liveNum: number = this.extractLiveInt(stateRec, f.stateKey, fallback);
+      this.liveValues.set(f.actionKey, liveNum);
+      if (!this.editedFields.has(f.actionKey)) {
+        const nextText: string = liveNum.toString();
+        if (this.draftValues.get(f.actionKey) !== nextText) {
+          this.draftValues.set(f.actionKey, nextText);
+          untouchedChanged = true;
+        }
+      }
+    }
+    if (untouchedChanged && this.editedFields.size === 0) {
+      this.numericFormRevision += 1;
+    }
+  }
+
+  private extractLiveInt(stateRec: Record<string, Object> | null, stateKey: string, fallback: number): number {
+    if (stateRec === null) {
+      return fallback;
+    }
+    const raw: Object | undefined = stateRec[stateKey];
+    if (raw !== undefined && typeof raw === 'number' && !Number.isNaN(raw as number)) {
+      return Math.round(raw as number);
+    }
+    return fallback;
+  }
+
+  private getFieldDraft(field: NumericFieldSpec): string {
+    const val: string | undefined = this.draftValues.get(field.actionKey);
+    if (val !== undefined) {
+      return val;
+    }
+    return field.defaultVal.toString();
+  }
+
+  private resetNumericForm(): void {
+    this.editedFields.clear();
+    for (let i = 0; i < this.numericFields.length; i++) {
+      const f: NumericFieldSpec = this.numericFields[i];
+      const liveNum: number | undefined = this.liveValues.get(f.actionKey);
+      const nextVal: number = liveNum !== undefined ? liveNum : f.defaultVal;
+      this.draftValues.set(f.actionKey, nextVal.toString());
+    }
+    this.numericFormRevision += 1;
+    this.showToast('已重置为当前游戏数值');
+  }
+
+  private applyNumericForm(): void {
+    const payload: Record<string, number> = {};
+    let modifiedCount: number = 0;
+
+    for (let i = 0; i < this.numericFields.length; i++) {
+      const f: NumericFieldSpec = this.numericFields[i];
+      const rawText: string = this.getFieldDraft(f).trim();
+      if (rawText.length === 0) {
+        continue;
+      }
+      const parsed: number | null = parseStrictInt(rawText);
+      if (parsed === null || parsed < f.minVal || parsed > f.maxVal) {
+        this.showToast(`「${f.label}」请输入 ${f.minVal}~${f.maxVal} 的有效整数`);
+        return;
+      }
+      const orig: number | undefined = this.liveValues.get(f.actionKey);
+      if (orig === undefined || parsed !== orig) {
+        payload[f.actionKey] = parsed;
+        modifiedCount += 1;
+      }
+    }
+
+    if (modifiedCount === 0) {
+      this.showToast('未检测到修改项');
+      return;
+    }
+
+    this.editedFields.clear();
+    this.runAction(JSON.stringify(payload), this.numericSectionTitle);
+    this.numericFormRevision += 1;
   }
 
   private refreshState(): void {
@@ -398,6 +764,7 @@ export struct ModifierPanel {
     const dynamicLocks: ModifierLockItem[] = [];
     const dynamicActions: ModifierActionItem[] = [];
     const statItems: ModifierStatItem[] = [];
+    let parsedStateRec: Record<string, Object> | null = null;
 
     if (rawStateText && rawStateText.trim().length > 0) {
       this.rawStatePreview = rawStateText.length > 480 ? rawStateText.substring(0, 480) + '…' : rawStateText;
@@ -406,11 +773,7 @@ export struct ModifierPanel {
         if (stateObj.inGame !== undefined) {
           resolvedInGame = stateObj.inGame === true;
         }
-        if (stateObj.game !== undefined && stateObj.game.trim().length > 0) {
-          resolvedGame = stateObj.game.trim();
-        } else if (stateObj.gameId !== undefined && stateObj.gameId.trim().length > 0) {
-          resolvedGame = stateObj.gameId.trim();
-        }
+        resolvedGame = this.detectGameFromFlags(stateObj, resolvedGame);
         if (stateObj.lockMask !== undefined) {
           resolvedMask = Math.floor(stateObj.lockMask);
         } else if (stateObj.mask !== undefined) {
@@ -431,18 +794,18 @@ export struct ModifierPanel {
             const act: DynamicActionEntry = rawActs[i];
             const payload: string = act.payload !== undefined ? act.payload : (act.action !== undefined ? act.action : '');
             if (act.label !== undefined && payload.length > 0) {
-              dynamicActions.push(new ModifierActionItem('dyn_' + i.toString(), act.label, payload));
+              dynamicActions.push(new ModifierActionItem('dyn_' + i.toString(), act.label, payload, act.highRisk === true));
             }
           }
         }
 
-        // Extract top-level scalar fields for live status summary cards
         const stateRec: Record<string, Object> = JSON.parse(rawStateText) as Record<string, Object>;
+        parsedStateRec = stateRec;
         const keys: string[] = Object.keys(stateRec);
         for (let i = 0; i < keys.length; i++) {
           const k: string = keys[i];
           if (k === 'inGame' || k === 'game' || k === 'gameId' || k === 'lockMask' || k === 'mask' ||
-            k === 'locks' || k === 'actions' || k === 'cheats') {
+            k === 'locks' || k === 'actions' || k === 'cheats' || k.startsWith('is') || k.endsWith('LockMask')) {
             continue;
           }
           const v: Object = stateRec[k];
@@ -498,6 +861,8 @@ export struct ModifierPanel {
     } else {
       this.actions = defaultActionsForGame(resolvedGame);
     }
+
+    this.syncNumericFormFromState(resolvedGame, parsedStateRec);
   }
 
   private toggleLockBit(bit: number, enabled: boolean): void {
@@ -525,6 +890,25 @@ export struct ModifierPanel {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'setModifierLocksJson failed: %{public}s', msg);
       this.showToast('修改器锁定写入异常');
+    }
+  }
+
+  private handleActionTap(act: ModifierActionItem): void {
+    if (act.highRisk) {
+      this.pendingHighRiskLabel = act.label;
+      this.pendingHighRiskPayload = act.payloadJson;
+      return;
+    }
+    this.runAction(act.payloadJson, act.label);
+  }
+
+  private confirmPendingHighRiskAction(): void {
+    const payload: string = this.pendingHighRiskPayload;
+    const label: string = this.pendingHighRiskLabel;
+    this.pendingHighRiskPayload = '';
+    this.pendingHighRiskLabel = '';
+    if (payload.length > 0) {
+      this.runAction(payload, label);
     }
   }
 
@@ -565,235 +949,445 @@ export struct ModifierPanel {
   }
 
   build() {
-    Scroll() {
-      Column({ space: 10 }) {
-        // Live session status header
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Row({ space: 6 }) {
-              Text(this.resolveTargetGameId().length > 0 ? this.resolveTargetGameId() : '实时修改器')
-                .fontSize(13)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#F2F4F8')
+    Stack({ alignContent: Alignment.Center }) {
+      Scroll() {
+        Column({ space: 10 }) {
+          // Live session status header
+          Column() {
+            Row({ space: 8 }) {
+              Column({ space: 3 }) {
+                Row({ space: 6 }) {
+                  Text(this.resolveTargetGameId().length > 0 ? this.resolveTargetGameId() : '实时修改器')
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor('#F2F4F8')
 
-              Text(this.inGame ? '运行中' : '等待进入游戏')
-                .fontSize(10)
-                .fontColor(this.inGame ? '#6AE0A7' : '#FFCA6C')
-                .backgroundColor(this.inGame ? '#163526' : '#3B2D14')
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .borderRadius(4)
-            }
+                  Text(this.inGame ? '运行中' : '等待进入游戏')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.inGame ? '#7FD79A' : '#FFCB6B')
+                    .backgroundColor(this.inGame ? '#12301D' : '#3A2A0A')
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(100)
+                }
 
-            Text(`引擎：${this.engine} · 锁定掩码 0x${(this.lockMask >>> 0).toString(16).toUpperCase()}`)
-              .fontSize(11)
-              .fontColor('#9AA4B8')
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
+                Text(`引擎：${this.engine} · 锁定掩码 0x${(this.lockMask >>> 0).toString(16).toUpperCase()}`)
+                  .fontSize(11)
+                  .fontColor('#9AA4B8')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
 
-          Button('刷新')
-            .type(ButtonType.Capsule)
-            .height(26)
-            .fontSize(11)
-            .fontColor('#D6DCF0')
-            .backgroundColor('#252B3B')
-            .padding({ left: 10, right: 10 })
-            .onClick(() => {
-              this.refreshState();
-            })
-        }
-        .width('100%')
-        .padding(10)
-        .backgroundColor('#1A1E27')
-        .borderRadius(12)
-        .border({ width: 1, color: '#24FFFFFF' })
-
-        // Live stats chips
-        if (this.stats.length > 0) {
-          Column({ space: 6 }) {
-            Text('实时状态')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#B8C0D0')
-              .width('100%')
-
-            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-              ForEach(
-                this.stats,
-                (st: ModifierStatItem) => {
-                  Row({ space: 4 }) {
-                    Text(st.label)
-                      .fontSize(11)
-                      .fontColor('#8F9AB0')
-                    Text(st.value)
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor('#F2F4F8')
-                  }
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .backgroundColor('#232836')
-                  .borderRadius(8)
-                  .margin({ right: 6, bottom: 6 })
-                },
-                (st: ModifierStatItem) => st.key
-              )
+              Stack({ alignContent: Alignment.Center }) {
+                Image($r('app.media.ic_refresh'))
+                  .width(16)
+                  .height(16)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor('#D6DCF0')
+              }
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor('#252B3B')
+              .onClick(() => {
+                this.refreshState();
+              })
             }
             .width('100%')
+            .padding(12)
+            .linearGradient({
+              direction: GradientDirection.Right,
+              colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+            })
           }
           .width('100%')
-          .padding(10)
-          .backgroundColor('#1A1E27')
-          .borderRadius(12)
-          .border({ width: 1, color: '#24FFFFFF' })
-        }
+          .backgroundColor(CARD_SURFACE_DARK)
+          .borderRadius(16)
+          .border({ width: 1, color: '#22FFFFFF' })
+          .clip(true)
 
-        // Persistent locks
-        if (this.locks.length > 0) {
-          Column({ space: 6 }) {
-            Text('数值锁定（每帧生效）')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#B8C0D0')
+          // Live stats chips
+          if (this.stats.length > 0) {
+            Column({ space: 6 }) {
+              Text('实时状态')
+                .fontSize(12)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.readableAccent())
+                .width('100%')
+
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                ForEach(
+                  this.stats,
+                  (st: ModifierStatItem) => {
+                    Row({ space: 4 }) {
+                      Text(st.label)
+                        .fontSize(11)
+                        .fontColor('#8F9AB0')
+                      Text(st.value)
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#F2F4F8')
+                    }
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .backgroundColor('#252B3B')
+                    .borderRadius(8)
+                    .margin({ right: 6, bottom: 6 })
+                  },
+                  (st: ModifierStatItem) => st.key
+                )
+              }
               .width('100%')
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor(CARD_SURFACE_DARK)
+            .borderRadius(16)
+            .border({ width: 1, color: '#22FFFFFF' })
+          }
 
-            ForEach(
-              this.locks,
-              (item: ModifierLockItem) => {
-                Row() {
-                  Text(item.label)
+          // Categorized Numeric Value Editor Section (Android FloatingModifierOverlay parity)
+          if (this.numericFields.length > 0) {
+            Column() {
+              Column({ space: 10 }) {
+                Row({ space: 8 }) {
+                  Text(this.numericSectionTitle)
                     .fontSize(13)
-                    .fontColor('#F2F4F8')
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.readableAccent())
                     .layoutWeight(1)
 
-                  Toggle({ type: ToggleType.Switch, isOn: item.enabled })
-                    .selectedColor(this.accentColor)
-                    .onChange((isOn: boolean) => {
-                      this.toggleLockBit(item.bit, isOn);
+                  Text('仅提交修改项')
+                    .fontSize(10.5)
+                    .fontColor('#8F9AB0')
+                }
+                .width('100%')
+
+                Column({ space: 8 }) {
+                  ForEach(
+                    this.numericFields,
+                    (field: NumericFieldSpec) => {
+                      Row({ space: 10 }) {
+                        Column({ space: 2 }) {
+                          Text(field.label)
+                            .fontSize(13)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor('#F2F4F8')
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+                          Text(field.rangeHint)
+                            .fontSize(10.5)
+                            .fontColor('#8F9AB0')
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+
+                        TextInput({
+                          text: this.getFieldDraft(field),
+                          placeholder: field.defaultVal.toString()
+                        })
+                          .type(InputType.Number)
+                          .width(118)
+                          .height(36)
+                          .fontSize(13)
+                          .fontColor('#F2F4F8')
+                          .placeholderColor('#6E778B')
+                          .backgroundColor('#12151E')
+                          .borderRadius(10)
+                          .border({ width: 1, color: '#2EFFFFFF' })
+                          .padding({ left: 10, right: 10 })
+                          .onChange((val: string) => {
+                            this.draftValues.set(field.actionKey, val);
+                            this.editedFields.add(field.actionKey);
+                          })
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+                    },
+                    (field: NumericFieldSpec) => `${field.actionKey}_${this.numericFormRevision}`
+                  )
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  Button('取消 / 重置')
+                    .type(ButtonType.Capsule)
+                    .layoutWeight(1)
+                    .height(34)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#D6DCF0')
+                    .backgroundColor('#252B3B')
+                    .onClick(() => {
+                      this.resetNumericForm();
+                    })
+
+                  Button('确定应用')
+                    .type(ButtonType.Capsule)
+                    .layoutWeight(1.2)
+                    .height(34)
+                    .fontSize(12.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.accentInk())
+                    .backgroundColor(this.accentColor)
+                    .onClick(() => {
+                      this.applyNumericForm();
                     })
                 }
                 .width('100%')
-                .padding({ top: 4, bottom: 4 })
-              },
-              (item: ModifierLockItem) => `${item.bit}_${item.enabled ? 1 : 0}`
-            )
-          }
-          .width('100%')
-          .padding(12)
-          .backgroundColor('#1A1E27')
-          .borderRadius(12)
-          .border({ width: 1, color: '#24FFFFFF' })
-        }
-
-        // Quick actions
-        if (this.actions.length > 0) {
-          Column({ space: 8 }) {
-            Text('快捷修改操作')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#B8C0D0')
+                .margin({ top: 2 })
+              }
               .width('100%')
+              .padding(14)
+              .linearGradient({
+                direction: GradientDirection.Right,
+                colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+              })
+            }
+            .width('100%')
+            .backgroundColor(CARD_SURFACE_DARK)
+            .borderRadius(16)
+            .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
+            .clip(true)
+          }
 
-            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+          // Persistent locks
+          if (this.locks.length > 0) {
+            Column({ space: 6 }) {
+              Text('数值锁定（每帧生效）')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.readableAccent())
+                .width('100%')
+
               ForEach(
-                this.actions,
-                (act: ModifierActionItem) => {
-                  Button(act.label)
-                    .type(ButtonType.Capsule)
-                    .height(30)
-                    .fontSize(12)
-                    .fontColor('#FFFFFF')
-                    .backgroundColor(act.highRisk ? '#8E2A3A' : '#2C354D')
-                    .padding({ left: 12, right: 12 })
-                    .margin({ right: 6, bottom: 6 })
-                    .onClick(() => {
-                      this.runAction(act.payloadJson, act.label);
-                    })
+                this.locks,
+                (item: ModifierLockItem) => {
+                  Row() {
+                    Text(item.label)
+                      .fontSize(13)
+                      .fontColor('#F2F4F8')
+                      .layoutWeight(1)
+
+                    Toggle({ type: ToggleType.Switch, isOn: item.enabled })
+                      .selectedColor(this.readableAccent())
+                      .onChange((isOn: boolean) => {
+                        this.toggleLockBit(item.bit, isOn);
+                      })
+                  }
+                  .width('100%')
+                  .padding({ top: 3, bottom: 3 })
+                  .alignItems(VerticalAlign.Center)
                 },
-                (act: ModifierActionItem) => act.id
+                (item: ModifierLockItem) => `${item.bit}_${item.enabled ? 1 : 0}`
               )
             }
             .width('100%')
+            .padding(14)
+            .backgroundColor(CARD_SURFACE_DARK)
+            .borderRadius(16)
+            .border({ width: 1, color: '#22FFFFFF' })
+          }
+
+          // Quick actions (with high-risk confirmation guard)
+          if (this.actions.length > 0) {
+            Column({ space: 8 }) {
+              Text('快捷修改操作')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.readableAccent())
+                .width('100%')
+
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                ForEach(
+                  this.actions,
+                  (act: ModifierActionItem) => {
+                    Button(act.label)
+                      .type(ButtonType.Capsule)
+                      .height(32)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(act.highRisk ? '#FF9C92' : this.readableAccent())
+                      .backgroundColor(act.highRisk ? '#45201D' : withAlphaHex(this.readableAccent(), 0x28))
+                      .border({
+                        width: 1,
+                        color: act.highRisk ? '#55FF9C92' : withAlphaHex(this.readableAccent(), 0x45)
+                      })
+                      .padding({ left: 12, right: 12 })
+                      .margin({ right: 6, bottom: 6 })
+                      .onClick(() => {
+                        this.handleActionTap(act);
+                      })
+                  },
+                  (act: ModifierActionItem) => act.id
+                )
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(CARD_SURFACE_DARK)
+            .borderRadius(16)
+            .border({ width: 1, color: '#22FFFFFF' })
+          }
+
+          // Collapsible Advanced JSON Console
+          Column({ space: 8 }) {
+            Row() {
+              Text('高级 JSON 指令 / 状态')
+                .fontSize(12)
+                .fontColor('#9AA4B8')
+                .layoutWeight(1)
+
+              Button(this.showAdvanced ? '收起' : '展开')
+                .type(ButtonType.Capsule)
+                .height(24)
+                .fontSize(11)
+                .fontColor('#D6DCF0')
+                .backgroundColor('#252B3B')
+                .padding({ left: 10, right: 10 })
+                .onClick(() => {
+                  this.showAdvanced = !this.showAdvanced;
+                })
+            }
+            .width('100%')
+
+            if (this.showAdvanced) {
+              TextInput({ text: this.customActionInput, placeholder: '{"refillPartyHp":true}' })
+                .fontSize(12)
+                .fontColor('#F2F4F8')
+                .placeholderColor('#6E778B')
+                .backgroundColor('#11141C')
+                .borderRadius(10)
+                .height(36)
+                .width('100%')
+                .onChange((val: string) => {
+                  this.customActionInput = val;
+                })
+
+              Button('发送修改指令')
+                .type(ButtonType.Capsule)
+                .width('100%')
+                .height(34)
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.accentInk())
+                .backgroundColor(this.accentColor)
+                .onClick(() => {
+                  this.runAction(this.customActionInput, '自定义指令');
+                })
+
+              if (this.lastActionResult.length > 0) {
+                Text(`返回：${this.lastActionResult}`)
+                  .fontSize(11)
+                  .fontColor('#7FD79A')
+                  .width('100%')
+              }
+
+              if (this.rawStatePreview.length > 0) {
+                Text(this.rawStatePreview)
+                  .fontSize(10)
+                  .fontColor('#8892A6')
+                  .width('100%')
+                  .padding(8)
+                  .backgroundColor('#11141C')
+                  .borderRadius(8)
+              }
+            }
           }
           .width('100%')
           .padding(12)
-          .backgroundColor('#1A1E27')
-          .borderRadius(12)
-          .border({ width: 1, color: '#24FFFFFF' })
-        }
-
-        // Advanced raw JSON console
-        Column({ space: 8 }) {
-          Row() {
-            Text('高级 JSON 指令 / 状态')
-              .fontSize(12)
-              .fontColor('#9AA4B8')
-              .layoutWeight(1)
-
-            Button(this.showAdvanced ? '收起' : '展开')
-              .type(ButtonType.Capsule)
-              .height(24)
-              .fontSize(11)
-              .fontColor('#D6DCF0')
-              .backgroundColor('#252B3B')
-              .padding({ left: 10, right: 10 })
-              .onClick(() => {
-                this.showAdvanced = !this.showAdvanced;
-              })
-          }
-          .width('100%')
-
-          if (this.showAdvanced) {
-            TextInput({ text: this.customActionInput, placeholder: '{"refillPartyHp":true}' })
-              .fontSize(12)
-              .fontColor('#F2F4F8')
-              .backgroundColor('#11141C')
-              .borderRadius(8)
-              .height(36)
-              .width('100%')
-              .onChange((val: string) => {
-                this.customActionInput = val;
-              })
-
-            Button('发送修改指令')
-              .type(ButtonType.Capsule)
-              .width('100%')
-              .height(32)
-              .fontSize(12)
-              .fontColor('#FFFFFF')
-              .backgroundColor(this.accentColor)
-              .onClick(() => {
-                this.runAction(this.customActionInput, '自定义指令');
-              })
-
-            if (this.lastActionResult.length > 0) {
-              Text(`返回：${this.lastActionResult}`)
-                .fontSize(11)
-                .fontColor('#6AE0A7')
-                .width('100%')
-            }
-
-            if (this.rawStatePreview.length > 0) {
-              Text(this.rawStatePreview)
-                .fontSize(10)
-                .fontColor('#8892A6')
-                .width('100%')
-                .padding(8)
-                .backgroundColor('#11141C')
-                .borderRadius(6)
-            }
-          }
+          .backgroundColor(CARD_SURFACE_DARK)
+          .borderRadius(16)
+          .border({ width: 1, color: '#22FFFFFF' })
         }
         .width('100%')
-        .padding(10)
-        .backgroundColor('#1A1E27')
-        .borderRadius(12)
-        .border({ width: 1, color: '#24FFFFFF' })
+        .padding({ bottom: 14 })
       }
       .width('100%')
-      .padding({ bottom: 12 })
+      .height('100%')
+      .scrollBar(BarState.Auto)
+
+      // Inline High-Risk Action Confirmation Modal (Android confirmHighRiskAction parity)
+      if (this.pendingHighRiskPayload.length > 0) {
+        Column() {
+          Column({ space: 14 }) {
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Image($r('app.media.ic_info'))
+                  .width(18)
+                  .height(18)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor('#FF9C92')
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor('#45201D')
+
+              Text('确认高危修改')
+                .fontSize(15.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FF9C92')
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Text(this.pendingHighRiskLabel)
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#F2F4F8')
+              .width('100%')
+
+            Text('此高危批量 / 拉满修改会直接改写当前游戏进度状态，执行后无法直接撤销（仅能通过读档恢复）。')
+              .fontSize(12)
+              .fontColor('#B8C0D0')
+              .lineHeight(18)
+              .width('100%')
+
+            Row({ space: 10 }) {
+              Button('取消')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(13)
+                .fontColor('#D6DCF0')
+                .backgroundColor('#2A3040')
+                .onClick(() => {
+                  this.pendingHighRiskPayload = '';
+                  this.pendingHighRiskLabel = '';
+                })
+
+              Button('确认执行')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .backgroundColor('#C62828')
+                .onClick(() => {
+                  this.confirmPendingHighRiskAction();
+                })
+            }
+            .width('100%')
+          }
+          .width('92%')
+          .padding(18)
+          .backgroundColor('#1E222E')
+          .borderRadius(20)
+          .border({ width: 1, color: '#55FF9C92' })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('#B3000000')
+        .borderRadius(16)
+      }
     }
     .width('100%')
     .height('100%')
-    .scrollBar(BarState.Auto)
   }
 }

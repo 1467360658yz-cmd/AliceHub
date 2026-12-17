@@ -311,6 +311,29 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertNotIn("g_cached = CachedRuntimeOptions", m.group(1))
 
+    def test_scrollbar_scale_and_font_scale_bounds_wired_to_native(self) -> None:
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("scrollbar_scale_set", napi_src)
+        self.assertIn("g_cached.scrollbar_scale", napi_src)
+
+        game_page = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("alicehub.setFontScale(this.fontScale, this.scrollbarScale)", game_page)
+
+        font_sheet = (ETS_DIR / "components/FontSettingsSheet.ets").read_text(encoding="utf-8")
+        self.assertNotIn("alicehub_ui_extras", font_sheet)
+        self.assertIn("FONT_SCALE_MIN: number = 75", font_sheet)
+        self.assertIn("FONT_SCALE_MAX: number = 160", font_sheet)
+        self.assertIn("SCROLLBAR_SCALE_MIN: number = 75", font_sheet)
+        self.assertIn("SCROLLBAR_SCALE_MAX: number = 300", font_sheet)
+
+        display_panel = (OVERLAY_DIR / "DisplaySettingsPanel.ets").read_text(encoding="utf-8")
+        self.assertIn("FONT_SCALE_MIN: number = 75", display_panel)
+        self.assertIn("FONT_SCALE_MAX: number = 160", display_panel)
+
+        settings_svc = (ETS_DIR / "services/SettingsService.ets").read_text(encoding="utf-8")
+        self.assertIn("clampNumber(parsed.scrollbarScale, 75, 300, 100)", settings_svc)
+        self.assertIn("clampNumber(copy.scrollbarScale, 75, 300, 100)", settings_svc)
+
     def test_background_hooks_dispatch_onto_engine_thread(self) -> None:
         napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
         m_napi = re.search(r"napi_value NapiNotifyBackground\b(.*?)^\}", napi_src, re.S | re.M)
@@ -340,6 +363,255 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
         for ets in ETS_DIR.rglob("*.ets"):
             src = ets.read_text(encoding="utf-8")
             self.assertNotIn("FontWeight.SemiBold", src, f"{ets.name} uses unsupported FontWeight.SemiBold")
+
+    def test_all_ets_strict_arkts_rules_and_no_common_attribute_prop_collisions(self) -> None:
+        checked_subdirs = ("pages", "components", "services", "overlay", "model")
+        forbidden_patterns = (
+            (re.compile(r":\s*any\b"), "explicit ': any' type annotation"),
+            (re.compile(r"\bas\s+any\b"), "'as any' type cast"),
+            (re.compile(r"<\s*any\s*>"), "'<any>' generic type"),
+            (re.compile(r":\s*unknown\b"), "explicit ': unknown' type annotation"),
+            (re.compile(r"\bFontWeight\.SemiBold\b"), "unsupported FontWeight.SemiBold"),
+            (re.compile(r"from\s+['\"]@ohos\."), "deprecated '@ohos.*' import instead of '@kit.*'"),
+        )
+        common_attr_names = {
+            "borderColor",
+            "backgroundColor",
+            "width",
+            "height",
+            "padding",
+            "margin",
+            "opacity",
+            "borderRadius",
+            "enabled",
+            "id",
+            "fontColor",
+            "fontSize",
+        }
+        state_field_re = re.compile(
+            r"@(?:Prop|State|Link)\s+(?:@\w+(?:\([^)]*\))?\s+)*(?:private\s+|public\s+)?(\w+)\s*[:?]"
+        )
+
+        ets_files: list[Path] = []
+        for sub in checked_subdirs:
+            sub_dir = ETS_DIR / sub
+            if sub_dir.is_dir():
+                ets_files.extend(sorted(sub_dir.rglob("*.ets")))
+        self.assertTrue(ets_files, "No ArkTS files found under ohos/entry/src/main/ets/")
+
+        for path in ets_files:
+            src = path.read_text(encoding="utf-8")
+            rel = path.relative_to(REPO_ROOT)
+            for pat, desc in forbidden_patterns:
+                self.assertIsNone(pat.search(src), f"{rel} contains forbidden {desc}")
+            for match in state_field_re.finditer(src):
+                field_name = match.group(1)
+                self.assertNotIn(
+                    field_name,
+                    common_attr_names,
+                    f"{rel} declares @Prop/@State/@Link '{field_name}' which collides with ArkUI CommonAttribute",
+                )
+
+    def test_all_app_media_references_exist(self) -> None:
+        media_dirs = (
+            OHOS_DIR / "entry/src/main/resources/base/media",
+            OHOS_DIR / "AppScope/resources/base/media",
+        )
+        valid_exts = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".json"}
+        available_media: set[str] = set()
+        for mdir in media_dirs:
+            if mdir.is_dir():
+                for f in mdir.iterdir():
+                    if f.is_file() and f.suffix.lower() in valid_exts:
+                        available_media.add(f.stem)
+        self.assertTrue(available_media, "No media resources found in ohos media directories")
+
+        media_ref_re = re.compile(r"\$r\(\s*['\"]app\.media\.(\w+)['\"]\s*\)")
+        total_refs = 0
+        for ets in sorted(ETS_DIR.rglob("*.ets")):
+            src = ets.read_text(encoding="utf-8")
+            rel = ets.relative_to(REPO_ROOT)
+            for match in media_ref_re.finditer(src):
+                name = match.group(1)
+                total_refs += 1
+                self.assertIn(
+                    name,
+                    available_media,
+                    f"{rel} references missing media resource app.media.{name}",
+                )
+        self.assertGreater(total_refs, 0, "Expected $r('app.media.*') references across ArkTS files")
+
+    def test_modifier_panel_every_action_and_numeric_key_exists_in_modifier_c(self) -> None:
+        src = (OVERLAY_DIR / "ModifierPanel.ets").read_text(encoding="utf-8")
+        modifier_c = (REPO_ROOT / "xsystem4/src/modifier.c").read_text(encoding="utf-8")
+
+        # Verify every JSON key inside defaultActionsForGame ModifierActionItem payloads
+        action_payload_re = re.compile(
+            r"new\s+ModifierActionItem\([^,]+,\s*[^,]+,\s*'(\{[^']+\})'"
+        )
+        action_keys_checked: set[str] = set()
+        for match in action_payload_re.finditer(src):
+            payload = json.loads(match.group(1))
+            self.assertIsInstance(payload, dict)
+            for key in payload.keys():
+                self.assertIn(
+                    f'"{key}"',
+                    modifier_c,
+                    f"ModifierPanel action key '{key}' does not exist in xsystem4/src/modifier.c",
+                )
+                action_keys_checked.add(key)
+        self.assertGreaterEqual(len(action_keys_checked), 30)
+
+        # Verify every NumericFieldSpec(actionKey, stateKey, ...) key exists verbatim in modifier.c
+        numeric_field_re = re.compile(
+            r"new\s+NumericFieldSpec\(\s*'([^']+)'\s*,\s*'([^']+)'"
+        )
+        numeric_action_keys: set[str] = set()
+        for match in numeric_field_re.finditer(src):
+            action_key, state_key = match.group(1), match.group(2)
+            self.assertIn(
+                f'"{action_key}"',
+                modifier_c,
+                f"ModifierPanel numeric actionKey '{action_key}' does not exist in xsystem4/src/modifier.c",
+            )
+            self.assertIn(
+                f'"{state_key}"',
+                modifier_c,
+                f"ModifierPanel numeric stateKey '{state_key}' does not exist in xsystem4/src/modifier.c",
+            )
+            numeric_action_keys.add(action_key)
+
+        for required_key in (
+            "ddMoney",
+            "ddTurn",
+            "ddTp",
+            "ddTpMax",
+            "ddWorkerLimit",
+            "turn",
+            "difficulty",
+            "battleAp",
+            "foodTicket",
+            "partyHp",
+            "humanCount",
+            "srGold",
+            "srAp",
+            "srApMax",
+            "srSatisfaction",
+            "srTroopLimit",
+            "evMoney",
+            "r01Gold",
+            "r02Gold",
+            "r03Gold",
+            "r08Gold",
+            "r09Gold",
+        ):
+            self.assertIn(required_key, numeric_action_keys)
+
+        for required_ui in (
+            "经营与资源",
+            "战斗与资源数值",
+            "内政与国库数值",
+            "角色与金钱数值",
+            "确认高危修改",
+            "pendingHighRiskPayload",
+            "确定应用",
+        ):
+            self.assertIn(required_ui, src)
+
+    def test_in_game_overlay_and_panels_android_alignment(self) -> None:
+        overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        for token in (
+            "app.media.ic_tune",
+            "app.media.ic_camera",
+            "app.media.ic_close",
+            "StatusChip",
+            "gameSpeedPct !== 100",
+            "SPEED_MAX_PCT: number = 500",
+            "contrastOnColor",
+            "accentOnDarkSurface",
+            "showFloatingOrb",
+        ):
+            self.assertIn(token, overlay_src)
+
+        qs_src = (OVERLAY_DIR / "QuickSavePanel.ets").read_text(encoding="utf-8")
+        for token in (
+            "app.media.ic_action_delete",
+            "pendingDeleteSlot",
+            "quickDeleteSlot",
+            "accentCardWashStart",
+            "contrastOnColor",
+            "确定删除槽位",
+        ):
+            self.assertIn(token, qs_src)
+
+        mixer_src = (OVERLAY_DIR / "AudioMixerPanel.ets").read_text(encoding="utf-8")
+        for token in (
+            "app.media.ic_volume_off",
+            "app.media.ic_volume_up",
+            "accentCardWashStart",
+            "MIXER_MAX_PCT: number = 200",
+            "恢复默认 (100%)",
+        ):
+            self.assertIn(token, mixer_src)
+
+        disp_src = (OVERLAY_DIR / "DisplaySettingsPanel.ets").read_text(encoding="utf-8")
+        for token in (
+            "anime4k",
+            "fsr",
+            "cas",
+            "lanczos",
+            "catmull_rom",
+            "xbrz",
+            "sharp_bilinear",
+            "nearest",
+            "FONT_SCALE_MIN: number = 75",
+            "FONT_SCALE_MAX: number = 160",
+            "accentOnDarkSurface",
+            "重置",
+        ):
+            self.assertIn(token, disp_src)
+
+        vpad_src = (OVERLAY_DIR / "VirtualGamepadOverlay.ets").read_text(encoding="utf-8")
+        for token in ("gamepadOpacity", "gamepadScale", "layoutJson", "btnA", "btnB", "btnMenu", "btnCtrl"):
+            self.assertIn(token, vpad_src)
+
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        for token in (
+            "floatingOverlayEnabled",
+            "virtualGamepadOpacity",
+            "virtualGamepadScale",
+            "gamepadConfigJson",
+            "setGamepadConfigJson",
+        ):
+            self.assertIn(token, game_page_src)
+
+    def test_launcher_pages_android_ui_alignment(self) -> None:
+        index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        for token in (
+            "List(",
+            "accentCardWashStart",
+            "app.media.ic_search",
+            "app.media.ic_sort",
+            "app.media.ic_settings",
+        ):
+            self.assertIn(token, index_src, f"Index.ets missing Android UI alignment token: {token}")
+
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        for token in (
+            "ActionRowItem",
+            "app.media.ic_star_filled",
+            "app.media.ic_action_delete",
+            "TouchGuideDialog",
+        ):
+            self.assertIn(token, detail_src, f"GameDetailPage.ets missing Android UI alignment token: {token}")
+
+        settings_src = (ETS_DIR / "pages/SettingsPage.ets").read_text(encoding="utf-8")
+        for token in (
+            "TriTonePaletteSwatch",
+            "CustomPaletteDialog",
+            "SectionHeader",
+        ):
+            self.assertIn(token, settings_src, f"SettingsPage.ets missing Android UI alignment token: {token}")
 
 
 class OhosCiReleaseWebsiteTests(unittest.TestCase):
