@@ -1,0 +1,1330 @@
+cmake_minimum_required(VERSION 3.16)
+
+# HarmonyOS NEXT (OpenHarmony) patches for SDL3 (pinned commit b733aef37d2f4f48d201a2a98603160dde8b797e):
+# 1. SDL_JS_ProvideArkTSObjects: accept 5 or 6 args (optional takeOverAbility, default true);
+#    export explicit NAPI lifecycle/window functions matching libSDL3/Index.d.ts;
+#    guard CallJSChangeSysBars/CallJSChangeScreenSaver against cleared window_ref.
+# 2. Export SDL_OpenHarmonySetSurfaceCallbacks(on_created, on_destroyed) (SDL_DECLSPEC +
+#    SDL_dynapi.sym) to let AliceHub own engine startup/teardown; guard commonevent_subscriber
+#    registration across multi-session GamePage remounts.
+# 3. Fix GetOpenHarmonyPath static buffer aliasing between storage path and cache path.
+# 4. Add OPENHARMONY_Window null guards to Touch/Mouse/UIInput/Key/VideoSurfaceChanged handlers
+#    and disable verbose mouse debug logging (#if 1 -> #if 0).
+# 5. Add mutex-guarded surface/background lifecycle tracking across window/video/EGL/events
+#    so multi-session SDL_CreateWindow() and background pause/resume never race OnSurfaceDestroyed.
+
+if(NOT DEFINED SOURCE_DIR OR NOT EXISTS "${SOURCE_DIR}")
+  message(FATAL_ERROR "SOURCE_DIR must point to the extracted SDL3 source tree")
+endif()
+
+function(sdl3_patch_exact file_path desc old_str new_str)
+  if(NOT EXISTS "${file_path}")
+    message(FATAL_ERROR "Missing SDL3 source file for patch (${desc}): ${file_path}")
+  endif()
+  file(READ "${file_path}" content)
+  string(FIND "${content}" "${new_str}" already_pos)
+  if(NOT already_pos EQUAL -1)
+    return()
+  endif()
+  string(FIND "${content}" "${old_str}" old_pos)
+  if(old_pos EQUAL -1)
+    message(FATAL_ERROR "Expected SDL3 source pattern not found (${desc}) in ${file_path}:\n${old_str}")
+  endif()
+  string(REPLACE "${old_str}" "${new_str}" content "${content}")
+  file(WRITE "${file_path}" "${content}")
+endfunction()
+
+# ---------------------------------------------------------------------------
+# 1. src/core/openharmony/SDL_openharmony.c
+# ---------------------------------------------------------------------------
+set(ohos_core_c "${SOURCE_DIR}/src/core/openharmony/SDL_openharmony.c")
+
+# Fix 3: Separate static buffers for internal storage path vs internal cache path
+sdl3_patch_exact("${ohos_core_c}" "Fix 3: GetOpenHarmonyPath separate static buffers"
+[=[static const char *GetOpenHarmonyPath(GetOHPathFn getpathfn)
+{
+    static char *files_path = NULL;
+    if (!files_path) {
+        char *path = NULL;
+        int32_t writelen = 0;
+        size_t slen = 128;
+        while (true) {
+            void *ptr = SDL_realloc(path, slen + 1);  // +1 to save space for null terminator.
+            if (!ptr) {
+                SDL_free(path);
+                return NULL;
+            }
+            path = (char *) ptr;
+
+            const AbilityRuntime_ErrorCode rc = getpathfn(path, slen, &writelen);
+            if (rc == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+                break;
+            } else if (rc != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
+                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetFilesDir failed: %d", (int) rc);
+                SDL_free(path);
+                return NULL;
+            }
+            slen *= 2;  // try again with a bigger buffer.
+        }
+
+        files_path = (char *) SDL_realloc(path, SDL_strlen(path) + 1);  // shrink it down.
+        if (!files_path) {
+            files_path = path;  // oh well, _don't_ shrink it down...
+        }
+    }
+
+    return files_path;
+}
+
+const char *SDL_GetOpenHarmonyInternalStoragePath(void)
+{
+    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetFilesDir);
+}
+
+const char *SDL_GetOpenHarmonyInternalCachePath(void)
+{
+    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetCacheDir);
+}]=]
+[=[static const char *GetOpenHarmonyPath(GetOHPathFn getpathfn, char **cached_path)
+{
+    if (!*cached_path) {
+        char *path = NULL;
+        int32_t writelen = 0;
+        size_t slen = 128;
+        while (true) {
+            void *ptr = SDL_realloc(path, slen + 1);  // +1 to save space for null terminator.
+            if (!ptr) {
+                SDL_free(path);
+                return NULL;
+            }
+            path = (char *) ptr;
+
+            const AbilityRuntime_ErrorCode rc = getpathfn(path, slen, &writelen);
+            if (rc == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+                if (writelen >= 0 && (size_t) writelen <= slen) {
+                    path[writelen] = '\0';
+                } else {
+                    path[slen] = '\0';
+                }
+                break;
+            } else if (rc != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
+                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetPath failed: %d", (int) rc);
+                SDL_free(path);
+                return NULL;
+            }
+            slen *= 2;  // try again with a bigger buffer.
+        }
+
+        *cached_path = (char *) SDL_realloc(path, SDL_strlen(path) + 1);  // shrink it down.
+        if (!*cached_path) {
+            *cached_path = path;  // oh well, _don't_ shrink it down...
+        }
+    }
+
+    return *cached_path;
+}
+
+const char *SDL_GetOpenHarmonyInternalStoragePath(void)
+{
+    static char *files_path = NULL;
+    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetFilesDir, &files_path);
+}
+
+const char *SDL_GetOpenHarmonyInternalCachePath(void)
+{
+    static char *cache_path = NULL;
+    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetCacheDir, &cache_path);
+}]=])
+
+# Fix 1 (null ref safety): Guard CallJSChangeSysBars and CallJSChangeScreenSaver when window_ref is cleared
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSChangeSysBars null window_ref guard"
+[=[    napi_value window = GetNapiRefValue(env, window_ref);
+    napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
+    CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);]=]
+[=[    if (!window_ref) {
+        return;
+    }
+    napi_value window = GetNapiRefValue(env, window_ref);
+    if (!window) {
+        return;
+    }
+    napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
+    CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver null window_ref guard"
+[=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    napi_value window = GetNapiRefValue(env, window_ref);
+    napi_value args[] = { GetNapiBoolean(env, (userdata != NULL)), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
+    CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
+}]=]
+[=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!window_ref) {
+        return;
+    }
+    napi_value window = GetNapiRefValue(env, window_ref);
+    if (!window) {
+        return;
+    }
+    napi_value args[] = { GetNapiBoolean(env, (userdata != NULL)), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
+    CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
+}]=])
+
+# Fix 2: Export SDL_OpenHarmonySetSurfaceCallbacks and dispatch custom surface callbacks
+sdl3_patch_exact("${ohos_core_c}" "Fix 2: SDL_OpenHarmonySetSurfaceCallbacks and XComponent hooks"
+[=[// Callbacks into our custom XComponent.
+static void SDL_XComponent_OnSurfaceCreatedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_assert(native_resource_mgr != NULL);   // ArkTS should have sent us this at startup. Are you using our startup scripts?
+    extern void SDL_OpenHarmonyMainSurfaceCreated(void);  // this is in src/main/openharmony/SDL_sysmain_runapp.c
+    SDL_OpenHarmonyVideoSurfaceCreated(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    SDL_OpenHarmonyMainSurfaceCreated();  // start the actual native code app if this is the first surface.
+}
+
+static void SDL_XComponent_OnFrameCallback(OH_NativeXComponent* component, uint64_t timestamp, uint64_t targetTimestamp)
+{
+    extern void SDL_OpenHarmonyOnFrameCallback(void);  // this is in src/main/openharmony/SDL_sysmain_callbacks.c
+    SDL_OpenHarmonyOnFrameCallback();  // This fires SDL_AppInterate.
+}
+
+static void SDL_XComponent_OnSurfaceChangedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_OpenHarmonyVideoSurfaceChanged(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+}
+
+static void SDL_XComponent_OnSurfaceDestroyedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_OpenHarmonyVideoSurfaceDestroyed(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+}]=]
+[=[static void (*alicehub_surface_created_cb)(void) = NULL;
+static void (*alicehub_surface_destroyed_cb)(void) = NULL;
+
+SDL_DECLSPEC void SDLCALL SDL_OpenHarmonySetSurfaceCallbacks(void (*on_created)(void), void (*on_destroyed)(void))
+{
+    SDL_OpenHarmonyLockActivityMutex();
+    alicehub_surface_created_cb = on_created;
+    alicehub_surface_destroyed_cb = on_destroyed;
+    SDL_OpenHarmonyUnlockActivityMutex();
+}
+
+// Callbacks into our custom XComponent.
+static void SDL_XComponent_OnSurfaceCreatedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_assert(native_resource_mgr != NULL);   // ArkTS should have sent us this at startup. Are you using our startup scripts?
+    extern void SDL_OpenHarmonyMainSurfaceCreated(void);  // this is in src/main/openharmony/SDL_sysmain_runapp.c
+    SDL_OpenHarmonyVideoSurfaceCreated(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    SDL_OpenHarmonyLockActivityMutex();
+    void (*cb)(void) = alicehub_surface_created_cb;
+    SDL_OpenHarmonyUnlockActivityMutex();
+    if (cb) {
+        cb();
+    } else {
+        SDL_OpenHarmonyMainSurfaceCreated();  // start the actual native code app if this is the first surface.
+    }
+}
+
+static void SDL_XComponent_OnFrameCallback(OH_NativeXComponent* component, uint64_t timestamp, uint64_t targetTimestamp)
+{
+    extern void SDL_OpenHarmonyOnFrameCallback(void);  // this is in src/main/openharmony/SDL_sysmain_callbacks.c
+    SDL_OpenHarmonyOnFrameCallback();  // This fires SDL_AppInterate.
+}
+
+static void SDL_XComponent_OnSurfaceChangedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_OpenHarmonyVideoSurfaceChanged(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+}
+
+static void SDL_XComponent_OnSurfaceDestroyedCallback(OH_NativeXComponent* component, void* window)
+{
+    SDL_OpenHarmonyVideoSurfaceDestroyed(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    SDL_OpenHarmonyLockActivityMutex();
+    void (*cb)(void) = alicehub_surface_destroyed_cb;
+    SDL_OpenHarmonyUnlockActivityMutex();
+    if (cb) {
+        cb();
+    }
+}]=])
+
+# Fix 5 (background state tracking) + Fix 1 (setMainWindow)
+sdl3_patch_exact("${ohos_core_c}" "Fix 5: UIAbility lifecycle background state tracking"
+[=[// Our native version of UIAbility.onDestroy().
+static napi_value SDL_JS_UIAbility_OnDestroy(napi_env env, napi_callback_info info)
+{
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_SendQuit();
+    SDL_OnApplicationWillTerminate();
+
+    // !!! FIXME: clean this stuff up elsewhere (and maybe clean up more of it).
+    // !!! FIXME: alternately: Clean up _none_ of it because the process is about to go away anyhow.
+    if (commonevent_subscriber) {
+        OH_CommonEvent_UnSubscribe(commonevent_subscriber);
+        OH_CommonEvent_DestroySubscriber(commonevent_subscriber);
+        commonevent_subscriber = NULL;
+    }
+
+    SDL_free(system_locale);
+    system_locale = NULL;
+
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onForeground().
+// This is for older devices; on newer ones we use OnWillForeground and OnDidForeground instead.
+static napi_value SDL_JS_UIAbility_OnForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OnApplicationWillEnterForeground();
+    SDL_OnApplicationDidEnterForeground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWillForeground().
+// This is for newer devices; on older ones we use OnForeground instead.
+static napi_value SDL_JS_UIAbility_OnWillForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OnApplicationWillEnterForeground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onDidForeground().
+// This is for newer devices; on older ones we use OnForeground instead.
+static napi_value SDL_JS_UIAbility_OnDidForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OnApplicationDidEnterForeground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onBackground().
+// This is for older devices; on newer ones we use OnWillBackground and OnDidBackground instead.
+static napi_value SDL_JS_UIAbility_OnBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OnApplicationWillEnterBackground();
+    SDL_OnApplicationDidEnterBackground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWillBackground().
+// This is for newer devices; on older ones we use OnBackground instead.
+static napi_value SDL_JS_UIAbility_OnWillBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OnApplicationWillEnterBackground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onDidBackground().
+// This is for newer devices; on older ones we use OnBackground instead.
+static napi_value SDL_JS_UIAbility_OnDidBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OnApplicationDidEnterBackground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWindowStageCreate().
+static napi_value SDL_JS_UIAbility_OnWindowStageCreate(napi_env env, napi_callback_info info)
+{
+    // grab the window object, load "pages/Index" to continue startup.
+    //OH_LOG_Print(LOG_APP, LOG_FATAL, LOG_DOMAIN, "SDL/STARTUP", "%{public}s", SDL_FUNCTION);
+    SDL_JS_ENTRY(1);
+    napi_value windowStage = argv[0];
+    napi_value window = CallNapiMethod(env, windowStage, "getMainWindowSync", 0, NULL);
+    napi_create_reference(env, window, 1, &window_ref);
+
+    napi_value args[] = { CreateNapiString(env, "pages/Index"), CreateNapiFunction(env, NULL, SDL_JS_LoadContentResult, NULL) };
+    CallNapiMethod(env, windowStage, "loadContent", SDL_arraysize(args), args);
+
+    return GetNapiUndefined(env);
+}]=]
+[=[// Our native version of UIAbility.onDestroy().
+static napi_value SDL_JS_UIAbility_OnDestroy(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_SendQuit();
+    SDL_OnApplicationWillTerminate();
+
+    // !!! FIXME: clean this stuff up elsewhere (and maybe clean up more of it).
+    // !!! FIXME: alternately: Clean up _none_ of it because the process is about to go away anyhow.
+    if (commonevent_subscriber) {
+        OH_CommonEvent_UnSubscribe(commonevent_subscriber);
+        OH_CommonEvent_DestroySubscriber(commonevent_subscriber);
+        commonevent_subscriber = NULL;
+    }
+
+    SDL_free(system_locale);
+    system_locale = NULL;
+
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onForeground().
+// This is for older devices; on newer ones we use OnWillForeground and OnDidForeground instead.
+static napi_value SDL_JS_UIAbility_OnForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    SDL_OnApplicationWillEnterForeground();
+    SDL_OnApplicationDidEnterForeground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWillForeground().
+// This is for newer devices; on older ones we use OnForeground instead.
+static napi_value SDL_JS_UIAbility_OnWillForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    SDL_OnApplicationWillEnterForeground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onDidForeground().
+// This is for newer devices; on older ones we use OnForeground instead.
+static napi_value SDL_JS_UIAbility_OnDidForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    SDL_OnApplicationDidEnterForeground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onBackground().
+// This is for older devices; on newer ones we use OnWillBackground and OnDidBackground instead.
+static napi_value SDL_JS_UIAbility_OnBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(true);
+    SDL_OnApplicationWillEnterBackground();
+    SDL_OnApplicationDidEnterBackground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWillBackground().
+// This is for newer devices; on older ones we use OnBackground instead.
+static napi_value SDL_JS_UIAbility_OnWillBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(true);
+    SDL_OnApplicationWillEnterBackground();
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onDidBackground().
+// This is for newer devices; on older ones we use OnBackground instead.
+static napi_value SDL_JS_UIAbility_OnDidBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(true);
+    SDL_OnApplicationDidEnterBackground();
+    return GetNapiUndefined(env);
+}
+
+// Explicit ArkTS main window registration (used when takeOverAbility is false).
+static napi_value SDL_JS_SetMainWindow(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    if (window_ref) {
+        napi_delete_reference(env, window_ref);
+        window_ref = NULL;
+    }
+    if (argc >= 1 && argv[0]) {
+        napi_valuetype valtype = napi_undefined;
+        if (napi_typeof(env, argv[0], &valtype) == napi_ok &&
+            valtype != napi_null && valtype != napi_undefined) {
+            napi_create_reference(env, argv[0], 1, &window_ref);
+        }
+    }
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWindowStageCreate().
+static napi_value SDL_JS_UIAbility_OnWindowStageCreate(napi_env env, napi_callback_info info)
+{
+    // grab the window object, load "pages/Index" to continue startup.
+    //OH_LOG_Print(LOG_APP, LOG_FATAL, LOG_DOMAIN, "SDL/STARTUP", "%{public}s", SDL_FUNCTION);
+    SDL_JS_ENTRY(1);
+    napi_value windowStage = argv[0];
+    napi_value window = CallNapiMethod(env, windowStage, "getMainWindowSync", 0, NULL);
+    if (window_ref) {
+        napi_delete_reference(env, window_ref);
+        window_ref = NULL;
+    }
+    napi_create_reference(env, window, 1, &window_ref);
+
+    napi_value args[] = { CreateNapiString(env, "pages/Index"), CreateNapiFunction(env, NULL, SDL_JS_LoadContentResult, NULL) };
+    CallNapiMethod(env, windowStage, "loadContent", SDL_arraysize(args), args);
+
+    return GetNapiUndefined(env);
+}]=])
+
+# Fix 1: SDL_JS_ProvideArkTSObjects optional 6th arg takeOverAbility
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: SDL_JS_ProvideArkTSObjects optional takeOverAbility"
+[=[// ArkTS calls this once near startup to pass us the Ability, so we can call back into Javascript as necessary.
+static napi_value SDL_JS_ProvideArkTSObjects(napi_env env, napi_callback_info info)
+{
+    SDL_assert(!native_resource_mgr);  // don't call this more than once!
+
+    // we don't bother cleaning up most things in this function, because they are intended to live as long as the process.
+    // !!! FIXME: but for completeness, maybe we should, in SDL_JS_UIAbility_OnDestroy().
+    #define expected_argc 5
+    SDL_JS_ENTRY(expected_argc);
+    if (argc != expected_argc) {
+        // if you hit this, we probably changed either this C code or the ArkTS code in EntryAbility.ets and you need to update one or both to get the back in sync.
+        OH_LOG_Print(LOG_APP, LOG_FATAL, LOG_DOMAIN, "SDL/STARTUP", "ProvideArkTSObjects: expected %{public}d objects, but got %{public}d! Script is out of sync? Aborting!", (int) expected_argc, (int) argc);
+        exit(1);
+    }
+    #undef expected_argc
+
+    napi_value ability = argv[0];
+    napi_value atmanager = argv[1];
+    napi_value i18nsystem = argv[2];
+    napi_value pointer = argv[3];
+    napi_value ime_controller = argv[4];
+    napi_create_reference(env, ability, 1, &ability_object_ref);
+    napi_create_reference(env, atmanager, 1, &atmanager_ref);
+    napi_create_reference(env, i18nsystem, 1, &i18nsystem_ref);
+    napi_create_reference(env, pointer, 1, &pointer_ref);
+    napi_create_reference(env, ime_controller, 1, &ime_controller_ref);
+
+    TakeOverUIAbility(env, ability);]=]
+[=[// ArkTS calls this once near startup to pass us the Ability, so we can call back into Javascript as necessary.
+static napi_value SDL_JS_ProvideArkTSObjects(napi_env env, napi_callback_info info)
+{
+    if (native_resource_mgr) {
+        return GetNapiUndefined(env);
+    }
+
+    // we don't bother cleaning up most things in this function, because they are intended to live as long as the process.
+    // !!! FIXME: but for completeness, maybe we should, in SDL_JS_UIAbility_OnDestroy().
+    SDL_JS_ENTRY(6);
+    if (argc < 5 || argc > 6) {
+        // if you hit this, we probably changed either this C code or the ArkTS code in EntryAbility.ets and you need to update one or both to get the back in sync.
+        OH_LOG_Print(LOG_APP, LOG_FATAL, LOG_DOMAIN, "SDL/STARTUP", "ProvideArkTSObjects: expected 5 or 6 objects, but got %{public}d! Script is out of sync? Aborting!", (int) argc);
+        exit(1);
+    }
+
+    bool take_over_ability = true;
+    if (argc >= 6) {
+        napi_valuetype argtype = napi_undefined;
+        if (napi_typeof(env, argv[5], &argtype) == napi_ok && argtype == napi_boolean) {
+            bool val = true;
+            if (napi_get_value_bool(env, argv[5], &val) == napi_ok) {
+                take_over_ability = val;
+            }
+        }
+    }
+
+    napi_value ability = argv[0];
+    napi_value atmanager = argv[1];
+    napi_value i18nsystem = argv[2];
+    napi_value pointer = argv[3];
+    napi_value ime_controller = argv[4];
+    napi_create_reference(env, ability, 1, &ability_object_ref);
+    napi_create_reference(env, atmanager, 1, &atmanager_ref);
+    napi_create_reference(env, i18nsystem, 1, &i18nsystem_ref);
+    napi_create_reference(env, pointer, 1, &pointer_ref);
+    napi_create_reference(env, ime_controller, 1, &ime_controller_ref);
+
+    if (take_over_ability) {
+        TakeOverUIAbility(env, ability);
+    }]=])
+
+# Fix 1 + Fix 2: Export all explicit NAPI functions & guard commonevent_subscriber once-init
+sdl3_patch_exact("${ohos_core_c}" "Fix 1+2: SDL_Init_Native_Interfaces NAPI exports & commonevent guard"
+[=[    napi_property_descriptor desc[] = {
+        { "provideArkTSObjects", NULL, SDL_JS_ProvideArkTSObjects, NULL, NULL, NULL, napi_default, NULL },
+    };
+    napi_define_properties(env, exports, SDL_arraysize(desc), desc);
+
+    // Wire into our XComponent, so we can take control from C code. If any of this fails, I assume the app will either blow up or do nothing.
+    napi_value xcompobj = GetNapiObjField(env, exports, OH_NATIVE_XCOMPONENT_OBJ);
+    if (!xcompobj) {
+        return exports;
+    }
+
+    OH_NativeXComponent *nativeXComponent = NULL;
+    if (napi_unwrap(env, xcompobj, (void **) &nativeXComponent) != napi_ok) {
+        return exports;
+    }
+
+    static OH_NativeXComponent_Callback xcomp_callbacks = {  // this MUST be static! It keeps a pointer to this, and doesn't make a copy, afaict!
+        .OnSurfaceCreated = SDL_XComponent_OnSurfaceCreatedCallback,
+        .OnSurfaceChanged = SDL_XComponent_OnSurfaceChangedCallback,
+        .OnSurfaceDestroyed = SDL_XComponent_OnSurfaceDestroyedCallback,
+        .DispatchTouchEvent = SDL_XComponent_DispatchTouchEventCallback
+    };
+    OH_NativeXComponent_RegisterCallback(nativeXComponent, &xcomp_callbacks);
+    OH_NativeXComponent_RegisterOnFrameCallback(nativeXComponent, SDL_XComponent_OnFrameCallback);
+
+    static OH_NativeXComponent_MouseEvent_Callback xcomp_mouse_callbacks = {
+        .DispatchMouseEvent = SDL_XComponent_DispatchMouseEventCallback,
+        .DispatchHoverEvent = SDL_XComponent_DispatchHoverEventCallback
+    };
+    OH_NativeXComponent_RegisterMouseEventCallback(nativeXComponent, &xcomp_mouse_callbacks);
+
+    // only AXIS events supported here, at the moment, apparently, but most of the other things (mouse, touch, key) come through other supported callbacks.
+    // "Axis" in this case only means mousewheel, afaict.
+    OH_NativeXComponent_RegisterUIInputEventCallback(nativeXComponent, SDL_XComponent_DispatchUIInputEventCallback, ARKUI_UIINPUTEVENT_TYPE_AXIS);
+
+    OH_NativeXComponent_RegisterKeyEventCallback(nativeXComponent, SDL_XComponent_DispatchKeyEventCallback);
+
+    static const char * const common_events[] = { COMMON_EVENT_LOCALE_CHANGED };
+    CommonEvent_SubscribeInfo *subinfo = OH_CommonEvent_CreateSubscribeInfo((const char **) common_events, SDL_arraysize(common_events));
+    if (subinfo) {
+        commonevent_subscriber = OH_CommonEvent_CreateSubscriber(subinfo, OpenHarmonyCommonEventReceiver);
+        if (commonevent_subscriber) {
+            OH_CommonEvent_Subscribe(commonevent_subscriber);
+        }
+        OH_CommonEvent_DestroySubscribeInfo(subinfo);
+    }]=]
+[=[    napi_property_descriptor desc[] = {
+        { "provideArkTSObjects", NULL, SDL_JS_ProvideArkTSObjects, NULL, NULL, NULL, napi_default, NULL },
+        { "setMainWindow", NULL, SDL_JS_SetMainWindow, NULL, NULL, NULL, napi_default, NULL },
+        { "onForeground", NULL, SDL_JS_UIAbility_OnForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "onBackground", NULL, SDL_JS_UIAbility_OnBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "onWillForeground", NULL, SDL_JS_UIAbility_OnWillForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "onDidForeground", NULL, SDL_JS_UIAbility_OnDidForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "onWillBackground", NULL, SDL_JS_UIAbility_OnWillBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "onDidBackground", NULL, SDL_JS_UIAbility_OnDidBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "onDestroy", NULL, SDL_JS_UIAbility_OnDestroy, NULL, NULL, NULL, napi_default, NULL },
+        { "onMemoryLevel", NULL, SDL_JS_UIAbility_OnMemoryLevel, NULL, NULL, NULL, napi_default, NULL },
+        { "onConfigurationUpdate", NULL, SDL_JS_UIAbility_OnConfigurationUpdate, NULL, NULL, NULL, napi_default, NULL },
+    };
+    napi_define_properties(env, exports, SDL_arraysize(desc), desc);
+
+    // Wire into our XComponent, so we can take control from C code. If any of this fails, I assume the app will either blow up or do nothing.
+    napi_value xcompobj = GetNapiObjField(env, exports, OH_NATIVE_XCOMPONENT_OBJ);
+    if (!xcompobj) {
+        return exports;
+    }
+
+    OH_NativeXComponent *nativeXComponent = NULL;
+    if (napi_unwrap(env, xcompobj, (void **) &nativeXComponent) != napi_ok || !nativeXComponent) {
+        return exports;
+    }
+
+    static OH_NativeXComponent_Callback xcomp_callbacks = {  // this MUST be static! It keeps a pointer to this, and doesn't make a copy, afaict!
+        .OnSurfaceCreated = SDL_XComponent_OnSurfaceCreatedCallback,
+        .OnSurfaceChanged = SDL_XComponent_OnSurfaceChangedCallback,
+        .OnSurfaceDestroyed = SDL_XComponent_OnSurfaceDestroyedCallback,
+        .DispatchTouchEvent = SDL_XComponent_DispatchTouchEventCallback
+    };
+    OH_NativeXComponent_RegisterCallback(nativeXComponent, &xcomp_callbacks);
+    OH_NativeXComponent_RegisterOnFrameCallback(nativeXComponent, SDL_XComponent_OnFrameCallback);
+
+    static OH_NativeXComponent_MouseEvent_Callback xcomp_mouse_callbacks = {
+        .DispatchMouseEvent = SDL_XComponent_DispatchMouseEventCallback,
+        .DispatchHoverEvent = SDL_XComponent_DispatchHoverEventCallback
+    };
+    OH_NativeXComponent_RegisterMouseEventCallback(nativeXComponent, &xcomp_mouse_callbacks);
+
+    // only AXIS events supported here, at the moment, apparently, but most of the other things (mouse, touch, key) come through other supported callbacks.
+    // "Axis" in this case only means mousewheel, afaict.
+    OH_NativeXComponent_RegisterUIInputEventCallback(nativeXComponent, SDL_XComponent_DispatchUIInputEventCallback, ARKUI_UIINPUTEVENT_TYPE_AXIS);
+
+    OH_NativeXComponent_RegisterKeyEventCallback(nativeXComponent, SDL_XComponent_DispatchKeyEventCallback);
+
+    if (!commonevent_subscriber) {
+        static const char * const common_events[] = { COMMON_EVENT_LOCALE_CHANGED };
+        CommonEvent_SubscribeInfo *subinfo = OH_CommonEvent_CreateSubscribeInfo((const char **) common_events, SDL_arraysize(common_events));
+        if (subinfo) {
+            commonevent_subscriber = OH_CommonEvent_CreateSubscriber(subinfo, OpenHarmonyCommonEventReceiver);
+            if (commonevent_subscriber) {
+                OH_CommonEvent_Subscribe(commonevent_subscriber);
+            }
+            OH_CommonEvent_DestroySubscribeInfo(subinfo);
+        }
+    }]=])
+
+# ---------------------------------------------------------------------------
+# 2. include/SDL3/SDL_system.h & src/dynapi/SDL_dynapi.sym (Fix 2 public export)
+# ---------------------------------------------------------------------------
+set(sdl_system_h "${SOURCE_DIR}/include/SDL3/SDL_system.h")
+sdl3_patch_exact("${sdl_system_h}" "Fix 2: Declare SDL_OpenHarmonySetSurfaceCallbacks in SDL_system.h"
+[=[extern SDL_DECLSPEC bool SDLCALL SDL_RequestOpenHarmonyPermission(const char *permission, SDL_RequestOpenHarmonyPermissionCallback cb, void *userdata);
+
+#endif /* SDL_PLATFORM_OPENHARMONY */]=]
+[=[extern SDL_DECLSPEC bool SDLCALL SDL_RequestOpenHarmonyPermission(const char *permission, SDL_RequestOpenHarmonyPermissionCallback cb, void *userdata);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonySetSurfaceCallbacks(void (*on_created)(void), void (*on_destroyed)(void));
+
+#endif /* SDL_PLATFORM_OPENHARMONY */]=])
+
+set(sdl_dynapi_sym "${SOURCE_DIR}/src/dynapi/SDL_dynapi.sym")
+sdl3_patch_exact("${sdl_dynapi_sym}" "Fix 2: Export SDL_OpenHarmonySetSurfaceCallbacks in SDL_dynapi.sym"
+[=[    # extra symbols go here (don't modify this line)]=]
+[=[    SDL_OpenHarmonySetSurfaceCallbacks;
+    # extra symbols go here (don't modify this line)]=])
+
+# ---------------------------------------------------------------------------
+# 3. src/video/openharmony/SDL_openharmonyvideo.h & .c (Fix 4 + Fix 5)
+# ---------------------------------------------------------------------------
+set(ohos_video_h "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.h")
+sdl3_patch_exact("${ohos_video_h}" "Fix 5: Declare OpenHarmony activity mutex & surface state helpers"
+[=[// Get the app's current native window.
+extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);]=]
+[=[// Get the app's current native window.
+extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyGetNativeWindowPointersLocked(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyLockActivityMutex(void);
+extern void SDL_OpenHarmonyUnlockActivityMutex(void);
+extern void SDL_OpenHarmonySetBackgroundState(bool in_background);
+extern bool SDL_OpenHarmonyIsInBackground(void);
+extern bool SDL_OpenHarmonyHasValidSurface(void);
+extern bool SDL_OpenHarmonyConsumeSurfaceChanged(void);]=])
+
+set(ohos_video_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.c")
+sdl3_patch_exact("${ohos_video_c}" "Fix 5: Include pthread.h in SDL_openharmonyvideo.c"
+[=[#include <window_manager/oh_display_manager.h>]=]
+[=[#include <pthread.h>
+#include <window_manager/oh_display_manager.h>]=])
+
+sdl3_patch_exact("${ohos_video_c}" "Fix 4+5: Mutex-guarded surface/background state & VideoSurfaceChanged null guard"
+[=[static OH_NativeXComponent *native_xcomponent = NULL;
+static void *native_window = NULL;
+
+void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window)
+{
+    *xcomponent = (void *) native_xcomponent;
+    *window = (void *) native_window;
+}
+
+void SDL_OpenHarmonyVideoSurfaceDestroyed(void *component, void *window)
+{
+    SDL_assert(native_xcomponent == ((OH_NativeXComponent *) component));  // right now we assume one surface, one window.
+    native_xcomponent = NULL;
+    native_window = NULL;
+}
+
+void SDL_OpenHarmonyVideoSurfaceChanged(void *component, void *window)
+{
+    SDL_assert(native_xcomponent == ((OH_NativeXComponent *) component));  // right now we assume one surface, one window.
+    uint64_t w, h;
+    OH_NativeXComponent_GetXComponentSize(native_xcomponent, native_window, &w, &h);
+    SDL_SendWindowEvent(OPENHARMONY_Window, SDL_EVENT_WINDOW_RESIZED, (int) w, (int) h);
+}
+
+void SDL_OpenHarmonyVideoSurfaceCreated(void *component, void *window)
+{
+    SDL_assert(native_xcomponent == NULL);  // right now we assume one surface, one window.
+    native_xcomponent = (OH_NativeXComponent *) component;
+    native_window = window;
+}]=]
+[=[static pthread_mutex_t ohos_activity_mutex = PTHREAD_MUTEX_INITIALIZER;
+static OH_NativeXComponent *native_xcomponent = NULL;
+static void *native_window = NULL;
+static bool ohos_in_background = false;
+static bool ohos_surface_valid = false;
+static bool ohos_surface_changed = false;
+
+void SDL_OpenHarmonyLockActivityMutex(void)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonyUnlockActivityMutex(void)
+{
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonySetBackgroundState(bool in_background)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    ohos_in_background = in_background;
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+bool SDL_OpenHarmonyIsInBackground(void)
+{
+    return ohos_in_background;
+}
+
+bool SDL_OpenHarmonyHasValidSurface(void)
+{
+    return ohos_surface_valid && native_xcomponent != NULL && native_window != NULL;
+}
+
+bool SDL_OpenHarmonyConsumeSurfaceChanged(void)
+{
+    const bool changed = ohos_surface_changed;
+    ohos_surface_changed = false;
+    return changed;
+}
+
+void SDL_OpenHarmonyGetNativeWindowPointersLocked(void **xcomponent, void **window)
+{
+    *xcomponent = (void *) native_xcomponent;
+    *window = (void *) native_window;
+}
+
+void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    *xcomponent = (void *) native_xcomponent;
+    *window = (void *) native_window;
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonyVideoSurfaceDestroyed(void *component, void *window)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    if (native_xcomponent == ((OH_NativeXComponent *) component) || native_window == window) {
+        native_xcomponent = NULL;
+        native_window = NULL;
+        ohos_surface_valid = false;
+        if (OPENHARMONY_Window && OPENHARMONY_Window->internal) {
+            SDL_WindowData *data = OPENHARMONY_Window->internal;
+            data->native_xcomponent = NULL;
+            data->native_window = NULL;
+            ohos_surface_changed = true;
+        }
+    }
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonyVideoSurfaceChanged(void *component, void *window)
+{
+    if (!OPENHARMONY_Window) {
+        return;
+    }
+    pthread_mutex_lock(&ohos_activity_mutex);
+    if (!OPENHARMONY_Window || !native_xcomponent || !native_window ||
+        native_xcomponent != ((OH_NativeXComponent *) component)) {
+        pthread_mutex_unlock(&ohos_activity_mutex);
+        return;
+    }
+    uint64_t w = 0, h = 0;
+    OH_NativeXComponent_GetXComponentSize(native_xcomponent, native_window, &w, &h);
+    if (w > 0 && h > 0) {
+        SDL_SendWindowEvent(OPENHARMONY_Window, SDL_EVENT_WINDOW_RESIZED, (int) w, (int) h);
+    }
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+void SDL_OpenHarmonyVideoSurfaceCreated(void *component, void *window)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    native_xcomponent = (OH_NativeXComponent *) component;
+    native_window = window;
+    ohos_surface_valid = (native_xcomponent != NULL && native_window != NULL);
+    if (OPENHARMONY_Window && OPENHARMONY_Window->internal) {
+        SDL_WindowData *data = OPENHARMONY_Window->internal;
+        if (data->native_window != window) {
+            ohos_surface_changed = true;
+        }
+        data->native_xcomponent = native_xcomponent;
+        data->native_window = native_window;
+    }
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}]=])
+
+sdl3_patch_exact("${ohos_video_c}" "Fix 5: Clear OPENHARMONY_Window cleanly in OPENHARMONY_VideoQuit"
+[=[void OPENHARMONY_VideoQuit(SDL_VideoDevice *_this)
+{
+    OPENHARMONY_QuitClipboard(_this);]=]
+[=[void OPENHARMONY_VideoQuit(SDL_VideoDevice *_this)
+{
+    SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_Window = NULL;
+    ohos_surface_changed = false;
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    OPENHARMONY_QuitClipboard(_this);]=])
+
+# ---------------------------------------------------------------------------
+# 4. src/video/openharmony/SDL_openharmonywindow.c (Fix 5)
+# ---------------------------------------------------------------------------
+set(ohos_window_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonywindow.c")
+
+sdl3_patch_exact("${ohos_window_c}" "Fix 5: Mutex-guarded OPENHARMONY_CreateWindow"
+[=[    // !!! FIXME: Android has locking here; maybe it isn't necessary for OpenHarmony? What happens if we're in a background thread?
+    //if (!OPENHARMONY_WaitActiveAndLockActivity()) {
+    //    return false;
+    //}
+
+    if (OPENHARMONY_Window) {
+        result = SDL_SetError("SDL on OpenHarmony (currently) only supports one window");
+        goto endfunction;
+    }
+
+    void *voidxcomp, *native_window;
+    SDL_OpenHarmonyGetNativeWindowPointers(&voidxcomp, &native_window);]=]
+[=[    SDL_OpenHarmonyLockActivityMutex();
+
+    if (OPENHARMONY_Window) {
+        result = SDL_SetError("SDL on OpenHarmony (currently) only supports one window");
+        goto endfunction;
+    }
+
+    void *voidxcomp = NULL, *native_window = NULL;
+    SDL_OpenHarmonyGetNativeWindowPointersLocked(&voidxcomp, &native_window);]=])
+
+sdl3_patch_exact("${ohos_window_c}" "Fix 5: Consume surface_changed & unlock mutex in OPENHARMONY_CreateWindow"
+[=[    window->internal = data;
+    OPENHARMONY_Window = window;
+
+endfunction:
+
+    // !!! FIXME: Android has locking here; maybe it isn't necessary for OpenHarmony? What happens if we're in a background thread?
+    //Android_UnlockActivityMutex();
+
+    return result;]=]
+[=[    window->internal = data;
+    OPENHARMONY_Window = window;
+    (void) SDL_OpenHarmonyConsumeSurfaceChanged();
+
+endfunction:
+
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    return result;]=])
+
+sdl3_patch_exact("${ohos_window_c}" "Fix 5: Mutex-guarded OPENHARMONY_DestroyWindow with clean EGL unbind"
+[=[void OPENHARMONY_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    // !!! FIXME: Android has locking here; maybe it isn't necessary for OpenHarmony? What happens if we're in a background thread?
+    //Android_LockActivityMutex();
+
+    if (window == OPENHARMONY_Window) {
+        OPENHARMONY_Window = NULL;
+
+        if (window->internal) {
+            SDL_WindowData *data = window->internal;
+
+#ifdef SDL_VIDEO_OPENGL_EGL
+            if (data->egl_surface != EGL_NO_SURFACE) {
+                SDL_EGL_DestroySurface(_this, data->egl_surface);
+            }
+#endif
+
+            // the XComponent and native window live past the SDL_Window; it can be reused for future windows.
+
+            SDL_free(window->internal);
+            window->internal = NULL;
+        }
+    }
+
+    //Android_UnlockActivityMutex();
+}]=]
+[=[void OPENHARMONY_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_OpenHarmonyLockActivityMutex();
+
+    if (window == OPENHARMONY_Window) {
+        OPENHARMONY_Window = NULL;
+    }
+
+    if (window && window->internal) {
+        SDL_WindowData *data = window->internal;
+
+#ifdef SDL_VIDEO_OPENGL_EGL
+        if (data->egl_surface != EGL_NO_SURFACE) {
+            SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+            SDL_EGL_DestroySurface(_this, data->egl_surface);
+            data->egl_surface = EGL_NO_SURFACE;
+        }
+#endif
+
+        // the XComponent and native window live past the SDL_Window; it can be reused for future windows.
+
+        SDL_free(window->internal);
+        window->internal = NULL;
+    }
+
+    SDL_OpenHarmonyUnlockActivityMutex();
+}]=])
+
+# ---------------------------------------------------------------------------
+# 5. src/video/openharmony/SDL_openharmonyopengl.h & .c (Fix 5)
+# ---------------------------------------------------------------------------
+set(ohos_opengl_h "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyopengl.h")
+sdl3_patch_exact("${ohos_opengl_h}" "Fix 5: Declare OPENHARMONY_GLES_SyncSurfaceLocked"
+[=[extern bool OPENHARMONY_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path);]=]
+[=[extern bool OPENHARMONY_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path);
+extern void OPENHARMONY_GLES_SyncSurfaceLocked(SDL_VideoDevice *_this, SDL_Window *window);]=])
+
+set(ohos_opengl_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyopengl.c")
+sdl3_patch_exact("${ohos_opengl_c}" "Fix 5: Mutex-guarded EGL surface detach/recreate & SwapWindow"
+[=[bool OPENHARMONY_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+{
+    if (window && context) {
+        return SDL_EGL_MakeCurrent(_this, window->internal->egl_surface, context);
+    } else {
+        return SDL_EGL_MakeCurrent(_this, NULL, NULL);
+    }
+}
+
+SDL_GLContext OPENHARMONY_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_GLContext result;
+
+    // !!! FIXME: Android has locking here; maybe it isn't necessary for OpenHarmony? What happens if we're in a background thread?
+    //if (!OPENHARMONY_WaitActiveAndLockActivity()) {
+    //    return NULL;
+    //}
+
+    result = SDL_EGL_CreateContext(_this, window->internal->egl_surface);
+
+    //OPENHARMONY_UnlockActivityMutex();
+
+    return result;
+}
+
+bool OPENHARMONY_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    bool result;
+
+    // !!! FIXME: Android has locking here; maybe it isn't necessary for OpenHarmony? What happens if we're in a background thread?
+    //OPENHARMONY_LockActivityMutex();
+
+    result = SDL_EGL_SwapBuffers(_this, window->internal->egl_surface);
+
+    //OPENHARMONY_UnlockActivityMutex();
+
+    return result;
+}]=]
+[=[void OPENHARMONY_GLES_SyncSurfaceLocked(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    if (!window || !window->internal || !(window->flags & SDL_WINDOW_OPENGL)) {
+        return;
+    }
+
+    SDL_WindowData *data = window->internal;
+    if (!SDL_OpenHarmonyHasValidSurface()) {
+        if (data->egl_surface != EGL_NO_SURFACE) {
+            SDL_GLContext cur_ctx = SDL_GL_GetCurrentContext();
+            if (cur_ctx) {
+                data->egl_context = (EGLContext) cur_ctx;
+            }
+            int interval = 0;
+            if (SDL_EGL_GetSwapInterval(_this, &interval)) {
+                data->has_swap_interval = 1;
+                data->swap_interval = interval;
+            }
+            SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+            SDL_EGL_DestroySurface(_this, data->egl_surface);
+            data->egl_surface = EGL_NO_SURFACE;
+            SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_SURFACE_POINTER, data->egl_surface);
+            data->backup_done = true;
+        }
+        return;
+    }
+
+    if (!SDL_OpenHarmonyIsInBackground() && data->native_window) {
+        const bool surface_changed = SDL_OpenHarmonyConsumeSurfaceChanged();
+        if (data->egl_surface == EGL_NO_SURFACE || surface_changed) {
+            EGLContext prev_ctx = data->backup_done ? data->egl_context : (EGLContext) SDL_GL_GetCurrentContext();
+            if (data->egl_surface != EGL_NO_SURFACE) {
+                SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+                SDL_EGL_DestroySurface(_this, data->egl_surface);
+                data->egl_surface = EGL_NO_SURFACE;
+            }
+            data->egl_surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType) data->native_window);
+            SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_SURFACE_POINTER, data->egl_surface);
+            if (data->egl_surface != EGL_NO_SURFACE) {
+                if (prev_ctx) {
+                    SDL_EGL_MakeCurrent(_this, data->egl_surface, (SDL_GLContext) prev_ctx);
+                }
+                if (data->has_swap_interval) {
+                    SDL_EGL_SetSwapInterval(_this, data->swap_interval);
+                }
+                data->backup_done = false;
+            }
+        }
+    }
+}
+
+bool OPENHARMONY_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+{
+    bool result;
+    SDL_OpenHarmonyLockActivityMutex();
+    if (window && context) {
+        SDL_WindowData *data = window->internal;
+        if (!data || !SDL_OpenHarmonyHasValidSurface() || data->egl_surface == EGL_NO_SURFACE) {
+            if (data && data->backup_done) {
+                data->egl_context = (EGLContext) context;
+                SDL_OpenHarmonyUnlockActivityMutex();
+                return true;
+            }
+            result = SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+        } else {
+            result = SDL_EGL_MakeCurrent(_this, data->egl_surface, context);
+        }
+    } else {
+        result = SDL_EGL_MakeCurrent(_this, NULL, NULL);
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+    return result;
+}
+
+SDL_GLContext OPENHARMONY_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_GLContext result = NULL;
+    if (!window || !window->internal) {
+        SDL_SetError("Invalid OpenHarmony window");
+        return NULL;
+    }
+
+    SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_GLES_SyncSurfaceLocked(_this, window);
+    if (window->internal && window->internal->egl_surface != EGL_NO_SURFACE) {
+        result = SDL_EGL_CreateContext(_this, window->internal->egl_surface);
+    } else {
+        SDL_SetError("OpenHarmony EGL surface is not available");
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    return result;
+}
+
+bool OPENHARMONY_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    bool result = true;
+    if (!window || !window->internal) {
+        return false;
+    }
+
+    SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_GLES_SyncSurfaceLocked(_this, window);
+
+    if (SDL_OpenHarmonyIsInBackground() || !SDL_OpenHarmonyHasValidSurface()) {
+        SDL_OpenHarmonyUnlockActivityMutex();
+        SDL_Delay(16);
+        return true;
+    }
+
+    if (window->internal && window->internal->egl_surface != EGL_NO_SURFACE) {
+        result = SDL_EGL_SwapBuffers(_this, window->internal->egl_surface);
+    }
+
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    return result;
+}]=])
+
+# ---------------------------------------------------------------------------
+# 6. src/video/openharmony/SDL_openharmonyevents.c (Fix 4 + Fix 5)
+# ---------------------------------------------------------------------------
+set(ohos_events_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyevents.c")
+
+sdl3_patch_exact("${ohos_events_c}" "Fix 4+5: Include SDL_openharmonyvideo.h and SDL_openharmonyopengl.h"
+[=[#include "SDL_openharmonywindow.h"]=]
+[=[#include "SDL_openharmonyvideo.h"
+#include "SDL_openharmonyopengl.h"
+#include "SDL_openharmonywindow.h"]=])
+
+sdl3_patch_exact("${ohos_events_c}" "Fix 4: Null guard in SDL_OpenHarmonyDispatchTouchEvent"
+[=[void SDL_OpenHarmonyDispatchTouchEvent(void *component, void *window)
+{
+    OH_NativeXComponent *xcomponent = (OH_NativeXComponent *) component;]=]
+[=[void SDL_OpenHarmonyDispatchTouchEvent(void *component, void *window)
+{
+    if (!OPENHARMONY_Window) {
+        return;
+    }
+    OH_NativeXComponent *xcomponent = (OH_NativeXComponent *) component;]=])
+
+sdl3_patch_exact("${ohos_events_c}" "Fix 4+5: Lock activity mutex when reading OPENHARMONY_Window in DispatchTouchEvent"
+[=[    const float normalized_x = OPENHARMONY_Window->w ? (event.x / ((float) OPENHARMONY_Window->w)) : 0.0f;
+    const float normalized_y = OPENHARMONY_Window->h ? (event.y / ((float) OPENHARMONY_Window->h)) : 0.0f;
+
+    if (tooltype == OH_NATIVEXCOMPONENT_TOOL_TYPE_FINGER) {
+        const SDL_TouchID touchid = (SDL_TouchID)(((uintptr_t)event.deviceId) + 1);
+        SDL_AddTouch(touchid, SDL_TOUCH_DEVICE_DIRECT, NULL);
+        if (sdleventtype == SDL_EVENT_FINGER_MOTION) {
+            SDL_SendTouchMotion((Uint64) event.timeStamp, touchid, (SDL_FingerID)(((uintptr_t)event.id)+1), OPENHARMONY_Window, normalized_x, normalized_y, event.force);
+        } else {
+            SDL_SendTouch((Uint64) event.timeStamp, touchid, (SDL_FingerID)(((uintptr_t)event.id)+1), OPENHARMONY_Window, sdleventtype, normalized_x, normalized_y, event.force);
+        }
+        return;
+    }]=]
+[=[    SDL_OpenHarmonyLockActivityMutex();
+    if (!OPENHARMONY_Window) {
+        SDL_OpenHarmonyUnlockActivityMutex();
+        return;
+    }
+
+    const float normalized_x = OPENHARMONY_Window->w ? (event.x / ((float) OPENHARMONY_Window->w)) : 0.0f;
+    const float normalized_y = OPENHARMONY_Window->h ? (event.y / ((float) OPENHARMONY_Window->h)) : 0.0f;
+
+    if (tooltype == OH_NATIVEXCOMPONENT_TOOL_TYPE_FINGER) {
+        const SDL_TouchID touchid = (SDL_TouchID)(((uintptr_t)event.deviceId) + 1);
+        SDL_AddTouch(touchid, SDL_TOUCH_DEVICE_DIRECT, NULL);
+        if (sdleventtype == SDL_EVENT_FINGER_MOTION) {
+            SDL_SendTouchMotion((Uint64) event.timeStamp, touchid, (SDL_FingerID)(((uintptr_t)event.id)+1), OPENHARMONY_Window, normalized_x, normalized_y, event.force);
+        } else {
+            SDL_SendTouch((Uint64) event.timeStamp, touchid, (SDL_FingerID)(((uintptr_t)event.id)+1), OPENHARMONY_Window, sdleventtype, normalized_x, normalized_y, event.force);
+        }
+        SDL_OpenHarmonyUnlockActivityMutex();
+        return;
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();]=])
+
+sdl3_patch_exact("${ohos_events_c}" "Fix 4: Null guard and disable mouse debug log in SDL_OpenHarmonyDispatchMouseEvent"
+[=[void SDL_OpenHarmonyDispatchMouseEvent(void *component, void *window)
+{
+    OH_NativeXComponent *xcomponent = (OH_NativeXComponent *) component;
+    OH_NativeXComponent_MouseEvent event;
+    if (OH_NativeXComponent_GetMouseEvent(xcomponent, window, &event) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        return;  // oh well.
+    }
+
+#if 1
+    SDL_Log("MOUSE EVENT! screenX=%f screenY=%f x=%f y=%f timestamp=%lld action=%d button=0x%X", event.screenX, event.screenY, event.x, event.y, (long long) event.timestamp, (int) event.action, (unsigned int) event.button);
+#endif
+
+    const SDL_MouseID mouseid = SDL_DEFAULT_MOUSE_ID;  // !!! FIXME: should this be SDL_GLOBAL_MOUSE_ID or SDL_DEFAULT_MOUSE_ID?
+    bool down = false;
+    switch (event.action) {
+        case OH_NATIVEXCOMPONENT_MOUSE_PRESS:
+            down = true;
+            SDL_FALLTHROUGH;
+        case OH_NATIVEXCOMPONENT_MOUSE_RELEASE:
+            // these are bitmasks, so while I _assume_ you won't see more than one button per event, check them all separately, just in case.
+            #define CHECK_BUTTON(ohos, sdl) if (event.button & OH_NATIVEXCOMPONENT_##ohos##_BUTTON) { SDL_SendMouseButton((Uint64) event.timestamp, OPENHARMONY_Window, mouseid, SDL_BUTTON_##sdl, down); }
+            CHECK_BUTTON(LEFT, LEFT);
+            CHECK_BUTTON(RIGHT, RIGHT);
+            CHECK_BUTTON(MIDDLE, MIDDLE);
+            CHECK_BUTTON(BACK, X1);
+            CHECK_BUTTON(FORWARD, X2);
+            #undef CHECK_BUTTON
+            break;
+
+        case OH_NATIVEXCOMPONENT_MOUSE_MOVE:
+            SDL_SendMouseMotion((Uint64) event.timestamp, OPENHARMONY_Window, mouseid, false, event.x, event.y);
+            break;
+
+        default: break;  // nothing to do?
+    }
+}]=]
+[=[void SDL_OpenHarmonyDispatchMouseEvent(void *component, void *window)
+{
+    if (!OPENHARMONY_Window) {
+        return;
+    }
+    OH_NativeXComponent *xcomponent = (OH_NativeXComponent *) component;
+    OH_NativeXComponent_MouseEvent event;
+    if (OH_NativeXComponent_GetMouseEvent(xcomponent, window, &event) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+        return;  // oh well.
+    }
+
+#if 0
+    SDL_Log("MOUSE EVENT! screenX=%f screenY=%f x=%f y=%f timestamp=%lld action=%d button=0x%X", event.screenX, event.screenY, event.x, event.y, (long long) event.timestamp, (int) event.action, (unsigned int) event.button);
+#endif
+
+    SDL_OpenHarmonyLockActivityMutex();
+    if (!OPENHARMONY_Window) {
+        SDL_OpenHarmonyUnlockActivityMutex();
+        return;
+    }
+
+    const SDL_MouseID mouseid = SDL_DEFAULT_MOUSE_ID;  // !!! FIXME: should this be SDL_GLOBAL_MOUSE_ID or SDL_DEFAULT_MOUSE_ID?
+    bool down = false;
+    switch (event.action) {
+        case OH_NATIVEXCOMPONENT_MOUSE_PRESS:
+            down = true;
+            SDL_FALLTHROUGH;
+        case OH_NATIVEXCOMPONENT_MOUSE_RELEASE:
+            // these are bitmasks, so while I _assume_ you won't see more than one button per event, check them all separately, just in case.
+            #define CHECK_BUTTON(ohos, sdl) if (event.button & OH_NATIVEXCOMPONENT_##ohos##_BUTTON) { SDL_SendMouseButton((Uint64) event.timestamp, OPENHARMONY_Window, mouseid, SDL_BUTTON_##sdl, down); }
+            CHECK_BUTTON(LEFT, LEFT);
+            CHECK_BUTTON(RIGHT, RIGHT);
+            CHECK_BUTTON(MIDDLE, MIDDLE);
+            CHECK_BUTTON(BACK, X1);
+            CHECK_BUTTON(FORWARD, X2);
+            #undef CHECK_BUTTON
+            break;
+
+        case OH_NATIVEXCOMPONENT_MOUSE_MOVE:
+            SDL_SendMouseMotion((Uint64) event.timestamp, OPENHARMONY_Window, mouseid, false, event.x, event.y);
+            break;
+
+        default: break;  // nothing to do?
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+}]=])
+
+sdl3_patch_exact("${ohos_events_c}" "Fix 4: Null guard in SDL_OpenHarmonyDispatchUIInputEvent"
+[=[void SDL_OpenHarmonyDispatchUIInputEvent(void *vcomponent, void *vevent, int32_t vtype)
+{
+//    OH_NativeXComponent *component = (OH_NativeXComponent *) vcomponent;
+    ArkUI_UIInputEvent *event = (ArkUI_UIInputEvent *) vevent;
+    const ArkUI_UIInputEvent_Type type = (const ArkUI_UIInputEvent_Type) vtype;
+
+    if (type != ARKUI_UIINPUTEVENT_TYPE_AXIS) {
+        return;  // this is all we handle here for now. Maybe more in the future!
+    } else if (OH_ArkUI_UIInputEvent_GetSourceType(event) != UI_INPUT_EVENT_SOURCE_TYPE_MOUSE) {
+        return;  // skip two-finger scrolling (...for now...?)
+    }
+
+    const SDL_MouseID mouseid = SDL_DEFAULT_MOUSE_ID;  // !!! FIXME: should this be SDL_GLOBAL_MOUSE_ID or SDL_DEFAULT_MOUSE_ID?
+    const double vertical = OH_ArkUI_AxisEvent_GetVerticalAxisValue(event);
+    if (vertical != 0.0) {
+        // !!! FIXME: OpenHarmony has a system setting for "natural" scrolling we can use for SDL_MouseWheelDirection, but I
+        // !!! FIXME: don't know how to access it right now.
+        // a single "click" of the wheel on my mouse is 45 degrees (360 / 8 click positions), so let's assume that's normal (and what Windows would do with WHEEL_DELTA, which is a different value with the same concept).
+        SDL_SendMouseWheel((Uint64) OH_ArkUI_UIInputEvent_GetEventTime(event), OPENHARMONY_Window, mouseid, 0.0f, -(vertical / 45.0f), SDL_MOUSEWHEEL_NORMAL);
+    }]=]
+[=[void SDL_OpenHarmonyDispatchUIInputEvent(void *vcomponent, void *vevent, int32_t vtype)
+{
+    if (!OPENHARMONY_Window) {
+        return;
+    }
+//    OH_NativeXComponent *component = (OH_NativeXComponent *) vcomponent;
+    ArkUI_UIInputEvent *event = (ArkUI_UIInputEvent *) vevent;
+    const ArkUI_UIInputEvent_Type type = (const ArkUI_UIInputEvent_Type) vtype;
+
+    if (type != ARKUI_UIINPUTEVENT_TYPE_AXIS) {
+        return;  // this is all we handle here for now. Maybe more in the future!
+    } else if (OH_ArkUI_UIInputEvent_GetSourceType(event) != UI_INPUT_EVENT_SOURCE_TYPE_MOUSE) {
+        return;  // skip two-finger scrolling (...for now...?)
+    }
+
+    const SDL_MouseID mouseid = SDL_DEFAULT_MOUSE_ID;  // !!! FIXME: should this be SDL_GLOBAL_MOUSE_ID or SDL_DEFAULT_MOUSE_ID?
+    const double vertical = OH_ArkUI_AxisEvent_GetVerticalAxisValue(event);
+    if (vertical != 0.0) {
+        // !!! FIXME: OpenHarmony has a system setting for "natural" scrolling we can use for SDL_MouseWheelDirection, but I
+        // !!! FIXME: don't know how to access it right now.
+        // a single "click" of the wheel on my mouse is 45 degrees (360 / 8 click positions), so let's assume that's normal (and what Windows would do with WHEEL_DELTA, which is a different value with the same concept).
+        SDL_OpenHarmonyLockActivityMutex();
+        if (OPENHARMONY_Window) {
+            SDL_SendMouseWheel((Uint64) OH_ArkUI_UIInputEvent_GetEventTime(event), OPENHARMONY_Window, mouseid, 0.0f, -(vertical / 45.0f), SDL_MOUSEWHEEL_NORMAL);
+        }
+        SDL_OpenHarmonyUnlockActivityMutex();
+    }]=])
+
+sdl3_patch_exact("${ohos_events_c}" "Fix 4: Null guard in SDL_OpenHarmonyDispatchKeyEvent"
+[=[void SDL_OpenHarmonyDispatchKeyEvent(void *component, void *window)
+{
+    OH_NativeXComponent *xcomponent = (OH_NativeXComponent *) component;]=]
+[=[void SDL_OpenHarmonyDispatchKeyEvent(void *component, void *window)
+{
+    if (!OPENHARMONY_Window) {
+        return;
+    }
+    OH_NativeXComponent *xcomponent = (OH_NativeXComponent *) component;]=])
+
+sdl3_patch_exact("${ohos_events_c}" "Fix 4+5: Mutex-guarded dispatch in SDL_OpenHarmonyDispatchKeyEvent and PumpEvents EGL sync"
+[=[    SDL_SendKeyboardKey((Uint64) timestamp, SDL_DEFAULT_KEYBOARD_ID, keycode, scancode, down);
+}
+
+void OPENHARMONY_InitEvents(void)
+{
+}
+
+void OPENHARMONY_PumpEvents(SDL_VideoDevice *_this)
+{
+}]=]
+[=[    SDL_OpenHarmonyLockActivityMutex();
+    if (OPENHARMONY_Window) {
+        SDL_SendKeyboardKey((Uint64) timestamp, SDL_DEFAULT_KEYBOARD_ID, keycode, scancode, down);
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+}
+
+void OPENHARMONY_InitEvents(void)
+{
+}
+
+void OPENHARMONY_PumpEvents(SDL_VideoDevice *_this)
+{
+#ifdef SDL_VIDEO_OPENGL_EGL
+    SDL_OpenHarmonyLockActivityMutex();
+    if (OPENHARMONY_Window) {
+        OPENHARMONY_GLES_SyncSurfaceLocked(_this, OPENHARMONY_Window);
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+#endif
+}]=])

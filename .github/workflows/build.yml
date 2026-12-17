@@ -990,6 +990,147 @@ jobs:
           path: AliceHub-*-web-wasm.zip
           if-no-files-found: error
 
+  harmonyos:
+    name: Build unsigned HarmonyOS NEXT HAP
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      OHOS_CMDTOOLS_VERSION: '6.0.1.251'
+      OHOS_CMDTOOLS_URL: 'https://huggingface.co/csukuangfj/harmonyos-commandline-tools/resolve/main/commandline-tools-linux-x64-6.0.1.251.zip'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+          fi
+          sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 ninja-build bison flex autoconf automake libtool pkg-config unzip
+
+      - name: Cache HarmonyOS Command Line Tools
+        uses: actions/cache@v4
+        with:
+          path: .cache/ohos-cmdtools
+          key: ohos-cmdtools-linux-x64-${{ env.OHOS_CMDTOOLS_VERSION }}-v1
+
+      - name: Set up HarmonyOS Command Line Tools
+        run: |
+          set -euo pipefail
+          CMD_ROOT=$(find "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools" -maxdepth 3 -name hvigorw -type f -printf '%h\n' 2>/dev/null | head -n 1 | xargs -r dirname || true)
+          if [ -z "${CMD_ROOT}" ] || [ ! -f "${CMD_ROOT}/bin/hvigorw" ]; then
+            rm -rf "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools"
+            mkdir -p "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools"
+            curl -fSL --retry 3 --retry-delay 5 \
+              "${OHOS_CMDTOOLS_URL}" \
+              -o "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools/commandline-tools.zip"
+            unzip -q -o "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools/commandline-tools.zip" \
+              -d "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools"
+            rm -f "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools/commandline-tools.zip"
+            CMD_ROOT=$(find "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools" -maxdepth 3 -name hvigorw -type f -printf '%h\n' | head -n 1 | xargs -r dirname)
+          fi
+          if [ -z "${CMD_ROOT}" ] || [ ! -f "${CMD_ROOT}/bin/hvigorw" ]; then
+            echo "::error::Failed to locate hvigorw inside HarmonyOS Command Line Tools"
+            exit 1
+          fi
+          chmod +x "${CMD_ROOT}/bin/"* 2>/dev/null || true
+          echo "COMMANDLINE_TOOLS=${CMD_ROOT}" >> "$GITHUB_ENV"
+          echo "OHOS_CLT_HOME=${CMD_ROOT}" >> "$GITHUB_ENV"
+          echo "DEVECO_SDK_HOME=${CMD_ROOT}/sdk" >> "$GITHUB_ENV"
+          echo "OHOS_SDK_HOME=${CMD_ROOT}/sdk/default/openharmony" >> "$GITHUB_ENV"
+          echo "OHOS_NATIVE_HOME=${CMD_ROOT}/sdk/default/openharmony/native" >> "$GITHUB_ENV"
+          echo "OHOS_NDK_HOME=${CMD_ROOT}/sdk/default/openharmony/native" >> "$GITHUB_ENV"
+          if [ -d "${CMD_ROOT}/tool/node/bin" ]; then
+            echo "NODE_HOME=${CMD_ROOT}/tool/node" >> "$GITHUB_ENV"
+            echo "${CMD_ROOT}/tool/node/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d "${CMD_ROOT}/jbr/bin" ]; then
+            echo "JAVA_HOME=${CMD_ROOT}/jbr" >> "$GITHUB_ENV"
+            echo "${CMD_ROOT}/jbr/bin" >> "$GITHUB_PATH"
+          fi
+          echo "${CMD_ROOT}/bin" >> "$GITHUB_PATH"
+          if [ -d "${CMD_ROOT}/sdk/default/openharmony/native/build-tools/cmake/bin" ]; then
+            echo "${CMD_ROOT}/sdk/default/openharmony/native/build-tools/cmake/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Cache Hvigor
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.hvigor
+            ~/.ohpm
+          key: ohos-hvigor-v1-${{ runner.os }}-${{ hashFiles('ohos/hvigor/**', 'ohos/oh-package.json5', 'ohos/entry/oh-package.json5', 'ohos/build-profile.json5') }}
+          restore-keys: |
+            ohos-hvigor-v1-${{ runner.os }}-
+
+      - name: Cache HarmonyOS native dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ohos-arm64-v8a/*
+            build/ohos-arm64-v8a/.ninja_log
+            build/ohos-arm64-v8a/.ninja_deps
+            !build/ohos-arm64-v8a/xsystem4-prefix
+            !build/ohos-arm64-v8a/xsystem35-prefix
+            !build/ohos-arm64-v8a/system3-prefix
+            !build/ohos-arm64-v8a/alicehub_ohos-prefix
+          key: ohos-native-v1-${{ runner.os }}-${{ env.OHOS_CMDTOOLS_VERSION }}-${{ hashFiles('ohos/CMakeLists.txt', 'ohos/build-native.sh', 'ohos/*.cmake', 'cmake/patch-libsndfile-opus.cmake') }}
+          restore-keys: |
+            ohos-native-v1-${{ runner.os }}-${{ env.OHOS_CMDTOOLS_VERSION }}-
+
+      - name: Sync HarmonyOS catalog and run unit tests
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          python3 scripts/generate_ohos_catalog.py --sync --commit "${SHORT_SHA}"
+          python3 scripts/generate_ohos_catalog.py --check
+          python3 -B -m unittest xsystem4/test/native/test_ohos_port.py -v
+
+      - name: Build HarmonyOS native libraries
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' ./ohos/build-native.sh
+          chmod +x ./ohos/build-native.sh
+          ./ohos/build-native.sh
+
+      - name: Build unsigned HarmonyOS HAP
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          run_num = int(os.environ.get("RUN_NUMBER", "1") or "1")
+          app_path = Path("ohos/AppScope/app.json5")
+          doc = json.loads(app_path.read_text(encoding="utf-8"))
+          doc["app"]["versionCode"] = 1000000 + run_num
+          doc["app"]["versionName"] = f"1.0.{run_num}"
+          app_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          PY
+          (
+            cd ohos
+            if command -v ohpm >/dev/null 2>&1; then
+              ohpm install --all
+            fi
+            hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+          )
+          HAP_SRC="ohos/entry/build/default/outputs/default/entry-default-unsigned.hap"
+          test -f "${HAP_SRC}"
+          cp "${HAP_SRC}" "AliceHub-${SHORT_SHA}-ohos-unsigned.hap"
+          ls -lh "AliceHub-${SHORT_SHA}-ohos-unsigned.hap"
+
+      - name: Upload unsigned HarmonyOS HAP
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-ohos-unsigned
+          path: AliceHub-*-ohos-unsigned.hap
+          if-no-files-found: error
+
   # ===== Release: GitHub Release -> self-hosted stores -> website (see RELEASING.md) =====
   # Runs only when cutting a release:
   #   gh workflow run build.yml --ref main -f release=true     (or push a 7-character commit-SHA tag)
@@ -1000,7 +1141,7 @@ jobs:
   # are wired up explicitly below.
   release:
     name: Publish GitHub Release
-    needs: [build, switch, ios, steamdeck, macos, windows, linux-test, linux-flatpak, wasm]
+    needs: [build, switch, ios, harmonyos, steamdeck, macos, windows, linux-test, linux-flatpak, wasm]
     if: >-
       always() && !cancelled() &&
       ((github.event_name == 'workflow_dispatch' && inputs.release) ||

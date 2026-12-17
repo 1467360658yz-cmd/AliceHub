@@ -2149,7 +2149,7 @@ static void _ald_init(enum asset_type type, struct archive *ar)
 	assets[type] = &manager->manager;
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void asset_manager_fini(void)
 {
 	asset_cg_archive_lock(ASSET_CG);

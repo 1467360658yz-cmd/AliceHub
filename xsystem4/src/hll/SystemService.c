@@ -273,7 +273,7 @@ struct window_settings {
 	bool close_game_confirm;
 };
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 #define SYSTEMSERVICE_MOBILE_PLATFORM 1
 #endif
 
@@ -563,7 +563,7 @@ static bool SystemService_IsExistPlayingManual(void) {
 	return exists;
 }
 
-#if !defined(_WIN32) && !defined(ALICEHUB_IOS) && !defined(__ANDROID__)
+#if !defined(_WIN32) && !defined(ALICEHUB_IOS) && !defined(__ANDROID__) && !defined(ALICEHUB_OHOS)
 static char *percent_encode(const char *str) {
 	const char *hex = "0123456789ABCDEF";
 	// Worst case all characters are percent-encoded
@@ -600,6 +600,8 @@ static void SystemService_OpenPlayingManual(void) {
 	char *filename = get_manual_filename();
 	alicehub_ios_open_manual(filename);
 	free(filename);
+#elif defined(ALICEHUB_OHOS)
+	return;
 #else
 	char *filename = get_manual_filename();
 
@@ -943,6 +945,8 @@ static struct string *SystemService_GetOSInfo(void)
 {
 #if defined(__ANDROID__)
 	return cstr_to_string("Android");
+#elif defined(ALICEHUB_OHOS)
+	return cstr_to_string("HarmonyOS");
 #elif defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	return cstr_to_string("iOS");
 #elif defined(__SWITCH__)

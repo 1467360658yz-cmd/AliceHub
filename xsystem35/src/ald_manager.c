@@ -36,7 +36,7 @@ static drifiles *dri_overlay[DRIFILETYPEMAX];
 
 static Cache *dri_cache;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static void free_dri(drifiles *archive) {
 	if (!archive)
 		return;

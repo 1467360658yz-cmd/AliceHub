@@ -1,0 +1,15 @@
+build/
+entry/build/
+entry/libs/
+oh_modules/
+entry/oh_modules/
+.hvigor/
+local.properties
+entry/src/main/resources/rawfile/icons/
+entry/src/main/resources/rawfile/shaders/
+entry/src/main/resources/rawfile/fonts/
+entry/src/main/resources/rawfile/soundfonts/
+entry/src/main/resources/rawfile/mda/
+entry/src/main/resources/rawfile/catalog.json
+entry/src/main/resources/rawfile/official_store_links.json
+entry/src/main/resources/rawfile/build_info.json

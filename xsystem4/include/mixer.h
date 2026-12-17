@@ -49,7 +49,7 @@ void mixer_set_app_backgrounded(bool backgrounded);
 void mixer_flush_state(bool force);
 void mixer_handle_device_removed(uint32_t dev);
 void mixer_retry_audio_device(void);
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 bool mixer_fini(void);
 #elif defined(__SWITCH__)
 void mixer_switch_fini(void);

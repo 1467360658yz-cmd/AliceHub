@@ -36,7 +36,12 @@
 #include <pthread.h>
 #include "input.h"
 #endif
-#ifdef ALICEHUB_IOS
+#ifdef ALICEHUB_OHOS
+#include <SDL.h>
+#include <pthread.h>
+#include "input.h"
+#endif
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #include "sact.h"
 #endif
 #include "vm.h"
@@ -144,6 +149,12 @@ static struct font *load_font(enum font_face type)
 		"/system/fonts/MiSans-Regular.ttf",
 		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
 		"/system/fonts/DroidSansFallback.ttf",
+#elif defined(ALICEHUB_OHOS)
+		"/system/fonts/HarmonyOS_Sans_SC.ttf",
+		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+		"/system/fonts/HarmonyOS_Sans_TC.ttf",
+		"/system/fonts/HarmonyOS_Sans.ttf",
+		"/system/fonts/NotoSansCJK-Regular.ttc",
 #elif defined(__EMSCRIPTEN__)
 		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
@@ -158,6 +169,12 @@ static struct font *load_font(enum font_face type)
 	static const char *gbk_mincho_paths[] = {
 #ifdef __ANDROID__
 		"/system/fonts/NotoSerifCJK-Regular.ttc",
+#elif defined(ALICEHUB_OHOS)
+		"/system/fonts/HarmonyOS_Sans_SC.ttf",
+		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+		"/system/fonts/HarmonyOS_Sans_TC.ttf",
+		"/system/fonts/HarmonyOS_Sans.ttf",
+		"/system/fonts/NotoSansCJK-Regular.ttc",
 #elif defined(__EMSCRIPTEN__)
 		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
@@ -167,7 +184,7 @@ static struct font *load_font(enum font_face type)
 #endif
 	};
 
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_OHOS)
 	static const char *const default_font_env[2][2] = {
 		{ [FONT_GOTHIC] = "XSYSTEM4_FONT_GOTHIC", [FONT_MINCHO] = "XSYSTEM4_FONT_MINCHO" },
 		{ [FONT_GOTHIC] = "XSYSTEM4_FONT_GOTHIC_SC", [FONT_MINCHO] = "XSYSTEM4_FONT_MINCHO_SC" },
@@ -176,7 +193,7 @@ static struct font *load_font(enum font_face type)
 
 	struct font *font;
 	bool use_sc_fonts = sys4_text_is_gbk || sys4_has_mai_word_table();
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
 	if (ai_inject_env && strcmp(ai_inject_env, "1") == 0)
 		use_sc_fonts = true;
@@ -185,12 +202,17 @@ static struct font *load_font(enum font_face type)
 	// user specified font
 	if (config.font_paths[type] && (font = ft_font_load(config.font_paths[type]))) {
 		user_font_loaded[type] = true;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 		// The picked font may not cover every glyph the game uses (kana, CJK
 		// punctuation, symbols); fall back to a system CJK or bundled face for
 		// missing codepoints instead of rendering blanks.
 		struct font *fallback = NULL;
-		if (type == FONT_MINCHO) {
+#ifdef ALICEHUB_OHOS
+		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
+		if (env_fallback && *env_fallback && strcmp(env_fallback, config.font_paths[type]) != 0)
+			fallback = ft_font_load(env_fallback);
+#endif
+		if (!fallback && type == FONT_MINCHO) {
 			for (size_t i = 0; i < sizeof(gbk_mincho_paths) / sizeof(gbk_mincho_paths[0]); i++) {
 				if (!strcmp(gbk_mincho_paths[i], config.font_paths[type]))
 					continue;
@@ -233,13 +255,13 @@ static struct font *load_font(enum font_face type)
 		// going with its built-in font instead of showing no text at all.
 		__atomic_store_n(&user_font_failed, true, __ATOMIC_RELEASE);
 	}
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_OHOS)
 	// platform default set by the launcher
 	const char *env_font = getenv(default_font_env[use_sc_fonts][type]);
 	if (env_font && *env_font && (font = ft_font_load(env_font))) {
 		struct font *fallback = NULL;
 		bool skip_default_fallback = false;
-#if defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
+#if defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_OHOS)
 		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
 		if (env_fallback && *env_fallback) {
 			if (strcmp(env_fallback, env_font) != 0)
@@ -261,7 +283,7 @@ static struct font *load_font(enum font_face type)
 			: sizeof(gbk_mincho_paths) / sizeof(gbk_mincho_paths[0]);
 		for (size_t i = 0; i < nr_paths; i++) {
 			if ((font = ft_font_load(paths[i]))) {
-#if defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
+#if defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_OHOS)
 				const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
 				if (env_fallback && *env_fallback && strcmp(env_fallback, paths[i]) != 0)
 					ft_font_set_fallback(font, ft_font_load(env_fallback));
@@ -278,9 +300,14 @@ static struct font *load_font(enum font_face type)
 	}
 	// installed / relocatable / local default font
 	if ((font = load_bundled_font(local_font_paths[type]))) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 		struct font *fallback = NULL;
-		if (type == FONT_MINCHO) {
+#ifdef ALICEHUB_OHOS
+		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
+		if (env_fallback && *env_fallback)
+			fallback = ft_font_load(env_fallback);
+#endif
+		if (!fallback && type == FONT_MINCHO) {
 			for (size_t i = 0; i < sizeof(gbk_mincho_paths) / sizeof(gbk_mincho_paths[0]); i++) {
 				if ((fallback = ft_font_load(gbk_mincho_paths[i])))
 					break;
@@ -310,7 +337,7 @@ static struct font *load_font(enum font_face type)
 }
 
 static bool font_initialized = false;
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static struct fnl *session_fnl;
 #endif
 
@@ -330,11 +357,11 @@ static bool fnl_uses_ttf_substitute(void)
 {
 	// Only bypass a usable .fnl bitmap library when a user-picked Gothic TTF
 	// actually loaded (get_font() routes .fnl face >= 256 to font_ttf[FONT_GOTHIC]).
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 	if (text_inject_is_enabled())
 		return true;
 #endif
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
 	if (ai_inject_env && strcmp(ai_inject_env, "1") == 0)
 		return true;
@@ -511,7 +538,7 @@ void gfx_font_init(void)
 
 	if (config.fnl_path && !fnl_uses_ttf_substitute()) {
 		struct fnl *fnl = fnl_open(config.fnl_path);
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		session_fnl = fnl;
 #endif
 		if (!fnl)
@@ -555,7 +582,7 @@ struct font_size *gfx_font_get_size(unsigned face, float size)
 
 static struct font_size *text_style_font_size(struct text_style *ts)
 {
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 	if (ts->font_size && text_inject_is_enabled() &&
 			ts->font_size->font && ts->font_size->font->charmap == CHARMAP_SJIS) {
 		if (fnl_substitute_count == 0)
@@ -1117,7 +1144,10 @@ struct draw_text_track_entry {
 static struct draw_text_track_entry draw_text_track[DRAW_TEXT_TRACK_SLOTS];
 static int draw_text_track_next = 0;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
+#ifdef ALICEHUB_OHOS
+static void ohos_ai_reset_session(void);
+#endif
 void gfx_font_size_fini(struct font_size *size)
 {
 	if (!size->glyph_table)
@@ -1129,6 +1159,9 @@ void gfx_font_size_fini(struct font_size *size)
 
 void gfx_font_fini(void)
 {
+#ifdef ALICEHUB_OHOS
+	ohos_ai_reset_session();
+#endif
 	text_sprite_ts.font_size = NULL;
 	for (unsigned i = 0; i < MAX_FNL_FONTS; i++) {
 		fnl_font_free(font_fnl[i]);
@@ -2064,5 +2097,258 @@ Java_io_github_kichikuou_xsystem4_FontStatusBridge_nativeGetFontStatus(JNIEnv *e
 	(void)env;
 	(void)clazz;
 	return (jint)gfx_user_font_status();
+}
+#endif
+
+#ifdef ALICEHUB_OHOS
+#define OHOS_AI_CACHE_CAP 256
+
+typedef void (*ohos_ai_translate_cb_t)(const char *source_utf8);
+
+struct ohos_ai_cache_entry {
+	char *source;
+	char *translated;
+	uint64_t stamp;
+};
+
+static pthread_mutex_t ohos_ai_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ohos_ai_cond = PTHREAD_COND_INITIALIZER;
+static ohos_ai_translate_cb_t ohos_ai_cb = NULL;
+static int ohos_ai_enabled = 0;
+static int ohos_ai_prefetch = 0;
+static struct ohos_ai_cache_entry ohos_ai_cache[OHOS_AI_CACHE_CAP];
+static uint64_t ohos_ai_clock = 0;
+static struct string **ohos_prefetch_last_msgs = NULL;
+static int ohos_prefetch_last_start = -1;
+static Uint32 ohos_prefetch_last_ticks = 0;
+
+static const char *ohos_ai_cache_find_locked(const char *src)
+{
+	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
+		if (ohos_ai_cache[i].source && !strcmp(ohos_ai_cache[i].source, src)) {
+			ohos_ai_cache[i].stamp = ++ohos_ai_clock;
+			return ohos_ai_cache[i].translated;
+		}
+	}
+	return NULL;
+}
+
+static void ohos_ai_cache_put_locked(const char *src, const char *dst)
+{
+	int victim = 0;
+	uint64_t best_stamp = UINT64_MAX;
+	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
+		if (ohos_ai_cache[i].source && !strcmp(ohos_ai_cache[i].source, src)) {
+			free(ohos_ai_cache[i].translated);
+			ohos_ai_cache[i].translated = xstrdup(dst);
+			ohos_ai_cache[i].stamp = ++ohos_ai_clock;
+			return;
+		}
+		if (!ohos_ai_cache[i].source) {
+			victim = i;
+			best_stamp = 0;
+			break;
+		}
+		if (ohos_ai_cache[i].stamp < best_stamp) {
+			best_stamp = ohos_ai_cache[i].stamp;
+			victim = i;
+		}
+	}
+	free(ohos_ai_cache[victim].source);
+	free(ohos_ai_cache[victim].translated);
+	ohos_ai_cache[victim].source = xstrdup(src);
+	ohos_ai_cache[victim].translated = xstrdup(dst);
+	ohos_ai_cache[victim].stamp = ++ohos_ai_clock;
+}
+
+static void ohos_ai_reset_session(void)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
+		free(ohos_ai_cache[i].source);
+		free(ohos_ai_cache[i].translated);
+		ohos_ai_cache[i].source = NULL;
+		ohos_ai_cache[i].translated = NULL;
+		ohos_ai_cache[i].stamp = 0;
+	}
+	ohos_ai_clock = 0;
+	ohos_prefetch_last_msgs = NULL;
+	ohos_prefetch_last_start = -1;
+	ohos_prefetch_last_ticks = 0;
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+	sys4_dyn_unicode_reset();
+}
+
+__attribute__((visibility("default")))
+void text_ohos_set_ai_callback(ohos_ai_translate_cb_t cb)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_ai_cb = cb;
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+}
+
+__attribute__((visibility("default")))
+void text_ohos_submit_ai_translation(const char *source_utf8, const char *translated_utf8)
+{
+	if (!source_utf8 || !source_utf8[0] || !translated_utf8)
+		return;
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_ai_cache_put_locked(source_utf8, translated_utf8);
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+}
+
+__attribute__((visibility("default")))
+void text_ohos_set_ai_enabled(bool enabled, bool prefetch)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_prefetch_last_msgs = NULL;
+	ohos_prefetch_last_start = -1;
+	__atomic_store_n(&ohos_ai_prefetch, prefetch ? 1 : 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&ohos_ai_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+}
+
+bool text_capture_is_enabled(void)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	bool active = (ohos_ai_cb != NULL) && !__atomic_load_n(&ohos_ai_enabled, __ATOMIC_RELAXED);
+	pthread_mutex_unlock(&ohos_ai_lock);
+	return active;
+}
+
+void text_capture_push_vm_string(const char *raw, size_t len)
+{
+	if (!raw || len == 0)
+		return;
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_ai_translate_cb_t cb = ohos_ai_cb;
+	pthread_mutex_unlock(&ohos_ai_lock);
+	if (!cb)
+		return;
+	char *utf = mai_sjis2utf(raw, len);
+	if (!utf)
+		return;
+	if (utf[0])
+		cb(utf);
+	free(utf);
+}
+
+bool text_inject_is_enabled(void)
+{
+	return __atomic_load_n(&ohos_ai_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+struct string *text_inject_translate_vm_string(const char *raw, size_t len)
+{
+	if (!raw || len == 0 || !text_inject_is_enabled())
+		return NULL;
+	char *utf = mai_sjis2utf(raw, len);
+	if (!utf)
+		return NULL;
+	if (!utf[0]) {
+		free(utf);
+		return NULL;
+	}
+
+	char *translated = NULL;
+	ohos_ai_translate_cb_t cb = NULL;
+	pthread_mutex_lock(&ohos_ai_lock);
+	const char *hit = ohos_ai_cache_find_locked(utf);
+	if (hit)
+		translated = xstrdup(hit);
+	cb = ohos_ai_cb;
+	pthread_mutex_unlock(&ohos_ai_lock);
+
+	bool cache_only = input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active();
+	if (!translated && cb) {
+		cb(utf);
+		if (!cache_only) {
+			Uint32 start_ticks = SDL_GetTicks();
+			bool waited_significantly = false;
+			while (text_inject_is_enabled() &&
+			       !input_get_touch_ctrl_skip() &&
+			       !key_is_down(VK_CONTROL) &&
+			       !msgskip_is_active() &&
+			       (Uint32)(SDL_GetTicks() - start_ticks) < 15000U) {
+				SDL_PumpEvents();
+				if (SDL_HasEvent(SDL_QUIT))
+					break;
+				SDL_Delay(6);
+				if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
+					waited_significantly = true;
+				pthread_mutex_lock(&ohos_ai_lock);
+				const char *ready = ohos_ai_cache_find_locked(utf);
+				if (ready)
+					translated = xstrdup(ready);
+				bool has_cb = (ohos_ai_cb != NULL);
+				pthread_mutex_unlock(&ohos_ai_lock);
+				if (translated || !has_cb)
+					break;
+			}
+			if (waited_significantly)
+				input_drain_stale_taps_after_wait();
+		}
+	}
+
+	free(utf);
+	if (!translated || !translated[0]) {
+		free(translated);
+		return NULL;
+	}
+	char *encoded = sys4_utf8_to_vm_inject(translated, strlen(translated));
+	free(translated);
+	struct string *result = (encoded && encoded[0]) ? make_string(encoded, strlen(encoded)) : NULL;
+	free(encoded);
+	return result;
+}
+
+void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
+{
+	if (!msgs || start_idx < 0 || start_idx >= nr_messages ||
+	    !__atomic_load_n(&ohos_ai_prefetch, __ATOMIC_RELAXED) ||
+	    !text_inject_is_enabled())
+		return;
+	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
+		return;
+	Uint32 now = SDL_GetTicks();
+	if (msgs == ohos_prefetch_last_msgs &&
+	    start_idx == ohos_prefetch_last_start &&
+	    (Uint32)(now - ohos_prefetch_last_ticks) < 3000U)
+		return;
+
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_ai_translate_cb_t cb = ohos_ai_cb;
+	pthread_mutex_unlock(&ohos_ai_lock);
+	if (!cb)
+		return;
+
+	ohos_prefetch_last_msgs = msgs;
+	ohos_prefetch_last_start = start_idx;
+	ohos_prefetch_last_ticks = now;
+
+	int sent = 0;
+	for (int i = start_idx; i < nr_messages && i < start_idx + 16 && sent < 8; i++) {
+		struct string *s = msgs[i];
+		if (!s || s->size <= 0)
+			continue;
+		char *u = mai_sjis2utf(s->text, (size_t)s->size);
+		if (!u)
+			continue;
+		size_t ulen = strlen(u);
+		if (ulen > 0 && ulen <= 1500) {
+			pthread_mutex_lock(&ohos_ai_lock);
+			bool cached = (ohos_ai_cache_find_locked(u) != NULL);
+			pthread_mutex_unlock(&ohos_ai_lock);
+			if (!cached) {
+				cb(u);
+				sent++;
+			}
+		}
+		free(u);
+	}
 }
 #endif

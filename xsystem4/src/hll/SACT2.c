@@ -200,7 +200,7 @@ void sact_ModuleFini(void)
 	StoatSpriteEngine_SYSTEM_SetReadMessageSkipping(false);
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void sact_end_session(void)
 {
 	if (sprites) {

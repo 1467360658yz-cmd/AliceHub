@@ -64,7 +64,7 @@ add_library(modules STATIC
 
 target_include_directories(modules PUBLIC . lib)
 
-if (NOT ANDROID AND NOT EMSCRIPTEN AND NOT ALICEHUB_IOS AND NOT ALICEHUB_LINUX)
+if (NOT ANDROID AND NOT EMSCRIPTEN AND NOT ALICEHUB_IOS AND NOT ALICEHUB_LINUX AND NOT ALICEHUB_OHOS)
   add_executable(modules_tests SACT/list_test.c)
   target_link_libraries(modules_tests PRIVATE modules)
   add_test(NAME modules_tests COMMAND modules_tests)

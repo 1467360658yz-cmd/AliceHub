@@ -66,6 +66,9 @@
 #include "EnginePlatform.h"
 #include "mixer.h"
 #include "msgskip.h"
+#elif defined(ALICEHUB_OHOS)
+#include "mixer.h"
+#include "msgskip.h"
 #endif
 
 static SDL_Window *gfx_window;
@@ -612,7 +615,7 @@ void gfx_Remove(void) {
 	if (gfx_renderer)
 		SDL_DestroyRenderer(gfx_renderer);
 	SDL_Quit();
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	gfx_texture = NULL;
 	gfx_palette = NULL;
 	main_surface = NULL;
@@ -644,6 +647,19 @@ static void ios_background_changed(SDL_bool backgrounded) {
 	mixer_pause_all(backgrounded);
 	if (!backgrounded)
 		mixer_retry_audio_device();
+}
+#elif defined(ALICEHUB_OHOS)
+void gfx_ohos_on_background(void) {
+	if (gfx_renderer)
+		SDL_RenderFlush(gfx_renderer);
+}
+
+__attribute__((visibility("default")))
+void xsystem35_notify_background(bool backgrounded) {
+	SDL_Event ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.type = backgrounded ? SDL_EVENT_WILL_ENTER_BACKGROUND : SDL_EVENT_DID_ENTER_FOREGROUND;
+	SDL_PushEvent(&ev);
 }
 #endif
 
@@ -678,6 +694,9 @@ static void window_init(const char *render_driver) {
 #endif
 #ifdef ALICEHUB_IOS
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+	flags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
+#elif defined(ALICEHUB_OHOS)
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
 	flags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
 #endif
@@ -832,7 +851,7 @@ SDL_Surface *gfx_createSurfaceView(SDL_Surface *sf, int x, int y, int w, int h) 
 }
 
 void gfx_setFullscreen(bool on) {
-#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
 	if (on == gfx_fullscreen)
 		return;
 	sdl_SetWindowFullscreen(gfx_window, on);
@@ -854,7 +873,7 @@ void gfx_setViewSize(int w, int h) {
 	view_w = w;
 	view_h = h;
 
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
 	sdl_SetWindowContentSize(gfx_window, w, h);
 #endif
 	sdl_SetRenderLogicalPresentation(gfx_renderer, w, h, gfx_integer_scaling);

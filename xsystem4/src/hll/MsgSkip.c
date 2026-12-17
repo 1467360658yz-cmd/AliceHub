@@ -250,7 +250,7 @@ static int MsgSkip_Init(struct string *name)
 	if (!save_hook_registered) {
 #ifdef __ANDROID__
 		SDL_AddEventWatch(msgskip_event_handler, NULL);
-#elif !defined(ALICEHUB_IOS)
+#elif !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 		atexit(msgskip_save);
 #endif
 		save_hook_registered = true;

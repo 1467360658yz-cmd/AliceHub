@@ -176,7 +176,7 @@ static void nact_callback() {
 	if (nact->is_cursor_animation) {
 		/* cursor animation */
 	}
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 	if (nact->is_quit && !nact->restart) {
 		sys_exit(0);
 	}

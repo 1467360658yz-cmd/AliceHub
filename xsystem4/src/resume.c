@@ -32,7 +32,7 @@
 #include "system4/utfsjis.h"
 
 #include "modifier.h"
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #include "parts.h"
 #include "sprite.h"
 #endif
@@ -1086,7 +1086,7 @@ static struct rsave *vm_image_to_rsave(const char *key)
 
 static int save_rsave_image(const char *key, const char *path)
 {
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	parts_evict_idle_caches();
 	sprite_cg_cache_clear();
 #endif

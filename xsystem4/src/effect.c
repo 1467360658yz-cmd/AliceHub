@@ -296,7 +296,7 @@ static effect_fun effect_functions[NR_EFFECTS] = {
 
 static bool effect_reset_registered = false;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void effect_end_session(void)
 {
 	effect_fini();

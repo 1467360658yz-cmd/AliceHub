@@ -60,7 +60,7 @@ typedef struct {
 	S39AIN_FUNCNAME *fnc; /* FUNC に関する情報 */
 	char **var;           /* VARI に関する情報 */
 	char **msg;           /* MSGI に関する情報 */
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	char *file_data;
 #endif
 } S39AIN;

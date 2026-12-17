@@ -187,7 +187,37 @@ void midi_tsf_audio_ready(void) {
 static bool initialize(int subdev) {
 	(void)subdev;
 	const char *path = getenv("XSYSTEM35_SOUNDFONT");
-	if (!path || !*path || !(synth = tsf_load_filename(path))) {
+#ifdef ALICEHUB_OHOS
+	if (!path || !*path)
+		path = "soundfonts/TimGM6mb.sf2";
+#endif
+	if (path && *path)
+		synth = tsf_load_filename(path);
+#ifdef ALICEHUB_OHOS
+	if (!synth && path && *path) {
+		SDL_IOStream *rw = SDL_IOFromFile(path, "rb");
+		if (rw) {
+			Sint64 sz = SDL_GetIOSize(rw);
+			if (sz > 0 && sz <= 64 * 1024 * 1024) {
+				void *buf = malloc((size_t)sz);
+				if (buf) {
+					size_t total = 0;
+					while (total < (size_t)sz) {
+						size_t n = SDL_ReadIO(rw, (uint8_t *)buf + total, (size_t)sz - total);
+						if (n == 0)
+							break;
+						total += n;
+					}
+					if (total == (size_t)sz)
+						synth = tsf_load_memory(buf, (int)total);
+					free(buf);
+				}
+			}
+			SDL_CloseIO(rw);
+		}
+	}
+#endif
+	if (!synth) {
 		WARNING("Cannot load MIDI soundfont: %s", path ? path : "XSYSTEM35_SOUNDFONT is unset");
 		return false;
 	}

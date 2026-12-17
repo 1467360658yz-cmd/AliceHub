@@ -155,10 +155,10 @@ extern bool gfx_text_advance_edges;
 void gfx_font_init(void);
 void ft_font_init(void);
 struct font *ft_font_load(const char *path);
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_OHOS)
 void ft_font_set_fallback(struct font *font, struct font *fallback);
 #endif
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void ft_font_free(struct font *font);
 void ft_font_fini(void);
 void fnl_font_free(struct font *font);

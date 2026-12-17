@@ -556,7 +556,7 @@ void mixer_flush_state(bool force)
 	}
 }
 
-#if !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+#if !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
 static void mixer_flush_on_exit(void)
 {
 	mixer_flush_state(true);
@@ -1553,6 +1553,36 @@ void mixer_switch_fini(void)
 		SDL_CloseAudioDevice(dev);
 	}
 }
+#elif defined(ALICEHUB_OHOS)
+void audio_metadata_reset(void);
+
+bool mixer_fini(void)
+{
+	mixer_flush_state(true);
+	atomic_store(&mixer_state_dirty, false);
+	free(mixer_state_save_dir);
+	mixer_state_save_dir = NULL;
+	if (audio_device != 0) {
+		SDL_AudioDeviceID dev = audio_device;
+		audio_device = 0;
+		SDL_CloseAudioDevice(dev);
+	}
+	for (int i = 0; i < nr_mixers; i++) {
+		free(mixers[i].name);
+		free(mixers[i].children);
+	}
+	free(mixers);
+	mixers = master = NULL;
+	nr_mixers = 0;
+	atomic_store_explicit(&mixer_is_initialized, false, memory_order_release);
+	atomic_store_explicit(&mixer_has_voice_channel, false, memory_order_release);
+	mixer_reset_user_volumes();
+	audio_metadata_reset();
+	app_backgrounded = false;
+	window_focused = true;
+	global_focus = true;
+	return true;
+}
 #endif
 #endif
 
@@ -1667,7 +1697,7 @@ void mixer_init(void)
 	free(mixer_state_save_dir);
 	mixer_state_save_dir = (config.save_dir && config.save_dir[0]) ? strdup(config.save_dir) : NULL;
 	mixer_load_persisted_state();
-#if !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+#if !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
 	static bool mixer_state_atexit_registered = false;
 	if (!mixer_state_atexit_registered) {
 		atexit(mixer_flush_on_exit);

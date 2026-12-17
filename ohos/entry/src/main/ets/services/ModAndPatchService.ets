@@ -1,0 +1,746 @@
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import alicehub, { ExtractResult } from 'libalicehub_ohos.so';
+import {
+  ALICEHUB_CDN_ORIGIN,
+  CancelToken,
+  CatalogGame,
+  InstalledGameInfo,
+  InstalledModInfo,
+  InstalledUncensoredInfo,
+  ModReleaseEntry,
+  TransferProgress,
+  TransferProgressCallback,
+  UncensoredPatchManifest
+} from '../model/Types';
+import {
+  baseName,
+  copyFileStreamSync,
+  encodePathSegments,
+  ensureDirSync,
+  isDirectoryPath,
+  isFilePath,
+  isSafeRelativePath,
+  isValidSha256Hex,
+  joinPath,
+  parentDir,
+  readTextFileSync,
+  removeRecursiveSync,
+  shouldSkipImportedEntry,
+  uriToLocalPath,
+  writeTextFileSync
+} from './FileUtil';
+import { canonicalCdnUrl, downloadFileToPath, httpGetText, HttpTextResponse } from './HttpUtil';
+import { GameStorageService } from './GameStorageService';
+
+const MOD_META_FILE: string = '.mod_version.json';
+const MOD_ADDED_FILE: string = '.mod_added_files.json';
+const VANILLA_BACKUP_DIR: string = '.vanilla_backup';
+const UNCENSORED_META_FILE: string = '.uncensored_patch.json';
+
+interface RawModRelease {
+  fileId?: number;
+  version?: string;
+  fileName?: string;
+  key?: string;
+  summary?: string;
+  changelog?: string;
+  uploadedAt?: string;
+  isPatch?: boolean;
+  size?: number;
+  sha256?: string;
+  group?: string;
+}
+
+interface RawModIndex {
+  releases?: RawModRelease[];
+}
+
+interface RawInstalledMod {
+  version?: string;
+  baseVersion?: string;
+  fileId?: number;
+  baseFileId?: number;
+  fileName?: string;
+  uploadedAt?: string;
+  source?: string;
+  installedAtMs?: number;
+  kind?: string;
+  group?: string;
+}
+
+interface RawUncensoredManifest {
+  version?: string;
+  gameId?: string;
+  title?: string;
+  summary?: string;
+  fileName?: string;
+  key?: string;
+  size?: number;
+  sha256?: string;
+  cgCount?: number;
+  updatedAt?: string;
+}
+
+interface RawInstalledUncensored {
+  version?: string;
+  fileName?: string;
+  cgCount?: number;
+  installedAtMs?: number;
+}
+
+function isSupportedArchiveName(fileName: string): boolean {
+  const lower: string = fileName.toLowerCase();
+  return lower.endsWith('.zip') || lower.endsWith('.7z') || lower.endsWith('.rar') ||
+    lower.endsWith('.tar.gz') || lower.endsWith('.tgz') || lower.endsWith('.tar.xz') ||
+    lower.endsWith('.tar');
+}
+
+function isSafeUncensoredOverlayName(fileName: string): boolean {
+  if (fileName.length === 0 || fileName.startsWith('.') || fileName.includes('/') ||
+    fileName.includes('\\') || fileName.includes('..') || fileName.includes(':')) {
+    return false;
+  }
+  const lower: string = fileName.toLowerCase();
+  return (lower.endsWith('.afa') || lower.endsWith('.ald')) && lower.includes('uncensored');
+}
+
+export class ModAndPatchService {
+  private static instance: ModAndPatchService | null = null;
+
+  public static getInstance(): ModAndPatchService {
+    if (ModAndPatchService.instance === null) {
+      ModAndPatchService.instance = new ModAndPatchService();
+    }
+    return ModAndPatchService.instance;
+  }
+
+  public readInstalledMod(gameDir: string): InstalledModInfo | null {
+    const raw: string | null = readTextFileSync(joinPath(gameDir, MOD_META_FILE));
+    if (raw === null || raw.length === 0) {
+      return null;
+    }
+    try {
+      const obj: RawInstalledMod = JSON.parse(raw) as RawInstalledMod;
+      const version: string = obj.version !== undefined ? obj.version.trim() : '';
+      if (version.length === 0) {
+        return null;
+      }
+      return {
+        version: version,
+        baseVersion: obj.baseVersion !== undefined ? obj.baseVersion : '',
+        fileId: obj.fileId !== undefined ? obj.fileId : -1,
+        baseFileId: obj.baseFileId !== undefined ? obj.baseFileId : -1,
+        fileName: obj.fileName !== undefined ? obj.fileName : '',
+        uploadedAt: obj.uploadedAt !== undefined ? obj.uploadedAt : '',
+        source: obj.source !== undefined && obj.source.length > 0 ? obj.source : 'online',
+        installedAtMs: obj.installedAtMs !== undefined ? obj.installedAtMs : 0,
+        kind: obj.kind !== undefined && obj.kind.length > 0 ? obj.kind : 'mod',
+        group: obj.group !== undefined ? obj.group : ''
+      };
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  public canRestoreVanilla(gameDir: string): boolean {
+    return isDirectoryPath(joinPath(gameDir, VANILLA_BACKUP_DIR)) ||
+      isFilePath(joinPath(gameDir, MOD_ADDED_FILE));
+  }
+
+  public resolveOverlayBaseUrl(game: CatalogGame): string {
+    const raw: string = game.overlayCdnBaseUrl.trim().length > 0
+      ? game.overlayCdnBaseUrl.trim()
+      : ALICEHUB_CDN_ORIGIN + '/' + game.id;
+    const canon: string = canonicalCdnUrl(raw);
+    return canon.endsWith('/') ? canon.substring(0, canon.length - 1) : canon;
+  }
+
+  public resolveOverlayCatalogRelPath(game: CatalogGame): string {
+    if (game.overlayCatalogRelPath.trim().length > 0) {
+      const rel: string = game.overlayCatalogRelPath.trim();
+      return rel.startsWith('/') ? rel.substring(1) : rel;
+    }
+    return game.isCnPatch ? 'files/cn-patch/index.json' : 'files/mods/index.json';
+  }
+
+  public async fetchModReleases(game: CatalogGame, cancelToken?: CancelToken): Promise<ModReleaseEntry[]> {
+    if (!game.supportsOnlineMod) {
+      return [];
+    }
+    const baseUrl: string = this.resolveOverlayBaseUrl(game);
+    const relPath: string = this.resolveOverlayCatalogRelPath(game);
+    const url: string = baseUrl + '/' + relPath;
+    const resp: HttpTextResponse = await httpGetText(url, 20000, 3, 'application/json', cancelToken);
+    if (resp.statusCode !== 200) {
+      throw new Error('获取补丁/MOD 目录失败 (HTTP ' + resp.statusCode.toString() + ')');
+    }
+
+    let parsed: RawModIndex;
+    try {
+      parsed = JSON.parse(resp.body) as RawModIndex;
+    } catch (_err) {
+      throw new Error('补丁/MOD 目录格式无效');
+    }
+    const rows: RawModRelease[] = parsed.releases !== undefined ? parsed.releases : [];
+    const result: ModReleaseEntry[] = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const r: RawModRelease = rows[i];
+      const key: string = r.key !== undefined ? r.key.trim() : '';
+      const fileName: string = r.fileName !== undefined ? r.fileName.trim() : '';
+      const version: string = r.version !== undefined ? r.version.trim() : '';
+      if (key.length === 0 || fileName.length === 0 || version.length === 0 || !isSupportedArchiveName(fileName)) {
+        continue;
+      }
+      if (!isSafeRelativePath(key)) {
+        continue;
+      }
+      const summary: string = r.summary !== undefined ? r.summary.trim() : '';
+      const changelog: string = r.changelog !== undefined && r.changelog.trim().length > 0
+        ? r.changelog.trim()
+        : summary;
+      const isPatch: boolean = r.isPatch !== undefined
+        ? r.isPatch
+        : (version.includes('补丁') || fileName.includes('补丁'));
+      result.push({
+        fileId: r.fileId !== undefined ? r.fileId : (1000 - i),
+        version: version,
+        fileName: fileName,
+        summary: summary,
+        changelog: changelog,
+        uploadedAt: r.uploadedAt !== undefined ? r.uploadedAt.trim() : '',
+        downloadUrl: baseUrl + '/files/' + encodePathSegments(key),
+        isPatch: isPatch,
+        baseFileId: -1,
+        baseVersion: '',
+        expectedSize: r.size !== undefined ? r.size : -1,
+        expectedSha256: r.sha256 !== undefined ? r.sha256.trim().toLowerCase() : '',
+        group: r.group !== undefined ? r.group.trim() : ''
+      });
+    }
+
+    // Link incremental patches to their preceding full base release in the same group
+    for (let i = 0; i < result.length; i++) {
+      if (!result[i].isPatch) {
+        continue;
+      }
+      for (let j = i + 1; j < result.length; j++) {
+        if (!result[j].isPatch &&
+          (result[i].group.length === 0 || result[j].group.length === 0 || result[i].group === result[j].group)) {
+          result[i].baseFileId = result[j].fileId;
+          result[i].baseVersion = result[j].version;
+          break;
+        }
+      }
+    }
+
+    return result;
+  }
+
+  public async installOnlineMod(
+    game: CatalogGame,
+    installed: InstalledGameInfo,
+    release: ModReleaseEntry,
+    cancelToken: CancelToken,
+    onProgress: TransferProgressCallback,
+    allReleases: ModReleaseEntry[] = []
+  ): Promise<InstalledModInfo> {
+    const installPlan: ModReleaseEntry[] = this.resolveOnlineModInstallPlan(installed, release, allReleases);
+    let lastMeta: InstalledModInfo | null = null;
+    const totalSteps: number = installPlan.length;
+
+    for (let stepIdx = 0; stepIdx < totalSteps; stepIdx++) {
+      const stepRelease: ModReleaseEntry = installPlan[stepIdx];
+      cancelToken.throwIfCancelled();
+      const stepStartPct: number = Math.round((stepIdx / totalSteps) * 100);
+      const stepSpanPct: number = Math.max(1, Math.round(100 / totalSteps));
+      const prefix: string = totalSteps > 1
+        ? ('[' + (stepIdx + 1).toString() + '/' + totalSteps.toString() + '] ')
+        : '';
+
+      lastMeta = await this.installSingleOnlineModRelease(
+        game,
+        installed,
+        stepRelease,
+        cancelToken,
+        (p: TransferProgress) => {
+          const scaledPct: number = Math.min(100, stepStartPct + Math.round((p.percent / 100) * stepSpanPct));
+          onProgress({
+            message: prefix + p.message,
+            completedBytes: p.completedBytes,
+            totalBytes: p.totalBytes,
+            percent: scaledPct
+          });
+        }
+      );
+    }
+
+    if (lastMeta === null) {
+      throw new Error('未能解析有效的 MOD 安装步骤');
+    }
+    onProgress({ message: '安装完成', completedBytes: 1, totalBytes: 1, percent: 100 });
+    return lastMeta;
+  }
+
+  private resolveOnlineModInstallPlan(
+    installed: InstalledGameInfo,
+    release: ModReleaseEntry,
+    allReleases: ModReleaseEntry[]
+  ): ModReleaseEntry[] {
+    if (!release.isPatch) {
+      return [release];
+    }
+
+    const currentMod: InstalledModInfo | null = this.readInstalledMod(installed.dirPath);
+    const hasMatchingBase: boolean = currentMod !== null &&
+      ((release.baseFileId > 0 && currentMod.baseFileId === release.baseFileId) ||
+       (release.baseFileId <= 0 && release.baseVersion.length > 0 && currentMod.baseVersion === release.baseVersion));
+
+    if (hasMatchingBase) {
+      return [release];
+    }
+
+    let baseRelease: ModReleaseEntry | null = null;
+    for (let i = 0; i < allReleases.length; i++) {
+      const cand: ModReleaseEntry = allReleases[i];
+      if (cand.isPatch) {
+        continue;
+      }
+      if (release.baseFileId > 0 && cand.fileId === release.baseFileId) {
+        baseRelease = cand;
+        break;
+      }
+      if (baseRelease === null && release.baseVersion.length > 0 && cand.version === release.baseVersion) {
+        baseRelease = cand;
+      }
+    }
+
+    if (baseRelease === null) {
+      const needLabel: string = release.baseVersion.length > 0 ? release.baseVersion : '完整基础版';
+      throw new Error('增量补丁 ' + release.version + ' 需要先安装对应的基础版本（' + needLabel + '），但目录中未找到前置完整版');
+    }
+
+    return [baseRelease, release];
+  }
+
+  private async installSingleOnlineModRelease(
+    game: CatalogGame,
+    installed: InstalledGameInfo,
+    release: ModReleaseEntry,
+    cancelToken: CancelToken,
+    onProgress: TransferProgressCallback
+  ): Promise<InstalledModInfo> {
+    const storage: GameStorageService = GameStorageService.getInstance();
+    const tempDir: string = joinPath(storage.getCacheDir(), 'mod_dl_' + Date.now().toString());
+    const archivePath: string = joinPath(tempDir, release.fileName);
+    const stagingDir: string = joinPath(tempDir, 'staging');
+    ensureDirSync(stagingDir);
+
+    try {
+      await downloadFileToPath(
+        release.downloadUrl,
+        archivePath,
+        release.expectedSize,
+        release.expectedSha256,
+        (received: number, total: number) => {
+          const pct: number = total > 0 ? Math.min(75, Math.round((received / total) * 75)) : 30;
+          onProgress({
+            message: '正在下载 ' + release.version,
+            completedBytes: received,
+            totalBytes: total,
+            percent: pct
+          });
+        },
+        cancelToken
+      );
+
+      cancelToken.throwIfCancelled();
+      onProgress({ message: '正在解压 ' + release.fileName, completedBytes: 0, totalBytes: 0, percent: 80 });
+      const res: ExtractResult = await alicehub.extractArchive(
+        archivePath,
+        stagingDir,
+        (filesDone: number, _bytesDone: number, entry: string) => {
+          onProgress({
+            message: '正在解压 (' + filesDone.toString() + '): ' + (entry.length > 0 ? entry : release.fileName),
+            completedBytes: 0,
+            totalBytes: 0,
+            percent: 85
+          });
+        }
+      );
+      if (!res.ok) {
+        throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '解压补丁包失败');
+      }
+
+      cancelToken.throwIfCancelled();
+      onProgress({ message: '正在应用补丁文件…', completedBytes: 0, totalBytes: 0, percent: 92 });
+      this.applyOverlayWithBackup(stagingDir, installed.dirPath);
+
+      const meta: InstalledModInfo = {
+        version: release.version,
+        baseVersion: release.isPatch ? release.baseVersion : release.version,
+        fileId: release.fileId,
+        baseFileId: release.isPatch ? release.baseFileId : release.fileId,
+        fileName: release.fileName,
+        uploadedAt: release.uploadedAt,
+        source: 'online',
+        installedAtMs: Date.now(),
+        kind: game.isCnPatch ? 'cn_patch' : 'mod',
+        group: release.group
+      };
+      writeTextFileSync(joinPath(installed.dirPath, MOD_META_FILE), JSON.stringify(meta));
+      onProgress({ message: '已应用 ' + release.version, completedBytes: 1, totalBytes: 1, percent: 100 });
+      return meta;
+    } finally {
+      removeRecursiveSync(tempDir);
+    }
+  }
+
+  public async installLocalModArchive(
+    game: CatalogGame | null,
+    installed: InstalledGameInfo,
+    onProgress: TransferProgressCallback
+  ): Promise<InstalledModInfo | null> {
+    const ctx: common.UIAbilityContext | undefined =
+      AppStorage.get<common.UIAbilityContext>('alicehub_context');
+    if (ctx === undefined) {
+      throw new Error('应用上下文未初始化');
+    }
+    const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+    const opt: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+    opt.maxSelectNumber = 1;
+    opt.selectMode = picker.DocumentSelectMode.FILE;
+    opt.fileSuffixFilters = ['.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.xz'];
+    const uris: string[] = await docPicker.select(opt);
+    if (uris.length === 0) {
+      return null;
+    }
+
+    const pickedUri: string = uris[0];
+    const pickedName: string = baseName(decodeURIComponent(uriToLocalPath(pickedUri)));
+    const storage: GameStorageService = GameStorageService.getInstance();
+    const tempDir: string = joinPath(storage.getCacheDir(), 'local_mod_' + Date.now().toString());
+    const archivePath: string = joinPath(tempDir, pickedName.length > 0 ? pickedName : 'mod.zip');
+    const stagingDir: string = joinPath(tempDir, 'staging');
+    ensureDirSync(stagingDir);
+
+    try {
+      onProgress({ message: '正在读取补丁压缩包…', completedBytes: 0, totalBytes: 0, percent: 15 });
+      copyFileStreamSync(pickedUri, archivePath);
+
+      onProgress({ message: '正在解压补丁文件…', completedBytes: 0, totalBytes: 0, percent: 40 });
+      const res: ExtractResult = await alicehub.extractArchive(
+        archivePath,
+        stagingDir,
+        (filesDone: number, _bytesDone: number, entry: string) => {
+          onProgress({
+            message: '已解压 ' + filesDone.toString() + ' 个文件: ' + entry,
+            completedBytes: 0,
+            totalBytes: 0,
+            percent: 70
+          });
+        }
+      );
+      if (!res.ok) {
+        throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '本地补丁解压失败');
+      }
+
+      onProgress({ message: '正在备份原版文件并写入补丁…', completedBytes: 0, totalBytes: 0, percent: 90 });
+      this.applyOverlayWithBackup(stagingDir, installed.dirPath);
+
+      const label: string = pickedName.replace(/\.(tar\.gz|tar\.xz|zip|7z|rar|tar|tgz)$/i, '');
+      const meta: InstalledModInfo = {
+        version: label.length > 0 ? label : '本地补丁',
+        baseVersion: label,
+        fileId: -1,
+        baseFileId: -1,
+        fileName: pickedName,
+        uploadedAt: '',
+        source: 'local',
+        installedAtMs: Date.now(),
+        kind: game !== null && game.isCnPatch ? 'cn_patch' : 'mod',
+        group: ''
+      };
+      writeTextFileSync(joinPath(installed.dirPath, MOD_META_FILE), JSON.stringify(meta));
+      onProgress({ message: '本地补丁安装完成', completedBytes: 1, totalBytes: 1, percent: 100 });
+      return meta;
+    } finally {
+      removeRecursiveSync(tempDir);
+    }
+  }
+
+  private isKnownGameSubdirectory(dirName: string, gameDirLowerNames: Set<string>): boolean {
+    const lower: string = dirName.trim().toLowerCase();
+    if (lower.length === 0) {
+      return false;
+    }
+    if (gameDirLowerNames.has(lower)) {
+      return true;
+    }
+    const reserved: string[] = [
+      'data', 'gamedata', 'save', 'savedata', 'bgm', 'se', 'voice', 'cg',
+      'flat', 'resource', 'resources', 'dll', 'font', 'fonts', 'video',
+      'movie', 'movies', 'sound', 'system', 'plugins', 'script', 'scripts',
+      'image', 'images', 'music', 'manual', 'patch', 'mod', 'mods'
+    ];
+    for (let i = 0; i < reserved.length; i++) {
+      if (reserved[i] === lower) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private unwrapOverlayRoot(stagingDir: string, gameDir: string): string {
+    const gameDirLowerNames: Set<string> = new Set<string>();
+    try {
+      const existing: string[] = fs.listFileSync(gameDir);
+      for (let i = 0; i < existing.length; i++) {
+        const p: string = joinPath(gameDir, existing[i]);
+        if (isDirectoryPath(p)) {
+          gameDirLowerNames.add(existing[i].toLowerCase());
+        }
+      }
+    } catch (_e) {
+      // ignore if gameDir cannot be listed
+    }
+
+    let cur: string = stagingDir;
+    for (let depth = 0; depth < 3; depth++) {
+      let entries: string[] = [];
+      try {
+        entries = fs.listFileSync(cur);
+      } catch (_e) {
+        break;
+      }
+      const meaningful: string[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        if (!shouldSkipImportedEntry(entries[i]) && !entries[i].startsWith('.')) {
+          meaningful.push(entries[i]);
+        }
+      }
+      if (meaningful.length === 1) {
+        const onlyName: string = meaningful[0];
+        const onlyChild: string = joinPath(cur, onlyName);
+        if (isDirectoryPath(onlyChild) && !this.isKnownGameSubdirectory(onlyName, gameDirLowerNames)) {
+          cur = onlyChild;
+          continue;
+        }
+      }
+      break;
+    }
+    return cur;
+  }
+
+  private applyOverlayWithBackup(stagingDir: string, gameDir: string): void {
+    const overlayRoot: string = this.unwrapOverlayRoot(stagingDir, gameDir);
+    const backupDir: string = joinPath(gameDir, VANILLA_BACKUP_DIR);
+    ensureDirSync(backupDir);
+
+    const addedList: string[] = this.readAddedFilesList(gameDir);
+    const addedSet: Set<string> = new Set<string>();
+    for (let i = 0; i < addedList.length; i++) {
+      addedSet.add(addedList[i]);
+    }
+
+    const walk = (srcCur: string, relPrefix: string): void => {
+      const entries: string[] = fs.listFileSync(srcCur);
+      for (let i = 0; i < entries.length; i++) {
+        const name: string = entries[i];
+        if (shouldSkipImportedEntry(name)) {
+          continue;
+        }
+        const rel: string = relPrefix.length > 0 ? relPrefix + '/' + name : name;
+        const srcPath: string = joinPath(srcCur, name);
+        const dstPath: string = joinPath(gameDir, rel);
+        const st: fs.Stat = fs.statSync(srcPath);
+        if (st.isDirectory()) {
+          ensureDirSync(dstPath);
+          walk(srcPath, rel);
+        } else if (st.isFile()) {
+          const backupPath: string = joinPath(backupDir, rel);
+          if (isFilePath(dstPath)) {
+            if (!isFilePath(backupPath) && !addedSet.has(rel)) {
+              copyFileStreamSync(dstPath, backupPath);
+            }
+          } else {
+            addedSet.add(rel);
+          }
+          copyFileStreamSync(srcPath, dstPath);
+        }
+      }
+    };
+    walk(overlayRoot, '');
+
+    const outAdded: string[] = [];
+    addedSet.forEach((p: string) => {
+      outAdded.push(p);
+    });
+    writeTextFileSync(joinPath(gameDir, MOD_ADDED_FILE), JSON.stringify(outAdded));
+  }
+
+  private readAddedFilesList(gameDir: string): string[] {
+    const raw: string | null = readTextFileSync(joinPath(gameDir, MOD_ADDED_FILE));
+    if (raw === null || raw.length === 0) {
+      return [];
+    }
+    try {
+      return JSON.parse(raw) as string[];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  public restoreVanilla(gameDir: string): void {
+    const backupDir: string = joinPath(gameDir, VANILLA_BACKUP_DIR);
+    const addedFiles: string[] = this.readAddedFilesList(gameDir);
+    for (let i = 0; i < addedFiles.length; i++) {
+      const rel: string = addedFiles[i];
+      if (isSafeRelativePath(rel)) {
+        removeRecursiveSync(joinPath(gameDir, rel));
+      }
+    }
+    if (isDirectoryPath(backupDir)) {
+      const restoreWalk = (srcCur: string, relPrefix: string): void => {
+        const entries: string[] = fs.listFileSync(srcCur);
+        for (let i = 0; i < entries.length; i++) {
+          const name: string = entries[i];
+          const rel: string = relPrefix.length > 0 ? relPrefix + '/' + name : name;
+          const srcPath: string = joinPath(srcCur, name);
+          const dstPath: string = joinPath(gameDir, rel);
+          const st: fs.Stat = fs.statSync(srcPath);
+          if (st.isDirectory()) {
+            ensureDirSync(dstPath);
+            restoreWalk(srcPath, rel);
+          } else if (st.isFile()) {
+            copyFileStreamSync(srcPath, dstPath);
+          }
+        }
+      };
+      restoreWalk(backupDir, '');
+      removeRecursiveSync(backupDir);
+    }
+    removeRecursiveSync(joinPath(gameDir, MOD_ADDED_FILE));
+    removeRecursiveSync(joinPath(gameDir, MOD_META_FILE));
+  }
+
+  public readInstalledUncensored(gameDir: string): InstalledUncensoredInfo | null {
+    const raw: string | null = readTextFileSync(joinPath(gameDir, UNCENSORED_META_FILE));
+    if (raw !== null && raw.length > 0) {
+      try {
+        const obj: RawInstalledUncensored = JSON.parse(raw) as RawInstalledUncensored;
+        const fileName: string = obj.fileName !== undefined ? obj.fileName : '';
+        if (fileName.length > 0 && isFilePath(joinPath(gameDir, fileName))) {
+          return {
+            version: obj.version !== undefined ? obj.version : '1.0',
+            fileName: fileName,
+            cgCount: obj.cgCount !== undefined ? obj.cgCount : 0,
+            installedAtMs: obj.installedAtMs !== undefined ? obj.installedAtMs : 0
+          };
+        }
+      } catch (_e) {
+        // Fall through to file scan
+      }
+    }
+    const candidates: string[] = ['AliceHubUncensoredCG.afa', 'AliceHubUncensoredCG.ald'];
+    for (let i = 0; i < candidates.length; i++) {
+      if (isFilePath(joinPath(gameDir, candidates[i]))) {
+        return {
+          version: '1.0',
+          fileName: candidates[i],
+          cgCount: 0,
+          installedAtMs: 0
+        };
+      }
+    }
+    return null;
+  }
+
+  public async fetchUncensoredManifest(
+    game: CatalogGame,
+    cancelToken?: CancelToken
+  ): Promise<UncensoredPatchManifest> {
+    const baseUrl: string = canonicalCdnUrl(ALICEHUB_CDN_ORIGIN + '/' + game.id);
+    const url: string = baseUrl + '/files/uncensored/manifest.json';
+    const resp: HttpTextResponse = await httpGetText(url, 20000, 3, 'application/json', cancelToken);
+    if (resp.statusCode !== 200) {
+      throw new Error('无法获取反和谐补丁清单 (HTTP ' + resp.statusCode.toString() + ')');
+    }
+    let raw: RawUncensoredManifest;
+    try {
+      raw = JSON.parse(resp.body) as RawUncensoredManifest;
+    } catch (_err) {
+      throw new Error('反和谐补丁清单格式无效');
+    }
+    const fileName: string = raw.fileName !== undefined ? raw.fileName.trim() : '';
+    const key: string = raw.key !== undefined ? raw.key.trim() : '';
+    const size: number = raw.size !== undefined ? raw.size : -1;
+    const sha256: string = raw.sha256 !== undefined ? raw.sha256.trim().toLowerCase() : '';
+
+    if (!isSafeUncensoredOverlayName(fileName) || !key.startsWith('uncensored/') ||
+      !isSafeRelativePath(key) || size <= 0 || !isValidSha256Hex(sha256)) {
+      throw new Error('反和谐补丁清单字段不安全或无效');
+    }
+
+    return {
+      version: raw.version !== undefined && raw.version.trim().length > 0 ? raw.version.trim() : '1.0',
+      gameId: raw.gameId !== undefined ? raw.gameId.trim() : game.id,
+      title: raw.title !== undefined ? raw.title.trim() : '',
+      summary: raw.summary !== undefined ? raw.summary.trim() : '',
+      fileName: fileName,
+      key: key,
+      size: size,
+      sha256: sha256,
+      cgCount: raw.cgCount !== undefined ? raw.cgCount : 0,
+      updatedAt: raw.updatedAt !== undefined ? raw.updatedAt.trim() : '',
+      downloadUrl: baseUrl + '/files/' + encodePathSegments(key)
+    };
+  }
+
+  public async installUncensoredPatch(
+    installed: InstalledGameInfo,
+    manifest: UncensoredPatchManifest,
+    cancelToken: CancelToken,
+    onProgress: TransferProgressCallback
+  ): Promise<InstalledUncensoredInfo> {
+    const destFile: string = joinPath(installed.dirPath, manifest.fileName);
+    await downloadFileToPath(
+      manifest.downloadUrl,
+      destFile,
+      manifest.size,
+      manifest.sha256,
+      (received: number, total: number) => {
+        const pct: number = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 50;
+        onProgress({
+          message: '正在下载反和谐补丁 ' + manifest.fileName,
+          completedBytes: received,
+          totalBytes: total,
+          percent: pct
+        });
+      },
+      cancelToken
+    );
+
+    const meta: InstalledUncensoredInfo = {
+      version: manifest.version,
+      fileName: manifest.fileName,
+      cgCount: manifest.cgCount,
+      installedAtMs: Date.now()
+    };
+    ensureDirSync(parentDir(joinPath(installed.dirPath, UNCENSORED_META_FILE)));
+    writeTextFileSync(joinPath(installed.dirPath, UNCENSORED_META_FILE), JSON.stringify(meta));
+    onProgress({ message: '反和谐补丁安装完成', completedBytes: manifest.size, totalBytes: manifest.size, percent: 100 });
+    return meta;
+  }
+
+  public uninstallUncensoredPatch(installed: InstalledGameInfo): void {
+    const info: InstalledUncensoredInfo | null = this.readInstalledUncensored(installed.dirPath);
+    if (info !== null && isSafeUncensoredOverlayName(info.fileName)) {
+      removeRecursiveSync(joinPath(installed.dirPath, info.fileName));
+    }
+    removeRecursiveSync(joinPath(installed.dirPath, 'AliceHubUncensoredCG.afa'));
+    removeRecursiveSync(joinPath(installed.dirPath, 'AliceHubUncensoredCG.ald'));
+    removeRecursiveSync(joinPath(installed.dirPath, UNCENSORED_META_FILE));
+  }
+}

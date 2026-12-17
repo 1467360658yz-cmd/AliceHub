@@ -367,7 +367,7 @@ void cg_reset(void) {
 	memset(&loc_where0, 0, sizeof(loc_where0));
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void cg_fini(void) {
 	cache_destroy(cg_cache);
 	cg_cache = NULL;

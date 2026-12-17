@@ -25,6 +25,7 @@ from pathlib import Path
 ATTACHMENTS = [
     ("-arm64-v8a.apk", "Android"),
     ("-ios-unsigned.ipa", "iOS（未签名）"),
+    ("-ohos-unsigned.hap", "HarmonyOS NEXT（未签名，需开发者模式或自签名安装）"),
     ("-macos-arm64.zip", "macOS（Apple Silicon，macOS 13+）"),
     ("-switch.zip", "Switch"),
     ("-steamdeck-x86_64.AppImage", "Steam Deck（SDL / 手柄版 AppImage）"),

@@ -77,7 +77,7 @@ bool mixer_init(int num_channels, int buffer_size) {
 	mixer_initialized = true;
 	Mix_QuerySpec(&output_rate, NULL, NULL);
 	Mix_AllocateChannels(num_channels);
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS)
 	extern void midi_tsf_audio_ready(void);
 	midi_tsf_audio_ready();
 #endif
@@ -262,7 +262,7 @@ static bool mixer_reopen_device(void) {
 		return false;
 	mixer_initialized = true;
 	Mix_AllocateChannels(saved_num_channels);
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS)
 	extern void midi_tsf_audio_ready(void);
 	midi_tsf_audio_ready();
 #endif
@@ -283,7 +283,7 @@ void mixer_pause_all(bool paused) {
 	mixer_paused = paused;
 	if (!paused && !mixer_initialized && saved_num_channels > 0)
 		mixer_reopen_device();
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS)
 	extern void midi_tsf_pause_all(bool paused);
 	midi_tsf_pause_all(paused);
 #endif

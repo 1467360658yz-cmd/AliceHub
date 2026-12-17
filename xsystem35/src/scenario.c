@@ -111,7 +111,7 @@ static int stack_pop_dword(void) {
 }
 
 /* initilize stack and load first scenario data */
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void sl_fini(void) {
 	ald_freedata(dfile);
 	ald_freedata(datatbl);

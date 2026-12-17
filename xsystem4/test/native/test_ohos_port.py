@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Unit and contract regression tests for the HarmonyOS NEXT (OHOS) port."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+OHOS_DIR = REPO_ROOT / "ohos"
+ETS_DIR = OHOS_DIR / "entry/src/main/ets"
+OVERLAY_DIR = ETS_DIR / "overlay"
+GAME_PAGE_ETS = ETS_DIR / "pages/GamePage.ets"
+NAPI_DTS = OHOS_DIR / "entry/src/main/cpp/types/libalicehub_ohos/Index.d.ts"
+CATALOG_SCRIPT = REPO_ROOT / "scripts/generate_ohos_catalog.py"
+RELEASE_ASSETS_SCRIPT = REPO_ROOT / "scripts/release_assets.py"
+RELEASE_NOTES_SCRIPT = REPO_ROOT / "scripts/release_notes.py"
+VERIFY_SITE_SCRIPT = REPO_ROOT / "scripts/verify_site.py"
+BUILD_YML = REPO_ROOT / ".github/workflows/build.yml"
+SITE_JS = REPO_ROOT / "docs/site.js"
+INDEX_HTML = REPO_ROOT / "docs/index.html"
+OHOS_README = OHOS_DIR / "README.md"
+
+EXPECTED_OVERLAY_FILES = (
+    "InGameOverlay.ets",
+    "QuickSavePanel.ets",
+    "AudioMixerPanel.ets",
+    "DisplaySettingsPanel.ets",
+    "ModifierPanel.ets",
+    "VirtualGamepadOverlay.ets",
+)
+
+
+def _strip_json5_comments_and_trailing_commas(raw: str) -> str:
+    # Remove single-line // comments (outside double-quoted strings) and /* ... */ blocks
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    in_str = False
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            while i < n and raw[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    cleaned = "".join(out)
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    return cleaned
+
+
+def _load_json5(path: Path) -> dict[str, Any]:
+    raw = path.read_text(encoding="utf-8")
+    return json.loads(_strip_json5_comments_and_trailing_commas(raw))
+
+
+def _load_module(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class OhosCatalogGeneratorTests(unittest.TestCase):
+    def test_generate_ohos_catalog_check_cli_passes(self) -> None:
+        self.assertTrue(CATALOG_SCRIPT.is_file(), "scripts/generate_ohos_catalog.py missing")
+        proc = subprocess.run(
+            [sys.executable, str(CATALOG_SCRIPT), "--check"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"generate_ohos_catalog.py --check failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        self.assertIn("OHOS catalog check OK", proc.stdout)
+
+    def test_generated_catalog_schema_and_anchor_games(self) -> None:
+        mod = _load_module("generate_ohos_catalog", CATALOG_SCRIPT)
+        games = mod.build_catalog()
+        mod.validate_catalog(games)
+        self.assertGreaterEqual(len(games), 170)
+
+        required_keys = {
+            "id",
+            "defaultDirName",
+            "expectedAinName",
+            "engine",
+            "iconFile",
+            "titles",
+            "accentColor",
+            "borderColor",
+            "frameColor",
+            "supportsOnlineBaseInstall",
+            "onlineBaseCdnUrl",
+            "supportsOnlineMod",
+            "supportsLocalMod",
+            "isRance10",
+            "isCnPatch",
+            "overlayCdnBaseUrl",
+            "overlayCatalogRelPath",
+            "supportsUncensoredPatch",
+            "hasChinese",
+            "releaseDate",
+            "aliases",
+        }
+        by_id = {g["id"]: g for g in games}
+        for anchor, expected_engine in (
+            ("rance10", "xsystem4"),
+            ("dohnadohna", "xsystem4"),
+            ("rance41", "system3"),
+            ("kichikuou", "xsystem35"),
+        ):
+            self.assertIn(anchor, by_id)
+            self.assertEqual(by_id[anchor]["engine"], expected_engine)
+            self.assertEqual(set(by_id[anchor].keys()), required_keys)
+            self.assertEqual(set(by_id[anchor]["titles"].keys()), {"zh", "en", "ja"})
+            self.assertIsInstance(by_id[anchor]["expectedAinName"], str)
+            self.assertIsInstance(by_id[anchor]["onlineBaseCdnUrl"], str)
+            self.assertIsInstance(by_id[anchor]["overlayCdnBaseUrl"], str)
+
+        rendered = mod.render_catalog_json(games)
+        parsed = json.loads(rendered)
+        self.assertIsInstance(parsed, list)
+        self.assertEqual(len(parsed), len(games))
+
+    def test_write_build_info_stamps_commit_sha(self) -> None:
+        mod = _load_module("generate_ohos_catalog", CATALOG_SCRIPT)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "build_info.json"
+            payload = mod.write_build_info(out_path, commit_sha="1a2b3c4")
+            self.assertEqual(payload, {"versionName": "1a2b3c4", "commit": "1a2b3c4"})
+            loaded = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["commit"], "1a2b3c4")
+            self.assertEqual(loaded["versionName"], "1a2b3c4")
+
+
+class OhosConfigSchemaTests(unittest.TestCase):
+    def test_app_json5_has_no_build_version(self) -> None:
+        app_json5 = OHOS_DIR / "AppScope/app.json5"
+        self.assertTrue(app_json5.is_file(), "ohos/AppScope/app.json5 missing")
+        doc = _load_json5(app_json5)
+        app_block = doc.get("app", {})
+        self.assertNotIn("buildVersion", app_block, "app.json5 must not contain deprecated buildVersion")
+        self.assertEqual(app_block.get("bundleName"), "io.github.alicehub")
+
+    def test_hvigor_and_oh_package_model_version(self) -> None:
+        for rel in ("oh-package.json5", "hvigor/hvigor-config.json5"):
+            path = OHOS_DIR / rel
+            self.assertTrue(path.is_file(), f"ohos/{rel} missing")
+            doc = _load_json5(path)
+            self.assertEqual(doc.get("modelVersion"), "6.0.1", f"{rel} modelVersion mismatch")
+
+    def test_build_profile_sdk_and_signing_configs(self) -> None:
+        path = OHOS_DIR / "build-profile.json5"
+        self.assertTrue(path.is_file(), "ohos/build-profile.json5 missing")
+        doc = _load_json5(path)
+        app_cfg = doc.get("app", {})
+        self.assertEqual(app_cfg.get("signingConfigs"), [], "Release repo must keep signingConfigs empty")
+        products = app_cfg.get("products", [])
+        self.assertTrue(products, "build-profile.json5 products missing")
+        default_product = next((p for p in products if p.get("name") == "default"), None)
+        self.assertIsNotNone(default_product, "default product missing in build-profile.json5")
+        self.assertEqual(default_product.get("compatibleSdkVersion"), "5.0.4(16)")
+
+    def test_main_pages_includes_game_page(self) -> None:
+        main_pages = OHOS_DIR / "entry/src/main/resources/base/profile/main_pages.json"
+        self.assertTrue(main_pages.is_file())
+        doc = json.loads(main_pages.read_text(encoding="utf-8"))
+        self.assertIn("pages/GamePage", doc.get("src", []))
+
+
+class OhosArkTsOverlayContractTests(unittest.TestCase):
+    def _owned_ets_files(self) -> list[Path]:
+        files = [GAME_PAGE_ETS] + [OVERLAY_DIR / name for name in EXPECTED_OVERLAY_FILES]
+        for p in files:
+            self.assertTrue(p.is_file(), f"Expected ArkTS file missing: {p.relative_to(REPO_ROOT)}")
+        return files
+
+    def test_zero_any_or_unknown_annotations_and_kit_imports_only(self) -> None:
+        forbidden_patterns = (
+            (re.compile(r":\s*any\b"), "explicit ': any' type annotation"),
+            (re.compile(r"\bas\s+any\b"), "'as any' type cast"),
+            (re.compile(r"<\s*any\s*>"), "'<any>' generic type"),
+            (re.compile(r":\s*unknown\b"), "explicit ': unknown' type annotation"),
+            (re.compile(r"from\s+['\"]@ohos\."), "deprecated '@ohos.*' import instead of '@kit.*'"),
+        )
+        for path in self._owned_ets_files():
+            src = path.read_text(encoding="utf-8")
+            for pat, desc in forbidden_patterns:
+                self.assertIsNone(
+                    pat.search(src),
+                    f"{path.relative_to(REPO_ROOT)} contains forbidden {desc}",
+                )
+
+    def test_napi_contract_symbols_used_match_pinned_dts(self) -> None:
+        dts = NAPI_DTS.read_text(encoding="utf-8")
+        exported_fns = set(re.findall(r"export\s+const\s+(\w+)\s*:", dts))
+        self.assertTrue(exported_fns, "Failed to parse exported functions from libalicehub_ohos/Index.d.ts")
+
+        combined_calls: set[str] = set()
+        for path in self._owned_ets_files():
+            src = path.read_text(encoding="utf-8")
+            self.assertIn("from 'libalicehub_ohos.so'", src, f"{path.name} must import libalicehub_ohos.so")
+            for fn_name in re.findall(r"\balicehub\.(\w+)\s*\(", src):
+                self.assertIn(
+                    fn_name,
+                    exported_fns,
+                    f"{path.name} calls unknown NAPI method alicehub.{fn_name}() not in Index.d.ts",
+                )
+                combined_calls.add(fn_name)
+
+        expected_core_calls = {
+            "launchGame",
+            "stopGame",
+            "isGameRunning",
+            "setGameSpeed",
+            "setCtrlSkip",
+            "setAudioMixer",
+            "getAudioMixerJson",
+            "saveScreenshot",
+            "setUpscaler",
+            "setFontScale",
+            "quickSaveSlot",
+            "quickLoadSlot",
+            "quickDeleteSlot",
+            "quickListSlotsJson",
+            "getModifierStateJson",
+            "getModifierLocksJson",
+            "setModifierLocksJson",
+            "applyModifierAction",
+            "setVirtualDpad",
+            "setVirtualButton",
+            "clearVirtualInputs",
+            "sendKeyEvent",
+            "sendMouseButton",
+        }
+        missing = expected_core_calls - combined_calls
+        self.assertFalse(missing, f"Missing expected NAPI calls across GamePage/overlay: {sorted(missing)}")
+
+    def test_game_page_xcomponent_and_lifecycle_hooks(self) -> None:
+        src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("SDL_XComponent", src)
+        self.assertIn("XComponentType.SURFACE", src)
+        self.assertIn("libraryname: 'SDL3'", src)
+        self.assertIn("AUTO_ROTATION_LANDSCAPE", src)
+        self.assertIn("setWindowKeepScreenOn(true)", src)
+        self.assertIn("setWindowKeepScreenOn(false)", src)
+        self.assertIn("setWindowSystemBarEnable([])", src)
+        self.assertIn("onBackPress()", src)
+        self.assertIn("router.back()", src)
+
+    def test_modifier_panel_uses_native_xsystem4_action_keys(self) -> None:
+        src = (OVERLAY_DIR / "ModifierPanel.ets").read_text(encoding="utf-8")
+        modifier_c = (REPO_ROOT / "xsystem4/src/modifier.c").read_text(encoding="utf-8")
+        for expected_key in ("refillPartyHp", "ddCheatAddMoney", "srAddGold", "evCheatAddMoney"):
+            self.assertIn(expected_key, src)
+            self.assertIn(f'"{expected_key}"', modifier_c)
+        self.assertNotIn('"cheat":"fullHeal"', src)
+        self.assertNotIn('"addMoney":100000', src)
+        self.assertIn("parsed.ok", src)
+
+    def test_mod_service_incremental_prereqs_and_subdir_protection(self) -> None:
+        src = (ETS_DIR / "services/ModAndPatchService.ets").read_text(encoding="utf-8")
+        self.assertIn("resolveOnlineModInstallPlan", src)
+        self.assertIn("isKnownGameSubdirectory", src)
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        self.assertIn("this.modReleases", detail_src)
+
+    def test_update_check_reads_stamped_build_info(self) -> None:
+        upd_src = (ETS_DIR / "services/UpdateCheckService.ets").read_text(encoding="utf-8")
+        settings_src = (ETS_DIR / "pages/SettingsPage.ets").read_text(encoding="utf-8")
+        self.assertIn("build_info.json", upd_src)
+        self.assertIn("getBuildInfo", upd_src)
+        self.assertIn("getBuildInfo().versionName", settings_src)
+
+    def test_napi_launch_does_not_wipe_prelaunch_cached_options(self) -> None:
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        m = re.search(r"napi_value NapiLaunchGame\b(.*?)^\}", napi_src, re.S | re.M)
+        self.assertIsNotNone(m)
+        self.assertNotIn("g_cached = CachedRuntimeOptions", m.group(1))
+
+    def test_background_hooks_dispatch_onto_engine_thread(self) -> None:
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        m_napi = re.search(r"napi_value NapiNotifyBackground\b(.*?)^\}", napi_src, re.S | re.M)
+        self.assertIsNotNone(m_napi)
+        self.assertIn("push_sdl2_lifecycle_event", m_napi.group(1))
+
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
+        m_x4 = re.search(r"void xsystem4_notify_background\b(.*?)^\}", video_c, re.S | re.M)
+        self.assertIsNotNone(m_x4)
+        self.assertNotIn("savedata_flush_on_background", m_x4.group(1))
+
+        gfx35_c = (REPO_ROOT / "xsystem35/src/gfx_video.c").read_text(encoding="utf-8")
+        m_x35 = re.search(r"void xsystem35_notify_background\b(.*?)^\}", gfx35_c, re.S | re.M)
+        self.assertIsNotNone(m_x35)
+        self.assertNotIn("SDL_RenderFlush", m_x35.group(1))
+        self.assertIn("SDL_PushEvent", m_x35.group(1))
+
+        s3_cpp = (REPO_ROOT / "cmake/system3/platform.cpp").read_text(encoding="utf-8")
+        m_s3 = re.search(r"void alicehub_s3_notify_background\b(.*?)^\}", s3_cpp, re.S | re.M)
+        self.assertIsNotNone(m_s3)
+        self.assertNotIn("alicehub_system3_on_background", m_s3.group(1))
+        self.assertIn("SDL_PushEvent", m_s3.group(1))
+
+        build_sh = (OHOS_DIR / "build-native.sh").read_text(encoding="utf-8")
+        self.assertNotIn("grep -q", build_sh)
+
+        for ets in ETS_DIR.rglob("*.ets"):
+            src = ets.read_text(encoding="utf-8")
+            self.assertNotIn("FontWeight.SemiBold", src, f"{ets.name} uses unsupported FontWeight.SemiBold")
+
+
+class OhosCiReleaseWebsiteTests(unittest.TestCase):
+    def test_release_assets_and_notes_include_ohos_hap(self) -> None:
+        ra = _load_module("release_assets", RELEASE_ASSETS_SCRIPT)
+        rn = _load_module("release_notes", RELEASE_NOTES_SCRIPT)
+
+        ohos_entry = next((p for p in ra.PLATFORMS if p[0] == "AliceHub-ohos-unsigned"), None)
+        self.assertIsNotNone(ohos_entry, "AliceHub-ohos-unsigned missing from release_assets.PLATFORMS")
+        self.assertEqual(ohos_entry[2], "AliceHub-{tag}-ohos-unsigned.hap")
+
+        note_suffixes = [s for s, _ in rn.ATTACHMENTS]
+        self.assertIn("-ohos-unsigned.hap", note_suffixes)
+
+        # End-to-end staging + release notes + verify_site.py dry run
+        tag = "abcdef0"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            artifacts = tmp_path / "artifacts"
+            out = tmp_path / "out"
+            sample_files = {
+                "AliceHub-arm64-v8a": f"AliceHub-{tag}-arm64-v8a.apk",
+                "AliceHub-ios-unsigned": f"AliceHub-{tag}-ios-unsigned.ipa",
+                "AliceHub-ohos-unsigned": f"AliceHub-{tag}-ohos-unsigned.hap",
+                "AliceHub-macos-arm64": f"AliceHub-{tag}-macos-arm64.zip",
+                "AliceHub-switch": "AliceHub.nro",
+                "AliceHub-steamdeck-x86_64": f"AliceHub-{tag}-steamdeck-x86_64.AppImage",
+                "AliceHub-linux-x86_64": f"AliceHub-{tag}-linux-x86_64.flatpak",
+                "AliceHub-windows-x86_64-setup": f"AliceHub-{tag}-windows-x86_64-setup.exe",
+                "AliceHub-web-wasm": f"AliceHub-{tag}-web-wasm.zip",
+            }
+            for folder, fname in sample_files.items():
+                d = artifacts / folder
+                d.mkdir(parents=True)
+                (d / fname).write_bytes(b"alicehub-ci-test-payload")
+
+            staged = ra.stage(artifacts, tag, out)
+            staged_names = sorted(p.name for p in staged)
+            self.assertIn(f"AliceHub-{tag}-ohos-unsigned.hap", staged_names)
+            self.assertIn("SHA256SUMS.txt", staged_names)
+
+            notes_md = rn.build(tag, staged_names, ["- 新增 HarmonyOS NEXT 原生移植"])
+            self.assertIn(f"`AliceHub-{tag}-ohos-unsigned.hap`", notes_md)
+
+            # Verify docs/site.js matches every staged release asset including HarmonyOS
+            rel_json = tmp_path / "release.json"
+            rel_json.write_text(
+                json.dumps(
+                    {
+                        "tag_name": tag,
+                        "assets": [{"name": name} for name in staged_names],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(VERIFY_SITE_SCRIPT), "--tag", tag, "--release-json", str(rel_json)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"verify_site.py failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+            )
+            self.assertIn("harmonyos", proc.stdout)
+            self.assertIn(f"alicehub-{tag}-ohos-unsigned.hap", proc.stdout)
+
+    def test_docs_and_workflow_and_readme_wired(self) -> None:
+        site_js = SITE_JS.read_text(encoding="utf-8")
+        index_html = INDEX_HTML.read_text(encoding="utf-8")
+        build_yml = BUILD_YML.read_text(encoding="utf-8")
+        readme = OHOS_README.read_text(encoding="utf-8")
+
+        self.assertIn("-ohos-unsigned.hap", site_js)
+        self.assertIn("dl-card-harmonyos", index_html)
+        self.assertIn("dl-size-harmonyos", index_html)
+
+        self.assertIn("\n  harmonyos:\n", build_yml)
+        self.assertIn("commandline-tools-linux-x64-6.0.1.251.zip", build_yml)
+        self.assertIn("scripts/generate_ohos_catalog.py --sync", build_yml)
+        self.assertIn("./ohos/build-native.sh", build_yml)
+        self.assertIn("hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon", build_yml)
+        self.assertIn("AliceHub-ohos-unsigned", build_yml)
+        self.assertRegex(build_yml, r"needs:\s*\[[^\]]*\bharmonyos\b[^\]]*\]")
+
+        self.assertIn("hdc install", readme)
+        self.assertIn("DevEco Studio", readme)
+
+
+if __name__ == "__main__":
+    unittest.main()

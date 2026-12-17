@@ -102,6 +102,9 @@ void gfx_cancelPendingScreenshot(void);
 
 void gfx_android_on_background(void);
 void gfx_android_on_foreground(void);
+#ifdef ALICEHUB_OHOS
+void gfx_ohos_on_background(void);
+#endif
 void gfx_reset_frame_pacer(void);
 void gfx_android_delay(Uint32 ms);
 void gfx_android_wait_idle(void);

@@ -473,7 +473,7 @@ static int upscaler_desired_workers(void)
 		total = 1;
 #elif defined(__SWITCH__)
 		total = 3;
-#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		total = SDL_clamp(upscaler_cpu_count(), 1, 4);
 #else
 		total = SDL_clamp(upscaler_cpu_count(), 1, 6);

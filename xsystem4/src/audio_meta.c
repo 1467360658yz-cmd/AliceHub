@@ -112,7 +112,7 @@ struct bgi *bgi_get(int no)
 static struct wai *wai_data = NULL;
 static int nr_wai = 0;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void audio_metadata_reset(void)
 {
 	free(bgi_data);

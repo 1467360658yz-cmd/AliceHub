@@ -20,8 +20,15 @@
 #if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 #include "../windows/game_translation.h"
 #endif
-#if defined(__ANDROID__) || defined(ALICEHUB_LINUX)
+#if defined(__ANDROID__) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS)
 #include <cstdlib>
+#endif
+#ifdef ALICEHUB_OHOS
+#include <climits>
+#include <cstring>
+#include <hilog/log.h>
+#include <unistd.h>
+#include "system3_modifier.h"
 #endif
 #if defined(__ANDROID__)
 #include <cstdio>
@@ -415,6 +422,92 @@ extern "C" __attribute__((visibility("default"))) int system3_main(int argc, cha
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     return system3_entry(argc, argv);
 }
+#elif defined(ALICEHUB_OHOS)
+int system3_entry(int argc, char **argv);
+extern void ags_mark_textures_lost();
+extern "C" void alicehub_system3_on_background(bool paused);
+
+namespace {
+std::mutex g_s3_ohos_err_mutex;
+std::string g_s3_ohos_last_error;
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) void alicehub_s3_set_last_error(const char *msg)
+{
+    std::lock_guard<std::mutex> lock(g_s3_ohos_err_mutex);
+    g_s3_ohos_last_error = msg ? msg : "";
+    if (msg && msg[0]) {
+        OH_LOG_Print(LOG_APP, LOG_FATAL, 0x4148, "AliceHubSys3", "%{public}s", msg);
+    }
+}
+
+extern "C" __attribute__((visibility("default"))) const char *alicehub_s3_get_last_error(void)
+{
+    static thread_local std::string tls_copy;
+    std::lock_guard<std::mutex> lock(g_s3_ohos_err_mutex);
+    tls_copy = g_s3_ohos_last_error;
+    return tls_copy.c_str();
+}
+
+extern "C" __attribute__((visibility("default"))) int system3_main(int argc, char **argv)
+{
+    return system3_entry(argc, argv);
+}
+
+extern "C" __attribute__((visibility("default"))) void alicehub_s3_notify_background(bool in_background)
+{
+    SDL_Event ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.type = in_background ? SDL_APP_WILLENTERBACKGROUND : SDL_APP_WILLENTERFOREGROUND;
+    SDL_PushEvent(&ev);
+    ev.type = in_background ? SDL_APP_DIDENTERBACKGROUND : SDL_APP_DIDENTERFOREGROUND;
+    SDL_PushEvent(&ev);
+}
+
+extern "C" __attribute__((visibility("default"))) void alicehub_s3_reload_upscaler(void)
+{
+    ags_mark_textures_lost();
+}
+
+extern "C" __attribute__((visibility("default"))) const char *alicehub_s3_current_game(void)
+{
+    return system3_modifier_current_game();
+}
+
+extern "C" __attribute__((visibility("default"))) char *alicehub_s3_live_state_json(void)
+{
+    std::string json = system3_modifier_get_live_state_json();
+    char *copy = static_cast<char *>(std::malloc(json.size() + 1));
+    if (!copy)
+        return nullptr;
+    std::memcpy(copy, json.c_str(), json.size() + 1);
+    return copy;
+}
+
+extern "C" __attribute__((visibility("default"))) void alicehub_s3_set_game_locks(const char *game_id, int mask)
+{
+    system3_modifier_set_game_locks(game_id, mask);
+}
+
+extern "C" __attribute__((visibility("default"))) int alicehub_s3_get_game_locks(const char *game_id)
+{
+    return system3_modifier_get_game_locks(game_id);
+}
+
+extern "C" __attribute__((visibility("default"))) void alicehub_s3_apply_action(const char *action_spec)
+{
+    system3_modifier_apply_action(action_spec);
+}
+
+extern "C" __attribute__((visibility("default"))) void alicehub_s3_request_restart(void)
+{
+    system3_modifier_request_restart();
+}
+
+extern "C" __attribute__((visibility("default"))) bool alicehub_s3_save_screenshot(const char *path)
+{
+    return system3_modifier_save_screenshot(path);
+}
 #endif
 
 #ifdef __SWITCH__
@@ -469,6 +562,39 @@ SDL_RWops *open_resource(const char *name, const char *type)
         return open_switch_shared_font();
     }
     return nullptr;
+#elif defined(ALICEHUB_OHOS)
+    if (std::string(type) == "fonts") {
+        if (SDL_RWops *rw = SDL_RWFromFile((std::string("assets://fonts/") + name).c_str(), "rb"))
+            return rw;
+        if (SDL_RWops *rw = SDL_RWFromFile((std::string("fonts/") + name).c_str(), "rb"))
+            return rw;
+        if (SDL_RWops *rw = SDL_RWFromFile((std::string("system3/fonts/") + name).c_str(), "rb"))
+            return rw;
+        const char *env_font = std::getenv("XSYSTEM3_FONT");
+        if (env_font && *env_font) {
+            if (SDL_RWops *rw = SDL_RWFromFile(env_font, "rb"))
+                return rw;
+        }
+        static const char *const ohos_fonts[] = {
+            "/system/fonts/HarmonyOS_Sans_SC.ttf",
+            "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+            "/system/fonts/HarmonyOS_Sans_TC.ttf",
+            "/system/fonts/HarmonyOS_Sans.ttf",
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+        };
+        for (const char *cand : ohos_fonts) {
+            if (SDL_RWops *rw = SDL_RWFromFile(cand, "rb"))
+                return rw;
+        }
+        return nullptr;
+    }
+    if (SDL_RWops *rw = SDL_RWFromFile((std::string("assets://") + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((std::string(type) + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((std::string("system3/") + type + "/" + name).c_str(), "rb"))
+        return rw;
+    return nullptr;
 #else
     std::string path;
 #if !defined(__ANDROID__)
@@ -517,8 +643,8 @@ SDL_RWops *open_resource(const char *name, const char *type)
 
 SDL_RWops *open_file(const char *name)
 {
-#ifdef __ANDROID__
-    // SDL loads relative paths from APK assets; game data is on disk.
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+    // SDL loads relative paths from APK/HAP rawfile assets; game data is on disk.
     char *path = realpath(name, nullptr);
     if (!path)
         return nullptr;

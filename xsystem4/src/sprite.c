@@ -174,7 +174,7 @@ static void sprite_on_gl_reset(possibly_unused void *user)
 		sprite_load_chipmunk_shader();
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void sprite_end_session(void)
 {
 	sprite_cg_cache_reset();
@@ -385,7 +385,7 @@ static void sprite_cg_cache_platform_defaults(size_t *hard_bytes, int *hard_coun
 	*hard_bytes = 16u * SPRITE_CG_CACHE_MIB;
 	*hard_count = 64;
 	*default_bytes = 16u * SPRITE_CG_CACHE_MIB;
-#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	*hard_bytes = 24u * SPRITE_CG_CACHE_MIB;
 	*hard_count = 96;
 	*default_bytes = 24u * SPRITE_CG_CACHE_MIB;

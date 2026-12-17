@@ -32,6 +32,10 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#elif defined(ALICEHUB_OHOS)
+#include <hilog/log.h>
+#define OHOS_SYS4_LOG_DOMAIN 0x4148
+#define OHOS_SYS4_LOG_TAG "AliceHubSys4"
 #endif
 
 #include "system4.h"
@@ -158,8 +162,8 @@ mem_alloc void *_xcalloc_aligned(size_t alignment, size_t size, const char *func
 #ifdef _WIN32
 	// aligned_alloc is C11, but not supported by MSVC's C runtime library.
 	ptr = _aligned_malloc(size, alignment);
-#elif defined(__ANDROID__)
-	// aligned_alloc requires Android 9.0 or later.
+#elif defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+	// aligned_alloc requires Android 9.0 or later; posix_memalign is portable on OHOS musl.
 	size_t posix_align = alignment < sizeof(void *) ? sizeof(void *) : alignment;
 	if (posix_memalign(&ptr, posix_align, size) != 0)
 		ptr = NULL;
@@ -217,6 +221,10 @@ _Noreturn void sys_verror(const char *fmt, va_list ap)
 #ifdef __ANDROID__
 	sys_full_log_vwrite("libsys4", "FATAL", fmt, ap);
 	__android_log_vprint(ANDROID_LOG_FATAL, "libsys4", fmt, ap);
+#elif defined(ALICEHUB_OHOS)
+	char ohos_buf[2048];
+	vsnprintf(ohos_buf, sizeof(ohos_buf), fmt, ap);
+	OH_LOG_Print(LOG_APP, LOG_FATAL, OHOS_SYS4_LOG_DOMAIN, OHOS_SYS4_LOG_TAG, "%{public}s", ohos_buf);
 #else
 	vfprintf(stderr, fmt, ap);
 #endif
@@ -258,6 +266,10 @@ void sys_vwarning(const char *fmt, va_list ap)
 #ifdef __ANDROID__
 	sys_full_log_vwrite("libsys4", "WARN", fmt, ap);
 	__android_log_vprint(ANDROID_LOG_WARN, "libsys4", fmt, ap);
+#elif defined(ALICEHUB_OHOS)
+	char ohos_buf[1024];
+	vsnprintf(ohos_buf, sizeof(ohos_buf), fmt, ap);
+	OH_LOG_Print(LOG_APP, LOG_WARN, OHOS_SYS4_LOG_DOMAIN, OHOS_SYS4_LOG_TAG, "%{public}s", ohos_buf);
 #else
 	vfprintf(stderr, fmt, ap);
 #endif
@@ -279,6 +291,10 @@ void sys_vmessage(const char *fmt, va_list ap)
 #ifdef __ANDROID__
 	sys_full_log_vwrite("libsys4", "INFO", fmt, ap);
 	__android_log_vprint(ANDROID_LOG_INFO, "libsys4", fmt, ap);
+#elif defined(ALICEHUB_OHOS)
+	char ohos_buf[1024];
+	vsnprintf(ohos_buf, sizeof(ohos_buf), fmt, ap);
+	OH_LOG_Print(LOG_APP, LOG_INFO, OHOS_SYS4_LOG_DOMAIN, OHOS_SYS4_LOG_TAG, "%{public}s", ohos_buf);
 #else
 	vprintf(fmt, ap);
 #endif

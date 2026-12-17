@@ -44,7 +44,7 @@ struct profile_kv {
 static struct profile_kv *profile = NULL;
 static int profile_values = 0;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void profile_fini(void) {
 	for (int i = 0; i < profile_values; i++) {
 		free(profile[i].name);

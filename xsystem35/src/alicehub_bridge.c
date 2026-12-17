@@ -7,7 +7,7 @@
 
 #include "config.h"
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_OHOS)
 
 #ifdef __ANDROID__
 #include <jni.h>
@@ -473,7 +473,7 @@ static float apply_deadzone(float v, float dz) {
 	return v < 0.0f ? -s : s;
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static void apply_virtual_stick_deadzone(float *x, float *y) {
 	*x = apply_deadzone(*x, gp_cfg.deadzone);
 	*y = apply_deadzone(*y, gp_cfg.deadzone);
@@ -598,7 +598,7 @@ void alicehub_pump_events(void) {
 	// Virtual sticks & D-pad
 	for (int stick = 0; stick < 2; stick++) {
 		float x = vpad_stick_x[stick], y = vpad_stick_y[stick];
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		apply_virtual_stick_deadzone(&x, &y);
 #endif
 		int mode = stick == 0 ? gp_cfg.vpad_left_stick_mode : gp_cfg.vpad_right_stick_mode;
@@ -861,14 +861,14 @@ void xsystem35_set_virtual_button(int slotId, int actionType, int code, int code
 
 void xsystem35_clear_virtual_inputs(void) {
 	pthread_mutex_lock(&bridge_lock);
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	ctrl_skip_latched = false;
 #endif
 	for (int i = 0; i < MAX_VPAD_SLOTS; i++) {
 		vpad_slots[i].phys_down = false;
 		vpad_slots[i].pending_press_edge = false;
 		vpad_slots[i].latched = false;
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		vpad_slots[i].prev_phys_down = false;
 #endif
 	}

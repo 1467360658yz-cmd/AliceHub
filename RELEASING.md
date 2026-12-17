@@ -29,7 +29,7 @@ git tag "$(git rev-parse --short=7 HEAD)" && git push origin "$(git rev-parse --
 
 | 作业 | 触发 | 作用 |
 |---|---|---|
-| `build` / `switch` / `ios` / `steamdeck` / `macos` / `windows` / `wasm` | 所有事件 | 各平台构建并上传产物（含 WebAssembly 浏览器静态包） |
+| `build` / `switch` / `ios` / `harmonyos` / `steamdeck` / `macos` / `windows` / `wasm` | 所有事件 | 各平台构建并上传产物（含 HarmonyOS NEXT 未签名 HAP、WebAssembly 浏览器静态包） |
 | `changes` → `linux-test` / `linux-flatpak` | 相关文件变动、手动触发、标签推送 | Linux 桌面版（KDE）构建测试与 Flatpak 打包 |
 | `release` | 仅 `workflow_dispatch(release=true)` 或 7 位 SHA 标签推送 | 检查所有平台作业为 success → 下载全部产物 → 重命名为既有资产名 → 生成 `SHA256SUMS.txt` → 生成发布说明 → 以草稿创建（或更新）Release，上传完毕后发布并设为 Latest（可重复运行） |
 | `stores` | `release` 成功后 | 调用 `update-stores.yml`（`workflow_call`）同步自建软件源 |
@@ -42,6 +42,7 @@ PR 与普通 push 上 `release` / `stores` / `site` 为“跳过”，不会失�
 ```text
 AliceHub-<sha>-arm64-v8a.apk              Android（正式签名）
 AliceHub-<sha>-ios-unsigned.ipa           iOS（未签名）
+AliceHub-<sha>-ohos-unsigned.hap          HarmonyOS NEXT（未签名）
 AliceHub-<sha>-macos-arm64.zip            macOS（Apple Silicon）
 AliceHub-<sha>-switch.zip                 Switch（各 .nro 打包）
 AliceHub-<sha>-steamdeck-x86_64.AppImage  Steam Deck

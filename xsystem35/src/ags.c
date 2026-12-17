@@ -219,7 +219,7 @@ void ags_getDisplayInfo(enum ags_display display, int *width, int *height, int *
 		*width = dm.w;
 		*height = dm.h;
 		*depth = SDL_BITSPERPIXEL(dm.format);
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		// Mobile UIKit/Android logical display modes can report heights < 600 (e.g. iPhone landscape),
 		// causing titles like Oudou Yuusha to emit a spurious 800x600 desktop requirement dialog.
 		if (*width < 800) *width = 800;
@@ -243,7 +243,7 @@ void ags_getDisplayInfo(enum ags_display display, int *width, int *height, int *
 		*width = dm.w;
 		*height = dm.h;
 		*depth = SDL_BITSPERPIXEL(dm.format);
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		if (*width < 800) *width = 800;
 		if (*height < 600) *height = 600;
 		if (*depth < 16) *depth = 32;

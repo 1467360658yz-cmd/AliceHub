@@ -1,0 +1,82 @@
+export interface LaunchConfig {
+  engine: string; // 'xsystem4' | 'xsystem35' | 'system3'
+  args: string[];
+  env?: Record<string, string>;
+  workDir: string;
+}
+
+export interface ExtractResult {
+  ok: boolean;
+  filesExtracted: number;
+  error?: string;
+}
+
+export interface AudioMixerState {
+  master: number;
+  bgm: number;
+  se: number;
+  voice: number;
+  muteMask: number;
+}
+
+export const initBridge: (filesDir: string, cacheDir: string) => boolean;
+export const launchGame: (
+  config: LaunchConfig,
+  onExit: (exitCode: number, errorMessage: string) => void
+) => boolean;
+export const stopGame: () => void;
+export const isGameRunning: () => boolean;
+export const notifyBackground: (inBackground: boolean) => void;
+
+// Archive extraction (ZIP / 7z / RAR / TAR / ISO via libarchive)
+export const extractArchive: (
+  archivePath: string,
+  destDir: string,
+  onProgress?: (filesDone: number, bytesDone: number, currentEntry: string) => void
+) => Promise<ExtractResult>;
+
+// Runtime speed & Ctrl fast-forward
+export const setGameSpeed: (percent: number) => void;
+export const getGameSpeed: () => number;
+export const setCtrlSkip: (enabled: boolean) => void;
+export const getCtrlSkip: () => boolean;
+
+// Independent audio mixer (persisted by ArkTS)
+export const setAudioMixer: (master: number, bgm: number, se: number, voice: number, muteMask: number) => void;
+export const getAudioMixerJson: () => string;
+
+// Pure screenshot to PNG file
+export const saveScreenshot: (outputPath: string) => boolean;
+
+// Font scale & upscaler hot-switch
+export const setFontScale: (percent: number) => void;
+export const getFontScale: () => number;
+export const setUpscaler: (mode: string, strength: number, vibrance: number, gamma: number) => boolean;
+
+// Quick-save 10 slots (System 4)
+export const quickSaveSlot: (slot: number, thumbPath: string) => boolean;
+export const quickLoadSlot: (slot: number) => boolean;
+export const quickDeleteSlot: (slot: number) => boolean;
+export const quickListSlotsJson: () => string;
+
+// Live game modifier (System 4 / System 3.5 / System 3)
+export const getModifierStateJson: () => string;
+export const getModifierLocksJson: () => string;
+export const setModifierLocksJson: (locksJson: string) => boolean;
+export const applyModifierAction: (actionJson: string) => string;
+
+// Virtual gamepad & synthetic input
+export const setGamepadConfigJson: (configJson: string) => void;
+export const setVirtualStick: (stickId: number, x: number, y: number) => void;
+export const setVirtualDpad: (up: boolean, down: boolean, left: boolean, right: boolean) => void;
+export const setVirtualButton: (buttonId: number, pressed: boolean) => void;
+export const clearVirtualInputs: () => void;
+export const sendKeyEvent: (sdlScancode: number, pressed: boolean) => void;
+export const sendMouseButton: (button: number, pressed: boolean) => void;
+
+// AI Translation hook (System 4)
+export const setAiTranslateCallback: (
+  callback: ((sourceText: string) => void) | null
+) => void;
+export const submitAiTranslation: (sourceText: string, translatedText: string) => void;
+export const setAiTranslateEnabled: (enabled: boolean, prefetch: boolean) => void;

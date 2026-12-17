@@ -25,9 +25,24 @@
 #ifndef __EMSCRIPTEN__
 #include <pthread.h>
 #endif
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #include <fcntl.h>
 #include <unistd.h>
+#endif
+#ifdef ALICEHUB_OHOS
+#include <hilog/log.h>
+#define OHOS_SYS35_LOG_DOMAIN 0x4148
+#define OHOS_SYS35_LOG_TAG "AliceHubSys35"
+static char ohos_sys35_last_error[512];
+
+void xsystem35_clear_last_error(void) {
+	ohos_sys35_last_error[0] = '\0';
+}
+
+__attribute__((visibility("default")))
+const char *xsystem35_get_last_error(void) {
+	return ohos_sys35_last_error;
+}
 #endif
 #include "system.h"
 #include "sdl_compat.h"
@@ -158,6 +173,19 @@ void sys_message(int lv, char *format, ...) {
 	}
 	int prio = prio_table[idx];
 	__android_log_vprint(prio, "xsystem35", format, args);
+#elif defined(ALICEHUB_OHOS)
+	static const LogLevel ohos_lvl_table[] = {
+		LOG_FATAL,
+		LOG_ERROR,
+		LOG_WARN,
+		LOG_INFO,
+		LOG_DEBUG,
+		LOG_DEBUG,
+	};
+	int idx = lv < 0 ? 0 : (lv > 5 ? 5 : lv);
+	char ohos_buf[1024];
+	vsnprintf(ohos_buf, sizeof(ohos_buf), format, args);
+	OH_LOG_Print(LOG_APP, ohos_lvl_table[idx], OHOS_SYS35_LOG_DOMAIN, OHOS_SYS35_LOG_TAG, "%{public}s", ohos_buf);
 #else
 	if (!dbg_console_vprintf(lv, format, args))
 		vfprintf(stderr, format, args);
@@ -166,7 +194,7 @@ void sys_message(int lv, char *format, ...) {
 }
 
 void sys_write_crash_log(const char *reason) {
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	const char *path = getenv("XSYSTEM4_CRASH_LOG_PATH");
 	if (!path || !*path) return;
 	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -230,7 +258,10 @@ void sys_error(char *format, ...) {
 	vsnprintf(buf, sizeof buf, format, args);
 	va_end(args);
 	sys_write_crash_log(buf);
-#if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
+#ifdef ALICEHUB_OHOS
+	snprintf(ohos_sys35_last_error, sizeof(ohos_sys35_last_error), "%s", buf);
+	OH_LOG_Print(LOG_APP, LOG_FATAL, OHOS_SYS35_LOG_DOMAIN, OHOS_SYS35_LOG_TAG, "%{public}s", buf);
+#elif defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	alicehub_switch_set_launch_error(buf);
 #ifdef ALICEHUB_LINUX
 	const char *err_file = getenv("ALICEHUB_ERROR_FILE");
@@ -245,7 +276,7 @@ void sys_error(char *format, ...) {
 }
 
 void sys_exit(int code) {
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	extern void xsystem35_ios_exit(int code);
 	xsystem35_ios_exit(code);
 #endif

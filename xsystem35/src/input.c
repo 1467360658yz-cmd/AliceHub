@@ -187,7 +187,7 @@ void sys_hit_any_key() {
 		int cancel_release_mask = hak_releasewait_mask;
 		if (event_is_touch_button_active())
 			cancel_release_mask |= (key & hak_ignore_mask);
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		cancel_release_mask |= (key & (SYS35KEY_RET | SYS35KEY_SPC));
 #endif
 		key = sys_wait_key_release_once(key, cancel_release_mask, false);
@@ -208,7 +208,7 @@ void sys_hit_any_key() {
 	if (event_is_touch_button_active()) {
 		release_mask |= (key & hak_ignore_mask);
 	}
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	release_mask |= (key & (SYS35KEY_RET | SYS35KEY_SPC));
 #endif
 	sys_wait_key_release_once(key, release_mask, true);

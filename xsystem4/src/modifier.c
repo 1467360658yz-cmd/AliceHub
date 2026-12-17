@@ -854,7 +854,7 @@ static void persist_modifier_config_from_native(int lock_mask)
 
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY) || defined(ALICEHUB_OHOS)
 
 static int32_t gs_get_field_int(struct gsave *gs, int32_t rec_idx, const char *name1, const char *name2, int32_t def_val)
 {
@@ -10340,7 +10340,7 @@ void modifier_on_frame(void)
 }
 
 /* Native runtime UI entry points. */
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_OHOS)
 
 static void set_game_lock_mask(bool *init_flag, int *target, int mask)
 {
@@ -10363,7 +10363,7 @@ static int get_game_lock_mask(const int *target)
 #endif
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_OFFLINE_ONLY)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_OFFLINE_ONLY) || defined(ALICEHUB_OHOS)
 char *modifier_api_read_local_save_summary(const char *path)
 {
 	if (!path)
@@ -10478,7 +10478,7 @@ done:
 }
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || ((defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)) && !defined(MODIFIER_OFFLINE_ONLY))
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || ((defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)) && !defined(MODIFIER_OFFLINE_ONLY)) || defined(ALICEHUB_OHOS)
 const char *modifier_api_current_game(void)
 {
 	pthread_mutex_lock(&g_mod_mutex);
@@ -10672,7 +10672,7 @@ int modifier_api_get_game_lock_mask(const char *game_id)
 	return mask;
 }
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 int modifier_api_read_streamer_mode(const char *config_path)
 {
 	return config_path ? read_game_config_streamer_mode(config_path) : -1;

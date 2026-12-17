@@ -153,7 +153,7 @@ void parts_flat_layer_state_free(struct flat_layer_state *s)
 #ifdef __SWITCH__
 #define PARTS_FLAT_IDLE_CACHE_MAX 16
 #define PARTS_FLAT_IDLE_VRAM_DEFAULT (32u * 1024u * 1024u)
-#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(ALICEHUB_OHOS)
 #define PARTS_FLAT_IDLE_CACHE_MAX 32
 #define PARTS_FLAT_IDLE_VRAM_DEFAULT (160u * 1024u * 1024u)
 #else

@@ -1,0 +1,563 @@
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import alicehub, { ExtractResult, LaunchConfig } from 'libalicehub_ohos.so';
+import {
+  CatalogGame,
+  EngineLaunchBundle,
+  GameEngine,
+  InstalledGameInfo,
+  InstalledModInfo,
+  PerGameSettings,
+  TransferProgressCallback
+} from '../model/Types';
+import {
+  baseName,
+  calculateDirSizeSync,
+  copyDirectoryRecursiveSync,
+  copyFileStreamSync,
+  ensureDirSync,
+  isDirectoryPath,
+  isFilePath,
+  joinPath,
+  readTextFileSync,
+  removeRecursiveSync,
+  sanitizeDirName,
+  shouldSkipImportedEntry,
+  uriToLocalPath
+} from './FileUtil';
+import { CatalogService } from './CatalogService';
+import { SettingsService } from './SettingsService';
+
+const LOG_DOMAIN: number = 0xA11C;
+const LOG_TAG: string = 'GameStorageService';
+
+interface RawModMeta {
+  version?: string;
+}
+
+export class GameStorageService {
+  private static instance: GameStorageService | null = null;
+
+  public static getInstance(): GameStorageService {
+    if (GameStorageService.instance === null) {
+      GameStorageService.instance = new GameStorageService();
+    }
+    return GameStorageService.instance;
+  }
+
+  private getContext(): common.UIAbilityContext {
+    const ctx: common.UIAbilityContext | undefined =
+      AppStorage.get<common.UIAbilityContext>('alicehub_context');
+    if (ctx === undefined) {
+      throw new Error('应用上下文尚未初始化');
+    }
+    return ctx;
+  }
+
+  public getFilesDir(): string {
+    return this.getContext().filesDir;
+  }
+
+  public getCacheDir(): string {
+    return this.getContext().cacheDir;
+  }
+
+  public getGamesRootDir(): string {
+    const dir: string = joinPath(this.getFilesDir(), 'games');
+    ensureDirSync(dir);
+    return dir;
+  }
+
+  public getSavesRootDir(): string {
+    const dir: string = joinPath(this.getFilesDir(), 'saves');
+    ensureDirSync(dir);
+    return dir;
+  }
+
+  public getSaveDirForGame(gameId: string): string {
+    const safeId: string = sanitizeDirName(gameId);
+    const dir: string = joinPath(this.getSavesRootDir(), safeId);
+    ensureDirSync(dir);
+    return dir;
+  }
+
+  public detectEngineInDir(gameDir: string): GameEngine | null {
+    if (!isDirectoryPath(gameDir)) {
+      return null;
+    }
+    let entries: string[] = [];
+    try {
+      entries = fs.listFileSync(gameDir);
+    } catch (_err) {
+      return null;
+    }
+
+    let hasSystem4Ain: boolean = false;
+    let hasSystem4Ini: boolean = false;
+    let hasSystem39: boolean = false;
+    let hasSystem35Ald: boolean = false;
+    let hasAdiskDat: boolean = false;
+    let hasAcgDat: boolean = false;
+    let hasAnyDat: boolean = false;
+
+    for (let i = 0; i < entries.length; i++) {
+      const name: string = entries[i];
+      const full: string = joinPath(gameDir, name);
+      if (!isFilePath(full)) {
+        continue;
+      }
+      const lower: string = name.toLowerCase();
+      if (lower === 'system39.ain' || lower === 'system39.ini') {
+        hasSystem39 = true;
+      } else if (lower.endsWith('.ain')) {
+        hasSystem4Ain = true;
+      } else if (lower === 'system40.ini' || lower === 'aliceini.ini') {
+        hasSystem4Ini = true;
+      } else if (lower.endsWith('sa.ald') || lower === 'adisk.ald' || lower.endsWith('.ald')) {
+        hasSystem35Ald = true;
+      } else if (lower === 'adisk.dat') {
+        hasAdiskDat = true;
+        hasAnyDat = true;
+      } else if (lower === 'acg.dat') {
+        hasAcgDat = true;
+        hasAnyDat = true;
+      } else if (lower.endsWith('.dat')) {
+        hasAnyDat = true;
+      }
+    }
+
+    if (hasSystem4Ain || hasSystem4Ini) {
+      return 'xsystem4';
+    }
+    if (hasSystem39 || hasSystem35Ald) {
+      return 'xsystem35';
+    }
+    if (hasAdiskDat || (hasAcgDat && hasAnyDat)) {
+      return 'system3';
+    }
+    return null;
+  }
+
+  public isValidGameDir(gameDir: string): boolean {
+    return this.detectEngineInDir(gameDir) !== null;
+  }
+
+  public findGameRootInsideExtracted(stagingDir: string): string | null {
+    if (this.isValidGameDir(stagingDir)) {
+      return stagingDir;
+    }
+    // Descend up to 3 levels when archives wrap the game in nested folders
+    const queue: string[] = [stagingDir];
+    let depth: number = 0;
+    while (queue.length > 0 && depth < 3) {
+      const levelCount: number = queue.length;
+      for (let i = 0; i < levelCount; i++) {
+        const cur: string = queue.shift() as string;
+        let children: string[] = [];
+        try {
+          children = fs.listFileSync(cur);
+        } catch (_e) {
+          continue;
+        }
+        for (let j = 0; j < children.length; j++) {
+          const childName: string = children[j];
+          if (shouldSkipImportedEntry(childName) || childName.startsWith('.')) {
+            continue;
+          }
+          const childPath: string = joinPath(cur, childName);
+          if (isDirectoryPath(childPath)) {
+            if (this.isValidGameDir(childPath)) {
+              return childPath;
+            }
+            queue.push(childPath);
+          }
+        }
+      }
+      depth++;
+    }
+    return null;
+  }
+
+  public scanInstalledGames(): InstalledGameInfo[] {
+    const gamesRoot: string = this.getGamesRootDir();
+    if (!isDirectoryPath(gamesRoot)) {
+      return [];
+    }
+    const catalogSvc: CatalogService = CatalogService.getInstance();
+    const result: InstalledGameInfo[] = [];
+    let dirNames: string[] = [];
+    try {
+      dirNames = fs.listFileSync(gamesRoot);
+    } catch (_err) {
+      return [];
+    }
+
+    for (let i = 0; i < dirNames.length; i++) {
+      const dirName: string = dirNames[i];
+      if (dirName.startsWith('.')) {
+        continue;
+      }
+      const dirPath: string = joinPath(gamesRoot, dirName);
+      if (!isDirectoryPath(dirPath)) {
+        continue;
+      }
+      const engine: GameEngine | null = this.detectEngineInDir(dirPath);
+      if (engine === null) {
+        continue;
+      }
+      const matchedCatalog: CatalogGame | null = this.matchCatalogGame(dirName, dirPath, catalogSvc);
+      const catalogId: string = matchedCatalog !== null ? matchedCatalog.id : '';
+      const stableId: string = catalogId.length > 0 && dirName.toLowerCase() === matchedCatalog!.defaultDirName.toLowerCase()
+        ? catalogId
+        : 'dir:' + dirName;
+      const saveDir: string = this.getSaveDirForGame(catalogId.length > 0 && stableId === catalogId ? catalogId : dirName);
+      const modMeta: InstalledModInfo | null = this.readModMetadata(dirPath);
+      const hasUncensored: boolean = this.hasUncensoredOverlay(dirPath);
+
+      result.push({
+        id: stableId,
+        catalogId: catalogId,
+        dirName: dirName,
+        dirPath: dirPath,
+        saveDir: saveDir,
+        engine: engine,
+        displayName: matchedCatalog !== null ? catalogSvc.getLocalizedTitle(matchedCatalog) : dirName,
+        sizeBytes: calculateDirSizeSync(dirPath),
+        hasMod: modMeta !== null,
+        modVersion: modMeta !== null ? modMeta.version : '',
+        hasUncensored: hasUncensored
+      });
+    }
+    return result;
+  }
+
+  private matchCatalogGame(dirName: string, dirPath: string, catalogSvc: CatalogService): CatalogGame | null {
+    const byDir: CatalogGame | null = catalogSvc.findByDirName(dirName);
+    if (byDir !== null) {
+      return byDir;
+    }
+    // Fallback: match by expectedAinName inside directory
+    let files: string[] = [];
+    try {
+      files = fs.listFileSync(dirPath);
+    } catch (_e) {
+      return null;
+    }
+    const lowerSet: Set<string> = new Set<string>();
+    for (let i = 0; i < files.length; i++) {
+      lowerSet.add(files[i].toLowerCase());
+    }
+    const all: CatalogGame[] = catalogSvc.getAllGames();
+    for (let i = 0; i < all.length; i++) {
+      const g: CatalogGame = all[i];
+      if (g.expectedAinName.length > 0 && lowerSet.has(g.expectedAinName.toLowerCase())) {
+        return g;
+      }
+    }
+    return null;
+  }
+
+  private readModMetadata(gameDir: string): InstalledModInfo | null {
+    const raw: string | null = readTextFileSync(joinPath(gameDir, '.mod_version.json'));
+    if (raw === null || raw.length === 0) {
+      return null;
+    }
+    try {
+      const parsed: RawModMeta = JSON.parse(raw) as RawModMeta;
+      const version: string = parsed.version !== undefined ? parsed.version.trim() : '';
+      if (version.length === 0) {
+        return null;
+      }
+      return {
+        version: version,
+        baseVersion: '',
+        fileId: -1,
+        baseFileId: -1,
+        fileName: '',
+        uploadedAt: '',
+        source: 'local',
+        installedAtMs: 0,
+        kind: 'mod',
+        group: ''
+      };
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  private hasUncensoredOverlay(gameDir: string): boolean {
+    return isFilePath(joinPath(gameDir, 'AliceHubUncensoredCG.afa')) ||
+      isFilePath(joinPath(gameDir, 'AliceHubUncensoredCG.ald')) ||
+      isFilePath(joinPath(gameDir, '.uncensored_patch.json'));
+  }
+
+  public findInstalledByIdOrDir(gameId: string, dirName?: string): InstalledGameInfo | null {
+    const list: InstalledGameInfo[] = this.scanInstalledGames();
+    if (dirName !== undefined && dirName.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].dirName === dirName) {
+          return list[i];
+        }
+      }
+    }
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === gameId || list[i].catalogId === gameId) {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
+  public allocateUniqueGameDirName(preferredBase: string): string {
+    const gamesRoot: string = this.getGamesRootDir();
+    const clean: string = sanitizeDirName(preferredBase);
+    if (!isDirectoryPath(joinPath(gamesRoot, clean))) {
+      return clean;
+    }
+    for (let i = 2; i <= 99; i++) {
+      const candidate: string = clean + '_' + i.toString();
+      if (!isDirectoryPath(joinPath(gamesRoot, candidate))) {
+        return candidate;
+      }
+    }
+    return clean + '_' + Date.now().toString();
+  }
+
+  public async importLocalArchive(
+    preferredDirName?: string,
+    onProgress?: TransferProgressCallback
+  ): Promise<InstalledGameInfo | null> {
+    const ctx: common.UIAbilityContext = this.getContext();
+    const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+    const opt: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+    opt.maxSelectNumber = 1;
+    opt.selectMode = picker.DocumentSelectMode.FILE;
+    opt.fileSuffixFilters = ['.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.xz', '.iso'];
+    const uris: string[] = await docPicker.select(opt);
+    if (uris.length === 0) {
+      return null;
+    }
+
+    const pickedUri: string = uris[0];
+    const pickedFileName: string = baseName(decodeURIComponent(uriToLocalPath(pickedUri)));
+    const tempBase: string = joinPath(this.getCacheDir(), 'import_archive_' + Date.now().toString());
+    const tempArchive: string = joinPath(tempBase, pickedFileName.length > 0 ? pickedFileName : 'game_archive.zip');
+    const stagingDir: string = joinPath(tempBase, 'extracted');
+    ensureDirSync(stagingDir);
+
+    try {
+      if (onProgress !== undefined) {
+        onProgress({ message: '正在读取压缩包: ' + pickedFileName, completedBytes: 0, totalBytes: 0, percent: 5 });
+      }
+      copyFileStreamSync(pickedUri, tempArchive);
+
+      if (onProgress !== undefined) {
+        onProgress({ message: '正在解压游戏文件…', completedBytes: 0, totalBytes: 0, percent: 15 });
+      }
+      const res: ExtractResult = await alicehub.extractArchive(
+        tempArchive,
+        stagingDir,
+        (filesDone: number, bytesDone: number, currentEntry: string) => {
+          if (onProgress !== undefined) {
+            const label: string = currentEntry.length > 0 ? currentEntry : pickedFileName;
+            onProgress({
+              message: '已解压 ' + filesDone.toString() + ' 个文件: ' + label,
+              completedBytes: bytesDone,
+              totalBytes: 0,
+              percent: 55
+            });
+          }
+        }
+      );
+      if (!res.ok) {
+        throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '压缩包解压失败');
+      }
+
+      const detectedRoot: string | null = this.findGameRootInsideExtracted(stagingDir);
+      if (detectedRoot === null) {
+        throw new Error('压缩包中未检测到有效的 System 3 / System 3.5 / System 4 游戏文件');
+      }
+
+      const archiveStem: string = pickedFileName.replace(/\.(tar\.gz|tar\.xz|zip|7z|rar|tar|tgz|iso)$/i, '');
+      const desiredBase: string = preferredDirName !== undefined && preferredDirName.length > 0
+        ? preferredDirName
+        : (detectedRoot !== stagingDir ? baseName(detectedRoot) : archiveStem);
+      const finalDirName: string = this.allocateUniqueGameDirName(desiredBase);
+      const finalDirPath: string = joinPath(this.getGamesRootDir(), finalDirName);
+
+      if (onProgress !== undefined) {
+        onProgress({ message: '正在完成安装: ' + finalDirName, completedBytes: 0, totalBytes: 0, percent: 92 });
+      }
+      try {
+        fs.renameSync(detectedRoot, finalDirPath);
+      } catch (_renameErr) {
+        copyDirectoryRecursiveSync(detectedRoot, finalDirPath);
+      }
+
+      if (onProgress !== undefined) {
+        onProgress({ message: '导入完成', completedBytes: 1, totalBytes: 1, percent: 100 });
+      }
+      const info: InstalledGameInfo | null = this.findInstalledByIdOrDir('', finalDirName);
+      if (info === null) {
+        throw new Error('游戏导入完成但未能识别目录');
+      }
+      return info;
+    } finally {
+      removeRecursiveSync(tempBase);
+    }
+  }
+
+  public async importLocalFolder(
+    preferredDirName?: string,
+    onProgress?: TransferProgressCallback
+  ): Promise<InstalledGameInfo | null> {
+    const ctx: common.UIAbilityContext = this.getContext();
+    const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+    const opt: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+    opt.maxSelectNumber = 1;
+    opt.selectMode = picker.DocumentSelectMode.FOLDER;
+    const uris: string[] = await docPicker.select(opt);
+    if (uris.length === 0) {
+      return null;
+    }
+
+    const srcPath: string = uriToLocalPath(uris[0]);
+    if (!isDirectoryPath(srcPath)) {
+      throw new Error('无法读取所选文件夹，请改用压缩包导入');
+    }
+    const detectedSrc: string | null = this.findGameRootInsideExtracted(srcPath);
+    if (detectedSrc === null) {
+      throw new Error('所选文件夹不是有效的 System 3 / System 3.5 / System 4 游戏目录');
+    }
+
+    const desiredBase: string = preferredDirName !== undefined && preferredDirName.length > 0
+      ? preferredDirName
+      : baseName(detectedSrc);
+    const finalDirName: string = this.allocateUniqueGameDirName(desiredBase);
+    const finalDirPath: string = joinPath(this.getGamesRootDir(), finalDirName);
+
+    try {
+      copyDirectoryRecursiveSync(detectedSrc, finalDirPath, (relPath: string, totalBytes: number) => {
+        if (onProgress !== undefined) {
+          onProgress({
+            message: '正在复制: ' + relPath,
+            completedBytes: totalBytes,
+            totalBytes: 0,
+            percent: 50
+          });
+        }
+      });
+      if (onProgress !== undefined) {
+        onProgress({ message: '文件夹导入完成', completedBytes: 1, totalBytes: 1, percent: 100 });
+      }
+      const info: InstalledGameInfo | null = this.findInstalledByIdOrDir('', finalDirName);
+      if (info === null) {
+        throw new Error('导入后未检测到有效游戏文件');
+      }
+      return info;
+    } catch (err) {
+      removeRecursiveSync(finalDirPath);
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  public deleteInstalledGame(game: InstalledGameInfo, deleteSaves: boolean): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'Deleting game %{public}s (deleteSaves=%{public}s)', game.dirPath, deleteSaves ? 'true' : 'false');
+    removeRecursiveSync(game.dirPath);
+    if (deleteSaves) {
+      removeRecursiveSync(game.saveDir);
+    }
+  }
+
+  public getTotalGamesSizeBytes(): number {
+    return calculateDirSizeSync(this.getGamesRootDir());
+  }
+
+  public getTotalSavesSizeBytes(): number {
+    return calculateDirSizeSync(this.getSavesRootDir());
+  }
+
+  private resolveSystem4Target(gameDir: string): string {
+    const iniPath: string = joinPath(gameDir, 'System40.ini');
+    if (isFilePath(iniPath)) {
+      return iniPath;
+    }
+    try {
+      const files: string[] = fs.listFileSync(gameDir);
+      for (let i = 0; i < files.length; i++) {
+        if (files[i].toLowerCase().endsWith('.ain') && files[i].toLowerCase() !== 'system39.ain') {
+          return joinPath(gameDir, files[i]);
+        }
+      }
+    } catch (_e) {
+      // Fall back to directory
+    }
+    return gameDir;
+  }
+
+  public buildLaunchConfig(gameId: string, gameDir: string): EngineLaunchBundle {
+    const engine: GameEngine = this.detectEngineInDir(gameDir) ?? 'xsystem4';
+    const inst: InstalledGameInfo | null = this.findInstalledByIdOrDir(gameId);
+    const saveDir: string = inst !== null ? inst.saveDir : this.getSaveDirForGame(gameId);
+    ensureDirSync(saveDir);
+
+    const perGame: PerGameSettings = SettingsService.getInstance().getPerGameSettings(gameId);
+    const env: Record<string, string> = {};
+
+    // Upscaler environment variables
+    env['ALICEHUB_UPSCALER'] = perGame.upscaler.mode;
+    env['ALICEHUB_UPSCALER_STRENGTH'] = perGame.upscaler.strength.toString();
+    env['ALICEHUB_UPSCALER_VIBRANCE'] = perGame.upscaler.vibrance.toString();
+    env['ALICEHUB_UPSCALER_GAMMA'] = perGame.upscaler.gamma.toString();
+
+    // Crash log
+    env['XSYSTEM4_CRASH_LOG_PATH'] = joinPath(this.getCacheDir(), 'crash.log');
+
+    if (perGame.aiTranslateEnabled) {
+      env['XSYSTEM4_AI_INJECT_FONTS'] = '1';
+    }
+
+    const args: string[] = [];
+    if (engine === 'system3') {
+      args.push('-gamedir', gameDir, '-savedir', saveDir);
+    } else if (engine === 'xsystem35') {
+      env['XSYS35_FONT_SCALE'] = perGame.fontScale.toString();
+      args.push('-gamedir', gameDir, '-savedir', saveDir);
+      const isSys39: boolean =
+        isFilePath(joinPath(gameDir, 'System39.ini')) || isFilePath(joinPath(gameDir, 'System39.ain'));
+      if (isSys39) {
+        args.push('-saveformat', 'system39');
+      }
+      if (perGame.fontPath.length > 0 && isFilePath(perGame.fontPath)) {
+        args.push('-ttfont_gothic', perGame.fontPath, '-ttfont_mincho', perGame.fontPath);
+      }
+      if (perGame.encoding !== 'auto') {
+        args.push('-encoding', perGame.encoding);
+      }
+    } else {
+      // xsystem4
+      args.push('--save-folder', saveDir, '--save-format=rsm');
+      if (perGame.fontPath.length > 0 && isFilePath(perGame.fontPath)) {
+        args.push('--font-gothic', perGame.fontPath, '--font-mincho', perGame.fontPath);
+      }
+      if (perGame.encoding !== 'auto') {
+        args.push('--encoding', perGame.encoding);
+      }
+      args.push(this.resolveSystem4Target(gameDir));
+    }
+
+    const launchConfig: LaunchConfig = {
+      engine: engine,
+      args: args,
+      env: env,
+      workDir: gameDir
+    };
+
+    return {
+      launchConfig: launchConfig,
+      saveDir: saveDir,
+      engine: engine
+    };
+  }
+}

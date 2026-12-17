@@ -1,0 +1,680 @@
+import { common } from '@kit.AbilityKit';
+import { promptAction, router, window } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import alicehub, { LaunchConfig } from 'libalicehub_ohos.so';
+import {
+  clonePerGameSettings,
+  EngineLaunchBundle,
+  PerGameSettings,
+  UpscalerMode
+} from '../model/Types';
+import { AiTranslateService } from '../services/AiTranslateService';
+import { GameStorageService } from '../services/GameStorageService';
+import { SettingsService } from '../services/SettingsService';
+import { InGameOverlay } from '../overlay/InGameOverlay';
+import { VirtualGamepadOverlay } from '../overlay/VirtualGamepadOverlay';
+
+const LOG_DOMAIN: number = 0xA11C;
+const LOG_TAG: string = 'AliceHubGamePage';
+
+export interface GameLaunchParams {
+  gameId?: string;
+  gameTitle?: string;
+  engine?: string;
+  workDir?: string;
+  gameDir?: string;
+  saveDir?: string;
+  accentColor?: string;
+  argsJson?: string;
+  envJson?: string;
+  showGamepad?: boolean;
+  showModifier?: boolean;
+  aiTranslateEnabled?: boolean;
+  upscalerMode?: string;
+  upscalerStrength?: number;
+  upscalerVibrance?: number;
+  upscalerGamma?: number;
+  fontScale?: number;
+  mixerMaster?: number;
+  mixerBgm?: number;
+  mixerSe?: number;
+  mixerVoice?: number;
+  mixerMuteMask?: number;
+}
+
+function toUpscalerMode(raw: string): UpscalerMode {
+  if (
+    raw === 'anime4k' ||
+    raw === 'fsr' ||
+    raw === 'cas' ||
+    raw === 'sharp_bilinear' ||
+    raw === 'lanczos' ||
+    raw === 'catmull_rom' ||
+    raw === 'xbrz' ||
+    raw === 'nearest'
+  ) {
+    return raw;
+  }
+  return 'default';
+}
+
+@Entry
+@Component
+struct GamePage {
+  @State gameId: string = '';
+  @State gameTitle: string = 'AliceHub';
+  @State engine: string = 'xsystem4';
+  @State workDir: string = '';
+  @State saveDir: string = '';
+  @State accentColor: string = '#E14B86';
+  @State filesDir: string = '';
+
+  @State panelExpanded: boolean = false;
+  @State showGamepad: boolean = false;
+  @State showModifier: boolean = true;
+  @State aiTranslateEnabled: boolean = false;
+  @State ctrlSkipActive: boolean = false;
+  @State gameSpeedPct: number = 100;
+
+  @State upscalerMode: string = 'default';
+  @State upscalerStrength: number = 80;
+  @State upscalerVibrance: number = 0;
+  @State upscalerGamma: number = 100;
+  @State fontScale: number = 100;
+
+  @State mixerMaster: number = 100;
+  @State mixerBgm: number = 100;
+  @State mixerSe: number = 100;
+  @State mixerVoice: number = 100;
+  @State mixerMuteMask: number = 0;
+
+  @State showExitConfirm: boolean = false;
+  @State errorDialogVisible: boolean = false;
+  @State errorDialogMessage: string = '';
+
+  private parsedArgs: string[] = [];
+  private parsedEnv: Record<string, string> = {};
+  private hasExplicitArgs: boolean = false;
+  private hasExplicitEnv: boolean = false;
+  private gameRunning: boolean = false;
+  private userRequestedExit: boolean = false;
+  private hasNavigatedBack: boolean = false;
+  private pageDisappeared: boolean = false;
+
+  aboutToAppear(): void {
+    this.pageDisappeared = false;
+    this.hasNavigatedBack = false;
+    this.userRequestedExit = false;
+
+    const ctx: common.UIAbilityContext | undefined = this.resolveAbilityContext();
+    if (ctx !== undefined) {
+      this.filesDir = ctx.filesDir;
+      SettingsService.getInstance().ensureInit(ctx);
+      try {
+        alicehub.initBridge(ctx.filesDir, ctx.cacheDir);
+      } catch (err) {
+        const msg: string = err instanceof Error ? err.message : String(err);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'initBridge warning: %{public}s', msg);
+      }
+    }
+
+    this.loadRouterParamsAndSettings();
+    this.enterImmersiveLandscape();
+    this.startNativeGame();
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisappeared = true;
+    this.persistRuntimeSettings();
+    try {
+      AiTranslateService.getInstance().detachFromNativeBridge();
+    } catch (_err) {
+      // Ignore
+    }
+    try {
+      alicehub.clearVirtualInputs();
+    } catch (_err) {
+      // Ignore
+    }
+    try {
+      if (this.gameRunning || alicehub.isGameRunning()) {
+        this.userRequestedExit = true;
+        alicehub.stopGame();
+      }
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'stopGame on disappear warning: %{public}s', msg);
+    }
+    this.gameRunning = false;
+    this.restoreWindowState();
+  }
+
+  onPageShow(): void {
+    try {
+      alicehub.notifyBackground(false);
+    } catch (_err) {
+      // Ignore
+    }
+    this.enterImmersiveLandscape();
+  }
+
+  onPageHide(): void {
+    this.persistRuntimeSettings();
+    try {
+      alicehub.notifyBackground(true);
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  onBackPress(): boolean {
+    if (this.errorDialogVisible) {
+      this.errorDialogVisible = false;
+      this.navigateBackSafely();
+      return true;
+    }
+    if (this.showExitConfirm) {
+      this.showExitConfirm = false;
+      return true;
+    }
+    if (this.panelExpanded) {
+      this.panelExpanded = false;
+      return true;
+    }
+    this.panelExpanded = true;
+    return true;
+  }
+
+  private resolveAbilityContext(): common.UIAbilityContext | undefined {
+    const stored: common.UIAbilityContext | undefined =
+      AppStorage.get<common.UIAbilityContext>('alicehub_context');
+    if (stored !== undefined) {
+      return stored;
+    }
+    try {
+      return getContext(this) as common.UIAbilityContext;
+    } catch (_err) {
+      return undefined;
+    }
+  }
+
+  private async resolveMainWindow(): Promise<window.Window | null> {
+    const stored: window.Window | undefined = AppStorage.get<window.Window>('alicehub_window');
+    if (stored !== undefined) {
+      return stored;
+    }
+    const ctx: common.UIAbilityContext | undefined = this.resolveAbilityContext();
+    if (ctx === undefined) {
+      return null;
+    }
+    try {
+      return await window.getLastWindow(ctx);
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'getLastWindow failed: %{public}s', msg);
+      return null;
+    }
+  }
+
+  private enterImmersiveLandscape(): void {
+    this.resolveMainWindow().then(async (win: window.Window | null) => {
+      if (win === null || this.pageDisappeared) {
+        return;
+      }
+      try {
+        await win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_LANDSCAPE);
+        await win.setWindowLayoutFullScreen(true);
+        await win.setWindowSystemBarEnable([]);
+        await win.setWindowKeepScreenOn(true);
+      } catch (err) {
+        const msg: string = err instanceof Error ? err.message : String(err);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'enterImmersiveLandscape warning: %{public}s', msg);
+      }
+    }).catch((_err: Error) => {
+      // Ignore
+    });
+  }
+
+  private restoreWindowState(): void {
+    this.resolveMainWindow().then(async (win: window.Window | null) => {
+      if (win === null) {
+        return;
+      }
+      try {
+        await win.setWindowKeepScreenOn(false);
+        await win.setWindowSystemBarEnable(['status', 'navigation']);
+        await win.setWindowLayoutFullScreen(false);
+        await win.setPreferredOrientation(window.Orientation.UNSPECIFIED);
+      } catch (err) {
+        const msg: string = err instanceof Error ? err.message : String(err);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'restoreWindowState warning: %{public}s', msg);
+      }
+    }).catch((_err: Error) => {
+      // Ignore
+    });
+  }
+
+  private loadRouterParamsAndSettings(): void {
+    let rawParams: GameLaunchParams | undefined = undefined;
+    try {
+      const p: Object = router.getParams();
+      if (p !== undefined && p !== null) {
+        rawParams = p as GameLaunchParams;
+      }
+    } catch (_err) {
+      rawParams = undefined;
+    }
+
+    if (rawParams !== undefined) {
+      if (rawParams.gameId !== undefined && rawParams.gameId.length > 0) {
+        this.gameId = rawParams.gameId;
+      }
+      if (rawParams.gameTitle !== undefined && rawParams.gameTitle.length > 0) {
+        this.gameTitle = rawParams.gameTitle;
+      }
+      if (rawParams.engine === 'xsystem4' || rawParams.engine === 'xsystem35' || rawParams.engine === 'system3') {
+        this.engine = rawParams.engine;
+      }
+      if (rawParams.workDir !== undefined && rawParams.workDir.length > 0) {
+        this.workDir = rawParams.workDir;
+      } else if (rawParams.gameDir !== undefined && rawParams.gameDir.length > 0) {
+        this.workDir = rawParams.gameDir;
+      }
+      if (rawParams.saveDir !== undefined && rawParams.saveDir.length > 0) {
+        this.saveDir = rawParams.saveDir;
+      }
+      if (rawParams.accentColor !== undefined && rawParams.accentColor.length > 0) {
+        this.accentColor = rawParams.accentColor;
+      }
+    }
+
+    // Load persisted per-game settings first as defaults
+    if (this.gameId.length > 0) {
+      try {
+        const saved: PerGameSettings = SettingsService.getInstance().getPerGameSettings(this.gameId);
+        this.showGamepad = saved.gamepadOverlayEnabled;
+        this.aiTranslateEnabled = saved.aiTranslateEnabled;
+        this.gameSpeedPct = saved.gameSpeedPercent;
+        this.upscalerMode = saved.upscaler.mode;
+        this.upscalerStrength = saved.upscaler.strength;
+        this.upscalerVibrance = saved.upscaler.vibrance;
+        this.upscalerGamma = saved.upscaler.gamma;
+        this.fontScale = saved.fontScale;
+        this.mixerMaster = saved.audioMixer.master;
+        this.mixerBgm = saved.audioMixer.bgm;
+        this.mixerSe = saved.audioMixer.se;
+        this.mixerVoice = saved.audioMixer.voice;
+        this.mixerMuteMask = saved.audioMixer.muteMask;
+      } catch (_err) {
+        // Use built-in defaults
+      }
+    }
+
+    // Apply explicit flat router param overrides if supplied
+    if (rawParams !== undefined) {
+      if (rawParams.showGamepad !== undefined) {
+        this.showGamepad = rawParams.showGamepad;
+      }
+      if (rawParams.showModifier !== undefined) {
+        this.showModifier = rawParams.showModifier;
+      }
+      if (rawParams.aiTranslateEnabled !== undefined) {
+        this.aiTranslateEnabled = rawParams.aiTranslateEnabled;
+      }
+      if (rawParams.upscalerMode !== undefined && rawParams.upscalerMode.length > 0) {
+        this.upscalerMode = rawParams.upscalerMode;
+      }
+      if (rawParams.upscalerStrength !== undefined) {
+        this.upscalerStrength = rawParams.upscalerStrength;
+      }
+      if (rawParams.upscalerVibrance !== undefined) {
+        this.upscalerVibrance = rawParams.upscalerVibrance;
+      }
+      if (rawParams.upscalerGamma !== undefined) {
+        this.upscalerGamma = rawParams.upscalerGamma;
+      }
+      if (rawParams.fontScale !== undefined) {
+        this.fontScale = rawParams.fontScale;
+      }
+      if (rawParams.mixerMaster !== undefined) {
+        this.mixerMaster = rawParams.mixerMaster;
+      }
+      if (rawParams.mixerBgm !== undefined) {
+        this.mixerBgm = rawParams.mixerBgm;
+      }
+      if (rawParams.mixerSe !== undefined) {
+        this.mixerSe = rawParams.mixerSe;
+      }
+      if (rawParams.mixerVoice !== undefined) {
+        this.mixerVoice = rawParams.mixerVoice;
+      }
+      if (rawParams.mixerMuteMask !== undefined) {
+        this.mixerMuteMask = rawParams.mixerMuteMask;
+      }
+
+      this.parsedArgs = [];
+      this.hasExplicitArgs = false;
+      if (rawParams.argsJson !== undefined && rawParams.argsJson.trim().length > 0) {
+        try {
+          const arr: string[] = JSON.parse(rawParams.argsJson) as string[];
+          if (Array.isArray(arr) && arr.length > 0) {
+            for (let i = 0; i < arr.length; i++) {
+              this.parsedArgs.push(String(arr[i]));
+            }
+            this.hasExplicitArgs = true;
+          }
+        } catch (err) {
+          const msg: string = err instanceof Error ? err.message : String(err);
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'argsJson parse failed: %{public}s', msg);
+        }
+      }
+
+      const envMap: Record<string, string> = {};
+      this.hasExplicitEnv = false;
+      if (rawParams.envJson !== undefined && rawParams.envJson.trim().length > 0) {
+        try {
+          const rawEnv: Record<string, string> = JSON.parse(rawParams.envJson) as Record<string, string>;
+          const keys: string[] = Object.keys(rawEnv);
+          for (let i = 0; i < keys.length; i++) {
+            const k: string = keys[i];
+            envMap[k] = String(rawEnv[k]);
+          }
+          this.hasExplicitEnv = keys.length > 0;
+        } catch (err) {
+          const msg: string = err instanceof Error ? err.message : String(err);
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'envJson parse failed: %{public}s', msg);
+        }
+      }
+      this.parsedEnv = envMap;
+    }
+  }
+
+  private persistRuntimeSettings(): void {
+    if (this.gameId.length === 0) {
+      return;
+    }
+    try {
+      const svc: SettingsService = SettingsService.getInstance();
+      const next: PerGameSettings = clonePerGameSettings(svc.getPerGameSettings(this.gameId));
+      next.gamepadOverlayEnabled = this.showGamepad;
+      next.gameSpeedPercent = this.gameSpeedPct;
+      next.fontScale = this.fontScale;
+      next.upscaler = {
+        mode: toUpscalerMode(this.upscalerMode),
+        strength: this.upscalerStrength,
+        vibrance: this.upscalerVibrance,
+        gamma: this.upscalerGamma
+      };
+      next.audioMixer = {
+        master: this.mixerMaster,
+        bgm: this.mixerBgm,
+        se: this.mixerSe,
+        voice: this.mixerVoice,
+        muteMask: this.mixerMuteMask
+      };
+      svc.savePerGameSettings(this.gameId, next);
+    } catch (_err) {
+      // Best-effort persistence
+    }
+  }
+
+  private applyInitialRuntimeOptions(): void {
+    try {
+      alicehub.setGameSpeed(this.gameSpeedPct);
+      alicehub.setCtrlSkip(false);
+      alicehub.setAudioMixer(
+        this.mixerMaster,
+        this.mixerBgm,
+        this.mixerSe,
+        this.mixerVoice,
+        this.mixerMuteMask
+      );
+      alicehub.setFontScale(this.fontScale);
+      alicehub.setUpscaler(
+        this.upscalerMode,
+        this.upscalerStrength,
+        this.upscalerVibrance,
+        this.upscalerGamma
+      );
+      AiTranslateService.getInstance().attachToNativeBridge(this.aiTranslateEnabled && this.engine === 'xsystem4');
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'applyInitialRuntimeOptions warning: %{public}s', msg);
+    }
+  }
+
+  private buildEffectiveLaunchConfig(): LaunchConfig {
+    if (this.hasExplicitArgs) {
+      const envCopy: Record<string, string> = {};
+      const keys: string[] = Object.keys(this.parsedEnv);
+      for (let i = 0; i < keys.length; i++) {
+        envCopy[keys[i]] = this.parsedEnv[keys[i]];
+      }
+      if (this.upscalerMode !== 'default' && envCopy['ALICEHUB_UPSCALER'] === undefined) {
+        envCopy['ALICEHUB_UPSCALER'] = this.upscalerMode;
+        envCopy['ALICEHUB_UPSCALER_STRENGTH'] = this.upscalerStrength.toString();
+        envCopy['ALICEHUB_UPSCALER_VIBRANCE'] = this.upscalerVibrance.toString();
+        envCopy['ALICEHUB_UPSCALER_GAMMA'] = this.upscalerGamma.toString();
+      }
+      return {
+        engine: this.engine,
+        args: this.parsedArgs,
+        env: envCopy,
+        workDir: this.workDir
+      };
+    }
+
+    const bundle: EngineLaunchBundle = GameStorageService.getInstance().buildLaunchConfig(
+      this.gameId.length > 0 ? this.gameId : 'game',
+      this.workDir
+    );
+    this.engine = bundle.engine;
+    this.saveDir = bundle.saveDir;
+
+    if (this.hasExplicitEnv && bundle.launchConfig.env !== undefined) {
+      const keys: string[] = Object.keys(this.parsedEnv);
+      for (let i = 0; i < keys.length; i++) {
+        bundle.launchConfig.env[keys[i]] = this.parsedEnv[keys[i]];
+      }
+    }
+    return bundle.launchConfig;
+  }
+
+  private startNativeGame(): void {
+    if (this.workDir.length === 0) {
+      this.handleLaunchFailure('缺少游戏目录参数，无法启动引擎。');
+      return;
+    }
+
+    let config: LaunchConfig;
+    try {
+      config = this.buildEffectiveLaunchConfig();
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      this.handleLaunchFailure(`构造启动配置失败：${msg}`);
+      return;
+    }
+
+    this.applyInitialRuntimeOptions();
+
+    try {
+      const started: boolean = alicehub.launchGame(config, (exitCode: number, errorMessage: string) => {
+        this.handleGameExited(exitCode, errorMessage);
+      });
+      if (!started) {
+        this.handleLaunchFailure('原生引擎未能启动，请检查游戏文件是否完整。');
+        return;
+      }
+      this.gameRunning = true;
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'launchGame threw error: %{public}s', msg);
+      this.handleLaunchFailure(`启动引擎异常：${msg}`);
+    }
+  }
+
+  private handleLaunchFailure(message: string): void {
+    this.gameRunning = false;
+    try {
+      promptAction.showToast({ message: message, duration: 2800 });
+    } catch (_err) {
+      // Ignore
+    }
+    this.errorDialogMessage = message;
+    this.errorDialogVisible = true;
+  }
+
+  private handleGameExited(exitCode: number, errorMessage: string): void {
+    this.gameRunning = false;
+    this.persistRuntimeSettings();
+    if (this.pageDisappeared) {
+      return;
+    }
+    if (!this.userRequestedExit && exitCode !== 0) {
+      const detail: string = errorMessage.trim().length > 0
+        ? errorMessage.trim()
+        : `游戏进程异常退出（退出码 ${exitCode}）`;
+      try {
+        promptAction.showToast({ message: detail, duration: 3000 });
+      } catch (_err) {
+        // Ignore
+      }
+      this.errorDialogMessage = detail;
+      this.errorDialogVisible = true;
+      return;
+    }
+    this.navigateBackSafely();
+  }
+
+  private requestExitGame(): void {
+    this.userRequestedExit = true;
+    this.persistRuntimeSettings();
+    try {
+      AiTranslateService.getInstance().detachFromNativeBridge();
+    } catch (_err) {
+      // Ignore
+    }
+    try {
+      alicehub.clearVirtualInputs();
+      if (this.gameRunning || alicehub.isGameRunning()) {
+        alicehub.stopGame();
+      }
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'requestExitGame stopGame warning: %{public}s', msg);
+    }
+    this.gameRunning = false;
+    this.navigateBackSafely();
+  }
+
+  private navigateBackSafely(): void {
+    if (this.hasNavigatedBack || this.pageDisappeared) {
+      return;
+    }
+    this.hasNavigatedBack = true;
+    this.restoreWindowState();
+    try {
+      router.back();
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'router.back warning: %{public}s', msg);
+    }
+  }
+
+  build() {
+    Stack() {
+      // Native SDL3 OpenGLES surface
+      XComponent({
+        id: 'SDL_XComponent',
+        type: XComponentType.SURFACE,
+        libraryname: 'SDL3'
+      })
+        .width('100%')
+        .height('100%')
+        .focusable(true)
+        .defaultFocus(true)
+
+      // Toggleable virtual gamepad overlay
+      if (this.showGamepad && !this.panelExpanded && !this.showExitConfirm && !this.errorDialogVisible) {
+        VirtualGamepadOverlay({
+          ctrlSkipActive: $ctrlSkipActive,
+          accentColor: this.accentColor,
+          onOpenMenu: () => {
+            this.panelExpanded = true;
+          }
+        })
+      }
+
+      // Draggable floating orb & side control sheet
+      InGameOverlay({
+        gameId: this.gameId,
+        gameTitle: this.gameTitle,
+        engine: this.engine,
+        filesDir: this.filesDir,
+        accentColor: this.accentColor,
+        showModifierEntry: this.showModifier,
+        panelExpanded: $panelExpanded,
+        showGamepad: $showGamepad,
+        ctrlSkipActive: $ctrlSkipActive,
+        gameSpeedPct: $gameSpeedPct,
+        upscalerMode: $upscalerMode,
+        upscalerStrength: $upscalerStrength,
+        upscalerVibrance: $upscalerVibrance,
+        upscalerGamma: $upscalerGamma,
+        fontScale: $fontScale,
+        mixerMaster: $mixerMaster,
+        mixerBgm: $mixerBgm,
+        mixerSe: $mixerSe,
+        mixerVoice: $mixerVoice,
+        mixerMuteMask: $mixerMuteMask,
+        showExitConfirm: $showExitConfirm,
+        onRequestExit: () => {
+          this.requestExitGame();
+        }
+      })
+
+      // Non-zero exit / launch error alert dialog
+      if (this.errorDialogVisible) {
+        Column() {
+          Column({ space: 14 }) {
+            Text('引擎退出提示')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FF8A8A')
+
+            Text(this.errorDialogMessage)
+              .fontSize(13)
+              .fontColor('#D6DCF0')
+              .lineHeight(20)
+
+            Button('返回游戏详情')
+              .type(ButtonType.Capsule)
+              .width('100%')
+              .height(38)
+              .fontSize(13)
+              .fontColor('#FFFFFF')
+              .backgroundColor(this.accentColor)
+              .onClick(() => {
+                this.errorDialogVisible = false;
+                this.navigateBackSafely();
+              })
+          }
+          .width(340)
+          .constraintSize({ maxWidth: '88%' })
+          .padding(20)
+          .backgroundColor('#F21A1E29')
+          .borderRadius(16)
+          .border({ width: 1, color: '#55FF7A7A' })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('#B3000000')
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#000000')
+  }
+}

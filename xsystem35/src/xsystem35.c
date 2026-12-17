@@ -26,8 +26,14 @@
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
 #include "escalayer_modifier.h"
 #endif
-#ifdef ALICEHUB_IOS
+#ifdef ALICEHUB_OHOS
+#include "escalayer_modifier.h"
+#endif
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #include <setjmp.h>
+#endif
+#ifdef ALICEHUB_OHOS
+#include <getopt.h>
 #endif
 
 #include <stdio.h>
@@ -121,7 +127,7 @@ static bool integer_scaling = false;
 /* fullscreen on from command line */
 static bool fs_on;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static _Thread_local jmp_buf *exit_target;
 static int exit_code;
 static bool music_started;
@@ -141,6 +147,9 @@ void cg_fini(void);
 void freeGameResource(GameResource *gr);
 void s39ain_fini(S39AIN *ain);
 void profile_fini(void);
+#ifdef ALICEHUB_OHOS
+void xsystem35_clear_last_error(void);
+#endif
 #endif
 
 static void sys35_usage(bool verbose) {
@@ -193,7 +202,7 @@ static void sys35_usage(bool verbose) {
 	puts(" -version                : show version");
 	puts(" -h                      : show this message");
 	puts(" --help                  : show this message");
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	sys_exit(1);
 #else
 	exit(1);
@@ -209,7 +218,7 @@ static void sys35_init() {
 
 	v_init();
 	
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	graphics_started = true;
 #endif
 	ags_init(render_driver);
@@ -374,7 +383,7 @@ static void sys35_ParseOption(int *argc, char **argv) {
 			}
 		} else if (0 == strcmp(argv[i], "-version")) {
 			puts(VERSION);
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 			sys_exit(0);
 #else
 			exit(0);
@@ -839,7 +848,7 @@ static void sys35_android_init_dev_logging(int argc, char **argv) {
 #endif
 #endif
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static int run_xsystem35(int argc, char **argv) {
 #elif defined(__SWITCH__)
 int alicehub_switch_engine_main(int argc, char **argv) {
@@ -895,7 +904,7 @@ int main(int argc, char **argv) {
 
 #ifdef __SWITCH__
 	switch_resolve_fonts();
-#elif defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__)
+#elif defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_OHOS)
 	const char *gothic = getenv("XSYSTEM35_FONT_GOTHIC");
 	const char *mincho = getenv("XSYSTEM35_FONT_MINCHO");
 	if (gothic && *gothic) fontname_tt[FONT_GOTHIC] = gothic;
@@ -927,7 +936,7 @@ int main(int argc, char **argv) {
 	init_signalhandler();
 #endif
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	music_started = true;
 #endif
 	mus_init(audio_buffer_size);
@@ -956,7 +965,7 @@ int main(int argc, char **argv) {
 			font_scale_env = getenv("XSYS4_FONT_SCALE");
 		if (font_scale_env && font_scale_env[0])
 			font_set_user_scale(atoi(font_scale_env));
-#if defined(ALICEHUB_MACOS) || defined(ALICEHUB_IOS)
+#if defined(ALICEHUB_MACOS) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 		const char *gp_env = getenv("ALICEHUB_GAMEPAD_JSON");
 		if (gp_env && gp_env[0])
 			xsystem35_set_gamepad_config_json(gp_env);
@@ -989,7 +998,7 @@ int main(int argc, char **argv) {
 		sys_reset();
 	}
 
-#ifndef ALICEHUB_IOS
+#if !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 	sys35_remove();
 #endif
 	
@@ -1052,10 +1061,17 @@ void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg) 
 	gfx_setUpscalerConfig(cfg);
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
+#ifdef ALICEHUB_OHOS
+__attribute__((visibility("default")))
+#endif
 int xsystem35_main(int argc, char **argv) {
 #ifdef HAVE_SIGACTION
 	quit_requested = 0;
+#endif
+#ifdef ALICEHUB_OHOS
+	optind = 0;
+	xsystem35_clear_last_error();
 #endif
 	escalayer_modifier_reset(true);
 	jmp_buf target;

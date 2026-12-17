@@ -353,7 +353,7 @@ void parts_common_set_alpha_from_cg(struct parts_common *common, const struct cg
 #ifndef PARTS_CG_IDLE_VRAM_BUDGET
 #if defined(__SWITCH__)
 #define PARTS_CG_IDLE_VRAM_BUDGET (48u * 1024u * 1024u)
-#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #define PARTS_CG_IDLE_VRAM_BUDGET (96u * 1024u * 1024u)
 #else
 #define PARTS_CG_IDLE_VRAM_BUDGET (192u * 1024u * 1024u)
@@ -363,7 +363,7 @@ void parts_common_set_alpha_from_cg(struct parts_common *common, const struct cg
 #ifndef PARTS_CG_IDLE_MAX_COUNT
 #if defined(__SWITCH__)
 #define PARTS_CG_IDLE_MAX_COUNT 128
-#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #define PARTS_CG_IDLE_MAX_COUNT 256
 #else
 #define PARTS_CG_IDLE_MAX_COUNT 512
@@ -565,7 +565,7 @@ void parts_configure_switch_memory_budgets(bool applet_mode)
 		applet_mode ? 6 : 16);
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void parts_evict_idle_caches(void)
 {
 	if (!SDL_GL_GetCurrentContext())
@@ -937,7 +937,7 @@ struct parts_cg_async_job {
 #ifdef __SWITCH__
 #define PARTS_CG_ASYNC_DEFAULT_READY_BYTES (16u * 1024u * 1024u)
 #define PARTS_CG_ASYNC_DEFAULT_READY_COUNT 16
-#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #define PARTS_CG_ASYNC_DEFAULT_READY_BYTES (24u * 1024u * 1024u)
 #define PARTS_CG_ASYNC_DEFAULT_READY_COUNT 24
 #else

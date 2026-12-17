@@ -100,7 +100,7 @@ void screenshot_save(void)
 	switch_menu4_screenshot();
 }
 
-#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 
 void screenshot_save(void)
 {

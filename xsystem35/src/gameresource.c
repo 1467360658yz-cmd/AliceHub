@@ -65,7 +65,7 @@ static void storeSaveName(GameResource *gr, int no, char *src) {
 	if (path) free(path);
 }
 
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 void freeGameResource(GameResource *gr) {
 	for (int type = 0; type < DRIFILETYPEMAX; type++)
 		for (int i = 0; i < gr->cnt[type]; i++)
@@ -167,7 +167,7 @@ bool initGameResourceFromDir(GameResource *gr, DIR *dir, const char *savedir, st
 		const char *dir = savedir ? savedir : "";
 		const char *sep = savedir ? "/" : "";
 		char *buf = malloc(strlen(dir) + strlen(sep) + strlen(basename) + 12);
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS)
 		// Use lowercase 's[a-z].asd' on mobile/console/web platforms for compatibility.
 		basename[strlen(basename) - 1] = 's';
 		int a = 'a';
@@ -178,7 +178,7 @@ bool initGameResourceFromDir(GameResource *gr, DIR *dir, const char *savedir, st
 			sprintf(buf, "%s%s%s%c.asd", dir, sep, basename, a + i);
 			storeSaveName(gr, i, buf);
 		}
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS)
 		basename[strlen(basename) - 1] = '\0';
 		if (basename[0] == '\0') {
 			sprintf(buf, "%s%smsgskip.dat", dir, sep);

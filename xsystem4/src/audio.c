@@ -90,7 +90,7 @@ void audio_update(void)
 	}
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void audio_end_session(void)
 {
 	if (!audio_initialized)

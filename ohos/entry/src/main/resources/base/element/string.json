@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "AliceHub HarmonyOS NEXT Game Hub & Runtime"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "AliceHub"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "AliceHub"
+    }
+  ]
+}

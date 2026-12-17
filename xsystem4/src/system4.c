@@ -34,7 +34,7 @@
 #include <unistd.h>
 #if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
 #define HAVE_POSIX_CRASH_HANDLER
-#ifndef ALICEHUB_IOS
+#if !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 #ifdef ALICEHUB_MACOS
 #include <sys/ucontext.h>
 #include <mach/arm/thread_status.h>
@@ -51,10 +51,10 @@
 #include <jni.h>
 #include "render_test.h"
 #endif
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #include <pthread.h>
 #endif
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 #include <setjmp.h>
 #endif
 #if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
@@ -81,9 +81,11 @@
 #include "system4/utfsjis.h"
 
 #include "xsystem4.h"
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #include "xsystem4_main.h"
+#ifdef ALICEHUB_IOS
 extern int optreset;
+#endif
 void asset_manager_fini(void);
 void audio_end_session(void);
 void vm_end_session(void);
@@ -228,10 +230,19 @@ static void android_init_dev_logging(int argc, char **argv)
 }
 #endif
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static _Thread_local jmp_buf *ios_exit_target;
 static int ios_exit_code;
 static struct ain *ios_program;
+#ifdef ALICEHUB_OHOS
+static char ohos_last_error[1024];
+
+__attribute__((visibility("default")))
+const char *xsystem4_get_last_error(void)
+{
+	return ohos_last_error;
+}
+#endif
 
 static void ios_exit_handler(int code)
 {
@@ -273,7 +284,7 @@ struct config config = {
 	.font_paths = { NULL, NULL },
 };
 
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 static void reset_config(void)
 {
 	free(config.game_name);
@@ -1408,7 +1419,7 @@ static void write_crash_report(const char *kind, const char *msg, int sig,
 		cbuf_put_hex(crash_report_buf, cap, &off, si ? (uint64_t)(uintptr_t)si->si_addr : 0, 16);
 		cbuf_puts(crash_report_buf, cap, &off, "\n");
 
-#ifndef ALICEHUB_IOS
+#if !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 		ucontext_t *uc = (ucontext_t *)ucontext_ptr;
 		if (uc) {
 #if defined(ALICEHUB_MACOS) && defined(__aarch64__)
@@ -1644,6 +1655,12 @@ static void install_crash_signal_handlers(void)
 
 static void error_handler(const char *msg)
 {
+#ifdef ALICEHUB_OHOS
+	if (msg) {
+		const char *reason = !strncmp(msg, "*ERROR*(", 8) ? strstr(msg, "): ") : NULL;
+		snprintf(ohos_last_error, sizeof(ohos_last_error), "%s", reason ? reason + 3 : msg);
+	}
+#endif
 #if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	if (msg) {
 		const char *reason = !strncmp(msg, "*ERROR*(", 8) ? strstr(msg, "): ") : NULL;
@@ -1668,7 +1685,7 @@ static void error_handler(const char *msg)
 	vm_format_stack_trace(dialog_msg + off, sizeof(dialog_msg) - off, false);
 	const char *no_box = getenv("XSYSTEM4_NO_ERROR_BOX");
 	bool show_box = !no_box || !*no_box || !strcmp(no_box, "0");
-#if !defined(__ANDROID__) && !defined(_WIN32) && !defined(ALICEHUB_IOS) && !defined(ALICEHUB_MACOS)
+#if !defined(__ANDROID__) && !defined(_WIN32) && !defined(ALICEHUB_IOS) && !defined(ALICEHUB_MACOS) && !defined(ALICEHUB_OHOS)
 	if (show_box) {
 		const char *disp = getenv("DISPLAY");
 		const char *wayland = getenv("WAYLAND_DISPLAY");
@@ -1679,6 +1696,9 @@ static void error_handler(const char *msg)
 			show_box = false;
 		}
 	}
+#endif
+#ifdef ALICEHUB_OHOS
+	show_box = false;
 #endif
 #ifdef ALICEHUB_LINUX
 	const char *err_file = getenv("ALICEHUB_ERROR_FILE");
@@ -1830,7 +1850,7 @@ static int offline_tool(int argc, char **argv)
 }
 #endif
 
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 static int run_xsystem4(int argc, char *argv[])
 #else
 int main(int argc, char *argv[])
@@ -1855,6 +1875,12 @@ int main(int argc, char *argv[])
     if (mac_gamepad) input_set_gamepad_config_json(mac_gamepad);
     const char *mac_ctrl = getenv("ALICEHUB_LONG_PRESS_CTRL");
     input_set_long_press_ctrl(mac_ctrl && !strcmp(mac_ctrl, "1"));
+#endif
+#ifdef ALICEHUB_OHOS
+    const char *ohos_gamepad = getenv("ALICEHUB_GAMEPAD_JSON");
+    if (ohos_gamepad && *ohos_gamepad) input_set_gamepad_config_json(ohos_gamepad);
+    const char *ohos_ctrl = getenv("ALICEHUB_LONG_PRESS_CTRL");
+    if (ohos_ctrl) input_set_long_press_ctrl(!strcmp(ohos_ctrl, "1"));
 #endif
 #ifdef ALICEHUB_WINDOWS
     if (argc == 3 && !strcmp(argv[1], "--identify-save")) {
@@ -2084,7 +2110,7 @@ int main(int argc, char *argv[])
 	// NOTE: some command line options are handled here so that they
 	//       will override settings from .xsys4rc files
 	if (font_mincho) {
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 		free(config.font_paths[FONT_MINCHO]);
 		config.font_paths[FONT_MINCHO] = xstrdup(font_mincho);
 #else
@@ -2092,7 +2118,7 @@ int main(int argc, char *argv[])
 #endif
 	}
 	if (font_gothic) {
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 		free(config.font_paths[FONT_GOTHIC]);
 		config.font_paths[FONT_GOTHIC] = xstrdup(font_gothic);
 #else
@@ -2100,7 +2126,7 @@ int main(int argc, char *argv[])
 #endif
 	}
 	if (font_fnl) {
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 		free(config.fnl_path);
 		config.fnl_path = xstrdup(font_fnl);
 #else
@@ -2158,13 +2184,13 @@ int main(int argc, char *argv[])
 		ain_free(ain);
 		return 0;
 	}
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	ios_program = ain;
 #endif
 
 	mkdir_p(config.save_dir);
 	savedir_begin_memory_session();
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 	static bool mem_cleanup_registered = false;
 	if (!mem_cleanup_registered) {
 		atexit(savedir_cleanup_memory_saves);
@@ -2200,7 +2226,7 @@ int main(int argc, char *argv[])
 	int exec_rc = vm_execute_ain(ain);
 #ifdef __ANDROID__
 	return android_clean_return(exec_rc);
-#elif defined(ALICEHUB_IOS)
+#elif defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	return exec_rc;
 #else
 	sys_exit(exec_rc);
@@ -2234,13 +2260,21 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 	set_utf8_release(false);
 	return 1;
 }
-#elif defined(ALICEHUB_IOS)
+#elif defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
+#ifdef ALICEHUB_OHOS
+__attribute__((visibility("default")))
+#endif
 int xsystem4_main(int argc, char **argv)
 {
 	jmp_buf target;
 	ios_exit_target = &target;
 	sys_exit_handler = ios_exit_handler;
+#ifdef ALICEHUB_OHOS
+	ohos_last_error[0] = '\0';
+	optind = 0;
+#else
 	optind = optreset = 1;
+#endif
 	reset_config();
 	set_utf8_release(false);
 	if (setjmp(target) == 0)

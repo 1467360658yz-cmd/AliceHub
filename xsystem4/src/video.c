@@ -86,6 +86,10 @@ static bool switch_cursor_swap_in_progress;
 #include "EnginePlatform.h"
 #include "gfx/font.h"
 #include "mixer.h"
+#elif defined(ALICEHUB_OHOS)
+#include "gfx/font.h"
+#include "mixer.h"
+static atomic_bool s_ohos_in_background = false;
 #endif
 
 struct sdl_private sdl;
@@ -1182,7 +1186,7 @@ static void android_perf_pacing_fini(void)
 	s_current_timerslack = 0;
 	s_consecutive_idle_sleeps = 0;
 }
-#elif defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#elif defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 static bool wait_vsync = true;
 #else
 static bool wait_vsync = false;
@@ -2076,7 +2080,7 @@ void gfx_trace_resume(const char *phase)
  */
 static void init_window_size(void)
 {
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__) && !defined(ALICEHUB_OHOS)
 	if (SDL_GetWindowFlags(sdl.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP))
 		return;
 
@@ -2257,6 +2261,9 @@ int gfx_init(void)
 	// normal priority preserves single-finger SDL_TOUCH_MOUSEID events for xsystem4.
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
 #endif
+#ifdef ALICEHUB_OHOS
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+#endif
 
 	uint32_t flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO;
 	if (config.joypad)
@@ -2291,7 +2298,7 @@ int gfx_init(void)
 #else
 	uint32_t window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
 #endif
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	window_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
 #elif defined(__SWITCH__)
 	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -2338,7 +2345,7 @@ int gfx_init(void)
 	gfx_draw_init();
 	gfx_set_window_logical_size(config.view_width, config.view_height);
 	init_window_size();
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 	atexit(gfx_fini);
 #endif
 	gfx_clear();
@@ -2525,7 +2532,7 @@ void gfx_android_fini(void)
 #endif
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void sact_end_session(void);
 void sprite_end_session(void);
 void scene_end_session(void);
@@ -2534,6 +2541,15 @@ void effect_end_session(void);
 void sengoku_rance_font_end_session(void);
 void movie_end_session(void);
 void system_service_end_session(void);
+#endif
+#ifdef ALICEHUB_OHOS
+__attribute__((visibility("default")))
+void xsystem4_notify_background(bool in_background)
+{
+	/* Lock-free swap guard only; VM/save/audio lifecycle hooks run on the
+	 * engine thread when SDL_APP_WILLENTERBACKGROUND / FOREGROUND is polled. */
+	atomic_store_explicit(&s_ohos_in_background, in_background, memory_order_release);
+}
 #endif
 
 #ifdef __SWITCH__
@@ -2562,7 +2578,7 @@ void gfx_fini(void)
 	SDL_AtomicUnlock(&display_resize_lock);
 	atomic_store_explicit(&display_resize_requested, false, memory_order_release);
 #endif
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	bool quit_sdl = mixer_fini();
 	if (!sdl.gl.context) {
 		memset(&upscaler, 0, sizeof(upscaler));
@@ -2631,13 +2647,13 @@ void gfx_fini(void)
 	free(reset_callbacks);
 	reset_callbacks = NULL;
 	nr_reset_callbacks = 0;
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 	if (sdl.gl.context) {
 		SDL_GL_DeleteContext(sdl.gl.context);
 		sdl.gl.context = NULL;
 	}
 #endif
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 close_sdl:
 #endif
 	gfx_shader_cache_fini();
@@ -2650,7 +2666,7 @@ close_sdl:
 		SDL_FreeFormat(sdl.format);
 		sdl.format = NULL;
 	}
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	memset(&sdl, 0, sizeof(sdl));
 	memset(&default_shader, 0, sizeof(default_shader));
 	memset(&main_surface, 0, sizeof(main_surface));
@@ -2669,6 +2685,9 @@ close_sdl:
 	last_swap_succeeded = false;
 	in_gfx_swap = false;
 	wait_vsync = true;
+#ifdef ALICEHUB_OHOS
+	atomic_store_explicit(&s_ohos_in_background, false, memory_order_release);
+#endif
 	if (!quit_sdl)
 		return;
 #endif
@@ -2843,7 +2862,7 @@ static bool apply_pending_display_resize(void)
 
 bool gfx_set_fullscreen(bool enable)
 {
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 	(void)enable;
 	return true;
 #else
@@ -2875,7 +2894,7 @@ bool gfx_set_fullscreen(bool enable)
 
 bool gfx_is_fullscreen(void)
 {
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 	return true;
 #else
 	return SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -3221,6 +3240,8 @@ static bool is_app_in_background(void)
 {
 #ifdef __ANDROID__
 	return s_android_in_background;
+#elif defined(ALICEHUB_OHOS)
+	return atomic_load_explicit(&s_ohos_in_background, memory_order_acquire);
 #else
 	return false;
 #endif
@@ -3302,7 +3323,7 @@ static bool upscaler_meets_scale(const GLint viewport[4], const Texture *source)
 static void invalidate_draw_color_attachment0(void)
 {
 	static const GLenum attachment = GL_COLOR_ATTACHMENT0;
-#if defined(USE_GLES) && (defined(GL_ES_VERSION_3_0) || defined(ALICEHUB_IOS))
+#if defined(USE_GLES) && (defined(GL_ES_VERSION_3_0) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS))
 	glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
 #elif defined(GL_VERSION_4_3) || defined(GL_ARB_invalidate_subdata)
 	if (glInvalidateFramebuffer)
@@ -3387,6 +3408,9 @@ void gfx_swap(void)
 		return;
 #ifdef __ANDROID__
 	if (s_android_in_background)
+		return;
+#elif defined(ALICEHUB_OHOS)
+	if (atomic_load_explicit(&s_ohos_in_background, memory_order_acquire))
 		return;
 #endif
 	gfx_recover_gl_if_needed();

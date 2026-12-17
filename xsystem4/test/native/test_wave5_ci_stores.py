@@ -173,6 +173,7 @@ class WorkflowValidationTests(unittest.TestCase):
             "linux-test",
             "linux-flatpak",
             "wasm",
+            "harmonyos",
             "release",
             "stores",
             "site",
@@ -180,7 +181,7 @@ class WorkflowValidationTests(unittest.TestCase):
         self.assertEqual(set(jobs.keys()), expected_jobs)
         self.assertEqual(
             jobs["release"]["needs"],
-            ["build", "switch", "ios", "steamdeck", "macos", "windows", "linux-test", "linux-flatpak", "wasm"],
+            ["build", "switch", "ios", "harmonyos", "steamdeck", "macos", "windows", "linux-test", "linux-flatpak", "wasm"],
         )
         self.assertEqual(jobs["stores"]["needs"], "release")
         self.assertEqual(jobs["site"]["needs"], ["release", "stores"])
@@ -199,6 +200,7 @@ class WorkflowValidationTests(unittest.TestCase):
             "linux-desktop-screenshots",
             "AliceHub-linux-x86_64",
             "AliceHub-web-wasm",
+            "AliceHub-ohos-unsigned",
         ):
             self.assertIn(required, artifact_names)
 

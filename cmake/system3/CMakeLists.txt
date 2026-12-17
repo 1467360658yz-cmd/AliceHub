@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 project(AliceHubSystem3 LANGUAGES C CXX)
+option(ALICEHUB_OHOS "Build system3 shared library for HarmonyOS NEXT (OpenHarmony)" OFF)
 
 if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)
@@ -7471,7 +7472,7 @@ alicehub_patch_replace(patched_ags_cpp
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_SetWindowSize(g_window, window_width, window_height);
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
-  [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+  [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
 	if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
 		SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
@@ -7799,7 +7800,7 @@ alicehub_patch_replace(patched_ags_cpp
 			SDL_DestroyTexture(scanline_texture);
 			scanline_texture = NULL;
 		}
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
 		if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
 			SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
@@ -9031,6 +9032,69 @@ int system3_get_ctrl_skip(void) {
   if(SYSTEM3_EMIT_TSD)
     target_link_options(system3 PRIVATE --emit-tsd=system3.d.ts)
   endif()
+elseif(ALICEHUB_OHOS)
+  add_library(system3 SHARED "${src}/generic/nact_generic.cpp")
+  target_compile_definitions(system3 PRIVATE SDL_MAIN_HANDLED ALICEHUB_OHOS)
+  set(ohos_main "${patched_sdlmain_cpp}")
+  alicehub_patch_replace(ohos_main
+    [=[int main(int argc, char *argv[])
+{]=]
+    [=[int main(int argc, char *argv[])
+{
+	system3_reset_input_state();
+	alicehub_s3_set_last_error("");
+	try {]=]
+    "System 3 OHOS try wrapper begin")
+  alicehub_patch_replace(ohos_main
+    [=[	SDL_DestroyRenderer(g_renderer);
+	SDL_DestroyWindow(g_window);
+	SDL_Quit();
+
+#ifdef __SWITCH__
+	romfsExit();
+#endif
+
+    return exit_code;
+}]=]
+    [=[	if (g_renderer) {
+		SDL_DestroyRenderer(g_renderer);
+		g_renderer = nullptr;
+	}
+	if (g_window) {
+		SDL_DestroyWindow(g_window);
+		g_window = nullptr;
+	}
+	SDL_Quit();
+	FILEIO::set_savedir(".");
+	system3_reset_input_state();
+	return exit_code;
+	} catch (const System3OhosError&) {
+		g_nact.reset();
+		if (g_renderer) {
+			SDL_DestroyRenderer(g_renderer);
+			g_renderer = nullptr;
+		}
+		if (g_window) {
+			SDL_DestroyWindow(g_window);
+			g_window = nullptr;
+		}
+		SDL_Quit();
+		FILEIO::set_savedir(".");
+		system3_reset_input_state();
+		return 1;
+	}
+}]=]
+    "System 3 OHOS catch wrapper & teardown")
+  alicehub_patch_replace(ohos_main
+    [=[	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "system3", buf, g_window);
+	exit(1);]=]
+    [=[	alicehub_s3_set_last_error(buf);
+	throw System3OhosError{};]=]
+    "System 3 OHOS sys_error exception throw")
+  set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "namespace { struct System3OhosError {}; }\nvoid system3_reset_input_state();\nextern \"C\" void alicehub_s3_set_last_error(const char *msg);\n${ohos_main}" @ONLY)
+  set_source_files_properties("${sdlmain_source}" PROPERTIES COMPILE_DEFINITIONS "main=system3_entry")
+  target_link_libraries(system3 PRIVATE hilog_ndk.z m)
 else()
   add_executable(system3 "${src}/generic/nact_generic.cpp")
 endif()
@@ -9163,7 +9227,11 @@ else()
     VISIBILITY_INLINES_HIDDEN ON)
 endif()
 
-install(TARGETS system3)
+if(ALICEHUB_OHOS)
+  install(TARGETS system3 LIBRARY DESTINATION lib)
+else()
+  install(TARGETS system3)
+endif()
 install(DIRECTORY "${system3_source_SOURCE_DIR}/resources/mda" DESTINATION share/system3)
 install(DIRECTORY "${system3_source_SOURCE_DIR}/resources/fonts" DESTINATION share/system3)
 install(FILES "${system3_source_SOURCE_DIR}/COPYING.txt" DESTINATION share/system3/licenses RENAME system3-sdl2)

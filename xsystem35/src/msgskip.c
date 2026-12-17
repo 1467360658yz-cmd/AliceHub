@@ -109,7 +109,7 @@ bool msgskip_isSkipping(void) {
 	return msgskip.enabled & msgskip.activated;
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void msgskip_fini(void) {
 	msgskip_syncFile();
 	if (msgskip.map)

@@ -1,0 +1,6 @@
+{
+  "name": "libalicehub_ohos.so",
+  "types": "./Index.d.ts",
+  "version": "1.0.0",
+  "description": "AliceHub HarmonyOS native engine & archive bridge"
+}

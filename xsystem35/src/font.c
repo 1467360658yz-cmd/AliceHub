@@ -101,7 +101,7 @@ static struct {
 	size_t size;
 } gz_font_cache[GZ_FONT_CACHE_MAX];
 
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(_WIN32) || defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 #define RW_FONT_CACHE_MAX 8
 static struct {
 	char *key;
@@ -294,7 +294,7 @@ static FT_Face open_gzipped_face(const char *path, int index) {
 	return face;
 }
 
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(_WIN32) || defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 static FT_Face face_from_rw_cache(const char *cache_key, int index) {
 	if (!cache_key)
 		return NULL;
@@ -383,8 +383,8 @@ static FT_Face open_face(const char *name, int index) {
 #endif
 	if (!face && FT_New_Face(ft_library, name, index, &face))
 		face = NULL;  // FT_New_Face() does not clear `face` on failure.
-#ifdef __ANDROID__
-	// The default fonts are stored as apk assets, which can only be opened
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+	// The default fonts are stored as apk/hap rawfile assets, which can only be opened
 	// through SDL_IOFromFile. (It is not used as the first choice because it
 	// does not resolve a relative path against the current directory, which a
 	// custom font specified in .xsys35rc may use.)
@@ -550,6 +550,13 @@ static FT_Face get_fallback_face(FontType type) {
 		"/system/fonts/DroidSansFallback.ttf",
 		"fonts/HanaMinA.ttf",
 		"/system/fonts/NotoSerifCJK-Regular.ttc",
+#elif defined(ALICEHUB_OHOS)
+		"/system/fonts/HarmonyOS_Sans_SC.ttf",
+		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+		"/system/fonts/HarmonyOS_Sans_TC.ttf",
+		"/system/fonts/HarmonyOS_Sans.ttf",
+		"/system/fonts/NotoSansCJK-Regular.ttc",
+		"fonts/HanaMinA.ttf",
 #elif defined(__SWITCH__)
 		"romfs:/fonts/HanaMinA.ttf",
 #elif defined(__EMSCRIPTEN__)
@@ -574,6 +581,13 @@ static FT_Face get_fallback_face(FontType type) {
 		"/system/fonts/NotoSansSC-Regular.otf",
 		"/system/fonts/NotoSansSC-VF.ttf",
 		"/system/fonts/DroidSansFallback.ttf",
+#elif defined(ALICEHUB_OHOS)
+		"/system/fonts/HarmonyOS_Sans_SC.ttf",
+		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+		"/system/fonts/HarmonyOS_Sans_TC.ttf",
+		"/system/fonts/HarmonyOS_Sans.ttf",
+		"/system/fonts/NotoSansCJK-Regular.ttc",
+		"fonts/HanaMinA.ttf",
 #elif defined(__SWITCH__)
 		"romfs:/fonts/HanaMinA.ttf",
 #elif defined(__EMSCRIPTEN__)
@@ -1020,7 +1034,7 @@ void font_fini(void) {
 		gz_font_cache[i].data = NULL;
 		gz_font_cache[i].size = 0;
 	}
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(_WIN32) || defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 	for (int i = 0; i < RW_FONT_CACHE_MAX; i++) {
 		free(rw_font_cache[i].key);
 		free(rw_font_cache[i].data);

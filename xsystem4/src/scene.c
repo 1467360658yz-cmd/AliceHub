@@ -117,7 +117,7 @@ static void scene_ensure_sorted(void)
 static Texture wp = {0};
 static bool scene_reset_registered = false;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void scene_end_session(void)
 {
 	while (!TAILQ_EMPTY(&sprite_list))

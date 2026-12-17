@@ -2361,7 +2361,7 @@ static void link_libraries(void)
 
 bool libraries_initialized = false;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 struct hll_replacement {
 	struct static_hll_function *entry;
 	struct static_hll_function original;
@@ -2409,7 +2409,7 @@ void exit_libraries(void)
 {
 	if (libraries_initialized)
 		library_run_all("_ModuleFini");
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	libraries_initialized = false;
 #endif
 }
@@ -2418,7 +2418,7 @@ void static_library_replace(struct static_library *lib, const char *name, void *
 {
 	for (int i = 0; lib->functions[i].name; i++) {
 		if (!strcmp(lib->functions[i].name, name)) {
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 			struct hll_replacement *replacement = xmalloc(sizeof(*replacement));
 			*replacement = (struct hll_replacement){ &lib->functions[i], lib->functions[i], replacements };
 			replacements = replacement;

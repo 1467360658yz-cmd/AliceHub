@@ -1,0 +1,156 @@
+import { AbilityConstant, abilityAccessCtrl, common, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { window } from '@kit.ArkUI';
+import { i18n } from '@kit.LocalizationKit';
+import { inputMethod } from '@kit.IMEKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import pointer from '@ohos.multimodalInput.pointer';
+import sdl from 'libSDL3.so';
+import alicehub from 'libalicehub_ohos.so';
+import { SettingsService } from '../services/SettingsService';
+
+const LOG_DOMAIN: number = 0xA11C;
+const LOG_TAG: string = 'AliceHubEntryAbility';
+
+export default class EntryAbility extends UIAbility {
+  private mainWindow: window.Window | null = null;
+
+  onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
+    AppStorage.setOrCreate<common.UIAbilityContext>('alicehub_context', this.context);
+    const initialMode: number = this.context.config.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+    AppStorage.setOrCreate<number>('alicehub_color_mode', initialMode);
+    SettingsService.getInstance().ensureInit(this.context);
+
+    try {
+      sdl.provideArkTSObjects(
+        this,
+        abilityAccessCtrl.createAtManager(),
+        i18n.System,
+        pointer.setPointerVisibleSync,
+        inputMethod.getController(),
+        false
+      );
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'sdl.provideArkTSObjects failed: %{public}s', msg);
+    }
+
+    try {
+      const ok: boolean = alicehub.initBridge(this.context.filesDir, this.context.cacheDir);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'alicehub.initBridge => %{public}s', ok ? 'ok' : 'false');
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'alicehub.initBridge failed: %{public}s', msg);
+    }
+  }
+
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onWindowStageCreate');
+    windowStage.getMainWindow((err: BusinessError, win: window.Window) => {
+      if (err !== undefined && err !== null && err.code !== 0) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'getMainWindow failed: %{public}d %{public}s', err.code, err.message);
+      } else {
+        this.mainWindow = win;
+        AppStorage.setOrCreate<window.Window>('alicehub_window', win);
+        try {
+          sdl.setMainWindow(win);
+        } catch (sdlErr) {
+          const msg: string = sdlErr instanceof Error ? sdlErr.message : String(sdlErr);
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'sdl.setMainWindow failed: %{public}s', msg);
+        }
+        const mode: number = this.context.config.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+        this.applySystemBarStyle(win, mode);
+      }
+    });
+
+    windowStage.loadContent('pages/Index', (err: BusinessError) => {
+      if (err !== undefined && err !== null && err.code !== 0) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadContent pages/Index failed: %{public}d %{public}s', err.code, err.message);
+        return;
+      }
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'Loaded pages/Index');
+    });
+  }
+
+  onWindowStageDestroy(): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onWindowStageDestroy');
+    this.mainWindow = null;
+    try {
+      sdl.setMainWindow(null);
+    } catch (_err) {
+      // Ignore during teardown
+    }
+  }
+
+  onForeground(): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onForeground');
+    try {
+      sdl.onForeground();
+    } catch (_err) {
+      // Ignore
+    }
+    try {
+      alicehub.notifyBackground(false);
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  onBackground(): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onBackground');
+    try {
+      sdl.onBackground();
+    } catch (_err) {
+      // Ignore
+    }
+    try {
+      alicehub.notifyBackground(true);
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  onDestroy(): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
+    try {
+      sdl.onDestroy();
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    try {
+      sdl.onMemoryLevel(level as number);
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    const mode: number = newConfig.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+    AppStorage.setOrCreate<number>('alicehub_color_mode', mode);
+    if (this.mainWindow !== null) {
+      this.applySystemBarStyle(this.mainWindow, mode);
+    }
+    try {
+      sdl.onConfigurationUpdate(newConfig);
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  private applySystemBarStyle(win: window.Window, colorMode: number): void {
+    const isDark: boolean = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    const props: window.SystemBarProperties = {
+      statusBarColor: isDark ? '#0E1014' : '#F3F4F8',
+      statusBarContentColor: isDark ? '#F2F4F8' : '#161922',
+      navigationBarColor: isDark ? '#0E1014' : '#F3F4F8',
+      navigationBarContentColor: isDark ? '#F2F4F8' : '#161922'
+    };
+    win.setWindowSystemBarProperties(props).catch((err: Error) => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties warning: %{public}s', err.message);
+    });
+  }
+}

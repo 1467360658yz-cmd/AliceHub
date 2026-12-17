@@ -262,7 +262,7 @@ struct font *fnl_font_load(struct fnl *lib, unsigned index)
 	return &font->super;
 }
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void fnl_font_free(struct font *base)
 {
 	if (!base)

@@ -295,7 +295,7 @@ static void joy_close(void) {
 void event_remove(void) {
 	joy_close();
 	reset_touch_input_state(false);
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	custom_event_type = (uint32_t)-1;
 	memset(RawKeyInfo, 0, sizeof(RawKeyInfo));
 	mouseb = 0;
@@ -834,8 +834,10 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		event_reset_input_state();
 #ifdef __ANDROID__
 		gfx_android_on_background();
+#elif defined(ALICEHUB_OHOS)
+		gfx_ohos_on_background();
 #endif
-#if defined(__ANDROID__) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
 		msgskip_syncFile();
 #endif
 #ifndef __EMSCRIPTEN__
@@ -1406,7 +1408,7 @@ int event_get_input_info(void) {
 }
 
 void event_inject_mouse_motion(int x, int y) {
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	SDL_Event e = { .motion = { .type = SDL_EVENT_MOUSE_MOTION, .x = x, .y = y } };
 	handle_render_event(&e, true);
 #else
@@ -1415,7 +1417,7 @@ void event_inject_mouse_motion(int x, int y) {
 }
 
 void event_inject_mouse_button(int sdl_button, bool pressed, int x, int y) {
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	SDL_Event e = { .button = {
 		.type = pressed ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP,
 		.button = sdl_button, .x = x >= 0 ? x : mouse_pos.x, .y = y >= 0 ? y : mouse_pos.y,
@@ -1440,7 +1442,7 @@ void event_inject_mouse_button(int sdl_button, bool pressed, int x, int y) {
 }
 
 void event_inject_mouse_wheel(int dir) {
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	SDL_Event e = { .wheel = { .type = SDL_EVENT_MOUSE_WHEEL, .y = dir,
 #if XSYSTEM35_SDL_VERSION >= 3
 		.integer_y = dir,
@@ -1460,7 +1462,7 @@ void event_inject_mouse_wheel(int dir) {
 void event_inject_rawkey(int keycode, bool pressed) {
 	if (keycode <= 0 || keycode >= 256)
 		return;
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	for (int i = 1; i < SDL_SCANCODE_COUNT; i++) {
 		if (keytable[i] != keycode)
 			continue;

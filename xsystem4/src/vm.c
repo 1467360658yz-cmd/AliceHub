@@ -2351,7 +2351,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 			VM_ERROR("Invalid message index: %d", get_argument(0));
 		if (config.echo)
 			echo_message(get_argument(0));
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 		struct string *injected_msg = NULL;
 		if (unlikely(text_inject_is_enabled())) {
 			int msg_idx = get_argument(0);
@@ -2369,14 +2369,14 @@ static enum opcode execute_instruction(enum opcode opcode)
 		}
 #endif
 		if (ain->msgf < 0) {
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 			if (injected_msg)
 				free_string(injected_msg);
 #endif
 			break;
 		}
 		if (ain->msgf >= ain->nr_functions || !ain->functions[ain->msgf].address) {
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 			if (injected_msg)
 				free_string(injected_msg);
 #endif
@@ -2384,7 +2384,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 		}
 		stack_push(get_argument(0));
 		stack_push(ain->nr_messages);
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 		stack_push_string(injected_msg ? injected_msg : string_ref(ain->messages[get_argument(0)]));
 #else
 		stack_push_string(string_ref(ain->messages[get_argument(0)]));
@@ -6151,7 +6151,7 @@ static void vm_free(void)
 
 static jmp_buf reset_buf;
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static bool session_active;
 void unlink_libraries(void);
 
@@ -6224,7 +6224,7 @@ int vm_execute_ain(struct ain *program)
 	 * Math.SetSeedByCurrentTime(). Keep the legacy 4357 default for AIN < 12. */
 	if (ain->version >= 12)
 		math_seed_for_new_session();
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	session_active = true;
 #endif
 
@@ -6577,7 +6577,7 @@ _Noreturn void vm_exit(int code)
 	if (code == 0)
 		savedata_flush_on_background();
 	vm_free();
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	session_active = false;
 #endif
 #ifdef DEBUG_HEAP

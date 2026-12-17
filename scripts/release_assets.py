@@ -7,6 +7,7 @@ Reproduces the asset names of the existing releases (tag = 7-character commit SH
 
   AliceHub-<tag>-arm64-v8a.apk                 Android (release-signed)
   AliceHub-<tag>-ios-unsigned.ipa              iOS
+  AliceHub-<tag>-ohos-unsigned.hap             HarmonyOS NEXT (unsigned)
   AliceHub-<tag>-macos-arm64.zip               macOS
   AliceHub-<tag>-switch.zip                    Switch (the .nro files, zipped flat)
   AliceHub-<tag>-steamdeck-x86_64.AppImage     Steam Deck (SDL / gamepad AppImage)
@@ -31,6 +32,7 @@ from pathlib import Path
 PLATFORMS = [
     ("AliceHub-arm64-v8a", "*.apk", "AliceHub-{tag}-arm64-v8a.apk"),
     ("AliceHub-ios-unsigned", "AliceHub-*-ios-unsigned.ipa", "AliceHub-{tag}-ios-unsigned.ipa"),
+    ("AliceHub-ohos-unsigned", "AliceHub-*-ohos-unsigned.hap", "AliceHub-{tag}-ohos-unsigned.hap"),
     ("AliceHub-macos-arm64", "AliceHub-*-macos-arm64.zip", "AliceHub-{tag}-macos-arm64.zip"),
     ("AliceHub-switch", "*.nro", "AliceHub-{tag}-switch.zip"),
     ("AliceHub-steamdeck-x86_64", "AliceHub-*-steamdeck-x86_64.AppImage", "AliceHub-{tag}-steamdeck-x86_64.AppImage"),

@@ -203,7 +203,7 @@ bool sys_is_sdl_main_thread(void);
 bool msgskip_get_flag(int msgnum);
 bool msgskip_get_adv_flag(const char *adv_name, int version, int step);
 bool msgskip_is_active(void);
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 bool text_capture_is_enabled(void);
 void text_capture_push_vm_string(const char *raw, size_t len);
 bool text_inject_is_enabled(void);

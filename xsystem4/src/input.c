@@ -2018,7 +2018,7 @@ static bool is_movie_skip_action(const struct input_action_spec *act)
 	return false;
 }
 
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H) && !defined(ALICEHUB_OHOS)
 static bool direct_quicksave_pending = false;
 #ifndef __SWITCH__
 #define INPUT_TITLE_FLASH_MS 2000
@@ -2113,7 +2113,7 @@ static void input_poll_direct_quicksave_result(void)
 
 static void emit_emu_cmd_to_ui(int cmd)
 {
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 	if (cmd == INPUT_EMU_SCREENSHOT) {
 		screenshot_save();
 		return;
@@ -2977,7 +2977,7 @@ void input_end_session(void)
 	mouse_focus = true;
 	keyboard_focus = true;
 
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H) && !defined(ALICEHUB_OHOS)
 	direct_quicksave_pending = false;
 #ifndef __SWITCH__
 	title_flash_active = false;
@@ -3399,6 +3399,10 @@ static void reset_input_on_focus_loss(void)
 
 static void on_app_will_enter_background(bool *returned_foreground)
 {
+#ifdef ALICEHUB_OHOS
+	extern void xsystem4_notify_background(bool in_background);
+	xsystem4_notify_background(true);
+#endif
 	if (returned_foreground)
 		*returned_foreground = false;
 	gfx_trace_resume("app.background");
@@ -3432,6 +3436,10 @@ static void on_app_did_enter_background(void)
 
 static void on_app_did_enter_foreground(bool *returned_foreground)
 {
+#ifdef ALICEHUB_OHOS
+	extern void xsystem4_notify_background(bool in_background);
+	xsystem4_notify_background(false);
+#endif
 	if (returned_foreground)
 		*returned_foreground = true;
 	gfx_trace_resume("app.foreground");
@@ -3742,7 +3750,7 @@ void handle_window_events(void)
 			gfx_trace_resume("targets_reset");
 			break;
 		case SDL_APP_WILLENTERBACKGROUND:
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(ALICEHUB_OHOS)
 			sprite_cg_cache_clear();
 			if (SDL_GL_GetCurrentContext())
 				parts_flat_evict_idle_all();
@@ -3843,7 +3851,7 @@ void handle_events(void)
 #endif
 	mixer_flush_state(false);
 	screenshot_service_pending();
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H) && !defined(ALICEHUB_OHOS)
 	input_poll_direct_quicksave_result();
 #ifndef __SWITCH__
 	input_service_title_flash();
@@ -3910,7 +3918,7 @@ void handle_events(void)
 			gfx_trace_resume("targets_reset");
 			break;
 		case SDL_APP_WILLENTERBACKGROUND:
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(ALICEHUB_OHOS)
 			sprite_cg_cache_clear();
 			if (SDL_GL_GetCurrentContext())
 				parts_flat_evict_idle_all();
@@ -3925,7 +3933,7 @@ void handle_events(void)
 			gfx_restore_window();
 			did_swap = true;
 			break;
-#if defined(ALICEHUB_IOS) || defined(__ANDROID__)
+#if defined(ALICEHUB_IOS) || defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 		case SDL_AUDIODEVICEADDED:
 			if (!e.adevice.iscapture)
 				mixer_retry_audio_device();
@@ -3942,7 +3950,7 @@ void handle_events(void)
 				gfx_toggle_fullscreen();
 			} else if (e.key.keysym.scancode == SDL_SCANCODE_S) {
 				if (e.key.keysym.mod & (KMOD_LALT | KMOD_RALT)) {
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 					emit_emu_cmd_to_ui(INPUT_EMU_SCREENSHOT);
 #else
 					screenshot_save();
@@ -4317,7 +4325,7 @@ void input_set_virtual_button(int slot_id, int action_type, int code, int code2,
 void input_clear_virtual_inputs(void)
 {
 	pthread_mutex_lock(&gp_mutex);
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	atomic_store(&touch_ctrl_skip, false);
 #endif
 	for (int i = 0; i < MAX_VPAD_SLOTS; i++) {
