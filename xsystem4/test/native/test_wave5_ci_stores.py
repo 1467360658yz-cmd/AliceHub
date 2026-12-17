@@ -311,8 +311,8 @@ class WorkflowValidationTests(unittest.TestCase):
             unpinned_re.search(self.update_text),
             "Found unpinned pip install pillow in update-stores.yml",
         )
-        self.assertIn("pillow==11.2.1", self.build_text)
-        self.assertIn("pillow==11.2.1", self.update_text)
+        self.assertIn("pillow==13.0.0", self.build_text)
+        self.assertIn("pillow==13.0.0", self.update_text)
 
     def test_pages_workflow_and_site_dispatch_matching_hardened(self) -> None:
         self.assertIs(self.pages_doc["concurrency"]["cancel-in-progress"], False)

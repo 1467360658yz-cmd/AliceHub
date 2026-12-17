@@ -498,7 +498,7 @@ jobs:
         run: |
           brew install cmake ninja
           python3 -m venv "$PWD/build-macos-tools"
-          "$PWD/build-macos-tools/bin/pip" install pillow==11.2.1
+          "$PWD/build-macos-tools/bin/pip" install --only-binary=:all: pillow==13.0.0
           echo "$PWD/build-macos-tools/bin" >> "$GITHUB_PATH"
 
       - name: Identify native toolchain
