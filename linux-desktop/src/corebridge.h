@@ -86,6 +86,21 @@ QVariantMap modsStatus(const QString &gameDir, int engine);
 // ---- online catalog / installer ----
 struct CatalogItem { QString id, title; };
 QList<CatalogItem> onlineCatalog();
+
+// ---- official purchase / store links (cmake/switch/hub/official_stores.inc via desktop_shim.c) ----
+struct OfficialStoreLink {
+    QString store;
+    QString lang;
+    QString label;
+    QString host;
+    QString url;
+};
+QString formatOfficialStoreLabel(const QString &store, const QString &lang, const QString &uiLang);
+QList<OfficialStoreLink> officialStoreLinks(const QString &gameId,
+                                            const QString &installDir = QString(),
+                                            int engine = -1,
+                                            const QString &uiLang = QStringLiteral("en"),
+                                            QString *resolvedSlug = nullptr);
 void setOnlineConsent(bool enabled);
 bool onlineAccessEnabled();
 struct OnlinePlanInfo { bool ok = false; QString error; quint64 downloadBytes = 0, stageBytes = 0, availableBytes = 0;

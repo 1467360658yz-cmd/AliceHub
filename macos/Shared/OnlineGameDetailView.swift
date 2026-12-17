@@ -14,6 +14,7 @@ struct OnlineGameDetailView: View {
     @State private var failure: String?
     @State private var confirmDownload = false
     @State private var confirmCancel = false
+    @State private var showOfficialStores = false
 
     private var selected: Bool { download.activeID == game.id }
     private var favoriteKey: String { HubFavorites.key(catalog: game, game: nil) }
@@ -74,6 +75,11 @@ struct OnlineGameDetailView: View {
 
                     }
                 }
+                VStack(spacing: 0) {
+                    Button { showOfficialStores = true } label: {
+                        HubActionLabel(title: "支持正版", symbol: "bag.fill")
+                    }.buttonStyle(.plain)
+                }.modifier(HubCard())
             }.padding(20).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }.background(HubTheme.background.ignoresSafeArea())
             .navigationTitle(hubText("游戏详情"))
@@ -103,6 +109,13 @@ struct OnlineGameDetailView: View {
                 Button("继续下载", role: .cancel) {}
                 Button("取消下载", role: .destructive) { download.cancel() }
             } message: { Text("已下载内容会保留，下次可继续下载。") }
+            .sheet(isPresented: $showOfficialStores) {
+                OfficialStoreSheet(
+                    gameID: game.id,
+                    title: game.displayTitle(in: localized.language)
+                )
+                .modifier(HubAppearanceModifier())
+            }
     }
 
     @MainActor private func load() async {

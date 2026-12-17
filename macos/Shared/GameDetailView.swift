@@ -206,6 +206,7 @@ struct GameDetailView: View {
         case uncensored(UncensoredGameDescriptor)
         case editor(savesDirectory: URL)
         case manual(HubToolFiles.Manual)
+        case officialStores(gameID: String?, title: String)
 
         var id: String {
             switch self {
@@ -218,6 +219,7 @@ struct GameDetailView: View {
             case .uncensored(let descriptor): return "uncensored:\(descriptor.id)"
             case .editor(let directory): return "editor:\(directory.path)"
             case .manual(let manual): return "manual:\(manual.index.path)"
+            case .officialStores(let gameID, let title): return "officialStores:\(gameID ?? ""):\(title)"
             }
         }
     }
@@ -244,6 +246,8 @@ struct GameDetailView: View {
         let manual = state?.manual
         let activeFavoriteKey = favoriteKey(for: active)
         let activeCatalog = catalog ?? OnlineGame.catalogEntry(for: active)
+        let officialStoreGameID = activeCatalog?.id ?? active.artworkKey
+        let officialStoreTitle = catalog?.displayTitle(in: localized.language) ?? OnlineGame.displayTitle(for: active, in: localized.language)
         let legacyAliases = HubFavorites.legacyLocalKeys(
             catalog: activeCatalog,
             installations: installations.isEmpty ? [active] : installations
@@ -377,6 +381,8 @@ struct GameDetailView: View {
                         Divider()
                         action("游戏说明书", "book", .manual(manual))
                     }
+                    Divider()
+                    action("支持正版", "bag.fill", .officialStores(gameID: officialStoreGameID, title: officialStoreTitle))
                 }.modifier(HubCard())
 
                 if active.engine == .system4 || active.engine == .system3 {
@@ -508,6 +514,8 @@ struct GameDetailView: View {
                     ModManagerView(game: active, descriptor: descriptor, library: library)
                 case .uncensored(let unc):
                     UncensoredPatchView(game: active, descriptor: unc, library: library)
+                case .officialStores(let gameID, let title):
+                    OfficialStoreSheet(gameID: gameID, title: title)
                 }
             }.modifier(HubAppearanceModifier())
         }
@@ -759,5 +767,87 @@ struct GameDetailView: View {
         Button { destination = target } label: {
             HubActionLabel(title: title, symbol: symbol)
         }.buttonStyle(.plain)
+    }
+}
+
+struct OfficialStoreSheet: View {
+    let gameID: String?
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var locale
+    @Environment(\.hubThemeRevision) private var themeRevision
+
+    private var links: [OfficialStoreLink] {
+        OfficialStoreCatalog.links(for: gameID)
+    }
+
+    var body: some View {
+        let _ = themeRevision
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        Image(systemName: "bag.fill").font(.title2)
+                            .foregroundColor(HubTheme.primary)
+                            .frame(width: 48, height: 48)
+                            .background(HubTheme.variant)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: title)
+                                .font(.headline)
+                                .foregroundColor(HubTheme.text)
+                            Text("选择正版商店前往购买或访问官方页面")
+                                .font(.subheadline)
+                                .foregroundColor(HubTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 6)
+                }.listRowBackground(HubTheme.surface)
+
+                Section {
+                    ForEach(links) { link in
+                        Button {
+                            if let url = URL(string: link.url) {
+                                openURL(url)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: link.displayName(locale: locale))
+                                        .font(.body.weight(.semibold))
+                                        .foregroundColor(HubTheme.text)
+                                    Text(verbatim: link.host)
+                                        .font(.caption)
+                                        .foregroundColor(HubTheme.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(HubTheme.secondary)
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }.listRowBackground(HubTheme.surface)
+            }
+            .listStyle(.inset)
+            .modifier(HubListStyle())
+            .navigationTitle(hubText("支持正版"))
+
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+
+        #if os(macOS)
+        .frame(minWidth: 420, idealWidth: 480, minHeight: 300, idealHeight: 420)
+        #endif
     }
 }

@@ -1,5 +1,6 @@
 #include "hub.h"
 #include "local_import.h"
+#include "official_store.h"
 #include "update_screen.h"
 #include "webdav_sync.h"
 
@@ -26,4 +27,5 @@ void hub_register_features(HubApp *app)
     hub_register_controller_profiles(app);
     hub_register_online(app);
     hub_register_mods(app);
+    hub_register_official_store(app);
 }

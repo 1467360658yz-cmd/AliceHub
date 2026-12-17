@@ -2750,5 +2750,9 @@
 	<string>即時讀檔失敗</string>
 	<key>分享截图</key>
 	<string>分享截圖</string>
+	<key>支持正版</key>
+	<string>支持正版</string>
+	<key>选择正版商店前往购买或访问官方页面</key>
+	<string>選擇正版商店前往購買或造訪官方頁面</string>
 </dict>
 </plist>

@@ -1,5 +1,6 @@
 #include "hub.h"
 #include "install_transaction.h"
+#include "official_store.h"
 #include "online_install.h"
 #include "platform.h"
 
@@ -539,7 +540,8 @@ static bool catalog_input(HubApp *app, size_t *focus, const HubGame *unused, Hub
     return hub_move_focus(focus, view.count, 1, 5, input);
 }
 
-typedef struct { HubItem rows[5]; size_t count; } Detail;
+enum { ONLINE_DETAIL_SUPPORT_ROW = 5, ONLINE_DETAIL_ROW_COUNT = 6 };
+typedef struct { HubItem rows[ONLINE_DETAIL_ROW_COUNT]; size_t count; } Detail;
 
 static HubItem detail_item(const void *data, size_t i)
 {
@@ -553,9 +555,10 @@ static void size_text(char text[32], uint64_t bytes)
 
 static void detail_draw(HubApp *app, size_t *focus, const HubGame *unused)
 {
-    (void)focus;
     (void)unused;
     collect(app);
+    if (!preview.game)
+        return;
     const OnlinePlan *plan = &preview.plan;
     hub_heading(app, preview.game->title,
                 preview.ready && preview.okay ? plan->game.name
@@ -564,18 +567,27 @@ static void detail_draw(HubApp *app, size_t *focus, const HubGame *unused)
         hub_empty(app,
                   hub_tr("正在获取清单…", "マニフェストを取得中…", "Fetching manifest"),
                   hub_tr("可以随时返回，无需等待。", "完了を待たずに戻ることができます。", "You can go back without waiting."));
-        hub_hints(app, NULL, hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
+        hub_hints_extra(app, NULL, hub_tr("返回", "戻る", "Back"),
+                        hub_tr("任务", "タスク", "Tasks"),
+                        hub_official_store_hint_label(), false);
     } else if (!preview.okay) {
         hub_empty(app,
                   hub_tr("无法加载安装信息", "インストール詳細を読み込めません", "Could not load install details"),
                   preview.error);
-        hub_hints(app, hub_tr("重试", "再試行", "Retry"),
-                  hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
+        hub_hints_extra(app, hub_tr("重试", "再試行", "Retry"),
+                        hub_tr("返回", "戻る", "Back"),
+                        hub_tr("任务", "タスク", "Tasks"),
+                        hub_official_store_hint_label(), false);
     } else {
-        char download[32], stage_space[32], sd[32];
+        char download[32], stage_space[32], sd[32], stores[48];
         size_text(download, plan->download_bytes);
         size_text(stage_space, plan->stage_bytes);
         size_text(sd, plan->available_bytes);
+        size_t store_count = hub_official_store_count_for_id(preview.game->id);
+        snprintf(stores, sizeof(stores),
+                 hub_tr("%zu 个官方渠道", "%zu 件の公式ストア",
+                        store_count == 1 ? "%zu official store" : "%zu official stores"),
+                 store_count);
         Detail detail = {.rows = {
             {hub_tr("引擎", "エンジン", "Engine"), hub_engines[plan->game.engine].label},
             {hub_tr("状态", "状態", "Status"),
@@ -587,30 +599,47 @@ static void detail_draw(HubApp *app, size_t *focus, const HubGame *unused)
                  ? hub_tr("暂存文件（另需解压空间）", "一時ファイル（展開容量別途）", "Staged files (plus archive expansion)")
                  : hub_tr("暂存文件大小", "一時ファイル容量", "Staged files"),
              stage_space},
-            {hub_tr("可用空间（提交前保留旧版）", "空き容量（完了まで旧版を保持）", "Free space (old install stays until commit)"), sd}
-        }, .count = 5};
-        hub_list(app, detail.count, 0, detail_item, &detail);
-        hub_hints(app, plan->conflict ? NULL
-                     : plan->installed ? hub_tr("确认更新", "更新を確認", "Review update")
-                                       : hub_tr("确认安装", "インストール確認", "Review install"),
-                  hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
+            {hub_tr("可用空间（提交前保留旧版）", "空き容量（完了まで旧版を保持）", "Free space (old install stays until commit)"), sd},
+            {hub_official_store_action_label(), stores}
+        }, .count = ONLINE_DETAIL_ROW_COUNT};
+        if (*focus >= detail.count)
+            *focus = 0;
+        hub_list(app, detail.count, *focus, detail_item, &detail);
+        const char *confirm_hint = *focus == ONLINE_DETAIL_SUPPORT_ROW
+            ? hub_tr("打开", "開く", "Open")
+            : plan->conflict ? NULL
+            : plan->installed ? hub_tr("确认更新", "更新を確認", "Review update")
+                              : hub_tr("确认安装", "インストール確認", "Review install");
+        hub_hints_extra(app, confirm_hint,
+                        hub_tr("返回", "戻る", "Back"),
+                        hub_tr("任务", "タスク", "Tasks"),
+                        hub_official_store_hint_label(),
+                        detail.count > 5);
     }
 }
 
 static bool detail_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput input)
 {
-    (void)focus;
     (void)unused;
     collect(app);
     if (input == HUB_ACTION) {
         hub_push(app, "online.tasks", NULL);
         return true;
     }
+    if (input == HUB_SECONDARY && preview.game) {
+        hub_official_store_open_online(app, preview.game->id, preview.game->title);
+        return true;
+    }
+    if (preview.ready && preview.okay && input != HUB_CONFIRM)
+        return hub_move_focus(focus, ONLINE_DETAIL_ROW_COUNT, 1, 5, input);
     if (input != HUB_CONFIRM || !preview.ready)
         return false;
     if (!preview.okay) {
         if (start(app, INSPECT, preview.game, NULL))
             preview.ready = false;
+    } else if (*focus == ONLINE_DETAIL_SUPPORT_ROW) {
+        if (preview.game)
+            hub_official_store_open_online(app, preview.game->id, preview.game->title);
     } else if (!preview.plan.conflict)
         hub_push(app, "online.confirm", NULL);
     return true;

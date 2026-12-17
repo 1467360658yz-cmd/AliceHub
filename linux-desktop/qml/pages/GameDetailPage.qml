@@ -76,7 +76,18 @@ Kirigami.ScrollablePage {
         preSbScale.value = uiSc.scrollbarScale
         plan = Launcher.preview(game.engine, game.name)
     }
-    function openDialog(name) { if (name === "delete") deleteDialog.open() }
+    function openOfficialStores() {
+        officialStoreDialog.openFor(
+            game.title || game.name || "",
+            game.gameId || game.name || "",
+            game.path || "",
+            game.engine === undefined ? -1 : game.engine
+        )
+    }
+    function openDialog(name) {
+        if (name === "delete") deleteDialog.open()
+        else if (name === "officialstores") page.openOfficialStores()
+    }
     function refresh() {
         if (!game.path) return
         plan = Launcher.preview(game.engine, game.name)
@@ -207,6 +218,7 @@ Kirigami.ScrollablePage {
                 QQC2.Button { text: I18n.tr("存档编辑器…", "Save editor…", "セーブエディタ…"); icon.name: "document-edit"; onClicked: applicationWindow().openSub("saveeditor", { game: page.game }) }
                 QQC2.Button { text: I18n.tr("手柄映射…", "Controller mapping…", "コントローラー…"); icon.name: "input-gamepad"; onClicked: applicationWindow().openSub("input", { game: page.game }) }
                 QQC2.Button { text: I18n.tr("实时翻译…", "Live translation…", "リアルタイム翻訳…"); icon.name: "translate"; onClicked: applicationWindow().openSub("translation", { game: page.game }) }
+                QQC2.Button { text: I18n.tr("支持正版…", "Support Official…", "正規品を応援…"); icon.name: "internet-services"; onClicked: page.openOfficialStores() }
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("显示与音频（本游戏）", "Display & audio (this game)", "表示とオーディオ（このゲーム）") }
@@ -440,5 +452,9 @@ Kirigami.ScrollablePage {
                 else applicationWindow().navigate("library")
             }
         } ]
+    }
+
+    OfficialStoreDialog {
+        id: officialStoreDialog
     }
 }

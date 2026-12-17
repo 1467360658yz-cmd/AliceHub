@@ -1,7 +1,9 @@
 using AliceHub.Core;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace AliceHub.WinUI.Pages;
@@ -134,6 +136,7 @@ public sealed partial class GameHubPage : Page
 
         // F07: Actions
         ActionsHeader.Text = Strings.T(lang, "游戏操作", "Game Actions", "操作");
+        OfficialStoreButtonLabel.Text = Strings.T(lang, "支持正版", "Support Official", "正規品を応援");
         InstalledActionsPanel.Visibility = _activeInstance is not null ? Visibility.Visible : Visibility.Collapsed;
         InstanceSettingsPanel.Visibility = InstalledActionsPanel.Visibility;
         InstanceSettingsPanel.Children.Clear();
@@ -408,6 +411,145 @@ public sealed partial class GameHubPage : Page
 
     private void GoToImportButton_Click(object sender, RoutedEventArgs e) =>
         App.MainAppWindow?.NavigateToImport();
+
+    private async void OfficialStoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_item is null)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        IReadOnlyList<OfficialStoreLink> links = OfficialStoreCatalog.GetLinks(_item.CatalogDescriptor?.Id);
+
+        var secondaryBrush = Application.Current.Resources.TryGetValue("TextFillColorSecondaryBrush", out object? brushObj)
+            ? brushObj as Brush
+            : null;
+        var bodyStrongStyle = Application.Current.Resources.TryGetValue("BodyStrongTextBlockStyle", out object? bodyStrong)
+            ? bodyStrong as Style
+            : null;
+        var captionStyle = Application.Current.Resources.TryGetValue("CaptionTextBlockStyle", out object? caption)
+            ? caption as Style
+            : null;
+
+        var listPanel = new StackPanel { Spacing = 8 };
+        var subtitle = new TextBlock
+        {
+            Text = Strings.T(
+                lang,
+                $"选择「{_item.DisplayTitle}」的官方正版购买页面：",
+                $"Choose an official store page for \"{_item.DisplayTitle}\":",
+                $"「{_item.DisplayTitle}」の公式ストアページを選択してください："),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 4),
+        };
+        if (captionStyle is not null)
+            subtitle.Style = captionStyle;
+        if (secondaryBrush is not null)
+            subtitle.Foreground = secondaryBrush;
+        else
+            subtitle.Opacity = 0.72;
+        listPanel.Children.Add(subtitle);
+
+        ContentDialog? dialog = null;
+        foreach (OfficialStoreLink link in links)
+        {
+            OfficialStoreLink current = link;
+            var labelText = new TextBlock
+            {
+                Text = current.FormatLabel(lang),
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            if (bodyStrongStyle is not null)
+                labelText.Style = bodyStrongStyle;
+
+            var hostText = new TextBlock
+            {
+                Text = current.Host,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            if (captionStyle is not null)
+                hostText.Style = captionStyle;
+            if (secondaryBrush is not null)
+                hostText.Foreground = secondaryBrush;
+            else
+                hostText.Opacity = 0.7;
+
+            var textStack = new StackPanel { Spacing = 2 };
+            textStack.Children.Add(labelText);
+            textStack.Children.Add(hostText);
+
+            var arrowIcon = new FontIcon
+            {
+                Glyph = "\uE8A7",
+                FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (secondaryBrush is not null)
+                arrowIcon.Foreground = secondaryBrush;
+            else
+                arrowIcon.Opacity = 0.7;
+
+            var rowGrid = new Grid { ColumnSpacing = 12 };
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            rowGrid.Children.Add(textStack);
+            Grid.SetColumn(arrowIcon, 1);
+            rowGrid.Children.Add(arrowIcon);
+
+            var storeButton = new Button
+            {
+                Content = rowGrid,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(14, 10, 14, 10),
+                CornerRadius = new CornerRadius(12),
+            };
+            storeButton.Click += (_, _) =>
+            {
+                try
+                {
+                    EngineLauncher.OpenUrl(current.Url);
+                }
+                catch (Exception ex)
+                {
+                    ShowError(ex, "无法打开商店链接。", "Could not open the store link.", "ストアリンクを開けませんでした。");
+                }
+                finally
+                {
+                    dialog?.Hide();
+                }
+            };
+            listPanel.Children.Add(storeButton);
+        }
+
+        var scroll = new ScrollViewer
+        {
+            Content = listPanel,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = 420,
+            MinWidth = 360,
+        };
+
+        dialog = new ContentDialog
+        {
+            Title = Strings.T(lang, "支持正版", "Support Official", "正規品を応援"),
+            Content = scroll,
+            CloseButtonText = Strings.T(lang, "关闭", "Close", "閉じる"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowError(ex, "无法显示正版商店列表。", "Could not open the official stores dialog.", "公式ストア一覧を表示できませんでした。");
+        }
+    }
 
     private async void UninstallButton_Click(object sender, RoutedEventArgs e)
     {

@@ -42,15 +42,29 @@ Kirigami.ScrollablePage {
                 contentItem: ColumnLayout {
                     CoverImage { source: modelData.cover; title: modelData.title; Layout.fillWidth: true; Layout.preferredHeight: Kirigami.Units.gridUnit * 7 }
                     QQC2.Label { text: modelData.title; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: true }
-                    QQC2.Button {
+                    RowLayout {
                         Layout.fillWidth: true
-                        enabled: Prefs.onlineFeaturesEnabled && !card.queued
-                        icon.name: "download"
-                        text: card.queued ? I18n.tr("已在队列", "Queued", "キュー済み") : I18n.tr("安装", "Install", "インストール")
-                        onClicked: { const e = Downloads.enqueue(modelData.id); if (e) applicationWindow().showMessage(e) }
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Button {
+                            Layout.fillWidth: true
+                            enabled: Prefs.onlineFeaturesEnabled && !card.queued
+                            icon.name: "download"
+                            text: card.queued ? I18n.tr("已在队列", "Queued", "キュー済み") : I18n.tr("安装", "Install", "インストール")
+                            onClicked: { const e = Downloads.enqueue(modelData.id); if (e) applicationWindow().showMessage(e) }
+                        }
+                        QQC2.ToolButton {
+                            icon.name: "internet-services"
+                            display: QQC2.AbstractButton.IconOnly
+                            QQC2.ToolTip.text: I18n.tr("支持正版", "Support Official", "正規品を応援")
+                            QQC2.ToolTip.visible: hovered
+                            onClicked: officialStoreDialog.openFor(modelData.title, modelData.id, "", -1)
+                        }
                     }
                 }
             }
         }
+    }
+    OfficialStoreDialog {
+        id: officialStoreDialog
     }
 }

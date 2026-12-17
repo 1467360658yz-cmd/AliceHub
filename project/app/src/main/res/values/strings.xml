@@ -1006,4 +1006,8 @@
     <string name="webdav_conflict_resolved_local">Kept local version and updated cloud: %1$s</string>
     <string name="webdav_conflict_resolved_cloud">Applied cloud version (local saves backed up): %1$s</string>
     <string name="webdav_conflict_resolve_failed">Failed to resolve conflict: %1$s</string>
+    <string name="action_official_store">Support Official</string>
+    <string name="official_store_dialog_title">Support Official</string>
+    <string name="official_store_dialog_subtitle">Choose an official storefront to purchase or visit</string>
+    <string name="official_store_link_copied">Link copied to clipboard</string>
 </resources>

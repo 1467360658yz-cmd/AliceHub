@@ -65,6 +65,7 @@ try
     await System4GraphicsChecks.RunAsync(root, packagedAppDir, Check);
     InputProfileChecks.Run(root, Check);
     GameFontLaunchChecks.Run(root, Check);
+    OfficialStoreCatalogChecks.Run(Check);
     RuntimeControlChecks.Run(root, Check);
     await RuntimeControlChecks.RunAsync(root, Check);
     await RuntimeControlShutdownChecks.RunAsync(root, Check);

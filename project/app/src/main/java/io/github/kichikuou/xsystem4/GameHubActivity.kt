@@ -2,21 +2,33 @@ package io.github.kichikuou.xsystem4
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -154,6 +166,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.btn_hub_local_install).setOnClickListener { openLocalInstall() }
         findViewById<View>(R.id.btn_hub_mod_manager).setOnClickListener { openModManager() }
         findViewById<View>(R.id.btn_hub_uncensored_patch).setOnClickListener { openUncensoredPatchDialog() }
+        findViewById<View>(R.id.btn_hub_official_store).setOnClickListener { showOfficialStoreDialog() }
         findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
         findViewById<View>(R.id.btn_hub_font_settings).setOnClickListener { openFontSettings() }
         findViewById<View>(R.id.btn_hub_upscaling).setOnClickListener { openUpscalingSettings() }
@@ -722,6 +735,9 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             rowAccent
         )
         UiKit.styleActionRow(uncBtn, R.drawable.ic_extension, rowAccent)
+        val officialStoreBtn = findViewById<Button>(R.id.btn_hub_official_store)
+        officialStoreBtn.visibility = View.VISIBLE
+        UiKit.styleActionRow(officialStoreBtn, R.drawable.ic_hub_official_store, rowAccent)
         val modBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
         val padBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
         val fontBtn = findViewById<Button>(R.id.btn_hub_font_settings)
@@ -1593,6 +1609,137 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         safeDismiss(dlg)
         if (progressDialog == null && uninstallDialog == null && restoreModDialog == null) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun showOfficialStoreDialog() {
+        val links = OfficialStoreCatalog.linksFor(descriptor.id)
+        if (links.isEmpty()) return
+        val uiLang = AppSettings.resolveLocale(this).language
+        val padH = UiKit.dpInt(this, 24)
+        val rowPadV = UiKit.dpInt(this, 12)
+        val iconPx = UiKit.dpInt(this, 18)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val subtitleView = TextView(this).apply {
+            setText(R.string.official_store_dialog_subtitle)
+            setTextColor(getColor(R.color.ui_text_secondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(padH, UiKit.dpInt(this@GameHubActivity, 6), padH, UiKit.dpInt(this@GameHubActivity, 10))
+        }
+        root.addView(subtitleView)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+            dividerDrawable = getDrawable(R.drawable.divider_line)
+            dividerPadding = UiKit.dpInt(this@GameHubActivity, 20)
+        }
+
+        var dialog: AlertDialog? = null
+        for (link in links) {
+            val label = link.displayName(uiLang)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_row_action)
+                isClickable = true
+                isFocusable = true
+                minimumHeight = UiKit.dpInt(this@GameHubActivity, 56)
+                setPadding(padH, rowPadV, padH, rowPadV)
+                setOnClickListener {
+                    dialog?.dismiss()
+                    openOfficialStoreUrl(link, label)
+                }
+            }
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, UiKit.dpInt(this@GameHubActivity, 12), 0)
+            }
+            val primaryTv = TextView(this).apply {
+                text = label
+                setTextColor(getColor(R.color.ui_text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val hostText = link.host.ifEmpty { link.url }
+            val secondaryTv = TextView(this).apply {
+                text = hostText
+                setTextColor(getColor(R.color.ui_text_secondary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            textCol.addView(primaryTv)
+            textCol.addView(
+                secondaryTv,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = UiKit.dpInt(this@GameHubActivity, 2)
+                }
+            )
+            row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val arrow = ImageView(this).apply {
+                setImageResource(R.drawable.ic_open_in_new)
+                imageTintList = ColorStateList.valueOf(getColor(R.color.ui_text_tertiary))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            row.addView(arrow, LinearLayout.LayoutParams(iconPx, iconPx))
+            listContainer.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        val scrollView = ScrollView(this).apply {
+            addView(
+                listContainer,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        root.addView(
+            scrollView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val built = AlertDialog.Builder(this)
+            .setTitle(R.string.official_store_dialog_title)
+            .setView(root)
+            .setNegativeButton(R.string.error_report_btn_close, null)
+            .create()
+        dialog = built
+        built.show()
+        trackDialog(built)
+    }
+
+    private fun openOfficialStoreUrl(link: OfficialStoreLink, label: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url)))
+        } catch (_: Throwable) {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText(label, link.url))
+            } catch (_: Throwable) {
+            }
+            Toast.makeText(this, R.string.official_store_link_copied, Toast.LENGTH_SHORT).show()
         }
     }
 

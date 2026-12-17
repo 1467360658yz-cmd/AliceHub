@@ -57,6 +57,20 @@ bool alicehub_desktop_allcg_lookup(const char *root, HubEngine engine, const cha
 bool alicehub_desktop_allcg_install(const char *root, HubEngine engine, const char *name,
                                     const atomic_bool *cancelled,
                                     DesktopAllCgInstallResult *out);
+
+typedef struct {
+    const char *store;
+    const char *lang;
+    const char *url;
+} DesktopOfficialStoreLink;
+
+size_t alicehub_desktop_official_stores_lookup(const char *game_id,
+                                               const char *install_dir,
+                                               int engine,
+                                               DesktopOfficialStoreLink *out_links,
+                                               size_t max_links,
+                                               char *slug_out,
+                                               size_t slug_cap);
 #ifdef __cplusplus
 }
 #endif

@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     EngineLauncher launcher(&settings);
     ImportController importer;
     SaveController saves(&settings, &launcher);
-    GameTools tools;
+    GameTools tools(&settings);
     SecretStore secrets;
     WebDavController webdav(&secrets, &launcher);
     TranslationManager translation(&secrets);

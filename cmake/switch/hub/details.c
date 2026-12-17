@@ -258,6 +258,15 @@ static HubItem item(const void *data, size_t index)
     return (HubItem){hub_action_label(entry), NULL};
 }
 
+static const HubActionEntry *find_detail_action(const char *screen_id)
+{
+    for (size_t i = 0; i < cached_action_count; ++i)
+        if (cached_actions[i] && cached_actions[i]->screen_id &&
+            !strcmp(cached_actions[i]->screen_id, screen_id))
+            return cached_actions[i];
+    return NULL;
+}
+
 static size_t count_actions(HubApp *app, const HubGame *game)
 {
     ensure_actions(app, game);
@@ -282,9 +291,11 @@ static void draw(HubApp *app, size_t *focus, const HubGame *game)
              hub_tr("本地游戏", "ローカルゲーム", "LOCAL GAME"));
     hub_heading(app, game->name, subtitle);
     hub_list(app, count, *focus, item, &details);
+    const HubActionEntry *official_store = find_detail_action("official.store");
     hub_hints_extra(app,
                     *focus == PLAY ? hub_tr("启动", "起動", "Start") : hub_tr("打开", "開く", "Open"),
-                    hub_tr("返回", "戻る", "Back"), NULL, NULL, count > 5);
+                    hub_tr("返回", "戻る", "Back"), NULL,
+                    official_store ? hub_action_label(official_store) : NULL, count > 5);
 }
 
 static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
@@ -293,6 +304,16 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         return false;
     if (event == HUB_BACK) {
         hub_details_invalidate();
+        return false;
+    }
+    if (event == HUB_SECONDARY) {
+        ensure_actions(app, game);
+        const HubActionEntry *official_store = find_detail_action("official.store");
+        if (official_store) {
+            cached_actions_valid = false;
+            hub_push(app, official_store->screen_id, game);
+            return true;
+        }
         return false;
     }
     if (event != HUB_CONFIRM)

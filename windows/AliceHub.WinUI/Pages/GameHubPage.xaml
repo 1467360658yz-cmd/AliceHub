@@ -62,7 +62,21 @@
             <!-- Primary Actions Card (F07) -->
             <Border Style="{StaticResource HubCard}" Padding="18">
                 <StackPanel Spacing="12">
-                    <TextBlock x:Name="ActionsHeader" Style="{StaticResource HubCardTitle}" Text="Actions" />
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ActionsHeader" Style="{StaticResource HubCardTitle}" Text="Actions"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1" x:Name="OfficialStoreButton" Style="{StaticResource HubSecondaryButton}"
+                                Click="OfficialStoreButton_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE719;" FontSize="14" />
+                                <TextBlock x:Name="OfficialStoreButtonLabel" Text="Support Official" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
                     <hub:WrapPanel x:Name="InstalledActionsPanel" HorizontalSpacing="10" VerticalSpacing="10">
                         <Button x:Name="PlayOrReturnButton" Style="{StaticResource HubPrimaryButton}" Click="PlayOrReturnButton_Click" />
                         <Button x:Name="RuntimeControlsButton" Style="{StaticResource HubSecondaryButton}" Click="RuntimeControlsButton_Click" />

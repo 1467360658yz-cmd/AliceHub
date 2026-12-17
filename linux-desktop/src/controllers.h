@@ -108,7 +108,8 @@ class GameTools : public QObject
     Q_OBJECT
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
 public:
-    using QObject::QObject;
+    explicit GameTools(AppSettings *settings = nullptr, QObject *parent = nullptr)
+        : QObject(parent), m_settings(settings) {}
     bool busy() const { return m_busy; }
     Q_INVOKABLE QStringList bootEntries(const QString &gameDir) const;
     Q_INVOKABLE QString bootEntry(const QString &gameDir) const;
@@ -121,6 +122,10 @@ public:
     Q_INVOKABLE QVariantMap uiScale(const QString &instanceId) const;
     Q_INVOKABLE bool setUiScale(const QString &instanceId, int fontScale, int scrollbarScale, int engine = -1);
     Q_INVOKABLE QVariantMap mods(const QString &gameDir, int engine) const;
+    Q_INVOKABLE QVariantList officialStoreLinks(const QString &gameId,
+                                                const QString &installDir = QString(),
+                                                int engine = -1,
+                                                const QString &uiLang = QString()) const;
     Q_INVOKABLE QString suggestInstance(int engine, const QString &name) const;
     Q_INVOKABLE bool copyInstance(int engine, const QString &name, const QString &newName);
     Q_INVOKABLE QString deleteInstance(int engine, const QString &name, bool deleteSaves);
@@ -130,6 +135,7 @@ signals:
     void instanceCopied(int engine, const QString &name, bool ok, const QString &message);
     void libraryChanged();
 private:
+    AppSettings *m_settings = nullptr;
     bool m_busy = false;
     std::atomic_bool m_cancel{false};
 };

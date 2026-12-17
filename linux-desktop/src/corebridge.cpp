@@ -2,9 +2,11 @@
 #include "desktop_core.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QUrl>
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <vector>
 
 static QByteArray b(const QString &s) { return s.toUtf8(); }
 static QString s(const char *c) { return QString::fromUtf8(c ? c : ""); }
@@ -356,6 +358,94 @@ QList<Core::CatalogItem> Core::onlineCatalog()
     for (size_t i = 0; i < n; ++i) {
         const DesktopOnlineGame *g = alicehub_desktop_online_at(i);
         if (g) out << CatalogItem{s(g->id), s(g->title)};
+    }
+    return out;
+}
+
+static QString officialStoreHost(const QString &urlStr)
+{
+    QString host = QUrl(urlStr).host();
+    if (host.startsWith(QLatin1String("www."), Qt::CaseInsensitive))
+        host.remove(0, 4);
+    return host;
+}
+
+QString Core::formatOfficialStoreLabel(const QString &store, const QString &lang, const QString &uiLang)
+{
+    const bool isZh = uiLang.startsWith(QLatin1String("zh"), Qt::CaseInsensitive);
+    const bool isJa = uiLang.startsWith(QLatin1String("ja"), Qt::CaseInsensitive);
+    QString langTag;
+    if (lang == QLatin1String("zh-Hans"))
+        langTag = isZh ? QStringLiteral("官方简体中文") : (isJa ? QStringLiteral("公式簡体字中国語") : QStringLiteral("Simplified Chinese"));
+    else if (lang == QLatin1String("zh-Hant"))
+        langTag = isZh ? QStringLiteral("官方繁体中文") : (isJa ? QStringLiteral("公式繁体字中国語") : QStringLiteral("Traditional Chinese"));
+    else if (lang == QLatin1String("en"))
+        langTag = isZh ? QStringLiteral("英文版") : (isJa ? QStringLiteral("英語版") : QStringLiteral("English"));
+    else
+        langTag = isZh ? QStringLiteral("日文原版") : (isJa ? QStringLiteral("日本語版") : QStringLiteral("Japanese"));
+
+    if (store == QLatin1String("dlsite")) return QStringLiteral("DLsite · ") + langTag;
+    if (store == QLatin1String("steam")) return QStringLiteral("Steam · ") + langTag;
+    if (store == QLatin1String("fanza"))
+        return isZh ? QStringLiteral("FANZA / DMM · 数字版") : (isJa ? QStringLiteral("FANZA / DMM・DL版") : QStringLiteral("FANZA / DMM · Digital"));
+    if (store == QLatin1String("mangagamer")) return QStringLiteral("MangaGamer · ") + langTag;
+    if (store == QLatin1String("gog")) return QStringLiteral("GOG · ") + langTag;
+    if (store == QLatin1String("johren")) return QStringLiteral("Johren · ") + langTag;
+    if (store == QLatin1String("jast")) return QStringLiteral("JAST USA · ") + langTag;
+    if (store == QLatin1String("kagura")) return QStringLiteral("Kagura Games · ") + langTag;
+    if (store == QLatin1String("dmm_pkg"))
+        return isZh ? QStringLiteral("DMM / FANZA · 合集/实体版") : (isJa ? QStringLiteral("DMM / FANZA・パッケージ") : QStringLiteral("DMM / FANZA · Package"));
+    if (store == QLatin1String("dlsite_maker"))
+        return isZh ? QStringLiteral("DLsite · AliceSoft 官方社团页") : (isJa ? QStringLiteral("DLsite・アリスソフト公式ページ") : QStringLiteral("DLsite · AliceSoft Catalog"));
+    if (store == QLatin1String("alicesoft"))
+        return isZh ? QStringLiteral("AliceSoft 官网") : (isJa ? QStringLiteral("アリスソフト公式サイト") : QStringLiteral("AliceSoft Official Site"));
+    return store;
+}
+
+QList<Core::OfficialStoreLink> Core::officialStoreLinks(const QString &gameId,
+                                                        const QString &installDir,
+                                                        int engine,
+                                                        const QString &uiLang,
+                                                        QString *resolvedSlug)
+{
+    const QByteArray gidUtf8 = b(gameId);
+    const QByteArray dirUtf8 = b(installDir);
+    char slugBuf[64] = {0};
+    const size_t total = alicehub_desktop_official_stores_lookup(
+        gameId.isEmpty() ? nullptr : gidUtf8.constData(),
+        installDir.isEmpty() ? nullptr : dirUtf8.constData(),
+        engine,
+        nullptr,
+        0,
+        slugBuf,
+        sizeof(slugBuf));
+    if (resolvedSlug)
+        *resolvedSlug = s(slugBuf);
+    QList<OfficialStoreLink> out;
+    if (total == 0)
+        return out;
+    std::vector<DesktopOfficialStoreLink> raw(total);
+    const size_t got = alicehub_desktop_official_stores_lookup(
+        gameId.isEmpty() ? nullptr : gidUtf8.constData(),
+        installDir.isEmpty() ? nullptr : dirUtf8.constData(),
+        engine,
+        raw.data(),
+        raw.size(),
+        nullptr,
+        0);
+    const size_t count = std::min(got, raw.size());
+    out.reserve(qsizetype(count));
+    for (size_t i = 0; i < count; ++i) {
+        const QString store = s(raw[i].store);
+        const QString lang = s(raw[i].lang);
+        const QString url = s(raw[i].url);
+        out << OfficialStoreLink{
+            store,
+            lang,
+            formatOfficialStoreLabel(store, lang, uiLang),
+            officialStoreHost(url),
+            url,
+        };
     }
     return out;
 }

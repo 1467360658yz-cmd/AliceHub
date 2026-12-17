@@ -112,6 +112,7 @@ add_custom_command(OUTPUT "${online_catalog}"
 target_sources(AliceHub PRIVATE online.c online_download.c online_install.c online_manifest.c
   "${online_catalog}")
 target_sources(AliceHub PRIVATE mods_screen.c mods_catalog.c mods_install.c)
+target_sources(AliceHub PRIVATE official_store.c)
 target_include_directories(AliceHub PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 set(fonts "${CMAKE_CURRENT_LIST_DIR}/../../../xsystem4/fonts")

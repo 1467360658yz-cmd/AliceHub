@@ -996,4 +996,8 @@
     <string name="webdav_conflict_resolved_local">已保留本地版本并覆盖云端：%1$s</string>
     <string name="webdav_conflict_resolved_cloud">已采用云端版本（原存档已自动备份）：%1$s</string>
     <string name="webdav_conflict_resolve_failed">处理冲突失败：%1$s</string>
+    <string name="action_official_store">支持正版</string>
+    <string name="official_store_dialog_title">支持正版</string>
+    <string name="official_store_dialog_subtitle">选择正版商店前往购买或访问官方页面</string>
+    <string name="official_store_link_copied">已复制链接到剪贴板</string>
 </resources>

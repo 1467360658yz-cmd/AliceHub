@@ -1,0 +1,2946 @@
+{
+  "version": 1,
+  "fallback": [
+    {
+      "store": "dlsite_maker",
+      "lang": "ja",
+      "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+    },
+    {
+      "store": "alicesoft",
+      "lang": "ja",
+      "url": "https://www.alicesoft.com/"
+    }
+  ],
+  "aliases": {
+    "escalayerreboot": "escalayer_reboot"
+  },
+  "games": {
+    "alivez": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alivez/index.html"
+      }
+    ],
+    "ambivalenz": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/catalog/ambz/"
+      }
+    ],
+    "atlachnacha": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/atlac/index.html"
+      }
+    ],
+    "ayumi": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/catalog/ayumi/index.html"
+      }
+    ],
+    "ayumihint": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/catalog/ayumi/index.html"
+      }
+    ],
+    "ayumilive": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "balloonpop": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "bladebriders": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ008904.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0027/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/bladebriders/"
+      }
+    ],
+    "bunkasai": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "buroburo": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "carol": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "cielclaire": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/lcc/index.html"
+      }
+    ],
+    "cosplaylemon": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "crescent": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "daiakuji": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ003877.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0004/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/akuji/index.html"
+      }
+    ],
+    "daibanchou": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ005893.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0014/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/bancho/"
+      }
+    ],
+    "daibanchougaiden": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ005893.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0014/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/yakata7/"
+      }
+    ],
+    "daiteikoku": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ005786.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0013/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/daiteikoku/"
+      }
+    ],
+    "dalk": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dalkgaiden": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009202.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0030/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/dalkg/index.html"
+      }
+    ],
+    "darcrows": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ004426.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0006/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/darc/index.html"
+      }
+    ],
+    "debut": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dekirukana": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "diabolique": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/diabolique_re/"
+      }
+    ],
+    "dohnadohna": [
+      {
+        "store": "dlsite",
+        "lang": "zh-Hans",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ014316.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "zh-Hant",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015585.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ013965.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0053/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=1336"
+      },
+      {
+        "store": "johren",
+        "lang": "en",
+        "url": "https://www.johren.games/games/download/dohna-dohna-en/"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/srvn001/dohna-dohna"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/dohna-dohna-lets-do-bad-things-together/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/dohnadohna/"
+      }
+    ],
+    "dorapeko": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007860.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0022/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/drapeko/"
+      }
+    ],
+    "doublesensei": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009206.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0032/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/teacher/index.html"
+      }
+    ],
+    "dps": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpsall": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssg2akai": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssg2antique": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssg2ikenai": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssg3rabbit": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssg3shinkon": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssg3sotsugyou": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssgfahren": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssgkatei": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpssgnobunaga": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dpsvern": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "drstop": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "dungeonsdolls": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "edoranze": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/edo/index.html"
+      }
+    ],
+    "erumeiflower": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/yakata7/"
+      }
+    ],
+    "erumeiwakare": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "escalayer": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ008694.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0025/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=305"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/beat_angel_escalayer_r"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga003/beat-angel-escalayer-r"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/beat-angel-escalayer-r/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/escalayerreboot/"
+      }
+    ],
+    "escalayer_reboot": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ008694.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0025/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=305"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/beat_angel_escalayer_r"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga003/beat-angel-escalayer-r"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/beat-angel-escalayer-r/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/escalayerreboot/"
+      }
+    ],
+    "evenicle": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009220.html"
+      },
+      {
+        "store": "steam",
+        "lang": "en",
+        "url": "https://store.steampowered.com/app/955560/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0028/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=293"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/evenicle"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga001/evenicle"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/evenicle/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/evenicle/"
+      }
+    ],
+    "evenicle2": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ012466.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "en",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015075.html"
+      },
+      {
+        "store": "steam",
+        "lang": "en",
+        "url": "https://store.steampowered.com/app/1350710/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0047/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=1268"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/evenicle_2"
+      },
+      {
+        "store": "johren",
+        "lang": "en",
+        "url": "https://www.johren.games/games/download/evenicle-en/"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/alcsft001/evenicle-2"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/evenicle-2/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/evenicle2/"
+      }
+    ],
+    "evenicle2rance": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ012466.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "en",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015075.html"
+      },
+      {
+        "store": "steam",
+        "lang": "en",
+        "url": "https://store.steampowered.com/app/1350710/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0047/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=1268"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/evenicle_2"
+      },
+      {
+        "store": "johren",
+        "lang": "en",
+        "url": "https://www.johren.games/games/download/evenicle-en/"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/alcsft001/evenicle-2"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/evenicle-2/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "eveniclegaiden": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009318.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0039"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://blog.alicesoft.com/archives/4411505.html"
+      }
+    ],
+    "eveniclerance": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009220.html"
+      },
+      {
+        "store": "steam",
+        "lang": "en",
+        "url": "https://store.steampowered.com/app/955560/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0028/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=293"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/evenicle"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga001/evenicle"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/evenicle/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "fukei": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance6/rance.html"
+      }
+    ],
+    "funnybee": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/catalog/bee/"
+      }
+    ],
+    "gakuenhyouryuu": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "gakuenhyouryuu2": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "gakuenking": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "gakuenkingex": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "galzoo": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009204.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0029/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/galzoo/"
+      }
+    ],
+    "girls": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "haharanman": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ012614.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0049/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/haharanman/"
+      }
+    ],
+    "haniwapetit": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/pastelchime3/spec/index.html"
+      }
+    ],
+    "haruka": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ004563.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0008/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=163"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/beat_blades_haruka"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga002/beat-blades-haruka"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/beat-blades-haruka/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/haruka/"
+      }
+    ],
+    "harukaninja": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alice2010/index.html"
+      }
+    ],
+    "harukavsesca": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/escalayerreboot/"
+      }
+    ],
+    "haruurare": [
+      {
+        "store": "dmm_pkg",
+        "lang": "ja",
+        "url": "https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=storeapc0010903/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/dohnadohna/"
+      }
+    ],
+    "hiyoko2": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "hokenshitsu": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009209.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0035/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/hoken/index.html"
+      }
+    ],
+    "hushaby": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "ikusamiko": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "intruder": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "ixseal": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ011150.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0045/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=348"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/ixseal/"
+      }
+    ],
+    "kaerualice": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "kaerunyo": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/kaeru/index.html"
+      }
+    ],
+    "kamunagara": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alice2010/index.html"
+      }
+    ],
+    "katsumi": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "kichikuou": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "koredps": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "kudakero": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "littlevampire": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "maidnosusume": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "majonoshokuzai": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ004358.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0005/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/majo/index.html"
+      }
+    ],
+    "maman": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ010640.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0044/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/heartfulmaman/index.html"
+      }
+    ],
+    "mamanyonyo": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009203.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0031/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/ma2nyo2/"
+      }
+    ],
+    "mamatoto": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/mamatoto/index.html"
+      }
+    ],
+    "mamorigami": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/mamori/index.html"
+      }
+    ],
+    "manana1": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance6/"
+      }
+    ],
+    "manana2": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/manana/"
+      }
+    ],
+    "manana3": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/yakata7/"
+      }
+    ],
+    "manana4": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/manana/"
+      }
+    ],
+    "manana5": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/pastel2/index.html"
+      }
+    ],
+    "masquerade": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "megane": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alice2010/index.html"
+      }
+    ],
+    "momoiroguardian": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009210.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0033/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/momonga/index.html"
+      }
+    ],
+    "mugenhouyou": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/catalog/mugen/"
+      }
+    ],
+    "nightdemon": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/demon/index.html"
+      }
+    ],
+    "ningengari": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "ningyo": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "nisenaguri": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "ojousama": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009207.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0037/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/iinari/index.html"
+      }
+    ],
+    "okusamajun": [
+      {
+        "store": "dlsite",
+        "lang": "zh-Hans",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015281.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015275.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "en",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015278.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0054/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=1286"
+      },
+      {
+        "store": "johren",
+        "lang": "en",
+        "url": "https://www.johren.games/games/download/ahousewifesntrroute-en/"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/alcsft002-demo/a-housewife-s-healing-touch-prologue"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/a-housewifes-healing-touch-prologue/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/okusama/?220428"
+      }
+    ],
+    "okusamantr": [
+      {
+        "store": "dlsite",
+        "lang": "zh-Hans",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015281.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015275.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "en",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ015278.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0054/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=1286"
+      },
+      {
+        "store": "johren",
+        "lang": "en",
+        "url": "https://www.johren.games/games/download/ahousewifesntrroute-en/"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/alcsft002-demo/a-housewife-s-healing-touch-prologue"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/a-housewifes-healing-touch-prologue/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/okusama/?220428"
+      }
+    ],
+    "onimusu": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "onlyyou": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "onlyyourecross": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/onlyyou/index.html"
+      }
+    ],
+    "othellot": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "otomesenki": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "oudouyuusha": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "oyakorankan": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007241.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0019/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/oyakorankan/index.html"
+      }
+    ],
+    "pascha3": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007518.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0021/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/pastelchime3/"
+      }
+    ],
+    "paschacpp": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007470.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0020/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/pastelccplus/"
+      }
+    ],
+    "pastelchime": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/pastel/index.html"
+      }
+    ],
+    "pastelchime2": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007470.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0020/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/pastel2/index.html"
+      }
+    ],
+    "persiom": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/persiom/index.html"
+      }
+    ],
+    "progomake": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "progrx": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "prostudentg": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "prostudentgood": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/progood/index.html"
+      }
+    ],
+    "rachelsakura": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alice2010/index.html"
+      }
+    ],
+    "rance01": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007902.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867130/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0023/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=299"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_01_02"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga004/rance-01-02"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-01-02/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance01/"
+      }
+    ],
+    "rance02": [
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=299"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_01_02"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga004/rance-01-02"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-01-02/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance35th/"
+      }
+    ],
+    "rance03": [
+      {
+        "store": "dlsite",
+        "lang": "zh-Hans",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ01002849.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009553.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867190/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0038/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=347"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance03/"
+      }
+    ],
+    "rance04": [
+      {
+        "store": "dmm_pkg",
+        "lang": "ja",
+        "url": "https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=505apc14649/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance35th/"
+      }
+    ],
+    "rance06": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ006497.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0016/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=247"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_vi_5d"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga005/rance-5-d-vi"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-vi-5d/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance6/"
+      }
+    ],
+    "rance08": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ012123.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867160/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0048/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=303"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_quest_magnum"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga007/rance-quest-magnum"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-quest-magnum/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance8/index.html"
+      }
+    ],
+    "rance09": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ008529.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867180/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0024/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=314"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_ix_the_helmanian_revolution"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga008/rance-ix-the-helmanian-revolution"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-ix-the-helmanian-revolution/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance9/"
+      }
+    ],
+    "rance10": [
+      {
+        "store": "dlsite",
+        "lang": "zh-Hans",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ013573.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ011759.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0046/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance10/"
+      }
+    ],
+    "rance1classic": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance6/rance.html"
+      }
+    ],
+    "rance1digest": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007902.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867130/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0023/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=299"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_01_02"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga004/rance-01-02"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-01-02/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance6/rance.html"
+      }
+    ],
+    "rance2classic": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ01001156.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867130/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0060/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=299"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_01_02"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga004/rance-01-02"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-01-02/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance6/rance.html"
+      }
+    ],
+    "rance3classic": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "rance41": [
+      {
+        "store": "dmm_pkg",
+        "lang": "ja",
+        "url": "https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=505apc14649/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance35th/"
+      }
+    ],
+    "rance42": [
+      {
+        "store": "dmm_pkg",
+        "lang": "ja",
+        "url": "https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=505apc14649/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance35th/"
+      }
+    ],
+    "rance5d": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ008637.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0026/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=247"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_vi_5d"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga005/rance-5-d-vi"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-vi-5d/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance5d/index.html"
+      }
+    ],
+    "rance6after": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ006497.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0016/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=247"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/rance_vi_5d"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga005/rance-5-d-vi"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/rance-vi-5d/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/yakata7/"
+      }
+    ],
+    "reishiki": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/zero/index.html"
+      }
+    ],
+    "sabakunika": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alice2010/index.html"
+      }
+    ],
+    "saboten": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009205.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0034/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/saboten/index.html"
+      }
+    ],
+    "sanbiki": [
+      {
+        "store": "dlsite",
+        "lang": "zh-Hans",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ014188.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ004938.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867170/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0009/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=296"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/sengoku_rance"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga006/sengoku-rance"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/sengoku-rance/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://blog.alicesoft.com/archives/3457008.html"
+      }
+    ],
+    "sdpskaizoku": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "sdpsmaria": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "sdpstono": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "seeinao": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/soft/ao/index.html"
+      }
+    ],
+    "selfgame": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "sengokurance": [
+      {
+        "store": "dlsite",
+        "lang": "zh-Hans",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ014188.html"
+      },
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ004938.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/3867170/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0009/"
+      },
+      {
+        "store": "mangagamer",
+        "lang": "en",
+        "url": "https://www.mangagamer.com/r18/detail.php?product_code=296"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/sengoku_rance"
+      },
+      {
+        "store": "jast",
+        "lang": "en",
+        "url": "https://jaststore.com/games/manga006/sengoku-rance"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/sengoku-rance/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/rance7/index.html"
+      }
+    ],
+    "shamanssanctuary": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ005275.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0012/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/mankuchu/index.html"
+      }
+    ],
+    "shimaima": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/yakata7/"
+      }
+    ],
+    "sukiirono": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "suzumiya": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/yakata7/"
+      }
+    ],
+    "tatakikoroshi": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "tengu": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "tobira": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "toushin1": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "toushin2": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "toushin2sp": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "toushin3": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ004564.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0007/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/toushin3/index.html"
+      }
+    ],
+    "tsumamigui": [
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0010/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/tsuma/"
+      }
+    ],
+    "tsumamigui2": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ005231.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0011/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "tsumamigui3": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009980.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/4142530/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0040/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/tsumamigui3/"
+      }
+    ],
+    "tsumamigui3jun": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ010256.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0042/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "tsumamigui3ntr": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ010256.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0042/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "tsumasakura": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/special/sakuragai/index.html"
+      }
+    ],
+    "tsumashibori": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ007083.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0018/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/tsumasibori/"
+      }
+    ],
+    "uminiochite": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "vanish": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ009208.html"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0036/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/banishu/index.html"
+      }
+    ],
+    "vanishpalm": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alice2010/index.html"
+      }
+    ],
+    "waidonyo": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/alice2010/"
+      }
+    ],
+    "whiphoney": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "yakata1": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "yakata2": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "yakata3": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "yakata456": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ],
+    "yorugakuru": [
+      {
+        "store": "dlsite",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/work/=/product_id/VJ01002141.html"
+      },
+      {
+        "store": "steam",
+        "lang": "zh-Hans",
+        "url": "https://store.steampowered.com/app/2901150/"
+      },
+      {
+        "store": "fanza",
+        "lang": "ja",
+        "url": "https://dlsoft.dmm.co.jp/detail/alice_0061/"
+      },
+      {
+        "store": "gog",
+        "lang": "en",
+        "url": "https://www.gog.com/en/game/yoru_ga_kuru_square_of_the_moon_remastered"
+      },
+      {
+        "store": "kagura",
+        "lang": "en",
+        "url": "https://www.kaguragames.com/product/yoru-ga-kuru-square-of-the-moon-remastered/"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/yorugakurur/"
+      }
+    ],
+    "yousei": [
+      {
+        "store": "dlsite_maker",
+        "lang": "ja",
+        "url": "https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html"
+      },
+      {
+        "store": "alicesoft",
+        "lang": "ja",
+        "url": "https://www.alicesoft.com/"
+      }
+    ]
+  }
+}

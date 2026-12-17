@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QNetworkReply>
 #include <QSaveFile>
 #include <QUrl>
@@ -412,6 +413,33 @@ bool GameTools::setUiScale(const QString &instanceId, int fontScale, int scrollb
     return ok;
 }
 QVariantMap GameTools::mods(const QString &d, int engine) const { return Core::modsStatus(d, engine); }
+QVariantList GameTools::officialStoreLinks(const QString &gameId,
+                                           const QString &installDir,
+                                           int engine,
+                                           const QString &uiLang) const
+{
+    QString resolvedLang = uiLang.trimmed();
+    if (resolvedLang.isEmpty()) {
+        if (m_settings) {
+            resolvedLang = m_settings->effectiveLanguage();
+        } else {
+            const QString sys = QLocale::system().name();
+            resolvedLang = sys.startsWith(QLatin1String("zh")) ? QStringLiteral("zh")
+                : (sys.startsWith(QLatin1String("ja")) ? QStringLiteral("ja") : QStringLiteral("en"));
+        }
+    }
+    QVariantList out;
+    for (const Core::OfficialStoreLink &link : Core::officialStoreLinks(gameId, installDir, engine, resolvedLang)) {
+        out << QVariantMap{
+            {"store", link.store},
+            {"lang", link.lang},
+            {"label", link.label},
+            {"host", link.host},
+            {"url", link.url},
+        };
+    }
+    return out;
+}
 QString GameTools::suggestInstance(int engine, const QString &name) const { return Core::suggestInstance(Paths::dataRoot(), engine, name); }
 
 QString GameTools::instanceMessage(int code)

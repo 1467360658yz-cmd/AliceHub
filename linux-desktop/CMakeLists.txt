@@ -135,6 +135,7 @@ qt_add_qml_module(alicehub-linux
         qml/components/PerfOverlayWindow.qml
         qml/components/SubtitleWindow.qml
         qml/components/OnboardingDialog.qml
+        qml/components/OfficialStoreDialog.qml
 )
 
 target_link_libraries(alicehub-linux PRIVATE alicehub_desktop_app

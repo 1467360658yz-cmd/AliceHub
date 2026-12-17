@@ -996,4 +996,8 @@
     <string name="webdav_conflict_resolved_local">ローカル版を保持してクラウドを更新しました：%1$s</string>
     <string name="webdav_conflict_resolved_cloud">クラウド版を適用しました（元のセーブは自動バックアップ済み）：%1$s</string>
     <string name="webdav_conflict_resolve_failed">競合の解決に失敗しました：%1$s</string>
+    <string name="action_official_store">正規品を応援</string>
+    <string name="official_store_dialog_title">正規品を応援</string>
+    <string name="official_store_dialog_subtitle">公式ストアまたは公式サイトを選択してください</string>
+    <string name="official_store_link_copied">リンクをコピーしました</string>
 </resources>

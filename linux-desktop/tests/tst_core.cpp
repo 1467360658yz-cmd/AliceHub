@@ -222,6 +222,100 @@ private slots:
         QVERIFY(q.catalog().size() == cat.size());
     }
 
+    void officialStoreLinks()
+    {
+        // 1. Direct canonical slug lookups (StorePage flow)
+        QString slug;
+        const auto rance10 = Core::officialStoreLinks(QStringLiteral("rance10"), QString(), -1, QStringLiteral("zh"), &slug);
+        QCOMPARE(slug, QStringLiteral("rance10"));
+        QCOMPARE(rance10.size(), 4);
+        QCOMPARE(rance10.first().store, QStringLiteral("dlsite"));
+        QCOMPARE(rance10.first().lang, QStringLiteral("zh-Hans"));
+        QCOMPARE(rance10.first().label, QStringLiteral("DLsite · 官方简体中文"));
+        QCOMPARE(rance10.first().host, QStringLiteral("dlsite.com"));
+        QVERIFY(rance10.first().url.startsWith(QStringLiteral("https://")));
+
+        const auto dohna = Core::officialStoreLinks(QStringLiteral("dohnadohna"), QString(), -1, QStringLiteral("en"), &slug);
+        QCOMPARE(slug, QStringLiteral("dohnadohna"));
+        QCOMPARE(dohna.size(), 9);
+        for (const auto &l : dohna) {
+            QVERIFY(l.url.startsWith(QStringLiteral("https://")));
+            QVERIFY(!l.host.isEmpty());
+            QVERIFY(!l.host.startsWith(QStringLiteral("www."), Qt::CaseInsensitive));
+            QVERIFY(!l.label.isEmpty());
+        }
+
+        // Japanese localization formatting
+        QCOMPARE(Core::formatOfficialStoreLabel(QStringLiteral("dlsite"), QStringLiteral("zh-Hans"), QStringLiteral("ja")),
+                 QStringLiteral("DLsite · 公式簡体字中国語"));
+        QCOMPARE(Core::formatOfficialStoreLabel(QStringLiteral("fanza"), QStringLiteral("ja"), QStringLiteral("ja")),
+                 QStringLiteral("FANZA / DMM・DL版"));
+        QCOMPARE(Core::formatOfficialStoreLabel(QStringLiteral("alicesoft"), QStringLiteral("ja"), QStringLiteral("ja")),
+                 QStringLiteral("アリスソフト公式サイト"));
+
+        // 2. Alias resolution (escalayerreboot == escalayer_reboot)
+        QString slugA, slugB;
+        const auto escaA = Core::officialStoreLinks(QStringLiteral("escalayerreboot"), QString(), -1, QStringLiteral("en"), &slugA);
+        const auto escaB = Core::officialStoreLinks(QStringLiteral("escalayer_reboot"), QString(), -1, QStringLiteral("en"), &slugB);
+        QCOMPARE(slugA, QStringLiteral("escalayer_reboot"));
+        QCOMPARE(slugB, QStringLiteral("escalayer_reboot"));
+        QCOMPARE(escaA.size(), escaB.size());
+        QVERIFY(escaA.size() > 2);
+        for (qsizetype i = 0; i < escaA.size(); ++i) {
+            QCOMPARE(escaA[i].store, escaB[i].store);
+            QCOMPARE(escaA[i].lang, escaB[i].lang);
+            QCOMPARE(escaA[i].url, escaB[i].url);
+            QCOMPARE(escaA[i].host, escaB[i].host);
+            QCOMPARE(escaA[i].label, escaB[i].label);
+        }
+
+        // 3. Installed game ID resolution ("xsystem4:Rance10" and custom folder with .alicehub-online-v1)
+        const auto installedByName = Core::officialStoreLinks(QStringLiteral("xsystem4:Rance10"), QString(), 2, QStringLiteral("zh"), &slug);
+        QCOMPARE(slug, QStringLiteral("rance10"));
+        QCOMPARE(installedByName.size(), 4);
+
+        const QString customDir = TestUtil::gameDir(2, QStringLiteral("CustomOfficialStoreGame"));
+        QVERIFY(TestUtil::makeSystem4(customDir));
+        QVERIFY(TestUtil::put(customDir + QStringLiteral("/.alicehub-online-v1"), QByteArray("rance10\n")));
+        const auto installedByMarker = Core::officialStoreLinks(QStringLiteral("xsystem4:CustomOfficialStoreGame"), customDir, 2, QStringLiteral("zh"), &slug);
+        QCOMPARE(slug, QStringLiteral("rance10"));
+        QCOMPARE(installedByMarker.size(), 4);
+
+        // 4. Unknown game falls back to AliceSoft official pages
+        const auto fallback = Core::officialStoreLinks(QStringLiteral("nonexistent_custom_game_xyz"), QString(), -1, QStringLiteral("en"), &slug);
+        QVERIFY(slug.isEmpty());
+        QCOMPARE(fallback.size(), 2);
+        QCOMPARE(fallback[0].store, QStringLiteral("dlsite_maker"));
+        QCOMPARE(fallback[1].store, QStringLiteral("alicesoft"));
+
+        // 5. GameTools QML bridge
+        AppSettings s;
+        s.setLanguage(QStringLiteral("zh"));
+        GameTools tools(&s);
+        const QVariantList qmlList = tools.officialStoreLinks(QStringLiteral("rance10"));
+        QCOMPARE(qmlList.size(), 4);
+        const QVariantMap first = qmlList.first().toMap();
+        QCOMPARE(first.value(QStringLiteral("store")).toString(), QStringLiteral("dlsite"));
+        QCOMPARE(first.value(QStringLiteral("lang")).toString(), QStringLiteral("zh-Hans"));
+        QCOMPARE(first.value(QStringLiteral("label")).toString(), QStringLiteral("DLsite · 官方简体中文"));
+        QCOMPARE(first.value(QStringLiteral("host")).toString(), QStringLiteral("dlsite.com"));
+        QVERIFY(first.value(QStringLiteral("url")).toString().startsWith(QStringLiteral("https://")));
+        const QVariantList enList = tools.officialStoreLinks(QStringLiteral("rance10"), QString(), -1, QStringLiteral("en"));
+        QCOMPARE(enList.first().toMap().value(QStringLiteral("label")).toString(), QStringLiteral("DLsite · Simplified Chinese"));
+        s.setLanguage(QStringLiteral("auto"));
+
+        // 6. Every online catalog game resolves to valid HTTPS links
+        for (const auto &c : Core::onlineCatalog()) {
+            const auto links = Core::officialStoreLinks(c.id, QString(), -1, QStringLiteral("en"));
+            QVERIFY2(!links.isEmpty(), qPrintable(c.id));
+            for (const auto &l : links) {
+                QVERIFY2(l.url.startsWith(QStringLiteral("https://")), qPrintable(l.url));
+                QVERIFY(!l.host.isEmpty());
+                QVERIFY(!l.label.isEmpty());
+            }
+        }
+    }
+
     void downloadQueueRequiresConsent()
     {
         AppSettings s;
