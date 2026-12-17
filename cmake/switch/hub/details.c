@@ -3,8 +3,6 @@
 
 #include <string.h>
 
-enum { PLAY, GAME_FOLDER, SAVE_FOLDER, STATIC_COUNT };
-
 static const char *default_entry_label(void)
 {
     return hub_tr("默认启动入口", "既定の起動エントリ", "Default launch entry");
@@ -185,34 +183,27 @@ static void load_entries(const HubGame *game)
         }
 }
 
-static size_t boot_row_index(void)
-{
-    return STATIC_COUNT;
-}
-
-static size_t encoding_row_index(void)
-{
-    return STATIC_COUNT + (entries.count != 0);
-}
-
-static size_t upscaler_row_index(const HubGame *game)
-{
-    return encoding_row_index() + (supports_encoding_override(game) ? 1 : 0);
-}
-
-static size_t font_scale_row_index(const HubGame *game)
-{
-    return upscaler_row_index(game) + 1;
-}
-
-static size_t first_action(const HubGame *game)
-{
-    return upscaler_row_index(game) + 1 + (supports_font_scale(game) ? 1 : 0);
-}
+typedef enum {
+    DETAIL_PLAY,
+    DETAIL_GAME_FOLDER,
+    DETAIL_SAVE_FOLDER,
+    DETAIL_BOOT,
+    DETAIL_ENCODING,
+    DETAIL_ACTION,
+    DETAIL_FONT_SCALE,
+    DETAIL_UPSCALER,
+} DetailRowKind;
 
 typedef struct {
-    HubApp *app;
-    const HubGame *game;
+    DetailRowKind kind;
+    const HubActionEntry *action;
+} DetailRow;
+
+#define DETAIL_MAX_ROWS 48
+
+typedef struct {
+    DetailRow rows[DETAIL_MAX_ROWS];
+    size_t row_count;
 } Details;
 
 static void ensure_actions(const HubApp *app, const HubGame *game)
@@ -228,36 +219,6 @@ static void ensure_actions(const HubApp *app, const HubGame *game)
     cached_actions_valid = true;
 }
 
-static HubItem item(const void *data, size_t index)
-{
-    const Details *details = data;
-    switch (index) {
-    case PLAY: return (HubItem){hub_tr("启动游戏", "ゲームを起動", "Start game"), NULL};
-    case GAME_FOLDER: return (HubItem){hub_tr("游戏目录", "ゲームフォルダー", "Game folder"), hub_storage_label()};
-    case SAVE_FOLDER: return (HubItem){hub_tr("存档目录", "セーブフォルダー", "Save folder"), hub_storage_label()};
-    default:
-        if (entries.count != 0 && index == boot_row_index())
-            return (HubItem){
-                hub_tr("启动入口", "起動エントリ", "Launch entry"),
-                selected ? entries.names[selected - 1] : default_entry_label()
-            };
-        if (supports_encoding_override(details->game) && index == encoding_row_index())
-            return (HubItem){
-                hub_tr("文字编码", "文字コード", "Text encoding"),
-                encoding_display_label(selected_encoding)
-            };
-        if (index == upscaler_row_index(details->game))
-            return (HubItem){upscaler_title(), upscaler_summary_label(&selected_upscaler)};
-        if (supports_font_scale(details->game) && index == font_scale_row_index(details->game)) {
-            snprintf(font_scale_buf, sizeof(font_scale_buf), "%d%%", selected_font_scale);
-            return (HubItem){hub_tr("字体大小", "文字サイズ", "Font size"), font_scale_buf};
-        }
-    }
-    size_t action_index = index - first_action(details->game);
-    const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
-    return (HubItem){hub_action_label(entry), NULL};
-}
-
 static const HubActionEntry *find_detail_action(const char *screen_id)
 {
     for (size_t i = 0; i < cached_action_count; ++i)
@@ -267,10 +228,96 @@ static const HubActionEntry *find_detail_action(const char *screen_id)
     return NULL;
 }
 
-static size_t count_actions(HubApp *app, const HubGame *game)
+static bool is_grouped_action(const HubActionEntry *entry)
+{
+    if (!entry || !entry->screen_id)
+        return false;
+    static const char *const grouped[] = {
+        "official.store", "mods.categories", "saves.manager", "instances.copy",
+        "instances.delete", "save-editor.menu", "controller.profile", "support.manual",
+    };
+    for (size_t i = 0; i < sizeof(grouped) / sizeof(*grouped); ++i)
+        if (!strcmp(entry->screen_id, grouped[i]))
+            return true;
+    return false;
+}
+
+static void append_action_row(DetailRow *rows, size_t *count, const HubActionEntry *entry)
+{
+    if (!entry || *count >= DETAIL_MAX_ROWS)
+        return;
+    rows[*count].kind = DETAIL_ACTION;
+    rows[*count].action = entry;
+    ++*count;
+}
+
+static void append_cached_action(DetailRow *rows, size_t *count, const char *screen_id)
+{
+    append_action_row(rows, count, find_detail_action(screen_id));
+}
+
+static size_t build_rows(HubApp *app, const HubGame *game, DetailRow *rows)
 {
     ensure_actions(app, game);
-    return cached_action_count + first_action(game);
+    size_t count = 0;
+    rows[count++] = (DetailRow){DETAIL_PLAY, NULL};
+    rows[count++] = (DetailRow){DETAIL_GAME_FOLDER, NULL};
+    rows[count++] = (DetailRow){DETAIL_SAVE_FOLDER, NULL};
+    if (entries.count != 0)
+        rows[count++] = (DetailRow){DETAIL_BOOT, NULL};
+    if (supports_encoding_override(game))
+        rows[count++] = (DetailRow){DETAIL_ENCODING, NULL};
+
+    /* Card 1: the official store sits on its own at the top. */
+    append_cached_action(rows, &count, "official.store");
+
+    /* Card 2: entries that change files on the local device. */
+    append_cached_action(rows, &count, "mods.categories");
+    append_cached_action(rows, &count, "saves.manager");
+    if (supports_font_scale(game))
+        rows[count++] = (DetailRow){DETAIL_FONT_SCALE, NULL};
+    append_cached_action(rows, &count, "instances.copy");
+    append_cached_action(rows, &count, "instances.delete");
+
+    /* Card 3: game tools. */
+    rows[count++] = (DetailRow){DETAIL_UPSCALER, NULL};
+    append_cached_action(rows, &count, "save-editor.menu");
+    append_cached_action(rows, &count, "controller.profile");
+    append_cached_action(rows, &count, "support.manual");
+
+    /* Keep any future detail actions reachable at the end of the tools group. */
+    for (size_t i = 0; i < cached_action_count && count < DETAIL_MAX_ROWS; ++i)
+        if (!is_grouped_action(cached_actions[i]))
+            append_action_row(rows, &count, cached_actions[i]);
+    return count;
+}
+
+static HubItem item(const void *data, size_t index)
+{
+    const Details *details = data;
+    if (index >= details->row_count)
+        return (HubItem){"", NULL};
+    const DetailRow *row = &details->rows[index];
+    switch (row->kind) {
+    case DETAIL_PLAY: return (HubItem){hub_tr("启动游戏", "ゲームを起動", "Start game"), NULL};
+    case DETAIL_GAME_FOLDER: return (HubItem){hub_tr("游戏目录", "ゲームフォルダー", "Game folder"), hub_storage_label()};
+    case DETAIL_SAVE_FOLDER: return (HubItem){hub_tr("存档目录", "セーブフォルダー", "Save folder"), hub_storage_label()};
+    case DETAIL_BOOT:
+        return (HubItem){
+            hub_tr("启动入口", "起動エントリ", "Launch entry"),
+            selected ? entries.names[selected - 1] : default_entry_label()
+        };
+    case DETAIL_ENCODING:
+        return (HubItem){hub_tr("文字编码", "文字コード", "Text encoding"), encoding_display_label(selected_encoding)};
+    case DETAIL_UPSCALER:
+        return (HubItem){upscaler_title(), upscaler_summary_label(&selected_upscaler)};
+    case DETAIL_FONT_SCALE:
+        snprintf(font_scale_buf, sizeof(font_scale_buf), "%d%%", selected_font_scale);
+        return (HubItem){hub_tr("字体大小", "文字サイズ", "Font size"), font_scale_buf};
+    case DETAIL_ACTION:
+    default:
+        return (HubItem){hub_action_label(row->action), NULL};
+    }
 }
 
 static void draw(HubApp *app, size_t *focus, const HubGame *game)
@@ -281,21 +328,21 @@ static void draw(HubApp *app, size_t *focus, const HubGame *game)
         hub_details_invalidate();
     if (!loaded)
         load_entries(game);
-    size_t count = count_actions(app, game);
-    if (*focus >= count)
+    Details details = {0};
+    details.row_count = build_rows(app, game, details.rows);
+    if (*focus >= details.row_count)
         *focus = 0;
-    Details details = {app, game};
     char subtitle[64];
     snprintf(subtitle, sizeof(subtitle), "%s  /  %s",
              hub_engines[game->engine].label,
              hub_tr("本地游戏", "ローカルゲーム", "LOCAL GAME"));
     hub_heading(app, game->name, subtitle);
-    hub_list(app, count, *focus, item, &details);
+    hub_list(app, details.row_count, *focus, item, &details);
     const HubActionEntry *official_store = find_detail_action("official.store");
     hub_hints_extra(app,
-                    *focus == PLAY ? hub_tr("启动", "起動", "Start") : hub_tr("打开", "開く", "Open"),
+                    *focus == 0 ? hub_tr("启动", "起動", "Start") : hub_tr("打开", "開く", "Open"),
                     hub_tr("返回", "戻る", "Back"), NULL,
-                    official_store ? hub_action_label(official_store) : NULL, count > 5);
+                    official_store ? hub_action_label(official_store) : NULL, details.row_count > 5);
 }
 
 static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
@@ -316,34 +363,47 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         }
         return false;
     }
+    DetailRow rows[DETAIL_MAX_ROWS];
+    size_t count = build_rows(app, game, rows);
     if (event != HUB_CONFIRM)
-        return hub_move_focus(focus, count_actions(app, game), 1, 5, event);
-    if (*focus == PLAY)
+        return hub_move_focus(focus, count, 1, 5, event);
+    if (*focus >= count)
+        return true;
+    const DetailRow *row = &rows[*focus];
+    switch (row->kind) {
+    case DETAIL_PLAY:
         hub_launch(app, game);
-    else if (*focus == GAME_FOLDER || *focus == SAVE_FOLDER) {
+        break;
+    case DETAIL_GAME_FOLDER:
+    case DETAIL_SAVE_FOLDER: {
         char path[HUB_PATH_SIZE];
-        bool is_game = *focus == GAME_FOLDER;
+        bool is_game = row->kind == DETAIL_GAME_FOLDER;
         bool ok = is_game ? hub_game_path(hub_root(), game, path) : hub_game_save_path(hub_root(), game, path);
         hub_dialog(app,
                    is_game ? hub_tr("游戏目录", "ゲームフォルダー", "Game folder")
                            : hub_tr("存档目录", "セーブフォルダー", "Save folder"),
                    ok ? path : hub_tr("路径过长", "パスが長すぎます", "Path is too long"));
-    } else if (entries.count != 0 && *focus == boot_row_index()) {
+        break;
+    }
+    case DETAIL_BOOT:
         hub_push(app, "details.boot", game);
-    } else if (supports_encoding_override(game) && *focus == encoding_row_index()) {
+        break;
+    case DETAIL_ENCODING:
         hub_push(app, "details.encoding", game);
-    } else if (*focus == upscaler_row_index(game)) {
+        break;
+    case DETAIL_UPSCALER:
         hub_push(app, "details.upscaler", game);
-    } else if (supports_font_scale(game) && *focus == font_scale_row_index(game)) {
+        break;
+    case DETAIL_FONT_SCALE:
         hub_push(app, "details.font_scale", game);
-    } else {
-        ensure_actions(app, game);
-        size_t action_index = *focus - first_action(game);
-        const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
-        if (entry) {
+        break;
+    case DETAIL_ACTION:
+    default:
+        if (row->action) {
             cached_actions_valid = false;
-            hub_push(app, entry->screen_id, game);
+            hub_push(app, row->action->screen_id, game);
         }
+        break;
     }
     return true;
 }

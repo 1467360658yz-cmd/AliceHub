@@ -1277,6 +1277,8 @@ button { cursor: pointer; touch-action: manipulation; }
   color: var(--text);
 }
 
+.modal-dialog > .setting-heading { margin-top: 14px; }
+
 .setting-row {
   display: flex;
   align-items: center;

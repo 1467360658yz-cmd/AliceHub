@@ -318,64 +318,68 @@ struct GameDetailView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).modifier(HubCard())
 
-                Text("游戏管理").font(.title3.bold())
-                VStack(spacing: 0) {
-                    if let catalog, onlineInstall {
-                        NavigationLink {
-                            OnlineGameDetailView(game: catalog, library: library, download: download)
-                        } label: {
-                            HubActionLabel(title: "在线下载", symbol: "arrow.down.circle")
-                        }.buttonStyle(.plain)
-                        Divider()
-                    }
-                    Button {
-                        guard let resolved = bootMatchedState else { return }
-                        destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
-                    } label: {
-                        HubActionLabel(title: "存档管理", symbol: "externaldrive")
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(bootMatchedState == nil)
-                    .opacity(bootMatchedState == nil ? 0.5 : 1)
-                    Divider()
-                    upscalingActionRow(for: active)
-                    Divider()
-                    if active.engine != .legacySystem3 {
-                        customFontsActionRow(selectedName: state?.selectedCustomFont)
-                        Divider()
-                    }
-                    if let descriptor = state?.modDescriptor {
-                        action(descriptor.isCnPatch ? "汉化补丁" : "MOD 管理", "shippingbox", .mods(descriptor))
-                        Divider()
-                    }
-                    if let unc = state?.uncensoredDescriptor, onlineInstall || state?.uncensoredInstalled == true {
-                        action(state?.uncensoredInstalled == true ? "无码补丁 · 已安装" : "无码补丁", "sparkles", .uncensored(unc))
-                        Divider()
-                    }
-                    if active.engine != .legacySystem3 {
-                        action("手柄设置", "gamecontroller", .gamepad)
-                        Divider()
-                    }
-                    action("触屏操作说明", "hand.tap", .touchGuide)
-                    if state?.supportsSaveEditor == true {
-                        Divider()
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("游戏管理").font(.title3.bold())
+                    VStack(spacing: 0) {
+                        action("支持正版", "bag.fill", .officialStores(gameID: officialStoreGameID, title: officialStoreTitle))
+                    }.modifier(HubCard())
+                    VStack(spacing: 0) {
+                        if let catalog, onlineInstall {
+                            NavigationLink {
+                                OnlineGameDetailView(game: catalog, library: library, download: download)
+                            } label: {
+                                HubActionLabel(title: "在线下载", symbol: "arrow.down.circle")
+                            }.buttonStyle(.plain)
+                            Divider()
+                        }
                         Button {
                             guard let resolved = bootMatchedState else { return }
-                            destination = .editor(savesDirectory: resolved.savesDirectory)
+                            destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
                         } label: {
-                            HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                            HubActionLabel(title: "存档管理", symbol: "externaldrive")
                         }
                         .buttonStyle(.plain)
                         .disabled(bootMatchedState == nil)
                         .opacity(bootMatchedState == nil ? 0.5 : 1)
-                    }
-                    if let manual {
+                        if active.engine != .legacySystem3 {
+                            Divider()
+                            customFontsActionRow(selectedName: state?.selectedCustomFont)
+                        }
+                        if let descriptor = state?.modDescriptor {
+                            Divider()
+                            action(descriptor.isCnPatch ? "汉化补丁" : "MOD 管理", "shippingbox", .mods(descriptor))
+                        }
+                        if let unc = state?.uncensoredDescriptor, onlineInstall || state?.uncensoredInstalled == true {
+                            Divider()
+                            action(state?.uncensoredInstalled == true ? "无码补丁 · 已安装" : "无码补丁", "sparkles", .uncensored(unc))
+                        }
+                    }.modifier(HubCard())
+                    VStack(spacing: 0) {
+                        upscalingActionRow(for: active)
                         Divider()
-                        action("游戏说明书", "book", .manual(manual))
-                    }
-                    Divider()
-                    action("支持正版", "bag.fill", .officialStores(gameID: officialStoreGameID, title: officialStoreTitle))
-                }.modifier(HubCard())
+                        if active.engine != .legacySystem3 {
+                            action("手柄设置", "gamecontroller", .gamepad)
+                            Divider()
+                        }
+                        action("触屏操作说明", "hand.tap", .touchGuide)
+                        if state?.supportsSaveEditor == true {
+                            Divider()
+                            Button {
+                                guard let resolved = bootMatchedState else { return }
+                                destination = .editor(savesDirectory: resolved.savesDirectory)
+                            } label: {
+                                HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(bootMatchedState == nil)
+                            .opacity(bootMatchedState == nil ? 0.5 : 1)
+                        }
+                        if let manual {
+                            Divider()
+                            action("游戏说明书", "book", .manual(manual))
+                        }
+                    }.modifier(HubCard())
+                }
 
                 if active.engine == .system4 || active.engine == .system3 {
                     VStack(alignment: .leading, spacing: 8) {

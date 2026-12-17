@@ -251,10 +251,30 @@
             android:textStyle="bold" />
 
         <LinearLayout
-            android:id="@+id/hub_install_card"
+            android:id="@+id/hub_official_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:divider="@drawable/divider_line"
+            android:dividerPadding="16dp"
+            android:orientation="vertical"
+            android:showDividers="middle">
+
+            <Button
+                android:id="@+id/btn_hub_official_store"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_official_store" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/hub_install_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/ui_card_gap"
             android:background="@drawable/bg_card"
             android:divider="@drawable/divider_line"
             android:dividerPadding="16dp"
@@ -291,25 +311,6 @@
                 android:visibility="gone" />
 
             <Button
-                android:id="@+id/btn_hub_official_store"
-                style="@style/Widget.Launcher.ActionRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/action_official_store" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/hub_tools_card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/ui_card_gap"
-            android:background="@drawable/bg_card"
-            android:divider="@drawable/divider_line"
-            android:dividerPadding="16dp"
-            android:orientation="vertical"
-            android:showDividers="middle">
-
-            <Button
                 android:id="@+id/btn_hub_save_manager"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
@@ -322,6 +323,18 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/action_font_settings" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/hub_tools_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/ui_card_gap"
+            android:background="@drawable/bg_card"
+            android:divider="@drawable/divider_line"
+            android:dividerPadding="16dp"
+            android:orientation="vertical"
+            android:showDividers="middle">
 
             <Button
                 android:id="@+id/btn_hub_upscaling"

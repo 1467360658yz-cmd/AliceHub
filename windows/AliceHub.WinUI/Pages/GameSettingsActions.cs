@@ -8,40 +8,56 @@ internal static class GameSettingsActions
     internal static IEnumerable<(string Label, RoutedEventHandler Click)> ForInstance(
         GameEntry game, FrameworkElement owner, Action reload)
     {
-        yield return (App.T("MOD 管理", "Manage MODs", "MOD 管理"), ShowOverlay(patch: false));
+        foreach (var action in ForLocalFiles(game, owner, reload))
+            yield return action;
+        foreach (var action in ForGameTools(game, owner, reload))
+            yield return action;
+    }
+
+    internal static IEnumerable<(string Label, RoutedEventHandler Click)> ForLocalFiles(
+        GameEntry game, FrameworkElement owner, Action reload)
+    {
+        yield return (App.T("MOD 管理", "Manage MODs", "MOD 管理"), ShowOverlay(game, owner, reload, patch: false));
         if (SupportsPatch(game))
-            yield return (App.T("无码补丁", "Uncensored Patch", "無修正パッチ"), ShowOverlay(patch: true));
+            yield return (App.T("无码补丁", "Uncensored Patch", "無修正パッチ"), ShowOverlay(game, owner, reload, patch: true));
         yield return (App.T("字体与编码", "Fonts & Encoding", "フォントと文字コード"),
-            Show(root => App.MainAppWindow is { } window
+            Show(game, owner, root => App.MainAppWindow is { } window
                 ? GameFontEncodingDialog.ShowAsync(game, root, window.WindowHandle)
                 : Task.CompletedTask));
-        yield return (InputProfileDialog.Title, Show(root => InputProfileDialog.ShowAsync(root, game)));
-        if (GameTranslation.Supports(game.Engine))
-            yield return (TranslationUi.Label, Show(root => TranslationUi.EditGameAsync(root, game)));
+    }
 
-        RoutedEventHandler ShowOverlay(bool patch) => Show(async root =>
+    internal static IEnumerable<(string Label, RoutedEventHandler Click)> ForGameTools(
+        GameEntry game, FrameworkElement owner, Action reload)
+    {
+        yield return (InputProfileDialog.Title, Show(game, owner, root => InputProfileDialog.ShowAsync(root, game)));
+        if (GameTranslation.Supports(game.Engine))
+            yield return (TranslationUi.Label, Show(game, owner, root => TranslationUi.EditGameAsync(root, game)));
+    }
+
+    private static RoutedEventHandler ShowOverlay(GameEntry game, FrameworkElement owner, Action reload, bool patch) =>
+        Show(game, owner, async root =>
         {
             await OverlayDialog.ShowAsync(game, root, patch);
             if (owner.IsLoaded)
                 reload();
         });
 
-        RoutedEventHandler Show(Func<XamlRoot, Task> showDialog) => async (_, _) =>
+    private static RoutedEventHandler Show(
+        GameEntry game, FrameworkElement owner, Func<XamlRoot, Task> showDialog) => async (_, _) =>
+    {
+        // The details page builds its buttons before it has a XamlRoot.
+        if (owner.XamlRoot is not { } root)
+            return;
+        try
         {
-            // The details page builds its buttons before it has a XamlRoot.
-            if (owner.XamlRoot is not { } root)
-                return;
-            try
-            {
-                await showDialog(root);
-            }
-            catch (Exception ex)
-            {
-                App.Logger.Log("ERROR", "GameSettings", $"Could not configure {game.Title}", ex);
-                App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
-            }
-        };
-    }
+            await showDialog(root);
+        }
+        catch (Exception ex)
+        {
+            App.Logger.Log("ERROR", "GameSettings", $"Could not configure {game.Title}", ex);
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+        }
+    };
 
     private static bool SupportsPatch(GameEntry game)
     {

@@ -654,6 +654,77 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
         ):
             self.assertIn(token, settings_src, f"SettingsPage.ets missing Android UI alignment token: {token}")
 
+    def test_game_detail_page_three_card_action_grouping(self) -> None:
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        marker1 = "// Group Card 1 — Official Store"
+        marker2 = "// Group Card 2 — Local Files"
+        marker3 = "// Group Card 3 — Game Tools"
+        end_marker = "// ===== Full-Screen Secondary Sub-Sheets ====="
+
+        idx1 = detail_src.find(marker1)
+        idx2 = detail_src.find(marker2)
+        idx3 = detail_src.find(marker3)
+        idx_end = detail_src.find(end_marker)
+        self.assertGreater(idx1, 0, "Missing Group Card 1 (Official Store) in GameDetailPage.ets")
+        self.assertGreater(idx2, idx1, "Missing Group Card 2 (Local Files) after Card 1")
+        self.assertGreater(idx3, idx2, "Missing Group Card 3 (Game Tools) after Card 2")
+        self.assertGreater(idx_end, idx3, "Missing end marker after Group Card 3")
+
+        card1 = detail_src[idx1:idx2]
+        card2 = detail_src[idx2:idx3]
+        card3 = detail_src[idx3:idx_end]
+
+        # Card 1: standalone Official Store card, 20vp rounded, margin top 14, clip(true), no divider
+        self.assertEqual(card1.count("ActionRowItem("), 1, "Card 1 must contain only the official store row")
+        self.assertIn("rowTitle: '支持正版'", card1)
+        self.assertNotIn("CardDivider(", card1, "Card 1 must not contain any CardDivider")
+        self.assertIn(".margin({ top: 14 })", card1)
+        self.assertIn(".borderRadius(20)", card1)
+        self.assertIn(".clip(true)", card1)
+
+        # Card 2: Local files (install, mod/patch, saves, fonts), margin top 12
+        self.assertIn(".margin({ top: 12 })", card2)
+        self.assertIn(".borderRadius(20)", card2)
+        self.assertIn(".clip(true)", card2)
+        card2_rows = [
+            "rowTitle: '在线安装'",
+            "rowTitle: '本地安装'",
+            "rowTitle: this.modRowTitle()",
+            "rowTitle: '反和谐补丁'",
+            "rowTitle: '存档管理'",
+            "rowTitle: '字体设置'",
+        ]
+        pos = -1
+        for row in card2_rows:
+            next_pos = card2.find(row)
+            self.assertGreater(next_pos, pos, f"Card 2 row out of order or missing: {row}")
+            pos = next_pos
+        self.assertNotIn("rowTitle: '支持正版'", card2)
+        self.assertNotIn("rowTitle: '画面超分'", card2)
+
+        # Card 3: Game tools starting directly with 画面超分 (no leading divider), margin top 12
+        self.assertIn(".margin({ top: 12 })", card3)
+        self.assertIn(".borderRadius(20)", card3)
+        self.assertIn(".clip(true)", card3)
+        first_row_pos = card3.find("ActionRowItem(")
+        first_div_pos = card3.find("CardDivider(")
+        self.assertGreater(first_row_pos, 0)
+        self.assertGreater(first_div_pos, first_row_pos, "Card 3 must not start with a leading CardDivider")
+        card3_rows = [
+            "rowTitle: '画面超分'",
+            "rowTitle: 'AI 机器翻译'",
+            "rowTitle: '游戏修改器'",
+            "rowTitle: '手柄设置'",
+            "rowTitle: '触屏操作说明'",
+        ]
+        pos = -1
+        for row in card3_rows:
+            next_pos = card3.find(row)
+            self.assertGreater(next_pos, pos, f"Card 3 row out of order or missing: {row}")
+            pos = next_pos
+        self.assertNotIn("rowTitle: '存档管理'", card3)
+        self.assertNotIn("rowTitle: '字体设置'", card3)
+
 
 class OhosCiReleaseWebsiteTests(unittest.TestCase):
     def test_release_assets_and_notes_include_ohos_hap(self) -> None:

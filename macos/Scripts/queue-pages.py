@@ -60,46 +60,46 @@ def adapt_queue(name, s, block):
   s=must_replace(s, '                    }\n                }\n            }.padding(20)', '                    }.disabled(queue.containsTarget(active.url))\n                }\n            }.padding(20)')
   s=must_replace(s, 'Label("删除游戏", systemImage: "trash")', 'Label("删除游戏", systemImage: "trash").opacity(queue.containsTarget(active.url) ? 0.35 : 1)')
   s=must_replace(s, 'queue.containsTarget(active.url)', '(queue.containsTarget(active.url) || library.macRunningGamePaths.contains(MacPaths.identity(active.url)))')
-  saves_old = '''                    Button {
-                        guard let resolved = bootMatchedState else { return }
-                        destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
-                    } label: {
-                        HubActionLabel(title: "存档管理", symbol: "externaldrive")
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(bootMatchedState == nil)
-                    .opacity(bootMatchedState == nil ? 0.5 : 1)'''
-  saves_new = '''                    Button {
-                        guard let resolved = bootMatchedState else { return }
-                        destination = .saves(
-                            saveDirectoryName: MacPaths.saveSyncName(game: active, name: resolved.saveDirectoryName, bootEntry: activeBootEntry),
-                            savesDirectory: resolved.savesDirectory
-                        )
-                    } label: {
-                        HubActionLabel(title: "存档管理", symbol: "externaldrive")
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(bootMatchedState == nil || library.macRunningGamePaths.contains(MacPaths.identity(active.url)))
-                    .opacity((bootMatchedState == nil || library.macRunningGamePaths.contains(MacPaths.identity(active.url))) ? 0.5 : 1)'''
-  s=must_replace(s, saves_old, saves_new)
-  editor_old = '''                        Button {
+  saves_old = '''                        Button {
                             guard let resolved = bootMatchedState else { return }
-                            destination = .editor(savesDirectory: resolved.savesDirectory)
+                            destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
                         } label: {
-                            HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                            HubActionLabel(title: "存档管理", symbol: "externaldrive")
                         }
                         .buttonStyle(.plain)
                         .disabled(bootMatchedState == nil)
                         .opacity(bootMatchedState == nil ? 0.5 : 1)'''
-  editor_new = '''                        Button {
+  saves_new = '''                        Button {
                             guard let resolved = bootMatchedState else { return }
-                            destination = .editor(savesDirectory: resolved.savesDirectory)
+                            destination = .saves(
+                                saveDirectoryName: MacPaths.saveSyncName(game: active, name: resolved.saveDirectoryName, bootEntry: activeBootEntry),
+                                savesDirectory: resolved.savesDirectory
+                            )
                         } label: {
-                            HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                            HubActionLabel(title: "存档管理", symbol: "externaldrive")
                         }
                         .buttonStyle(.plain)
                         .disabled(bootMatchedState == nil || library.macRunningGamePaths.contains(MacPaths.identity(active.url)))
                         .opacity((bootMatchedState == nil || library.macRunningGamePaths.contains(MacPaths.identity(active.url))) ? 0.5 : 1)'''
+  s=must_replace(s, saves_old, saves_new)
+  editor_old = '''                            Button {
+                                guard let resolved = bootMatchedState else { return }
+                                destination = .editor(savesDirectory: resolved.savesDirectory)
+                            } label: {
+                                HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(bootMatchedState == nil)
+                            .opacity(bootMatchedState == nil ? 0.5 : 1)'''
+  editor_new = '''                            Button {
+                                guard let resolved = bootMatchedState else { return }
+                                destination = .editor(savesDirectory: resolved.savesDirectory)
+                            } label: {
+                                HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(bootMatchedState == nil || library.macRunningGamePaths.contains(MacPaths.identity(active.url)))
+                            .opacity((bootMatchedState == nil || library.macRunningGamePaths.contains(MacPaths.identity(active.url))) ? 0.5 : 1)'''
   s=must_replace(s, editor_old, editor_new)
  if name=='LauncherView':
   s=s.replace('private struct LauncherGameStatusBadge: View {', 'private struct LauncherGameStatusBadge: View {\n    @ObservedObject private var queue = DownloadQueue.shared')

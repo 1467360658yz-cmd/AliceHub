@@ -1297,7 +1297,26 @@ struct GameDetailPage {
               .border({ width: 1.5, color: this.tunedGameAccent() })
             }
 
-            // Group Card 1 — Installation & Patches
+            // Group Card 1 — Official Store
+            Column() {
+              ActionRowItem({
+                iconRes: $r('app.media.ic_hub_official_store'),
+                accentHex: this.rawGameAccent(),
+                rowTitle: '支持正版',
+                palette: this.palette(),
+                onRowClick: () => {
+                  this.openOfficialStores();
+                }
+              })
+            }
+            .width('100%')
+            .margin({ top: 14 })
+            .borderRadius(20)
+            .backgroundColor(this.palette().surface)
+            .border({ width: 1, color: this.palette().cardBorder })
+            .clip(true)
+
+            // Group Card 2 — Local Files (Installation, Patches, Saves & Fonts)
             Column() {
               ActionRowItem({
                 iconRes: $r('app.media.ic_cloud_download'),
@@ -1360,25 +1379,6 @@ struct GameDetailPage {
               CardDivider({ palette: this.palette() })
 
               ActionRowItem({
-                iconRes: $r('app.media.ic_hub_official_store'),
-                accentHex: this.rawGameAccent(),
-                rowTitle: '支持正版',
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.openOfficialStores();
-                }
-              })
-            }
-            .width('100%')
-            .margin({ top: 14 })
-            .borderRadius(20)
-            .backgroundColor(this.palette().surface)
-            .border({ width: 1, color: this.palette().cardBorder })
-            .clip(true)
-
-            // Group Card 2 — Tools & Game Settings
-            Column() {
-              ActionRowItem({
                 iconRes: $r('app.media.ic_save'),
                 accentHex: this.rawGameAccent(),
                 rowTitle: '存档管理',
@@ -1402,9 +1402,16 @@ struct GameDetailPage {
                   this.activeSheet = 'font';
                 }
               })
+            }
+            .width('100%')
+            .margin({ top: 12 })
+            .borderRadius(20)
+            .backgroundColor(this.palette().surface)
+            .border({ width: 1, color: this.palette().cardBorder })
+            .clip(true)
 
-              CardDivider({ palette: this.palette() })
-
+            // Group Card 3 — Game Tools
+            Column() {
               ActionRowItem({
                 iconRes: $r('app.media.ic_upscale'),
                 accentHex: this.rawGameAccent(),

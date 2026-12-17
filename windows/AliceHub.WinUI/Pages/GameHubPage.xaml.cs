@@ -137,10 +137,17 @@ public sealed partial class GameHubPage : Page
         // F07: Actions
         ActionsHeader.Text = Strings.T(lang, "游戏操作", "Game Actions", "操作");
         OfficialStoreButtonLabel.Text = Strings.T(lang, "支持正版", "Support Official", "正規品を応援");
-        InstalledActionsPanel.Visibility = _activeInstance is not null ? Visibility.Visible : Visibility.Collapsed;
-        InstanceSettingsPanel.Visibility = InstalledActionsPanel.Visibility;
-        InstanceSettingsPanel.Children.Clear();
-        NotInstalledActionsPanel.Visibility = _activeInstance is null ? Visibility.Visible : Visibility.Collapsed;
+        ManageFilesHeader.Text = Strings.T(lang, "本地文件管理", "Local Files", "ローカルファイル");
+        GameToolsHeader.Text = Strings.T(lang, "游戏工具", "Game Tools", "ゲームツール");
+        bool installed = _activeInstance is not null;
+        PrimaryActionsCard.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        InstalledActionsPanel.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        InstalledFileActionsPanel.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        FileSettingsPanel.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        FileSettingsPanel.Children.Clear();
+        NotInstalledActionsPanel.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        GameToolsCard.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        ToolSettingsPanel.Children.Clear();
 
         GoToStoreButton.Content = Strings.T(lang, "前往在线商店安装", "Install from Store", "ストアからインストール");
         GoToImportButton.Content = Strings.T(lang, "导入本地文件夹", "Import Local Folder", "ローカルからインポート");
@@ -164,11 +171,18 @@ public sealed partial class GameHubPage : Page
                 : Strings.T(lang, "卸载实例", "Uninstall", "アンインストール");
             UninstallButton.IsEnabled = !activeIsRunning;
 
-            foreach (var (label, click) in GameSettingsActions.ForInstance(_activeInstance, this, Reload))
+            foreach (var (label, click) in GameSettingsActions.ForLocalFiles(_activeInstance, this, Reload))
             {
                 var button = new Button { Content = label, Style = (Style)Application.Current.Resources["HubSecondaryButton"] };
                 button.Click += click;
-                InstanceSettingsPanel.Children.Add(button);
+                FileSettingsPanel.Children.Add(button);
+            }
+
+            foreach (var (label, click) in GameSettingsActions.ForGameTools(_activeInstance, this, Reload))
+            {
+                var button = new Button { Content = label, Style = (Style)Application.Current.Resources["HubSecondaryButton"] };
+                button.Click += click;
+                ToolSettingsPanel.Children.Add(button);
             }
 
             if (activeIsRunning)

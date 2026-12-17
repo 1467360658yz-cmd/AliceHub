@@ -140,6 +140,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         setContentView(R.layout.activity_game_hub)
         actionBar?.setDisplayHomeAsUpEnabled(true)
         // Keeps the row ripples inside the cards' rounded corners.
+        findViewById<View>(R.id.hub_official_card).clipToOutline = true
         findViewById<View>(R.id.hub_install_card).clipToOutline = true
         findViewById<View>(R.id.hub_tools_card).clipToOutline = true
 

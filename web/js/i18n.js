@@ -161,6 +161,8 @@ export const MESSAGES = {
     'shortcuts.fullscreenDesc': '切换全屏模式',
 
     'gameSettings.title': '游戏启动设置',
+    'gameSettings.groupInfo': '游戏信息',
+    'gameSettings.groupLocal': '本地设置与字体',
     'gameSettings.nameLabel': '显示名称',
     'gameSettings.encodingLabel': '文字编码覆盖',
     'gameSettings.encodingAuto': '自动检测（推荐）',
@@ -384,6 +386,8 @@ export const MESSAGES = {
     'shortcuts.fullscreenDesc': 'Toggle fullscreen mode',
 
     'gameSettings.title': 'Game Launch Settings',
+    'gameSettings.groupInfo': 'Game Info',
+    'gameSettings.groupLocal': 'Local Settings & Fonts',
     'gameSettings.nameLabel': 'Display Title',
     'gameSettings.encodingLabel': 'Text Encoding Override',
     'gameSettings.encodingAuto': 'Auto Detect (Recommended)',
@@ -607,6 +611,8 @@ export const MESSAGES = {
     'shortcuts.fullscreenDesc': '全画面切替',
 
     'gameSettings.title': 'ゲーム起動設定',
+    'gameSettings.groupInfo': 'ゲーム情報',
+    'gameSettings.groupLocal': 'ローカル設定とフォント',
     'gameSettings.nameLabel': '表示タイトル',
     'gameSettings.encodingLabel': '文字コード上書き',
     'gameSettings.encodingAuto': '自動判別（推奨）',

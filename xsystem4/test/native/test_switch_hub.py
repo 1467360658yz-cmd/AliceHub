@@ -6051,7 +6051,7 @@ int main(void)
     const HubScreen *font_screen = find_screen("details.font_scale");
     assert(details != NULL && font_screen != NULL);
 
-    /* System 3.5 shows Font size row right after Image upscaling */
+    /* System 3.5 shows Font size in the local-file group, before the game-tools rows */
     HubGame s35;
     assert(hub_game_init(&s35, HUB_XSYSTEM35, "Escalayer"));
     size_t focus = 0;
@@ -6063,7 +6063,8 @@ int main(void)
             font_idx = i;
     }
     assert(font_idx < captured_count);
-    assert(!strcmp(captured_titles[font_idx - 1], "Image upscaling"));
+    assert(!strcmp(captured_titles[font_idx - 1], "Text encoding"));
+    assert(!strcmp(captured_titles[font_idx + 1], "Image upscaling"));
     assert(!strcmp(captured_subtitles[font_idx], "100%"));
 
     /* Confirming Font size row pushes details.font_scale */
