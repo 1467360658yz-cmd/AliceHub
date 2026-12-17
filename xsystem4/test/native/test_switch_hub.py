@@ -3202,6 +3202,8 @@ int main(void)
     ControllerProfile profile;
     assert(controller_profile_load(".", &system3, &profile) == CP_DEFAULTS);
     assert(!profile.touch_enabled);
+    assert(!profile.abxy_xbox_layout);
+    assert(controller_profile_layout_button(&profile, CP_A) == CP_A);
     assert(controller_profile_map(&profile, 1u << CP_A) == (1u << CP_A));
     assert(controller_profile_hit(&profile, .9f, .7f) == -1);
 
@@ -3209,8 +3211,16 @@ int main(void)
     profile.binding[CP_B] = CP_B;
     profile.binding[CP_Y] = CP_BUTTONS;
     profile.touch_enabled = true;
+    profile.abxy_xbox_layout = true;
     assert(controller_profile_save(".", NULL, &profile));
     assert(controller_profile_load(".", &system3, &profile) == CP_GLOBAL);
+    assert(profile.abxy_xbox_layout);
+    assert(controller_profile_layout_button(&profile, CP_A) == CP_B);
+    assert(controller_profile_layout_button(&profile, CP_B) == CP_A);
+    assert(controller_profile_layout_button(&profile, CP_X) == CP_Y);
+    assert(controller_profile_layout_button(&profile, CP_Y) == CP_X);
+    assert(controller_profile_layout_button(&profile, CP_UP) == CP_UP);
+    assert(controller_profile_layout_button(&profile, CP_BUTTONS) == CP_BUTTONS);
     assert(controller_profile_map(&profile, (1u << CP_A) | (1u << CP_B) | (1u << CP_Y)) == (1u << CP_B));
     assert(controller_profile_hit(&profile, .9f, .7f) == 4);
     assert(controller_profile_hit(&profile, 1.0f, .7f) == -1);
@@ -3240,9 +3250,10 @@ int main(void)
     /* Deadzone & sensitivity tuning round-trip and validation */
     profile.deadzone_pct = 0;
     profile.sensitivity_pct = 300;
+    profile.abxy_xbox_layout = true;
     assert(controller_profile_save(".", NULL, &profile));
     assert(controller_profile_load(".", &system3, &profile) == CP_GLOBAL);
-    assert(profile.deadzone_pct == 0 && profile.sensitivity_pct == 300);
+    assert(profile.deadzone_pct == 0 && profile.sensitivity_pct == 300 && profile.abxy_xbox_layout);
 
     profile.deadzone_pct = 90;
     profile.sensitivity_pct = 25;
@@ -3272,6 +3283,9 @@ int main(void)
         "tuning 20 100 extra\n",
         "extra\n",
         "tuning 20 100\nextra\n",
+        "abxy-xbox 2\n",
+        "abxy-xbox 1 extra\n",
+        "abxy-xbox 1\nabxy-xbox 1\n",
     };
     for (size_t i = 0; i < sizeof(bad_tuning) / sizeof(*bad_tuning); ++i) {
         FILE *fp = fopen("controller-profiles/system3/ランス/profile", "wb");
@@ -3285,6 +3299,7 @@ int main(void)
     assert(leg && fputs(base_text, leg) >= 0 && !fclose(leg));
     assert(controller_profile_load(".", &system3, &profile) == CP_GAME);
     assert(profile.deadzone_pct == CP_DEADZONE_DEFAULT && profile.sensitivity_pct == CP_SENSITIVITY_DEFAULT);
+    assert(!profile.abxy_xbox_layout);
 }
 """,
                 text=True,
@@ -3384,6 +3399,19 @@ static inline void SDL_SetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode m) 
                 input=r"""
 #include "controller_runtime.h"
 #include <assert.h>
+#include <string.h>
+
+static unsigned glyph_cells[CP_ROWS][CP_COLUMNS];
+static void capture_glyph(void *context, const SDL_Rect *rect, SDL_Color color)
+{
+    (void)context;
+    if (color.r != 244 || color.g != 248 || color.b != 255)
+        return;
+    int col = (rect->x + rect->w / 2) / (1280 / CP_COLUMNS);
+    int row = (rect->y + rect->h / 2) / (720 / CP_ROWS);
+    assert(col >= 0 && col < CP_COLUMNS && row >= 0 && row < CP_ROWS);
+    glyph_cells[row][col]++;
+}
 
 int main(void)
 {
@@ -3393,6 +3421,9 @@ int main(void)
     assert(controller_profile_save(HUB_ROOT, NULL, &profile));
     switch_controls_load("xsystem4", "xsystem4/games/Rance10");
     assert(switch_controls_touch_enabled());
+    switch_controls_draw(1280, 720, capture_glyph, NULL);
+    assert(glyph_cells[6][14] == 14 && glyph_cells[7][13] == 16 &&
+           glyph_cells[5][13] == 9 && glyph_cells[6][12] == 7);
 
     SDL_Window win = { .w = 1280, .h = 720 };
     bool redraw = false;
@@ -3445,6 +3476,28 @@ int main(void)
     SDL_Event docked_outside = { .type = SDL_MOUSEMOTION, .motion = { .which = SDL_TOUCH_MOUSEID, .x = 1800, .y = 839 } };
     assert(switch_controls_gl_touch_event(&docked_edge, &docked, &redraw));
     assert(!switch_controls_gl_touch_event(&docked_outside, &docked, &redraw));
+
+    // Xbox ABXY layout swaps the label/icons and the action sent by face-button slots.
+    profile.abxy_xbox_layout = true;
+    assert(controller_profile_save(HUB_ROOT, NULL, &profile));
+    switch_controls_load("xsystem4", "xsystem4/games/Rance10");
+    memset(glyph_cells, 0, sizeof(glyph_cells));
+    switch_controls_draw(1280, 720, capture_glyph, NULL);
+    assert(glyph_cells[6][14] == 16 && glyph_cells[7][13] == 14 &&
+           glyph_cells[5][13] == 7 && glyph_cells[6][12] == 9);
+    SDL_Event swapped_a = { .type = SDL_FINGERDOWN, .tfinger = { .touchId = 0, .fingerId = 4, .x = 1120.5f / 1280.0f, .y = 480.5f / 720.0f } };
+    assert(switch_controls_touch(&swapped_a));
+    uint32_t swapped = switch_controls_buttons(0);
+    assert((swapped & (1u << CP_B)) && !(swapped & (1u << CP_A)));
+    SDL_Event swapped_a_up = { .type = SDL_FINGERUP, .tfinger = { .touchId = 0, .fingerId = 4, .x = 0.5f, .y = 0.5f } };
+    assert(switch_controls_touch(&swapped_a_up));
+    SDL_Event swapped_x = { .type = SDL_FINGERDOWN, .tfinger = { .touchId = 0, .fingerId = 5, .x = 13.5f / CP_COLUMNS, .y = 5.5f / CP_ROWS } };
+    assert(switch_controls_touch(&swapped_x));
+    swapped = switch_controls_buttons(0);
+    assert((swapped & (1u << CP_Y)) && !(swapped & (1u << CP_X)));
+    SDL_Event swapped_x_up = { .type = SDL_FINGERUP, .tfinger = { .touchId = 0, .fingerId = 5, .x = 0.5f, .y = 0.5f } };
+    assert(switch_controls_touch(&swapped_x_up));
+    switch_controls_release_touch();
     return 0;
 }
 """,
@@ -5607,18 +5660,54 @@ int main(void)
     editor->draw(&app, &focus, NULL);
     assert(!strcmp(app.row_subtitles[2], "50%"));
 
+    /* Toggle the persistent Xbox ABXY layout and verify it is saved. */
+    focus = 3;
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_titles[3], "Face layout"));
+    assert(!strcmp(app.row_subtitles[3], "BAYX (Nintendo)"));
+    assert(editor->input(&app, &focus, NULL, HUB_CONFIRM));
+    editor->draw(&app, &focus, NULL);
+    assert(!strcmp(app.row_subtitles[3], "ABXY (Xbox)"));
+
     /* Reload from disk verifies persistence */
     ControllerProfile loaded;
     assert(controller_profile_load(".", NULL, &loaded) == CP_GLOBAL);
-    assert(loaded.deadzone_pct == 5 && loaded.sensitivity_pct == 50);
+    assert(loaded.deadzone_pct == 5 && loaded.sensitivity_pct == 50 && loaded.abxy_xbox_layout);
+
+    /* Verify position editor cycles in displayed order while Xbox ABXY swap is active. */
+    const HubScreen *touch_screen = app.screens[1];
+    const HubScreen *pos_screen = app.screens[2];
+    size_t touch_focus = 4; /* default CP_A -> displays "B" under Xbox ABXY */
+    touch_screen->draw(&app, &touch_focus, NULL);
+    assert(touch_screen->input(&app, &touch_focus, NULL, HUB_CONFIRM));
+    size_t pos_focus = 0;
+    pos_screen->draw(&app, &pos_focus, NULL);
+    assert(!strcmp(app.row_subtitles[0], "B"));
+    assert(pos_screen->input(&app, &pos_focus, NULL, HUB_LEFT));
+    pos_screen->draw(&app, &pos_focus, NULL);
+    assert(!strcmp(app.row_subtitles[0], "A"));
+    assert(pos_screen->input(&app, &pos_focus, NULL, HUB_RIGHT));
+    pos_screen->draw(&app, &pos_focus, NULL);
+    assert(!strcmp(app.row_subtitles[0], "B"));
+    assert(pos_screen->input(&app, &pos_focus, NULL, HUB_RIGHT));
+    pos_screen->draw(&app, &pos_focus, NULL);
+    assert(!strcmp(app.row_subtitles[0], "X"));
+    assert(pos_screen->input(&app, &pos_focus, NULL, HUB_RIGHT));
+    pos_screen->draw(&app, &pos_focus, NULL);
+    assert(!strcmp(app.row_subtitles[0], "Y"));
+    assert(pos_screen->input(&app, &pos_focus, NULL, HUB_RIGHT));
+    pos_screen->draw(&app, &pos_focus, NULL);
+    assert(!strcmp(app.row_subtitles[0], "L"));
 
     /* Verify localized Chinese & Japanese labels */
     hub_language_apply(HUB_LANG_ZH, 0);
     editor->draw(&app, &focus, NULL);
     assert(!strcmp(app.row_titles[1], "摇杆死区") && !strcmp(app.row_titles[2], "光标灵敏度"));
+    assert(!strcmp(app.row_titles[3], "虚拟按键布局") && !strcmp(app.row_subtitles[3], "ABXY（Xbox）"));
     hub_language_apply(HUB_LANG_JA, 0);
     editor->draw(&app, &focus, NULL);
     assert(!strcmp(app.row_titles[1], "スティックデッドゾーン") && !strcmp(app.row_titles[2], "カーソル感度"));
+    assert(!strcmp(app.row_titles[3], "仮想ボタン配置") && !strcmp(app.row_subtitles[3], "ABXY（Xbox）"));
     return 0;
 }
 """,

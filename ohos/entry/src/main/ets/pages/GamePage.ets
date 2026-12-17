@@ -8,6 +8,7 @@ import { contrastOnColor } from '../model/Theme';
 import {
   clonePerGameSettings,
   EngineLaunchBundle,
+  GamepadLayoutConfig,
   PerGameSettings,
   UpscalerMode
 } from '../model/Types';
@@ -35,6 +36,7 @@ export interface GameLaunchParams {
   floatingOverlayEnabled?: boolean;
   virtualGamepadOpacity?: number;
   virtualGamepadScale?: number;
+  virtualGamepadAbxySwap?: boolean;
   gamepadConfigJson?: string;
   aiTranslateEnabled?: boolean;
   upscalerMode?: string;
@@ -97,6 +99,7 @@ struct GamePage {
   @State floatingOverlayEnabled: boolean = true;
   @State gamepadOpacity: number = 72;
   @State gamepadScale: number = 100;
+  @State gamepadAbxySwap: boolean = false;
   @State gamepadConfigJson: string = '';
   @State showModifier: boolean = true;
   @State aiTranslateEnabled: boolean = false;
@@ -361,6 +364,7 @@ struct GamePage {
         this.floatingOverlayEnabled = saved.floatingOverlayEnabled;
         this.gamepadOpacity = saved.virtualGamepadOpacity;
         this.gamepadScale = saved.virtualGamepadScale;
+        this.gamepadAbxySwap = saved.virtualGamepadAbxySwap;
         this.aiTranslateEnabled = saved.aiTranslateEnabled;
         this.gameSpeedPct = saved.gameSpeedPercent;
         this.upscalerMode = saved.upscaler.mode;
@@ -378,6 +382,9 @@ struct GamePage {
         // Use built-in defaults
       }
       this.gamepadConfigJson = this.loadCustomGamepadConfigJson();
+      if (this.gamepadConfigJson.length > 0) {
+        this.gamepadAbxySwap = SettingsService.getInstance().getGamepadLayoutConfig(this.gameId).abxySwap;
+      }
     }
 
     // Apply explicit flat router param overrides if supplied
@@ -393,6 +400,9 @@ struct GamePage {
       }
       if (rawParams.virtualGamepadScale !== undefined) {
         this.gamepadScale = rawParams.virtualGamepadScale;
+      }
+      if (rawParams.virtualGamepadAbxySwap !== undefined) {
+        this.gamepadAbxySwap = rawParams.virtualGamepadAbxySwap;
       }
       if (rawParams.gamepadConfigJson !== undefined && rawParams.gamepadConfigJson.trim().length > 0) {
         this.gamepadConfigJson = rawParams.gamepadConfigJson;
@@ -485,6 +495,7 @@ struct GamePage {
       next.floatingOverlayEnabled = this.floatingOverlayEnabled;
       next.virtualGamepadOpacity = this.gamepadOpacity;
       next.virtualGamepadScale = this.gamepadScale;
+      next.virtualGamepadAbxySwap = this.gamepadAbxySwap;
       next.gameSpeedPercent = this.gameSpeedPct;
       next.fontScale = this.fontScale;
       next.scrollbarScale = this.scrollbarScale;
@@ -501,6 +512,24 @@ struct GamePage {
         voice: this.mixerVoice,
         muteMask: this.mixerMuteMask
       };
+      svc.savePerGameSettings(this.gameId, next);
+    } catch (_err) {
+      // Best-effort persistence
+    }
+  }
+
+  private persistAbxySwap(swapped: boolean): void {
+    this.gamepadAbxySwap = swapped;
+    if (this.gameId.length === 0) {
+      return;
+    }
+    try {
+      const svc: SettingsService = SettingsService.getInstance();
+      const layout: GamepadLayoutConfig = svc.getGamepadLayoutConfig(this.gameId);
+      layout.abxySwap = swapped;
+      this.gamepadConfigJson = svc.saveGamepadLayoutConfig(this.gameId, layout);
+      const next: PerGameSettings = clonePerGameSettings(svc.getPerGameSettings(this.gameId));
+      next.virtualGamepadAbxySwap = swapped;
       svc.savePerGameSettings(this.gameId, next);
     } catch (_err) {
       // Best-effort persistence
@@ -690,12 +719,16 @@ struct GamePage {
       if (this.showGamepad && !this.panelExpanded && !this.showExitConfirm && !this.errorDialogVisible) {
         VirtualGamepadOverlay({
           ctrlSkipActive: $ctrlSkipActive,
+          abxySwap: $gamepadAbxySwap,
           accentColor: this.accentColor,
           gamepadOpacity: this.gamepadOpacity,
           gamepadScale: this.gamepadScale,
           layoutJson: this.gamepadConfigJson,
           onOpenMenu: () => {
             this.panelExpanded = true;
+          },
+          onAbxySwapChanged: (swapped: boolean) => {
+            this.persistAbxySwap(swapped);
           }
         })
       }

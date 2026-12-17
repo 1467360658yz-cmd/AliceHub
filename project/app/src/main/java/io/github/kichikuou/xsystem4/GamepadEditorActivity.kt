@@ -311,6 +311,9 @@ class GamepadEditorActivity : Activity() {
         super.onResume()
         highRefreshRate.apply()
         applyImmersiveDarkWindow()
+        if (::virtualLayer.isInitialized) {
+            virtualLayer.reloadAbxyLayout()
+        }
         registerInputDeviceListener()
         refreshConnectedControllersFromSystem()
     }

@@ -13,6 +13,7 @@ public sealed class InputProfile
     public const int Unbound = 16, Stick = 17, Keyboard = 18;
 
     public bool TouchEnabled { get; set; }
+    public bool AbxyXboxLayout { get; set; }
     public int Deadzone { get; set; } = 18;
     public int Sensitivity { get; set; } = 100;
     public int[] Bindings { get; init; } = Enumerable.Range(0, ButtonCount).ToArray();
@@ -44,6 +45,7 @@ public sealed class InputProfile
     internal string EnginePayload() =>
         string.Join(' ', new[] { 1, TouchEnabled ? 1 : 0, Deadzone, Sensitivity }.Concat(Bindings)
             .Concat(Touch.SelectMany(item => new[] { item.Action, item.Column, item.Row }))
+            .Concat(AbxyXboxLayout ? new[] { 1 } : Array.Empty<int>())
             .Select(value => value.ToString(CultureInfo.InvariantCulture)));
 }
 

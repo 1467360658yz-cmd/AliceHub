@@ -86,7 +86,7 @@ public:
     QStringList buttonNames() const;
     int columns() const;
     int rows() const;
-    // engine < 0: global profile. {scope: defaults|global|game|unreadable, touchEnabled, deadzone, sensitivity, binding[16], touch[[b,c,r]x8]}
+    // engine < 0: global profile. {scope: defaults|global|game|unreadable, touchEnabled, abxyXboxLayout, deadzone, sensitivity, binding[16], touch[[b,c,r]x8]}
     Q_INVOKABLE QVariantMap load(int engine, const QString &name) const;
     Q_INVOKABLE bool save(int engine, const QString &name, const QVariantMap &profile);
     Q_INVOKABLE bool reset(int engine, const QString &name);

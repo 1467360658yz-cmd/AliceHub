@@ -460,10 +460,12 @@ private slots:
         QCOMPARE(p.value("sensitivity").toInt(), 100);
         QCOMPARE(p.value("binding").toList().size(), 16);
         QCOMPARE(p.value("touch").toList().size(), 8);
+        QVERIFY(!p.value("abxyXboxLayout").toBool());
         QVariantList b = p.value("binding").toList();
         b.swapItemsAt(0, 1);
         p["binding"] = b;
         p["touchEnabled"] = true;
+        p["abxyXboxLayout"] = true;
         p["deadzone"] = 35;
         p["sensitivity"] = 175;
         QVERIFY(in.save(-1, {}, p));
@@ -471,9 +473,11 @@ private slots:
         QCOMPARE(in.load(-1, {}).value("binding").toList(), b);
         QCOMPARE(in.load(-1, {}).value("deadzone").toInt(), 35);
         QCOMPARE(in.load(-1, {}).value("sensitivity").toInt(), 175);
+        QVERIFY(in.load(-1, {}).value("abxyXboxLayout").toBool());
         QCOMPARE(in.load(2, "Rance10").value("scope").toString(), QString("global"));        // inherits global
         QCOMPARE(in.load(2, "Rance10").value("deadzone").toInt(), 35);
         QCOMPARE(in.load(2, "Rance10").value("sensitivity").toInt(), 175);
+        QVERIFY(in.load(2, "Rance10").value("abxyXboxLayout").toBool());
         QVariantMap badDz = p; badDz["deadzone"] = 95;
         QVERIFY(!in.save(-1, {}, badDz));
         QVariantMap badSens = p; badSens["sensitivity"] = 10;
@@ -493,6 +497,7 @@ private slots:
         QCOMPARE(in.load(-1, {}).value("scope").toString(), QString("defaults"));
         QCOMPARE(in.load(-1, {}).value("deadzone").toInt(), 20);
         QCOMPARE(in.load(-1, {}).value("sensitivity").toInt(), 100);
+        QVERIFY(!in.load(-1, {}).value("abxyXboxLayout").toBool());
     }
 
     void upscalerConfigRoundTrip()

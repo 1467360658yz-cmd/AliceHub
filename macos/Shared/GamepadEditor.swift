@@ -168,7 +168,7 @@ struct GamepadEditor: View {
         let size = control.size(in: bounds, globalScale: profile.virtual.scale)
         let selected = selectedID == control.id
         let shape = RoundedRectangle(cornerRadius: control.shape == .square ? 6 : size.height / 2)
-        return Text(control.kind == .dpad ? "✚" : padText(control.label))
+        return Text(previewTitle(control))
             .font(.caption2.bold())
             .lineLimit(1)
             .minimumScaleFactor(0.45)
@@ -190,6 +190,12 @@ struct GamepadEditor: View {
                     in: bounds, snap: profile.virtual.snap)
             }.onEnded { _ in dragStart = nil })
             .position(control.center(in: bounds))
+    }
+
+    private func previewTitle(_ control: PadControl) -> String {
+        if control.kind == .dpad { return "✚" }
+        let effective = VirtualAbxyLayout.effectiveControl(control, in: profile.virtual.controls)
+        return padText(effective.label)
     }
 
     private func controlBinding<T>(id: String, fallback: T, _ keyPath: WritableKeyPath<PadControl, T>) -> Binding<T> {

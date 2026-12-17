@@ -834,6 +834,7 @@ Core::InputProfile Core::loadInputProfile(const QString &root, int engine, const
     const bool game = engine >= 0 && makeHub(engine, name, &g);
     out.scope = int(controller_profile_load(b(root).constData(), game ? &g : nullptr, &p));
     out.touchEnabled = p.touch_enabled;
+    out.abxyXboxLayout = p.abxy_xbox_layout;
     out.deadzone = int(p.deadzone_pct);
     out.sensitivity = int(p.sensitivity_pct);
     for (int i = 0; i < CP_BUTTONS; ++i) out.binding << int(p.binding[i]);
@@ -846,6 +847,7 @@ bool Core::saveInputProfile(const QString &root, int engine, const QString &name
     ControllerProfile p{};
     controller_profile_defaults(&p);
     p.touch_enabled = in.touchEnabled;
+    p.abxy_xbox_layout = in.abxyXboxLayout;
     if (in.deadzone < 0 || in.deadzone > CP_DEADZONE_MAX) return false;
     if (in.sensitivity < CP_SENSITIVITY_MIN || in.sensitivity > CP_SENSITIVITY_MAX) return false;
     p.deadzone_pct = uint8_t(in.deadzone);

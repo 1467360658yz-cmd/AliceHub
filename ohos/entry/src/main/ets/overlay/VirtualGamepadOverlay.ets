@@ -34,6 +34,7 @@ interface RawControlPos {
 interface RawVirtualConfig {
   globalOpacityPct?: number;
   globalScalePct?: number;
+  abxySwap?: boolean;
   controls?: RawControlPos[];
 }
 
@@ -57,6 +58,7 @@ interface RawGamepadLayout {
   btnB?: RawPointPos;
   btnMenu?: RawPointPos;
   btnCtrl?: RawPointPos;
+  abxySwap?: boolean;
   dpadX?: number;
   dpadY?: number;
   actionsX?: number;
@@ -105,11 +107,13 @@ function extractPointY(pt: RawPointPos | undefined): number | null {
 @Component
 export struct VirtualGamepadOverlay {
   @Link ctrlSkipActive: boolean;
+  @Link abxySwap: boolean;
   @Prop accentColor: string = '#E14B86';
   @Prop gamepadOpacity: number = 72;
   @Prop gamepadScale: number = 100;
   @Prop @Watch('onLayoutJsonChange') layoutJson: string = '';
   onOpenMenu: () => void = () => {};
+  onAbxySwapChanged: (swapped: boolean) => void = (_swapped: boolean) => {};
 
   @State viewportW: number = 800;
   @State viewportH: number = 400;
@@ -181,6 +185,9 @@ export struct VirtualGamepadOverlay {
         if (virt.globalScalePct !== undefined && !Number.isNaN(virt.globalScalePct)) {
           this.layoutScaleOverride = Math.round(clampFloat(virt.globalScalePct, 70, 140));
         }
+        if (virt.abxySwap !== undefined) {
+          this.abxySwap = virt.abxySwap === true;
+        }
       } else {
         if (parsed.globalOpacityPct !== undefined && !Number.isNaN(parsed.globalOpacityPct)) {
           this.layoutOpacityOverride = Math.round(clampFloat(parsed.globalOpacityPct, 20, 100));
@@ -193,6 +200,9 @@ export struct VirtualGamepadOverlay {
         } else if (parsed.scale !== undefined && !Number.isNaN(parsed.scale)) {
           const pct: number = parsed.scale <= 3.0 ? parsed.scale * 100 : parsed.scale;
           this.layoutScaleOverride = Math.round(clampFloat(pct, 70, 140));
+        }
+        if (parsed.abxySwap !== undefined) {
+          this.abxySwap = parsed.abxySwap === true;
         }
       }
 
@@ -362,7 +372,7 @@ export struct VirtualGamepadOverlay {
 
   private rightClusterWidth(): number {
     const buttonsW: number = this.btnSizeMenu() + this.btnSizeB() + this.btnSizeA() + 24;
-    return Math.max(buttonsW, 200);
+    return Math.max(buttonsW, 236);
   }
 
   private rightClusterHeight(): number {
@@ -496,6 +506,33 @@ export struct VirtualGamepadOverlay {
     }
   }
 
+  private toggleAbxySwap(): void {
+    const wasCtrlSkip: boolean = this.ctrlSkipActive;
+    this.releaseAll();
+    if (wasCtrlSkip) {
+      this.ctrlSkipActive = true;
+      try {
+        alicehub.setCtrlSkip(true);
+        alicehub.sendKeyEvent(SDL_SCANCODE_LCTRL, true);
+      } catch (_err) {
+        // Ignore
+      }
+    }
+    const next: boolean = !this.abxySwap;
+    this.abxySwap = next;
+    this.onAbxySwapChanged(next);
+  }
+
+  private dispatchFaceA(pressed: boolean): void {
+    this.sendVirtualBtn(VBTN_A, pressed);
+    this.sendKey(SDL_SCANCODE_RETURN, pressed);
+  }
+
+  private dispatchFaceB(pressed: boolean): void {
+    this.sendVirtualBtn(VBTN_B, pressed);
+    this.sendMouse(SDL_BUTTON_RIGHT, pressed);
+  }
+
   @Builder
   private buildDpad(): void {
     Stack({ alignContent: Alignment.Center }) {
@@ -592,6 +629,19 @@ export struct VirtualGamepadOverlay {
             this.sendKey(SDL_SCANCODE_SPACE, false);
           }
         })
+
+      Button(this.abxySwap ? 'B/A' : 'A/B')
+        .type(ButtonType.Capsule)
+        .height(this.pillHeight())
+        .fontSize(11)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.abxySwap ? this.accentInk() : '#FFFFFF')
+        .backgroundColor(this.abxySwap ? this.accentColor : '#73141824')
+        .border({ width: 1, color: this.abxySwap ? '#AAFFFFFF' : '#45FFFFFF' })
+        .padding({ left: 10, right: 10 })
+        .onClick(() => {
+          this.toggleAbxySwap();
+        })
     }
   }
 
@@ -621,7 +671,7 @@ export struct VirtualGamepadOverlay {
 
   @Builder
   private buildBButton(): void {
-    Button('B')
+    Button(this.abxySwap ? 'A' : 'B')
       .type(ButtonType.Circle)
       .width(this.btnSizeB())
       .height(this.btnSizeB())
@@ -633,19 +683,25 @@ export struct VirtualGamepadOverlay {
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down) {
           this.pressedB = true;
-          this.sendVirtualBtn(VBTN_B, true);
-          this.sendMouse(SDL_BUTTON_RIGHT, true);
+          if (this.abxySwap) {
+            this.dispatchFaceA(true);
+          } else {
+            this.dispatchFaceB(true);
+          }
         } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
           this.pressedB = false;
-          this.sendVirtualBtn(VBTN_B, false);
-          this.sendMouse(SDL_BUTTON_RIGHT, false);
+          if (this.abxySwap) {
+            this.dispatchFaceA(false);
+          } else {
+            this.dispatchFaceB(false);
+          }
         }
       })
   }
 
   @Builder
   private buildAButton(): void {
-    Button('A')
+    Button(this.abxySwap ? 'B' : 'A')
       .type(ButtonType.Circle)
       .width(this.btnSizeA())
       .height(this.btnSizeA())
@@ -657,12 +713,18 @@ export struct VirtualGamepadOverlay {
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down) {
           this.pressedA = true;
-          this.sendVirtualBtn(VBTN_A, true);
-          this.sendKey(SDL_SCANCODE_RETURN, true);
+          if (this.abxySwap) {
+            this.dispatchFaceB(true);
+          } else {
+            this.dispatchFaceA(true);
+          }
         } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
           this.pressedA = false;
-          this.sendVirtualBtn(VBTN_A, false);
-          this.sendKey(SDL_SCANCODE_RETURN, false);
+          if (this.abxySwap) {
+            this.dispatchFaceB(false);
+          } else {
+            this.dispatchFaceA(false);
+          }
         }
       })
   }
@@ -724,7 +786,7 @@ export struct VirtualGamepadOverlay {
         }
         .opacity(this.resolvedOpacity())
         .position({
-          x: this.clampCenterX(this.customCtrlXNorm, 186),
+          x: this.clampCenterX(this.customCtrlXNorm, 232),
           y: this.clampCenterY(this.customCtrlYNorm, this.pillHeight())
         })
 

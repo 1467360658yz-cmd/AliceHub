@@ -572,14 +572,55 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
             self.assertIn(token, disp_src)
 
         vpad_src = (OVERLAY_DIR / "VirtualGamepadOverlay.ets").read_text(encoding="utf-8")
-        for token in ("gamepadOpacity", "gamepadScale", "layoutJson", "btnA", "btnB", "btnMenu", "btnCtrl"):
+        for token in (
+            "gamepadOpacity",
+            "gamepadScale",
+            "layoutJson",
+            "btnA",
+            "btnB",
+            "btnMenu",
+            "btnCtrl",
+            "abxySwap",
+            "toggleAbxySwap",
+            "dispatchFaceA",
+            "dispatchFaceB",
+            "this.releaseAll()",
+            "this.abxySwap ? 'B' : 'A'",
+            "this.abxySwap ? 'A' : 'B'",
+            "this.abxySwap ? 'B/A' : 'A/B'",
+        ):
             self.assertIn(token, vpad_src)
+
+        types_src = (ETS_DIR / "model/Types.ets").read_text(encoding="utf-8")
+        for token in ("export interface GamepadLayoutConfig", "abxySwap: boolean", "virtualGamepadAbxySwap: boolean"):
+            self.assertIn(token, types_src)
+
+        settings_svc_src = (ETS_DIR / "services/SettingsService.ets").read_text(encoding="utf-8")
+        for token in (
+            "getGamepadLayoutConfig",
+            "saveGamepadLayoutConfig",
+            "parsed.abxySwap === true",
+            "parsed.virtualGamepadAbxySwap === true",
+        ):
+            self.assertIn(token, settings_svc_src)
+
+        gp_sheet_src = (ETS_DIR / "components/GamepadSettingsSheet.ets").read_text(encoding="utf-8")
+        for token in (
+            "A/B 键位互换（Xbox/任天堂）",
+            "this.abxySwap ? 'B' : 'A'",
+            "this.abxySwap ? 'A' : 'B'",
+            "onToggleAbxySwap",
+        ):
+            self.assertIn(token, gp_sheet_src)
 
         game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
         for token in (
             "floatingOverlayEnabled",
             "virtualGamepadOpacity",
             "virtualGamepadScale",
+            "virtualGamepadAbxySwap",
+            "gamepadAbxySwap",
+            "persistAbxySwap",
             "gamepadConfigJson",
             "setGamepadConfigJson",
         ):

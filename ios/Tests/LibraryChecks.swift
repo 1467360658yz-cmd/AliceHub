@@ -1645,6 +1645,62 @@ struct LibraryChecks {
         let profiles = GamepadProfiles(defaults: defaults)
         precondition(profiles.active("game") == GamepadProfile())
 
+        let defaultSwap = GamepadProfile().virtual.controls.first { $0.id == VirtualPad.abxySwapControlID }
+        precondition(defaultSwap?.action == .toggleAbxy && defaultSwap?.label == "ABXY" && defaultSwap?.slot == 12)
+        precondition(PadAction.choices.contains { $0.1 == .toggleAbxy })
+
+        // Pre-PR340 legacy JSON (missing abxySwapMigrated and btn_abxy_swap) migrates once.
+        var legacySource = GamepadProfile()
+        legacySource.virtual.controls.removeAll { $0.id == VirtualPad.abxySwapControlID }
+        var legacyRaw = try! JSONSerialization.jsonObject(with: try! JSONEncoder().encode(legacySource)) as! [String: Any]
+        var legacyVirtual = legacyRaw["virtual"] as! [String: Any]
+        legacyVirtual.removeValue(forKey: "abxySwapMigrated")
+        legacyRaw["virtual"] = legacyVirtual
+        let legacyKey = "gamepad.game." + Data("legacy-layout".utf8).base64EncodedString()
+        defaults.set(try! JSONSerialization.data(withJSONObject: legacyRaw), forKey: legacyKey)
+        let migrated = profiles.active("legacy-layout")
+        precondition(migrated.virtual.abxySwapMigrated)
+        precondition(migrated.virtual.controls.contains {
+            $0.id == VirtualPad.abxySwapControlID && $0.action == .toggleAbxy && $0.slot == 12
+        })
+
+        // Legacy profile with Ctrl near the bottom edge places btn_abxy_swap above Ctrl instead of colliding.
+        var bottomCtrlSource = GamepadProfile()
+        bottomCtrlSource.virtual.controls.removeAll { $0.id == VirtualPad.abxySwapControlID }
+        if let ctrlIdx = bottomCtrlSource.virtual.controls.firstIndex(where: { $0.action == .ctrl }) {
+            bottomCtrlSource.virtual.controls[ctrlIdx].y = 0.88
+        }
+        var bottomRaw = try! JSONSerialization.jsonObject(with: try! JSONEncoder().encode(bottomCtrlSource)) as! [String: Any]
+        var bottomVirtual = bottomRaw["virtual"] as! [String: Any]
+        bottomVirtual.removeValue(forKey: "abxySwapMigrated")
+        bottomRaw["virtual"] = bottomVirtual
+        let bottomKey = "gamepad.game." + Data("bottom-ctrl-layout".utf8).base64EncodedString()
+        defaults.set(try! JSONSerialization.data(withJSONObject: bottomRaw), forKey: bottomKey)
+        let migratedBottom = profiles.active("bottom-ctrl-layout")
+        let bottomSwap = migratedBottom.virtual.controls.first { $0.id == VirtualPad.abxySwapControlID }
+        precondition(bottomSwap != nil && abs(bottomSwap!.y - 0.76) < 0.001)
+
+        // Deliberately deleting btn_abxy_swap and saving stays deleted on reload.
+        var deletedSwap = GamepadProfile()
+        deletedSwap.virtual.controls.removeAll { $0.id == VirtualPad.abxySwapControlID }
+        profiles.save(deletedSwap, for: "deleted-swap-layout")
+        let reloadedDeleted = profiles.active("deleted-swap-layout")
+        precondition(!reloadedDeleted.virtual.controls.contains { $0.id == VirtualPad.abxySwapControlID })
+
+        // Canonical ID face-button swap ignores custom controls named "A" and skips missing partners.
+        var swapTestControls = PadPreset.visualNovel.controls
+        let customA = PadControl("custom_a", 20, "A", 0.5, 0.5, 1, 1, .circle, .key(65))
+        swapTestControls.append(customA)
+        let btnA = swapTestControls.first { $0.id == "btn_a" }!
+        let btnB = swapTestControls.first { $0.id == "btn_b" }!
+        let swappedA = VirtualAbxyLayout.effectiveControl(btnA, in: swapTestControls, isNintendo: true)
+        precondition(swappedA.label == btnB.label && swappedA.action == btnB.action)
+        let untouchedCustomA = VirtualAbxyLayout.effectiveControl(customA, in: swapTestControls, isNintendo: true)
+        precondition(untouchedCustomA.label == "A" && untouchedCustomA.action == .key(65))
+        let withoutB = swapTestControls.filter { $0.id != "btn_b" }
+        let orphanA = VirtualAbxyLayout.effectiveControl(btnA, in: withoutB, isNintendo: true)
+        precondition(orphanA.label == btnA.label && orphanA.action == btnA.action)
+
         var global = GamepadProfile()
         let bounds = CGRect(x: 10, y: 20, width: 400, height: 200)
         global.virtual.controls[0].move(to: CGPoint(x: 517, y: 87), in: bounds, snap: true)

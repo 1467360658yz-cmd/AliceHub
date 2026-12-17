@@ -39,6 +39,19 @@ bool controller_profile_move(ControllerProfile *profile, size_t slot, unsigned c
     return true;
 }
 
+unsigned controller_profile_layout_button(const ControllerProfile *profile, unsigned button)
+{
+    if (!profile->abxy_xbox_layout)
+        return button;
+    switch (button) {
+    case CP_A: return CP_B;
+    case CP_B: return CP_A;
+    case CP_X: return CP_Y;
+    case CP_Y: return CP_X;
+    default: return button;
+    }
+}
+
 uint32_t controller_profile_map(const ControllerProfile *profile, uint32_t physical)
 {
     uint32_t result = 0;
@@ -98,6 +111,20 @@ static bool read_uint(FILE *file, unsigned limit, unsigned *out)
     return true;
 }
 
+static bool line_end(const char *line, int consumed)
+{
+    int length = (int)strlen(line);
+    if (consumed < 0 || consumed > length)
+        return false;
+    if (consumed == length)
+        return true;
+    if (line[consumed] == '\n')
+        return consumed + 1 == length;
+    if (line[consumed] == '\r')
+        return consumed + 1 == length || (consumed + 1 == length - 1 && line[consumed + 1] == '\n');
+    return false;
+}
+
 static bool profile_read(FILE *file, ControllerProfile *profile)
 {
     char header[32];
@@ -122,8 +149,9 @@ static bool profile_read(FILE *file, ControllerProfile *profile)
             return false;
         parsed.touch[i] = (ControllerTouchButton){button, column, row};
     }
-    int next = fgetc(file);
-    if (next != EOF) {
+    bool have_tuning = false, have_abxy_layout = false;
+    int next;
+    while ((next = fgetc(file)) != EOF) {
         if (ungetc(next, file) == EOF)
             return false;
         char extra[64];
@@ -131,16 +159,20 @@ static bool profile_read(FILE *file, ControllerProfile *profile)
             return false;
         unsigned dz = 0, sens = 0;
         int consumed = 0;
-        if (sscanf(extra, "tuning %u %u%n", &dz, &sens, &consumed) != 2 ||
-            (extra[consumed] != '\n' && extra[consumed] != '\r' && extra[consumed] != '\0') ||
-            (extra[consumed] == '\r' && extra[consumed + 1] != '\n' && extra[consumed + 1] != '\0') ||
-            (extra[consumed] == '\n' && extra[consumed + 1] != '\0') ||
-            dz > CP_DEADZONE_MAX || sens < CP_SENSITIVITY_MIN || sens > CP_SENSITIVITY_MAX)
+        if (sscanf(extra, "tuning %u %u%n", &dz, &sens, &consumed) == 2 && line_end(extra, consumed)) {
+            if (have_tuning || dz > CP_DEADZONE_MAX || sens < CP_SENSITIVITY_MIN || sens > CP_SENSITIVITY_MAX)
+                return false;
+            parsed.deadzone_pct = (uint8_t)dz;
+            parsed.sensitivity_pct = (uint16_t)sens;
+            have_tuning = true;
+        } else if (sscanf(extra, "abxy-xbox %u%n", &dz, &consumed) == 1 && line_end(extra, consumed)) {
+            if (have_abxy_layout || dz > 1)
+                return false;
+            parsed.abxy_xbox_layout = dz != 0;
+            have_abxy_layout = true;
+        } else {
             return false;
-        parsed.deadzone_pct = (uint8_t)dz;
-        parsed.sensitivity_pct = (uint16_t)sens;
-        if (fgetc(file) != EOF)
-            return false;
+        }
     }
     if (ferror(file) || !valid_profile(&parsed))
         return false;
@@ -223,6 +255,8 @@ bool controller_profile_save(const char *root, const HubGame *game, const Contro
     }
     if (profile->deadzone_pct != CP_DEADZONE_DEFAULT || profile->sensitivity_pct != CP_SENSITIVITY_DEFAULT)
         fprintf(file, "tuning %u %u\n", (unsigned)profile->deadzone_pct, (unsigned)profile->sensitivity_pct);
+    if (profile->abxy_xbox_layout)
+        fputs("abxy-xbox 1\n", file);
     bool ok = !ferror(file);
     if (fclose(file) || !ok) {
         remove(temp);

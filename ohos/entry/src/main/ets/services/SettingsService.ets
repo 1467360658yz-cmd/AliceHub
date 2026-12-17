@@ -12,11 +12,14 @@ import {
   clonePerGameSettings,
   ColorPaletteKey,
   createDefaultAudioMixer,
+  createDefaultGamepadLayoutConfig,
   createDefaultGlobalSettings,
   createDefaultPerGameSettings,
   createDefaultUpscaler,
   DEFAULT_CUSTOM_PALETTE_COLOR,
   FontFileEntry,
+  GamepadButtonPos,
+  GamepadLayoutConfig,
   GlobalSettings,
   PerGameSettings,
   TextEncoding,
@@ -40,6 +43,8 @@ import {
 const PREFS_NAME: string = 'alicehub_settings';
 const KEY_GLOBAL: string = 'global_settings_v1';
 const KEY_GAME_PREFIX: string = 'game_settings_v1_';
+const GAMEPAD_PREFS_NAME: string = 'alicehub_gamepad_layout';
+const GAMEPAD_CONFIG_PREFIX: string = 'gamepadConfigJson_';
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'SettingsService';
 
@@ -92,9 +97,24 @@ interface RawPerGameSettings {
   floatingOverlayEnabled?: boolean;
   virtualGamepadOpacity?: number;
   virtualGamepadScale?: number;
+  virtualGamepadAbxySwap?: boolean;
   aiTranslateEnabled?: boolean;
   modifierOverlayEnabled?: boolean;
   gameSpeedPercent?: number;
+}
+
+interface RawGamepadButtonPos {
+  x?: number;
+  y?: number;
+}
+
+interface RawGamepadLayoutConfig {
+  dpad?: RawGamepadButtonPos;
+  btnA?: RawGamepadButtonPos;
+  btnB?: RawGamepadButtonPos;
+  btnMenu?: RawGamepadButtonPos;
+  btnCtrl?: RawGamepadButtonPos;
+  abxySwap?: boolean;
 }
 
 function normalizeLanguage(raw: string | undefined): AppLanguage {
@@ -173,6 +193,29 @@ function clampNumber(val: number | undefined, min: number, max: number, fallback
     return fallback;
   }
   return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function clampNormCoord(val: number, minVal: number, maxVal: number): number {
+  if (Number.isNaN(val)) {
+    return (minVal + maxVal) * 0.5;
+  }
+  if (val < minVal) {
+    return minVal;
+  }
+  if (val > maxVal) {
+    return maxVal;
+  }
+  return Math.round(val * 1000) / 1000;
+}
+
+function normalizeButtonPos(raw: RawGamepadButtonPos | undefined, fallback: GamepadButtonPos): GamepadButtonPos {
+  if (raw === undefined || raw.x === undefined || raw.y === undefined) {
+    return { x: fallback.x, y: fallback.y };
+  }
+  return {
+    x: clampNormCoord(raw.x, 0.08, 0.92),
+    y: clampNormCoord(raw.y, 0.14, 0.86)
+  };
 }
 
 function isSupportedFontExtension(name: string): boolean {
@@ -417,6 +460,7 @@ export class SettingsService {
         floatingOverlayEnabled: parsed.floatingOverlayEnabled !== undefined ? parsed.floatingOverlayEnabled : true,
         virtualGamepadOpacity: clampNumber(parsed.virtualGamepadOpacity, 20, 100, 72),
         virtualGamepadScale: clampNumber(parsed.virtualGamepadScale, 70, 140, 100),
+        virtualGamepadAbxySwap: parsed.virtualGamepadAbxySwap === true,
         aiTranslateEnabled: parsed.aiTranslateEnabled === true,
         modifierOverlayEnabled: parsed.modifierOverlayEnabled === true,
         gameSpeedPercent: clampNumber(parsed.gameSpeedPercent, 50, 500, 100)
@@ -467,6 +511,83 @@ export class SettingsService {
     const s: PerGameSettings = this.getPerGameSettings(gameKey);
     s.lastPlayedMs = Date.now();
     this.savePerGameSettings(gameKey, s);
+  }
+
+  public getGamepadLayoutConfig(gameKey: string): GamepadLayoutConfig {
+    this.ensureInit();
+    const def: GamepadLayoutConfig = createDefaultGamepadLayoutConfig();
+    const normKey: string = gameKey.trim().toLowerCase();
+    if (normKey.length === 0) {
+      return def;
+    }
+    let rawStr: string = '';
+    const cached: string | undefined = AppStorage.get<string>('alicehub_gamepad_config_' + normKey);
+    if (cached !== undefined && cached.trim().length > 0) {
+      rawStr = cached;
+    } else if (this.context !== null) {
+      try {
+        const store: preferences.Preferences = preferences.getPreferencesSync(
+          this.context,
+          { name: GAMEPAD_PREFS_NAME }
+        );
+        const rawVal: preferences.ValueType = store.getSync(GAMEPAD_CONFIG_PREFIX + normKey, '');
+        if (typeof rawVal === 'string') {
+          rawStr = rawVal;
+        }
+      } catch (_err) {
+        return def;
+      }
+    }
+    if (rawStr.trim().length === 0) {
+      def.abxySwap = this.getPerGameSettings(normKey).virtualGamepadAbxySwap;
+      return def;
+    }
+    try {
+      const parsed: RawGamepadLayoutConfig = JSON.parse(rawStr) as RawGamepadLayoutConfig;
+      return {
+        dpad: normalizeButtonPos(parsed.dpad, def.dpad),
+        btnA: normalizeButtonPos(parsed.btnA, def.btnA),
+        btnB: normalizeButtonPos(parsed.btnB, def.btnB),
+        btnMenu: normalizeButtonPos(parsed.btnMenu, def.btnMenu),
+        btnCtrl: normalizeButtonPos(parsed.btnCtrl, def.btnCtrl),
+        abxySwap: parsed.abxySwap === true
+      };
+    } catch (_err) {
+      return def;
+    }
+  }
+
+  public saveGamepadLayoutConfig(gameKey: string, cfg: GamepadLayoutConfig): string {
+    this.ensureInit();
+    const normKey: string = gameKey.trim().toLowerCase();
+    const normalized: GamepadLayoutConfig = {
+      dpad: { x: clampNormCoord(cfg.dpad.x, 0.08, 0.92), y: clampNormCoord(cfg.dpad.y, 0.14, 0.86) },
+      btnA: { x: clampNormCoord(cfg.btnA.x, 0.08, 0.92), y: clampNormCoord(cfg.btnA.y, 0.14, 0.86) },
+      btnB: { x: clampNormCoord(cfg.btnB.x, 0.08, 0.92), y: clampNormCoord(cfg.btnB.y, 0.14, 0.86) },
+      btnMenu: { x: clampNormCoord(cfg.btnMenu.x, 0.08, 0.92), y: clampNormCoord(cfg.btnMenu.y, 0.14, 0.86) },
+      btnCtrl: { x: clampNormCoord(cfg.btnCtrl.x, 0.08, 0.92), y: clampNormCoord(cfg.btnCtrl.y, 0.14, 0.86) },
+      abxySwap: cfg.abxySwap === true
+    };
+    const jsonStr: string = JSON.stringify(normalized);
+    if (normKey.length === 0) {
+      return jsonStr;
+    }
+    AppStorage.setOrCreate<string>('alicehub_gamepad_config_' + normKey, jsonStr);
+    if (this.context !== null) {
+      try {
+        const store: preferences.Preferences = preferences.getPreferencesSync(
+          this.context,
+          { name: GAMEPAD_PREFS_NAME }
+        );
+        store.putSync(GAMEPAD_CONFIG_PREFIX + normKey, jsonStr);
+        store.flush().catch((_e: Error) => {
+          // Ignore
+        });
+      } catch (_err) {
+        // Ignore
+      }
+    }
+    return jsonStr;
   }
 
   public getFontsDir(): string {

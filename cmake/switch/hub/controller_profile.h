@@ -31,6 +31,7 @@ typedef struct {
 
 typedef struct {
     bool touch_enabled;
+    bool abxy_xbox_layout;
     uint8_t deadzone_pct;
     uint16_t sensitivity_pct;
     uint8_t binding[CP_BUTTONS];
@@ -45,6 +46,7 @@ ControllerProfileScope controller_profile_load(const char *root, const HubGame *
 bool controller_profile_save(const char *root, const HubGame *, const ControllerProfile *);
 bool controller_profile_reset(const char *root, const HubGame *);
 uint32_t controller_profile_map(const ControllerProfile *, uint32_t physical);
+unsigned controller_profile_layout_button(const ControllerProfile *, unsigned button);
 int controller_profile_hit(const ControllerProfile *, float x, float y);
 bool controller_profile_move(ControllerProfile *, size_t slot, unsigned column, unsigned row);
 

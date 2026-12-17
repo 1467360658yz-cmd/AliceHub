@@ -3005,6 +3005,7 @@ class XSystem4Activity : SDLActivity() {
                         GamepadBridge.EMU_OPEN_EDITOR -> enterLayoutEditorMode()
                         GamepadBridge.EMU_QUICKSAVE -> triggerQuickSaveShortcut(isLoad = false)
                         GamepadBridge.EMU_QUICKLOAD -> triggerQuickSaveShortcut(isLoad = true)
+                        GamepadBridge.EMU_TOGGLE_ABXY_SWAP -> virtualGamepadView?.toggleAbxySwap()
                     }
                     GAMEPAD_UI_CONTROLLER_COUNT -> {
                         nativePadCount = arg

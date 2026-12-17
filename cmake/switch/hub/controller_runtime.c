@@ -67,8 +67,10 @@ static bool load_windows_profile(const char *p)
         occupied[row][column] = true;
         candidate.touch[i] = (ControllerTouchButton){button, column, row};
     }
-    if (*p)
+    unsigned abxy_layout = 0;
+    if (*p && (!profile_value(&p, 0, 1, &abxy_layout) || *p))
         return false;
+    candidate.abxy_xbox_layout = abxy_layout != 0;
     profile = candidate;
     deadzone = zone;
     sensitivity = speed;
@@ -192,7 +194,7 @@ static uint32_t held_touch_buttons(void)
     for (size_t i = 0; i < SDL_arraysize(fingers); ++i) {
         if (!fingers[i].active || fingers[i].slot < 0)
             continue;
-        unsigned button = profile.touch[fingers[i].slot].button;
+        unsigned button = controller_profile_layout_button(&profile, profile.touch[fingers[i].slot].button);
         if (button < CP_BUTTONS)
             held |= 1u << button;
 #ifdef ALICEHUB_WINDOWS
@@ -343,7 +345,7 @@ bool switch_controls_touch(const SDL_Event *event)
         show_windows_keyboard();
 #endif
     if (slot >= 0 && profile.touch[slot].button < CP_BUTTONS)
-        new_touch_buttons |= 1u << profile.touch[slot].button;
+        new_touch_buttons |= 1u << controller_profile_layout_button(&profile, profile.touch[slot].button);
     return slot >= 0;
 }
 
@@ -414,7 +416,8 @@ void switch_controls_draw(int width, int height, ControllerDrawRect draw, void *
 #endif
         if (!stick && !keyboard && button.button >= CP_BUTTONS)
             continue;
-        bool active = stick ? (held & 15u) != 0 : (held & (1u << button.button)) != 0;
+        unsigned label = controller_profile_layout_button(&profile, button.button);
+        bool active = stick ? (held & 15u) != 0 : (held & (1u << label)) != 0;
         SDL_Rect rect = {width * button.column / CP_COLUMNS + inset,
                          height * button.row / CP_ROWS + inset, w - 2 * inset, h - 2 * inset};
         draw(context, &rect, active ? (SDL_Color){127, 206, 255, 240} : (SDL_Color){164, 185, 228, 205});
@@ -432,7 +435,7 @@ void switch_controls_draw(int width, int height, ControllerDrawRect draw, void *
         for (int row = 0; row < 5; ++row)
             for (int col = 0; col < 5; ++col)
                 if (stick ? (row == 2 || col == 2) :
-                    ((keyboard ? keyboard_glyph[row] : glyph[button.button][row]) & (16 >> col))) {
+                    ((keyboard ? keyboard_glyph[row] : glyph[label][row]) & (16 >> col))) {
                     SDL_Rect pixel = {x + col * scale, y + row * scale, scale, scale};
                     draw(context, &pixel, (SDL_Color){244, 248, 255, 255});
                 }

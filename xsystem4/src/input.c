@@ -2609,6 +2609,8 @@ static void process_gamepad_frame(void)
 				vpad_rt_slots[i].latched = !vpad_rt_slots[i].latched;
 			out_active = vpad_rt_slots[i].latched;
 			out_edge = edge && out_active;
+		} else {
+			vpad_rt_slots[i].latched = false;
 		}
 		apply_action_output(&local_vpad[i].active_action, out_active, out_edge, now,
 				&vpad_rt_slots[i].last_wheel_tick, vpad_vk_down, mapped_joybtn);

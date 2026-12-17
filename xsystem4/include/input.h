@@ -162,6 +162,7 @@ enum input_emu_cmd {
 	INPUT_EMU_OPEN_EDITOR = 5,
 	INPUT_EMU_QUICKSAVE = 6,
 	INPUT_EMU_QUICKLOAD = 7,
+	INPUT_EMU_TOGGLE_ABXY_SWAP = 8,
 };
 
 enum input_pad_slot {

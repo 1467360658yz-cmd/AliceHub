@@ -1,6 +1,8 @@
-import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
-import { preferences } from '@kit.ArkData';
+import {
+  createDefaultGamepadLayoutConfig,
+  GamepadLayoutConfig
+} from '../model/Types';
 import {
   accentCardWashStart,
   accentOnDarkSurface,
@@ -11,41 +13,13 @@ import {
   tonalButtonBg,
   withAlphaHex
 } from '../model/Theme';
+import { SettingsService } from '../services/SettingsService';
 import {
   CardDivider,
   SectionHeader,
   StatusChip,
   ToggleRowItem
 } from './AndroidUiKit';
-
-const GAMEPAD_PREFS_NAME: string = 'alicehub_gamepad_layout';
-const GAMEPAD_CONFIG_PREFIX: string = 'gamepadConfigJson_';
-
-interface ButtonPos {
-  x: number;
-  y: number;
-}
-
-interface GamepadLayoutConfig {
-  dpad: ButtonPos;
-  btnA: ButtonPos;
-  btnB: ButtonPos;
-  btnMenu: ButtonPos;
-  btnCtrl: ButtonPos;
-}
-
-interface RawButtonPos {
-  x?: number;
-  y?: number;
-}
-
-interface RawGamepadLayoutConfig {
-  dpad?: RawButtonPos;
-  btnA?: RawButtonPos;
-  btnB?: RawButtonPos;
-  btnMenu?: RawButtonPos;
-  btnCtrl?: RawButtonPos;
-}
 
 function clampNorm(v: number, minVal: number, maxVal: number): number {
   if (Number.isNaN(v)) {
@@ -60,72 +34,12 @@ function clampNorm(v: number, minVal: number, maxVal: number): number {
   return Math.round(v * 1000) / 1000;
 }
 
-function createDefaultGamepadLayout(): GamepadLayoutConfig {
-  return {
-    dpad: { x: 0.16, y: 0.66 },
-    btnA: { x: 0.88, y: 0.72 },
-    btnB: { x: 0.76, y: 0.76 },
-    btnMenu: { x: 0.64, y: 0.78 },
-    btnCtrl: { x: 0.82, y: 0.44 }
-  };
-}
-
-function normalizePos(raw: RawButtonPos | undefined, fallback: ButtonPos): ButtonPos {
-  if (raw === undefined || raw.x === undefined || raw.y === undefined) {
-    return { x: fallback.x, y: fallback.y };
-  }
-  return {
-    x: clampNorm(raw.x, 0.08, 0.92),
-    y: clampNorm(raw.y, 0.14, 0.86)
-  };
-}
-
 function loadGamepadLayout(gameKey: string): GamepadLayoutConfig {
-  const def: GamepadLayoutConfig = createDefaultGamepadLayout();
-  const ctx: common.UIAbilityContext | undefined =
-    AppStorage.get<common.UIAbilityContext>('alicehub_context');
-  if (ctx === undefined) {
-    return def;
-  }
-  try {
-    const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: GAMEPAD_PREFS_NAME });
-    const prefKey: string = GAMEPAD_CONFIG_PREFIX + gameKey.trim().toLowerCase();
-    const rawVal: preferences.ValueType = store.getSync(prefKey, '');
-    const rawStr: string = typeof rawVal === 'string' ? rawVal : '';
-    if (rawStr.length === 0) {
-      return def;
-    }
-    const parsed: RawGamepadLayoutConfig = JSON.parse(rawStr) as RawGamepadLayoutConfig;
-    return {
-      dpad: normalizePos(parsed.dpad, def.dpad),
-      btnA: normalizePos(parsed.btnA, def.btnA),
-      btnB: normalizePos(parsed.btnB, def.btnB),
-      btnMenu: normalizePos(parsed.btnMenu, def.btnMenu),
-      btnCtrl: normalizePos(parsed.btnCtrl, def.btnCtrl)
-    };
-  } catch (_err) {
-    return def;
-  }
+  return SettingsService.getInstance().getGamepadLayoutConfig(gameKey);
 }
 
 function saveGamepadLayout(gameKey: string, cfg: GamepadLayoutConfig): void {
-  const normKey: string = gameKey.trim().toLowerCase();
-  const jsonStr: string = JSON.stringify(cfg);
-  AppStorage.setOrCreate<string>('alicehub_gamepad_config_' + normKey, jsonStr);
-  const ctx: common.UIAbilityContext | undefined =
-    AppStorage.get<common.UIAbilityContext>('alicehub_context');
-  if (ctx === undefined) {
-    return;
-  }
-  try {
-    const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: GAMEPAD_PREFS_NAME });
-    store.putSync(GAMEPAD_CONFIG_PREFIX + normKey, jsonStr);
-    store.flush().catch((_e: Error) => {
-      // Ignore
-    });
-  } catch (_err) {
-    // Ignore
-  }
+  SettingsService.getInstance().saveGamepadLayoutConfig(gameKey, cfg);
 }
 
 @Component
@@ -136,12 +50,14 @@ export struct GamepadSettingsSheet {
   @Prop gamepadEnabled: boolean = true;
   @Prop padOpacity: number = 72;
   @Prop padScale: number = 100;
+  @Prop padAbxySwap: boolean = false;
   @Prop palette: ThemePalette = createDefaultLightPalette();
 
   onClose: () => void = () => {};
   onToggleEnabled: (enabled: boolean) => void = (_enabled: boolean) => {};
   onUpdateOpacity: (opacity: number) => void = (_opacity: number) => {};
   onUpdateScale: (scale: number) => void = (_scale: number) => {};
+  onToggleAbxySwap: (swapped: boolean) => void = (_swapped: boolean) => {};
 
   @State private dpadX: number = 0.16;
   @State private dpadY: number = 0.66;
@@ -153,6 +69,7 @@ export struct GamepadSettingsSheet {
   @State private btnMenuY: number = 0.78;
   @State private btnCtrlX: number = 0.82;
   @State private btnCtrlY: number = 0.44;
+  @State private abxySwap: boolean = false;
 
   @State private canvasW: number = 320;
   @State private canvasH: number = 186;
@@ -171,6 +88,7 @@ export struct GamepadSettingsSheet {
     this.btnMenuY = cfg.btnMenu.y;
     this.btnCtrlX = cfg.btnCtrl.x;
     this.btnCtrlY = cfg.btnCtrl.y;
+    this.abxySwap = cfg.abxySwap;
   }
 
   private resolvedAccent(): string {
@@ -219,7 +137,8 @@ export struct GamepadSettingsSheet {
       btnA: { x: this.btnAX, y: this.btnAY },
       btnB: { x: this.btnBX, y: this.btnBY },
       btnMenu: { x: this.btnMenuX, y: this.btnMenuY },
-      btnCtrl: { x: this.btnCtrlX, y: this.btnCtrlY }
+      btnCtrl: { x: this.btnCtrlX, y: this.btnCtrlY },
+      abxySwap: this.abxySwap
     };
   }
 
@@ -228,9 +147,9 @@ export struct GamepadSettingsSheet {
       case 'dpad':
         return 'D-Pad';
       case 'btnA':
-        return 'A 键';
+        return this.abxySwap ? 'B 键' : 'A 键';
       case 'btnB':
-        return 'B 键';
+        return this.abxySwap ? 'A 键' : 'B 键';
       case 'btnMenu':
         return 'Menu 键';
       case 'btnCtrl':
@@ -324,7 +243,7 @@ export struct GamepadSettingsSheet {
   }
 
   private handleResetDefaultLayout(): void {
-    const def: GamepadLayoutConfig = createDefaultGamepadLayout();
+    const def: GamepadLayoutConfig = createDefaultGamepadLayoutConfig();
     this.dpadX = def.dpad.x;
     this.dpadY = def.dpad.y;
     this.btnAX = def.btnA.x;
@@ -335,9 +254,11 @@ export struct GamepadSettingsSheet {
     this.btnMenuY = def.btnMenu.y;
     this.btnCtrlX = def.btnCtrl.x;
     this.btnCtrlY = def.btnCtrl.y;
+    this.abxySwap = def.abxySwap;
     saveGamepadLayout(this.gameKey, def);
     this.onUpdateOpacity(72);
     this.onUpdateScale(100);
+    this.onToggleAbxySwap(false);
     this.statusHint = '已恢复默认布局与尺寸';
     promptAction.showToast({ message: '已恢复默认手柄布局' });
   }
@@ -376,7 +297,7 @@ export struct GamepadSettingsSheet {
 
       Scroll() {
         Column({ space: 12 }) {
-          // Card 1: Enable Virtual Gamepad Toggle
+          // Card 1: Enable Virtual Gamepad & A/B Layout Swap Toggles
           Column() {
             ToggleRowItem({
               iconRes: $r('app.media.ic_gamepad'),
@@ -387,6 +308,25 @@ export struct GamepadSettingsSheet {
               palette: this.palette,
               onToggleChange: (checked: boolean) => {
                 this.onToggleEnabled(checked);
+              }
+            })
+
+            CardDivider({ palette: this.palette, insetHorizontal: 16 })
+
+            ToggleRowItem({
+              iconRes: $r('app.media.ic_tune'),
+              accentHex: this.resolvedAccent(),
+              rowTitle: 'A/B 键位互换（Xbox/任天堂）',
+              rowSubtitle: this.abxySwap
+                ? '已互换：A/B 标签与确认/取消功能对调'
+                : '默认：A 确认（Enter） / B 取消（右键）',
+              isChecked: this.abxySwap,
+              palette: this.palette,
+              onToggleChange: (checked: boolean) => {
+                this.abxySwap = checked;
+                saveGamepadLayout(this.gameKey, this.currentLayoutConfig());
+                this.onToggleAbxySwap(checked);
+                this.statusHint = checked ? '已开启 A/B 键位互换' : '已恢复默认 A/B 键位';
               }
             })
           }
@@ -578,7 +518,7 @@ export struct GamepadSettingsSheet {
 
               // 2. Draggable A Button
               Stack({ alignContent: Alignment.Center }) {
-                Text('A')
+                Text(this.abxySwap ? 'B' : 'A')
                   .fontSize(13)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(contrastOnColor(this.darkCanvasAccent()))
@@ -600,7 +540,7 @@ export struct GamepadSettingsSheet {
 
               // 3. Draggable B Button
               Stack({ alignContent: Alignment.Center }) {
-                Text('B')
+                Text(this.abxySwap ? 'A' : 'B')
                   .fontSize(13)
                   .fontWeight(FontWeight.Bold)
                   .fontColor('#FFFFFF')

@@ -111,6 +111,20 @@ export interface UpscalerConfig {
   gamma: number;
 }
 
+export interface GamepadButtonPos {
+  x: number;
+  y: number;
+}
+
+export interface GamepadLayoutConfig {
+  dpad: GamepadButtonPos;
+  btnA: GamepadButtonPos;
+  btnB: GamepadButtonPos;
+  btnMenu: GamepadButtonPos;
+  btnCtrl: GamepadButtonPos;
+  abxySwap: boolean;
+}
+
 export interface PerGameSettings {
   favorite: boolean;
   lastPlayedMs: number;
@@ -125,6 +139,7 @@ export interface PerGameSettings {
   floatingOverlayEnabled: boolean;
   virtualGamepadOpacity: number;
   virtualGamepadScale: number;
+  virtualGamepadAbxySwap: boolean;
   aiTranslateEnabled: boolean;
   modifierOverlayEnabled: boolean;
   gameSpeedPercent: number;
@@ -376,6 +391,17 @@ export function createDefaultUpscaler(): UpscalerConfig {
   };
 }
 
+export function createDefaultGamepadLayoutConfig(): GamepadLayoutConfig {
+  return {
+    dpad: { x: 0.16, y: 0.66 },
+    btnA: { x: 0.88, y: 0.72 },
+    btnB: { x: 0.76, y: 0.76 },
+    btnMenu: { x: 0.64, y: 0.78 },
+    btnCtrl: { x: 0.82, y: 0.44 },
+    abxySwap: false
+  };
+}
+
 export function createDefaultPerGameSettings(): PerGameSettings {
   return {
     favorite: false,
@@ -391,6 +417,7 @@ export function createDefaultPerGameSettings(): PerGameSettings {
     floatingOverlayEnabled: true,
     virtualGamepadOpacity: 72,
     virtualGamepadScale: 100,
+    virtualGamepadAbxySwap: false,
     aiTranslateEnabled: false,
     modifierOverlayEnabled: false,
     gameSpeedPercent: 100
@@ -423,6 +450,7 @@ export function clonePerGameSettings(src: PerGameSettings): PerGameSettings {
     floatingOverlayEnabled: src.floatingOverlayEnabled,
     virtualGamepadOpacity: src.virtualGamepadOpacity,
     virtualGamepadScale: src.virtualGamepadScale,
+    virtualGamepadAbxySwap: src.virtualGamepadAbxySwap,
     aiTranslateEnabled: src.aiTranslateEnabled,
     modifierOverlayEnabled: src.modifierOverlayEnabled,
     gameSpeedPercent: src.gameSpeedPercent

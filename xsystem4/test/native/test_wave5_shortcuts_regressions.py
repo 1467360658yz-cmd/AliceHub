@@ -464,18 +464,21 @@ int main(void)
 	assert(SDL_Init(SDL_INIT_TIMER) == 0);
 	alicehub_bridge_reset();
 
-	// ACTION_EMU_CMD (7) with EMU_QUICKSAVE (6) and EMU_QUICKLOAD (7).
+	// ACTION_EMU_CMD (7) with EMU_QUICKSAVE (6), EMU_QUICKLOAD (7), and EMU_TOGGLE_ABXY_SWAP (8).
 	xsystem35_set_virtual_button(0, 7, 6, 0, false, true);
 	xsystem35_set_virtual_button(1, 7, 7, 0, false, true);
+	xsystem35_set_virtual_button(2, 7, 8, 0, false, true);
 	alicehub_pump_events();
 	xsystem35_set_virtual_button(0, 7, 6, 0, false, false);
 	xsystem35_set_virtual_button(1, 7, 7, 0, false, false);
+	xsystem35_set_virtual_button(2, 7, 8, 0, false, false);
 	alicehub_pump_events();
 
 #ifdef ALICEHUB_IOS
-	assert(ios_cmd_count == 2);
+	assert(ios_cmd_count == 3);
 	assert(ios_cmds[0] == 6);
 	assert(ios_cmds[1] == 7);
+	assert(ios_cmds[2] == 8);
 #endif
 	SDL_Quit();
 	return 0;
@@ -622,8 +625,9 @@ int main(void) {{
         bridge = (XSYS35 / "src/alicehub_bridge.c").read_text(encoding="utf-8")
         self.assertIn("#define EMU_QUICKSAVE      6", bridge)
         self.assertIn("#define EMU_QUICKLOAD      7", bridge)
-        self.assertIn("cmd <= EMU_QUICKLOAD", bridge)
-        self.assertIn("for (int cmd = EMU_TOGGLE_VPAD; cmd <= EMU_QUICKLOAD; cmd++)", bridge)
+        self.assertIn("#define EMU_TOGGLE_ABXY_SWAP 8", bridge)
+        self.assertIn("cmd <= EMU_TOGGLE_ABXY_SWAP", bridge)
+        self.assertIn("for (int cmd = EMU_TOGGLE_VPAD; cmd <= EMU_TOGGLE_ABXY_SWAP; cmd++)", bridge)
 
         # Verify actual compilation & dispatch for both ALICEHUB_IOS and ALICEHUB_MACOS (no-op).
         flags = sdl2_flags()
@@ -717,7 +721,7 @@ int main(void) {{
             missing = mac_keys - set(table.keys())
             self.assertFalse(missing, f"Missing MacOS.strings keys for {lang}: {missing}")
 
-        # Check Gamepad.strings for Quick Save / Quick Load
+        # Check Gamepad.strings for Quick Save / Quick Load / Swap ABXY Layout
         for rel in (
             "ios/App/zh-Hans.lproj/Gamepad.strings",
             "ios/App/ja.lproj/Gamepad.strings",
@@ -726,6 +730,7 @@ int main(void) {{
             table = parse_strings_file(REPO / rel)
             self.assertIn("Quick Save", table, rel)
             self.assertIn("Quick Load", table, rel)
+            self.assertIn("Swap ABXY Layout", table, rel)
 
         # Check Localizable.strings for new iOS quick save & share keys
         required_loc = {

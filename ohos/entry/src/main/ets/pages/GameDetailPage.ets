@@ -1650,6 +1650,7 @@ struct GameDetailPage {
           gamepadEnabled: this.gameSettings.gamepadOverlayEnabled,
           padOpacity: this.gameSettings.virtualGamepadOpacity,
           padScale: this.gameSettings.virtualGamepadScale,
+          padAbxySwap: this.gameSettings.virtualGamepadAbxySwap,
           palette: this.palette(),
           onClose: () => {
             this.activeSheet = '';
@@ -1667,6 +1668,11 @@ struct GameDetailPage {
           onUpdateScale: (scale: number) => {
             const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
             next.virtualGamepadScale = scale;
+            this.persistSettings(next);
+          },
+          onToggleAbxySwap: (swapped: boolean) => {
+            const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
+            next.virtualGamepadAbxySwap = swapped;
             this.persistSettings(next);
           }
         })

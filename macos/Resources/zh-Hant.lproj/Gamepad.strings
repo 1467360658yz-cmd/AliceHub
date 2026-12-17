@@ -160,6 +160,8 @@
 	<string>開始</string>
 	<key>Swap A/B and X/Y</key>
 	<string>交換 A/B 和 X/Y</string>
+	<key>Swap ABXY Layout</key>
+	<string>切換 ABXY 佈局</string>
 	<key>Tab</key>
 	<string>制表鍵</string>
 	<key>Toggle Virtual Gamepad</key>

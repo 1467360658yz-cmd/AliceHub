@@ -148,7 +148,7 @@ bool modsApply(const QString &root, int engine, const QString &name, int kind, c
                const ModRelease *base, const QString &localArchive, const StepFn &step, const StopFn &stop, QString *error);
 
 // ---- controller profile (controller_profile.c; read by the engines' controller_runtime) ----
-struct InputProfile { int scope = 0; bool touchEnabled = false; int deadzone = 20; int sensitivity = 100; QList<int> binding; QList<QList<int>> touch; };  // touch: [button,column,row]
+struct InputProfile { int scope = 0; bool touchEnabled = false; bool abxyXboxLayout = false; int deadzone = 20; int sensitivity = 100; QList<int> binding; QList<QList<int>> touch; };  // touch: [button,column,row]
 QStringList controllerButtonNames();
 InputProfile loadInputProfile(const QString &root, int engine, const QString &name);   // engine < 0 -> global profile
 bool saveInputProfile(const QString &root, int engine, const QString &name, const InputProfile &p);

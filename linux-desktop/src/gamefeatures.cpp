@@ -481,6 +481,7 @@ QVariantMap InputProfiles::load(int engine, const QString &name) const
     for (int b : p.binding) binding << b;
     for (const QList<int> &t : p.touch) touch << QVariant(QVariantList{t[0], t[1], t[2]});
     return {{"scope", QString::fromLatin1(scopes[qBound(0, p.scope, 3)])}, {"touchEnabled", p.touchEnabled},
+            {"abxyXboxLayout", p.abxyXboxLayout},
             {"deadzone", p.deadzone}, {"sensitivity", p.sensitivity},
             {"binding", binding}, {"touch", touch}};
 }
@@ -489,6 +490,7 @@ bool InputProfiles::save(int engine, const QString &name, const QVariantMap &m)
 {
     Core::InputProfile p;
     p.touchEnabled = m.value("touchEnabled").toBool();
+    p.abxyXboxLayout = m.value("abxyXboxLayout").toBool();
     p.deadzone = m.contains("deadzone") ? m.value("deadzone").toInt() : int(CP_DEADZONE_DEFAULT);
     p.sensitivity = m.contains("sensitivity") ? m.value("sensitivity").toInt() : int(CP_SENSITIVITY_DEFAULT);
     for (const QVariant &b : m.value("binding").toList()) p.binding << b.toInt();

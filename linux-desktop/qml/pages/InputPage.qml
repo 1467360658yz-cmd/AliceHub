@@ -19,6 +19,18 @@ Kirigami.ScrollablePage {
         deadzoneSlider.value = profile && profile.deadzone !== undefined ? profile.deadzone : 20
         sensitivitySlider.value = profile && profile.sensitivity !== undefined ? profile.sensitivity : 100
     }
+    function effectiveButtonIndex(index) {
+        if (!page.profile || !page.profile.abxyXboxLayout) return index
+        if (index === 4) return 5
+        if (index === 5) return 4
+        if (index === 6) return 7
+        if (index === 7) return 6
+        return index
+    }
+    function touchButtonLabel(index) {
+        let name = Input.buttonNames[effectiveButtonIndex(index)]
+        return name.replace("Left Stick", "LS").replace("Right Stick", "RS").replace("Minus", "−").replace("Plus", "+")
+    }
     function edit(fn) { const p = JSON.parse(JSON.stringify(profile)); fn(p); profile = p; dirty = true }
     Component.onCompleted: syncSliders()
     title: I18n.tr("手柄按键映射", "Controller mapping", "コントローラー設定") + (game ? " · " + game.title : " · " + I18n.tr("全局", "Global", "全体"))
@@ -89,14 +101,16 @@ Kirigami.ScrollablePage {
         Kirigami.Heading { level: 3; text: I18n.tr("触屏按钮", "Touch buttons", "タッチボタン") }
         QQC2.Switch { text: I18n.tr("启用屏幕触控按钮", "Enable on-screen touch buttons", "画面タッチボタンを有効化"); checked: !!page.profile.touchEnabled
             onToggled: page.edit(p => p.touchEnabled = checked) }
+        QQC2.Switch { text: I18n.tr("Xbox ABXY 布局（交换 A/B 与 X/Y）", "Xbox ABXY layout (swap A/B and X/Y)", "Xbox ABXY レイアウト（A/B・X/Y 入替）"); checked: !!page.profile.abxyXboxLayout
+            onToggled: page.edit(p => p.abxyXboxLayout = checked) }
         RowLayout {
             enabled: !!page.profile.touchEnabled
             QQC2.Label { text: I18n.tr("选中按钮", "Selected", "選択中") }
             QQC2.SpinBox { from: 1; to: 8; value: page.selected + 1; onValueModified: page.selected = value - 1 }
             QQC2.Label { text: I18n.tr("对应按键", "Maps to", "割当") }
             QQC2.ComboBox { model: Input.buttonNames.slice(0, 16); implicitWidth: Kirigami.Units.gridUnit * 7
-                currentIndex: page.profile.touch ? page.profile.touch[page.selected][0] : 0
-                onActivated: (i) => page.edit(p => p.touch[page.selected][0] = i) }
+                currentIndex: page.profile.touch ? page.effectiveButtonIndex(page.profile.touch[page.selected][0]) : 0
+                onActivated: (i) => page.edit(p => p.touch[page.selected][0] = page.effectiveButtonIndex(i)) }
             QQC2.Label { opacity: 0.7; text: I18n.tr("点击网格放置", "click the grid to place it", "グリッドをクリックして配置") }
         }
         Rectangle {
@@ -128,7 +142,7 @@ Kirigami.ScrollablePage {
                     width: grid.cw - 4; height: grid.ch - 4; radius: width / 2
                     color: index === page.selected ? Kirigami.Theme.highlightColor : Kirigami.Theme.positiveBackgroundColor
                     border.color: Kirigami.Theme.textColor
-                    QQC2.Label { anchors.centerIn: parent; text: Input.buttonNames[modelData[0]].replace("Left Stick", "LS").replace("Right Stick", "RS").replace("Minus", "−").replace("Plus", "+")
+                    QQC2.Label { anchors.centerIn: parent; text: page.touchButtonLabel(modelData[0])
                         font.pixelSize: Math.max(8, parent.height * 0.35); color: index === page.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor }
                     MouseArea { anchors.fill: parent; onClicked: page.selected = parent.index }
                 }

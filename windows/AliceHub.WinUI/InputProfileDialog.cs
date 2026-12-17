@@ -60,13 +60,50 @@ internal static class InputProfileDialog
             IsOn = profile.TouchEnabled
         };
         body.Children.Add(touch);
+        var abxyLayout = new ToggleSwitch
+        {
+            Header = T("Xbox ABXY 布局（交换 A/B 与 X/Y）", "Xbox ABXY layout (swap A/B and X/Y)", "Xbox ABXY レイアウト（A/B・X/Y 入替）"),
+            IsOn = profile.AbxyXboxLayout
+        };
+        body.Children.Add(abxyLayout);
+        int EffectiveAction(int act) => !abxyLayout.IsOn ? act : act switch
+        {
+            4 => 5,
+            5 => 4,
+            6 => 7,
+            7 => 6,
+            _ => act
+        };
+        string CellLabel(int act) => EffectiveAction(act) switch
+        {
+            0 => "↑",
+            1 => "↓",
+            2 => "←",
+            3 => "→",
+            4 => "A",
+            5 => "B",
+            6 => "X",
+            7 => "Y",
+            8 => "LB",
+            9 => "RB",
+            10 => "LT",
+            11 => "RT",
+            12 => "Bk",
+            13 => "St",
+            14 => "L3",
+            15 => "R3",
+            16 => "—",
+            17 => "◎",
+            18 => "⌨",
+            _ => "?"
+        };
         body.Children.Add(Note(T(
             "选择一个控件，然后点按预览中的新位置；如果该位置已有控件，两者会交换。",
             "Select a control, then tap its new position in the preview. Occupied positions swap.",
             "コントロールを選んでからプレビュー上の移動先をタップします。使用中の位置は入れ替わります。")));
         var slots = Picker(T("布局控件", "Layout control", "配置するコントロール"),
             Enumerable.Range(1, InputProfile.TouchCount).Select(i => i.ToString()).ToArray(), 0);
-        var action = Picker(T("控件动作", "Control action", "コントロールの動作"), names, profile.Touch[0].Action);
+        var action = Picker(T("控件动作", "Control action", "コントロールの動作"), names, EffectiveAction(profile.Touch[0].Action));
         body.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { slots, action } });
         var preview = new Grid
         {
@@ -93,7 +130,8 @@ internal static class InputProfileDialog
                     IsHitTestVisible = false,
                     Child = new TextBlock
                     {
-                        Text = (i + 1).ToString(),
+                        Text = CellLabel(item.Action),
+                        FontSize = 11,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                         Foreground = Brush(244, 248, 255)
@@ -105,15 +143,29 @@ internal static class InputProfileDialog
             }
         }
 
+        bool syncingAction = false;
+        abxyLayout.Toggled += (_, _) =>
+        {
+            profile.AbxyXboxLayout = abxyLayout.IsOn;
+            syncingAction = true;
+            action.SelectedIndex = EffectiveAction(profile.Touch[slots.SelectedIndex].Action);
+            syncingAction = false;
+            Redraw();
+        };
         slots.SelectionChanged += (_, _) =>
         {
-            action.SelectedIndex = profile.Touch[slots.SelectedIndex].Action;
+            syncingAction = true;
+            action.SelectedIndex = EffectiveAction(profile.Touch[slots.SelectedIndex].Action);
+            syncingAction = false;
             Redraw();
         };
         action.SelectionChanged += (_, _) =>
         {
+            if (syncingAction || action.SelectedIndex < 0)
+                return;
             int selected = slots.SelectedIndex;
-            profile.Touch[selected] = profile.Touch[selected] with { Action = action.SelectedIndex };
+            profile.Touch[selected] = profile.Touch[selected] with { Action = EffectiveAction(action.SelectedIndex) };
+            Redraw();
         };
         var column = Slider(T("列", "Column", "列"), 1, InputProfile.Columns, profile.Touch[0].Column + 1);
         var row = Slider(T("行", "Row", "行"), 1, InputProfile.Rows, profile.Touch[0].Row + 1);
@@ -166,6 +218,7 @@ internal static class InputProfileDialog
                 profile.Deadzone = (int)deadzone.Value;
                 profile.Sensitivity = (int)sensitivity.Value;
                 profile.TouchEnabled = touch.IsOn;
+                profile.AbxyXboxLayout = abxyLayout.IsOn;
                 InputProfiles.Save(App.DataRoot, profile, game);
                 break;
             case ContentDialogResult.Secondary:
