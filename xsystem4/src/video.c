@@ -3131,6 +3131,13 @@ static bool prepare_anime4k_targets(int width, int height)
 static bool upscaler_meets_scale(const GLint viewport[4], const Texture *source)
 {
 	int pct = upscaler.min_scale_pct > 0 ? upscaler.min_scale_pct : 100;
+#ifdef __EMSCRIPTEN__
+	// In WebGL, the SDL canvas drawable typically matches native game resolution while
+	// CSS scales the canvas to fill the browser viewport; still allow explicit shaders
+	// (Anime4K / CAS / FSR / Lanczos / tone) to run when min_scale_pct <= 100.
+	if (pct <= 100)
+		return viewport[2] >= source->w && viewport[3] >= source->h;
+#endif
 	if (!upscaler.anime4k && pct <= 100)
 		return viewport[2] > source->w || viewport[3] > source->h;
 	return (int64_t)viewport[2] * 100 > (int64_t)source->w * pct &&

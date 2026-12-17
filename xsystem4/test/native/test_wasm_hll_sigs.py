@@ -257,6 +257,59 @@ int main(void) {
         sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("get_emscripten_cjk_fallback_font", sys3_cmake)
 
+    def test_wasm_feature_bridges_and_guards(self):
+        """Verify WASM C/C++ bridges export mixer, quicksave, UI scale, upscaler, and modifiers."""
+        wasm_bridge = (REPO_ROOT / "xsystem4/src/wasm_bridge.c").read_text(encoding="utf-8")
+        for sym in (
+            "alicehub_xsystem4_set_audio_mixer",
+            "alicehub_xsystem4_get_audio_mixer_json",
+            "alicehub_xsystem4_set_ui_scale",
+            "alicehub_xsystem4_set_upscaler_json",
+            "alicehub_xsystem4_quicksave_list_json",
+            "alicehub_xsystem4_quicksave_enqueue",
+            "alicehub_xsystem4_quicksave_poll_json",
+            "alicehub_xsystem4_quicksave_delete_json",
+            "alicehub_xsystem4_modifier_current_game",
+            "alicehub_xsystem4_modifier_get_lock_mask",
+            "alicehub_xsystem4_modifier_set_lock_mask",
+            "alicehub_xsystem4_modifier_apply_action",
+            "alicehub_xsystem4_is_movie_playing",
+            "alicehub_xsystem4_skip_movie",
+        ):
+            self.assertIn(sym, wasm_bridge, f"Missing WASM export {sym}")
+
+        qs_c = (REPO_ROOT / "xsystem4/src/quicksave.c").read_text(encoding="utf-8")
+        self.assertIn("globalThis.alicehubSyncFS", qs_c)
+        self.assertIn("SDL_THREADS_DISABLED", qs_c)
+        self.assertIn("static inline void qs_lock(void)", qs_c)
+
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
+        self.assertIn("viewport[2] >= source->w && viewport[3] >= source->h", video_c)
+
+        sys3_mod = (REPO_ROOT / "cmake/system3/system3_modifier.cpp").read_text(encoding="utf-8")
+        for sym in (
+            "system3_request_restart",
+            "system3_mod_current_game",
+            "system3_mod_get_live_state_json",
+            "system3_mod_apply_action",
+            "system3_mod_get_locks",
+            "system3_mod_set_locks",
+        ):
+            self.assertIn(sym, sys3_mod, f"Missing System 3 WASM export {sym}")
+
+        sys35_save = (REPO_ROOT / "xsystem35/src/savedata.c").read_text(encoding="utf-8")
+        self.assertIn("globalThis.xsystem35?.shell?.syncfs", sys35_save)
+
+        modifier_c = (REPO_ROOT / "xsystem4/src/modifier.c").read_text(encoding="utf-8")
+        self.assertIn(
+            "#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)",
+            modifier_c,
+        )
+        self.assertIn(
+            "#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || ((defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)) && !defined(MODIFIER_OFFLINE_ONLY))",
+            modifier_c,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -160,10 +160,47 @@ export function isValidSystem3DiskHeader(bytes, fileSize) {
   return link > 0 && data > link && (data - 1) * 256 < totalSize;
 }
 
+function isAsciiOnly(bytes) {
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] >= 0x80) return false;
+  }
+  return true;
+}
+
+/**
+ * Matches xsystem4/src/savedata.c:save_text_looks_like_utf8_cjk().
+ * Requires meaningful CJK / Kana / fullwidth / high punctuation codepoints (>= 0x2000)
+ * so 2-byte GBK sequences that also happen to be valid UTF-8 (e.g. "漏" C2 A9 == "©",
+ * "一" D2 BB == "һ") are never mistaken for UTF-8 CJK.
+ */
+function looksLikeUtf8Cjk(text) {
+  let totalNonAscii = 0;
+  let expectedNonAscii = 0;
+  let cjkOrPunct = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp < 0x80) continue;
+    totalNonAscii++;
+    const isCjkOrPunct =
+      (cp >= 0x2000 && cp <= 0x27ff) ||
+      (cp >= 0x3000 && cp <= 0x33ff) ||
+      (cp >= 0x4e00 && cp <= 0x9fff) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe30 && cp <= 0xffef);
+    if (isCjkOrPunct) {
+      expectedNonAscii++;
+      cjkOrPunct++;
+    } else if (cp >= 0x00a0 && cp <= 0x04ff) {
+      expectedNonAscii++;
+    }
+  }
+  return cjkOrPunct > 0 && expectedNonAscii === totalNonAscii;
+}
+
 /**
  * Decode INI bytes using UTF-8 -> CP932 (Shift-JIS) / GBK heuristic.
  */
-export function decodeIniBytes(rawBytes, { preferGbk = false } = {}) {
+export function decodeIniBytes(rawBytes, { preferGbk = false, legacyFile = false } = {}) {
   if (!rawBytes || rawBytes.length === 0) return '';
   const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
 
@@ -172,9 +209,18 @@ export function decodeIniBytes(rawBytes, { preferGbk = false } = {}) {
     return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(3));
   }
 
-  // Fast path: pure ASCII or strict valid UTF-8
+  // Fast path: pure ASCII is identical across UTF-8, Shift-JIS, and GBK
+  if (isAsciiOnly(bytes)) {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+
+  // Strict UTF-8 check: guard against 2-byte GBK collisions (e.g. "漏" C2 A9 == "©")
+  // when whole-file legacy encoding evidence exists or GBK is preferred.
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (looksLikeUtf8Cjk(utf8) || (!legacyFile && !preferGbk)) {
+      return utf8;
+    }
   } catch {
     // Fall through to legacy CJK codepages
   }
@@ -225,6 +271,114 @@ function scoreDecodedCjk(text, isGbk) {
     }
   }
   return score;
+}
+
+/**
+ * Parse raw INI bytes line-by-line and decode each key's value independently.
+ * Avoids Shift-JIS Japanese comment lines polluting GBK GameName values in fan-translated CN INIs.
+ */
+export function parseIniBytes(rawBytes, { preferGbk = false } = {}) {
+  const result = new Map();
+  if (!rawBytes || rawBytes.length === 0) return result;
+  const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+
+  // Inspect whole-file encoding evidence BEFORE skipping comment lines:
+  // - UTF-8 BOM or valid whole-file UTF-8 containing CJK/fullwidth chars -> forceUtf8
+  // - Any invalid UTF-8 bytes anywhere in the file (e.g. legacy comments or values) -> legacyFile
+  //   so per-value decoding never treats 2-byte GBK collisions (like "漏" C2 A9 == "©") as UTF-8.
+  let pos = 0;
+  let forceUtf8 = false;
+  let legacyFile = false;
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    pos = 3;
+    forceUtf8 = true;
+  } else if (!isAsciiOnly(bytes)) {
+    try {
+      const wholeUtf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (looksLikeUtf8Cjk(wholeUtf8)) {
+        forceUtf8 = true;
+      }
+    } catch {
+      legacyFile = true;
+    }
+  }
+
+  const asciiDec = new TextDecoder('latin1');
+  while (pos < bytes.length) {
+    let lineEnd = pos;
+    while (lineEnd < bytes.length && bytes[lineEnd] !== 0x0a && bytes[lineEnd] !== 0x0d) {
+      lineEnd++;
+    }
+    let start = pos;
+    let end = lineEnd;
+    pos = lineEnd + 1;
+    if (pos < bytes.length && bytes[lineEnd] === 0x0d && bytes[pos] === 0x0a) {
+      pos++;
+    }
+
+    // Trim leading ASCII whitespace
+    while (start < end && (bytes[start] === 0x20 || bytes[start] === 0x09)) start++;
+    while (end > start && (bytes[end - 1] === 0x20 || bytes[end - 1] === 0x09)) end--;
+    if (start >= end) continue;
+
+    // Skip comment lines (;, #, //) and [Section] headers before any encoding heuristics
+    const b0 = bytes[start];
+    if (b0 === 0x3b || b0 === 0x23) continue; // ';' or '#'
+    if (b0 === 0x2f && start + 1 < end && bytes[start + 1] === 0x2f) continue; // '//'
+    if (b0 === 0x5b && bytes[end - 1] === 0x5d) continue; // '[...]'
+
+    // Locate '=' separator (ASCII keys only appear before '=')
+    let eq = -1;
+    for (let i = start; i < end; i++) {
+      if (bytes[i] === 0x3d) {
+        eq = i;
+        break;
+      }
+    }
+    if (eq <= start) continue;
+
+    const key = asciiDec.decode(bytes.subarray(start, eq)).trim().toLowerCase();
+    if (!key) continue;
+
+    let vStart = eq + 1;
+    let vEnd = end;
+    while (vStart < vEnd && (bytes[vStart] === 0x20 || bytes[vStart] === 0x09)) vStart++;
+    while (vEnd > vStart && (bytes[vEnd - 1] === 0x20 || bytes[vEnd - 1] === 0x09)) vEnd--;
+    if (vStart >= vEnd) continue;
+
+    let valBytes;
+    if (bytes[vStart] === 0x22) {
+      // Quoted value: extract bytes between opening and closing '"'
+      let closeQ = -1;
+      for (let i = vStart + 1; i < vEnd; i++) {
+        if (bytes[i] === 0x22) {
+          closeQ = i;
+          break;
+        }
+      }
+      valBytes = closeQ > vStart ? bytes.subarray(vStart + 1, closeQ) : bytes.subarray(vStart + 1, vEnd);
+    } else {
+      // Unquoted value: stop at inline comment markers (;, #, //).
+      // Safe for UTF-8, Shift-JIS, and GBK because trail/continuation bytes are all >= 0x40.
+      let cut = vEnd;
+      for (let i = vStart; i < vEnd; i++) {
+        const ch = bytes[i];
+        if (ch === 0x3b || ch === 0x23 || (ch === 0x2f && i + 1 < vEnd && bytes[i + 1] === 0x2f)) {
+          cut = i;
+          break;
+        }
+      }
+      valBytes = bytes.subarray(vStart, cut);
+    }
+
+    const decoded = forceUtf8
+      ? new TextDecoder('utf-8', { fatal: false }).decode(valBytes).trim()
+      : decodeIniBytes(valBytes, { preferGbk, legacyFile }).trim();
+    if (decoded) {
+      result.set(key, decoded);
+    }
+  }
+  return result;
 }
 
 /**
@@ -576,7 +730,7 @@ async function inspectCandidateDir(dirPath, dirNode, fileIndexByLowerPath) {
     const key = entry.path.toLowerCase();
     if (parsedInis.has(key)) return parsedInis.get(key);
     const bytes = await readSmallBytes(entry);
-    const map = bytes ? parseIniText(decodeIniBytes(bytes, { preferGbk })) : new Map();
+    const map = bytes ? parseIniBytes(bytes, { preferGbk }) : new Map();
     parsedInis.set(key, map);
     return map;
   };

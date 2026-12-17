@@ -119,7 +119,9 @@ static enum save_format save_format = SAVEFMT_SYS38;
 
 #ifdef __EMSCRIPTEN__
 EM_JS(void, scheduleSync, (), {
-	xsystem35.shell.syncfs();
+	if (globalThis.xsystem35?.shell?.syncfs) {
+		globalThis.xsystem35.shell.syncfs();
+	}
 });
 #else
 #define scheduleSync()

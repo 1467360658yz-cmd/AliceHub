@@ -9,6 +9,7 @@
   <title>AliceHub Web Player</title>
   <meta name="description" content="AliceHub Web Player — Play AliceSoft System 4, System 3.5, and System 3 games directly in your browser with zero uploads." />
   <meta name="theme-color" content="#070709" />
+  <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./assets/alice-icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -23,6 +24,7 @@
   <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
   <input id="zip-input" type="file" accept=".zip,application/zip" hidden />
   <input id="save-zip-input" type="file" accept=".zip,application/zip" hidden />
+  <input id="custom-font-input" type="file" accept=".ttf,.otf,.ttc" hidden />
 
   <!-- ====================================================================
        LIBRARY VIEW
@@ -62,6 +64,11 @@
         <span class="privacy-dot" aria-hidden="true"></span>
         <span class="privacy-badge" data-i18n="privacy.badge">100% 本地运行</span>
         <span class="privacy-text" data-i18n="privacy.text">所有游戏文件与存档均保留在浏览器本地（OPFS / IndexedDB），零上传、离线可用。</span>
+        <div id="storage-info" class="privacy-storage" hidden>
+          <span id="storage-quota-text" class="storage-pill"></span>
+          <span id="storage-cache-text" class="storage-pill" hidden></span>
+          <button type="button" id="btn-clear-cache" class="storage-clear-btn" hidden data-i18n="privacy.clearCache">清理缓存</button>
+        </div>
       </section>
 
       <!-- Drag-and-Drop Import Zone -->
@@ -168,14 +175,29 @@
           <div class="hud-divider" aria-hidden="true"></div>
 
           <div class="hud-drawer-actions">
-            <button type="button" id="btn-screenshot" class="hud-btn" data-i18n-title="player.screenshot">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-              <span data-i18n="player.screenshot">截图</span>
+            <button type="button" id="btn-mixer" class="hud-btn" data-i18n-title="player.mixer" data-i18n-aria="player.mixer">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <span data-i18n="player.mixer">混音器</span>
             </button>
 
-            <button type="button" id="btn-save-sync" class="hud-btn" data-i18n-title="player.saveSync">
+            <button type="button" id="btn-quicksave" class="hud-btn" data-i18n-title="player.quicksave" data-i18n-aria="player.quicksave" hidden>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span data-i18n="player.quicksave">即时存档</span>
+            </button>
+
+            <button type="button" id="btn-player-panel" class="hud-btn" data-i18n-title="player.settings" data-i18n-aria="player.settings">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              <span data-i18n="player.settings">控制面板</span>
+            </button>
+
+            <button type="button" id="btn-screenshot" class="hud-btn hud-btn-icon" data-i18n-title="player.screenshot" data-i18n-aria="player.screenshot">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span class="hud-drawer-only-label" data-i18n="player.screenshot">截图</span>
+            </button>
+
+            <button type="button" id="btn-save-sync" class="hud-btn hud-btn-icon" data-i18n-title="player.saveSync" data-i18n-aria="player.saveSync">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
-              <span data-i18n="player.saveSync">同步存档</span>
+              <span class="hud-drawer-only-label" data-i18n="player.saveSync">同步存档</span>
             </button>
 
             <button type="button" id="btn-save-export" class="hud-btn hud-btn-icon" data-i18n-title="player.saveExport" data-i18n-aria="player.saveExport">
@@ -222,12 +244,15 @@
     </button>
 
     <!-- Full-Bleed Responsive Canvas Stage -->
-    <div class="player-stage">
+    <div id="player-stage" class="player-stage">
       <canvas id="canvas" class="game-canvas" tabindex="0"></canvas>
 
       <div id="player-loading" class="player-loading" hidden>
         <div class="spinner" aria-hidden="true"></div>
         <p id="player-loading-text" class="player-loading-text" data-i18n="player.loading">正在初始化引擎…</p>
+        <div id="player-loading-progress" class="loading-progress" hidden>
+          <div id="player-loading-bar" class="loading-progress-bar"></div>
+        </div>
       </div>
     </div>
 
@@ -272,6 +297,214 @@
 
       <div id="save-empty" class="save-empty" hidden data-i18n="saves.empty">暂无本地存档。开始游戏并保存后，存档会显示在这里。</div>
       <div id="save-list" class="save-list"></div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       GAME CONTROL PANEL MODAL (Audio Mixer / Quick Save / Display / Modifier / Shortcuts)
+       ==================================================================== -->
+  <div id="panel-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="panel-modal-title" hidden>
+    <div class="modal-backdrop" data-close-panel></div>
+    <div class="modal-dialog modal-dialog-wide">
+      <div class="modal-head">
+        <div>
+          <h2 id="panel-modal-title" class="modal-title" data-i18n="panel.title">游戏控制面板</h2>
+        </div>
+        <div class="modal-head-actions">
+          <button type="button" class="modal-close" data-close-panel aria-label="Close">×</button>
+        </div>
+      </div>
+
+      <div class="panel-tabs" role="tablist">
+        <button type="button" class="panel-tab is-active" data-panel-tab="audio" data-i18n="panel.tabAudio">混音器</button>
+        <button type="button" class="panel-tab" data-panel-tab="quicksave" id="tab-btn-quicksave" data-i18n="panel.tabQuickSave">即时存档</button>
+        <button type="button" class="panel-tab" data-panel-tab="display" data-i18n="panel.tabDisplay">画面与字体</button>
+        <button type="button" class="panel-tab" data-panel-tab="modifier" data-i18n="panel.tabModifier">修改器</button>
+        <button type="button" class="panel-tab" data-panel-tab="shortcuts" data-i18n="panel.tabShortcuts">快捷键</button>
+      </div>
+
+      <!-- Tab 1: Audio Mixer -->
+      <div id="panel-tab-audio" class="panel-pane">
+        <div class="mixer-list">
+          <div class="mixer-row">
+            <label class="mixer-label" for="mixer-master" data-i18n="mixer.master">主音量</label>
+            <input id="mixer-master" type="range" min="0" max="150" step="5" value="100" class="panel-slider" />
+            <span id="mixer-master-val" class="panel-val">100%</span>
+            <button type="button" id="mixer-mute-master" class="btn btn-ghost mixer-mute-btn" data-mute-bit="1" data-i18n="mixer.mute">静音</button>
+          </div>
+          <div class="mixer-row">
+            <label class="mixer-label" for="mixer-bgm" data-i18n="mixer.bgm">背景音乐 BGM</label>
+            <input id="mixer-bgm" type="range" min="0" max="200" step="5" value="100" class="panel-slider" />
+            <span id="mixer-bgm-val" class="panel-val">100%</span>
+            <button type="button" id="mixer-mute-bgm" class="btn btn-ghost mixer-mute-btn" data-mute-bit="2" data-i18n="mixer.mute">静音</button>
+          </div>
+          <div class="mixer-row">
+            <label class="mixer-label" for="mixer-se" data-i18n="mixer.se">音效 SE</label>
+            <input id="mixer-se" type="range" min="0" max="200" step="5" value="100" class="panel-slider" />
+            <span id="mixer-se-val" class="panel-val">100%</span>
+            <button type="button" id="mixer-mute-se" class="btn btn-ghost mixer-mute-btn" data-mute-bit="4" data-i18n="mixer.mute">静音</button>
+          </div>
+          <div class="mixer-row" id="mixer-voice-row">
+            <label class="mixer-label" for="mixer-voice" data-i18n="mixer.voice">语音 Voice</label>
+            <input id="mixer-voice" type="range" min="0" max="200" step="5" value="100" class="panel-slider" />
+            <span id="mixer-voice-val" class="panel-val">100%</span>
+            <button type="button" id="mixer-mute-voice" class="btn btn-ghost mixer-mute-btn" data-mute-bit="8" data-i18n="mixer.mute">静音</button>
+          </div>
+        </div>
+        <div class="panel-footer-row">
+          <span class="panel-hint" data-i18n="mixer.hint">设置自动保存在本地，重启游戏后依然生效。</span>
+          <button type="button" id="btn-mixer-reset" class="btn btn-ghost" data-i18n="mixer.reset">重置默认音量</button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Quick Save (10 Slots) -->
+      <div id="panel-tab-quicksave" class="panel-pane" hidden>
+        <p id="qs-subtitle" class="panel-hint" data-i18n="qs.subtitle">随时保存或读取游戏当前完整进度（共 10 个槽位，自动同步到本地）</p>
+        <div id="qs-unsupported" class="save-empty" hidden data-i18n="qs.unsupported">当前引擎不支持即时存档（仅 System 4 支持）。</div>
+        <div id="qs-grid" class="qs-grid"></div>
+      </div>
+
+      <!-- Tab 3: Display, Upscaler & UI Font Scale -->
+      <div id="panel-tab-display" class="panel-pane" hidden>
+        <div class="setting-group">
+          <div class="setting-row">
+            <span class="setting-label" data-i18n="display.scaleMode">画面缩放模式</span>
+            <div class="segmented" role="group">
+              <button type="button" class="seg-btn is-active" data-scale-mode="fit" data-i18n="display.scaleFit">自适应铺满</button>
+              <button type="button" class="seg-btn" data-scale-mode="integer" data-i18n="display.scaleInteger">整数倍清晰</button>
+              <button type="button" class="seg-btn" data-scale-mode="native" data-i18n="display.scaleNative">原始 1:1</button>
+            </div>
+          </div>
+
+          <label class="toggle-row">
+            <span data-i18n="display.pixelArt">像素锐化显示（Nearest CSS）</span>
+            <input type="checkbox" id="toggle-pixel-art" class="toggle-input" />
+          </label>
+        </div>
+
+        <div id="display-upscaler-group" class="setting-group">
+          <div class="setting-row">
+            <label class="setting-label" for="select-upscaler" data-i18n="display.upscaler">WebGL2 画面超分（System 4）</label>
+            <select id="select-upscaler" class="panel-select"></select>
+          </div>
+          <div class="mixer-row">
+            <label class="mixer-label" for="upscaler-strength" data-i18n="display.upscalerStrength">超分强度</label>
+            <input id="upscaler-strength" type="range" min="0" max="200" step="5" value="80" class="panel-slider" />
+            <span id="upscaler-strength-val" class="panel-val">80%</span>
+          </div>
+          <div class="mixer-row">
+            <label class="mixer-label" for="upscaler-vibrance" data-i18n="display.upscalerVibrance">色彩鲜艳度</label>
+            <input id="upscaler-vibrance" type="range" min="-50" max="50" step="5" value="0" class="panel-slider" />
+            <span id="upscaler-vibrance-val" class="panel-val">0</span>
+          </div>
+          <div class="mixer-row">
+            <label class="mixer-label" for="upscaler-gamma" data-i18n="display.upscalerGamma">伽马值</label>
+            <input id="upscaler-gamma" type="range" min="70" max="130" step="5" value="100" class="panel-slider" />
+            <span id="upscaler-gamma-val" class="panel-val">1.00</span>
+          </div>
+        </div>
+
+        <div id="display-uiscale-group" class="setting-group">
+          <div class="mixer-row">
+            <label class="mixer-label" for="uiscale-font" data-i18n="display.fontScale">游戏字体缩放</label>
+            <input id="uiscale-font" type="range" min="80" max="160" step="5" value="100" class="panel-slider" />
+            <span id="uiscale-font-val" class="panel-val">100%</span>
+          </div>
+          <div class="mixer-row" id="uiscale-scrollbar-row">
+            <label class="mixer-label" for="uiscale-scrollbar" data-i18n="display.scrollbarScale">滚动条缩放</label>
+            <input id="uiscale-scrollbar" type="range" min="80" max="180" step="5" value="100" class="panel-slider" />
+            <span id="uiscale-scrollbar-val" class="panel-val">100%</span>
+          </div>
+        </div>
+
+        <div class="panel-footer-row">
+          <span></span>
+          <button type="button" id="btn-display-reset" class="btn btn-ghost" data-i18n="display.reset">恢复默认画面设置</button>
+        </div>
+      </div>
+
+      <!-- Tab 4: Live Modifier & Utility Actions -->
+      <div id="panel-tab-modifier" class="panel-pane" hidden>
+        <div class="mod-utility-bar">
+          <button type="button" id="btn-mod-skip-movie" class="btn btn-secondary" hidden data-i18n="mod.skipMovie">跳过当前过场视频</button>
+          <button type="button" id="btn-mod-restart" class="btn btn-ghost btn-remove" data-i18n="mod.restart">重启当前游戏</button>
+        </div>
+        <p id="mod-game-label" class="panel-hint" hidden></p>
+        <div id="mod-unsupported" class="save-empty" hidden data-i18n="mod.unsupported">当前运行的游戏暂无内置实时修改器。</div>
+        <div id="mod-content" class="mod-content" hidden>
+          <div id="mod-locks-section" class="setting-group" hidden>
+            <h3 class="setting-heading" data-i18n="mod.locksTitle">常驻锁定开关</h3>
+            <div id="mod-locks-list" class="mod-locks-grid"></div>
+          </div>
+          <div id="mod-actions-section" class="setting-group" hidden>
+            <h3 class="setting-heading" data-i18n="mod.actionsTitle">快捷操作</h3>
+            <div id="mod-actions-list" class="mod-actions-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 5: Keyboard Shortcuts -->
+      <div id="panel-tab-shortcuts" class="panel-pane" hidden>
+        <p class="panel-hint" data-i18n="shortcuts.title">快捷按键一览（不与游戏按键冲突）</p>
+        <div class="shortcut-list">
+          <div class="shortcut-row"><kbd data-i18n="shortcuts.speed">Alt + 1 / 2 / 3</kbd><span data-i18n="shortcuts.speedDesc">切换 1× / 2× / 3× 倍速</span></div>
+          <div class="shortcut-row"><kbd data-i18n="shortcuts.mute">Alt + M</kbd><span data-i18n="shortcuts.muteDesc">一键静音 / 恢复声音</span></div>
+          <div class="shortcut-row"><kbd data-i18n="shortcuts.screenshot">Alt + S</kbd><span data-i18n="shortcuts.screenshotDesc">一键高清截图</span></div>
+          <div class="shortcut-row"><kbd data-i18n="shortcuts.hud">Alt + H</kbd><span data-i18n="shortcuts.hudDesc">隐藏 / 显示顶部工具栏</span></div>
+          <div class="shortcut-row"><kbd data-i18n="shortcuts.quicksave">F9</kbd><span data-i18n="shortcuts.quicksaveDesc">打开即时存档面板（System 4）</span></div>
+          <div class="shortcut-row"><kbd data-i18n="shortcuts.fullscreen">F11</kbd><span data-i18n="shortcuts.fullscreenDesc">切换全屏模式</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       PER-GAME LAUNCH SETTINGS MODAL (Library Card Gear)
+       ==================================================================== -->
+  <div id="game-settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="game-settings-title" hidden>
+    <div class="modal-backdrop" data-close-game-settings></div>
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <h2 id="game-settings-title" class="modal-title" data-i18n="gameSettings.title">游戏启动设置</h2>
+          <p id="game-settings-sub" class="modal-sub"></p>
+        </div>
+        <div class="modal-head-actions">
+          <button type="button" class="modal-close" data-close-game-settings aria-label="Close">×</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <label class="field-label" for="gs-title-input" data-i18n="gameSettings.nameLabel">显示名称</label>
+        <input id="gs-title-input" type="text" class="panel-input" maxlength="120" />
+      </div>
+
+      <div id="gs-encoding-group" class="setting-group">
+        <label class="field-label" for="gs-encoding-select" data-i18n="gameSettings.encodingLabel">文字编码覆盖</label>
+        <select id="gs-encoding-select" class="panel-select">
+          <option value="auto" data-i18n="gameSettings.encodingAuto">自动检测（推荐）</option>
+          <option value="sjis" data-i18n="gameSettings.encodingSjis">Shift-JIS（日文原版）</option>
+          <option value="gbk" data-i18n="gameSettings.encodingGbk">GBK（简体汉化）</option>
+          <option value="utf8" data-i18n="gameSettings.encodingUtf8">UTF-8</option>
+        </select>
+        <p class="panel-hint" data-i18n="gameSettings.encodingHint">若汉化版或老游戏出现乱码，可在此手动指定脚本文字编码（System 4 / System 3.5）。</p>
+      </div>
+
+      <div class="setting-group">
+        <span class="field-label" data-i18n="gameSettings.fontLabel">自定义字体（.ttf / .otf）</span>
+        <div class="font-picker-row">
+          <span id="gs-font-status" class="font-status-text" data-i18n="gameSettings.fontDefault">默认内置字体（MTLc3m + 花园明朝 CJK）</span>
+          <div class="font-picker-actions">
+            <button type="button" id="btn-gs-font-upload" class="btn btn-secondary" data-i18n="gameSettings.fontUpload">选择字体文件</button>
+            <button type="button" id="btn-gs-font-clear" class="btn btn-ghost" hidden data-i18n="gameSettings.fontClear">恢复默认</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-footer-row">
+        <span></span>
+        <button type="button" id="btn-gs-save" class="btn btn-primary" data-i18n="gameSettings.save">保存设置</button>
+      </div>
     </div>
   </div>
 

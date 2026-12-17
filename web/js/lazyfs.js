@@ -13,7 +13,7 @@
 
 export const LAZY_THRESHOLD = 16 * 1024 * 1024; // 16 MiB
 export const DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB
-export const DEFAULT_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB shared LRU cache
+export const DEFAULT_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB shared LRU cache
 
 const ERRNO_EINVAL = 28;
 const ERRNO_EIO = 29;
@@ -24,7 +24,7 @@ export class ChunkLruCache {
     this.maxBytes = Math.max(1, maxBytes);
     this.currentBytes = 0;
     this.map = new Map(); // key -> Uint8Array
-    this.stats = { hits: 0, misses: 0, evictions: 0 };
+    this.stats = { hits: 0, misses: 0, evictions: 0, prefetches: 0 };
   }
 
   get(key) {
@@ -101,6 +101,8 @@ export function createLazyFs(FS, options = {}) {
 
   const cache = new ChunkLruCache(cacheBytes);
   const maxSingleReadBytes = Math.max(chunkSize, Math.floor(cache.maxBytes / 2));
+  const inFlight = new Map(); // key -> Promise<Uint8Array>
+  let disposed = false;
   let nextNodeKey = 1;
 
   function makeErrnoError(errno) {
@@ -114,6 +116,46 @@ export function createLazyFs(FS, options = {}) {
 
   function makeChunkKey(nodeId, chunkIdx) {
     return `${nodeId}:${chunkIdx}`;
+  }
+
+  function fetchChunkDedup(node, idx) {
+    const key = makeChunkKey(node._lazyId, idx);
+    const cached = cache.map.get(key);
+    if (cached) return Promise.resolve(cached);
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+    const start = idx * chunkSize;
+    const end = Math.min(start + chunkSize, node._lazySize);
+    const promise = readSlice(node._lazyFile, start, end)
+      .then((data) => {
+        if (!disposed) {
+          cache.set(key, data);
+        }
+        return data;
+      })
+      .finally(() => {
+        inFlight.delete(key);
+      });
+    inFlight.set(key, promise);
+    return promise;
+  }
+
+  function maybePrefetchNext(node, firstChunk, lastChunk) {
+    if (disposed) return;
+    const prevLast = node._lazyLastChunk;
+    const isSeq = prevLast !== undefined && firstChunk <= prevLast + 1 && lastChunk >= prevLast;
+    node._lazyLastChunk = lastChunk;
+    node._lazySeqStreak = isSeq ? (node._lazySeqStreak || 0) + 1 : 0;
+    if (node._lazySeqStreak < 1) return;
+
+    const nextIdx = lastChunk + 1;
+    if (nextIdx * chunkSize >= node._lazySize) return;
+    const key = makeChunkKey(node._lazyId, nextIdx);
+    if (cache.has(key) || inFlight.has(key)) return;
+    cache.stats.prefetches += 1;
+    fetchChunkDedup(node, nextIdx).catch(() => {
+      // Speculative prefetch failures are non-fatal; foreground read will retry if needed
+    });
   }
 
   async function readSlice(file, start, end) {
@@ -245,6 +287,7 @@ export function createLazyFs(FS, options = {}) {
         if (!hasPosition) {
           stream.position = readPos + copied;
         }
+        maybePrefetchNext(node, firstChunk, lastChunk);
         return copied;
       }
 
@@ -256,15 +299,11 @@ export function createLazyFs(FS, options = {}) {
 
       node._lazyError = null;
       asyncify.handleSleep((wakeUp) => {
-        Promise.all(
-          missing.map(async (idx) => {
-            const start = idx * chunkSize;
-            const end = Math.min(start + chunkSize, fileSize);
-            const data = await readSlice(node._lazyFile, start, end);
-            cache.set(makeChunkKey(node._lazyId, idx), data);
-          }),
-        ).then(
-          () => wakeUp(0),
+        Promise.all(missing.map((idx) => fetchChunkDedup(node, idx))).then(
+          () => {
+            maybePrefetchNext(node, firstChunk, lastChunk);
+            wakeUp(0);
+          },
           (err) => {
             node._lazyError = err || new Error('LAZYFS slice read failed');
             wakeUp(0);
@@ -358,6 +397,8 @@ export function createLazyFs(FS, options = {}) {
     mountLazyFile,
     mountGameFiles,
     dispose() {
+      disposed = true;
+      inFlight.clear();
       cache.clear();
     },
   };

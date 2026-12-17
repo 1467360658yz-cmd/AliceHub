@@ -1,0 +1,19 @@
+{
+  "name": "AliceHub Web Player",
+  "short_name": "AliceHub",
+  "description": "Play AliceSoft System 4, System 3.5, and System 3 games natively in your browser with local storage.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070709",
+  "theme_color": "#070709",
+  "icons": [
+    {
+      "src": "./assets/alice-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

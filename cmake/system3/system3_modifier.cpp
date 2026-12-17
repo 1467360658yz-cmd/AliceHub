@@ -20,6 +20,9 @@
 #ifdef __ANDROID__
 #include <jni.h>
 #endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 extern "C" {
 #if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
@@ -683,7 +686,11 @@ std::string system3_modifier_get_live_state_json()
 	if (!g_session_active || !g_active_nact)
 		return g_live_state_json.empty() ? std::string("{}") : g_live_state_json;
 
+#ifdef __EMSCRIPTEN__
+	if (true) {
+#else
 	if (g_owner_thread != std::thread::id{} && std::this_thread::get_id() == g_owner_thread) {
+#endif
 		NACT *nact = g_active_nact;
 		const Sys3ModGame game = g_active_game;
 		const int locks = (game != SYS3_MOD_NONE) ? g_game_locks[game] : 0;
@@ -783,7 +790,11 @@ bool system3_modifier_save_screenshot(const char *path)
 	std::unique_lock<std::mutex> lock(g_mod_mutex);
 	if (!g_session_active || !g_active_nact)
 		return false;
+#ifdef __EMSCRIPTEN__
+	if (true) {
+#else
 	if (g_owner_thread != std::thread::id{} && std::this_thread::get_id() == g_owner_thread) {
+#endif
 		NACT *nact = g_active_nact;
 		lock.unlock();
 		return (nact->ags != nullptr) && nact->ags->save_screenshot(path);
@@ -1253,3 +1264,50 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSaveDelete(
 } // extern "C"
 
 #endif // __ANDROID__
+
+#ifdef __EMSCRIPTEN__
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE
+void system3_request_restart(void)
+{
+	system3_modifier_request_restart();
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *system3_mod_current_game(void)
+{
+	return system3_modifier_current_game();
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *system3_mod_get_live_state_json(void)
+{
+	std::string json = system3_modifier_get_live_state_json();
+	char *out = static_cast<char *>(std::malloc(json.size() + 1));
+	if (!out)
+		return nullptr;
+	std::memcpy(out, json.c_str(), json.size() + 1);
+	return out;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void system3_mod_apply_action(const char *action_spec)
+{
+	system3_modifier_apply_action(action_spec);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int system3_mod_get_locks(const char *game_id)
+{
+	return system3_modifier_get_game_locks(game_id);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void system3_mod_set_locks(const char *game_id, int mask)
+{
+	system3_modifier_set_game_locks(game_id, mask);
+}
+
+} // extern "C"
+#endif // __EMSCRIPTEN__

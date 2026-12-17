@@ -72,6 +72,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     fetchFn = globalThis.fetch?.bind(globalThis),
     promptFn = typeof globalThis.prompt === 'function' ? globalThis.prompt.bind(globalThis) : null,
     minchoFontUrl = './assets/fonts/mincho.ttf',
+    mixerMode = 'engine', // 'bridge' applies user master/bgm/se/mute directly (System 3); 'engine' delegates to C volume_set_user_overrides
     syncDebounceMs = 400,
     onTitleChange = null,
     onWindowSizeChanged = null,
@@ -86,6 +87,10 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   let disposed = false;
   let audioCtx = null;
   let masterGain = null;
+  let bgmBusGain = null;
+  let seBusGain = null;
+  let bgMuted = false;
+  let userMixer = { master: 100, bgm: 100, se: 100, voice: 100, muteMask: 0 };
 
   // Track timers globally as an Array (shared with xsystem35/system3 EM_ASM `.push(setInterval(...))`)
   if (!Array.isArray(globalThis.__alicehubTimers)) {
@@ -122,13 +127,41 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     return typeof moduleRef === 'function' ? moduleRef() : moduleRef;
   }
 
+  function applyBusGains() {
+    if (!masterGain) return;
+    if (bgMuted) {
+      masterGain.gain.value = 0;
+      return;
+    }
+    if (mixerMode === 'bridge') {
+      const mMuted = (userMixer.muteMask & 1) !== 0;
+      const bMuted = (userMixer.muteMask & 2) !== 0;
+      const sMuted = (userMixer.muteMask & 4) !== 0;
+      masterGain.gain.value = mMuted ? 0 : clamp(userMixer.master, 0, 150) / 100;
+      if (bgmBusGain) {
+        bgmBusGain.gain.value = bMuted ? 0 : clamp(userMixer.bgm, 0, 200) / 100;
+      }
+      if (seBusGain) {
+        seBusGain.gain.value = sMuted ? 0 : clamp(userMixer.se, 0, 200) / 100;
+      }
+    } else {
+      masterGain.gain.value = 1.0;
+      if (bgmBusGain) bgmBusGain.gain.value = 1.0;
+      if (seBusGain) seBusGain.gain.value = 1.0;
+    }
+  }
+
   function ensureAudioContext() {
     if (disposed) return null;
     if (!audioCtx && AudioContextClass) {
       audioCtx = new AudioContextClass();
       masterGain = audioCtx.createGain();
-      masterGain.gain.value = 1.0;
+      bgmBusGain = audioCtx.createGain();
+      seBusGain = audioCtx.createGain();
+      bgmBusGain.connect(masterGain);
+      seBusGain.connect(masterGain);
       masterGain.connect(audioCtx.destination);
+      applyBusGains();
     }
     if (audioCtx && audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
       audioCtx.resume().catch(() => {});
@@ -274,7 +307,8 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
 
   function computeSlotGain(slotState) {
     const ch = slotState.ch >= 0 && slotState.ch < valance.length ? slotState.ch : 1;
-    return clamp(valance[ch], 0, 100) * clamp(slotState.volume, 0, 100) / 10000;
+    // Allow valance up to 300 so xsystem35's user mixer boost (>100%) is preserved accurately.
+    return clamp(valance[ch], 0, 300) * clamp(slotState.volume, 0, 100) / 10000;
   }
 
   function resolveSlotWaiters(slotState) {
@@ -346,7 +380,8 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     const gain = ctx.createGain();
     gain.gain.value = computeSlotGain(slotState);
     src.connect(gain);
-    gain.connect(masterGain || ctx.destination);
+    const destBus = slotState.ch === 0 ? bgmBusGain : seBusGain;
+    gain.connect(destBus || masterGain || ctx.destination);
 
     slotState.source = src;
     slotState.gainNode = gain;
@@ -425,7 +460,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
         if (outR !== outL) outR.fill(0);
       }
     };
-    sp.connect(masterGain || ctx.destination);
+    sp.connect(bgmBusGain || masterGain || ctx.destination);
     fmHookNode = sp;
   }
 
@@ -606,7 +641,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       if (!vols) return;
       const n = Math.min(valance.length, vols.length);
       for (let i = 0; i < n; i++) {
-        valance[i] = clamp(vols[i] | 0, 0, 100);
+        valance[i] = clamp(vols[i] | 0, 0, 300);
       }
       for (const st of pcmSlots.values()) {
         if (st.gainNode) {
@@ -651,7 +686,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
                 node.port.postMessage(samples, [samples.left.buffer, samples.right.buffer]);
               }
             };
-            node.connect(masterGain || ctx.destination);
+            node.connect(bgmBusGain || masterGain || ctx.destination);
             fmHookNode = node;
             // Prime two buffers immediately
             for (let i = 0; i < 2; i++) {
@@ -689,7 +724,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   let cdPlayGen = 0;
 
   function effectiveCdGain() {
-    return clamp(cdVolume, 0, 1) * clamp(cdValance, 0, 100) / 100;
+    return clamp(cdVolume, 0, 1) * clamp(cdValance, 0, 300) / 100;
   }
 
   function stopCdImmediate() {
@@ -790,7 +825,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       const gain = activeCtx.createGain();
       gain.gain.value = effectiveCdGain();
       src.connect(gain);
-      gain.connect(masterGain || activeCtx.destination);
+      gain.connect(bgmBusGain || masterGain || activeCtx.destination);
       cdSource = src;
       cdGain = gain;
       cdStartTime = activeCtx.currentTime;
@@ -909,7 +944,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     },
 
     setValance(vol) {
-      cdValance = clamp(vol | 0, 0, 100);
+      cdValance = clamp(vol | 0, 0, 300);
       if (cdGain) {
         cdGain.gain.value = effectiveCdGain();
       }
@@ -1114,12 +1149,99 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   }
 
   function setMuted(muted) {
-    if (masterGain) {
-      masterGain.gain.value = muted ? 0 : 1;
-    }
+    bgMuted = Boolean(muted);
+    applyBusGains();
   }
 
-  function dispose() {
+  function setUserMixer({ master = 100, bgm = 100, se = 100, voice = 100, muteMask = 0 } = {}) {
+    userMixer = {
+      master: clamp(Math.round(Number(master) || 0), 0, 150),
+      bgm: clamp(Math.round(Number(bgm) || 0), 0, 200),
+      se: clamp(Math.round(Number(se) || 0), 0, 200),
+      voice: clamp(Math.round(Number(voice) || 0), 0, 200),
+      muteMask: (Number(muteMask) | 0) & 0x0f,
+    };
+    applyBusGains();
+    return { ...userMixer };
+  }
+
+  function getUserMixer() {
+    return {
+      supported: true,
+      hasVoice: false,
+      ...userMixer,
+    };
+  }
+
+  function createDisposedStub() {
+    const noop = () => {};
+    const noopZero = () => 0;
+    const noopFalse = () => false;
+    const noopPromise = () => Promise.resolve(false);
+    return {
+      shell: {
+        setWindowTitle: noop,
+        syncfs: noop,
+        windowSizeChanged: noop,
+        setSkipButtonState: noop,
+        showMouseMoveEffect: noop,
+        inputString: () => null,
+        inputNumber: () => -1,
+        onExit: () => -1,
+      },
+      texthook: {
+        message: noop,
+        newline: noop,
+        nextpage: noop,
+        keywait: noop,
+        disableWheelEvent: noop,
+        isWheelDisabled: noopFalse,
+      },
+      audio: {
+        pcm_reset: noop,
+        pcm_load: noopPromise,
+        pcm_load_bgm: noopPromise,
+        pcm_load_data: noopPromise,
+        pcm_load_mixlr: noopPromise,
+        pcm_load_mixlr_data: noopPromise,
+        pcm_unload: noop,
+        pcm_start: noopFalse,
+        pcm_stop: noop,
+        pcm_fadeout: noop,
+        pcm_getpos: noopZero,
+        pcm_setvol: noop,
+        pcm_getwavelen: noopZero,
+        pcm_isplaying: noopFalse,
+        pcm_waitend: () => Promise.resolve(),
+        setValance: noop,
+        enable_audio_hook: () => 44100,
+      },
+      cdPlayer: {
+        setBGMLoader: noop,
+        play: noop,
+        playData: noop,
+        stop: noop,
+        fade: noop,
+        getPosition: noopZero,
+        setValance: noop,
+        hasAudioTrack: noopZero,
+      },
+      midiPlayer: {
+        play: noop,
+        stop: noop,
+        pause: noop,
+        resume: noop,
+        fadeStart: noop,
+        isFading: noopFalse,
+        getPosition: () => -1,
+        setValance: noop,
+        getValance: noopZero,
+      },
+      load_mincho_font: noopPromise,
+    };
+  }
+
+  function dispose({ keepStub = false } = {}) {
     if (disposed) return;
     disposed = true;
 
@@ -1168,13 +1290,21 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       const ctx = audioCtx;
       audioCtx = null;
       masterGain = null;
+      bgmBusGain = null;
+      seBusGain = null;
       if (typeof ctx.close === 'function') {
         ctx.close().catch(() => {});
       }
     }
 
     if (globalThis.xsystem35 === bridge) {
-      delete globalThis.xsystem35;
+      if (keepStub) {
+        // Keep a silent no-op shell while window.location.reload() completes so
+        // late Asyncify ticks never raise `ReferenceError: xsystem35 is not defined`.
+        globalThis.xsystem35 = createDisposedStub();
+      } else {
+        delete globalThis.xsystem35;
+      }
     }
   }
 
@@ -1188,6 +1318,8 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     flushSyncFs,
     unlockAudio,
     setMuted,
+    setUserMixer,
+    getUserMixer,
     dispose,
   };
 

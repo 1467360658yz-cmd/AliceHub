@@ -17,8 +17,14 @@
 #ifdef __EMSCRIPTEN__
 
 #include <emscripten.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cJSON.h"
 #include "input.h"
 #include "mixer.h"
+#include "modifier_api.h"
+#include "quicksave.h"
 #include "vm.h"
 #include "xsystem4.h"
 
@@ -69,8 +75,135 @@ void alicehub_xsystem4_set_backgrounded(int bg)
 EMSCRIPTEN_KEEPALIVE
 void alicehub_xsystem4_restart(void)
 {
-	input_set_touch_ctrl_skip(false);
-	vm_request_reset();
+	modifier_api_restart_game();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask)
+{
+	modifier_api_set_audio_mixer(master_pct, bgm_pct, se_pct, voice_pct, mute_mask);
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_get_audio_mixer_json(void)
+{
+	return modifier_api_get_audio_mixer_json();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_set_ui_scale(int font_pct, int scrollbar_pct)
+{
+	modifier_api_set_ui_scale(font_pct, scrollbar_pct);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_get_font_scale(void)
+{
+	return modifier_api_get_font_scale();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_get_scrollbar_scale(void)
+{
+	return modifier_api_get_scrollbar_scale();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_set_upscaler_json(const char *json)
+{
+	return modifier_api_set_upscaler_json(json) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_quicksave_list_json(void)
+{
+	return quicksave_list_json();
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_quicksave_enqueue(int is_load, int slot)
+{
+	char err[128] = {0};
+	bool ok = quicksave_enqueue_async(is_load != 0, slot, err, sizeof(err));
+	cJSON *root = cJSON_CreateObject();
+	cJSON_AddBoolToObject(root, "ok", ok);
+	cJSON_AddBoolToObject(root, "isLoad", is_load != 0);
+	cJSON_AddNumberToObject(root, "slot", slot);
+	if (!ok && err[0])
+		cJSON_AddStringToObject(root, "error", err);
+	char *out = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	return out ? out : strdup("{\"ok\":false,\"error\":\"oom\"}");
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_quicksave_poll_json(void)
+{
+	bool ok = false;
+	bool is_load = false;
+	int slot = 0;
+	char err[128] = {0};
+	bool ready = quicksave_take_async_result(&ok, &is_load, &slot, err, sizeof(err));
+	cJSON *root = cJSON_CreateObject();
+	cJSON_AddBoolToObject(root, "ready", ready);
+	if (ready) {
+		cJSON_AddBoolToObject(root, "ok", ok);
+		cJSON_AddBoolToObject(root, "isLoad", is_load);
+		cJSON_AddNumberToObject(root, "slot", slot);
+		if (!ok && err[0])
+			cJSON_AddStringToObject(root, "error", err);
+	}
+	char *out = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	return out ? out : strdup("{\"ready\":false}");
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_quicksave_delete_json(int slot)
+{
+	return quicksave_delete_json(slot);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *alicehub_xsystem4_modifier_current_game(void)
+{
+	return modifier_api_current_game();
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_modifier_get_state_json(void)
+{
+	return modifier_api_get_live_state_json();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_modifier_apply_action(const char *action_json)
+{
+	modifier_api_apply_live_action(action_json);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_modifier_get_lock_mask(const char *game_id)
+{
+	return modifier_api_get_game_lock_mask(game_id);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_modifier_set_lock_mask(const char *game_id, int mask)
+{
+	modifier_api_set_game_lock_mask(game_id, mask);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_is_movie_playing(void)
+{
+	return modifier_api_is_movie_playing() ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_skip_movie(void)
+{
+	return modifier_api_request_movie_skip() ? 1 : 0;
 }
 
 #endif /* __EMSCRIPTEN__ */

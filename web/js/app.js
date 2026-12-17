@@ -32,11 +32,31 @@ import {
   setSessionFiles,
   writeFileToOpfs,
 } from './storage.js';
-import { launchGameRuntime } from './runtime.js';
+import { launchGameRuntime, clearRuntimeAssetMemoryCache } from './runtime.js';
 import {
   attachDpadController,
   detectMobileCapabilities,
 } from './touch.js';
+import {
+  clearAssetCache,
+  deleteCustomFont,
+  getAssetCacheStats,
+  getCustomFont,
+  saveCustomFont,
+} from './asset_cache.js';
+import {
+  computeCanvasDisplaySize,
+  DEFAULT_AUDIO_MIXER,
+  DEFAULT_DISPLAY_PREFS,
+  DEFAULT_UI_SCALE,
+  formatPlayerTitle,
+  getModifierSpec,
+  loadPlayerPrefs,
+  MIXER_MUTE_MASTER,
+  savePlayerPrefs,
+  translateModifierLabel,
+  UPSCALER_MODES,
+} from './modifiers.js';
 
 /* ==========================================================================
    Application State
@@ -48,11 +68,21 @@ const state = {
   searchQuery: '',
   activeRuntime: null,
   activeGame: null,
+  prefs: loadPlayerPrefs(),
   hudCollapsed: false,
   hudDrawerOpen: false,
   vpadVisible: false,
   ctrlSkipOn: false,
   saveModalTargetKey: null,
+  panelActiveTab: 'audio',
+  qsSlots: [],
+  qsBusy: false,
+  qsThumbUrls: [],
+  qsConfirmDeleteSlot: null,
+  modConfirmActionKey: null,
+  modConfirmRestart: false,
+  editingGameId: null,
+  editingGameFontInfo: null,
   confirmDeleteGameId: null,
   confirmDeleteSaveKey: null,
   toastTimer: null,
@@ -60,6 +90,8 @@ const state = {
   gamepadPrev: new Map(),
   dpadController: null,
   holdButtonControllers: [],
+  canvasResizeObserver: null,
+  canvasMutationObserver: null,
 };
 
 const els = {};
@@ -165,6 +197,37 @@ function applyMobileDropzoneHints() {
 /* ==========================================================================
    Library Data & Rendering
    ========================================================================== */
+async function refreshStorageInfo() {
+  if (!els.storageInfo) return;
+  let shown = false;
+  if (typeof navigator !== 'undefined' && typeof navigator.storage?.estimate === 'function') {
+    try {
+      const est = await navigator.storage.estimate();
+      if (est && typeof est.usage === 'number' && typeof est.quota === 'number' && est.quota > 0) {
+        els.storageQuotaText.textContent = t('privacy.storage', {
+          used: formatBytes(est.usage),
+          quota: formatBytes(est.quota),
+        });
+        els.storageQuotaText.hidden = false;
+        shown = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const cacheStats = await getAssetCacheStats().catch(() => ({ count: 0, totalBytes: 0 }));
+  if (cacheStats.totalBytes > 0) {
+    els.storageCacheText.textContent = t('privacy.cacheSize', { size: formatBytes(cacheStats.totalBytes) });
+    els.storageCacheText.hidden = false;
+    els.btnClearCache.hidden = false;
+    shown = true;
+  } else {
+    els.storageCacheText.hidden = true;
+    els.btnClearCache.hidden = true;
+  }
+  els.storageInfo.hidden = !shown;
+}
+
 async function refreshData() {
   const [games, saveSlots] = await Promise.all([
     listLibraryGames().catch(() => []),
@@ -173,6 +236,7 @@ async function refreshData() {
   state.games = games;
   state.saveSlots = saveSlots;
   renderLibrary();
+  refreshStorageInfo();
   if (!els.saveModal.hidden) {
     renderSaveModal();
   }
@@ -271,6 +335,12 @@ function renderLibrary() {
       formatBytes(game.totalBytes || 0),
     ];
     if (game.activeIni) metaParts.push(game.activeIni);
+    if (game.encoding && game.encoding !== 'auto') {
+      metaParts.push(t('card.encodingTag', { enc: game.encoding.toUpperCase() }));
+    }
+    if (game.customFontName) {
+      metaParts.push(t('card.customFont'));
+    }
     metaEl.textContent = metaParts.join(' · ');
 
     const subEl = document.createElement('div');
@@ -287,6 +357,14 @@ function renderLibrary() {
     playBtn.className = 'btn btn-primary card-play-btn';
     playBtn.textContent = t('card.play');
     playBtn.addEventListener('click', () => startGame(game));
+
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'btn btn-ghost btn-card-icon';
+    settingsBtn.title = t('card.settings');
+    settingsBtn.setAttribute('aria-label', t('card.settings'));
+    settingsBtn.textContent = '⚙';
+    settingsBtn.addEventListener('click', () => openGameSettingsModal(game));
 
     const savesBtn = document.createElement('button');
     savesBtn.type = 'button';
@@ -312,12 +390,13 @@ function renderLibrary() {
         return;
       }
       state.confirmDeleteGameId = null;
+      await deleteCustomFont(game.id).catch(() => {});
       await removeLibraryGame(game.id);
       showToast(t('toast.removed', { title: game.title }));
       await refreshData();
     });
 
-    actions.append(playBtn, savesBtn, removeBtn);
+    actions.append(playBtn, settingsBtn, savesBtn, removeBtn);
     card.append(head, titleEl, metaEl, subEl, actions);
     els.gameGrid.appendChild(card);
   }
@@ -653,9 +732,56 @@ function openZipPicker() {
 /* ==========================================================================
    Player View Launch, HUD Controls, Virtual Pad & Gamepad
    ========================================================================== */
-function setPlayerLoading(visible, message = '') {
+function setPlayerLoading(visible, message = '', progressPct = null) {
   els.playerLoading.hidden = !visible;
   if (message) els.playerLoadingText.textContent = message;
+  if (els.playerLoadingProgress && els.playerLoadingBar) {
+    if (visible && typeof progressPct === 'number' && progressPct >= 0) {
+      els.playerLoadingProgress.hidden = false;
+      els.playerLoadingBar.style.width = `${Math.max(0, Math.min(100, progressPct))}%`;
+    } else {
+      els.playerLoadingProgress.hidden = true;
+      els.playerLoadingBar.style.width = '0%';
+    }
+  }
+}
+
+function fitCanvasToStage() {
+  if (!els.canvas || !els.playerStage || els.playerView.hidden) return;
+  const stageRect = els.playerStage.getBoundingClientRect();
+  const cw = els.canvas.width || 0;
+  const ch = els.canvas.height || 0;
+  if (!stageRect.width || !stageRect.height || cw <= 0 || ch <= 0) return;
+  const fitted = computeCanvasDisplaySize(
+    stageRect.width,
+    stageRect.height,
+    cw,
+    ch,
+    state.prefs.display.scaleMode,
+  );
+  els.canvas.style.width = `${fitted.width}px`;
+  els.canvas.style.height = `${fitted.height}px`;
+  els.canvas.classList.toggle('is-pixelated', Boolean(state.prefs.display.pixelArt));
+}
+
+function startCanvasFitObservers() {
+  stopCanvasFitObservers();
+  if (typeof ResizeObserver === 'function' && els.playerStage) {
+    state.canvasResizeObserver = new ResizeObserver(() => fitCanvasToStage());
+    state.canvasResizeObserver.observe(els.playerStage);
+  }
+  if (typeof MutationObserver === 'function' && els.canvas) {
+    state.canvasMutationObserver = new MutationObserver(() => fitCanvasToStage());
+    state.canvasMutationObserver.observe(els.canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+  }
+  fitCanvasToStage();
+}
+
+function stopCanvasFitObservers() {
+  state.canvasResizeObserver?.disconnect();
+  state.canvasResizeObserver = null;
+  state.canvasMutationObserver?.disconnect();
+  state.canvasMutationObserver = null;
 }
 
 function updateHudDrawerOpen(open) {
@@ -670,6 +796,7 @@ function updateHudCollapsed(collapsed) {
   if (collapsed) updateHudDrawerOpen(false);
   els.playerHud.classList.toggle('is-collapsed', collapsed);
   els.hudRevealBtn.hidden = !collapsed;
+  requestAnimationFrame(fitCanvasToStage);
 }
 
 function releaseAllVirtualInputs() {
@@ -686,6 +813,12 @@ function updateVpadVisible(visible) {
   if (!visible) {
     releaseAllVirtualInputs();
   }
+  requestAnimationFrame(fitCanvasToStage);
+}
+
+function updateMixerHudBadge() {
+  const muted = (state.prefs.audioMixer.muteMask & MIXER_MUTE_MASTER) !== 0;
+  els.btnMixer?.classList.toggle('is-active', muted);
 }
 
 function updateCtrlSkipUi(active) {
@@ -725,45 +858,87 @@ async function startGame(game) {
   state.activeGame = game;
   els.libraryView.hidden = true;
   els.playerView.hidden = false;
-  els.playerTitle.textContent = game.title;
+  const cleanInitialTitle = formatPlayerTitle(game.title, game.gameId);
+  els.playerTitle.textContent = cleanInitialTitle;
+  els.playerTitle.title = cleanInitialTitle;
   els.playerEngineBadge.textContent = engineDisplayName(game.engine);
   els.playerEngineBadge.className = `badge badge-engine badge-${game.engine}`;
   updateSpeedUi(100);
   updateCtrlSkipUi(false);
+  updateMixerHudBadge();
   updateHudDrawerOpen(false);
+  if (els.btnQuickSave) els.btnQuickSave.hidden = game.engine !== 'xsystem4';
   const mobileCaps = detectMobileCapabilities();
   updateHudCollapsed(mobileCaps.isTouch && mobileCaps.isCompactLandscape);
   updateVpadVisible(mobileCaps.isTouch);
   syncViewportHeight();
+  startCanvasFitObservers();
   setPlayerLoading(true, t('player.loading'));
 
   // Update lastPlayedAt asynchronously
   saveLibraryGame({ ...game, lastPlayedAt: Date.now() }).catch(() => {});
+
+  // Load optional per-game custom font if configured
+  const customFontRow = game.customFontName ? await getCustomFont(game.id).catch(() => null) : null;
 
   try {
     const runtime = await launchGameRuntime({
       game,
       fileMap,
       canvas: els.canvas,
+      launchOptions: {
+        encoding: game.encoding || 'auto',
+        customFontBytes: customFontRow?.bytes || null,
+        audioMixer: state.prefs.audioMixer,
+        upscaler: {
+          mode: state.prefs.display.upscalerMode,
+          strength: state.prefs.display.upscalerStrength,
+          vibrance: state.prefs.display.upscalerVibrance,
+          gamma: state.prefs.display.upscalerGamma,
+        },
+        uiScale: state.prefs.uiScale,
+      },
       onStatus: (stage, vars) => {
         if (stage === 'loadingEngine') {
           setPlayerLoading(true, t('player.loadingEngine', { engine: engineDisplayName(game.engine) }));
         } else if (stage === 'loadingAssets') {
-          setPlayerLoading(true, t('player.loadingAssets'));
+          if (vars && vars.total > 0 && vars.percent >= 0) {
+            setPlayerLoading(
+              true,
+              t('player.loadingAssetsProgress', {
+                loaded: formatBytes(vars.loaded),
+                total: formatBytes(vars.total),
+                pct: vars.percent,
+              }),
+              vars.percent,
+            );
+          } else if (vars && vars.loaded > 0) {
+            setPlayerLoading(true, t('player.loadingAssetsBytes', { loaded: formatBytes(vars.loaded) }));
+          } else {
+            setPlayerLoading(true, t('player.loadingAssets'));
+          }
         } else if (stage === 'syncingSaves') {
           setPlayerLoading(true, t('player.syncingSaves'));
         } else if (stage === 'mountingGame') {
           setPlayerLoading(true, t('player.mountingGame', { count: vars?.count ?? fileMap.size }));
         } else if (stage === 'starting') {
-          setPlayerLoading(true, t('player.starting', { title: game.title }));
-          setTimeout(() => setPlayerLoading(false), 650);
+          setPlayerLoading(true, t('player.starting', { title: cleanInitialTitle }));
+          setTimeout(() => {
+            setPlayerLoading(false);
+            fitCanvasToStage();
+          }, 650);
         }
       },
       onTitleChange: (newTitle) => {
-        if (newTitle) {
-          els.playerTitle.textContent = newTitle;
-          document.title = `${newTitle} — AliceHub`;
+        const cleaned = formatPlayerTitle(newTitle, cleanInitialTitle);
+        if (cleaned) {
+          els.playerTitle.textContent = cleaned;
+          els.playerTitle.title = cleaned;
+          document.title = `${cleaned} — AliceHub`;
         }
+      },
+      onWindowSizeChanged: () => {
+        fitCanvasToStage();
       },
       onSkipStateChange: (_enabled, activated) => {
         updateCtrlSkipUi(activated);
@@ -779,10 +954,14 @@ async function startGame(game) {
     });
 
     state.activeRuntime = runtime;
+    if (els.btnQuickSave) els.btnQuickSave.hidden = !runtime.supportsQuickSave();
     setPlayerLoading(false);
+    fitCanvasToStage();
+    setTimeout(fitCanvasToStage, 250);
     els.canvas.focus();
     startGamepadPolling();
   } catch (err) {
+    stopCanvasFitObservers();
     setPlayerLoading(false);
     els.playerView.hidden = true;
     els.libraryView.hidden = false;
@@ -799,7 +978,9 @@ async function startGame(game) {
 }
 
 async function exitToLibrary() {
+  closePanelModal();
   stopGamepadPolling();
+  stopCanvasFitObservers();
   releaseAllVirtualInputs();
   updateHudDrawerOpen(false);
   if (!state.activeRuntime) {
@@ -835,14 +1016,22 @@ function sendCanvasMouseClick(button, overrideX = null, overrideY = null) {
   }, 45);
 }
 
-function bindHoldKeyButton(btn, code, key, keyCode, { rightClick = false } = {}) {
+function bindHoldKeyButton(btn, code, key, keyCode, { rightClick = false, minHoldMs = 45 } = {}) {
   if (!btn) return { release() {} };
   let activePointerId = null;
+  let pressedAt = 0;
+  let pendingReleaseTimer = null;
+
   const down = (e) => {
     e.preventDefault();
     state.activeRuntime?.unlockAudio?.();
     if (activePointerId !== null) return;
+    if (pendingReleaseTimer) {
+      clearTimeout(pendingReleaseTimer);
+      pendingReleaseTimer = null;
+    }
     activePointerId = e.pointerId;
+    pressedAt = Date.now();
     try {
       btn.setPointerCapture?.(e.pointerId);
     } catch {
@@ -864,13 +1053,31 @@ function bindHoldKeyButton(btn, code, key, keyCode, { rightClick = false } = {})
     }
     activePointerId = null;
     btn.classList.remove('is-pressed');
-    state.activeRuntime?.sendKey(code, key, keyCode, false);
+    const elapsed = Date.now() - pressedAt;
+    const delay = e === null ? 0 : Math.max(0, minHoldMs - elapsed);
+    if (delay > 0) {
+      pendingReleaseTimer = setTimeout(() => {
+        pendingReleaseTimer = null;
+        state.activeRuntime?.sendKey(code, key, keyCode, false);
+      }, delay);
+    } else {
+      state.activeRuntime?.sendKey(code, key, keyCode, false);
+    }
   };
   btn.addEventListener('pointerdown', down);
   btn.addEventListener('pointerup', release);
   btn.addEventListener('pointercancel', release);
   btn.addEventListener('lostpointercapture', release);
-  return { release: () => release(null) };
+  return {
+    release: () => {
+      if (pendingReleaseTimer) {
+        clearTimeout(pendingReleaseTimer);
+        pendingReleaseTimer = null;
+        state.activeRuntime?.sendKey(code, key, keyCode, false);
+      }
+      release(null);
+    },
+  };
 }
 
 /* ==========================================================================
@@ -1107,6 +1314,422 @@ async function handleExportSave(saveKey, gameId) {
 }
 
 /* ==========================================================================
+   Game Control Panel Modal (Audio Mixer / Quick Save / Display / Modifier / Shortcuts)
+   ========================================================================== */
+function revokeQuickSaveThumbUrls() {
+  for (const url of state.qsThumbUrls) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+  state.qsThumbUrls.length = 0;
+}
+
+function openPanelModal(tab = 'audio') {
+  updateHudDrawerOpen(false);
+  state.panelActiveTab = tab;
+  state.qsConfirmDeleteSlot = null;
+  state.modConfirmActionKey = null;
+  state.modConfirmRestart = false;
+  els.panelModal.hidden = false;
+  selectPanelTab(tab);
+}
+
+function closePanelModal() {
+  if (!els.panelModal || els.panelModal.hidden) return;
+  els.panelModal.hidden = true;
+  state.qsConfirmDeleteSlot = null;
+  state.modConfirmActionKey = null;
+  state.modConfirmRestart = false;
+  revokeQuickSaveThumbUrls();
+  els.canvas?.focus?.();
+}
+
+function selectPanelTab(tab) {
+  state.panelActiveTab = tab;
+  const supportsQs = Boolean(state.activeRuntime?.supportsQuickSave?.());
+  if (els.tabBtnQuickSave) els.tabBtnQuickSave.hidden = !supportsQs;
+
+  for (const btn of document.querySelectorAll('[data-panel-tab]')) {
+    btn.classList.toggle('is-active', btn.dataset.panelTab === tab);
+  }
+  for (const paneId of ['audio', 'quicksave', 'display', 'modifier', 'shortcuts']) {
+    const pane = $(`panel-tab-${paneId}`);
+    if (pane) pane.hidden = paneId !== tab;
+  }
+
+  if (tab === 'audio') renderMixerTab();
+  else if (tab === 'quicksave') renderQuickSaveTab();
+  else if (tab === 'display') renderDisplayTab();
+  else if (tab === 'modifier') renderModifierTab();
+}
+
+function applyAndPersistAudioMixer(next) {
+  state.prefs = savePlayerPrefs({ ...state.prefs, audioMixer: { ...state.prefs.audioMixer, ...next } });
+  state.activeRuntime?.setAudioMixer?.(state.prefs.audioMixer);
+  updateMixerHudBadge();
+  renderMixerTab();
+}
+
+function renderMixerTab() {
+  const m = state.prefs.audioMixer;
+  const rtState = state.activeRuntime?.getAudioMixer?.();
+  const hasVoice = rtState ? Boolean(rtState.hasVoice !== false && state.activeGame?.engine !== 'system3') : true;
+  if (els.mixerVoiceRow) els.mixerVoiceRow.hidden = !hasVoice;
+
+  const rows = [
+    ['master', 1],
+    ['bgm', 2],
+    ['se', 4],
+    ['voice', 8],
+  ];
+  for (const [key, bit] of rows) {
+    const slider = $(`mixer-${key}`);
+    const valEl = $(`mixer-${key}-val`);
+    const muteBtn = $(`mixer-mute-${key}`);
+    if (slider) slider.value = String(m[key]);
+    if (valEl) valEl.textContent = `${m[key]}%`;
+    if (muteBtn) {
+      const muted = (m.muteMask & bit) !== 0;
+      muteBtn.classList.toggle('is-muted', muted);
+      muteBtn.textContent = t(muted ? 'mixer.unmute' : 'mixer.mute');
+    }
+  }
+}
+
+function renderQuickSaveTab() {
+  revokeQuickSaveThumbUrls();
+  const rt = state.activeRuntime;
+  const supported = Boolean(rt?.supportsQuickSave?.());
+  els.qsUnsupported.hidden = supported;
+  els.qsSubtitle.hidden = !supported;
+  els.qsGrid.innerHTML = '';
+  if (!supported) return;
+
+  const data = rt.quicksaveList();
+  const slots = Array.isArray(data?.slots) ? data.slots : [];
+  state.qsSlots = slots;
+
+  for (let idx = 1; idx <= 10; idx++) {
+    const slot = slots.find((s) => s.slot === idx) || { slot: idx, exists: false };
+    const card = document.createElement('div');
+    card.className = `qs-card${slot.exists ? ' is-populated' : ''}`;
+
+    const thumbWrap = document.createElement('div');
+    thumbWrap.className = 'qs-thumb-wrap';
+
+    const badge = document.createElement('span');
+    badge.className = 'qs-slot-badge';
+    badge.textContent = t('qs.slot', { slot: idx });
+    thumbWrap.appendChild(badge);
+
+    if (slot.exists && slot.thumbnailPath) {
+      const blob = rt.readFsBlob(slot.thumbnailPath, 'image/png');
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        state.qsThumbUrls.push(url);
+        const img = document.createElement('img');
+        img.className = 'qs-thumb';
+        img.src = url;
+        img.alt = t('qs.slot', { slot: idx });
+        thumbWrap.appendChild(img);
+      } else {
+        const empty = document.createElement('span');
+        empty.className = 'qs-empty-thumb';
+        empty.textContent = formatBytes(slot.sizeBytes || 0);
+        thumbWrap.appendChild(empty);
+      }
+    } else {
+      const empty = document.createElement('span');
+      empty.className = 'qs-empty-thumb';
+      empty.textContent = slot.exists ? formatBytes(slot.sizeBytes || 0) : t('qs.empty');
+      thumbWrap.appendChild(empty);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'qs-meta';
+    if (slot.exists) {
+      const parts = [];
+      if (slot.timestampMs) parts.push(formatDate(slot.timestampMs));
+      if (slot.sizeBytes) parts.push(formatBytes(slot.sizeBytes));
+      if (slot.compatible === false) parts.push(t('qs.incompatible'));
+      meta.textContent = parts.join(' · ') || t('qs.slot', { slot: idx });
+    } else {
+      meta.textContent = t('qs.empty');
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'qs-actions';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-primary';
+    saveBtn.disabled = state.qsBusy;
+    saveBtn.textContent = t('qs.save');
+    saveBtn.addEventListener('click', () => handleQuickSaveOp(false, idx));
+
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.className = 'btn btn-secondary';
+    loadBtn.disabled = state.qsBusy || !slot.exists || slot.compatible === false;
+    loadBtn.textContent = t('qs.load');
+    loadBtn.addEventListener('click', () => handleQuickSaveOp(true, idx));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    const armed = state.qsConfirmDeleteSlot === idx;
+    delBtn.className = armed ? 'btn btn-danger qs-del-btn' : 'btn btn-ghost btn-remove qs-del-btn';
+    delBtn.disabled = state.qsBusy || !slot.exists;
+    delBtn.title = t('qs.delete');
+    delBtn.setAttribute('aria-label', armed ? t('qs.deleteConfirm') : t('qs.delete'));
+    delBtn.textContent = armed ? t('qs.deleteConfirm') : '🗑';
+    delBtn.addEventListener('click', () => handleQuickSaveDelete(idx));
+
+    actions.append(saveBtn, loadBtn, delBtn);
+    card.append(thumbWrap, meta, actions);
+    els.qsGrid.appendChild(card);
+  }
+}
+
+async function handleQuickSaveOp(isLoad, slot) {
+  if (!state.activeRuntime || state.qsBusy) return;
+  state.qsBusy = true;
+  state.qsConfirmDeleteSlot = null;
+  renderQuickSaveTab();
+  showToast(t(isLoad ? 'qs.loading' : 'qs.saving', { slot }), { persist: true });
+  try {
+    const res = isLoad
+      ? await state.activeRuntime.quicksaveLoad(slot)
+      : await state.activeRuntime.quicksaveSave(slot);
+    if (res?.ok) {
+      showToast(t(isLoad ? 'qs.loaded' : 'qs.saved', { slot }));
+      if (isLoad) {
+        closePanelModal();
+      }
+    } else {
+      showToast(t('qs.failed', { reason: res?.error || 'error' }), { duration: 4000 });
+    }
+  } catch (err) {
+    showToast(t('qs.failed', { reason: err?.message || String(err) }), { duration: 4000 });
+  } finally {
+    state.qsBusy = false;
+    if (!els.panelModal.hidden && state.panelActiveTab === 'quicksave') {
+      renderQuickSaveTab();
+    }
+  }
+}
+
+async function handleQuickSaveDelete(slot) {
+  if (!state.activeRuntime || state.qsBusy) return;
+  if (state.qsConfirmDeleteSlot !== slot) {
+    state.qsConfirmDeleteSlot = slot;
+    renderQuickSaveTab();
+    setTimeout(() => {
+      if (state.qsConfirmDeleteSlot === slot) {
+        state.qsConfirmDeleteSlot = null;
+        if (!els.panelModal.hidden && state.panelActiveTab === 'quicksave') {
+          renderQuickSaveTab();
+        }
+      }
+    }, 4000);
+    return;
+  }
+  state.qsConfirmDeleteSlot = null;
+  state.qsBusy = true;
+  try {
+    const res = await state.activeRuntime.quicksaveDelete(slot);
+    if (res?.ok) {
+      showToast(t('qs.deleted', { slot }));
+    } else {
+      showToast(t('qs.failed', { reason: res?.error || 'delete_failed' }));
+    }
+  } finally {
+    state.qsBusy = false;
+    if (!els.panelModal.hidden && state.panelActiveTab === 'quicksave') {
+      renderQuickSaveTab();
+    }
+  }
+}
+
+function populateUpscalerSelect() {
+  if (!els.selectUpscaler) return;
+  const lang = getLang();
+  const cur = state.prefs.display.upscalerMode;
+  els.selectUpscaler.innerHTML = '';
+  for (const mode of UPSCALER_MODES) {
+    const opt = document.createElement('option');
+    opt.value = mode.id;
+    opt.textContent = mode[lang] || mode.en;
+    if (mode.id === cur) opt.selected = true;
+    els.selectUpscaler.appendChild(opt);
+  }
+}
+
+function applyDisplayPrefsToRuntime() {
+  fitCanvasToStage();
+  const d = state.prefs.display;
+  if (state.activeRuntime?.supportsUpscaler?.()) {
+    state.activeRuntime.setUpscaler({
+      mode: d.upscalerMode,
+      strength: d.upscalerStrength,
+      vibrance: d.upscalerVibrance,
+      gamma: d.upscalerGamma,
+    });
+  }
+  const u = state.prefs.uiScale;
+  state.activeRuntime?.setUiScale?.(u.fontPct, u.scrollbarPct);
+}
+
+function renderDisplayTab() {
+  const d = state.prefs.display;
+  const u = state.prefs.uiScale;
+  for (const btn of document.querySelectorAll('[data-scale-mode]')) {
+    btn.classList.toggle('is-active', btn.dataset.scaleMode === d.scaleMode);
+  }
+  if (els.togglePixelArt) els.togglePixelArt.checked = Boolean(d.pixelArt);
+
+  const hasUpscaler = Boolean(state.activeRuntime?.supportsUpscaler?.());
+  if (els.displayUpscalerGroup) els.displayUpscalerGroup.hidden = !hasUpscaler;
+  if (hasUpscaler) {
+    populateUpscalerSelect();
+    els.upscalerStrength.value = String(d.upscalerStrength);
+    els.upscalerStrengthVal.textContent = `${d.upscalerStrength}%`;
+    els.upscalerVibrance.value = String(d.upscalerVibrance);
+    els.upscalerVibranceVal.textContent = d.upscalerVibrance > 0 ? `+${d.upscalerVibrance}` : String(d.upscalerVibrance);
+    els.upscalerGamma.value = String(d.upscalerGamma);
+    els.upscalerGammaVal.textContent = (d.upscalerGamma / 100).toFixed(2);
+  }
+
+  const uiInfo = state.activeRuntime?.getUiScale?.() || { supported: false, hasScrollbar: false };
+  if (els.displayUiScaleGroup) els.displayUiScaleGroup.hidden = !uiInfo.supported;
+  if (uiInfo.supported) {
+    els.uiscaleFont.value = String(u.fontPct);
+    els.uiscaleFontVal.textContent = `${u.fontPct}%`;
+    if (els.uiscaleScrollbarRow) els.uiscaleScrollbarRow.hidden = !uiInfo.hasScrollbar;
+    if (uiInfo.hasScrollbar) {
+      els.uiscaleScrollbar.value = String(u.scrollbarPct);
+      els.uiscaleScrollbarVal.textContent = `${u.scrollbarPct}%`;
+    }
+  }
+}
+
+function renderModifierTab() {
+  const rt = state.activeRuntime;
+  if (!rt) return;
+
+  const canRestart = Boolean(rt.supportsRestart?.());
+  if (els.btnModRestart) {
+    els.btnModRestart.hidden = !canRestart;
+    els.btnModRestart.className = state.modConfirmRestart ? 'btn btn-danger' : 'btn btn-ghost btn-remove';
+    els.btnModRestart.textContent = t(state.modConfirmRestart ? 'mod.restartConfirm' : 'mod.restart');
+  }
+  if (els.btnModSkipMovie) {
+    els.btnModSkipMovie.hidden = !rt.isMoviePlaying?.();
+  }
+
+  const detectedId = rt.getModifierGame?.() || '';
+  const spec = getModifierSpec(rt.engine, detectedId);
+  if (!spec) {
+    els.modGameLabel.hidden = true;
+    els.modUnsupported.hidden = false;
+    els.modContent.hidden = true;
+    return;
+  }
+
+  const lang = getLang();
+  els.modGameLabel.hidden = false;
+  els.modGameLabel.textContent = t('mod.gameLabel', { game: detectedId });
+  els.modUnsupported.hidden = true;
+  els.modContent.hidden = false;
+
+  const locks = Array.isArray(spec.locks) ? spec.locks : [];
+  const inverted = spec.inverted || 0;
+  const currentMask = (rt.getModifierLocks?.(detectedId) || 0) ^ inverted;
+  els.modLocksSection.hidden = locks.length === 0;
+  els.modLocksList.innerHTML = '';
+  for (let bit = 0; bit < locks.length; bit++) {
+    const label = document.createElement('label');
+    label.className = 'mod-lock-item';
+    const span = document.createElement('span');
+    span.textContent = translateModifierLabel(locks[bit], lang);
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'toggle-input';
+    input.checked = Boolean(currentMask & (1 << bit));
+    input.addEventListener('change', () => {
+      const rawMask = rt.getModifierLocks?.(detectedId) || 0;
+      const toggled = rawMask ^ (1 << bit);
+      rt.setModifierLocks?.(detectedId, toggled);
+    });
+    label.append(span, input);
+    els.modLocksList.appendChild(label);
+  }
+
+  const actions = Array.isArray(spec.actions) ? spec.actions : [];
+  els.modActionsSection.hidden = actions.length === 0;
+  els.modActionsList.innerHTML = '';
+  for (let i = 0; i < actions.length; i++) {
+    const act = actions[i];
+    const key = `${detectedId}:${i}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const armed = state.modConfirmActionKey === key;
+    btn.className = armed ? 'btn btn-danger' : 'btn btn-secondary';
+    btn.textContent = armed ? t('mod.confirmAction') : translateModifierLabel(act.label, lang);
+    btn.addEventListener('click', () => {
+      if (act.confirm && state.modConfirmActionKey !== key) {
+        state.modConfirmActionKey = key;
+        renderModifierTab();
+        setTimeout(() => {
+          if (state.modConfirmActionKey === key) {
+            state.modConfirmActionKey = null;
+            if (!els.panelModal.hidden && state.panelActiveTab === 'modifier') renderModifierTab();
+          }
+        }, 4000);
+        return;
+      }
+      state.modConfirmActionKey = null;
+      rt.applyModifierAction?.(act.payload);
+      showToast(t('mod.queued'));
+      renderModifierTab();
+    });
+    els.modActionsList.appendChild(btn);
+  }
+}
+
+/* ==========================================================================
+   Per-Game Launch Settings Modal
+   ========================================================================== */
+async function openGameSettingsModal(game) {
+  state.editingGameId = game.id;
+  state.editingGameFontInfo = null;
+  els.gameSettingsSub.textContent = `${engineDisplayName(game.engine)} · ${game.gameId}`;
+  els.gsTitleInput.value = game.title || '';
+  els.gsEncodingGroup.hidden = game.engine === 'system3';
+  els.gsEncodingSelect.value = game.encoding || 'auto';
+
+  const fontRow = await getCustomFont(game.id).catch(() => null);
+  if (fontRow) {
+    state.editingGameFontInfo = { name: fontRow.name, size: fontRow.size };
+    els.gsFontStatus.textContent = `${fontRow.name} (${formatBytes(fontRow.size)})`;
+    els.btnGsFontClear.hidden = false;
+  } else {
+    els.gsFontStatus.textContent = t('gameSettings.fontDefault');
+    els.btnGsFontClear.hidden = true;
+  }
+  els.gameSettingsModal.hidden = false;
+}
+
+function closeGameSettingsModal() {
+  if (!els.gameSettingsModal) return;
+  els.gameSettingsModal.hidden = true;
+  state.editingGameId = null;
+  state.editingGameFontInfo = null;
+}
+
+/* ==========================================================================
    Initialization & Event Wiring
    ========================================================================== */
 function updateLangButtons() {
@@ -1128,6 +1751,11 @@ function initDomRefs() {
   els.folderInput = $('folder-input');
   els.zipInput = $('zip-input');
   els.saveZipInput = $('save-zip-input');
+  els.customFontInput = $('custom-font-input');
+  els.storageInfo = $('storage-info');
+  els.storageQuotaText = $('storage-quota-text');
+  els.storageCacheText = $('storage-cache-text');
+  els.btnClearCache = $('btn-clear-cache');
   els.searchInput = $('search-input');
   els.libraryCount = $('library-count');
   els.gameGrid = $('game-grid');
@@ -1135,6 +1763,7 @@ function initDomRefs() {
   els.emptyTitle = $('empty-title');
   els.emptyDesc = $('empty-desc');
 
+  els.playerStage = $('player-stage');
   els.canvas = $('canvas');
   els.playerHud = $('player-hud');
   els.hudDrawer = $('hud-drawer');
@@ -1144,8 +1773,13 @@ function initDomRefs() {
   els.playerEngineBadge = $('player-engine-badge');
   els.playerLoading = $('player-loading');
   els.playerLoadingText = $('player-loading-text');
+  els.playerLoadingProgress = $('player-loading-progress');
+  els.playerLoadingBar = $('player-loading-bar');
   els.speedSlider = $('speed-slider');
   els.speedValue = $('speed-value');
+  els.btnMixer = $('btn-mixer');
+  els.btnQuickSave = $('btn-quicksave');
+  els.btnPlayerPanel = $('btn-player-panel');
   els.btnCtrlSkip = $('btn-ctrl-skip');
   els.btnScreenshot = $('btn-screenshot');
   els.btnVpad = $('btn-vpad');
@@ -1163,6 +1797,47 @@ function initDomRefs() {
   els.saveModal = $('save-modal');
   els.saveList = $('save-list');
   els.saveEmpty = $('save-empty');
+
+  els.panelModal = $('panel-modal');
+  els.tabBtnQuickSave = $('tab-btn-quicksave');
+  els.mixerVoiceRow = $('mixer-voice-row');
+  els.qsSubtitle = $('qs-subtitle');
+  els.qsUnsupported = $('qs-unsupported');
+  els.qsGrid = $('qs-grid');
+  els.togglePixelArt = $('toggle-pixel-art');
+  els.displayUpscalerGroup = $('display-upscaler-group');
+  els.selectUpscaler = $('select-upscaler');
+  els.upscalerStrength = $('upscaler-strength');
+  els.upscalerStrengthVal = $('upscaler-strength-val');
+  els.upscalerVibrance = $('upscaler-vibrance');
+  els.upscalerVibranceVal = $('upscaler-vibrance-val');
+  els.upscalerGamma = $('upscaler-gamma');
+  els.upscalerGammaVal = $('upscaler-gamma-val');
+  els.displayUiScaleGroup = $('display-uiscale-group');
+  els.uiscaleFont = $('uiscale-font');
+  els.uiscaleFontVal = $('uiscale-font-val');
+  els.uiscaleScrollbarRow = $('uiscale-scrollbar-row');
+  els.uiscaleScrollbar = $('uiscale-scrollbar');
+  els.uiscaleScrollbarVal = $('uiscale-scrollbar-val');
+  els.btnModSkipMovie = $('btn-mod-skip-movie');
+  els.btnModRestart = $('btn-mod-restart');
+  els.modGameLabel = $('mod-game-label');
+  els.modUnsupported = $('mod-unsupported');
+  els.modContent = $('mod-content');
+  els.modLocksSection = $('mod-locks-section');
+  els.modLocksList = $('mod-locks-list');
+  els.modActionsSection = $('mod-actions-section');
+  els.modActionsList = $('mod-actions-list');
+
+  els.gameSettingsModal = $('game-settings-modal');
+  els.gameSettingsSub = $('game-settings-sub');
+  els.gsTitleInput = $('gs-title-input');
+  els.gsEncodingGroup = $('gs-encoding-group');
+  els.gsEncodingSelect = $('gs-encoding-select');
+  els.gsFontStatus = $('gs-font-status');
+  els.btnGsFontUpload = $('btn-gs-font-upload');
+  els.btnGsFontClear = $('btn-gs-font-clear');
+  els.btnGsSave = $('btn-gs-save');
 }
 
 function bindEvents() {
@@ -1174,9 +1849,19 @@ function bindEvents() {
       applyI18nToDOM();
       applyMobileDropzoneHints();
       renderLibrary();
+      refreshStorageInfo();
       if (!els.saveModal.hidden) renderSaveModal();
+      if (!els.panelModal.hidden) selectPanelTab(state.panelActiveTab);
     });
   }
+
+  // Clear static asset cache button
+  els.btnClearCache?.addEventListener('click', async () => {
+    await clearAssetCache();
+    clearRuntimeAssetMemoryCache();
+    showToast(t('toast.cacheCleared'));
+    await refreshStorageInfo();
+  });
 
   // Import triggers
   $('btn-import-folder')?.addEventListener('click', openFolderPicker);
@@ -1297,13 +1982,195 @@ function bindEvents() {
     if (!state.activeRuntime || !state.activeGame) return;
     try {
       const blob = await state.activeRuntime.captureScreenshot();
-      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
+      const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
       const name = `${state.activeGame.gameId}-${stamp}.png`;
       triggerDownload(blob, name, 'image/png');
       showToast(t('toast.screenshotSaved', { name }));
     } catch (err) {
       showToast(t('toast.screenshotFailed', { reason: err?.message || String(err) }));
     }
+  });
+
+  // Control Panel & Mixer / QuickSave modal triggers
+  els.btnMixer?.addEventListener('click', () => openPanelModal('audio'));
+  els.btnQuickSave?.addEventListener('click', () => openPanelModal('quicksave'));
+  els.btnPlayerPanel?.addEventListener('click', () => openPanelModal('display'));
+  for (const closeEl of document.querySelectorAll('[data-close-panel]')) {
+    closeEl.addEventListener('click', closePanelModal);
+  }
+  for (const tabBtn of document.querySelectorAll('[data-panel-tab]')) {
+    tabBtn.addEventListener('click', () => selectPanelTab(tabBtn.dataset.panelTab));
+  }
+
+  // Audio Mixer sliders & mute toggles
+  for (const key of ['master', 'bgm', 'se', 'voice']) {
+    $(`mixer-${key}`)?.addEventListener('input', (e) => {
+      applyAndPersistAudioMixer({ [key]: Number(e.target.value) || 0 });
+    });
+  }
+  for (const muteBtn of document.querySelectorAll('.mixer-mute-btn')) {
+    muteBtn.addEventListener('click', () => {
+      const bit = Number(muteBtn.dataset.muteBit) || 0;
+      const nextMask = state.prefs.audioMixer.muteMask ^ bit;
+      applyAndPersistAudioMixer({ muteMask: nextMask });
+    });
+  }
+  $('btn-mixer-reset')?.addEventListener('click', () => {
+    applyAndPersistAudioMixer({ ...DEFAULT_AUDIO_MIXER });
+  });
+
+  // Display, Upscaler & Font Scale controls
+  for (const seg of document.querySelectorAll('[data-scale-mode]')) {
+    seg.addEventListener('click', () => {
+      state.prefs = savePlayerPrefs({
+        ...state.prefs,
+        display: { ...state.prefs.display, scaleMode: seg.dataset.scaleMode },
+      });
+      applyDisplayPrefsToRuntime();
+      renderDisplayTab();
+    });
+  }
+  els.togglePixelArt?.addEventListener('change', (e) => {
+    state.prefs = savePlayerPrefs({
+      ...state.prefs,
+      display: { ...state.prefs.display, pixelArt: Boolean(e.target.checked) },
+    });
+    applyDisplayPrefsToRuntime();
+  });
+  els.selectUpscaler?.addEventListener('change', (e) => {
+    state.prefs = savePlayerPrefs({
+      ...state.prefs,
+      display: { ...state.prefs.display, upscalerMode: e.target.value || 'default' },
+    });
+    applyDisplayPrefsToRuntime();
+  });
+  for (const [elKey, prefKey] of [
+    ['upscalerStrength', 'upscalerStrength'],
+    ['upscalerVibrance', 'upscalerVibrance'],
+    ['upscalerGamma', 'upscalerGamma'],
+  ]) {
+    els[elKey]?.addEventListener('input', (e) => {
+      state.prefs = savePlayerPrefs({
+        ...state.prefs,
+        display: { ...state.prefs.display, [prefKey]: Number(e.target.value) },
+      });
+      applyDisplayPrefsToRuntime();
+      renderDisplayTab();
+    });
+  }
+  els.uiscaleFont?.addEventListener('input', (e) => {
+    state.prefs = savePlayerPrefs({
+      ...state.prefs,
+      uiScale: { ...state.prefs.uiScale, fontPct: Number(e.target.value) || 100 },
+    });
+    applyDisplayPrefsToRuntime();
+    renderDisplayTab();
+  });
+  els.uiscaleScrollbar?.addEventListener('input', (e) => {
+    state.prefs = savePlayerPrefs({
+      ...state.prefs,
+      uiScale: { ...state.prefs.uiScale, scrollbarPct: Number(e.target.value) || 100 },
+    });
+    applyDisplayPrefsToRuntime();
+    renderDisplayTab();
+  });
+  $('btn-display-reset')?.addEventListener('click', () => {
+    state.prefs = savePlayerPrefs({
+      ...state.prefs,
+      display: { ...DEFAULT_DISPLAY_PREFS },
+      uiScale: { ...DEFAULT_UI_SCALE },
+    });
+    applyDisplayPrefsToRuntime();
+    renderDisplayTab();
+  });
+
+  // Modifier utility buttons (Skip Movie & Restart Game)
+  els.btnModSkipMovie?.addEventListener('click', () => {
+    const ok = state.activeRuntime?.skipMovie?.();
+    showToast(t(ok ? 'mod.movieSkipped' : 'mod.noMovie'));
+    if (ok) closePanelModal();
+  });
+  els.btnModRestart?.addEventListener('click', () => {
+    if (!state.activeRuntime) return;
+    if (!state.modConfirmRestart) {
+      state.modConfirmRestart = true;
+      renderModifierTab();
+      setTimeout(() => {
+        if (state.modConfirmRestart) {
+          state.modConfirmRestart = false;
+          if (!els.panelModal.hidden && state.panelActiveTab === 'modifier') renderModifierTab();
+        }
+      }, 4000);
+      return;
+    }
+    state.modConfirmRestart = false;
+    const ok = state.activeRuntime.restart();
+    if (ok) {
+      showToast(t('mod.restarted'));
+      closePanelModal();
+    }
+  });
+
+  // Per-Game Launch Settings Modal
+  for (const closeEl of document.querySelectorAll('[data-close-game-settings]')) {
+    closeEl.addEventListener('click', closeGameSettingsModal);
+  }
+  els.btnGsFontUpload?.addEventListener('click', () => {
+    els.customFontInput.value = '';
+    els.customFontInput.click();
+  });
+  els.customFontInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    const gameId = state.editingGameId;
+    if (!file || !gameId) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const saved = await saveCustomFont(gameId, file.name, bytes);
+      state.editingGameFontInfo = { name: saved.name, size: saved.size };
+      els.gsFontStatus.textContent = `${saved.name} (${formatBytes(saved.size)})`;
+      els.btnGsFontClear.hidden = false;
+      const existing = state.games.find((g) => g.id === gameId);
+      if (existing) {
+        await saveLibraryGame({ ...existing, customFontName: saved.name });
+        await refreshData();
+      }
+      showToast(t('gameSettings.fontSaved', { name: saved.name }));
+    } catch (err) {
+      showToast(t('toast.importFailed', { reason: err?.message || String(err) }));
+    }
+  });
+  els.btnGsFontClear?.addEventListener('click', async () => {
+    const gameId = state.editingGameId;
+    if (!gameId) return;
+    await deleteCustomFont(gameId);
+    state.editingGameFontInfo = null;
+    els.gsFontStatus.textContent = t('gameSettings.fontDefault');
+    els.btnGsFontClear.hidden = true;
+    const existing = state.games.find((g) => g.id === gameId);
+    if (existing) {
+      await saveLibraryGame({ ...existing, customFontName: null });
+      await refreshData();
+    }
+    showToast(t('gameSettings.fontCleared'));
+  });
+  els.btnGsSave?.addEventListener('click', async () => {
+    const gameId = state.editingGameId;
+    const existing = state.games.find((g) => g.id === gameId);
+    if (!existing) {
+      closeGameSettingsModal();
+      return;
+    }
+    const nextTitle = els.gsTitleInput.value.trim() || existing.title;
+    const nextEncoding = els.gsEncodingSelect.value || 'auto';
+    await saveLibraryGame({
+      ...existing,
+      title: nextTitle,
+      encoding: nextEncoding,
+      customFontName: state.editingGameFontInfo?.name || null,
+    });
+    showToast(t('gameSettings.saved', { title: nextTitle }));
+    closeGameSettingsModal();
+    await refreshData();
   });
 
   els.btnVpad.addEventListener('click', () => updateVpadVisible(!state.vpadVisible));
@@ -1397,8 +2264,12 @@ function bindEvents() {
   window.addEventListener('resize', () => {
     syncViewportHeight();
     applyMobileDropzoneHints();
+    fitCanvasToStage();
   });
-  window.addEventListener('orientationchange', () => setTimeout(syncViewportHeight, 120));
+  window.addEventListener('orientationchange', () => setTimeout(() => {
+    syncViewportHeight();
+    fitCanvasToStage();
+  }, 120));
   window.addEventListener('blur', releaseAllVirtualInputs);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) releaseAllVirtualInputs();
@@ -1412,13 +2283,54 @@ function bindEvents() {
     showToast(t('toast.gamepadDisconnected'));
   });
 
-  // Escape closes Save Manager modal or mobile HUD drawer
+  // Escape closes open modals/drawers; non-colliding player shortcuts when playing
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!els.saveModal.hidden) {
+      if (!els.panelModal.hidden) {
+        closePanelModal();
+      } else if (!els.gameSettingsModal.hidden) {
+        closeGameSettingsModal();
+      } else if (!els.saveModal.hidden) {
         closeSaveModal();
       } else if (state.hudDrawerOpen) {
         updateHudDrawerOpen(false);
+      }
+      return;
+    }
+
+    if (!state.activeRuntime) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.key === 'F9' && state.activeRuntime.supportsQuickSave?.()) {
+      e.preventDefault();
+      if (!els.panelModal.hidden && state.panelActiveTab === 'quicksave') {
+        closePanelModal();
+      } else {
+        openPanelModal('quicksave');
+      }
+      return;
+    }
+
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      const lower = String(e.key || '').toLowerCase();
+      if (lower === '1' || lower === '2' || lower === '3') {
+        e.preventDefault();
+        const pct = lower === '1' ? 100 : lower === '2' ? 200 : 300;
+        updateSpeedUi(pct);
+        state.activeRuntime.setSpeed(pct);
+        showToast(t('toast.speedSet', { pct }), { duration: 1500 });
+      } else if (lower === 'm') {
+        e.preventDefault();
+        const nextMask = state.prefs.audioMixer.muteMask ^ MIXER_MUTE_MASTER;
+        applyAndPersistAudioMixer({ muteMask: nextMask });
+        showToast(t((nextMask & MIXER_MUTE_MASTER) ? 'toast.muted' : 'toast.unmuted'), { duration: 1500 });
+      } else if (lower === 's') {
+        e.preventDefault();
+        els.btnScreenshot?.click();
+      } else if (lower === 'h') {
+        e.preventDefault();
+        updateHudCollapsed(!state.hudCollapsed);
       }
     }
   });
