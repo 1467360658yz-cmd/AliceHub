@@ -98,15 +98,15 @@ class RuntimeSession : public QObject
     Q_PROPERTY(qint64 pid READ pid NOTIFY changed)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY changed)   // panel visible -> poll state
-    Q_PROPERTY(QString liveGame READ liveGame NOTIFY changed)            // modifier game id reported by the engine
-    Q_PROPERTY(QVariantMap definition READ definition NOTIFY changed)    // ModifierCatalog entry or {}
+    Q_PROPERTY(QString liveGame READ liveGame NOTIFY definitionChanged)  // modifier game id reported by the engine
+    Q_PROPERTY(QVariantMap definition READ definition NOTIFY definitionChanged) // ModifierCatalog entry or {}
     Q_PROPERTY(int speed READ speed NOTIFY changed)
     Q_PROPERTY(bool ctrlSkip READ ctrlSkip NOTIFY changed)
     Q_PROPERTY(bool movieActive READ movieActive NOTIFY changed)
     Q_PROPERTY(int locks READ locks NOTIFY changed)
-    Q_PROPERTY(QVariantMap liveState READ liveState NOTIFY changed)       // parsed engine state JSON
-    Q_PROPERTY(QVariantList characters READ characters NOTIFY changed)   // [{index,label,values}]
-    Q_PROPERTY(QString summary READ summary NOTIFY changed)
+    Q_PROPERTY(QVariantMap liveState READ liveState NOTIFY liveStateChanged) // parsed engine state JSON
+    Q_PROPERTY(QVariantList characters READ characters NOTIFY charactersChanged) // [{index,label,values}]
+    Q_PROPERTY(QString summary READ summary NOTIFY liveStateChanged)
     Q_PROPERTY(bool hidden READ hidden NOTIFY changed)
     Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)            // fps, avgFrameMs, lowFps, renderer
     Q_PROPERTY(QString feedback READ feedback NOTIFY feedbackChanged)
@@ -115,10 +115,10 @@ class RuntimeSession : public QObject
     Q_PROPERTY(int scrollbarScale READ scrollbarScale NOTIFY uiScaleChanged)
     Q_PROPERTY(QVariantMap upscaler READ upscaler NOTIFY upscalerChanged)
     Q_PROPERTY(int upscalerMode READ upscalerMode NOTIFY upscalerChanged)
-    Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY changed)    // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
-    Q_PROPERTY(QVariantMap quickSave READ quickSave NOTIFY changed)      // supported, maxSlots, ainSig, slots
-    Q_PROPERTY(bool quickSaveSupported READ quickSaveSupported NOTIFY changed)
-    Q_PROPERTY(bool quickSaveBusy READ quickSaveBusy NOTIFY changed)
+    Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY audioMixerChanged) // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
+    Q_PROPERTY(QVariantMap quickSave READ quickSave NOTIFY quickSaveChanged) // supported, maxSlots, ainSig, slots
+    Q_PROPERTY(bool quickSaveSupported READ quickSaveSupported NOTIFY quickSaveChanged)
+    Q_PROPERTY(bool quickSaveBusy READ quickSaveBusy NOTIFY quickSaveBusyChanged)
     Q_PROPERTY(bool screenshotBusy READ screenshotBusy NOTIFY screenshotBusyChanged)
     Q_PROPERTY(QString screenshotStatus READ screenshotStatus NOTIFY screenshotStatusChanged)
     Q_PROPERTY(QString lastScreenshotPath READ lastScreenshotPath NOTIFY screenshotChanged)
@@ -131,7 +131,7 @@ public:
     QString instanceId() const { return m_instance; }
     QString ipcDir() const { return m_client.dir(); }
     qint64 pid() const { return m_pid; }
-    void setPid(qint64 p) { m_pid = p; emit changed(); }
+    void setPid(qint64 p) { if (m_pid != p) { m_pid = p; emit changed(); } }
     bool connected() const { return m_connected; }
     bool active() const { return m_active; }
     void setActive(bool a);
@@ -197,6 +197,12 @@ public:
     RuntimeClient *client() { return &m_client; }
 signals:
     void changed();
+    void definitionChanged();
+    void charactersChanged();
+    void quickSaveChanged();
+    void quickSaveBusyChanged();
+    void audioMixerChanged();
+    void liveStateChanged();
     void closeRequested();
     void perfChanged();
     void feedbackChanged();

@@ -599,6 +599,7 @@ void gfx_Remove(void) {
 #ifdef ALICEHUB_IOS
 	alicehub_ios_set_background_hook(NULL);
 	alicehub_ios_set_audio_retry_hook(NULL);
+	alicehub_ios_set_quit_hook(NULL);
 #endif
 #ifdef __ANDROID__
 	android_perf_pacing_fini();
@@ -647,6 +648,11 @@ static void ios_background_changed(SDL_bool backgrounded) {
 	mixer_pause_all(backgrounded);
 	if (!backgrounded)
 		mixer_retry_audio_device();
+}
+
+static void ios_quit_game(void) {
+	xsystem35_clear_virtual_inputs();
+	xsystem35_modifier_apply_action("sys35_quit_game");
 }
 #elif defined(ALICEHUB_OHOS)
 void gfx_ohos_on_background(void) {
@@ -731,6 +737,7 @@ static void window_init(const char *render_driver) {
 #ifdef ALICEHUB_IOS
 	alicehub_ios_set_background_hook(ios_background_changed);
 	alicehub_ios_set_audio_retry_hook(mixer_retry_audio_device);
+	alicehub_ios_set_quit_hook(ios_quit_game);
 	alicehub_ios_prepare_window(gfx_window);
 #endif
 #if XSYSTEM35_SDL_VERSION == 3

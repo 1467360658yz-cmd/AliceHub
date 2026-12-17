@@ -154,6 +154,7 @@ function(isolate_engine name)
       -Wl,-exported_symbol,_alicehub_ios_bind_drawable
       -Wl,-exported_symbol,_alicehub_ios_set_background_hook
       -Wl,-exported_symbol,_alicehub_ios_set_audio_retry_hook
+      -Wl,-exported_symbol,_alicehub_ios_set_quit_hook
       -Wl,-exported_symbol,_alicehub_ios_set_gamepad_callbacks
       -Wl,-exported_symbol,_alicehub_ios_gamepad_command
       -Wl,-exported_symbol,_alicehub_ios_gamepad_frame

@@ -1,5 +1,7 @@
 // Session-local mailbox for the native UI. All VM changes use the engine's queued APIs.
 #import <AppKit/AppKit.h>
+#include <limits.h>
+#include <sys/stat.h>
 #if defined(ALICEHUB_MODIFIER_SYSTEM4)
 #include "../../xsystem4/include/modifier_api.h"
 extern void input_set_gamepad_config_json(const char *json);
@@ -255,19 +257,58 @@ __attribute__((constructor)) static void startModifier(void) {
 #elif !defined(ALICEHUB_MODIFIER_SYSTEM3)
     if (getenv("ALICEHUB_GAME_SPEED")) xsystem35_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
 #endif
+    NSString *reqPath = [directory stringByAppendingPathComponent:@"modifier-request.json"];
+    NSString *respPath = [directory stringByAppendingPathComponent:@"modifier-response.json"];
+    char reqPathBuf[PATH_MAX];
+    if (![reqPath getFileSystemRepresentation:reqPathBuf maxLength:sizeof(reqPathBuf)]) return;
+    NSString *reqPathCopy = [reqPath copy];
+    NSString *respPathCopy = [respPath copy];
+    NSData *reqPathBytes = [NSData dataWithBytes:reqPathBuf length:strlen(reqPathBuf) + 1];
     __block NSString *last = nil;
+    __block BOOL hasLastStat = NO;
+    __block ino_t lastIno = 0;
+    __block off_t lastSize = 0;
+    __block struct timespec lastMtime = {0, 0};
+    __block struct timespec lastCtime = {0, 0};
     dispatch_source_set_event_handler(timer, ^{
+        struct stat st;
+        const char *reqCPath = (const char *)reqPathBytes.bytes;
+        if (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 1024 * 1024)
+            return;
+        if (hasLastStat &&
+            st.st_ino == lastIno &&
+            st.st_size == lastSize &&
+            st.st_mtimespec.tv_sec == lastMtime.tv_sec &&
+            st.st_mtimespec.tv_nsec == lastMtime.tv_nsec &&
+            st.st_ctimespec.tv_sec == lastCtime.tv_sec &&
+            st.st_ctimespec.tv_nsec == lastCtime.tv_nsec) {
+            return;
+        }
         @autoreleasepool {
-            NSData *data = [NSData dataWithContentsOfFile:[directory stringByAppendingPathComponent:@"modifier-request.json"]];
+            NSData *data = [NSData dataWithContentsOfFile:reqPathCopy];
             if (!data || data.length > 1024*1024) return;
             NSDictionary *q = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if (![q isKindOfClass:NSDictionary.class] || ![q[@"id"] isKindOfClass:NSString.class] || ![q[@"op"] isKindOfClass:NSString.class] || ![q[@"expires"] isKindOfClass:NSNumber.class]) return;
-            if ([q[@"id"] isEqual:last]) return;
-            last = q[@"id"];
+            NSString *reqID = q[@"id"];
+            if ([reqID isEqual:last]) {
+                lastIno = st.st_ino;
+                lastSize = st.st_size;
+                lastMtime = st.st_mtimespec;
+                lastCtime = st.st_ctimespec;
+                hasLastStat = YES;
+                return;
+            }
             NSDictionary *result = [q[@"expires"] doubleValue] < NSDate.date.timeIntervalSince1970 ? @{@"error":@"Request expired"} : handle(q);
-            NSMutableDictionary *reply = [result mutableCopy]; reply[@"id"] = last;
+            NSMutableDictionary *reply = [result mutableCopy]; reply[@"id"] = reqID;
             NSData *output = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
-            [output writeToFile:[directory stringByAppendingPathComponent:@"modifier-response.json"] atomically:YES];
+            if (output && [output writeToFile:respPathCopy atomically:YES]) {
+                last = reqID;
+                lastIno = st.st_ino;
+                lastSize = st.st_size;
+                lastMtime = st.st_mtimespec;
+                lastCtime = st.st_ctimespec;
+                hasLastStat = YES;
+            }
         }
     });
     dispatch_resume(timer);

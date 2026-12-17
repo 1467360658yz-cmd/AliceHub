@@ -133,10 +133,14 @@ static bool write_file_atomic(const wchar_t *target_path, const char *data, size
 	}
 	CloseHandle(h);
 
-	for (int attempt = 0; attempt < 5; attempt++) {
+	for (int attempt = 0; attempt < 20; attempt++) {
 		if (MoveFileExW(tmp_path, target_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
 			return true;
-		Sleep(5);
+		DWORD err = GetLastError();
+		if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION)
+			break;
+		if (attempt < 19)
+			Sleep(10);
 	}
 	DeleteFileW(tmp_path);
 	return false;
@@ -618,8 +622,30 @@ static DWORD WINAPI modifier_ipc_worker(LPVOID unused)
 	}
 
 	char last_id[128] = {0};
+	bool has_last_attr = false;
+	FILETIME last_mtime = {0, 0};
+	DWORD last_size_hi = 0;
+	DWORD last_size_lo = 0;
 
 	for (;;) {
+		WIN32_FILE_ATTRIBUTE_DATA fad;
+		if (!GetFileAttributesExW(req_path, GetFileExInfoStandard, &fad) ||
+		    (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+		    fad.nFileSizeHigh > 0 ||
+		    fad.nFileSizeLow == 0 ||
+		    fad.nFileSizeLow > IPC_MAX_REQUEST_BYTES) {
+			Sleep(IPC_POLL_INTERVAL_MS);
+			continue;
+		}
+		if (has_last_attr &&
+		    fad.ftLastWriteTime.dwLowDateTime == last_mtime.dwLowDateTime &&
+		    fad.ftLastWriteTime.dwHighDateTime == last_mtime.dwHighDateTime &&
+		    fad.nFileSizeHigh == last_size_hi &&
+		    fad.nFileSizeLow == last_size_lo) {
+			Sleep(IPC_POLL_INTERVAL_MS);
+			continue;
+		}
+
 		char *raw = read_file_utf8_shared(req_path, IPC_MAX_REQUEST_BYTES);
 		if (raw) {
 			cJSON *q = cJSON_Parse(raw);
@@ -630,19 +656,33 @@ static DWORD WINAPI modifier_ipc_worker(LPVOID unused)
 				const cJSON *j_exp = cJSON_GetObjectItemCaseSensitive(q, "expires");
 				if (cJSON_IsString(j_id) && j_id->valuestring && j_id->valuestring[0] &&
 				    cJSON_IsString(j_op) && j_op->valuestring &&
-				    cJSON_IsNumber(j_exp) &&
-				    strncmp(j_id->valuestring, last_id, sizeof(last_id)) != 0) {
-					snprintf(last_id, sizeof(last_id), "%s", j_id->valuestring);
-					cJSON *reply = (j_exp->valuedouble < unix_time_now_seconds())
-						? make_error("Request expired")
-						: handle_request(q);
-					if (reply) {
-						cJSON_AddStringToObject(reply, "id", last_id);
-						char *out = cJSON_PrintUnformatted(reply);
-						cJSON_Delete(reply);
-						if (out) {
-							write_file_atomic(resp_path, out, strlen(out));
-							free(out);
+				    cJSON_IsNumber(j_exp)) {
+					if (strncmp(j_id->valuestring, last_id, sizeof(last_id)) == 0) {
+						last_mtime = fad.ftLastWriteTime;
+						last_size_hi = fad.nFileSizeHigh;
+						last_size_lo = fad.nFileSizeLow;
+						has_last_attr = true;
+					} else {
+						char req_id[128];
+						snprintf(req_id, sizeof(req_id), "%s", j_id->valuestring);
+						cJSON *reply = (j_exp->valuedouble < unix_time_now_seconds())
+							? make_error("Request expired")
+							: handle_request(q);
+						if (reply) {
+							cJSON_AddStringToObject(reply, "id", req_id);
+							char *out = cJSON_PrintUnformatted(reply);
+							cJSON_Delete(reply);
+							if (out) {
+								bool wrote = write_file_atomic(resp_path, out, strlen(out));
+								free(out);
+								if (wrote) {
+									snprintf(last_id, sizeof(last_id), "%s", req_id);
+									last_mtime = fad.ftLastWriteTime;
+									last_size_hi = fad.nFileSizeHigh;
+									last_size_lo = fad.nFileSizeLow;
+									has_last_attr = true;
+								}
+							}
 						}
 					}
 				}

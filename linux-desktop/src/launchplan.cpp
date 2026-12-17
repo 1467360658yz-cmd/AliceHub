@@ -169,7 +169,7 @@ static QString asset(const QString &dir, const char *rel, const char *alt = null
     return {};
 }
 
-LaunchPlan Launch::plan(const LaunchRequest &req)
+LaunchPlan Launch::plan(const LaunchRequest &req, bool dryRun)
 {
     LaunchPlan p;
     if (req.engineBinary.isEmpty() || !QFileInfo(req.engineBinary).isExecutable()) {
@@ -184,16 +184,23 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
     if (!p.ok()) return p;
 
     p.saveDir = saveDirFor(req.root, req.engine, req.name, p.gameDir, p.target);
-    if (p.saveDir.isEmpty() || !QDir().mkpath(p.saveDir) || !hub_save_recover(b(p.saveDir).constData()) ||
-        !QDir().mkpath(p.saveDir)) {
+    if (p.saveDir.isEmpty()) {
+        p.error = QStringLiteral("Cannot create a writable save folder");
+        return p;
+    }
+    if (!dryRun &&
+        (!QDir().mkpath(p.saveDir) || !hub_save_recover(b(p.saveDir).constData()) ||
+         !QDir().mkpath(p.saveDir))) {
         p.error = QStringLiteral("Cannot create a writable save folder");
         return p;
     }
     p.errorFile = req.root + QStringLiteral("/.launch-error-%1").arg(req.errorTag ? req.errorTag : QCoreApplication::applicationPid());
-    QFile::remove(p.errorFile);
+    if (!dryRun)
+        QFile::remove(p.errorFile);
 
     const QString xs4Home = req.root + QStringLiteral("/xsystem4");
-    QDir().mkpath(xs4Home);
+    if (!dryRun)
+        QDir().mkpath(xs4Home);
 
     QProcessEnvironment env = req.baseEnv;
     env.insert("ALICEHUB_ROOT", req.root);
@@ -293,7 +300,8 @@ LaunchPlan Launch::plan(const LaunchRequest &req)
     if (req.engine == 0 && req.system3Locks) env.insert("ALICEHUB_SYS3_MODIFIER_LOCKS", QString::number(req.system3Locks));
     // Developer overrides (Android DeveloperConfig parity).
     if (req.fullLog) {
-        QDir().mkpath(req.root + QStringLiteral("/logs"));
+        if (!dryRun)
+            QDir().mkpath(req.root + QStringLiteral("/logs"));
         env.insert("ALICEHUB_FULL_LOG_PATH", req.root + QStringLiteral("/logs/full_debug.log"));
         env.insert("ALICEHUB_VERBOSE_LOG", QStringLiteral("1"));
     }

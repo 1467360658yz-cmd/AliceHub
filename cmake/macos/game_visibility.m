@@ -1,4 +1,7 @@
 #import <AppKit/AppKit.h>
+#include <limits.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "game_audio.h"
 
@@ -12,43 +15,108 @@ __attribute__((constructor)) static void AliceHubVisibilityStart(void) {
     const char *path = getenv("ALICEHUB_VISIBILITY_DIR");
     if (!path || !*path) return;
     NSString *directory = [NSString stringWithUTF8String:path];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        __block NSString *last = nil;
-        NSHashTable<NSWindow *> *windows = [NSHashTable weakObjectsHashTable];
-        __block BOOL applying = NO;
-        static dispatch_source_t timer;
-        timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(timer, ^{
-            NSString *request = [NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"request"] encoding:NSUTF8StringEncoding error:nil];
-            if (applying || !request || [request isEqualToString:last]) return;
-            if ([request hasPrefix:@"hide:"]) {
-                if (!alicehub_audio_set_suspended(true)) return;
-                [windows removeAllObjects];
-                for (NSWindow *window in NSApp.windows) {
-                    if (window.visible || window.miniaturized) {
-                        [windows addObject:window];
-                        [window orderOut:nil];
-                    }
-                }
-                [NSApp hide:nil];
-            } else if ([request hasPrefix:@"show:"]) {
-                [NSApp unhideWithoutActivation];
-                for (NSWindow *window in (windows.count ? windows.allObjects : NSApp.windows)) {
-                    if (window.miniaturized) [window deminiaturize:nil];
-                    [window makeKeyAndOrderFront:nil];
-                }
-                if (!alicehub_audio_set_suspended(false)) return;
-                // Keep references so a repeated show request can recover focus as well.
-            } else return;
-            applying = YES;
-            // Publish only after the current AppKit transaction and WindowServer flush.
+    if (!directory) return;
+    NSString *reqPath = [directory stringByAppendingPathComponent:@"request"];
+    NSString *ackPath = [directory stringByAppendingPathComponent:@"ack"];
+    char reqPathBuf[PATH_MAX];
+    if (![reqPath getFileSystemRepresentation:reqPathBuf maxLength:sizeof(reqPathBuf)]) return;
+    NSData *reqPathBytes = [NSData dataWithBytes:reqPathBuf length:strlen(reqPathBuf) + 1];
+
+    // Poll request file metadata on a background serial queue so idle ticks never wake
+    // the main thread or perform main-thread disk I/O. Only dispatch to main on change.
+    dispatch_queue_t pollQueue = dispatch_queue_create("AliceHub.Visibility.Poll", DISPATCH_QUEUE_SERIAL);
+    NSHashTable<NSWindow *> *windows = [NSHashTable weakObjectsHashTable];
+    __block NSString *lastAcked = nil;
+    __block BOOL inFlight = NO;
+    __block BOOL hasLastStat = NO;
+    __block ino_t lastIno = 0;
+    __block off_t lastSize = 0;
+    __block struct timespec lastMtime = {0, 0};
+    __block struct timespec lastCtime = {0, 0};
+
+    static dispatch_source_t timer;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pollQueue);
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        if (inFlight) return;
+        struct stat st;
+        const char *reqCPath = (const char *)reqPathBytes.bytes;
+        if (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 4096)
+            return;
+        if (hasLastStat &&
+            st.st_ino == lastIno &&
+            st.st_size == lastSize &&
+            st.st_mtimespec.tv_sec == lastMtime.tv_sec &&
+            st.st_mtimespec.tv_nsec == lastMtime.tv_nsec &&
+            st.st_ctimespec.tv_sec == lastCtime.tv_sec &&
+            st.st_ctimespec.tv_nsec == lastCtime.tv_nsec) {
+            return;
+        }
+        @autoreleasepool {
+            NSString *request = [NSString stringWithContentsOfFile:reqPath encoding:NSUTF8StringEncoding error:nil];
+            if (!request) return;
+            if ([request isEqualToString:lastAcked]) {
+                lastIno = st.st_ino;
+                lastSize = st.st_size;
+                lastMtime = st.st_mtimespec;
+                lastCtime = st.st_ctimespec;
+                hasLastStat = YES;
+                return;
+            }
+            BOOL isHide = [request hasPrefix:@"hide:"];
+            BOOL isShow = !isHide && [request hasPrefix:@"show:"];
+            if (!isHide && !isShow) return;
+
+            inFlight = YES;
+            ino_t snapIno = st.st_ino;
+            off_t snapSize = st.st_size;
+            struct timespec snapMtime = st.st_mtimespec;
+            struct timespec snapCtime = st.st_ctimespec;
             dispatch_async(dispatch_get_main_queue(), ^{
-                for (NSWindow *window in windows) [window flushWindow];
-                if ([request writeToFile:[directory stringByAppendingPathComponent:@"ack"] atomically:YES encoding:NSUTF8StringEncoding error:nil]) last = request;
-                applying = NO;
+                if (isHide) {
+                    if (!alicehub_audio_set_suspended(true)) {
+                        dispatch_async(pollQueue, ^{ inFlight = NO; });
+                        return;
+                    }
+                    [windows removeAllObjects];
+                    for (NSWindow *window in NSApp.windows) {
+                        if (window.visible || window.miniaturized) {
+                            [windows addObject:window];
+                            [window orderOut:nil];
+                        }
+                    }
+                    [NSApp hide:nil];
+                } else {
+                    [NSApp unhideWithoutActivation];
+                    for (NSWindow *window in (windows.count ? windows.allObjects : NSApp.windows)) {
+                        if (window.miniaturized) [window deminiaturize:nil];
+                        [window makeKeyAndOrderFront:nil];
+                    }
+                    if (!alicehub_audio_set_suspended(false)) {
+                        dispatch_async(pollQueue, ^{ inFlight = NO; });
+                        return;
+                    }
+                    // Keep references so a repeated show request can recover focus as well.
+                }
+                // Publish only after the current AppKit transaction and WindowServer flush.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    for (NSWindow *window in windows) [window flushWindow];
+                    dispatch_async(pollQueue, ^{
+                        @autoreleasepool {
+                            if ([request writeToFile:ackPath atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+                                lastAcked = request;
+                                lastIno = snapIno;
+                                lastSize = snapSize;
+                                lastMtime = snapMtime;
+                                lastCtime = snapCtime;
+                                hasLastStat = YES;
+                            }
+                        }
+                        inFlight = NO;
+                    });
+                });
             });
-        });
-        dispatch_resume(timer);
+        }
     });
+    dispatch_resume(timer);
 }

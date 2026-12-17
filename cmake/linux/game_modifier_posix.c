@@ -627,13 +627,21 @@ void alicehub_desktop_visibility_poll(void)
 	desktop_set_visibility(true);
 	atomic_store(&g_visibility_applied, true);
 	const struct timespec delay = { 0, 50 * 1000000L };
+	bool quitting = false;
 	while (atomic_load(&g_visibility_request)) {
 		nanosleep(&delay, NULL);
 		SDL_PumpEvents();
 		/* Drop input that arrives while hidden so it is not replayed on restore. */
 		SDL_FlushEvents(SDL_KEYDOWN, SDL_CONTROLLERSENSORUPDATE);
-		if (SDL_HasEvent(SDL_QUIT))
+		if (SDL_HasEvent(SDL_QUIT)) {
+			quitting = true;
 			break;
+		}
+	}
+	if (quitting) {
+		atomic_store(&g_visibility_request, 0);
+		atomic_store(&g_visibility_applied, false);
+		return;
 	}
 	desktop_set_visibility(false);
 	atomic_store(&g_visibility_applied, false);
@@ -668,9 +676,38 @@ static void *modifier_ipc_worker(void *unused)
 		return NULL;
 
 	char last_id[128] = {0};
+	bool has_last_stat = false;
+	ino_t last_ino = 0;
+	off_t last_size = 0;
+	struct timespec last_mtime = {0, 0};
+	struct timespec last_ctime = {0, 0};
 	const struct timespec delay = { 0, IPC_POLL_INTERVAL_MS * 1000000L };
 
 	for (;;) {
+		struct stat st;
+		if (stat(req_path, &st) != 0 || !S_ISREG(st.st_mode) ||
+		    st.st_size <= 0 || (uint64_t)st.st_size > IPC_MAX_REQUEST_BYTES) {
+			nanosleep(&delay, NULL);
+			continue;
+		}
+#if defined(__APPLE__) || defined(__FreeBSD__)
+		const struct timespec cur_mtime = st.st_mtimespec;
+		const struct timespec cur_ctime = st.st_ctimespec;
+#else
+		const struct timespec cur_mtime = st.st_mtim;
+		const struct timespec cur_ctime = st.st_ctim;
+#endif
+		if (has_last_stat &&
+		    st.st_ino == last_ino &&
+		    st.st_size == last_size &&
+		    cur_mtime.tv_sec == last_mtime.tv_sec &&
+		    cur_mtime.tv_nsec == last_mtime.tv_nsec &&
+		    cur_ctime.tv_sec == last_ctime.tv_sec &&
+		    cur_ctime.tv_nsec == last_ctime.tv_nsec) {
+			nanosleep(&delay, NULL);
+			continue;
+		}
+
 		char *raw = read_file_utf8_shared(req_path, IPC_MAX_REQUEST_BYTES);
 		if (raw) {
 			cJSON *q = cJSON_Parse(raw);
@@ -681,19 +718,35 @@ static void *modifier_ipc_worker(void *unused)
 				const cJSON *j_exp = cJSON_GetObjectItemCaseSensitive(q, "expires");
 				if (cJSON_IsString(j_id) && j_id->valuestring && j_id->valuestring[0] &&
 				    cJSON_IsString(j_op) && j_op->valuestring &&
-				    cJSON_IsNumber(j_exp) &&
-				    strncmp(j_id->valuestring, last_id, sizeof(last_id)) != 0) {
-					snprintf(last_id, sizeof(last_id), "%s", j_id->valuestring);
-					cJSON *reply = (j_exp->valuedouble < unix_time_now_seconds())
-						? make_error("Request expired")
-						: handle_desktop_request(q);
-					if (reply) {
-						cJSON_AddStringToObject(reply, "id", last_id);
-						char *out = cJSON_PrintUnformatted(reply);
-						cJSON_Delete(reply);
-						if (out) {
-							write_file_atomic(resp_path, out, strlen(out));
-							free(out);
+				    cJSON_IsNumber(j_exp)) {
+					if (strncmp(j_id->valuestring, last_id, sizeof(last_id)) == 0) {
+						last_ino = st.st_ino;
+						last_size = st.st_size;
+						last_mtime = cur_mtime;
+						last_ctime = cur_ctime;
+						has_last_stat = true;
+					} else {
+						char req_id[128];
+						snprintf(req_id, sizeof(req_id), "%s", j_id->valuestring);
+						cJSON *reply = (j_exp->valuedouble < unix_time_now_seconds())
+							? make_error("Request expired")
+							: handle_desktop_request(q);
+						if (reply) {
+							cJSON_AddStringToObject(reply, "id", req_id);
+							char *out = cJSON_PrintUnformatted(reply);
+							cJSON_Delete(reply);
+							if (out) {
+								bool wrote = write_file_atomic(resp_path, out, strlen(out));
+								free(out);
+								if (wrote) {
+									snprintf(last_id, sizeof(last_id), "%s", req_id);
+									last_ino = st.st_ino;
+									last_size = st.st_size;
+									last_mtime = cur_mtime;
+									last_ctime = cur_ctime;
+									has_last_stat = true;
+								}
+							}
 						}
 					}
 				}

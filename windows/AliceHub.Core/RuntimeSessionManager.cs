@@ -9,6 +9,10 @@ namespace AliceHub.Core;
 public sealed class RuntimeGameSession : IDisposable
 {
     private bool _disposed;
+    private int _quitRequested;
+
+    public bool TryMarkQuitRequested() =>
+        Interlocked.Exchange(ref _quitRequested, 1) == 0;
 
     public RuntimeGameSession(
         string launchId,
@@ -188,33 +192,46 @@ public sealed class RuntimeSessionManager
     {
         get
         {
+            RuntimeGameSession? result;
+            List<RuntimeGameSession>? dead;
             lock (_lock)
             {
-                PruneExitedLocked();
+                dead = PruneExitedLocked();
                 if (_activeLaunchId is not null && _sessions.TryGetValue(_activeLaunchId, out var active))
-                    return active;
-                return _sessions.Values.LastOrDefault();
+                    result = active;
+                else
+                    result = _sessions.Values.LastOrDefault();
             }
+            FinalizeExited(dead);
+            return result;
         }
     }
 
     public IReadOnlyList<RuntimeGameSession> GetActiveSessions()
     {
+        List<RuntimeGameSession> result;
+        List<RuntimeGameSession>? dead;
         lock (_lock)
         {
-            PruneExitedLocked();
-            return _sessions.Values.ToList();
+            dead = PruneExitedLocked();
+            result = _sessions.Values.ToList();
         }
+        FinalizeExited(dead);
+        return result;
     }
 
     public RuntimeGameSession? GetSessionForInstance(string instanceId)
     {
+        RuntimeGameSession? result;
+        List<RuntimeGameSession>? dead;
         lock (_lock)
         {
-            PruneExitedLocked();
-            return _sessions.Values.FirstOrDefault(
+            dead = PruneExitedLocked();
+            result = _sessions.Values.FirstOrDefault(
                 s => string.Equals(s.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase));
         }
+        FinalizeExited(dead);
+        return result;
     }
 
     public Task<ScreenshotResult> TakeCleanScreenshotAsync(CancellationToken ct = default)
@@ -326,15 +343,36 @@ public sealed class RuntimeSessionManager
         }
     }
 
-    private void PruneExitedLocked()
+    private List<RuntimeGameSession>? PruneExitedLocked()
     {
-        var dead = _sessions.Values.Where(s => !s.IsAlive).ToList();
+        List<RuntimeGameSession>? dead = null;
+        foreach (var s in _sessions.Values)
+        {
+            if (!s.IsAlive)
+            {
+                dead ??= [];
+                dead.Add(s);
+            }
+        }
+        if (dead is null)
+            return null;
         foreach (var s in dead)
         {
             _sessions.Remove(s.LaunchId);
             if (string.Equals(_activeLaunchId, s.LaunchId, StringComparison.Ordinal))
                 _activeLaunchId = _sessions.Keys.LastOrDefault();
+        }
+        return dead;
+    }
+
+    private void FinalizeExited(List<RuntimeGameSession>? dead)
+    {
+        if (dead is null)
+            return;
+        foreach (var s in dead)
+        {
             s.Dispose();
+            SessionEnded?.Invoke(this, s);
         }
     }
 }

@@ -98,9 +98,11 @@ Kirigami.ScrollablePage {
         }
         RowLayout {
             Kirigami.FormData.label: I18n.tr("缓存", "Cache", "キャッシュ")
-            QQC2.Label { id: cacheInfo; property var c: Maintenance.scanCache()
-                text: (c.totalBytes / 1048576).toFixed(1) + " MiB · " + I18n.tr("在线 ", "online ", "オンライン ") + (c.onlineBytes / 1048576).toFixed(1) + " · " + I18n.tr("翻译 ", "translation ", "翻訳 ") + (c.translationBytes / 1048576).toFixed(1) + " · " + I18n.tr("临时 ", "temp ", "一時 ") + (c.tempBytes / 1048576).toFixed(1) }
-            QQC2.Button { text: I18n.tr("清理…", "Clean…", "削除…"); icon.name: "edit-clear-all"; enabled: cacheInfo.c.totalBytes > 0 && !Maintenance.busy; onClicked: page.openDialog("cache") }
+            QQC2.Label { id: cacheInfo; readonly property var c: Maintenance.cacheStats
+                text: Maintenance.scanningCache
+                    ? I18n.tr("正在统计缓存…", "Calculating cache…", "キャッシュを集計中…")
+                    : ((c.totalBytes / 1048576).toFixed(1) + " MiB · " + I18n.tr("在线 ", "online ", "オンライン ") + (c.onlineBytes / 1048576).toFixed(1) + " · " + I18n.tr("翻译 ", "translation ", "翻訳 ") + (c.translationBytes / 1048576).toFixed(1) + " · " + I18n.tr("临时 ", "temp ", "一時 ") + (c.tempBytes / 1048576).toFixed(1)) }
+            QQC2.Button { text: I18n.tr("清理…", "Clean…", "削除…"); icon.name: "edit-clear-all"; enabled: !Maintenance.scanningCache && cacheInfo.c.totalBytes > 0 && !Maintenance.busy; onClicked: page.openDialog("cache") }
         }
         QQC2.Label { visible: Maintenance.busy || Maintenance.status.length > 0; text: Maintenance.status; wrapMode: Text.Wrap; Layout.maximumWidth: Kirigami.Units.gridUnit * 24 }
 
@@ -156,12 +158,18 @@ Kirigami.ScrollablePage {
     }
 
     // Dialogs reachable from --view (screenshots) and buttons above.
+    Component.onCompleted: Maintenance.scanCacheAsync()
     function openDialog(name) {
-        if (name === "migrate") { migrateTarget.text = ""; migrateDialog.open() }
+        if (name === "migrate") { migrateTarget.text = ""; migrateValidateTimer.stop(); Maintenance.validateTargetAsync(""); migrateDialog.open() }
         else if (name === "cache") { cacheDialog.open() }
         else if (name === "terms") termsDialog.open()
     }
-    Connections { target: Maintenance; function onFinished(op, ok, message) { applicationWindow().showMessage(message); cacheInfo.c = Maintenance.scanCache() } }
+    Timer {
+        id: migrateValidateTimer
+        interval: 200
+        onTriggered: Maintenance.validateTargetAsync(migrateTarget.text)
+    }
+    Connections { target: Maintenance; function onFinished(op, ok, message) { applicationWindow().showMessage(message); if (op !== "clearCache") Maintenance.scanCacheAsync() } }
     FileDialog { id: sfPicker; nameFilters: ["SoundFont (*.sf2 *.sf3)"]; onAccepted: Prefs.customSoundFontPath = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, "")) }
     FileDialog { id: fontPicker; nameFilters: [I18n.tr("字体", "Fonts", "フォント") + " (*.ttf *.otf *.ttc)"]
         onAccepted: { const n = Maintenance.importFont(decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))); applicationWindow().showMessage(n ? I18n.tr("已导入：", "Imported: ", "追加しました：") + n : I18n.tr("不是有效的字体文件", "Not a valid font file", "有効なフォントではありません")) } }
@@ -178,13 +186,15 @@ Kirigami.ScrollablePage {
                               "ゲーム・セーブ・設定を新しい場所にコピーして検証し、次回起動時に切り替えます。元のフォルダーは残ります。") }
             QQC2.Label { text: I18n.tr("当前：", "Current: ", "現在：") + Prefs.dataRoot; opacity: 0.75; elide: Text.ElideMiddle; Layout.fillWidth: true }
             RowLayout { Layout.fillWidth: true
-                QQC2.TextField { id: migrateTarget; Layout.fillWidth: true; placeholderText: "/mnt/games/AliceHub" }
+                QQC2.TextField { id: migrateTarget; Layout.fillWidth: true; placeholderText: "/mnt/games/AliceHub"
+                    onTextChanged: migrateValidateTimer.restart() }
                 QQC2.Button { icon.name: "document-open-folder"; onClicked: folderPicker.open() } }
-            QQC2.Label { readonly property string err: migrateTarget.text ? Maintenance.validateTarget(migrateTarget.text) : ""
+            QQC2.Label { readonly property string err: migrateTarget.text ? Maintenance.targetValidationError : ""
                 visible: err.length > 0; text: err; color: Kirigami.Theme.negativeTextColor; wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
         customFooterActions: [ Kirigami.Action { text: I18n.tr("开始迁移", "Move", "移動を開始"); icon.name: "folder-move"
-            enabled: migrateTarget.text.length > 0 && !Maintenance.validateTarget(migrateTarget.text); onTriggered: { Maintenance.migrate(migrateTarget.text); migrateDialog.close() } } ]
+            enabled: migrateTarget.text.length > 0 && !Maintenance.validatingTarget && Maintenance.validatedTarget === migrateTarget.text && Maintenance.targetValidationError.length === 0
+            onTriggered: { Maintenance.migrate(migrateTarget.text); migrateDialog.close() } } ]
     }
     Kirigami.PromptDialog {
         id: cacheDialog
@@ -192,7 +202,7 @@ Kirigami.ScrollablePage {
         subtitle: I18n.tr("将删除在线目录缓存、翻译缓存与临时文件（%1 MiB，%2 个文件）。游戏与存档不受影响。", "Deletes the online catalog cache, translation cache and temporary files (%1 MiB, %2 files). Games and saves are not touched.",
                           "オンラインカタログ・翻訳キャッシュ・一時ファイル（%1 MiB、%2 ファイル）を削除します。ゲームとセーブは削除されません。").arg((cacheInfo.c.totalBytes / 1048576).toFixed(1)).arg(cacheInfo.c.files)
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
-        onAccepted: { Maintenance.clearCache(); cacheInfo.c = Maintenance.scanCache() }
+        onAccepted: Maintenance.clearCacheAsync()
     }
     Kirigami.PromptDialog {
         id: termsDialog

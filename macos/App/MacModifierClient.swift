@@ -157,6 +157,17 @@ final class MacModifierClient: @unchecked Sendable {
         guard let handler = closeGameHandler else { postFailure(client); return }
         handler(client)
     }
+    static func sendQuit(directory: URL, timeout: TimeInterval = 0.6) {
+        let targetDir = directory.standardizedFileURL
+        let active = current
+        ioQueue.async {
+            if let active, active.directory.standardizedFileURL == targetDir {
+                _ = try? active.request("quit", timeout: timeout)
+            } else if let client = try? MacModifierClient(directory: targetDir) {
+                _ = try? client.request("quit", timeout: timeout)
+            }
+        }
+    }
     static func sendCoalesced(key: String, op: String, _ args: [String: Any] = [:]) {
         guard let client = current else { postFailure(); return }
         coalesceLock.lock()

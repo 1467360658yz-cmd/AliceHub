@@ -598,7 +598,10 @@ struct GameUpscalingSettingsView: View {
             }
         }
 
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: GameUpscaling.didChangeNotification)) { note in
+            if let changedGameID = note.userInfo?["gameID"] as? String, changedGameID != game.id {
+                return
+            }
             defaultsRevision &+= 1
         }
 #if os(macOS)

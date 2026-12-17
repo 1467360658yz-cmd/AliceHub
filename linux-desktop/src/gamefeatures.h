@@ -100,6 +100,11 @@ class Maintenance : public QObject
     Q_PROPERTY(QString dataRoot READ dataRoot CONSTANT)
     Q_PROPERTY(QString pendingRoot READ pendingRoot NOTIFY changed)   // storage-location.json target (after restart)
     Q_PROPERTY(QStringList fonts READ fonts NOTIFY changed)
+    Q_PROPERTY(QVariantMap cacheStats READ cacheStats NOTIFY cacheChanged)
+    Q_PROPERTY(bool scanningCache READ scanningCache NOTIFY cacheChanged)
+    Q_PROPERTY(QString targetValidationError READ targetValidationError NOTIFY targetValidationChanged)
+    Q_PROPERTY(bool validatingTarget READ validatingTarget NOTIFY targetValidationChanged)
+    Q_PROPERTY(QString validatedTarget READ validatedTarget NOTIFY targetValidationChanged)
 public:
     Maintenance(AppSettings *settings, EngineLauncher *launcher, DownloadQueue *downloads, QObject *parent = nullptr);
     bool busy() const { return m_busy; }
@@ -107,15 +112,23 @@ public:
     QString dataRoot() const;
     QString pendingRoot() const;
     QStringList fonts() const;
+    QVariantMap cacheStats() const { return m_cacheStats; }
+    bool scanningCache() const { return m_scanningCache; }
+    QString targetValidationError() const { return m_targetValidationError; }
+    bool validatingTarget() const { return m_validatingTarget; }
+    QString validatedTarget() const { return m_validatedTarget; }
 
     // cache cleaner: {onlineBytes, translationBytes, tempBytes, files, totalBytes}
     Q_INVOKABLE QVariantMap scanCache() const;
+    Q_INVOKABLE void scanCacheAsync();
     Q_INVOKABLE QVariantMap clearCache();
+    Q_INVOKABLE void clearCacheAsync();
     // System 4 shader binary cache (<root>/.cache/shader_cache): {dir, fileCount, totalBytes}
     Q_INVOKABLE QVariantMap shaderCacheStats() const;
     Q_INVOKABLE int clearShaderCache();
     // storage migration: copy the data root to target, then point storage-location.json at it
     Q_INVOKABLE QString validateTarget(const QString &target) const;
+    Q_INVOKABLE void validateTargetAsync(const QString &target);
     Q_INVOKABLE void migrate(const QString &target);
     Q_INVOKABLE QString resetStorageLocation();
     // diagnostics bundle (.zip): environment, settings (sanitised), logs (redacted), audio probe
@@ -131,13 +144,23 @@ public:
     static void installMessageHandler();                        // logs/alicehub.log (+ .prev)
 signals:
     void changed();
+    void cacheChanged();
+    void targetValidationChanged();
     void finished(const QString &op, bool ok, const QString &message);
 private:
+    QString validateTargetBasics(const QString &target, bool createIfMissing, QString *cleanTarget = nullptr, QString *cleanSource = nullptr, QString *storageProbePath = nullptr) const;
     AppSettings *m_settings;
     EngineLauncher *m_launcher;
     DownloadQueue *m_downloads;
     bool m_busy = false;
     QString m_status;
+    QVariantMap m_cacheStats;
+    bool m_scanningCache = false;
+    quint64 m_cacheScanGen = 0;
+    QString m_targetValidationError;
+    QString m_validatedTarget;
+    bool m_validatingTarget = false;
+    quint64 m_validateGen = 0;
 };
 
 class Shortcuts : public QObject

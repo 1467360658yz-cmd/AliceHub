@@ -19,8 +19,10 @@ Kirigami.ScrollablePage {
     property var eff: Prefs.effectiveDisplayAudio(game.engine === undefined ? 2 : game.engine, game.instanceId || "")
     property var tcfg: Translation.gameConfig(game.instanceId || "")
     property var upCfg: game.path ? Tools.upscalerConfig(game.path) : Tools.upscalerDefaults(0)
+    property var pendingUpscalerPatch: null
     property bool upExpanded: false
     property var uiSc: game.instanceId ? Tools.uiScale(game.instanceId) : ({ fontScale: 100, scrollbarScale: 100 })
+    property var pendingUiScale: null
     readonly property var fpsValues: [0, 30, 60, 90, 120, 144]
     function setOvr(fields) {
         const o = fields === null ? {} : Object.assign({}, ovr, fields)
@@ -38,24 +40,33 @@ Kirigami.ScrollablePage {
         if (!upGamma.pressed) upGamma.value = upCfg.gamma !== undefined ? upCfg.gamma : 100
         if (!upMinScale.pressed) upMinScale.value = upCfg.minScale !== undefined ? upCfg.minScale : 100
     }
-    function saveUpscaler(patch, immediate) {
-        if (!game.path) return
-        const next = Object.assign({}, upCfg, patch)
+    function flushUpscalerSave() {
+        upSaveTimer.stop()
+        if (!game.path || !pendingUpscalerPatch) return
+        const next = Object.assign({}, upCfg, pendingUpscalerPatch)
+        pendingUpscalerPatch = null
         Tools.setUpscalerConfig(game.path, next)
         upCfg = Tools.upscalerConfig(game.path)
         syncUpscalerControls()
         plan = Launcher.preview(game.engine, game.name)
         if (game.engine === 2 && page.session) {
-            if (immediate) {
-                upLiveTimer.stop()
-                page.session.setUpscaler(upCfg)
-            } else {
-                upLiveTimer.restart()
-            }
+            page.session.setUpscaler(upCfg)
+        }
+    }
+    function saveUpscaler(patch, immediate) {
+        if (!game.path) return
+        pendingUpscalerPatch = Object.assign({}, pendingUpscalerPatch || {}, patch)
+        upCfg = Object.assign({}, upCfg, patch)
+        if (immediate) {
+            flushUpscalerSave()
+        } else {
+            upSaveTimer.restart()
         }
     }
     function setUpscalerMode(modeIdx) {
         if (!game.path) return
+        upSaveTimer.stop()
+        pendingUpscalerPatch = null
         const next = Tools.upscalerDefaults(modeIdx)
         Tools.setUpscalerConfig(game.path, next)
         upCfg = Tools.upscalerConfig(game.path)
@@ -63,18 +74,31 @@ Kirigami.ScrollablePage {
         syncUpscalerControls()
         plan = Launcher.preview(game.engine, game.name)
         if (game.engine === 2 && page.session) {
-            upLiveTimer.stop()
             page.session.setUpscaler(upCfg)
         }
     }
-    function saveUiScale(fontPct, sbPct) {
+    function flushUiScaleSave() {
+        uiScaleSaveTimer.stop()
+        if (!game.instanceId || !pendingUiScale) return
+        const target = pendingUiScale
+        pendingUiScale = null
+        const effectiveSb = game.engine === 2 ? target.sb : 100
+        Tools.setUiScale(game.instanceId, target.font, effectiveSb, game.engine)
+        uiSc = Tools.uiScale(game.instanceId)
+        if (!preFontScale.pressed) preFontScale.value = uiSc.fontScale
+        if (!preSbScale.pressed) preSbScale.value = uiSc.scrollbarScale
+        plan = Launcher.preview(game.engine, game.name)
+    }
+    function saveUiScale(fontPct, sbPct, immediate) {
         if (!game.instanceId) return
         const effectiveSb = game.engine === 2 ? sbPct : 100
-        Tools.setUiScale(game.instanceId, fontPct, effectiveSb, game.engine)
-        uiSc = Tools.uiScale(game.instanceId)
-        preFontScale.value = uiSc.fontScale
-        preSbScale.value = uiSc.scrollbarScale
-        plan = Launcher.preview(game.engine, game.name)
+        pendingUiScale = { font: fontPct, sb: effectiveSb }
+        uiSc = { fontScale: fontPct, scrollbarScale: effectiveSb }
+        if (immediate) {
+            flushUiScaleSave()
+        } else {
+            uiScaleSaveTimer.restart()
+        }
     }
     function openOfficialStores() {
         officialStoreDialog.openFor(
@@ -102,6 +126,10 @@ Kirigami.ScrollablePage {
         cloneName.text = Tools.suggestInstance(game.engine, game.name)
     }
     Component.onCompleted: refresh()
+    Component.onDestruction: {
+        flushUpscalerSave()
+        flushUiScaleSave()
+    }
 
     actions: [
         Kirigami.Action {
@@ -395,7 +423,7 @@ Kirigami.ScrollablePage {
                         icon.name: "edit-reset"
                         text: I18n.tr("重置", "Reset", "リセット")
                         enabled: page.uiSc.fontScale !== 100
-                        onClicked: page.saveUiScale(100, 100)
+                        onClicked: page.saveUiScale(100, 100, true)
                     }
                 }
                 RowLayout {
@@ -406,7 +434,7 @@ Kirigami.ScrollablePage {
                     QQC2.Label { text: Math.round(preSbScale.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5 }
                     QQC2.Button { icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット")
                         enabled: page.uiSc.fontScale !== 100 || page.uiSc.scrollbarScale !== 100
-                        onClicked: page.saveUiScale(100, 100) }
+                        onClicked: page.saveUiScale(100, 100, true) }
                 }
                 Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("翻译与同步", "Translation & sync", "翻訳と同期") }
                 QQC2.ComboBox {
@@ -427,12 +455,14 @@ Kirigami.ScrollablePage {
     }
 
     Timer {
-        id: upLiveTimer
-        interval: 120
-        onTriggered: {
-            if (page.game.engine === 2 && page.session)
-                page.session.setUpscaler(page.upCfg)
-        }
+        id: upSaveTimer
+        interval: 150
+        onTriggered: page.flushUpscalerSave()
+    }
+    Timer {
+        id: uiScaleSaveTimer
+        interval: 150
+        onTriggered: page.flushUiScaleSave()
     }
 
     Connections {

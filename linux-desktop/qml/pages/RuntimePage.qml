@@ -42,11 +42,26 @@ Kirigami.ScrollablePage {
         return arr
     }
     property int pendingDeleteQuickSaveSlot: 0
+    property int selectedCharId: -1
     property int syncedMaster: 100
     property int syncedBgm: 100
     property int syncedSe: 100
     property int syncedVoice: 100
     property int syncedMuteMask: 0
+    function selectedCharacter() {
+        const list = page.session ? page.session.characters : []
+        if (!list || charBox.currentIndex < 0 || charBox.currentIndex >= list.length) return null
+        return list[charBox.currentIndex] || null
+    }
+    function syncSelectedCharacter() {
+        const list = page.session ? page.session.characters : []
+        if (!list || list.length === 0) return
+        let idx = 0
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i] && list[i].index === page.selectedCharId) { idx = i; break }
+        }
+        if (charBox.currentIndex !== idx) charBox.currentIndex = idx
+    }
     function loc(o, base) { const k = base || ""; return I18n.tr(o[k + "zh"] || o.zh, o[k + "en"] || o.en, o[k + "ja"] || o.ja) }
     function formatBytes(bytes) {
         const n = Number(bytes || 0)
@@ -115,31 +130,49 @@ Kirigami.ScrollablePage {
     }
 
     title: session ? I18n.tr("运行时控制", "Runtime controls", "ランタイム制御") + " · " + session.title : ""
+    onSessionChanged: {
+        if (!session) {
+            speedTimer.stop()
+            mixerTimer.stop()
+            const win = applicationWindow()
+            if (win && win.pageStack && win.pageStack.layers && win.pageStack.layers.currentItem === page) {
+                win.pageStack.layers.pop()
+            }
+            return
+        }
+        syncUiScale()
+        syncUpscaler()
+        syncMixer(true)
+        syncSelectedCharacter()
+    }
     Component.onCompleted: {
         syncUiScale()
         syncUpscaler()
         syncMixer(true)
+        syncSelectedCharacter()
         if (session) session.active = true
     }
-    Component.onDestruction: if (session) session.active = false
+    Component.onDestruction: {
+        speedTimer.stop()
+        mixerTimer.stop()
+        if (session) session.active = false
+    }
     Connections {
         target: page.session
         function onUiScaleChanged() { page.syncUiScale() }
         function onUpscalerChanged() { page.syncUpscaler() }
+        function onCharactersChanged() { page.syncSelectedCharacter() }
+        function onAudioMixerChanged() { page.syncMixer(false) }
+        function onScreenshotCompleted(ok, message) {
+            if (message && message.length > 0 && applicationWindow())
+                applicationWindow().showMessage(message)
+        }
     }
 
     Timer {
         id: mixerTimer
         interval: 150
         onTriggered: page.applyMixerNow()
-    }
-    Connections {
-        target: page.session
-        function onChanged() { page.syncMixer(false) }
-        function onScreenshotCompleted(ok, message) {
-            if (message && message.length > 0 && applicationWindow())
-                applicationWindow().showMessage(message)
-        }
     }
 
     Shortcut {
@@ -168,6 +201,7 @@ Kirigami.ScrollablePage {
             icon.name: "view-refresh"
             enabled: !!page.session
             onTriggered: {
+                if (!page.session) return
                 page.session.refresh()
                 if (page.session.connected) {
                     page.session.refreshAudioMixer()
@@ -179,9 +213,9 @@ Kirigami.ScrollablePage {
             text: page.session && page.session.hidden ? I18n.tr("显示并继续", "Show & resume", "表示して再開") : I18n.tr("隐藏并暂停", "Hide & pause", "隠して一時停止")
             icon.name: page.session && page.session.hidden ? "view-visible" : "view-hidden"
             enabled: !!page.session && page.session.connected
-            onTriggered: page.session.setHidden(!page.session.hidden)
+            onTriggered: if (page.session) page.session.setHidden(!page.session.hidden)
         },
-        Kirigami.Action { text: I18n.tr("结束游戏", "Stop game", "ゲームを終了"); icon.name: "media-playback-stop"; enabled: !!page.session; onTriggered: Launcher.stop(page.session.gameDir) }
+        Kirigami.Action { text: I18n.tr("结束游戏", "Stop game", "ゲームを終了"); icon.name: "media-playback-stop"; enabled: !!page.session; onTriggered: if (page.session) Launcher.stop(page.session.gameDir) }
     ]
 
     ColumnLayout {
@@ -214,7 +248,7 @@ Kirigami.ScrollablePage {
                     QQC2.Label { text: page.session && page.session.connected ? I18n.tr("已连接", "Connected", "接続済み") + (page.session.hidden ? " · " + I18n.tr("已隐藏", "hidden", "非表示") : "") : I18n.tr("未连接", "Not connected", "未接続")
                         color: page.session && page.session.connected ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor }
                     QQC2.Label { text: I18n.tr("修改器游戏", "Modifier game", "モディファイア対象"); opacity: 0.7 }
-                    QQC2.Label { text: page.def.name ? page.def.name + " (" + page.session.liveGame + ")" : (page.session && page.session.liveGame) || "—" }
+                    QQC2.Label { text: page.def.name ? page.def.name + " (" + (page.session ? page.session.liveGame : "") + ")" : (page.session && page.session.liveGame) || "—" }
                     QQC2.Label { text: "PID"; opacity: 0.7 }
                     QQC2.Label { text: page.session ? String(page.session.pid) : "—" }
                     QQC2.Label { text: I18n.tr("摘要", "Summary", "概要"); opacity: 0.7 }
@@ -461,12 +495,12 @@ Kirigami.ScrollablePage {
                     onMoved: speedTimer.restart() }
                 QQC2.Label { text: Math.round(speed.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
                 Repeater { model: [100, 200, 300, 500]
-                    QQC2.Button { required property int modelData; text: modelData + "%"; flat: true; onClicked: page.session.setSpeed(modelData) } }
-                Timer { id: speedTimer; interval: 250; onTriggered: page.session.setSpeed(Math.round(speed.value)) }
+                    QQC2.Button { required property int modelData; text: modelData + "%"; flat: true; onClicked: if (page.session) page.session.setSpeed(modelData) } }
+                Timer { id: speedTimer; interval: 250; onTriggered: if (page.session) page.session.setSpeed(Math.round(speed.value)) }
             }
-            QQC2.Switch { Kirigami.FormData.label: I18n.tr("Ctrl 快进", "Ctrl skip", "Ctrl スキップ"); visible: page.supportsSpeedSkip; checked: !!page.session && page.session.ctrlSkip; onToggled: page.session.setCtrlSkip(checked) }
+            QQC2.Switch { Kirigami.FormData.label: I18n.tr("Ctrl 快进", "Ctrl skip", "Ctrl スキップ"); visible: page.supportsSpeedSkip; checked: !!page.session && page.session.ctrlSkip; onToggled: if (page.session) page.session.setCtrlSkip(checked) }
             QQC2.Button { Kirigami.FormData.label: I18n.tr("过场动画", "Movie", "ムービー"); visible: page.sys4; text: I18n.tr("跳过当前动画", "Skip current movie", "再生中のムービーをスキップ")
-                icon.name: "media-skip-forward"; enabled: !!page.session && page.session.movieActive; onClicked: page.session.skipMovie() }
+                icon.name: "media-skip-forward"; enabled: !!page.session && page.session.movieActive; onClicked: if (page.session) page.session.skipMovie() }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("锁定", "Locks", "ロック"); visible: (page.def.locks || []).length > 0 }
             ColumnLayout {
@@ -477,7 +511,7 @@ Kirigami.ScrollablePage {
                     required property var modelData
                     text: page.loc(modelData)
                     checked: !!page.session && (page.session.locks & modelData.bit) !== 0
-                    onToggled: page.session.setLockBit(modelData.bit, checked)
+                    onToggled: if (page.session) page.session.setLockBit(modelData.bit, checked)
                 }
               }
             }
@@ -493,15 +527,19 @@ Kirigami.ScrollablePage {
                         required property var modelData
                         required property int index
                         text: page.loc(modelData) + (modelData.highRisk ? " ⚠" : "")
-                        onClicked: modelData.highRisk ? (riskDialog.index = index, riskDialog.open()) : page.session.applyQuickAction(index)
+                        onClicked: {
+                            if (!page.session) return
+                            if (modelData.highRisk) { riskDialog.index = index; riskDialog.open() }
+                            else page.session.applyQuickAction(index)
+                        }
                     }
                 }
             }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("作弊码", "Cheat code", "チートコード")
                 visible: page.sys4 && !!page.def.cheatCodes
-                QQC2.TextField { id: cheat; placeholderText: "whosyourdaddy"; implicitWidth: Kirigami.Units.gridUnit * 14; onAccepted: page.session.applyCheatCode(text) }
-                QQC2.Button { text: I18n.tr("发送", "Send", "送信"); icon.name: "document-send"; enabled: cheat.text.length > 0; onClicked: page.session.applyCheatCode(cheat.text) }
+                QQC2.TextField { id: cheat; placeholderText: "whosyourdaddy"; implicitWidth: Kirigami.Units.gridUnit * 14; onAccepted: if (page.session) page.session.applyCheatCode(text) }
+                QQC2.Button { text: I18n.tr("发送", "Send", "送信"); icon.name: "document-send"; enabled: cheat.text.length > 0; onClicked: if (page.session) page.session.applyCheatCode(cheat.text) }
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("数值与资源", "Resources", "数値・リソース"); visible: (page.def.resources || []).length > 0 }
@@ -529,8 +567,9 @@ Kirigami.ScrollablePage {
                 visible: (page.def.resources || []).length > 0
                 text: I18n.tr("应用数值", "Apply values", "数値を適用"); icon.name: "dialog-ok-apply"
                 onClicked: {
+                    if (!page.session) return
                     const v = {}
-                    for (let i = 0; i < resources.count; ++i) { const f = resources.itemAt(i); if (f.text.length) v[f.key] = f.text }
+                    for (let i = 0; i < resources.count; ++i) { const f = resources.itemAt(i); if (f && f.text.length) v[f.key] = f.text }
                     page.session.applyResources(v)
                 }
             }
@@ -542,6 +581,10 @@ Kirigami.ScrollablePage {
                 visible: (page.def.charFields || []).length > 0
                 model: page.session ? page.session.characters : []
                 textRole: "label"; implicitWidth: Kirigami.Units.gridUnit * 16
+                onActivated: {
+                    const ch = page.selectedCharacter()
+                    page.selectedCharId = ch && ch.index !== undefined ? ch.index : -1
+                }
             }
             GridLayout {
               columns: 2; visible: (page.def.charFields || []).length > 0
@@ -556,7 +599,11 @@ Kirigami.ScrollablePage {
                     required property var modelData
                     required property int index
                     Layout.row: index; Layout.column: 1
-                    readonly property var current: charBox.currentIndex >= 0 && page.session ? (page.session.characters[charBox.currentIndex] || {}).values || {} : {}
+                    readonly property var current: {
+                        const _live = page.session ? page.session.liveState : null
+                        const ch = page.selectedCharacter()
+                        return (ch && ch.values) ? ch.values : ({})
+                    }
                     placeholderText: current[modelData.key] !== undefined ? String(current[modelData.key]) : ""
                     validator: IntValidator {}
                     implicitWidth: Kirigami.Units.gridUnit * 10
@@ -568,12 +615,20 @@ Kirigami.ScrollablePage {
                 visible: (page.def.charFields || []).length > 0
                 QQC2.Button { text: I18n.tr("应用到角色", "Apply to character", "キャラに適用"); icon.name: "dialog-ok-apply"
                     onClicked: {
+                        if (!page.session) return
+                        const ch = page.selectedCharacter()
+                        if (!ch || ch.index === undefined) return
                         const v = {}
-                        for (let i = 0; i < charFields.count; ++i) { const f = charFields.itemAt(i); if (f.text.length) v[f.key] = f.text }
-                        page.session.applyCharacter(page.session.characters[charBox.currentIndex].index, v)
+                        for (let i = 0; i < charFields.count; ++i) { const f = charFields.itemAt(i); if (f && f.text.length) v[f.key] = f.text }
+                        page.session.applyCharacter(ch.index, v)
                     } }
                 QQC2.Button { text: I18n.tr("一键强化", "Boost", "一括強化"); icon.name: "go-up"; visible: Object.keys(page.def.charBoost || {}).length > 0
-                    onClicked: page.session.boostCharacter(page.session.characters[charBox.currentIndex].index) }
+                    onClicked: {
+                        if (!page.session) return
+                        const ch = page.selectedCharacter()
+                        if (!ch || ch.index === undefined) return
+                        page.session.boostCharacter(ch.index)
+                    } }
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("画面超分", "Image upscaling", "画面アップスケーリング"); visible: page.sys4 }
@@ -611,15 +666,15 @@ Kirigami.ScrollablePage {
                 Kirigami.FormData.label: I18n.tr("文字", "Text", "文字"); visible: page.supportsFontScale
                 QQC2.Slider { id: fontScale; from: 75; to: 160; stepSize: 5; value: 100; implicitWidth: Kirigami.Units.gridUnit * 12 }
                 QQC2.Label { text: Math.round(fontScale.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
-                QQC2.Button { visible: page.sys35; text: I18n.tr("应用", "Apply", "適用"); onClicked: page.session.setUiScale(Math.round(fontScale.value), 100) }
-                QQC2.Button { visible: page.sys35; icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット"); onClicked: { fontScale.value = 100; sbScale.value = 100; page.session.setUiScale(100, 100) } }
+                QQC2.Button { visible: page.sys35; text: I18n.tr("应用", "Apply", "適用"); onClicked: if (page.session) page.session.setUiScale(Math.round(fontScale.value), 100) }
+                QQC2.Button { visible: page.sys35; icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット"); onClicked: { fontScale.value = 100; sbScale.value = 100; if (page.session) page.session.setUiScale(100, 100) } }
             }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("滚动条", "Scrollbar", "スクロールバー"); visible: page.sys4
                 QQC2.Slider { id: sbScale; from: 75; to: 300; stepSize: 5; value: 100; implicitWidth: Kirigami.Units.gridUnit * 12 }
                 QQC2.Label { text: Math.round(sbScale.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
-                QQC2.Button { text: I18n.tr("应用", "Apply", "適用"); onClicked: page.session.setUiScale(Math.round(fontScale.value), Math.round(sbScale.value)) }
-                QQC2.Button { icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット"); onClicked: { fontScale.value = 100; sbScale.value = 100; page.session.setUiScale(100, 100) } }
+                QQC2.Button { text: I18n.tr("应用", "Apply", "適用"); onClicked: if (page.session) page.session.setUiScale(Math.round(fontScale.value), Math.round(sbScale.value)) }
+                QQC2.Button { icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット"); onClicked: { fontScale.value = 100; sbScale.value = 100; if (page.session) page.session.setUiScale(100, 100) } }
             }
         }
 
@@ -639,7 +694,7 @@ Kirigami.ScrollablePage {
         title: I18n.tr("高风险操作", "High-risk action", "高リスク操作")
         subtitle: I18n.tr("此操作可能影响剧情或存档，确定继续？", "This may affect story flags or saves. Continue?", "シナリオやセーブに影響する可能性があります。続行しますか？")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
-        onAccepted: page.session.applyQuickAction(index)
+        onAccepted: { if (page.session) page.session.applyQuickAction(index) }
     }
     Kirigami.PromptDialog {
         id: restartDialog

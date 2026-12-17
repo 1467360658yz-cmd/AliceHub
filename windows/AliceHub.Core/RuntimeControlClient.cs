@@ -480,6 +480,12 @@ public sealed class RuntimeControlClient : IDisposable
         return doc is not null && GetBool(doc.RootElement, "value");
     }
 
+    public async Task<bool> QuitGameAsync(CancellationToken ct = default)
+    {
+        using var doc = await SendRequestAsync("quit", null, ct, TimeSpan.FromMilliseconds(600)).ConfigureAwait(false);
+        return doc is not null && GetBool(doc.RootElement, "value");
+    }
+
     public async Task<AudioMixerState?> GetAudioMixerAsync(CancellationToken ct = default)
     {
         using var doc = await SendRequestAsync("getAudioMixer", null, ct).ConfigureAwait(false);
@@ -623,7 +629,8 @@ public sealed class RuntimeControlClient : IDisposable
             }
 
             var json = JsonSerializer.Serialize(payload);
-            WriteFileAtomic(_requestPath, json);
+            if (!WriteFileAtomic(_requestPath, json))
+                return null;
 
             var deadline = DateTime.UtcNow + effectiveTimeout;
             while (DateTime.UtcNow < deadline)
@@ -677,7 +684,7 @@ public sealed class RuntimeControlClient : IDisposable
         }
     }
 
-    private static void WriteFileAtomic(string targetPath, string content)
+    private static bool WriteFileAtomic(string targetPath, string content)
     {
         var tmpPath = $"{targetPath}.{Environment.ProcessId}.tmp";
         var bytes = Encoding.UTF8.GetBytes(content);
@@ -686,19 +693,25 @@ public sealed class RuntimeControlClient : IDisposable
             fs.Write(bytes, 0, bytes.Length);
             fs.Flush();
         }
-        for (var attempt = 0; attempt < 5; attempt++)
+        const int maxAttempts = 20;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
             try
             {
                 File.Move(tmpPath, targetPath, overwrite: true);
-                return;
+                return true;
             }
-            catch (IOException) when (attempt < 4)
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts - 1)
             {
-                Thread.Sleep(5);
+                Thread.Sleep(attempt < 5 ? 5 : attempt < 12 ? 10 : 15);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                break;
             }
         }
         try { File.Delete(tmpPath); } catch { }
+        return false;
     }
 
     private static string? TryReadSharedUtf8(string path)

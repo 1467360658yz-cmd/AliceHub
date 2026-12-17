@@ -202,7 +202,7 @@ final class RuntimeGamepad: UIView {
         // Update swapped face buttons and the toggle pill in-place without calling
         // releaseInputs() so an active Ctrl-skip latch (touch_ctrl_skip / ctrl_skip_latched)
         // and held directional controls stay uninterrupted.
-        let specsByID = Dictionary(uniqueKeysWithValues: profile.virtual.controls.map { ($0.id, $0) })
+        let specsByID = Dictionary(profile.virtual.controls.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for control in controls {
             guard let base = specsByID[control.spec.id] else { continue }
             control.updateSpec(effectiveSpec(base), ctrlLatched: ctrlLatched)

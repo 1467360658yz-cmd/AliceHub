@@ -27,6 +27,7 @@
 #include <QMutex>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStorageInfo>
 #include <QSysInfo>
 #include <QTemporaryDir>
@@ -514,6 +515,42 @@ qint64 dirBytes(const QString &dir, qint64 *files = nullptr)
     while (it.hasNext()) { it.next(); total += it.fileInfo().size(); if (files) ++*files; }
     return total;
 }
+QVariantMap computeCacheStats(const QString &root)
+{
+    qint64 files = 0;
+    const qint64 online = dirBytes(root + "/.online-v1", &files);
+    const qint64 tr = dirBytes(root + "/translation-cache", &files);
+    const qint64 tmp = dirBytes(root + "/.staging", &files) + dirBytes(root + "/.cache", &files);
+    return {{"onlineBytes", double(online)}, {"translationBytes", double(tr)}, {"tempBytes", double(tmp)},
+            {"files", double(files)}, {"totalBytes", double(online + tr + tmp)}};
+}
+struct CacheClearResult {
+    qint64 freedBytes = 0;
+    int skipped = 0;
+    QVariantMap afterStats;
+};
+CacheClearResult performCacheClear(const QString &root, const QSet<QString> &queuedOnlineIds)
+{
+    CacheClearResult res;
+    const qint64 before = computeCacheStats(root).value("totalBytes").toLongLong();
+    // Download caches of games that are queued/installing are kept (they hold resumable parts).
+    for (const QString &id : QDir(root + "/.online-v1").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (queuedOnlineIds.contains(id)) { ++res.skipped; continue; }
+        Core::onlineClearCache(id);
+        QDir(root + "/.online-v1/" + id).removeRecursively();
+    }
+    QDir(root + "/translation-cache").removeRecursively();
+    QDir(root + "/.cache").removeRecursively();
+    for (const QString &e : QDir(root + "/.staging").entryList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden)) {
+        const QFileInfo fi(root + "/.staging/" + e);
+        if (fi.lastModified().secsTo(QDateTime::currentDateTime()) < 60) { ++res.skipped; continue; }   // possibly in use
+        if (fi.isDir()) QDir(fi.absoluteFilePath()).removeRecursively(); else QFile::remove(fi.absoluteFilePath());
+    }
+    res.afterStats = computeCacheStats(root);
+    const qint64 after = res.afterStats.value("totalBytes").toLongLong();
+    res.freedBytes = qMax<qint64>(0, before - after);
+    return res;
+}
 QFile *g_log = nullptr;
 QMutex g_logLock;
 void logHandler(QtMsgType type, const QMessageLogContext &, const QString &msg)
@@ -528,7 +565,8 @@ void logHandler(QtMsgType type, const QMessageLogContext &, const QString &msg)
 }
 
 Maintenance::Maintenance(AppSettings *settings, EngineLauncher *launcher, DownloadQueue *downloads, QObject *parent)
-    : QObject(parent), m_settings(settings), m_launcher(launcher), m_downloads(downloads) {}
+    : QObject(parent), m_settings(settings), m_launcher(launcher), m_downloads(downloads),
+      m_cacheStats({{"onlineBytes", 0.0}, {"translationBytes", 0.0}, {"tempBytes", 0.0}, {"files", 0.0}, {"totalBytes", 0.0}}) {}
 
 QString Maintenance::dataRoot() const { return Paths::dataRoot(); }
 
@@ -568,37 +606,71 @@ QString Maintenance::redact(const QString &text)
 
 QVariantMap Maintenance::scanCache() const
 {
+    return computeCacheStats(Paths::dataRoot());
+}
+
+void Maintenance::scanCacheAsync()
+{
+    const quint64 gen = ++m_cacheScanGen;
     const QString root = Paths::dataRoot();
-    qint64 files = 0;
-    const qint64 online = dirBytes(root + "/.online-v1", &files);
-    const qint64 tr = dirBytes(root + "/translation-cache", &files);
-    const qint64 tmp = dirBytes(root + "/.staging", &files) + dirBytes(root + "/.cache", &files);
-    return {{"onlineBytes", double(online)}, {"translationBytes", double(tr)}, {"tempBytes", double(tmp)},
-            {"files", double(files)}, {"totalBytes", double(online + tr + tmp)}};
+    if (!m_scanningCache) {
+        m_scanningCache = true;
+        emit cacheChanged();
+    }
+    runAsync(this, [root] {
+        return computeCacheStats(root);
+    }, [this, gen](const QVariantMap &stats) {
+        if (gen != m_cacheScanGen) return;
+        m_scanningCache = false;
+        m_cacheStats = stats;
+        emit cacheChanged();
+    });
 }
 
 QVariantMap Maintenance::clearCache()
 {
     const QString root = Paths::dataRoot();
-    const qint64 before = scanCache().value("totalBytes").toLongLong();
-    int skipped = 0;
-    // Download caches of games that are queued/installing are kept (they hold resumable parts).
-    for (const QString &id : QDir(root + "/.online-v1").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        if (m_downloads && m_downloads->isQueued(id)) { ++skipped; continue; }
-        Core::onlineClearCache(id);
-        QDir(root + "/.online-v1/" + id).removeRecursively();
+    QSet<QString> queued;
+    if (m_downloads) {
+        for (const QString &id : QDir(root + "/.online-v1").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (m_downloads->isQueued(id)) queued.insert(id);
+        }
     }
-    QDir(root + "/translation-cache").removeRecursively();
-    QDir(root + "/.cache").removeRecursively();
-    for (const QString &e : QDir(root + "/.staging").entryList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden)) {
-        const QFileInfo fi(root + "/.staging/" + e);
-        if (fi.lastModified().secsTo(QDateTime::currentDateTime()) < 60) { ++skipped; continue; }   // possibly in use
-        if (fi.isDir()) QDir(fi.absoluteFilePath()).removeRecursively(); else QFile::remove(fi.absoluteFilePath());
-    }
-    const qint64 after = scanCache().value("totalBytes").toLongLong();
-    m_status = tr("Freed %1").arg(QLocale().formattedDataSize(before - after));
+    const CacheClearResult res = performCacheClear(root, queued);
+    m_cacheStats = res.afterStats;
+    m_status = tr("Freed %1").arg(QLocale().formattedDataSize(res.freedBytes));
+    emit cacheChanged();
     emit changed();
-    return {{"freedBytes", double(before - after)}, {"skipped", skipped}};
+    return {{"freedBytes", double(res.freedBytes)}, {"skipped", res.skipped}};
+}
+
+void Maintenance::clearCacheAsync()
+{
+    if (m_busy) return;
+    const QString root = Paths::dataRoot();
+    QSet<QString> queued;
+    if (m_downloads) {
+        for (const QString &id : QDir(root + "/.online-v1").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (m_downloads->isQueued(id)) queued.insert(id);
+        }
+    }
+    m_busy = true;
+    m_status = tr("Cleaning cache…");
+    emit changed();
+    const quint64 gen = ++m_cacheScanGen;
+    runAsync(this, [root, queued] {
+        return performCacheClear(root, queued);
+    }, [this, gen](const CacheClearResult &res) {
+        m_busy = false;
+        if (gen == m_cacheScanGen) {
+            m_scanningCache = false;
+            m_cacheStats = res.afterStats;
+            emit cacheChanged();
+        }
+        m_status = tr("Freed %1").arg(QLocale().formattedDataSize(res.freedBytes));
+        emit changed();
+        emit finished(QStringLiteral("clearCache"), true, m_status);
+    });
 }
 
 QVariantMap Maintenance::shaderCacheStats() const
@@ -635,37 +707,105 @@ int Maintenance::clearShaderCache()
     return removed;
 }
 
-QString Maintenance::validateTarget(const QString &target) const
+QString Maintenance::validateTargetBasics(const QString &target, bool createIfMissing, QString *cleanTarget, QString *cleanSource, QString *storageProbePath) const
 {
     const QString t = QDir::cleanPath(target.startsWith("file:") ? QUrl(target).toLocalFile() : target);
     const QString s = QDir::cleanPath(Paths::dataRoot());
+    if (cleanTarget) *cleanTarget = t;
+    if (cleanSource) *cleanSource = s;
+    if (storageProbePath) *storageProbePath = t;
     if (!QDir::isAbsolutePath(t)) return tr("Choose an absolute folder path.");
     if (t == s || t.startsWith(s + '/') || s.startsWith(t + '/'))
         return tr("The source and destination must be different folders and must not contain one another.");
     if (QFileInfo(t).isSymLink()) return tr("The destination must not be a symbolic link.");
     if (QFileInfo(t).exists() && !QDir(t).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden))
         return tr("The destination folder must be empty.");
-    if (!QDir().mkpath(t)) return tr("The destination folder is not writable.");
-    QFile probe(t + "/.alicehub-write-test");
-    if (!probe.open(QIODevice::WriteOnly)) return tr("The destination folder is not writable.");
-    probe.close(); probe.remove();
-    const qint64 need = dirBytes(s);
-    if (QStorageInfo(t).bytesAvailable() < need) return tr("Not enough free space (%1 needed).").arg(QLocale().formattedDataSize(need));
+    if (createIfMissing || QFileInfo(t).exists()) {
+        if (!QDir().mkpath(t)) return tr("The destination folder is not writable.");
+        QFile probe(t + "/.alicehub-write-test");
+        if (!probe.open(QIODevice::WriteOnly)) return tr("The destination folder is not writable.");
+        probe.close(); probe.remove();
+    } else {
+        QString ancestor = QFileInfo(t).absolutePath();
+        while (!ancestor.isEmpty() && !QFileInfo::exists(ancestor)) {
+            const QString parent = QFileInfo(ancestor).absolutePath();
+            if (parent == ancestor) break;
+            ancestor = parent;
+        }
+        if (ancestor.isEmpty() || !QFileInfo(ancestor).isDir() || !QFileInfo(ancestor).isWritable())
+            return tr("The destination folder is not writable.");
+        if (storageProbePath) *storageProbePath = ancestor;
+    }
     return {};
+}
+
+QString Maintenance::validateTarget(const QString &target) const
+{
+    QString t, s, probePath;
+    const QString basicErr = validateTargetBasics(target, /*createIfMissing=*/true, &t, &s, &probePath);
+    if (!basicErr.isEmpty()) return basicErr;
+    const qint64 need = dirBytes(s);
+    if (QStorageInfo(probePath).bytesAvailable() < need) return tr("Not enough free space (%1 needed).").arg(QLocale().formattedDataSize(need));
+    return {};
+}
+
+void Maintenance::validateTargetAsync(const QString &target)
+{
+    const quint64 gen = ++m_validateGen;
+    if (target.isEmpty()) {
+        m_validatingTarget = false;
+        m_validatedTarget.clear();
+        m_targetValidationError.clear();
+        emit targetValidationChanged();
+        return;
+    }
+    QString t, s, probePath;
+    const QString basicErr = validateTargetBasics(target, /*createIfMissing=*/false, &t, &s, &probePath);
+    if (!basicErr.isEmpty()) {
+        m_validatingTarget = false;
+        m_validatedTarget = target;
+        m_targetValidationError = basicErr;
+        emit targetValidationChanged();
+        return;
+    }
+    m_validatingTarget = true;
+    m_validatedTarget.clear();
+    m_targetValidationError.clear();
+    emit targetValidationChanged();
+    runAsync(this, [s, probePath] {
+        const qint64 need = dirBytes(s);
+        const qint64 avail = QStorageInfo(probePath).bytesAvailable();
+        return avail < need ? tr("Not enough free space (%1 needed).").arg(QLocale().formattedDataSize(need)) : QString();
+    }, [this, gen, target](const QString &err) {
+        if (gen != m_validateGen) return;
+        m_validatingTarget = false;
+        m_validatedTarget = target;
+        m_targetValidationError = err;
+        emit targetValidationChanged();
+    });
 }
 
 void Maintenance::migrate(const QString &target)
 {
     if (m_busy) return;
     if (m_launcher && !m_launcher->running().isEmpty()) { emit finished("migrate", false, tr("Close running games first.")); return; }
-    const QString err = validateTarget(target);
+    const QString rawTarget = QDir::cleanPath(target.startsWith("file:") ? QUrl(target).toLocalFile() : target);
+    const bool existedBefore = QFileInfo::exists(rawTarget);
+    QString t, src;
+    const QString err = validateTargetBasics(target, /*createIfMissing=*/true, &t, &src);
     if (!err.isEmpty()) { emit finished("migrate", false, err); return; }
-    const QString t = QDir::cleanPath(target.startsWith("file:") ? QUrl(target).toLocalFile() : target);
     m_busy = true; m_status = tr("Copying data…"); emit changed();
-    const QString src = QDir::cleanPath(Paths::dataRoot()), cfg = Paths::configDir();
+    const QString cfg = Paths::configDir();
     struct R { bool ok = true; QString error; qint64 files = 0; };
-    runAsync(this, [src, t, cfg] {
+    runAsync(this, [src, t, cfg, existedBefore] {
         R r;
+        const qint64 need = dirBytes(src);
+        if (QStorageInfo(t).bytesAvailable() < need) {
+            r.ok = false;
+            r.error = tr("Not enough free space (%1 needed).").arg(QLocale().formattedDataSize(need));
+            if (!existedBefore) QDir(t).removeRecursively();
+            return r;
+        }
         QDirIterator it(src, QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot | QDir::System, QDirIterator::Subdirectories);
         while (it.hasNext() && r.ok) {
             const QString p = it.next();

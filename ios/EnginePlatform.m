@@ -53,6 +53,7 @@ void alicehub_ios_gamepad_frame(float x, float y, bool cursor, bool movie, bool 
 
 static void (*background_hook)(SDL_bool);
 static void (*audio_retry_hook)(void);
+static void (*quit_hook)(void);
 static __weak UIWindow *launcher_window;
 static id inactive_observer;
 static id active_observer;
@@ -83,6 +84,7 @@ void alicehub_ios_end_game(void)
     inactive_observer = active_observer = audio_interrupt_observer = audio_route_observer = nil;
     background_hook = NULL;
     audio_retry_hook = NULL;
+    quit_hook = NULL;
     alicehub_ios_set_gamepad_callbacks(NULL, NULL, NULL);
     game_window.hidden = YES;
     game_window = nil;
@@ -94,6 +96,10 @@ void alicehub_ios_end_game(void)
 
 void alicehub_ios_quit_game(void)
 {
+    if (quit_hook) {
+        quit_hook();
+        return;
+    }
     if (!background_hook) {
         modifier_api_quit_game();
         return;
@@ -148,6 +154,11 @@ void alicehub_ios_set_background_hook(void (*hook)(SDL_bool))
 void alicehub_ios_set_audio_retry_hook(void (*hook)(void))
 {
     audio_retry_hook = hook;
+}
+
+void alicehub_ios_set_quit_hook(void (*hook)(void))
+{
+    quit_hook = hook;
 }
 
 static SDL_SysWMinfo window_info(SDL_Window *window)

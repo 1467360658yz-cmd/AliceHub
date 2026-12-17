@@ -8,11 +8,17 @@
 #include "paths.h"
 #include "runtimecontrol.h"
 #include "translation.h"
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QTimer>
 #include <QUrl>
+#include <atomic>
+
+namespace {
+std::atomic<qint64> g_launchErrorSeq{0};
+}
 
 EngineLauncher::EngineLauncher(AppSettings *s, QObject *parent) : QObject(parent), m_settings(s) {}
 
@@ -88,7 +94,7 @@ LaunchRequest EngineLauncher::request(int engine, const QString &name) const
 
 QVariantMap EngineLauncher::preview(int engine, const QString &name)
 {
-    LaunchPlan p = Launch::plan(request(engine, name));
+    LaunchPlan p = Launch::plan(request(engine, name), /*dryRun=*/true);
     if (p.target.isEmpty()) {
         // Still show what would be launched even when e.g. the engine binary is missing.
         const CoreGame g = Core::describe(Paths::dataRoot(), engine, name);
@@ -153,6 +159,8 @@ QString EngineLauncher::start(int engine, const QString &name)
         req.forceDummyAudio = !qEnvironmentVariableIsSet("ALICEHUB_SKIP_AUDIO_PROBE") && !AudioProbe::hasOutput();
     req.ipcDir = Runtime::createIpcDir();
     req.perfFile = req.ipcDir.isEmpty() ? QString() : req.ipcDir + QStringLiteral("/perf.json");
+    const qint64 seq = ++g_launchErrorSeq;
+    req.errorTag = QCoreApplication::applicationPid() * 1000000LL + seq;
     TranslationSession *ts = m_translation ? m_translation->startSession(req.instanceId, name) : nullptr;
     if (ts) { req.translationSocket = ts->socketPath(); req.translationMode = ts->modeName(); req.translationTimeout = m_translation->timeoutSeconds(); }
     const LaunchPlan plan = Launch::plan(req);
@@ -220,7 +228,7 @@ void EngineLauncher::stop(const QString &gamePath)
     if (!p)
         return;
     m_stoppingKeys.insert(gamePath);
-    if (m_privacy && run.session)
+    if (run.session && (m_privacy || run.session->hidden()))
         run.session->setHidden(false);
     if (run.session && run.session->connected()) {
         run.session->requestQuit();

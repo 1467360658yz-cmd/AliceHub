@@ -22,6 +22,7 @@ void alicehub_ios_quit_game(void);
 void alicehub_ios_request_quit(void);
 void alicehub_ios_set_background_hook(void (*hook)(SDL_bool backgrounded));
 void alicehub_ios_set_audio_retry_hook(void (*hook)(void));
+void alicehub_ios_set_quit_hook(void (*hook)(void));
 void alicehub_ios_prepare_window(SDL_Window *window);
 void alicehub_ios_open_manual(const char *filename);
 void alicehub_ios_bind_drawable(SDL_Window *window, const SDL_Rect *viewport);

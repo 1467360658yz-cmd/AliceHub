@@ -313,8 +313,11 @@ struct ModifierView: View {
         .task {
             await loadAuxModifierState()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: GameUpscaling.didChangeNotification)) { note in
             if let gameID = ModifierBridge.displayScaleGame ?? ModifierBridge.activeGameID, !gameID.isEmpty {
+                if let changedGameID = note.userInfo?["gameID"] as? String, changedGameID != gameID {
+                    return
+                }
                 let loaded = GameUpscaling.load(for: gameID).mode
                 if loaded != upscalerMode {
                     upscalerMode = loaded

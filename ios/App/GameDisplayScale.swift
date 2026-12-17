@@ -477,6 +477,7 @@ enum GameUpscaling {
     }
 
     static let keyPrefix = "hub.upscaler."
+    static let didChangeNotification = Notification.Name("AliceHubUpscalingDidChange")
 
     static func key(for gameID: String) -> String {
         keyPrefix + gameID
@@ -496,6 +497,11 @@ enum GameUpscaling {
         } else {
             defaults.set(normalized.serialized(), forKey: storageKey)
         }
+        NotificationCenter.default.post(
+            name: didChangeNotification,
+            object: nil,
+            userInfo: ["gameID": gameID]
+        )
     }
 }
 

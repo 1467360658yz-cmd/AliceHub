@@ -23,6 +23,7 @@ public sealed partial class GameHubPage : Page
     private GameEntry? _activeInstance;
     private IReadOnlyList<System4BootEntryOption> _bootEntries = [];
     private bool _suppressSelectionEvents;
+    private int _reloadGeneration;
 
     public GameHubPage()
     {
@@ -40,33 +41,82 @@ public sealed partial class GameHubPage : Page
     {
         base.OnNavigatedTo(e);
         _titleKey = e.Parameter as string ?? string.Empty;
-        Reload();
+        if (IsLoaded)
+            _ = ReloadAsync();
     }
 
     private void GameHubPage_Loaded(object sender, RoutedEventArgs e)
     {
+        RunningGameTracker.Shared.StateChanged -= RunningTracker_StateChanged;
         RunningGameTracker.Shared.StateChanged += RunningTracker_StateChanged;
-        Reload();
+        _ = ReloadAsync();
     }
 
     private void GameHubPage_Unloaded(object sender, RoutedEventArgs e)
     {
         RunningGameTracker.Shared.StateChanged -= RunningTracker_StateChanged;
+        Interlocked.Increment(ref _reloadGeneration);
     }
 
     private void RunningTracker_StateChanged(object? sender, RunningGameState state)
     {
-        DispatcherQueue.TryEnqueue(Reload);
+        DispatcherQueue.TryEnqueue(() => RefreshRunningStateUi(state));
     }
 
-    private void Reload()
+    private void RefreshRunningStateUi(RunningGameState? runningState = null)
     {
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        List<GameEntry> scanned = GameLibrary.ScanGames(App.DataRoot);
-        RunningGameState running = RunningGameTracker.Shared.GetState();
-        List<UnifiedLibraryItem> all = UnifiedGameCatalog.BuildAll(scanned, App.Settings, lang, running);
+        if (!IsLoaded || !ReferenceEquals(Frame?.Content, this))
+            return;
+        if (_item is null)
+        {
+            _ = ReloadAsync();
+            return;
+        }
+        RunningGameState running = runningState ?? RunningGameTracker.Shared.GetState();
+        UnifiedGameCatalog.UpdateRunningState([_item], running);
+        RenderUi(Strings.ResolveLanguage(App.Settings.Language), running);
+    }
 
-        _item = all.FirstOrDefault(i => string.Equals(i.TitleKey, _titleKey, StringComparison.OrdinalIgnoreCase));
+    private void Reload() => _ = ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        int generation = Interlocked.Increment(ref _reloadGeneration);
+        string titleKey = _titleKey;
+        string dataRoot = App.DataRoot;
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        RunningGameState running = RunningGameTracker.Shared.GetState();
+        var settingsSnapshot = new AppSettings
+        {
+            FavoriteTitleKeys = [.. App.Settings.FavoriteTitleKeys],
+            SelectedInstancesByTitle = new Dictionary<string, string>(
+                App.Settings.SelectedInstancesByTitle,
+                StringComparer.OrdinalIgnoreCase),
+        };
+
+        UnifiedLibraryItem? item;
+        try
+        {
+            item = await Task.Run(() =>
+            {
+                List<GameEntry> scanned = GameLibrary.ScanGames(dataRoot);
+                List<UnifiedLibraryItem> all = UnifiedGameCatalog.BuildAll(scanned, settingsSnapshot, lang, running);
+                return all.FirstOrDefault(i => string.Equals(i.TitleKey, titleKey, StringComparison.OrdinalIgnoreCase));
+            });
+        }
+        catch (Exception ex)
+        {
+            if (generation == Volatile.Read(ref _reloadGeneration))
+                App.Logger.Log("ERROR", "GameHub", "Failed to reload game details.", ex);
+            return;
+        }
+
+        if (generation != Volatile.Read(ref _reloadGeneration) || !IsLoaded ||
+            !ReferenceEquals(Frame?.Content, this) ||
+            !string.Equals(dataRoot, App.DataRoot, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _item = item;
         if (_item is null)
         {
             App.MainAppWindow?.NavigateToLibrary();
@@ -74,7 +124,9 @@ public sealed partial class GameHubPage : Page
         }
 
         _activeInstance = _item.PrimaryInstance;
-        RenderUi(lang, running);
+        RunningGameState latestRunning = RunningGameTracker.Shared.GetState();
+        UnifiedGameCatalog.UpdateRunningState([_item], latestRunning);
+        RenderUi(lang, latestRunning);
     }
 
     private void RenderUi(string lang, RunningGameState running)
@@ -345,9 +397,9 @@ public sealed partial class GameHubPage : Page
     {
         if (_item is null)
             return;
-        App.Settings.ToggleFavorite(_item.TitleKey);
+        _item.IsFavorite = App.Settings.ToggleFavorite(_item.TitleKey);
         App.Settings.Save(App.DataRoot);
-        Reload();
+        RenderUi(Strings.ResolveLanguage(App.Settings.Language), RunningGameTracker.Shared.GetState());
     }
 
     private async void PlayOrReturnButton_Click(object sender, RoutedEventArgs e)
@@ -371,7 +423,6 @@ public sealed partial class GameHubPage : Page
                     $"Launched {displayTitle} (PID {outcome.RunningState.ProcessId})",
                     $"{displayTitle} を起動しました (PID {outcome.RunningState.ProcessId})"));
             App.MainAppWindow?.ShowBanner(message, isError: outcome.SyncError is not null);
-            Reload();
         }
         catch (System4GraphicsException ex)
         {
@@ -385,7 +436,7 @@ public sealed partial class GameHubPage : Page
         }
         finally
         {
-            Reload();
+            RefreshRunningStateUi();
         }
     }
 
@@ -402,7 +453,7 @@ public sealed partial class GameHubPage : Page
         try
         {
             await RunningGameTracker.Shared.StopRunningAsync();
-            Reload();
+            RefreshRunningStateUi();
         }
         catch (Exception ex)
         {
@@ -410,7 +461,8 @@ public sealed partial class GameHubPage : Page
         }
         finally
         {
-            StopGameButton.IsEnabled = true;
+            if (IsLoaded)
+                StopGameButton.IsEnabled = true;
         }
     }
 
@@ -632,7 +684,8 @@ public sealed partial class GameHubPage : Page
 
         App.Settings.SetSelectedInstanceId(_item.TitleKey, row.Entry.InstanceId);
         App.Settings.Save(App.DataRoot);
-        Reload();
+        _activeInstance = row.Entry;
+        RenderUi(Strings.ResolveLanguage(App.Settings.Language), RunningGameTracker.Shared.GetState());
     }
 
     private async void CloneInstanceButton_Click(object sender, RoutedEventArgs e)

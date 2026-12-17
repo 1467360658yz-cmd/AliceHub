@@ -71,5 +71,5 @@ QString xsystem35Descriptor(const QString &gameDir); // case-insensitive xsystem
 QString stripSteamOverlay(const QString &preload, bool *changed);
 QStringList splitExtraArgs(const QString &raw);
 QString saveDirFor(const QString &root, int engine, const QString &name, const QString &gameDir, const QString &target);
-LaunchPlan plan(const LaunchRequest &req);
+LaunchPlan plan(const LaunchRequest &req, bool dryRun = false);
 }

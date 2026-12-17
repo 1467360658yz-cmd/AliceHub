@@ -15,6 +15,27 @@ import Darwin
     @Published private(set) var entries: [Entry] = []
     private var paused: [Process] = []
     private var stopping: Set<ObjectIdentifier> = []
+    var quitRequestHandler: ((URL) -> Void)?
+    private var terminateWorkItems: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var killWorkItems: [ObjectIdentifier: DispatchWorkItem] = [:]
+
+    private func cancelStopWorkItems(for process: Process) {
+        let key = ObjectIdentifier(process)
+        terminateWorkItems.removeValue(forKey: key)?.cancel()
+        killWorkItems.removeValue(forKey: key)?.cancel()
+    }
+
+    private static func writeQuitRequestAsync(directory: URL) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let body: [String: Any] = [
+                "id": UUID().uuidString,
+                "op": "quit",
+                "expires": Date().timeIntervalSince1970 + 1.0,
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+            try? data.write(to: directory.appendingPathComponent("modifier-request.json"), options: .atomic)
+        }
+    }
 
     func consumeIntentionalStop(_ process: Process) -> Bool {
         stopping.remove(ObjectIdentifier(process)) != nil
@@ -55,7 +76,9 @@ import Darwin
         guard !conflict else { try? output?.close(); throw SessionError.alreadyRunning }
         process.terminationHandler = { [weak self] child in
             DispatchQueue.main.async {
-                guard let self, let i = self.entries.firstIndex(where: { $0.process === child }) else { return }
+                guard let self else { return }
+                self.cancelStopWorkItems(for: child)
+                guard let i = self.entries.firstIndex(where: { $0.process === child }) else { return }
                 let entry = self.entries.remove(at: i)
                 self.paused.removeAll { $0 === child }
                 try? entry.output?.close()
@@ -71,25 +94,66 @@ import Darwin
     func stop(_ id: String) {
         guard let entry = entries.first(where: { $0.id == id }), entry.process.isRunning else { return }
         let process = entry.process
-        stopping.insert(ObjectIdentifier(process))
-        let pid = process.processIdentifier
-        if pid > 0 { _ = kill(pid, SIGCONT) }
+        let key = ObjectIdentifier(process)
+        stopping.insert(key)
+        cancelStopWorkItems(for: process)
+        let initialPid = process.processIdentifier
+        if initialPid > 0 { _ = kill(initialPid, SIGCONT) }
         paused.removeAll { $0 === process }
-        if let directory = entry.visibilityDirectory {
-            try? ("show:" + UUID().uuidString).write(to: directory.appendingPathComponent("request"), atomically: true, encoding: .utf8)
-        }
-        process.terminate()
-        if pid > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                guard process.isRunning else { return }
+        let visibilityDirectory = entry.visibilityDirectory
+
+        let fallbackTerminate: () -> Void = { [weak self, weak process, visibilityDirectory] in
+            guard let self, let process,
+                  self.entries.contains(where: { $0.process === process }),
+                  process.isRunning else { return }
+            let expectedPid = process.processIdentifier
+            if expectedPid > 0 { _ = kill(expectedPid, SIGCONT) }
+            if let directory = visibilityDirectory {
+                try? ("show:" + UUID().uuidString).write(to: directory.appendingPathComponent("request"), atomically: true, encoding: .utf8)
+            }
+            process.terminate()
+            guard expectedPid > 0 else { return }
+            let killWork = DispatchWorkItem { [weak self, weak process] in
+                guard let self, let process,
+                      self.entries.contains(where: { $0.process === process }),
+                      process.isRunning else { return }
+                let pid = process.processIdentifier
+                guard pid == expectedPid, pid > 0 else { return }
+                self.killWorkItems.removeValue(forKey: ObjectIdentifier(process))
                 _ = kill(pid, SIGCONT)
                 _ = kill(pid, SIGKILL)
             }
+            self.killWorkItems[ObjectIdentifier(process)] = killWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                guard !killWork.isCancelled else { return }
+                killWork.perform()
+            }
+        }
+
+        if let directory = visibilityDirectory {
+            if let handler = quitRequestHandler {
+                handler(directory)
+            } else {
+                Self.writeQuitRequestAsync(directory: directory)
+            }
+            let termWork = DispatchWorkItem { [weak self, weak process] in
+                guard let self, let process else { return }
+                self.terminateWorkItems.removeValue(forKey: ObjectIdentifier(process))
+                fallbackTerminate()
+            }
+            terminateWorkItems[key] = termWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard !termWork.isCancelled else { return }
+                termWork.perform()
+            }
+        } else {
+            fallbackTerminate()
         }
     }
     func stopAll() { for entry in entries { stop(entry.id) } }
     func forceStopAll() {
         for entry in entries where entry.process.isRunning {
+            cancelStopWorkItems(for: entry.process)
             stopping.insert(ObjectIdentifier(entry.process))
             let pid = entry.process.processIdentifier
             if pid > 0 {

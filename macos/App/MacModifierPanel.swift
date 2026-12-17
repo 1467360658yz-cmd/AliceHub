@@ -6,10 +6,12 @@ import Combine
 /// and launcher buttons work even when all library windows are closed or multiple exist.
 @MainActor final class MacModifierWindowController: NSObject, NSWindowDelegate {
     static let shared = MacModifierWindowController()
+    static let quickSaveShortcutNotification = Notification.Name("AliceHub.ModifierQuickSaveShortcut")
     private var window: NSWindow?
     var panelWindow: NSWindow? { window }
     private var activeEntryID: String?
     private var pollTimer: Timer?
+    private var keyMonitor: Any?
     private var sessionsSubscription: AnyCancellable?
     private weak var model: MacLibrary?
     private var connecting = false
@@ -18,6 +20,9 @@ import Combine
     func attach(model: MacLibrary) {
         let modelChanged = self.model !== model
         self.model = model
+        model.sessions.quitRequestHandler = { directory in
+            MacModifierClient.sendQuit(directory: directory)
+        }
         MacModifierClient.reloadGamepadHandler = { [weak self] editedGameID in
             Task { @MainActor in self?.reloadRunningGamepads(editedGameID: editedGameID) }
         }
@@ -192,6 +197,7 @@ import Combine
                 panel.delegate = self
                 panel.center()
                 self.window = panel
+                self.installQuickSaveKeyMonitor(for: client)
                 NSApp.activate(ignoringOtherApps: true)
                 panel.makeKeyAndOrderFront(nil)
             case .failure:
@@ -209,7 +215,46 @@ import Combine
         }
     }
 
+    private func installQuickSaveKeyMonitor(for client: MacModifierClient) {
+        removeQuickSaveKeyMonitor()
+        guard client.engine == "system4" else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak client] event in
+            guard !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first?.value,
+                  scalar == UInt32(NSF5FunctionKey) || scalar == UInt32(NSF7FunctionKey),
+                  Thread.isMainThread else {
+                return event
+            }
+            let isLoad = (scalar == UInt32(NSF7FunctionKey))
+            let handled: Bool = MainActor.assumeIsolated {
+                guard let self, let client,
+                      let panel = self.window,
+                      panel.isKeyWindow,
+                      panel.attachedSheet == nil,
+                      !(panel.firstResponder is NSText) else {
+                    return false
+                }
+                NotificationCenter.default.post(
+                    name: Self.quickSaveShortcutNotification,
+                    object: client,
+                    userInfo: ["isLoad": isLoad]
+                )
+                return true
+            }
+            return handled ? nil : event
+        }
+    }
+
+    private func removeQuickSaveKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
     func close() {
+        removeQuickSaveKeyMonitor()
         let closing = window
         window = nil
         activeEntryID = nil
@@ -221,6 +266,7 @@ import Combine
 
     func windowWillClose(_ notification: Notification) {
         guard let closed = notification.object as? NSWindow, closed === window else { return }
+        removeQuickSaveKeyMonitor()
         window = nil
         activeEntryID = nil
         MacModifierClient.current = nil
@@ -254,7 +300,6 @@ struct MacModifierPanel: View {
     @State private var lastScreenshotURL: URL?
     @State private var toastRevealURL: URL?
     @State private var quickSaveBusy = false
-    @State private var keyMonitor: Any?
     @State private var screenshotToast: String?
     @State private var screenshotToastIsError = false
     @State private var toastDismissTask: Task<Void, Never>?
@@ -350,12 +395,13 @@ struct MacModifierPanel: View {
                 }
             }
             .frame(width: min(900, (NSScreen.main?.visibleFrame.width ?? 1100) - 120), height: min(720, (NSScreen.main?.visibleFrame.height ?? 900) - 120))
-            .onAppear {
-                installQuickSaveKeyMonitor()
-            }
             .onDisappear {
                 toastDismissTask?.cancel()
-                removeQuickSaveKeyMonitor()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: MacModifierWindowController.quickSaveShortcutNotification)) { note in
+                guard let source = note.object as? MacModifierClient, source === client,
+                      let isLoad = note.userInfo?["isLoad"] as? Bool else { return }
+                performQuickSaveShortcut(isLoad: isLoad)
             }
             .task {
                 guard client.engine == "system4" || client.engine == "system35" else { return }
@@ -434,38 +480,6 @@ struct MacModifierPanel: View {
         if let dir = MacModifierClient.defaultScreenshotsDirectory() {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             NSWorkspace.shared.open(dir)
-        }
-    }
-
-    private func installQuickSaveKeyMonitor() {
-        guard keyMonitor == nil, client.engine == "system4" else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard !event.isARepeat,
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                  let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first?.value,
-                  scalar == UInt32(NSF5FunctionKey) || scalar == UInt32(NSF7FunctionKey),
-                  Thread.isMainThread else {
-                return event
-            }
-            let isLoad = (scalar == UInt32(NSF7FunctionKey))
-            let handled: Bool = MainActor.assumeIsolated {
-                guard let panel = MacModifierWindowController.shared.panelWindow,
-                      panel.isKeyWindow,
-                      panel.attachedSheet == nil,
-                      !(panel.firstResponder is NSText) else {
-                    return false
-                }
-                performQuickSaveShortcut(isLoad: isLoad)
-                return true
-            }
-            return handled ? nil : event
-        }
-    }
-
-    private func removeQuickSaveKeyMonitor() {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
         }
     }
 

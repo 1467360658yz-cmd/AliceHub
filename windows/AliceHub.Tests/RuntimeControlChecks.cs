@@ -416,7 +416,6 @@ internal static class RuntimeControlChecks
                         string op = r.GetProperty("op").GetString() ?? string.Empty;
                         if (!string.IsNullOrEmpty(id) && id != lastId)
                         {
-                            lastId = id;
                             if (r.TryGetProperty("expires", out var expProp) && expProp.TryGetDouble(out double expires))
                             {
                                 double nowSec = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
@@ -571,7 +570,8 @@ internal static class RuntimeControlChecks
                             }
 
                             string respJson = JsonSerializer.Serialize(reply);
-                            WriteResponseAtomic(respPath, respJson);
+                            if (WriteResponseAtomic(respPath, respJson))
+                                lastId = id;
                         }
                     }
                     catch (OperationCanceledException)
@@ -762,7 +762,7 @@ internal static class RuntimeControlChecks
         }
     }
 
-    private static void WriteResponseAtomic(string targetPath, string content)
+    private static bool WriteResponseAtomic(string targetPath, string content)
     {
         string tmpPath = $"{targetPath}.test.tmp";
         byte[] bytes = Encoding.UTF8.GetBytes(content);
@@ -771,19 +771,25 @@ internal static class RuntimeControlChecks
             fs.Write(bytes, 0, bytes.Length);
             fs.Flush();
         }
-        for (int attempt = 0; attempt < 5; attempt++)
+        const int maxAttempts = 20;
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
             try
             {
                 File.Move(tmpPath, targetPath, overwrite: true);
-                return;
+                return true;
             }
-            catch (IOException) when (attempt < 4)
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts - 1)
             {
-                Thread.Sleep(5);
+                Thread.Sleep(attempt < 5 ? 5 : attempt < 12 ? 10 : 15);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                break;
             }
         }
         try { File.Delete(tmpPath); } catch { }
+        return false;
     }
 
     internal static async Task RunAsync(string root, Action<bool, string> check)
@@ -1178,12 +1184,10 @@ internal static class RuntimeControlChecks
                     string op = r.GetProperty("op").GetString() ?? "";
                     if (!string.IsNullOrEmpty(id) && id != lastId)
                     {
-                        lastId = id;
                         object reply = handle(op, r, id);
                         string respJson = JsonSerializer.Serialize(reply);
-                        string tmpResp = respPath + ".tmp";
-                        await File.WriteAllTextAsync(tmpResp, respJson, Encoding.UTF8, ct);
-                        File.Move(tmpResp, respPath, overwrite: true);
+                        if (WriteResponseAtomic(respPath, respJson))
+                            lastId = id;
                     }
                 }
                 catch

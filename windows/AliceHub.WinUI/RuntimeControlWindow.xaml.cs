@@ -77,6 +77,7 @@ public sealed partial class RuntimeControlWindow : Window
     private readonly RuntimeGameSession _session;
     private readonly DispatcherTimer _pollTimer;
     private readonly DispatcherTimer _compactStatusTimer;
+    private readonly DispatcherTimer _persistTimer;
     private readonly QuickSaveSlotRow[] _quickSaveSlotRows;
     private readonly Dictionary<int, ToggleSwitch> _lockToggles = new();
     private readonly Dictionary<string, TextBox> _resourceInputs = new(StringComparer.Ordinal);
@@ -114,6 +115,12 @@ public sealed partial class RuntimeControlWindow : Window
     private bool _uiScaleSending;
     private GameUpscalingConfig? _pendingUpscaler;
     private bool _upscalerSending;
+    private int _desiredSpeedPercent = RuntimeControlPreferences.DefaultSpeedPercent;
+    private bool _speedSyncRunning;
+    private bool _speedDirty;
+    private DateTime _lastSpeedUserEditUtc = DateTime.MinValue;
+    private bool _prefsDirty;
+    private bool _appSettingsDirty;
 
     public RuntimeControlWindow(RuntimeGameSession session)
     {
@@ -138,7 +145,22 @@ public sealed partial class RuntimeControlWindow : Window
         {
             Interval = TimeSpan.FromMilliseconds(500),
         };
-        _pollTimer.Tick += async (_, _) => await PollLiveStateAsync();
+        _pollTimer.Tick += async (_, _) =>
+        {
+            try
+            {
+                await PollLiveStateAsync();
+            }
+            catch (COMException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch
+            {
+            }
+        };
 
         _compactStatusTimer = new DispatcherTimer
         {
@@ -147,9 +169,15 @@ public sealed partial class RuntimeControlWindow : Window
         _compactStatusTimer.Tick += (_, _) =>
         {
             _compactStatusTimer.Stop();
-            if (!_screenshotInFlight && !_quickSaveBusy)
+            if (!_isClosed && !_screenshotInFlight && !_quickSaveBusy)
                 SetCompactStatus(null);
         };
+
+        _persistTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(250),
+        };
+        _persistTimer.Tick += (_, _) => FlushPendingPersist();
 
         Closed += OnWindowClosed;
     }
@@ -246,18 +274,42 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (!CanTriggerQuickSaveShortcut())
-            return;
-        args.Handled = true;
-        await QuickSaveDefaultSlotAsync();
+        try
+        {
+            if (!CanTriggerQuickSaveShortcut())
+                return;
+            args.Handled = true;
+            await QuickSaveDefaultSlotAsync();
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void QuickLoadAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (!CanTriggerQuickSaveShortcut())
-            return;
-        args.Handled = true;
-        await QuickLoadDefaultSlotAsync();
+        try
+        {
+            if (!CanTriggerQuickSaveShortcut())
+                return;
+            args.Handled = true;
+            await QuickLoadDefaultSlotAsync();
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     [DllImport("user32.dll")]
@@ -442,6 +494,7 @@ public sealed partial class RuntimeControlWindow : Window
         {
             AutoOpenToggle.IsOn = _session.Preferences.FloatingControlsEnabled;
             int speed = RuntimeControlPreferences.ClampSpeed(_session.Preferences.GameSpeedPercent);
+            _desiredSpeedPercent = speed;
             SpeedSlider.Value = speed;
             SpeedValueText.Text = $"{speed}%";
             CompactSpeedText.Text = $"{speed}%";
@@ -546,11 +599,17 @@ public sealed partial class RuntimeControlWindow : Window
                     CtrlSkipToggle.IsOn = snapshot.CtrlSkipEnabled;
                     CompactCtrlSkipButton.IsChecked = snapshot.CtrlSkipEnabled;
 
-                    int speed = RuntimeControlPreferences.ClampSpeed(snapshot.SpeedPercent);
-                    if ((int)Math.Round(SpeedSlider.Value) != speed)
-                        SpeedSlider.Value = speed;
-                    SpeedValueText.Text = $"{speed}%";
-                    CompactSpeedText.Text = $"{speed}%";
+                    bool allowSpeedSync = !_speedSyncRunning && !_speedDirty &&
+                        (DateTime.UtcNow - _lastSpeedUserEditUtc).TotalMilliseconds >= 1000;
+                    if (allowSpeedSync)
+                    {
+                        int speed = RuntimeControlPreferences.ClampSpeed(snapshot.SpeedPercent);
+                        _desiredSpeedPercent = speed;
+                        if ((int)Math.Round(SpeedSlider.Value) != speed)
+                            SpeedSlider.Value = speed;
+                        SpeedValueText.Text = $"{speed}%";
+                        CompactSpeedText.Text = $"{speed}%";
+                    }
                 }
 
                 if (_session.SupportsMovieSkip)
@@ -602,6 +661,15 @@ public sealed partial class RuntimeControlWindow : Window
                     ApplyAudioMixerState(mixer);
                 }
             }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
         finally
         {
@@ -926,71 +994,113 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void ApplyResourcesButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null || _renderedDef is null)
-            return;
-
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        var payload = new Dictionary<string, object?>();
-        foreach (var kv in _resourceInputs)
+        try
         {
-            string text = kv.Value.Text?.Trim() ?? string.Empty;
-            if (int.TryParse(text, out int num))
-                payload[kv.Key] = num;
-        }
-        if (payload.Count == 0)
-            return;
+            if (_isClosed || _session.Client is null || _renderedDef is null)
+                return;
 
-        bool ok = await _session.Client.ApplySystem4ActionAsync(payload);
-        ShowFeedback(
-            ok ? Strings.T(lang, "数值与资源已更新", "Resources updated", "数値・リソースを更新しました")
-               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
-            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            var payload = new Dictionary<string, object?>();
+            foreach (var kv in _resourceInputs)
+            {
+                string text = kv.Value.Text?.Trim() ?? string.Empty;
+                if (int.TryParse(text, out int num))
+                    payload[kv.Key] = num;
+            }
+            if (payload.Count == 0)
+                return;
+
+            bool ok = await _session.Client.ApplySystem4ActionAsync(payload);
+            if (_isClosed)
+                return;
+            ShowFeedback(
+                ok ? Strings.T(lang, "数值与资源已更新", "Resources updated", "数値・リソースを更新しました")
+                   : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void ApplyCharacterButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null || _renderedDef is null)
-            return;
-
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        var charEdit = new Dictionary<string, object?> { ["target"] = _selectedCharTarget };
-        int fieldCount = 0;
-        foreach (var kv in _charInputs)
+        try
         {
-            string text = kv.Value.Text?.Trim() ?? string.Empty;
-            if (int.TryParse(text, out int num))
-            {
-                charEdit[kv.Key] = num;
-                fieldCount++;
-            }
-        }
-        if (fieldCount == 0)
-            return;
+            if (_isClosed || _session.Client is null || _renderedDef is null)
+                return;
 
-        bool ok = await _session.Client.ApplySystem4ActionAsync(
-            new Dictionary<string, object?> { ["exCharEdit"] = charEdit });
-        ShowFeedback(
-            ok ? Strings.T(lang, "角色属性已更新", "Character updated", "キャラ属性を更新しました")
-               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
-            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            var charEdit = new Dictionary<string, object?> { ["target"] = _selectedCharTarget };
+            int fieldCount = 0;
+            foreach (var kv in _charInputs)
+            {
+                string text = kv.Value.Text?.Trim() ?? string.Empty;
+                if (int.TryParse(text, out int num))
+                {
+                    charEdit[kv.Key] = num;
+                    fieldCount++;
+                }
+            }
+            if (fieldCount == 0)
+                return;
+
+            bool ok = await _session.Client.ApplySystem4ActionAsync(
+                new Dictionary<string, object?> { ["exCharEdit"] = charEdit });
+            if (_isClosed)
+                return;
+            ShowFeedback(
+                ok ? Strings.T(lang, "角色属性已更新", "Character updated", "キャラ属性を更新しました")
+                   : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void BoostCharacterButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null || _renderedDef is null || _renderedDef.CharacterBoost.Count == 0)
-            return;
+        try
+        {
+            if (_isClosed || _session.Client is null || _renderedDef is null || _renderedDef.CharacterBoost.Count == 0)
+                return;
 
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        var charEdit = new Dictionary<string, object?> { ["target"] = _selectedCharTarget };
-        foreach (var kv in _renderedDef.CharacterBoost)
-            charEdit[kv.Key] = kv.Value;
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            var charEdit = new Dictionary<string, object?> { ["target"] = _selectedCharTarget };
+            foreach (var kv in _renderedDef.CharacterBoost)
+                charEdit[kv.Key] = kv.Value;
 
-        bool ok = await _session.Client.ApplySystem4ActionAsync(
-            new Dictionary<string, object?> { ["exCharEdit"] = charEdit });
-        ShowFeedback(
-            ok ? Strings.T(lang, "已强化角色属性", "Character boosted", "キャラ属性を強化しました")
-               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
-            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            bool ok = await _session.Client.ApplySystem4ActionAsync(
+                new Dictionary<string, object?> { ["exCharEdit"] = charEdit });
+            if (_isClosed)
+                return;
+            ShowFeedback(
+                ok ? Strings.T(lang, "已强化角色属性", "Character boosted", "キャラ属性を強化しました")
+                   : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private static string FormatLiveStateSummary(RuntimeLiveSnapshot snapshot, ModifierGameDefinition? def, string lang)
@@ -1160,7 +1270,19 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void OpenScreenshotsFolderButton_Click(object sender, RoutedEventArgs e)
     {
-        await OpenScreenshotsFolderAsync();
+        try
+        {
+            await OpenScreenshotsFolderAsync();
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async Task OpenScreenshotsFolderAsync()
@@ -1660,6 +1782,15 @@ public sealed partial class RuntimeControlWindow : Window
                 ShowFeedback(errMsg, InfoBarSeverity.Warning);
             }
         }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
         finally
         {
             if (!_isClosed)
@@ -1671,9 +1802,21 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveSaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSlotTag(sender, out int slot))
-            return;
-        await QuickSaveSlotAsync(slot);
+        try
+        {
+            if (!TryGetSlotTag(sender, out int slot))
+                return;
+            await QuickSaveSlotAsync(slot);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private Task QuickSaveDefaultSlotAsync() => QuickSaveSlotAsync(QuickSaveListState.DefaultSlot);
@@ -1719,6 +1862,15 @@ public sealed partial class RuntimeControlWindow : Window
                 SetCompactStatus(errMsg, autoHide: true);
             }
         }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
         finally
         {
             if (!_isClosed)
@@ -1730,9 +1882,21 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickSaveLoadButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSlotTag(sender, out int slot))
-            return;
-        await QuickLoadSlotAsync(slot);
+        try
+        {
+            if (!TryGetSlotTag(sender, out int slot))
+                return;
+            await QuickLoadSlotAsync(slot);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private Task QuickLoadDefaultSlotAsync() => QuickLoadSlotAsync(QuickSaveListState.DefaultSlot);
@@ -1780,6 +1944,15 @@ public sealed partial class RuntimeControlWindow : Window
                     ApplyQuickSaveList(list);
                 }
             }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
         finally
         {
@@ -1867,6 +2040,15 @@ public sealed partial class RuntimeControlWindow : Window
                 SetQuickSaveStatus(errMsg);
                 ShowFeedback(errMsg, InfoBarSeverity.Warning);
             }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
         finally
         {
@@ -1979,6 +2161,48 @@ public sealed partial class RuntimeControlWindow : Window
             : Strings.T(lang, "静音", "Mute", "消音");
     }
 
+    private void ScheduleDebouncedPersist(bool savePreferences, bool saveAppSettings)
+    {
+        if (savePreferences)
+            _prefsDirty = true;
+        if (saveAppSettings)
+            _appSettingsDirty = true;
+        if (_isClosed)
+        {
+            FlushPendingPersist();
+            return;
+        }
+        _persistTimer.Stop();
+        _persistTimer.Start();
+    }
+
+    private void FlushPendingPersist()
+    {
+        _persistTimer.Stop();
+        if (_prefsDirty)
+        {
+            _prefsDirty = false;
+            try
+            {
+                _session.SavePreferences();
+            }
+            catch
+            {
+            }
+        }
+        if (_appSettingsDirty)
+        {
+            _appSettingsDirty = false;
+            try
+            {
+                App.Settings.Save(_session.DataRoot);
+            }
+            catch
+            {
+            }
+        }
+    }
+
     private void PersistAudioMixerSettings()
     {
         if (!GameAudioMixerSettings.IsSupported(_session.Game.Engine))
@@ -1994,7 +2218,7 @@ public sealed partial class RuntimeControlWindow : Window
                 _mixerSe,
                 _mixerVoice,
                 _mixerMuteMask);
-            App.Settings.Save(_session.DataRoot);
+            ScheduleDebouncedPersist(savePreferences: false, saveAppSettings: true);
         }
         catch
         {
@@ -2034,6 +2258,15 @@ public sealed partial class RuntimeControlWindow : Window
                 if (updated is not null && !_audioMixerDirty)
                     ApplyAudioMixerState(updated);
             }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
         finally
         {
@@ -2139,47 +2372,109 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void CtrlSkipToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _session.Client is null)
-            return;
-        bool target = CtrlSkipToggle.IsOn;
-        var applied = await _session.Client.SetCtrlSkipAsync(target);
-        if (applied is bool actual)
+        try
         {
-            _suppressEvents = true;
-            CtrlSkipToggle.IsOn = actual;
-            CompactCtrlSkipButton.IsChecked = actual;
-            _suppressEvents = false;
+            if (_suppressEvents || _isClosed || _session.Client is null)
+                return;
+            bool target = CtrlSkipToggle.IsOn;
+            var applied = await _session.Client.SetCtrlSkipAsync(target);
+            if (_isClosed)
+                return;
+            if (applied is bool actual)
+            {
+                _suppressEvents = true;
+                CtrlSkipToggle.IsOn = actual;
+                CompactCtrlSkipButton.IsChecked = actual;
+                _suppressEvents = false;
+            }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
     }
 
     private async void CompactCtrlSkipButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _session.Client is null)
-            return;
-        bool target = CompactCtrlSkipButton.IsChecked == true;
-        var applied = await _session.Client.SetCtrlSkipAsync(target);
-        if (applied is bool actual)
+        try
         {
-            _suppressEvents = true;
-            CtrlSkipToggle.IsOn = actual;
-            CompactCtrlSkipButton.IsChecked = actual;
-            _suppressEvents = false;
+            if (_suppressEvents || _isClosed || _session.Client is null)
+                return;
+            bool target = CompactCtrlSkipButton.IsChecked == true;
+            var applied = await _session.Client.SetCtrlSkipAsync(target);
+            if (_isClosed)
+                return;
+            if (applied is bool actual)
+            {
+                _suppressEvents = true;
+                CtrlSkipToggle.IsOn = actual;
+                CompactCtrlSkipButton.IsChecked = actual;
+                _suppressEvents = false;
+            }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
     }
 
-    private async void SpeedSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    private void SpeedSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
-        if (_suppressEvents)
+        if (_suppressEvents || _isClosed)
             return;
 
         int speed = RuntimeControlPreferences.ClampSpeed((int)Math.Round(e.NewValue));
         SpeedValueText.Text = $"{speed}%";
         CompactSpeedText.Text = $"{speed}%";
+        _desiredSpeedPercent = speed;
         _session.Preferences.GameSpeedPercent = speed;
-        _session.SavePreferences();
+        ScheduleDebouncedPersist(savePreferences: true, saveAppSettings: false);
 
-        if (_session.Client is not null)
-            await _session.Client.SetSpeedAsync(speed);
+        _lastSpeedUserEditUtc = DateTime.UtcNow;
+        _speedDirty = true;
+        EnsureSpeedSyncAsync();
+    }
+
+    private async void EnsureSpeedSyncAsync()
+    {
+        if (_speedSyncRunning || _isClosed || _session.Client is null)
+            return;
+
+        _speedSyncRunning = true;
+        try
+        {
+            while (_speedDirty && !_isClosed && _session.Client is { } client)
+            {
+                _speedDirty = false;
+                int speed = _desiredSpeedPercent;
+                await client.SetSpeedAsync(speed);
+                if (_isClosed)
+                    return;
+            }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _speedSyncRunning = false;
+        }
     }
 
     private void ResetSpeedButton_Click(object sender, RoutedEventArgs e)
@@ -2189,17 +2484,31 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void MovieSkipButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null)
-            return;
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        var result = await _session.Client.RequestMovieSkipAsync();
-        if (result is not null && result.Requested)
+        try
         {
-            ShowFeedback(Strings.T(lang, "已发送跳过视频指令", "Movie skip requested", "動画スキップを要求しました"), InfoBarSeverity.Success);
+            if (_isClosed || _session.Client is null)
+                return;
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            var result = await _session.Client.RequestMovieSkipAsync();
+            if (_isClosed)
+                return;
+            if (result is not null && result.Requested)
+            {
+                ShowFeedback(Strings.T(lang, "已发送跳过视频指令", "Movie skip requested", "動画スキップを要求しました"), InfoBarSeverity.Success);
+            }
+            else
+            {
+                ShowFeedback(Strings.T(lang, "当前没有正在播放的视频", "No active movie to skip", "スキップできる再生中の動画がありません"), InfoBarSeverity.Informational);
+            }
         }
-        else
+        catch (COMException)
         {
-            ShowFeedback(Strings.T(lang, "当前没有正在播放的视频", "No active movie to skip", "スキップできる再生中の動画がありません"), InfoBarSeverity.Informational);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
     }
 
@@ -2229,37 +2538,63 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void UiScaleSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
-        if (_suppressEvents || !_session.SupportsFontScale)
-            return;
+        try
+        {
+            if (_suppressEvents || _isClosed || !_session.SupportsFontScale)
+                return;
 
-        int font = RuntimeControlClient.ClampFontScale((int)Math.Round(FontScaleSlider.Value));
-        int scrollbar = _session.SupportsScrollbarScale
-            ? RuntimeControlClient.ClampScrollbarScale((int)Math.Round(ScrollbarScaleSlider.Value))
-            : RuntimeControlClient.DefaultUiScalePercent;
-        await ApplyUiScaleAsync(font, scrollbar);
+            int font = RuntimeControlClient.ClampFontScale((int)Math.Round(FontScaleSlider.Value));
+            int scrollbar = _session.SupportsScrollbarScale
+                ? RuntimeControlClient.ClampScrollbarScale((int)Math.Round(ScrollbarScaleSlider.Value))
+                : RuntimeControlClient.DefaultUiScalePercent;
+            await ApplyUiScaleAsync(font, scrollbar);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void ResetUiScaleButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!_session.SupportsFontScale)
-            return;
-
-        _suppressEvents = true;
         try
         {
-            FontScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
-            if (_session.SupportsScrollbarScale)
-                ScrollbarScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
+            if (_isClosed || !_session.SupportsFontScale)
+                return;
+
+            _suppressEvents = true;
+            try
+            {
+                FontScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
+                if (_session.SupportsScrollbarScale)
+                    ScrollbarScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+            await ApplyUiScaleAsync(RuntimeControlClient.DefaultUiScalePercent, RuntimeControlClient.DefaultUiScalePercent);
         }
-        finally
+        catch (COMException)
         {
-            _suppressEvents = false;
         }
-        await ApplyUiScaleAsync(RuntimeControlClient.DefaultUiScalePercent, RuntimeControlClient.DefaultUiScalePercent);
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async Task ApplyUiScaleAsync(int font, int scrollbar)
     {
+        if (_isClosed)
+            return;
         font = RuntimeControlClient.ClampFontScale(font);
         scrollbar = _session.SupportsScrollbarScale
             ? RuntimeControlClient.ClampScrollbarScale(scrollbar)
@@ -2274,7 +2609,7 @@ public sealed partial class RuntimeControlWindow : Window
             App.Settings.PerGameFontScales[prefKey] = font;
             if (_session.SupportsScrollbarScale)
                 App.Settings.PerGameScrollbarScales[prefKey] = scrollbar;
-            App.Settings.Save(_session.DataRoot);
+            ScheduleDebouncedPersist(savePreferences: false, saveAppSettings: true);
         }
         catch
         {
@@ -2295,7 +2630,18 @@ public sealed partial class RuntimeControlWindow : Window
             {
                 _pendingUiScale = null;
                 await _session.Client.SetUiScaleAsync(next.Font, next.Scrollbar);
+                if (_isClosed)
+                    return;
             }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
         }
         finally
         {
@@ -2367,7 +2713,7 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void UpscalerModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _updatingControls || !_session.SupportsLiveUpscaler)
+        if (_suppressEvents || _updatingControls || _isClosed || !_session.SupportsLiveUpscaler)
             return;
         if (UpscalerModeCombo.SelectedItem is not ComboBoxItem { Tag: string selectedMode })
             return;
@@ -2405,6 +2751,8 @@ public sealed partial class RuntimeControlWindow : Window
                 _pendingUpscaler = null;
                 lastApplied = target;
                 lastOk = await _session.SetUpscalerAsync(target);
+                if (_isClosed)
+                    return;
             }
             if (!_isClosed)
             {
@@ -2417,6 +2765,15 @@ public sealed partial class RuntimeControlWindow : Window
                     lastOk ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
             }
         }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
         finally
         {
             _upscalerSending = false;
@@ -2425,30 +2782,56 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void LockToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _session.Client is null || sender is not ToggleSwitch { Tag: int bit } toggle)
-            return;
+        try
+        {
+            if (_suppressEvents || _isClosed || _session.Client is null || sender is not ToggleSwitch { Tag: int bit } toggle)
+                return;
 
-        string gameId = _renderedGameId ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(gameId))
-            return;
+            string gameId = _renderedGameId ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(gameId))
+                return;
 
-        int nextMask = toggle.IsOn ? (_currentLockMask | bit) : (_currentLockMask & ~bit);
-        await ApplyLockMaskAsync(gameId, nextMask);
+            int nextMask = toggle.IsOn ? (_currentLockMask | bit) : (_currentLockMask & ~bit);
+            await ApplyLockMaskAsync(gameId, nextMask);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void DisableAllLocksButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null || string.IsNullOrWhiteSpace(_renderedGameId))
-            return;
-        await ApplyLockMaskAsync(_renderedGameId, 0);
+        try
+        {
+            if (_isClosed || _session.Client is null || string.IsNullOrWhiteSpace(_renderedGameId))
+                return;
+            await ApplyLockMaskAsync(_renderedGameId, 0);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async Task ApplyLockMaskAsync(string gameId, int mask)
     {
-        if (_session.Client is null)
+        if (_isClosed || _session.Client is null)
             return;
 
         var applied = await _session.Client.SetGameLocksAsync(gameId, mask);
+        if (_isClosed)
+            return;
         if (applied is int actual)
         {
             _currentLockMask = actual;
@@ -2468,47 +2851,90 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void QuickActionButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null || sender is not Button { Tag: ModifierActionItem item })
-            return;
+        try
+        {
+            if (_isClosed || _session.Client is null || sender is not Button { Tag: ModifierActionItem item })
+                return;
 
-        bool ok = false;
-        if (item.System4Action is not null)
-            ok = await _session.Client.ApplySystem4ActionAsync(item.System4Action);
-        else if (!string.IsNullOrWhiteSpace(item.System35Action))
-            ok = await _session.Client.ApplySystem35ActionAsync(item.System35Action);
+            bool ok = false;
+            if (item.System4Action is not null)
+                ok = await _session.Client.ApplySystem4ActionAsync(item.System4Action);
+            else if (!string.IsNullOrWhiteSpace(item.System35Action))
+                ok = await _session.Client.ApplySystem35ActionAsync(item.System35Action);
 
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        ShowFeedback(
-            ok ? item.GetDone(lang) : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
-            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            if (_isClosed)
+                return;
+
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            ShowFeedback(
+                ok ? item.GetDone(lang) : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void ApplyCheatCodeButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null)
-            return;
-        string code = CheatCodeBox.Text?.Trim() ?? string.Empty;
-        if (string.IsNullOrEmpty(code))
-            return;
+        try
+        {
+            if (_isClosed || _session.Client is null)
+                return;
+            string code = CheatCodeBox.Text?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(code))
+                return;
 
-        bool ok = await _session.Client.ApplySystem4ActionAsync(new Dictionary<string, object?> { ["cheatCode"] = code });
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        ShowFeedback(
-            ok ? Strings.T(lang, $"已执行作弊码：{code}", $"Applied cheat code: {code}", $"チートコードを適用しました：{code}")
-               : Strings.T(lang, "作弊码发送失败", "Failed to send cheat code", "チートコードを送信できませんでした"),
-            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            bool ok = await _session.Client.ApplySystem4ActionAsync(new Dictionary<string, object?> { ["cheatCode"] = code });
+            if (_isClosed)
+                return;
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            ShowFeedback(
+                ok ? Strings.T(lang, $"已执行作弊码：{code}", $"Applied cheat code: {code}", $"チートコードを適用しました：{code}")
+                   : Strings.T(lang, "作弊码发送失败", "Failed to send cheat code", "チートコードを送信できませんでした"),
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void RestartGameButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_session.Client is null)
-            return;
-        bool ok = await _session.Client.RestartGameAsync();
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        ShowFeedback(
-            ok ? Strings.T(lang, "已发送重启指令", "Restart requested", "再起動を要求しました")
-               : Strings.T(lang, "重启指令发送失败", "Failed to restart game", "ゲームの再起動を要求できませんでした"),
-            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        try
+        {
+            if (_isClosed || _session.Client is null)
+                return;
+            bool ok = await _session.Client.RestartGameAsync();
+            if (_isClosed)
+                return;
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            ShowFeedback(
+                ok ? Strings.T(lang, "已发送重启指令", "Restart requested", "再起動を要求しました")
+                   : Strings.T(lang, "重启指令发送失败", "Failed to restart game", "ゲームの再起動を要求できませんでした"),
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
     }
 
     private async void CloseGameButton_Click(object sender, RoutedEventArgs e)
@@ -2557,13 +2983,44 @@ public sealed partial class RuntimeControlWindow : Window
         if (confirmResult != ContentDialogResult.Primary || _isClosed)
             return;
 
-        // Reuse the launcher's Stop Game path: close the game window politely, then
-        // terminate the process tree if it did not exit, and clear the tracked state.
+        // Ask the engine for a clean direct quit via IPC first (flushing saves/audio
+        // without triggering an in-game quit dialog), then fall back to StopRunningAsync.
         CloseGameButton.IsEnabled = false;
         try
         {
+            if (_session.Client is { } client && _session.IsAlive && _session.TryMarkQuitRequested())
+            {
+                bool quitSent = await client.QuitGameAsync();
+                if (quitSent && _session.Process is { } proc && !proc.HasExited)
+                {
+                    using var quitCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
+                    try
+                    {
+                        await proc.WaitForExitAsync(quitCts.Token);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
             bool stopped = await RunningGameTracker.Shared.StopRunningAsync();
             if (!stopped && !_isClosed)
+            {
+                ShowFeedback(
+                    Strings.T(lang, "关闭游戏失败，请重试", "Failed to close game", "ゲームの終了に失敗しました"),
+                    InfoBarSeverity.Warning);
+            }
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+            if (!_isClosed)
             {
                 ShowFeedback(
                     Strings.T(lang, "关闭游戏失败，请重试", "Failed to close game", "ゲームの終了に失敗しました"),
@@ -2602,16 +3059,18 @@ public sealed partial class RuntimeControlWindow : Window
         _isClosed = true;
         _pollTimer.Stop();
         _compactStatusTimer.Stop();
+        _persistTimer.Stop();
         try
         {
             var pos = AppWindow.Position;
             _session.Preferences.OverlayLeft = pos.X;
             _session.Preferences.OverlayTop = pos.Y;
-            _session.SavePreferences();
+            _prefsDirty = true;
         }
         catch
         {
-            // Ignore position save failures on close.
+            // Ignore position read failures on close.
         }
+        FlushPendingPersist();
     }
 }

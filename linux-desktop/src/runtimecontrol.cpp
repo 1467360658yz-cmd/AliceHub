@@ -423,6 +423,15 @@ QString RuntimeSession::summary() const
 
 void RuntimeSession::applySnapshot(const QJsonObject &o)
 {
+    const bool prevConnected = m_connected;
+    const QString prevLiveGame = m_liveGame;
+    const int prevSpeed = m_speed;
+    const bool prevSkip = m_skip;
+    const bool prevMovie = m_movie;
+    const int prevLocks = m_locks;
+    const QVariantMap prevState = m_state;
+    const QVariantList prevChars = m_chars;
+
     m_connected = true;
     m_failures = 0;
     m_liveGame = o.value("game").toString();
@@ -432,11 +441,12 @@ void RuntimeSession::applySnapshot(const QJsonObject &o)
     m_locks = o.value("locks").toInt();
     const QJsonObject st = QJsonDocument::fromJson(o.value("state").toString().toUtf8()).object();
     m_state = st.toVariantMap();
-    m_chars.clear();
+
+    QVariantList nextChars;
     QVariantMap all{{"index", -1}, {"label", lang() == "en" ? QStringLiteral("All Characters (Batch)")
                                              : lang() == "ja" ? QStringLiteral("全キャラ一括編集") : QStringLiteral("全体角色（批量修改）")},
                     {"values", QVariantMap()}};
-    m_chars << all;
+    nextChars << all;
     for (const QJsonValue &v : st.value("exCharacters").toArray()) {
         const QJsonObject c = v.toObject();
         const int idx = c.value("index").toInt(-1);
@@ -446,9 +456,35 @@ void RuntimeSession::applySnapshot(const QJsonObject &o)
         if (c.contains("lv")) name += QStringLiteral(" Lv%1").arg(c.value("lv").toInt());
         if (c.contains("hp")) name += c.contains("hpMax") ? QStringLiteral(" HP %1/%2").arg(c.value("hp").toInt()).arg(c.value("hpMax").toInt())
                                                           : QStringLiteral(" HP %1").arg(c.value("hp").toInt());
-        m_chars << QVariantMap{{"index", idx}, {"label", name}, {"values", c.toVariantMap()}};
+        nextChars << QVariantMap{{"index", idx}, {"label", name}, {"values", c.toVariantMap()}};
     }
-    emit changed();
+
+    bool charsChanged = nextChars.size() != prevChars.size();
+    if (!charsChanged) {
+        for (int i = 0; i < nextChars.size(); ++i) {
+            const QVariantMap a = prevChars.at(i).toMap();
+            const QVariantMap b = nextChars.at(i).toMap();
+            if (a.value(QStringLiteral("index")).toInt() != b.value(QStringLiteral("index")).toInt() ||
+                a.value(QStringLiteral("values")).toMap().value(QStringLiteral("name")).toString()
+                    != b.value(QStringLiteral("values")).toMap().value(QStringLiteral("name")).toString()) {
+                charsChanged = true;
+                break;
+            }
+        }
+    }
+    m_chars = std::move(nextChars);
+
+    const bool defChanged = m_liveGame != prevLiveGame;
+    const bool stateChanged = m_state != prevState;
+    const bool scalarChanged = (m_connected != prevConnected) ||
+                               (m_speed != prevSpeed) ||
+                               (m_skip != prevSkip) ||
+                               (m_movie != prevMovie) ||
+                               (m_locks != prevLocks);
+    if (defChanged) emit definitionChanged();
+    if (charsChanged) emit charactersChanged();
+    if (stateChanged || defChanged) emit liveStateChanged();
+    if (scalarChanged) emit changed();
 }
 
 void RuntimeSession::refresh()
@@ -483,8 +519,11 @@ void RuntimeSession::setSpeed(int percent)
     m_client.send("speed", {{"speed", clamped}}, [self, clamped](const QJsonObject &o, const QString &err) {
         if (!self) return;
         if (!err.isEmpty()) { self->say(false, "倍速设置失败：" + err, "Speed change failed: " + err, "速度の変更に失敗：" + err); return; }
-        self->m_speed = o.value("value").toInt(clamped);
-        emit self->changed();
+        const int nextSpeed = o.value("value").toInt(clamped);
+        if (self->m_speed != nextSpeed) {
+            self->m_speed = nextSpeed;
+            emit self->changed();
+        }
     });
 }
 
@@ -494,8 +533,11 @@ void RuntimeSession::setCtrlSkip(bool enabled)
     m_client.send("skip", {{"enabled", enabled}}, [self, enabled](const QJsonObject &o, const QString &err) {
         if (!self) return;
         if (!err.isEmpty()) { self->say(false, "Ctrl 快进设置失败", "Ctrl skip failed", "Ctrl 早送りの設定に失敗"); return; }
-        self->m_skip = o.value("value").toBool(enabled);
-        emit self->changed();
+        const bool nextSkip = o.value("value").toBool(enabled);
+        if (self->m_skip != nextSkip) {
+            self->m_skip = nextSkip;
+            emit self->changed();
+        }
     });
 }
 
@@ -518,14 +560,16 @@ void RuntimeSession::setLocks(int mask)
     auto done = [self, mask](const QJsonObject &o, const QString &err) {
         if (!self) return;
         if (!err.isEmpty()) { self->say(false, "锁定设置失败：" + err, "Lock change failed: " + err, "ロックの変更に失敗：" + err); return; }
-        self->m_locks = o.value("value").toInt(mask);
+        const int nextLocks = o.value("value").toInt(mask);
+        const bool lockChanged = self->m_locks != nextLocks;
+        self->m_locks = nextLocks;
         if (self->m_engine == 1 || self->m_engine == 0) {   // System 3.5 / System 3 lock masks are persisted by the launcher
             Runtime::Prefs p = Runtime::loadPrefs(self->m_root, self->m_instance);
             if (self->m_engine == 1) p.system35Locks = self->m_locks;
             else p.system3Locks = self->m_locks;
             Runtime::savePrefs(self->m_root, self->m_instance, p);
         }
-        emit self->changed();
+        if (lockChanged) emit self->changed();
     };
     if (m_engine == 2) m_client.send("setGameLocks", {{"gameID", m_liveGame}, {"mask", mask}}, done);
     else m_client.send("setLocks", {{"mask", mask}}, done);
@@ -729,7 +773,10 @@ void RuntimeSession::setHidden(bool hidden)
     QPointer<RuntimeSession> self(this);
     m_client.send(hidden ? "hide" : "show", {}, [self, hidden](const QJsonObject &o, const QString &err) {
         if (!self) return;
-        if (err.isEmpty() && o.value("value").toBool()) { self->m_hidden = hidden; emit self->changed(); }
+        if (err.isEmpty() && o.value("value").toBool() && self->m_hidden != hidden) {
+            self->m_hidden = hidden;
+            emit self->changed();
+        }
     });
 }
 
@@ -792,8 +839,10 @@ void RuntimeSession::applyAudioMixerJson(const QString &raw)
     if (j.contains("se")) m["se"] = std::clamp(j.value("se").toInt(100), 0, 200);
     if (j.contains("voice")) m["voice"] = std::clamp(j.value("voice").toInt(100), 0, 200);
     if (j.contains("muteMask")) m["muteMask"] = j.value("muteMask").toInt(0) & 0x0f;
-    m_audioMixer = m;
-    emit changed();
+    if (m != m_audioMixer) {
+        m_audioMixer = std::move(m);
+        emit audioMixerChanged();
+    }
 }
 
 void RuntimeSession::applyQuickSaveJson(const QString &raw)
@@ -814,13 +863,16 @@ void RuntimeSession::applyQuickSaveJson(const QString &raw)
             {"thumbnailPath", s.value("thumbnailPath").toString()},
         };
     }
-    m_quickSave = QVariantMap{
+    QVariantMap nextQuickSave{
         {"supported", supported},
         {"maxSlots", maxSlots},
         {"ainSig", j.value("ainSig").toString()},
         {"slots", slotsList},
     };
-    emit changed();
+    if (nextQuickSave != m_quickSave) {
+        m_quickSave = std::move(nextQuickSave);
+        emit quickSaveChanged();
+    }
 }
 
 void RuntimeSession::refreshAudioMixer()
@@ -864,12 +916,16 @@ void RuntimeSession::setAudioMixer(int master, int bgm, int se, int voice, int m
                       if (!raw.isEmpty()) {
                           self->applyAudioMixerJson(raw);
                       } else {
-                          self->m_audioMixer["master"] = cMaster;
-                          self->m_audioMixer["bgm"] = cBgm;
-                          self->m_audioMixer["se"] = cSe;
-                          self->m_audioMixer["voice"] = cVoice;
-                          self->m_audioMixer["muteMask"] = cMute;
-                          emit self->changed();
+                          QVariantMap nextMixer = self->m_audioMixer;
+                          nextMixer["master"] = cMaster;
+                          nextMixer["bgm"] = cBgm;
+                          nextMixer["se"] = cSe;
+                          nextMixer["voice"] = cVoice;
+                          nextMixer["muteMask"] = cMute;
+                          if (nextMixer != self->m_audioMixer) {
+                              self->m_audioMixer = std::move(nextMixer);
+                              emit self->audioMixerChanged();
+                          }
                           self->refreshAudioMixer();
                       }
                       if (!o.value("value").toBool(true)) {
@@ -899,14 +955,14 @@ void RuntimeSession::quickSaveSlot(int slot)
 {
     if (m_quickSaveBusy) return;
     m_quickSaveBusy = true;
-    emit changed();
+    emit quickSaveBusyChanged();
     QPointer<RuntimeSession> self(this);
     m_client.send("quicksaveSave", {{"slot", slot}}, [self, slot](const QJsonObject &o, const QString &err) {
         if (!self) return;
         self->m_quickSaveBusy = false;
         if (!err.isEmpty()) {
             self->sayQuickSaveError(err);
-            emit self->changed();
+            emit self->quickSaveBusyChanged();
             return;
         }
         const QJsonObject j = QJsonDocument::fromJson(o.value("json").toString().toUtf8()).object();
@@ -917,7 +973,7 @@ void RuntimeSession::quickSaveSlot(int slot)
         } else {
             self->sayQuickSaveError(j.value("error").toString(QStringLiteral("failed")));
         }
-        emit self->changed();
+        emit self->quickSaveBusyChanged();
         self->refreshQuickSaves();
     }, 12000);
 }
@@ -926,14 +982,14 @@ void RuntimeSession::quickLoadSlot(int slot)
 {
     if (m_quickSaveBusy) return;
     m_quickSaveBusy = true;
-    emit changed();
+    emit quickSaveBusyChanged();
     QPointer<RuntimeSession> self(this);
     m_client.send("quicksaveLoad", {{"slot", slot}}, [self, slot](const QJsonObject &o, const QString &err) {
         if (!self) return;
         self->m_quickSaveBusy = false;
         if (!err.isEmpty()) {
             self->sayQuickSaveError(err);
-            emit self->changed();
+            emit self->quickSaveBusyChanged();
             return;
         }
         const QJsonObject j = QJsonDocument::fromJson(o.value("json").toString().toUtf8()).object();
@@ -945,7 +1001,7 @@ void RuntimeSession::quickLoadSlot(int slot)
         } else {
             self->sayQuickSaveError(j.value("error").toString(QStringLiteral("failed")));
         }
-        emit self->changed();
+        emit self->quickSaveBusyChanged();
         if (ok) {
             self->refresh();
             self->refreshAudioMixer();
@@ -980,14 +1036,14 @@ void RuntimeSession::deleteQuickSaveSlot(int slot)
 {
     if (m_quickSaveBusy) return;
     m_quickSaveBusy = true;
-    emit changed();
+    emit quickSaveBusyChanged();
     QPointer<RuntimeSession> self(this);
     m_client.send("quicksaveDelete", {{"slot", slot}}, [self, slot](const QJsonObject &o, const QString &err) {
         if (!self) return;
         self->m_quickSaveBusy = false;
         if (!err.isEmpty()) {
             self->sayQuickSaveError(err);
-            emit self->changed();
+            emit self->quickSaveBusyChanged();
             return;
         }
         const QJsonObject j = QJsonDocument::fromJson(o.value("json").toString().toUtf8()).object();
@@ -998,7 +1054,7 @@ void RuntimeSession::deleteQuickSaveSlot(int slot)
         } else {
             self->sayQuickSaveError(j.value("error").toString(QStringLiteral("failed")));
         }
-        emit self->changed();
+        emit self->quickSaveBusyChanged();
         self->refreshQuickSaves();
     });
 }

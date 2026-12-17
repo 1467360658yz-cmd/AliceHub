@@ -208,6 +208,9 @@ public sealed class RunningGameTracker : IRunningGameTracker
 
         RunningGameState? changedTo = null;
         Process? started = null;
+        Process? existing = null;
+        int? focusPid = null;
+        GameInstanceBusyException? busyError = null;
 
         lock (_gate)
         {
@@ -221,51 +224,64 @@ public sealed class RunningGameTracker : IRunningGameTracker
                     PathsOverlap(normalizedFolder, _state.FolderPath);
                 if (sameInstance && _activeProcess is not null)
                 {
-                    int? pid = _state.ProcessId;
-                    Process existing = _activeProcess;
-                    focusedExisting = true;
-                    if (pid.HasValue)
-                        _windowFocuser(pid.Value);
-                    return existing;
+                    focusPid = _state.ProcessId;
+                    existing = _activeProcess;
                 }
-
-                throw new GameInstanceBusyException(
-                    _state.InstanceId ?? string.Empty,
-                    isRunning: true,
-                    operation: "launch",
-                    $"Another game is already running (PID {_state.ProcessId}). Return to or close it first.");
+                else
+                {
+                    busyError = new GameInstanceBusyException(
+                        _state.InstanceId ?? string.Empty,
+                        isRunning: true,
+                        operation: "launch",
+                        $"Another game is already running (PID {_state.ProcessId}). Return to or close it first.");
+                }
             }
-
-            string resolvedSaveDir = SaveManagementService.ResolveSelectedDirectory(resolvedDataRoot, game);
-            ActiveMutation? conflict = FindConflictingMutationLocked(resolvedInstanceId, normalizedFolder, resolvedSaveDir);
-            if (conflict is not null)
+            else
             {
-                throw new GameInstanceBusyException(
-                    resolvedInstanceId,
-                    isRunning: false,
-                    operation: conflict.Operation,
-                    $"Cannot launch while '{conflict.Operation ?? "file operation"}' is in progress for this instance.");
+                string resolvedSaveDir = SaveManagementService.ResolveSelectedDirectory(resolvedDataRoot, game);
+                ActiveMutation? conflict = FindConflictingMutationLocked(resolvedInstanceId, normalizedFolder, resolvedSaveDir);
+                if (conflict is not null)
+                {
+                    busyError = new GameInstanceBusyException(
+                        resolvedInstanceId,
+                        isRunning: false,
+                        operation: conflict.Operation,
+                        $"Cannot launch while '{conflict.Operation ?? "file operation"}' is in progress for this instance.");
+                }
+                else
+                {
+                    ProcessStartInfo psi = customStartInfo ?? EngineLauncher.BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
+                    string launchTarget = psi.ArgumentList.Count > 0 ? psi.ArgumentList[^1] : normalizedFolder;
+                    if (capture is not null)
+                    {
+                        psi.RedirectStandardOutput = true;
+                        psi.RedirectStandardError = true;
+                    }
+                    started = _processStarter(psi);
+                    if (capture is not null)
+                    {
+                        capture.BeginEngineCapture(Path.GetFileName(psi.FileName));
+                        _outputDrain = CaptureOutput(started, capture);
+                    }
+                    AttachProcessLocked(started, game, resolvedInstanceId, normalizedFolder, resolvedSaveDir, launchTarget);
+                    changedTo = _state;
+                }
             }
-
-            ProcessStartInfo psi = customStartInfo ?? EngineLauncher.BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
-            string launchTarget = psi.ArgumentList.Count > 0 ? psi.ArgumentList[^1] : normalizedFolder;
-            if (capture is not null)
-            {
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-            }
-            started = _processStarter(psi);
-            if (capture is not null)
-            {
-                capture.BeginEngineCapture(Path.GetFileName(psi.FileName));
-                _outputDrain = CaptureOutput(started, capture);
-            }
-            AttachProcessLocked(started, game, resolvedInstanceId, normalizedFolder, resolvedSaveDir, launchTarget);
-            changedTo = _state;
         }
 
         if (changedTo is not null)
             RaiseStateChanged(changedTo);
+
+        if (busyError is not null)
+            throw busyError;
+
+        if (existing is not null)
+        {
+            focusedExisting = true;
+            if (focusPid.HasValue)
+                _windowFocuser(focusPid.Value);
+            return existing;
+        }
 
         return started!;
     }
@@ -315,6 +331,42 @@ public sealed class RunningGameTracker : IRunningGameTracker
         TimeSpan effectiveTimeout = timeout ?? TimeSpan.FromSeconds(3);
         try
         {
+            if (!proc.HasExited)
+            {
+                RuntimeGameSession? matchingSession = RuntimeSessionManager.Shared
+                    .GetActiveSessions()
+                    .FirstOrDefault(s => ReferenceEquals(s.Process, proc));
+                if (matchingSession?.Client is { } client && matchingSession.TryMarkQuitRequested())
+                {
+                    try
+                    {
+                        bool quitRequested = await client.QuitGameAsync(ct).ConfigureAwait(false);
+                        if (quitRequested && !proc.HasExited)
+                        {
+                            TimeSpan grace = effectiveTimeout < TimeSpan.FromMilliseconds(600)
+                                ? effectiveTimeout
+                                : TimeSpan.FromMilliseconds(600);
+                            using var quitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            quitCts.CancelAfter(grace);
+                            try
+                            {
+                                await proc.WaitForExitAsync(quitCts.Token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                            {
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
             if (!proc.HasExited)
             {
                 try { proc.CloseMainWindow(); } catch { }
@@ -379,47 +431,40 @@ public sealed class RunningGameTracker : IRunningGameTracker
             : GameInstanceIdentity.NormalizePath(saveDirectory);
 
         RunningGameState? changedTo = null;
+        bool acquired = false;
         lock (_gate)
         {
             if (ReconcileProcessLocked())
                 changedTo = _state;
 
+            bool conflict = false;
             if (_state.IsRunning)
             {
-                bool runningConflict =
+                conflict =
                     string.Equals(_state.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase) ||
                     PathsOverlap(normalizedFolder, _state.FolderPath) ||
                     PathsOverlap(normalizedFolder, _state.SaveDirectory) ||
                     PathsOverlap(normalizedSave, _state.FolderPath) ||
                     PathsOverlap(normalizedSave, _state.SaveDirectory);
-                if (runningConflict)
-                {
-                    if (changedTo is not null)
-                        RaiseStateChanged(changedTo);
-                    return false;
-                }
             }
 
-            if (FindConflictingMutationLocked(instanceId, normalizedFolder, normalizedSave) is not null)
+            if (!conflict && FindConflictingMutationLocked(instanceId, normalizedFolder, normalizedSave) is null)
             {
-                if (changedTo is not null)
-                    RaiseStateChanged(changedTo);
-                return false;
+                var mutation = new ActiveMutation(
+                    Guid.NewGuid(),
+                    instanceId,
+                    string.IsNullOrEmpty(normalizedFolder) ? null : normalizedFolder,
+                    string.IsNullOrEmpty(normalizedSave) ? null : normalizedSave,
+                    operation);
+                _mutations.Add(mutation);
+                guard = new MutationGuard(this, mutation.Token);
+                acquired = true;
             }
-
-            var mutation = new ActiveMutation(
-                Guid.NewGuid(),
-                instanceId,
-                string.IsNullOrEmpty(normalizedFolder) ? null : normalizedFolder,
-                string.IsNullOrEmpty(normalizedSave) ? null : normalizedSave,
-                operation);
-            _mutations.Add(mutation);
-            guard = new MutationGuard(this, mutation.Token);
         }
 
         if (changedTo is not null)
             RaiseStateChanged(changedTo);
-        return true;
+        return acquired;
     }
 
     private void ReleaseMutation(Guid token)
