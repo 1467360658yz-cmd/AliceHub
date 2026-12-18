@@ -120,6 +120,7 @@ const I18N = {
     'discord.hint': '扫码或点击加入 Discord',
     'discord.open': '打开 Discord',
     'dl.title': '下载',
+    'dl.guide': '安装教程',
     'dl.android': 'Android 8.0+ · 直接安装',
     'dl.ios': 'iOS 15+ · 自签侧载',
     'dl.harmonyos': 'HarmonyOS NEXT · 自签侧载',
@@ -157,6 +158,7 @@ const I18N = {
     'discord.hint': 'Scan or open in Discord',
     'discord.open': 'Open Discord',
     'dl.title': 'DOWNLOAD',
+    'dl.guide': 'Install Guide',
     'dl.android': 'Android 8.0+ · Direct install',
     'dl.ios': 'iOS 15+ · Sideload IPA',
     'dl.harmonyos': 'HarmonyOS NEXT · Sideload HAP',
@@ -194,6 +196,7 @@ const I18N = {
     'discord.hint': 'スキャンまたはリンクから参加',
     'discord.open': 'Discord を開く',
     'dl.title': 'ダウンロード',
+    'dl.guide': '導入ガイド',
     'dl.android': 'Android 8.0+ · 直接導入',
     'dl.ios': 'iOS 15+ · 署名して導入',
     'dl.harmonyos': 'HarmonyOS NEXT · 署名して導入',
@@ -768,6 +771,7 @@ function showToast(msg) {
 function applyLanguage(lang) {
   if (!I18N[lang]) return;
   currentLang = lang;
+  try { localStorage.setItem('alicehub_lang', lang); } catch {}
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang === 'ja' ? 'ja' : 'en';
 
   document.querySelectorAll('.lang-btn').forEach((b) => {
@@ -780,7 +784,22 @@ function applyLanguage(lang) {
     if (k in dict) el.textContent = dict[k];
   });
 
+  document.querySelectorAll('[data-guide-link]').forEach((a) => {
+    const slug = a.dataset.guideLink;
+    a.href = lang === 'zh' ? `assets/guides/${slug}.html` : `assets/guides/${slug}.html?lang=${lang}`;
+  });
+
   updateHudFocus(focusedGame);
+}
+
+function resolveInitialLang() {
+  try {
+    const q = new URLSearchParams(window.location.search).get('lang');
+    if (q && I18N[q]) return q;
+    const saved = localStorage.getItem('alicehub_lang');
+    if (saved && I18N[saved]) return saved;
+  } catch {}
+  return 'zh';
 }
 
 /* ==========================================================================
@@ -790,7 +809,7 @@ const wall = initThreeWall();
 initAliceEmblem(wall.triggerPop);
 initModal();
 applyReleaseUI();
-applyLanguage('zh');
+applyLanguage(resolveInitialLang());
 fetchLatestRelease();
 
 document.querySelectorAll('.lang-btn').forEach((b) => {
