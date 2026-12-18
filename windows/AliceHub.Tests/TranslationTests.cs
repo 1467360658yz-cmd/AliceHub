@@ -1102,6 +1102,52 @@ internal static class TranslationTests
             var (k1AfterCompact, _) = await cjCheck.TryGetAsync("k1", token);
             check(k1AfterCompact == "fresh-v2",
                 "Compaction prefers the latest persisted journal record over a stale local memory value");
+
+            // Dynamic follow-app-language target sentinel ("") persists on disk and resolves at runtime
+            string targetLangDir = Path.Combine(root, "translation-target-lang");
+            Directory.CreateDirectory(targetLangDir);
+            var appLangSettings = new AppSettings { Language = "en" };
+            appLangSettings.Save(targetLangDir);
+
+            var freshSettings = TranslationSettings.Load(targetLangDir);
+            freshSettings.Save(targetLangDir);
+            string savedJson = await File.ReadAllTextAsync(Path.Combine(targetLangDir, "translation.json"), Encoding.UTF8, token);
+            var reloadedEmpty = TranslationSettings.Load(targetLangDir);
+            var enClient = new TranslationClient(targetLangDir, "target-inst", reloadedEmpty, new(), "");
+
+            appLangSettings.Language = "ja";
+            appLangSettings.Save(targetLangDir);
+            var jaClient = new TranslationClient(targetLangDir, "target-inst", reloadedEmpty, new(), "");
+
+            appLangSettings.Language = "zh";
+            appLangSettings.Save(targetLangDir);
+            var zhClient = new TranslationClient(targetLangDir, "target-inst", reloadedEmpty, new(), "");
+
+            var customGlobalSettings = reloadedEmpty with { Target = "  Français  " };
+            customGlobalSettings.Save(targetLangDir);
+            var loadedCustom = TranslationSettings.Load(targetLangDir);
+            var customClient = new TranslationClient(targetLangDir, "target-inst", loadedCustom, new(), "");
+            var gameOverrideClient = new TranslationClient(targetLangDir, "target-inst", loadedCustom, new GameTranslation(Target: "한국어"), "");
+
+            check(freshSettings.Target == "" &&
+                  reloadedEmpty.Target == "" &&
+                  savedJson.Contains("\"Target\":\"\"", StringComparison.Ordinal) &&
+                  TranslationSettings.ResolveEffectiveTarget("", "en") == "English" &&
+                  TranslationSettings.ResolveEffectiveTarget("", "ja") == "日本語" &&
+                  TranslationSettings.ResolveEffectiveTarget("", "zh") == "简体中文" &&
+                  enClient.EffectiveTarget == "English" &&
+                  enClient.SingleSystemPrompt.Contains("from auto to English.", StringComparison.Ordinal) &&
+                  enClient.BatchSystemPrompt.Contains("from auto to English.", StringComparison.Ordinal) &&
+                  jaClient.EffectiveTarget == "日本語" &&
+                  jaClient.SingleSystemPrompt.Contains("from auto to 日本語.", StringComparison.Ordinal) &&
+                  zhClient.EffectiveTarget == "简体中文" &&
+                  zhClient.SingleSystemPrompt.Contains("from auto to 简体中文.", StringComparison.Ordinal) &&
+                  enClient.ComputeCacheKey("こんにちは") != jaClient.ComputeCacheKey("こんにちは") &&
+                  jaClient.ComputeCacheKey("こんにちは") != zhClient.ComputeCacheKey("こんにちは") &&
+                  loadedCustom.Target == "Français" &&
+                  customClient.EffectiveTarget == "Français" &&
+                  gameOverrideClient.EffectiveTarget == "한국어",
+                "Blank global Target persists as \"\" sentinel, dynamically follows AppSettings.Language at runtime, separates cache keys, and honors explicit global/per-game overrides");
         }
 
         Console.WriteLine("Portable translation checks exercised: fast-thinking hints, 400/422 fallback, batch parsing, coalescing, PrefetchWindowPlanner, KV static system prompt, max_tokens, 401/403/429 backoff, per-key TTL, SSE streaming, LRU, JSONL journal/compaction, and legacy cache migration.");

@@ -29,6 +29,7 @@ Kirigami.ScrollablePage {
             presetBox.currentIndex = page.matchedPresetIndex
             if (!endpointField.activeFocus) endpointField.text = Translation.endpoint
             if (!modelField.activeFocus) modelField.text = Translation.model
+            if (!targetField.activeFocus) targetField.text = Translation.target
             transparentCheck.checked = Translation.transparentSubtitle
         }
     }
@@ -57,7 +58,7 @@ Kirigami.ScrollablePage {
                 model: ["auto", "ja", "zh", "en"]; currentIndex: Math.max(0, model.indexOf(page.cfg.source || "auto")); onActivated: page.saveCfg("source", currentText)
             }
             QQC2.TextField { Kirigami.FormData.label: I18n.tr("目标语言（留空=全局）", "Target (blank = global)", "訳語（空欄＝全体設定）"); visible: !!page.game
-                text: page.cfg.target || ""; implicitWidth: Kirigami.Units.gridUnit * 12; onEditingFinished: page.saveCfg("target", text) }
+                text: page.cfg.target || ""; placeholderText: Translation.effectiveTarget; implicitWidth: Kirigami.Units.gridUnit * 12; onEditingFinished: page.saveCfg("target", text) }
             QQC2.TextArea { Kirigami.FormData.label: I18n.tr("术语表", "Glossary", "用語集"); visible: !!page.game
                 text: page.cfg.glossary || ""; placeholderText: "ランス=兰斯\nシィル=希露"; implicitWidth: Kirigami.Units.gridUnit * 22; implicitHeight: Kirigami.Units.gridUnit * 4
                 onEditingFinished: page.saveCfg("glossary", text) }
@@ -95,7 +96,16 @@ Kirigami.ScrollablePage {
                 QQC2.Button { text: I18n.tr("保存", "Save", "保存"); enabled: key.text.length > 0; onClicked: { Translation.setApiKey(key.text); key.text = "" } }
                 QQC2.Button { text: I18n.tr("清除", "Clear", "削除"); visible: Translation.hasApiKey; onClicked: Translation.setApiKey("") }
             }
-            QQC2.TextField { Kirigami.FormData.label: I18n.tr("默认目标语言", "Default target", "既定の訳語"); text: Translation.target; implicitWidth: Kirigami.Units.gridUnit * 12; onEditingFinished: Translation.target = text }
+            QQC2.TextField {
+                id: targetField
+                Kirigami.FormData.label: I18n.tr("默认目标语言", "Default target", "既定の訳語")
+                text: Translation.target
+                placeholderText: I18n.tr("留空跟随应用语言（当前：" + Translation.effectiveTarget + "）",
+                                         "Blank = follow app language (" + Translation.effectiveTarget + ")",
+                                         "空欄でアプリ言語に従う（現在：" + Translation.effectiveTarget + "）")
+                implicitWidth: Kirigami.Units.gridUnit * 16
+                onEditingFinished: Translation.target = text
+            }
             QQC2.SpinBox { Kirigami.FormData.label: I18n.tr("超时（秒）", "Timeout (s)", "タイムアウト（秒）"); from: 5; to: 60; value: Translation.timeoutSeconds; onValueModified: Translation.timeoutSeconds = value }
             QQC2.SpinBox { Kirigami.FormData.label: I18n.tr("上下文轮数", "Context turns", "文脈ターン数"); from: 0; to: 10; value: Translation.contextTurns; onValueModified: Translation.contextTurns = value }
             RowLayout {

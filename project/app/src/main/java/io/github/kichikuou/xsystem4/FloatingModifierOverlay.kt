@@ -389,7 +389,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val xsAct = activity as? XSystem4Activity
         val isLegacySystem3 = xsAct?.isLegacySystem3GameCached() == true
         val aiCfg = xsAct?.currentAiTranslateEffectiveConfig()
-            ?: AiTranslateConfig.load(activity).effectiveForGame(null)
+            ?: AiTranslateConfig.load(activity).effectiveForGame(activity, null)
         val aiModeShort = if (aiCfg.isInjectMode) {
             tr("注入", "注入", "Inject")
         } else {

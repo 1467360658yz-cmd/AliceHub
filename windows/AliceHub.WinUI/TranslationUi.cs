@@ -255,7 +255,14 @@ internal static class TranslationUi
             }
         };
 
-        var target = Field(T("目标语言", "Target language", "翻訳先の言語"), settings.Target);
+        string currentDefaultTarget = TranslationSettings.DefaultTargetForLanguage(App.Settings.Language);
+        var target = Field(
+            T("目标语言（留空跟随应用语言）", "Target language (blank = follow app language)", "翻訳先の言語（空欄でアプリ言語に従う）"),
+            settings.Target);
+        target.PlaceholderText = T(
+            $"留空跟随应用语言（当前：{currentDefaultTarget}）",
+            $"Follow app language ({currentDefaultTarget})",
+            $"アプリ言語に従う（現在：{currentDefaultTarget}）");
         var timeout = Number(T("超时（秒）", "Timeout (seconds)", "タイムアウト（秒）"), settings.TimeoutSeconds, 5, 60);
         var context = Number(T("上下文轮数", "Context turns", "文脈に含める発言数"), settings.ContextTurns, 0, 10);
         var temperature = Number(
@@ -310,7 +317,7 @@ internal static class TranslationUi
             test.IsEnabled = false;
             try
             {
-                var client = new TranslationClient(App.DataRoot, "", Read(), new(), key.Password);
+                var client = new TranslationClient(App.DataRoot, "", Read(), new(), key.Password, appLanguage: App.Settings.Language);
                 status.Text = await client.TestAsync(cancel.Token);
             }
             catch (OperationCanceledException)
@@ -338,8 +345,8 @@ internal static class TranslationUi
             {
                 var updated = Read();
                 new TranslationClient(App.DataRoot, "", updated, new(), "").GetEndpoint();
-                if (updated.Model.Length == 0 || updated.Target.Length == 0)
-                    throw new ArgumentException(T("请输入模型和目标语言", "Enter a model and target language.", "モデルと翻訳先を入力してください。"));
+                if (updated.Model.Length == 0)
+                    throw new ArgumentException(T("请输入模型名称", "Enter a model name.", "モデル名を入力してください。"));
                 SaveKey(key.Password.Trim());
                 updated.Save(App.DataRoot);
             }
@@ -362,6 +369,7 @@ internal static class TranslationUi
         };
         var source = Field(T("源语言（auto 为自动）", "Source language (auto to detect)", "原文の言語（auto で自動判定）"), entry.Source);
         var target = Field(T("目标语言（留空使用全局设置）", "Target language (blank for global default)", "翻訳先（空欄で既定値）"), entry.Target);
+        target.PlaceholderText = settings.ResolveEffectiveTarget(App.Settings.Language);
         var glossary = Field(T("词汇表", "Glossary", "用語集"), entry.Glossary);
         var prompt = Field(T("自定义提示", "Custom instructions", "カスタム指示"), entry.Instructions);
         var controls = new StackPanel { Spacing = 8, Children = { mode, source, target, glossary, prompt } };
@@ -387,7 +395,7 @@ internal static class TranslationUi
         if (entry.Mode is not (TranslationMode.Subtitles or TranslationMode.InGame))
             return EngineLauncher.LaunchWithRuntimeSession(game, App.Settings, App.DataRoot);
 
-        var client = new TranslationClient(App.DataRoot, instanceId, settings, entry, ReadKey());
+        var client = new TranslationClient(App.DataRoot, instanceId, settings, entry, ReadKey(), appLanguage: App.Settings.Language);
         var session = new TranslationSession();
         var active = new ActiveSession();
         RegisterSession(active);

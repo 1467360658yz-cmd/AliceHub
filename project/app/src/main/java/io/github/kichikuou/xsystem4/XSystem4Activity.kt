@@ -971,33 +971,33 @@ class XSystem4Activity : SDLActivity() {
         )
 
     fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
-        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+        AiTranslateConfig.load(this).effectiveForGame(this, currentAiTranslateGameKey())
 
     fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     fun toggleAiOverlayTransparent(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateOverlayTransparent(this, !cur.overlayTransparent)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     fun currentGameAccentColor(): Int {
@@ -2831,7 +2831,7 @@ class XSystem4Activity : SDLActivity() {
         applyUpscalingEnvInternal(launchedUpscaling, SDLActivity::nativeSetenv)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
-        val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+        val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(this, currentAiTranslateGameKey())
         if (aiLaunchCfg.enabled && aiLaunchCfg.isInjectMode) {
             SDLActivity.nativeSetenv("XSYSTEM4_AI_INJECT_FONTS", "1")
         }

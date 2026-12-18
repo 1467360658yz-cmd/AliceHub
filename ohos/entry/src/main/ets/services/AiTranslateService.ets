@@ -3,6 +3,7 @@ import alicehub from 'libalicehub_ohos.so';
 import { CancelToken, GlobalSettings } from '../model/Types';
 import { httpPostJson, HttpTextResponse } from './HttpUtil';
 import { SettingsService } from './SettingsService';
+import { CatalogService } from './CatalogService';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AiTranslateService';
@@ -82,14 +83,41 @@ export class AiTranslateService {
     return clean + '/chat/completions';
   }
 
-  private buildSystemPrompt(customPrompt: string): string {
+  private defaultTargetLanguage(settings: GlobalSettings): string {
+    let language: string = settings.language;
+    if (language === 'system') {
+      language = CatalogService.getInstance().resolveActiveLanguage();
+    }
+    if (language === 'en') {
+      return 'English';
+    }
+    if (language === 'ja') {
+      return '日本語';
+    }
+    return '简体中文';
+  }
+
+  /** User-entered target language, or the app-language default when left empty. */
+  public effectiveTargetLanguage(settings: GlobalSettings): string {
+    const custom: string = settings.aiTargetLanguage !== undefined ? settings.aiTargetLanguage.trim() : '';
+    if (custom.length > 0) {
+      return custom;
+    }
+    return this.defaultTargetLanguage(settings);
+  }
+
+  private cacheKey(sourceText: string, targetLanguage: string): string {
+    return targetLanguage + '\u0000' + sourceText.trim();
+  }
+
+  private buildSystemPrompt(customPrompt: string, targetLanguage: string): string {
     let prompt: string =
       'You are an accurate, natural visual novel and RPG dialogue translator.\n' +
-      'Translate the user\'s game dialogue into Simplified Chinese.\n' +
+      'Translate the user\'s game dialogue into ' + targetLanguage + '.\n' +
       'Rules:\n' +
       '- Output ONLY the translated text without notes, explanations, quotes, or markdown.\n' +
       '- Keep speaker names, dialogue brackets, tone, line breaks, and numeric/symbol tokens faithful.\n' +
-      '- If the input is already in Simplified Chinese, return it unchanged.';
+      '- If the input is already in ' + targetLanguage + ', return it unchanged.';
     const extra: string = customPrompt.trim();
     if (extra.length > 0) {
       prompt += '\n\nExtra instructions:\n' + extra;
@@ -137,7 +165,9 @@ export class AiTranslateService {
     if (trimmed.length === 0) {
       return sourceText;
     }
-    const cached: string | undefined = this.cache.get(trimmed);
+    const targetLanguage: string = this.effectiveTargetLanguage(settings);
+    const key: string = this.cacheKey(trimmed, targetLanguage);
+    const cached: string | undefined = this.cache.get(key);
     if (cached !== undefined) {
       return cached;
     }
@@ -150,7 +180,7 @@ export class AiTranslateService {
 
     const maxTokens: number = Math.max(256, Math.min(2048, trimmed.length * 4 + 192));
     const messages: ChatMessage[] = [
-      { role: 'system', content: this.buildSystemPrompt(settings.aiPrompt) },
+      { role: 'system', content: this.buildSystemPrompt(settings.aiPrompt, targetLanguage) },
       { role: 'user', content: trimmed }
     ];
     const reqBody: ChatCompletionRequest = {
@@ -202,14 +232,15 @@ export class AiTranslateService {
     if (translated.length === 0) {
       throw new Error('AI 接口返回内容为空');
     }
-    this.putCache(trimmed, translated);
+    this.putCache(key, translated);
     return translated;
   }
 
   public async testConnection(settings: GlobalSettings): Promise<string> {
     const startMs: number = Date.now();
-    this.cache.delete('こんにちは、世界！');
-    const out: string = await this.translateText('こんにちは、世界！', settings);
+    const testSource: string = 'こんにちは、世界！';
+    this.cache.delete(this.cacheKey(testSource, this.effectiveTargetLanguage(settings)));
+    const out: string = await this.translateText(testSource, settings);
     const elapsed: number = Date.now() - startMs;
     return '连接成功 (' + elapsed.toString() + ' ms): ' + out;
   }
@@ -255,10 +286,12 @@ export class AiTranslateService {
     if (!this.activeAttached) {
       return;
     }
-    const key: string = sourceText.trim();
-    if (key.length === 0) {
+    const trimmed: string = sourceText.trim();
+    if (trimmed.length === 0) {
       return;
     }
+    const settings: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    const key: string = this.cacheKey(trimmed, this.effectiveTargetLanguage(settings));
     const cached: string | undefined = this.cache.get(key);
     if (cached !== undefined) {
       try {
@@ -272,7 +305,6 @@ export class AiTranslateService {
       return;
     }
     this.inFlight.add(key);
-    const settings: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
     this.translateText(sourceText, settings)
       .then((translated: string) => {
         this.inFlight.delete(key);

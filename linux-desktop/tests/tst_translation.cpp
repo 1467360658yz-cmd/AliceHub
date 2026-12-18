@@ -2,6 +2,7 @@
 // the real engine-side client in cmake/windows/game_translation.h), cache and subtitle overlay data.
 // An in-process HTTP server plays the OpenAI-compatible endpoint.
 #include "testutil.h"
+#include "appsettings.h"
 #include "paths.h"
 #include "runtimecontrol.h"
 #include "secretstore.h"
@@ -268,6 +269,59 @@ private slots:
         QCOMPARE(again.prefetchCount(), 32);
         QCOMPARE(again.transparentSubtitle(), true);
         QVERIFY(again.startSession("local:xsystem4:Other", "Other") == nullptr);   // mode 0 -> no socket
+    }
+
+    void targetFollowsAppLanguageDynamically()
+    {
+        QFile::remove(Paths::dataRoot() + QStringLiteral("/translation.json"));
+        AppSettings app;
+        SecretStore secrets;
+        app.setLanguage(QStringLiteral("en"));
+        TranslationManager m(&secrets, &app);
+        QCOMPARE(m.target(), QString());
+        QCOMPARE(m.effectiveTarget(), QStringLiteral("English"));
+
+        // Blank target persists as "" on disk and follows language changes dynamically.
+        QSignalSpy spy(&m, &TranslationManager::changed);
+        app.setLanguage(QStringLiteral("ja"));
+        QCOMPARE(m.target(), QString());
+        QCOMPARE(m.effectiveTarget(), QStringLiteral("日本語"));
+        QVERIFY(spy.count() >= 1);
+
+        // Live request prompt uses effectiveTarget() (never empty).
+        FakeLlm llm;
+        m.setEndpoint(llm.url());
+        m.test();
+        QVERIFY(waitFor([&] { return !m.testing(); }));
+        QVERIFY(!llm.bodies.isEmpty());
+        const QString liveSysPrompt = llm.bodies.last().value("messages").toArray().first().toObject().value("content").toString();
+        QVERIFY(liveSysPrompt.contains(QStringLiteral("from auto to 日本語.")));
+
+        app.setLanguage(QStringLiteral("zh"));
+        QCOMPARE(m.effectiveTarget(), QStringLiteral("简体中文"));
+
+        // Setting a custom target overrides app language; clearing restores dynamic following.
+        m.setTarget(QStringLiteral("Français"));
+        QCOMPARE(m.target(), QStringLiteral("Français"));
+        QCOMPARE(m.effectiveTarget(), QStringLiteral("Français"));
+        m.setTarget(QStringLiteral("   "));
+        QCOMPARE(m.target(), QString());
+        QCOMPARE(m.effectiveTarget(), QStringLiteral("简体中文"));
+
+        QFile f(m.settingsPath());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject persisted = QJsonDocument::fromJson(f.readAll()).object();
+        QCOMPARE(persisted.value("Target").toString(), QString());
+
+        // Reloading preserves "" sentinel and follows updated app language.
+        app.setLanguage(QStringLiteral("en"));
+        TranslationManager reloaded(&secrets, &app);
+        QCOMPARE(reloaded.target(), QString());
+        QCOMPARE(reloaded.effectiveTarget(), QStringLiteral("English"));
+
+        // Prompt builder never leaves an empty target.
+        const QString prompt = TranslationManager::buildSystemPrompt(TranslationGameConfig{}, QString(), false);
+        QVERIFY(prompt.contains(QStringLiteral("from auto to English.")));
     }
 
     void connectionTest()

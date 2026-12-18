@@ -495,7 +495,7 @@ internal class FloatingTranslatorOverlay(
     fun reloadConfigAndSync() {
         if (isDestroyed) return
         val gameKey = activity.currentAiTranslateGameKey()
-        val next = AiTranslateConfig.load(activity).effectiveForGame(gameKey)
+        val next = AiTranslateConfig.load(activity).effectiveForGame(activity, gameKey)
         val prevEnabled = config.enabled
         val changed = !next.sameTranslationAs(config)
         // Injection hides the subtitle bar, including its only resume button.
@@ -1837,7 +1837,7 @@ internal class FloatingTranslatorOverlay(
         ) {
             val nextShow = !config.showOriginalText
             val updated = AiTranslateConfig.updateShowOriginalText(activity, nextShow)
-            config = updated.effectiveForGame(config.gameKey)
+            config = updated.effectiveForGame(activity, config.gameKey)
             applyVisualStyle()
         }
         btnToggleOriginal = origBtn
@@ -1848,7 +1848,7 @@ internal class FloatingTranslatorOverlay(
         ) {
             val nextTransparent = !config.overlayTransparent
             val updated = AiTranslateConfig.updateOverlayTransparent(activity, nextTransparent)
-            config = updated.effectiveForGame(config.gameKey)
+            config = updated.effectiveForGame(activity, config.gameKey)
             applyVisualStyle()
             if (nextTransparent) {
                 Toast.makeText(
@@ -1866,7 +1866,7 @@ internal class FloatingTranslatorOverlay(
         ) {
             val nextLocked = !config.overlayLocked
             val updated = AiTranslateConfig.updateOverlayLocked(activity, nextLocked)
-            config = updated.effectiveForGame(config.gameKey)
+            config = updated.effectiveForGame(activity, config.gameKey)
             updateControlButtonStyles()
             Toast.makeText(
                 activity,
@@ -2004,7 +2004,7 @@ internal class FloatingTranslatorOverlay(
         val restoreToolbarRunnable = Runnable {
             if (!isDestroyed && !dragging && config.overlayTransparent) {
                 val updated = AiTranslateConfig.updateOverlayTransparent(activity, false)
-                config = updated.effectiveForGame(config.gameKey)
+                config = updated.effectiveForGame(activity, config.gameKey)
                 applyVisualStyle()
             }
         }

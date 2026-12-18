@@ -39,6 +39,10 @@
     <string name="ai_translate_model">モデル名</string>
     <string name="ai_translate_model_hint">deepseek-flash</string>
     <string name="ai_translate_target_lang">翻訳先言語</string>
+    <string name="ai_translate_target_lang_follow_app">アプリ言語に従う（%1$s）</string>
+    <string name="ai_translate_target_lang_custom">カスタム…</string>
+    <string name="ai_translate_target_lang_hint">任意の翻訳先言語を入力できます。空欄ならアプリ言語（%1$s）に従います。</string>
+    <string name="ai_translate_target_lang_example">例：日本語、English、Français</string>
     <string name="ai_translate_source_lang">原文言語</string>
     <string name="ai_translate_source_auto">自動判定</string>
     <string name="ai_translate_context_turns_fmt">文脈履歴：%1$d 件</string>

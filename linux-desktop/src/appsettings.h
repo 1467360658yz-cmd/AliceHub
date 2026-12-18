@@ -75,7 +75,7 @@ public:
     QString devExtraArgs() const { return m_devExtraArgs; }
     QString dataRoot() const;
 
-    void setLanguage(const QString &v) { set(m_language, v); }
+    void setLanguage(const QString &v);
     void setTheme(const QString &v) { set(m_theme, v); }
     void setFullscreen(bool v) { set(m_fullscreen, v); }
     void setTargetFps(int v) { set(m_targetFps, normalizeFps(v)); }
@@ -134,6 +134,7 @@ public:
 
 signals:
     void changed();
+    void languageChanged();
     void favoritesChanged();
     void overridesChanged();
 

@@ -29,6 +29,7 @@
 #include <utility>
 
 class SecretStore;
+class AppSettings;
 
 struct TranslationGameConfig { int mode = 0; QString source = "auto", target, glossary, instructions; };   // mode: 0 off, 1 subtitles, 2 in-game
 
@@ -147,6 +148,7 @@ class TranslationManager : public QObject
     Q_PROPERTY(QString endpoint READ endpoint WRITE setEndpoint NOTIFY changed)
     Q_PROPERTY(QString model READ model WRITE setModel NOTIFY changed)
     Q_PROPERTY(QString target READ target WRITE setTarget NOTIFY changed)
+    Q_PROPERTY(QString effectiveTarget READ effectiveTarget NOTIFY changed)
     Q_PROPERTY(int timeoutSeconds READ timeoutSeconds WRITE setTimeoutSeconds NOTIFY changed)
     Q_PROPERTY(int contextTurns READ contextTurns WRITE setContextTurns NOTIFY changed)
     Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY changed)
@@ -163,11 +165,12 @@ class TranslationManager : public QObject
     Q_PROPERTY(QVariantList providerPresets READ providerPresets CONSTANT)
     Q_PROPERTY(QVariantList subtitles READ subtitles NOTIFY subtitlesChanged)   // [{instanceId,title,source,text,paused}]
 public:
-    explicit TranslationManager(SecretStore *secrets, QObject *parent = nullptr);
+    explicit TranslationManager(SecretStore *secrets, AppSettings *appSettings = nullptr, QObject *parent = nullptr);
     ~TranslationManager() override;
     QString endpoint() const { return m_endpoint; }
     QString model() const { return m_model; }
     QString target() const { return m_target; }
+    QString effectiveTarget() const;
     int timeoutSeconds() const { return m_timeout; }
     int contextTurns() const { return m_context; }
     double temperature() const { return m_temperature; }
@@ -268,9 +271,10 @@ private:
     void storeCacheEntry(const QString &key, const QString &text, const QString &legacyFileToRemove = {});
     void onCacheScanCompleted(quint64 gen, const QList<QPair<QString, QString>> &loaded);
     friend class TranslationSession;
+    AppSettings *m_appSettings = nullptr;
     SecretStore *m_secrets;
     QNetworkAccessManager m_net;
-    QString m_endpoint = "https://api.deepseek.com/v1", m_model = "deepseek-flash", m_target = QStringLiteral("简体中文"), m_testResult;
+    QString m_endpoint = "https://api.deepseek.com/v1", m_model = "deepseek-flash", m_target, m_testResult;
     QString m_hintEndpointOverride;
     QSet<QString> m_thinkingHintUnsupported;
     QSet<QString> m_maxTokensUnsupported;

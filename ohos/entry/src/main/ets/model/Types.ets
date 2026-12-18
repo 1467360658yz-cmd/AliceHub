@@ -163,6 +163,8 @@ export interface GlobalSettings {
   aiApiKey: string;
   aiModel: string;
   aiPrompt: string;
+  /** Empty = follow the app's current language setting. */
+  aiTargetLanguage: string;
   aiPrefetch: boolean;
   downloadConcurrency: number;
 }
@@ -478,6 +480,7 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     aiApiKey: '',
     aiModel: 'deepseek-chat',
     aiPrompt: '',
+    aiTargetLanguage: '',
     aiPrefetch: true,
     downloadConcurrency: 8
   };
@@ -501,6 +504,7 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     aiApiKey: src.aiApiKey,
     aiModel: src.aiModel,
     aiPrompt: src.aiPrompt,
+    aiTargetLanguage: src.aiTargetLanguage !== undefined ? src.aiTargetLanguage : '',
     aiPrefetch: src.aiPrefetch,
     downloadConcurrency: src.downloadConcurrency
   };

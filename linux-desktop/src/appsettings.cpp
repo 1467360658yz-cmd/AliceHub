@@ -21,6 +21,15 @@ QString AppSettings::effectiveLanguage() const
     return "en";
 }
 
+void AppSettings::setLanguage(const QString &v)
+{
+    if (m_language == v) return;
+    m_language = v;
+    save();
+    emit languageChanged();
+    emit changed();
+}
+
 void AppSettings::toggleFavorite(const QString &k)
 {
     if (!m_favorites.removeOne(k)) m_favorites << k;
@@ -139,6 +148,7 @@ void AppSettings::load()
     QFile f(Paths::settingsFile());
     if (!f.open(QIODevice::ReadOnly)) return;
     const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    const QString prevLanguage = m_language;
     m_raw = o;
     m_language = o.value("Language").toString(m_language);
     m_theme = o.value("Theme").toString(m_theme);
@@ -172,6 +182,7 @@ void AppSettings::load()
     m_fonts = o.value("PerGameFonts").toObject();
     m_favorites.clear();
     for (const auto &v : o.value("FavoriteTitleKeys").toArray()) m_favorites << v.toString();
+    if (m_language != prevLanguage) emit languageChanged();
 }
 
 void AppSettings::save() const
