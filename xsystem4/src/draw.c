@@ -54,6 +54,11 @@ struct copy_data {
 	float threshold2;
 	GLuint dst_texture;
 	int blur_dx, blur_dy, blur_radius, blur_mode;
+#ifdef __vita__
+	float vita_mul[4];
+	float vita_add[4];
+	int vita_use_tex;
+#endif
 };
 
 #define ROTATE_DATA(dst, _sx, _sy, _w, _h)		\
@@ -103,7 +108,9 @@ static struct box_blur_shader box_blur_shader;
 #define GLYPH_ATLAS_SIZE 1024
 #define GLYPH_ATLAS_PAD 1
 #define GLYPH_ATLAS_MAX_TILE 512
-#ifdef __SWITCH__
+#ifdef __vita__
+#define GLYPH_ATLAS_MAX_PAGES 2
+#elif defined(__SWITCH__)
 #define GLYPH_ATLAS_MAX_PAGES 4
 #else
 #define GLYPH_ATLAS_MAX_PAGES 8
@@ -150,6 +157,9 @@ struct glyph_batch_shader {
 	GLint tex;
 	GLint color;
 	GLint threshold;
+#ifdef __vita__
+	GLint vita_tex_size;
+#endif
 };
 
 static struct glyph_batch_shader glyph_batch_rmap_shader;
@@ -339,6 +349,10 @@ static void link_shader_with_shared_vs(Shader *dst, const char *f_path)
 	dst->texture = glGetUniformLocation(program, "tex");
 	dst->vertex_pos = glGetAttribLocation(program, "vertex_pos");
 	dst->vertex_uv = glGetAttribLocation(program, "vertex_uv");
+#ifdef __vita__
+	dst->vita_tex_size = glGetUniformLocation(program, "vita_tex_size");
+	dst->vita_dst_size = glGetUniformLocation(program, "vita_dst_size");
+#endif
 	dst->prepare = NULL;
 }
 
@@ -368,6 +382,12 @@ static void prepare_copy_straight_alpha_shader(possibly_unused struct gfx_render
 	struct copy_data *d = data;
 	glUniform1i(copy_straight_alpha_dst, 1);
 	glUniform2i(copy_straight_alpha_origin, d->dx, d->dy);
+#ifdef __vita__
+	if (copy_straight_alpha_shader.vita_dst_size >= 0)
+		glUniform2f(copy_straight_alpha_shader.vita_dst_size,
+			(GLfloat)(d->w > 0 ? d->w : 1),
+			(GLfloat)(d->h > 0 ? d->h : 1));
+#endif
 	glActiveTexture(GL_TEXTURE1);
 	glBindTexture(GL_TEXTURE_2D, d->dst_texture);
 	glActiveTexture(GL_TEXTURE0);
@@ -426,10 +446,21 @@ static const GLchar box_blur_frag_src[] =
 
 static GLuint compile_inline_shader(const char *label, GLenum type, const GLchar *body)
 {
+#ifdef __vita__
+	char *translated = vita_glsl_translate(label, (unsigned)type, NULL, body);
+	if (!translated)
+		ERROR("Failed to translate inline shader %s for vitaGL", label);
+	const GLchar *src[1] = { translated };
+	GLuint sh = glCreateShader(type);
+	glShaderSource(sh, 1, src, NULL);
+	glCompileShader(sh);
+	free(translated);
+#else
 	const GLchar *src[2] = { draw_glsl_preamble, body };
 	GLuint sh = glCreateShader(type);
 	glShaderSource(sh, 2, src, NULL);
 	glCompileShader(sh);
+#endif
 	GLint ok = GL_FALSE;
 	glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
 	if (!ok) {
@@ -559,10 +590,84 @@ static const struct copy_shader_desc copy_shader_table[] = {
 	{ &dilate_shader,                  "shaders/dilate.f.glsl" },
 };
 
+#ifdef __vita__
+/* Exact shader-based replacement for GL_CONSTANT_COLOR / GL_CONSTANT_ALPHA
+ * blending (absent from SceGxm / vitaGL). Computes:
+ *   out = vec4(src.rgb * vita_mul.rgb + vita_add.rgb, src.a * vita_mul.a + vita_add.a)
+ */
+struct vita_const_copy_shader_s {
+	Shader s;
+	GLint mul;
+	GLint add;
+	GLint use_tex;
+};
+static struct vita_const_copy_shader_s vita_const_copy_shader;
+
+static const GLchar vita_const_copy_fs_src[] =
+	"uniform sampler2D tex;\n"
+	"uniform vec4 vita_mul;\n"
+	"uniform vec4 vita_add;\n"
+	"uniform int vita_use_tex;\n"
+	"in vec2 tex_coord;\n"
+	"out vec4 frag_color;\n"
+	"void main() {\n"
+	"\tvec4 src = (vita_use_tex != 0) ? texture(tex, tex_coord) : vec4(0.0);\n"
+	"\tfrag_color = vec4(src.rgb * vita_mul.rgb + vita_add.rgb, src.a * vita_mul.a + vita_add.a);\n"
+	"}\n";
+
+static void prepare_vita_const_copy_shader(possibly_unused struct gfx_render_job *job, void *data)
+{
+	struct copy_data *d = data;
+	glUniform4fv(vita_const_copy_shader.mul, 1, d->vita_mul);
+	glUniform4fv(vita_const_copy_shader.add, 1, d->vita_add);
+	glUniform1i(vita_const_copy_shader.use_tex, d->vita_use_tex);
+}
+
+static void load_vita_const_copy_shader(void)
+{
+	if (vita_const_copy_shader.s.program)
+		return;
+	GLuint vs = get_shared_render_vs();
+	GLuint fs = compile_inline_shader("vita_const_copy.f", GL_FRAGMENT_SHADER, vita_const_copy_fs_src);
+	GLuint program = glCreateProgram();
+	glAttachShader(program, vs);
+	glAttachShader(program, fs);
+	glBindAttribLocation(program, 0, "vertex_pos");
+	glBindAttribLocation(program, 1, "vertex_uv");
+	glLinkProgram(program);
+	glDeleteShader(fs);
+	GLint ok = GL_FALSE;
+	glGetProgramiv(program, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[512] = {0};
+		glGetProgramInfoLog(program, sizeof(log) - 1, NULL, log);
+		ERROR("Failed to link vita_const_copy shader: %s", log);
+	}
+	vita_const_copy_shader.s.program = program;
+	vita_const_copy_shader.s.world_transform = glGetUniformLocation(program, "world_transform");
+	vita_const_copy_shader.s.view_transform = glGetUniformLocation(program, "view_transform");
+	vita_const_copy_shader.s.texture = glGetUniformLocation(program, "tex");
+	vita_const_copy_shader.s.vertex_pos = glGetAttribLocation(program, "vertex_pos");
+	vita_const_copy_shader.s.vertex_uv = glGetAttribLocation(program, "vertex_uv");
+	vita_const_copy_shader.s.vita_tex_size = -1;
+	vita_const_copy_shader.s.vita_dst_size = -1;
+	vita_const_copy_shader.s.prepare = prepare_vita_const_copy_shader;
+	vita_const_copy_shader.mul = glGetUniformLocation(program, "vita_mul");
+	vita_const_copy_shader.add = glGetUniformLocation(program, "vita_add");
+	vita_const_copy_shader.use_tex = glGetUniformLocation(program, "vita_use_tex");
+}
+#endif
+
 static void ensure_draw_shader(Shader *s)
 {
 	if (!s || s->program)
 		return;
+#ifdef __vita__
+	if (s == &vita_const_copy_shader.s) {
+		load_vita_const_copy_shader();
+		return;
+	}
+#endif
 	if (s == &copy_straight_alpha_shader) {
 		load_copy_straight_alpha_shader();
 		return;
@@ -586,6 +691,9 @@ static void draw_reset_shaders(void)
 	copy_straight_alpha_dst = -1;
 	copy_straight_alpha_origin = -1;
 	memset(&box_blur_shader, 0, sizeof(box_blur_shader));
+#ifdef __vita__
+	memset(&vita_const_copy_shader, 0, sizeof(vita_const_copy_shader));
+#endif
 	memset(&glyph_batch_rmap_shader, 0, sizeof(glyph_batch_rmap_shader));
 	memset(&glyph_batch_dilate_shader, 0, sizeof(glyph_batch_dilate_shader));
 	memset(&glyph_batch_gl, 0, sizeof(glyph_batch_gl));
@@ -762,12 +870,19 @@ void gfx_copy_amap(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, i
 
 void gfx_copy_bright(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h, int rate)
 {
-	GLfloat f_rate = rate / 255.0;
+	GLfloat f_rate = rate / 255.0f;
+	struct copy_data data = COPY_DATA(dx, dy, sx, sy, w, h);
+#ifdef __vita__
+	glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ZERO, GL_ONE);
+	data.vita_mul[0] = f_rate; data.vita_mul[1] = f_rate; data.vita_mul[2] = f_rate; data.vita_mul[3] = 0.0f;
+	data.vita_add[0] = 0.0f;   data.vita_add[1] = 0.0f;   data.vita_add[2] = 0.0f;   data.vita_add[3] = 1.0f;
+	data.vita_use_tex = 1;
+	run_copy_shader(&vita_const_copy_shader.s, dst, src, &data);
+#else
 	glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
 	glBlendColor(f_rate, f_rate, f_rate, f_rate);
-
-	struct copy_data data = COPY_DATA(dx, dy, sx, sy, w, h);
 	run_copy_shader(&copy_shader.s, dst, src, &data);
+#endif
 
 	restore_blend_mode();
 }
@@ -852,24 +967,39 @@ void gfx_copy_amap_min(Texture *dst, int dx, int dy, Texture *src, int sx, int s
 
 void gfx_blend(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h, int a)
 {
+	struct copy_data data = COPY_DATA(dx, dy, sx, sy, w, h);
+#ifdef __vita__
+	GLfloat fa = a / 255.0f;
+	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+	data.vita_mul[0] = 1.0f; data.vita_mul[1] = 1.0f; data.vita_mul[2] = 1.0f; data.vita_mul[3] = 0.0f;
+	data.vita_add[0] = 0.0f; data.vita_add[1] = 0.0f; data.vita_add[2] = 0.0f; data.vita_add[3] = fa;
+	data.vita_use_tex = 1;
+	run_copy_shader(&vita_const_copy_shader.s, dst, src, &data);
+#else
 	glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
 	glBlendColor(0, 0, 0, a / 255.0);
-
-	struct copy_data data = COPY_DATA(dx, dy, sx, sy, w, h);
 	run_copy_shader(&copy_shader.s, dst, src, &data);
+#endif
 
 	restore_blend_mode();
 }
 
 void gfx_blend_src_bright(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h, int a, int rate)
 {
-	GLfloat f_rate = rate / 255.0;
-	f_rate *= (a / 255.0);
-	glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
-	glBlendColor(f_rate, f_rate, f_rate, a / 255.0);
-
+	GLfloat fa = a / 255.0f;
+	GLfloat f_rate = (rate / 255.0f) * fa;
 	struct copy_data data = COPY_DATA(dx, dy, sx, sy, w, h);
+#ifdef __vita__
+	glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+	data.vita_mul[0] = f_rate; data.vita_mul[1] = f_rate; data.vita_mul[2] = f_rate; data.vita_mul[3] = 0.0f;
+	data.vita_add[0] = 0.0f;   data.vita_add[1] = 0.0f;   data.vita_add[2] = 0.0f;   data.vita_add[3] = fa;
+	data.vita_use_tex = 1;
+	run_copy_shader(&vita_const_copy_shader.s, dst, src, &data);
+#else
+	glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
+	glBlendColor(f_rate, f_rate, f_rate, fa);
 	run_copy_shader(&copy_shader.s, dst, src, &data);
+#endif
 
 	restore_blend_mode();
 }
@@ -1202,12 +1332,19 @@ void gfx_sub_da_daxsa(struct texture *dst, int dx, int dy, struct texture *src, 
 
 void gfx_bright_dest_only(Texture *dst, int x, int y, int w, int h, int rate)
 {
-	GLfloat f_rate = rate / 255.0;
+	GLfloat f_rate = rate / 255.0f;
+	struct copy_data data = COPY_DATA(x, y, 0, 0, w, h);
+#ifdef __vita__
+	glBlendFuncSeparate(GL_ZERO, GL_SRC_COLOR, GL_ZERO, GL_ONE);
+	data.vita_mul[0] = 0.0f;   data.vita_mul[1] = 0.0f;   data.vita_mul[2] = 0.0f;   data.vita_mul[3] = 0.0f;
+	data.vita_add[0] = f_rate; data.vita_add[1] = f_rate; data.vita_add[2] = f_rate; data.vita_add[3] = 1.0f;
+	data.vita_use_tex = 0;
+	run_copy_shader(&vita_const_copy_shader.s, dst, NULL, &data);
+#else
 	glBlendFuncSeparate(GL_ZERO, GL_CONSTANT_COLOR, GL_ZERO, GL_ONE);
 	glBlendColor(f_rate, f_rate, f_rate, 1.0);
-
-	struct copy_data data = COPY_DATA(x, y, 0, 0, w, h);
 	run_copy_shader(&copy_shader.s, dst, NULL, &data);
+#endif
 
 	restore_blend_mode();
 }
@@ -1239,11 +1376,19 @@ void gfx_copy_stretch_amap(Texture *dst, int dx, int dy, int dw, int dh, Texture
 
 void gfx_copy_stretch_blend(struct texture *dst, int dx, int dy, int dw, int dh, struct texture *src, int sx, int sy, int sw, int sh, int a)
 {
+	struct copy_data data = STRETCH_DATA(dx, dy, dw, dh, sx, sy, sw, sh);
+#ifdef __vita__
+	GLfloat fa = a / 255.0f;
+	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+	data.vita_mul[0] = 1.0f; data.vita_mul[1] = 1.0f; data.vita_mul[2] = 1.0f; data.vita_mul[3] = 0.0f;
+	data.vita_add[0] = 0.0f; data.vita_add[1] = 0.0f; data.vita_add[2] = 0.0f; data.vita_add[3] = fa;
+	data.vita_use_tex = 1;
+	run_copy_shader(&vita_const_copy_shader.s, dst, src, &data);
+#else
 	glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
 	glBlendColor(0, 0, 0, a / 255.0);
-
-	struct copy_data data = STRETCH_DATA(dx, dy, dw, dh, sx, sy, sw, sh);
 	run_copy_shader(&copy_shader.s, dst, src, &data);
+#endif
 
 	restore_blend_mode();
 }
@@ -1786,10 +1931,20 @@ void gfx_blend_quadrilateral(Texture *dst, Texture *src, struct gfx_vertex verti
 {
 	if (!dst || !src)
 		return;
+	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
+#ifdef __vita__
+	load_vita_const_copy_shader();
+	struct copy_data data = {0};
+	data.vita_mul[0] = 1.0f; data.vita_mul[1] = 1.0f; data.vita_mul[2] = 1.0f; data.vita_mul[3] = 0.0f;
+	data.vita_add[0] = 0.0f; data.vita_add[1] = 0.0f; data.vita_add[2] = 0.0f; data.vita_add[3] = a / 255.0f;
+	data.vita_use_tex = 1;
+	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+	_gfx_render_quadrilateral(&vita_const_copy_shader.s, src, vertices, &data);
+#else
 	glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
 	glBlendColor(0, 0, 0, a / 255.0);
-	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
 	gfx_render_quadrilateral(src, vertices);
+#endif
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
 	restore_blend_mode();
 }
@@ -2203,6 +2358,9 @@ static struct glyph_batch_shader *ensure_glyph_batch_shader(bool use_dilate)
 	sh->tex = glGetUniformLocation(program, "tex");
 	sh->color = glGetUniformLocation(program, "color");
 	sh->threshold = glGetUniformLocation(program, "threshold");
+#ifdef __vita__
+	sh->vita_tex_size = glGetUniformLocation(program, "vita_tex_size");
+#endif
 	return sh;
 }
 
@@ -2311,6 +2469,10 @@ void gfx_glyph_batch_flush(void)
 	}
 	if (use_dilate && sh->threshold >= 0)
 		glUniform1f(sh->threshold, glyph_batch.bold_width);
+#ifdef __vita__
+	if (sh->vita_tex_size >= 0)
+		glUniform2f(sh->vita_tex_size, (GLfloat)GLYPH_ATLAS_SIZE, (GLfloat)GLYPH_ATLAS_SIZE);
+#endif
 
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, glyph_batch.tex);
@@ -2449,18 +2611,35 @@ void gfx_draw_shape_mask(Texture *dst, int dx, int dy, int w, int h, const uint8
 		glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 		run_copy_shader(&copy_shader.s, dst, &src, &data);
 		if (color.r || color.g || color.b || color.a) {
+#ifdef __vita__
+			data.vita_mul[0] = color.r / 255.0f; data.vita_mul[1] = color.g / 255.0f;
+			data.vita_mul[2] = color.b / 255.0f; data.vita_mul[3] = color.a / 255.0f;
+			data.vita_add[0] = 0.0f; data.vita_add[1] = 0.0f; data.vita_add[2] = 0.0f; data.vita_add[3] = 0.0f;
+			data.vita_use_tex = 1;
+			glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+			run_copy_shader(&vita_const_copy_shader.s, dst, &src, &data);
+#else
 			glBlendColor(color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f);
 			glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ONE, GL_CONSTANT_ALPHA, GL_ONE);
 			run_copy_shader(&copy_shader.s, dst, &src, &data);
+#endif
 		}
 	} else if (mode == 2) {
 		// AMap: dst.a = mix(dst.a, color.a, cov), dst.rgb unchanged
 		glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 		run_copy_shader(&copy_shader.s, dst, &src, &data);
 		if (color.a) {
+#ifdef __vita__
+			data.vita_mul[0] = 0.0f; data.vita_mul[1] = 0.0f; data.vita_mul[2] = 0.0f; data.vita_mul[3] = color.a / 255.0f;
+			data.vita_add[0] = 0.0f; data.vita_add[1] = 0.0f; data.vita_add[2] = 0.0f; data.vita_add[3] = 0.0f;
+			data.vita_use_tex = 1;
+			glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
+			run_copy_shader(&vita_const_copy_shader.s, dst, &src, &data);
+#else
 			glBlendColor(0.0f, 0.0f, 0.0f, color.a / 255.0f);
 			glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_CONSTANT_ALPHA, GL_ONE);
 			run_copy_shader(&copy_shader.s, dst, &src, &data);
+#endif
 		}
 	} else if (mode == 4) {
 		// AlphaBlend: Porter-Duff src-over

@@ -22,6 +22,7 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-PlayStation%20Vita%20%28VPK%29-003791.svg" alt="PlayStation Vita VPK" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
     <a href="https://alice.000.moe/play/"><img src="https://img.shields.io/badge/Platform-Web%20%28WASM%29-654FF0.svg" alt="WebAssembly Browser" /></a>
@@ -32,7 +33,7 @@
 
 ---
 
-**AliceHub** 是在 **Android、iOS / iPadOS、HarmonyOS NEXT（纯血鸿蒙）、macOS（Apple Silicon）、Windows x64、Nintendo Switch、Linux、Steam Deck 与浏览器（WebAssembly）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 / SDL3 与 WebAssembly 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件；详情页亦提供正版购买渠道链接支持正版。
+**AliceHub** 是在 **Android、iOS / iPadOS、HarmonyOS NEXT（纯血鸿蒙）、macOS（Apple Silicon）、Windows x64、Nintendo Switch、PlayStation Vita、Linux、Steam Deck 与浏览器（WebAssembly）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 / SDL3 与 WebAssembly 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件；详情页亦提供正版购买渠道链接支持正版。
 
 ## 核心特性
 
@@ -55,6 +56,7 @@
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Nintendo Switch** | Homebrew（应用模式） | `*-switch.zip`（4 个 NRO） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas` |
+| **PlayStation Vita** | HENkaku / Enso（单包多 SELF；System 4 需 `libshacccg.suprx`） | `*-psvita.vpk` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest)（使用与构建见 [`cmake/vita/README.md`](cmake/vita/README.md)） |
 | **Linux**（KDE 桌面版） | 带 Flatpak 的 x86_64 桌面发行版（KDE Plasma / GNOME 等） | `*-linux-x86_64.flatpak` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux-flatpak) |
 | **Steam Deck**（手柄版） | Steam Deck / SteamOS 及 glibc 2.35+ 的 x86_64 Linux · 手柄界面（与 Switch 版相同） | `*-steamdeck-x86_64.AppImage` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#steamdeck) |
 | **Web / 浏览器（WASM）** | 现代桌面 / 移动浏览器（Chrome / Edge / Safari / Firefox） | `*-web-wasm.zip`（离线静态包） | [在线游玩 `alice.000.moe/play/`](https://alice.000.moe/play/) |
@@ -160,6 +162,25 @@
    - 或手动按引擎放入 SD 卡：`/switch/alicehub/<system3|xsystem35|xsystem4>/games/<游戏名>/`。
 4. **局内快捷键**
    - 游戏中同时按 **L + R**（横握单只 Joy-Con 为 **SL + SR**）唤出局内菜单（即时存档、独立混音器、超分、快进、截图、修改器、缩放与快速关闭游戏）。
+
+</details>
+
+<details>
+<summary><strong>PlayStation Vita（HENkaku / Enso VPK）详细安装教程</strong></summary>
+
+> 单包多 SELF（内置 `eboot.bin`、`xsystem4.self`、`xsystem35.self`、`system3.self`），已开启扩展内存模式（`ATTRIBUTE2=12`）。详见 [`cmake/vita/README.md`](cmake/vita/README.md)。
+
+1. **安装 VPK**
+   - 在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-psvita.vpk`，拷贝至 `ux0:` 后使用 **VitaShell** 安装（亦支持在 **Vita3K** 中安装运行）。
+2. **运行 System 4 作品前置插件**
+   - Hub 界面、System 1–3 与 System 3.5 游戏使用原生 SDL2 `VITA_GXM` 渲染，**无需额外插件**即可直接运行；
+   - 运行 **System 4.x** 游戏（`xsystem4` / `vitaGL`）需先通过 **ShaRKBR33D** 安装 `ur0:data/libshacccg.suprx`（编译后的 `.gxp` 着色器会自动缓存在 `ux0:data/AliceHub/shader_cache/`）。
+3. **导入与启动游戏**
+   - 在 Hub 内使用内置导入器浏览 `ux0:` / `uma0:` / `imc0:` 中的文件夹、`.zip` / `.fdi` / `.iso` 导入；
+   - 或手动按引擎目录复制到 `ux0:data/AliceHub/<system3|xsystem35|xsystem4>/games/<游戏名>/`。
+4. **操作与快捷键**
+   - Hub 支持十字键 / 摇杆、系统确认键（○ / ✕ 自动适配）、正面触屏点击与原生 PS Vita IME 虚拟键盘；
+   - 游戏中同时按 **L + R** 唤出局内菜单（10 槽即时存档、独立混音器、画面超分、倍速、截图、修改器与返回 Hub）。
 
 </details>
 
@@ -279,6 +300,16 @@ export PATH="$DEVKITPRO/portlibs/switch/bin:$DEVKITPRO/devkitA64/bin:$DEVKITPRO/
 aarch64-none-elf-cmake -G Ninja -S cmake/switch -B build-switch -DCMAKE_BUILD_TYPE=Release
 cmake --build build-switch --parallel 2
 # 输出：build-switch/artifacts/*.nro
+```
+
+### PlayStation Vita VPK
+
+使用官方 `vitasdk/vitasdk` Docker 镜像一键交叉编译全部 4 个 SELF 并打包 VPK，详见 [cmake/vita/README.md](cmake/vita/README.md)：
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src vitasdk/vitasdk bash -c \
+  'apt-get update && apt-get install -y --no-install-recommends python3-pil flex bison && bash cmake/vita/build-vpk.sh'
+# 输出：AliceHub-<sha>-psvita.vpk
 ```
 
 ### Linux 桌面版（KDE）

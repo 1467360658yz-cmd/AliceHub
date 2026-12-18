@@ -32,7 +32,7 @@ static struct {
 
 static bool at_fs_root(const char *dir)
 {
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_VITA)
     return !dir || dir[0] == '\0';
 #elif defined(ALICEHUB_LINUX)
     return !strcmp(dir, "/");
@@ -47,6 +47,9 @@ static bool can_import_dir(const char *dir)
         return false;
 #ifdef ALICEHUB_WINDOWS
     if (strlen(dir) == 3 && dir[1] == ':' && dir[2] == '/')
+        return false;
+#elif defined(ALICEHUB_VITA)
+    if (!strcmp(dir, "ux0:/") || !strcmp(dir, "uma0:/") || !strcmp(dir, "imc0:/"))
         return false;
 #endif
     return true;
@@ -84,6 +87,29 @@ static bool read_files(void)
             }
             screen.files = files;
             char *name = strdup(root);
+            if (!name) {
+                clear_files();
+                return false;
+            }
+            screen.files[screen.count++] = (FileItem){name, true};
+        }
+        return true;
+    }
+#elif defined(ALICEHUB_VITA)
+    if (screen.dir[0] == '\0') {
+        static const char *const vita_drives[] = { "ux0:/", "uma0:/", "imc0:/" };
+        for (size_t i = 0; i < sizeof(vita_drives) / sizeof(*vita_drives); ++i) {
+            DIR *probe = opendir(vita_drives[i]);
+            if (!probe)
+                continue;
+            closedir(probe);
+            FileItem *files = realloc(screen.files, (screen.count + 1) * sizeof(*files));
+            if (!files) {
+                clear_files();
+                return false;
+            }
+            screen.files = files;
+            char *name = strdup(vita_drives[i]);
             if (!name) {
                 clear_files();
                 return false;
@@ -348,6 +374,15 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
             *slash = 0;
         else
             screen.dir[0] = 0;
+#elif defined(ALICEHUB_VITA)
+        if (!strcmp(screen.dir, "ux0:/") || !strcmp(screen.dir, "uma0:/") || !strcmp(screen.dir, "imc0:/"))
+            screen.dir[0] = 0;
+        else if (slash && slash > screen.dir && slash[-1] == ':')
+            slash[1] = 0;
+        else if (slash)
+            *slash = 0;
+        else
+            screen.dir[0] = 0;
 #elif defined(ALICEHUB_LINUX)
         if (slash == screen.dir)
             slash[1] = 0;
@@ -368,7 +403,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         const FileItem *item = &screen.files[*focus];
         char path[HUB_PATH_SIZE];
         bool ok_path = false;
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_VITA)
         if (screen.dir[0] == '\0')
             ok_path = (size_t)snprintf(path, sizeof(path), "%s", item->name) < sizeof(path);
         else

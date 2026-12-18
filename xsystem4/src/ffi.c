@@ -18,7 +18,8 @@
 
 #include <stdlib.h>
 #include <string.h>
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
+#define XSYS4_STATIC_HLL_DISPATCH 1
 #include "wasm_hll_dispatch.inc"
 #else
 #include <ffi.h>
@@ -124,7 +125,7 @@ enum hll_fast_sig {
 	HLL_FAST_S_S,
 };
 
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 enum wasm_ffi_type {
 	WASM_TYPE_VOID = 0,
 	WASM_TYPE_I32,
@@ -144,7 +145,7 @@ static wasm_type_t wasm_ffi_type_ptr  = WASM_TYPE_PTR;
 
 struct hll_function {
 	void *fun;
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 	unsigned int nr_args;
 	wasm_type_t *args;
 	wasm_type_t return_type;
@@ -207,7 +208,7 @@ bool library_function_exists(int libno, int fno)
  * Primitive HLL function tracing facility.
  */
 //#define TRACE_HLL
-#if defined(TRACE_HLL) && !defined(__EMSCRIPTEN__)
+#if defined(TRACE_HLL) && !defined(XSYS4_STATIC_HLL_DISPATCH)
 #include "system4/string.h"
 
 struct traced_library {
@@ -449,7 +450,7 @@ static void trace_hll_call(struct ain_library *lib, struct ain_hll_function *f,
 }
 #endif /* TRACE_HLL */
 
-#ifndef __EMSCRIPTEN__
+#ifndef XSYS4_STATIC_HLL_DISPATCH
 #define HLL_SIG_KEY(ret, n, a0, a1, a2, a3, a4, a5) \
 	(((uint32_t)(ret) << 16) | ((uint32_t)(n) << 12) | \
 	 ((uint32_t)(a0) << 10) | ((uint32_t)(a1) << 8) | ((uint32_t)(a2) << 6) | \
@@ -1166,7 +1167,7 @@ static void hll_call_fast(const struct hll_function *fun)
 	}
 }
 #endif /* !TRACE_HLL */
-#endif /* !__EMSCRIPTEN__ */
+#endif /* !XSYS4_STATIC_HLL_DISPATCH */
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
@@ -1175,7 +1176,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 {
 	bool unimplemented = !fun || !fun->fun;
 
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 	uint32_t wargs[HLL_MAX_ARGS];
 	memset(wargs, 0, sizeof(wargs));
 #else
@@ -1216,7 +1217,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			} else {
 				ptrs[i] = &dummy_vals[i];
 			}
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 			wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
 #else
 			args[i] = &ptrs[i];
@@ -1227,7 +1228,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			stack_ptr--;
 			int s_slot = stack[stack_ptr].i;
 			if (string_index_valid(s_slot) && heap[s_slot].s) {
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 				wargs[i] = (uint32_t)(uintptr_t)heap[s_slot].s;
 #else
 				args[i] = &heap[s_slot].s;
@@ -1235,7 +1236,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			} else {
 				stack[stack_ptr].i = -1;
 				heap_ptrs[i] = &EMPTY_STRING;
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 				wargs[i] = (uint32_t)(uintptr_t)heap_ptrs[i];
 #else
 				args[i] = &heap_ptrs[i];
@@ -1249,7 +1250,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			heap_slots[i] = s_slot;
 			heap_ptrs[i] = string_index_valid(s_slot) ? heap[s_slot].s : NULL;
 			ptrs[i] = &heap_ptrs[i];
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 			wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
 #else
 			args[i] = &ptrs[i];
@@ -1263,7 +1264,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			stack_ptr--;
 			int p_slot = stack[stack_ptr].i;
 			if (page_index_valid(p_slot)) {
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 				wargs[i] = (uint32_t)(uintptr_t)heap[p_slot].page;
 #else
 				args[i] = &heap[p_slot].page;
@@ -1271,7 +1272,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			} else {
 				stack[stack_ptr].i = -1;
 				heap_ptrs[i] = NULL;
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 				wargs[i] = 0;
 #else
 				args[i] = &heap_ptrs[i];
@@ -1288,7 +1289,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			heap_slots[i] = p_slot;
 			heap_ptrs[i] = page_index_valid(p_slot) ? heap[p_slot].page : NULL;
 			ptrs[i] = &heap_ptrs[i];
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 			wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
 #else
 			args[i] = &ptrs[i];
@@ -1305,7 +1306,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 				heap_slots[i] = s_slot;
 				heap_ptrs[i] = string_index_valid(s_slot) ? heap[s_slot].s : NULL;
 				ptrs[i] = &heap_ptrs[i];
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 				wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
 #else
 				args[i] = &ptrs[i];
@@ -1321,7 +1322,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 				heap_slots[i] = p_slot;
 				heap_ptrs[i] = page_index_valid(p_slot) ? heap[p_slot].page : NULL;
 				ptrs[i] = &heap_ptrs[i];
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 				wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
 #else
 				args[i] = &ptrs[i];
@@ -1338,7 +1339,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 				} else {
 					ptrs[i] = &dummy_vals[i];
 				}
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 				wargs[i] = (uint32_t)(uintptr_t)ptrs[i];
 #else
 				args[i] = &ptrs[i];
@@ -1351,13 +1352,13 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 		case AIN_LONG_INT:
 			stack_ptr--;
 			long_vals[i] = (int64_t)stack[stack_ptr].i;
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 			wargs[i] = (uint32_t)stack[stack_ptr].i;
 #else
 			args[i] = &long_vals[i];
 #endif
 			break;
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		case AIN_BOOL:
 			stack_ptr--;
 			wargs[i] = (uint32_t)(stack[stack_ptr].i != 0);
@@ -1369,7 +1370,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 #endif
 		default:
 			stack_ptr--;
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 			wargs[i] = (uint32_t)stack[stack_ptr].i;
 #else
 			args[i] = &argument_values[i];
@@ -1382,7 +1383,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 	union {
 		union vm_value v;
 		int64_t i64;
-#ifndef __EMSCRIPTEN__
+#ifndef XSYS4_STATIC_HLL_DISPATCH
 		ffi_arg arg;
 #endif
 	} r_buf = { .i64 = 0 };
@@ -1439,7 +1440,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 			break;
 		}
 	} else {
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		uint32_t ain_ret_kind = WASM_HLL_SIG_RET(fun->ain_wasm_sig);
 		if (!wasm_hll_invoke(fun->fun, fun->c_wasm_sig, ain_ret_kind, wargs, &r_buf)) {
 			VM_ERROR("Unsupported WASM HLL signature 0x%08x for %s.%s (ain=0x%08x)",
@@ -1538,7 +1539,7 @@ static void hll_call_ffi(int libno, int fno, struct ain_hll_function *f, struct 
 		stack_push((int32_t)r_buf.i64);
 		break;
 	case AIN_BOOL: {
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		stack_push(r.i != 0);
 #else
 		uint8_t b = 0;
@@ -1590,7 +1591,7 @@ void hll_call(int libno, int fno)
 	struct hll_function *fun = (libraries && libraries[libno]) ? &libraries[libno][fno] : NULL;
 
 #ifdef FFI_HAS_FAST_DISPATCH
-#if !defined(TRACE_HLL) && !defined(__EMSCRIPTEN__)
+#if !defined(TRACE_HLL) && !defined(XSYS4_STATIC_HLL_DISPATCH)
 	if (likely(fun && fun->fun && fun->fast_sig != HLL_FAST_NONE)) {
 		hll_call_fast(fun);
 		current_hll_libno = prev_hll_libno;
@@ -2205,7 +2206,7 @@ static ffi_type *ain_to_ffi_type(enum ain_data_type type)
 {
 	switch (type) {
 	case AIN_VOID:
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		return &wasm_ffi_type_void;
 #else
 		return &ffi_type_void;
@@ -2215,19 +2216,19 @@ static ffi_type *ain_to_ffi_type(enum ain_data_type type)
 	case AIN_FUNC_TYPE:
 	case AIN_ENUM:
 	case AIN_ENUM2:
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		return &wasm_ffi_type_i32;
 #else
 		return &ffi_type_sint32;
 #endif
 	case AIN_LONG_INT:
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		return &wasm_ffi_type_i64;
 #else
 		return &ffi_type_sint64;
 #endif
 	case AIN_FLOAT:
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		return &wasm_ffi_type_f32;
 #else
 		return &ffi_type_float;
@@ -2240,7 +2241,7 @@ static ffi_type *ain_to_ffi_type(enum ain_data_type type)
 	case AIN_REF_TYPE:
 	case AIN_WRAP:
 	case AIN_IMAIN_SYSTEM: // ???
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 		return &wasm_ffi_type_ptr;
 #else
 		return &ffi_type_pointer;
@@ -2254,7 +2255,7 @@ static void link_static_library_function(struct hll_function *dst, struct ain_hl
 {
 	dst->fun = funcptr;
 	dst->nr_args = src->nr_arguments;
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 	dst->args = dst->nr_args ? xcalloc(dst->nr_args, sizeof(wasm_type_t)) : NULL;
 	uint32_t fmask = 0;
 	for (unsigned int i = 0; i < dst->nr_args; i++) {
@@ -2305,7 +2306,7 @@ static struct hll_function *link_static_library(struct ain_library *ainlib, stru
 				void *function = entry->resolve ? entry->resolve(&ainlib->functions[i]) : entry->fun;
 				if (function) {
 					link_static_library_function(&dst[i], &ainlib->functions[i], function);
-#ifdef __EMSCRIPTEN__
+#ifdef XSYS4_STATIC_HLL_DISPATCH
 					const char *sig_lib = (lib == &lib_KiwiSoundEngine_v12)
 						? "KiwiSoundEngine_v12" : lib->name;
 					dst[i].c_wasm_sig = wasm_hll_resolve_c_sig(

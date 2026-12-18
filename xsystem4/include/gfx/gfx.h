@@ -52,6 +52,10 @@ typedef struct shader {
 	GLuint texture;
 	GLint vertex_pos;
 	GLint vertex_uv;
+#ifdef __vita__
+	GLint vita_tex_size;
+	GLint vita_dst_size;
+#endif
 	void (*prepare)(struct gfx_render_job *, void *);
 } Shader;
 

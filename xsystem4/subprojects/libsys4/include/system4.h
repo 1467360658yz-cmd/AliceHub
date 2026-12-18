@@ -97,7 +97,7 @@ mem_alloc void *xrealloc_array(void *dst, size_t old_nmemb, size_t new_nmemb, si
 #define mmap(...) (ERROR("mmap not supported on Windows"), NULL)
 #define munmap(...) ERROR("munmap not supported on Windows")
 #define MAP_FAILED 0
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(__vita__)
 #define mmap(...) (ERROR("mmap not supported on Switch"), NULL)
 #define munmap(...) ERROR("munmap not supported on Switch")
 #define MAP_FAILED 0

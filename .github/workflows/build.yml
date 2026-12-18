@@ -299,6 +299,55 @@ jobs:
           path: build-switch/artifacts/*.nro
           if-no-files-found: error
 
+  psvita:
+    name: Build PlayStation Vita VPK
+    runs-on: ubuntu-latest
+    container: vitasdk/vitasdk
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: apt-get update && apt-get install -y --no-install-recommends bison flex gcc libc6-dev python3 python3-pil
+
+      - name: Cache PS Vita FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-vita/_deps/*-subbuild/*-populate-prefix/src/*
+            !build-vita/_deps/*-subbuild/*-populate-prefix/src/*-stamp
+          key: psvita-deps-v1-${{ hashFiles('cmake/vita/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
+          restore-keys: |
+            psvita-deps-v1-
+
+      - name: Build PS Vita multi-SELF VPK
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD" || true
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          ALICEHUB_SHORT_SHA="${SHORT_SHA}" \
+            VITA_BUILD_DIR="$PWD/build-vita" \
+            VITA_VPK_OUT="$PWD/AliceHub-${SHORT_SHA}-psvita.vpk" \
+            bash cmake/vita/build-vpk.sh
+          ls -lh "AliceHub-${SHORT_SHA}-psvita.vpk"
+
+      - name: Test PS Vita port and validate VPK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          ALICEHUB_TEST_VPK="$PWD/AliceHub-${SHORT_SHA}-psvita.vpk" \
+            python3 -B -m unittest discover -s xsystem4/test/native -p test_vita_port.py -v
+
+      - name: Upload PS Vita VPK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-psvita
+          path: AliceHub-*-psvita.vpk
+          if-no-files-found: error
+
   ios:
     name: Build unsigned iOS IPA
     runs-on: macos-15
@@ -1151,7 +1200,7 @@ jobs:
   # are wired up explicitly below.
   release:
     name: Publish GitHub Release
-    needs: [build, switch, ios, harmonyos, steamdeck, macos, windows, linux-test, linux-flatpak, wasm]
+    needs: [build, switch, psvita, ios, harmonyos, steamdeck, macos, windows, linux-test, linux-flatpak, wasm]
     if: >-
       always() && !cancelled() &&
       ((github.event_name == 'workflow_dispatch' && inputs.release) ||

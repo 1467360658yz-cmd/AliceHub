@@ -972,8 +972,8 @@ void gfx_shader_cache_init(void)
 	// driver capabilities, entry points, and cache directory cleanly.
 	sc_reset_runtime_handles();
 	sc.initialized = true;
-#ifdef __EMSCRIPTEN__
-	// WebGL 2.0 does not expose GL program binary APIs.
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
+	// WebGL 2.0 does not expose GL program binary APIs; vitaGL manages its own .gxp cache.
 	return;
 #endif
 	sc.max_files = (uint32_t)sc_parse_env_limit(
@@ -990,11 +990,11 @@ void gfx_shader_cache_init(void)
 	if (!dir)
 		return;
 
-#if defined(USE_GLES) && !defined(ALICEHUB_SHADER_CACHE_USE_GETPROC) && !defined(__EMSCRIPTEN__)
+#if defined(USE_GLES) && !defined(ALICEHUB_SHADER_CACHE_USE_GETPROC) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
 	sc.fn_program_parameteri = glProgramParameteri;
 	sc.fn_get_program_binary = glGetProgramBinary;
 	sc.fn_program_binary = glProgramBinary;
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(__vita__)
 	sc.fn_program_parameteri = (pfn_glProgramParameteri_t)SDL_GL_GetProcAddress("glProgramParameteri");
 	sc.fn_get_program_binary = (pfn_glGetProgramBinary_t)SDL_GL_GetProcAddress("glGetProgramBinary");
 	sc.fn_program_binary = (pfn_glProgramBinary_t)SDL_GL_GetProcAddress("glProgramBinary");

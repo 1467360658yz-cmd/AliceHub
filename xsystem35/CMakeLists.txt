@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.13...4.0)
 project(xsystem35 LANGUAGES C)
 set(CMAKE_C_STANDARD 99)
 option(ALICEHUB_OHOS "Build xsystem35 shared library for HarmonyOS NEXT (OpenHarmony)" OFF)
+option(ALICEHUB_VITA "Build xsystem35 executable for PlayStation Vita (VitaSDK)" OFF)
 if (NOT ALICEHUB_IOS AND NOT ALICEHUB_LINUX AND NOT ALICEHUB_OHOS)
   enable_testing()
 endif()
@@ -227,7 +228,7 @@ else()  # non-emscripten, non-android
     endif()
   endif()
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
-  if ((WIN32 AND NOT ALICEHUB_WINDOWS) OR NINTENDO_SWITCH)
+  if ((WIN32 AND NOT ALICEHUB_WINDOWS) OR NINTENDO_SWITCH OR ALICEHUB_VITA)
     add_static_library(sdl SDL)
     add_static_library(freetype2 FREETYPE)
     # harfbuzz and graphite2, which the static freetype depends on, are C++ libraries.
@@ -253,7 +254,11 @@ else()  # non-emscripten, non-android
     add_compile_definitions(ALICEHUB_RUNTIME_MENU ALICEHUB_CONTROLS)
   elseif (ALICEHUB_LINUX)
     set(ENABLE_DEBUGGER OFF CACHE BOOL "Enable built-in debugger" FORCE)
-    set(DEFAULT_FONT_PATH "share/alicehub/xsystem35/fonts/")
+    if (ALICEHUB_VITA)
+      set(DEFAULT_FONT_PATH "app0:/assets/fonts/")
+    else()
+      set(DEFAULT_FONT_PATH "share/alicehub/xsystem35/fonts/")
+    endif()
     add_compile_definitions(
       _DEFAULT_SOURCE
       ALICEHUB_LINUX
@@ -263,6 +268,8 @@ else()  # non-emscripten, non-android
     )
     if (ALICEHUB_WINDOWS)
       add_compile_definitions(ALICEHUB_WINDOWS SDL_MAIN_HANDLED)
+    elseif (ALICEHUB_VITA)
+      add_compile_definitions(ALICEHUB_VITA SDL_MAIN_HANDLED)
     endif()
   endif()
 
@@ -288,7 +295,7 @@ else()  # non-emscripten, non-android
   optional_pkg_check_modules(WEBP IMPORTED_TARGET libwebp)
   if (WEBP_FOUND)
     set(HAVE_WEBP 1)
-    if ((WIN32 AND NOT ALICEHUB_WINDOWS) OR NINTENDO_SWITCH)
+    if ((WIN32 AND NOT ALICEHUB_WINDOWS) OR NINTENDO_SWITCH OR ALICEHUB_VITA)
       add_static_library(WebP WEBP)
     else()
       add_library(WebP ALIAS PkgConfig::WEBP)

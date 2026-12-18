@@ -511,13 +511,24 @@ extern "C" __attribute__((visibility("default"))) bool alicehub_s3_save_screensh
 }
 #endif
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
+#ifdef ALICEHUB_VITA
+int system3_vita_entry(int argc, char **argv);
+extern "C" __attribute__((visibility("default"))) int alicehub_switch_engine_main(int argc, char **argv)
+{
+    return system3_vita_entry(argc, argv);
+}
+#else
 int system3_switch_entry(int argc, char **argv);
 
 extern "C" int alicehub_switch_engine_main(int argc, char **argv)
 {
     return system3_switch_entry(argc, argv);
 }
+#endif
+#endif
+
+#ifdef __SWITCH__
 
 static SDL_RWops *open_switch_shared_font()
 {

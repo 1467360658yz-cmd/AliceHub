@@ -272,7 +272,11 @@ static void init_billboard_unused_vertex_attrs(void)
 	glDisableVertexAttribArray(VATTR_TANGENT);
 	glVertexAttrib3f(VATTR_TANGENT, 1.0, 0.0, 0.0);
 	glDisableVertexAttribArray(VATTR_BONE_INDEX);
+#ifdef __vita__
+	glVertexAttrib4f(VATTR_BONE_INDEX, 0.0f, 0.0f, 0.0f, 0.0f);
+#else
 	glVertexAttribI4i(VATTR_BONE_INDEX, 0, 0, 0, 0);
+#endif
 	glDisableVertexAttribArray(VATTR_BONE_WEIGHT);
 	glVertexAttrib4f(VATTR_BONE_WEIGHT, 0.0, 0.0, 0.0, 0.0);
 	glDisableVertexAttribArray(VATTR_BLEND_WEIGHT);
@@ -2358,7 +2362,11 @@ static void reset_default_vertex_attribs(void)
 {
 	glVertexAttrib3f(VATTR_NORMAL, 0.0f, 0.0f, 1.0f);
 	glVertexAttrib2f(VATTR_UV, 0.0f, 0.0f);
+#ifdef __vita__
+	glVertexAttrib4f(VATTR_BONE_INDEX, -1.0f, -1.0f, -1.0f, -1.0f);
+#else
 	glVertexAttribI4i(VATTR_BONE_INDEX, -1, -1, -1, -1);
+#endif
 	glVertexAttrib4f(VATTR_BONE_WEIGHT, 0.0f, 0.0f, 0.0f, 0.0f);
 	glVertexAttrib2f(VATTR_LIGHT_UV, 0.0f, 0.0f);
 	glVertexAttrib4f(VATTR_COLOR, 1.0f, 1.0f, 1.0f, 1.0f);
@@ -2669,7 +2677,11 @@ struct height_detector *RE_renderer_create_height_detector(struct RE_renderer *r
 	glGenTextures(1, &color_texture);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, color_texture);
+#ifdef __vita__
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, SHADOW_WIDTH, SHADOW_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+#else
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_R16UI, SHADOW_WIDTH, SHADOW_HEIGHT, 0, GL_RED_INTEGER, GL_UNSIGNED_SHORT, NULL);
+#endif
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2701,9 +2713,14 @@ struct height_detector *RE_renderer_create_height_detector(struct RE_renderer *r
 	glDepthFunc(GL_LESS);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
+#ifdef __vita__
+	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+#else
 	GLuint zero[4] = { 0, 0, 0, 0 };
 	glClearBufferuiv(GL_COLOR, 0, zero);
 	glClear(GL_DEPTH_BUFFER_BIT);
+#endif
 	glUseProgram(r->shadow.program);
 	glUniformMatrix4fv(r->shadow.local_transform, 1, GL_FALSE, view_matrix[0]);
 	glUniformMatrix4fv(r->shadow.view_transform, 1, GL_FALSE, proj_matrix[0]);
@@ -2727,11 +2744,19 @@ struct height_detector *RE_renderer_create_height_detector(struct RE_renderer *r
 	// for unsigned-integer color buffer readback; unpack the R channel to uint16.
 	size_t nr_pixels = (size_t)SHADOW_WIDTH * SHADOW_HEIGHT;
 	hd->buf = xcalloc(nr_pixels, sizeof(GLushort));
+#ifdef __vita__
+	GLubyte *rgba_buf = xcalloc(nr_pixels * 4, sizeof(GLubyte));
+	glReadPixels(0, 0, SHADOW_WIDTH, SHADOW_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, rgba_buf);
+	for (size_t i = 0; i < nr_pixels; i++)
+		hd->buf[i] = (GLushort)(((unsigned)rgba_buf[i * 4] << 8) | (unsigned)rgba_buf[i * 4 + 1]);
+	free(rgba_buf);
+#else
 	GLuint *rgba_buf = xcalloc(nr_pixels * 4, sizeof(GLuint));
 	glReadPixels(0, 0, SHADOW_WIDTH, SHADOW_HEIGHT, GL_RGBA_INTEGER, GL_UNSIGNED_INT, rgba_buf);
 	for (size_t i = 0; i < nr_pixels; i++)
 		hd->buf[i] = (GLushort)rgba_buf[i * 4];
 	free(rgba_buf);
+#endif
 
 restore:
 	if (orig_cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);

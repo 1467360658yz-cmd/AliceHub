@@ -1,0 +1,222 @@
+cmake_minimum_required(VERSION 3.18)
+
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+
+project(AliceHubVita LANGUAGES C CXX)
+
+if(NOT VITA)
+  message(FATAL_ERROR "Configure with -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake")
+endif()
+
+include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+include(FetchContent)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+
+# Dead-strip unused sections to keep SELF binaries lean within Vita RAM budgets,
+# wrap opendir() to fix VitaSDK newlib setting ENOTDIR on missing directories,
+# and wrap newlib's printf cores to support C99 %z/%t/%j length modifiers.
+add_compile_options(-ffunction-sections -fdata-sections)
+add_compile_definitions(PATH_MAX=4096)
+add_link_options(-Wl,--gc-sections -Wl,--wrap=opendir -Wl,--wrap=_vfprintf_r -Wl,--wrap=_svfprintf_r)
+set(THREADS_PREFER_PTHREAD_FLAG FALSE CACHE BOOL "" FORCE)
+
+# Shared flags consumed by hub, xsystem4, xsystem35, and system3 subprojects.
+set(ALICEHUB_VITA ON CACHE BOOL "Build AliceHub and bundled engines for PlayStation Vita" FORCE)
+set(ALICEHUB_LINUX ON CACHE BOOL "Use SDL2 Hub/runtime path shared with Steam Deck" FORCE)
+set(XSYSTEM35_SDL_VERSION "2" CACHE STRING "SDL major version" FORCE)
+set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 built-in debugger" FORCE)
+set(CGLM_SHARED OFF CACHE BOOL "" FORCE)
+set(CGLM_STATIC ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
+set(VITA_APP_NAME "AliceHub")
+set(VITA_TITLEID "ALHB00001")
+set(VITA_VERSION "01.00")
+
+set(ALICEHUB_APP_VERSION "" CACHE STRING "AliceHub application version string")
+if(NOT ALICEHUB_APP_VERSION)
+  execute_process(
+    COMMAND git rev-parse --short=7 HEAD
+    WORKING_DIRECTORY "${REPO_ROOT}"
+    RESULT_VARIABLE _vita_git_rc
+    OUTPUT_VARIABLE _vita_git_ver
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+  if(_vita_git_rc EQUAL 0 AND _vita_git_ver)
+    set(ALICEHUB_APP_VERSION "${_vita_git_ver}" CACHE STRING "AliceHub application version string" FORCE)
+  else()
+    set(ALICEHUB_APP_VERSION "dev" CACHE STRING "AliceHub application version string" FORCE)
+  endif()
+endif()
+message(STATUS "AliceHub PS Vita build version: ${ALICEHUB_APP_VERSION}")
+
+# Stage Hub assets directly into vpk_stage/assets/
+set(VPK_STAGE "${CMAKE_BINARY_DIR}/vpk_stage")
+set(VPK_ASSETS "${VPK_STAGE}/assets")
+set(VPK_SCE_SYS "${VPK_STAGE}/sce_sys")
+set(ALICEHUB_LINUX_ASSETS_DIR "${VPK_ASSETS}" CACHE PATH "Staged asset dir for PS Vita VPK" FORCE)
+
+# Subprojects (Hub + 3 engines)
+add_subdirectory("${REPO_ROOT}/cmake/switch/hub" "${CMAKE_BINARY_DIR}/hub")
+add_subdirectory("${REPO_ROOT}/xsystem4" "${CMAKE_BINARY_DIR}/xsystem4")
+add_subdirectory("${REPO_ROOT}/xsystem35" "${CMAKE_BINARY_DIR}/xsystem35")
+add_subdirectory("${REPO_ROOT}/cmake/system3" "${CMAKE_BINARY_DIR}/system3")
+
+# libvitaGL.a uses C++ stdlib; link all executables with arm-vita-eabi-g++ so libstdc++ trails all static libs.
+set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES LINKER_LANGUAGE CXX)
+
+# Intercept exit() in bundled engines so fatal exits always chain-load back to app0:/eboot.bin
+# even when C++ static constructors fill newlib's 32-entry static atexit() table (e.g. system3).
+foreach(_vita_eng xsystem4 xsystem35 system3)
+  target_link_options(${_vita_eng} PRIVATE -Wl,--wrap=exit)
+endforeach()
+
+# Convert all 4 ARM ELF executables into compressed UNSAFE Sony SELF binaries
+# (UNSAFE grants ux0: full filesystem access and sceAppMgrLoadExec for multi-SELF launches).
+# Done directly with VITA_ELF_CREATE / VITA_MAKE_FSELF so subdirectory target paths work reliably.
+function(alicehub_vita_create_self out_name target)
+  set(_velf "${CMAKE_BINARY_DIR}/${target}.velf")
+  set(_self "${CMAKE_BINARY_DIR}/${out_name}")
+  add_custom_command(
+    OUTPUT "${_velf}"
+    COMMAND "${VITA_ELF_CREATE}" "$<TARGET_FILE:${target}>" "${_velf}"
+    DEPENDS "${target}"
+    COMMENT "Converting ${target} ELF to ${_velf}"
+    VERBATIM)
+  add_custom_command(
+    OUTPUT "${_self}"
+    COMMAND "${VITA_MAKE_FSELF}" -c "${_velf}" "${_self}"
+    DEPENDS "${_velf}"
+    COMMENT "Creating UNSAFE compressed SELF ${out_name}"
+    VERBATIM)
+endfunction()
+
+alicehub_vita_create_self(eboot.bin AliceHub)
+alicehub_vita_create_self(xsystem4.self xsystem4)
+alicehub_vita_create_self(xsystem35.self xsystem35)
+alicehub_vita_create_self(system3.self system3)
+
+# Locate system3 fetched resources (mda) for runtime staging
+get_directory_property(SYSTEM3_SOURCE_DIR
+  DIRECTORY "${REPO_ROOT}/cmake/system3"
+  DEFINITION system3_source_SOURCE_DIR)
+
+# Resolve Mozilla CA bundle for HTTPS (libcurl + OpenSSL on PS Vita has no OS cert store)
+set(VITA_CA_SRC "")
+foreach(_ca_candidate
+    "/etc/ssl/certs/ca-certificates.crt"
+    "/etc/pki/tls/certs/ca-bundle.crt"
+    "$ENV{VITASDK}/arm-vita-eabi/share/curl/cacert.pem")
+  if(EXISTS "${_ca_candidate}")
+    set(VITA_CA_SRC "${_ca_candidate}")
+    break()
+  endif()
+endforeach()
+
+set(VITA_ICON_SRC "${REPO_ROOT}/project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png")
+set(VITA_LIVEAREA_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/generate_livearea.py")
+
+set(_stage_cmds
+  COMMAND ${CMAKE_COMMAND} -E make_directory
+    "${VPK_ASSETS}/fonts"
+    "${VPK_ASSETS}/soundfonts"
+    "${VPK_ASSETS}/support"
+    "${VPK_ASSETS}/xsystem4/shaders"
+    "${VPK_ASSETS}/system3/mda"
+    "${VPK_SCE_SYS}/livearea/contents"
+
+  # xsystem4 shaders
+  COMMAND ${CMAKE_COMMAND} -E remove_directory "${VPK_ASSETS}/xsystem4/shaders"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${REPO_ROOT}/xsystem4/shaders" "${VPK_ASSETS}/xsystem4/shaders"
+
+  # system3 mda (fonts are shared from assets/fonts/MTLc3m.ttf via ALICEHUB_SYSTEM3_DATA_DIR)
+  COMMAND ${CMAKE_COMMAND} -E remove_directory "${VPK_ASSETS}/system3/mda"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${SYSTEM3_SOURCE_DIR}/resources/mda" "${VPK_ASSETS}/system3/mda"
+
+  # Generate LiveArea 8-bit indexed PNGs + template.xml
+  COMMAND "${Python3_EXECUTABLE}" "${VITA_LIVEAREA_SCRIPT}"
+    --icon "${VITA_ICON_SRC}"
+    --out-dir "${VPK_SCE_SYS}"
+)
+
+if(VITA_CA_SRC)
+  list(APPEND _stage_cmds
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VITA_CA_SRC}" "${VPK_ASSETS}/cacert.pem")
+else()
+  message(WARNING "No CA certificate bundle found; HTTPS downloads on PS Vita may fail certificate verification")
+endif()
+
+# Also copy system3 fetched licenses into support/
+set(_sys3_lic_dir "${CMAKE_BINARY_DIR}/system3/licenses")
+foreach(_lic_pair
+    "system3-sdl2;system3-sdl2.txt"
+    "ymfm;ymfm.txt"
+    "SDL2_ttf;SDL2_ttf.txt"
+    "dr_mp3;dr_mp3.txt"
+    "stb_vorbis;stb_vorbis.txt")
+  list(GET _lic_pair 0 _src_lic)
+  list(GET _lic_pair 1 _dst_lic)
+  list(APPEND _stage_cmds
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_sys3_lic_dir}/${_src_lic}" "${VPK_ASSETS}/support/${_dst_lic}")
+endforeach()
+
+add_custom_target(vita_stage_assets
+  ${_stage_cmds}
+  DEPENDS AliceHub xsystem4 xsystem35 system3 "${VITA_LIVEAREA_SCRIPT}" "${VITA_ICON_SRC}"
+  COMMENT "Staging PS Vita VPK assets and LiveArea artwork"
+  VERBATIM)
+
+# Generate param.sfo with ATTRIBUTE2=12 (enables ~109 MiB extended memory mode on PS Vita)
+set(VITA_PARAM_SFO "${CMAKE_BINARY_DIR}/param.sfo")
+add_custom_command(
+  OUTPUT "${VITA_PARAM_SFO}"
+  COMMAND "${VITA_MKSFOEX}"
+    -d ATTRIBUTE2=12
+    -s TITLE_ID=${VITA_TITLEID}
+    -s APP_VER=${VITA_VERSION}
+    "${VITA_APP_NAME}"
+    "${VITA_PARAM_SFO}"
+  DEPENDS "${CMAKE_BINARY_DIR}/eboot.bin"
+  COMMENT "Generating PS Vita param.sfo (TITLE_ID=${VITA_TITLEID}, extended memory enabled)"
+  VERBATIM)
+
+# Pack single multi-SELF VPK containing eboot.bin + 3 engine SELFs + assets + LiveArea
+set(VITA_VPK_OUT "${CMAKE_BINARY_DIR}/AliceHub.vpk")
+add_custom_command(
+  OUTPUT "${VITA_VPK_OUT}"
+  COMMAND "${VITA_PACK_VPK}"
+    -s "${VITA_PARAM_SFO}"
+    -b "${CMAKE_BINARY_DIR}/eboot.bin"
+    -a "${CMAKE_BINARY_DIR}/xsystem4.self=xsystem4.self"
+    -a "${CMAKE_BINARY_DIR}/xsystem35.self=xsystem35.self"
+    -a "${CMAKE_BINARY_DIR}/system3.self=system3.self"
+    -a "${VPK_SCE_SYS}/icon0.png=sce_sys/icon0.png"
+    -a "${VPK_SCE_SYS}/livearea/contents/bg.png=sce_sys/livearea/contents/bg.png"
+    -a "${VPK_SCE_SYS}/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png"
+    -a "${VPK_SCE_SYS}/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml"
+    -a "${VPK_ASSETS}=assets"
+    "${VITA_VPK_OUT}"
+  DEPENDS
+    "${VITA_PARAM_SFO}"
+    "${CMAKE_BINARY_DIR}/eboot.bin"
+    "${CMAKE_BINARY_DIR}/xsystem4.self"
+    "${CMAKE_BINARY_DIR}/xsystem35.self"
+    "${CMAKE_BINARY_DIR}/system3.self"
+    vita_stage_assets
+  COMMENT "Packing multi-SELF PlayStation Vita VPK (${VITA_VPK_OUT})"
+  VERBATIM)
+
+add_custom_target(AliceHub_vpk ALL DEPENDS "${VITA_VPK_OUT}")

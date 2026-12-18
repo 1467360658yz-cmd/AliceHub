@@ -28,6 +28,7 @@ ATTACHMENTS = [
     ("-ohos-unsigned.hap", "HarmonyOS NEXT（未签名，需开发者模式或自签名安装）"),
     ("-macos-arm64.zip", "macOS（Apple Silicon，macOS 13+）"),
     ("-switch.zip", "Switch"),
+    ("-psvita.vpk", "PlayStation Vita（单包多 SELF .vpk；System 4 需安装 libshacccg.suprx）"),
     ("-steamdeck-x86_64.AppImage", "Steam Deck（SDL / 手柄版 AppImage）"),
     ("-linux-x86_64.flatpak", "Linux 桌面版（KDE，Flatpak）"),
     ("-windows-x86_64-setup.exe", "Windows 安装版（Windows 10 19041+ / 11，x64）"),

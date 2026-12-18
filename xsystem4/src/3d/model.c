@@ -52,7 +52,11 @@ struct vertex_tangent {
 };
 
 struct vertex_bones {
+#ifdef __vita__
+	GLfloat bone_id[NR_WEIGHTS];
+#else
 	GLint bone_id[NR_WEIGHTS];
+#endif
 	GLfloat bone_weight[NR_WEIGHTS];
 };
 
@@ -573,13 +577,21 @@ static void upload_mesh_vertex_buffer(struct mesh *mesh, const struct mesh_verte
 	}
 	if (vl->has_bones) {
 		glEnableVertexAttribArray(VATTR_BONE_INDEX);
+#ifdef __vita__
+		glVertexAttribPointer(VATTR_BONE_INDEX, NR_WEIGHTS, GL_FLOAT, GL_FALSE, stride, base + offsetof(struct vertex_bones, bone_id));
+#else
 		glVertexAttribIPointer(VATTR_BONE_INDEX, NR_WEIGHTS, GL_INT, stride, base + offsetof(struct vertex_bones, bone_id));
+#endif
 		glEnableVertexAttribArray(VATTR_BONE_WEIGHT);
 		glVertexAttribPointer(VATTR_BONE_WEIGHT, NR_WEIGHTS, GL_FLOAT, GL_FALSE, stride, base + offsetof(struct vertex_bones, bone_weight));
 		base += sizeof(struct vertex_bones);
 	} else {
 		glDisableVertexAttribArray(VATTR_BONE_INDEX);
+#ifdef __vita__
+		glVertexAttrib4f(VATTR_BONE_INDEX, 0.0f, 0.0f, 0.0f, 0.0f);
+#else
 		glVertexAttribI4i(VATTR_BONE_INDEX, 0, 0, 0, 0);
+#endif
 		glDisableVertexAttribArray(VATTR_BONE_WEIGHT);
 		glVertexAttrib4f(VATTR_BONE_WEIGHT, 0.0, 0.0, 0.0, 0.0);
 	}

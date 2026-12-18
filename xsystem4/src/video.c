@@ -1247,11 +1247,27 @@ GLuint gfx_compile_shader_source(const char *label, GLenum type, const char *def
 		WARNING("Failed to load optional shader file %s", label);
 		return 0;
 	}
+#ifdef __vita__
+	char *translated = vita_glsl_translate(label, (unsigned)type, defines, body);
+	if (!translated) {
+		if (!optional)
+			ERROR("Failed to translate shader %s for vitaGL", label);
+		WARNING("Failed to translate optional shader %s for vitaGL", label);
+		return 0;
+	}
+	const GLchar *source[1] = { translated };
+	GLint shader_compiled;
+	GLuint shader = glCreateShader(type);
+	glShaderSource(shader, 1, source, NULL);
+	glCompileShader(shader);
+	free(translated);
+#else
 	const GLchar *source[3] = { glsl_preamble, defines ? defines : "", body };
 	GLint shader_compiled;
 	GLuint shader = glCreateShader(type);
 	glShaderSource(shader, 3, source, NULL);
 	glCompileShader(shader);
+#endif
 	glGetShaderiv(shader, GL_COMPILE_STATUS, &shader_compiled);
 	if (!shader_compiled) {
 		GLint len;
@@ -1386,6 +1402,10 @@ static bool load_shader_program(struct shader *dst, const char *vertex_shader_pa
 	dst->texture = glGetUniformLocation(program, "tex");
 	dst->vertex_pos = glGetAttribLocation(program, "vertex_pos");
 	dst->vertex_uv = glGetAttribLocation(program, "vertex_uv");
+#ifdef __vita__
+	dst->vita_tex_size = glGetUniformLocation(program, "vita_tex_size");
+	dst->vita_dst_size = glGetUniformLocation(program, "vita_dst_size");
+#endif
 	dst->prepare = NULL;
 	return true;
 }
@@ -2378,6 +2398,14 @@ int gfx_init(void)
 #ifdef ALICEHUB_OHOS
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
 #endif
+#ifdef __vita__
+	if (!vita_has_runtime_shader_compiler()) {
+		ERROR("libshacccg.suprx not found (install via ShaRKBR33D to run System 4 games on PS Vita)");
+	}
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+	SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "1");
+	vita_configure_vgl_before_context();
+#endif
 
 	uint32_t flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO;
 	if (config.joypad)
@@ -2387,6 +2415,10 @@ int gfx_init(void)
 
 #ifdef ALICEHUB_WINDOWS
 	windows_gl_attributes();
+#elif defined(__vita__)
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #elif defined(USE_GLES)
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
@@ -2414,7 +2446,7 @@ int gfx_init(void)
 #endif
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	window_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(__vita__)
 	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #else
 	{
@@ -2831,7 +2863,7 @@ static void main_surface_init(int w, int h)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif
@@ -3896,7 +3928,7 @@ static GLenum upload_backup_entry(const struct backup_tex_entry *b, GLuint handl
 	} else {
 		glTexImage2D(GL_TEXTURE_2D, 0, fmt, b->w, b->h, 0, fmt, GL_UNSIGNED_BYTE, b->pixels);
 	}
-#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
 	if (!rgb_fbo_supported && b->rgb_only)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif
@@ -4079,6 +4111,14 @@ void gfx_prepare_job(struct gfx_render_job *job)
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, job->texture);
 	glUniform1i(job->shader->texture, 0);
+#ifdef __vita__
+	if (job->shader->vita_tex_size >= 0) {
+		struct tracked_tex_entry *live = job->texture ? find_live_texture(job->texture) : NULL;
+		GLfloat tw = (live && live->w > 0) ? (GLfloat)live->w : (GLfloat)(main_surface.w > 0 ? main_surface.w : 1);
+		GLfloat th = (live && live->h > 0) ? (GLfloat)live->h : (GLfloat)(main_surface.h > 0 ? main_surface.h : 1);
+		glUniform2f(job->shader->vita_tex_size, tw, th);
+	}
+#endif
 
 	if (job->shader->prepare)
 		job->shader->prepare(job, job->data);
@@ -4254,7 +4294,7 @@ void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
 	}
 	t->opaque = false;
 	glBindTexture(GL_TEXTURE_2D, t->handle);
-#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
 #endif
@@ -4375,7 +4415,7 @@ void gfx_init_texture_rgb(struct texture *t, int w, int h, SDL_Color color)
 	GLenum fmt = gfx_rgb_texture_format();
 	init_texture(t, w, h);
 	glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, NULL);
-#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif
@@ -4425,7 +4465,7 @@ void gfx_copy_main_surface(struct texture *dst)
 	init_texture(dst, main_surface.w, main_surface.h);
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, main_surface_fb);
 	glCopyTexImage2D(GL_TEXTURE_2D, 0, fmt, 0, 0, main_surface.w, main_surface.h, 0);
-#if defined(USE_GLES) && !defined(__EMSCRIPTEN__)
+#if defined(USE_GLES) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
 #endif

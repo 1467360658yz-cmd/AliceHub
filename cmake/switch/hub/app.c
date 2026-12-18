@@ -219,10 +219,27 @@ static void close_all_controllers(HubApp *app)
     }
 }
 
+#ifdef ALICEHUB_VITA
+SDL_Renderer *hub_app_get_renderer(HubApp *app)
+{
+    return app ? app->picker.renderer : NULL;
+}
+#endif
+
 static u64 poll_controllers_mask(const HubApp *app)
 {
     u64 mask = 0;
     const int deadzone = 16384;
+#ifdef ALICEHUB_VITA
+    const bool circle_confirm = hub_vita_confirm_is_circle();
+    const SDL_GameControllerButton confirm_btn =
+        circle_confirm ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
+    const SDL_GameControllerButton back_btn =
+        circle_confirm ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
+#else
+    const SDL_GameControllerButton confirm_btn = SDL_CONTROLLER_BUTTON_A;
+    const SDL_GameControllerButton back_btn = SDL_CONTROLLER_BUTTON_B;
+#endif
     for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
         SDL_GameController *c = app->controllers[i];
         if (!c || !SDL_GameControllerGetAttached(c))
@@ -239,9 +256,9 @@ static u64 poll_controllers_mask(const HubApp *app)
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ||
             SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > deadzone)
             mask |= PAD_RIGHT;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))
+        if (SDL_GameControllerGetButton(c, confirm_btn))
             mask |= PAD_CONFIRM;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ||
+        if (SDL_GameControllerGetButton(c, back_btn) ||
             SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))
             mask |= PAD_BACK;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X))
@@ -769,14 +786,26 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
         picker_hint(p, 64, "L", hub_tr("上一页", "前のページ", "Previous"), false);
         picker_hint(p, 268, "R", hub_tr("下一页", "次のページ", "Next"), false);
     }
+#ifdef ALICEHUB_VITA
+    const bool circle_confirm = hub_vita_confirm_is_circle();
+    const char *key_secondary = "△";
+    const char *key_action = "□";
+    const char *key_confirm = circle_confirm ? "○" : "×";
+    const char *key_back = circle_confirm ? "×" : "○";
+#else
+    const char *key_secondary = "Y";
+    const char *key_action = "X";
+    const char *key_confirm = "A";
+    const char *key_back = "B";
+#endif
     if (secondary)
-        picker_hint(p, 488, "Y", secondary, false);
+        picker_hint(p, 488, key_secondary, secondary, false);
     if (action)
-        picker_hint(p, 680, "X", action, false);
+        picker_hint(p, 680, key_action, action, false);
     if (confirm)
-        picker_hint(p, 892, "A", confirm, true);
+        picker_hint(p, 892, key_confirm, confirm, true);
     if (back)
-        picker_hint(p, 1094, "B", back, false);
+        picker_hint(p, 1094, key_back, back, false);
 #ifdef ALICEHUB_LINUX
     if (paging) {
         add_hit(app, 64, 646, 196, 48, HIT_HINT, 0, HUB_PREV_PAGE);
@@ -1253,8 +1282,18 @@ static void draw_frame_contents(HubApp *app)
         picker_label(p, 256, dy + 124, 1024, 22, INK, app->dialog_detail);
         picker_gradient_panel(p, 256, dy + 174, 178, 46, 23, 0xA8B8FF, 0x7D92F8, 255u);
         picker_stroke_aa(p, 256, dy + 174, 178, 46, 23, 1, 0xD2DCFF, 160u);
+#ifdef ALICEHUB_VITA
+        {
+            char dismiss_btn[48];
+            snprintf(dismiss_btn, sizeof(dismiss_btn), "%s  %s",
+                     hub_vita_confirm_is_circle() ? "○" : "×",
+                     hub_tr("关闭", "閉じる", "Dismiss"));
+            picker_label_centered(p, 256, dy + 174, 178, 46, 20, ON_PRIMARY, dismiss_btn);
+        }
+#else
         picker_label_centered(p, 256, dy + 174, 178, 46, 20, ON_PRIMARY,
                               hub_tr("A  关闭", "A  閉じる", "A  Dismiss"));
+#endif
 #ifdef ALICEHUB_LINUX
         add_hit(app, 216, dy, 848, 256, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
 #endif
@@ -1753,6 +1792,13 @@ int main(int argc, char **argv)
             launch_error(&app, &app.returned.game, app.returned.game.name, app.returned.error);
         else
             hub_webdav_start_exit_upload(hub_root(), &app.returned.game);
+#ifdef ALICEHUB_VITA
+    } else if (hub_handoff_take(hub_root(), true, &app.returned)) {
+        if (*app.returned.error)
+            launch_error(&app, &app.returned.game, app.returned.game.name, app.returned.error);
+        else
+            hub_webdav_start_exit_upload(hub_root(), &app.returned.game);
+#endif
     } else {
         hub_start_update_check();
 #ifndef ALICEHUB_LINUX

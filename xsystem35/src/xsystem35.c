@@ -850,7 +850,7 @@ static void sys35_android_init_dev_logging(int argc, char **argv) {
 
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 static int run_xsystem35(int argc, char **argv) {
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(ALICEHUB_VITA)
 int alicehub_switch_engine_main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {

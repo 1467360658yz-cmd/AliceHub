@@ -231,6 +231,9 @@ static void run_check_worker(void)
 #ifdef ALICEHUB_WINDOWS
     const char *asset_suffix = "windows-x86_64.zip";
     const char *mirror_url = NULL;
+#elif defined(ALICEHUB_VITA)
+    const char *asset_suffix = "psvita.vpk";
+    const char *mirror_url = NULL;
 #elif defined(ALICEHUB_LINUX)
     const char *asset_suffix = HUB_STEAMDECK_ASSET_SUFFIX;   /* falls back to legacy *.AppImage */
     const char *mirror_url = HUB_STORE_STEAMDECK_URL;
@@ -243,7 +246,7 @@ static void run_check_worker(void)
     HubUpdateRelease gh_rel;
     char cmp_url[HUB_UPDATE_COMPARE_URL_SIZE];
     if (fetch_json(curl, body, HUB_UPDATE_API "/releases/latest") &&
-#ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA) && !defined(ALICEHUB_WINDOWS)
         hub_update_parse_steamdeck_release(body->data, &gh_rel) &&
 #else
         hub_update_parse_github_release(body->data, asset_suffix, &gh_rel) &&
@@ -799,7 +802,7 @@ static bool can_self_install(void)
 {
     if (!available_release.tag[0] || !available_release.primary_url[0])
         return false;
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_VITA)
     return false;
 #elif defined(ALICEHUB_LINUX)
     char target[HUB_PATH_SIZE];

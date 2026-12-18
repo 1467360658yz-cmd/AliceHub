@@ -32,7 +32,7 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
 #define HAVE_POSIX_CRASH_HANDLER
 #if !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 #ifdef ALICEHUB_MACOS
@@ -54,7 +54,7 @@
 #if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #include <pthread.h>
 #endif
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_VITA)
 #include <setjmp.h>
 #endif
 #if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
@@ -284,7 +284,7 @@ struct config config = {
 	.font_paths = { NULL, NULL },
 };
 
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_VITA)
 static void reset_config(void)
 {
 	free(config.game_name);
@@ -1697,7 +1697,7 @@ static void error_handler(const char *msg)
 		}
 	}
 #endif
-#ifdef ALICEHUB_OHOS
+#if defined(ALICEHUB_OHOS) || defined(ALICEHUB_VITA)
 	show_box = false;
 #endif
 #ifdef ALICEHUB_LINUX
@@ -1813,8 +1813,9 @@ static void init_mai_word_table(void)
 	free(path);
 }
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
 static jmp_buf switch_startup;
+static int switch_exit_code = 0;
 
 static void switch_startup_error(const char *message)
 {
@@ -1824,7 +1825,8 @@ static void switch_startup_error(const char *message)
 
 static void switch_startup_exit(int code)
 {
-	longjmp(switch_startup, code);
+	switch_exit_code = code;
+	longjmp(switch_startup, code ? code : 1);
 }
 #endif
 
@@ -1850,7 +1852,7 @@ static int offline_tool(int argc, char **argv)
 }
 #endif
 
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_VITA)
 static int run_xsystem4(int argc, char *argv[])
 #else
 int main(int argc, char *argv[])
@@ -1903,7 +1905,7 @@ int main(int argc, char *argv[])
 	sdl_main_entered = true;
 	android_init_dev_logging(argc, argv);
 #endif
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
 	sys_error_handler = switch_startup_error;
 	sys_exit_handler = switch_startup_exit;
 #else
@@ -2233,10 +2235,11 @@ int main(int argc, char *argv[])
 #endif
 }
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
 int alicehub_switch_engine_main(int argc, char *argv[])
 {
 	optind = 0;
+	switch_exit_code = 0;
 	if (!setjmp(switch_startup)) {
 		int result = run_xsystem4(argc, argv);
 		mixer_flush_state(true);
@@ -2258,7 +2261,7 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 	resolved_ain_path = NULL;
 	reset_config();
 	set_utf8_release(false);
-	return 1;
+	return switch_exit_code;
 }
 #elif defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #ifdef ALICEHUB_OHOS

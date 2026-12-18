@@ -31,6 +31,10 @@ uint64_t hub_monotonic_ns(void);
 #ifdef ALICEHUB_LINUX
 void alicehub_switch_set_launch_error(const char *message);
 #endif
+#ifdef ALICEHUB_VITA
+void hub_vita_init_runtime(void);
+bool hub_vita_confirm_is_circle(void);
+#endif
 
 /* =========================================================================
  * Hub-only APIs (implemented in platform_switch.c and under

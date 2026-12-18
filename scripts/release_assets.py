@@ -10,6 +10,7 @@ Reproduces the asset names of the existing releases (tag = 7-character commit SH
   AliceHub-<tag>-ohos-unsigned.hap             HarmonyOS NEXT (unsigned)
   AliceHub-<tag>-macos-arm64.zip               macOS
   AliceHub-<tag>-switch.zip                    Switch (the .nro files, zipped flat)
+  AliceHub-<tag>-psvita.vpk                    PlayStation Vita (multi-SELF VPK)
   AliceHub-<tag>-steamdeck-x86_64.AppImage     Steam Deck (SDL / gamepad AppImage)
   AliceHub-<tag>-linux-x86_64.flatpak          Linux (KDE desktop client)
   AliceHub-<tag>-windows-x86_64-setup.exe      Windows installer
@@ -35,6 +36,7 @@ PLATFORMS = [
     ("AliceHub-ohos-unsigned", "AliceHub-*-ohos-unsigned.hap", "AliceHub-{tag}-ohos-unsigned.hap"),
     ("AliceHub-macos-arm64", "AliceHub-*-macos-arm64.zip", "AliceHub-{tag}-macos-arm64.zip"),
     ("AliceHub-switch", "*.nro", "AliceHub-{tag}-switch.zip"),
+    ("AliceHub-psvita", "AliceHub-*-psvita.vpk", "AliceHub-{tag}-psvita.vpk"),
     ("AliceHub-steamdeck-x86_64", "AliceHub-*-steamdeck-x86_64.AppImage", "AliceHub-{tag}-steamdeck-x86_64.AppImage"),
     ("AliceHub-linux-x86_64", "AliceHub-*-linux-x86_64.flatpak", "AliceHub-{tag}-linux-x86_64.flatpak"),
     ("AliceHub-windows-x86_64-setup", "AliceHub-*-windows-x86_64-setup.exe", "AliceHub-{tag}-windows-x86_64-setup.exe"),

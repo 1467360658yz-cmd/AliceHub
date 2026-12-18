@@ -7,5 +7,6 @@
 .gradle
 .idea
 
-# macOS build outputs
+# macOS & PS Vita build outputs
 /build-macos*/
+/build-vita/

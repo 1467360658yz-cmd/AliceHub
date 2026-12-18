@@ -130,10 +130,22 @@ static bool poll_linux_controllers(unsigned *keys_out, bool capture_input)
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ||
             SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > deadzone)
             *keys_out |= RIGHT;
+#ifdef ALICEHUB_VITA
+        const bool circle_ok = hub_vita_confirm_is_circle();
+        const SDL_GameControllerButton ok_btn =
+            circle_ok ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
+        const SDL_GameControllerButton back_btn =
+            circle_ok ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
+        if (SDL_GameControllerGetButton(c, ok_btn))
+            *keys_out |= ACCEPT;
+        if (SDL_GameControllerGetButton(c, back_btn))
+            *keys_out |= BACK;
+#else
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))
             *keys_out |= ACCEPT;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B))
             *keys_out |= BACK;
+#endif
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X))
             *keys_out |= QS_SAVE;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y))
@@ -1435,6 +1447,7 @@ static bool ensure_menu_font(const char *requested_font)
         ui_font_open_face(menu_cache.library, font_path, prefer_jp, &face)) {
         snprintf(primary_path, sizeof(primary_path), "%s", font_path);
     }
+#ifndef ALICEHUB_VITA
     if (!face) {
         static const char *const latin_fallbacks[] = {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -1445,6 +1458,7 @@ static bool ensure_menu_font(const char *requested_font)
                 snprintf(primary_path, sizeof(primary_path), "%s", latin_fallbacks[i]);
         }
     }
+#endif
     if (!face)
         return false;
     menu_cache.face = face;
@@ -1481,6 +1495,7 @@ static bool ensure_menu_font(const char *requested_font)
                     (void)add_fallback_face(fb);
             }
         }
+#ifndef ALICEHUB_VITA
         static const char *const latin_fb[] = {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -1492,6 +1507,7 @@ static bool ensure_menu_font(const char *requested_font)
                     (void)add_fallback_face(fb);
             }
         }
+#endif
     }
 #else
     /* Tier 1: Prefer Nintendo Switch's unified OS shared sans-serif font family FIRST! */
@@ -1899,6 +1915,13 @@ static void sync_switch_system_language(void)
         setExit();
     }
     setenv("ALICEHUB_RUNTIME_MENU_SYS_LANG", lang == 2 ? "zh" : lang == 1 ? "ja" : "en", 1);
+#elif defined(ALICEHUB_VITA)
+    static bool probed;
+    if (probed)
+        return;
+    probed = true;
+    int lang = hub_system_language();
+    setenv("ALICEHUB_RUNTIME_MENU_SYS_LANG", lang == 2 ? "zh" : lang == 1 ? "ja" : "en", 1);
 #endif
 }
 
@@ -2205,7 +2228,29 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
     /* Frosted bottom control bar */
     rm_fill_rounded(panel, 0, 326, PANEL_W, 1, 0, 0xFFFFFFu, 28u);
     rm_gradient_rounded(panel, 0, 327, PANEL_W, PANEL_H - 327, 0, 0x131724u, 0x0D1018u, 255u);
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+    {
+        const char *ok_s = hub_vita_confirm_is_circle() ? "○" : "×";
+        const char *bk_s = hub_vita_confirm_is_circle() ? "×" : "○";
+        char foot[160];
+        if (page->qs_confirm_delete) {
+            snprintf(foot, sizeof(foot),
+                     switch_menu_tr_lang(lang,
+                                         "左/右: 选择    %s: 确认    %s: 取消",
+                                         "左右: 選択    %s: 決定    %s: キャンセル",
+                                         "Left/Right: Select    %s: Confirm    %s: Cancel"),
+                     ok_s, bk_s);
+        } else {
+            snprintf(foot, sizeof(foot),
+                     switch_menu_tr_lang(lang,
+                                         "%s: 读档    □: 存档    △: 删除    %s: 返回",
+                                         "%s: 読込    □: 保存    △: 削除    %s: 戻る",
+                                         "%s: Load    □: Save    △: Delete    %s: Back"),
+                     ok_s, bk_s);
+        }
+        text(panel, face, 24, 347, 616, 14, 0xb7c3d9u, foot);
+    }
+#elif defined(ALICEHUB_LINUX)
     text(panel, face, 24, 347, 616, 13, 0xb7c3d9u,
          page->qs_confirm_delete
              ? switch_menu_tr_lang(lang,
@@ -2317,9 +2362,19 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
         int y = 82 + (int)(i - page->top) * 36 + slide_y;
         bool focused = (i == page->focus);
         bool armed = row_is_armed(page, rows, count, i);
+#ifdef ALICEHUB_VITA
+        char armed_val[32];
+        if (armed) {
+            snprintf(armed_val, sizeof(armed_val), "[%s] %s",
+                     hub_vita_confirm_is_circle() ? "○" : "×",
+                     switch_menu_tr_lang(lang, "确认", "確認", "Confirm"));
+        }
+        const char *val = armed ? armed_val : rows[i].value;
+#else
         const char *val = armed
             ? switch_menu_tr_lang(lang, "[A] 确认", "[A] 確認", "[A] Confirm")
             : rows[i].value;
+#endif
         text(panel, face, 38, y + 22, 444, 18, focused ? 0xffffffu : 0xe4e9f7u, rows[i].label);
         if (val && *val) {
             int vw = measure_text_width(face, 14, val);
@@ -2352,7 +2407,29 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
     /* Frosted bottom control bar */
     rm_fill_rounded(panel, 0, 326, PANEL_W, 1, 0, 0xFFFFFFu, 28u);
     rm_gradient_rounded(panel, 0, 327, PANEL_W, PANEL_H - 327, 0, 0x131724u, 0x0D1018u, 255u);
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+    {
+        const char *ok_s = hub_vita_confirm_is_circle() ? "○" : "×";
+        const char *bk_s = hub_vita_confirm_is_circle() ? "×" : "○";
+        char foot[160];
+        if (page->confirm_armed) {
+            snprintf(foot, sizeof(foot),
+                     switch_menu_tr_lang(lang,
+                                         "%s: 确认    %s: 取消    十字键: 取消并移动",
+                                         "%s: 決定    %s: キャンセル    方向キー: 取消して移動",
+                                         "%s: Confirm    %s: Cancel    D-pad: Cancel & Move"),
+                     ok_s, bk_s);
+        } else {
+            snprintf(foot, sizeof(foot),
+                     switch_menu_tr_lang(lang,
+                                         "十字键: 移动    %s: 选择    %s: 返回    L+R: 关闭",
+                                         "方向キー: 移動    %s: 決定    %s: 戻る    L+R: 閉じる",
+                                         "D-pad: Move    %s: Select    %s: Back    L+R: Close"),
+                     ok_s, bk_s);
+        }
+        text(panel, face, 28, 347, 612, 14, 0xb7c3d9u, foot);
+    }
+#elif defined(ALICEHUB_LINUX)
     text(panel, face, 28, 347, 612, 13, 0xb7c3d9u,
          page->confirm_armed
              ? switch_menu_tr_lang(lang,
@@ -2734,7 +2811,21 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     const char *act_name = row->label
                         ? row->label
                         : switch_menu_tr_lang(lang, "操作", "操作", "action");
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+                    {
+                        const char *ok_s = hub_vita_confirm_is_circle() ? "○" : "×";
+                        const char *bk_s = hub_vita_confirm_is_circle() ? "×" : "○";
+                        if (lang == SWITCH_MENU_LANG_ZH)
+                            snprintf(page.status, sizeof(page.status),
+                                     "确认：%s？再按 %s 应用，按 %s 取消", act_name, ok_s, bk_s);
+                        else if (lang == SWITCH_MENU_LANG_JA)
+                            snprintf(page.status, sizeof(page.status),
+                                     "確認：%s？もう一度 %s で適用、%s でキャンセル", act_name, ok_s, bk_s);
+                        else
+                            snprintf(page.status, sizeof(page.status),
+                                     "Confirm: %s? Press %s again to apply, %s to cancel", act_name, ok_s, bk_s);
+                    }
+#elif defined(ALICEHUB_LINUX)
                     if (lang == SWITCH_MENU_LANG_ZH)
                         snprintf(page.status, sizeof(page.status),
                                  "确认：%s？再按 Enter/A 应用，按 Esc/B 取消", act_name);
@@ -3049,7 +3140,29 @@ static void draw_dialog(SDL_Surface *panel, FT_Face face,
 
     rm_fill_rounded(panel, 0, 326, PANEL_W, 1, 0, 0xFFFFFFu, 28u);
     rm_gradient_rounded(panel, 0, 327, PANEL_W, PANEL_H - 327, 0, 0x131724u, 0x0D1018u, 255u);
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+    {
+        const char *ok_s = hub_vita_confirm_is_circle() ? "○" : "×";
+        const char *bk_s = hub_vita_confirm_is_circle() ? "×" : "○";
+        char foot[160];
+        if (ok_only) {
+            snprintf(foot, sizeof(foot),
+                     switch_menu_tr_lang(lang,
+                                         "%s: 确定    %s: 关闭    触屏: 点击按钮",
+                                         "%s: OK    %s: 閉じる    タッチ: ボタンをタップ",
+                                         "%s: OK    %s: Close    Touch: Tap button"),
+                     ok_s, bk_s);
+        } else {
+            snprintf(foot, sizeof(foot),
+                     switch_menu_tr_lang(lang,
+                                         "左/右: 选择    %s: 确认    %s: 取消    触屏: 点击按钮",
+                                         "左右: 選択    %s: 決定    %s: キャンセル    タッチ: ボタンをタップ",
+                                         "Left/Right: Select    %s: Confirm    %s: Cancel    Touch: Tap button"),
+                     ok_s, bk_s);
+        }
+        text(panel, face, 28, 347, 612, 14, 0xb7c3d9u, foot);
+    }
+#elif defined(ALICEHUB_LINUX)
     text(panel, face, 28, 347, 612, 13, 0xb7c3d9u,
          ok_only
              ? switch_menu_tr_lang(lang,

@@ -263,7 +263,7 @@ void sys_error(char *format, ...) {
 	OH_LOG_Print(LOG_APP, LOG_FATAL, OHOS_SYS35_LOG_DOMAIN, OHOS_SYS35_LOG_TAG, "%{public}s", buf);
 #elif defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	alicehub_switch_set_launch_error(buf);
-#ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA)
 	const char *err_file = getenv("ALICEHUB_ERROR_FILE");
 	if (!err_file || !*err_file)
 		sys_show_message_box(MESSAGEBOX_ERROR, "xsystem35", buf);

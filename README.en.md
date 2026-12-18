@@ -19,6 +19,7 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-PlayStation%20Vita%20%28VPK%29-003791.svg" alt="PlayStation Vita VPK" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
     <a href="https://alice.000.moe/play/"><img src="https://img.shields.io/badge/Platform-Web%20%28WASM%29-654FF0.svg" alt="WebAssembly Browser" /></a>
@@ -28,7 +29,7 @@
 
 ---
 
-**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, HarmonyOS NEXT, macOS (Apple Silicon), Windows x64, Nintendo Switch (homebrew), Linux, Steam Deck, and Web browsers (WebAssembly)** via SDL2 / SDL3 / WASM — no Wine, Winlator, or x86 translation. **No game files are included**; please use files you legally own, and check the built-in official store links on each game page to support the developers.
+**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, HarmonyOS NEXT, macOS (Apple Silicon), Windows x64, Nintendo Switch (homebrew), PlayStation Vita (VPK), Linux, Steam Deck, and Web browsers (WebAssembly)** via SDL2 / SDL3 / WASM — no Wine, Winlator, or x86 translation. **No game files are included**; please use files you legally own, and check the built-in official store links on each game page to support the developers.
 
 ## Download & Self-Hosted Repositories
 
@@ -42,6 +43,7 @@ Download from the [website](https://alice.000.moe/), play directly in the [Web P
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` (drag `AliceHub.app` to `/Applications`) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Nintendo Switch** | Homebrew (app mode recommended) | `*-switch.zip` (extract 4 NROs to `/switch/`) | [HBAS](https://store.000.moe/#hbas): `https://store.000.moe/hbas` ([`repos.json`](https://store.000.moe/hbas/repos.json)) |
+| **PlayStation Vita** | HENkaku / Enso (multi-SELF VPK; System 4 needs `libshacccg.suprx`) | `*-psvita.vpk` (install via VitaShell) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) (see [`cmake/vita/README.md`](cmake/vita/README.md)) |
 | **Linux** (KDE desktop) | Any x86_64 desktop distro with Flatpak (KDE Plasma, GNOME, …) | `*-linux-x86_64.flatpak` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux-flatpak) |
 | **Steam Deck** (gamepad) | Steam Deck / SteamOS and x86_64 Linux with glibc 2.35+ · gamepad UI shared with Switch | `*-steamdeck-x86_64.AppImage` (portable single-file) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#steamdeck) |
 | **Web (WASM)** | Modern desktop / mobile browsers (Chrome, Edge, Safari, Firefox) | `*-web-wasm.zip` (offline static bundle) | [Play online at `alice.000.moe/play/`](https://alice.000.moe/play/) |
@@ -67,6 +69,7 @@ Download from the [website](https://alice.000.moe/), play directly in the [Web P
 - **Windows**: Run `AliceHub-*-windows-x86_64-setup.exe`, import or link a game folder, and use the companion Runtime Control window during play.
 - **macOS**: Extract `AliceHub.app` to `/Applications`, allow it once in **System Settings → Privacy & Security**, and import games directly.
 - **Nintendo Switch**: Copy `AliceHub.nro`, `system3.nro`, `xsystem35.nro`, and `xsystem4.nro` to `/switch/`, launch **AliceHub** in application mode, and press **Y** to import from SD card (or place games under `/switch/alicehub/<system3|xsystem35|xsystem4>/games/<game>/`). Press **L + R** in-game (**SL + SR** on a sideways Joy-Con) for the menu.
+- **PlayStation Vita**: Install `AliceHub-*-psvita.vpk` via VitaShell (for System 4 titles, install `ur0:data/libshacccg.suprx` via ShaRKBR33D; see [`cmake/vita/README.md`](cmake/vita/README.md)). Import games from `ux0:` / `uma0:` / `imc0:` inside AliceHub or copy them to `ux0:data/AliceHub/<system3|xsystem35|xsystem4>/games/<game>/`, and press **L + R** in-game for the menu.
 - **Linux (KDE desktop)**: Native Kirigami (Qt 6) desktop client (see [`linux-desktop/README.md`](linux-desktop/README.md)). Install with `flatpak install --user AliceHub-*-linux-x86_64.flatpak` and run `flatpak run org.alicehub.AliceHub`.
 - **Steam Deck** (formerly the "Linux AppImage"): Run `chmod +x AliceHub-*-steamdeck-x86_64.AppImage && ./AliceHub-*-steamdeck-x86_64.AppImage`. Data is stored in `~/.local/share/AliceHub` by default (override via `ALICEHUB_DATA_DIR`). Press **F1** or **LB + RB** in-game for the menu.
 - **Web (WASM)**: Visit [alice.000.moe/play/](https://alice.000.moe/play/) and drop a local game folder or `.zip` archive to play completely locally in your browser (or self-host `AliceHub-*-web-wasm.zip`).
@@ -138,6 +141,16 @@ export PATH="$DEVKITPRO/portlibs/switch/bin:$DEVKITPRO/devkitA64/bin:$DEVKITPRO/
 aarch64-none-elf-cmake -G Ninja -S cmake/switch -B build-switch -DCMAKE_BUILD_TYPE=Release
 cmake --build build-switch --parallel 2
 # Output: build-switch/artifacts/*.nro
+```
+
+### PlayStation Vita VPK
+
+Uses the official `vitasdk/vitasdk` Docker image to cross-compile all 4 SELFs and pack a single `.vpk`; see [cmake/vita/README.md](cmake/vita/README.md):
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src vitasdk/vitasdk bash -c \
+  'apt-get update && apt-get install -y --no-install-recommends python3-pil flex bison && bash cmake/vita/build-vpk.sh'
+# Output: AliceHub-<sha>-psvita.vpk
 ```
 
 ### Linux desktop (KDE)

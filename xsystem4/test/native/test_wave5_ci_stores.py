@@ -165,6 +165,7 @@ class WorkflowValidationTests(unittest.TestCase):
         expected_jobs = {
             "build",
             "switch",
+            "psvita",
             "ios",
             "steamdeck",
             "macos",
@@ -181,7 +182,7 @@ class WorkflowValidationTests(unittest.TestCase):
         self.assertEqual(set(jobs.keys()), expected_jobs)
         self.assertEqual(
             jobs["release"]["needs"],
-            ["build", "switch", "ios", "harmonyos", "steamdeck", "macos", "windows", "linux-test", "linux-flatpak", "wasm"],
+            ["build", "switch", "psvita", "ios", "harmonyos", "steamdeck", "macos", "windows", "linux-test", "linux-flatpak", "wasm"],
         )
         self.assertEqual(jobs["stores"]["needs"], "release")
         self.assertEqual(jobs["site"]["needs"], ["release", "stores"])
@@ -193,6 +194,7 @@ class WorkflowValidationTests(unittest.TestCase):
                     artifact_names.add(step["with"]["name"])
         for required in (
             "AliceHub-switch",
+            "AliceHub-psvita",
             "AliceHub-ios-unsigned",
             "AliceHub-steamdeck-x86_64",
             "AliceHub-macos-arm64",

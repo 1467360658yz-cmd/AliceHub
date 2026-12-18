@@ -183,6 +183,14 @@ static inline bool ui_font_open_system_cjk(FT_Library lib, bool prefer_jp, FT_Fa
     if (no_sys && strcmp(no_sys, "1") == 0)
         return false;
 
+#ifdef ALICEHUB_VITA
+    /* PS Vita has no Linux /usr/share/fonts tree; check optional user override then fall through
+     * directly to bundled app0:/assets/fonts/ without spamming missing-file syscalls. */
+    if (ui_font_try_unified_cjk_path(lib, "ux0:data/AliceHub/ui_font.ttf", prefer_jp, face_out))
+        return true;
+    return false;
+#endif
+
     /* Check user-installed font directories first (standard SteamOS read-only rootfs flow). */
     const char *home = getenv("HOME");
     if (home && home[0] == '/') {

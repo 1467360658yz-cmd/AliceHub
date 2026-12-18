@@ -1,0 +1,891 @@
+/* Copyright (C) 2026 AliceHub Contributors
+ *
+ * PlayStation Vita platform layer for AliceHub Hub and bundled engines.
+ */
+
+#include "platform.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <psp2/appmgr.h>
+#include <psp2/apputil.h>
+#include <psp2/common_dialog.h>
+#include <psp2/ime_dialog.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/net/net.h>
+#include <psp2/net/netctl.h>
+#include <psp2/power.h>
+#include <psp2/system_param.h>
+#include <psp2/sysmodule.h>
+
+#ifdef ALICEHUB_HUB_APP
+#include "hub.h"
+#include "model.h"
+#include <SDL.h>
+#include <curl/curl.h>
+#endif
+
+#ifndef ALICEHUB_GIT_COMMIT
+#define ALICEHUB_GIT_COMMIT "unknown"
+#endif
+
+#define VITA_HUB_ROOT        "ux0:data/AliceHub"
+#define VITA_ASSET_ROOT      "app0:/assets"
+#define VITA_SHADER_CACHE    "ux0:data/AliceHub/shader_cache"
+#define VITA_CACERT_PATH     "app0:/assets/cacert.pem"
+
+#ifdef ALICEHUB_HUB_APP
+/* Hub uses native SDL2 VITA_GXM renderer (no vitaGL pool contention):
+ * 2 MiB main thread stack and 160 MiB newlib heap for ZIP/7z/artwork/online downloads. */
+unsigned int sceUserMainThreadStackSize = 2 * 1024 * 1024;
+int _newlib_heap_size_user = 160 * 1024 * 1024;
+#endif
+
+static char vita_launch_error[512];
+static bool vita_runtime_initialized;
+
+static bool vita_is_dir(const char *path)
+{
+    struct stat st;
+    return path && *path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool vita_mkdir_p(const char *path)
+{
+    if (!path || !*path)
+        return false;
+    char buf[HUB_PATH_SIZE];
+    int n = snprintf(buf, sizeof(buf), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(buf))
+        return false;
+    char *p = buf;
+    char *colon = strchr(buf, ':');
+    if (colon) {
+        p = colon + 1;
+        if (*p == '/')
+            p++;
+    } else if (buf[0] == '/') {
+        p = buf + 1;
+    }
+    for (; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(buf, 0777) != 0 && errno != EEXIST && !vita_is_dir(buf))
+                return false;
+            *p = '/';
+        }
+    }
+    if (mkdir(buf, 0777) != 0 && errno != EEXIST && !vita_is_dir(buf))
+        return false;
+    return vita_is_dir(buf);
+}
+
+void hub_vita_init_runtime(void)
+{
+    if (vita_runtime_initialized)
+        return;
+    vita_runtime_initialized = true;
+
+    /* Standard Vita homebrew full-speed clocks for smooth VN/3D & archive extraction. */
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
+
+    SceAppUtilInitParam init_param;
+    SceAppUtilBootParam boot_param;
+    memset(&init_param, 0, sizeof(init_param));
+    memset(&boot_param, 0, sizeof(boot_param));
+    sceAppUtilInit(&init_param, &boot_param);
+
+    SceCommonDialogConfigParam cdlg_param;
+    sceCommonDialogConfigParamInit(&cdlg_param);
+    sceCommonDialogSetConfigParam(&cdlg_param);
+
+    (void)vita_mkdir_p("ux0:data");
+    (void)vita_mkdir_p(VITA_HUB_ROOT);
+    (void)vita_mkdir_p(VITA_SHADER_CACHE);
+}
+
+bool hub_vita_confirm_is_circle(void)
+{
+    static bool cached = false;
+    static bool circle_confirm = false;
+    if (!cached) {
+        hub_vita_init_runtime();
+        int enter_btn = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+        if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter_btn) == 0)
+            circle_confirm = (enter_btn == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE);
+        cached = true;
+    }
+    return circle_confirm;
+}
+
+int hub_system_language(void)
+{
+    static bool cached = false;
+    static int lang = 0;
+    if (cached)
+        return lang;
+    hub_vita_init_runtime();
+    int sys_lang = SCE_SYSTEM_PARAM_LANG_ENGLISH_US;
+    if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &sys_lang) == 0) {
+        if (sys_lang == SCE_SYSTEM_PARAM_LANG_JAPANESE)
+            lang = 1;
+        else if (sys_lang == SCE_SYSTEM_PARAM_LANG_CHINESE_S ||
+                 sys_lang == SCE_SYSTEM_PARAM_LANG_CHINESE_T)
+            lang = 2;
+        else
+            lang = 0;
+    }
+    cached = true;
+    return lang;
+}
+
+DIR *__real_opendir(const char *path);
+
+DIR *__wrap_opendir(const char *path)
+{
+    DIR *d = __real_opendir(path);
+    if (!d && errno == ENOTDIR && path && *path) {
+        /* VitaSDK newlib's _open_r(O_DIRECTORY) sets errno=ENOTDIR even when the
+         * directory does not exist. Disambiguate with stat() so POSIX callers
+         * checking errno == ENOENT behave correctly across Hub and all engines. */
+        struct stat st;
+        if (stat(path, &st) == 0)
+            errno = ENOTDIR;
+    }
+    return d;
+}
+
+/* VitaSDK's newlib is built without _WANT_IO_C99_FORMATS (so %zu/%zd/%tu/%ju
+ * print literal "zu" instead of formatting the integer), while _WANT_IO_LONG_LONG
+ * IS enabled and sizeof(size_t)==sizeof(ptrdiff_t)==sizeof(long)==4 on ARM Vita.
+ * Rewrite C99 z/t/j length modifiers in _vfprintf_r/_svfprintf_r so all Hub and
+ * engine printf/snprintf/fprintf calls format C99 specifiers accurately. */
+static bool vita_is_int_conv(char c)
+{
+    return c == 'd' || c == 'i' || c == 'u' || c == 'o' || c == 'x' || c == 'X';
+}
+
+static const char *vita_rewrite_c99_printf_fmt(const char *fmt, char *stack_buf,
+                                               size_t stack_cap, char **heap_out)
+{
+    *heap_out = NULL;
+    if (!fmt || !strchr(fmt, '%'))
+        return fmt;
+
+    /* Fast check: does fmt actually contain %...{z,t,j}{d,i,u,o,x,X}? */
+    bool needs_rewrite = false;
+    size_t extra_bytes = 0;
+    for (const char *p = fmt; *p; ++p) {
+        if (*p != '%')
+            continue;
+        ++p;
+        if (*p == '%')
+            continue;
+        if (!*p)
+            break;
+        /* Optional positional index: digits + '$' */
+        const char *q = p;
+        while (*q >= '0' && *q <= '9')
+            ++q;
+        if (q > p && *q == '$')
+            p = q + 1;
+        /* Flags */
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0' || *p == '\'')
+            ++p;
+        /* Width */
+        if (*p == '*') {
+            ++p;
+            q = p;
+            while (*q >= '0' && *q <= '9')
+                ++q;
+            if (q > p && *q == '$')
+                p = q + 1;
+        } else {
+            while (*p >= '0' && *p <= '9')
+                ++p;
+        }
+        /* Precision */
+        if (*p == '.') {
+            ++p;
+            if (*p == '*') {
+                ++p;
+                q = p;
+                while (*q >= '0' && *q <= '9')
+                    ++q;
+                if (q > p && *q == '$')
+                    p = q + 1;
+            } else {
+                while (*p >= '0' && *p <= '9')
+                    ++p;
+            }
+        }
+        if ((*p == 'z' || *p == 't' || *p == 'j') && vita_is_int_conv(p[1])) {
+            needs_rewrite = true;
+            if (*p == 'j')
+                extra_bytes++;
+            ++p; /* skip conv char */
+        } else if (!*p) {
+            break;
+        }
+    }
+    if (!needs_rewrite)
+        return fmt;
+
+    size_t out_cap = strlen(fmt) + extra_bytes + 1;
+    char *dst = stack_buf;
+    if (out_cap > stack_cap) {
+        dst = (char *)malloc(out_cap);
+        if (!dst)
+            return fmt;
+        *heap_out = dst;
+    }
+
+    char *w = dst;
+    for (const char *p = fmt; *p; ) {
+        if (*p != '%') {
+            *w++ = *p++;
+            continue;
+        }
+        const char *start = p++;
+        if (*p == '%') {
+            *w++ = '%';
+            *w++ = *p++;
+            continue;
+        }
+        const char *q = p;
+        while (*q >= '0' && *q <= '9')
+            ++q;
+        if (q > p && *q == '$')
+            p = q + 1;
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0' || *p == '\'')
+            ++p;
+        if (*p == '*') {
+            ++p;
+            q = p;
+            while (*q >= '0' && *q <= '9')
+                ++q;
+            if (q > p && *q == '$')
+                p = q + 1;
+        } else {
+            while (*p >= '0' && *p <= '9')
+                ++p;
+        }
+        if (*p == '.') {
+            ++p;
+            if (*p == '*') {
+                ++p;
+                q = p;
+                while (*q >= '0' && *q <= '9')
+                    ++q;
+                if (q > p && *q == '$')
+                    p = q + 1;
+            } else {
+                while (*p >= '0' && *p <= '9')
+                    ++p;
+            }
+        }
+        size_t prefix_len = (size_t)(p - start);
+        memcpy(w, start, prefix_len);
+        w += prefix_len;
+        if ((*p == 'z' || *p == 't') && vita_is_int_conv(p[1])) {
+            *w++ = 'l';
+            *w++ = p[1];
+            p += 2;
+        } else if (*p == 'j' && vita_is_int_conv(p[1])) {
+            *w++ = 'l';
+            *w++ = 'l';
+            *w++ = p[1];
+            p += 2;
+        } else if (*p) {
+            *w++ = *p++;
+        }
+    }
+    *w = '\0';
+    return dst;
+}
+
+int __real__vfprintf_r(struct _reent *ptr, FILE *fp, const char *fmt, va_list ap);
+int __real__svfprintf_r(struct _reent *ptr, FILE *fp, const char *fmt, va_list ap);
+
+int __wrap__vfprintf_r(struct _reent *ptr, FILE *fp, const char *fmt, va_list ap)
+{
+    char stack_buf[512];
+    char *heap_buf = NULL;
+    const char *eff = vita_rewrite_c99_printf_fmt(fmt, stack_buf, sizeof(stack_buf), &heap_buf);
+    int rc = __real__vfprintf_r(ptr, fp, eff, ap);
+    free(heap_buf);
+    return rc;
+}
+
+int __wrap__svfprintf_r(struct _reent *ptr, FILE *fp, const char *fmt, va_list ap)
+{
+    char stack_buf[512];
+    char *heap_buf = NULL;
+    const char *eff = vita_rewrite_c99_printf_fmt(fmt, stack_buf, sizeof(stack_buf), &heap_buf);
+    int rc = __real__svfprintf_r(ptr, fp, eff, ap);
+    free(heap_buf);
+    return rc;
+}
+
+const char *hub_vita_get_launch_error(void)
+{
+    return vita_launch_error;
+}
+
+void hub_vita_clear_launch_error(void)
+{
+    vita_launch_error[0] = '\0';
+}
+
+const char *hub_root(void)
+{
+    return VITA_HUB_ROOT;
+}
+
+bool hub_asset_path(char out[HUB_PATH_SIZE], const char *rel)
+{
+    if (!out || !rel)
+        return false;
+    if (!strncmp(rel, "romfs:/", 7))
+        rel += 7;
+    if (!strncmp(rel, "app0:/assets/", 13))
+        rel += 13;
+    while (*rel == '/')
+        ++rel;
+    int n = snprintf(out, HUB_PATH_SIZE, "%s/%s", VITA_ASSET_ROOT, rel);
+    return n >= 0 && (size_t)n < HUB_PATH_SIZE;
+}
+
+void alicehub_switch_set_launch_error(const char *message)
+{
+    if (!message || !*message) {
+        snprintf(vita_launch_error, sizeof(vita_launch_error), "Engine startup failed");
+        return;
+    }
+    size_t len = strcspn(message, "\r\n");
+    if (len > 0)
+        snprintf(vita_launch_error, sizeof(vita_launch_error), "%.*s", (int)len, message);
+    else
+        snprintf(vita_launch_error, sizeof(vita_launch_error), "Engine startup failed");
+}
+
+void hub_report_launch_error(const char *message)
+{
+    alicehub_switch_set_launch_error(message);
+}
+
+uint64_t hub_monotonic_ns(void)
+{
+    return (uint64_t)sceKernelGetProcessTimeWide() * 1000ULL;
+}
+
+#ifdef ALICEHUB_HUB_APP
+
+extern SDL_Renderer *hub_app_get_renderer(HubApp *app);
+
+static atomic_bool vita_quit_flag = false;
+
+void hub_platform_install_signals(void)
+{
+    hub_vita_init_runtime();
+    atomic_store(&vita_quit_flag, false);
+}
+
+bool hub_platform_quit_requested(void)
+{
+    return atomic_load(&vita_quit_flag);
+}
+
+const char *hub_browse_root(void)
+{
+    return "ux0:/";
+}
+
+bool hub_is_absolute_browse_path(const char *path)
+{
+    if (!path)
+        return false;
+    return strncmp(path, "ux0:/", 5) == 0 ||
+           strncmp(path, "uma0:/", 6) == 0 ||
+           strncmp(path, "imc0:/", 6) == 0 ||
+           strncmp(path, "app0:/", 6) == 0;
+}
+
+bool hub_engine_path(char out[HUB_PATH_SIZE], HubEngine engine)
+{
+    if (!out || (unsigned)engine >= HUB_ENGINE_COUNT)
+        return false;
+    const char *self_name = NULL;
+    switch (engine) {
+    case HUB_SYSTEM3:   self_name = "app0:/system3.self"; break;
+    case HUB_XSYSTEM35: self_name = "app0:/xsystem35.self"; break;
+    case HUB_XSYSTEM4:  self_name = "app0:/xsystem4.self"; break;
+    default: return false;
+    }
+    int n = snprintf(out, HUB_PATH_SIZE, "%s", self_name);
+    return n >= 0 && (size_t)n < HUB_PATH_SIZE;
+}
+
+const char *hub_platform_badge(void)
+{
+    return "PS VITA HUB";
+}
+
+const char *hub_platform_name(void)
+{
+    return "PlayStation Vita";
+}
+
+const char *hub_storage_label(void)
+{
+    return hub_tr("记忆棒 (ux0)", "メモリーカード (ux0)", "Memory Card (ux0)");
+}
+
+/* =========================================================================
+ * PS Vita Networking (sceNet + sceNetCtl)
+ * ========================================================================= */
+
+static pthread_mutex_t vita_net_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned vita_net_users = 0;
+static void *vita_net_mem = NULL;
+static bool vita_net_ready = false;
+
+bool hub_socket_acquire(void)
+{
+    pthread_mutex_lock(&vita_net_lock);
+    if (!vita_net_ready) {
+        sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
+        SceNetInitParam param;
+        param.size = 1 * 1024 * 1024;
+        vita_net_mem = malloc((size_t)param.size);
+        if (vita_net_mem) {
+            param.memory = vita_net_mem;
+            param.flags = 0;
+            int rc = sceNetInit(&param);
+            if (rc >= 0 || (unsigned)rc == 0x80410105u /* already initialized */) {
+                int ctl_rc = sceNetCtlInit();
+                if (ctl_rc >= 0 || (unsigned)ctl_rc == 0x80412102u)
+                    vita_net_ready = true;
+            }
+            if (!vita_net_ready) {
+                free(vita_net_mem);
+                vita_net_mem = NULL;
+            }
+        }
+    }
+    bool ok = vita_net_ready;
+    if (ok)
+        vita_net_users++;
+    pthread_mutex_unlock(&vita_net_lock);
+    return ok;
+}
+
+void hub_socket_release(void)
+{
+    pthread_mutex_lock(&vita_net_lock);
+    if (vita_net_users > 0)
+        vita_net_users--;
+    /* Keep sceNet initialized for process lifetime to avoid Vita driver teardown glitches. */
+    pthread_mutex_unlock(&vita_net_lock);
+}
+
+void hub_curl_apply_ca(void *curl_handle)
+{
+    if (!curl_handle)
+        return;
+    SceIoStat st;
+    if (sceIoGetstat(VITA_CACERT_PATH, &st) >= 0) {
+        curl_easy_setopt((CURL *)curl_handle, CURLOPT_CAINFO, VITA_CACERT_PATH);
+    }
+}
+
+/* =========================================================================
+ * Portable FIPS 180-4 SHA-256
+ * ========================================================================= */
+
+static const uint32_t vita_sha256_k[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+    0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+    0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+    0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+    0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+    0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+    0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+    0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+    0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+};
+
+static inline uint32_t vita_rotr32(uint32_t x, unsigned n)
+{
+    return (x >> n) | (x << (32u - n));
+}
+
+static void vita_sha256_block(HubSha256 *ctx, const uint8_t blk[64])
+{
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)blk[i * 4 + 0] << 24) |
+               ((uint32_t)blk[i * 4 + 1] << 16) |
+               ((uint32_t)blk[i * 4 + 2] << 8)  |
+               ((uint32_t)blk[i * 4 + 3]);
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = vita_rotr32(w[i - 15], 7) ^ vita_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = vita_rotr32(w[i - 2], 17) ^ vita_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
+    uint32_t e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t S1 = vita_rotr32(e, 6) ^ vita_rotr32(e, 11) ^ vita_rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t temp1 = h + S1 + ch + vita_sha256_k[i] + w[i];
+        uint32_t S0 = vita_rotr32(a, 2) ^ vita_rotr32(a, 13) ^ vita_rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t temp2 = S0 + maj;
+        h = g; g = f; f = e; e = d + temp1;
+        d = c; c = b; b = a; a = temp1 + temp2;
+    }
+    ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
+    ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
+}
+
+void hub_sha256_init(HubSha256 *ctx)
+{
+    ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
+    ctx->state[2] = 0x3c6ef372u; ctx->state[3] = 0xa54ff53au;
+    ctx->state[4] = 0x510e527fu; ctx->state[5] = 0x9b05688cu;
+    ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
+    ctx->count = 0;
+}
+
+void hub_sha256_update(HubSha256 *ctx, const void *data, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    size_t idx = (size_t)(ctx->count & 63u);
+    ctx->count += (uint64_t)len;
+    if (idx > 0) {
+        size_t take = 64u - idx;
+        if (take > len)
+            take = len;
+        memcpy(ctx->buf + idx, p, take);
+        p += take;
+        len -= take;
+        if (idx + take == 64u)
+            vita_sha256_block(ctx, ctx->buf);
+    }
+    while (len >= 64u) {
+        vita_sha256_block(ctx, p);
+        p += 64u;
+        len -= 64u;
+    }
+    if (len > 0)
+        memcpy(ctx->buf, p, len);
+}
+
+void hub_sha256_final(HubSha256 *ctx, uint8_t hash[32])
+{
+    uint64_t bits = ctx->count * 8u;
+    size_t idx = (size_t)(ctx->count & 63u);
+    ctx->buf[idx++] = 0x80u;
+    if (idx > 56u) {
+        memset(ctx->buf + idx, 0, 64u - idx);
+        vita_sha256_block(ctx, ctx->buf);
+        idx = 0;
+    }
+    memset(ctx->buf + idx, 0, 56u - idx);
+    for (int i = 0; i < 8; ++i)
+        ctx->buf[56 + i] = (uint8_t)(bits >> (56 - i * 8));
+    vita_sha256_block(ctx, ctx->buf);
+    for (int i = 0; i < 8; ++i) {
+        hash[i * 4 + 0] = (uint8_t)(ctx->state[i] >> 24);
+        hash[i * 4 + 1] = (uint8_t)(ctx->state[i] >> 16);
+        hash[i * 4 + 2] = (uint8_t)(ctx->state[i] >> 8);
+        hash[i * 4 + 3] = (uint8_t)(ctx->state[i]);
+    }
+}
+
+/* =========================================================================
+ * System URL, Language, Lifecycle
+ * ========================================================================= */
+
+bool hub_open_url(const char *url)
+{
+    if (!url || !*url)
+        return false;
+    char uri[1024];
+    int n = snprintf(uri, sizeof(uri), "webmodal: %s", url);
+    if (n < 0 || (size_t)n >= sizeof(uri))
+        return false;
+    return sceAppMgrLaunchAppByUri(0x20000, uri) >= 0;
+}
+
+void hub_exit_lock(void) {}
+void hub_exit_unlock(void) {}
+
+static pthread_mutex_t vita_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
+static HubLifecycleNode *vita_lifecycle_head = NULL;
+
+void hub_lifecycle_register(HubLifecycleNode *node, HubLifecycleCallback cb, void *userdata)
+{
+    if (!node || !cb)
+        return;
+    pthread_mutex_lock(&vita_lifecycle_mutex);
+    if (!node->registered) {
+        node->callback = cb;
+        node->userdata = userdata;
+        node->next = vita_lifecycle_head;
+        vita_lifecycle_head = node;
+        node->registered = true;
+    }
+    pthread_mutex_unlock(&vita_lifecycle_mutex);
+}
+
+void hub_lifecycle_unregister(HubLifecycleNode *node)
+{
+    if (!node)
+        return;
+    pthread_mutex_lock(&vita_lifecycle_mutex);
+    if (node->registered) {
+        for (HubLifecycleNode **cur = &vita_lifecycle_head; *cur; cur = &(*cur)->next) {
+            if (*cur == node) {
+                *cur = node->next;
+                break;
+            }
+        }
+        node->next = NULL;
+        node->registered = false;
+    }
+    pthread_mutex_unlock(&vita_lifecycle_mutex);
+}
+
+void hub_lifecycle_notify_exit(void)
+{
+    for (;;) {
+        HubLifecycleCallback cb = NULL;
+        void *userdata = NULL;
+        pthread_mutex_lock(&vita_lifecycle_mutex);
+        HubLifecycleNode *node = vita_lifecycle_head;
+        if (node) {
+            vita_lifecycle_head = node->next;
+            node->next = NULL;
+            node->registered = false;
+            cb = node->callback;
+            userdata = node->userdata;
+        }
+        pthread_mutex_unlock(&vita_lifecycle_mutex);
+        if (!node)
+            break;
+        if (cb)
+            cb(true, userdata);
+    }
+}
+
+/* =========================================================================
+ * Native PS Vita SceImeDialog (UTF-8 <-> UTF-16LE)
+ * ========================================================================= */
+
+static size_t utf8_to_utf16(const char *src, uint16_t *dst, size_t max_units)
+{
+    if (!src || !dst || max_units == 0)
+        return 0;
+    size_t out = 0;
+    const unsigned char *p = (const unsigned char *)src;
+    while (*p && out + 1 < max_units) {
+        uint32_t cp = 0;
+        if (*p < 0x80u) {
+            cp = *p++;
+        } else if ((*p & 0xe0u) == 0xc0u && p[1]) {
+            cp = ((uint32_t)(p[0] & 0x1fu) << 6) | (uint32_t)(p[1] & 0x3fu);
+            p += 2;
+        } else if ((*p & 0xf0u) == 0xe0u && p[1] && p[2]) {
+            cp = ((uint32_t)(p[0] & 0x0fu) << 12) |
+                 ((uint32_t)(p[1] & 0x3fu) << 6) |
+                 (uint32_t)(p[2] & 0x3fu);
+            p += 3;
+        } else if ((*p & 0xf8u) == 0xf0u && p[1] && p[2] && p[3]) {
+            cp = ((uint32_t)(p[0] & 0x07u) << 18) |
+                 ((uint32_t)(p[1] & 0x3fu) << 12) |
+                 ((uint32_t)(p[2] & 0x3fu) << 6) |
+                 (uint32_t)(p[3] & 0x3fu);
+            p += 4;
+        } else {
+            p++;
+            continue;
+        }
+        if (cp <= 0xffffu) {
+            dst[out++] = (uint16_t)cp;
+        } else if (out + 2 < max_units) {
+            cp -= 0x10000u;
+            dst[out++] = (uint16_t)(0xd800u + (cp >> 10));
+            dst[out++] = (uint16_t)(0xdc00u + (cp & 0x3ffu));
+        }
+    }
+    dst[out] = 0;
+    return out;
+}
+
+static void utf16_to_utf8(const uint16_t *src, char *dst, size_t cap)
+{
+    if (!src || !dst || cap == 0)
+        return;
+    size_t out = 0;
+    for (size_t i = 0; src[i] != 0; ++i) {
+        uint32_t cp = src[i];
+        if (cp >= 0xd800u && cp <= 0xdbffu && src[i + 1] >= 0xdc00u && src[i + 1] <= 0xdfffu) {
+            cp = 0x10000u + (((cp - 0xd800u) << 10) | ((uint32_t)src[i + 1] - 0xdc00u));
+            ++i;
+        }
+        if (cp < 0x80u) {
+            if (out + 1 >= cap) break;
+            dst[out++] = (char)cp;
+        } else if (cp < 0x800u) {
+            if (out + 2 >= cap) break;
+            dst[out++] = (char)(0xc0u | (cp >> 6));
+            dst[out++] = (char)(0x80u | (cp & 0x3fu));
+        } else if (cp < 0x10000u) {
+            if (out + 3 >= cap) break;
+            dst[out++] = (char)(0xe0u | (cp >> 12));
+            dst[out++] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+            dst[out++] = (char)(0x80u | (cp & 0x3fu));
+        } else {
+            if (out + 4 >= cap) break;
+            dst[out++] = (char)(0xf0u | (cp >> 18));
+            dst[out++] = (char)(0x80u | ((cp >> 12) & 0x3fu));
+            dst[out++] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+            dst[out++] = (char)(0x80u | (cp & 0x3fu));
+        }
+    }
+    dst[out] = '\0';
+}
+
+bool hub_text_prompt(HubApp *app, const char *header, const char *guide,
+                     const char *initial, bool numeric, char *out, size_t cap)
+{
+    if (!out || cap < 2)
+        return false;
+
+    uint16_t title_u16[128] = {0};
+    uint16_t init_u16[512] = {0};
+    uint16_t result_u16[512] = {0};
+
+    const char *prompt_title = (header && *header) ? header : ((guide && *guide) ? guide : "AliceHub");
+    utf8_to_utf16(prompt_title, title_u16, sizeof(title_u16) / sizeof(title_u16[0]));
+    if (initial && *initial)
+        utf8_to_utf16(initial, init_u16, sizeof(init_u16) / sizeof(init_u16[0]));
+
+    SceImeDialogParam param;
+    sceImeDialogParamInit(&param);
+    param.supportedLanguages = 0;
+    param.languagesForced = SCE_FALSE;
+    param.type = numeric ? SCE_IME_TYPE_NUMBER : SCE_IME_TYPE_BASIC_LATIN;
+    if (!numeric)
+        param.type = SCE_IME_TYPE_DEFAULT;
+    param.option = 0;
+    param.title = title_u16;
+    param.maxTextLength = (uint32_t)((cap - 1) < 511 ? (cap - 1) : 511);
+    param.initialText = init_u16;
+    param.inputTextBuffer = result_u16;
+
+    if (sceImeDialogInit(&param) < 0)
+        return false;
+
+    SDL_Renderer *ren = app ? hub_app_get_renderer(app) : NULL;
+    while (sceImeDialogGetStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT)
+                atomic_store(&vita_quit_flag, true);
+        }
+        if (ren)
+            SDL_RenderPresent(ren);
+        else
+            sceKernelDelayThread(16 * 1000);
+    }
+
+    SceImeDialogResult res;
+    memset(&res, 0, sizeof(res));
+    sceImeDialogGetResult(&res);
+    sceImeDialogTerm();
+
+    if (app)
+        hub_wait_for_release(app);
+
+    if (res.button == SCE_IME_DIALOG_BUTTON_ENTER) {
+        utf16_to_utf8(result_u16, out, cap);
+        return true;
+    }
+    return false;
+}
+
+/* =========================================================================
+ * Multi-SELF Engine Launch via sceAppMgrLoadExec
+ * ========================================================================= */
+
+bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
+{
+    if (!game)
+        return false;
+
+    char self_path[HUB_PATH_SIZE] = {0};
+    if (!hub_engine_path(self_path, game->engine)) {
+        snprintf(error, 160, "Unsupported engine for PS Vita.");
+        return false;
+    }
+    SceIoStat st;
+    if (sceIoGetstat(self_path, &st) < 0) {
+        snprintf(error, 160, "Engine SELF not found: %.110s", self_path);
+        return false;
+    }
+    if (game->engine == HUB_XSYSTEM4 &&
+        sceIoGetstat("ur0:/data/libshacccg.suprx", &st) < 0 &&
+        sceIoGetstat("ux0:/data/libshacccg.suprx", &st) < 0) {
+        snprintf(error, 160, "%s",
+                 hub_tr("缺少 ur0:data/libshacccg.suprx，请用 ShaRKBR33D 安装后再运行",
+                        "ur0:data/libshacccg.suprx がありません（ShaRKBR33D で導入）",
+                        "Missing ur0:data/libshacccg.suprx (install via ShaRKBR33D)"));
+        return false;
+    }
+
+    HubHandoff request = {0};
+    request.game = *game;
+    hub_handoff_clear(hub_root(), true);
+    if (!hub_handoff_write(hub_root(), false, &request)) {
+        snprintf(error, 160, "Could not write launch request to ux0:data/AliceHub.");
+        return false;
+    }
+
+    char *argv[] = { (char *)HUB_REQUEST_ARG, NULL };
+    int rc = sceAppMgrLoadExec(self_path, argv, NULL);
+    if (rc < 0) {
+        hub_handoff_clear(hub_root(), false);
+        snprintf(error, 160, "sceAppMgrLoadExec failed (0x%08x).", (unsigned)rc);
+        return false;
+    }
+
+    hub_request_quit(app);
+    return true;
+}
+
+#endif /* ALICEHUB_HUB_APP */

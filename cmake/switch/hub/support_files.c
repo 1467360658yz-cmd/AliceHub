@@ -314,7 +314,13 @@ bool hub_support_record_error(const char *root, const HubGame *game, const char 
     if (!error[0] || (unsigned)game->engine >= HUB_ENGINE_COUNT)
         return false;
     char text[2048];
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+    const char *platform = "PlayStation Vita";
+#elif defined(ALICEHUB_WINDOWS)
+    const char *platform = "Windows";
+#elif defined(ALICEHUB_MACOS)
+    const char *platform = "macOS";
+#elif defined(ALICEHUB_LINUX)
     const char *platform = "Steam Deck";
 #else
     const char *platform = "Nintendo Switch";

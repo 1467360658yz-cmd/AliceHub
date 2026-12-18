@@ -19,6 +19,7 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-PlayStation%20Vita%20%28VPK%29-003791.svg" alt="PlayStation Vita VPK" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
     <a href="https://alice.000.moe/play/"><img src="https://img.shields.io/badge/Platform-Web%20%28WASM%29-654FF0.svg" alt="WebAssembly Browser" /></a>
@@ -28,7 +29,7 @@
 
 ---
 
-**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・HarmonyOS NEXT・macOS（Apple Silicon）・Windows x64・Nintendo Switch（Homebrew）・Linux・Steam Deck・ブラウザ（WebAssembly）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 / SDL3 / WebAssembly で動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください（各作品ページに公式ストアへのリンクも備えています）。
+**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・HarmonyOS NEXT・macOS（Apple Silicon）・Windows x64・Nintendo Switch（Homebrew）・PlayStation Vita（VPK）・Linux・Steam Deck・ブラウザ（WebAssembly）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 / SDL3 / WebAssembly で動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください（各作品ページに公式ストアへのリンクも備えています）。
 
 ## ダウンロード・公式セルフホストストア
 
@@ -42,6 +43,7 @@
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Nintendo Switch** | Homebrew（アプリモード推奨） | `*-switch.zip`（4つの NRO を `/switch/` へ） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
+| **PlayStation Vita** | HENkaku / Enso（単一マルチ SELF VPK・System 4 は `libshacccg.suprx` が必要） | `*-psvita.vpk`（VitaShell で導入） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest)（詳細は [`cmake/vita/README.md`](cmake/vita/README.md)） |
 | **Linux**（KDE デスクトップ版） | Flatpak が使える x86_64 デスクトップ（KDE Plasma / GNOME など） | `*-linux-x86_64.flatpak` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux-flatpak) |
 | **Steam Deck**（ゲームパッド版） | Steam Deck / SteamOS および glibc 2.35+ の x86_64 Linux・Switch 版と同じ UI | `*-steamdeck-x86_64.AppImage`（単一ファイルで直接実行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#steamdeck) |
 | **Web / ブラウザ（WASM）** | モダンブラウザ（Chrome / Edge / Safari / Firefox） | `*-web-wasm.zip`（オフライン静的パック） | [ブラウザですぐ遊ぶ `alice.000.moe/play/`](https://alice.000.moe/play/) |
@@ -67,6 +69,7 @@
 - **Windows**：`AliceHub-*-windows-x86_64-setup.exe` をインストールしてゲームを導入・関連付けます。プレイ中はランタイムコントロールウィンドウから各種設定を操作できます。
 - **macOS**：`AliceHub.app` を `/Applications` にコピーし、初回のみ「システム設定 → プライバシーとセキュリティ」から許可して起動します。
 - **Nintendo Switch**：`AliceHub.nro`・`system3.nro`・`xsystem35.nro`・`xsystem4.nro` を SD カードの `/switch/` に配置し、アプリモードで **AliceHub** を起動。**Y** で設定からローカル取り込み、または `/switch/alicehub/<system3|xsystem35|xsystem4>/games/<ゲーム>/` へ配置します。プレイ中は **L + R**（Joy-Con 横持ち時は **SL + SR**）でメニューを開けます。
+- **PlayStation Vita**：`AliceHub-*-psvita.vpk` を VitaShell で導入します（System 4 作品は ShaRKBR33D で `ur0:data/libshacccg.suprx` の導入が必要、詳細は [`cmake/vita/README.md`](cmake/vita/README.md)）。アプリ内インポート（`ux0:` / `uma0:` / `imc0:`）または `ux0:data/AliceHub/<system3|xsystem35|xsystem4>/games/<ゲーム>/` へ配置し、プレイ中は **L + R** でメニューを開けます。
 - **Linux（KDE デスクトップ版）**：Kirigami（Qt 6）ネイティブクライアント（[`linux-desktop/README.md`](linux-desktop/README.md)）。`flatpak install --user AliceHub-*-linux-x86_64.flatpak` で導入し、`flatpak run org.alicehub.AliceHub` で起動します。
 - **Steam Deck**（旧「Linux AppImage」）：`chmod +x AliceHub-*-steamdeck-x86_64.AppImage && ./AliceHub-*-steamdeck-x86_64.AppImage` で起動します。データは既定で `~/.local/share/AliceHub`（環境変数 `ALICEHUB_DATA_DIR` で変更可能）。プレイ中は **F1** または **LB + RB** でメニューを開けます。
 - **Web（WASM）**：[alice.000.moe/play/](https://alice.000.moe/play/) を開き、ローカルのゲームフォルダまたは `.zip` を選択するだけでブラウザ内ローカル実行できます（セルフホスト用 `AliceHub-*-web-wasm.zip` も配布）。
@@ -138,6 +141,16 @@ export PATH="$DEVKITPRO/portlibs/switch/bin:$DEVKITPRO/devkitA64/bin:$DEVKITPRO/
 aarch64-none-elf-cmake -G Ninja -S cmake/switch -B build-switch -DCMAKE_BUILD_TYPE=Release
 cmake --build build-switch --parallel 2
 # 出力：build-switch/artifacts/*.nro
+```
+
+### PlayStation Vita VPK
+
+公式 `vitasdk/vitasdk` Docker イメージで 4 つの SELF をクロスコンパイルして単一 `.vpk` を生成します。詳細は [cmake/vita/README.md](cmake/vita/README.md)：
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src vitasdk/vitasdk bash -c \
+  'apt-get update && apt-get install -y --no-install-recommends python3-pil flex bison && bash cmake/vita/build-vpk.sh'
+# 出力：AliceHub-<sha>-psvita.vpk
 ```
 
 ### Linux デスクトップ版（KDE）

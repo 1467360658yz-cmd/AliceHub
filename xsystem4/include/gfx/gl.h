@@ -17,7 +17,9 @@
 #ifndef SYSTEM4_GFX_GL_H
 #define SYSTEM4_GFX_GL_H
 
-#ifdef USE_GLES
+#ifdef __vita__
+#include "gfx/vita_gl.h"
+#elif defined(USE_GLES)
 #ifdef ALICEHUB_IOS
 #include <OpenGLES/ES3/gl.h>
 #else

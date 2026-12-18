@@ -750,6 +750,7 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
                 "AliceHub-ohos-unsigned": f"AliceHub-{tag}-ohos-unsigned.hap",
                 "AliceHub-macos-arm64": f"AliceHub-{tag}-macos-arm64.zip",
                 "AliceHub-switch": "AliceHub.nro",
+                "AliceHub-psvita": f"AliceHub-{tag}-psvita.vpk",
                 "AliceHub-steamdeck-x86_64": f"AliceHub-{tag}-steamdeck-x86_64.AppImage",
                 "AliceHub-linux-x86_64": f"AliceHub-{tag}-linux-x86_64.flatpak",
                 "AliceHub-windows-x86_64-setup": f"AliceHub-{tag}-windows-x86_64-setup.exe",

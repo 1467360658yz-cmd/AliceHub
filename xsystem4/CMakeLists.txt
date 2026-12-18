@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.14)
 project(xsystem4 LANGUAGES C)
 set(CMAKE_C_STANDARD 11)
 option(ALICEHUB_OHOS "Build xsystem4 shared library for HarmonyOS NEXT (OpenHarmony)" OFF)
+option(ALICEHUB_VITA "Build xsystem4 executable for PlayStation Vita (VitaSDK)" OFF)
 
 # Apply to the engine and its fetched SDL/cglm shared libraries. Some NDK
 # toolchain modes ignore ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES.
@@ -11,7 +12,7 @@ if(ANDROID)
   add_link_options("LINKER:-z,max-page-size=16384")
 endif()
 
-if(NINTENDO_SWITCH)
+if(NINTENDO_SWITCH OR ALICEHUB_VITA)
   add_compile_options(-ffunction-sections -fdata-sections)
 endif()
 
@@ -76,6 +77,43 @@ elseif(ALICEHUB_MACOS)
   find_package(PNG REQUIRED)
   find_package(ZLIB REQUIRED)
   find_package(Threads REQUIRED)
+elseif(ALICEHUB_VITA)
+  find_package(PkgConfig REQUIRED)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  set(CGLM_SHARED OFF CACHE BOOL "" FORCE)
+  set(CGLM_STATIC ON CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    cglm
+    URL https://codeload.github.com/recp/cglm/tar.gz/refs/tags/v0.9.2
+    URL_HASH SHA1=cb8472aa8c2ab67b66378dbaf10c2c7368d4e4c3
+  )
+  FetchContent_MakeAvailable(cglm)
+  target_compile_definitions(cglm PUBLIC CGLM_ALL_UNALIGNED)
+  set(XSYS4_CGLM_TARGET cglm)
+
+  pkg_check_modules(VITA_SDL2 REQUIRED IMPORTED_TARGET sdl2)
+  set(XSYS4_SDL2_TARGET PkgConfig::VITA_SDL2)
+  pkg_check_modules(VITA_SNDFILE REQUIRED IMPORTED_TARGET sndfile)
+  pkg_check_modules(VITA_VORBISFILE REQUIRED IMPORTED_TARGET vorbisfile)
+  pkg_check_modules(VITA_VORBISENC REQUIRED IMPORTED_TARGET vorbisenc)
+  pkg_check_modules(VITA_VORBIS REQUIRED IMPORTED_TARGET vorbis)
+  pkg_check_modules(VITA_OPUS REQUIRED IMPORTED_TARGET opus)
+  pkg_check_modules(VITA_OGG REQUIRED IMPORTED_TARGET ogg)
+  pkg_check_modules(VITA_FLAC REQUIRED IMPORTED_TARGET flac)
+  add_library(vita_sndfile_bundle INTERFACE)
+  target_link_libraries(vita_sndfile_bundle INTERFACE
+    PkgConfig::VITA_SNDFILE
+    PkgConfig::VITA_FLAC
+    PkgConfig::VITA_VORBISENC
+    PkgConfig::VITA_VORBISFILE
+    PkgConfig::VITA_VORBIS
+    PkgConfig::VITA_OPUS
+    PkgConfig::VITA_OGG)
+  set(XSYS4_SNDFILE_TARGET vita_sndfile_bundle)
+  set(XSYS4_FFI_TARGET "")
+  find_package(Freetype REQUIRED)
+  find_package(PNG REQUIRED)
+  find_package(ZLIB REQUIRED)
 elseif(ALICEHUB_LINUX)
   include(CheckCSourceCompiles)
   find_package(PkgConfig REQUIRED)
@@ -198,6 +236,47 @@ elseif(NINTENDO_SWITCH)
   file(COPY shaders DESTINATION "${romfs}")
   alicehub_switch_package(xsystem4 "${romfs}")
   target_sources(xsystem4 PRIVATE ../cmake/switch/hub/runtime_menu_system4.c)
+elseif(ALICEHUB_VITA)
+  add_executable(xsystem4)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  file(GLOB XSYS4_HLL_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/hll/*.c")
+  set(XSYS4_WASM_HLL_DISPATCH_INC "${CMAKE_CURRENT_BINARY_DIR}/wasm_hll_dispatch.inc")
+  add_custom_command(
+    OUTPUT "${XSYS4_WASM_HLL_DISPATCH_INC}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_wasm_hll_sigs.py"
+      --src-dir "${CMAKE_CURRENT_SOURCE_DIR}"
+      --out "${XSYS4_WASM_HLL_DISPATCH_INC}"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_wasm_hll_sigs.py"
+      ${XSYS4_HLL_SOURCES}
+    COMMENT "Generating pure-C 32-bit static HLL signature dispatcher for PS Vita"
+  )
+  target_compile_definitions(xsystem4 PRIVATE
+    ALICEHUB_VITA
+    ALICEHUB_VITA_XSYSTEM4
+    ALICEHUB_LINUX
+    ALICEHUB_RUNTIME_MENU
+    ALICEHUB_CONTROLS
+    ALICEHUB_ENGINE="xsystem4"
+    SDL_MAIN_HANDLED
+    USE_GLES
+    CGLM_ALL_UNALIGNED
+    HAVE_OPUS=1
+    XSYS4_DATA_DIR="app0:/assets/xsystem4")
+  target_include_directories(xsystem4 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/switch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/switch/hub")
+  target_sources(xsystem4 PRIVATE
+    src/vita_glsl.c
+    "${XSYS4_WASM_HLL_DISPATCH_INC}"
+    ../cmake/vita/vita_engine_entry.c
+    ../cmake/switch/hub/runtime_menu.c
+    ../cmake/switch/hub/runtime_capture.c
+    ../cmake/switch/hub/runtime_menu_system4.c
+    ../cmake/switch/hub/controller_profile.c
+    ../cmake/switch/hub/controller_runtime.c
+    ../cmake/switch/hub/model.c
+    ../cmake/switch/hub/platform_vita.c)
 elseif(ALICEHUB_LINUX)
   add_executable(xsystem4)
   target_compile_definitions(xsystem4 PRIVATE
@@ -533,6 +612,10 @@ elseif(ALICEHUB_WINDOWS)
     uuid
     ws2_32)
   install(DIRECTORY fonts shaders DESTINATION share/alicehub/xsystem4)
+elseif(ALICEHUB_VITA)
+  find_package(Threads REQUIRED)
+  target_link_options(xsystem4 PRIVATE -Wl,--gc-sections)
+  target_link_libraries(xsystem4 PRIVATE PNG::PNG bz2 ZLIB::ZLIB Threads::Threads m)
 elseif(ALICEHUB_LINUX)
   target_link_libraries(xsystem4 PRIVATE PkgConfig::LINUX_GLES PNG::PNG Threads::Threads ${CMAKE_DL_LIBS})
   install(DIRECTORY fonts shaders DESTINATION share/alicehub/xsystem4)
