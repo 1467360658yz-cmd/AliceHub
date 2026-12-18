@@ -1546,6 +1546,9 @@ static inline void picker_close(Picker *picker)
 static inline bool picker_open(Picker *picker)
 {
 #ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA) && !defined(ALICEHUB_WINDOWS) && !defined(ALICEHUB_MACOS)
+    setenv("SDL_VIDEO_X11_WMCLASS", "AliceHub", 0);
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0)
         return false;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");

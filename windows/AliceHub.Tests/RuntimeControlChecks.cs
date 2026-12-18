@@ -51,11 +51,11 @@ internal static class RuntimeControlChecks
             "System 4 session supports runtime IPC, speed/skip, movie skip, font scale, scrollbar scale, live upscaler, and screenshot");
         check(s35Session.SupportsRuntimeIpc && s35Session.SupportsSpeedAndSkip && !s35Session.SupportsMovieSkip &&
               s35Session.SupportsFontScale && !s35Session.SupportsScrollbarScale && s35Session.SupportsUiScale &&
-              !s35Session.SupportsLiveUpscaler && s35Session.SupportsScreenshot &&
+              s35Session.SupportsLiveUpscaler && s35Session.SupportsScreenshot &&
               GameTextEncoding.SupportsFontScale(GameEngine.System35) &&
               !GameTextEncoding.SupportsScrollbarScale(GameEngine.System35) &&
               GameTextEncoding.SupportsUiScale(GameEngine.System35),
-            "System 3.5 session supports runtime IPC, speed/skip, live font scale, and screenshot without movie skip, scrollbar scale, or live upscaler");
+            "System 3.5 session supports runtime IPC, speed/skip, live font scale, live upscaler, and screenshot without movie skip or scrollbar scale");
         check(s3Session.SupportsRuntimeIpc && !s3Session.SupportsSpeedAndSkip && !s3Session.SupportsMovieSkip &&
               !s3Session.SupportsFontScale && !s3Session.SupportsScrollbarScale && !s3Session.SupportsUiScale &&
               !s3Session.SupportsLiveUpscaler && s3Session.SupportsScreenshot &&
@@ -1055,12 +1055,59 @@ internal static class RuntimeControlChecks
                   argsForFallback == $"\"{expectedDataFallback}\"",
                 "ResolveScreenshotsFolderToOpen and BuildExplorerRevealArguments select existing PNGs and fall back to creating/opening the screenshots directory");
 
+            // ArgumentList-based Explorer reveal helpers (no shell quoting/concatenation)
+            IReadOnlyList<string> listForExistingPath = RuntimeControlClient.BuildExplorerRevealArgumentList(existingShotFile);
+            IReadOnlyList<string> listForDirPath = RuntimeControlClient.BuildExplorerRevealArgumentList(customShotDir);
+            IReadOnlyList<string> listForMissingParent = RuntimeControlClient.BuildExplorerRevealArgumentList(missingShotFile);
+            IReadOnlyList<string> listForEmptyPath = RuntimeControlClient.BuildExplorerRevealArgumentList("   ");
+            IReadOnlyList<string> listForExistingCtx = RuntimeControlClient.BuildExplorerRevealArgumentList(revealDataRoot, existingShotFile, revealPicsRoot);
+            IReadOnlyList<string> listForMissingCtx = RuntimeControlClient.BuildExplorerRevealArgumentList(revealDataRoot, missingShotFile, revealPicsRoot);
+            IReadOnlyList<string> listForFallbackCtx = RuntimeControlClient.BuildExplorerRevealArgumentList(revealDataRoot, customShotDir, preferredPicturesDir: "");
+            check(listForExistingPath.SequenceEqual(new[] { "/select,", Path.GetFullPath(existingShotFile) }) &&
+                  listForDirPath.SequenceEqual(new[] { Path.GetFullPath(customShotDir) }) &&
+                  listForMissingParent.SequenceEqual(new[] { Path.GetFullPath(customShotDir) }) &&
+                  listForEmptyPath.Count == 0 &&
+                  listForExistingCtx.SequenceEqual(new[] { "/select,", Path.GetFullPath(existingShotFile) }) &&
+                  listForMissingCtx.SequenceEqual(new[] { expectedPicsAliceHub }) &&
+                  listForFallbackCtx.SequenceEqual(new[] { expectedDataFallback }),
+                "BuildExplorerRevealArgumentList emits structured /select, and directory arguments for both path and screenshots-context overloads");
+
+            // External URL scheme validation (http/https only; rejects shell/file/script/relative inputs)
+            bool okHttps = EngineLauncher.TryValidateExternalUrl("https://github.com/alicesoft/AliceHub/releases", out Uri? httpsUri);
+            bool okHttp = EngineLauncher.TryValidateExternalUrl("  http://example.com/path?a=1#frag  ", out Uri? httpUri);
+            bool okUpper = EngineLauncher.TryValidateExternalUrl("HTTPS://dlsite.com/maniax/", out Uri? upperUri);
+            bool badFile = EngineLauncher.TryValidateExternalUrl("file:///C:/Windows/System32/calc.exe", out Uri? u1);
+            bool badJs = EngineLauncher.TryValidateExternalUrl("javascript:alert(1)", out Uri? u2);
+            bool badCmd = EngineLauncher.TryValidateExternalUrl("cmd.exe", out Uri? u3);
+            bool badCmdArgs = EngineLauncher.TryValidateExternalUrl("cmd.exe /c calc", out Uri? u4);
+            bool badRel = EngineLauncher.TryValidateExternalUrl("/relative/path", out Uri? u5);
+            bool badRel2 = EngineLauncher.TryValidateExternalUrl("relative/page.html", out Uri? u6);
+            bool badEmpty = EngineLauncher.TryValidateExternalUrl("", out Uri? u7);
+            bool badNull = EngineLauncher.TryValidateExternalUrl(null, out Uri? u8);
+            bool badMsdt = EngineLauncher.TryValidateExternalUrl("ms-msdt:/id PCWDiagnostic", out Uri? u9);
+            bool badFtp = EngineLauncher.TryValidateExternalUrl("ftp://example.com/file.zip", out Uri? u10);
+            check(okHttps && httpsUri is not null && httpsUri.AbsoluteUri == "https://github.com/alicesoft/AliceHub/releases" &&
+                  okHttp && httpUri is not null && httpUri.Scheme == Uri.UriSchemeHttp &&
+                  okUpper && upperUri is not null && upperUri.Scheme == Uri.UriSchemeHttps &&
+                  !badFile && u1 is null &&
+                  !badJs && u2 is null &&
+                  !badCmd && u3 is null &&
+                  !badCmdArgs && u4 is null &&
+                  !badRel && u5 is null &&
+                  !badRel2 && u6 is null &&
+                  !badEmpty && u7 is null &&
+                  !badNull && u8 is null &&
+                  !badMsdt && u9 is null &&
+                  !badFtp && u10 is null,
+                "EngineLauncher.TryValidateExternalUrl allows http/https and rejects file://, javascript:, cmd.exe, relative paths, and empty values");
+
             await cts.CancelAsync();
             try { await worker; } catch { }
         }
 
-        // 5. System 4 Live Upscaling Hot-Reload (op="setUpscaler") via Client, Session, and SessionManager
+        // 5. System 4 & System 3.5 Live Upscaling Hot-Reload (op="setUpscaler") via Client, Session, and SessionManager (System 3 rejected)
         string upIpc = Directory.CreateDirectory(Path.Combine(root, "ipc-upscaler")).FullName;
+        int observedUpCount = 0;
         string? observedUpMode = null;
         int observedUpStrength = -1;
         int observedUpDeblur = -1;
@@ -1077,6 +1124,7 @@ internal static class RuntimeControlChecks
             {
                 if (op == "setUpscaler")
                 {
+                    observedUpCount++;
                     observedUpMode = r.TryGetProperty("mode", out var m) ? m.GetString() : null;
                     observedUpStrength = r.TryGetProperty("strength", out var st) ? st.GetInt32() : -1;
                     observedUpDeblur = r.TryGetProperty("deblur", out var db) ? db.GetInt32() : -1;
@@ -1113,8 +1161,14 @@ internal static class RuntimeControlChecks
 
             string upDataRoot = Path.Combine(root, "up-session-data");
             string upGameDir = Directory.CreateDirectory(Path.Combine(upDataRoot, "games", "RanceX")).FullName;
+            string upS35GameDir = Directory.CreateDirectory(Path.Combine(upDataRoot, "games", "Kichikuou")).FullName;
+            string upS3GameDir = Directory.CreateDirectory(Path.Combine(upDataRoot, "games", "AliceYakata3")).FullName;
             var upGame = new GameEntry { Id = "RanceX", Title = "Rance X", FolderPath = upGameDir, Engine = GameEngine.System4 };
+            var s35UpGame = new GameEntry { Id = "Kichikuou", Title = "Kichikuou", FolderPath = upS35GameDir, Engine = GameEngine.System35 };
+            var s3UpGame = new GameEntry { Id = "AliceYakata3", Title = "AliceYakata3", FolderPath = upS3GameDir, Engine = GameEngine.System3 };
             string upInstId = RuntimeInstanceIdentity.ComputeInstanceId(upGame, upDataRoot);
+            string upS35InstId = RuntimeInstanceIdentity.ComputeInstanceId(s35UpGame, upDataRoot);
+            string upS3InstId = RuntimeInstanceIdentity.ComputeInstanceId(s3UpGame, upDataRoot);
             var upManager = new RuntimeSessionManager();
             using var upSession = new RuntimeGameSession(
                 launchId: "launch-up-s4",
@@ -1125,12 +1179,30 @@ internal static class RuntimeControlChecks
                 modifierConfigPath: Path.Combine(upDataRoot, "mod.json"),
                 preferences: new RuntimeControlPreferences(),
                 process: null);
+            using var upSession35 = new RuntimeGameSession(
+                launchId: "launch-up-s35",
+                instanceId: upS35InstId,
+                game: s35UpGame,
+                dataRoot: upDataRoot,
+                ipcDirectory: upIpc,
+                modifierConfigPath: Path.Combine(upDataRoot, "mod-s35.json"),
+                preferences: new RuntimeControlPreferences(),
+                process: null);
+            using var upSession3 = new RuntimeGameSession(
+                launchId: "launch-up-s3",
+                instanceId: upS3InstId,
+                game: s3UpGame,
+                dataRoot: upDataRoot,
+                ipcDirectory: upIpc,
+                modifierConfigPath: Path.Combine(upDataRoot, "mod-s3.json"),
+                preferences: new RuntimeControlPreferences(),
+                process: null);
             upManager.RegisterSession(upSession);
+            upManager.RegisterSession(upSession35);
+            upManager.RegisterSession(upSession3);
 
             var fsrCfg = new GameUpscalingConfig(GameUpscalingSettings.Fsr, 95, 0, 15, 5, false, -10, 110, 120);
             bool mgrApplied = await upManager.TryApplyUpscalerForGameAsync(upGame, upDataRoot, fsrCfg);
-            var s35UpGame = new GameEntry { Id = "S35", Title = "S35", FolderPath = upGameDir, Engine = GameEngine.System35 };
-            bool mgrRejectedS35 = await upManager.TryApplyUpscalerForGameAsync(s35UpGame, upDataRoot, fsrCfg);
             check(mgrApplied &&
                   observedUpMode == "fsr" &&
                   observedUpStrength == 95 &&
@@ -1140,9 +1212,28 @@ internal static class RuntimeControlChecks
                   observedUpAntiRing == 0 &&
                   observedUpVibrance == -10 &&
                   observedUpGamma == 110 &&
-                  observedUpMinScale == 120 &&
-                  !mgrRejectedS35,
-                "RuntimeSessionManager.TryApplyUpscalerForGameAsync hot-reloads running System 4 sessions and ignores non-System 4");
+                  observedUpMinScale == 120,
+                "RuntimeSessionManager.TryApplyUpscalerForGameAsync hot-reloads running System 4 sessions with full upscaler payload");
+
+            var s35AnimeCfg = new GameUpscalingConfig(GameUpscalingSettings.Anime4K, 125, 35, 25, 15, true, 10, 105, 130);
+            bool mgrAppliedS35 = await upManager.TryApplyUpscalerForGameAsync(s35UpGame, upDataRoot, s35AnimeCfg);
+            check(mgrAppliedS35 &&
+                  observedUpMode == "anime4k" &&
+                  observedUpStrength == 125 &&
+                  observedUpDeblur == 35 &&
+                  observedUpEdge == 25 &&
+                  observedUpSoftness == 15 &&
+                  observedUpAntiRing == 1 &&
+                  observedUpVibrance == 10 &&
+                  observedUpGamma == 105 &&
+                  observedUpMinScale == 130,
+                "RuntimeSessionManager.TryApplyUpscalerForGameAsync hot-reloads running System 3.5 sessions with full upscaler payload");
+
+            int countBeforeS3 = observedUpCount;
+            bool mgrRejectedS3 = await upManager.TryApplyUpscalerForGameAsync(s3UpGame, upDataRoot, fsrCfg);
+            bool directRejectedS3 = await upSession3.SetUpscalerAsync(fsrCfg);
+            check(!mgrRejectedS3 && !directRejectedS3 && observedUpCount == countBeforeS3,
+                "RuntimeSessionManager.TryApplyUpscalerForGameAsync and RuntimeGameSession.SetUpscalerAsync still reject System 3 sessions");
 
             await cts.CancelAsync();
             try { await worker; } catch { }

@@ -12,9 +12,11 @@ AppImage using linuxdeploy, bundling shared libraries for all four binaries
 (AliceHub, xsystem4, xsystem35, system3).
 
 Environment variables:
-  ARCH             Target architecture (default: uname -m, e.g. x86_64)
-  LINUXDEPLOY_BIN  Path to cached/local linuxdeploy AppImage (downloaded if missing)
-  LINUXDEPLOY_URL  Override linuxdeploy download URL
+  ARCH               Target architecture (default: uname -m, e.g. x86_64)
+  LINUXDEPLOY_BIN    Path to cached/local linuxdeploy AppImage (downloaded if missing)
+  LINUXDEPLOY_TAG    Override pinned linuxdeploy release tag (default: 1-alpha-20251107-1)
+  LINUXDEPLOY_URL    Override linuxdeploy download URL
+  LINUXDEPLOY_SHA256 Override expected SHA-256 checksum for linuxdeploy AppImage
 EOF
 }
 
@@ -316,15 +318,67 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Resolve or download linuxdeploy.
+LINUXDEPLOY_TAG="${LINUXDEPLOY_TAG:-1-alpha-20251107-1}"
+
+resolve_linuxdeploy_sha256() {
+  if [ -n "${LINUXDEPLOY_SHA256:-}" ]; then
+    printf '%s\n' "${LINUXDEPLOY_SHA256}"
+    return 0
+  fi
+  case "$1" in
+    x86_64)  printf '%s\n' 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d' ;;
+    aarch64) printf '%s\n' '620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff' ;;
+    armhf)   printf '%s\n' 'e359161979fa4bee50b92ce7102fb510299caebf34f711d983fba7a8f4bb1c2e' ;;
+    i386)    printf '%s\n' 'a2a88d142aac42db779483ca07c10dbf318b27f514691107fc88a202faae17b5' ;;
+    *)
+      echo "Error: no pinned linuxdeploy SHA-256 checksum for ARCH='$1'; set LINUXDEPLOY_SHA256 explicitly." >&2
+      return 1
+      ;;
+  esac
+}
+
+verify_linuxdeploy_sha256() {
+  local file="$1"
+  local expected="$2"
+  local actual
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "${file}" | awk '{print tolower($1)}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "${file}" | awk '{print tolower($1)}')"
+  else
+    echo "Error: neither sha256sum nor shasum found to verify linuxdeploy SHA-256" >&2
+    return 1
+  fi
+  expected="$(printf '%s' "${expected}" | tr '[:upper:]' '[:lower:]')"
+  if [ "${actual}" != "${expected}" ]; then
+    echo "Error: linuxdeploy SHA-256 mismatch for ${file}: got ${actual}, expected ${expected}" >&2
+    return 1
+  fi
+}
+
+# Resolve or download linuxdeploy with mandatory SHA-256 verification.
 LINUXDEPLOY=""
 if [ -n "${LINUXDEPLOY_BIN:-}" ]; then
   LINUXDEPLOY="${LINUXDEPLOY_BIN}"
+  EXPECTED_LINUXDEPLOY_SHA256="$(resolve_linuxdeploy_sha256 "${ARCH}")"
+  if [ -f "${LINUXDEPLOY}" ]; then
+    if ! verify_linuxdeploy_sha256 "${LINUXDEPLOY}" "${EXPECTED_LINUXDEPLOY_SHA256}"; then
+      echo "==> Removing cached linuxdeploy with invalid SHA-256 and re-downloading: ${LINUXDEPLOY}" >&2
+      rm -f "${LINUXDEPLOY}"
+    elif [ ! -x "${LINUXDEPLOY}" ]; then
+      chmod +x "${LINUXDEPLOY}"
+    fi
+  fi
   if [ ! -x "${LINUXDEPLOY}" ]; then
     mkdir -p "$(dirname "${LINUXDEPLOY}")"
-    URL="${LINUXDEPLOY_URL:-https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${ARCH}.AppImage}"
-    echo "==> Downloading linuxdeploy (${ARCH}) to ${LINUXDEPLOY}"
+    URL="${LINUXDEPLOY_URL:-https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/linuxdeploy-${ARCH}.AppImage}"
+    echo "==> Downloading linuxdeploy (${ARCH}, tag ${LINUXDEPLOY_TAG}) to ${LINUXDEPLOY}"
+    rm -f "${LINUXDEPLOY}.tmp"
     curl -fsSL --retry 3 --retry-delay 2 -o "${LINUXDEPLOY}.tmp" "${URL}"
+    if ! verify_linuxdeploy_sha256 "${LINUXDEPLOY}.tmp" "${EXPECTED_LINUXDEPLOY_SHA256}"; then
+      rm -f "${LINUXDEPLOY}.tmp"
+      exit 1
+    fi
     chmod +x "${LINUXDEPLOY}.tmp"
     mv "${LINUXDEPLOY}.tmp" "${LINUXDEPLOY}"
   fi
@@ -332,11 +386,17 @@ if [ -n "${LINUXDEPLOY_BIN:-}" ]; then
 elif command -v linuxdeploy >/dev/null 2>&1; then
   LINUXDEPLOY="$(command -v linuxdeploy)"
 else
+  EXPECTED_LINUXDEPLOY_SHA256="$(resolve_linuxdeploy_sha256 "${ARCH}")"
   LINUXDEPLOY="${TMPDIR_WORK}/linuxdeploy-${ARCH}.AppImage"
-  URL="${LINUXDEPLOY_URL:-https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${ARCH}.AppImage}"
-  echo "==> Downloading linuxdeploy (${ARCH}) from ${URL}"
-  curl -fsSL --retry 3 --retry-delay 2 -o "${LINUXDEPLOY}" "${URL}"
-  chmod +x "${LINUXDEPLOY}"
+  URL="${LINUXDEPLOY_URL:-https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/linuxdeploy-${ARCH}.AppImage}"
+  echo "==> Downloading linuxdeploy (${ARCH}, tag ${LINUXDEPLOY_TAG}) from ${URL}"
+  curl -fsSL --retry 3 --retry-delay 2 -o "${LINUXDEPLOY}.tmp" "${URL}"
+  if ! verify_linuxdeploy_sha256 "${LINUXDEPLOY}.tmp" "${EXPECTED_LINUXDEPLOY_SHA256}"; then
+    rm -f "${LINUXDEPLOY}.tmp"
+    exit 1
+  fi
+  chmod +x "${LINUXDEPLOY}.tmp"
+  mv "${LINUXDEPLOY}.tmp" "${LINUXDEPLOY}"
 fi
 
 # Stage a clean working copy of AppDir so linuxdeploy does not mutate build_dir/AppDir

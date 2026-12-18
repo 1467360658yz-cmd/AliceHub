@@ -40,6 +40,7 @@
 #include <limits.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <unistd.h>
 #endif
@@ -102,15 +103,46 @@ bool g_sys3_idle_wake_pending = false;
 std::atomic<bool> g_sys3_idle_watch_installed{false};
 
 #ifdef __ANDROID__
-unsigned long g_sys3_timerslack_ns = 0;
+std::atomic<unsigned long> g_sys3_desired_timerslack_ns{0};
 std::atomic<bool> g_sys3_in_background{false};
+std::atomic<long> g_sys3_engine_tid{0};
+std::atomic<uint32_t> g_sys3_timerslack_epoch{0};
+thread_local unsigned long tl_sys3_applied_timerslack_ns = 0;
+thread_local uint32_t tl_sys3_applied_timerslack_epoch = 0;
 
-void sys3_apply_timerslack_ns(unsigned long ns)
+long sys3_current_tid()
 {
-    if (ns == 0 || g_sys3_timerslack_ns == ns)
+    return static_cast<long>(syscall(SYS_gettid));
+}
+
+bool sys3_is_engine_or_unregistered_thread()
+{
+    const long engine_tid = g_sys3_engine_tid.load(std::memory_order_acquire);
+    return engine_tid == 0 || engine_tid == sys3_current_tid();
+}
+
+void sys3_apply_desired_timerslack_on_current_thread()
+{
+    const uint32_t epoch = g_sys3_timerslack_epoch.load(std::memory_order_acquire);
+    const unsigned long target = g_sys3_desired_timerslack_ns.load(std::memory_order_acquire);
+    if (target == 0)
         return;
-    if (prctl(PR_SET_TIMERSLACK, ns, 0, 0, 0) == 0)
-        g_sys3_timerslack_ns = ns;
+    if (tl_sys3_applied_timerslack_ns == target && tl_sys3_applied_timerslack_epoch == epoch)
+        return;
+    if (!sys3_is_engine_or_unregistered_thread())
+        return;
+    if (prctl(PR_SET_TIMERSLACK, target, 0, 0, 0) == 0) {
+        tl_sys3_applied_timerslack_ns = target;
+        tl_sys3_applied_timerslack_epoch = epoch;
+    }
+}
+
+void sys3_set_desired_timerslack_ns(unsigned long ns)
+{
+    if (ns == 0)
+        return;
+    g_sys3_desired_timerslack_ns.store(ns, std::memory_order_release);
+    sys3_apply_desired_timerslack_on_current_thread();
 }
 #endif
 
@@ -161,6 +193,9 @@ extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
 {
     if (max_ms == 0)
         return;
+#ifdef __ANDROID__
+    sys3_apply_desired_timerslack_on_current_thread();
+#endif
     sys3_ensure_idle_event_watch();
 #if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
     pthread_mutex_lock(&g_sys3_idle_mutex);
@@ -202,18 +237,27 @@ extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
 }
 #endif
 
+extern "C" void alicehub_sys3_sync_timerslack(void)
+{
+#ifdef __ANDROID__
+    sys3_apply_desired_timerslack_on_current_thread();
+#endif
+}
+
 // mode: 0 = active (50us), 1 = idle (4ms), 2 = background (10ms)
 extern "C" void alicehub_sys3_set_timerslack_mode(int mode)
 {
 #ifdef __ANDROID__
-    if (g_sys3_in_background.load(std::memory_order_acquire) && mode != 2)
+    if (g_sys3_in_background.load(std::memory_order_acquire) && mode != 2) {
+        sys3_apply_desired_timerslack_on_current_thread();
         return;
+    }
     unsigned long ns = 50000UL;
     if (mode == 1)
         ns = 4000000UL;
     else if (mode == 2)
         ns = 10000000UL;
-    sys3_apply_timerslack_ns(ns);
+    sys3_set_desired_timerslack_ns(ns);
 #else
     (void)mode;
 #endif
@@ -224,11 +268,12 @@ extern "C" void alicehub_sys3_on_background(bool bg)
 #ifdef __ANDROID__
     g_sys3_in_background.store(bg, std::memory_order_release);
     if (bg) {
-        sys3_apply_timerslack_ns(10000000UL);
+        sys3_set_desired_timerslack_ns(10000000UL);
         alicehub_sys3_wake_idle();
     } else {
-        g_sys3_timerslack_ns = 0;
-        sys3_apply_timerslack_ns(50000UL);
+        g_sys3_desired_timerslack_ns.store(50000UL, std::memory_order_release);
+        g_sys3_timerslack_epoch.fetch_add(1, std::memory_order_acq_rel);
+        sys3_apply_desired_timerslack_on_current_thread();
     }
 #else
     if (bg)
@@ -873,6 +918,7 @@ void alicehub_sys3_before_present()
 
 void alicehub_sys3_frame_presented()
 {
+    sys3_apply_desired_timerslack_on_current_thread();
     int64_t now = android_monotonic_ns();
     sys3_rendered_frames.fetch_add(1, std::memory_order_relaxed);
     frame_stats_record(now);
@@ -890,6 +936,8 @@ SDL_Renderer *alicehub_sys3_create_android_renderer(SDL_Window *window)
     frame_pacer_init(&sys3_pacer, SDL_getenv("ALICEHUB_TARGET_FPS"));
     frame_stats_reset();
     sys3_reinstall_idle_event_watch();
+    g_sys3_engine_tid.store(sys3_current_tid(), std::memory_order_release);
+    tl_sys3_applied_timerslack_ns = 0;
     alicehub_sys3_set_timerslack_mode(0);
     sys3_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, sys3_vsync ? "1" : "0");

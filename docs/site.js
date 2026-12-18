@@ -105,6 +105,7 @@ const GAMES = [
 
 const I18N = {
   zh: {
+    'page.title': 'AliceHub — AliceSoft System 多平台原生与网页启动器',
     'nav.download': '下载',
     'hero.sub': 'AliceSoft System 多平台原生启动器',
     'hero.qq': 'QQ 群',
@@ -144,6 +145,7 @@ const I18N = {
     'toast.hbas': '已复制 HBAS 源地址：store.000.moe/hbas',
   },
   en: {
+    'page.title': 'AliceHub — Multi-Platform Native & Web Launcher for AliceSoft System',
     'nav.download': 'Download',
     'hero.sub': 'Native multi-platform launcher for AliceSoft System',
     'hero.qq': 'QQ Group',
@@ -183,6 +185,7 @@ const I18N = {
     'toast.hbas': 'Copied HBAS repo URL: store.000.moe/hbas',
   },
   ja: {
+    'page.title': 'AliceHub — AliceSoft System マルチプラットフォーム実行環境',
     'nav.download': '入手',
     'hero.sub': 'AliceSoft System マルチプラットフォーム実行環境',
     'hero.qq': 'QQ 群',
@@ -864,10 +867,15 @@ function applyLanguage(lang) {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang === 'ja' ? 'ja' : 'en';
 
   document.querySelectorAll('.lang-btn').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.lang === lang);
+    const active = b.dataset.lang === lang;
+    b.classList.toggle('is-active', active);
+    b.setAttribute?.('aria-pressed', active ? 'true' : 'false');
   });
 
   const dict = I18N[lang];
+  if (typeof document.title === 'string' && dict['page.title']) {
+    document.title = dict['page.title'];
+  }
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const k = el.dataset.i18n;
     if (k in dict) el.textContent = dict[k];

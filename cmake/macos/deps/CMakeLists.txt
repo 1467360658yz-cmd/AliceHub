@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.24)
 project(alicehub-macos-deps LANGUAGES C CXX)
 
 include(ExternalProject)
+include(ProcessorCount)
+ProcessorCount(NCPU)
+if(NOT NCPU OR NCPU EQUAL 0)
+  set(NCPU 4)
+endif()
+option(ALICEHUB_BUILD_BISON "Build GNU Bison from source" ON)
 set(stage "${CMAKE_BINARY_DIR}/stage")
 set(target_arch "${CMAKE_OSX_ARCHITECTURES}")
 if(NOT target_arch)
@@ -96,7 +102,7 @@ ExternalProject_Add(libffi
     --disable-multi-os-directory --disable-structs --disable-raw-api --disable-docs
     "CC=${ffi_cc}" "AS=${ffi_cc}" AR=${CMAKE_AR} RANLIB=${CMAKE_RANLIB}
     gcc_cv_as_cfi_pseudo_op=no
-  BUILD_COMMAND make -j4 INSTALL_COMMAND make install)
+  BUILD_COMMAND make -j${NCPU} INSTALL_COMMAND make install)
 ExternalProject_Add(libsndfile
   URL https://codeload.github.com/kichikuou/libsndfile/tar.gz/be82f4be73c77f1e759bda9dfe1625204441465a
   URL_HASH SHA256=926d146673bb6a9a9c1b600289e911e0f08cdc90bb9c6e54aef3a33c9e9bccb5
@@ -131,9 +137,11 @@ ExternalProject_Add(freetype
   LIST_SEPARATOR | CMAKE_ARGS ${common} -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
     -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HVF=ON)
 # macOS ships Bison 2.3; the engine grammar requires modern Bison.
-ExternalProject_Add(bison
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-  URL https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz
-  URL_HASH SHA256=9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2
-  CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=${stage} --disable-nls
-  BUILD_COMMAND make -j4 INSTALL_COMMAND make install)
+if(ALICEHUB_BUILD_BISON)
+  ExternalProject_Add(bison
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    URL https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz
+    URL_HASH SHA256=9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2
+    CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=${stage} --disable-nls
+    BUILD_COMMAND make -j${NCPU} INSTALL_COMMAND make install)
+endif()

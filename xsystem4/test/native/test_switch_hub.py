@@ -5783,30 +5783,36 @@ int main(void)
         last_line = [ln.strip() for ln in ov_block.splitlines() if ln.strip()][-1]
         self.assertTrue(last_line.startswith('{"LD_PRELOAD"'), f"LD_PRELOAD must remain last: {last_line}")
 
-        # Compile and run match_xsystem35_modifier_game from both launcher.c and platform_linux.c
-        launcher_block = launcher.split("#if defined(ALICEHUB_SWITCH_XSYSTEM35)\nstatic bool contains_icase", 1)[1]
-        launcher_block = "static bool contains_icase" + launcher_block.split("\n#endif\n", 1)[0]
-        linux_block = plat_linux.split("static bool contains_icase(", 1)[1]
-        linux_block = "static bool contains_icase(" + linux_block.split("\ntypedef struct {\n    const char *key;", 1)[0]
+        # Verify Switch launcher, Linux/Steam Deck, Win32, and Vita all delegate to shared model.c detector
+        plat_win32 = (HUB / "platform_win32.c").read_text(encoding="utf-8")
+        vita_entry = (HUB.parent.parent / "vita/vita_engine_entry.c").read_text(encoding="utf-8")
+        for label, src in (
+            ("launcher.c", launcher),
+            ("platform_linux.c", plat_linux),
+            ("platform_win32.c", plat_win32),
+            ("vita_engine_entry.c", vita_entry),
+        ):
+            self.assertIn("ah_resolve_xsystem35_modifier_game(", src, label)
 
-        for label, block in (("launcher", launcher_block), ("platform_linux", linux_block)):
-            with tempfile.TemporaryDirectory() as tmp:
-                exe = Path(tmp) / f"test_s35_detect_{label}"
-                subprocess.run(
-                    ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", str(exe)],
-                    input=r"""
+        # Compile and run shared ah_match_xsystem35_modifier_game & ah_resolve_xsystem35_modifier_game from model.c
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_s35_detect_model"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(HUB),
+                    str(HUB / "model.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                ],
+                input=r"""
+#include "model.h"
 #include <assert.h>
-#include <ctype.h>
-#include <dirent.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#define HUB_PATH_SIZE 512
-""" + block + r"""
 static void check_eq(const char *input, const char *expected)
 {
-    const char *got = match_xsystem35_modifier_game(input);
+    const char *got = ah_match_xsystem35_modifier_game(input);
     if (!expected) {
         assert(got == NULL);
     } else {
@@ -5820,16 +5826,15 @@ static void put_file(const char *path, const char *text)
 }
 int main(void)
 {
-    /* Exercise resolve_xsystem35_modifier_game via marker, folder name, and ALD scan */
-    char buf[64];
+    /* Exercise ah_resolve_xsystem35_modifier_game via marker, folder name, and ALD scan */
     assert(!mkdir("Marked", 0700));
     put_file("Marked/.alicehub-online-v1", "oudouyuusha\n");
-    assert(!strcmp(resolve_xsystem35_modifier_game("Marked", buf), "oudouyuusha"));
+    assert(!strcmp(ah_resolve_xsystem35_modifier_game("Marked"), "oudouyuusha"));
     assert(!mkdir("ScanDir", 0700));
     put_file("ScanDir/DALK_SA.ALD", "");
-    assert(!strcmp(resolve_xsystem35_modifier_game("ScanDir", buf), "dalk"));
+    assert(!strcmp(ah_resolve_xsystem35_modifier_game("ScanDir"), "dalk"));
     assert(!mkdir("Toushin2SP", 0700));
-    assert(resolve_xsystem35_modifier_game("Toushin2SP", buf) == NULL);
+    assert(ah_resolve_xsystem35_modifier_game("Toushin2SP") == NULL);
 
     /* All 14 supported System 3.5 modifier games */
     check_eq("KichikuouRance", "kichikuou");
@@ -5882,10 +5887,10 @@ int main(void)
     return 0;
 }
 """,
-                    text=True,
-                    check=True,
-                )
-                subprocess.run([str(exe)], cwd=tmp, check=True)
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=tmp, check=True)
 
     def test_sys35_font_scale_persistence_launch_env_and_details(self):
         launcher = (HUB.parent / "launcher.c").read_text(encoding="utf-8")

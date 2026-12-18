@@ -92,7 +92,7 @@ private:
             return {{"value", true}};
         }
         if (op == "setUpscaler" || op == "reloadUpscaler") {
-            if (m_engine != 2) return {{"value", false}};
+            if (m_engine != 2 && m_engine != 1) return {{"value", false}};
             lastUpscalerRequest = q;
             ++upscalerSetCount;
             return {{"value", true}};
@@ -849,6 +849,7 @@ private slots:
         const QString dir = Runtime::createIpcDir();
         FakeEngine eng(dir, 2);
         RuntimeSession s(QStringLiteral("Rance X"), 2, gameDir, QStringLiteral("local:xsystem4:RanceX"), TestUtil::root(), dir, QString());
+        QVERIFY(s.supportsLiveUpscaler());
         QSignalSpy upSpy(&s, &RuntimeSession::upscalerChanged);
 
         // Full config with tuning parameters: persists to gameDir AND sends op="setUpscaler"
@@ -896,17 +897,68 @@ private slots:
         QVERIFY(!eng.lastUpscalerRequest.contains("strength"));
         QCOMPARE(Core::upscalerConfig(gameDir).value("mode").toInt(), 0);
 
-        // Non-System 4 session ignores live setUpscaler
+        // System 3.5 session hot-reloads + persists live setUpscaler
+        const QString gameDir35 = gameTmp.path() + QStringLiteral("/Kichikuou");
+        QVERIFY(TestUtil::makeSystem35(gameDir35));
         const QString dir35 = Runtime::createIpcDir();
         FakeEngine eng35(dir35, 1);
-        RuntimeSession s35(QStringLiteral("Kichikuou"), 1, gameDir, QStringLiteral("local:xsystem35:Kichikuou"), TestUtil::root(), dir35, QString());
-        s35.setUpscalerMode(QStringLiteral("anime4k"));
+        RuntimeSession s35(QStringLiteral("Kichikuou"), 1, gameDir35, QStringLiteral("local:xsystem35:Kichikuou"), TestUtil::root(), dir35, QString());
+        QVERIFY(s35.supportsLiveUpscaler());
+        QSignalSpy upSpy35(&s35, &RuntimeSession::upscalerChanged);
+
+        s35.setUpscaler(QVariantMap{
+            {"mode", QStringLiteral("anime4k")},
+            {"strength", 125},
+            {"deblur", 35},
+            {"edgeThreshold", 25},
+            {"softness", 15},
+            {"antiRing", true},
+            {"vibrance", 10},
+            {"gamma", 105},
+            {"minScale", 130},
+        });
+        QVERIFY(waitFor([&] { return eng35.upscalerSetCount == 1; }));
+        QCOMPARE(upSpy35.count(), 1);
+        QCOMPARE(s35.upscalerMode(), 1);
+        QCOMPARE(eng35.lastUpscalerRequest.value("op").toString(), QStringLiteral("setUpscaler"));
+        QCOMPARE(eng35.lastUpscalerRequest.value("mode").toString(), QStringLiteral("anime4k"));
+        QCOMPARE(eng35.lastUpscalerRequest.value("strength").toInt(), 125);
+        QCOMPARE(eng35.lastUpscalerRequest.value("deblur").toInt(), 35);
+        QCOMPARE(eng35.lastUpscalerRequest.value("edgeThreshold").toInt(), 25);
+        QCOMPARE(eng35.lastUpscalerRequest.value("softness").toInt(), 15);
+        QCOMPARE(eng35.lastUpscalerRequest.value("antiRing").toInt(), 1);
+        QCOMPARE(eng35.lastUpscalerRequest.value("vibrance").toInt(), 10);
+        QCOMPARE(eng35.lastUpscalerRequest.value("gamma").toInt(), 105);
+        QCOMPARE(eng35.lastUpscalerRequest.value("minScale").toInt(), 130);
+        const QVariantMap persisted35 = Core::upscalerConfig(gameDir35);
+        QCOMPARE(persisted35.value("mode").toInt(), 1);
+        QCOMPARE(persisted35.value("strength").toInt(), 125);
+        QCOMPARE(persisted35.value("deblur").toInt(), 35);
+        QVERIFY(s35.feedbackOk());
+
+        s35.setUpscalerMode(QStringLiteral("default"));
+        QVERIFY(waitFor([&] { return eng35.upscalerSetCount == 2; }));
+        QCOMPARE(s35.upscalerMode(), 0);
+        QCOMPARE(eng35.lastUpscalerRequest.value("mode").toString(), QStringLiteral("default"));
+        QVERIFY(!eng35.lastUpscalerRequest.contains("strength"));
+        QCOMPARE(Core::upscalerConfig(gameDir35).value("mode").toInt(), 0);
+
+        // System 3 (engine=0) session still ignores live setUpscaler
+        const QString gameDir3 = gameTmp.path() + QStringLiteral("/AliceYakata3");
+        QVERIFY(TestUtil::makeSystem3(gameDir3));
+        const QString dir3 = Runtime::createIpcDir();
+        FakeEngine eng3(dir3, 0);
+        RuntimeSession s3(QStringLiteral("Alice no Yakata 3"), 0, gameDir3, QStringLiteral("local:system3:AliceYakata3"), TestUtil::root(), dir3, QString());
+        QVERIFY(!s3.supportsLiveUpscaler());
+        s3.setUpscalerMode(QStringLiteral("anime4k"));
+        s3.setUpscaler(QVariantMap{{"mode", QStringLiteral("fsr")}, {"strength", 110}});
         QTest::qWait(80);
-        QCOMPARE(eng35.upscalerSetCount, 0);
-        QCOMPARE(Core::upscalerConfig(gameDir).value("mode").toInt(), 0);
+        QCOMPARE(eng3.upscalerSetCount, 0);
+        QCOMPARE(Core::upscalerConfig(gameDir3).value("mode").toInt(), 0);
 
         QDir(dir).removeRecursively();
         QDir(dir35).removeRecursively();
+        QDir(dir3).removeRecursively();
     }
 
     void quickSaveDefaultSlotShortcuts()

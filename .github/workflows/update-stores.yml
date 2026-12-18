@@ -163,17 +163,29 @@ jobs:
           done
 
           # Optional Steam Deck AppImage (SDL / gamepad build, named "Linux" before the rename)
-          # and Linux Flatpak bundle (KDE desktop client); both non-fatal if absent on older releases.
-          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
-            --clobber \
-            --pattern '*.AppImage' \
-            --pattern '*-linux-x86_64.flatpak' \
-            --dir "${DL_DIR}" || true
-          APPIMAGE=$(ls -1 "${DL_DIR}"/*-steamdeck-x86_64.AppImage 2>/dev/null | head -n 1 || true)
-          if [ -z "${APPIMAGE}" ]; then
-            APPIMAGE=$(ls -1 "${DL_DIR}"/*.AppImage 2>/dev/null | head -n 1 || true)
+          # and Linux Flatpak bundle (KDE desktop client); skip cleanly only if absent from release.json.
+          APPIMAGE=""
+          APPIMAGE_ASSET=$(jq -r '
+            ([.assets[].name | select(endswith("-steamdeck-x86_64.AppImage"))] +
+             [.assets[].name | select(endswith(".AppImage"))])[0] // empty
+          ' "${RUNNER_TEMP}/release.json")
+          if [ -n "${APPIMAGE_ASSET}" ]; then
+            retry gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --clobber --pattern "${APPIMAGE_ASSET}" --dir "${DL_DIR}"
+            APPIMAGE="${DL_DIR}/${APPIMAGE_ASSET}"
+            test -f "${APPIMAGE}"
           fi
-          LINUX_FLATPAK=$(ls -1 "${DL_DIR}"/*-linux-x86_64.flatpak 2>/dev/null | head -n 1 || true)
+
+          LINUX_FLATPAK=""
+          FLATPAK_ASSET=$(jq -r '
+            [.assets[].name | select(endswith("-linux-x86_64.flatpak"))][0] // empty
+          ' "${RUNNER_TEMP}/release.json")
+          if [ -n "${FLATPAK_ASSET}" ]; then
+            retry gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --clobber --pattern "${FLATPAK_ASSET}" --dir "${DL_DIR}"
+            LINUX_FLATPAK="${DL_DIR}/${FLATPAK_ASSET}"
+            test -f "${LINUX_FLATPAK}"
+          fi
 
           echo "apk=${APK}" >> "$GITHUB_OUTPUT"
           echo "ipa=${IPA}" >> "$GITHUB_OUTPUT"

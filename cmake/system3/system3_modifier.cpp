@@ -880,6 +880,8 @@ bool system3_modifier_save_screenshot(const char *path)
 
 #ifdef __ANDROID__
 
+extern void ags_mark_textures_lost();
+
 namespace {
 
 bool jstring_to_std_string(JNIEnv *env, jstring jstr, std::string &out)
@@ -1230,6 +1232,8 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeReloadUpscaler(
 	JNIEnv *env, jclass clazz)
 {
 	(void)env; (void)clazz;
+	ags_mark_textures_lost();
+	alicehub_sys3_wake_idle();
 }
 
 JNIEXPORT jint JNICALL

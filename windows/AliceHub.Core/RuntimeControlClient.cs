@@ -263,6 +263,53 @@ public sealed class RuntimeControlClient : IDisposable
         return $"\"{dir}\"";
     }
 
+    public static IReadOnlyList<string> BuildExplorerRevealArgumentList(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return Array.Empty<string>();
+        try
+        {
+            string full = Path.GetFullPath(path.Trim());
+            if (File.Exists(full))
+                return ["/select,", full];
+            if (Directory.Exists(full))
+                return [full];
+            string? parent = Path.GetDirectoryName(full);
+            if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+                return [parent];
+        }
+        catch
+        {
+            // Ignore malformed path.
+        }
+        return Array.Empty<string>();
+    }
+
+    public static IReadOnlyList<string> BuildExplorerRevealArgumentList(
+        string? dataRoot,
+        string? lastScreenshotPath,
+        string? preferredPicturesDir = null)
+    {
+        if (!string.IsNullOrWhiteSpace(lastScreenshotPath))
+        {
+            try
+            {
+                string fullFile = Path.GetFullPath(lastScreenshotPath.Trim());
+                if (File.Exists(fullFile))
+                    return ["/select,", fullFile];
+            }
+            catch
+            {
+                // Ignore malformed path and fall back to opening the screenshots directory.
+            }
+        }
+
+        string dir = ResolveScreenshotsFolderToOpen(dataRoot, lastScreenshotPath: null, preferredPicturesDir);
+        if (string.IsNullOrWhiteSpace(dir))
+            return Array.Empty<string>();
+        return [dir];
+    }
+
     private static string TryGetPicturesFolder()
     {
         try

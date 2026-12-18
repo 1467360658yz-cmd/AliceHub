@@ -12190,7 +12190,6 @@ object GameCatalog {
                 (!isSys3x && !isLegacySys3 && runningTarget != null && runningTarget != launchTarget.path) ||
                 (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding)) ||
                 (!isLegacySys3 && runningFont != null && runningFont != GameFontSettings.runningMarkerValue(selectedFont)) ||
-                (isLegacySys3 && GameUpscalingConfig.parse(runningState.upscaling) != upscaling) ||
                 runningTargetFpsChanged(activity)
             )
 

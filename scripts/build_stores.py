@@ -10,6 +10,7 @@ directly to Cloudflare R2 (e.g. https://store.000.moe).
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import datetime
 import email.utils
@@ -29,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from html import escape as html_escape
 from pathlib import Path
 from typing import Any, Callable
 
@@ -356,25 +358,7 @@ def make_signed_jar(
     )
 
 
-def verify_fdroid_jar(jar_path: Path, expected_json_name: str, expected_fp_upper: str) -> None:
-    """Strictly verify signed JAR against F-Droid's JarIndexVerifier + EntryVerifier rules."""
-    subprocess.run(
-        ["jarsigner", "-verify", str(jar_path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-    with zipfile.ZipFile(jar_path) as zf:
-        names = set(zf.namelist())
-        if expected_json_name not in names:
-            raise RuntimeError(f"{jar_path} missing {expected_json_name}")
-        manifest = zf.read("META-INF/MANIFEST.MF").decode("utf-8", errors="replace")
-        if "SHA1-Digest" in manifest or "MD5-Digest" in manifest:
-            raise RuntimeError(f"{jar_path} MANIFEST.MF contains forbidden digest algorithm")
-        if "SHA-256-Digest" not in manifest:
-            raise RuntimeError(f"{jar_path} MANIFEST.MF missing SHA-256-Digest")
-
-    # Verify with Java JarFile(file, true) to mirror Android's JarIndexVerifier exactly.
-    verifier_java = r'''
+_VERIFY_FDROID_JAR_JAVA = r'''
 import java.io.*;
 import java.security.*;
 import java.security.cert.*;
@@ -420,14 +404,59 @@ public class VerifyFdroidJar {
     }
 }
 '''
-    with tempfile.TemporaryDirectory() as td:
-        src = Path(td) / "VerifyFdroidJar.java"
-        src.write_text(verifier_java, encoding="utf-8")
+
+_VERIFIER_CLASS_DIR: Path | None = None
+
+
+def _cleanup_verifier_class_dir() -> None:
+    global _VERIFIER_CLASS_DIR
+    if _VERIFIER_CLASS_DIR is not None:
+        shutil.rmtree(_VERIFIER_CLASS_DIR, ignore_errors=True)
+        _VERIFIER_CLASS_DIR = None
+
+
+atexit.register(_cleanup_verifier_class_dir)
+
+
+def _get_verifier_class_dir() -> Path:
+    global _VERIFIER_CLASS_DIR
+    if _VERIFIER_CLASS_DIR is not None and (_VERIFIER_CLASS_DIR / "VerifyFdroidJar.class").is_file():
+        return _VERIFIER_CLASS_DIR
+    td = Path(tempfile.mkdtemp(prefix="alicehub-verify-fdroid-"))
+    try:
+        src = td / "VerifyFdroidJar.java"
+        src.write_text(_VERIFY_FDROID_JAR_JAVA, encoding="utf-8")
         subprocess.run(["javac", str(src)], check=True)
-        subprocess.run(
-            ["java", "-cp", td, "VerifyFdroidJar", str(jar_path), expected_json_name, expected_fp_upper],
-            check=True,
-        )
+    except BaseException:
+        shutil.rmtree(td, ignore_errors=True)
+        raise
+    _VERIFIER_CLASS_DIR = td
+    return td
+
+
+def verify_fdroid_jar(jar_path: Path, expected_json_name: str, expected_fp_upper: str) -> None:
+    """Strictly verify signed JAR against F-Droid's JarIndexVerifier + EntryVerifier rules."""
+    subprocess.run(
+        ["jarsigner", "-verify", str(jar_path)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    with zipfile.ZipFile(jar_path) as zf:
+        names = set(zf.namelist())
+        if expected_json_name not in names:
+            raise RuntimeError(f"{jar_path} missing {expected_json_name}")
+        manifest = zf.read("META-INF/MANIFEST.MF").decode("utf-8", errors="replace")
+        if "SHA1-Digest" in manifest or "MD5-Digest" in manifest:
+            raise RuntimeError(f"{jar_path} MANIFEST.MF contains forbidden digest algorithm")
+        if "SHA-256-Digest" not in manifest:
+            raise RuntimeError(f"{jar_path} MANIFEST.MF missing SHA-256-Digest")
+
+    # Verify with Java JarFile(file, true) to mirror Android's JarIndexVerifier exactly.
+    class_dir = _get_verifier_class_dir()
+    subprocess.run(
+        ["java", "-cp", str(class_dir), "VerifyFdroidJar", str(jar_path), expected_json_name, expected_fp_upper],
+        check=True,
+    )
 
 
 def ensure_square_icon(src_icon: Path, dst_icon: Path, size: int = 512) -> None:
@@ -512,12 +541,14 @@ def build_fdroid_repo(
     alias: str,
     storepass: str,
     keypass: str,
+    apk_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     repo_dir = out_root / "fdroid" / "repo"
     repo_dir.mkdir(parents=True, exist_ok=True)
     repo_address = f"{base_url.rstrip('/')}/fdroid/repo"
 
-    apk_info = inspect_apk(apk_src)
+    if apk_info is None:
+        apk_info = inspect_apk(apk_src)
     pkg_id = apk_info["packageName"]
     apk_filename = apk_src.name
     shutil.copy2(apk_src, repo_dir / apk_filename)
@@ -1089,29 +1120,49 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
         asset = summary.get(key)
         if not asset:
             continue
+        instructions_html = html_escape(instructions, quote=True)
+        filename_esc = html_escape(str(asset["filename"]), quote=True)
         if key == "steamdeck":
-            instructions += f"下载后执行 <code>chmod +x {asset['filename']} &amp;&amp; ./{asset['filename']}</code>。"
+            instructions_html += f"下载后执行 <code>chmod +x {filename_esc} &amp;&amp; ./{filename_esc}</code>。"
         elif key == "linux-flatpak":
-            instructions += f"下载后执行 <code>flatpak install --user {asset['filename']}</code>。"
+            instructions_html += f"下载后执行 <code>flatpak install --user {filename_esc}</code>。"
         title_suffix += f" / {name}"
         sub_platforms += f" · {name} ({package})"
-        size_mib = f"{asset['size'] / (1024 * 1024):.1f} MiB"
+        size_mib = html_escape(f"{asset['size'] / (1024 * 1024):.1f} MiB", quote=True)
+        key_esc = html_escape(key, quote=True)
+        name_esc = html_escape(name, quote=True)
+        package_esc = html_escape(package, quote=True)
+        arch_esc = html_escape(str(asset["arch"]), quote=True)
+        download_url_esc = html_escape(str(asset["downloadUrl"]), quote=True)
+        github_url_esc = html_escape(str(asset["githubUrl"]), quote=True)
+        sha256_esc = html_escape(str(asset["sha256"]), quote=True)
         desktop_sections += f"""
-    <section class="item" id="{key}">
-      <h2>{name} ({asset['arch']}) · {package}</h2>
-      <code>{asset['downloadUrl']}</code>
-      <small>大小：{size_mib} · SHA-256：{asset['sha256']}</small>
-      <small>{instructions}</small>
-      <a class="btn" href="{asset['downloadUrl']}">下载 {package} ↗</a>
-      <a class="btn ghost" href="{asset['githubUrl']}">GitHub Release ↗</a>
+    <section class="item" id="{key_esc}">
+      <h2>{name_esc} ({arch_esc}) · {package_esc}</h2>
+      <code>{download_url_esc}</code>
+      <small>大小：{size_mib} · SHA-256：{sha256_esc}</small>
+      <small>{instructions_html}</small>
+      <a class="btn" href="{download_url_esc}">下载 {package_esc} ↗</a>
+      <a class="btn ghost" href="{github_url_esc}">GitHub Release ↗</a>
     </section>
 """
-    html = f"""<!DOCTYPE html>
+    title_suffix_esc = html_escape(title_suffix, quote=True)
+    sub_platforms_esc = html_escape(sub_platforms, quote=True)
+    fd_repo_url_esc = html_escape(str(fd["repoUrl"]), quote=True)
+    fd_fp_esc = html_escape(str(fd["fingerprint"]), quote=True)
+    fd_deep_link_esc = html_escape(str(fd["deepLink"]), quote=True)
+    alt_source_url_esc = html_escape(str(alt["sourceUrl"]), quote=True)
+    alt_sidestore_esc = html_escape(str(alt["sidestoreLink"]), quote=True)
+    alt_altstore_esc = html_escape(str(alt["altstoreLink"]), quote=True)
+    hb_repo_url_esc = html_escape(str(hb["repoUrl"]), quote=True)
+    hb_repos_json_esc = html_escape(str(hb["reposJsonUrl"]), quote=True)
+    website_url_esc = html_escape(str(website_url), quote=True)
+    page_html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AliceHub 自建源 · {title_suffix}</title>
+  <title>AliceHub 自建源 · {title_suffix_esc}</title>
   <style>
     :root {{ color-scheme: dark; }}
     *, *::before, *::after {{ box-sizing: border-box; }}
@@ -1148,37 +1199,37 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
 <body>
   <main>
     <h1>AliceHub 官方自建软件源</h1>
-    <p class="sub">{sub_platforms}</p>
+    <p class="sub">{sub_platforms_esc}</p>
 
     <section class="item" id="fdroid">
       <h2>Android · F-Droid / Droid-ify / Neo Store</h2>
-      <code>{fd['repoUrl']}</code>
-      <small>指纹 (SHA-256)：{fd['fingerprint']}</small>
-      <a class="btn" href="{fd['deepLink']}">一键添加到 F-Droid ↗</a>
+      <code>{fd_repo_url_esc}</code>
+      <small>指纹 (SHA-256)：{fd_fp_esc}</small>
+      <a class="btn" href="{fd_deep_link_esc}">一键添加到 F-Droid ↗</a>
     </section>
 
     <section class="item" id="sidestore">
       <h2>iOS / iPadOS · SideStore / AltStore</h2>
-      <code>{alt['sourceUrl']}</code>
-      <a class="btn" href="{alt['sidestoreLink']}">添加到 SideStore ↗</a>
-      <a class="btn ghost" href="{alt['altstoreLink']}">添加到 AltStore ↗</a>
+      <code>{alt_source_url_esc}</code>
+      <a class="btn" href="{alt_sidestore_esc}">添加到 SideStore ↗</a>
+      <a class="btn ghost" href="{alt_altstore_esc}">添加到 AltStore ↗</a>
     </section>
 
     <section class="item" id="hbas">
       <h2>Nintendo Switch · HBAS (Homebrew App Store)</h2>
-      <code>{hb['repoUrl']}</code>
+      <code>{hb_repo_url_esc}</code>
       <small>将仓库加入 SD 卡 <code>/switch/appstore/.get/repos.json</code>，或直接下载现成配置文件。</small>
-      <a class="btn ghost" href="{hb['reposJsonUrl']}">下载 repos.json ↗</a>
+      <a class="btn ghost" href="{hb_repos_json_esc}">下载 repos.json ↗</a>
     </section>
 {desktop_sections}
     <section class="item">
-      <a class="btn ghost" href="{website_url}">返回 AliceHub 官网 ↗</a>
+      <a class="btn ghost" href="{website_url_esc}">返回 AliceHub 官网 ↗</a>
     </section>
   </main>
 </body>
 </html>
 """
-    (out_root / "index.html").write_text(html, encoding="utf-8")
+    (out_root / "index.html").write_text(page_html, encoding="utf-8")
 
 
 def main() -> int:
@@ -1217,8 +1268,9 @@ def main() -> int:
     published_dt = datetime.datetime.fromisoformat(args.published.replace("Z", "+00:00"))
     published_ms = int(published_dt.timestamp() * 1000)
 
+    apk_info = inspect_apk(args.apk)
     if args.live_fdroid_index:
-        check_version_code_monotonic(inspect_apk(args.apk), args.tag, args.live_fdroid_index)
+        check_version_code_monotonic(apk_info, args.tag, args.live_fdroid_index)
 
     if args.out.exists():
         shutil.rmtree(args.out)
@@ -1242,6 +1294,7 @@ def main() -> int:
             alias=args.fdroid_alias,
             storepass=args.fdroid_storepass,
             keypass=keypass,
+            apk_info=apk_info,
         ),
         "altstore": build_altstore_repo(
             out_root=args.out,

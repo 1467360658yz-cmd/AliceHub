@@ -3943,7 +3943,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val modes = GameUpscaling.values()
         val labels = modes.map { activity.getString(it.labelRes) }.toTypedArray()
         val checkedIndex = modes.indexOf(currentCfg.mode).coerceAtLeast(0)
-        val liveApply = xsAct?.supportsLiveUpscaling() ?: !isLegacySystem3
+        val liveApply = xsAct?.supportsLiveUpscaling() ?: true
 
         dialogBuilder()
             .setTitle(tr("画面超分", "アップスケーリング", "Image Upscaling"))

@@ -93,6 +93,7 @@ class RuntimeSession : public QObject
     Q_OBJECT
     Q_PROPERTY(QString title READ title CONSTANT)
     Q_PROPERTY(int engine READ engine CONSTANT)
+    Q_PROPERTY(bool supportsLiveUpscaler READ supportsLiveUpscaler CONSTANT)
     Q_PROPERTY(QString gameDir READ gameDir CONSTANT)
     Q_PROPERTY(QString instanceId READ instanceId CONSTANT)
     Q_PROPERTY(qint64 pid READ pid NOTIFY changed)
@@ -127,6 +128,7 @@ public:
                    const QString &root, const QString &ipcDir, const QString &perfFile, QObject *parent = nullptr);
     QString title() const { return m_title; }
     int engine() const { return m_engine; }
+    bool supportsLiveUpscaler() const { return m_engine == 2 || m_engine == 1; }
     QString gameDir() const { return m_gameDir; }
     QString instanceId() const { return m_instance; }
     QString ipcDir() const { return m_client.dir(); }

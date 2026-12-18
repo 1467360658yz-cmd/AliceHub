@@ -103,7 +103,8 @@ static NSDictionary *snapshot(void) {
     NSString *engine = @"system3";
 #else
     char *raw = xsystem35_modifier_live_state();
-    NSString *game = @"";
+    const char *cur = xsystem35_modifier_current_game();
+    NSString *game = cur ? @(cur) : @"";
     NSString *engine = @"system35";
 #endif
     NSString *state = raw ? [NSString stringWithUTF8String:raw] : @"{}";

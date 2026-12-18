@@ -612,26 +612,27 @@ int main(void)
     # ------------------------------------------------------------------
     def test_item6_switch_launcher_resolves_xsystem35_modifier_game(self):
         launcher = (SWITCH_DIR / "launcher.c").read_text(encoding="utf-8")
-        block = launcher.split("#if defined(ALICEHUB_SWITCH_XSYSTEM35)\nstatic bool contains_icase", 1)[1]
-        block = "static bool contains_icase" + block.split("\n#endif\n", 1)[0]
+        self.assertIn("ah_resolve_xsystem35_modifier_game(game)", launcher)
         self.assertIn('setenv("XSYSTEM35_MODIFIER_GAME", mod_game, 1);', launcher)
         self.assertIn('unsetenv("XSYSTEM35_MODIFIER_GAME");', launcher)
 
+        hub_dir = SWITCH_DIR / "hub"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             exe = root / "test_s35_mod"
             subprocess.run(
-                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", str(exe)],
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(hub_dir),
+                    str(hub_dir / "model.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                ],
                 input=r"""
+#include "model.h"
 #include <assert.h>
-#include <ctype.h>
-#include <dirent.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#define HUB_PATH_SIZE 512
-""" + block + r"""
 static void put(const char *path, const char *text)
 {
     FILE *fp = fopen(path, "wb");
@@ -639,21 +640,20 @@ static void put(const char *path, const char *text)
 }
 int main(void)
 {
-    char buf[64];
     assert(!mkdir("CustomDir", 0700));
     put("CustomDir/.alicehub-online-v1", "kichikuou\n");
-    assert(!strcmp(resolve_xsystem35_modifier_game("CustomDir", buf), "kichikuou"));
+    assert(!strcmp(ah_resolve_xsystem35_modifier_game("CustomDir"), "kichikuou"));
 
     assert(!mkdir("Kaerunyo", 0700));
-    assert(!strcmp(resolve_xsystem35_modifier_game("Kaerunyo", buf), "kaerunyo"));
+    assert(!strcmp(ah_resolve_xsystem35_modifier_game("Kaerunyo"), "kaerunyo"));
 
     assert(!mkdir("LocalImport", 0700));
     put("LocalImport/鬼畜王SA.ALD", "");
-    assert(!strcmp(resolve_xsystem35_modifier_game("LocalImport", buf), "kichikuou"));
+    assert(!strcmp(ah_resolve_xsystem35_modifier_game("LocalImport"), "kichikuou"));
 
     assert(!mkdir("UnknownGame", 0700));
     put("UnknownGame/FooSA.ALD", "");
-    assert(resolve_xsystem35_modifier_game("UnknownGame", buf) == NULL);
+    assert(ah_resolve_xsystem35_modifier_game("UnknownGame") == NULL);
     return 0;
 }
 """,

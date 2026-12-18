@@ -57,7 +57,6 @@ interface RawGlobalSettings {
   customPaletteColor?: string;
   defaultSort?: string;
   defaultHomeFilter?: string;
-  highRefreshRate?: boolean;
   keepScreenOn?: boolean;
   onlineDisclaimerAgreed?: boolean;
   onlineInstallEnabled?: boolean;
@@ -345,7 +344,6 @@ export class SettingsService {
           : defaults.customPaletteColor,
         defaultSort: normalizeCatalogSort(parsed.defaultSort),
         defaultHomeFilter: normalizeCatalogFilter(parsed.defaultHomeFilter),
-        highRefreshRate: parsed.highRefreshRate !== undefined ? parsed.highRefreshRate : defaults.highRefreshRate,
         keepScreenOn: parsed.keepScreenOn !== undefined ? parsed.keepScreenOn === true : defaults.keepScreenOn,
         onlineDisclaimerAgreed: onlineEnabled,
         onlineInstallEnabled: onlineEnabled,

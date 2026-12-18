@@ -1597,3 +1597,199 @@ void hub_handoff_clear(const char *root, bool returning)
     if (storage_path(path, root, handoff_file(returning), ""))
         remove(path);
 }
+
+static bool ah_contains_icase(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !*needle)
+        return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+            ++i;
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+static bool ah_has_word_icase(const char *hay, const char *word)
+{
+    if (!hay || !word || !*word)
+        return false;
+    size_t wlen = strlen(word);
+    for (const char *p = hay; *p; ++p) {
+        if (p > hay && isalnum((unsigned char)p[-1]))
+            continue;
+        size_t i = 0;
+        while (i < wlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)word[i]))
+            ++i;
+        if (i == wlen && !isalnum((unsigned char)p[wlen]))
+            return true;
+    }
+    return false;
+}
+
+const char *ah_match_xsystem35_modifier_game(const char *text)
+{
+    if (!text || !*text)
+        return NULL;
+    if (ah_contains_icase(text, "kichiku") || strstr(text, "鬼畜王"))
+        return "kichikuou";
+    if ((ah_contains_icase(text, "kaeru") || ah_contains_icase(text, "panyo") ||
+         strstr(text, "かえるにょ") || strstr(text, "ぱにょ") || strstr(text, "青蛙")) &&
+        !ah_contains_icase(text, "alice") && !strstr(text, "アリス") &&
+        !strstr(text, "国にょ") && !strstr(text, "蛙国") && !strstr(text, "蛙國"))
+        return "kaerunyo";
+    if ((ah_contains_icase(text, "escalayer") || ah_contains_icase(text, "doki_sa") ||
+         strstr(text, "エスカレイヤー") || strstr(text, "超昂")) &&
+        !ah_contains_icase(text, "reboot") && !ah_contains_icase(text, "ixseal") &&
+        !strstr(text, "エスカレイヤーR") && !strstr(text, "超昂神") &&
+        !strstr(text, "超昂閃") && !strstr(text, "超昂闪") && !strstr(text, "超昂大"))
+        return "escalayer";
+    if (ah_contains_icase(text, "daiakuji") || ah_contains_icase(text, "daiaku") ||
+        strstr(text, "大悪司") || strstr(text, "大恶司"))
+        return "daiakuji";
+    if (ah_contains_icase(text, "rance5d") || ah_contains_icase(text, "rance_5d") ||
+        ah_contains_icase(text, "r5d_") ||
+        strstr(text, "兰斯5D") || strstr(text, "兰斯5d") ||
+        strstr(text, "ランス5D") || strstr(text, "ランス5d"))
+        return "rance5d";
+    if (ah_contains_icase(text, "tsumamigui2") || ah_contains_icase(text, "tsumamigui_2") ||
+        ah_contains_icase(text, "tsumamigui 2") ||
+        strstr(text, "妻みぐい2") || strstr(text, "妻みぐい２") ||
+        strstr(text, "妻中蜜2") || strstr(text, "妻中蜜２"))
+        return "tsumamigui2";
+    if ((ah_contains_icase(text, "tsumamigui") || strstr(text, "妻みぐい") || strstr(text, "妻中蜜")) &&
+        !ah_contains_icase(text, "tsumamigui2") && !ah_contains_icase(text, "tsumamigui_2") &&
+        !ah_contains_icase(text, "tsumamigui 2") &&
+        !ah_contains_icase(text, "tsumamigui3") && !ah_contains_icase(text, "tsumamigui_3") &&
+        !ah_contains_icase(text, "tsumamigui 3") &&
+        !strstr(text, "妻みぐい2") && !strstr(text, "妻みぐい２") &&
+        !strstr(text, "妻みぐい3") && !strstr(text, "妻みぐい３") &&
+        !strstr(text, "妻中蜜2") && !strstr(text, "妻中蜜２") &&
+        !strstr(text, "妻中蜜3") && !strstr(text, "妻中蜜３"))
+        return "tsumamigui";
+    if ((ah_contains_icase(text, "rance04") || ah_contains_icase(text, "rance_04") ||
+         ah_contains_icase(text, "rance4") || ah_contains_icase(text, "rance_4") ||
+         ah_contains_icase(text, "rance 4") || ah_contains_icase(text, "ranceiv") ||
+         ah_contains_icase(text, "rance iv") || ah_contains_icase(text, "rance_iv") ||
+         strstr(text, "兰斯4") || strstr(text, "兰斯04") ||
+         strstr(text, "兰斯IV") || strstr(text, "兰斯iv") || strstr(text, "兰斯Ⅳ") ||
+         strstr(text, "ランス4") || strstr(text, "ランス04") ||
+         strstr(text, "ランスIV") || strstr(text, "ランスiv") || strstr(text, "ランスⅣ")) &&
+        !ah_contains_icase(text, "rance41") && !ah_contains_icase(text, "rance42") &&
+        !ah_contains_icase(text, "rance_41") && !ah_contains_icase(text, "rance_42") &&
+        !ah_contains_icase(text, "rance 41") && !ah_contains_icase(text, "rance 42") &&
+        !strstr(text, "兰斯41") && !strstr(text, "兰斯42") &&
+        !strstr(text, "ランス41") && !strstr(text, "ランス42") &&
+        !ah_contains_icase(text, "4.1") && !ah_contains_icase(text, "4.2") &&
+        !ah_contains_icase(text, "4_1") && !ah_contains_icase(text, "4_2") &&
+        !strstr(text, "４．１") && !strstr(text, "４．２") &&
+        !ah_contains_icase(text, "opt") && !ah_contains_icase(text, "hint") &&
+        !ah_contains_icase(text, "5d"))
+        return "rance04";
+    if ((ah_contains_icase(text, "tt2sa") || ah_contains_icase(text, "toushin2") ||
+         ah_contains_icase(text, "toushin_2") || ah_contains_icase(text, "toushin 2") ||
+         ah_contains_icase(text, "toushintoshi2") ||
+         strstr(text, "闘神都市2") || strstr(text, "闘神都市２") || ah_contains_icase(text, "闘神都市ii") ||
+         strstr(text, "斗神都市2") || strstr(text, "斗神都市２") || ah_contains_icase(text, "斗神都市ii")) &&
+        !ah_contains_icase(text, "toushin2sp") && !ah_contains_icase(text, "toushin2_sp") &&
+        !ah_contains_icase(text, "toushin2-sp") && !ah_contains_icase(text, "toushin 2 sp") &&
+        !ah_contains_icase(text, "2sp") && !ah_contains_icase(text, "toushin2gd") &&
+        !ah_contains_icase(text, "toushin2_gd") && !ah_contains_icase(text, "soshite") &&
+        !strstr(text, "そして") && !strstr(text, "然后") && !strstr(text, "然後") &&
+        !ah_contains_icase(text, "iii"))
+        return "toushin2";
+    if ((ah_contains_icase(text, "toushinsa") || ah_contains_icase(text, "toushin1") ||
+         ah_contains_icase(text, "toushin_1") || ah_contains_icase(text, "toushin 1") ||
+         ah_contains_icase(text, "toushintoshi") ||
+         strstr(text, "闘神都市") || strstr(text, "斗神都市")) &&
+        !ah_contains_icase(text, "toushin2") && !ah_contains_icase(text, "toushin_2") &&
+        !ah_contains_icase(text, "toushin 2") && !ah_contains_icase(text, "toushin3") &&
+        !ah_contains_icase(text, "toushin_3") && !ah_contains_icase(text, "toushin 3") &&
+        !ah_contains_icase(text, "tt2sa") && !ah_contains_icase(text, "soshite") &&
+        !ah_contains_icase(text, "hint") &&
+        !strstr(text, "2") && !strstr(text, "２") &&
+        !strstr(text, "3") && !strstr(text, "３") &&
+        !ah_contains_icase(text, "ii") && !ah_contains_icase(text, "iii"))
+        return "toushin1";
+    if (ah_contains_icase(text, "onlyyourecross") || ah_contains_icase(text, "onlyyou_recross") ||
+        ah_contains_icase(text, "recross") || ah_contains_icase(text, "re-cross") ||
+        ah_contains_icase(text, "オンリーsa") ||
+        strstr(text, "リ・クルス") || strstr(text, "リクルス"))
+        return "onlyyourecross";
+    if ((ah_contains_icase(text, "pastelchime") || ah_contains_icase(text, "pastel_chime") ||
+         ah_contains_icase(text, "pastel chime") || ah_contains_icase(text, "ぱすてるsa") ||
+         strstr(text, "ぱすてるチャイム") || strstr(text, "パステルチャイム") ||
+         strstr(text, "粉彩铃音") || strstr(text, "帕斯蒂尔的铃音")) &&
+        !ah_contains_icase(text, "continue") && !ah_contains_icase(text, "cpp") &&
+        !ah_contains_icase(text, "c++") && !strstr(text, "++") &&
+        !ah_contains_icase(text, "bind") &&
+        !strstr(text, "2") && !strstr(text, "２") &&
+        !strstr(text, "3") && !strstr(text, "３"))
+        return "pastelchime";
+    if ((ah_has_word_icase(text, "dalk") || ah_contains_icase(text, "dalk_sa") ||
+         ah_contains_icase(text, "dalk_base") || strstr(text, "ダルク")) &&
+        !ah_contains_icase(text, "gaiden") && !ah_contains_icase(text, "hint") &&
+        !strstr(text, "外伝") && !strstr(text, "外传") && !strstr(text, "外傳"))
+        return "dalk";
+    if (ah_contains_icase(text, "oudouyuusha") || ah_contains_icase(text, "oudou_yuusha") ||
+        ah_contains_icase(text, "oudou") || ah_contains_icase(text, "王道sa") ||
+        strstr(text, "王道勇者"))
+        return "oudouyuusha";
+    return NULL;
+}
+
+const char *ah_resolve_xsystem35_modifier_game(const char *game_dir)
+{
+    if (!game_dir || !*game_dir)
+        return NULL;
+    static char marker_buf[64];
+    char marker[HUB_PATH_SIZE];
+    if ((size_t)snprintf(marker, sizeof(marker), "%s/.alicehub-online-v1", game_dir) < sizeof(marker)) {
+        FILE *fp = fopen(marker, "rb");
+        if (fp) {
+            size_t n = fread(marker_buf, 1, sizeof(marker_buf) - 1, fp);
+            fclose(fp);
+            marker_buf[n] = '\0';
+            marker_buf[strcspn(marker_buf, "\r\n")] = '\0';
+            if (marker_buf[0]) {
+                const char *matched_marker = ah_match_xsystem35_modifier_game(marker_buf);
+                return matched_marker ? matched_marker : marker_buf;
+            }
+        }
+    }
+    char trimmed[HUB_PATH_SIZE];
+    const char *base_src = game_dir;
+    size_t len = strlen(game_dir);
+    while (len > 0 && (game_dir[len - 1] == '/' || game_dir[len - 1] == '\\'))
+        --len;
+    if (len > 0 && game_dir[len] != '\0' && len < sizeof(trimmed)) {
+        memcpy(trimmed, game_dir, len);
+        trimmed[len] = '\0';
+        base_src = trimmed;
+    }
+    const char *slash = strrchr(base_src, '/');
+    const char *backslash = strrchr(base_src, '\\');
+    const char *sep = slash;
+    if (backslash && (!sep || backslash > sep))
+        sep = backslash;
+    const char *matched = ah_match_xsystem35_modifier_game(sep ? sep + 1 : base_src);
+    if (matched)
+        return matched;
+    DIR *dir = opendir(game_dir);
+    if (!dir)
+        return NULL;
+    for (struct dirent *ent; (ent = readdir(dir)); ) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        matched = ah_match_xsystem35_modifier_game(ent->d_name);
+        if (matched)
+            break;
+    }
+    closedir(dir);
+    return matched;
+}

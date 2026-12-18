@@ -49,7 +49,7 @@ Kirigami.ScrollablePage {
         upCfg = Tools.upscalerConfig(game.path)
         syncUpscalerControls()
         plan = Launcher.preview(game.engine, game.name)
-        if (game.engine === 2 && page.session) {
+        if ((game.engine === 2 || game.engine === 1) && page.session) {
             page.session.setUpscaler(upCfg)
         }
     }
@@ -73,7 +73,7 @@ Kirigami.ScrollablePage {
         upExpanded = modeIdx !== 0
         syncUpscalerControls()
         plan = Launcher.preview(game.engine, game.name)
-        if (game.engine === 2 && page.session) {
+        if ((game.engine === 2 || game.engine === 1) && page.session) {
             page.session.setUpscaler(upCfg)
         }
     }
@@ -336,14 +336,16 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     opacity: 0.7
-                    text: page.game.engine === 2
+                    text: (page.game.engine === 2 || page.game.engine === 1)
                         ? (page.session
-                            ? I18n.tr("System 4 正在运行：修改超分模式与参数将实时热生效，无需重启游戏。",
-                                      "System 4 is running: upscaling changes apply live immediately without restarting.",
-                                      "System 4 実行中：アップスケーリングの変更は再起動なしで即時反映されます。")
-                            : I18n.tr("System 4 支持运行中实时热切换画面超分（无需重启）。",
-                                      "System 4 supports live upscaling hot-reload while running (no restart needed).",
-                                      "System 4 はゲーム実行中でも再起動なしで画面アップスケーリングを切り替えられます。"))
+                            ? I18n.tr("%1 正在运行：修改超分模式与参数将实时热生效，无需重启游戏。",
+                                      "%1 is running: upscaling changes apply live immediately without restarting.",
+                                      "%1 実行中：アップスケーリングの変更は再起動なしで即時反映されます。")
+                                .arg(page.game.engine === 2 ? "System 4" : "System 3.5")
+                            : I18n.tr("%1 支持运行中实时热切换画面超分（无需重启）。",
+                                      "%1 supports live upscaling hot-reload while running (no restart needed).",
+                                      "%1 はゲーム実行中でも再起動なしで画面アップスケーリングを切り替えられます。")
+                                .arg(page.game.engine === 2 ? "System 4" : "System 3.5"))
                         : I18n.tr("更改将在下次启动游戏时生效。",
                                   "Changes take effect on next game launch.",
                                   "変更は次回起動時に適用されます。")

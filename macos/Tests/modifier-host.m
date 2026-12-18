@@ -53,6 +53,7 @@ char *modifier_api_quicksave_load(int slot) { return strdup([[NSString stringWit
 char *modifier_api_quicksave_list_json(void) { return strdup("{\"supported\":true,\"maxSlots\":10,\"slots\":[]}"); }
 char *modifier_api_quicksave_delete(int slot) { return strdup([[NSString stringWithFormat:@"{\"ok\":true,\"slot\":%d}", slot] UTF8String]); }
 char *xsystem35_modifier_live_state(void) { return modifier_api_get_live_state_json(); }
+const char *xsystem35_modifier_current_game(void) { return "escalayer"; }
 int xsystem35_modifier_get_locks(void) { return mask; }
 void xsystem35_modifier_set_locks(int value) { mask = value; }
 void xsystem35_modifier_apply_action(const char *value) { (void)value; actions++; }

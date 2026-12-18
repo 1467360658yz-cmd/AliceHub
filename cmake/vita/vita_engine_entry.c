@@ -257,14 +257,8 @@ int main(int argc, char **argv)
 
     char xs4_gothic[HUB_PATH_SIZE], xs4_mincho[HUB_PATH_SIZE], xs4_fallback[HUB_PATH_SIZE];
     char xs35_sf[HUB_PATH_SIZE], xs35_gothic[HUB_PATH_SIZE], xs35_mincho[HUB_PATH_SIZE], xs35_fallback[HUB_PATH_SIZE];
-    const char *mod_game = NULL;
-    if (game->engine == HUB_XSYSTEM35) {
-        char probe[HUB_PATH_SIZE];
-        if ((size_t)snprintf(probe, sizeof(probe), "%s/ESCALAYERSA.ALD", game_dir) < sizeof(probe) &&
-            vita_file_exists(probe)) {
-            mod_game = "escalayer";
-        }
-    }
+    const char *mod_game = (game->engine == HUB_XSYSTEM35)
+        ? ah_resolve_xsystem35_modifier_game(game_dir) : NULL;
 
     vita_set_env_if("ALICEHUB_ROOT", hub_root());
     vita_set_env_if("ALICEHUB_ASSET_DIR", "app0:/assets");

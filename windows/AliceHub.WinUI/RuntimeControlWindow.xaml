@@ -366,7 +366,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Image Upscaling Live Hot-Reload Card (System 4) -->
+                <!-- Image Upscaling Live Hot-Reload Card (System 4 & System 3.5) -->
                 <Border x:Name="UpscalerCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
                     <StackPanel Spacing="8">
                         <TextBlock x:Name="UpscalerSectionTitle" Style="{StaticResource HubCardTitle}" />

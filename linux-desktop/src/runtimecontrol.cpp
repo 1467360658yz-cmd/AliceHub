@@ -356,7 +356,7 @@ RuntimeSession::RuntimeSession(const QString &title, int engine, const QString &
     m_quickSave = QVariantMap{
         {"supported", false}, {"maxSlots", 0}, {"ainSig", QString()}, {"slots", QVariantList{}},
     };
-    m_upscaler = (engine == 2 && !gameDir.isEmpty())
+    m_upscaler = ((engine == 2 || engine == 1) && !gameDir.isEmpty())
         ? Core::upscalerConfig(gameDir)
         : Core::upscalerDefaults(0);
     m_poll.setInterval(1000);
@@ -388,7 +388,7 @@ void RuntimeSession::setActive(bool a)
     if (m_active == a) return;
     m_active = a;
     if (a) {
-        if (m_engine == 2 && !m_gameDir.isEmpty()) {
+        if ((m_engine == 2 || m_engine == 1) && !m_gameDir.isEmpty()) {
             m_upscaler = Core::upscalerConfig(m_gameDir);
             emit upscalerChanged();
         }
@@ -669,7 +669,7 @@ void RuntimeSession::setUiScale(int fontPercent, int scrollbarPercent)
 
 void RuntimeSession::setUpscaler(const QVariantMap &cfg)
 {
-    if (m_engine != 2) return;
+    if (!(m_engine == 2 || m_engine == 1)) return;
 
     int modeInt = 0;
     const QVariant modeVal = cfg.value(QStringLiteral("mode"));
@@ -740,7 +740,7 @@ void RuntimeSession::setUpscaler(const QVariantMap &cfg)
 
 void RuntimeSession::setUpscalerMode(const QString &mode)
 {
-    if (m_engine != 2) return;
+    if (!(m_engine == 2 || m_engine == 1)) return;
     bool okNum = false;
     const int parsed = mode.trimmed().toInt(&okNum);
     const int modeInt = okNum ? parsed : Core::upscalerModeFromName(mode);

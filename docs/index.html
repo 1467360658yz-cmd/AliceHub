@@ -3,15 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AliceHub</title>
+  <title>AliceHub — AliceSoft System 多平台原生与网页启动器</title>
   <meta name="description" content="AliceSoft System 多平台原生与网页启动器：Android、iOS、HarmonyOS NEXT、macOS、Windows、Linux、Steam Deck、Nintendo Switch、PlayStation Vita、Web (WASM)。" />
   <meta name="theme-color" content="#070709" />
+  <link rel="canonical" href="https://alice.000.moe/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="AliceHub" />
+  <meta property="og:title" content="AliceHub — AliceSoft System 多平台原生与网页启动器" />
+  <meta property="og:description" content="AliceSoft System 多平台原生与网页启动器：Android、iOS、HarmonyOS NEXT、macOS、Windows、Linux、Steam Deck、Nintendo Switch、PlayStation Vita、Web (WASM)。" />
+  <meta property="og:url" content="https://alice.000.moe/" />
+  <meta property="og:image" content="https://alice.000.moe/assets/alice-icon.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="AliceHub — AliceSoft System 多平台原生与网页启动器" />
+  <meta name="twitter:description" content="AliceSoft System 多平台原生与网页启动器：Android、iOS、HarmonyOS NEXT、macOS、Windows、Linux、Steam Deck、Nintendo Switch、PlayStation Vita、Web (WASM)。" />
+  <meta name="twitter:image" content="https://alice.000.moe/assets/alice-icon.png" />
   <link rel="icon" type="image/png" href="assets/alice-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" /></noscript>
-  <link rel="stylesheet" href="site.css?v=20261218b" />
+  <link rel="stylesheet" href="site.css?v=20261218d" />
 </head>
 <body>
   <!-- Full-Viewport Interactive Three.js 3D Curved Background Wall -->
@@ -29,9 +40,9 @@
 
       <nav class="nav-right" aria-label="Utility">
         <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn is-active" data-lang="zh">简</button>
-          <button type="button" class="lang-btn" data-lang="en">EN</button>
-          <button type="button" class="lang-btn" data-lang="ja">日</button>
+          <button type="button" class="lang-btn is-active" data-lang="zh" aria-pressed="true">简</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+          <button type="button" class="lang-btn" data-lang="ja" aria-pressed="false">日</button>
         </div>
         <a href="https://github.com/TomorrowX6/AliceHub" target="_blank" rel="noopener" class="nav-link">GitHub</a>
         <button type="button" class="nav-link nav-link-strong" data-open-dl data-i18n="nav.download">下载</button>
@@ -46,7 +57,7 @@
     <div class="stage-bottom">
       <div class="stage-row-top">
         <div class="stage-focus">
-          <span class="focus-dot"></span>
+          <span class="focus-dot" aria-hidden="true"></span>
           <span id="hud-title">兰斯 10 -决战-</span>
           <span class="focus-sep">/</span>
           <span id="hud-eng">xsystem4</span>
@@ -115,7 +126,7 @@
       </div>
 
       <div class="qq-qr-frame">
-        <img src="assets/qq-group-qr.webp" alt="AliceHub QQ Group 383917628 QR Code" width="260" height="320" />
+        <img src="assets/qq-group-qr.webp" alt="AliceHub QQ Group 383917628 QR Code" width="260" height="320" loading="lazy" decoding="async" />
       </div>
 
       <div class="qq-foot">
@@ -139,7 +150,7 @@
       </div>
 
       <div class="qq-qr-frame">
-        <img src="assets/telegram-qr.webp" alt="AliceHub Telegram @alicehub_xyz QR Code" width="260" height="346" />
+        <img src="assets/telegram-qr.webp" alt="AliceHub Telegram @alicehub_xyz QR Code" width="260" height="346" loading="lazy" decoding="async" />
       </div>
 
       <div class="qq-foot">
@@ -163,7 +174,7 @@
       </div>
 
       <div class="qq-qr-frame">
-        <img src="assets/discord-qr.webp" alt="AliceHub Discord discord.gg/YfSPQUaAZB QR Code" width="260" height="365" />
+        <img src="assets/discord-qr.webp" alt="AliceHub Discord discord.gg/YfSPQUaAZB QR Code" width="260" height="365" loading="lazy" decoding="async" />
       </div>
 
       <div class="qq-foot">
@@ -301,6 +312,6 @@
     </div>
   </div>
 
-  <script type="module" src="site.js?v=20261218b"></script>
+  <script type="module" src="site.js?v=20261218d"></script>
 </body>
 </html>

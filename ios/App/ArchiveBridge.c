@@ -54,6 +54,26 @@ static int ah_is_zip_format(struct archive *a)
 #endif
 }
 
+static int ah_tracks_hardlinks(struct archive *a)
+{
+#ifdef ARCHIVE_FORMAT_BASE_MASK
+    int fmt = archive_format(a) & ARCHIVE_FORMAT_BASE_MASK;
+#ifdef ARCHIVE_FORMAT_ZIP
+    if (fmt == ARCHIVE_FORMAT_ZIP) return 0;
+#endif
+#ifdef ARCHIVE_FORMAT_7ZIP
+    if (fmt == ARCHIVE_FORMAT_7ZIP) return 0;
+#endif
+#ifdef ARCHIVE_FORMAT_ISO9660
+    if (fmt == ARCHIVE_FORMAT_ISO9660) return 0;
+#endif
+    (void)fmt;
+#else
+    (void)a;
+#endif
+    return 1;
+}
+
 static int ah_skip_entry_data(struct archive *a, char *buffer, AHModArchiveProgress progress,
                               void *context, int64_t total, uint64_t *last_progress_ms,
                               int *cancelled)
@@ -84,8 +104,128 @@ static int ah_skip_entry_data(struct archive *a, char *buffer, AHModArchiveProgr
 struct extracted_path {
     char *name;
     char *path;
+    uint64_t hash;
     struct extracted_path *next;
 };
+
+struct extracted_path_table {
+    struct extracted_path **buckets;
+    size_t bucket_count;
+    size_t count;
+};
+
+static uint64_t hash_string_fnv1a(const char *s)
+{
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static struct extracted_path *extracted_table_find(
+    const struct extracted_path_table *table, const char *name)
+{
+    if (!table || !table->buckets || table->bucket_count == 0 || !name)
+        return NULL;
+    uint64_t h = hash_string_fnv1a(name);
+    size_t idx = (size_t)(h & (uint64_t)(table->bucket_count - 1));
+    struct extracted_path *node = table->buckets[idx];
+    while (node) {
+        if (node->hash == h && strcmp(node->name, name) == 0)
+            return node;
+        node = node->next;
+    }
+    return NULL;
+}
+
+static int extracted_table_grow(struct extracted_path_table *table, size_t new_buckets)
+{
+    struct extracted_path **nb = calloc(new_buckets, sizeof(*nb));
+    if (!nb)
+        return -1;
+    if (table->buckets) {
+        for (size_t i = 0; i < table->bucket_count; i++) {
+            struct extracted_path *node = table->buckets[i];
+            while (node) {
+                struct extracted_path *next = node->next;
+                size_t idx = (size_t)(node->hash & (uint64_t)(new_buckets - 1));
+                node->next = nb[idx];
+                nb[idx] = node;
+                node = next;
+            }
+        }
+        free(table->buckets);
+    }
+    table->buckets = nb;
+    table->bucket_count = new_buckets;
+    return 0;
+}
+
+/* Takes ownership of name and path on success (returns 0). Returns -1 on OOM without freeing. */
+static int extracted_table_insert(
+    struct extracted_path_table *table, char *name, char *path)
+{
+    if (!table || !name || !path)
+        return -1;
+    if (table->bucket_count == 0) {
+        if (extracted_table_grow(table, 256) < 0)
+            return -1;
+    } else if (table->count <= SIZE_MAX / 4 &&
+               table->bucket_count <= SIZE_MAX / 4 &&
+               table->count * 4 >= table->bucket_count * 3 &&
+               table->bucket_count < (1U << 20)) {
+        if (extracted_table_grow(table, table->bucket_count * 2) < 0)
+            return -1;
+    }
+
+    uint64_t h = hash_string_fnv1a(name);
+    size_t idx = (size_t)(h & (uint64_t)(table->bucket_count - 1));
+    struct extracted_path *existing = table->buckets[idx];
+    while (existing) {
+        if (existing->hash == h && strcmp(existing->name, name) == 0) {
+            if (existing->path != path) {
+                free(existing->path);
+                existing->path = path;
+            }
+            free(name);
+            return 0;
+        }
+        existing = existing->next;
+    }
+
+    struct extracted_path *node = malloc(sizeof(*node));
+    if (!node)
+        return -1;
+    node->name = name;
+    node->path = path;
+    node->hash = h;
+    node->next = table->buckets[idx];
+    table->buckets[idx] = node;
+    table->count++;
+    return 0;
+}
+
+static void extracted_table_free(struct extracted_path_table *table)
+{
+    if (!table || !table->buckets)
+        return;
+    for (size_t i = 0; i < table->bucket_count; i++) {
+        struct extracted_path *node = table->buckets[i];
+        while (node) {
+            struct extracted_path *next = node->next;
+            free(node->name);
+            free(node->path);
+            free(node);
+            node = next;
+        }
+    }
+    free(table->buckets);
+    table->buckets = NULL;
+    table->bucket_count = 0;
+    table->count = 0;
+}
 
 char *ah_archive_decode(const uint8_t *bytes, size_t size, const char *encoding)
 {
@@ -131,7 +271,7 @@ int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveP
     archive_read_support_format_iso9660(a);
     archive_read_support_filter_all(a);
     int result = -1, fd = -1, source_fd = -1, count = 0, opened = 0, cancelled = 0;
-    struct extracted_path *paths = NULL;
+    struct extracted_path_table paths = {0};
     int64_t total = 0, last_progress_total = 0;
     uint64_t last_progress_ms = ah_monotonic_ms();
     char *path = NULL;
@@ -177,8 +317,7 @@ int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveP
         if (!hardlink || !*hardlink) hardlink = archive_entry_hardlink(entry);
         int same_file = 0;
         if (hardlink) {
-            struct extracted_path *source = paths;
-            while (source && strcmp(source->name, hardlink)) source = source->next;
+            struct extracted_path *source = extracted_table_find(&paths, hardlink);
             if (!source || !strcmp(source->path, path)) {
                 message = "Archive hard link target was not previously extracted or is invalid";
                 goto cleanup;
@@ -239,12 +378,14 @@ int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveP
                 goto archive_error;
             }
         }
-        if (!ah_is_zip_format(a)) {
-            struct extracted_path *saved = calloc(1, sizeof(*saved));
-            if (!saved) { message = "Cannot allocate extracted path"; goto cleanup; }
-            saved->name = strdup(raw);
-            if (!saved->name) { free(saved); message = "Cannot allocate extracted path"; goto cleanup; }
-            saved->path = path; saved->next = paths; paths = saved;
+        if (ah_tracks_hardlinks(a)) {
+            char *name = strdup(raw);
+            if (!name) { message = "Cannot allocate extracted path"; goto cleanup; }
+            if (extracted_table_insert(&paths, name, path) < 0) {
+                free(name);
+                message = "Cannot allocate extracted path";
+                goto cleanup;
+            }
             path = NULL;
         } else {
             free(path);
@@ -268,10 +409,7 @@ cleanup:
     if (source_fd >= 0) close(source_fd);
     if (path) { if (opened) unlink(path); free(path); }
     free(buffer);
-    while (paths) {
-        struct extracted_path *next = paths->next;
-        free(paths->name); free(paths->path); free(paths); paths = next;
-    }
+    extracted_table_free(&paths);
     archive_read_free(a);
     if (utf8_locale) { uselocale(previous_locale); freelocale(utf8_locale); }
     return result;

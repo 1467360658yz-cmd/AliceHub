@@ -582,8 +582,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     private fun applyRunningStatusUi(
         curItem: Item?,
         isRunning: Boolean,
-        isInstallingHere: Boolean,
-        upscalingChanged: Boolean
+        isInstallingHere: Boolean
     ) {
         val statusView = findViewById<TextView>(R.id.hub_status)
         val statusText: String
@@ -622,7 +621,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val playFgColor = UiKit.contrastOn(playBgColor)
         playBtn.setTextColor(playFgColor)
         if (curItem != null) {
-            val labelRes = if (isRunning && !upscalingChanged) {
+            val labelRes = if (isRunning) {
                 R.string.hub_btn_resume_game
             } else {
                 R.string.hub_btn_start_game
@@ -681,8 +680,6 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val isRunningSameRoot = curItem != null &&
             runningState.running &&
             runningState.root == curItem.path.path
-        val upscalingChanged = isLegacySystem3 && isRunningSameRoot && upscalingConfig != null &&
-            upscalingConfig != GameUpscalingConfig.parse(runningState.upscaling)
         val needsAsyncLaunchTargetCheck = isRunningSameRoot && !isSys3x && runningState.launchTarget != null
         val initialIsRunning = isRunningSameRoot && (
             isSys3x ||
@@ -693,7 +690,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 }
             )
         val isInstallingHere = isInstallingCurrentHubGame()
-        applyRunningStatusUi(curItem, initialIsRunning, isInstallingHere, upscalingChanged)
+        applyRunningStatusUi(curItem, initialIsRunning, isInstallingHere)
 
         val translationView = findViewById<TextView>(R.id.hub_translation_badge)
         val modInfo = if (curItem != null) gameList.getInstalledModInfo(curItem) else null
@@ -843,7 +840,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 if (needsAsyncLaunchTargetCheck && freshSelectedTarget != null) {
                     val exactRunning = runningState.launchTarget == freshSelectedTarget
                     if (exactRunning != initialIsRunning) {
-                        applyRunningStatusUi(selectedItem, exactRunning, isInstallingCurrentHubGame(), upscalingChanged)
+                        applyRunningStatusUi(selectedItem, exactRunning, isInstallingCurrentHubGame())
                     }
                 }
             }

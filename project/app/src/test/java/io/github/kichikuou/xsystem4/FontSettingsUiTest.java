@@ -370,4 +370,21 @@ public class FontSettingsUiTest {
             adjustments.resetForFontId(context, game, FontAdjustments.DEFAULT_FONT_ID);
         }
     }
+
+    @Test
+    public void liveSyncedAdjustmentStringsDoNotClaimRestartRequired() {
+        Context context = RuntimeEnvironment.getApplication();
+        String saved = context.getString(R.string.font_settings_saved_restart);
+        String size = context.getString(R.string.font_setting_size_applied, 115);
+        String spacing = context.getString(R.string.font_setting_spacing_applied, 110);
+        String lineSpacing = context.getString(R.string.font_setting_line_spacing_applied, 120);
+        for (String msg : new String[]{saved, size, spacing, lineSpacing}) {
+            String lower = msg.toLowerCase(java.util.Locale.ROOT);
+            assertFalse("Live-synced font adjustment toast should not ask to restart: " + msg,
+                    lower.contains("restart") || msg.contains("重启") || msg.contains("再起動"));
+        }
+        // Font face swap still keeps the restart hint when the game is running.
+        String fontFileHint = context.getString(R.string.font_settings_restart_hint);
+        assertTrue(fontFileHint.length() > 0);
+    }
 }

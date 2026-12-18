@@ -187,6 +187,8 @@ bool hub_handoff_parse(FILE *file, HubHandoff *handoff);
 bool hub_handoff_write(const char *root, bool returning, const HubHandoff *handoff);
 bool hub_handoff_take(const char *root, bool returning, HubHandoff *handoff);
 void hub_handoff_clear(const char *root, bool returning);
+const char *ah_match_xsystem35_modifier_game(const char *name);
+const char *ah_resolve_xsystem35_modifier_game(const char *game_dir);
 
 #ifdef __cplusplus
 }

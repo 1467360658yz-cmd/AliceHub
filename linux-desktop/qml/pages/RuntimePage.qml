@@ -18,6 +18,7 @@ Kirigami.ScrollablePage {
     readonly property bool sys35: !!session && session.engine === 1
     readonly property bool supportsSpeedSkip: sys4 || sys35
     readonly property bool supportsFontScale: sys4 || sys35
+    readonly property bool supportsLiveUpscaler: sys4 || sys35
     function syncUiScale() {
         fontScale.value = session ? session.fontScale : 100
         sbScale.value = session ? session.scrollbarScale : 100
@@ -640,10 +641,10 @@ Kirigami.ScrollablePage {
                     } }
             }
 
-            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("画面超分", "Image upscaling", "画面アップスケーリング"); visible: page.sys4 }
+            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("画面超分", "Image upscaling", "画面アップスケーリング"); visible: page.supportsLiveUpscaler }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("超分模式", "Upscaling mode", "アップスケール方式")
-                visible: page.sys4
+                visible: page.supportsLiveUpscaler
                 QQC2.ComboBox {
                     id: runtimeUpscalerBox
                     implicitWidth: Kirigami.Units.gridUnit * 13

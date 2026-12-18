@@ -635,21 +635,6 @@ struct SettingsPage {
 
             Column() {
               ToggleRowItem({
-                iconRes: $r('app.media.ic_upscale'),
-                rowTitle: '优先高刷新率渲染',
-                rowSubtitle: '在 90Hz / 120Hz 鸿蒙设备上尽量启用高帧率输出',
-                isChecked: this.settings.highRefreshRate,
-                palette: this.palette(),
-                onToggleChange: (checked: boolean) => {
-                  const next: GlobalSettings = cloneGlobalSettings(this.settings);
-                  next.highRefreshRate = checked;
-                  this.saveSettings(next, false);
-                }
-              })
-
-              CardDivider({ palette: this.palette() })
-
-              ToggleRowItem({
                 iconRes: $r('app.media.ic_keep_screen_on'),
                 rowTitle: '游戏中保持屏幕常亮',
                 rowSubtitle: '游戏运行时不会自动熄屏',

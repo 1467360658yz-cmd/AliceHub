@@ -1,5 +1,8 @@
 import SwiftUI
 import WebKit
+#if os(macOS)
+import Darwin
+#endif
 
 struct HubCacheView: View {
     let games: URL
@@ -261,8 +264,22 @@ struct HubErrorReportView: View {
     }
 
     private func report(_ text: String) -> String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-        return "AliceHub \(version) · iOS \(UIDevice.current.systemVersion)\n\n\(text)"
+        let version = UpdateCheck.currentVersionLabel
+        var header = "AliceHub \(version) · iOS \(UIDevice.current.systemVersion)"
+#if os(macOS)
+#if arch(arm64)
+        let arch = "arm64"
+#elseif arch(x86_64)
+        let arch = "x86_64"
+#else
+        let arch = "unknown"
+#endif
+        var translated: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        let isRosetta = sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0 && translated == 1
+        header += " · \(arch)\(isRosetta ? " (Rosetta 2)" : "")"
+#endif
+        return "\(header)\n\n\(text)"
     }
 }
 

@@ -9,6 +9,7 @@ set(ALICEHUB_LINUX ON CACHE BOOL "Enable desktop Hub/engine runtime integration"
 set(ALICEHUB_WINDOWS ON CACHE BOOL "Build native Windows x64 AliceHub" FORCE)
 set(XSYSTEM35_SDL_VERSION 2 CACHE STRING "SDL major version for xsystem35" FORCE)
 set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 debugger in desktop bundle" FORCE)
+option(ALICEHUB_BUILD_SDL_HUB "Build SDL desktop hub" ON)
 
 # Enable 64-bit off_t / stat / fseeko / ftello on MinGW-w64 so >2 GiB game archives import cleanly.
 add_compile_definitions(_FILE_OFFSET_BITS=64)
@@ -24,7 +25,9 @@ find_package(ZLIB REQUIRED)
 find_package(PNG REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(Freetype REQUIRED)
-find_package(CURL REQUIRED)
+if(ALICEHUB_BUILD_SDL_HUB)
+  find_package(CURL REQUIRED)
+endif()
 find_package(LibArchive REQUIRED)
 find_package(OpenGL REQUIRED)
 find_package(Iconv REQUIRED)
@@ -35,37 +38,44 @@ if(NOT TARGET SDL2::SDL2)
   add_library(SDL2::SDL2 ALIAS PkgConfig::WIN_SDL2)
 endif()
 
-# Generate alicehub.ico from the app icon PNG and prepare the Win32 resource
-# script embedding both the app icon and UTF-8 + PerMonitorV2 DPI manifest.
-set(alicehub_icon_png "${CMAKE_CURRENT_LIST_DIR}/../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png")
-set(alicehub_icon_ico "${CMAKE_CURRENT_BINARY_DIR}/alicehub.ico")
+# Prepare the Win32 resource script embedding UTF-8 + PerMonitorV2 DPI manifest
+# (and alicehub.ico when building the SDL desktop hub).
 set(alicehub_manifest "${CMAKE_CURRENT_LIST_DIR}/alicehub.manifest")
-set(alicehub_rc "${CMAKE_CURRENT_BINARY_DIR}/alicehub.rc")
 set(alicehub_engine_rc "${CMAKE_CURRENT_BINARY_DIR}/alicehub_engine.rc")
-
-execute_process(
-  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/make-ico.py"
-    "${alicehub_icon_png}" "${alicehub_icon_ico}"
-  RESULT_VARIABLE ico_rc)
-if(NOT ico_rc EQUAL 0)
-  message(FATAL_ERROR "Failed to generate ${alicehub_icon_ico} from ${alicehub_icon_png}")
-endif()
-
-file(WRITE "${alicehub_rc}"
-  "1 ICON \"${alicehub_icon_ico}\"\n"
-  "1 24 \"${alicehub_manifest}\"\n")
 file(WRITE "${alicehub_engine_rc}"
   "1 24 \"${alicehub_manifest}\"\n")
 
-# Build the Hub and all three native engines into a unified install tree.
-add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" "${CMAKE_CURRENT_BINARY_DIR}/hub")
+if(ALICEHUB_BUILD_SDL_HUB)
+  set(alicehub_icon_png "${CMAKE_CURRENT_LIST_DIR}/../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png")
+  set(alicehub_icon_ico "${CMAKE_CURRENT_BINARY_DIR}/alicehub.ico")
+  set(alicehub_rc "${CMAKE_CURRENT_BINARY_DIR}/alicehub.rc")
+
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/make-ico.py"
+      "${alicehub_icon_png}" "${alicehub_icon_ico}"
+    RESULT_VARIABLE ico_rc)
+  if(NOT ico_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to generate ${alicehub_icon_ico} from ${alicehub_icon_png}")
+  endif()
+
+  file(WRITE "${alicehub_rc}"
+    "1 ICON \"${alicehub_icon_ico}\"\n"
+    "1 24 \"${alicehub_manifest}\"\n")
+endif()
+
+# Build the Hub (when enabled) and all three native engines into a unified install tree.
+if(ALICEHUB_BUILD_SDL_HUB)
+  add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" "${CMAKE_CURRENT_BINARY_DIR}/hub")
+endif()
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem4" "${CMAKE_CURRENT_BINARY_DIR}/xsystem4")
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem35" "${CMAKE_CURRENT_BINARY_DIR}/xsystem35")
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../system3" "${CMAKE_CURRENT_BINARY_DIR}/system3")
 
-# Embed icon + UTF-8/DPI manifest into AliceHub, and UTF-8/DPI manifest into
+# Embed icon + UTF-8/DPI manifest into AliceHub (when enabled), and UTF-8/DPI manifest into
 # engines (xsystem35 already compiles its own win/resources.rc).
-target_sources(AliceHub PRIVATE "${alicehub_rc}")
+if(ALICEHUB_BUILD_SDL_HUB)
+  target_sources(AliceHub PRIVATE "${alicehub_rc}")
+endif()
 target_sources(xsystem4 PRIVATE "${alicehub_engine_rc}")
 target_sources(system3 PRIVATE "${alicehub_engine_rc}")
 
@@ -81,14 +91,46 @@ target_compile_definitions(xsystem35 PRIVATE ALICEHUB_MODIFIER_SYSTEM35)
 target_compile_definitions(system3 PRIVATE ALICEHUB_MODIFIER_SYSTEM3)
 
 # Build GUI executables without flashing a console window when launched from Explorer.
-set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES
+set(_win32_gui_targets xsystem4 xsystem35 system3)
+if(ALICEHUB_BUILD_SDL_HUB)
+  list(APPEND _win32_gui_targets AliceHub)
+endif()
+set_target_properties(${_win32_gui_targets} PROPERTIES
   WIN32_EXECUTABLE TRUE)
 
-# Ensure AliceHub, its shared assets, and xsystem4 are installed into the portable tree.
-install(TARGETS AliceHub xsystem4 RUNTIME DESTINATION bin)
-install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hub/share/alicehub/"
-  DESTINATION share/alicehub
-  PATTERN "mincho.ttf" EXCLUDE)
+# Ensure AliceHub (when enabled), shared runtime assets, and xsystem4 are installed into the portable tree.
+if(ALICEHUB_BUILD_SDL_HUB)
+  install(TARGETS AliceHub xsystem4 RUNTIME DESTINATION bin)
+  install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hub/share/alicehub/"
+    DESTINATION share/alicehub
+    PATTERN "mincho.ttf" EXCLUDE)
+else()
+  get_filename_component(_win_repo_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+  include("${_win_repo_root}/cmake/Licenses.cmake")
+  set(_win_staged_share "${CMAKE_CURRENT_BINARY_DIR}/staged-share/alicehub")
+  file(MAKE_DIRECTORY
+    "${_win_staged_share}/fonts"
+    "${_win_staged_share}/soundfonts"
+    "${_win_staged_share}/support")
+  foreach(_asset VL-Gothic-Regular.ttf HanaMinA.ttf VL-Gothic-Regular.license HanaMinA.license)
+    configure_file("${_win_repo_root}/xsystem4/fonts/${_asset}" "${_win_staged_share}/fonts/${_asset}" COPYONLY)
+  endforeach()
+  configure_file("${_win_repo_root}/xsystem35/fonts/MTLc3m.ttf" "${_win_staged_share}/fonts/MTLc3m.ttf" COPYONLY)
+  configure_file("${_win_repo_root}/xsystem35/soundfonts/TimGM6mb.sf2" "${_win_staged_share}/soundfonts/TimGM6mb.sf2" COPYONLY)
+  alicehub_stage_common_repo_licenses("${_win_repo_root}" "${_win_staged_share}/support" _win_common_licenses)
+  set(_tp "${_win_repo_root}/licenses/third_party")
+  foreach(_lic
+      SDL.txt SDL2_mixer.txt minimp3.txt dr_flac.txt cglm.txt freetype.txt
+      libarchive.txt xz.txt zlib.txt bzip2.txt zstd.txt libffi.txt
+      libjpeg-turbo.txt libogg.txt libopus.txt libpng.txt libsndfile.txt
+      libvorbis.txt libwebp.txt flac.txt brotli.txt)
+    configure_file("${_tp}/${_lic}" "${_win_staged_share}/support/${_lic}" COPYONLY)
+  endforeach()
+  install(TARGETS xsystem4 RUNTIME DESTINATION bin)
+  install(DIRECTORY "${_win_staged_share}/"
+    DESTINATION share/alicehub
+    PATTERN "mincho.ttf" EXCLUDE)
+endif()
 
 # Isolated Windows integration test binary (excluded from default install/package).
 set(hub_src_dir "${CMAKE_CURRENT_LIST_DIR}/../switch/hub")

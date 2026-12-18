@@ -113,10 +113,6 @@
             android:screenOrientation="sensorLandscape"
             android:exported="false"
             >
-            <!-- Let Android know that we can handle some USB devices and should receive this event -->
-            <intent-filter>
-                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
-            </intent-filter>
             <!-- Drop file event -->
             <!--
             <intent-filter>

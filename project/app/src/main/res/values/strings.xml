@@ -292,15 +292,15 @@
     <string name="font_settings_line_spacing_value">Line spacing: %1$d%%</string>
     <string name="font_setting_line_spacing_title">Line Spacing</string>
     <string name="font_setting_line_spacing_hint">Relative to the default line spacing (%1$d–%2$d%%), 100 = default</string>
-    <string name="font_setting_line_spacing_applied">Line spacing set to %1$d%%; restart the game to apply</string>
+    <string name="font_setting_line_spacing_applied">Line spacing set to %1$d%%; takes effect on return to game or next launch</string>
     <string name="font_setting_reset_default">Reset to default</string>
     <string name="font_setting_reset_done">Reset to the default value</string>
     <string name="font_settings_overflow_guard">Prevent text overflow</string>
     <string name="font_settings_overflow_guard_desc">Wrap / shrink text automatically when a larger font would overflow the window (experimental)</string>
     <string name="font_settings_default_font_selected">Switched to the system default font</string>
-    <string name="font_settings_saved_restart">Saved; restart the game to apply</string>
-    <string name="font_setting_size_applied">Font size set to %1$d%%; restart the game to apply</string>
-    <string name="font_setting_spacing_applied">Letter spacing set to %1$d%%; restart the game to apply</string>
+    <string name="font_settings_saved_restart">Saved; takes effect on return to game or next launch</string>
+    <string name="font_setting_size_applied">Font size set to %1$d%%; takes effect on return to game or next launch</string>
+    <string name="font_setting_spacing_applied">Letter spacing set to %1$d%%; takes effect on return to game or next launch</string>
     <string name="save_tag_global">Global</string>
     <string name="save_tag_collection">Collection</string>
     <string name="save_tag_msgskip">Skip Data</string>

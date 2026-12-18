@@ -351,7 +351,7 @@ class XSystem4Activity : SDLActivity() {
         @JvmStatic
         @JvmName("supportsLiveUpscalingReload")
         internal fun supportsLiveUpscalingReload(isLegacySystem3: Boolean): Boolean =
-            !isLegacySystem3
+            true
 
         @JvmStatic
         @JvmName("applyUpscalingEnvInternal")
@@ -2088,6 +2088,10 @@ class XSystem4Activity : SDLActivity() {
         aiTranslatorOverlay?.reloadConfigAndSync()
         if (isLegacySystem3Game) {
             try {
+                reloadUpscalingFromConfig()
+            } catch (_: Throwable) {
+            }
+            try {
                 val curSeq = GameModifierBridge.getConfigSeq(this)
                 if (curSeq != lastSyncedConfigSeq) {
                     syncAllLocksToNative()
@@ -2196,6 +2200,10 @@ class XSystem4Activity : SDLActivity() {
         developerDebugHud?.onResume()
         aiTranslatorOverlay?.onActivityResume()
         if (isLegacySystem3Game) {
+            try {
+                reloadUpscalingFromConfig()
+            } catch (_: Throwable) {
+            }
             try {
                 val curSeq = GameModifierBridge.getConfigSeq(this)
                 if (curSeq != lastSyncedConfigSeq) {

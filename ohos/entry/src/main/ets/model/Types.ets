@@ -153,7 +153,6 @@ export interface GlobalSettings {
   customPaletteColor: string;
   defaultSort: CatalogSort;
   defaultHomeFilter: CatalogFilter;
-  highRefreshRate: boolean;
   keepScreenOn: boolean;
   onlineDisclaimerAgreed: boolean;
   onlineInstallEnabled: boolean;
@@ -470,7 +469,6 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     customPaletteColor: DEFAULT_CUSTOM_PALETTE_COLOR,
     defaultSort: 'default',
     defaultHomeFilter: 'all',
-    highRefreshRate: true,
     keepScreenOn: true,
     onlineDisclaimerAgreed: false,
     onlineInstallEnabled: false,
@@ -494,7 +492,6 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     customPaletteColor: src.customPaletteColor,
     defaultSort: src.defaultSort,
     defaultHomeFilter: src.defaultHomeFilter,
-    highRefreshRate: src.highRefreshRate,
     keepScreenOn: src.keepScreenOn,
     onlineDisclaimerAgreed: src.onlineDisclaimerAgreed,
     onlineInstallEnabled: src.onlineInstallEnabled,

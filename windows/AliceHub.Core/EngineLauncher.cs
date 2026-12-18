@@ -617,23 +617,54 @@ public static class EngineLauncher
         };
     }
 
+    public static string ResolveExplorerExecutablePath()
+    {
+        string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrWhiteSpace(windowsDir))
+        {
+            string candidate = Path.Combine(windowsDir, "explorer.exe");
+            if (File.Exists(candidate))
+                return candidate;
+        }
+        return "explorer.exe";
+    }
+
+    public static bool TryValidateExternalUrl(string? url, out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri? parsed))
+            return false;
+        if (parsed.Scheme != Uri.UriSchemeHttps && parsed.Scheme != Uri.UriSchemeHttp)
+            return false;
+        if (string.IsNullOrEmpty(parsed.Host))
+            return false;
+        uri = parsed;
+        return true;
+    }
+
     public static void OpenInExplorer(string path)
     {
-        if (!Directory.Exists(path) && !File.Exists(path))
+        if (string.IsNullOrWhiteSpace(path) || (!Directory.Exists(path) && !File.Exists(path)))
             return;
-        Process.Start(new ProcessStartInfo
+        string full = Path.GetFullPath(path);
+        var psi = new ProcessStartInfo
         {
-            FileName = "explorer.exe",
-            Arguments = $"\"{path}\"",
-            UseShellExecute = true,
-        });
+            FileName = ResolveExplorerExecutablePath(),
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add(full);
+        using Process? _ = Process.Start(psi);
     }
 
     public static void OpenUrl(string url)
     {
-        Process.Start(new ProcessStartInfo
+        if (!TryValidateExternalUrl(url, out Uri? uri) || uri is null)
+            return;
+        using Process? _ = Process.Start(new ProcessStartInfo
         {
-            FileName = url,
+            FileName = uri.AbsoluteUri,
             UseShellExecute = true,
         });
     }

@@ -75,7 +75,8 @@ public sealed class RuntimeGameSession : IDisposable
 
     public bool SupportsUiScale => SupportsFontScale;
 
-    public bool SupportsLiveUpscaler => Game.Engine == GameEngine.System4;
+    public bool SupportsLiveUpscaler =>
+        Game.Engine is GameEngine.System4 or GameEngine.System35;
 
     public bool SupportsScreenshot => SupportsRuntimeIpc;
 
@@ -248,7 +249,7 @@ public sealed class RuntimeSessionManager
         GameUpscalingConfig config,
         CancellationToken ct = default)
     {
-        if (game.Engine != GameEngine.System4)
+        if (game.Engine is not (GameEngine.System4 or GameEngine.System35))
             return Task.FromResult(false);
         string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, dataRoot);
         RuntimeGameSession? session = GetSessionForInstance(instanceId);

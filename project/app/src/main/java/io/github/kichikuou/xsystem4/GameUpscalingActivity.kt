@@ -546,7 +546,7 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
 
     private fun renderRunningNotice() {
         val changed = runningSameGame && runningUpscalingConfig != currentConfig
-        val liveApply = !isLegacySys3
+        val liveApply = true
         if (lastRenderedBannerVisible == changed && (!changed || lastRenderedBannerLive == liveApply)) {
             return
         }

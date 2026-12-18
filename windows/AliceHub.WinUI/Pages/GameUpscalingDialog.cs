@@ -297,16 +297,18 @@ internal static class GameUpscalingDialog
         panel.Children.Add(resetRow);
 
         string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, App.DataRoot);
-        bool isRunningSystem4 = game.Engine == GameEngine.System4 &&
+        bool supportsLiveUpscaler = game.Engine is GameEngine.System4 or GameEngine.System35;
+        bool isRunningLiveUpscaler = supportsLiveUpscaler &&
             RuntimeSessionManager.Shared.GetSessionForInstance(instanceId) is { SupportsLiveUpscaler: true, IsAlive: true };
-        string applyNotice = game.Engine == GameEngine.System4
-            ? (isRunningSystem4
-                ? T("仅用于当前实例，System 4 支持运行中实时生效，保存后无需重启游戏。",
-                    "Applies to this instance immediately — System 4 hot-reloads upscaling live without restarting.",
-                    "このインスタンスに即時適用されます。System 4 は再起動なしでリアルタイム反映に対応しています。")
-                : T("仅用于当前实例，System 4 支持游戏运行中实时热切换（无需重启），未运行时将在下次启动生效。",
-                    "Applies to this instance. System 4 supports live hot-reload while running (no restart needed).",
-                    "このインスタンスに適用されます。System 4 は実行中でも再起動なしで即時切替できます。"))
+        string engineName = game.EngineDisplayName;
+        string applyNotice = supportsLiveUpscaler
+            ? (isRunningLiveUpscaler
+                ? T($"仅用于当前实例，{engineName} 支持运行中实时生效，保存后无需重启游戏。",
+                    $"Applies to this instance immediately — {engineName} hot-reloads upscaling live without restarting.",
+                    $"このインスタンスに即時適用されます。{engineName} は再起動なしでリアルタイム反映に対応しています。")
+                : T($"仅用于当前实例，{engineName} 支持游戏运行中实时热切换（无需重启），未运行时将在下次启动生效。",
+                    $"Applies to this instance. {engineName} supports live hot-reload while running (no restart needed).",
+                    $"このインスタンスに適用されます。{engineName} は実行中でも再起動なしで即時切替できます。"))
             : T("仅用于当前实例，更改将在下次启动游戏时生效。",
                 "Applies to this instance on next launch.",
                 "このインスタンスの次回起動時に適用されます。");
@@ -531,7 +533,7 @@ internal static class GameUpscalingDialog
         };
 
         await dialog.ShowAsync();
-        if (saved && game.Engine == GameEngine.System4)
+        if (saved && game.Engine is GameEngine.System4 or GameEngine.System35)
         {
             App.RefreshRuntimeControlUpscaler(instanceId);
             bool appliedLive = await RuntimeSessionManager.Shared.TryApplyUpscalerForGameAsync(game, App.DataRoot, working);

@@ -159,16 +159,13 @@ public class GameUpscalingTest {
         }
     }
 
-    @Test public void changedUpscalerResumesLiveWithoutRestartForSystem4AndSystem35() throws Exception {
+    @Test public void changedUpscalerResumesLiveWithoutRestartForAllEngines() throws Exception {
         assertUpscalingLiveResume("Rance10.ain");
         assertUpscalingLiveResume("System39.ini");
+        assertUpscalingLiveResume("ADISK.DAT");
     }
 
-    @Test public void changedUpscalerPromptsBeforeRestartingSystem1To3() throws Exception {
-        assertUpscalingRestart("ADISK.DAT");
-    }
-
-    @Test public void changedFineTuningParamResumesLiveOnSystem4AndPromptsRestartOnLegacySystem3() throws Exception {
+    @Test public void changedFineTuningParamResumesLiveOnSystem4AndLegacySystem3() throws Exception {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             Item sys4Item = game("running_tuned_sys4", "Rance10.ain");
@@ -189,21 +186,14 @@ public class GameUpscalingTest {
             assertNull(ShadowAlertDialog.getLatestAlertDialog());
             assertFalse(ShadowProcess.wasKilled(pid));
 
-            // Legacy System 1-3 still requires restart confirmation when fine-tuning changes.
+            // Legacy System 1-3 also supports live hot-reload when fine-tuning changes.
             Item sys13Item = game("running_tuned_sys13", "ADISK.DAT");
             GameCatalog.INSTANCE.writeRunningGameRoot(activity, sys13Item.getPath().getPath());
             GameCatalog.INSTANCE.writeRunningUpscaling(activity, initial);
             GameUpscaling.setConfig(activity, sys13Item.getPath(), tuned);
-            GameCatalog.INSTANCE.launchGameItem(activity, sys13Item);
-            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
-            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(dialog);
-            assertTrue(dialog.isShowing());
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
-            assertFalse(ShadowProcess.wasKilled(pid));
-
-            GameCatalog.INSTANCE.writeRunningUpscaling(activity, tuned);
             assertEquals(tuned.serialize(), launchUpscaler(activity, sys13Item));
+            assertNull(ShadowAlertDialog.getLatestAlertDialog());
+            assertFalse(ShadowProcess.wasKilled(pid));
             GameCatalog.INSTANCE.clearRunningGameRoot(activity);
         }
     }
@@ -248,7 +238,7 @@ public class GameUpscalingTest {
         }
     }
 
-    @Test public void gameHubPlayButtonStaysResumeForLiveUpscalingAndSwitchesToStartForLegacySystem3() throws Exception {
+    @Test public void gameHubPlayButtonStaysResumeForLiveUpscalingAcrossAllEngines() throws Exception {
         Context app = org.robolectric.RuntimeEnvironment.getApplication();
         File root = AppStorage.INSTANCE.gameScanRoots(app, AppStorage.INSTANCE.gameRoots(app)).get(0);
         File sys4Dir = new File(root, "HubUpscaleLiveSys4");
@@ -286,7 +276,7 @@ public class GameUpscalingTest {
                         playBtn.getText().toString().contains(hub.getString(R.string.hub_btn_resume_game)));
             }
 
-            // 2. Running Legacy System 1-3 with changed upscaling -> Hub shows "Start Game" (restart required).
+            // 2. Running Legacy System 1-3 with changed upscaling -> Hub also shows "Resume Game" (live hot-reload).
             GameCatalog.INSTANCE.writeRunningGameRoot(app, sys13Dir.getPath());
             GameCatalog.INSTANCE.writeRunningUpscaling(app, GameUpscalingConfig.DEFAULT);
             GameUpscaling.setConfig(app, sys13Dir, GameUpscalingConfig.forMode(GameUpscaling.NEAREST));
@@ -297,8 +287,8 @@ public class GameUpscalingTest {
                          Robolectric.buildActivity(GameHubActivity.class, sys13Intent).setup()) {
                 GameHubActivity hub = ctrl.get();
                 Button playBtn = hub.findViewById(R.id.btn_hub_play);
-                assertTrue("Expected Start button for Legacy System 1-3 restart, got: " + playBtn.getText(),
-                        playBtn.getText().toString().contains(hub.getString(R.string.hub_btn_start_game)));
+                assertTrue("Expected Resume button for live-upscaling Legacy System 1-3, got: " + playBtn.getText(),
+                        playBtn.getText().toString().contains(hub.getString(R.string.hub_btn_resume_game)));
             }
         } finally {
             GameCatalog.INSTANCE.clearRunningGameRoot(app);
@@ -371,15 +361,15 @@ public class GameUpscalingTest {
         }
     }
 
-    @Test public void runningNoticeIsLiveForSystem4AndSystem35AndRestartForLegacySystem3() throws Exception {
+    @Test public void runningNoticeIsLiveForSystem4System35AndLegacySystem3() throws Exception {
         assertRunningNoticeText("Rance10.ain", GameCatalog.ID_RANCE10, R.string.upscaling_live_notice);
         assertRunningNoticeText("System39.ini", GameCatalog.ID_ESCALAYER, R.string.upscaling_live_notice);
-        assertRunningNoticeText("ADISK.DAT", GameCatalog.ID_RANCE1CLASSIC, R.string.upscaling_restart_notice);
+        assertRunningNoticeText("ADISK.DAT", GameCatalog.ID_RANCE1CLASSIC, R.string.upscaling_live_notice);
     }
 
-    @Test public void liveUpscalingEnvSyncAndReloadWorksForSystem4AndSystem35AndSkipsLegacySystem3() {
+    @Test public void liveUpscalingEnvSyncAndReloadWorksForSystem4System35AndLegacySystem3() {
         assertTrue(XSystem4Activity.supportsLiveUpscalingReload(false));
-        assertFalse(XSystem4Activity.supportsLiveUpscalingReload(true));
+        assertTrue(XSystem4Activity.supportsLiveUpscalingReload(true));
 
         Map<String, String> env = new LinkedHashMap<>();
         List<String> events = new ArrayList<>();
@@ -466,20 +456,22 @@ public class GameUpscalingTest {
         assertEquals("", env.get(GameUpscaling.ENV_MIN_SCALE));
         assertEquals(3, reloadCount.get());
 
-        // Legacy System 1-3 never performs live reload.
+        // Legacy System 1-3 also performs live reload (updates env, running marker, reload, redraw).
         env.clear();
-        assertNull(XSystem4Activity.applyLiveUpscalingInternal(
+        assertEquals(custom.normalized(), XSystem4Activity.applyLiveUpscalingInternal(
                 true,
                 custom,
                 (k, v) -> { env.put(k, v); return Unit.INSTANCE; },
                 cfg -> { writtenRunning.set(cfg); return Unit.INSTANCE; },
                 () -> { reloadCount.incrementAndGet(); return Unit.INSTANCE; },
                 () -> { redrawCount.incrementAndGet(); return Unit.INSTANCE; }));
-        assertTrue(env.isEmpty());
-        assertEquals(3, reloadCount.get());
+        assertEquals("anime4k", env.get(GameUpscaling.ENV_MODE));
+        assertEquals(custom.normalized(), writtenRunning.get());
+        assertEquals(4, reloadCount.get());
+        assertEquals(4, redrawCount.get());
     }
 
-    @Test public void onResumeUpscalingSyncReloadsWhenConfigChangesForSystem4AndSystem35() throws Exception {
+    @Test public void onResumeUpscalingSyncReloadsWhenConfigChangesForAllEngines() throws Exception {
         Item sys4Item = game("resume_sys4", "Rance10.ain");
         Item sys35Item = game("resume_sys35", "System39.ini");
         Item sys13Item = game("resume_sys13", "ADISK.DAT");
@@ -546,19 +538,23 @@ public class GameUpscalingTest {
         assertEquals(tuned.serialize(), readRunningUpscalingMarker(sys35));
         assertFalse(sys35.reloadUpscalingFromConfig());
 
-        // Legacy System 1-3 stays disabled for live hot-reload.
+        // Legacy System 1-3 also hot-reloads live on resume / config change.
         XSystem4Activity sys13 = Robolectric.buildActivity(
                 XSystem4Activity.class,
                 new Intent().putExtra(XSystem4Activity.EXTRA_GAME_ROOT, sys13Item.getPath().getPath())
         ).get();
-        assertFalse(sys13.supportsLiveUpscaling());
+        assertTrue(sys13.supportsLiveUpscaling());
         GameUpscaling.setConfig(sys13, sys13Item.getPath(), tuned);
+        assertTrue(sys13.reloadUpscalingFromConfig());
+        assertEquals(tuned, sys13.getCurrentUpscalingConfig());
+        assertEquals(tuned.serialize(), readRunningUpscalingMarker(sys13));
         assertFalse(sys13.reloadUpscalingFromConfig());
-        assertFalse(sys13.applyAndReloadUpscaling(tuned));
-        assertEquals(GameUpscalingConfig.DEFAULT, sys13.getCurrentUpscalingConfig());
+        assertTrue(sys13.applyAndReloadUpscaling(cas));
+        assertEquals(cas, sys13.getCurrentUpscalingConfig());
+        assertEquals(cas.serialize(), readRunningUpscalingMarker(sys13));
     }
 
-    @Test public void inGameOverlayUpscalingSwitcherAppliesLiveForSystem4AndSystem35() throws Exception {
+    @Test public void inGameOverlayUpscalingSwitcherAppliesLiveForAllEngines() throws Exception {
         Item sys4Item = game("overlay_sys4", "Rance10.ain");
         Item sys35Item = game("overlay_sys35", "System39.ini");
         Item sys13Item = game("overlay_sys13", "ADISK.DAT");
@@ -631,7 +627,7 @@ public class GameUpscalingTest {
         assertTrue("Expected live toast for System 3.5, got: " + sys35Toast,
                 sys35Toast.contains("live") || sys35Toast.contains("实时") || sys35Toast.contains("リアルタイム"));
 
-        // Legacy System 1-3: saves config and informs restart is required.
+        // Legacy System 1-3: saves config and applies live immediately.
         XSystem4Activity sys13 = Robolectric.buildActivity(
                 XSystem4Activity.class,
                 new Intent().putExtra(XSystem4Activity.EXTRA_GAME_ROOT, sys13Item.getPath().getPath())
@@ -644,11 +640,11 @@ public class GameUpscalingTest {
                 sys13Dlg.getListView().getChildAt(8), 8, sys13Dlg.getListView().getItemIdAtPosition(8));
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(GameUpscaling.NEAREST, GameUpscaling.getConfig(sys13, sys13Item.getPath()).getMode());
-        assertEquals(GameUpscalingConfig.DEFAULT, sys13.getCurrentUpscalingConfig());
+        assertEquals(GameUpscaling.NEAREST, sys13.getCurrentUpscalingConfig().getMode());
         String sys13Toast = ShadowToast.getTextOfLatestToast();
         assertNotNull(sys13Toast);
-        assertTrue("Expected restart toast for Legacy System 3, got: " + sys13Toast,
-                sys13Toast.contains("restart") || sys13Toast.contains("重启") || sys13Toast.contains("再起動"));
+        assertTrue("Expected live toast for Legacy System 3, got: " + sys13Toast,
+                sys13Toast.contains("live") || sys13Toast.contains("实时") || sys13Toast.contains("リアルタイム"));
     }
 
     private String readRunningUpscalingMarker(Context context) throws Exception {
@@ -731,36 +727,6 @@ public class GameUpscalingTest {
             assertEquals("nearest", launchUpscaler(activity, item));
             assertNull(ShadowAlertDialog.getLatestAlertDialog());
             assertFalse(ShadowProcess.wasKilled(pid));
-            GameCatalog.INSTANCE.clearRunningGameRoot(activity);
-            assertNull(GameCatalog.INSTANCE.getRunningGameState(activity).getUpscaling());
-        }
-    }
-
-    private void assertUpscalingRestart(String entry) throws Exception {
-        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            Activity activity = controller.get();
-            Item item = game("running", entry);
-            String key = LinkedGameStorage.resolveSaveDirBaseName(activity, item.getPath());
-            int pid = 8124;
-            ActivityManager manager = activity.getSystemService(ActivityManager.class);
-            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
-                    new ActivityManager.RunningAppProcessInfo(
-                            activity.getPackageName() + ":game", pid, new String[]{activity.getPackageName()})));
-            GameCatalog.INSTANCE.writeRunningGameRoot(activity, item.getPath().getPath());
-            GameCatalog.INSTANCE.writeRunningUpscaling(activity, GameUpscaling.DEFAULT);
-            GameUpscaling.set(activity, key, GameUpscaling.NEAREST);
-
-            GameCatalog.INSTANCE.launchGameItem(activity, item);
-            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
-            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(dialog);
-            assertTrue(dialog.isShowing());
-            assertFalse(ShadowProcess.wasKilled(pid));
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
-            assertFalse(ShadowProcess.wasKilled(pid));
-
-            GameCatalog.INSTANCE.writeRunningUpscaling(activity, GameUpscaling.NEAREST);
-            assertEquals("nearest", launchUpscaler(activity, item));
             GameCatalog.INSTANCE.clearRunningGameRoot(activity);
             assertNull(GameCatalog.INSTANCE.getRunningGameState(activity).getUpscaling());
         }

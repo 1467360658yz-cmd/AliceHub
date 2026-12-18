@@ -435,11 +435,12 @@ public sealed partial class RuntimeControlWindow : Window
         ResetUiScaleButton.Content = Strings.T(lang, "重置 (100%)", "Reset (100%)", "リセット (100%)");
 
         UpscalerSectionTitle.Text = Strings.T(lang, "画面超分", "Image Upscaling", "画面アップスケーリング");
+        string engineName = _session.Game.EngineDisplayName;
         UpscalerSubtitle.Text = Strings.T(
             lang,
-            "System 4 实时切换超分算法，无需重启游戏（自动保存为此游戏配置）",
-            "Switch upscaling live for System 4 without restarting (saved per game)",
-            "System 4 で再起動せずにアップスケーリングを即時切替（ゲームごとに保存）");
+            $"{engineName} 实时切换超分算法，无需重启游戏（自动保存为此游戏配置）",
+            $"Switch upscaling live for {engineName} without restarting (saved per game)",
+            $"{engineName} で再起動せずにアップスケーリングを即時切替（ゲームごとに保存）");
         PopulateUpscalerCombo(lang);
 
         QuickSaveSectionTitle.Text = Strings.T(lang, "即时存档", "Quick Save", "クイックセーブ");
@@ -1295,19 +1296,21 @@ public sealed partial class RuntimeControlWindow : Window
         {
             string? lastPath = _lastScreenshotPath ?? _session.LastScreenshotPath;
             string dataRoot = _session.DataRoot;
-            string args = await Task.Run(() =>
-                RuntimeControlClient.BuildExplorerRevealArguments(dataRoot, lastPath));
+            IReadOnlyList<string> args = await Task.Run(() =>
+                RuntimeControlClient.BuildExplorerRevealArgumentList(dataRoot, lastPath));
             if (_isClosed)
                 return;
-            if (string.IsNullOrWhiteSpace(args))
+            if (args.Count == 0)
                 throw new InvalidOperationException("Screenshot directory unavailable.");
 
-            using var _ = Process.Start(new ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
-                FileName = "explorer.exe",
-                Arguments = args,
-                UseShellExecute = true,
-            });
+                FileName = EngineLauncher.ResolveExplorerExecutablePath(),
+                UseShellExecute = false,
+            };
+            foreach (string arg in args)
+                psi.ArgumentList.Add(arg);
+            using var _ = Process.Start(psi);
         }
         catch
         {

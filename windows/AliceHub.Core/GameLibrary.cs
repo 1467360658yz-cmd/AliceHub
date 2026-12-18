@@ -1251,12 +1251,13 @@ public static class GameLibrary
         try
         {
             string full = Path.GetFullPath(folderPath);
-            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            var psi = new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "explorer.exe",
-                Arguments = $"\"{full}\"",
-                UseShellExecute = true,
-            });
+                FileName = EngineLauncher.ResolveExplorerExecutablePath(),
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add(full);
+            using var proc = System.Diagnostics.Process.Start(psi);
             return proc is not null;
         }
         catch

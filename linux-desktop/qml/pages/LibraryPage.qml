@@ -54,37 +54,43 @@ Kirigami.ScrollablePage {
         }
     }
 
-    ColumnLayout {
-        spacing: Kirigami.Units.largeSpacing
+    GridView {
+        id: grid
+        model: LibraryView
+        readonly property real minColW: Kirigami.Units.gridUnit * 12
+        readonly property int columns: Math.max(1, Math.min(8, Math.floor(Math.max(1, width) / minColW)))
+        cellWidth: width > 0 ? Math.max(1, Math.floor(width / columns)) : minColW
+        cellHeight: Math.max(1, Math.round(Kirigami.Units.gridUnit * 17.5))
+        cacheBuffer: cellHeight * 2
 
-        Kirigami.CardsLayout {
-            id: grid
-            Layout.fillWidth: true
-            maximumColumns: 8
-            maximumColumnWidth: Kirigami.Units.gridUnit * 14
-            minimumColumnWidth: Kirigami.Units.gridUnit * 11
-            visible: rep.count > 0
-            Repeater {
-                id: rep
-                model: LibraryView
-                delegate: GameCard {
-                    required property int index
-                    required property var model
-                    game: model
-                    onActivated: applicationWindow().openGame(LibraryView.get(index))
-                    onPlayRequested: {
-                        const g = LibraryView.get(index)
-                        const err = Launcher.launch(g.engine, g.name)
-                        if (err) applicationWindow().showMessage(g.title + ": " + err)
-                    }
+        delegate: Item {
+            id: delegateItem
+            required property int index
+            required property var model
+            width: grid.cellWidth
+            height: grid.cellHeight
+
+            GameCard {
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.smallSpacing
+                game: delegateItem.model || ({})
+                onActivated: {
+                    const g = LibraryView.get(delegateItem.index)
+                    if (g && g.path) applicationWindow().openGame(g)
+                }
+                onPlayRequested: {
+                    const g = LibraryView.get(delegateItem.index)
+                    if (!g || !g.name) return
+                    const err = Launcher.launch(g.engine, g.name)
+                    if (err) applicationWindow().showMessage(g.title + ": " + err)
                 }
             }
         }
 
         Kirigami.PlaceholderMessage {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignCenter
-            visible: rep.count === 0
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - Kirigami.Units.gridUnit * 4)
+            visible: grid.count === 0
             icon.name: "applications-games"
             text: LibraryView.category === "favorites" ? I18n.tr("暂无收藏游戏", "No favorite games yet", "お気に入りのゲームはまだありません")
                                                        : I18n.tr("游戏库为空", "Your library is empty", "ライブラリは空です")

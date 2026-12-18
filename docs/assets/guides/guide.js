@@ -1,4 +1,4 @@
-import { PLATFORMS, UI, GUIDES } from './guide-data.js?v=20261218c';
+import { PLATFORMS, UI, GUIDES } from './guide-data.js?v=20261218d';
 
 const ASSET_SUFFIXES = {
   android: '.apk',
@@ -113,7 +113,9 @@ function renderGuide() {
 
   // Sync top nav & back link
   document.querySelectorAll('.lang-btn').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.lang === currentLang);
+    const active = b.dataset.lang === currentLang;
+    b.classList.toggle('is-active', active);
+    b.setAttribute?.('aria-pressed', active ? 'true' : 'false');
   });
   const backEl = document.getElementById('nav-back');
   if (backEl) {

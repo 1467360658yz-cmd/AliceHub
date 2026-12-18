@@ -60,19 +60,32 @@ modules:
     build-commands:
       # Build only the three native engines + shared runtime assets (skip the SDL Hub binary and its JPEG artwork;
       # alicehub-linux embeds WebP cover art directly as Qt resources).
-      - cmake -G Ninja -S cmake/linux -B build-engines -DCMAKE_BUILD_TYPE=Release -DALICEHUB_DESKTOP_POSIX_IPC=ON -DALICEHUB_BUILD_SDL_HUB=OFF
-      - cmake --build build-engines --parallel
+      - cmake -G Ninja -S cmake/linux -B build-engines -DCMAKE_BUILD_TYPE=Release -DALICEHUB_DESKTOP_POSIX_IPC=ON -DALICEHUB_BUILD_SDL_HUB=OFF -DALICEHUB_APP_VERSION=flatpak
+      - cmake --build build-engines --parallel "${FLATPAK_BUILDER_N_JOBS:-$(nproc)}"
       - install -Dm755 -t /app/lib/alicehub build-engines/AppDir/usr/bin/xsystem4 build-engines/AppDir/usr/bin/xsystem35 build-engines/AppDir/usr/bin/system3
       - cp -a build-engines/AppDir/usr/lib/. /app/lib/
       - mkdir -p /app/share/alicehub && cp -a build-engines/AppDir/usr/share/alicehub/. /app/share/alicehub/
     sources:
       - type: dir
-        path: ../..
+        path: ../../cmake
+        dest: cmake
+      - type: dir
+        path: ../../xsystem4
+        dest: xsystem4
         skip:
-          - .git
-          - build-desktop
-          - build-flatpak
-          - .flatpak-builder
+          - test
+      - type: dir
+        path: ../../xsystem35
+        dest: xsystem35
+        skip:
+          - test
+          - doc
+          - tools
+      - type: dir
+        path: ../../licenses
+        dest: licenses
+      - type: file
+        path: ../../LICENSE
 
   - name: alicehub-linux
     buildsystem: cmake-ninja
