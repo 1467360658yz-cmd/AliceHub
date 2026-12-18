@@ -101,7 +101,45 @@ struct movie_context {
 	double stream_time;  // in seconds
 	uint32_t wall_time_ms;
 	SDL_mutex *timer_mutex;
+#ifdef __EMSCRIPTEN__
+	struct movie_em_audio_chunk *em_q;
+	unsigned em_q_head;
+	unsigned em_q_tail;
+	unsigned em_q_count;
+	bool em_audio_eof;
+	float em_out_interleaved[PLM_AUDIO_SAMPLES_PER_FRAME * 2];
+#endif
 };
+
+#ifdef __EMSCRIPTEN__
+#define MOVIE_EM_AUDIO_QUEUE_CAP 32
+struct movie_em_audio_chunk {
+	double time;
+	unsigned count;
+	float interleaved[PLM_AUDIO_SAMPLES_PER_FRAME * 2];
+};
+
+static void movie_em_fill_audio(struct movie_context *mc)
+{
+	if (!mc || !mc->plm || !mc->em_q || mc->em_audio_eof)
+		return;
+	while (mc->em_q_count < MOVIE_EM_AUDIO_QUEUE_CAP) {
+		SDL_LockMutex(mc->decoder_mutex);
+		plm_samples_t *frame = plm_decode_audio(mc->plm);
+		SDL_UnlockMutex(mc->decoder_mutex);
+		if (!frame) {
+			mc->em_audio_eof = true;
+			break;
+		}
+		struct movie_em_audio_chunk *slot = &mc->em_q[mc->em_q_tail];
+		slot->time = frame->time;
+		slot->count = frame->count > PLM_AUDIO_SAMPLES_PER_FRAME ? PLM_AUDIO_SAMPLES_PER_FRAME : frame->count;
+		memcpy(slot->interleaved, frame->interleaved, (size_t)slot->count * 2 * sizeof(float));
+		mc->em_q_tail = (mc->em_q_tail + 1) % MOVIE_EM_AUDIO_QUEUE_CAP;
+		mc->em_q_count++;
+	}
+}
+#endif
 
 static struct movie_context **active_movies = NULL;
 static int nr_active_movies = 0;
@@ -593,6 +631,36 @@ static int audio_callback(sts_mixer_sample_t *sample, void *data)
 	struct movie_context *mc = data;
 	assert(sample == &mc->sts_stream.sample);
 
+#ifdef __EMSCRIPTEN__
+	// Never call plm_decode_audio() inside the audio callback on WASM: .mpg files
+	// live on LAZYFS and fd_read cannot Asyncify-suspend inside audio mixing.
+	if (mc->em_q && mc->em_q_count > 0) {
+		struct movie_em_audio_chunk *slot = &mc->em_q[mc->em_q_head];
+		unsigned count = slot->count;
+		memcpy(mc->em_out_interleaved, slot->interleaved, (size_t)count * 2 * sizeof(float));
+		double t = slot->time;
+		mc->em_q_head = (mc->em_q_head + 1) % MOVIE_EM_AUDIO_QUEUE_CAP;
+		mc->em_q_count--;
+
+		sample->length = count * 2;
+		sample->data = mc->em_out_interleaved;
+		SDL_LockMutex(mc->timer_mutex);
+		mc->stream_time = t;
+		mc->wall_time_ms = SDL_GetTicks();
+		SDL_UnlockMutex(mc->timer_mutex);
+		return STS_STREAM_CONTINUE;
+	}
+	if (mc->em_audio_eof || !mc->em_q) {
+		sample->length = 0;
+		sample->data = NULL;
+		mc->voice = -1;
+		return STS_STREAM_COMPLETE;
+	}
+	memset(mc->em_out_interleaved, 0, sizeof(mc->em_out_interleaved));
+	sample->length = PLM_AUDIO_SAMPLES_PER_FRAME * 2;
+	sample->data = mc->em_out_interleaved;
+	return STS_STREAM_CONTINUE;
+#else
 	SDL_LockMutex(mc->decoder_mutex);
 	plm_samples_t *frame = plm_decode_audio(mc->plm);
 	SDL_UnlockMutex(mc->decoder_mutex);
@@ -611,6 +679,7 @@ static int audio_callback(sts_mixer_sample_t *sample, void *data)
 	mc->wall_time_ms = SDL_GetTicks();
 	SDL_UnlockMutex(mc->timer_mutex);
 	return STS_STREAM_CONTINUE;
+#endif
 }
 
 static void prepare_movie_shader(struct gfx_render_job *job, void *data)
@@ -909,6 +978,10 @@ void movie_free(struct movie_context *mc)
 	}
 	if (mc->plm)
 		plm_destroy(mc->plm);
+#ifdef __EMSCRIPTEN__
+	free(mc->em_q);
+	mc->em_q = NULL;
+#endif
 	gfx_unregister_reset_callback(movie_mc_on_gl_reset, mc);
 	if (mc->textures[0] && SDL_GL_GetCurrentContext() && glIsTexture(mc->textures[0]))
 		glDeleteTextures(3, mc->textures);
@@ -938,6 +1011,15 @@ bool movie_play(struct movie_context *mc)
 	mc->stream_time = 0.0;
 	mc->wall_time_ms = SDL_GetTicks();
 	if (plm_get_num_audio_streams(mc->plm) > 0 && plm_get_samplerate(mc->plm) > 0) {
+#ifdef __EMSCRIPTEN__
+		if (!mc->em_q)
+			mc->em_q = xcalloc(MOVIE_EM_AUDIO_QUEUE_CAP, sizeof(*mc->em_q));
+		mc->em_q_head = 0;
+		mc->em_q_tail = 0;
+		mc->em_q_count = 0;
+		mc->em_audio_eof = false;
+		movie_em_fill_audio(mc);
+#endif
 		mc->sts_stream.userdata = mc;
 		mc->sts_stream.callback = audio_callback;
 		mc->sts_stream.sample.frequency = plm_get_samplerate(mc->plm);
@@ -1052,6 +1134,9 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 		apeg->has_rendered_frame = true;
 		SDL_UnlockMutex(mc->decoder_mutex);
 	} else {
+#ifdef __EMSCRIPTEN__
+		movie_em_fill_audio(mc);
+#endif
 		// Decode a frame, unless we already have one.
 		frame = mc->pending_video_frame;
 		mc->pending_video_frame = NULL;

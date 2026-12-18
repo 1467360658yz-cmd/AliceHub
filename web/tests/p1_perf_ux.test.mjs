@@ -300,8 +300,9 @@ describe('P1 Web/WASM UX & Security', () => {
   it('Service Worker (web/sw.js) precaches app shell, cleans old shell caches only, and uses network-first HTML + cache-first static assets', async () => {
     const swSrc = fs.readFileSync(SW_PATH, 'utf8');
     const cacheStorage = createMockCacheStorage();
-    // Seed an old shell cache (should be deleted on activate) and asset_cache bucket (must be preserved!)
+    // Seed old shell caches (should be deleted on activate) and asset_cache bucket (must be preserved!)
     await cacheStorage.open('alicehub-web-shell-v0');
+    await cacheStorage.open('alicehub-web-shell-v1');
     await cacheStorage.open('alicehub-static-assets-v2');
 
     const listeners = new Map();
@@ -344,13 +345,14 @@ describe('P1 Web/WASM UX & Security', () => {
     listeners.get('install')({ waitUntil: (p) => { waitPromise = p; } });
     await waitPromise;
     assert.equal(skipWaitingCalled, true);
-    assert.equal(await cacheStorage.has('alicehub-web-shell-v1'), true);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v2'), true);
 
-    // 2. activate cleans old shell cache but preserves asset_cache.js bucket
+    // 2. activate cleans old shell caches but preserves asset_cache.js bucket
     listeners.get('activate')({ waitUntil: (p) => { waitPromise = p; } });
     await waitPromise;
     assert.equal(claimCalled, true);
     assert.equal(await cacheStorage.has('alicehub-web-shell-v0'), false);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v1'), false);
     assert.equal(await cacheStorage.has('alicehub-static-assets-v2'), true);
 
     // 3. HTML navigation -> network-first, then falls back to cache when offline
@@ -389,5 +391,22 @@ describe('P1 Web/WASM UX & Security', () => {
       assert.ok(MESSAGES[lang]['toast.webglContextLost']);
       assert.ok(MESSAGES[lang]['toast.webglContextRestored']);
     }
+  });
+
+  it('uses the AliceHub PNG mascot icon across web shell/manifest/SW and removes the local privacy banner', () => {
+    const webDir = path.resolve(__dirname, '..');
+    const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+    const manifest = JSON.parse(fs.readFileSync(path.join(webDir, 'manifest.webmanifest'), 'utf8'));
+    const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
+
+    assert.ok(fs.existsSync(path.join(webDir, 'assets/alice-icon.png')));
+    assert.equal(fs.existsSync(path.join(webDir, 'assets/alice-icon.svg')), false);
+    assert.ok(html.includes('./assets/alice-icon.png'));
+    assert.equal(html.includes('alice-icon.svg'), false);
+    assert.equal(html.includes('privacy-banner'), false);
+    assert.equal(manifest.icons[0].src, './assets/alice-icon.png');
+    assert.equal(manifest.icons[0].type, 'image/png');
+    assert.ok(sw.includes('./assets/alice-icon.png'));
+    assert.equal(sw.includes('alice-icon.svg'), false);
   });
 });

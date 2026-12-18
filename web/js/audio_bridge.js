@@ -11,30 +11,104 @@ const DRIFILE_WAVE = 2;
 const DRIFILE_BGM = 6;
 const CD_FPS = 75;
 const FM_BUFFER_FRAMES = 2048;
+const FM_FALLBACK_BUFFER_FRAMES = 4096;
+const AUDIO_DECODE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const AUDIO_DECODE_CACHE_MAX_INPUT = 2 * 1024 * 1024;
+
+export function createPlaybackAudioContext(
+  AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext || null,
+  { sampleRate = 0 } = {},
+) {
+  if (!AudioContextClass) return null;
+  if (sampleRate > 0) {
+    try {
+      return new AudioContextClass({ latencyHint: 'playback', sampleRate });
+    } catch {
+      // Fall back to browser default sample rate with playback latencyHint
+    }
+  }
+  try {
+    return new AudioContextClass({ latencyHint: 'playback' });
+  } catch {
+    return new AudioContextClass();
+  }
+}
 
 export const WORKLET_PROCESSOR_CODE = `
 class AliceHubFmProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.queue = [];
+    this.cap = 16384;
+    this.mask = 16383;
+    this.ringL = new Float32Array(this.cap);
+    this.ringR = new Float32Array(this.cap);
+    this.readPos = 0;
+    this.writePos = 0;
     this.queuedFrames = 0;
-    this.offset = 0;
+    this.liveFrames = 0;
     this.requested = 0;
+    this.chunkFrames = 2048;
+    this.silentWatermark = 4096;
+    this.liveWatermark = 10240;
     this.port.onmessage = (e) => {
       const msg = e.data;
       if (!msg) return;
+      if (msg.reset) {
+        this.readPos = 0;
+        this.writePos = 0;
+        this.queuedFrames = 0;
+        this.liveFrames = 0;
+        this.requested = 0;
+        return;
+      }
       if (this.requested > 0) this.requested--;
       if (typeof msg.silence === 'number') {
-        const frames = msg.silence | 0;
+        const frames = Math.min(msg.silence | 0, this.cap - this.queuedFrames);
         if (frames > 0) {
-          this.queue.push({ silence: frames });
+          let w = this.writePos;
+          const first = Math.min(frames, this.cap - w);
+          this.ringL.fill(0, w, w + first);
+          this.ringR.fill(0, w, w + first);
+          const rem = frames - first;
+          if (rem > 0) {
+            this.ringL.fill(0, 0, rem);
+            this.ringR.fill(0, 0, rem);
+          }
+          this.writePos = (w + frames) & this.mask;
           this.queuedFrames += frames;
         }
         return;
       }
       if (!msg.left || !msg.right) return;
-      this.queue.push(msg);
-      this.queuedFrames += msg.left.length;
+      const srcL = msg.left;
+      const srcR = msg.right;
+      // When live audio arrives after idle silence, trim excess queued silence so music starts promptly.
+      if (this.liveFrames === 0 && this.queuedFrames > 256) {
+        const drop = this.queuedFrames - 256;
+        this.readPos = (this.readPos + drop) & this.mask;
+        this.queuedFrames = 256;
+      }
+      const frames = Math.min(srcL.length, this.cap - this.queuedFrames);
+      if (frames > 0) {
+        let w = this.writePos;
+        const first = Math.min(frames, this.cap - w);
+        this.ringL.set(srcL.subarray(0, first), w);
+        this.ringR.set(srcR.subarray(0, first), w);
+        const rem = frames - first;
+        if (rem > 0) {
+          this.ringL.set(srcL.subarray(first, frames), 0);
+          this.ringR.set(srcR.subarray(first, frames), 0);
+        }
+        this.writePos = (w + frames) & this.mask;
+        this.queuedFrames += frames;
+        this.liveFrames = this.queuedFrames;
+      }
+      // Return buffers to main-thread pool to avoid steady-state GC pauses.
+      try {
+        this.port.postMessage({ recycle: true, left: srcL, right: srcR }, [srcL.buffer, srcR.buffer]);
+      } catch (_err) {
+        // Ignore in mock ports that do not support transfer lists
+      }
     };
   }
   process(inputs, outputs) {
@@ -43,42 +117,31 @@ class AliceHubFmProcessor extends AudioWorkletProcessor {
     const outL = out[0];
     const outR = out[1] || out[0];
     const need = outL.length;
-    let written = 0;
-    while (written < need && this.queue.length > 0) {
-      const cur = this.queue[0];
-      if (cur.silence) {
-        const avail = cur.silence - this.offset;
-        const take = Math.min(need - written, avail);
-        outL.fill(0, written, written + take);
-        if (outR !== outL) outR.fill(0, written, written + take);
-        written += take;
-        this.offset += take;
-        this.queuedFrames -= take;
-        if (this.offset >= cur.silence) {
-          this.queue.shift();
-          this.offset = 0;
-        }
-      } else {
-        const avail = cur.left.length - this.offset;
-        const take = Math.min(need - written, avail);
-        outL.set(cur.left.subarray(this.offset, this.offset + take), written);
-        outR.set(cur.right.subarray(this.offset, this.offset + take), written);
-        written += take;
-        this.offset += take;
-        this.queuedFrames -= take;
-        if (this.offset >= cur.left.length) {
-          this.queue.shift();
-          this.offset = 0;
-        }
+    const take = Math.min(need, this.queuedFrames);
+    if (take > 0) {
+      let r = this.readPos;
+      const first = Math.min(take, this.cap - r);
+      outL.set(this.ringL.subarray(r, r + first), 0);
+      if (outR !== outL) outR.set(this.ringR.subarray(r, r + first), 0);
+      const rem = take - first;
+      if (rem > 0) {
+        outL.set(this.ringL.subarray(0, rem), first);
+        if (outR !== outL) outR.set(this.ringR.subarray(0, rem), first);
+      }
+      this.readPos = (r + take) & this.mask;
+      this.queuedFrames -= take;
+      if (this.liveFrames > 0) {
+        this.liveFrames = Math.max(0, this.liveFrames - take);
       }
     }
-    for (let i = written; i < need; i++) {
-      outL[i] = 0;
-      if (outR !== outL) outR[i] = 0;
+    if (take < need) {
+      outL.fill(0, take, need);
+      if (outR !== outL) outR.fill(0, take, need);
     }
-    while (this.queuedFrames + this.requested * 2048 < 4096 && this.requested < 4) {
+    const target = this.liveFrames > 0 ? this.liveWatermark : this.silentWatermark;
+    while (this.queuedFrames + this.requested * this.chunkFrames < target && this.requested < 6) {
       this.requested++;
-      this.port.postMessage({ need: 2048 });
+      this.port.postMessage({ need: this.chunkFrames });
     }
     return true;
   }
@@ -86,13 +149,229 @@ class AliceHubFmProcessor extends AudioWorkletProcessor {
 registerProcessor('alicehub-fm-processor', AliceHubFmProcessor);
 `;
 
+export const PCM_WORKLET_PROCESSOR_CODE = `
+class AliceHubPcmProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const opts = (options && options.processorOptions) || {};
+    this.srcSampleRate = opts.srcSampleRate > 0 ? opts.srcSampleRate : 44100;
+    this.dstSampleRate = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : this.srcSampleRate;
+    this.ratio = this.srcSampleRate / this.dstSampleRate;
+    this.exactRate = Math.abs(this.ratio - 1.0) < 1e-6;
+    this.cap = 16384;
+    this.mask = 16383;
+    this.ringL = new Float32Array(this.cap);
+    this.ringR = new Float32Array(this.cap);
+    this.readPos = 0;
+    this.writePos = 0;
+    this.queuedFrames = 0;
+    this.fracPos = 0;
+    this.lastL = 0;
+    this.lastR = 0;
+    this.requested = 0;
+    this.paused = false;
+    this.chunkFrames = 2048;
+    this.targetWatermark = 10240;
+    this.port.onmessage = (e) => {
+      const msg = e.data;
+      if (!msg) return;
+      if (typeof msg.paused === 'boolean') {
+        this.paused = msg.paused;
+        if (this.paused) {
+          this.readPos = 0;
+          this.writePos = 0;
+          this.queuedFrames = 0;
+          this.fracPos = 0;
+          this.requested = 0;
+        }
+        return;
+      }
+      if (msg.reset) {
+        this.readPos = 0;
+        this.writePos = 0;
+        this.queuedFrames = 0;
+        this.fracPos = 0;
+        this.requested = 0;
+        return;
+      }
+      if (this.requested > 0) this.requested--;
+      if (typeof msg.silence === 'number') {
+        const frames = Math.min(msg.silence | 0, this.cap - this.queuedFrames);
+        if (frames > 0) {
+          let w = this.writePos;
+          const first = Math.min(frames, this.cap - w);
+          this.ringL.fill(0, w, w + first);
+          this.ringR.fill(0, w, w + first);
+          const rem = frames - first;
+          if (rem > 0) {
+            this.ringL.fill(0, 0, rem);
+            this.ringR.fill(0, 0, rem);
+          }
+          this.writePos = (w + frames) & this.mask;
+          this.queuedFrames += frames;
+        }
+        return;
+      }
+      if (!msg.left || !msg.right) return;
+      const srcL = msg.left;
+      const srcR = msg.right;
+      const frames = Math.min(srcL.length, this.cap - this.queuedFrames);
+      if (frames > 0) {
+        let w = this.writePos;
+        const first = Math.min(frames, this.cap - w);
+        this.ringL.set(srcL.subarray(0, first), w);
+        this.ringR.set(srcR.subarray(0, first), w);
+        const rem = frames - first;
+        if (rem > 0) {
+          this.ringL.set(srcL.subarray(first, frames), 0);
+          this.ringR.set(srcR.subarray(first, frames), 0);
+        }
+        this.writePos = (w + frames) & this.mask;
+        this.queuedFrames += frames;
+      }
+      try {
+        this.port.postMessage({ recycle: true, left: srcL, right: srcR }, [srcL.buffer, srcR.buffer]);
+      } catch (_err) {
+        // Ignore in mock ports
+      }
+    };
+  }
+  process(inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const outL = out[0];
+    const outR = out[1] || out[0];
+    const need = outL.length;
+    if (this.paused) {
+      outL.fill(0);
+      if (outR !== outL) outR.fill(0);
+      return true;
+    }
+    if (this.exactRate) {
+      const take = Math.min(need, this.queuedFrames);
+      if (take > 0) {
+        let r = this.readPos;
+        const first = Math.min(take, this.cap - r);
+        outL.set(this.ringL.subarray(r, r + first), 0);
+        if (outR !== outL) outR.set(this.ringR.subarray(r, r + first), 0);
+        const rem = take - first;
+        if (rem > 0) {
+          outL.set(this.ringL.subarray(0, rem), first);
+          if (outR !== outL) outR.set(this.ringR.subarray(0, rem), first);
+        }
+        this.readPos = (r + take) & this.mask;
+        this.queuedFrames -= take;
+        this.lastL = outL[take - 1];
+        this.lastR = outR[take - 1];
+      }
+      if (take < need) {
+        // Smooth decay on rare underrun to avoid hard click
+        let l = this.lastL;
+        let r = this.lastR;
+        for (let i = take; i < need; i++) {
+          l *= 0.85;
+          r *= 0.85;
+          outL[i] = l;
+          if (outR !== outL) outR[i] = r;
+        }
+        this.lastL = l;
+        this.lastR = r;
+      }
+    } else {
+      const mask = this.mask;
+      const ringL = this.ringL;
+      const ringR = this.ringR;
+      let r = this.readPos;
+      let q = this.queuedFrames;
+      let frac = this.fracPos;
+      const step = this.ratio;
+      let i = 0;
+      for (; i < need && q >= 2; i++) {
+        const nextIdx = (r + 1) & mask;
+        const l = ringL[r] + (ringL[nextIdx] - ringL[r]) * frac;
+        const rv = ringR[r] + (ringR[nextIdx] - ringR[r]) * frac;
+        outL[i] = l;
+        if (outR !== outL) outR[i] = rv;
+        frac += step;
+        const adv = frac | 0;
+        if (adv > 0) {
+          frac -= adv;
+          const consume = Math.min(adv, q);
+          r = (r + consume) & mask;
+          q -= consume;
+        }
+      }
+      this.readPos = r;
+      this.queuedFrames = q;
+      this.fracPos = frac;
+      if (i > 0) {
+        this.lastL = outL[i - 1];
+        this.lastR = outR[i - 1];
+      }
+      if (i < need) {
+        let l = this.lastL;
+        let rv = this.lastR;
+        for (; i < need; i++) {
+          l *= 0.85;
+          rv *= 0.85;
+          outL[i] = l;
+          if (outR !== outL) outR[i] = rv;
+        }
+        this.lastL = l;
+        this.lastR = rv;
+      }
+    }
+    while (this.queuedFrames + this.requested * this.chunkFrames < this.targetWatermark && this.requested < 6) {
+      this.requested++;
+      this.port.postMessage({ need: this.chunkFrames });
+    }
+    return true;
+  }
+}
+registerProcessor('alicehub-pcm-processor', AliceHubPcmProcessor);
+`;
+
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
+}
+
+function setGainSmooth(gainParam, target, ctx) {
+  if (!gainParam) return;
+  if (ctx && typeof gainParam.setTargetAtTime === 'function' && Number.isFinite(ctx.currentTime)) {
+    try {
+      gainParam.setTargetAtTime(target, ctx.currentTime, 0.005);
+      return;
+    } catch {
+      // Fall through to direct assignment
+    }
+  }
+  gainParam.value = target;
+}
+
+function hashAudioBytes(bytes) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const len = bytes.byteLength;
+  const step = len > 4096 ? Math.floor(len / 512) : 1;
+  for (let i = 0; i < len; i += step) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ b, 0x85ebca6b) >>> 0;
+  }
+  // Mix tail bytes to distinguish files with identical prefixes
+  const tailStart = Math.max(0, len - 32);
+  for (let i = tailStart; i < len; i++) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b) >>> 0;
+  }
+  return `${len}:${h1.toString(16)}:${h2.toString(16)}`;
 }
 
 export function createXSystem35Bridge(moduleRef, options = {}) {
   const {
     AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext || null,
+    audioContext: prewarmedAudioContext = null,
     fetchFn = globalThis.fetch?.bind(globalThis),
     cacheStorage = undefined,
     promptFn = typeof globalThis.prompt === 'function' ? globalThis.prompt.bind(globalThis) : null,
@@ -156,38 +435,44 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   function applyBusGains() {
     if (!masterGain) return;
     if (bgMuted) {
-      masterGain.gain.value = 0;
+      setGainSmooth(masterGain.gain, 0, audioCtx);
       return;
     }
     if (mixerMode === 'bridge') {
       const mMuted = (userMixer.muteMask & 1) !== 0;
       const bMuted = (userMixer.muteMask & 2) !== 0;
       const sMuted = (userMixer.muteMask & 4) !== 0;
-      masterGain.gain.value = mMuted ? 0 : clamp(userMixer.master, 0, 150) / 100;
+      setGainSmooth(masterGain.gain, mMuted ? 0 : clamp(userMixer.master, 0, 150) / 100, audioCtx);
       if (bgmBusGain) {
-        bgmBusGain.gain.value = bMuted ? 0 : clamp(userMixer.bgm, 0, 200) / 100;
+        setGainSmooth(bgmBusGain.gain, bMuted ? 0 : clamp(userMixer.bgm, 0, 200) / 100, audioCtx);
       }
       if (seBusGain) {
-        seBusGain.gain.value = sMuted ? 0 : clamp(userMixer.se, 0, 200) / 100;
+        setGainSmooth(seBusGain.gain, sMuted ? 0 : clamp(userMixer.se, 0, 200) / 100, audioCtx);
       }
     } else {
-      masterGain.gain.value = 1.0;
-      if (bgmBusGain) bgmBusGain.gain.value = 1.0;
-      if (seBusGain) seBusGain.gain.value = 1.0;
+      setGainSmooth(masterGain.gain, 1.0, audioCtx);
+      if (bgmBusGain) setGainSmooth(bgmBusGain.gain, 1.0, audioCtx);
+      if (seBusGain) setGainSmooth(seBusGain.gain, 1.0, audioCtx);
     }
   }
 
   function ensureAudioContext() {
     if (disposed || !enableWebAudio) return null;
-    if (!audioCtx && AudioContextClass) {
-      audioCtx = new AudioContextClass();
-      masterGain = audioCtx.createGain();
-      bgmBusGain = audioCtx.createGain();
-      seBusGain = audioCtx.createGain();
-      bgmBusGain.connect(masterGain);
-      seBusGain.connect(masterGain);
-      masterGain.connect(audioCtx.destination);
-      applyBusGains();
+    if (!audioCtx) {
+      const candidate =
+        prewarmedAudioContext && prewarmedAudioContext.state !== 'closed'
+          ? prewarmedAudioContext
+          : createPlaybackAudioContext(AudioContextClass);
+      if (candidate) {
+        audioCtx = candidate;
+        masterGain = audioCtx.createGain();
+        bgmBusGain = audioCtx.createGain();
+        seBusGain = audioCtx.createGain();
+        bgmBusGain.connect(masterGain);
+        seBusGain.connect(masterGain);
+        masterGain.connect(audioCtx.destination);
+        applyBusGains();
+      }
     }
     if (
       audioCtx &&
@@ -253,13 +538,59 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     }
   }
 
+  // Bounded decoded AudioBuffer LRU cache for short repeated SE/voice clips
+  const decodedAudioCache = new Map(); // key -> { buffer, bytes }
+  let decodedAudioCacheBytes = 0;
+
+  function estimateDecodedBufferBytes(buf) {
+    if (!buf) return 0;
+    const ch = Math.max(1, buf.numberOfChannels || 1);
+    const len = Math.max(0, buf.length || 0);
+    return ch * len * 4;
+  }
+
+  function getCachedDecodedAudio(key) {
+    const entry = decodedAudioCache.get(key);
+    if (!entry) return null;
+    decodedAudioCache.delete(key);
+    decodedAudioCache.set(key, entry);
+    return entry.buffer;
+  }
+
+  function putCachedDecodedAudio(key, buffer) {
+    const estBytes = estimateDecodedBufferBytes(buffer);
+    if (estBytes <= 0 || estBytes > AUDIO_DECODE_CACHE_MAX_BYTES / 2) return;
+    if (decodedAudioCache.has(key)) {
+      decodedAudioCacheBytes -= decodedAudioCache.get(key).bytes;
+      decodedAudioCache.delete(key);
+    }
+    decodedAudioCache.set(key, { buffer, bytes: estBytes });
+    decodedAudioCacheBytes += estBytes;
+    while (decodedAudioCacheBytes > AUDIO_DECODE_CACHE_MAX_BYTES && decodedAudioCache.size > 1) {
+      const oldestKey = decodedAudioCache.keys().next().value;
+      const oldest = decodedAudioCache.get(oldestKey);
+      decodedAudioCache.delete(oldestKey);
+      decodedAudioCacheBytes -= oldest?.bytes || 0;
+    }
+  }
+
   async function decodeAudioBytes(bytes) {
     if (!bytes || bytes.byteLength === 0) return null;
     const ctx = ensureAudioContext();
     if (!ctx || typeof ctx.decodeAudioData !== 'function') return null;
+    const cacheable = bytes.byteLength <= AUDIO_DECODE_CACHE_MAX_INPUT;
+    const cacheKey = cacheable ? hashAudioBytes(bytes) : null;
+    if (cacheKey) {
+      const cached = getCachedDecodedAudio(cacheKey);
+      if (cached) return cached;
+    }
     try {
       const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      return await ctx.decodeAudioData(copy);
+      const decoded = await ctx.decodeAudioData(copy);
+      if (decoded && cacheKey) {
+        putCachedDecodedAudio(cacheKey, decoded);
+      }
+      return decoded;
     } catch {
       return null;
     }
@@ -370,6 +701,27 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   let fmWorkletUrl = null;
   let fmWasmBufPtr = 0;
   let fmWasmBufFrames = FM_BUFFER_FRAMES;
+  const fmBufPool = []; // Recycled { left: Float32Array, right: Float32Array } pairs
+  const fmPendingRetries = []; // { frames, attempts } deferred while Asyncify is mid-unwind/rewind
+  let fmRetryTimer = null;
+
+  function acquireFmPair(nFrames) {
+    for (let i = fmBufPool.length - 1; i >= 0; i--) {
+      const pair = fmBufPool[i];
+      if (pair.left.length === nFrames && pair.right.length === nFrames && pair.left.buffer.byteLength > 0 && pair.right.buffer.byteLength > 0) {
+        fmBufPool.splice(i, 1);
+        return pair;
+      }
+    }
+    return { left: new Float32Array(nFrames), right: new Float32Array(nFrames) };
+  }
+
+  function recycleFmPair(left, right) {
+    if (!left || !right || left.buffer.byteLength === 0 || right.buffer.byteLength === 0) return;
+    if (fmBufPool.length < 8) {
+      fmBufPool.push({ left, right });
+    }
+  }
 
   function computeSlotGain(slotState) {
     const ch = slotState.ch >= 0 && slotState.ch < valance.length ? slotState.ch : 1;
@@ -458,6 +810,23 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       src.loop = true;
       slotState.loopInfinite = true;
       slotState.remainingLoops = 0;
+    } else if (
+      loop > 1 &&
+      slotState.buffer.duration > 0 &&
+      typeof globalThis.AudioBufferSourceNode === 'function' &&
+      src instanceof globalThis.AudioBufferSourceNode
+    ) {
+      // Sample-accurate finite looping on WebAudio render thread (zero main-thread gap)
+      src.loop = true;
+      slotState.loopInfinite = false;
+      slotState.remainingLoops = 0;
+      src.start(slotState.startTime);
+      try {
+        src.stop(slotState.startTime + (loop | 0) * slotState.buffer.duration);
+      } catch {
+        // ignore if stop scheduling is unsupported
+      }
+      return true;
     } else {
       src.loop = false;
       slotState.loopInfinite = false;
@@ -493,14 +862,14 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     return true;
   }
 
-  function pumpFmBuffer(frames) {
+  function pumpFmBufferDetailed(frames) {
     const mod = getModule();
     if (disposed || !mod || typeof mod._audio_callback !== 'function' || !fmWasmBufPtr || frames <= 0) {
-      return null;
+      return { status: 'silent', samples: null };
     }
     // Never re-enter WASM exports (_malloc / _audio_callback) while an Asyncify unwind/rewind is active.
     if (mod.Asyncify && mod.Asyncify.state !== 0) {
-      return null;
+      return { status: 'asyncify', samples: null };
     }
     let nFrames = frames | 0;
     if (nFrames > fmWasmBufFrames) {
@@ -525,23 +894,28 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     }
     const rendered = mod._audio_callback(fmWasmBufPtr, nFrames);
     if (rendered === 0 || rendered === false) {
-      return null;
+      return { status: 'silent', samples: null };
     }
     const heap16 = mod.HEAP16;
-    if (!heap16) return null;
-    const left = new Float32Array(nFrames);
-    const right = new Float32Array(nFrames);
+    if (!heap16) return { status: 'silent', samples: null };
+    const { left, right } = acquireFmPair(nFrames);
     const base = fmWasmBufPtr >>> 1;
+    const inv = 1 / 32768;
     for (let i = 0; i < nFrames; i++) {
-      left[i] = heap16[base + i * 2] / 32768;
-      right[i] = heap16[base + i * 2 + 1] / 32768;
+      left[i] = heap16[base + i * 2] * inv;
+      right[i] = heap16[base + i * 2 + 1] * inv;
     }
-    return { left, right };
+    return { status: 'ok', samples: { left, right } };
+  }
+
+  function pumpFmBuffer(frames) {
+    const res = pumpFmBufferDetailed(frames);
+    return res.status === 'ok' ? res.samples : null;
   }
 
   function attachScriptProcessorFmHook(ctx) {
     if (typeof ctx.createScriptProcessor !== 'function') return;
-    const sp = ctx.createScriptProcessor(FM_BUFFER_FRAMES, 0, 2);
+    const sp = ctx.createScriptProcessor(FM_FALLBACK_BUFFER_FRAMES, 0, 2);
     sp.onaudioprocess = (ev) => {
       const outL = ev.outputBuffer.getChannelData(0);
       const outR = ev.outputBuffer.numberOfChannels > 1 ? ev.outputBuffer.getChannelData(1) : outL;
@@ -549,6 +923,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       if (samples) {
         outL.set(samples.left);
         if (outR !== outL) outR.set(samples.right);
+        recycleFmPair(samples.left, samples.right);
       } else {
         outL.fill(0);
         if (outR !== outL) outR.fill(0);
@@ -708,7 +1083,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       }
       st.volume = vol;
       if (st.gainNode) {
-        st.gainNode.gain.value = computeSlotGain(st);
+        setGainSmooth(st.gainNode.gain, computeSlotGain(st), audioCtx);
       }
     },
 
@@ -739,7 +1114,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       }
       for (const st of pcmSlots.values()) {
         if (st.gainNode) {
-          st.gainNode.gain.value = computeSlotGain(st);
+          setGainSmooth(st.gainNode.gain, computeSlotGain(st), audioCtx);
         }
       }
     },
@@ -776,16 +1151,52 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
               numberOfOutputs: 1,
               outputChannelCount: [2],
             });
+            const flushFmRetries = () => {
+              fmRetryTimer = null;
+              if (disposed || fmHookNode !== node) {
+                fmPendingRetries.length = 0;
+                return;
+              }
+              while (fmPendingRetries.length > 0) {
+                const req = fmPendingRetries[0];
+                const res = pumpFmBufferDetailed(req.frames);
+                if (res.status === 'ok' && res.samples) {
+                  fmPendingRetries.shift();
+                  node.port.postMessage(res.samples, [res.samples.left.buffer, res.samples.right.buffer]);
+                } else if (res.status === 'asyncify' && req.attempts < 25) {
+                  req.attempts += 1;
+                  if (fmRetryTimer === null) {
+                    fmRetryTimer = trackTimeout(flushFmRetries, 4);
+                  }
+                  return;
+                } else {
+                  fmPendingRetries.shift();
+                  node.port.postMessage({ silence: req.frames });
+                }
+              }
+            };
             const postFmChunk = (nFrames) => {
-              const samples = pumpFmBuffer(nFrames);
-              if (samples) {
-                node.port.postMessage(samples, [samples.left.buffer, samples.right.buffer]);
+              const res = pumpFmBufferDetailed(nFrames);
+              if (res.status === 'ok' && res.samples) {
+                node.port.postMessage(res.samples, [res.samples.left.buffer, res.samples.right.buffer]);
+              } else if (res.status === 'asyncify') {
+                // Defer briefly instead of splicing a 42.7 ms silence gap into playing FM music
+                fmPendingRetries.push({ frames: nFrames, attempts: 0 });
+                if (fmRetryTimer === null) {
+                  fmRetryTimer = trackTimeout(flushFmRetries, 4);
+                }
               } else {
                 node.port.postMessage({ silence: nFrames });
               }
             };
             node.port.onmessage = (ev) => {
-              const frames = ev.data?.need || FM_BUFFER_FRAMES;
+              const msg = ev.data;
+              if (!msg) return;
+              if (msg.recycle) {
+                recycleFmPair(msg.left, msg.right);
+                return;
+              }
+              const frames = msg.need || FM_BUFFER_FRAMES;
               postFmChunk(frames);
             };
             node.connect(bgmBusGain || masterGain || ctx.destination);
@@ -834,6 +1245,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   let cdValance = 100; // 0..100
   let cdStopTimer = null;
   let cdPlayGen = 0;
+  let cdPendingFade = null; // { timeMs, targetVol } if fade() arrives before decode completes
 
   function effectiveCdGain() {
     return clamp(cdVolume, 0, 1) * clamp(cdValance, 0, 300) / 100;
@@ -841,6 +1253,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
 
   function stopCdImmediate() {
     cdPlayGen += 1;
+    cdPendingFade = null;
     if (cdStopTimer !== null) {
       clearTrackedTimer(cdStopTimer);
       cdStopTimer = null;
@@ -913,13 +1326,19 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     return null;
   }
 
-  function startCdPlaybackFromBytes(gen, bytes, loop) {
+  function startCdPlaybackFromBytes(gen, bytes, loop, loopStartSec = 0, loopEndSec = 0, fadeMs = 0, targetVol = null) {
     if (!bytes) {
       if (gen === cdPlayGen) {
         cdPlaying = false;
         cdCurrentTrack = 0;
       }
       return;
+    }
+    if (targetVol !== null && targetVol !== undefined && Number.isFinite(targetVol)) {
+      cdVolume = targetVol > 1 ? clamp(targetVol / 100, 0, 1) : clamp(targetVol, 0, 1);
+    }
+    if (fadeMs > 0) {
+      cdPendingFade = { timeMs: fadeMs, targetVol: cdVolume };
     }
     decodeAudioBytes(bytes).then((buffer) => {
       if (disposed || gen !== cdPlayGen || !buffer) {
@@ -934,8 +1353,28 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       const src = activeCtx.createBufferSource();
       src.buffer = buffer;
       src.loop = Boolean(loop);
+      if (src.loop && loopEndSec > loopStartSec && loopStartSec >= 0) {
+        const dur = buffer.duration || 0;
+        if (dur <= 0 || loopStartSec < dur) {
+          src.loopStart = loopStartSec;
+          src.loopEnd = dur > 0 ? Math.min(loopEndSec, dur) : loopEndSec;
+        }
+      }
       const gain = activeCtx.createGain();
-      gain.gain.value = effectiveCdGain();
+      const pendingFade = cdPendingFade;
+      cdPendingFade = null;
+      const finalGain = effectiveCdGain();
+      if (pendingFade && pendingFade.timeMs > 0) {
+        const now = activeCtx.currentTime;
+        try {
+          gain.gain.setValueAtTime(0, now);
+          gain.gain.linearRampToValueAtTime(finalGain, now + pendingFade.timeMs / 1000);
+        } catch {
+          gain.gain.value = finalGain;
+        }
+      } else {
+        gain.gain.value = finalGain;
+      }
       src.connect(gain);
       gain.connect(bgmBusGain || masterGain || activeCtx.destination);
       cdSource = src;
@@ -974,7 +1413,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       cdBgmLoader = { type: type | 0, baseNo: baseNo | 0 };
     },
 
-    playData(track, ptr, len, loop) {
+    playData(track, ptr, len, loop, loopStartSec = 0, loopEndSec = 0, fadeMs = 0, targetVol = null) {
       stopCdImmediate();
       const trk = track | 0;
       const mod = getModule();
@@ -985,10 +1424,10 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       cdPlaying = true;
       cdStartTime = ctx ? ctx.currentTime : Date.now() / 1000;
       const bytes = mod.HEAPU8.slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
-      startCdPlaybackFromBytes(gen, bytes, loop);
+      startCdPlaybackFromBytes(gen, bytes, loop, loopStartSec, loopEndSec, fadeMs, targetVol);
     },
 
-    play(track, loop) {
+    play(track, loop, loopStartSec = 0, loopEndSec = 0, fadeMs = 0, targetVol = null) {
       stopCdImmediate();
       const trk = track | 0;
       if (trk <= 0) return;
@@ -1010,7 +1449,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
           bytes = await findTrackFileInGameFs(trk);
         }
         if (disposed || gen !== cdPlayGen) return;
-        startCdPlaybackFromBytes(gen, bytes, loop);
+        startCdPlaybackFromBytes(gen, bytes, loop, loopStartSec, loopEndSec, fadeMs, targetVol);
       })();
     },
 
@@ -1031,7 +1470,12 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     fade(timeMs, vol) {
       const targetVol = vol > 1 ? clamp(vol / 100, 0, 1) : clamp(vol, 0, 1);
       cdVolume = targetVol;
-      if (!cdGain || !audioCtx) return;
+      if (!cdGain || !audioCtx) {
+        if (cdPlaying && timeMs > 0) {
+          cdPendingFade = { timeMs, targetVol };
+        }
+        return;
+      }
       const targetGain = effectiveCdGain();
       const now = audioCtx.currentTime;
       try {
@@ -1058,7 +1502,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     setValance(vol) {
       cdValance = clamp(vol | 0, 0, 300);
       if (cdGain) {
-        cdGain.gain.value = effectiveCdGain();
+        setGainSmooth(cdGain.gain, effectiveCdGain(), audioCtx);
       }
     },
 
@@ -1386,6 +1830,14 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     audioApi.pcm_reset();
     stopCdImmediate();
     midiPlayerApi.stop();
+    decodedAudioCache.clear();
+    decodedAudioCacheBytes = 0;
+    fmPendingRetries.length = 0;
+    fmBufPool.length = 0;
+    if (fmRetryTimer !== null) {
+      clearTrackedTimer(fmRetryTimer);
+      fmRetryTimer = null;
+    }
 
     for (const id of Array.from(ownedTimers)) {
       clearTrackedTimer(id);

@@ -1,7 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createXSystem35Bridge, WORKLET_PROCESSOR_CODE } from '../js/audio_bridge.js';
+import {
+  createPlaybackAudioContext,
+  createXSystem35Bridge,
+  PCM_WORKLET_PROCESSOR_CODE,
+  WORKLET_PROCESSOR_CODE,
+} from '../js/audio_bridge.js';
 
 function createMockAudioContextClass() {
   const instances = [];
@@ -460,9 +465,10 @@ describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
       assert.equal(sawLiveAudio, true, 'AudioWorklet must resume live FM playback after silence without deadlock');
 
       // Stop FM music again -> previously filled HEAP16 stays non-zero, but worklet MUST return to silence!
+      // Ring buffer watermark is 10240 frames (~232ms), so drain 96 quanta (12288 frames).
       playingFm = false;
       let returnedToSilence = false;
-      for (let q = 0; q < 48; q++) {
+      for (let q = 0; q < 96; q++) {
         activeProcessor.process([], [[outL, outR]]);
         if (outL[0] === 0 && outR[0] === 0) {
           returnedToSilence = true;
@@ -691,5 +697,111 @@ describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
     assert.equal(outBuf.getChannelData(1)[0], -0.5);
 
     bridge.dispose();
+  });
+
+  it('runs xsystem4 AliceHubPcmProcessor ring buffer at native 44.1kHz & resampled 48kHz with recycling and pause flush', () => {
+    class FakeAudioWorkletProcessor {
+      constructor() {
+        this.port = { onmessage: null, postMessage: () => {} };
+      }
+    }
+
+    // 1. Native 44100 Hz fast path
+    let PcmProc44 = null;
+    new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', PCM_WORKLET_PROCESSOR_CODE)(
+      FakeAudioWorkletProcessor,
+      (name, cls) => {
+        assert.equal(name, 'alicehub-pcm-processor');
+        PcmProc44 = cls;
+      },
+      44100,
+    );
+    assert.ok(PcmProc44);
+    const p44 = new PcmProc44({ processorOptions: { srcSampleRate: 44100 } });
+    const msgs44 = [];
+    p44.port.postMessage = (m) => msgs44.push(m);
+    const chunkL = new Float32Array(2048).fill(0.25);
+    const chunkR = new Float32Array(2048).fill(-0.25);
+    p44.port.onmessage({ data: { left: chunkL, right: chunkR } });
+    assert.equal(msgs44.some((m) => m.recycle === true), true, 'Worklet should recycle Float32Array buffers');
+
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    p44.process([], [[outL, outR]]);
+    assert.equal(outL[0], 0.25);
+    assert.equal(outR[0], -0.25);
+    assert.equal(msgs44.some((m) => m.need === 2048), true, 'Worklet should request refill up to watermark');
+
+    // Pausing flushes queued audio and outputs silence
+    p44.port.onmessage({ data: { paused: true } });
+    p44.process([], [[outL, outR]]);
+    assert.equal(outL[0], 0);
+    assert.equal(outR[0], 0);
+
+    // 2. Resampled 48000 Hz device path preserves pitch via linear interpolation
+    let PcmProc48 = null;
+    new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', PCM_WORKLET_PROCESSOR_CODE)(
+      FakeAudioWorkletProcessor,
+      (_name, cls) => {
+        PcmProc48 = cls;
+      },
+      48000,
+    );
+    const p48 = new PcmProc48({ processorOptions: { srcSampleRate: 44100 } });
+    const rampL = new Float32Array(2048);
+    const rampR = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) {
+      rampL[i] = i / 2048;
+      rampR[i] = -i / 2048;
+    }
+    p48.port.onmessage({ data: { left: rampL, right: rampR } });
+    p48.process([], [[outL, outR]]);
+    assert.equal(outL[0], 0);
+    assert.ok(outL[1] > 0 && outL[1] < 1 / 2048, '48kHz linear interpolation step must be < 1 source sample');
+    assert.ok(outR[1] < 0);
+  });
+
+  it('defers System 3 FM worklet refill during Asyncify unwind instead of splicing silence, caches decoded PCM, and applies BGI loop points + fade-in', async () => {
+    const mod = createMockWasmModule();
+    mod.Asyncify = { state: 0 };
+    const { MockAudioContext, instances } = createMockAudioContextClass();
+    let decodeCalls = 0;
+    class CountingAudioContext extends MockAudioContext {
+      constructor(opts) {
+        super();
+        this.ctorOpts = opts;
+      }
+      async decodeAudioData(ab) {
+        decodeCalls += 1;
+        return super.decodeAudioData(ab);
+      }
+    }
+
+    const prewarmed = createPlaybackAudioContext(CountingAudioContext, { sampleRate: 44100 });
+    assert.equal(prewarmed.ctorOpts.latencyHint, 'playback');
+    assert.equal(prewarmed.ctorOpts.sampleRate, 44100);
+
+    const bridge = createXSystem35Bridge(mod, {
+      AudioContextClass: CountingAudioContext,
+      audioContext: prewarmed,
+    });
+
+    // 1. Identical short PCM payloads hit the decoded AudioBuffer LRU cache
+    const ptr = mod._malloc(16);
+    mod.HEAPU8.set([11, 22, 33, 44, 55, 66, 77, 88], ptr);
+    assert.equal(await bridge.audio.pcm_load_data(1, ptr, 8), true);
+    assert.equal(await bridge.audio.pcm_load_data(2, ptr, 8), true);
+    assert.equal(decodeCalls, 1, 'Second decode of identical SE bytes should hit LRU cache');
+
+    // 2. cdPlayer.playData applies BGI loopStart / loopEnd and fade-in cleanly
+    bridge.cdPlayer.playData(6, ptr, 8, 1, 0.1, 0.9, 500, 0.8);
+    await new Promise((r) => setTimeout(r, 15));
+    const cdSrc = prewarmed.sources[prewarmed.sources.length - 1];
+    assert.equal(cdSrc.loop, true);
+    assert.equal(cdSrc.loopStart, 0.1);
+    assert.equal(cdSrc.loopEnd, 0.9);
+
+    bridge.dispose();
+    assert.equal(instances.length, 1);
   });
 });

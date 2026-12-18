@@ -4078,6 +4078,7 @@ void handle_events(void)
 	uint64_t now = SDL_GetTicks64();
 	if (now - last_yield_ms >= 16) {
 		last_yield_ms = now;
+		EM_ASM({ if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function') Module.__alicehubPumpWorklet(); });
 		emscripten_sleep(0);
 	}
 #endif

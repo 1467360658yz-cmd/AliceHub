@@ -10,7 +10,8 @@
   <meta name="description" content="AliceHub Web Player — Play AliceSoft System 4, System 3.5, and System 3 games directly in your browser with zero uploads." />
   <meta name="theme-color" content="#070709" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="icon" type="image/svg+xml" href="./assets/alice-icon.svg" />
+  <link rel="icon" type="image/png" href="./assets/alice-icon.png" />
+  <link rel="apple-touch-icon" href="./assets/alice-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" media="print" onload="this.media='all'" />
@@ -35,7 +36,7 @@
       <div class="nav-inner">
         <div class="nav-left">
           <a href="../" class="brand" title="AliceHub">
-            <img src="./assets/alice-icon.svg" alt="AliceHub" class="brand-icon" width="26" height="26" />
+            <img src="./assets/alice-icon.png" alt="AliceHub" class="brand-icon" width="26" height="26" />
             <span>AliceHub</span>
             <span class="brand-tag">WEB</span>
           </a>
@@ -60,18 +61,6 @@
     </header>
 
     <main class="library-main">
-      <!-- Privacy / Offline Banner -->
-      <section class="privacy-banner" aria-label="Local privacy notice">
-        <span class="privacy-dot" aria-hidden="true"></span>
-        <span class="privacy-badge" data-i18n="privacy.badge">100% 本地运行</span>
-        <span class="privacy-text" data-i18n="privacy.text">所有游戏文件与存档均保留在浏览器本地（OPFS / IndexedDB），零上传、离线可用。</span>
-        <div id="storage-info" class="privacy-storage" hidden>
-          <span id="storage-quota-text" class="storage-pill"></span>
-          <span id="storage-cache-text" class="storage-pill" hidden></span>
-          <button type="button" id="btn-clear-cache" class="storage-clear-btn" hidden data-i18n="privacy.clearCache">清理缓存</button>
-        </div>
-      </section>
-
       <!-- Drag-and-Drop Import Zone -->
       <section id="dropzone" class="dropzone" aria-label="Import game">
         <div class="dropzone-icon" aria-hidden="true">

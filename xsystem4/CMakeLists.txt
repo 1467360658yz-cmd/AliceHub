@@ -354,7 +354,7 @@ elseif(EMSCRIPTEN)
     -sASYNCIFY_STACK_SIZE=131072
     -sSUPPORT_LONGJMP=wasm
     -sASYNCIFY_REMOVE=SDL_Delay
-    -sASYNCIFY_IMPORTS=wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
+    -sASYNCIFY_IMPORTS=wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread,alicehub_wasm_wait_vsync
     -sENVIRONMENT=web
     -sMODULARIZE=1
     -sEXPORT_ES6=1
@@ -364,7 +364,7 @@ elseif(EMSCRIPTEN)
     -sNO_EXIT_RUNTIME=1
     "SHELL:--embed-file ${CMAKE_CURRENT_SOURCE_DIR}/shaders@/share/xsystem4/shaders"
     -sEXPORTED_FUNCTIONS=_main,_malloc,_free
-    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,HEAPF32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap
   )
 else()
   add_library(xsystem4 SHARED)

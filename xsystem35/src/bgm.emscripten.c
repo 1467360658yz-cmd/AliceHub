@@ -49,26 +49,31 @@ void musbgm_reset(void) {
 	musbgm_stopall(0);
 }
 
-EM_JS(void, bgm_play_data_js, (int no, int time, int vol, int loop, const uint8_t *buf, uint32_t len), {
-	xsystem35.cdPlayer.fade(time * 10, vol / 100);
-	xsystem35.cdPlayer.playData(no, buf, len, loop);
+EM_JS(void, bgm_play_data_js, (int no, int time, int vol, int loop, double loop_start, double loop_end, const uint8_t *buf, uint32_t len), {
+	xsystem35.cdPlayer.playData(no, buf, len, loop, loop_start, loop_end, time * 10, vol / 100);
 });
 
-EM_JS(void, bgm_play_fallback_js, (int no, int time, int vol, int loop), {
-	xsystem35.cdPlayer.fade(time * 10, vol / 100);
-	xsystem35.cdPlayer.play(no, loop);
+EM_JS(void, bgm_play_fallback_js, (int no, int time, int vol, int loop, double loop_start, double loop_end), {
+	xsystem35.cdPlayer.play(no, loop, loop_start, loop_end, time * 10, vol / 100);
 });
 
 bool musbgm_play(int no, int time, int vol, int loop_count) {
+	double loop_start = 0.0;
+	double loop_end = 0.0;
+	bgi_t *bgi = bgi_find(no);
+	if (bgi && bgi->len > bgi->looptop && bgi->looptop >= 0) {
+		loop_start = (double)bgi->looptop / 44100.0;
+		loop_end = (double)bgi->len / 44100.0;
+	}
 	dridata *dfile = ald_getdata(bgm_dri_type, no + bgm_base_no - 1);
 	if (!dfile && bgm_dri_type != DRIFILE_BGM)
 		dfile = ald_getdata(DRIFILE_BGM, no - 1);
 	if (dfile) {
-		bgm_play_data_js(no, time, vol, loop_count == 0 ? 1 : 0, dfile->data, dfile->size);
+		bgm_play_data_js(no, time, vol, loop_count == 0 ? 1 : 0, loop_start, loop_end, dfile->data, dfile->size);
 		ald_freedata(dfile);
 		return true;
 	}
-	bgm_play_fallback_js(no, time, vol, loop_count == 0 ? 1 : 0);
+	bgm_play_fallback_js(no, time, vol, loop_count == 0 ? 1 : 0, loop_start, loop_end);
 	return true;
 }
 

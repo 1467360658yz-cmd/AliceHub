@@ -27,6 +27,9 @@
 
 #include <sndfile.h>
 #include <SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #ifdef __ANDROID__
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -71,6 +74,8 @@ struct fade {
 struct channel {
 	// archive data
 	struct archive_data *dfile;
+	uint8_t *file_buf;
+	size_t file_buf_size;
 	int no;
 	int mixer_no;
 
@@ -116,6 +121,7 @@ struct mixer {
 	struct mixer *parent;
 	struct mixer **children;
 	int nr_children;
+	bool was_silent;
 };
 
 static struct mixer *master = NULL;
@@ -299,6 +305,9 @@ static Uint64 clock_tick;
 static unsigned clock_fraction;
 #else
 static SDL_AudioDeviceID audio_device = 0;
+#ifdef __EMSCRIPTEN__
+static bool emscripten_worklet_active = false;
+#endif
 #endif
 static bool global_focus = true;
 static bool window_focused = true;
@@ -316,6 +325,18 @@ static inline void mixer_sync_pause_state(void)
 	}
 	if (audio_mutex)
 		SDL_UnlockMutex(audio_mutex);
+#elif defined(__EMSCRIPTEN__)
+	/* On Web/WASM, ignore window_focused so clicking HUD / mixer controls never stutters audio. */
+	bool should_pause = app_backgrounded;
+	if (emscripten_worklet_active) {
+		EM_ASM({
+			if (typeof Module !== 'undefined' && typeof Module.__alicehubSetWorkletPaused === 'function') {
+				Module.__alicehubSetWorkletPaused($0);
+			}
+		}, should_pause ? 1 : 0);
+	} else if (audio_device) {
+		SDL_PauseAudioDevice(audio_device, should_pause ? 1 : 0);
+	}
 #else
 	if (audio_device) {
 		bool should_pause = app_backgrounded || (!global_focus && !window_focused);
@@ -350,6 +371,8 @@ static bool audio_clock_available(void)
 {
 #ifdef ALICEHUB_IOS
 	return audio_clock_thread != NULL;
+#elif defined(__EMSCRIPTEN__)
+	return emscripten_worklet_active || audio_device != 0;
 #else
 	return audio_device != 0;
 #endif
@@ -689,6 +712,22 @@ static void audio_callback(possibly_unused void *data, Uint8 *stream, int len)
 #endif
 }
 
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_render_audio(float *out_interleaved, int frames)
+{
+	if (!out_interleaved || frames <= 0)
+		return 0;
+	size_t bytes = (size_t)frames * 2 * sizeof(float);
+	if (!master || !atomic_load_explicit(&mixer_is_initialized, memory_order_acquire) || app_backgrounded) {
+		memset(out_interleaved, 0, bytes);
+		return 0;
+	}
+	audio_callback(NULL, (Uint8 *)out_interleaved, (int)bytes);
+	return frames;
+}
+#endif
+
 #ifdef ALICEHUB_IOS
 static void advance_audio_clock_locked(Uint64 now)
 {
@@ -920,6 +959,14 @@ static int refill_stream(sts_mixer_sample_t *sample, void *data)
 static int refill_mixer(sts_mixer_sample_t *sample, void *data)
 {
 	struct mixer *mixer = data;
+	if (sts_mixer_get_active_voices(&mixer->mixer) == 0) {
+		if (!mixer->was_silent) {
+			memset(mixer->data, 0, sizeof(float) * sample->length);
+			mixer->was_silent = true;
+		}
+		return STS_STREAM_CONTINUE;
+	}
+	mixer->was_silent = false;
 	sts_mixer_mix_audio_unclamped(&mixer->mixer, mixer->data, CHUNK_SIZE);
 	bool user_muted = false;
 	float user_gain = mixer_user_effective_gain(mixer->user_role, &user_muted);
@@ -1261,14 +1308,25 @@ int channel_get_data_no(struct channel *ch)
 	return ch->dfile ? ch->dfile->no : -1;
 }
 
+static inline const uint8_t *channel_vio_data(const struct channel *ch)
+{
+	return ch->dfile ? ch->dfile->data : ch->file_buf;
+}
+
+static inline size_t channel_vio_size(const struct channel *ch)
+{
+	return ch->dfile ? ch->dfile->size : ch->file_buf_size;
+}
+
 static sf_count_t channel_vio_get_filelen(void *data)
 {
-	return ((struct channel*)data)->dfile->size;
+	return (sf_count_t)channel_vio_size((struct channel*)data);
 }
 
 static sf_count_t channel_vio_seek(sf_count_t offset, int whence, void *data)
 {
 	struct channel *ch = data;
+	sf_count_t total = (sf_count_t)channel_vio_size(ch);
 	switch (whence) {
 	case SEEK_CUR:
 		ch->offset += offset;
@@ -1277,18 +1335,22 @@ static sf_count_t channel_vio_seek(sf_count_t offset, int whence, void *data)
 		ch->offset = offset;
 		break;
 	case SEEK_END:
-		ch->offset = ch->dfile->size + offset;
+		ch->offset = total + offset;
 		break;
 	}
-	ch->offset = clamp(0, (sf_count_t)ch->dfile->size, ch->offset);
+	ch->offset = clamp(0, total, ch->offset);
 	return ch->offset;
 }
 
 static sf_count_t channel_vio_read(void *ptr, sf_count_t count, void *data)
 {
 	struct channel *ch = data;
-	sf_count_t c = min(count, (sf_count_t)ch->dfile->size - ch->offset);
-	memcpy(ptr, ch->dfile->data + ch->offset, c);
+	sf_count_t total = (sf_count_t)channel_vio_size(ch);
+	const uint8_t *buf = channel_vio_data(ch);
+	if (!buf || ch->offset >= total)
+		return 0;
+	sf_count_t c = min(count, total - ch->offset);
+	memcpy(ptr, buf + ch->offset, c);
 	ch->offset += c;
 	return c;
 }
@@ -1407,6 +1469,12 @@ struct channel *channel_open_file(const char *path)
 	wchar_t *wpath = utf8_to_wchar(path);
 	ch->file = sf_wchar_open(wpath, SFM_READ, &ch->info);
 	free(wpath);
+#elif defined(__EMSCRIPTEN__)
+	/* Pre-read loose audio files on the VM path so audio mixing never triggers LAZYFS fd_read/Asyncify. */
+	ch->file_buf = file_read(path, &ch->file_buf_size);
+	if (ch->file_buf && ch->file_buf_size > 0) {
+		ch->file = sf_open_virtual(&channel_vio, SFM_READ, &ch->info, ch);
+	}
 #else
 	ch->file = sf_open(path, SFM_READ, &ch->info);
 #endif
@@ -1414,6 +1482,7 @@ struct channel *channel_open_file(const char *path)
 	if (!init_channel(ch)) {
 		if (ch->file)
 			sf_close(ch->file);
+		free(ch->file_buf);
 		free(ch);
 		return NULL;
 	}
@@ -1426,6 +1495,7 @@ void channel_close(struct channel *ch)
 	sf_close(ch->file);
 	if (ch->dfile)
 		archive_free_data(ch->dfile);
+	free(ch->file_buf);
 	free(ch);
 }
 
@@ -1434,12 +1504,28 @@ void channel_close(struct channel *ch)
 
 static void open_default_audio_device(void)
 {
+#ifdef __EMSCRIPTEN__
+	int started = EM_ASM_INT({
+		return (typeof Module !== 'undefined' && typeof Module.__alicehubStartWorklet === 'function')
+			? Module.__alicehubStartWorklet()
+			: 0;
+	});
+	if (started) {
+		emscripten_worklet_active = true;
+		mixer_sync_pause_state();
+		return;
+	}
+#endif
 	SDL_AudioSpec have;
 	SDL_AudioSpec want = {
 		.format = AUDIO_F32,
 		.freq = 44100,
 		.channels = 2,
+#ifdef __EMSCRIPTEN__
+		.samples = 4096,
+#else
 		.samples = CHUNK_SIZE,
+#endif
 		.callback = audio_callback,
 	};
 	audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
@@ -1461,6 +1547,8 @@ static void open_default_audio_device(void)
 #endif
 #ifdef ALICEHUB_IOS
 	SDL_PauseAudioDevice(audio_device, 0);
+#elif defined(__EMSCRIPTEN__)
+	SDL_PauseAudioDevice(audio_device, app_backgrounded ? 1 : 0);
 #else
 	SDL_PauseAudioDevice(audio_device, (app_backgrounded || (!global_focus && !window_focused)) ? 1 : 0);
 #endif
@@ -1588,6 +1676,10 @@ bool alicehub_ios_finish_audio_shutdown(void)
 #else
 void mixer_retry_audio_device(void)
 {
+#ifdef __EMSCRIPTEN__
+	if (emscripten_worklet_active)
+		return;
+#endif
 	if (master && !audio_device && !app_backgrounded)
 		open_default_audio_device();
 }

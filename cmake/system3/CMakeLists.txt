@@ -4530,7 +4530,10 @@ alicehub_patch_replace(patched_nact_cpp
 		g_debugger->on_sleep();
 #endif
 #ifdef __EMSCRIPTEN__
-	emscripten_sleep(system3_scale_sleep_ms(ms));
+	int scaled = system3_scale_sleep_ms(ms);
+	Uint32 elapsed = SDL_GetTicks() - t0;
+	int rem = (scaled > 0 && elapsed < static_cast<Uint32>(scaled)) ? (scaled - static_cast<int>(elapsed)) : 0;
+	emscripten_sleep(rem);
 #else
 	Uint32 elapsed = SDL_GetTicks() - t0;
 	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
@@ -4548,7 +4551,10 @@ void NACT::sys_sleep_interruptible(int ms) {
 		g_debugger->on_sleep();
 #endif
 #ifdef __EMSCRIPTEN__
-	emscripten_sleep(system3_scale_sleep_ms(ms));
+	int scaled = system3_scale_sleep_ms(ms);
+	Uint32 elapsed = SDL_GetTicks() - t0;
+	int rem = (scaled > 0 && elapsed < static_cast<Uint32>(scaled)) ? (scaled - static_cast<int>(elapsed)) : 0;
+	emscripten_sleep(rem);
 #else
 	Uint32 elapsed = SDL_GetTicks() - t0;
 	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
@@ -8989,7 +8995,7 @@ void system3_set_ctrl_key_held(bool held)
 	g_ctrl_skip_applied = false;
 	if (custom_event_type == static_cast<Uint32>(-1)) {
 		custom_event_type = SDL_RegisterEvents(1);
-		EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => _msgskip_syncFile(), 5000)); });
+		EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => _msgskip_syncFile(), 30000)); });
 	}
 }]=]
     "nact_emscripten.cpp track setInterval timer handle and reset ctrl skip")

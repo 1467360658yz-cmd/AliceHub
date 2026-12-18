@@ -33,15 +33,14 @@ import {
   setSessionFiles,
   writeFileToOpfs,
 } from './storage.js';
-import { launchGameRuntime, clearRuntimeAssetMemoryCache } from './runtime.js';
+import { launchGameRuntime } from './runtime.js';
+import { createPlaybackAudioContext } from './audio_bridge.js';
 import {
   attachDpadController,
   detectMobileCapabilities,
 } from './touch.js';
 import {
-  clearAssetCache,
   deleteCustomFont,
-  getAssetCacheStats,
   getCustomFont,
   saveCustomFont,
 } from './asset_cache.js';
@@ -209,41 +208,9 @@ function applyMobileDropzoneHints() {
 /* ==========================================================================
    Library Data & Rendering
    ========================================================================== */
-async function refreshStorageInfo() {
-  if (!els.storageInfo) return;
-  let shown = false;
-  if (typeof navigator !== 'undefined' && typeof navigator.storage?.estimate === 'function') {
-    try {
-      const est = await navigator.storage.estimate();
-      if (est && typeof est.usage === 'number' && typeof est.quota === 'number' && est.quota > 0) {
-        els.storageQuotaText.textContent = t('privacy.storage', {
-          used: formatBytes(est.usage),
-          quota: formatBytes(est.quota),
-        });
-        els.storageQuotaText.hidden = false;
-        shown = true;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  const cacheStats = await getAssetCacheStats().catch(() => ({ count: 0, totalBytes: 0 }));
-  if (cacheStats.totalBytes > 0) {
-    els.storageCacheText.textContent = t('privacy.cacheSize', { size: formatBytes(cacheStats.totalBytes) });
-    els.storageCacheText.hidden = false;
-    els.btnClearCache.hidden = false;
-    shown = true;
-  } else {
-    els.storageCacheText.hidden = true;
-    els.btnClearCache.hidden = true;
-  }
-  els.storageInfo.hidden = !shown;
-}
-
 async function refreshLibrary() {
   state.games = await listLibraryGames().catch(() => []);
   renderLibrary();
-  refreshStorageInfo();
   if (!els.saveModal.hidden) {
     renderSaveModal();
   }
@@ -252,7 +219,6 @@ async function refreshLibrary() {
 async function refreshSaves() {
   state.saveSlots = await listAllSaveSlots().catch(() => []);
   renderLibrary();
-  refreshStorageInfo();
   if (!els.saveModal.hidden) {
     renderSaveModal();
   }
@@ -266,7 +232,6 @@ async function refreshData() {
   state.games = games;
   state.saveSlots = saveSlots;
   renderLibrary();
-  refreshStorageInfo();
   if (!els.saveModal.hidden) {
     renderSaveModal();
   }
@@ -979,6 +944,16 @@ async function startGame(game) {
   const myToken = ++state.launchToken;
   const isCancelled = () => myToken !== state.launchToken;
 
+  // Synchronously capture user gesture activation for WebAudio (especially Safari/iOS)
+  // before any async file/WASM awaits run.
+  let prewarmedAudioCtx = createPlaybackAudioContext(undefined, {
+    sampleRate: game.engine === 'xsystem4' ? 44100 : 0,
+  });
+  if (prewarmedAudioCtx && prewarmedAudioCtx.state !== 'running' && typeof prewarmedAudioCtx.resume === 'function') {
+    prewarmedAudioCtx.resume().catch(() => {});
+  }
+  let handedOffAudioCtx = false;
+
   try {
     let fileMap;
     try {
@@ -1063,6 +1038,7 @@ async function startGame(game) {
     }
 
     try {
+      handedOffAudioCtx = true;
       const runtime = await launchGameRuntime({
         game,
         fileMap,
@@ -1071,6 +1047,7 @@ async function startGame(game) {
         launchOptions: {
           encoding: game.encoding || 'auto',
           customFontBytes: customFontRow?.bytes || null,
+          audioContext: prewarmedAudioCtx,
           audioMixer: state.prefs.audioMixer,
           upscaler: {
             mode: state.prefs.display.upscalerMode,
@@ -1185,6 +1162,10 @@ async function startGame(game) {
       }
     }
   } finally {
+    if (!handedOffAudioCtx && prewarmedAudioCtx && prewarmedAudioCtx.state !== 'closed') {
+      prewarmedAudioCtx.close?.().catch(() => {});
+    }
+    prewarmedAudioCtx = null;
     if (myToken === state.launchToken) {
       state.launching = false;
     }
@@ -2097,10 +2078,6 @@ function initDomRefs() {
   els.zipInput = $('zip-input');
   els.saveZipInput = $('save-zip-input');
   els.customFontInput = $('custom-font-input');
-  els.storageInfo = $('storage-info');
-  els.storageQuotaText = $('storage-quota-text');
-  els.storageCacheText = $('storage-cache-text');
-  els.btnClearCache = $('btn-clear-cache');
   els.searchInput = $('search-input');
   els.libraryCount = $('library-count');
   els.gameGrid = $('game-grid');
@@ -2195,19 +2172,10 @@ function bindEvents() {
       applyI18nToDOM();
       applyMobileDropzoneHints();
       renderLibrary();
-      refreshStorageInfo();
       if (!els.saveModal.hidden) renderSaveModal();
       if (!els.panelModal.hidden) selectPanelTab(state.panelActiveTab);
     });
   }
-
-  // Clear static asset cache button
-  els.btnClearCache?.addEventListener('click', async () => {
-    await clearAssetCache();
-    clearRuntimeAssetMemoryCache();
-    showToast(t('toast.cacheCleared'));
-    await refreshStorageInfo();
-  });
 
   // Import triggers
   $('btn-import-folder')?.addEventListener('click', openFolderPicker);

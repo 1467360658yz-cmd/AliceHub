@@ -13,7 +13,7 @@ endif()
 set(stage "${WASM_DEPS_STAGE}")
 set(repo "${CMAKE_CURRENT_LIST_DIR}/../../..")
 
-set(wasm_common_flags "-O2 -sSUPPORT_LONGJMP=wasm")
+set(wasm_common_flags "-O3 -sSUPPORT_LONGJMP=wasm")
 
 set(common
   -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}

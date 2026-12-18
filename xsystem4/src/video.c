@@ -3308,9 +3308,38 @@ void gfx_android_pump_lifecycle(void)
 #endif
 }
 
+#ifdef __EMSCRIPTEN__
+EM_JS(void, alicehub_wasm_wait_vsync, (void), {
+	if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function') {
+		Module.__alicehubPumpWorklet();
+	}
+	return Asyncify.handleSleep(function(wakeUp) {
+		if (typeof document !== 'undefined' && document.hidden) {
+			setTimeout(wakeUp, 50);
+			return;
+		}
+		if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+			var done = false;
+			var timerId = 0;
+			var finish = function() {
+				if (done) return;
+				done = true;
+				if (timerId) clearTimeout(timerId);
+				wakeUp();
+			};
+			timerId = setTimeout(finish, 100);
+			window.requestAnimationFrame(finish);
+		} else {
+			setTimeout(wakeUp, 16);
+		}
+	});
+});
+#endif
+
 void gfx_android_delay(Uint32 ms)
 {
 #ifdef __EMSCRIPTEN__
+	EM_ASM({ if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function') Module.__alicehubPumpWorklet(); });
 	emscripten_sleep(ms);
 	return;
 #endif
@@ -3822,7 +3851,7 @@ void gfx_swap(void)
 		frame_pacer_before_swap(&s_desktop_pacer, wait_vsync);
 	SDL_GL_SwapWindow(sdl.window);
 #ifdef __EMSCRIPTEN__
-	emscripten_sleep(0);
+	alicehub_wasm_wait_vsync();
 #endif
 #ifdef ALICEHUB_LINUX
 	if (s_perf_telemetry_enabled < 0) {

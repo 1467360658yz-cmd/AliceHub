@@ -128,7 +128,8 @@ button { cursor: pointer; touch-action: manipulation; }
 
 .brand-icon {
   display: block;
-  border-radius: 6px;
+  background: transparent;
+  filter: drop-shadow(0 0 0.75px rgba(255, 255, 255, 0.52));
 }
 
 .brand-tag {
@@ -223,74 +224,6 @@ button { cursor: pointer; touch-action: manipulation; }
   display: flex;
   flex-direction: column;
   gap: 24px;
-}
-
-/* Privacy Banner */
-.privacy-banner {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 16px;
-  border-radius: 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  font-size: 13px;
-  color: var(--text-2);
-}
-
-.privacy-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: linear-gradient(135deg, var(--rose), var(--cyan));
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.6);
-}
-
-.privacy-badge {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid var(--line);
-}
-
-.privacy-storage {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.storage-pill {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-3);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--line);
-}
-
-.storage-clear-btn {
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text-2);
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  transition: background 0.16s, color 0.16s, border-color 0.16s;
-}
-
-.storage-clear-btn:hover {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.1);
-  border-color: var(--line-strong);
 }
 
 /* Dropzone */
@@ -1897,13 +1830,6 @@ button { cursor: pointer; touch-action: manipulation; }
   .library-main {
     margin-top: 14px;
     gap: 16px;
-  }
-
-  .privacy-banner {
-    padding: 9px 12px;
-    gap: 6px 8px;
-    font-size: 12px;
-    line-height: 1.45;
   }
 
   .dropzone {

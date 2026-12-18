@@ -4,7 +4,11 @@
 
 import { ENGINES } from './detect.js';
 import { createLazyFs, ensureFsDir } from './lazyfs.js';
-import { createXSystem35Bridge } from './audio_bridge.js';
+import {
+  createPlaybackAudioContext,
+  createXSystem35Bridge,
+  PCM_WORKLET_PROCESSOR_CODE,
+} from './audio_bridge.js';
 import { openIdbfsDb } from './storage.js';
 import { fetchAssetWithCache } from './asset_cache.js';
 
@@ -395,6 +399,24 @@ export async function launchGameRuntime({
   let handleContextRestored = null;
   let syncHookRef = null;
 
+  // xsystem4 dedicated AudioWorklet ring-buffer & pre-warmed playback AudioContext
+  let xsystem4AudioCtx = null;
+  let xsystem4WorkletLoaded = false;
+  let xsystem4WorkletNode = null;
+  let xsystem4WorkletBufPtr = 0;
+  let xsystem4WorkletRetryTimer = null;
+  const xsystem4WorkletBufPool = [];
+  const xsystem4WorkletNeeds = [];
+  const XSYSTEM4_WORKLET_CHUNK_FRAMES = 2048;
+
+  const prewarmedAudioContext = launchOptions.audioContext || null;
+  if (game.engine === ENGINES.XSYSTEM4) {
+    xsystem4AudioCtx =
+      prewarmedAudioContext && prewarmedAudioContext.state !== 'closed'
+        ? prewarmedAudioContext
+        : createPlaybackAudioContext(undefined, { sampleRate: 44100 });
+  }
+
   const encoding = launchOptions.encoding || game.encoding || 'auto';
   let customFontBytes =
     launchOptions.customFontBytes instanceof Uint8Array && launchOptions.customFontBytes.byteLength > 0
@@ -416,7 +438,40 @@ export async function launchGameRuntime({
   };
 
   function getEngineAudioContext() {
-    return wasmModule?.SDL2?.audioContext || wasmModule?.AL?.currentCtx?.audioCtx || null;
+    return xsystem4AudioCtx || wasmModule?.SDL2?.audioContext || wasmModule?.AL?.currentCtx?.audioCtx || null;
+  }
+
+  function disposeXSystem4Audio() {
+    if (xsystem4WorkletRetryTimer !== null) {
+      clearTimeout(xsystem4WorkletRetryTimer);
+      xsystem4WorkletRetryTimer = null;
+    }
+    xsystem4WorkletNeeds.length = 0;
+    xsystem4WorkletBufPool.length = 0;
+    if (xsystem4WorkletNode) {
+      try {
+        if (xsystem4WorkletNode.port) xsystem4WorkletNode.port.onmessage = null;
+        xsystem4WorkletNode.disconnect();
+      } catch {
+        // ignore
+      }
+      xsystem4WorkletNode = null;
+    }
+    if (xsystem4WorkletBufPtr && wasmModule && typeof wasmModule._free === 'function') {
+      try {
+        wasmModule._free(xsystem4WorkletBufPtr);
+      } catch {
+        // ignore
+      }
+      xsystem4WorkletBufPtr = 0;
+    }
+    if (xsystem4AudioCtx) {
+      const ctx = xsystem4AudioCtx;
+      xsystem4AudioCtx = null;
+      if (ctx.state !== 'closed' && typeof ctx.close === 'function') {
+        ctx.close().catch(() => {});
+      }
+    }
   }
 
   function unlockAudio() {
@@ -485,6 +540,7 @@ export async function launchGameRuntime({
     lazyFs = null;
     bridge?.dispose();
     bridge = null;
+    disposeXSystem4Audio();
     customFontBytes = null;
   };
 
@@ -493,8 +549,9 @@ export async function launchGameRuntime({
     onStatus?.('loadingEngine');
 
     // Install unified xsystem35 / system3 shell & WebAudio bridge before instantiation.
-    // Skip creating audio_bridge's unused WebAudio AudioContext for xsystem4 (SDL2/OpenAL).
+    // Skip creating audio_bridge's unused WebAudio AudioContext for xsystem4 (which uses its own worklet/SDL2 context).
     bridge = createXSystem35Bridge(() => wasmModule, {
+      audioContext: game.engine !== ENGINES.XSYSTEM4 ? prewarmedAudioContext : null,
       mixerMode: game.engine === ENGINES.SYSTEM3 ? 'bridge' : 'engine',
       enableWebAudio: game.engine !== ENGINES.XSYSTEM4,
       onTitleChange,
@@ -588,10 +645,43 @@ export async function launchGameRuntime({
       Object.assign(mod.ENV, initialEnv);
     };
 
+    // Preload xsystem4's real-time AudioWorklet processor in parallel with WASM + fonts
+    // so open_default_audio_device() can attach it synchronously without ScriptProcessorNode.
+    const xsystem4WorkletPromise =
+      game.engine === ENGINES.XSYSTEM4 &&
+      xsystem4AudioCtx?.audioWorklet &&
+      typeof xsystem4AudioCtx.audioWorklet.addModule === 'function' &&
+      typeof globalThis.AudioWorkletNode === 'function' &&
+      typeof globalThis.Blob === 'function' &&
+      typeof globalThis.URL?.createObjectURL === 'function'
+        ? (() => {
+            const blob = new Blob([PCM_WORKLET_PROCESSOR_CODE], { type: 'application/javascript' });
+            const workletUrl = URL.createObjectURL(blob);
+            return xsystem4AudioCtx.audioWorklet
+              .addModule(workletUrl)
+              .then(() => {
+                xsystem4WorkletLoaded = true;
+              })
+              .catch(() => {
+                xsystem4WorkletLoaded = false;
+              })
+              .finally(() => {
+                try {
+                  URL.revokeObjectURL(workletUrl);
+                } catch {
+                  // ignore
+                }
+              });
+          })()
+        : Promise.resolve();
+
     const moduleConfig = {
       canvas,
       noInitialRun: true,
       noExitRuntime: true,
+      // Pre-seed SDL2 with our playback-tuned 44.1 kHz AudioContext so even the non-HTTPS
+      // ScriptProcessorNode fallback avoids 44.1->48 kHz software resampling & Safari silenceTimer.
+      ...(xsystem4AudioCtx ? { SDL2: { audioContext: xsystem4AudioCtx } } : {}),
       locateFile(path) {
         if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('./') || path.startsWith('/')) {
           return path;
@@ -644,12 +734,140 @@ export async function launchGameRuntime({
       wasmInitPromise,
       assetsPromise,
       idbfsPreflightPromise,
+      xsystem4WorkletPromise,
     ]);
     moduleConfig.preRun.length = 0;
     assetsPromise = null;
     checkAborted();
 
     wasmModule = loadedModule;
+    if (game.engine === ENGINES.XSYSTEM4 && xsystem4AudioCtx) {
+      const acquirePcmPair = (nFrames) => {
+        for (let i = xsystem4WorkletBufPool.length - 1; i >= 0; i--) {
+          const pair = xsystem4WorkletBufPool[i];
+          if (
+            pair.left.length === nFrames &&
+            pair.right.length === nFrames &&
+            pair.left.buffer.byteLength > 0 &&
+            pair.right.buffer.byteLength > 0
+          ) {
+            xsystem4WorkletBufPool.splice(i, 1);
+            return pair;
+          }
+        }
+        return { left: new Float32Array(nFrames), right: new Float32Array(nFrames) };
+      };
+
+      const pumpXSystem4Worklet = () => {
+        if (stopped || !xsystem4WorkletNode || !wasmModule || !xsystem4WorkletBufPtr) return;
+        if (typeof wasmModule._alicehub_xsystem4_render_audio !== 'function' || !wasmModule.HEAPF32) return;
+        while (xsystem4WorkletNeeds.length > 0) {
+          if (wasmModule.Asyncify && wasmModule.Asyncify.state !== 0) {
+            if (xsystem4WorkletRetryTimer === null) {
+              xsystem4WorkletRetryTimer = setTimeout(() => {
+                xsystem4WorkletRetryTimer = null;
+                pumpXSystem4Worklet();
+              }, 4);
+            }
+            return;
+          }
+          const req = xsystem4WorkletNeeds.shift();
+          const nFrames = Math.min(XSYSTEM4_WORKLET_CHUNK_FRAMES, Math.max(128, req | 0));
+          const rendered = wasmModule._alicehub_xsystem4_render_audio(xsystem4WorkletBufPtr, nFrames);
+          if (rendered > 0) {
+            const heapF32 = wasmModule.HEAPF32;
+            const base = xsystem4WorkletBufPtr >>> 2;
+            const { left, right } = acquirePcmPair(nFrames);
+            for (let i = 0; i < nFrames; i++) {
+              left[i] = heapF32[base + i * 2];
+              right[i] = heapF32[base + i * 2 + 1];
+            }
+            xsystem4WorkletNode.port.postMessage({ left, right }, [left.buffer, right.buffer]);
+          } else {
+            xsystem4WorkletNode.port.postMessage({ silence: nFrames });
+          }
+        }
+      };
+
+      wasmModule.__alicehubStartWorklet = () => {
+        if (
+          stopped ||
+          !xsystem4WorkletLoaded ||
+          !xsystem4AudioCtx ||
+          xsystem4AudioCtx.state === 'closed' ||
+          typeof wasmModule._alicehub_xsystem4_render_audio !== 'function' ||
+          typeof wasmModule._malloc !== 'function' ||
+          !wasmModule.HEAPF32
+        ) {
+          return 0;
+        }
+        if (xsystem4WorkletNode) return 1;
+        try {
+          xsystem4WorkletBufPtr = wasmModule._malloc(XSYSTEM4_WORKLET_CHUNK_FRAMES * 2 * 4);
+          if (!xsystem4WorkletBufPtr) return 0;
+          const node = new globalThis.AudioWorkletNode(xsystem4AudioCtx, 'alicehub-pcm-processor', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+            processorOptions: { srcSampleRate: 44100 },
+          });
+          node.port.onmessage = (ev) => {
+            const msg = ev.data;
+            if (!msg || stopped) return;
+            if (msg.recycle) {
+              if (
+                msg.left &&
+                msg.right &&
+                msg.left.buffer.byteLength > 0 &&
+                msg.right.buffer.byteLength > 0 &&
+                xsystem4WorkletBufPool.length < 8
+              ) {
+                xsystem4WorkletBufPool.push({ left: msg.left, right: msg.right });
+              }
+              return;
+            }
+            const frames = msg.need || XSYSTEM4_WORKLET_CHUNK_FRAMES;
+            xsystem4WorkletNeeds.push(frames);
+            pumpXSystem4Worklet();
+          };
+          node.connect(xsystem4AudioCtx.destination);
+          xsystem4WorkletNode = node;
+          if (xsystem4AudioCtx.state !== 'running' && typeof xsystem4AudioCtx.resume === 'function') {
+            xsystem4AudioCtx.resume().catch(() => {});
+          }
+          // Prime 4 chunks (~186 ms) immediately so initial scene loads never underrun
+          for (let i = 0; i < 4; i++) {
+            xsystem4WorkletNeeds.push(XSYSTEM4_WORKLET_CHUNK_FRAMES);
+          }
+          pumpXSystem4Worklet();
+          return 1;
+        } catch {
+          if (xsystem4WorkletBufPtr && typeof wasmModule._free === 'function') {
+            try {
+              wasmModule._free(xsystem4WorkletBufPtr);
+            } catch {
+              // ignore
+            }
+            xsystem4WorkletBufPtr = 0;
+          }
+          return 0;
+        }
+      };
+
+      wasmModule.__alicehubPumpWorklet = () => {
+        pumpXSystem4Worklet();
+      };
+
+      wasmModule.__alicehubSetWorkletPaused = (paused) => {
+        if (xsystem4WorkletNode?.port) {
+          try {
+            xsystem4WorkletNode.port.postMessage({ paused: Boolean(paused) });
+          } catch {
+            // ignore
+          }
+        }
+      };
+    }
     if (!envApplied) {
       applyInitialEnv(wasmModule, assets);
     }
@@ -1223,6 +1441,7 @@ export async function launchGameRuntime({
     }
     lazyFs?.dispose();
     bridge.dispose({ keepStub: Boolean(reload) });
+    disposeXSystem4Audio();
 
     // Cleanly reset WASM/WebGL/Asyncify state when returning to Library
     if (reload && typeof window !== 'undefined' && window.location) {

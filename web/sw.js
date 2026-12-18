@@ -11,14 +11,14 @@
  */
 
 const CACHE_PREFIX = 'alicehub-web-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v1`;
+const CACHE_NAME = `${CACHE_PREFIX}v2`;
 
 const APP_SHELL_URLS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
-  './assets/alice-icon.svg',
+  './assets/alice-icon.png',
   './js/app.js',
   './js/runtime.js',
   './js/storage.js',

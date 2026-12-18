@@ -13,8 +13,8 @@
 
 export const LAZY_THRESHOLD = 16 * 1024 * 1024; // 16 MiB
 export const DEFAULT_MAX_MEMFS_BYTES = 64 * 1024 * 1024; // 64 MiB cumulative MEMFS budget
-export const DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB
-export const DEFAULT_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB shared LRU cache
+export const DEFAULT_CHUNK_SIZE = 256 * 1024; // 256 KiB (4x lower read amplification for random audio/SE reads)
+export const DEFAULT_CACHE_BYTES = 48 * 1024 * 1024; // 48 MiB shared LRU cache (192 chunks)
 export const IOVEC_LOOKAHEAD_BYTES = 16384; // Covers musl stdio BUFSIZ (1024) + multi-iovec fd_read tail
 const MEMFS_LOAD_CONCURRENCY = 8;
 
