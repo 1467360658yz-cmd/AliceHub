@@ -27,6 +27,7 @@ ATTACHMENTS = [
     ("-ios-unsigned.ipa", "iOS（未签名）"),
     ("-ohos-unsigned.hap", "HarmonyOS NEXT（未签名，需开发者模式或自签名安装）"),
     ("-macos-arm64.zip", "macOS（Apple Silicon，macOS 13+）"),
+    ("-macos-x86_64.zip", "macOS（Intel，macOS 13+）"),
     ("-switch.zip", "Switch"),
     ("-psvita.vpk", "PlayStation Vita（单包多 SELF .vpk；System 4 需安装 libshacccg.suprx）"),
     ("-steamdeck-x86_64.AppImage", "Steam Deck（SDL / 手柄版 AppImage）"),

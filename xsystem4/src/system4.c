@@ -37,7 +37,9 @@
 #if !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 #ifdef ALICEHUB_MACOS
 #include <sys/ucontext.h>
+#if defined(__aarch64__)
 #include <mach/arm/thread_status.h>
+#endif
 #else
 #include <ucontext.h>
 #endif
@@ -1432,6 +1434,16 @@ static void write_crash_report(const char *kind, const char *msg, int sig,
 				cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_sp(uc->uc_mcontext->__ss), 16);
 				cbuf_puts(crash_report_buf, cap, &off, " FP=0x");
 				cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_fp(uc->uc_mcontext->__ss), 16);
+				cbuf_puts(crash_report_buf, cap, &off, "\n");
+			}
+#elif defined(ALICEHUB_MACOS) && defined(__x86_64__)
+			if (uc->uc_mcontext) {
+				cbuf_puts(crash_report_buf, cap, &off, "Registers   : RIP=0x");
+				cbuf_put_hex(crash_report_buf, cap, &off, (uint64_t)uc->uc_mcontext->__ss.__rip, 16);
+				cbuf_puts(crash_report_buf, cap, &off, " RSP=0x");
+				cbuf_put_hex(crash_report_buf, cap, &off, (uint64_t)uc->uc_mcontext->__ss.__rsp, 16);
+				cbuf_puts(crash_report_buf, cap, &off, " RBP=0x");
+				cbuf_put_hex(crash_report_buf, cap, &off, (uint64_t)uc->uc_mcontext->__ss.__rbp, 16);
 				cbuf_puts(crash_report_buf, cap, &off, "\n");
 			}
 #elif defined(__aarch64__)

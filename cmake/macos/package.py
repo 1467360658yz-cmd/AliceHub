@@ -50,7 +50,10 @@ info = dict(CFBundleName='AliceHub', CFBundleDisplayName='AliceHub',
             NSHumanReadableCopyright='AliceHub contributors — GPL-2.0; experimental macOS port')
 with (contents / 'Info.plist').open('wb') as f:
     plistlib.dump(info, f)
-for binary in macos.iterdir():
+# Sign helper executables before the main CFBundleExecutable ('AliceHub'):
+# on x86_64 ld64 does not ad-hoc sign executables at link time, and signing the
+# main bundle executable seals Contents/MacOS/* subcomponents.
+for binary in sorted(macos.iterdir(), key=lambda p: (p.name == 'AliceHub', p.name)):
     subprocess.run(['codesign', '--force', '--sign', '-', str(binary)], check=True)
 subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True)
 subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)

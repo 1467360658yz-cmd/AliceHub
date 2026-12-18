@@ -169,6 +169,7 @@ class WorkflowValidationTests(unittest.TestCase):
             "ios",
             "steamdeck",
             "macos",
+            "macos-intel",
             "windows",
             "changes",
             "linux-test",
@@ -182,7 +183,7 @@ class WorkflowValidationTests(unittest.TestCase):
         self.assertEqual(set(jobs.keys()), expected_jobs)
         self.assertEqual(
             jobs["release"]["needs"],
-            ["build", "switch", "psvita", "ios", "harmonyos", "steamdeck", "macos", "windows", "linux-test", "linux-flatpak", "wasm"],
+            ["build", "switch", "psvita", "ios", "harmonyos", "steamdeck", "macos", "macos-intel", "windows", "linux-test", "linux-flatpak", "wasm"],
         )
         self.assertEqual(jobs["stores"]["needs"], "release")
         self.assertEqual(jobs["site"]["needs"], ["release", "stores"])
@@ -198,6 +199,7 @@ class WorkflowValidationTests(unittest.TestCase):
             "AliceHub-ios-unsigned",
             "AliceHub-steamdeck-x86_64",
             "AliceHub-macos-arm64",
+            "AliceHub-macos-x86_64",
             "AliceHub-windows-x86_64-setup",
             "linux-desktop-screenshots",
             "AliceHub-linux-x86_64",

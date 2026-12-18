@@ -646,33 +646,35 @@ hdc bm install -p AliceHub-signed.hap -r`,
      4. macOS
      ====================================================================== */
   macos: {
-    badge: 'macOS 13+ · Apple Silicon',
+    badge: 'macOS 13+ · Apple Silicon & Intel',
     docUrl: 'https://github.com/TomorrowX6/AliceHub/blob/main/macos/DEPLOYMENT.zh-CN.md',
     zh: {
-      title: 'macOS（Apple Silicon）详细安装教程',
-      lead: '原生 SwiftUI + Apple Silicon（M1 / M2 / M3 / M4）客户端，支持 macOS 13 及以上，支持多窗口同时运行游戏与原生 Metal / OpenGL 渲染。',
-      primaryLabel: '下载 macOS ZIP',
+      title: 'macOS（Apple Silicon / Intel）详细安装教程',
+      lead: '原生 SwiftUI / AppKit 客户端，同时提供 Apple Silicon（M1 / M2 / M3 / M4，arm64）与 Intel（x86_64）双架构版本，支持 macOS 13 及以上与多窗口同时运行游戏。',
+      primaryLabel: '下载 Apple Silicon ZIP',
       secondaryActions: [
-        { label: '软件源镜像 (store.000.moe) ↗', href: 'https://store.000.moe/#macos' },
+        { label: '下载 Intel (x86_64) ZIP', assetDownload: 'macos_intel' },
+        { label: 'Apple Silicon 镜像 ↗', href: 'https://store.000.moe/#macos' },
+        { label: 'Intel 镜像 ↗', href: 'https://store.000.moe/#macos-intel' },
         { label: 'macOS 部署文档 ↗', href: 'https://github.com/TomorrowX6/AliceHub/blob/main/macos/DEPLOYMENT.zh-CN.md' },
       ],
       meta: [
-        { label: '系统要求', html: 'macOS 13+ · Apple Silicon (<code>arm64</code>)' },
-        { label: '安装包格式', html: '<code>AliceHub-*-macos-arm64.zip</code>' },
+        { label: '系统要求', html: 'macOS 13+ · Apple Silicon (<code>arm64</code>) / Intel (<code>x86_64</code>)' },
+        { label: '安装包格式', html: '<code>*-macos-arm64.zip</code> / <code>*-macos-x86_64.zip</code>' },
         { label: '数据目录', html: '<code>~/Library/Application Support/AliceHub</code>' },
         { label: '快捷存读档', html: '<code>F5</code> 快速存档 / <code>F7</code> 快速读档' },
       ],
       notice: {
-        tone: 'warn',
-        title: '架构支持说明',
-        html: '当前仅支持 <strong>Apple Silicon（M 系列，<code>arm64</code>）</strong> Mac，暂不支持 Intel x86_64 Mac。下载时请务必选择 <code>AliceHub-*-macos-arm64.zip</code>，不要下载 Source code 源码压缩包。',
+        tone: 'info',
+        title: '如何确认芯片架构并选择安装包',
+        html: '点击左上角苹果菜单 →「<strong>关于本机</strong>」查看芯片/处理器：<strong>Apple M1/M2/M3/M4</strong> 请选择 <code>AliceHub-*-macos-arm64.zip</code>；<strong>Intel Core / Xeon</strong> 请选择 <code>AliceHub-*-macos-x86_64.zip</code>。请勿下载 Source code 源码压缩包。',
       },
       steps: [
         {
-          title: '下载并拖入「应用程序」',
+          title: '下载对应架构版本并拖入「应用程序」',
           html: `
             <ol>
-              <li>点击上方「下载 macOS ZIP」（或使用 <code>store.000.moe</code> 镜像）下载 <code>AliceHub-*-macos-arm64.zip</code>。</li>
+              <li>根据机型选择上方 <strong>Apple Silicon (<code>arm64</code>)</strong> 或 <strong>Intel (<code>x86_64</code>)</strong> ZIP 下载（或使用 <code>store.000.moe</code> 镜像）。</li>
               <li>双击解压得到 <code>AliceHub.app</code>，将其拖入 Finder 侧边栏的「<strong>应用程序（/Applications）</strong>」目录，并从「应用程序」中启动。</li>
             </ol>
           `,
@@ -714,30 +716,32 @@ hdc bm install -p AliceHub-signed.hap -r`,
       ],
     },
     en: {
-      title: 'macOS (Apple Silicon) Installation Guide',
-      lead: 'Native macOS 13+ app built for Apple Silicon (M1 / M2 / M3 / M4) with multi-window game execution and companion runtime tools.',
-      primaryLabel: 'Download macOS ZIP',
+      title: 'macOS (Apple Silicon & Intel) Installation Guide',
+      lead: 'Native macOS 13+ app built for both Apple Silicon (M1–M4, arm64) and Intel (x86_64) Macs with multi-window game execution and companion runtime tools.',
+      primaryLabel: 'Download Apple Silicon ZIP',
       secondaryActions: [
-        { label: 'Mirror (store.000.moe) ↗', href: 'https://store.000.moe/#macos' },
+        { label: 'Download Intel (x86_64) ZIP', assetDownload: 'macos_intel' },
+        { label: 'Apple Silicon Mirror ↗', href: 'https://store.000.moe/#macos' },
+        { label: 'Intel Mirror ↗', href: 'https://store.000.moe/#macos-intel' },
         { label: 'macOS README ↗', href: 'https://github.com/TomorrowX6/AliceHub/blob/main/macos/README.md' },
       ],
       meta: [
-        { label: 'Requirement', html: 'macOS 13+ · Apple Silicon (<code>arm64</code>)' },
-        { label: 'Package', html: '<code>AliceHub-*-macos-arm64.zip</code>' },
+        { label: 'Requirement', html: 'macOS 13+ · Apple Silicon (<code>arm64</code>) / Intel (<code>x86_64</code>)' },
+        { label: 'Package', html: '<code>*-macos-arm64.zip</code> / <code>*-macos-x86_64.zip</code>' },
         { label: 'Data Directory', html: '<code>~/Library/Application Support/AliceHub</code>' },
         { label: 'Quick Save Keys', html: '<code>F5</code> Quick Save / <code>F7</code> Quick Load' },
       ],
       notice: {
-        tone: 'warn',
-        title: 'Apple Silicon Only',
-        html: 'Requires an Apple Silicon (<code>arm64</code>) Mac running macOS 13 or newer. Intel Macs are not supported.',
+        tone: 'info',
+        title: 'Choosing the Right Architecture',
+        html: 'Check <strong>Apple menu → About This Mac</strong>: pick <code>AliceHub-*-macos-arm64.zip</code> for Apple Silicon (M1/M2/M3/M4) or <code>AliceHub-*-macos-x86_64.zip</code> for Intel Macs. Do not download Source code archives.',
       },
       steps: [
         {
           title: 'Download and Move to Applications',
           html: `
             <ol>
-              <li>Download <code>AliceHub-*-macos-arm64.zip</code> (not the Source code archive).</li>
+              <li>Download <code>AliceHub-*-macos-arm64.zip</code> (Apple Silicon) or <code>AliceHub-*-macos-x86_64.zip</code> (Intel).</li>
               <li>Unzip to get <code>AliceHub.app</code> and drag it into <code>/Applications</code>, then launch from Applications.</li>
             </ol>
           `,
@@ -772,29 +776,31 @@ hdc bm install -p AliceHub-signed.hap -r`,
       ],
     },
     ja: {
-      title: 'macOS（Apple Silicon）詳細導入ガイド',
-      lead: 'Apple Silicon（arm64）および macOS 13 以降に対応したネイティブ macOS アプリです。複数ウィンドウ同時起動や専用コントロールパネルを備えています。',
-      primaryLabel: 'macOS ZIP をダウンロード',
+      title: 'macOS（Apple Silicon / Intel）詳細導入ガイド',
+      lead: 'Apple Silicon（arm64）および Intel（x86_64）の両アーキテクチャ・macOS 13 以降に対応したネイティブ macOS アプリです。複数ウィンドウ同時起動や専用コントロールパネルを備えています。',
+      primaryLabel: 'Apple Silicon ZIP を入手',
       secondaryActions: [
-        { label: 'ミラー (store.000.moe) ↗', href: 'https://store.000.moe/#macos' },
+        { label: 'Intel (x86_64) ZIP を入手', assetDownload: 'macos_intel' },
+        { label: 'Apple Silicon ミラー ↗', href: 'https://store.000.moe/#macos' },
+        { label: 'Intel ミラー ↗', href: 'https://store.000.moe/#macos-intel' },
         { label: 'macOS README ↗', href: 'https://github.com/TomorrowX6/AliceHub/blob/main/macos/README.md' },
       ],
       meta: [
-        { label: '動作要件', html: 'macOS 13+ · Apple Silicon (<code>arm64</code>)' },
-        { label: '配布形式', html: '<code>AliceHub-*-macos-arm64.zip</code>' },
+        { label: '動作要件', html: 'macOS 13+ · Apple Silicon (<code>arm64</code>) / Intel (<code>x86_64</code>)' },
+        { label: '配布形式', html: '<code>*-macos-arm64.zip</code> / <code>*-macos-x86_64.zip</code>' },
         { label: 'データ保存先', html: '<code>~/Library/Application Support/AliceHub</code>' },
         { label: 'ショートカット', html: '<code>F5</code> クイックセーブ / <code>F7</code> ロード' },
       ],
       notice: {
-        tone: 'warn',
-        title: 'Apple Silicon 専用',
-        html: 'Apple Silicon（<code>arm64</code>）搭載 Mac 専用です。Intel Mac には対応していません。',
+        tone: 'info',
+        title: 'チップの選び方',
+        html: 'Apple メニュー →「<strong>この Mac について</strong>」で確認し、Apple Silicon（M1〜M4）は <code>AliceHub-*-macos-arm64.zip</code>、Intel Mac は <code>AliceHub-*-macos-x86_64.zip</code> を選択してください。',
       },
       steps: [
         {
           title: 'ダウンロードと「アプリケーション」への配置',
           html: `
-            <p><code>AliceHub-*-macos-arm64.zip</code> を展開して <code>AliceHub.app</code> を <code>/Applications</code> にドラッグし、アプリケーションフォルダから起動します。</p>
+            <p>お使いの Mac に合わせて <code>AliceHub-*-macos-arm64.zip</code> または <code>AliceHub-*-macos-x86_64.zip</code> を展開し、<code>AliceHub.app</code> を <code>/Applications</code> にドラッグしてアプリケーションフォルダから起動します。</p>
           `,
         },
         {

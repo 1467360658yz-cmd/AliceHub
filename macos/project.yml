@@ -19,7 +19,7 @@
       "CLANG_ENABLE_OBJC_ARC": true,
       "GCC_C_LANGUAGE_STANDARD": "gnu11",
       "SWIFT_VERSION": "5.0",
-      "ARCHS": "arm64",
+      "ARCHS": "$(NATIVE_ARCH_ACTUAL)",
       "PRODUCT_NAME": "AliceHub",
       "PRODUCT_BUNDLE_IDENTIFIER": "io.github.alicehub.macos",
       "INFOPLIST_FILE": "App/Info.plist",

@@ -25,9 +25,11 @@ with tempfile.TemporaryDirectory(prefix='alicehub-check-') as scratch:
 print(run([app/'Contents/MacOS/xsystem4', '--version']))
 print(run([app/'Contents/MacOS/system3', '-version']))
 print(run(['codesign', '--verify', '--deep', '--strict', app]))
+expected_arch = os.environ.get('ALICEHUB_MAC_ARCH', '').strip() or run(['lipo', '-archs', app/'Contents/MacOS/xsystem4']).strip()
+assert expected_arch in ('arm64', 'x86_64'), expected_arch
 for binary in (app/'Contents/MacOS').iterdir():
-    assert run(['lipo', '-archs', binary]).strip() == 'arm64'
+    assert run(['lipo', '-archs', binary]).strip() == expected_arch
     for line in run(['otool', '-L', binary]).splitlines()[1:]:
         dep = line.strip().split(' (', 1)[0]
         assert dep.startswith(('/usr/lib/', '/System/Library/')), (binary.name, dep)
-print('PASS: signatures, arm64 architecture, system-only dynamic dependencies')
+print(f'PASS: signatures, {expected_arch} architecture, system-only dynamic dependencies')

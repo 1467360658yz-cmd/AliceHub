@@ -9,7 +9,9 @@ stage=root/'build-macos-deps/stage'
 with tempfile.TemporaryDirectory(prefix='alicehub-audio-') as folder:
     directory=Path(folder);binary=directory/'fixture'
     flags=subprocess.check_output([str(stage/'bin/sdl2-config'),'--static-libs'],text=True).split()
-    subprocess.run(['xcrun','clang','-fobjc-arc','-I'+str(stage/'include/SDL2'),'-framework','AppKit','-framework','AudioToolbox',str(root/'macos/Tests/audio-resume-host.m'),str(root/'cmake/macos/game_visibility.m'),str(root/'cmake/macos/game_audio.c'),*flags,'-o',str(binary)],check=True)
+    arch=os.environ.get('ALICEHUB_MAC_ARCH','').strip()
+    clang_arch=['-arch',arch,'-mmacosx-version-min=13.0'] if arch else []
+    subprocess.run(['xcrun','clang',*clang_arch,'-fobjc-arc','-I'+str(stage/'include/SDL2'),'-framework','AppKit','-framework','AudioToolbox',str(root/'macos/Tests/audio-resume-host.m'),str(root/'cmake/macos/game_visibility.m'),str(root/'cmake/macos/game_audio.c'),*flags,'-o',str(binary)],check=True)
     child=subprocess.Popen([str(binary)],env=dict(os.environ,ALICEHUB_VISIBILITY_DIR=folder))
     def count():
         return int((directory/'callbacks').read_text()) if (directory/'callbacks').exists() else 0

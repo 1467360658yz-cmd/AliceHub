@@ -1,6 +1,6 @@
 # Experimental macOS port
 
-Apple Silicon (arm64), deployment target macOS 13. Tested on macOS 26.6.2 / M4 Pro.
+Apple Silicon (`arm64`) and Intel (`x86_64`), deployment target macOS 13.
 This is a local experimental port, not an upstream release. It reuses the POSIX
 Linux launcher and engine integration with `ALICEHUB_MACOS` overrides.
 
@@ -45,7 +45,7 @@ python3 cmake/macos/tests/run_checks.py build-macos
 Checks exercise a real macOS OpenGL core context, compile all 54 shipped shader
 files, verify framebuffer readback, and run xsystem35's bundled scenario suite
 with dummy video/audio drivers (261 tests passed, 0 failed). They also check the
-bundle signature, arm64 architecture, and absence of non-system dylib dependencies.
+bundle signature, target architecture (`arm64` or `x86_64`), and absence of non-system dylib dependencies.
 Manual UI checks covered startup, settings, library rescan, and launching the
 bundled xsystem35 fixture from the Hub and returning to the launcher.
 
@@ -55,7 +55,7 @@ bundled xsystem35 fixture from the Hub and returning to the launcher.
   controller support and archive imports need game-based validation.
 - The shader check verifies compilation and pixel readback, not every game's
   rendering or linked shader-program behavior.
-- Only Apple Silicon is built; macOS 13 is the deployment target, not a tested OS.
+- Both `arm64` and `x86_64` are supported via `ALICEHUB_MAC_ARCH` (defaulting to host arch); macOS 13 is the minimum deployment target.
 - System 4 uses Apple's desktop OpenGL core profile (GLSL 150); this is not a
   rewritten Metal renderer. SDL's launcher rendering remains platform-selected.
 - Steam Deck AppImage update checks and their menu entry are disabled for this build.

@@ -1,15 +1,15 @@
 # macOS 实验版：安装、构建与发布
 
-本移植面向 Apple Silicon（arm64）和 macOS 13+，在 `macos` 实验分支维护。Intel 不受支持。最新构建产物可从 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 获取，或按本文步骤从源码构建。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
+本移植面向 Apple Silicon（`arm64`）和 Intel（`x86_64`）Mac（macOS 13+）。最新构建产物可从 [Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) 或 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 获取，或按本文步骤从源码构建。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
 
 ## 直接安装完整应用（无需编译）
 
-**普通用户从 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 下载最新 `AliceHub-macos-arm64` 构建产物中的 ZIP 即可。它包含已构建好的 `AliceHub.app` 和三个游戏引擎，不需要安装 Xcode、Python 或另行下载引擎。** 游戏本体需自行准备。
+**普通用户从 [Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) 或 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 按机型芯片下载最新 `AliceHub-macos-arm64`（Apple Silicon）或 `AliceHub-macos-x86_64`（Intel）构建产物中的 ZIP 即可。它包含已构建好的 `AliceHub.app` 和三个游戏引擎，不需要安装 Xcode、Python 或另行下载引擎。** 游戏本体需自行准备。
 
 ### 首次安装
 
-1. 确认电脑是 Apple Silicon Mac，系统为 macOS 13 或更新版本。Intel Mac 不适用。
-2. 下载上面的 `AliceHub-macOS-arm64.zip`。不要选择 `AliceHub-macOS-source.zip` 或 GitHub 自动生成的 `Source code`；这些是供开发者使用的源码。
+1. 确认系统为 macOS 13 或更新版本，并在左上角苹果菜单 → **关于本机** 查看芯片类型：Apple M 系列对应 `arm64`，Intel 处理器对应 `x86_64`。
+2. 下载对应架构的 `AliceHub-*-macos-arm64.zip` 或 `AliceHub-*-macos-x86_64.zip`（本地打包脚本输出 `AliceHub-macOS-<arch>.zip`）。不要选择 `AliceHub-macOS-source.zip` 或 GitHub 自动生成的 `Source code`；这些是供开发者使用的源码。
 3. 打开 Finder 的“下载”文件夹，双击 ZIP 解压，得到 `AliceHub.app`。Finder 可能隐藏 `.app` 后缀而只显示 `AliceHub`，这是同一个应用。
 4. 将解压出的 `AliceHub.app` 拖到 Finder 侧边栏的“应用程序”（Applications，即 `/Applications`）。如系统要求确认写入权限，按系统提示处理。
 5. 从“应用程序”打开 AliceHub；不要继续运行“下载”文件夹里的副本。
@@ -34,7 +34,7 @@
 
 ### 可选：核对下载完整性
 
-下载 `SHA256SUMS.txt`，在下载目录执行 `shasum -a 256 AliceHub-macOS-arm64.zip`，与同名条目比较。若应用包、源码包、`BUILD-INFO.txt` 和校验文件均已下载，可运行 `shasum -a 256 -c SHA256SUMS.txt`。安装应用本身不需要下载源码包。
+下载 `SHA256SUMS.txt`，在下载目录执行 `shasum -a 256 AliceHub-macOS-<arch>.zip`（或对应 Release 文件名），与同名条目比较。若应用包、源码包、`BUILD-INFO.txt` 和校验文件均已下载，可运行 `shasum -a 256 -c SHA256SUMS.txt`。安装应用本身不需要下载源码包。
 
 ## 功能与操作
 
@@ -87,12 +87,13 @@ bash macos/install.sh /path/to/AliceHub.app
 
 ## 从源码构建
 
-需要 Apple Silicon Mac、完整 Xcode/macOS SDK、已选中的 Xcode 命令行工具、Python 3（含 venv/pip）及网络。先在 Xcode 中完成其首次启动配置。可用 `xcode-select -p` 和 `xcodebuild -version` 检查环境。
+需要 Mac（Apple Silicon 或 Intel）、完整 Xcode/macOS SDK、已选中的 Xcode 命令行工具、Python 3（含 venv/pip）及网络（构建 Intel 版建议额外安装 `nasm` 以启用 JPEG SIMD）。先在 Xcode 中完成其首次启动配置。可用 `xcode-select -p` 和 `xcodebuild -version` 检查环境。
 
 ```bash
 git clone https://github.com/TomorrowX6/AliceHub.git
 cd AliceHub
-git switch macos
+# 默认构建当前宿主架构；若在 Apple Silicon 上交叉构建 Intel 版：
+# ALICEHUB_MAC_ARCH=x86_64 bash macos/build.sh --rebuild-engines
 bash macos/build.sh --rebuild-engines
 ```
 
@@ -132,17 +133,17 @@ bash macos/package-release.sh
 
 输出目录 `build-macos-release` 包含：
 
-- `AliceHub-macOS-arm64.zip`：可解压安装的 `.app`。
+- `AliceHub-macOS-<arch>.zip`（`arm64` 或 `x86_64`）：可解压安装的 `.app`。
 - `AliceHub-macOS-source.zip`：对应 Git 提交的源码及构建脚本。
 - `BUILD-INFO.txt`：源码提交、版本、工具版本和四个可执行文件的校验值。
 - `SHA256SUMS.txt`：以上三个文件的 SHA-256。
 
-打包脚本检查签名、arm64 架构和已跟踪源码是否干净；它不会自动重建，也无法证明输入应用与 HEAD 相同，因此发布者必须先完成上述构建步骤。源码依赖仍需按构建脚本下载，源码 ZIP 不含第三方构建缓存。
+打包脚本检查签名、目标架构（`arm64` 或 `x86_64`）和已跟踪源码是否干净；它不会自动重建，也无法证明输入应用与 HEAD 相同，因此发布者必须先完成上述构建步骤。源码依赖仍需按构建脚本下载，源码 ZIP 不含第三方构建缓存。
 
 在贡献者 fork 的 Releases 页面选择 Draft a new release：
 
 1. 创建唯一的实验版 tag，并指向已验证的源码提交。
-2. 标题标明 macOS / arm64 / Experimental；勾选 pre-release，不设置为正式最新版。
+2. 标题标明 macOS / arm64 & x86_64 / Experimental；勾选 pre-release，不设置为正式最新版。
 3. 上传上述四个文件，说明本次构建是否重建引擎、是否复用第三方依赖、已完成与未完成的测试。
 4. 发布后核对附件名称、下载链接和源码 tag，再将链接补充到 PR。
 

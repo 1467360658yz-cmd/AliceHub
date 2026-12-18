@@ -38,4 +38,4 @@
 | Android 截图相册集成 | 没有移动端相册集成；System 4 引擎保留 Option+S 截图快捷键 | 可增加桌面截图目录与查看入口 |
 | 平台专属后台/权限/安装流程 | 使用 macOS 原生行为，不提供 Android 权限、APK 或 iOS IPA 安装流程 | 属于平台差异，不复制无效移动端入口 |
 
-发布限制仍适用：Apple Silicon macOS 13+；尚未提供 Intel 支持、Developer ID 签名与 Apple 公证。
+发布限制仍适用：macOS 13+（支持 Apple Silicon `arm64` 与 Intel `x86_64`）；尚未提供 Developer ID 签名与 Apple 公证。

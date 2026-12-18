@@ -24,12 +24,23 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         sessions.stopAll()
         for _ in 0..<100 where !sessions.entries.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(sessions.entries.isEmpty && ended.count == 2)
+        func waitForBytes(_ url: URL, greaterThan minCount: Int, timeoutMs: Int = 5000) async throws -> Int {
+            let steps = max(1, timeoutMs / 20)
+            for _ in 0..<steps {
+                if let data = try? Data(contentsOf: url), data.count > minCount {
+                    return data.count
+                }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return (try? Data(contentsOf: url).count) ?? 0
+        }
         let heartbeat = root.appendingPathComponent("heartbeat")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let ticker = Process(); ticker.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         ticker.arguments = ["-e", "open(F, '>>', $ARGV[0]) or die; select(F); $|=1; while(1){print F 'x'; select(undef,undef,undef,0.02)}", heartbeat.path]
         try sessions.start(id: "ticker", name: "ticker", savePath: "ticker", process: ticker, output: nil) { _ in }
-        try await Task.sleep(nanoseconds: 200_000_000)
+        let started = try await waitForBytes(heartbeat, greaterThan: 0)
+        precondition(started > 0, "ticker failed to emit heartbeat")
         precondition(sessions.pauseAll())
         try await Task.sleep(nanoseconds: 100_000_000)
         let frozen = try Data(contentsOf: heartbeat).count
@@ -38,8 +49,7 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         let stillFrozen = try Data(contentsOf: heartbeat).count
         precondition(stillFrozen == frozen)
         sessions.resumeAll()
-        try await Task.sleep(nanoseconds: 200_000_000)
-        let resumed = try Data(contentsOf: heartbeat).count
+        let resumed = try await waitForBytes(heartbeat, greaterThan: frozen, timeoutMs: 2000)
         precondition(resumed > frozen)
         // Second pause/resume cycle must genuinely pause again (regression test for Process.suspend count desync).
         precondition(sessions.pauseAll())
@@ -49,20 +59,21 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         let stillFrozen2 = try Data(contentsOf: heartbeat).count
         precondition(stillFrozen2 == frozen2, "second pauseAll cycle failed to stop process")
         precondition(sessions.resumeAll())
-        try await Task.sleep(nanoseconds: 200_000_000)
-        let resumed2 = try Data(contentsOf: heartbeat).count
+        let resumed2 = try await waitForBytes(heartbeat, greaterThan: frozen2, timeoutMs: 2000)
         precondition(resumed2 > frozen2, "second resumeAll cycle failed to resume process")
         precondition(sessions.pauseAll())
         sessions.stopAll()
         for _ in 0..<100 where !sessions.entries.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(sessions.entries.isEmpty, "stopped suspended game must terminate")
         // A child ignoring SIGTERM must be terminated cleanly by forceStopAll (quit escalation).
+        let stubbornReady = root.appendingPathComponent("stubborn-ready")
         let stubborn = Process()
         stubborn.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        stubborn.arguments = ["-e", "$SIG{TERM}='IGNORE'; while(1){ select(undef,undef,undef,0.1) }"]
+        stubborn.arguments = ["-e", "$SIG{TERM}='IGNORE'; open(F, '>', $ARGV[0]) or die; print F '1'; close(F); while(1){ select(undef,undef,undef,0.1) }", stubbornReady.path]
         var stubbornEnded = false
         try sessions.start(id: "stubborn", name: "stubborn", savePath: "stubborn", process: stubborn, output: nil) { _ in stubbornEnded = true }
-        try await Task.sleep(nanoseconds: 150_000_000)
+        let stubbornStarted = try await waitForBytes(stubbornReady, greaterThan: 0)
+        precondition(stubbornStarted > 0, "stubborn child did not become ready")
         sessions.stopAll()
         try await Task.sleep(nanoseconds: 150_000_000)
         sessions.forceStopAll()

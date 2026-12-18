@@ -13,9 +13,12 @@ class ModifierIPC(unittest.TestCase):
                     ('system35', []),
                     ('system3', ['-DALICEHUB_MODIFIER_SYSTEM3']),
                 ]
+                arch = os.environ.get('ALICEHUB_MAC_ARCH', '').strip()
+                clang_arch = ['-arch', arch, '-mmacosx-version-min=13.0'] if arch else []
+                swift_arch = ['-target', f'{arch}-apple-macos13.0'] if arch else []
                 for engine, flags in engine_flags:
                     binary=base/engine
-                    subprocess.run(['clang','-fobjc-arc',*flags,str(ROOT/'macos/Tests/modifier-host.m'),str(ROOT/'cmake/macos/game_modifier.m'),'-framework','AppKit','-o',str(binary)],check=True)
+                    subprocess.run(['clang',*clang_arch,'-fobjc-arc',*flags,str(ROOT/'macos/Tests/modifier-host.m'),str(ROOT/'cmake/macos/game_modifier.m'),'-framework','AppKit','-o',str(binary)],check=True)
                     directory=base/(engine+'-ipc');directory.mkdir(mode=0o700)
                     procs.append(subprocess.Popen([str(binary)],env={**os.environ,'ALICEHUB_VISIBILITY_DIR':str(directory)},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
                 def send(engine, op, **args):
@@ -57,7 +60,7 @@ class ModifierIPC(unittest.TestCase):
                 self.assertTrue(send('system35','gamepad',json='{"physical":{"enabled":true}}')['value'])
                 self.assertIn('error',send('system3','gamepad',json='{}'))
                 swift=base/'client-checks'
-                subprocess.run(['xcrun','swiftc',str(ROOT/'macos/App/MacModifierClient.swift'),str(ROOT/'macos/Tests/ModifierClientChecks.swift'),'-o',str(swift)],check=True)
+                subprocess.run(['xcrun','swiftc',*swift_arch,str(ROOT/'macos/App/MacModifierClient.swift'),str(ROOT/'macos/Tests/ModifierClientChecks.swift'),'-o',str(swift)],check=True)
                 subprocess.run([str(swift),str(base/'system4-ipc'),str(base/'system35-ipc'),str(base/'system3-ipc')],check=True)
                 send('system4','setLocks',game=6,mask=17)
                 for _ in range(2):

@@ -1070,7 +1070,8 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
     sub_platforms = "Android (F-Droid) · iOS / iPadOS (SideStore / AltStore) · Nintendo Switch (HBAS)"
     desktop_sections = ""
     for key, name, package, instructions in (
-        ("macos", "macOS", "ZIP", "适用于 macOS 13 及以上的 Apple Silicon 机型。解压后将 AliceHub 拖入“应用程序”文件夹。"),
+        ("macos", "macOS (Apple Silicon)", "ZIP", "适用于 macOS 13 及以上的 Apple Silicon（M 系列）机型。解压后将 AliceHub 拖入“应用程序”文件夹。"),
+        ("macos-intel", "macOS (Intel)", "ZIP", "适用于 macOS 13 及以上的 Intel（x86_64）机型。解压后将 AliceHub 拖入“应用程序”文件夹。"),
         ("windows", "Windows", "EXE", "适用于 Windows 10（内部版本 19041 及以上）和 Windows 11 x64。双击安装包，按提示安装。"),
         ("linux-flatpak", "Linux", "Flatpak", "KDE / Kirigami 桌面客户端，功能与 Windows / macOS 版一致；适用于 x86_64 桌面发行版（需 Flatpak 及 Flathub 的 org.kde.Platform 6.11 运行时）。"),
         ("steamdeck", "Steam Deck", "AppImage", "手柄优先的掌机界面（与 Switch 版同一套 UI），适用于 Steam Deck / SteamOS 及其他 x86_64 Linux 掌机。"),
@@ -1178,6 +1179,7 @@ def main() -> int:
     ap.add_argument("--ipa", required=True, type=Path, help="Path to unsigned iOS IPA")
     ap.add_argument("--switch-zip", required=True, type=Path, help="Path to Switch NRO zip")
     ap.add_argument("--macos", type=Path, help="Apple Silicon ZIP")
+    ap.add_argument("--macos-intel", type=Path, default=None, help="Intel (x86_64) macOS ZIP")
     ap.add_argument("--windows", type=Path, help="Windows x64 installer")
     ap.add_argument("--steamdeck-appimage", "--appimage", dest="steamdeck_appimage", type=Path, default=None,
                     help="Optional Steam Deck (SDL / gamepad) x86_64 AppImage; --appimage is the pre-rename alias")
@@ -1259,6 +1261,7 @@ def main() -> int:
         ("steamdeck", args.steamdeck_appimage),
         ("linux-flatpak", args.linux_flatpak),
         ("macos", args.macos),
+        ("macos-intel", args.macos_intel),
         ("windows", args.windows),
     ):
         if source is None:

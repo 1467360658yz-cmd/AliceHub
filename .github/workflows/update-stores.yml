@@ -148,10 +148,13 @@ jobs:
             exit 1
           fi
 
-          # Older releases may lack either desktop package.
-          for platform in macos windows; do
-            suffix=macos-arm64.zip
-            if [ "$platform" = windows ]; then suffix=windows-x86_64-setup.exe; fi
+          # Older releases may lack some desktop packages.
+          for platform in macos macos_intel windows; do
+            case "$platform" in
+              macos) suffix=macos-arm64.zip ;;
+              macos_intel) suffix=macos-x86_64.zip ;;
+              windows) suffix=windows-x86_64-setup.exe ;;
+            esac
             name="AliceHub-${TAG}-${suffix}"
             if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' "${RUNNER_TEMP}/release.json" >/dev/null; then
               retry gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber --pattern "$name" --dir "$DL_DIR"
@@ -191,6 +194,7 @@ jobs:
           IPA_PATH: ${{ steps.assets.outputs.ipa }}
           SWITCH_ZIP_PATH: ${{ steps.assets.outputs.switch_zip }}
           MACOS_PATH: ${{ steps.assets.outputs.macos }}
+          MACOS_INTEL_PATH: ${{ steps.assets.outputs.macos_intel }}
           WINDOWS_PATH: ${{ steps.assets.outputs.windows }}
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
           LINUX_FLATPAK_PATH: ${{ steps.assets.outputs.linux_flatpak }}
@@ -202,6 +206,7 @@ jobs:
           NOTES=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("body") or "")' "${RUNNER_TEMP}/release.json")
           EXTRA_ARGS=()
           if [ -n "$MACOS_PATH" ]; then EXTRA_ARGS+=(--macos "$MACOS_PATH"); fi
+          if [ -n "$MACOS_INTEL_PATH" ]; then EXTRA_ARGS+=(--macos-intel "$MACOS_INTEL_PATH"); fi
           if [ -n "$WINDOWS_PATH" ]; then EXTRA_ARGS+=(--windows "$WINDOWS_PATH"); fi
           if [ -n "${APPIMAGE_PATH:-}" ] && [ -f "${APPIMAGE_PATH}" ]; then
             EXTRA_ARGS+=(--steamdeck-appimage "${APPIMAGE_PATH}")
@@ -240,6 +245,7 @@ jobs:
         env:
           TAG: ${{ steps.rel.outputs.tag }}
           MACOS_PATH: ${{ steps.assets.outputs.macos }}
+          MACOS_INTEL_PATH: ${{ steps.assets.outputs.macos_intel }}
           WINDOWS_PATH: ${{ steps.assets.outputs.windows }}
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
           LINUX_FLATPAK_PATH: ${{ steps.assets.outputs.linux_flatpak }}
@@ -332,7 +338,7 @@ jobs:
           def check_landing(raw):
               text = raw.decode("utf-8")
               assert "AliceHub" in text, "Landing page missing AliceHub marker"
-              for platform, var in (("steamdeck", "APPIMAGE_PATH"), ("linux-flatpak", "LINUX_FLATPAK_PATH"), ("macos", "MACOS_PATH"), ("windows", "WINDOWS_PATH")):
+              for platform, var in (("steamdeck", "APPIMAGE_PATH"), ("linux-flatpak", "LINUX_FLATPAK_PATH"), ("macos", "MACOS_PATH"), ("macos-intel", "MACOS_INTEL_PATH"), ("windows", "WINDOWS_PATH")):
                   if os.environ.get(var):
                       fname = urllib.parse.quote(os.path.basename(os.environ[var]), safe="")
                       expected_url = f"{base}/{platform}/{fname}"
@@ -371,7 +377,7 @@ jobs:
               assert legacy["filename"].endswith(".AppImage")
               print("Verified legacy /linux/latest.json alias")
 
-          for platform, var in (("steamdeck", "APPIMAGE_PATH"), ("linux-flatpak", "LINUX_FLATPAK_PATH"), ("macos", "MACOS_PATH"), ("windows", "WINDOWS_PATH")):
+          for platform, var in (("steamdeck", "APPIMAGE_PATH"), ("linux-flatpak", "LINUX_FLATPAK_PATH"), ("macos", "MACOS_PATH"), ("macos-intel", "MACOS_INTEL_PATH"), ("windows", "WINDOWS_PATH")):
               if not os.environ.get(var):
                   continue
               expected_name = os.path.basename(os.environ[var])

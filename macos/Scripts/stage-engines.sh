@@ -2,13 +2,21 @@
 set -euo pipefail
 shopt -s nullglob
 root=$(cd "$(dirname "$0")/../.." && pwd)
-built="$root/build-macos/AliceHub-engine-assets/Contents"
+build_dir=${ALICEHUB_MAC_BUILD_DIR:-"$root/build-macos"}
+built="$build_dir/AliceHub-engine-assets/Contents"
 if [[ ! -x "$built/MacOS/xsystem4" || ! -x "$built/MacOS/xsystem35" || ! -x "$built/MacOS/system3" ]]; then
   echo 'error: Build the engines first with macos/build.sh (see macos/README.md).'
   exit 1
 fi
+expected_archs=${ARCHS:-${ALICEHUB_MAC_ARCH:-$(uname -m)}}
 mkdir -p "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 for engine in system3 xsystem35 xsystem4; do
+  for expected_arch in $expected_archs; do
+    if ! lipo "$built/MacOS/$engine" -verify_arch "$expected_arch" 2>/dev/null; then
+      echo "error: Engine '$engine' does not contain required architecture '$expected_arch' (found: $(lipo -archs "$built/MacOS/$engine" 2>/dev/null || echo unknown)). Run ALICEHUB_MAC_ARCH=$expected_arch bash macos/build.sh --rebuild-engines." >&2
+      exit 1
+    fi
+  done
   dest="$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$engine"
   rm -f "$dest"
   cp "$built/MacOS/$engine" "$dest"

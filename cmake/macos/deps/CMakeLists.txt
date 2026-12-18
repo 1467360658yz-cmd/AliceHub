@@ -3,12 +3,36 @@ project(alicehub-macos-deps LANGUAGES C CXX)
 
 include(ExternalProject)
 set(stage "${CMAKE_BINARY_DIR}/stage")
+set(target_arch "${CMAKE_OSX_ARCHITECTURES}")
+if(NOT target_arch)
+  set(target_arch "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+endif()
+if(NOT target_arch STREQUAL "arm64" AND NOT target_arch STREQUAL "x86_64")
+  message(FATAL_ERROR "Unsupported macOS architecture: ${target_arch}")
+endif()
+set(jpeg_simd_args "")
+if(target_arch STREQUAL "x86_64")
+  # Look up NASM/YASM before ignoring Homebrew/local prefixes (host build tool only).
+  find_program(ALICEHUB_NASM NAMES nasm yasm PATHS /opt/homebrew/bin /usr/local/bin)
+  if(ALICEHUB_NASM)
+    set(jpeg_simd_args -DCMAKE_ASM_NASM_COMPILER=${ALICEHUB_NASM} -DCMAKE_ASM_NASM_OBJECT_FORMAT=macho64)
+  else()
+    set(jpeg_simd_args -DWITH_SIMD=OFF)
+  endif()
+endif()
+if(target_arch STREQUAL "arm64")
+  set(png_simd_args -DPNG_ARM_NEON=on)
+  set(ffi_host aarch64-apple-darwin)
+else()
+  set(png_simd_args -DPNG_ARM_NEON=off)
+  set(ffi_host x86_64-apple-darwin)
+endif()
 set(CMAKE_IGNORE_PREFIX_PATH "/opt/homebrew;/usr/local")
 set(common
   -DCMAKE_SYSTEM_NAME=Darwin
-  -DCMAKE_SYSTEM_PROCESSOR=arm64
+  -DCMAKE_SYSTEM_PROCESSOR=${target_arch}
   -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}
-  -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+  -DCMAKE_OSX_ARCHITECTURES=${target_arch}
   -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
   -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
   -DCMAKE_INSTALL_PREFIX=${stage}
@@ -48,17 +72,17 @@ dependency(libopus https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.
   -DOPUS_DISABLE_INTRINSICS=ON
   -DOPUS_INSTALL_PKG_CONFIG_MODULE=ON -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=ON)
 dependency(libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz SHA256=9564c72b1dfd1d6fe6274c5f95a8d989b59854575d4bbee44ade7bc17aa9bc93
-
+  ${jpeg_simd_args}
   -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TOOLS=OFF -DWITH_TESTS=OFF)
 dependency(libwebp https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.3.2.tar.gz SHA256=2a499607df669e40258e53d0ade8035ba4ec0175244869d1025d460562aa09b4
   -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF
   -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF
   -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF)
 dependency(libpng https://download.sourceforge.net/libpng/libpng-1.6.47.tar.xz SHA256=b213cb381fbb1175327bd708a77aab708a05adde7b471bc267bd15ac99893631
-  -DPNG_SHARED=OFF -DPNG_FRAMEWORK=OFF -DPNG_TESTS=OFF -DPNG_TOOLS=OFF -DPNG_ARM_NEON=on)
+  -DPNG_SHARED=OFF -DPNG_FRAMEWORK=OFF -DPNG_TESTS=OFF -DPNG_TOOLS=OFF ${png_simd_args})
 execute_process(COMMAND xcrun --sdk ${CMAKE_OSX_SYSROOT} --show-sdk-path
   OUTPUT_VARIABLE sdk_path OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-set(ffi_target arm64-apple-macos${CMAKE_OSX_DEPLOYMENT_TARGET})
+set(ffi_target ${target_arch}-apple-macos${CMAKE_OSX_DEPLOYMENT_TARGET})
 if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
   string(APPEND ffi_target "-simulator")
 endif()
@@ -66,7 +90,7 @@ set(ffi_cc "${CMAKE_C_COMPILER} -target ${ffi_target} -isysroot ${sdk_path}")
 ExternalProject_Add(libffi
   URL https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz
   URL_HASH SHA256=b0dea9df23c863a7a50e825440f3ebffabd65df1497108e5d437747843895a4e
-  CONFIGURE_COMMAND <SOURCE_DIR>/configure --host=aarch64-apple-darwin
+  CONFIGURE_COMMAND <SOURCE_DIR>/configure --host=${ffi_host}
     --prefix=${stage} --with-pic --disable-shared --disable-exec-static-tramp
     --disable-dependency-tracking --disable-builddir
     --disable-multi-os-directory --disable-structs --disable-raw-api --disable-docs
@@ -105,7 +129,7 @@ ExternalProject_Add(freetype
   URL https://codeload.github.com/freetype/freetype/tar.gz/refs/tags/VER-2-15-0
   URL_HASH SHA256=87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8
   LIST_SEPARATOR | CMAKE_ARGS ${common} -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
-    -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON)
+    -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HVF=ON)
 # macOS ships Bison 2.3; the engine grammar requires modern Bison.
 ExternalProject_Add(bison
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE

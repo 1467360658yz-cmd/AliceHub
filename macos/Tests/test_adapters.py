@@ -26,7 +26,7 @@ class AdapterChecks(unittest.TestCase):
         before=snapshot();subprocess.run([sys.executable,str(root/'macos/Scripts/port-pages.py')],check=True)
         self.assertEqual(before,snapshot())
     def test_packaging_accepts_only_system_dependencies(self):
-        for path in ['/opt/homebrew/lib/libarchive.dylib','@rpath/libarchive.dylib']:
+        for path in ['/opt/homebrew/lib/libarchive.dylib','@rpath/libarchive.dylib','/usr/lib/libhvf.dylib']:
             with patch.object(deps.subprocess,'check_output',return_value='binary:\n\t'+path+' (compatibility version 1)\n'):
                 with self.assertRaises(ValueError):deps.check('binary')
         with patch.object(deps.subprocess,'check_output',return_value='binary:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1)\n'):deps.check('binary')

@@ -1,12 +1,12 @@
 # Experimental native macOS port
 
-Apple Silicon macOS 13+ launcher using SwiftUI/AppKit and bundled native system3, xsystem35 and xsystem4 engines. The UI and data models are adapted from `ios/App`; upstream licenses and notices remain applicable.
+Apple Silicon (`arm64`) and Intel (`x86_64`) macOS 13+ launcher using SwiftUI/AppKit and bundled native system3, xsystem35 and xsystem4 engines. The UI and data models are adapted from `ios/App`; upstream licenses and notices remain applicable.
 
 [中文安装、构建、打包和发布流程](DEPLOYMENT.zh-CN.md) · [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml)
 
 ## Install a prebuilt CI artifact
 
-Download the latest `AliceHub-macos-arm64` artifact from [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) (on the `macos` branch), extract `AliceHub.app`, drag the app into **Applications**, and launch it from Applications. Xcode, Python and a separate engine download are not required. The ZIP includes all three engines but no games.
+Download the latest `AliceHub-macos-arm64` (Apple Silicon) or `AliceHub-macos-x86_64` (Intel) artifact from [Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) or [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml), extract `AliceHub.app`, drag the app into **Applications**, and launch it from Applications. Xcode, Python and a separate engine download are not required. The ZIP includes all three engines but no games.
 
 For updates, save and close every game, quit AliceHub, then drag the new app into Applications and choose **Replace**, not Keep Both. Retain an older ZIP if you need rollback. User data lives separately in `~/Library/Application Support/AliceHub`. The preview is ad-hoc signed and not notarized, so macOS may block first launch; after verifying the source, use System Settings → Privacy & Security → Open Anyway for this app. See the [Chinese guide](DEPLOYMENT.zh-CN.md#首次打开受系统限制) for the exact steps and exceptions.
 
@@ -18,10 +18,12 @@ See the [feature parity audit](FEATURE_PARITY.zh-CN.md) for supported scope, val
 
 ## Build from source
 
-Requirements: Xcode with the macOS SDK and command-line tools selected, Python 3 with venv/pip, network access for the pinned CMake dependencies. Intel, distribution signing and notarization are not implemented.
+Requirements: Xcode with the macOS SDK and command-line tools selected, Python 3 with venv/pip, network access for the pinned CMake dependencies (optionally `nasm` for x86_64 JPEG SIMD). Distribution signing and notarization are not implemented.
 
 ```sh
 bash macos/build.sh
+# Cross-build Intel on Apple Silicon (or run natively on an Intel Mac):
+# ALICEHUB_MAC_ARCH=x86_64 bash macos/build.sh --rebuild-engines
 # Result: build-macos-native.noindex/Build/Products/Release/AliceHub.app
 ```
 
@@ -66,7 +68,7 @@ Engine build validation lives in `cmake/macos/tests`. `test_visibility_game.py <
 
 The original local prototype passed Release builds, local import/save and queue tests, and 20 Rance10 engine hide/suspend/resume/show cycles using isolated saves. These are historical prototype results, not evidence that every upstream revision/platform/game works. Hide/restore/exit had user-reported failures during development and remains experimental. A process-level acknowledgement test does not prove every UI focus/fullscreen/audio edge case. Do not present this as a production-ready official release.
 
-Not yet validated: Intel, all supported games/controllers, long sessions and sleep/wake, real audio continuity, notarized distribution, and regressions on Android/iOS/Linux/Switch. System 4 modifier/controller settings are applied on launch. Full application exit stops background work. The queue conservatively defers installations while any game runs.
+Not yet validated: real Intel hardware (CI builds and tests x86_64 binaries via Rosetta 2 on macos-15), all supported games/controllers, long sessions and sleep/wake, real audio continuity, notarized distribution, and regressions on Android/iOS/Linux/Switch. System 4 modifier/controller settings are applied on launch. Full application exit stops background work. The queue conservatively defers installations while any game runs.
 
 ## Contribution snapshot validation (2026-12-08)
 

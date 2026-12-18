@@ -16,7 +16,7 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-HarmonyOS%20NEXT%20%28API%2016%2B%29-0A59F7.svg" alt="HarmonyOS NEXT API 16+ arm64-v8a" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%20%7C%20x86__64%29-000000.svg" alt="macOS 13+ Apple Silicon & Intel" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-PlayStation%20Vita%20%28VPK%29-003791.svg" alt="PlayStation Vita VPK" /></a>
@@ -29,7 +29,7 @@
 
 ---
 
-**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・HarmonyOS NEXT・macOS（Apple Silicon）・Windows x64・Nintendo Switch（Homebrew）・PlayStation Vita（VPK）・Linux・Steam Deck・ブラウザ（WebAssembly）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 / SDL3 / WebAssembly で動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください（各作品ページに公式ストアへのリンクも備えています）。
+**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・HarmonyOS NEXT・macOS（Apple Silicon / Intel）・Windows x64・Nintendo Switch（Homebrew）・PlayStation Vita（VPK）・Linux・Steam Deck・ブラウザ（WebAssembly）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 / SDL3 / WebAssembly で動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください（各作品ページに公式ストアへのリンクも備えています）。
 
 ## ダウンロード・公式セルフホストストア
 
@@ -40,7 +40,7 @@
 | **Android** | Android 8.0+ · `arm64-v8a` | `*-arm64-v8a.apk`（そのまま導入） | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*-ios-unsigned.ipa`（未署名・要サイドロード） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
 | **HarmonyOS NEXT** | HarmonyOS NEXT 5.0.4+ (API 16) · `arm64-v8a` | `*-ohos-unsigned.hap`（未署名・要署名導入） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest)（手順は [`ohos/README.md`](ohos/README.md)） |
-| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) / Intel (`x86_64`) | `*-macos-arm64.zip` / `*-macos-x86_64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos)（[Intel ミラー](https://store.000.moe/#macos-intel)） |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Nintendo Switch** | Homebrew（アプリモード推奨） | `*-switch.zip`（4つの NRO を `/switch/` へ） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
 | **PlayStation Vita** | HENkaku / Enso（単一マルチ SELF VPK・System 4 は `libshacccg.suprx` が必要） | `*-psvita.vpk`（VitaShell で導入） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest)（詳細は [`cmake/vita/README.md`](cmake/vita/README.md)） |
@@ -50,7 +50,7 @@
 
 - **F-Droid SHA-256 フィンガープリント**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：[`repos.json`](https://store.000.moe/hbas/repos.json) を SD カードの `/switch/appstore/.get/repos.json` へ配置するか、既存ファイルへリポジトリを追加してください。
-- **macOS（Apple Silicon）**：[@GhotsFDS](https://github.com/GhotsFDS) によるネイティブ SwiftUI/AppKit 移植です。詳細は[ビルド説明](macos/README.md)と[デプロイ手順（中国語）](macos/DEPLOYMENT.zh-CN.md)を参照してください。
+- **macOS（Apple Silicon / Intel）**：[@GhotsFDS](https://github.com/GhotsFDS) によるネイティブ SwiftUI/AppKit 移植です。詳細は[ビルド説明](macos/README.md)と[デプロイ手順（中国語）](macos/DEPLOYMENT.zh-CN.md)を参照してください。
 
 ## 主な機能
 
@@ -114,9 +114,10 @@ python3 scripts/generate_ohos_catalog.py --sync
 
 ### macOS App
 
-Apple Silicon Mac・Xcode Command Line Tools・Python 3 が必要です。詳細は [macos/README.md](macos/README.md)：
+Mac（Apple Silicon または Intel）・Xcode Command Line Tools・Python 3（Intel 版ビルド時は `nasm` 推奨）が必要です。詳細は [macos/README.md](macos/README.md)：
 
 ```bash
+# ホストアーキテクチャ向けにビルド（Apple Silicon 上で Intel 版をクロスビルドする場合は ALICEHUB_MAC_ARCH=x86_64）
 bash macos/build.sh --rebuild-engines
 bash macos/package-release.sh
 ```

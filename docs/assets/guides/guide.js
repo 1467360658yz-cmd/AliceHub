@@ -1,10 +1,11 @@
-import { PLATFORMS, UI, GUIDES } from './guide-data.js?v=20261218b';
+import { PLATFORMS, UI, GUIDES } from './guide-data.js?v=20261218c';
 
 const ASSET_SUFFIXES = {
   android: '.apk',
   ios: '.ipa',
   harmonyos: '-ohos-unsigned.hap',
   macos: '-macos-arm64.zip',
+  macos_intel: '-macos-x86_64.zip',
   windows: '-windows-x86_64-setup.exe',
   switch: '-switch.zip',
   psvita: '-psvita.vpk',
@@ -140,8 +141,9 @@ function renderGuide() {
 
   const secondaryHtml = (content.secondaryActions || []).map((act) => {
     if (act.assetDownload) {
-      const aUrl = asset ? asset.url : 'https://github.com/TomorrowX6/AliceHub/releases/latest';
-      const suffix = asset ? ` (${asset.size})` : '';
+      const targetAsset = typeof act.assetDownload === 'string' ? RELEASE.assets[act.assetDownload] : asset;
+      const aUrl = targetAsset ? targetAsset.url : 'https://github.com/TomorrowX6/AliceHub/releases/latest';
+      const suffix = targetAsset ? ` (${targetAsset.size})` : '';
       return `<a class="btn-secondary" href="${esc(aUrl)}" target="_blank" rel="noopener">${esc(act.label)}${esc(suffix)} ↗</a>`;
     }
     if (act.copy) {

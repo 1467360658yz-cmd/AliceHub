@@ -570,12 +570,15 @@ jobs:
       - name: Build macOS engines and native app
         run: |
           set -euo pipefail
+          export ALICEHUB_MAC_ARCH=arm64
           export PYTHON="$PWD/build-macos-tools/bin/python"
           bash cmake/macos/build.sh
           xcodebuild -project macos/AliceHub.xcodeproj \
             -scheme AliceHub \
             -configuration Release \
             -derivedDataPath build-macos-native.noindex \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             build
 
       - name: Verify app bundle, architecture, and dynamic dependencies
@@ -585,6 +588,11 @@ jobs:
           codesign --verify --deep --strict "$APP"
           for binary in AliceHub system3 xsystem35 xsystem4; do
             lipo "$APP/Contents/MacOS/$binary" -verify_arch arm64
+            ARCHS_OUT=$(lipo -archs "$APP/Contents/MacOS/$binary")
+            if [ "$ARCHS_OUT" != "arm64" ]; then
+              echo "::error::Expected single arm64 slice in ${binary}, got: ${ARCHS_OUT}"
+              exit 1
+            fi
             python3 macos/Scripts/check-system-libraries.py "$APP/Contents/MacOS/$binary"
             BAD_DEPS=$(otool -L "$APP/Contents/MacOS/$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' || true)
             if [ -n "$BAD_DEPS" ]; then
@@ -593,6 +601,8 @@ jobs:
               exit 1
             fi
           done
+          "$APP/Contents/MacOS/xsystem4" --version
+          "$APP/Contents/MacOS/system3" -version
 
       - name: Run macOS native tests
         run: |
@@ -620,6 +630,109 @@ jobs:
         with:
           name: AliceHub-macos-arm64
           path: AliceHub-*-macos-arm64.zip
+          if-no-files-found: error
+
+  macos-intel:
+    name: Build macOS x86_64 (Intel) App
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      ALICEHUB_MAC_ARCH: 'x86_64'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          brew install cmake ninja nasm
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          python3 -m venv "$PWD/build-macos-tools"
+          "$PWD/build-macos-tools/bin/pip" install --only-binary=:all: pillow==13.0.0
+          echo "$PWD/build-macos-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Identify native toolchain
+        id: toolchain
+        run: |
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          nasm -v
+          ID=$({ xcodebuild -version; cmake --version; ninja --version; nasm -v; } | shasum -a 256 | cut -d ' ' -f 1)
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+
+      - name: Cache macOS Intel dependencies and downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-macos-deps/stage
+            build-macos-deps/*-prefix/src/*.tar.*
+          key: macos-deps-v1-${{ runner.os }}-x86_64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/macos/deps/patch-sdl-audio.py', 'cmake/patch-libsndfile-opus.cmake') }}
+
+      - name: Build macOS Intel engines and native app
+        run: |
+          set -euo pipefail
+          export PYTHON="$PWD/build-macos-tools/bin/python"
+          bash cmake/macos/build.sh
+          xcodebuild -project macos/AliceHub.xcodeproj \
+            -scheme AliceHub \
+            -configuration Release \
+            -derivedDataPath build-macos-native.noindex \
+            ARCHS=x86_64 \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Verify app bundle, architecture, and dynamic dependencies
+        run: |
+          set -euo pipefail
+          APP="build-macos-native.noindex/Build/Products/Release/AliceHub.app"
+          codesign --verify --deep --strict "$APP"
+          for binary in AliceHub system3 xsystem35 xsystem4; do
+            lipo "$APP/Contents/MacOS/$binary" -verify_arch x86_64
+            ARCHS_OUT=$(lipo -archs "$APP/Contents/MacOS/$binary")
+            if [ "$ARCHS_OUT" != "x86_64" ]; then
+              echo "::error::Expected single x86_64 slice in ${binary}, got: ${ARCHS_OUT}"
+              exit 1
+            fi
+            python3 macos/Scripts/check-system-libraries.py "$APP/Contents/MacOS/$binary"
+            BAD_DEPS=$(otool -L "$APP/Contents/MacOS/$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' || true)
+            if [ -n "$BAD_DEPS" ]; then
+              echo "::error::Unexpected non-system dynamic library dependency in ${binary}:"
+              printf '%s\n' "$BAD_DEPS"
+              exit 1
+            fi
+          done
+          "$APP/Contents/MacOS/xsystem4" --version
+          "$APP/Contents/MacOS/system3" -version
+
+      - name: Run macOS Intel native tests
+        run: |
+          set -euo pipefail
+          bash macos/Tests/run.sh
+          bash macos/Tests/run-queue.sh
+          xcrun swiftc -target x86_64-apple-macos13.0 ios/App/HubLanguage.swift macos/App/MacLocalization.swift macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o build-macos-native.noindex/checks/SessionChecks
+          ./build-macos-native.noindex/checks/SessionChecks
+          xcrun swiftc -target x86_64-apple-macos13.0 macos/App/MacFileExport.swift macos/Tests/ExportChecks.swift -o build-macos-native.noindex/checks/ExportChecks
+          ./build-macos-native.noindex/checks/ExportChecks
+          python3 macos/Tests/test_adapters.py
+          python3 macos/Tests/test_modifier_ipc.py
+          xcrun swiftc -target x86_64-apple-macos13.0 macos/App/MacPreferences.swift macos/Tests/PreferencesChecks.swift -o build-macos-native.noindex/checks/PreferencesChecks
+          ./build-macos-native.noindex/checks/PreferencesChecks
+
+      - name: Package macOS Intel ZIP
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          APP="build-macos-native.noindex/Build/Products/Release/AliceHub.app"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "AliceHub-${SHORT_SHA}-macos-x86_64.zip"
+
+      - name: Upload macOS Intel App
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-macos-x86_64
+          path: AliceHub-*-macos-x86_64.zip
           if-no-files-found: error
 
   windows:
@@ -1200,7 +1313,7 @@ jobs:
   # are wired up explicitly below.
   release:
     name: Publish GitHub Release
-    needs: [build, switch, psvita, ios, harmonyos, steamdeck, macos, windows, linux-test, linux-flatpak, wasm]
+    needs: [build, switch, psvita, ios, harmonyos, steamdeck, macos, macos-intel, windows, linux-test, linux-flatpak, wasm]
     if: >-
       always() && !cancelled() &&
       ((github.event_name == 'workflow_dispatch' && inputs.release) ||

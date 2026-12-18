@@ -29,7 +29,7 @@ git tag "$(git rev-parse --short=7 HEAD)" && git push origin "$(git rev-parse --
 
 | 作业 | 触发 | 作用 |
 |---|---|---|
-| `build` / `switch` / `psvita` / `ios` / `harmonyos` / `steamdeck` / `macos` / `windows` / `wasm` | 所有事件 | 各平台构建并上传产物（含 PlayStation Vita 单包多 SELF VPK、HarmonyOS NEXT 未签名 HAP、WebAssembly 浏览器静态包） |
+| `build` / `switch` / `psvita` / `ios` / `harmonyos` / `steamdeck` / `macos` / `macos-intel` / `windows` / `wasm` | 所有事件 | 各平台构建并上传产物（含 macOS Apple Silicon & Intel、PlayStation Vita 单包多 SELF VPK、HarmonyOS NEXT 未签名 HAP、WebAssembly 浏览器静态包） |
 | `changes` → `linux-test` / `linux-flatpak` | 相关文件变动、手动触发、标签推送 | Linux 桌面版（KDE）构建测试与 Flatpak 打包 |
 | `release` | 仅 `workflow_dispatch(release=true)` 或 7 位 SHA 标签推送 | 检查所有平台作业为 success → 下载全部产物 → 重命名为既有资产名 → 生成 `SHA256SUMS.txt` → 生成发布说明 → 以草稿创建（或更新）Release，上传完毕后发布并设为 Latest（可重复运行） |
 | `stores` | `release` 成功后 | 调用 `update-stores.yml`（`workflow_call`）同步自建软件源 |
@@ -44,6 +44,7 @@ AliceHub-<sha>-arm64-v8a.apk              Android（正式签名）
 AliceHub-<sha>-ios-unsigned.ipa           iOS（未签名）
 AliceHub-<sha>-ohos-unsigned.hap          HarmonyOS NEXT（未签名）
 AliceHub-<sha>-macos-arm64.zip            macOS（Apple Silicon）
+AliceHub-<sha>-macos-x86_64.zip           macOS（Intel）
 AliceHub-<sha>-switch.zip                 Switch（各 .nro 打包）
 AliceHub-<sha>-psvita.vpk                 PlayStation Vita（单包多 SELF VPK）
 AliceHub-<sha>-steamdeck-x86_64.AppImage  Steam Deck
@@ -60,7 +61,7 @@ SHA256SUMS.txt                            sha256sum -c 可校验
 `update-stores.yml` 从该 Release 下载资产，运行 `scripts/build_stores.py`，再用 `scripts/upload_stores_r2.py` 上传到 Cloudflare R2，并验证线上端点：
 
 - F-Droid（`fdroid/repo`）、SideStore / AltStore（`altstore/source.json`）、HBAS（`hbas/repo.json`）
-- `steamdeck/latest.json`、`linux-flatpak/latest.json`、`macos/latest.json`、`windows/latest.json`（含文件 SHA-256 校验下载）
+- `steamdeck/latest.json`、`linux-flatpak/latest.json`、`macos/latest.json`、`macos-intel/latest.json`、`windows/latest.json`（含文件 SHA-256 校验下载）
 - `linux/latest.json`：兼容旧版 Steam Deck 客户端的别名，指向 Steam Deck AppImage
 
 同步是幂等的：同一个标签重复运行会整体重建并覆盖上传。可单独补跑：`gh workflow run update-stores.yml -f tag=<sha>`。

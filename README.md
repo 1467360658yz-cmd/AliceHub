@@ -19,7 +19,7 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-HarmonyOS%20NEXT%20%28API%2016%2B%29-0A59F7.svg" alt="HarmonyOS NEXT API 16+ arm64-v8a" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%20%7C%20x86__64%29-000000.svg" alt="macOS 13+ Apple Silicon & Intel" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-PlayStation%20Vita%20%28VPK%29-003791.svg" alt="PlayStation Vita VPK" /></a>
@@ -33,7 +33,7 @@
 
 ---
 
-**AliceHub** 是在 **Android、iOS / iPadOS、HarmonyOS NEXT（纯血鸿蒙）、macOS（Apple Silicon）、Windows x64、Nintendo Switch、PlayStation Vita、Linux、Steam Deck 与浏览器（WebAssembly）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 / SDL3 与 WebAssembly 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件；详情页亦提供正版购买渠道链接支持正版。
+**AliceHub** 是在 **Android、iOS / iPadOS、HarmonyOS NEXT（纯血鸿蒙）、macOS（Apple Silicon / Intel）、Windows x64、Nintendo Switch、PlayStation Vita、Linux、Steam Deck 与浏览器（WebAssembly）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 / SDL3 与 WebAssembly 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件；详情页亦提供正版购买渠道链接支持正版。
 
 ## 核心特性
 
@@ -53,7 +53,7 @@
 | **Android** | Android 8.0+ · `arm64-v8a` | `*-arm64-v8a.apk` | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*-ios-unsigned.ipa`（未签名） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
 | **HarmonyOS NEXT** | HarmonyOS NEXT 5.0.4+ (API 16) · `arm64-v8a` | `*-ohos-unsigned.hap`（未签名） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest)（自签名见 [`ohos/README.md`](ohos/README.md)） |
-| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) / Intel (`x86_64`) | `*-macos-arm64.zip` / `*-macos-x86_64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos)（[Intel 镜像](https://store.000.moe/#macos-intel)） |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Nintendo Switch** | Homebrew（应用模式） | `*-switch.zip`（4 个 NRO） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas` |
 | **PlayStation Vita** | HENkaku / Enso（单包多 SELF；System 4 需 `libshacccg.suprx`） | `*-psvita.vpk` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest)（使用与构建见 [`cmake/vita/README.md`](cmake/vita/README.md)） |
@@ -129,12 +129,12 @@
 </details>
 
 <details>
-<summary><strong>macOS（Apple Silicon）详细安装教程</strong></summary>
+<summary><strong>macOS（Apple Silicon / Intel）详细安装教程</strong></summary>
 
-> 仅支持 Apple Silicon（`arm64`）与 macOS 13+，暂不支持 Intel Mac。详细说明见 [macOS 部署文档](macos/DEPLOYMENT.zh-CN.md) 与 [macos/README.md](macos/README.md)。
+> 支持 macOS 13+ 的 Apple Silicon（`arm64`）与 Intel（`x86_64`）机型。详细说明见 [macOS 部署文档](macos/DEPLOYMENT.zh-CN.md) 与 [macos/README.md](macos/README.md)。
 
 1. **下载与安装**
-   - 前往 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-macos-arm64.zip`（勿下载源码包）。
+   - 前往 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 按机型芯片下载 `AliceHub-*-macos-arm64.zip`（Apple Silicon）或 `AliceHub-*-macos-x86_64.zip`（Intel，勿下载源码包）。
    - 双击解压得到 `AliceHub.app`，拖入 Finder 侧边栏的 **应用程序**（`/Applications`），并从「应用程序」启动。
 2. **处理首次打开拦截**
    - 发布包采用 ad-hoc 签名（未经 Apple 公证）。若提示「无法验证开发者」：
@@ -271,9 +271,10 @@ python3 scripts/generate_ohos_catalog.py --sync
 
 ### macOS App
 
-需要 Apple Silicon Mac、Xcode 命令行工具与 Python 3，详见 [macos/DEPLOYMENT.zh-CN.md](macos/DEPLOYMENT.zh-CN.md)：
+需要 Mac（Apple Silicon 或 Intel）、Xcode 命令行工具与 Python 3（编译 Intel 版建议安装 `nasm` 以启用 JPEG SIMD），详见 [macos/DEPLOYMENT.zh-CN.md](macos/DEPLOYMENT.zh-CN.md)：
 
 ```bash
+# 默认按当前本机架构构建；交叉构建 Intel 版可指定 ALICEHUB_MAC_ARCH=x86_64
 bash macos/build.sh --rebuild-engines
 # 输出：build-macos-native.noindex/Build/Products/Release/AliceHub.app
 bash macos/package-release.sh

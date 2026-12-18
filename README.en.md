@@ -16,7 +16,7 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-HarmonyOS%20NEXT%20%28API%2016%2B%29-0A59F7.svg" alt="HarmonyOS NEXT API 16+ arm64-v8a" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%20%7C%20x86__64%29-000000.svg" alt="macOS 13+ Apple Silicon & Intel" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-PlayStation%20Vita%20%28VPK%29-003791.svg" alt="PlayStation Vita VPK" /></a>
@@ -29,7 +29,7 @@
 
 ---
 
-**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, HarmonyOS NEXT, macOS (Apple Silicon), Windows x64, Nintendo Switch (homebrew), PlayStation Vita (VPK), Linux, Steam Deck, and Web browsers (WebAssembly)** via SDL2 / SDL3 / WASM — no Wine, Winlator, or x86 translation. **No game files are included**; please use files you legally own, and check the built-in official store links on each game page to support the developers.
+**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, HarmonyOS NEXT, macOS (Apple Silicon & Intel), Windows x64, Nintendo Switch (homebrew), PlayStation Vita (VPK), Linux, Steam Deck, and Web browsers (WebAssembly)** via SDL2 / SDL3 / WASM — no Wine, Winlator, or x86 translation. **No game files are included**; please use files you legally own, and check the built-in official store links on each game page to support the developers.
 
 ## Download & Self-Hosted Repositories
 
@@ -40,7 +40,7 @@ Download from the [website](https://alice.000.moe/), play directly in the [Web P
 | **Android** | Android 8.0+ · `arm64-v8a` | `*-arm64-v8a.apk` (ready to install) | [F-Droid](https://store.000.moe/#fdroid): `https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*-ios-unsigned.ipa` (unsigned; sign & sideload) | [SideStore / AltStore](https://store.000.moe/#sidestore): `https://store.000.moe/altstore/source.json` |
 | **HarmonyOS NEXT** | HarmonyOS NEXT 5.0.4+ (API 16) · `arm64-v8a` | `*-ohos-unsigned.hap` (unsigned; sign & install) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) (see [`ohos/README.md`](ohos/README.md)) |
-| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` (drag `AliceHub.app` to `/Applications`) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) / Intel (`x86_64`) | `*-macos-arm64.zip` / `*-macos-x86_64.zip` (drag `AliceHub.app` to `/Applications`) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) ([Intel mirror](https://store.000.moe/#macos-intel)) |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Nintendo Switch** | Homebrew (app mode recommended) | `*-switch.zip` (extract 4 NROs to `/switch/`) | [HBAS](https://store.000.moe/#hbas): `https://store.000.moe/hbas` ([`repos.json`](https://store.000.moe/hbas/repos.json)) |
 | **PlayStation Vita** | HENkaku / Enso (multi-SELF VPK; System 4 needs `libshacccg.suprx`) | `*-psvita.vpk` (install via VitaShell) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) (see [`cmake/vita/README.md`](cmake/vita/README.md)) |
@@ -50,7 +50,7 @@ Download from the [website](https://alice.000.moe/), play directly in the [Web P
 
 - **F-Droid SHA-256 fingerprint**: `48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**: Place [`repos.json`](https://store.000.moe/hbas/repos.json) at `/switch/appstore/.get/repos.json` on your SD card, or add the repo URL to your existing file.
-- **macOS (Apple Silicon)**: Native SwiftUI/AppKit port contributed by [@GhotsFDS](https://github.com/GhotsFDS). See [build notes](macos/README.md) and the [deployment guide (Chinese)](macos/DEPLOYMENT.zh-CN.md).
+- **macOS (Apple Silicon & Intel)**: Native SwiftUI/AppKit port originally contributed by [@GhotsFDS](https://github.com/GhotsFDS). See [build notes](macos/README.md) and the [deployment guide (Chinese)](macos/DEPLOYMENT.zh-CN.md).
 
 ## Highlights
 
@@ -114,9 +114,10 @@ python3 scripts/generate_ohos_catalog.py --sync
 
 ### macOS App
 
-Requires an Apple Silicon Mac, Xcode Command Line Tools, and Python 3; see [macos/README.md](macos/README.md):
+Requires a Mac (Apple Silicon or Intel), Xcode Command Line Tools, and Python 3 (optionally `nasm` for x86_64 JPEG SIMD); see [macos/README.md](macos/README.md):
 
 ```bash
+# Defaults to host arch; set ALICEHUB_MAC_ARCH=x86_64 to cross-build Intel on Apple Silicon
 bash macos/build.sh --rebuild-engines
 bash macos/package-release.sh
 ```
