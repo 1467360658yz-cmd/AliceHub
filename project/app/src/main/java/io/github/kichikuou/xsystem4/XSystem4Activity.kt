@@ -3118,7 +3118,10 @@ class XSystem4Activity : SDLActivity() {
                 val lastCancel = lastTouchCancelledUptimeMs
                 val recentlyCancelled =
                     lastCancel > 0L && (SystemClock.uptimeMillis() - lastCancel) in 0L until 250L
-                if (!recentlyCancelled && GameModifierBridge.isCtrlOverlayEnabled(this)) {
+                if (!recentlyCancelled &&
+                    GameModifierBridge.isCtrlOverlayEnabled(this) &&
+                    GameModifierBridge.isCtrlEdgeToggleEnabled(this)
+                ) {
                     toggleCtrlOverlay()
                 }
                 return true

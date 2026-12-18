@@ -836,6 +836,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
         } else {
             tr("Ctrl 快进键 · 已隐藏", "Ctrl早送り · 非表示", "Ctrl Skip · Hidden")
         }
+        val ctrlEdgeToggleEnabled = GameModifierBridge.isCtrlEdgeToggleEnabled(activity)
+        val ctrlEdgeItemLabel = if (ctrlEdgeToggleEnabled) {
+            tr("触碰黑边显隐 Ctrl · 开", "黒帯タップでCtrl切替 · ON", "Tap Edge to Toggle Ctrl · ON")
+        } else {
+            tr("触碰黑边显隐 Ctrl · 关", "黒帯タップでCtrl切替 · OFF", "Tap Edge to Toggle Ctrl · OFF")
+        }
 
         val uiScaleGameKey = currentUiScaleGameKey()
         val activeFontPath = currentGameFontPath()
@@ -1051,6 +1057,29 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         activity,
                         if (applied) tr("已显示 Ctrl 快进键", "Ctrl早送りを表示しました", "Ctrl skip shown")
                         else tr("已隐藏 Ctrl 快进键", "Ctrl早送りを非表示にしました", "Ctrl skip hidden"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
+            menuEntries.add(
+                ctrlEdgeItemLabel to {
+                    val nextEdgeToggle = !ctrlEdgeToggleEnabled
+                    GameModifierBridge.setCtrlEdgeToggleEnabled(activity, nextEdgeToggle)
+                    Toast.makeText(
+                        activity,
+                        if (nextEdgeToggle) {
+                            tr(
+                                "已开启触碰黑边显隐 Ctrl",
+                                "黒帯タップでのCtrl切替を有効にしました",
+                                "Tap edge to toggle Ctrl enabled"
+                            )
+                        } else {
+                            tr(
+                                "已关闭触碰黑边显隐 Ctrl",
+                                "黒帯タップでのCtrl切替を無効にしました",
+                                "Tap edge to toggle Ctrl disabled"
+                            )
+                        },
                         Toast.LENGTH_SHORT
                     ).show()
                 }

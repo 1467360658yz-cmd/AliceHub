@@ -43,6 +43,7 @@ object GameModifierBridge {
     private const val KEY_CTRL_DEFAULT_ON_V1 = "ctrl_default_on_v1"
     private const val KEY_CTRL_DEFAULT_OFF_V2 = "ctrl_default_off_v2"
     private const val KEY_CTRL_OVERLAY_VISIBLE = "ctrl_overlay_visible"
+    private const val KEY_CTRL_EDGE_TOGGLE_ENABLED = "ctrl_edge_toggle_enabled"
     private const val KEY_SCREENSHOT_OVERLAY_ENABLED = "screenshot_overlay_enabled"
     private const val KEY_SCREENSHOT_OVERLAY_X = "screenshot_overlay_x"
     private const val KEY_SCREENSHOT_OVERLAY_Y = "screenshot_overlay_y"
@@ -2840,6 +2841,18 @@ object GameModifierBridge {
             val json = readConfigJson(context)
             val enabled = json.optBoolean(KEY_CTRL_OVERLAY_ENABLED, false)
             json.put(KEY_CTRL_OVERLAY_VISIBLE, enabled && visible)
+            writeConfigJson(context, json)
+        }
+    }
+
+    fun isCtrlEdgeToggleEnabled(context: Context): Boolean {
+        return withConfigRead(context) { it.optBoolean(KEY_CTRL_EDGE_TOGGLE_ENABLED, true) }
+    }
+
+    fun setCtrlEdgeToggleEnabled(context: Context, enabled: Boolean) {
+        synchronized(configLock) {
+            val json = readConfigJson(context)
+            json.put(KEY_CTRL_EDGE_TOGGLE_ENABLED, enabled)
             writeConfigJson(context, json)
         }
     }
