@@ -3041,6 +3041,13 @@ class XSystem4Activity : SDLActivity() {
             GameCatalog.clearRunningGameRoot(this)
             GameModifierBridge.clearActiveUiScaleGameKey()
             syncLockMasksFromNativeForExit()
+            // Wake the per-game hub (main process) so its play button can switch to
+            // "Start Game" without polling; the :game process may finish tearing down
+            // after the hub Activity has already resumed.
+            try {
+                sendBroadcast(Intent(GameCatalog.ACTION_GAME_PROCESS_EXITED).setPackage(packageName))
+            } catch (_: Throwable) {
+            }
         }
         virtualGamepadView = null
         virtualCursorView = null

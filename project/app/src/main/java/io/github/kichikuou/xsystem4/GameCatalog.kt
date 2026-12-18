@@ -1624,6 +1624,9 @@ object GameCatalog {
     private const val RUNNING_GAME_FONT_FILE = ".running_game_font"
     private const val RUNNING_UPSCALING_FILE = ".running_upscaling"
     private const val RUNNING_TARGET_FPS_FILE = ".running_target_fps"
+
+    /** Broadcast (same package) after a game Activity cleared its running markers. */
+    const val ACTION_GAME_PROCESS_EXITED = "io.github.kichikuou.xsystem4.action.GAME_PROCESS_EXITED"
     private val RANCE01_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?1(?![0-9０-９])")
     private val RANCE02_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?2(?![0-9０-９])")
     private val RANCE03_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?3(?![0-9０-９])")

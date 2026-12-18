@@ -2,10 +2,12 @@ package io.github.kichikuou.xsystem4
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -99,6 +101,39 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     private var skipInitialResumeRefresh: Boolean = false
     private var pendingCreatedInstanceName: String? = null
     private var pendingLinkAfterStoragePermission: Boolean = false
+
+    private var gameProcessExitReceiverRegistered: Boolean = false
+    private val gameProcessExitReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == GameCatalog.ACTION_GAME_PROCESS_EXITED &&
+                !isFinishing && !isDestroyed) {
+                refreshUi()
+            }
+        }
+    }
+
+    private fun registerGameProcessExitReceiver() {
+        if (gameProcessExitReceiverRegistered) return
+        try {
+            val filter = IntentFilter(GameCatalog.ACTION_GAME_PROCESS_EXITED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(gameProcessExitReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(gameProcessExitReceiver, filter)
+            }
+            gameProcessExitReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterGameProcessExitReceiver() {
+        if (!gameProcessExitReceiverRegistered) return
+        gameProcessExitReceiverRegistered = false
+        try {
+            unregisterReceiver(gameProcessExitReceiver)
+        } catch (_: Throwable) {
+        }
+    }
     private val uncensoredListener: (UncensoredInstallState) -> Unit = { st ->
         renderUncensoredInstallState(st)
     }
@@ -253,6 +288,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
     override fun onResume() {
         super.onResume()
+        registerGameProcessExitReceiver()
         val latestList = LauncherActivity.obtainGameList(this, refresh = false, allowAsyncInit = true)
         val listChanged = latestList !== gameList
         gameList = latestList
@@ -298,6 +334,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         dismissProgressDialog()
         dismissUncensoredProgressDialog()
         dismissRestoreModProgress()
+        unregisterGameProcessExitReceiver()
         super.onPause()
     }
 
@@ -311,6 +348,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         dismissRestoreModProgress()
         dismissUninstallDialog()
         dismissTrackedDialogs()
+        unregisterGameProcessExitReceiver()
         scope.cancel()
         super.onDestroy()
     }
