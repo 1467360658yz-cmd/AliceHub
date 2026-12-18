@@ -443,6 +443,7 @@ enum { SDL_WINDOWEVENT_EXPOSED, SDL_WINDOWEVENT_ENTER, SDL_WINDOWEVENT_LEAVE,
        SDL_WINDOWEVENT_FOCUS_LOST, SDL_WINDOWEVENT_SIZE_CHANGED, SDL_APP_WILLENTERBACKGROUND };
 typedef struct { struct { int event; } window; } SDL_Event;
 static bool mouse_focus, keyboard_focus, pointer_focus_lost;
+static bool black_edge_touch_active, black_edge_tap_pending;
 static void gfx_trace_resume(const char *phase) { (void)phase; }
 static void gfx_android_on_background(void) {}
 static void gfx_android_on_foreground(void) {}
@@ -470,6 +471,8 @@ static void interrupt(bool background) {
     two_finger_tap_candidate = true;
     two_finger_scrolled = true;
     synthetic_mouse_warped = true;
+    black_edge_touch_active = true;
+    black_edge_tap_pending = true;
     track_touch_finger_down(1, 1);
     if (background)
         on_app_will_enter_background(&returned_fg);
@@ -478,6 +481,7 @@ static void interrupt(bool background) {
     assert(input_take_pointer_focus_loss() && !input_take_pointer_focus_loss());
     assert(nr_active_touch_fingers == 0 && !multi_touch_active);
     assert(!two_finger_tap_candidate && !two_finger_scrolled && !synthetic_mouse_warped);
+    assert(!black_edge_touch_active && !black_edge_tap_pending);
     fake_ticks += 1000;
     e.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
     handle_window_event(&e, &did_swap, &returned_fg);
@@ -579,6 +583,7 @@ static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
     }
 }
 #define parts_is_visible(p) true
+#define parts_list_ensure_sorted(list) ((void)0)
 #define parts_needs_mouse_hittest(p) true
 #define text_box_can_edit(p) false
 #define text_box_set_focus(p) ((void)0)
@@ -2045,6 +2050,9 @@ static void screenshot_save(void) {{}}
 static bool switch_controls_remapping(void) {{ return fake_switch_remapping; }}
 static uint32_t switch_controls_gamecontroller(SDL_GameController *c) {{ (void)c; return 0; }}
 static uint32_t switch_controls_buttons(uint32_t phys) {{ (void)phys; return fake_switch_mapped_buttons; }}
+static bool switch_controls_has_tuning(void) {{ return false; }}
+static float switch_controls_deadzone(void) {{ return 0.2f; }}
+static float switch_controls_sensitivity(void) {{ return 1.0f; }}
 
 #define MAX_CONTROLLERS 4
 #define MAX_VPAD_SLOTS 32
@@ -2096,6 +2104,10 @@ struct joyaxis {{ enum joyaxis_state state; unsigned long cooldown_expire_time; 
 struct active_touch_finger {{ SDL_TouchID touch_id; SDL_FingerID finger_id; }};
 
 static pthread_mutex_t gp_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool gp_active_or_dirty = true;
+static inline void gp_mark_dirty(void) {{
+    atomic_store_explicit(&gp_active_or_dirty, true, memory_order_release);
+}}
 static bool key_state[VK_NR_KEYCODES];
 static bool kbd_key_state[VK_NR_KEYCODES];
 static bool vpad_vk_down[VK_NR_KEYCODES];
@@ -2337,6 +2349,222 @@ int main(void)
                 assert(deferred_synthetic_mouse_events[i].button == SDL_BUTTON_RIGHT);
             }
         """)
+        compile_and_run(c_code)
+
+    def test_android_black_edge_requires_clean_tap_not_swipe_or_hold(self):
+        c_code = build_input_harness("""
+        reset_test_state();
+        black_edge_touch_active = false;
+        black_edge_tap_pending = false;
+        toggle_ctrl_msg_count = 0;
+        sdl.viewport = (SDL_Rect){ .x = 240, .y = 0, .w = 1920, .h = 1080 };
+
+        // 1. Pressing in the left black bar does NOT toggle Ctrl on press.
+        SDL_MouseButtonEvent down_edge = {
+            .type = SDL_MOUSEBUTTONDOWN, .which = SDL_TOUCH_MOUSEID,
+            .button = SDL_BUTTON_LEFT, .state = SDL_PRESSED, .clicks = 1,
+            .x = 40, .y = 120,
+        };
+        handle_touch_mouse_button(&down_edge);
+        assert(black_edge_touch_active && black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+
+        // 2. Swiping down beyond tap slop on release does NOT toggle Ctrl.
+        fake_ticks += 60;
+        SDL_MouseButtonEvent swipe_up = {
+            .type = SDL_MOUSEBUTTONUP, .which = SDL_TOUCH_MOUSEID,
+            .button = SDL_BUTTON_LEFT, .state = SDL_RELEASED, .clicks = 1,
+            .x = 40, .y = 320,
+        };
+        handle_touch_mouse_button(&swipe_up);
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+
+        // 3. Long hold (> 400ms) in the black bar does NOT toggle Ctrl on release.
+        handle_touch_mouse_button(&down_edge);
+        fake_ticks += 450;
+        SDL_MouseButtonEvent hold_up = {
+            .type = SDL_MOUSEBUTTONUP, .which = SDL_TOUCH_MOUSEID,
+            .button = SDL_BUTTON_LEFT, .state = SDL_RELEASED, .clicks = 1,
+            .x = 42, .y = 122,
+        };
+        handle_touch_mouse_button(&hold_up);
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+
+        // 4. Multi-touch while black-edge touch is pending cancels it.
+        handle_touch_mouse_button(&down_edge);
+        multi_touch_active = true;
+        fake_ticks += 40;
+        handle_touch_mouse_button(&hold_up);
+        multi_touch_active = false;
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+
+        // 5. Clean quick tap inside the black bar toggles Ctrl once on release.
+        handle_touch_mouse_button(&down_edge);
+        fake_ticks += 50;
+        SDL_MouseButtonEvent tap_up = {
+            .type = SDL_MOUSEBUTTONUP, .which = SDL_TOUCH_MOUSEID,
+            .button = SDL_BUTTON_LEFT, .state = SDL_RELEASED, .clicks = 1,
+            .x = 44, .y = 123,
+        };
+        handle_touch_mouse_button(&tap_up);
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 1);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+        """)
+        android_defs = """
+#define __ANDROID__ 1
+#define COMMAND_TOGGLE_CTRL_OVERLAY 0x8002
+#define BLACK_EDGE_TAP_MAX_MS 400
+static bool black_edge_touch_active = false;
+static bool black_edge_tap_pending = false;
+static SDL_Point black_edge_tap_down_pos = {0, 0};
+static uint32_t black_edge_tap_down_tick = 0;
+static int toggle_ctrl_msg_count = 0;
+static int SDL_AndroidSendMessage(int command, int param) {
+    (void)param;
+    if (command == COMMAND_TOGGLE_CTRL_OVERLAY) {
+        toggle_ctrl_msg_count++;
+    }
+    return 0;
+}
+static void handle_touch_mouse_button"""
+        c_code = c_code.replace("static void handle_touch_mouse_button", android_defs, 1)
+        compile_and_run(c_code)
+
+    def test_android_black_edge_swipe_into_viewport_does_not_leak_release(self):
+        motion_fn = extract_function("src/input.c", "handle_black_edge_touch_motion")
+        c_code = build_input_harness("""
+        reset_test_state();
+        black_edge_touch_active = false;
+        black_edge_tap_pending = false;
+        toggle_ctrl_msg_count = 0;
+        sdl.viewport = (SDL_Rect){ .x = 240, .y = 0, .w = 1920, .h = 1080 };
+
+        // 1. Press in black bar -> swipe past tap_slop into viewport (SDL_MOUSEMOTION)
+        //    -> release inside viewport: must NOT toggle Ctrl and must NOT enqueue release.
+        SDL_MouseButtonEvent down_edge = {
+            .type = SDL_MOUSEBUTTONDOWN, .which = SDL_TOUCH_MOUSEID,
+            .button = SDL_BUTTON_LEFT, .state = SDL_PRESSED, .clicks = 1,
+            .x = 40, .y = 120,
+        };
+        handle_touch_mouse_button(&down_edge);
+        assert(black_edge_touch_active && black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+
+        fake_ticks += 30;
+        SDL_MouseMotionEvent swipe_into_vp = {
+            .which = SDL_TOUCH_MOUSEID,
+            .x = 400, .y = 300,
+        };
+        assert(handle_black_edge_touch_motion(&swipe_into_vp));
+        assert(black_edge_touch_active);
+        assert(!black_edge_tap_pending);
+
+        fake_ticks += 30;
+        SDL_MouseButtonEvent release_in_vp = {
+            .type = SDL_MOUSEBUTTONUP, .which = SDL_TOUCH_MOUSEID,
+            .button = SDL_BUTTON_LEFT, .state = SDL_RELEASED, .clicks = 1,
+            .x = 400, .y = 300,
+        };
+        handle_touch_mouse_button(&release_in_vp);
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+
+        // 2. Even if LBUTTON is already held (e.g., virtual pad / prior active press),
+        //    swiping from black bar into viewport and releasing must NEVER leak an orphan SDL_RELEASED.
+        key_state[VK_LBUTTON] = true;
+        gamepad_cursor_norm_x = 0.5f;
+        gamepad_cursor_norm_y = 0.5f;
+        handle_touch_mouse_button(&down_edge);
+        assert(black_edge_touch_active && black_edge_tap_pending);
+        fake_ticks += 25;
+        assert(handle_black_edge_touch_motion(&swipe_into_vp));
+        assert(black_edge_touch_active && !black_edge_tap_pending);
+        fake_ticks += 25;
+        handle_touch_mouse_button(&release_in_vp);
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+        assert(gamepad_cursor_norm_x == 0.5f && gamepad_cursor_norm_y == 0.5f);
+        key_state[VK_LBUTTON] = false;
+
+        // 3. Swiping past tap_slop and moving back onto the start point does NOT toggle Ctrl
+        //    and does NOT enqueue a synthetic mouse release.
+        handle_touch_mouse_button(&down_edge);
+        fake_ticks += 20;
+        assert(handle_black_edge_touch_motion(&swipe_into_vp));
+        assert(black_edge_touch_active && !black_edge_tap_pending);
+        SDL_MouseMotionEvent return_to_edge = {
+            .which = SDL_TOUCH_MOUSEID,
+            .x = 40, .y = 120,
+        };
+        assert(handle_black_edge_touch_motion(&return_to_edge));
+        assert(black_edge_touch_active && !black_edge_tap_pending);
+        fake_ticks += 20;
+        SDL_MouseButtonEvent release_at_start = {
+            .type = SDL_MOUSEBUTTONUP, .which = SDL_TOUCH_MOUSEID,
+            .button = SDL_BUTTON_LEFT, .state = SDL_RELEASED, .clicks = 1,
+            .x = 40, .y = 120,
+        };
+        handle_touch_mouse_button(&release_at_start);
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 0);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+
+        // 4. Physical mouse motion (which != SDL_TOUCH_MOUSEID) is not swallowed or able to cancel
+        //    an active black-edge touch; clean release still toggles Ctrl once.
+        handle_touch_mouse_button(&down_edge);
+        SDL_MouseMotionEvent real_mouse_motion = {
+            .which = 0,
+            .x = 600, .y = 400,
+        };
+        assert(!handle_black_edge_touch_motion(&real_mouse_motion));
+        assert(black_edge_touch_active && black_edge_tap_pending);
+        fake_ticks += 40;
+        handle_touch_mouse_button(&release_at_start);
+        assert(!black_edge_touch_active && !black_edge_tap_pending);
+        assert(toggle_ctrl_msg_count == 1);
+        assert(nr_deferred_synthetic_mouse_events == 0);
+        """)
+        android_defs = f"""
+#define __ANDROID__ 1
+#define COMMAND_TOGGLE_CTRL_OVERLAY 0x8002
+#define BLACK_EDGE_TAP_MAX_MS 400
+typedef struct {{
+    uint32_t type;
+    uint32_t timestamp;
+    uint32_t windowID;
+    uint32_t which;
+    uint32_t state;
+    int x;
+    int y;
+    int xrel;
+    int yrel;
+}} SDL_MouseMotionEvent;
+static bool black_edge_touch_active = false;
+static bool black_edge_tap_pending = false;
+static SDL_Point black_edge_tap_down_pos = {{0, 0}};
+static uint32_t black_edge_tap_down_tick = 0;
+static int toggle_ctrl_msg_count = 0;
+static int SDL_AndroidSendMessage(int command, int param) {{
+    (void)param;
+    if (command == COMMAND_TOGGLE_CTRL_OVERLAY) {{
+        toggle_ctrl_msg_count++;
+    }}
+    return 0;
+}}
+{motion_fn}
+static void handle_touch_mouse_button"""
+        c_code = c_code.replace("static void handle_touch_mouse_button", android_defs, 1)
         compile_and_run(c_code)
 
 
