@@ -96,6 +96,58 @@ public class LauncherRowReuseTest {
         }
     }
 
+    @Test public void rebindReusesEngineBadgeDrawableAndUpdatesFavoriteStarState() {
+        Context context = RuntimeEnvironment.getApplication();
+        AppSettings.INSTANCE.setGameFavorite(context, GameCatalog.ID_RANCE10, true);
+        try (ActivityController<LauncherActivity> controller =
+                     Robolectric.buildActivity(LauncherActivity.class).setup()) {
+            LauncherActivity launcher = controller.get();
+            ListView list = launcher.findViewById(R.id.list);
+            ListAdapter adapter = list.getAdapter();
+            int sys4Fav = position(adapter, GameCatalog.ID_RANCE10);
+            int sys4Other = position(adapter, GameCatalog.ID_DOHNA_DOHNA);
+            int sys35 = position(adapter, GameCatalog.ID_KICHIKUOU);
+            int sys13 = position(adapter, GameCatalog.ID_RANCE41);
+
+            View row = adapter.getView(sys4Fav, null, list);
+            android.widget.TextView engineBadge = row.findViewById(R.id.engine_badge);
+            View star = row.findViewById(R.id.favorite_star);
+            GradientDrawable badgeBg = (GradientDrawable) engineBadge.getBackground();
+            assertEquals("System 4", engineBadge.getText().toString());
+            assertEquals(launcher.getColor(R.color.tone_info_fg), engineBadge.getCurrentTextColor());
+            assertEquals(View.VISIBLE, star.getVisibility());
+            assertEquals(launcher.getString(R.string.action_favorite), star.getContentDescription());
+
+            // Same engine tone (System 4 -> System 4): background untouched, favorite star hidden.
+            assertSame(row, adapter.getView(sys4Other, row, list));
+            assertSame(badgeBg, engineBadge.getBackground());
+            assertEquals("System 4", engineBadge.getText().toString());
+            assertEquals(View.GONE, star.getVisibility());
+            assertEquals(null, star.getContentDescription());
+
+            // Different engine tones (System 3.5 -> System 1-3): reuses GradientDrawable and updates tone/label.
+            assertSame(row, adapter.getView(sys35, row, list));
+            assertSame(badgeBg, engineBadge.getBackground());
+            assertEquals("System 3.5", engineBadge.getText().toString());
+            assertEquals(launcher.getColor(R.color.tone_success_fg), engineBadge.getCurrentTextColor());
+
+            assertSame(row, adapter.getView(sys13, row, list));
+            assertSame(badgeBg, engineBadge.getBackground());
+            assertEquals("System 1-3", engineBadge.getText().toString());
+            assertEquals(launcher.getColor(R.color.tone_warning_fg), engineBadge.getCurrentTextColor());
+
+            // Back to favorited System 4 row restores star & accessibility description.
+            assertSame(row, adapter.getView(sys4Fav, row, list));
+            assertSame(badgeBg, engineBadge.getBackground());
+            assertEquals("System 4", engineBadge.getText().toString());
+            assertEquals(launcher.getColor(R.color.tone_info_fg), engineBadge.getCurrentTextColor());
+            assertEquals(View.VISIBLE, star.getVisibility());
+            assertEquals(launcher.getString(R.string.action_favorite), star.getContentDescription());
+        } finally {
+            AppSettings.INSTANCE.setGameFavorite(context, GameCatalog.ID_RANCE10, false);
+        }
+    }
+
     @Test public void newAdapterUsesCurrentNightModeAndCustomPalette() {
         View oldRow;
         try (ActivityController<LauncherActivity> controller =

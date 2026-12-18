@@ -706,6 +706,10 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
             dot = false
         )
+        val engineBadgeView = findViewById<TextView>(R.id.hub_engine_badge)
+        val engineBadge = GameCatalog.resolveEngine(descriptor, curItem)
+        engineBadgeView.text = engineBadge.versionBadgeLabel()
+        UiKit.styleChip(engineBadgeView, engineBadge.versionBadgeTone(), dot = false)
 
         // Show the directory switch row when multiple copies exist, and keep it permanently
         // visible for multi-instance MOD games (Rance 10, Sengoku Rance) so players can

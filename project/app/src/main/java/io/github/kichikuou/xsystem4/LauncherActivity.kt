@@ -54,6 +54,7 @@ private const val STATE_SEARCH_QUERY = "STATE_SEARCH_QUERY"
 private const val STATE_AVAILABLE_RELEASE = "STATE_AVAILABLE_RELEASE"
 private const val STATE_ACTIVE_FILTER = "STATE_ACTIVE_FILTER"
 private const val STATE_DEFAULT_HOME_FILTER = "STATE_DEFAULT_HOME_FILTER"
+private const val STATE_ENGINES_EXPANDED = "STATE_ENGINES_EXPANDED"
 private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
 
 private class GameSelectAdapter(
@@ -103,12 +104,17 @@ private class GameSelectAdapter(
         val icon: ImageView,
         val title: TextView,
         val badge: TextView,
-        val translationBadge: TextView
+        val translationBadge: TextView,
+        val engineBadge: TextView,
+        val favoriteStar: ImageView
     ) {
         val cardStyle = UiKit.AccentCard(card.context, boundAccent, R.dimen.ui_radius_card, clickable = true, colors = colors)
         var boundIconKey: String? = null
         var boundChipTone: UiKit.Tone? = null
         var boundTranslationTone: UiKit.Tone? = null
+        var boundEngineTone: UiKit.Tone? = null
+        var boundEngineLabel: String? = null
+        var boundIsFavorite: Boolean? = null
 
         init {
             card.background = cardStyle.background
@@ -117,13 +123,15 @@ private class GameSelectAdapter(
 
     private val context: Context = activity
     private val inflater: LayoutInflater = LayoutInflater.from(context)
+    private val favoriteStarDesc: String = context.getString(R.string.action_favorite)
     // ThemedActivity recreates this adapter on palette and night-mode changes.
     private val colors = UiKit.ListColors(context)
     private var runningRoot: String? = initialRunningRoot
     private var allRows: List<BoundRow> = buildRows(GameCatalog.buildSelectEntries(activity, gameList))
     private var filterQuery: String = ""
     private var categoryFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
-    private var displayItems: List<AdapterItem> = buildDisplayItems(allRows, AppSettings.getFavoriteGameIds(context))
+    private var favoriteIds: Set<String> = AppSettings.getFavoriteGameIds(context)
+    private var displayItems: List<AdapterItem> = buildDisplayItems(allRows, favoriteIds)
     internal var deferAsyncIconDecode: Boolean = false
 
     fun updateGameList(newGameList: GameList, runningGameRoot: String? = GameCatalog.getRunningGameRoot(context)) {
@@ -214,6 +222,7 @@ private class GameSelectAdapter(
 
     private fun applyFilter() {
         val favoriteIds = AppSettings.getFavoriteGameIds(context)
+        this.favoriteIds = favoriteIds
         val byCategory = when (categoryFilter) {
             LauncherHomeFilter.ALL -> allRows
             LauncherHomeFilter.FAVORITES -> allRows.filter { it.entry.descriptor.id in favoriteIds }
@@ -530,7 +539,9 @@ private class GameSelectAdapter(
                         icon = view.findViewById(R.id.icon),
                         title = view.findViewById(R.id.title),
                         badge = view.findViewById(R.id.status_badge),
-                        translationBadge = view.findViewById(R.id.translation_badge)
+                        translationBadge = view.findViewById(R.id.translation_badge),
+                        engineBadge = view.findViewById(R.id.engine_badge),
+                        favoriteStar = view.findViewById(R.id.favorite_star)
                     )
                     view.tag = holder
                 }
@@ -574,6 +585,22 @@ private class GameSelectAdapter(
                 if (holder.boundTranslationTone != row.translationTone) {
                     UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false, colors = colors)
                     holder.boundTranslationTone = row.translationTone
+                }
+                val engineLabel = row.engine.versionBadgeLabel()
+                if (holder.boundEngineLabel != engineLabel) {
+                    holder.engineBadge.text = engineLabel
+                    holder.boundEngineLabel = engineLabel
+                }
+                val engineTone = row.engine.versionBadgeTone()
+                if (holder.boundEngineTone != engineTone) {
+                    UiKit.styleChip(holder.engineBadge, engineTone, dot = false, colors = colors)
+                    holder.boundEngineTone = engineTone
+                }
+                val isFavorite = row.entry.descriptor.id in favoriteIds
+                if (holder.boundIsFavorite != isFavorite) {
+                    holder.favoriteStar.visibility = if (isFavorite) View.VISIBLE else View.GONE
+                    holder.favoriteStar.contentDescription = if (isFavorite) favoriteStarDesc else null
+                    holder.boundIsFavorite = isFavorite
                 }
 
                 return view
@@ -656,6 +683,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private lateinit var searchEmptyView: TextView
     private lateinit var filterScrollView: HorizontalScrollView
     private lateinit var engineChip: TextView
+    private lateinit var engineSubFilterScroll: HorizontalScrollView
     private val engineFilters = setOf(LauncherHomeFilter.SYSTEM4, LauncherHomeFilter.SYSTEM35, LauncherHomeFilter.SYSTEM13)
     private var enginesExpanded = false
     private var filterChips: Map<LauncherHomeFilter, TextView> = emptyMap()
@@ -702,6 +730,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         } else {
             defaultHome
         }
+        enginesExpanded = savedInstanceState?.getBoolean(STATE_ENGINES_EXPANDED) == true
         bindFilterChipViews()
         renderFilterChips()
         renderUpdateBanner()
@@ -711,16 +740,11 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
     private fun bindFilterChipViews() {
         filterScrollView = findViewById(R.id.engine_filter_scroll)
+        engineSubFilterScroll = findViewById(R.id.engine_subfilter_scroll)
         engineChip = findViewById(R.id.filter_chip_engine)
         engineChip.setOnClickListener {
             enginesExpanded = !enginesExpanded
             renderFilterChips()
-        }
-        // Scroll only after the newly visible engine choices have been measured.
-        findViewById<View>(R.id.engine_filter_container).addOnLayoutChangeListener { _, _, _, right, _, _, _, oldRight, _ ->
-            if (enginesExpanded && right != oldRight) {
-                filterScrollView.smoothScrollTo(engineChip.left, 0)
-            }
         }
         filterChips = linkedMapOf(
             LauncherHomeFilter.ALL to findViewById(R.id.filter_chip_all),
@@ -733,6 +757,9 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     }
 
     private fun renderFilterChips() {
+        if (::engineSubFilterScroll.isInitialized) {
+            engineSubFilterScroll.visibility = if (enginesExpanded) View.VISIBLE else View.GONE
+        }
         for ((filter, chip) in filterChips) {
             if (filter in engineFilters) chip.visibility = if (enginesExpanded) View.VISIBLE else View.GONE
             UiKit.styleFilterChip(chip, filter == activeFilter)
@@ -745,16 +772,20 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
     private fun scrollSelectedFilterChipIntoView() {
         if (!::filterScrollView.isInitialized) return
+        val inSecondRow = enginesExpanded && activeFilter in engineFilters
         val chip = if (!enginesExpanded && activeFilter in engineFilters) engineChip else filterChips.getValue(activeFilter)
-        filterScrollView.post {
-            val targetX = (chip.left - (filterScrollView.width - chip.width) / 2).coerceAtLeast(0)
-            filterScrollView.smoothScrollTo(targetX, 0)
+        val scroll = if (inSecondRow && ::engineSubFilterScroll.isInitialized) engineSubFilterScroll else filterScrollView
+        scroll.post {
+            val targetX = (chip.left - (scroll.width - chip.width) / 2).coerceAtLeast(0)
+            scroll.smoothScrollTo(targetX, 0)
         }
     }
 
     private fun selectCategoryFilter(filter: LauncherHomeFilter, scrollChip: Boolean = false) {
         activeFilter = filter
-        enginesExpanded = false
+        if (filter !in engineFilters) {
+            enginesExpanded = false
+        }
         renderFilterChips()
         if (::adapter.isInitialized) {
             adapter.setCategoryFilter(filter)
@@ -933,6 +964,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         outState.putString(STATE_AVAILABLE_RELEASE, availableRelease)
         outState.putString(STATE_ACTIVE_FILTER, activeFilter.key)
         outState.putString(STATE_DEFAULT_HOME_FILTER, lastAppliedDefaultHomeFilter.key)
+        outState.putBoolean(STATE_ENGINES_EXPANDED, enginesExpanded)
         outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
         if (::searchBarContainer.isInitialized) {
             outState.putBoolean(STATE_SEARCH_VISIBLE, searchBarContainer.visibility == View.VISIBLE)
@@ -1278,7 +1310,12 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                 curVersion != lastRenderedDataVersion ||
                     curSort != lastRenderedSortMode ||
                     curLocale != lastRenderedLocaleTag -> {
+                    val sortChanged = curSort != lastRenderedSortMode
                     reloadEntries(runningRoot)
+                    if (sortChanged) {
+                        if (::listView.isInitialized) listView.setSelection(0)
+                        invalidateOptionsMenu()
+                    }
                 }
                 runningRoot != lastRenderedRunningRoot ||
                     curInstalling != lastRenderedInstallingGameId -> {
@@ -1345,6 +1382,54 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         return true
     }
 
+    private fun sortMenuItemId(mode: GameSortMode): Int = when (mode) {
+        GameSortMode.CATALOG -> R.id.action_sort_catalog
+        GameSortMode.NAME -> R.id.action_sort_name
+        GameSortMode.RATING -> R.id.action_sort_rating
+        GameSortMode.RELEASE_DATE -> R.id.action_sort_release_date
+    }
+
+    private fun sortModeShortLabelRes(mode: GameSortMode): Int = when (mode) {
+        GameSortMode.CATALOG -> R.string.game_sort_catalog_short
+        GameSortMode.NAME -> R.string.game_sort_name_short
+        GameSortMode.RATING -> R.string.game_sort_rating_short
+        GameSortMode.RELEASE_DATE -> R.string.game_sort_release_date_short
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val mode = AppSettings.getGameSortMode(this)
+        val sortItem = menu.findItem(R.id.action_sort)
+        if (sortItem != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                sortItem.contentDescription =
+                    "${getString(R.string.settings_game_sort)}, ${getString(sortModeShortLabelRes(mode))}"
+            }
+            val sortMenu = sortItem.subMenu
+            if (sortMenu != null) {
+                sortMenu.clearHeader()
+                for (candidate in GameSortMode.values()) {
+                    sortMenu.findItem(sortMenuItemId(candidate))?.isCheckable = true
+                }
+                // Radio-style group: checking the selected item also clears the previous one.
+                // Avoid also setting false on siblings, which can clear the group's checked state.
+                sortMenu.findItem(sortMenuItemId(mode))?.isChecked = true
+            }
+        }
+        return super.onPrepareOptionsMenu(menu)
+    }
+
+    private fun applyGameSortMode(mode: GameSortMode) {
+        if (AppSettings.getGameSortMode(this) == mode) return
+        AppSettings.setGameSortMode(this, mode)
+        if (::gameList.isInitialized) {
+            reloadEntries()
+            if (::listView.isInitialized) {
+                listView.setSelection(0)
+            }
+        }
+        invalidateOptionsMenu()
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (!::gameList.isInitialized) return super.onOptionsItemSelected(item)
         return when (item.itemId) {
@@ -1352,6 +1437,10 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                 setSearchVisible(searchBarContainer.visibility != View.VISIBLE)
                 true
             }
+            R.id.action_sort_catalog -> { applyGameSortMode(GameSortMode.CATALOG); true }
+            R.id.action_sort_name -> { applyGameSortMode(GameSortMode.NAME); true }
+            R.id.action_sort_rating -> { applyGameSortMode(GameSortMode.RATING); true }
+            R.id.action_sort_release_date -> { applyGameSortMode(GameSortMode.RELEASE_DATE); true }
             R.id.action_settings -> {
                 startActivity(Intent(this, SettingsActivity::class.java))
                 true

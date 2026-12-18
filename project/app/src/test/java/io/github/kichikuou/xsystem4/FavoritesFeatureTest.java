@@ -146,7 +146,7 @@ public class FavoritesFeatureTest {
     }
 
     @Test
-    public void launcherShowsMyFavoritesSectionAndCollapsesWhenCleared() {
+    public void launcherShowsMyFavoritesSectionAndFavoriteStarAndCollapsesWhenCleared() {
         try (ActivityController<LauncherActivity> controller =
                      Robolectric.buildActivity(LauncherActivity.class).setup()) {
             LauncherActivity launcher = controller.get();
@@ -154,10 +154,14 @@ public class FavoritesFeatureTest {
             ListAdapter adapter = listView.getAdapter();
             assertNotNull(adapter);
 
-            // With no favorites, list stays flat (position 0 is a game row, not a section header).
+            // With no favorites, list stays flat (position 0 is a game row, not a section header)
+            // and favorite stars are hidden.
             int totalGames = adapter.getCount();
             assertTrue(totalGames > 2);
             assertTrue(adapter.getItem(0) instanceof GameSelectEntry);
+            View initialStar = adapter.getView(0, null, listView).findViewById(R.id.favorite_star);
+            assertNotNull(initialStar);
+            assertEquals(View.GONE, initialStar.getVisibility());
 
             // Star two games and resume LauncherActivity.
             AppSettings.INSTANCE.setGameFavorite(launcher, GameCatalog.ID_EVENICLE, true);
@@ -182,13 +186,21 @@ public class FavoritesFeatureTest {
             );
             assertTrue(favIds.contains(GameCatalog.ID_EVENICLE));
             assertTrue(favIds.contains(GameCatalog.ID_SENGOKU_RANCE));
+            for (int pos : new int[]{1, 2}) {
+                View favRow = adapter.getView(pos, null, listView);
+                View star = favRow.findViewById(R.id.favorite_star);
+                assertNotNull(star);
+                assertEquals(View.VISIBLE, star.getVisibility());
+                assertEquals(launcher.getString(R.string.action_favorite), star.getContentDescription());
+                assertTrue(star.getImportantForAccessibility() != View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            }
 
             assertFalse(adapter.isEnabled(3));
             assertEquals(launcher.getString(R.string.launcher_section_all_games), adapter.getItem(3));
             View allHeaderView = adapter.getView(3, null, listView);
             assertEquals(View.GONE, allHeaderView.findViewById(R.id.section_header_icon).getVisibility());
 
-            // Verify favorited games do not duplicate into the "All Games" section.
+            // Verify favorited games do not duplicate into the "All Games" section and non-favorites hide the star.
             List<String> remainingIds = new ArrayList<>();
             for (int i = 4; i < adapter.getCount(); i++) {
                 GameSelectEntry entry = (GameSelectEntry) adapter.getItem(i);
@@ -197,8 +209,22 @@ public class FavoritesFeatureTest {
             assertFalse(remainingIds.contains(GameCatalog.ID_EVENICLE));
             assertFalse(remainingIds.contains(GameCatalog.ID_SENGOKU_RANCE));
             assertEquals(totalGames - 2, remainingIds.size());
+            assertEquals(View.GONE, adapter.getView(4, null, listView)
+                    .findViewById(R.id.favorite_star).getVisibility());
 
-            // Search for only a favorited game: no empty "All Games" header should appear.
+            // The favorites-only filter lists the starred games flat (no redundant header), each with its star.
+            TextView chipFav = launcher.findViewById(R.id.filter_chip_favorites);
+            chipFav.performClick();
+            assertEquals(2, adapter.getCount());
+            assertTrue(adapter.getItem(0) instanceof GameSelectEntry);
+            for (int i = 0; i < adapter.getCount(); i++) {
+                View row = adapter.getView(i, null, listView);
+                assertEquals(View.VISIBLE, row.findViewById(R.id.favorite_star).getVisibility());
+            }
+            TextView chipAll = launcher.findViewById(R.id.filter_chip_all);
+            chipAll.performClick();
+
+            // Search for only a favorited game: no empty "All Games" header should appear; row keeps its star.
             EditText searchInput = launcher.findViewById(R.id.search_input);
             searchInput.setText("sengokurance");
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -206,24 +232,30 @@ public class FavoritesFeatureTest {
             assertEquals(launcher.getString(R.string.launcher_section_favorites), adapter.getItem(0));
             assertEquals(GameCatalog.ID_SENGOKU_RANCE,
                     ((GameSelectEntry) adapter.getItem(1)).getDescriptor().getId());
+            assertEquals(View.VISIBLE, adapter.getView(1, null, listView)
+                    .findViewById(R.id.favorite_star).getVisibility());
 
-            // Search for only a non-favorited game: no empty "My Favorites" header should appear.
+            // Search for only a non-favorited game: no empty "My Favorites" header should appear; star hidden.
             searchInput.setText("dohnadohna");
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS);
             assertEquals(1, adapter.getCount());
             assertTrue(adapter.getItem(0) instanceof GameSelectEntry);
             assertEquals(GameCatalog.ID_DOHNA_DOHNA,
                     ((GameSelectEntry) adapter.getItem(0)).getDescriptor().getId());
+            assertEquals(View.GONE, adapter.getView(0, null, listView)
+                    .findViewById(R.id.favorite_star).getVisibility());
             searchInput.setText("");
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS);
 
-            // Unstarring all games collapses back to the flat game list on resume.
+            // Unstarring all games collapses back to the flat game list on resume and hides stars.
             AppSettings.INSTANCE.setGameFavorite(launcher, GameCatalog.ID_EVENICLE, false);
             AppSettings.INSTANCE.setGameFavorite(launcher, GameCatalog.ID_SENGOKU_RANCE, false);
             controller.pause().resume();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
-
             assertEquals(totalGames, adapter.getCount());
             assertTrue(adapter.getItem(0) instanceof GameSelectEntry);
+            assertEquals(View.GONE, adapter.getView(0, null, listView)
+                    .findViewById(R.id.favorite_star).getVisibility());
         }
     }
 }

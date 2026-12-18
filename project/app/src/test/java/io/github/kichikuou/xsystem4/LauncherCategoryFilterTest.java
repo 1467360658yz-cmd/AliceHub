@@ -311,6 +311,20 @@ public class LauncherCategoryFilterTest {
             assertEquals(View.GONE, recreated.findViewById(R.id.filter_chip_system35).getVisibility());
             ListView list = recreated.findViewById(R.id.list);
             assertEquals(53, collectGameIds(list.getAdapter()).size());
+
+            // Expanding the 2nd row also survives activity recreation via saved instance state.
+            restored.performClick();
+            assertEquals(View.VISIBLE, recreated.findViewById(R.id.engine_subfilter_scroll).getVisibility());
+            assertEquals(View.VISIBLE, recreated.findViewById(R.id.filter_chip_system35).getVisibility());
+
+            controller.recreate();
+            LauncherActivity recreatedExpanded = controller.get();
+            assertEquals(View.VISIBLE, recreatedExpanded.findViewById(R.id.engine_subfilter_scroll).getVisibility());
+            TextView restoredSystem35 = recreatedExpanded.findViewById(R.id.filter_chip_system35);
+            assertEquals(View.VISIBLE, restoredSystem35.getVisibility());
+            assertTrue(restoredSystem35.isSelected());
+            assertFalse(recreatedExpanded.findViewById(R.id.filter_chip_engine).isSelected());
+            assertEquals(53, collectGameIds(((ListView) recreatedExpanded.findViewById(R.id.list)).getAdapter()).size());
         }
     }
 
@@ -320,9 +334,79 @@ public class LauncherCategoryFilterTest {
         assertFalse(engine.isSelected());
         assertEquals(View.VISIBLE, option.getVisibility());
         option.performClick();
+        // Choosing an engine keeps the new second row open and highlights the chosen option.
+        assertEquals(View.VISIBLE, option.getVisibility());
+        assertTrue(option.isSelected());
+        assertFalse(engine.isSelected());
+        // Clicking the Engine button again is what collapses the row and promotes the
+        // selected engine name onto the top-level button.
+        engine.performClick();
         assertEquals(View.GONE, option.getVisibility());
         assertTrue(engine.isSelected());
         assertTrue(engine.getText().toString().startsWith(option.getText().toString()));
+    }
+
+    @Test
+    public void engineFiltersOpenInASecondRowAndAutoCollapseOnNonEngineFilters() {
+        try (ActivityController<LauncherActivity> controller =
+                     Robolectric.buildActivity(LauncherActivity.class).setup()) {
+            LauncherActivity launcher = controller.get();
+            TextView engine = launcher.findViewById(R.id.filter_chip_engine);
+            TextView chipSys4 = launcher.findViewById(R.id.filter_chip_system4);
+            TextView chipSys35 = launcher.findViewById(R.id.filter_chip_system35);
+            TextView chipSys13 = launcher.findViewById(R.id.filter_chip_system13);
+            View secondRow = launcher.findViewById(R.id.engine_subfilter_scroll);
+            ListView listView = launcher.findViewById(R.id.list);
+
+            assertEquals(View.GONE, secondRow.getVisibility());
+            engine.performClick();
+            assertEquals(View.VISIBLE, secondRow.getVisibility());
+            assertEquals(launcher.findViewById(R.id.engine_subfilter_container), chipSys4.getParent());
+            assertEquals(launcher.findViewById(R.id.engine_subfilter_container), chipSys35.getParent());
+            assertEquals(launcher.findViewById(R.id.engine_subfilter_container), chipSys13.getParent());
+            assertFalse(engine.isSelected());
+
+            // Selecting an engine keeps the second row visible and highlights the selected chip.
+            chipSys4.performClick();
+            assertEquals(View.VISIBLE, secondRow.getVisibility());
+            assertTrue(chipSys4.isSelected());
+            assertFalse(chipSys35.isSelected());
+            assertFalse(engine.isSelected());
+            assertTrue(engine.getText().toString().startsWith(launcher.getString(R.string.launcher_filter_engine)));
+            assertEquals(81, collectGameIds(listView.getAdapter()).size());
+
+            // Another engine can be selected directly without reopening the row.
+            chipSys35.performClick();
+            assertEquals(View.VISIBLE, secondRow.getVisibility());
+            assertFalse(chipSys4.isSelected());
+            assertTrue(chipSys35.isSelected());
+            assertFalse(engine.isSelected());
+            assertEquals(53, collectGameIds(listView.getAdapter()).size());
+
+            // Tapping Engine again collapses the row and promotes the selected engine name to the button.
+            engine.performClick();
+            assertEquals(View.GONE, secondRow.getVisibility());
+            assertTrue(engine.isSelected());
+            assertTrue(engine.getText().toString().startsWith(chipSys35.getText().toString()));
+
+            // Selecting All, Favorites, or Installed auto-collapses the expanded 2nd row.
+            TextView all = launcher.findViewById(R.id.filter_chip_all);
+            TextView favorites = launcher.findViewById(R.id.filter_chip_favorites);
+            TextView installed = launcher.findViewById(R.id.filter_chip_installed);
+
+            for (TextView nonEngineChip : new TextView[]{all, favorites, installed}) {
+                engine.performClick();
+                assertEquals(View.VISIBLE, secondRow.getVisibility());
+                nonEngineChip.performClick();
+                assertEquals(View.GONE, secondRow.getVisibility());
+                assertEquals(View.GONE, chipSys4.getVisibility());
+                assertEquals(View.GONE, chipSys35.getVisibility());
+                assertEquals(View.GONE, chipSys13.getVisibility());
+                assertTrue(nonEngineChip.isSelected());
+                assertFalse(engine.isSelected());
+                assertTrue(engine.getText().toString().startsWith(launcher.getString(R.string.launcher_filter_engine)));
+            }
+        }
     }
 
     private static List<String> collectGameIds(ListAdapter adapter) {
