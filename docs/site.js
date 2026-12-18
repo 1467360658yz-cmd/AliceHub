@@ -108,11 +108,20 @@ const I18N = {
     'page.title': 'AliceHub — AliceSoft System 多平台原生与网页启动器',
     'nav.download': '下载',
     'hero.sub': 'AliceSoft System 多平台原生启动器',
+    'hero.community': '社区交流',
+    'hero.official': '支持正版',
     'hero.qq': 'QQ 群',
     'hero.tg': 'Telegram',
     'hero.discord': 'Discord',
     'hero.web': '网页版',
     'hero.cta': '获取版本',
+    'community.title': '社区交流',
+    'official.title': '支持正版',
+    'official.desc': 'AliceHub 仅为开源引擎启动器，不包含游戏本体。请通过 AliceSoft 官方渠道了解并购买正版作品。',
+    'official.siteName': 'AliceSoft 官方网站',
+    'official.siteDesc': '官方主页、最新资讯与全作品目录',
+    'official.dlsiteName': 'DLsite 官方商店',
+    'official.dlsiteDesc': 'AliceSoft 官方数字版正版购买（含日文 / 官方中文作品）',
     'qq.hint': '手机 QQ 扫码加入交流群',
     'qq.copy': '复制群号',
     'dl.tg': 'Telegram',
@@ -148,11 +157,20 @@ const I18N = {
     'page.title': 'AliceHub — Multi-Platform Native & Web Launcher for AliceSoft System',
     'nav.download': 'Download',
     'hero.sub': 'Native multi-platform launcher for AliceSoft System',
+    'hero.community': 'Community',
+    'hero.official': 'Support Official',
     'hero.qq': 'QQ Group',
     'hero.tg': 'Telegram',
     'hero.discord': 'Discord',
     'hero.web': 'Play Web',
     'hero.cta': 'Download',
+    'community.title': 'COMMUNITY',
+    'official.title': 'SUPPORT OFFICIAL',
+    'official.desc': 'AliceHub is an open-source engine launcher and does not include game files. Please support AliceSoft by purchasing official releases.',
+    'official.siteName': 'AliceSoft Official Site',
+    'official.siteDesc': 'Official homepage, news, and complete game catalog',
+    'official.dlsiteName': 'DLsite Official Store',
+    'official.dlsiteDesc': 'Official digital purchases from AliceSoft (Japanese & Chinese editions)',
     'qq.hint': 'Scan with QQ mobile to join',
     'qq.copy': 'Copy ID',
     'dl.tg': 'Telegram',
@@ -188,11 +206,20 @@ const I18N = {
     'page.title': 'AliceHub — AliceSoft System マルチプラットフォーム実行環境',
     'nav.download': '入手',
     'hero.sub': 'AliceSoft System マルチプラットフォーム実行環境',
+    'hero.community': 'コミュニティ',
+    'hero.official': '公式・購入',
     'hero.qq': 'QQ 群',
     'hero.tg': 'Telegram',
     'hero.discord': 'Discord',
     'hero.web': 'ブラウザ版',
     'hero.cta': 'ダウンロード',
+    'community.title': 'コミュニティ',
+    'official.title': '公式・正規版購入',
+    'official.desc': 'AliceHub はオープンソースの実行環境であり、ゲーム本体は含まれません。正規版の購入はアリスソフト公式窓口をご利用ください。',
+    'official.siteName': 'アリスソフト公式サイト',
+    'official.siteDesc': '公式トップ・最新情報・作品カタログ',
+    'official.dlsiteName': 'DLsite 公式ストア',
+    'official.dlsiteDesc': 'アリスソフト公式ダウンロード販売ページ',
     'qq.hint': 'QQ アプリでスキャンして参加',
     'qq.copy': '番号コピー',
     'dl.tg': 'Telegram',
@@ -725,20 +752,47 @@ function initAliceEmblem(triggerPop) {
    ========================================================================== */
 function initModal(onModalStateChange = () => {}) {
   const dlModal = document.getElementById('dl-modal');
-  const qqModal = document.getElementById('qq-modal');
-  const tgModal = document.getElementById('tg-modal');
-  const discordModal = document.getElementById('discord-modal');
+  const communityModal = document.getElementById('community-modal');
+  const officialModal = document.getElementById('official-modal');
+  const communityHandleEl = document.getElementById('community-handle');
+  const communityTabs = Array.from(document.querySelectorAll('[data-community-tab]'));
+  const communityPanels = Array.from(document.querySelectorAll('[data-community-panel]'));
+  const communityHandles = {
+    qq: '383917628',
+    tg: '@alicehub_xyz',
+    discord: 'discord.gg/YfSPQUaAZB',
+  };
+  let userPickedCommunityTab = false;
   const focusableSel = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let activeModal = null;
   let lastTrigger = null;
+
+  const setCommunityTab = (platform) => {
+    const key = communityHandles[platform] ? platform : 'qq';
+    communityTabs.forEach((tab) => {
+      const active = tab.dataset.communityTab === key;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    communityPanels.forEach((panel) => {
+      panel.hidden = panel.dataset.communityPanel !== key;
+    });
+    if (communityHandleEl) communityHandleEl.textContent = communityHandles[key];
+  };
+
+  communityTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      userPickedCommunityTab = true;
+      setCommunityTab(tab.dataset.communityTab);
+    });
+  });
 
   const closeAll = (restoreFocus = true) => {
     modalOpen = false;
     activeModal = null;
     if (dlModal) dlModal.setAttribute('hidden', '');
-    if (qqModal) qqModal.setAttribute('hidden', '');
-    if (tgModal) tgModal.setAttribute('hidden', '');
-    if (discordModal) discordModal.setAttribute('hidden', '');
+    if (communityModal) communityModal.setAttribute('hidden', '');
+    if (officialModal) officialModal.setAttribute('hidden', '');
     onModalStateChange();
     if (restoreFocus && lastTrigger && typeof lastTrigger.focus === 'function') {
       lastTrigger.focus();
@@ -760,12 +814,17 @@ function initModal(onModalStateChange = () => {}) {
 
   document.querySelectorAll('[data-open-dl]').forEach((b) => b.addEventListener('click', () => openModal(dlModal, b)));
   document.querySelectorAll('[data-close-dl]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
-  document.querySelectorAll('[data-open-qq]').forEach((b) => b.addEventListener('click', () => openModal(qqModal, b)));
-  document.querySelectorAll('[data-close-qq]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
-  document.querySelectorAll('[data-open-tg]').forEach((b) => b.addEventListener('click', () => openModal(tgModal, b)));
-  document.querySelectorAll('[data-close-tg]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
-  document.querySelectorAll('[data-open-discord]').forEach((b) => b.addEventListener('click', () => openModal(discordModal, b)));
-  document.querySelectorAll('[data-close-discord]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
+  document.querySelectorAll('[data-open-community]').forEach((b) =>
+    b.addEventListener('click', () => {
+      if (!userPickedCommunityTab) {
+        setCommunityTab(currentLang === 'zh' ? 'qq' : 'discord');
+      }
+      openModal(communityModal, b);
+    }),
+  );
+  document.querySelectorAll('[data-close-community]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
+  document.querySelectorAll('[data-open-official]').forEach((b) => b.addEventListener('click', () => openModal(officialModal, b)));
+  document.querySelectorAll('[data-close-official]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
 
   window.addEventListener('keydown', (e) => {
     if (!modalOpen || !activeModal) return;

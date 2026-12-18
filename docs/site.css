@@ -586,9 +586,68 @@ button:focus-visible,
 .release-row:last-child { border-bottom: 0; }
 button.rr-store { cursor: pointer; }
 
+.poster-official svg {
+  color: var(--rose);
+}
+
 .qq-dialog {
-  width: min(360px, 100%);
+  width: min(380px, 100%);
   padding: 22px 24px 20px;
+}
+
+.community-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.community-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.18s, color 0.18s;
+}
+
+.community-tab:hover {
+  color: var(--text);
+}
+
+.community-tab.is-active {
+  background: var(--text);
+  color: var(--bg);
+}
+
+.community-panel[hidden] {
+  display: none;
+}
+
+.official-dialog {
+  width: min(560px, 100%);
+}
+
+.official-desc {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.official-row {
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 1.45fr) auto;
 }
 
 .qq-qr-frame {
@@ -670,6 +729,11 @@ button.rr-store { cursor: pointer; }
   .rr-actions { grid-column: 2 / 3; grid-row: 1 / 3; gap: 8px; }
   .rr-store { min-width: 0; padding: 4px 9px; font-size: 11px; }
   .rr-ext { min-width: 44px; font-size: 12px; }
+  .official-row {
+    grid-template-columns: 1fr auto;
+  }
+  .official-row .rr-meta { grid-column: 1 / 2; grid-row: 2; }
+  .official-row .rr-actions { grid-column: 2 / 3; grid-row: 1 / 3; }
 }
 
 @media (prefers-reduced-motion: reduce) {
