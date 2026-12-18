@@ -294,6 +294,11 @@ describe('P1 Web/WASM UX & Security', () => {
     bridge.resumeAudio();
     assert.equal(resumeCalls, 1);
 
+    // Unmuting master channel while suspended must automatically resume AudioContext
+    bridge.setUserMixer({ master: 100, muteMask: 0 });
+    assert.equal(resumeCalls, 2);
+    assert.equal(ctxInstance.state, 'running');
+
     bridge.dispose();
   });
 
@@ -304,6 +309,7 @@ describe('P1 Web/WASM UX & Security', () => {
     await cacheStorage.open('alicehub-web-shell-v0');
     await cacheStorage.open('alicehub-web-shell-v1');
     await cacheStorage.open('alicehub-web-shell-v2');
+    await cacheStorage.open('alicehub-web-shell-v3');
     await cacheStorage.open('alicehub-static-assets-v2');
 
     const listeners = new Map();
@@ -346,7 +352,7 @@ describe('P1 Web/WASM UX & Security', () => {
     listeners.get('install')({ waitUntil: (p) => { waitPromise = p; } });
     await waitPromise;
     assert.equal(skipWaitingCalled, true);
-    assert.equal(await cacheStorage.has('alicehub-web-shell-v3'), true);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v4'), true);
 
     // 2. activate cleans old shell caches but preserves asset_cache.js bucket
     listeners.get('activate')({ waitUntil: (p) => { waitPromise = p; } });
@@ -355,6 +361,7 @@ describe('P1 Web/WASM UX & Security', () => {
     assert.equal(await cacheStorage.has('alicehub-web-shell-v0'), false);
     assert.equal(await cacheStorage.has('alicehub-web-shell-v1'), false);
     assert.equal(await cacheStorage.has('alicehub-web-shell-v2'), false);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v3'), false);
     assert.equal(await cacheStorage.has('alicehub-static-assets-v2'), true);
 
     // 3. HTML navigation -> network-first, then falls back to cache when offline
@@ -385,6 +392,26 @@ describe('P1 Web/WASM UX & Security', () => {
     const cachedFont = await responsePromise;
     assert.equal(await cachedFont.text(), 'live:https://alice.000.moe/play/assets/fonts/mincho.ttf');
     assert.equal(networkCalls.length, 1);
+
+    // 5. catalog.json uses Network-First with offline cache fallback so updates reach users promptly
+    fetchMode = 'online';
+    networkCalls = [];
+    const catalogReq = new Request('https://alice.000.moe/play/assets/catalog.json');
+    listeners.get('fetch')({ request: catalogReq, respondWith: (p) => { responsePromise = p; } });
+    const liveCat1 = await responsePromise;
+    assert.equal(await liveCat1.text(), 'live:https://alice.000.moe/play/assets/catalog.json');
+    assert.equal(networkCalls.length, 1);
+
+    // 2nd online request still hits network (Network-First, not stale Cache-First!)
+    listeners.get('fetch')({ request: catalogReq, respondWith: (p) => { responsePromise = p; } });
+    await responsePromise;
+    assert.equal(networkCalls.length, 2);
+
+    // Offline request falls back to cached catalog.json
+    fetchMode = 'offline';
+    listeners.get('fetch')({ request: catalogReq, respondWith: (p) => { responsePromise = p; } });
+    const offlineCat = await responsePromise;
+    assert.equal(await offlineCat.text(), 'live:https://alice.000.moe/play/assets/catalog.json');
   });
 
   it('includes localized strings for encrypted ZIP and WebGL context recovery in zh/en/ja', () => {

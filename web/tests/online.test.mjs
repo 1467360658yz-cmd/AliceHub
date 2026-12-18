@@ -15,6 +15,7 @@ import {
   DEFAULT_CDN_BASE_URL,
   ONLINE_TERMS,
   applyVirtualOverlays,
+  createSha256Hasher,
   createStreamingLibraryRecord,
   downloadOnlineGameOffline,
   fetchAllCgManifest,
@@ -28,6 +29,7 @@ import {
   matchCatalogGameId,
   normalizeCdnBaseUrl,
   removeOnlineModOverlayFiles,
+  resolveLaunchTargetAfterOverlays,
   resolveOnlineStreamingFiles,
   restoreSaveBackup,
   saveOnlineSettings,
@@ -121,6 +123,12 @@ function createFakeIdb() {
             get(key) {
               return makeReq(() => map.get(key));
             },
+            delete(key) {
+              return makeReq(() => {
+                map.delete(key);
+                return undefined;
+              });
+            },
             openCursor() {
               const req = { result: null, onsuccess: null, onerror: null };
               const entries = Array.from(map.entries());
@@ -135,6 +143,9 @@ function createFakeIdb() {
                 req.result = {
                   key,
                   value,
+                  delete() {
+                    map.delete(key);
+                  },
                   continue() {
                     queueMicrotask(emit);
                   },
@@ -248,6 +259,85 @@ describe('remote_fs.js — HTTP Range streaming, chunk LRU cache & remote Stored
     const sub = createRemoteSubRangeFile(remoteZip, cgEntry.dataOffset, cgEntry.size, cgEntry.path);
     const sample = new Uint8Array(await sub.slice(1000, 1064).arrayBuffer());
     assert.deepEqual(sample, afaBytes.subarray(1000, 1064));
+
+    // Known game subdirectory `Data/` must NOT be stripped as a wrapper directory!
+    const dataZip = createZip([
+      { name: 'Data/Rance10CG.afa', data: new Uint8Array([1, 2, 3, 4]) },
+      { name: 'Data/Rance10BGM.afa', data: new Uint8Array([5, 6, 7, 8]) },
+    ]);
+    const dataUrl = 'https://alicehub.000.moe/rance10/files/mods/data-only.zip';
+    const { fetchFn: dataFetch } = createRangeMockFetch({ [dataUrl]: dataZip });
+    const dataRemote = createRemoteRangeFile({ url: dataUrl, size: dataZip.byteLength, name: 'data-only.zip', chunkSize: 16 * 1024, fetchFn: dataFetch });
+    const dataLayout = await inspectRemoteZipLayout(dataRemote);
+    assert.equal(dataLayout.allStored, true);
+    assert.equal(dataLayout.entries.some((e) => e.path === 'Data/Rance10CG.afa'), true);
+    assert.equal(dataLayout.entries.some((e) => e.path === 'Data/Rance10BGM.afa'), true);
+  });
+
+  it('prevents OPFS 0-byte write/read race via pendingWrites write-through map and expectedSize guard', async () => {
+    // Simulate Chrome OPFS where getFileHandle({create:true}) + createWritable() immediately exposes a
+    // 0-byte file on disk until writable.close() resolves asynchronously 25ms later.
+    const diskFiles = new Map();
+    const fakeDir = {
+      async getDirectoryHandle() { return fakeDir; },
+      async getFileHandle(name, opts = {}) {
+        if (!diskFiles.has(name)) {
+          if (!opts.create) throw new DOMException('NotFound', 'NotFoundError');
+          diskFiles.set(name, new Uint8Array(0));
+        }
+        return {
+          async getFile() {
+            const bytes = diskFiles.get(name) || new Uint8Array(0);
+            return new Blob([bytes]);
+          },
+          async createWritable() {
+            // Immediately truncate file on disk to 0 bytes like Chrome's OPFS FileSystemWritableFileStream
+            diskFiles.set(name, new Uint8Array(0));
+            let pendingBuf = new Uint8Array(0);
+            return {
+              async write(chunk) {
+                pendingBuf = chunk instanceof Uint8Array ? chunk.slice() : new Uint8Array(chunk);
+              },
+              async close() {
+                await new Promise((r) => setTimeout(r, 25));
+                diskFiles.set(name, pendingBuf);
+              },
+              async abort() {},
+            };
+          },
+        };
+      },
+      async removeEntry(name) { diskFiles.delete(name); },
+      async *entries() {
+        for (const [k] of diskFiles.entries()) yield [k, await this.getFileHandle(k)];
+      },
+    };
+    const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { storage: { getDirectory: async () => fakeDir } },
+    });
+    try {
+      const store = createPersistentChunkStore({ maxBytes: 4 * 1024 * 1024, useOpfs: true });
+      const chunk0 = new Uint8Array(4096).map((_, i) => (i * 3 + 7) & 0xff);
+      // Fire put() WITHOUT awaiting, then immediately read the same key while OPFS holds 0 bytes
+      const putPromise = store.put('race-key-0', chunk0);
+      const immediateRead = await store.get('race-key-0', chunk0.byteLength);
+      assert.deepEqual(immediateRead, chunk0, 'Write-through pendingWrites must serve full bytes during in-flight OPFS write');
+      await putPromise;
+
+      // After OPFS write completes, stats report totalBytes & entries cleanly
+      const stats = await store.getStats();
+      assert.equal(stats.totalBytes, chunk0.byteLength);
+      assert.equal(stats.entries, 1);
+      // If disk somehow held a truncated file, expectedSize rejects it (returns null -> refetches)
+      diskFiles.set('race-key-0', new Uint8Array(0));
+      const truncated = await store.get('race-key-0', chunk0.byteLength);
+      assert.equal(truncated, null);
+    } finally {
+      if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+      else delete globalThis.navigator;
+    }
   });
 });
 
@@ -313,7 +403,7 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
   it('installs SHA-256 verified All-CG save with pre-overwrite backup, restore, and Rance 10 SaveData mirror', async () => {
     const saveZip = createZip([
       { name: 'CommonSystemData.sav', data: new Uint8Array([1, 2, 3, 4]) },
-      { name: 'AliceCG.asd', data: new Uint8Array([9, 8, 7, 6]) },
+      { name: 'AFCGMode.asd', data: new Uint8Array([9, 8, 7, 6]) },
     ]);
     const sha = await sha256Hex(saveZip);
     const manifestUrl = `${DEFAULT_CDN_BASE_URL}/allcgsaves/manifest.json`;
@@ -326,13 +416,18 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     });
 
     const fakeIdb = createFakeIdb();
-    // Seed existing user save + SaveData/ subdir so both backup and Rance 10 mirroring trigger
+    // Seed existing user save + stale SaveData/AFCGMode.asd so backup, overwrite & restore all trigger
     const seedStore = fakeIdb.stores.get('FILE_DATA') || new Map();
     fakeIdb.stores.set('FILE_DATA', seedStore);
     seedStore.set('/save/s4_rance10/SaveData/slot01.asd', {
       timestamp: new Date(),
       mode: 0o100666,
       contents: new Uint8Array([42, 43]),
+    });
+    seedStore.set('/save/s4_rance10/SaveData/AFCGMode.asd', {
+      timestamp: new Date(),
+      mode: 0o100666,
+      contents: new Uint8Array([0, 0, 0, 0]),
     });
 
     const manifest = await fetchAllCgManifest(DEFAULT_CDN_BASE_URL, fetchFn);
@@ -349,11 +444,18 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     assert.equal(res.backedUp, true);
     assert.ok(seedStore.has('/save/s4_rance10/CommonSystemData.sav'));
     assert.ok(seedStore.has('/save/s4_rance10/SaveData/CommonSystemData.sav'), 'Rance 10 unlock file should mirror into SaveData/');
+    assert.deepEqual(
+      seedStore.get('/save/s4_rance10/SaveData/AFCGMode.asd').contents,
+      new Uint8Array([9, 8, 7, 6]),
+      'Rance 10 mirror must overwrite stale pre-existing SaveData/AFCGMode.asd',
+    );
 
-    // Restore backup recovers original slot01.asd
+    // Restore backup clears All-CG files and recovers original slot01.asd + old AFCGMode.asd
     seedStore.delete('/save/s4_rance10/SaveData/slot01.asd');
     await restoreSaveBackup('s4_rance10', fakeIdb);
     assert.deepEqual(seedStore.get('/save/s4_rance10/SaveData/slot01.asd').contents, new Uint8Array([42, 43]));
+    assert.deepEqual(seedStore.get('/save/s4_rance10/SaveData/AFCGMode.asd').contents, new Uint8Array([0, 0, 0, 0]));
+    assert.equal(seedStore.has('/save/s4_rance10/CommonSystemData.sav'), false, 'Restore backup must remove injected All-CG files');
   });
 
   it('validates Uncensored CG & Mod manifests, tags .rar unsupported, mounts zero-extract STORE mod + uncensored overlay', async () => {
@@ -490,8 +592,44 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     assert.equal(fileMap.get('Rance10CG.afa').size, bigAfaSize);
     assert.equal(detected?.engine, 'xsystem4');
     assert.equal(detected?.codeFile, 'Rance10.ain');
+    assert.equal(detected?.activeIni, 'AliceStart.ini');
+    assert.notEqual(detected?.saveKey, 'xsystem4/game', 'Streaming games must derive distinct per-game saveKey');
     // Confirm 20 MiB Rance10CG.afa was NOT downloaded during launch prep!
     assert.equal(requests.some((r) => r.url.includes('Rance10CG.afa')), false);
+
+    // Verify large loose audio (> 1 MiB) streams via RemoteRangeFile instead of eager RAM preload,
+    // and resolveLaunchTargetAfterOverlays refreshes activeIni / codeFile after a mod swap.
+    const bigMp3Size = 3 * 1024 * 1024;
+    const modIni = new TextEncoder().encode('CodeName = "Rance10Mod.ain"\n');
+    const overlaid = new Map(fileMap);
+    overlaid.set('AliceStart.CHS', modIni);
+    overlaid.set('CHS.TBL', new Uint8Array([1, 2, 3, 4]));
+    overlaid.set('Rance10Mod.ain', new Uint8Array([0x41, 0x49, 0x4e, 0x32]));
+    const refreshed = await resolveLaunchTargetAfterOverlays(
+      { ...gameRec, activeIni: detected.activeIni, codeFile: detected.codeFile },
+      overlaid,
+    );
+    assert.equal(refreshed.activeIni, 'AliceStart.CHS');
+    assert.equal(refreshed.codeFile, 'Rance10Mod.ain');
+
+    const { fetchFn: audioFetch } = createRangeMockFetch({
+      [`${DEFAULT_CDN_BASE_URL}/kichikuou/manifest.json`]: JSON.stringify({
+        gameName: 'Kichikuou',
+        files: [
+          { path: 'kichiku_SA.ALD', key: 'kichiku_SA.ALD', size: 1024 },
+          { path: 'bgm/kichiku_01.mp3', key: 'bgm/kichiku_01.mp3', size: bigMp3Size },
+        ],
+      }),
+      [`${DEFAULT_CDN_BASE_URL}/kichikuou/files/kichiku_SA.ALD`]: new Uint8Array(1024),
+    });
+    const kichiEntry = catalog.games.find((g) => g.id === 'kichikuou');
+    const kichiRec = createStreamingLibraryRecord(kichiEntry, 'zh');
+    const kichiRes = await resolveOnlineStreamingFiles(kichiRec, {
+      cdnBaseUrl: DEFAULT_CDN_BASE_URL,
+      chunkStore: createPersistentChunkStore({ useOpfs: false }),
+      fetchFn: audioFetch,
+    });
+    assert.equal(kichiRes.fileMap.get('bgm/kichiku_01.mp3').isRemoteRangeFile, true, 'Large loose MP3 BGM must stream on demand');
 
     // Verify `fileMap` mounts directly into existing `LAZYFS` with zero changes!
     const root = { contents: {} };
@@ -588,12 +726,38 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     assert.deepEqual(Object.keys(MESSAGES.en).sort(), zhKeys, 'en locale keys must match zh');
     assert.deepEqual(Object.keys(MESSAGES.ja).sort(), zhKeys, 'ja locale keys must match zh');
 
-    // Verify app.js matches catalog.json schema fields (hasChinese, isCnPatch)
+    // Verify app.js matches catalog.json schema fields & persistent chunk store stats keys
     const appSrc = fs.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
     assert.equal(appSrc.includes('entry.hasChinese'), true);
     assert.equal(appSrc.includes('catEntry.isCnPatch'), true);
     assert.equal(appSrc.includes('entry.cn'), false);
     assert.equal(appSrc.includes('modsType'), false);
+    assert.equal(appSrc.includes('stats.totalBytes'), true);
+    assert.equal(appSrc.includes('stats.entries'), true);
+
+    // Verify catalog.json only emits `ain` for xsystem4 entries (not xsystem35/system3) and deduplicates fallback stores
+    for (const g of catalog.games) {
+      if (g.engine !== 'xsystem4') {
+        assert.equal('ain' in g, false, `Non-xsystem4 catalog game "${g.id}" must not carry an ain field`);
+      }
+    }
+    const escalayer = catalog.games.find((g) => g.id === 'escalayer');
+    assert.ok(escalayer && !('ain' in escalayer));
+    assert.ok(Array.isArray(catalog.fallbackStores) && catalog.fallbackStores.length >= 2);
+
+    // Verify incremental pure-JS FIPS 180-4 SHA-256 hasher against NIST vectors & crypto.subtle
+    const hEmpty = createSha256Hasher();
+    assert.equal(hEmpty.digestHex(), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    const hAbc = createSha256Hasher();
+    hAbc.update(new TextEncoder().encode('ab'));
+    hAbc.update(new TextEncoder().encode('c'));
+    assert.equal(hAbc.digestHex(), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    const multiBlock = new Uint8Array(131077).map((_, i) => (i * 31 + 13) & 0xff);
+    const hStream = createSha256Hasher();
+    hStream.update(multiBlock.subarray(0, 61));
+    hStream.update(multiBlock.subarray(61, 65537));
+    hStream.update(multiBlock.subarray(65537));
+    assert.equal(hStream.digestHex(), await sha256Hex(multiBlock));
   });
 
   it('prevents chunk-cache collisions between hashless files with identical name and size from different URLs', async () => {

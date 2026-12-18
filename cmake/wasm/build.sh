@@ -25,6 +25,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --jobs|-j)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --jobs requires a numeric argument" >&2
+        exit 1
+      fi
       JOBS="$2"
       shift 2
       ;;
@@ -133,6 +137,11 @@ echo "[wasm-build] Assembling ${WASM_DIST_DIR}"
 mkdir -p "${WASM_DIST_DIR}/engines" "${WASM_DIST_DIR}/assets/fonts" "${WASM_DIST_DIR}/assets/mda"
 
 if [[ -d "${REPO_ROOT}/web" ]]; then
+  if [[ -f "${REPO_ROOT}/scripts/generate_web_catalog.py" ]]; then
+    python3 "${REPO_ROOT}/scripts/generate_web_catalog.py" --check
+  fi
+  rm -rf "${WASM_DIST_DIR}/js" "${WASM_DIST_DIR}/assets"
+  mkdir -p "${WASM_DIST_DIR}/engines" "${WASM_DIST_DIR}/assets/fonts" "${WASM_DIST_DIR}/assets/mda"
   cp -R "${REPO_ROOT}/web/." "${WASM_DIST_DIR}/"
   rm -rf "${WASM_DIST_DIR}/tests"
 fi
@@ -191,6 +200,7 @@ if [[ -n "${NOTO_CJK_SRC}" && -f "${NOTO_CJK_SRC}" ]]; then
   fi
 else
   echo "[wasm-build] WARNING: NotoSansCJK-Regular.ttc not found (install fonts-noto-cjk or set WASM_CJK_FONT); falling back to HanaMinA.ttf" >&2
+  rm -f "${WASM_DIST_DIR}/assets/fonts/NotoSansCJK-Regular.ttc" "${WASM_DIST_DIR}/assets/fonts/NotoSansCJK-Regular.license"
   if [[ -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" ]]; then
     cp -f "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" "${WASM_DIST_DIR}/assets/fonts/HanaMinA.ttf"
   fi
@@ -219,9 +229,17 @@ files = sorted(p.name for p in mda_dir.iterdir() if p.is_file() and p.suffix.low
 PY
 
 if [[ "${DO_PACKAGE}" == "1" ]]; then
-  ZIP_PATH="${WASM_PACKAGE_OUT:-$(dirname "${WASM_DIST_DIR}")/AliceHub-${ALICEHUB_SHORT_SHA}-web-wasm.zip}"
+  RAW_ZIP_PATH="${WASM_PACKAGE_OUT:-$(dirname "${WASM_DIST_DIR}")/AliceHub-${ALICEHUB_SHORT_SHA}-web-wasm.zip}"
+  ZIP_DIR="$(dirname "${RAW_ZIP_PATH}")"
+  mkdir -p "${ZIP_DIR}"
+  ZIP_PATH="$(cd "${ZIP_DIR}" && pwd)/$(basename "${RAW_ZIP_PATH}")"
+  ABS_DIST_DIR="$(cd "${WASM_DIST_DIR}" && pwd)"
+  if [[ "${ZIP_PATH}" == "${ABS_DIST_DIR}/"* ]]; then
+    echo "ERROR: WASM_PACKAGE_OUT (${ZIP_PATH}) must not reside inside WASM_DIST_DIR (${ABS_DIST_DIR})" >&2
+    exit 1
+  fi
   rm -f "${ZIP_PATH}"
-  (cd "${WASM_DIST_DIR}" && python3 -m zipfile -c "${ZIP_PATH}" .)
+  (cd "${ABS_DIST_DIR}" && python3 -m zipfile -c "${ZIP_PATH}" .)
   echo "[wasm-build] Packaged ${ZIP_PATH}"
 fi
 

@@ -804,4 +804,81 @@ describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
     bridge.dispose();
     assert.equal(instances.length, 1);
   });
+
+  it('handles finite PCM loop > 1 without hanging waitend, guards Asyncify.currData, resolves playlist.txt + subdirs, and closes unused prewarmed AudioContext on dispose', async () => {
+    const mod = createMockWasmModule();
+    mod.Asyncify = { state: 0, currData: 0 };
+    let asyncCcallCount = 0;
+    mod.ccall = async (name, _ret, _argTypes, args) => {
+      asyncCcallCount += 1;
+      return mod._ald_getdata(args[0], args[1]);
+    };
+
+    // Mount playlist.txt + bgm/kichiku_02.mp3 via LAZYFS node
+    const playlistBytes = new TextEncoder().encode('\nbgm/kichiku_02.mp3\n');
+    const mp3Bytes = new Uint8Array([33, 44, 55, 66]);
+    mod.FS.analyzePath = (p) => ({ exists: p === '/game/playlist.txt' });
+    mod.FS.readFile = (p) => (p === '/game/playlist.txt' ? playlistBytes : undefined);
+    mod.FS.readdir = (p) => {
+      if (p === '/game') return ['.', '..', 'playlist.txt', 'bgm'];
+      if (p === '/game/bgm') return ['.', '..', 'kichiku_02.mp3'];
+      return [];
+    };
+    mod.FS.stat = (p) => ({ mode: p === '/game/bgm' ? 0o040777 : 0o100666 });
+    mod.FS.isDir = (m) => (m & 0o170000) === 0o040000;
+    mod.FS.lookupPath = (p) =>
+      p === '/game/bgm/kichiku_02.mp3'
+        ? { node: { _lazyFile: new Blob([mp3Bytes]) } }
+        : { node: null };
+
+    const { MockAudioContext, instances } = createMockAudioContextClass();
+    const bridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+
+    // 1. Finite loop > 1 with real AudioBufferSourceNode attaches onended BEFORE start/stop and resolves pcm_waitend cleanly
+    const ptr = mod._malloc(8);
+    mod.HEAPU8.set([10, 20, 30, 40, 50, 60, 70, 80], ptr);
+    assert.equal(await bridge.audio.pcm_load_data(1, ptr, 8), true);
+    const prevNodeCtor = globalThis.AudioBufferSourceNode;
+    try {
+      // Trigger once to obtain MockBufferSource constructor
+      assert.equal(bridge.audio.pcm_start(1, 1), true);
+      const ctx = instances[0];
+      const probeSrc = ctx.sources[ctx.sources.length - 1];
+      probeSrc.triggerEnd();
+      globalThis.AudioBufferSourceNode = probeSrc.constructor;
+
+      assert.equal(bridge.audio.pcm_start(1, 3), true);
+      const loopSrc = ctx.sources[ctx.sources.length - 1];
+      assert.equal(loopSrc.loop, true);
+      assert.equal(typeof loopSrc.onended, 'function', 'Finite loop > 1 must attach onended');
+      let waited = false;
+      const waitP = bridge.audio.pcm_waitend(1).then(() => { waited = true; });
+      loopSrc.triggerEnd();
+      await waitP;
+      assert.equal(waited, true);
+      assert.equal(bridge.audio.pcm_isplaying(1), false);
+    } finally {
+      globalThis.AudioBufferSourceNode = prevNodeCtor;
+    }
+
+    // 2. Asyncify.currData non-zero blocks re-entrant readAldData even if state === 0
+    mod.Asyncify.currData = 12345;
+    assert.equal(await bridge.audio.pcm_load(2, 1, 1), false);
+    assert.equal(asyncCcallCount, 0);
+    mod.Asyncify.currData = 0;
+
+    // 3. playlist.txt + bgm/ subdir discovery works for hasAudioTrack and cdPlayer.play(2)
+    assert.equal(bridge.cdPlayer.hasAudioTrack(), 1);
+    bridge.cdPlayer.play(2, true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(bridge.cdPlayer.getPosition() & 0xff, 2);
+
+    bridge.dispose();
+
+    // 4. Prewarmed AudioContext is closed on dispose() even if unlockAudio() was never called
+    const unusedCtx = new MockAudioContext();
+    const bridge2 = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext, audioContext: unusedCtx });
+    bridge2.dispose();
+    assert.equal(unusedCtx.closed, true);
+  });
 });

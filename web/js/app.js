@@ -61,8 +61,10 @@ import {
 } from './modifiers.js';
 import {
   applyVirtualOverlays,
+  clearOnlineCoreCache,
   createStreamingLibraryRecord,
   DEFAULT_CDN_BASE_URL,
+  deletePartialOfflineDownload,
   downloadOnlineGameOffline,
   fetchAllCgManifest,
   fetchModReleases,
@@ -75,9 +77,11 @@ import {
   loadOnlineSettings,
   loadWebCatalog,
   matchCatalogGameId,
+  normalizeCatalogGameId,
   ONLINE_TERMS,
   readSaveBackupZip,
   removeOnlineModOverlayFiles,
+  resolveLaunchTargetAfterOverlays,
   resolveOnlineStreamingFiles,
   restoreSaveBackup,
   saveOnlineSettings,
@@ -128,7 +132,6 @@ const state = {
   lastDisplayBackingH: 0,
   onlineSettings: loadOnlineSettings(),
   catalog: null,
-  catalogLoading: false,
   onlineActiveTab: 'settings',
   onlineFilterEngine: 'all',
   onlineOnlyCn: false,
@@ -136,10 +139,13 @@ const state = {
   onlineSearch: '',
   onlineDownloadAbort: null,
   onlineDownloadBusy: false,
+  streamLaunchPending: false,
   launchAbortController: null,
   streamIndicatorTimer: null,
   streamActiveCount: 0,
   editingCatalogId: null,
+  editingModalGen: 0,
+  modBusyGameId: null,
 };
 
 const els = {};
@@ -283,7 +289,9 @@ function renderFilterPills() {
   }
   for (const btn of document.querySelectorAll('.filter-pill[data-engine]')) {
     const engine = btn.dataset.engine;
-    btn.classList.toggle('is-active', engine === state.filterEngine);
+    const active = engine === state.filterEngine;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     const badge = btn.querySelector('.pill-count');
     if (badge) badge.textContent = String(counts[engine] ?? 0);
   }
@@ -440,6 +448,12 @@ function renderLibrary() {
       state.confirmDeleteGameId = null;
       await deleteCustomFont(game.id).catch(() => {});
       await removeOnlineModOverlayFiles(game.id).catch(() => {});
+      if (game.catalogSlug) {
+        await clearOnlineCoreCache(game.catalogSlug).catch(() => {});
+        if (game.sourceType === 'online-stream') {
+          await deletePartialOfflineDownload(game.catalogSlug).catch(() => {});
+        }
+      }
       await removeLibraryGame(game.id);
       showToast(t('toast.removed', { title: game.title }));
       await refreshLibrary();
@@ -1138,7 +1152,9 @@ async function startGame(game) {
           ...game,
           engine: det?.engine || game.engine,
           codeFile: det?.codeFile || game.codeFile || '',
-          iniFile: det?.iniFile || game.iniFile || '',
+          activeIni: det?.activeIni || game.activeIni || null,
+          xsystem35Gr: det?.xsystem35Gr || game.xsystem35Gr || null,
+          rootPrefix: '',
           saveKey: det?.saveKey || game.saveKey,
           fileCount: fileMap.size,
           totalBytes: resolved.manifest?.totalBytes || game.totalBytes || 0,
@@ -1191,6 +1207,8 @@ async function startGame(game) {
             fileMap,
             { chunkStore, onNetworkActivity: handleStreamNetworkActivity },
           );
+          launchGame = await resolveLaunchTargetAfterOverlays(launchGame, fileMap);
+          state.activeGame = launchGame;
         } catch (err) {
           if (isCancelled()) {
             abortBackToLibrary();
@@ -1628,6 +1646,7 @@ async function openSaveModal(focusSaveKey = null) {
   state.saveModalTargetKey = focusSaveKey;
   state.confirmDeleteSaveKey = null;
   els.saveModal.hidden = false;
+  syncModalOpenClass();
   state.saveSlots = await listAllSaveSlots().catch(() => []);
   renderSaveModal();
 }
@@ -1635,6 +1654,7 @@ async function openSaveModal(focusSaveKey = null) {
 function closeSaveModal() {
   els.saveModal.hidden = true;
   state.confirmDeleteSaveKey = null;
+  syncModalOpenClass();
 }
 
 function renderSaveModal() {
@@ -1806,6 +1826,7 @@ function openPanelModal(tab = 'audio') {
   state.modConfirmRestart = false;
   state.modConfirmClose = false;
   els.panelModal.hidden = false;
+  syncModalOpenClass();
   selectPanelTab(tab);
 }
 
@@ -1837,6 +1858,7 @@ function closePanelModal() {
   state.modConfirmRestart = false;
   state.modConfirmClose = false;
   revokeQuickSaveThumbUrls();
+  syncModalOpenClass();
   els.canvas?.focus?.();
 }
 
@@ -1846,7 +1868,9 @@ function selectPanelTab(tab) {
   if (els.tabBtnQuickSave) els.tabBtnQuickSave.hidden = !supportsQs;
 
   for (const btn of document.querySelectorAll('[data-panel-tab]')) {
-    btn.classList.toggle('is-active', btn.dataset.panelTab === tab);
+    const active = btn.dataset.panelTab === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
   }
   for (const paneId of ['audio', 'quicksave', 'display', 'modifier', 'shortcuts']) {
     const pane = $(`panel-tab-${paneId}`);
@@ -2228,6 +2252,16 @@ function renderModifierTab() {
 /* ==========================================================================
    Optional Online Resources Center & Per-Game Official / Online Extensions
    ========================================================================== */
+function syncModalOpenClass() {
+  if (typeof document === 'undefined' || !document.body) return;
+  const anyOpen =
+    (els.saveModal && !els.saveModal.hidden) ||
+    (els.panelModal && !els.panelModal.hidden) ||
+    (els.gameSettingsModal && !els.gameSettingsModal.hidden) ||
+    (els.onlineModal && !els.onlineModal.hidden);
+  document.body.classList.toggle('has-open-modal', Boolean(anyOpen));
+}
+
 function syncOnlineNavUi() {
   const consented = isOnlineConsentGranted(state.onlineSettings);
   els.btnOnlineCenter?.classList.toggle('is-enabled', consented);
@@ -2238,21 +2272,22 @@ function syncOnlineNavUi() {
 
 async function ensureCatalogLoaded() {
   if (state.catalog) return state.catalog;
-  if (state.catalogLoading) return null;
-  state.catalogLoading = true;
   try {
     state.catalog = await loadWebCatalog();
     return state.catalog;
-  } catch (err) {
+  } catch {
     return null;
-  } finally {
-    state.catalogLoading = false;
   }
 }
 
 function getCatalogEntry(catalogId) {
   if (!catalogId || !state.catalog?.games) return null;
-  return state.catalog.games.find((g) => g.id === catalogId) || null;
+  const norm = normalizeCatalogGameId(catalogId);
+  return (
+    state.catalog.games.find(
+      (g) => g.id === catalogId || g.slug === catalogId || normalizeCatalogGameId(g.id) === norm,
+    ) || null
+  );
 }
 
 function getCatalogTitle(entry, lang = getLang()) {
@@ -2277,9 +2312,9 @@ async function refreshOnlineCacheStats() {
     const store = getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb);
     const stats = await store.getStats();
     els.onlineCacheStats.textContent = t('online.cacheStats', {
-      used: formatBytes(stats.bytes || 0),
+      used: formatBytes(stats.totalBytes || 0),
       limit: formatBytes(stats.maxBytes || state.onlineSettings.cacheLimitMb * 1024 * 1024),
-      chunks: stats.chunks || 0,
+      chunks: stats.entries || 0,
     });
   } catch {
     els.onlineCacheStats.textContent = '';
@@ -2316,7 +2351,9 @@ function selectOnlineTab(tab) {
   }
   state.onlineActiveTab = tab;
   for (const btn of document.querySelectorAll('[data-online-tab]')) {
-    btn.classList.toggle('is-active', btn.dataset.onlineTab === tab);
+    const active = btn.dataset.onlineTab === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
   }
   if (els.onlinePaneCatalog) els.onlinePaneCatalog.hidden = tab !== 'catalog';
   if (els.onlinePaneSettings) els.onlinePaneSettings.hidden = tab !== 'settings';
@@ -2332,17 +2369,21 @@ async function openOnlineModal(preferredTab = null) {
   const consented = isOnlineConsentGranted(state.onlineSettings);
   const tab = preferredTab || (consented ? 'catalog' : 'settings');
   els.onlineModal.hidden = false;
+  syncModalOpenClass();
   selectOnlineTab(tab);
 }
 
 function closeOnlineModal() {
   if (!els.onlineModal) return;
   els.onlineModal.hidden = true;
+  syncModalOpenClass();
 }
 
 function renderOnlineEnginePills() {
   for (const btn of document.querySelectorAll('.filter-pill[data-online-engine]')) {
-    btn.classList.toggle('is-active', btn.dataset.onlineEngine === state.onlineFilterEngine);
+    const active = btn.dataset.onlineEngine === state.onlineFilterEngine;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
 }
 
@@ -2479,14 +2520,23 @@ async function renderOnlineCatalog() {
     playBtn.className = 'btn btn-primary online-card-stream-btn';
     playBtn.textContent = existing ? t('online.playNow') : t('online.streamPlay');
     playBtn.addEventListener('click', async () => {
-      let record = existing;
-      if (!record) {
-        record = createStreamingLibraryRecord(entry, getLang());
-        await saveLibraryGame(record);
-        await refreshLibrary();
+      if (state.streamLaunchPending || state.launching || state.activeRuntime) return;
+      state.streamLaunchPending = true;
+      playBtn.disabled = true;
+      try {
+        let record = existing;
+        if (!record) {
+          record = createStreamingLibraryRecord(entry, getLang());
+          await saveLibraryGame(record);
+          await refreshLibrary();
+        }
+        if (els.onlineModal.hidden) return;
+        closeOnlineModal();
+        startGame(record);
+      } finally {
+        state.streamLaunchPending = false;
+        playBtn.disabled = false;
       }
-      closeOnlineModal();
-      startGame(record);
     });
     actions.appendChild(playBtn);
 
@@ -2554,7 +2604,7 @@ async function startOfflineDownload(catalogEntry) {
         });
       },
     });
-    const prev = state.games.find((g) => g.id === record.id || g.catalogGameId === catalogEntry.id);
+    const prev = state.games.find((g) => g.id === record.id);
     const merged = prev
       ? {
           ...record,
@@ -2592,10 +2642,27 @@ async function startOfflineDownload(catalogEntry) {
   }
 }
 
-async function renderGameSettingsOnlineSection(game, catalogId) {
+function resetGameSettingsOnlineRows() {
+  if (els.gsOfficialGroup) els.gsOfficialGroup.hidden = true;
+  if (els.gsStoreLinks) els.gsStoreLinks.innerHTML = '';
+  if (els.gsOnlineGroup) els.gsOnlineGroup.hidden = true;
+  if (els.gsOnlinePromptRow) els.gsOnlinePromptRow.hidden = true;
+  if (els.gsAllCgRow) els.gsAllCgRow.hidden = true;
+  if (els.btnGsRestoreBackup) els.btnGsRestoreBackup.hidden = true;
+  if (els.gsUncensoredRow) els.gsUncensoredRow.hidden = true;
+  if (els.gsModsRow) els.gsModsRow.hidden = true;
+  if (els.btnGsModsRemove) els.btnGsModsRemove.hidden = true;
+  if (els.gsModsList) {
+    els.gsModsList.hidden = true;
+    els.gsModsList.innerHTML = '';
+  }
+  if (els.gsOfflineRow) els.gsOfflineRow.hidden = true;
+}
+
+async function renderGameSettingsOnlineSection(game, catalogId, modalGen = state.editingModalGen) {
   const editingId = game.id;
   const catalog = await ensureCatalogLoaded();
-  if (state.editingGameId !== editingId) return;
+  if (state.editingModalGen !== modalGen || state.editingGameId !== editingId) return;
 
   const lang = getLang();
   // Official store links ("支持正版") — powered purely by local static catalog.json
@@ -2628,19 +2695,74 @@ async function renderGameSettingsOnlineSection(game, catalogId) {
 
   if (els.gsOnlinePromptRow) els.gsOnlinePromptRow.hidden = true;
   const catEntry = getCatalogEntry(catalogId);
+  const modBusy = state.modBusyGameId === game.id;
 
-  // 1. All-CG Save row
+  // Render synchronous rows FIRST (Uncensored, Mods, Offline) so previous game's state
+  // never lingers visibly while async All-CG manifest fetch is in flight.
+  if (els.gsUncensoredRow) {
+    if (catEntry?.hasUncensored) {
+      els.gsUncensoredRow.hidden = false;
+      const unc = game.onlineOverlays?.uncensored;
+      const active = Boolean(unc?.enabled);
+      els.gsUncensoredStatus.textContent = active
+        ? t('online.uncensoredEnabled', { file: unc.fileName || '', size: formatBytes(unc.size || 0) })
+        : t('online.uncensoredDisabled');
+      els.btnGsUncensored.textContent = t(active ? 'online.disableUncensored' : 'online.enableUncensored');
+      els.btnGsUncensored.className = active ? 'btn btn-ghost' : 'btn btn-secondary';
+      els.btnGsUncensored.disabled = false;
+    } else {
+      els.gsUncensoredRow.hidden = true;
+    }
+  }
+
+  if (els.gsModsRow) {
+    if (catEntry?.hasMods) {
+      els.gsModsRow.hidden = false;
+      const isCnPatch = Boolean(catEntry.isCnPatch);
+      if (els.gsModsHeading) {
+        els.gsModsHeading.textContent = t(isCnPatch ? 'online.cnPatchTitle' : 'online.modsTitle');
+      }
+      const mod = game.onlineOverlays?.mod;
+      if (mod) {
+        const modeLabel = t(mod.mode === 'remote-store' ? 'online.modsModeStream' : 'online.modsModeOpfs');
+        els.gsModsStatus.textContent = t('online.modsInstalled', { version: mod.version || mod.fileName, mode: modeLabel });
+        if (els.btnGsModsRemove) {
+          els.btnGsModsRemove.hidden = false;
+          els.btnGsModsRemove.disabled = modBusy;
+        }
+      } else {
+        els.gsModsStatus.textContent = t('online.modsNone');
+        if (els.btnGsModsRemove) els.btnGsModsRemove.hidden = true;
+      }
+      if (els.btnGsModsLoad) els.btnGsModsLoad.disabled = modBusy;
+      if (els.gsModsList) {
+        els.gsModsList.hidden = true;
+        els.gsModsList.innerHTML = '';
+      }
+    } else {
+      els.gsModsRow.hidden = true;
+    }
+  }
+
+  if (els.gsOfflineRow) {
+    els.gsOfflineRow.hidden = !(game.sourceType === 'online-stream' && catEntry && isOpfsSupported());
+    if (els.btnGsDownloadOffline) els.btnGsDownloadOffline.disabled = state.onlineDownloadBusy;
+  }
+
+  // Async row: All-CG Save manifest + backup check
   if (els.gsAllCgRow) {
-    if (catalogId) {
+    const normId = normalizeCatalogGameId(catalogId);
+    if (normId) {
       els.gsAllCgRow.hidden = false;
       els.btnGsAllCg.disabled = true;
       els.gsAllCgStatus.textContent = '…';
+      if (els.btnGsRestoreBackup) els.btnGsRestoreBackup.hidden = true;
       const [manifest, backupZip] = await Promise.all([
         fetchAllCgManifest(state.onlineSettings.cdnBaseUrl).catch(() => null),
         readSaveBackupZip(game.saveKey).catch(() => null),
       ]);
-      if (state.editingGameId !== editingId) return;
-      const pack = manifest?.packsById?.get(catalogId) || null;
+      if (state.editingModalGen !== modalGen || state.editingGameId !== editingId) return;
+      const pack = manifest?.packsById?.get(normId) || null;
       if (pack) {
         els.gsAllCgStatus.textContent = t('online.allCgAvailable', { size: formatBytes(pack.size) });
         els.btnGsAllCg.disabled = false;
@@ -2653,62 +2775,17 @@ async function renderGameSettingsOnlineSection(game, catalogId) {
       els.gsAllCgRow.hidden = true;
     }
   }
-
-  // 2. Uncensored CG Overlay row
-  if (els.gsUncensoredRow) {
-    if (catEntry?.hasUncensored) {
-      els.gsUncensoredRow.hidden = false;
-      const unc = game.onlineOverlays?.uncensored;
-      const active = Boolean(unc?.enabled);
-      els.gsUncensoredStatus.textContent = active
-        ? t('online.uncensoredEnabled', { file: unc.fileName || '', size: formatBytes(unc.size || 0) })
-        : t('online.uncensoredDisabled');
-      els.btnGsUncensored.textContent = t(active ? 'online.disableUncensored' : 'online.enableUncensored');
-      els.btnGsUncensored.className = active ? 'btn btn-ghost' : 'btn btn-secondary';
-    } else {
-      els.gsUncensoredRow.hidden = true;
-    }
-  }
-
-  // 3. Online Mods / CN Patches row
-  if (els.gsModsRow) {
-    if (catEntry?.hasMods) {
-      els.gsModsRow.hidden = false;
-      const isCnPatch = Boolean(catEntry.isCnPatch);
-      if (els.gsModsHeading) {
-        els.gsModsHeading.textContent = t(isCnPatch ? 'online.cnPatchTitle' : 'online.modsTitle');
-      }
-      const mod = game.onlineOverlays?.mod;
-      if (mod) {
-        const modeLabel = t(mod.mode === 'remote-store' ? 'online.modsModeStream' : 'online.modsModeOpfs');
-        els.gsModsStatus.textContent = t('online.modsInstalled', { version: mod.version || mod.fileName, mode: modeLabel });
-        if (els.btnGsModsRemove) els.btnGsModsRemove.hidden = false;
-      } else {
-        els.gsModsStatus.textContent = t('online.modsNone');
-        if (els.btnGsModsRemove) els.btnGsModsRemove.hidden = true;
-      }
-      if (els.gsModsList) {
-        els.gsModsList.hidden = true;
-        els.gsModsList.innerHTML = '';
-      }
-    } else {
-      els.gsModsRow.hidden = true;
-    }
-  }
-
-  // 4. Offline Full Download upgrade row (for online-stream games)
-  if (els.gsOfflineRow) {
-    els.gsOfflineRow.hidden = !(game.sourceType === 'online-stream' && catEntry && isOpfsSupported());
-  }
 }
 
 /* ==========================================================================
    Per-Game Launch Settings Modal
    ========================================================================== */
 async function openGameSettingsModal(game) {
+  const modalGen = ++state.editingModalGen;
   state.editingGameId = game.id;
   state.editingGameFontInfo = null;
   state.editingCatalogId = null;
+  resetGameSettingsOnlineRows();
   els.gameSettingsSub.textContent = `${engineDisplayName(game.engine)} · ${game.gameId}`;
   els.gsTitleInput.value = game.title || '';
   els.gsEncodingGroup.hidden = game.engine === 'system3';
@@ -2718,7 +2795,7 @@ async function openGameSettingsModal(game) {
     getCustomFont(game.id).catch(() => null),
     ensureCatalogLoaded(),
   ]);
-  if (state.editingGameId !== game.id) return;
+  if (state.editingModalGen !== modalGen || state.editingGameId !== game.id) return;
 
   if (fontRow) {
     state.editingGameFontInfo = { name: fontRow.name, size: fontRow.size };
@@ -2732,15 +2809,19 @@ async function openGameSettingsModal(game) {
   const catalogId = matchCatalogGameId(game, [], catalog);
   state.editingCatalogId = catalogId;
   els.gameSettingsModal.hidden = false;
-  renderGameSettingsOnlineSection(game, catalogId);
+  syncModalOpenClass();
+  renderGameSettingsOnlineSection(game, catalogId, modalGen);
 }
 
 function closeGameSettingsModal() {
   if (!els.gameSettingsModal) return;
+  state.editingModalGen += 1;
   els.gameSettingsModal.hidden = true;
+  resetGameSettingsOnlineRows();
   state.editingGameId = null;
   state.editingGameFontInfo = null;
   state.editingCatalogId = null;
+  syncModalOpenClass();
 }
 
 /* ==========================================================================
@@ -2912,8 +2993,11 @@ function bindEvents() {
         selectOnlineTab(state.onlineActiveTab);
       }
       if (els.gameSettingsModal && !els.gameSettingsModal.hidden && state.editingGameId) {
+        if (state.editingGameFontInfo && els.gsFontStatus) {
+          els.gsFontStatus.textContent = `${state.editingGameFontInfo.name} (${formatBytes(state.editingGameFontInfo.size)})`;
+        }
         const g = state.games.find((x) => x.id === state.editingGameId);
-        if (g) renderGameSettingsOnlineSection(g, state.editingCatalogId);
+        if (g) renderGameSettingsOnlineSection(g, state.editingCatalogId, state.editingModalGen);
       }
     });
   }
@@ -3294,6 +3378,8 @@ function bindEvents() {
     openOnlineModal('settings');
   });
   els.btnGsAllCg?.addEventListener('click', async () => {
+    if (!isOnlineConsentGranted(state.onlineSettings)) return;
+    const modalGen = state.editingModalGen;
     const gameId = state.editingGameId;
     const catalogId = state.editingCatalogId;
     const game = state.games.find((g) => g.id === gameId);
@@ -3311,12 +3397,15 @@ function bindEvents() {
         t(res.backedUp ? 'online.allCgInstalledBackup' : 'online.allCgInstalled', { count: res.count }),
         { duration: 4200 },
       );
-      if (state.editingGameId === gameId) {
-        await renderGameSettingsOnlineSection(game, catalogId);
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        const latest = state.games.find((g) => g.id === gameId);
+        if (latest) await renderGameSettingsOnlineSection(latest, catalogId, modalGen);
       }
     } catch (err) {
       showToast(t('online.failed', { reason: err?.message || String(err) }), { duration: 4500 });
-      els.btnGsAllCg.disabled = false;
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        els.btnGsAllCg.disabled = false;
+      }
     }
   });
   els.btnGsRestoreBackup?.addEventListener('click', async () => {
@@ -3332,6 +3421,8 @@ function bindEvents() {
     }
   });
   els.btnGsUncensored?.addEventListener('click', async () => {
+    if (!isOnlineConsentGranted(state.onlineSettings)) return;
+    const modalGen = state.editingModalGen;
     const gameId = state.editingGameId;
     const catalogId = state.editingCatalogId;
     const existing = state.games.find((g) => g.id === gameId);
@@ -3339,41 +3430,45 @@ function bindEvents() {
     const currentlyOn = Boolean(existing.onlineOverlays?.uncensored?.enabled);
     els.btnGsUncensored.disabled = true;
     try {
-      let nextOverlays;
+      let nextUncensored;
       if (currentlyOn) {
-        nextOverlays = {
-          ...(existing.onlineOverlays || {}),
-          uncensored: { ...(existing.onlineOverlays?.uncensored || {}), enabled: false },
-        };
-        showToast(t('online.uncensoredDisabledToast'));
+        nextUncensored = { ...(existing.onlineOverlays?.uncensored || {}), enabled: false };
       } else {
         const man = await fetchUncensoredManifest(catalogId, state.onlineSettings.cdnBaseUrl);
-        nextOverlays = {
-          ...(existing.onlineOverlays || {}),
-          uncensored: {
-            enabled: true,
-            version: man.version,
-            fileName: man.fileName,
-            size: man.size,
-            sha256: man.sha256,
-            url: man.url,
-          },
+        nextUncensored = {
+          enabled: true,
+          version: man.version,
+          fileName: man.fileName,
+          size: man.size,
+          sha256: man.sha256,
+          url: man.url,
         };
-        showToast(t('online.uncensoredEnabledToast'), { duration: 3600 });
       }
-      const updated = { ...existing, catalogGameId: catalogId, onlineOverlays: nextOverlays };
+      // Re-read fresh record after await so we never clobber concurrent edits or resurrect deleted games
+      const latest = state.games.find((g) => g.id === gameId);
+      if (!latest) return;
+      const updated = {
+        ...latest,
+        catalogGameId: catalogId,
+        onlineOverlays: { ...(latest.onlineOverlays || {}), uncensored: nextUncensored },
+      };
       await saveLibraryGame(updated);
       await refreshLibrary();
-      if (state.editingGameId === gameId) {
-        await renderGameSettingsOnlineSection(updated, catalogId);
+      showToast(t(currentlyOn ? 'online.uncensoredDisabledToast' : 'online.uncensoredEnabledToast'), { duration: 3600 });
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        await renderGameSettingsOnlineSection(updated, catalogId, modalGen);
       }
     } catch (err) {
       showToast(t('online.failed', { reason: err?.message || String(err) }), { duration: 4500 });
     } finally {
-      els.btnGsUncensored.disabled = false;
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        els.btnGsUncensored.disabled = false;
+      }
     }
   });
   els.btnGsModsLoad?.addEventListener('click', async () => {
+    if (!isOnlineConsentGranted(state.onlineSettings)) return;
+    const modalGen = state.editingModalGen;
     const gameId = state.editingGameId;
     const catalogId = state.editingCatalogId;
     const catEntry = getCatalogEntry(catalogId);
@@ -3386,7 +3481,7 @@ function bindEvents() {
         isCnPatch: Boolean(catEntry.isCnPatch),
         cdnBaseUrl: state.onlineSettings.cdnBaseUrl,
       });
-      if (state.editingGameId !== gameId) return;
+      if (state.editingModalGen !== modalGen || state.editingGameId !== gameId) return;
       els.gsModsList.innerHTML = '';
       if (releases.length === 0) {
         const empty = document.createElement('p');
@@ -3395,7 +3490,9 @@ function bindEvents() {
         els.gsModsList.appendChild(empty);
         return;
       }
-      const activeFile = existing.onlineOverlays?.mod?.fileName || '';
+      const currentGame = state.games.find((g) => g.id === gameId) || existing;
+      const activeFile = currentGame.onlineOverlays?.mod?.fileName || '';
+      const isBusy = state.modBusyGameId === gameId;
       for (const rel of releases) {
         const row = document.createElement('div');
         row.className = 'gs-mod-item';
@@ -3408,6 +3505,7 @@ function bindEvents() {
         const metaEl = document.createElement('span');
         metaEl.className = 'gs-mod-item-meta';
         metaEl.textContent = `${rel.fileName}${rel.size ? ` · ${formatBytes(rel.size)}` : ''}`;
+        metaEl.title = metaEl.textContent;
         info.append(titleEl, metaEl);
 
         const btn = document.createElement('button');
@@ -3423,12 +3521,16 @@ function bindEvents() {
         } else {
           btn.className = 'btn btn-secondary btn-sm';
           btn.textContent = t('online.modInstall');
+          btn.disabled = isBusy;
           btn.addEventListener('click', async () => {
-            btn.disabled = true;
+            if (state.modBusyGameId === gameId || !isOnlineConsentGranted(state.onlineSettings)) return;
+            state.modBusyGameId = gameId;
+            for (const b of els.gsModsList.querySelectorAll('button')) b.disabled = true;
+            if (els.btnGsModsRemove) els.btnGsModsRemove.disabled = true;
             showToast(t('online.modInstalling', { name: rel.fileName }), { persist: true });
             try {
               const modOverlay = await installOnlineZipModOverlay({
-                gameRecordId: existing.id,
+                gameRecordId: gameId,
                 release: rel,
                 chunkStore: getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb),
                 onProgress: (p) => {
@@ -3438,14 +3540,20 @@ function bindEvents() {
                   }
                 },
               });
-              const latest = state.games.find((g) => g.id === existing.id) || existing;
+              // Re-read fresh record after await; if user deleted the game mid-install, clean up OPFS & bail
+              const latest = state.games.find((g) => g.id === gameId);
+              if (!latest) {
+                await removeOnlineModOverlayFiles(gameId).catch(() => {});
+                hideToast();
+                return;
+              }
               const updated = {
                 ...latest,
                 catalogGameId: catalogId,
                 onlineOverlays: { ...(latest.onlineOverlays || {}), mod: modOverlay },
               };
               await saveLibraryGame(updated);
-              await removeOnlineModOverlayFiles(existing.id, {
+              await removeOnlineModOverlayFiles(gameId, {
                 keepSubDir: modOverlay.opfsSubDir || null,
               }).catch(() => {});
               await refreshLibrary();
@@ -3453,8 +3561,8 @@ function bindEvents() {
                 t('online.modInstalledToast', { version: rel.version, count: modOverlay.entryCount || 0 }),
                 { duration: 4200 },
               );
-              if (state.editingGameId === gameId) {
-                await renderGameSettingsOnlineSection(updated, catalogId);
+              if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+                await renderGameSettingsOnlineSection(updated, catalogId, modalGen);
               }
             } catch (err) {
               if (err?.code === 'STORAGE_QUOTA_LOW') {
@@ -3468,7 +3576,12 @@ function bindEvents() {
               } else {
                 showToast(t('online.failed', { reason: err?.message || String(err) }), { duration: 4500 });
               }
-              btn.disabled = false;
+              if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+                const latest = state.games.find((g) => g.id === gameId);
+                if (latest) await renderGameSettingsOnlineSection(latest, catalogId, modalGen);
+              }
+            } finally {
+              if (state.modBusyGameId === gameId) state.modBusyGameId = null;
             }
           });
         }
@@ -3476,27 +3589,41 @@ function bindEvents() {
         els.gsModsList.appendChild(row);
       }
     } catch (err) {
-      els.gsModsList.innerHTML = '';
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        els.gsModsList.innerHTML = '';
+      }
       showToast(t('online.failed', { reason: err?.message || String(err) }), { duration: 4200 });
     }
   });
   els.btnGsModsRemove?.addEventListener('click', async () => {
+    const modalGen = state.editingModalGen;
     const gameId = state.editingGameId;
     const catalogId = state.editingCatalogId;
-    const existing = state.games.find((g) => g.id === gameId);
-    if (!existing) return;
-    await removeOnlineModOverlayFiles(existing.id).catch(() => {});
-    const nextOverlays = { ...(existing.onlineOverlays || {}) };
-    delete nextOverlays.mod;
-    const updated = { ...existing, onlineOverlays: nextOverlays };
-    await saveLibraryGame(updated);
-    await refreshLibrary();
-    showToast(t('online.modRemovedToast'));
-    if (state.editingGameId === gameId) {
-      await renderGameSettingsOnlineSection(updated, catalogId);
+    if (!gameId || state.modBusyGameId === gameId) return;
+    state.modBusyGameId = gameId;
+    els.btnGsModsRemove.disabled = true;
+    try {
+      await removeOnlineModOverlayFiles(gameId).catch(() => {});
+      const latest = state.games.find((g) => g.id === gameId);
+      if (!latest) return;
+      const nextOverlays = { ...(latest.onlineOverlays || {}) };
+      delete nextOverlays.mod;
+      const updated = { ...latest, onlineOverlays: nextOverlays };
+      await saveLibraryGame(updated);
+      await refreshLibrary();
+      showToast(t('online.modRemovedToast'));
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        await renderGameSettingsOnlineSection(updated, catalogId, modalGen);
+      }
+    } finally {
+      if (state.modBusyGameId === gameId) state.modBusyGameId = null;
     }
   });
   els.btnGsDownloadOffline?.addEventListener('click', () => {
+    if (state.onlineDownloadBusy) {
+      showToast(t('online.downloadBusy'));
+      return;
+    }
     const catEntry = getCatalogEntry(state.editingCatalogId);
     if (!catEntry) return;
     closeGameSettingsModal();
@@ -3541,6 +3668,7 @@ function bindEvents() {
     selectOnlineTab('catalog');
   });
   els.btnOnlineDisable?.addEventListener('click', () => {
+    state.onlineDownloadAbort?.abort();
     state.onlineSettings = saveOnlineSettings({
       ...state.onlineSettings,
       enabled: false,
@@ -3552,6 +3680,7 @@ function bindEvents() {
   els.btnOnlineClearCache?.addEventListener('click', async () => {
     const store = getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb);
     await store.clear().catch(() => {});
+    await clearOnlineCoreCache().catch(() => {});
     await refreshOnlineCacheStats();
     showToast(t('online.cacheCleared'));
   });
@@ -3598,10 +3727,12 @@ function bindEvents() {
 
   const syncFullscreenUi = () => {
     const isFs = Boolean(getFullscreenElement());
+    const fsLabel = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
     els.btnFullscreen.classList.toggle('is-active', isFs);
-    els.btnFullscreen.title = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
+    els.btnFullscreen.title = fsLabel;
+    els.btnFullscreen.setAttribute('aria-label', fsLabel);
     const label = els.btnFullscreen.querySelector('.hud-drawer-only-label');
-    if (label) label.textContent = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
+    if (label) label.textContent = fsLabel;
     requestAnimationFrame(fitCanvasToStage);
   };
 

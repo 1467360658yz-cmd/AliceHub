@@ -4,9 +4,12 @@
  * Implements the `{ size, name, slice(start, end) -> { arrayBuffer() }, arrayBuffer() }`
  * contract expected by BOTH `lazyfs.js` (Asyncify VFS) and `zip.js` (`openZip()`),
  * backed by:
- *   1. Persistent bounded OPFS chunk cache (`alicehub-remote-cache/`) with LRU eviction
- *      (falls back gracefully to bounded RAM LRU when OPFS is unavailable).
- *   2. HTTP `Range: bytes=...` + `If-Range` with in-flight deduplication and retries.
+ *   1. Persistent bounded OPFS chunk cache (`alicehub-remote-cache/`) with atomic write-through
+ *      pending-write tracking (preventing 0-byte OPFS read races), deduplicated LRU index load,
+ *      and automatic Private Browsing RAM fallback.
+ *   2. HTTP `Range: bytes=...` (with strong-ETag `If-Range` only on unhashed resources),
+ *      `Content-Range` verification, `200 OK` OOM protection, `412` retry, bounded concurrency,
+ *      and in-flight deduplication.
  *   3. Zero-copy sub-range slicing (`createRemoteSubRangeFile`) for Method-0 STORE `.zip`
  *      archives (e.g. 3.51 GiB Rance 10 All-Series MOD) with zero extraction.
  */
@@ -14,13 +17,21 @@
 import { isOpfsSupported, writeFileToOpfs } from './storage.js';
 import { openZip, sanitizeZipPath } from './zip.js';
 
-export const DEFAULT_REMOTE_CHUNK_SIZE = 256 * 1024; // 256 KiB for random-access .afa/.ald
-export const MOVIE_REMOTE_CHUNK_SIZE = 1024 * 1024; // 1 MiB for sequential .apeg movies
+export const DEFAULT_REMOTE_CHUNK_SIZE = 256 * 1024; // 256 KiB aligned with LAZYFS
+export const MOVIE_REMOTE_CHUNK_SIZE = 256 * 1024;   // Aligned with LAZYFS to avoid 4x OPFS read amplification
 export const DEFAULT_REMOTE_CACHE_BYTES = 512 * 1024 * 1024; // 512 MiB persistent OPFS chunk cap
 
 const OPFS_REMOTE_CACHE_DIR = 'alicehub-remote-cache';
 const LRU_INDEX_FILE = '_lru.json';
 const MAX_FETCH_ATTEMPTS = 3;
+const MAX_RANGE_CONCURRENCY = 6;
+const MAX_FULL_200_BUFFER_BYTES = 4 * 1024 * 1024;
+
+const KNOWN_GAME_SUBDIRS = new Set([
+  'data', 'bgm', 'cg', 'movie', 'music', 'voice', 'sound', 'script',
+  'font', 'fonts', 'nspic', 'nspicdsr', 'mai', 'flat', 'resource',
+  'resources', 'system', 'se', 'wav', 'ogg', 'midi', 'savedata', 'manual',
+]);
 
 function sanitizeCacheKey(key) {
   return String(key || '')
@@ -36,15 +47,17 @@ export function createPersistentChunkStore({
   useOpfs = undefined,
 } = {}) {
   let limitBytes = Math.max(8 * 1024 * 1024, Number(maxBytes) || DEFAULT_REMOTE_CACHE_BYTES);
-  const opfsEnabled = useOpfs !== undefined ? Boolean(useOpfs) : isOpfsSupported();
+  let opfsEnabled = useOpfs !== undefined ? Boolean(useOpfs) : isOpfsSupported();
 
   // In-memory LRU index: key -> { size, lastUsed }
   const index = new Map();
-  const memFallback = new Map(); // Only populated when !opfsEnabled
+  const memFallback = new Map(); // Used when !opfsEnabled (or after OPFS SecurityError degradation)
+  const pendingWrites = new Map(); // key -> { bytes: Uint8Array, chain: Promise<void> }
   let totalBytes = 0;
   let opfsDirPromise = null;
-  let indexLoaded = false;
+  let indexLoadPromise = null;
   let indexFlushTimer = null;
+  let clearEpoch = 0;
   let hits = 0;
   let misses = 0;
 
@@ -55,7 +68,9 @@ export function createPersistentChunkStore({
         const root = await navigator.storage.getDirectory();
         return root.getDirectoryHandle(OPFS_REMOTE_CACHE_DIR, { create: true });
       })().catch(() => {
+        // Degrade cleanly to bounded RAM LRU in Safari/Firefox Private Browsing
         opfsDirPromise = null;
+        opfsEnabled = false;
         return null;
       });
     }
@@ -63,42 +78,59 @@ export function createPersistentChunkStore({
   }
 
   async function ensureIndexLoaded() {
-    if (indexLoaded) return;
-    indexLoaded = true;
-    const dir = await getCacheDir();
-    if (!dir) return;
-    try {
-      const fh = await dir.getFileHandle(LRU_INDEX_FILE);
-      const file = await fh.getFile();
-      const parsed = JSON.parse(await file.text());
-      if (parsed && Array.isArray(parsed.entries)) {
-        for (const item of parsed.entries) {
-          if (item && typeof item.k === 'string' && typeof item.s === 'number' && item.s > 0) {
-            index.set(item.k, { size: item.s, lastUsed: Number(item.t) || 0 });
-            totalBytes += item.s;
+    if (indexLoadPromise) return indexLoadPromise;
+    const epoch = clearEpoch;
+    indexLoadPromise = (async () => {
+      const dir = await getCacheDir();
+      if (!dir || epoch !== clearEpoch) return;
+      try {
+        const fh = await dir.getFileHandle(LRU_INDEX_FILE);
+        const file = await fh.getFile();
+        const parsed = JSON.parse(await file.text());
+        if (epoch !== clearEpoch) return;
+        if (parsed && Array.isArray(parsed.entries)) {
+          for (const item of parsed.entries) {
+            if (item && typeof item.k === 'string' && typeof item.s === 'number' && item.s > 0) {
+              if (!index.has(item.k)) {
+                index.set(item.k, { size: item.s, lastUsed: Number(item.t) || 0 });
+                totalBytes += item.s;
+              }
+            }
+          }
+          return;
+        }
+      } catch {
+        // No saved index yet; reconstruct from OPFS directory entries sorted by lastModified
+      }
+      try {
+        const scanned = [];
+        for await (const [name, handle] of dir.entries()) {
+          if (epoch !== clearEpoch) return;
+          if (name === LRU_INDEX_FILE || handle.kind !== 'file') continue;
+          try {
+            const f = await handle.getFile();
+            if (f.size > 0) {
+              scanned.push({ name, size: f.size, lastUsed: f.lastModified || 0 });
+            } else {
+              // Remove orphaned 0-byte chunk files left by interrupted writes
+              dir.removeEntry(name).catch(() => {});
+            }
+          } catch {
+            // ignore unreadable chunk
           }
         }
-        return;
-      }
-    } catch {
-      // No saved index yet; reconstruct lazily from directory entries
-    }
-    try {
-      for await (const [name, handle] of dir.entries()) {
-        if (name === LRU_INDEX_FILE || handle.kind !== 'file') continue;
-        try {
-          const f = await handle.getFile();
-          if (f.size > 0) {
-            index.set(name, { size: f.size, lastUsed: f.lastModified || Date.now() });
-            totalBytes += f.size;
+        scanned.sort((a, b) => a.lastUsed - b.lastUsed);
+        for (const item of scanned) {
+          if (!index.has(item.name)) {
+            index.set(item.name, { size: item.size, lastUsed: item.lastUsed });
+            totalBytes += item.size;
           }
-        } catch {
-          // ignore unreadable chunk
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
+    })();
+    return indexLoadPromise;
   }
 
   function scheduleIndexFlush() {
@@ -125,14 +157,19 @@ export function createPersistentChunkStore({
   }
 
   async function evictIfNeeded() {
-    if (totalBytes <= limitBytes) return;
-    const dir = await getCacheDir();
+    await ensureIndexLoaded();
+    const effectiveLimit = opfsEnabled ? limitBytes : Math.min(limitBytes, 64 * 1024 * 1024);
+    if (totalBytes <= effectiveLimit) return;
+    const dir = opfsEnabled ? await getCacheDir() : null;
+    let evicted = 0;
     // Map iterates in insertion/MRU-refreshed order: oldest first
-    while (totalBytes > limitBytes && index.size > 1) {
-      const oldestKey = index.keys().next().value;
+    for (const oldestKey of Array.from(index.keys())) {
+      if (totalBytes <= effectiveLimit || index.size <= 1) break;
+      if (pendingWrites.has(oldestKey)) continue;
       const meta = index.get(oldestKey);
       index.delete(oldestKey);
       totalBytes = Math.max(0, totalBytes - (meta?.size || 0));
+      evicted += 1;
       if (!opfsEnabled) {
         memFallback.delete(oldestKey);
       } else if (dir) {
@@ -143,15 +180,44 @@ export function createPersistentChunkStore({
         }
       }
     }
-    scheduleIndexFlush();
+    if (evicted > 0) scheduleIndexFlush();
   }
 
-  async function get(rawKey) {
-    await ensureIndexLoaded();
+  async function get(rawKey, expectedSize = 0) {
     const key = sanitizeCacheKey(rawKey);
+
+    // Write-through fast path (checked synchronously before any await): return in-flight
+    // bytes directly from RAM instead of racing against an uncommitted 0-byte OPFS handle!
+    const pending = pendingWrites.get(key);
+    if (pending && pending.bytes.byteLength > 0) {
+      if (!expectedSize || pending.bytes.byteLength === expectedSize) {
+        hits += 1;
+        return pending.bytes;
+      }
+    }
+
+    await ensureIndexLoaded();
+
+    // Re-check pendingWrites in case a concurrent put() started while index was loading
+    const pendingAfter = pendingWrites.get(key);
+    if (pendingAfter && pendingAfter.bytes.byteLength > 0) {
+      if (!expectedSize || pendingAfter.bytes.byteLength === expectedSize) {
+        hits += 1;
+        return pendingAfter.bytes;
+      }
+    }
+
     if (!opfsEnabled) {
       const bytes = memFallback.get(key);
-      if (!bytes) {
+      if (!bytes || bytes.byteLength === 0 || (expectedSize && bytes.byteLength !== expectedSize)) {
+        if (bytes) {
+          memFallback.delete(key);
+          const prev = index.get(key);
+          if (prev) {
+            totalBytes = Math.max(0, totalBytes - prev.size);
+            index.delete(key);
+          }
+        }
         misses += 1;
         return null;
       }
@@ -167,24 +233,40 @@ export function createPersistentChunkStore({
 
     const dir = await getCacheDir();
     if (!dir) {
+      // May have just degraded to RAM fallback
+      if (!opfsEnabled) return get(rawKey, expectedSize);
       misses += 1;
       return null;
     }
     try {
       const fh = await dir.getFileHandle(key);
       const file = await fh.getFile();
+      if (file.size <= 0 || (expectedSize && file.size !== expectedSize)) {
+        // Corrupt or truncated chunk — evict and force clean re-fetch
+        const prev = index.get(key);
+        if (prev) {
+          totalBytes = Math.max(0, totalBytes - prev.size);
+          index.delete(key);
+        }
+        if (!pendingWrites.has(key)) {
+          dir.removeEntry(key).catch(() => {});
+        }
+        misses += 1;
+        return null;
+      }
       const ab = await file.arrayBuffer();
       const bytes = new Uint8Array(ab);
+      if (bytes.byteLength <= 0 || (expectedSize && bytes.byteLength !== expectedSize)) {
+        misses += 1;
+        return null;
+      }
       const existing = index.get(key);
       if (existing) {
+        totalBytes = Math.max(0, totalBytes - existing.size);
         index.delete(key);
-        existing.lastUsed = Date.now();
-        existing.size = bytes.byteLength;
-        index.set(key, existing);
-      } else {
-        index.set(key, { size: bytes.byteLength, lastUsed: Date.now() });
-        totalBytes += bytes.byteLength;
       }
+      index.set(key, { size: bytes.byteLength, lastUsed: Date.now() });
+      totalBytes += bytes.byteLength;
       hits += 1;
       return bytes;
     } catch {
@@ -197,50 +279,89 @@ export function createPersistentChunkStore({
     }
   }
 
-  async function put(rawKey, bytes) {
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return;
-    await ensureIndexLoaded();
-    const key = sanitizeCacheKey(rawKey);
+  async function writeMemFallback(key, bytes) {
     const prev = index.get(key);
     if (prev) {
       totalBytes = Math.max(0, totalBytes - prev.size);
       index.delete(key);
     }
+    memFallback.set(key, bytes);
+    index.set(key, { size: bytes.byteLength, lastUsed: Date.now() });
+    totalBytes += bytes.byteLength;
+    await evictIfNeeded();
+  }
 
-    if (!opfsEnabled) {
-      const cap = Math.min(limitBytes, 64 * 1024 * 1024); // Cap pure-RAM fallback at 64 MiB
-      limitBytes = cap;
-      memFallback.set(key, bytes);
-      index.set(key, { size: bytes.byteLength, lastUsed: Date.now() });
-      totalBytes += bytes.byteLength;
-      await evictIfNeeded();
-      return;
-    }
+  async function put(rawKey, bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return;
+    const epoch = clearEpoch;
+    const key = sanitizeCacheKey(rawKey);
 
-    const dir = await getCacheDir();
-    if (!dir) return;
-    try {
-      await writeFileToOpfs(dir, key, bytes);
-      index.set(key, { size: bytes.byteLength, lastUsed: Date.now() });
-      totalBytes += bytes.byteLength;
-      await evictIfNeeded();
-      scheduleIndexFlush();
-    } catch {
-      // Ignore quota/write failure; Range reads still succeed without persistent cache
-    }
+    // Register in pendingWrites SYNCHRONOUSLY before any await so immediate concurrent get()
+    // calls on a cold cache never race against ensureIndexLoaded() or createWritable()!
+    const prevChain = pendingWrites.get(key)?.chain || Promise.resolve();
+    const record = { bytes, chain: null };
+    const run = prevChain
+      .catch(() => {})
+      .then(async () => {
+        await ensureIndexLoaded();
+        if (epoch !== clearEpoch) return;
+        if (!opfsEnabled) {
+          await writeMemFallback(key, bytes);
+          return;
+        }
+        const dir = await getCacheDir();
+        if (!dir) {
+          if (!opfsEnabled && epoch === clearEpoch) {
+            await writeMemFallback(key, bytes);
+          }
+          return;
+        }
+        try {
+          await writeFileToOpfs(dir, key, bytes);
+          if (epoch !== clearEpoch) {
+            dir.removeEntry(key).catch(() => {});
+            return;
+          }
+          const prev = index.get(key);
+          if (prev) {
+            totalBytes = Math.max(0, totalBytes - prev.size);
+            index.delete(key);
+          }
+          index.set(key, { size: bytes.byteLength, lastUsed: Date.now() });
+          totalBytes += bytes.byteLength;
+          await evictIfNeeded();
+          scheduleIndexFlush();
+        } catch {
+          // Non-fatal: streaming still works without persistent cache
+        }
+      })
+      .finally(() => {
+        if (pendingWrites.get(key) === record) {
+          pendingWrites.delete(key);
+        }
+      });
+    record.chain = run;
+    pendingWrites.set(key, record);
+    await run;
   }
 
   async function clear() {
+    clearEpoch += 1;
     if (indexFlushTimer !== null) {
       clearTimeout(indexFlushTimer);
       indexFlushTimer = null;
+    }
+    const inflight = Array.from(pendingWrites.values()).map((r) => r.chain);
+    pendingWrites.clear();
+    if (inflight.length > 0) {
+      await Promise.allSettled(inflight);
     }
     index.clear();
     memFallback.clear();
     totalBytes = 0;
     hits = 0;
     misses = 0;
-    indexLoaded = true;
+    indexLoadPromise = Promise.resolve();
     if (opfsEnabled) {
       try {
         const root = await navigator.storage.getDirectory();
@@ -257,7 +378,7 @@ export function createPersistentChunkStore({
     return {
       entries: index.size,
       totalBytes,
-      maxBytes: limitBytes,
+      maxBytes: opfsEnabled ? limitBytes : Math.min(limitBytes, 64 * 1024 * 1024),
       hits,
       misses,
       opfs: opfsEnabled,
@@ -294,6 +415,17 @@ function fnv1a64Hex(input) {
   return hash.toString(16).padStart(16, '0');
 }
 
+function isStrongEtag(etag) {
+  return typeof etag === 'string' && etag.length > 0 && !/^W\//i.test(etag.trim());
+}
+
+function parseContentRangeStart(header) {
+  if (typeof header !== 'string') return null;
+  const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim());
+  if (!m) return null;
+  return Number(m[1]);
+}
+
 /**
  * Create a Blob/File-compatible HTTP Range streaming object backed by chunk caching.
  */
@@ -315,7 +447,9 @@ export function createRemoteRangeFile({
     ? sha256.slice(0, 16).toLowerCase()
     : `u_${fnv1a64Hex(`${String(url || name)}\0${fileSize}`)}`;
   const inFlight = new Map(); // chunkIdx -> Promise<Uint8Array>
-  let activeEtag = etag || '';
+  // Only send If-Range on unhashed mutable endpoints with strong ETags; avoids extra
+  // CORS preflight variations on immutable SHA-256-addressed R2 objects.
+  let activeEtag = !sha256 && isStrongEtag(etag) ? etag.trim() : '';
   let fetchedBytes = 0;
 
   async function fetchRangeBytes(start, endExclusive) {
@@ -341,7 +475,13 @@ export function createRemoteRangeFile({
 
           if (res.status === 206) {
             const respEtag = res.headers?.get?.('etag');
-            if (respEtag && !activeEtag) activeEtag = respEtag;
+            if (!sha256 && isStrongEtag(respEtag) && !activeEtag) {
+              activeEtag = respEtag.trim();
+            }
+            const crStart = parseContentRangeStart(res.headers?.get?.('content-range'));
+            if (crStart !== null && crStart !== start) {
+              throw new Error(`Mismatched 206 Content-Range start (${crStart} != ${start})`);
+            }
             const ab = await res.arrayBuffer();
             const u8 = new Uint8Array(ab);
             if (u8.byteLength === wantLen) {
@@ -350,7 +490,7 @@ export function createRemoteRangeFile({
               return u8;
             }
             if (u8.byteLength > wantLen) {
-              const sliced = u8.subarray(0, wantLen);
+              const sliced = u8.slice(0, wantLen);
               fetchedBytes += sliced.byteLength;
               onBytesFetched?.(sliced.byteLength);
               return sliced;
@@ -359,9 +499,20 @@ export function createRemoteRangeFile({
           }
 
           if (res.status === 200) {
-            // Some servers return 200 OK for tiny files or If-Range mismatch; slice requested range
+            // Guard against OOM when a server ignores Range/If-Range and streams a multi-GB 200 OK body
+            const clHeader = Number(res.headers?.get?.('content-length') || 0);
+            const maxSafeFull = Math.max(MAX_FULL_200_BUFFER_BYTES, wantLen * 4);
+            if ((clHeader > maxSafeFull) || (!clHeader && fileSize > maxSafeFull)) {
+              res.body?.cancel?.().catch(() => {});
+              if (activeEtag) {
+                activeEtag = '';
+                lastErr = new Error('Remote object changed or rejected If-Range; retrying Range fetch');
+                continue;
+              }
+              throw new Error(`Server returned full 200 OK for large file (${name || url}); HTTP 206 Range required`);
+            }
             const respEtag = res.headers?.get?.('etag');
-            if (respEtag) activeEtag = respEtag;
+            if (!sha256 && isStrongEtag(respEtag)) activeEtag = respEtag.trim();
             const ab = await res.arrayBuffer();
             const u8 = new Uint8Array(ab);
             if (u8.byteLength >= endExclusive) {
@@ -373,8 +524,11 @@ export function createRemoteRangeFile({
             throw new Error(`Short 200 response (${u8.byteLength} < ${endExclusive})`);
           }
 
-          if (res.status === 412 || res.status === 416) {
+          if (res.status === 412 && activeEtag) {
+            // Retry once without stale If-Range validator
             activeEtag = '';
+            lastErr = new Error(`HTTP 412 precondition failed fetching ${name || url}`);
+            continue;
           }
           if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
             throw new Error(`HTTP ${res.status} fetching ${name || url}`);
@@ -382,7 +536,7 @@ export function createRemoteRangeFile({
           lastErr = new Error(`HTTP ${res.status} fetching ${name || url}`);
         } catch (err) {
           lastErr = err;
-          if (/HTTP 4\d\d/.test(String(err?.message || '')) && !/HTTP 4(08|29)/.test(String(err.message))) {
+          if (/HTTP 4\d\d/.test(String(err?.message || '')) && !/HTTP 4(08|12|29)/.test(String(err.message))) {
             throw err;
           }
         }
@@ -397,19 +551,23 @@ export function createRemoteRangeFile({
   }
 
   async function loadChunk(chunkIdx) {
+    const start = chunkIdx * cSize;
+    const end = Math.min(fileSize, start + cSize);
+    const expectedLen = end - start;
+    if (expectedLen <= 0) return new Uint8Array(0);
+
     const cacheKey = `${keyPrefix}_${cSize}_${chunkIdx}`;
     if (chunkStore) {
-      const cached = await chunkStore.get(cacheKey);
-      if (cached) return cached;
+      const cached = await chunkStore.get(cacheKey, expectedLen);
+      if (cached && cached.byteLength === expectedLen) return cached;
     }
     const existing = inFlight.get(chunkIdx);
     if (existing) return existing;
 
-    const start = chunkIdx * cSize;
-    const end = Math.min(fileSize, start + cSize);
     const p = fetchRangeBytes(start, end)
       .then((bytes) => {
-        if (chunkStore && bytes.byteLength > 0) {
+        if (chunkStore && bytes.byteLength === expectedLen) {
+          // pendingWrites in chunkStore guarantees immediate race-free reads while OPFS writes asynchronously
           chunkStore.put(cacheKey, bytes).catch(() => {});
         }
         return bytes;
@@ -436,14 +594,22 @@ export function createRemoteRangeFile({
       return chunk.buffer.slice(chunk.byteOffset + rel, chunk.byteOffset + rel + len);
     }
 
-    const promises = [];
-    for (let idx = firstChunk; idx <= lastChunk; idx++) {
-      promises.push(loadChunk(idx));
-    }
-    const chunks = await Promise.all(promises);
+    const totalChunks = lastChunk - firstChunk + 1;
+    const chunks = new Array(totalChunks);
+    let nextOffset = 0;
+    const workerCount = Math.min(MAX_RANGE_CONCURRENCY, totalChunks);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextOffset < totalChunks) {
+          const i = nextOffset++;
+          chunks[i] = await loadChunk(firstChunk + i);
+        }
+      }),
+    );
+
     const out = new Uint8Array(len);
     let dst = 0;
-    for (let i = 0; i < chunks.length; i++) {
+    for (let i = 0; i < totalChunks; i++) {
       const idx = firstChunk + i;
       const chunkStart = idx * cSize;
       const chunk = chunks[i];
@@ -462,6 +628,7 @@ export function createRemoteRangeFile({
     url,
     size: fileSize,
     sha256,
+    chunkSize: cSize,
     isRemoteRangeFile: true,
     getFetchedBytes: () => fetchedBytes,
     slice(start = 0, end = fileSize) {
@@ -485,6 +652,7 @@ export function createRemoteSubRangeFile(parentRangeFile, byteOffset, byteLength
   return {
     name: name || parentRangeFile.name,
     size: len,
+    chunkSize: parentRangeFile.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE,
     isRemoteRangeFile: true,
     slice(start = 0, end = len) {
       const s = Math.max(0, Math.min(len, Math.floor(Number(start) || 0)));
@@ -498,8 +666,8 @@ export function createRemoteSubRangeFile(parentRangeFile, byteOffset, byteLength
 /**
  * Inspect a remote `.zip` via HTTP Range (EOCD + Central Directory).
  * If ALL file entries are Method 0 (STORE / uncompressed), resolves each entry's exact
- * data byte offset so callers can mount the entire multi-GB archive via `createRemoteSubRangeFile`
- * with ZERO extraction and ZERO disk usage.
+ * data byte offset in bounded parallel batches so callers can mount the entire multi-GB
+ * archive via `createRemoteSubRangeFile` with ZERO extraction and ZERO disk usage.
  *
  * Returns `{ allStored, entries: [{ path, dataOffset, size, method, rawEntry }] }`.
  */
@@ -512,13 +680,17 @@ export async function inspectRemoteZipLayout(remoteRangeFile) {
       !e.path.split('/').some((seg) => seg.startsWith('.')),
   );
 
-  // Strip a single common top-level wrapper folder (e.g. `Rance10_Mod/...`) if all entries share it
+  // Strip a single common top-level wrapper folder (e.g. `Rance10_Mod/...`) if all entries share it,
+  // while NEVER stripping known game asset subdirectories (Data/, BGM/, CG/, Voice/, etc.).
   let stripPrefix = '';
   const topSegs = new Set(cleanEntries.map((e) => (e.path.includes('/') ? e.path.split('/')[0] : '')));
   if (topSegs.size === 1) {
     const onlyTop = Array.from(topSegs)[0];
-    if (onlyTop && cleanEntries.every((e) => e.path.startsWith(`${onlyTop}/`))) {
-      // Only strip if it looks like a wrapper folder (contains an .ain/.ini/.afa/.ald inside, not a game subdir like SaveData/Manual)
+    if (
+      onlyTop &&
+      !KNOWN_GAME_SUBDIRS.has(onlyTop.toLowerCase()) &&
+      cleanEntries.every((e) => e.path.startsWith(`${onlyTop}/`))
+    ) {
       const innerPaths = cleanEntries.map((e) => e.path.slice(onlyTop.length + 1));
       const hasRootGameAsset = innerPaths.some(
         (p) => !p.includes('/') && /\.(ain|ini|afa|ald|ex|dat|chs|tbl)$/i.test(p),
@@ -529,37 +701,62 @@ export async function inspectRemoteZipLayout(remoteRangeFile) {
     }
   }
 
-  const allStored = cleanEntries.length > 0 && cleanEntries.every((e) => e.method === 0);
-  const resolved = [];
+  const allStoredCandidate =
+    cleanEntries.length > 0 &&
+    cleanEntries.every((e) => e.method === 0 && e.compressedSize === e.size && ((e.flags || 0) & 0x0001) === 0);
 
+  const normalized = [];
   for (const entry of cleanEntries) {
     const rel = stripPrefix && entry.path.startsWith(stripPrefix) ? entry.path.slice(stripPrefix.length) : entry.path;
     const safeRel = sanitizeZipPath(rel);
     if (!safeRel) continue;
-
-    let dataOffset = -1;
-    if (allStored && typeof entry.localHeaderOffset === 'number') {
-      const lfhAb = await remoteRangeFile.slice(entry.localHeaderOffset, entry.localHeaderOffset + 30).arrayBuffer();
-      const view = new DataView(lfhAb);
-      if (lfhAb.byteLength === 30 && view.getUint32(0, true) === 0x04034b50) {
-        const nameLen = view.getUint16(26, true);
-        const extraLen = view.getUint16(28, true);
-        dataOffset = entry.localHeaderOffset + 30 + nameLen + extraLen;
-      }
-    }
-    resolved.push({
-      path: safeRel,
-      size: entry.size,
-      compressedSize: entry.compressedSize,
-      method: entry.method,
-      dataOffset,
-      rawEntry: entry,
-    });
+    normalized.push({ entry, safeRel });
   }
 
-  const canZeroExtractStream = allStored && resolved.length > 0 && resolved.every((e) => e.dataOffset >= 0);
+  const resolved = new Array(normalized.length);
+  let nextIdx = 0;
+  const concurrency = allStoredCandidate ? Math.min(MAX_RANGE_CONCURRENCY, normalized.length) : 1;
+
+  await Promise.all(
+    Array.from({ length: Math.max(1, concurrency) }, async () => {
+      while (nextIdx < normalized.length) {
+        const i = nextIdx++;
+        const { entry, safeRel } = normalized[i];
+        let dataOffset = -1;
+        if (allStoredCandidate && typeof entry.localHeaderOffset === 'number' && entry.localHeaderOffset >= 0) {
+          const lfhAb = await remoteRangeFile
+            .slice(entry.localHeaderOffset, entry.localHeaderOffset + 30)
+            .arrayBuffer();
+          const view = new DataView(lfhAb);
+          if (
+            lfhAb.byteLength === 30 &&
+            view.getUint32(0, true) === 0x04034b50 &&
+            (view.getUint16(6, true) & 0x0001) === 0
+          ) {
+            const nameLen = view.getUint16(26, true);
+            const extraLen = view.getUint16(28, true);
+            const candidateOffset = entry.localHeaderOffset + 30 + nameLen + extraLen;
+            if (candidateOffset + entry.size <= remoteRangeFile.size) {
+              dataOffset = candidateOffset;
+            }
+          }
+        }
+        resolved[i] = {
+          path: safeRel,
+          size: entry.size,
+          compressedSize: entry.compressedSize,
+          method: entry.method,
+          dataOffset,
+          rawEntry: entry,
+        };
+      }
+    }),
+  );
+
+  const canZeroExtractStream =
+    allStoredCandidate && resolved.length > 0 && resolved.every((e) => e && e.dataOffset >= 0);
   return {
     allStored: canZeroExtractStream,
-    entries: resolved,
+    entries: resolved.filter(Boolean),
   };
 }

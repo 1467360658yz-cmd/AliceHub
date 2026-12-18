@@ -10,17 +10,17 @@ Subcommands:
        optimal HTTP Range streaming (`no-transform`, immutable `/files/*` TTL,
        short TTL for `manifest.json` / `index.json`).
   2. cache-headers
-       Audit (and with `--apply`, set) `Cache-Control: public, max-age=86400, no-transform`
-       on `*/files/*` payload objects in an R2 bucket so Cloudflare edge caches
-       206 Range slices cleanly without gzip-transforming binary `.afa`/`.ald` data.
+       Audit (and with `--apply`, set) `Cache-Control` headers on payload objects
+       and `manifest.json` / `index.json` files in an R2 bucket (using multipart
+       copy for objects >= 4 GiB and preserving ContentEncoding/ContentDisposition).
   3. unpack-zip-manifest
        Unpack an `extract: true` monolithic ZIP inside a game manifest (e.g.
        `pascha3` `Data.zip`) into loose files on R2 and update `manifest.json`
        so Web Player can stream it on demand.
   4. repack-rar-mods
        Convert `.rar` mod releases in `<slug>/files/mods/index.json` (e.g.
-       `rance10`) into Method-0 STORE `.zip` archives so Web Player mounts them
-       with zero extraction via HTTP Range (`inspectRemoteZipLayout`).
+       `rance10`) into Method-0 STORE `.zip` archives and update `index.json`
+       in-place so Web Player mounts them with zero extraction via HTTP Range.
 
 Environment variables (S3-compatible R2 API):
   R2_ENDPOINT_URL       e.g. https://<account-id>.r2.cloudflarestorage.com
@@ -38,8 +38,8 @@ import mimetypes
 import os
 import posixpath
 import shutil
+import stat
 import subprocess
-import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -48,6 +48,16 @@ from typing import Any
 
 IMMUTABLE_CACHE_CONTROL = "public, max-age=86400, no-transform"
 MANIFEST_CACHE_CONTROL = "public, max-age=300, no-transform"
+MULTIPART_COPY_THRESHOLD = 4 * 1024 * 1024 * 1024  # 4 GiB (below S3/R2 5 GiB single-copy limit)
+MULTIPART_COPY_PART_SIZE = 256 * 1024 * 1024       # 256 MiB parts
+
+KNOWN_GAME_SUBDIRS = frozenset({
+    "data", "bgm", "cg", "movie", "music", "voice", "sound", "script",
+    "font", "fonts", "nspic", "nspicdsr", "mai", "flat", "resource",
+    "resources", "system", "se", "wav", "ogg", "midi", "savedata", "manual",
+})
+
+ROOT_GAME_ASSET_EXTS = (".ain", ".ini", ".afa", ".ald", ".ex", ".dat", ".chs", ".tbl")
 
 
 def build_cloudflare_rule_doc(hostname: str) -> dict[str, Any]:
@@ -79,11 +89,16 @@ def build_cloudflare_rule_doc(hostname: str) -> dict[str, Any]:
         ],
         "recommended_r2_cors": [
             {
-                "AllowedOrigins": ["https://alice.000.moe", "http://localhost:*", "http://127.0.0.1:*"],
+                "AllowedOrigins": [
+                    "https://alice.000.moe",
+                    "http://localhost:8080",
+                    "http://127.0.0.1:8080",
+                ],
                 "AllowedMethods": ["GET", "HEAD"],
                 "AllowedHeaders": ["Range", "If-Range", "If-None-Match", "Origin"],
                 "ExposeHeaders": ["Content-Range", "Content-Length", "Accept-Ranges", "ETag"],
                 "MaxAgeSeconds": 86400,
+                "_note": "Cloudflare R2 CORS rejects wildcard ports like localhost:*; list explicit dev ports.",
             }
         ],
     }
@@ -135,11 +150,116 @@ def sha256_file(path: Path) -> str:
 
 
 def sanitize_rel_path(raw: str) -> str:
-    norm = posixpath.normpath(raw.replace("\\", "/")).lstrip("/")
-    if not norm or norm in (".", "..") or norm.startswith("../"):
+    """Strictly validate a relative POSIX archive/R2 key path (no traversal, drive letters, or control chars)."""
+    if not isinstance(raw, str) or not raw:
         return ""
-    parts = [p for p in norm.split("/") if p and p not in (".", "..")]
-    return "/".join(parts)
+    if raw.startswith("/") or raw.startswith("\\") or ":" in raw:
+        return ""
+    if any(ord(ch) < 0x20 for ch in raw):
+        return ""
+    parts = raw.replace("\\", "/").split("/")
+    clean: list[str] = []
+    for seg in parts:
+        if not seg:
+            continue
+        if seg in (".", ".."):
+            return ""
+        clean.append(seg)
+    return "/".join(clean)
+
+
+def sanitize_basename(raw: str) -> str:
+    if not isinstance(raw, str) or not raw or raw.startswith("-"):
+        return ""
+    if "/" in raw or "\\" in raw or ":" in raw or raw in (".", ".."):
+        return ""
+    if any(ord(ch) < 0x20 for ch in raw):
+        return ""
+    return raw
+
+
+def decode_zip_member_name(info: zipfile.ZipInfo) -> str:
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        return info.filename.encode("cp437").decode("cp932")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return info.filename
+
+
+def is_zip_symlink(info: zipfile.ZipInfo) -> bool:
+    return stat.S_ISLNK((info.external_attr >> 16) & 0xFFFF)
+
+
+def detect_wrapper_prefix(paths: list[str]) -> str:
+    if not paths:
+        return ""
+    tops = {p.split("/", 1)[0] if "/" in p else "" for p in paths}
+    if len(tops) != 1:
+        return ""
+    only_top = next(iter(tops))
+    if not only_top or only_top.lower() in KNOWN_GAME_SUBDIRS:
+        return ""
+    prefix = f"{only_top}/"
+    inner = [p[len(prefix):] for p in paths if p.startswith(prefix)]
+    if len(inner) != len(paths):
+        return ""
+    if any("/" not in p and p.lower().endswith(ROOT_GAME_ASSET_EXTS) for p in inner):
+        return prefix
+    return ""
+
+
+def _preserved_object_headers(head: dict[str, Any], key: str, target_cc: str) -> dict[str, Any]:
+    extra: dict[str, Any] = {
+        "CacheControl": target_cc,
+        "ContentType": head.get("ContentType") or mimetypes.guess_type(key)[0] or "application/octet-stream",
+        "Metadata": head.get("Metadata") or {},
+    }
+    for field in ("ContentEncoding", "ContentDisposition", "ContentLanguage", "Expires"):
+        if head.get(field) is not None:
+            extra[field] = head[field]
+    return extra
+
+
+def _copy_in_place_with_headers(client, bucket: str, key: str, size: int, extra: dict[str, Any]) -> None:
+    if size < MULTIPART_COPY_THRESHOLD:
+        client.copy_object(
+            Bucket=bucket,
+            Key=key,
+            CopySource={"Bucket": bucket, "Key": key},
+            MetadataDirective="REPLACE",
+            **extra,
+        )
+        return
+
+    mpu = client.create_multipart_upload(Bucket=bucket, Key=key, **extra)
+    upload_id = mpu["UploadId"]
+    parts: list[dict[str, Any]] = []
+    try:
+        offset = 0
+        part_num = 1
+        while offset < size:
+            end = min(size - 1, offset + MULTIPART_COPY_PART_SIZE - 1)
+            resp = client.upload_part_copy(
+                Bucket=bucket,
+                Key=key,
+                UploadId=upload_id,
+                PartNumber=part_num,
+                CopySource={"Bucket": bucket, "Key": key},
+                CopySourceRange=f"bytes={offset}-{end}",
+            )
+            parts.append({"ETag": resp["CopyPartResult"]["ETag"], "PartNumber": part_num})
+            offset = end + 1
+            part_num += 1
+        client.complete_multipart_upload(
+            Bucket=bucket,
+            Key=key,
+            UploadId=upload_id,
+            MultipartUpload={"Parts": parts},
+        )
+    except Exception:
+        client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
+        raise
 
 
 def cmd_cloudflare_rule(args: argparse.Namespace) -> int:
@@ -163,35 +283,31 @@ def cmd_cache_headers(args: argparse.Namespace) -> int:
     for page in paginator.paginate(**list_kwargs):
         for obj in page.get("Contents", []):
             key = obj["Key"]
-            if "/files/" not in key:
+            if key.endswith("/"):
                 continue
-            target_cc = MANIFEST_CACHE_CONTROL if key.endswith(".json") else IMMUTABLE_CACHE_CONTROL
+            is_manifest = key.endswith("/manifest.json") or key.endswith("/index.json") or key in ("manifest.json", "index.json")
+            if "/files/" not in key and not is_manifest:
+                continue
+            target_cc = MANIFEST_CACHE_CONTROL if (is_manifest or key.endswith(".json")) else IMMUTABLE_CACHE_CONTROL
             checked += 1
             head = client.head_object(Bucket=bucket, Key=key)
             current_cc = (head.get("CacheControl") or "").strip()
             if current_cc == target_cc:
                 continue
             needs_update += 1
+            size = int(obj.get("Size") or head.get("ContentLength") or 0)
             if not args.apply:
-                print(f"[DRY-RUN] {key}: {current_cc!r} -> {target_cc!r}")
+                mp = " (multipart)" if size >= MULTIPART_COPY_THRESHOLD else ""
+                print(f"[DRY-RUN] {key}{mp}: {current_cc!r} -> {target_cc!r}")
                 continue
-            content_type = head.get("ContentType") or mimetypes.guess_type(key)[0] or "application/octet-stream"
-            metadata = head.get("Metadata") or {}
-            client.copy_object(
-                Bucket=bucket,
-                Key=key,
-                CopySource={"Bucket": bucket, "Key": key},
-                MetadataDirective="REPLACE",
-                CacheControl=target_cc,
-                ContentType=content_type,
-                Metadata=metadata,
-            )
+            extra = _preserved_object_headers(head, key, target_cc)
+            _copy_in_place_with_headers(client, bucket, key, size, extra)
             updated += 1
             if updated % 50 == 0:
                 print(f"[APPLY] Updated {updated} objects…")
 
     mode = "APPLY" if args.apply else "DRY-RUN"
-    print(f"[{mode}] Checked {checked} payload objects; needs_update={needs_update}, updated={updated}.")
+    print(f"[{mode}] Checked {checked} objects; needs_update={needs_update}, updated={updated}.")
     return 0
 
 
@@ -219,24 +335,49 @@ def cmd_unpack_zip_manifest(args: argparse.Namespace) -> int:
         return 0
 
     new_files = [f for f in files if f not in target_zips]
-    existing_paths = {str(f.get("path", "")).lower() for f in new_files}
+    index_by_lower: dict[str, int] = {str(f.get("path", "")).lower(): i for i, f in enumerate(new_files)}
 
     with tempfile.TemporaryDirectory(prefix="alicehub_r2_unpack_") as tmpdir:
         tmp = Path(tmpdir)
-        for zentry in target_zips:
-            zkey = f"{slug}/files/{zentry['key']}"
-            local_zip = tmp / posixpath.basename(zentry["path"])
+        extract_root = (tmp / "extracted").resolve()
+        extract_root.mkdir(parents=True, exist_ok=True)
+
+        for idx, zentry in enumerate(target_zips):
+            safe_zkey = sanitize_rel_path(str(zentry.get("key", "")))
+            if not safe_zkey:
+                raise RuntimeError(f"Refusing unsafe manifest ZIP key: {zentry.get('key')!r}")
+            zkey = f"{slug}/files/{safe_zkey}"
+            local_zip = tmp / f"archive_{idx}.zip"
             print(f"Downloading s3://{bucket}/{zkey} ({zentry.get('size', 0)} bytes)…")
             client.download_file(bucket, zkey, str(local_zip))
 
+            expected_size = int(zentry.get("size") or 0)
+            if expected_size > 0 and local_zip.stat().st_size != expected_size:
+                raise RuntimeError(f"Downloaded size mismatch for {zkey}: got {local_zip.stat().st_size}, expected {expected_size}")
+            expected_sha = str(zentry.get("sha256") or "").strip().lower()
+            if expected_sha and sha256_file(local_zip) != expected_sha:
+                raise RuntimeError(f"Downloaded SHA-256 mismatch for {zkey}")
+
             with zipfile.ZipFile(local_zip, "r") as zf:
-                infos = [i for i in zf.infolist() if not i.is_dir()]
-                print(f"Inspecting {zentry['path']}: {len(infos)} files")
-                for info in infos:
-                    rel = sanitize_rel_path(info.filename)
+                raw_infos = [i for i in zf.infolist() if not i.is_dir() and not is_zip_symlink(i)]
+                decoded: list[tuple[zipfile.ZipInfo, str]] = []
+                for info in raw_infos:
+                    rel = sanitize_rel_path(decode_zip_member_name(info))
                     if not rel or rel.startswith("__MACOSX/"):
                         continue
-                    out_path = tmp / "extracted" / rel
+                    decoded.append((info, rel))
+
+                strip_prefix = args.strip_prefix.strip("/") + "/" if args.strip_prefix else detect_wrapper_prefix([r for _, r in decoded])
+                print(f"Inspecting {zentry['path']}: {len(decoded)} files (strip_prefix={strip_prefix!r})")
+
+                for info, raw_rel in decoded:
+                    rel = raw_rel[len(strip_prefix):] if (strip_prefix and raw_rel.startswith(strip_prefix)) else raw_rel
+                    rel = sanitize_rel_path(rel)
+                    if not rel:
+                        continue
+                    out_path = (extract_root / rel).resolve()
+                    if not out_path.is_relative_to(extract_root):
+                        raise RuntimeError(f"Refusing ZIP entry escaping extraction root: {rel!r}")
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(info, "r") as src, out_path.open("wb") as dst:
                         shutil.copyfileobj(src, dst, 1024 * 1024)
@@ -253,17 +394,23 @@ def cmd_unpack_zip_manifest(args: argparse.Namespace) -> int:
                         )
                     else:
                         print(f"  [DRY-RUN] upload {r2_file_key} ({size} B, sha256={digest[:12]}…)")
-                    if rel.lower() not in existing_paths:
-                        new_files.append(
-                            {
-                                "path": rel,
-                                "key": rel,
-                                "size": size,
-                                "sha256": digest,
-                                "extract": False,
-                            }
-                        )
-                        existing_paths.add(rel.lower())
+                    out_path.unlink(missing_ok=True)
+
+                    entry_doc = {
+                        "path": rel,
+                        "key": rel,
+                        "size": size,
+                        "sha256": digest,
+                        "extract": False,
+                    }
+                    low = rel.lower()
+                    if low in index_by_lower:
+                        new_files[index_by_lower[low]] = entry_doc
+                    else:
+                        index_by_lower[low] = len(new_files)
+                        new_files.append(entry_doc)
+
+            local_zip.unlink(missing_ok=True)
 
     manifest["files"] = new_files
     manifest["totalBytes"] = sum(int(f.get("size") or 0) for f in new_files)
@@ -284,8 +431,8 @@ def cmd_unpack_zip_manifest(args: argparse.Namespace) -> int:
 
 def find_rar_extractor() -> list[str]:
     for tool, argv in (
-        ("unrar", ["unrar", "x", "-o+", "-idq"]),
-        ("7z", ["7z", "x", "-y", "-bd"]),
+        ("unrar", ["unrar", "x", "-o+", "-ol-", "-idq"]),
+        ("7z", ["7z", "x", "-y", "-bd", "-snl"]),
         ("bsdtar", ["bsdtar", "-xf"]),
     ):
         if shutil.which(tool):
@@ -293,16 +440,49 @@ def find_rar_extractor() -> list[str]:
     raise SystemExit("No RAR extractor found in PATH (install `unrar`, `7z`, or `bsdtar`).")
 
 
+def validate_rar_archive_members(tool: str, rar_path: Path) -> None:
+    """Reject traversal, absolute paths, and symlink entries before extracting a remote .rar."""
+    if tool == "unrar":
+        res = subprocess.run(["unrar", "lb", str(rar_path)], check=True, capture_output=True, text=True)
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if line and not sanitize_rel_path(line):
+                raise RuntimeError(f"Refusing unsafe RAR member path: {line!r}")
+    elif tool == "7z":
+        res = subprocess.run(["7z", "l", "-slt", str(rar_path)], check=True, capture_output=True, text=True)
+        for line in res.stdout.splitlines():
+            if line.startswith("Path = "):
+                p = line[len("Path = "):].strip()
+                if p == str(rar_path):
+                    continue
+                if p and not sanitize_rel_path(p):
+                    raise RuntimeError(f"Refusing unsafe RAR member path: {p!r}")
+            elif line.startswith("Attributes = ") and "L" in line:
+                raise RuntimeError(f"Refusing symlink entry inside RAR archive: {line}")
+    else:
+        res = subprocess.run(["bsdtar", "-tvf", str(rar_path)], check=True, capture_output=True, text=True)
+        for line in res.stdout.splitlines():
+            if line.startswith("l"):
+                raise RuntimeError(f"Refusing symlink entry inside RAR archive: {line}")
+            parts = line.split(None, 8)
+            if len(parts) >= 9 and not sanitize_rel_path(parts[8].strip()):
+                raise RuntimeError(f"Refusing unsafe RAR member path: {parts[8]!r}")
+
+
 def repack_dir_as_store_zip(src_dir: Path, dst_zip: Path) -> int:
+    root_resolved = src_dir.resolve()
     count = 0
     with zipfile.ZipFile(dst_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
         for path in sorted(src_dir.rglob("*")):
-            if not path.is_file():
+            if path.is_symlink() or not path.is_file():
                 continue
+            resolved = path.resolve()
+            if not resolved.is_relative_to(root_resolved):
+                raise RuntimeError(f"Refusing extracted file escaping temp dir: {path}")
             rel = sanitize_rel_path(path.relative_to(src_dir).as_posix())
             if not rel:
                 continue
-            zf.write(path, arcname=rel)
+            zf.write(resolved, arcname=rel)
             count += 1
     return count
 
@@ -319,38 +499,46 @@ def cmd_repack_rar_mods(args: argparse.Namespace) -> int:
     releases = list(doc.get("releases") or [])
     existing_names = {str(r.get("fileName", "")).lower() for r in releases}
 
-    candidates = [r for r in releases if str(r.get("fileName", "")).lower().endswith(".rar")]
-    if not candidates:
+    rar_indices = [i for i, r in enumerate(releases) if str(r.get("fileName", "")).lower().endswith(".rar")]
+    if not rar_indices:
         print(f"No .rar releases found in {index_key}.")
         return 0
 
-    extractor = find_rar_extractor()
-    added = 0
+    extractor = find_rar_extractor() if args.apply else []
+    converted = 0
 
     with tempfile.TemporaryDirectory(prefix="alicehub_r2_rar_") as tmpdir:
         tmp = Path(tmpdir)
-        for row in candidates:
-            rar_name = str(row["fileName"])
+        for idx in rar_indices:
+            row = releases[idx]
+            rar_name = sanitize_basename(str(row.get("fileName", "")))
+            safe_row_key = sanitize_rel_path(str(row.get("key", "")))
+            if not rar_name or not safe_row_key:
+                raise RuntimeError(f"Refusing unsafe release metadata: fileName={row.get('fileName')!r}, key={row.get('key')!r}")
             zip_name = rar_name[:-4] + ".zip"
             if zip_name.lower() in existing_names:
                 print(f"Skipping {rar_name}: {zip_name} already present in index.json")
                 continue
-            rar_key = f"{slug}/files/{row['key']}"
-            zip_rel_key = posixpath.join(posixpath.dirname(row["key"]), zip_name)
+            rar_key = f"{slug}/files/{safe_row_key}"
+            zip_rel_key = posixpath.join(posixpath.dirname(safe_row_key), zip_name)
             zip_r2_key = f"{slug}/files/{zip_rel_key}"
 
             if not args.apply:
-                print(f"[DRY-RUN] Would repack s3://{bucket}/{rar_key} -> s3://{bucket}/{zip_r2_key} (Method 0 STORE)")
-                added += 1
+                print(
+                    f"[DRY-RUN] Would repack s3://{bucket}/{rar_key} -> s3://{bucket}/{zip_r2_key} "
+                    f"(Method 0 STORE, replacing index row {idx} in-place)"
+                )
+                converted += 1
                 continue
 
-            local_rar = tmp / rar_name
-            extract_dir = tmp / ("extract_" + hashlib.md5(rar_name.encode()).hexdigest()[:8])
+            local_rar = tmp / f"src_{idx}.rar"
+            extract_dir = tmp / f"extract_{idx}"
             extract_dir.mkdir(parents=True, exist_ok=True)
-            local_zip = tmp / zip_name
+            local_zip = tmp / f"out_{idx}.zip"
 
             print(f"Downloading s3://{bucket}/{rar_key}…")
             client.download_file(bucket, rar_key, str(local_rar))
+            validate_rar_archive_members(extractor[0], local_rar)
 
             if extractor[0] == "unrar":
                 cmd = [*extractor, str(local_rar), str(extract_dir) + "/"]
@@ -361,6 +549,8 @@ def cmd_repack_rar_mods(args: argparse.Namespace) -> int:
             subprocess.run(cmd, check=True)
 
             file_count = repack_dir_as_store_zip(extract_dir, local_zip)
+            if file_count <= 0:
+                raise RuntimeError(f"Refusing to upload empty ZIP repacked from {rar_key}")
             digest = sha256_file(local_zip)
             size = local_zip.stat().st_size
             print(f"Uploading {zip_r2_key} ({file_count} files, {size} B, STORE)…")
@@ -370,27 +560,34 @@ def cmd_repack_rar_mods(args: argparse.Namespace) -> int:
                 zip_r2_key,
                 ExtraArgs={"CacheControl": IMMUTABLE_CACHE_CONTROL, "ContentType": "application/zip"},
             )
-            new_row = dict(row)
-            new_row["fileName"] = zip_name
-            new_row["key"] = zip_rel_key
-            new_row["size"] = size
-            new_row["sha256"] = digest
-            releases.append(new_row)
+            # Replace row in-place to preserve newest-first ordering and unique fileId
+            # (the original .rar object remains in R2 for rollback).
+            updated_row = dict(row)
+            updated_row["fileName"] = zip_name
+            updated_row["key"] = zip_rel_key
+            updated_row["size"] = size
+            updated_row["sha256"] = digest
+            releases[idx] = updated_row
             existing_names.add(zip_name.lower())
-            added += 1
+            converted += 1
 
-    if args.apply and added > 0:
-        doc["releases"] = releases
-        client.put_object(
-            Bucket=bucket,
-            Key=index_key,
-            Body=json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8"),
-            ContentType="application/json; charset=utf-8",
-            CacheControl=MANIFEST_CACHE_CONTROL,
-        )
-        print(f"[APPLY] Added {added} Method-0 STORE .zip mod release(s) to {index_key}.")
+            local_rar.unlink(missing_ok=True)
+            local_zip.unlink(missing_ok=True)
+            shutil.rmtree(extract_dir, ignore_errors=True)
+
+    if args.apply:
+        if converted > 0:
+            doc["releases"] = releases
+            client.put_object(
+                Bucket=bucket,
+                Key=index_key,
+                Body=json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8"),
+                ContentType="application/json; charset=utf-8",
+                CacheControl=MANIFEST_CACHE_CONTROL,
+            )
+        print(f"[APPLY] Repacked {converted} .rar release(s) to Method-0 STORE .zip in {index_key}.")
     else:
-        print(f"[DRY-RUN] {added} .rar release(s) ready to repack into Method-0 STORE .zip.")
+        print(f"[DRY-RUN] {converted} .rar release(s) ready to repack into Method-0 STORE .zip.")
     return 0
 
 
@@ -410,13 +607,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_cf.add_argument("--hostname", default="alicehub.000.moe", help="Public CDN hostname")
     p_cf.set_defaults(func=cmd_cloudflare_rule)
 
-    p_cc = sub.add_parser("cache-headers", help="Audit/update Cache-Control headers on */files/* objects")
+    p_cc = sub.add_parser("cache-headers", help="Audit/update Cache-Control headers on payload & manifest objects")
     p_cc.add_argument("--prefix", default="", help="Optional S3 key prefix (e.g. rance10/)")
     p_cc.set_defaults(func=cmd_cache_headers)
 
     p_unpack = sub.add_parser("unpack-zip-manifest", help="Unpack monolithic extract:true ZIP in a game manifest")
     p_unpack.add_argument("--slug", required=True, help="Game slug on R2 (e.g. pascha3)")
     p_unpack.add_argument("--only-zip", default="", help="Optional single ZIP filename to unpack (e.g. Data.zip)")
+    p_unpack.add_argument("--strip-prefix", default="", help="Optional wrapper prefix to strip inside ZIP")
     p_unpack.set_defaults(func=cmd_unpack_zip_manifest)
 
     p_rar = sub.add_parser("repack-rar-mods", help="Convert .rar mod releases to Method-0 STORE .zip")

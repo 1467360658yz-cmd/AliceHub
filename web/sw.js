@@ -11,7 +11,7 @@
  */
 
 const CACHE_PREFIX = 'alicehub-web-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v3`;
+const CACHE_NAME = `${CACHE_PREFIX}v4`;
 
 const APP_SHELL_URLS = [
   './',
@@ -35,7 +35,8 @@ const APP_SHELL_URLS = [
   './js/asset_cache.js',
 ];
 
-const STATIC_ASSET_RE = /\.(?:css|js|mjs|svg|png|webp|ico|woff2?|ttf|otf|ttc|wasm|webmanifest|json)$/i;
+const STATIC_ASSET_RE = /\.(?:css|js|mjs|svg|png|webp|ico|woff2?|ttf|otf|ttc|wasm|webmanifest)$/i;
+const NETWORK_FIRST_JSON_RE = /\.json$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -91,6 +92,21 @@ async function handleNetworkFirstHtml(request) {
   }
 }
 
+async function handleNetworkFirstJson(request) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const response = await fetch(request);
+    if (response && response.ok && response.status === 200) {
+      cache.put(request, response.clone()).catch(() => {});
+    }
+    return response;
+  } catch (err) {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    throw err;
+  }
+}
+
 async function handleCacheFirstStatic(request) {
   // Check both the SW shell cache and asset_cache.js's Cache Storage bucket
   const cached = await caches.match(request);
@@ -120,6 +136,11 @@ self.addEventListener('fetch', (event) => {
 
   if (isNavigationOrHtml(request, url)) {
     event.respondWith(handleNetworkFirstHtml(request));
+    return;
+  }
+
+  if (NETWORK_FIRST_JSON_RE.test(url.pathname)) {
+    event.respondWith(handleNetworkFirstJson(request));
     return;
   }
 

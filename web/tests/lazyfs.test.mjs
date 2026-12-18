@@ -336,4 +336,82 @@ describe('lazyfs.js — Emscripten 7.0.5 Asyncify streaming protocol', () => {
     assert.equal(gameDir.contents['huge120.afa']._lazySize, 120);
     lazy.dispose();
   });
+
+  it('triggers lookahead when numeric position === stream.position, keeps isRemoteRangeFile lazy, rejects short reads, and suppresses post-dispose wakeUp', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const chunkSize = 131072;
+    const payload = new Uint8Array(chunkSize * 2 + 1024).map((_, i) => (i * 53 + 9) & 0xff);
+    const lazy = createLazyFs(FS, {
+      Asyncify,
+      threshold: 1024 * 1024,
+      chunkSize,
+      cacheBytes: chunkSize * 4,
+    });
+
+    // 1. Small file flagged `isRemoteRangeFile: true` MUST remain lazy instead of eagerly downloading to MEMFS
+    const tinyRemote = Object.assign(makeSliceableFile(new Uint8Array(64).fill(7)), { isRemoteRangeFile: true });
+    const mountStats = await lazy.mountGameFiles(new Map([['remote_small.bin', tinyRemote]]), '/game');
+    assert.deepEqual(mountStats, { total: 1, memfsCount: 0, lazyCount: 1 });
+    assert.equal(FS.writtenMemfsFiles.has('/game/remote_small.bin'), false);
+
+    // 2. Numeric `position === stream.position` (Emscripten FS.read calling stream_ops.read with explicit position)
+    // MUST still trigger multi-iovec chunk-boundary lookahead!
+    const node = lazy.mountLazyFile('/game/Archive2.afa', makeSliceableFile(payload));
+    const stream = { node, position: 0 };
+    const w0 = new Uint8Array(64);
+    assert.equal(node.stream_ops.read(stream, w0, 0, 64, 0), 0);
+    await Asyncify.pendingWake;
+    assert.equal(node.stream_ops.read(stream, w0, 0, 64, 0), 64);
+
+    // Move stream.position near end of chunk 0 and pass numeric `position === stream.position`
+    const startPos = chunkSize - 800;
+    stream.position = startPos;
+    const iov0 = new Uint8Array(500);
+    assert.equal(node.stream_ops.read(stream, iov0, 0, iov0.length, startPos), 0, 'Must unwind for chunk-1 lookahead even with numeric position === stream.position');
+    assert.equal(Asyncify.state, 1);
+    await Asyncify.pendingWake;
+    assert.equal(lazy.cache.has(`${node._lazyId}:1`), true);
+    assert.equal(node.stream_ops.read(stream, iov0, 0, iov0.length, startPos), 500);
+
+    // 3. Short/truncated slice read must throw EIO(29) rather than caching empty/short garbage
+    const shortFile = {
+      size: 64,
+      slice() {
+        return { async arrayBuffer() { return new Uint8Array(8).buffer; } };
+      },
+    };
+    const shortNode = lazy.mountLazyFile('/game/Short.afa', shortFile);
+    const shortStream = { node: shortNode, position: 0 };
+    assert.equal(shortNode.stream_ops.read(shortStream, new Uint8Array(16), 0, 16, 0), 0);
+    await Asyncify.pendingWake;
+    assert.throws(
+      () => shortNode.stream_ops.read(shortStream, new Uint8Array(16), 0, 16, 0),
+      (err) => err.errno === 29,
+    );
+
+    // 4. dispose() suppresses pending wakeUp(0) callbacks so torn-down instances never rewind stale stacks
+    let releaseRead;
+    const slowFile = {
+      size: 64,
+      slice() {
+        return {
+          arrayBuffer: () => new Promise((resolve) => { releaseRead = () => resolve(new Uint8Array(64).buffer); }),
+        };
+      },
+    };
+    const slowNode = lazy.mountLazyFile('/game/Slow.afa', slowFile);
+    const slowStream = { node: slowNode, position: 0 };
+    let woke = false;
+    Asyncify.handleSleep = (fn) => {
+      Asyncify.state = 1;
+      fn(() => { woke = true; });
+      return 0;
+    };
+    slowNode.stream_ops.read(slowStream, new Uint8Array(16), 0, 16, 0);
+    lazy.dispose();
+    releaseRead();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(woke, false, 'Disposed LAZYFS must not wake up Asyncify after dispose()');
+  });
 });

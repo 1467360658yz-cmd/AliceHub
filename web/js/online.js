@@ -12,7 +12,7 @@
  *  - Online `.zip` CN Patches & Stored-ZIP Mods (zero-extract STORE streaming or O(1)-RAM Deflate->OPFS)
  */
 
-import { detectGameFromFiles, deriveSaveKey } from './detect.js';
+import { detectGameFromFiles, deriveSaveKey, parseIniBytes } from './detect.js';
 import {
   DEFAULT_REMOTE_CHUNK_SIZE,
   MOVIE_REMOTE_CHUNK_SIZE,
@@ -22,6 +22,7 @@ import {
   inspectRemoteZipLayout,
 } from './remote_fs.js';
 import {
+  deleteOpfsGame,
   exportSaveSlotZip,
   getOpfsGameDir,
   importSaveZipToSlot,
@@ -39,15 +40,20 @@ export const ONLINE_TERMS_VERSION = 1;
 
 const MAX_ALLCG_ZIP_BYTES = 64 * 1024 * 1024;
 const CORE_PRELOAD_MAX_BYTES = 4 * 1024 * 1024;
+const AIN_PRELOAD_MAX_BYTES = 24 * 1024 * 1024;
+const LOOSE_AUDIO_PRELOAD_FILE_MAX = 1 * 1024 * 1024;
+const LOOSE_AUDIO_PRELOAD_TOTAL_MAX = 16 * 1024 * 1024;
 const AUX_ZIP_MAX_EXTRACT_BYTES = 80 * 1024 * 1024;
 const OPFS_CORE_CACHE_ROOT = 'alicehub-online-core';
 const OPFS_OVERLAYS_ROOT = 'alicehub-overlays';
 const OPFS_BACKUPS_ROOT = 'alicehub-save-backups';
 
 const LOOSE_AUDIO_RE = /\.(?:ogg|wav|mp3|opus|flac|mid|midi|m4a)$/i;
-const CORE_CONFIG_RE = /\.(?:ini|ex|ain|chs|tbl|inc|slk|txt|bgi|wai|fnl|dat|cfg|xml|json)$/i;
+const AIN_PRELOAD_RE = /\.(?:ain|chs)$/i;
+const CORE_CONFIG_RE = /\.(?:ini|ex|tbl|inc|slk|txt|bgi|wai|fnl|dat|cfg|xml|json)$/i;
 const MOVIE_RE = /\.(?:apeg|mpg|mpeg|ogv|webm|mp4)$/i;
 const MANUAL_ZIP_RE = /^manual\.zip$/i;
+const SYS3_HEADER_DAT_RE = /(?:^|\/)(?:adisk|gdisk|agame)\.dat$/i;
 
 // Ported directly from OverlayCatalog.cs for high-precision local folder identification
 const OVERLAY_TITLE_MARKERS = [
@@ -98,10 +104,11 @@ const OVERLAY_EXCLUSION_MARKERS = new Set([
 ]);
 
 const RANCE10_MIRROR_FILES = new Set([
+  'afbgmmode.asd',
+  'afcgmode.asd',
+  'collection.asd',
+  'globalsave.asd',
   'commonsystemdata.sav',
-  'rance10common.asd',
-  'alicecg.asd',
-  'rance10savecommon.asd',
 ]);
 
 export const ONLINE_TERMS = {
@@ -233,6 +240,7 @@ export function normalizeCatalogGameId(id) {
 
 function normalizeMatchText(s) {
   return String(s || '')
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/[\s_\-.:：・～~!?！？()（）[\]【】「」『』/\\]+/g, '');
 }
@@ -273,7 +281,7 @@ export function matchCatalogGameId(game, fileNames = [], catalog = null) {
     }
   }
 
-  // 2. Match against static catalog (expected .ain, slug, defaultDir, localized titles, aliases)
+  // 2. Match against static catalog (expected .ain, exact id/slug/dir/titles in pass 1, aliases in pass 2)
   const games = catalog?.games || [];
   if (games.length === 0) return null;
 
@@ -282,34 +290,49 @@ export function matchCatalogGameId(game, fileNames = [], catalog = null) {
     for (const entry of games) {
       if (game.engine && entry.engine !== game.engine) continue;
       if (entry.ain && lowerNames.has(entry.ain.toLowerCase())) {
-        return entry.id;
+        return normalizeCatalogGameId(entry.id);
       }
     }
   }
 
-  // 2b. Normalized title / folder / saveKey / alias match
-  const candidates = [game.title, game.sourceName, game.saveKey]
+  const saveLeaf = typeof game.saveKey === 'string' && game.saveKey.includes('/')
+    ? game.saveKey.split('/').slice(1).join('/')
+    : game.saveKey;
+  const candidates = [game.title, game.gameId, game.sourceName, saveLeaf]
     .map(normalizeMatchText)
-    .filter(Boolean);
+    .filter((c) => c.length >= 2);
   if (candidates.length === 0) return null;
 
+  // Pass 1: exact canonical ID, slug, defaultDir, or localized titles (zero cross-title ambiguity)
   for (const entry of games) {
     if (game.engine && entry.engine !== game.engine) continue;
-    const entryKeys = [
+    const primaryKeys = [
       entry.id,
       entry.slug,
       entry.defaultDir,
       entry.titles?.zh,
       entry.titles?.en,
       entry.titles?.ja,
-      ...(entry.aliases || []),
     ]
       .map(normalizeMatchText)
       .filter((k) => k.length >= 2);
 
     for (const cand of candidates) {
-      if (entryKeys.includes(cand)) {
-        return entry.id;
+      if (primaryKeys.includes(cand)) {
+        return normalizeCatalogGameId(entry.id);
+      }
+    }
+  }
+
+  // Pass 2: aliases (only when Pass 1 found no exact match)
+  for (const entry of games) {
+    if (game.engine && entry.engine !== game.engine) continue;
+    const aliasKeys = (entry.aliases || [])
+      .map(normalizeMatchText)
+      .filter((k) => k.length >= 2);
+    for (const cand of candidates) {
+      if (aliasKeys.includes(cand)) {
+        return normalizeCatalogGameId(entry.id);
       }
     }
   }
@@ -371,19 +394,128 @@ export function isSafeRemoteKey(key) {
   return segs.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
 }
 
+function fnv1a64Hex(input) {
+  const bytes = new TextEncoder().encode(String(input || ''));
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= BigInt(bytes[i]);
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, '0');
+}
+
+function makeSafeOpfsKey(raw) {
+  const str = String(raw || 'default');
+  const ascii = str.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+  return `${ascii}_${fnv1a64Hex(str)}`;
+}
+
+// Compact FIPS 180-4 incremental SHA-256 hasher for O(1)-RAM verification of >32 MiB streamed downloads
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function createSha256Hasher() {
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const buf = new Uint8Array(64);
+  const w = new Uint32Array(64);
+  let bufLen = 0;
+  let totalBytes = 0;
+
+  function compress(block, off) {
+    for (let i = 0; i < 16; i++) {
+      const p = off + i * 4;
+      w[i] = ((block[p] << 24) | (block[p + 1] << 16) | (block[p + 2] << 8) | block[p + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15], b = w[i - 2];
+      const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+      const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  return {
+    update(chunk) {
+      const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+      let off = 0;
+      totalBytes += u8.byteLength;
+      if (bufLen > 0) {
+        const take = Math.min(64 - bufLen, u8.byteLength);
+        buf.set(u8.subarray(0, take), bufLen);
+        bufLen += take;
+        off += take;
+        if (bufLen === 64) {
+          compress(buf, 0);
+          bufLen = 0;
+        }
+      }
+      while (off + 64 <= u8.byteLength) {
+        compress(u8, off);
+        off += 64;
+      }
+      if (off < u8.byteLength) {
+        buf.set(u8.subarray(off), 0);
+        bufLen = u8.byteLength - off;
+      }
+    },
+    digestHex() {
+      const bitHi = Math.floor(totalBytes / 0x20000000);
+      const bitLo = (totalBytes * 8) >>> 0;
+      buf[bufLen++] = 0x80;
+      if (bufLen > 56) {
+        buf.fill(0, bufLen, 64);
+        compress(buf, 0);
+        bufLen = 0;
+      }
+      buf.fill(0, bufLen, 56);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(56, bitHi >>> 0, false);
+      dv.setUint32(60, bitLo >>> 0, false);
+      compress(buf, 0);
+      return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => x.toString(16).padStart(8, '0')).join('');
+    },
+  };
+}
+
 export async function sha256Hex(bytes) {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle || typeof subtle.digest !== 'function') {
-    return null; // Non-secure context (e.g. plain HTTP LAN)
-  }
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const digest = await subtle.digest('SHA-256', view);
-  const arr = new Uint8Array(digest);
-  let hex = '';
-  for (let i = 0; i < arr.length; i++) {
-    hex += arr[i].toString(16).padStart(2, '0');
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle && typeof subtle.digest === 'function') {
+    const digest = await subtle.digest('SHA-256', view);
+    const arr = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < arr.length; i++) {
+      hex += arr[i].toString(16).padStart(2, '0');
+    }
+    return hex;
   }
-  return hex;
+  const hasher = createSha256Hasher();
+  hasher.update(view);
+  return hasher.digestHex();
 }
 
 function buildPayloadUrl(cdnBaseUrl, slug, key) {
@@ -448,7 +580,7 @@ export async function fetchAllCgManifest(cdnBaseUrl = DEFAULT_CDN_BASE_URL, fetc
     const key = String(row?.key || '').trim();
     const sha256 = String(row?.sha256 || '').trim().toLowerCase();
     const size = Number(row?.size || 0);
-    if (!gid || !isSafeRemoteKey(key) || (sha256 && !isValidSha256(sha256)) || size <= 0 || size > MAX_ALLCG_ZIP_BYTES) {
+    if (!gid || !isSafeRemoteKey(key) || !isValidSha256(sha256) || size <= 0 || size > MAX_ALLCG_ZIP_BYTES) {
       continue;
     }
     packsById.set(gid, {
@@ -466,7 +598,7 @@ export async function fetchAllCgManifest(cdnBaseUrl = DEFAULT_CDN_BASE_URL, fetc
 }
 
 async function saveBackupZip(saveKey, zipBytes) {
-  const safeName = `${saveKey.replace(/[^a-zA-Z0-9._-]/g, '_')}.zip`;
+  const safeName = `${makeSafeOpfsKey(saveKey)}.zip`;
   memoryBackups.set(saveKey, zipBytes);
   if (isOpfsSupported()) {
     try {
@@ -483,7 +615,7 @@ export async function readSaveBackupZip(saveKey) {
   if (memoryBackups.has(saveKey)) return memoryBackups.get(saveKey);
   if (isOpfsSupported()) {
     try {
-      const safeName = `${saveKey.replace(/[^a-zA-Z0-9._-]/g, '_')}.zip`;
+      const safeName = `${makeSafeOpfsKey(saveKey)}.zip`;
       const root = await navigator.storage.getDirectory();
       const dir = await root.getDirectoryHandle(OPFS_BACKUPS_ROOT);
       const fh = await dir.getFileHandle(safeName);
@@ -496,17 +628,21 @@ export async function readSaveBackupZip(saveKey) {
   return null;
 }
 
-async function mirrorRance10UnlockFilesInIdbfs(saveKey, idb = globalThis.indexedDB) {
+async function mirrorRance10UnlockFilesInIdbfs(saveKey, idb = globalThis.indexedDB, zipIncludedSaveDataNames = new Set()) {
   const cleanKey = sanitizeZipPath(saveKey);
   if (!cleanKey) return;
   const prefix = `/save/${cleanKey}/`;
   const db = await openIdbfsDb(idb);
   try {
     const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
+    const txDone = new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('IDBFS mirror transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('IDBFS mirror transaction aborted'));
+    });
     const store = tx.objectStore(IDBFS_STORE_NAME);
     const topFiles = [];
-    let hasSaveDataDir = false;
-    const existingSubNames = new Set();
+    let saveDataDirName = null;
 
     await new Promise((resolve, reject) => {
       const range =
@@ -515,48 +651,48 @@ async function mirrorRance10UnlockFilesInIdbfs(saveKey, idb = globalThis.indexed
           : undefined;
       const req = range ? store.openCursor(range) : store.openCursor();
       req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          resolve();
-          return;
-        }
-        const key = String(cursor.key);
-        if (key.startsWith(prefix)) {
-          const rel = key.slice(prefix.length);
-          if (rel.toLowerCase().startsWith('savedata/')) {
-            hasSaveDataDir = true;
-            existingSubNames.add(rel.slice('savedata/'.length).toLowerCase());
-          } else if (!rel.includes('/') && RANCE10_MIRROR_FILES.has(rel.toLowerCase()) && cursor.value?.contents) {
-            topFiles.push({ name: rel, entry: cursor.value });
+        try {
+          const cursor = req.result;
+          if (!cursor) {
+            // Queue mirror puts synchronously inside the final cursor callback before tx auto-commits.
+            if (saveDataDirName && topFiles.length > 0) {
+              const now = new Date();
+              store.put({ timestamp: now, mode: 0o040777 }, `${prefix}${saveDataDirName}`);
+              for (const item of topFiles) {
+                if (!zipIncludedSaveDataNames.has(item.name.toLowerCase())) {
+                  store.put(
+                    {
+                      timestamp: now,
+                      mode: item.entry.mode || 0o100666,
+                      contents: item.entry.contents,
+                    },
+                    `${prefix}${saveDataDirName}/${item.name}`,
+                  );
+                }
+              }
+            }
+            resolve();
+            return;
           }
+          const key = String(cursor.key);
+          if (key.startsWith(prefix)) {
+            const rel = key.slice(prefix.length);
+            const firstSeg = rel.split('/')[0];
+            if (firstSeg && firstSeg.toLowerCase() === 'savedata') {
+              if (!saveDataDirName) saveDataDirName = firstSeg;
+            } else if (!rel.includes('/') && RANCE10_MIRROR_FILES.has(rel.toLowerCase()) && cursor.value?.contents) {
+              topFiles.push({ name: rel, entry: cursor.value });
+            }
+          }
+          cursor.continue();
+        } catch (err) {
+          reject(err);
         }
-        cursor.continue();
       };
       req.onerror = () => reject(req.error || new Error('Failed scanning IDBFS for Rance 10 mirror'));
     });
 
-    if (hasSaveDataDir && topFiles.length > 0) {
-      const now = new Date();
-      store.put({ timestamp: now, mode: 0o040777 }, `${prefix}SaveData`);
-      for (const item of topFiles) {
-        if (!existingSubNames.has(item.name.toLowerCase())) {
-          store.put(
-            {
-              timestamp: now,
-              mode: item.entry.mode || 0o100666,
-              contents: item.entry.contents,
-            },
-            `${prefix}SaveData/${item.name}`,
-          );
-        }
-      }
-    }
-
-    await new Promise((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('IDBFS mirror transaction failed'));
-      tx.onabort = () => reject(tx.error || new Error('IDBFS mirror transaction aborted'));
-    });
+    await txDone;
   } finally {
     db.close();
   }
@@ -582,13 +718,29 @@ export async function installAllCgSave({
     throw new Error(`Failed to download All-CG save (HTTP ${res?.status || 'ERR'})`);
   }
   const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_ALLCG_ZIP_BYTES) {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_ALLCG_ZIP_BYTES || (pack.size > 0 && bytes.byteLength !== pack.size)) {
     throw new Error('Downloaded All-CG save has invalid size');
   }
   if (pack.sha256) {
     const actual = await sha256Hex(bytes);
     if (actual && actual !== pack.sha256) {
       throw new Error('All-CG save SHA-256 verification failed');
+    }
+  }
+
+  // Track whether the imported ZIP itself already supplies SaveData/<file> entries
+  const zipSaveDataNames = new Set();
+  if (gid === 'rance10') {
+    try {
+      const { entries } = await openZip(bytes);
+      for (const ze of entries) {
+        const clean = sanitizeZipPath(ze.path);
+        if (clean && /^savedata\/[^/]+$/i.test(clean)) {
+          zipSaveDataNames.add(clean.split('/')[1].toLowerCase());
+        }
+      }
+    } catch {
+      // let importSaveZipToSlot surface any ZIP errors
     }
   }
 
@@ -606,7 +758,7 @@ export async function installAllCgSave({
 
   const imported = await importSaveZipToSlot(saveKey, bytes, idb);
   if (gid === 'rance10') {
-    await mirrorRance10UnlockFilesInIdbfs(saveKey, idb).catch(() => {});
+    await mirrorRance10UnlockFilesInIdbfs(saveKey, idb, zipSaveDataNames).catch(() => {});
   }
   requestPersistentStorage().catch(() => {});
   return { ...imported, backedUp, pack };
@@ -617,7 +769,7 @@ export async function restoreSaveBackup(saveKey, idb = globalThis.indexedDB) {
   if (!backup) {
     throw new Error('No saved backup found for this slot');
   }
-  return importSaveZipToSlot(saveKey, backup, idb, { stripSaveDataWrapper: false });
+  return importSaveZipToSlot(saveKey, backup, idb, { stripSaveDataWrapper: false, clearExisting: true });
 }
 
 /* ==========================================================================
@@ -718,7 +870,7 @@ export async function fetchModReleases(
 async function getOpfsOverlayDir(gameRecordId, subName, create = false) {
   const root = await navigator.storage.getDirectory();
   const ovRoot = await root.getDirectoryHandle(OPFS_OVERLAYS_ROOT, { create });
-  const safeId = String(gameRecordId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeId = makeSafeOpfsKey(gameRecordId);
   const gDir = await ovRoot.getDirectoryHandle(safeId, { create });
   return gDir.getDirectoryHandle(subName, { create });
 }
@@ -728,7 +880,7 @@ async function removeOpfsOverlaySubDir(gameRecordId, subName) {
   try {
     const root = await navigator.storage.getDirectory();
     const ovRoot = await root.getDirectoryHandle(OPFS_OVERLAYS_ROOT);
-    const safeId = String(gameRecordId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeId = makeSafeOpfsKey(gameRecordId);
     const gDir = await ovRoot.getDirectoryHandle(safeId);
     await gDir.removeEntry(subName, { recursive: true });
   } catch {
@@ -741,7 +893,7 @@ export async function removeOnlineModOverlayFiles(gameRecordId, { keepSubDir = n
   try {
     const root = await navigator.storage.getDirectory();
     const ovRoot = await root.getDirectoryHandle(OPFS_OVERLAYS_ROOT);
-    const safeId = String(gameRecordId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeId = makeSafeOpfsKey(gameRecordId);
     const gDir = await ovRoot.getDirectoryHandle(safeId);
     const toRemove = [];
     for await (const [name] of gDir.entries()) {
@@ -757,13 +909,60 @@ export async function removeOnlineModOverlayFiles(gameRecordId, { keepSubDir = n
   }
 }
 
+export async function clearOnlineCoreCache(slug = null) {
+  if (!isOpfsSupported()) return;
+  try {
+    const root = await navigator.storage.getDirectory();
+    if (!slug) {
+      await root.removeEntry(OPFS_CORE_CACHE_ROOT, { recursive: true });
+      return;
+    }
+    const coreRoot = await root.getDirectoryHandle(OPFS_CORE_CACHE_ROOT);
+    await coreRoot.removeEntry(String(slug).replace(/[^a-zA-Z0-9._-]/g, '_'), { recursive: true });
+  } catch {
+    // ignore if absent
+  }
+}
+
+export async function deletePartialOfflineDownload(slug) {
+  if (!isOpfsSupported() || !slug) return;
+  const opfsDirName = `online_${String(slug).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+  await deleteOpfsGame(opfsDirName).catch(() => {});
+}
+
+async function probeRemoteFileSize(url, fetchFn) {
+  try {
+    const head = await fetchFn(url, { method: 'HEAD', mode: 'cors' });
+    if (head && head.ok) {
+      const cl = Number(head.headers?.get?.('content-length') || 0);
+      if (cl > 0) return cl;
+    }
+  } catch {
+    // fall through to 1-byte Range probe
+  }
+  try {
+    const res = await fetchFn(url, { method: 'GET', mode: 'cors', headers: { Range: 'bytes=0-0' } });
+    if (res && (res.status === 206 || res.status === 200)) {
+      res.body?.cancel?.().catch(() => {});
+      const cr = res.headers?.get?.('content-range') || '';
+      const m = /\/(\d+)$/.exec(cr);
+      if (m) return Number(m[1]);
+      const cl = Number(res.headers?.get?.('content-length') || 0);
+      if (cl > 0) return cl;
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
 /**
  * Install or mount a `.zip` online Mod / CN patch for a game.
  * - If all entries are Method 0 STORE (e.g. Rance 10 `bfyy-0.62-full.zip` 3.51 GiB),
  *   inspects Central Directory + LFHs via HTTP Range and returns a zero-extract
  *   `remote-store` overlay descriptor (0 MB disk, <2s install!).
  * - If entries use Deflate, streams each entry through `DecompressionStream` directly
- *   into OPFS `alicehub-overlays/<gameId>/mod/...` with O(1) RAM and 1x disk space.
+ *   into a unique staging OPFS subdir with O(1) RAM so failures never corrupt active overlays.
  */
 export async function installOnlineZipModOverlay({
   gameRecordId,
@@ -777,9 +976,16 @@ export async function installOnlineZipModOverlay({
     throw new Error('Only .zip releases are supported in Web Player');
   }
   const store = chunkStore || getSharedRemoteChunkStore();
+  let effectiveSize = Number(release.size || 0);
+  if (effectiveSize <= 0) {
+    effectiveSize = await probeRemoteFileSize(release.url, fetchFn);
+  }
+  if (effectiveSize <= 0) {
+    throw new Error(`Unable to determine size for ${release.fileName}`);
+  }
   const remoteZip = createRemoteRangeFile({
     url: release.url,
-    size: release.size,
+    size: effectiveSize,
     name: release.fileName,
     sha256: release.sha256,
     chunkSize: DEFAULT_REMOTE_CHUNK_SIZE,
@@ -787,7 +993,7 @@ export async function installOnlineZipModOverlay({
     fetchFn,
   });
 
-  onProgress?.({ phase: 'inspect', done: 0, total: release.size || 1 });
+  onProgress?.({ phase: 'inspect', done: 0, total: effectiveSize || 1 });
   const layout = await inspectRemoteZipLayout(remoteZip);
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (!layout.entries.length) {
@@ -802,7 +1008,7 @@ export async function installOnlineZipModOverlay({
       group: release.group,
       fileName: release.fileName,
       url: release.url,
-      size: release.size,
+      size: effectiveSize,
       sha256: release.sha256,
       entryCount: layout.entries.length,
       entries: layout.entries.map((e) => ({
@@ -864,7 +1070,7 @@ export async function installOnlineZipModOverlay({
     group: release.group,
     fileName: release.fileName,
     url: release.url,
-    size: release.size,
+    size: effectiveSize,
     sha256: release.sha256,
     entryCount: count,
     extractedBytes: doneBytes,
@@ -873,7 +1079,8 @@ export async function installOnlineZipModOverlay({
 
 /**
  * Case-insensitively merge active virtual overlays (Mod/CN-Patch + Uncensored CG)
- * on top of a game's base `fileMap` before mounting into `LAZYFS`.
+ * on top of a game's base `fileMap` before mounting into `LAZYFS`, preserving
+ * existing directory-segment casing on case-sensitive Emscripten MEMFS.
  */
 export async function applyVirtualOverlays(
   game,
@@ -887,12 +1094,42 @@ export async function applyVirtualOverlays(
 
   const merged = new Map(baseFileMap);
   const lowerKeyIndex = new Map();
+  const dirCaseMap = new Map(); // lower dir path -> original cased dir path
+
+  const indexDirSegments = (relPath) => {
+    const segs = relPath.split('/');
+    segs.pop();
+    let cur = '';
+    for (const seg of segs) {
+      cur = cur ? `${cur}/${seg}` : seg;
+      const low = cur.toLowerCase();
+      if (!dirCaseMap.has(low)) dirCaseMap.set(low, cur);
+    }
+  };
+
   for (const k of merged.keys()) {
     lowerKeyIndex.set(k.toLowerCase(), k);
+    indexDirSegments(k);
   }
+
+  const normalizeDirCasing = (relPath) => {
+    const segs = relPath.split('/');
+    const fileName = segs.pop();
+    if (segs.length === 0) return fileName;
+    let built = '';
+    for (const seg of segs) {
+      const candidate = built ? `${built}/${seg}` : seg;
+      const canonical = dirCaseMap.get(candidate.toLowerCase());
+      built = canonical || candidate;
+      if (!canonical) dirCaseMap.set(candidate.toLowerCase(), built);
+    }
+    return `${built}/${fileName}`;
+  };
+
   const putOverlayEntry = (relPath, fileObj) => {
-    const norm = sanitizeZipPath(relPath);
-    if (!norm) return;
+    const rawNorm = sanitizeZipPath(relPath);
+    if (!rawNorm) return;
+    const norm = normalizeDirCasing(rawNorm);
     const existing = lowerKeyIndex.get(norm.toLowerCase());
     if (existing && existing !== norm) {
       merged.delete(existing);
@@ -951,6 +1188,99 @@ export async function applyVirtualOverlays(
   }
 
   return merged;
+}
+
+/**
+ * Re-resolve exact activeIni / codeFile / xsystem35Gr after virtual overlays merge
+ * (handles mods/CN-patches adding AsraTest.ini, AliceStart.CHS, AliceStart2.ini,
+ * DaiSengoku.ain, or changing filename casing on case-sensitive Emscripten MEMFS).
+ */
+export async function resolveLaunchTargetAfterOverlays(game, fileMap) {
+  if (!game || !fileMap || fileMap.size === 0) return game;
+  const topFiles = new Map(); // lower filename -> exact filename
+  for (const relPath of fileMap.keys()) {
+    if (!relPath.includes('/')) {
+      topFiles.set(relPath.toLowerCase(), relPath);
+    }
+  }
+
+  if (game.engine === 'xsystem4') {
+    // 1. Check mod-specific launch targets matching desktop OverlayManager.cs
+    const gid = normalizeCatalogGameId(game.catalogGameId);
+    let nextIni = game.activeIni || null;
+    let nextCode = game.codeFile || '';
+
+    // Check if an overlay changed casing of existing activeIni / codeFile
+    if (nextIni && topFiles.has(nextIni.toLowerCase())) {
+      nextIni = topFiles.get(nextIni.toLowerCase());
+    }
+    if (nextCode && topFiles.has(nextCode.toLowerCase())) {
+      nextCode = topFiles.get(nextCode.toLowerCase());
+    }
+
+    // Priority promotion for CN patches & mods (AsraTest.ini > AliceStart.CHS > AliceStart2.ini)
+    if (topFiles.has('asratest.ini')) {
+      nextIni = topFiles.get('asratest.ini');
+    } else if (topFiles.has('alicestart.chs') && topFiles.has('chs.tbl')) {
+      nextIni = topFiles.get('alicestart.chs');
+    } else if (topFiles.has('alicestart2.ini')) {
+      nextIni = topFiles.get('alicestart2.ini');
+    } else if (!nextIni) {
+      if (topFiles.has('alicestart.ini')) nextIni = topFiles.get('alicestart.ini');
+      else if (topFiles.has('system40.ini')) nextIni = topFiles.get('system40.ini');
+    }
+
+    if (gid === 'sengokurance' && topFiles.has('daisengoku.ain') && !topFiles.has('asratest.ini')) {
+      nextCode = topFiles.get('daisengoku.ain');
+      if (nextIni && nextIni.toLowerCase() === 'alicestart.ini') {
+        nextIni = null; // Launch DaiSengoku.ain directly if mod lacks AsraTest.ini
+      }
+    } else if (nextIni && fileMap.has(nextIni)) {
+      // Refresh CodeName from the active INI (mods/CN patches often redirect CodeName to a new .ain/.chs)
+      try {
+        const iniSource = fileMap.get(nextIni);
+        let rawBytes = null;
+        if (iniSource instanceof Uint8Array) {
+          rawBytes = iniSource;
+        } else if (iniSource && typeof iniSource.arrayBuffer === 'function') {
+          rawBytes = new Uint8Array(await iniSource.arrayBuffer());
+        }
+        if (rawBytes && rawBytes.byteLength > 0 && rawBytes.byteLength <= 1024 * 1024) {
+          const parsed = parseIniBytes(rawBytes, { preferGbk: nextIni.toLowerCase() === 'alicestart.chs' });
+          const codeName = sanitizeZipPath(String(parsed.get('codename') || ''));
+          if (codeName) {
+            const matchedExact = topFiles.get(codeName.toLowerCase());
+            if (matchedExact) {
+              nextCode = matchedExact;
+            } else {
+              for (const rel of fileMap.keys()) {
+                if (rel.toLowerCase() === codeName.toLowerCase()) {
+                  nextCode = rel;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Keep existing codeFile if INI cannot be read
+      }
+    }
+
+    return { ...game, activeIni: nextIni, codeFile: nextCode };
+  }
+
+  if (game.engine === 'xsystem35') {
+    let nextGr = game.xsystem35Gr || null;
+    if (nextGr && topFiles.has(nextGr.toLowerCase())) {
+      nextGr = topFiles.get(nextGr.toLowerCase());
+    } else if (!nextGr && topFiles.has('xsystem35.gr')) {
+      nextGr = topFiles.get('xsystem35.gr');
+    }
+    return { ...game, xsystem35Gr: nextGr };
+  }
+
+  return game;
 }
 
 async function collectOpfsDirFiles(dirHandle, prefix = '', out = new Map()) {
@@ -1012,9 +1342,18 @@ export async function fetchGameManifest(
   };
 }
 
-function shouldPreloadCoreFile(entry) {
+function shouldPreloadCoreFile(entry, looseAudioBudget) {
   if (entry.extract) return false;
-  if (LOOSE_AUDIO_RE.test(entry.path)) return true; // Never lazy-stream loose audio inside audio_callback
+  if (AIN_PRELOAD_RE.test(entry.path) && entry.size <= AIN_PRELOAD_MAX_BYTES) return true;
+  if (LOOSE_AUDIO_RE.test(entry.path)) {
+    // Preload small SE/jingles (<=1 MiB, up to 16 MiB total); large MP3/OGG BGM tracks
+    // stream on demand via audio_bridge.js's LAZYFS direct read instead of stalling boot.
+    if (entry.size <= LOOSE_AUDIO_PRELOAD_FILE_MAX && looseAudioBudget.used + entry.size <= LOOSE_AUDIO_PRELOAD_TOTAL_MAX) {
+      looseAudioBudget.used += entry.size;
+      return true;
+    }
+    return false;
+  }
   if (entry.size <= CORE_PRELOAD_MAX_BYTES && CORE_CONFIG_RE.test(entry.path)) return true;
   if (entry.size <= 512 * 1024) return true; // Tiny metadata/script files
   return false;
@@ -1031,7 +1370,9 @@ export function createStreamingLibraryRecord(catalogEntry, uiLang = 'zh') {
     title,
     engine: catalogEntry.engine,
     codeFile: catalogEntry.ain || '',
-    iniFile: '',
+    activeIni: null,
+    xsystem35Gr: null,
+    rootPrefix: '',
     saveKey,
     sourceType: 'online-stream',
     sourceName: catalogEntry.defaultDir || catalogEntry.id,
@@ -1044,9 +1385,67 @@ export function createStreamingLibraryRecord(catalogEntry, uiLang = 'zh') {
   };
 }
 
+function createLinkedAbortController(parentSignal) {
+  const ctrl = new AbortController();
+  const onParentAbort = () => ctrl.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      ctrl.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  return {
+    controller: ctrl,
+    signal: ctrl.signal,
+    cleanup() {
+      parentSignal?.removeEventListener?.('abort', onParentAbort);
+    },
+  };
+}
+
+async function removeOpfsFileAtPath(dirHandle, relPath) {
+  try {
+    const segs = sanitizeZipPath(relPath).split('/').filter(Boolean);
+    if (segs.length === 0) return;
+    const fileName = segs.pop();
+    let cur = dirHandle;
+    for (const s of segs) {
+      cur = await cur.getDirectoryHandle(s);
+    }
+    await cur.removeEntry(fileName);
+  } catch {
+    // ignore if absent
+  }
+}
+
+async function buildDetectEntries(fileMap) {
+  const detectEntries = [];
+  for (const [relPath, fileObj] of fileMap.entries()) {
+    const entry = { path: relPath, size: fileObj.size || 0 };
+    if (!fileObj.isRemoteRangeFile) {
+      if (SYS3_HEADER_DAT_RE.test(relPath) && typeof fileObj.slice === 'function') {
+        try {
+          entry.bytes = new Uint8Array(await fileObj.slice(0, 4).arrayBuffer());
+        } catch {
+          // ignore
+        }
+      } else if (entry.size <= 512 * 1024 || /\.ini$/i.test(relPath)) {
+        try {
+          entry.bytes = new Uint8Array(await fileObj.arrayBuffer());
+        } catch {
+          // ignore
+        }
+      }
+    }
+    detectEntries.push(entry);
+  }
+  return detectEntries;
+}
+
 /**
- * Resolve a streaming online game into a ready-to-mount `fileMap` (small core files &
- * loose audio preloaded into OPFS/RAM; multi-GB `.afa`/`.ald`/`.apeg` backed by
+ * Resolve a streaming online game into a ready-to-mount `fileMap` (core `.ain`/`.ini`/small
+ * assets preloaded into OPFS/RAM; multi-GB `.afa`/`.ald`/`.apeg`/BGM backed by
  * `RemoteRangeFile` + persistent OPFS chunk cache).
  */
 export async function resolveOnlineStreamingFiles(
@@ -1079,9 +1478,10 @@ export async function resolveOnlineStreamingFiles(
     }
   }
 
-  const fileMap = new Map();
+  let fileMap = new Map();
   const coreQueue = [];
   const auxZips = [];
+  const looseAudioBudget = { used: 0 };
   let coreTotalBytes = 0;
 
   for (const entry of manifest.files) {
@@ -1090,7 +1490,7 @@ export async function resolveOnlineStreamingFiles(
       auxZips.push(entry);
       continue;
     }
-    if (shouldPreloadCoreFile(entry)) {
+    if (shouldPreloadCoreFile(entry, looseAudioBudget)) {
       coreQueue.push(entry);
       coreTotalBytes += entry.size;
     } else {
@@ -1111,62 +1511,83 @@ export async function resolveOnlineStreamingFiles(
     }
   }
 
-  // Preload core files in parallel (concurrency = 6), reusing already cached OPFS files
+  // Preload core files in parallel (concurrency = 6) with linked abort on first failure
+  const linked = createLinkedAbortController(signal);
   let coreDoneBytes = 0;
   let nextIdx = 0;
+  let firstError = null;
+
   const worker = async () => {
-    while (nextIdx < coreQueue.length) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const item = coreQueue[nextIdx++];
-      let fileObj = null;
-
-      if (coreDir) {
-        try {
-          const existing = await getOpfsFileAtPath(coreDir, item.path);
-          if (existing && existing.size === item.size) {
-            fileObj = existing;
-          }
-        } catch {
-          // cache miss
-        }
+    while (nextIdx < coreQueue.length && !firstError) {
+      if (linked.signal.aborted) {
+        if (!firstError) firstError = new DOMException('Aborted', 'AbortError');
+        return;
       }
-
-      if (!fileObj) {
-        const res = await fetchFn(item.url, { mode: 'cors', signal });
-        if (!res || !res.ok) {
-          throw new Error(`Failed loading core file ${item.path} (HTTP ${res?.status || 'ERR'})`);
-        }
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        if (item.sha256) {
-          const actual = await sha256Hex(bytes);
-          if (actual && actual !== item.sha256) {
-            throw new Error(`SHA-256 mismatch for ${item.path}`);
-          }
-        }
+      const item = coreQueue[nextIdx++];
+      try {
+        let fileObj = null;
         if (coreDir) {
           try {
-            await writeFileToOpfs(coreDir, item.path, bytes);
-            fileObj = await getOpfsFileAtPath(coreDir, item.path);
+            const existing = await getOpfsFileAtPath(coreDir, item.path);
+            if (existing && existing.size === item.size) {
+              fileObj = existing;
+            }
           } catch {
+            // cache miss
+          }
+        }
+
+        if (!fileObj) {
+          const res = await fetchFn(item.url, { mode: 'cors', signal: linked.signal });
+          if (!res || !res.ok) {
+            throw new Error(`Failed loading core file ${item.path} (HTTP ${res?.status || 'ERR'})`);
+          }
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (item.size > 0 && bytes.byteLength !== item.size) {
+            throw new Error(`Size mismatch for ${item.path} (${bytes.byteLength} != ${item.size})`);
+          }
+          if (item.sha256) {
+            const actual = await sha256Hex(bytes);
+            if (actual && actual !== item.sha256) {
+              throw new Error(`SHA-256 mismatch for ${item.path}`);
+            }
+          }
+          if (coreDir) {
+            try {
+              await writeFileToOpfs(coreDir, item.path, bytes);
+              fileObj = await getOpfsFileAtPath(coreDir, item.path);
+            } catch {
+              fileObj = new Blob([bytes]);
+            }
+          } else {
             fileObj = new Blob([bytes]);
           }
-        } else {
-          fileObj = new Blob([bytes]);
         }
-      }
 
-      fileMap.set(item.path, fileObj);
-      coreDoneBytes += item.size;
-      onProgress?.({
-        phase: 'core',
-        done: coreDoneBytes,
-        total: Math.max(1, coreTotalBytes),
-        currentFile: item.path,
-      });
+        fileMap.set(item.path, fileObj);
+        coreDoneBytes += item.size;
+        onProgress?.({
+          phase: 'core',
+          done: coreDoneBytes,
+          total: Math.max(1, coreTotalBytes),
+          currentFile: item.path,
+        });
+      } catch (err) {
+        if (!firstError) {
+          firstError = err;
+          linked.controller.abort();
+        }
+        return;
+      }
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(6, coreQueue.length) }, () => worker()));
+  try {
+    await Promise.allSettled(Array.from({ length: Math.min(6, coreQueue.length) }, () => worker()));
+    if (firstError) throw firstError;
+  } finally {
+    linked.cleanup();
+  }
 
   // Extract small auxiliary ZIP entries (e.g. Data_MPD.zip, portraits.zip, Dungeon.zip, Data_NSPic.zip)
   for (const zipEntry of auxZips) {
@@ -1174,7 +1595,8 @@ export async function resolveOnlineStreamingFiles(
     if (zipEntry.size > AUX_ZIP_MAX_EXTRACT_BYTES && !coreDir) {
       throw new Error(`${zipEntry.path} (${Math.round(zipEntry.size / 1048576)} MiB) requires OPFS offline download`);
     }
-    const markerName = `_extracted_${zipEntry.sha256.slice(0, 12) || zipEntry.size}.json`;
+    const pathHash = fnv1a64Hex(zipEntry.path).slice(0, 8);
+    const markerName = `_extracted_${pathHash}_${zipEntry.sha256.slice(0, 12) || zipEntry.size}.json`;
     let cachedList = null;
     if (coreDir) {
       try {
@@ -1185,11 +1607,26 @@ export async function resolveOnlineStreamingFiles(
       }
     }
     if (Array.isArray(cachedList) && coreDir) {
+      let cacheValid = true;
+      const loaded = [];
       for (const rel of cachedList) {
-        const f = await getOpfsFileAtPath(coreDir, rel);
-        if (f) fileMap.set(rel, f);
+        try {
+          const f = await getOpfsFileAtPath(coreDir, rel);
+          if (!f) {
+            cacheValid = false;
+            break;
+          }
+          loaded.push([rel, f]);
+        } catch {
+          cacheValid = false;
+          break;
+        }
       }
-      continue;
+      if (cacheValid) {
+        for (const [rel, f] of loaded) fileMap.set(rel, f);
+        continue;
+      }
+      await removeOpfsFileAtPath(coreDir, markerName);
     }
 
     const remoteZip = createRemoteRangeFile({
@@ -1227,22 +1664,24 @@ export async function resolveOnlineStreamingFiles(
     }
   }
 
-  // Run engine detection against resolved fileMap (reading small core INI files)
-  const detectEntries = [];
-  for (const [relPath, fileObj] of fileMap.entries()) {
-    const entry = { path: relPath, size: fileObj.size || 0 };
-    if (!fileObj.isRemoteRangeFile && (entry.size <= 512 * 1024 || /\.ini$/i.test(relPath) || /^adisk\.dat$/i.test(relPath))) {
-      try {
-        entry.bytes = new Uint8Array(await fileObj.arrayBuffer());
-      } catch {
-        // ignore
-      }
-    }
-    detectEntries.push(entry);
-  }
-  const detected = await detectGameFromFiles(detectEntries).catch(() => null);
-  requestPersistentStorage().catch(() => {});
+  // Run engine detection with explicit sourceName so every game gets its own distinct saveKey!
+  const sourceName = game.sourceName || game.catalogGameId || slug;
+  const detectEntries = await buildDetectEntries(fileMap);
+  const detected = await detectGameFromFiles(detectEntries, { sourceName }).catch(() => null);
 
+  // Strip detected.rootPrefix (if manifest/aux ZIP wrapped files under a subdir) so /game/* is always root
+  if (detected?.rootPrefix) {
+    const pfx = `${detected.rootPrefix}/`;
+    const stripped = new Map();
+    for (const [k, v] of fileMap.entries()) {
+      if (k.startsWith(pfx)) stripped.set(k.slice(pfx.length), v);
+    }
+    if (stripped.size > 0) {
+      fileMap = stripped;
+    }
+  }
+
+  requestPersistentStorage().catch(() => {});
   return { fileMap, manifest, detected };
 }
 
@@ -1284,11 +1723,32 @@ export async function downloadOnlineGameOffline(
   );
   const totalBytes = downloadFiles.reduce((acc, f) => acc + f.size, 0);
 
-  const headroom = await checkStorageHeadroom(totalBytes);
+  const opfsDirName = `online_${slug.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+  const gameDir = await getOpfsGameDir(opfsDirName, true);
+
+  // Subtract already-downloaded files before quota pre-check so resumable downloads work cleanly
+  const looseFiles = downloadFiles.filter((f) => !f.extract);
+  const zipFiles = downloadFiles.filter((f) => f.extract);
+  const alreadyHavePaths = new Set();
+  let alreadyHaveBytes = 0;
+  for (const item of looseFiles) {
+    try {
+      const existing = await getOpfsFileAtPath(gameDir, item.path);
+      if (existing && existing.size === item.size) {
+        alreadyHavePaths.add(item.path);
+        alreadyHaveBytes += item.size;
+      }
+    } catch {
+      // not downloaded yet
+    }
+  }
+
+  const remainingBytes = Math.max(0, totalBytes - alreadyHaveBytes);
+  const headroom = await checkStorageHeadroom(remainingBytes);
   if (!headroom.ok) {
     const err = new Error('Insufficient browser storage space for full offline download');
     err.code = 'STORAGE_QUOTA_LOW';
-    err.requiredBytes = totalBytes;
+    err.requiredBytes = remainingBytes;
     err.freeBytes = headroom.freeBytes;
     throw err;
   }
@@ -1303,35 +1763,102 @@ export async function downloadOnlineGameOffline(
     wakeLock = null;
   }
 
-  const opfsDirName = `online_${slug.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-  const gameDir = await getOpfsGameDir(opfsDirName, true);
-
   let doneBytes = 0;
   let completedFiles = 0;
+  const linked = createLinkedAbortController(signal);
 
   try {
-    const looseFiles = downloadFiles.filter((f) => !f.extract);
-    const zipFiles = downloadFiles.filter((f) => f.extract);
-
     let nextIdx = 0;
+    let firstError = null;
     const worker = async () => {
-      while (nextIdx < looseFiles.length) {
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        const item = looseFiles[nextIdx++];
-
-        // Resumability: skip already-downloaded files with matching byte size
-        let alreadyHave = false;
-        try {
-          const existing = await getOpfsFileAtPath(gameDir, item.path);
-          if (existing && existing.size === item.size) {
-            alreadyHave = true;
-          }
-        } catch {
-          alreadyHave = false;
+      while (nextIdx < looseFiles.length && !firstError) {
+        if (linked.signal.aborted) {
+          if (!firstError) firstError = new DOMException('Aborted', 'AbortError');
+          return;
         }
+        const item = looseFiles[nextIdx++];
+        try {
+          if (alreadyHavePaths.has(item.path)) {
+            doneBytes += item.size;
+            completedFiles += 1;
+            onProgress?.({
+              done: doneBytes,
+              total: Math.max(1, totalBytes),
+              filesDone: completedFiles,
+              filesTotal: downloadFiles.length,
+              currentFile: item.path,
+            });
+            continue;
+          }
 
-        if (alreadyHave) {
-          doneBytes += item.size;
+          const res = await fetchFn(item.url, { mode: 'cors', signal: linked.signal });
+          if (!res || !res.ok) {
+            throw new Error(`Download failed for ${item.path} (HTTP ${res?.status || 'ERR'})`);
+          }
+
+          if (item.size <= 32 * 1024 * 1024 || !res.body) {
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            if (item.size > 0 && bytes.byteLength !== item.size) {
+              throw new Error(`Size mismatch for ${item.path} (${bytes.byteLength} != ${item.size})`);
+            }
+            if (item.sha256) {
+              const actual = await sha256Hex(bytes);
+              if (actual && actual !== item.sha256) {
+                throw new Error(`SHA-256 verification failed for ${item.path}`);
+              }
+            }
+            await writeFileToOpfs(gameDir, item.path, bytes);
+            doneBytes += bytes.byteLength;
+          } else {
+            // Stream large (>32 MiB) files directly to OPFS with O(1)-RAM incremental SHA-256 + exact byte verification
+            const hasher = item.sha256 ? createSha256Hasher() : null;
+            let fileReceived = 0;
+            const reader = res.body.getReader();
+            const progressStream = new ReadableStream({
+              async pull(controller) {
+                if (linked.signal.aborted) {
+                  reader.cancel().catch(() => {});
+                  controller.error(new DOMException('Aborted', 'AbortError'));
+                  return;
+                }
+                const { value, done } = await reader.read();
+                if (done) {
+                  controller.close();
+                  return;
+                }
+                if (value && value.byteLength > 0) {
+                  const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+                  fileReceived += u8.byteLength;
+                  doneBytes += u8.byteLength;
+                  if (hasher) hasher.update(u8);
+                  onProgress?.({
+                    done: doneBytes,
+                    total: Math.max(1, totalBytes),
+                    filesDone: completedFiles,
+                    filesTotal: downloadFiles.length,
+                    currentFile: item.path,
+                  });
+                  controller.enqueue(u8);
+                }
+              },
+              cancel() {
+                reader.cancel().catch(() => {});
+              },
+            });
+            try {
+              await writeFileToOpfs(gameDir, item.path, progressStream);
+              if (item.size > 0 && fileReceived !== item.size) {
+                throw new Error(`Size mismatch for ${item.path} (${fileReceived} != ${item.size})`);
+              }
+              if (hasher && hasher.digestHex() !== item.sha256) {
+                throw new Error(`SHA-256 verification failed for ${item.path}`);
+              }
+            } catch (streamErr) {
+              await removeOpfsFileAtPath(gameDir, item.path);
+              throw streamErr;
+            }
+          }
+
           completedFiles += 1;
           onProgress?.({
             done: doneBytes,
@@ -1340,70 +1867,18 @@ export async function downloadOnlineGameOffline(
             filesTotal: downloadFiles.length,
             currentFile: item.path,
           });
-          continue;
-        }
-
-        const res = await fetchFn(item.url, { mode: 'cors', signal });
-        if (!res || !res.ok) {
-          throw new Error(`Download failed for ${item.path} (HTTP ${res?.status || 'ERR'})`);
-        }
-
-        if (item.size <= 32 * 1024 * 1024 || !res.body) {
-          const bytes = new Uint8Array(await res.arrayBuffer());
-          if (item.sha256) {
-            const actual = await sha256Hex(bytes);
-            if (actual && actual !== item.sha256) {
-              throw new Error(`SHA-256 verification failed for ${item.path}`);
-            }
+        } catch (err) {
+          if (!firstError) {
+            firstError = err;
+            linked.controller.abort();
           }
-          await writeFileToOpfs(gameDir, item.path, bytes);
-          doneBytes += bytes.byteLength;
-        } else {
-          // Stream large (>32 MiB) files directly to OPFS with live progress
-          const reader = res.body.getReader();
-          const progressStream = new ReadableStream({
-            async pull(controller) {
-              if (signal?.aborted) {
-                reader.cancel().catch(() => {});
-                controller.error(new DOMException('Aborted', 'AbortError'));
-                return;
-              }
-              const { value, done } = await reader.read();
-              if (done) {
-                controller.close();
-                return;
-              }
-              if (value && value.byteLength > 0) {
-                doneBytes += value.byteLength;
-                onProgress?.({
-                  done: doneBytes,
-                  total: Math.max(1, totalBytes),
-                  filesDone: completedFiles,
-                  filesTotal: downloadFiles.length,
-                  currentFile: item.path,
-                });
-                controller.enqueue(value);
-              }
-            },
-            cancel() {
-              reader.cancel().catch(() => {});
-            },
-          });
-          await writeFileToOpfs(gameDir, item.path, progressStream);
+          return;
         }
-
-        completedFiles += 1;
-        onProgress?.({
-          done: doneBytes,
-          total: Math.max(1, totalBytes),
-          filesDone: completedFiles,
-          filesTotal: downloadFiles.length,
-          currentFile: item.path,
-        });
       }
     };
 
-    await Promise.all(Array.from({ length: Math.min(4, looseFiles.length) }, () => worker()));
+    await Promise.allSettled(Array.from({ length: Math.min(4, looseFiles.length) }, () => worker()));
+    if (firstError) throw firstError;
 
     // Extract auxiliary `.zip` entries via Range-backed openZip straight into OPFS
     for (const zf of zipFiles) {
@@ -1434,21 +1909,11 @@ export async function downloadOnlineGameOffline(
       });
     }
 
-    // Detect engine/codeFile/saveKey from downloaded OPFS files
+    // Detect engine/activeIni/codeFile/xsystem35Gr/saveKey with explicit sourceName
+    const sourceName = catalogEntry.defaultDir || catalogEntry.id;
     const opfsFiles = await listOpfsGameFiles(opfsDirName);
-    const detectEntries = [];
-    for (const [relPath, fileObj] of opfsFiles.entries()) {
-      const entry = { path: relPath, size: fileObj.size || 0 };
-      if (entry.size <= 512 * 1024 || /\.ini$/i.test(relPath) || /^adisk\.dat$/i.test(relPath)) {
-        try {
-          entry.bytes = new Uint8Array(await fileObj.arrayBuffer());
-        } catch {
-          // ignore
-        }
-      }
-      detectEntries.push(entry);
-    }
-    const detected = await detectGameFromFiles(detectEntries).catch(() => null);
+    const detectEntries = await buildDetectEntries(opfsFiles);
+    const detected = await detectGameFromFiles(detectEntries, { sourceName }).catch(() => null);
     const title =
       catalogEntry.titles?.[uiLang] ||
       catalogEntry.titles?.zh ||
@@ -1463,11 +1928,13 @@ export async function downloadOnlineGameOffline(
       title,
       engine: detected?.engine || catalogEntry.engine,
       codeFile: detected?.codeFile || catalogEntry.ain || '',
-      iniFile: detected?.iniFile || '',
-      saveKey: detected?.saveKey || deriveSaveKey(catalogEntry.engine, catalogEntry.defaultDir || catalogEntry.id),
+      activeIni: detected?.activeIni || null,
+      xsystem35Gr: detected?.xsystem35Gr || null,
+      rootPrefix: detected?.rootPrefix || '',
+      saveKey: detected?.saveKey || deriveSaveKey(catalogEntry.engine, sourceName),
       sourceType: 'opfs',
       opfsDirName,
-      sourceName: catalogEntry.defaultDir || catalogEntry.id,
+      sourceName,
       totalBytes,
       fileCount: opfsFiles.size,
       addedAt: Date.now(),
@@ -1476,6 +1943,7 @@ export async function downloadOnlineGameOffline(
       onlineOverlays: {},
     };
   } finally {
+    linked.cleanup();
     if (wakeLock && typeof wakeLock.release === 'function') {
       wakeLock.release().catch(() => {});
     }

@@ -9,6 +9,7 @@
   <title>AliceHub Web Player</title>
   <meta name="description" content="AliceHub Web Player — Play AliceSoft System 4, System 3.5, and System 3 games directly in your browser with zero uploads." />
   <meta name="theme-color" content="#070709" />
+  <meta name="color-scheme" content="dark" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/png" href="./assets/alice-icon.png" />
   <link rel="apple-touch-icon" href="./assets/alice-icon.png" />
@@ -60,7 +61,10 @@
             <span class="nav-saves-label" data-i18n="nav.saves">存档管理</span>
           </button>
           <button type="button" id="btn-import-folder" class="nav-btn nav-hide-xs" data-i18n="nav.importFolder">导入文件夹</button>
-          <button type="button" id="btn-import-zip" class="nav-btn nav-btn-primary" data-i18n="nav.importZip">导入 ZIP</button>
+          <button type="button" id="btn-import-zip" class="nav-btn nav-btn-primary nav-btn-zip" data-i18n-title="nav.importZip" data-i18n-aria="nav.importZip">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span class="nav-zip-label" data-i18n="nav.importZip">导入 ZIP</span>
+          </button>
         </nav>
       </div>
     </header>
@@ -99,20 +103,20 @@
           </div>
 
           <div class="library-filters">
-            <div class="filter-pills" role="tablist" aria-label="Engine filter">
-              <button type="button" class="filter-pill is-active" data-engine="all">
+            <div class="filter-pills" role="group" aria-label="Engine filter">
+              <button type="button" class="filter-pill is-active" data-engine="all" aria-pressed="true">
                 <span data-i18n="filter.all">全部</span>
                 <span class="pill-count">0</span>
               </button>
-              <button type="button" class="filter-pill" data-engine="xsystem4">
+              <button type="button" class="filter-pill" data-engine="xsystem4" aria-pressed="false">
                 <span data-i18n="filter.xsystem4">System 4</span>
                 <span class="pill-count">0</span>
               </button>
-              <button type="button" class="filter-pill" data-engine="xsystem35">
+              <button type="button" class="filter-pill" data-engine="xsystem35" aria-pressed="false">
                 <span data-i18n="filter.xsystem35">System 3.5</span>
                 <span class="pill-count">0</span>
               </button>
-              <button type="button" class="filter-pill" data-engine="system3">
+              <button type="button" class="filter-pill" data-engine="system3" aria-pressed="false">
                 <span data-i18n="filter.system3">System 3</span>
                 <span class="pill-count">0</span>
               </button>
@@ -120,7 +124,7 @@
 
             <div class="search-wrap">
               <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input id="search-input" type="search" class="search-input" data-i18n-placeholder="search.placeholder" placeholder="搜索游戏名称、引擎或路径…" autocomplete="off" />
+              <input id="search-input" type="search" class="search-input" data-i18n-placeholder="search.placeholder" data-i18n-aria="search.placeholder" placeholder="搜索游戏名称、引擎或路径…" autocomplete="off" />
             </div>
           </div>
         </div>
@@ -157,7 +161,7 @@
         <div id="hud-drawer" class="hud-drawer">
           <!-- Speed Control -->
           <div class="hud-speed" aria-label="Game speed">
-            <span class="hud-label" data-i18n="player.speed">倍速</span>
+            <label class="hud-label" for="speed-slider" data-i18n="player.speed">倍速</label>
             <input id="speed-slider" type="range" min="50" max="500" step="25" value="100" class="speed-slider" />
             <span id="speed-value" class="speed-value">100%</span>
             <div class="speed-presets">
@@ -234,7 +238,7 @@
     </header>
 
     <!-- Floating Pull-Tab when HUD is collapsed -->
-    <button type="button" id="hud-reveal-btn" class="hud-reveal-btn" hidden data-i18n-title="player.hudToggle" aria-label="Show HUD">
+    <button type="button" id="hud-reveal-btn" class="hud-reveal-btn" hidden data-i18n-title="player.hudToggle" data-i18n-aria="player.hudShow" aria-label="显示工具栏">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
       <span>HUD</span>
     </button>
@@ -287,7 +291,7 @@
         </div>
         <div class="modal-head-actions">
           <button type="button" id="btn-refresh-saves" class="btn btn-ghost" data-i18n="saves.refresh">刷新</button>
-          <button type="button" class="modal-close" data-close-saves aria-label="Close">×</button>
+          <button type="button" class="modal-close" data-close-saves data-i18n-aria="saves.close" aria-label="关闭">×</button>
         </div>
       </div>
 
@@ -307,20 +311,20 @@
           <h2 id="panel-modal-title" class="modal-title" data-i18n="panel.title">游戏控制面板</h2>
         </div>
         <div class="modal-head-actions">
-          <button type="button" class="modal-close" data-close-panel aria-label="Close">×</button>
+          <button type="button" class="modal-close" data-close-panel data-i18n-aria="saves.close" aria-label="关闭">×</button>
         </div>
       </div>
 
       <div class="panel-tabs" role="tablist">
-        <button type="button" class="panel-tab is-active" data-panel-tab="audio" data-i18n="panel.tabAudio">混音器</button>
-        <button type="button" class="panel-tab" data-panel-tab="quicksave" id="tab-btn-quicksave" data-i18n="panel.tabQuickSave">即时存档</button>
-        <button type="button" class="panel-tab" data-panel-tab="display" data-i18n="panel.tabDisplay">画面与字体</button>
-        <button type="button" class="panel-tab" data-panel-tab="modifier" data-i18n="panel.tabModifier">修改器</button>
-        <button type="button" class="panel-tab" data-panel-tab="shortcuts" data-i18n="panel.tabShortcuts">快捷键</button>
+        <button type="button" id="tab-btn-audio" class="panel-tab is-active" role="tab" aria-selected="true" aria-controls="panel-tab-audio" data-panel-tab="audio" data-i18n="panel.tabAudio">混音器</button>
+        <button type="button" id="tab-btn-quicksave" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-quicksave" data-panel-tab="quicksave" data-i18n="panel.tabQuickSave">即时存档</button>
+        <button type="button" id="tab-btn-display" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-display" data-panel-tab="display" data-i18n="panel.tabDisplay">画面与字体</button>
+        <button type="button" id="tab-btn-modifier" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-modifier" data-panel-tab="modifier" data-i18n="panel.tabModifier">修改器</button>
+        <button type="button" id="tab-btn-shortcuts" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-shortcuts" data-panel-tab="shortcuts" data-i18n="panel.tabShortcuts">快捷键</button>
       </div>
 
       <!-- Tab 1: Audio Mixer -->
-      <div id="panel-tab-audio" class="panel-pane">
+      <div id="panel-tab-audio" class="panel-pane" role="tabpanel" aria-labelledby="tab-btn-audio">
         <div class="mixer-list">
           <div class="mixer-row">
             <label class="mixer-label" for="mixer-master" data-i18n="mixer.master">主音量</label>
@@ -354,14 +358,14 @@
       </div>
 
       <!-- Tab 2: Quick Save (10 Slots) -->
-      <div id="panel-tab-quicksave" class="panel-pane" hidden>
+      <div id="panel-tab-quicksave" class="panel-pane" role="tabpanel" aria-labelledby="tab-btn-quicksave" hidden>
         <p id="qs-subtitle" class="panel-hint" data-i18n="qs.subtitle">随时保存或读取游戏当前完整进度（共 10 个槽位，自动同步到本地）</p>
         <div id="qs-unsupported" class="save-empty" hidden data-i18n="qs.unsupported">当前引擎不支持即时存档（仅 System 4 支持）。</div>
         <div id="qs-grid" class="qs-grid"></div>
       </div>
 
       <!-- Tab 3: Display, Upscaler & UI Font Scale -->
-      <div id="panel-tab-display" class="panel-pane" hidden>
+      <div id="panel-tab-display" class="panel-pane" role="tabpanel" aria-labelledby="tab-btn-display" hidden>
         <div class="setting-group">
           <div class="setting-row">
             <span class="setting-label" data-i18n="display.scaleMode">画面缩放模式</span>
@@ -420,7 +424,7 @@
       </div>
 
       <!-- Tab 4: Live Modifier & Utility Actions -->
-      <div id="panel-tab-modifier" class="panel-pane" hidden>
+      <div id="panel-tab-modifier" class="panel-pane" role="tabpanel" aria-labelledby="tab-btn-modifier" hidden>
         <div class="mod-utility-bar">
           <button type="button" id="btn-mod-skip-movie" class="btn btn-secondary" hidden data-i18n="mod.skipMovie">跳过当前过场视频</button>
           <button type="button" id="btn-mod-restart" class="btn btn-ghost btn-remove" data-i18n="mod.restart">重启当前游戏</button>
@@ -441,7 +445,7 @@
       </div>
 
       <!-- Tab 5: Keyboard Shortcuts -->
-      <div id="panel-tab-shortcuts" class="panel-pane" hidden>
+      <div id="panel-tab-shortcuts" class="panel-pane" role="tabpanel" aria-labelledby="tab-btn-shortcuts" hidden>
         <p class="panel-hint" data-i18n="shortcuts.title">快捷按键一览（不与游戏按键冲突）</p>
         <div class="shortcut-list">
           <div class="shortcut-row"><kbd data-i18n="shortcuts.speed">Alt + 1 / 2 / 3</kbd><span data-i18n="shortcuts.speedDesc">切换 1× / 2× / 3× 倍速</span></div>
@@ -467,7 +471,7 @@
           <p id="game-settings-sub" class="modal-sub"></p>
         </div>
         <div class="modal-head-actions">
-          <button type="button" class="modal-close" data-close-game-settings aria-label="Close">×</button>
+          <button type="button" class="modal-close" data-close-game-settings data-i18n-aria="saves.close" aria-label="关闭">×</button>
         </div>
       </div>
 
@@ -583,13 +587,13 @@
           <p id="online-modal-sub" class="modal-sub" data-i18n="online.subtitle">默认关闭 · 需阅读并同意在线资源协议后启用，支持流式即玩与离线缓存</p>
         </div>
         <div class="modal-head-actions">
-          <button type="button" class="modal-close" data-close-online aria-label="Close">×</button>
+          <button type="button" class="modal-close" data-close-online data-i18n-aria="saves.close" aria-label="关闭">×</button>
         </div>
       </div>
 
       <div class="panel-tabs online-tabs" role="tablist">
-        <button type="button" id="online-tab-btn-catalog" class="panel-tab" role="tab" data-online-tab="catalog" data-i18n="online.tabCatalog">在线游戏目录</button>
-        <button type="button" id="online-tab-btn-settings" class="panel-tab is-active" role="tab" data-online-tab="settings" data-i18n="online.tabSettings">协议与设置</button>
+        <button type="button" id="online-tab-btn-catalog" class="panel-tab" role="tab" aria-selected="false" aria-controls="online-pane-catalog" data-online-tab="catalog" data-i18n="online.tabCatalog">在线游戏目录</button>
+        <button type="button" id="online-tab-btn-settings" class="panel-tab is-active" role="tab" aria-selected="true" aria-controls="online-pane-settings" data-online-tab="settings" data-i18n="online.tabSettings">协议与设置</button>
       </div>
 
       <!-- Download progress banner -->
@@ -603,26 +607,26 @@
       </div>
 
       <!-- Pane 1: Catalog -->
-      <div id="online-pane-catalog" class="panel-pane" hidden>
+      <div id="online-pane-catalog" class="panel-pane" role="tabpanel" aria-labelledby="online-tab-btn-catalog" hidden>
         <div class="online-toolbar">
-          <div class="filter-pills online-engine-pills" role="tablist">
-            <button type="button" class="filter-pill is-active" data-online-engine="all" data-i18n="filter.all">全部</button>
-            <button type="button" class="filter-pill" data-online-engine="xsystem4" data-i18n="filter.xsystem4">System 4</button>
-            <button type="button" class="filter-pill" data-online-engine="xsystem35" data-i18n="filter.xsystem35">System 3.5</button>
-            <button type="button" class="filter-pill" data-online-engine="system3" data-i18n="filter.system3">System 3</button>
+          <div class="filter-pills online-engine-pills" role="group" aria-label="Engine filter">
+            <button type="button" class="filter-pill is-active" data-online-engine="all" aria-pressed="true" data-i18n="filter.all">全部</button>
+            <button type="button" class="filter-pill" data-online-engine="xsystem4" aria-pressed="false" data-i18n="filter.xsystem4">System 4</button>
+            <button type="button" class="filter-pill" data-online-engine="xsystem35" aria-pressed="false" data-i18n="filter.xsystem35">System 3.5</button>
+            <button type="button" class="filter-pill" data-online-engine="system3" aria-pressed="false" data-i18n="filter.system3">System 3</button>
           </div>
           <div class="online-toolbar-right">
             <label class="online-check-pill">
               <input id="online-only-cn" type="checkbox" />
               <span data-i18n="online.onlyCn">仅看中文</span>
             </label>
-            <select id="online-sort" class="panel-select online-sort-select" aria-label="Sort">
+            <select id="online-sort" class="panel-select online-sort-select" data-i18n-aria="online.sortAria" aria-label="作品排序方式">
               <option value="default" data-i18n="online.sortDefault">默认排序</option>
               <option value="rating" data-i18n="online.sortRating">评分最高</option>
               <option value="date" data-i18n="online.sortDate">发售最新</option>
               <option value="size" data-i18n="online.sortSize">体积从小到大</option>
             </select>
-            <input id="online-search" type="search" class="panel-input online-search-input" data-i18n-placeholder="online.searchPlaceholder" placeholder="搜索 173 款作品…" />
+            <input id="online-search" type="search" class="panel-input online-search-input" data-i18n-placeholder="online.searchPlaceholder" data-i18n-aria="online.searchAria" placeholder="搜索在线作品…" />
           </div>
         </div>
         <p id="online-catalog-meta" class="panel-hint"></p>
@@ -630,7 +634,7 @@
       </div>
 
       <!-- Pane 2: Terms & Settings -->
-      <div id="online-pane-settings" class="panel-pane">
+      <div id="online-pane-settings" class="panel-pane" role="tabpanel" aria-labelledby="online-tab-btn-settings">
         <div class="online-status-bar">
           <div class="online-status-info">
             <strong id="online-status-label" data-i18n="online.statusOff">当前状态：已关闭（默认）</strong>

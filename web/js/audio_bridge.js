@@ -6,6 +6,7 @@
 
 import { ensureFsDir } from './lazyfs.js';
 import { fetchAssetWithCache } from './asset_cache.js';
+import { t } from './i18n.js';
 
 const DRIFILE_WAVE = 2;
 const DRIFILE_BGM = 6;
@@ -501,8 +502,8 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
 
     let ptr = 0;
     if (mod.Asyncify) {
-      // Never re-enter an Asyncify-instrumented export while another unwind is active.
-      if (mod.Asyncify.state !== 0) return null;
+      // Never re-enter an Asyncify-instrumented export while another unwind/sleep is active.
+      if (mod.Asyncify.state !== 0 || mod.Asyncify.currData) return null;
       if (typeof mod.ccall === 'function') {
         ptr = await mod.ccall('ald_getdata', 'number', ['number', 'number'], [type, no], { async: true });
       } else {
@@ -806,6 +807,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     slotState.playing = true;
     slotState.startTime = ctx.currentTime;
 
+    let scheduledEndTime = null;
     if (loop === 0) {
       src.loop = true;
       slotState.loopInfinite = true;
@@ -820,13 +822,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       src.loop = true;
       slotState.loopInfinite = false;
       slotState.remainingLoops = 0;
-      src.start(slotState.startTime);
-      try {
-        src.stop(slotState.startTime + (loop | 0) * slotState.buffer.duration);
-      } catch {
-        // ignore if stop scheduling is unsupported
-      }
-      return true;
+      scheduledEndTime = slotState.startTime + (loop | 0) * slotState.buffer.duration;
     } else {
       src.loop = false;
       slotState.loopInfinite = false;
@@ -858,7 +854,18 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       resolveSlotWaiters(slotState);
     };
 
-    src.start(0);
+    if (scheduledEndTime !== null) {
+      src.start(slotState.startTime);
+      try {
+        src.stop(scheduledEndTime);
+      } catch {
+        // Fallback to sequential loop re-trigger if stop scheduling is unsupported
+        src.loop = false;
+        slotState.remainingLoops = Math.max(0, (loop | 0) - 1);
+      }
+    } else {
+      src.start(0);
+    }
     return true;
   }
 
@@ -1285,38 +1292,102 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     }
   }
 
+  const AUDIO_TRACK_RE = /\.(ogg|mp3|wav|flac|m4a|opus)$/i;
+
+  function collectGameFsFiles(FS, rootDir = '/game', maxDepth = 2) {
+    const found = [];
+    const walk = (dir, depth) => {
+      let names;
+      try {
+        names = FS.readdir(dir);
+      } catch {
+        return;
+      }
+      for (const name of names) {
+        if (!name || name === '.' || name === '..') continue;
+        const full = `${dir}/${name}`;
+        let isDir = false;
+        try {
+          if (typeof FS.stat === 'function' && typeof FS.isDir === 'function') {
+            isDir = FS.isDir(FS.stat(full).mode);
+          } else if (typeof FS.lookupPath === 'function') {
+            const node = FS.lookupPath(full)?.node;
+            isDir = Boolean(node && node.contents && typeof node.contents === 'object' && !node._lazyFile);
+          }
+        } catch {
+          isDir = false;
+        }
+        if (isDir) {
+          if (depth < maxDepth) walk(full, depth + 1);
+        } else {
+          found.push({ name, fullPath: full });
+        }
+      }
+    };
+    walk(rootDir, 0);
+    return found;
+  }
+
+  async function readGameFsFileBytes(FS, fullPath) {
+    if (typeof FS.lookupPath === 'function') {
+      const node = FS.lookupPath(fullPath)?.node;
+      const lazyBlob = node?._lazyFile;
+      if (lazyBlob && typeof lazyBlob.arrayBuffer === 'function') {
+        const ab = await lazyBlob.arrayBuffer();
+        return new Uint8Array(ab);
+      }
+    }
+    return FS.readFile(fullPath);
+  }
+
   async function findTrackFileInGameFs(track) {
     const mod = getModule();
     const FS = mod?.FS;
     if (!FS) return null;
-    let names;
-    try {
-      names = FS.readdir('/game');
-    } catch {
-      return null;
+    const allFiles = collectGameFsFiles(FS, '/game', 2);
+    if (allFiles.length === 0) return null;
+
+    // 1. Consult playlist.txt if present (1-based track index -> line entry)
+    const playlistEntry = allFiles.find((f) => f.name.toLowerCase() === 'playlist.txt');
+    if (playlistEntry) {
+      try {
+        const raw = await readGameFsFileBytes(FS, playlistEntry.fullPath);
+        const lines = new TextDecoder('utf-8', { fatal: false })
+          .decode(raw)
+          .split(/\r?\n/)
+          .map((l) => l.trim());
+        const target = lines[track - 1] || '';
+        if (target && !target.startsWith('#')) {
+          const cleanTarget = target.replace(/\\/g, '/').replace(/^\/+/, '');
+          const baseDir = playlistEntry.fullPath.slice(0, playlistEntry.fullPath.lastIndexOf('/')) || '/game';
+          const directPath = `${baseDir}/${cleanTarget}`;
+          const lowerTarget = cleanTarget.toLowerCase();
+          const matched =
+            allFiles.find((f) => f.fullPath.toLowerCase() === directPath.toLowerCase()) ||
+            allFiles.find((f) => f.name.toLowerCase() === lowerTarget.split('/').pop());
+          if (matched) {
+            return await readGameFsFileBytes(FS, matched.fullPath);
+          }
+        }
+      } catch {
+        // Fall through to filename matching
+      }
     }
+
+    // 2. Pattern match audio tracks across /game and bounded-depth subdirectories (e.g. bgm/kichiku_01.mp3)
     const pad2 = String(track).padStart(2, '0');
     const rawNum = String(track);
-    const audioRe = /\.(ogg|mp3|wav|flac|m4a|opus)$/i;
     const patterns = [
       new RegExp(`^(?:track|bgm|cd|audio)?[_-]?0*${rawNum}\\.(?:ogg|mp3|wav|flac|m4a|opus)$`, 'i'),
       new RegExp(`(?:track|bgm|cd)[_-]?${pad2}\\.(?:ogg|mp3|wav|flac|m4a|opus)$`, 'i'),
+      new RegExp(`[_-]0*${rawNum}\\.(?:ogg|mp3|wav|flac|m4a|opus)$`, 'i'),
     ];
     for (const pat of patterns) {
-      for (const name of names) {
-        if (!audioRe.test(name)) continue;
-        if (pat.test(name)) {
+      for (const item of allFiles) {
+        if (!AUDIO_TRACK_RE.test(item.name)) continue;
+        if (pat.test(item.name)) {
           try {
-            const fullPath = `/game/${name}`;
-            if (typeof FS.lookupPath === 'function') {
-              const node = FS.lookupPath(fullPath)?.node;
-              const lazyBlob = node?._lazyFile;
-              if (lazyBlob && typeof lazyBlob.arrayBuffer === 'function') {
-                const ab = await lazyBlob.arrayBuffer();
-                return new Uint8Array(ab);
-              }
-            }
-            return FS.readFile(fullPath);
+            return await readGameFsFileBytes(FS, item.fullPath);
           } catch {
             // continue searching
           }
@@ -1401,8 +1472,8 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     const FS = mod?.FS;
     if (!FS) return false;
     try {
-      const names = FS.readdir('/game');
-      return names.some((n) => /\.(ogg|mp3|wav|flac|m4a|opus)$/i.test(n));
+      const files = collectGameFsFiles(FS, '/game', 2);
+      return files.some((f) => AUDIO_TRACK_RE.test(f.name) || f.name.toLowerCase() === 'playlist.txt');
     } catch {
       return false;
     }
@@ -1620,7 +1691,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
 
     inputString(title, oldVal = '', maxLen = 0) {
       if (!promptFn) return oldVal || null;
-      const result = promptFn(String(title || 'Input'), String(oldVal || ''));
+      const result = promptFn(String(title || t('prompt.inputString')), String(oldVal || ''));
       if (result === null || result === undefined) return null;
       const str = String(result);
       return maxLen > 0 && str.length > maxLen ? str.slice(0, maxLen) : str;
@@ -1631,7 +1702,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       const max = Math.max(a | 0, b | 0);
       const fallback = clamp(def | 0, min, max);
       if (!promptFn) return fallback;
-      const label = `${title || 'Number'} (${min} - ${max})`;
+      const label = title ? `${title} (${min} - ${max})` : t('prompt.inputNumber', { min, max });
       const result = promptFn(label, String(fallback));
       if (result === null || result === undefined || String(result).trim() === '') {
         return -1; // cancelled (input_modal.c treats < 0 as cancel)
@@ -1741,6 +1812,9 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       muteMask: (Number(muteMask) | 0) & 0x0f,
     };
     applyBusGains();
+    if (!bgMuted && (userMixer.muteMask & 1) === 0) {
+      resumeAudio();
+    }
     return { ...userMixer };
   }
 
@@ -1878,14 +1952,14 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       fmWasmBufFrames = FM_BUFFER_FRAMES;
     }
 
-    if (audioCtx) {
-      const ctx = audioCtx;
+    const ctxToClose = audioCtx || prewarmedAudioContext;
+    if (ctxToClose) {
       audioCtx = null;
       masterGain = null;
       bgmBusGain = null;
       seBusGain = null;
-      if (typeof ctx.close === 'function') {
-        ctx.close().catch(() => {});
+      if (ctxToClose.state !== 'closed' && typeof ctxToClose.close === 'function') {
+        ctxToClose.close().catch(() => {});
       }
     }
 

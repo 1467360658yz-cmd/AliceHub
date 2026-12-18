@@ -330,6 +330,8 @@ function teardownOpfsWorker(err = null) {
 }
 
 export function closeOpfsWorker() {
+  // Never kill the shared OPFS worker while concurrent online downloads or chunk cache puts are active
+  if (opfsWorkerPending.size > 0) return;
   teardownOpfsWorker();
 }
 
@@ -486,6 +488,7 @@ async function writeFileHandleViaWorker(fileHandle, source) {
       await callOpfsWorker({ op: 'close', streamId });
       opened = false;
     } catch (err) {
+      await reader.cancel().catch(() => {});
       if (opened) {
         await callOpfsWorker({ op: 'abort', streamId }).catch(() => {});
       }
@@ -1015,7 +1018,7 @@ export async function importSaveZipToSlot(
   saveKey,
   zipBlobOrBytes,
   idb = globalThis.indexedDB,
-  { stripSaveDataWrapper = true } = {},
+  { stripSaveDataWrapper = true, clearExisting = false } = {},
 ) {
   const cleanKey = sanitizeZipPath(saveKey);
   if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
@@ -1058,6 +1061,7 @@ export async function importSaveZipToSlot(
   const db = await openIdbfsDb(idb);
   try {
     const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
+    const txDone = idbTxDone(tx);
     const store = tx.objectStore(IDBFS_STORE_NAME);
     const now = new Date();
     const createdDirs = new Set();
@@ -1075,23 +1079,69 @@ export async function importSaveZipToSlot(
       }
     };
 
-    // Always ensure /save and /save/<saveKey> parent chain exist
-    ensureDirsForPath(`/save/${cleanKey}/_placeholder`);
+    const writeAllEntries = () => {
+      // Always ensure /save and /save/<saveKey> parent chain exist
+      ensureDirsForPath(`/save/${cleanKey}/_placeholder`);
 
-    for (const item of extracted) {
-      const fullPath = `/save/${cleanKey}/${item.relPath}`;
-      ensureDirsForPath(fullPath);
-      store.put(
-        {
-          timestamp: now,
-          mode: MODE_FILE,
-          contents: item.contents,
-        },
-        fullPath,
-      );
+      for (const item of extracted) {
+        const fullPath = `/save/${cleanKey}/${item.relPath}`;
+        ensureDirsForPath(fullPath);
+        store.put(
+          {
+            timestamp: now,
+            mode: MODE_FILE,
+            contents: item.contents,
+          },
+          fullPath,
+        );
+      }
+    };
+
+    // Optionally clear existing slot records atomically inside the same readwrite tx
+    // without yielding a microtask between delete and put (preventing IndexedDB auto-commit).
+    if (clearExisting) {
+      const exact = `/save/${cleanKey}`;
+      const prefix = `${exact}/`;
+      const range =
+        typeof globalThis.IDBKeyRange?.bound === 'function'
+          ? globalThis.IDBKeyRange.bound(exact, `${prefix}\uffff`)
+          : undefined;
+      if (range && typeof store.delete === 'function') {
+        store.delete(exact);
+        store.delete(globalThis.IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+        writeAllEntries();
+      } else {
+        await new Promise((resolve, reject) => {
+          const req = range ? store.openCursor(range) : store.openCursor();
+          req.onsuccess = () => {
+            try {
+              const cursor = req.result;
+              if (!cursor) {
+                writeAllEntries();
+                resolve();
+                return;
+              }
+              const k = String(cursor.key);
+              if (k === exact || k.startsWith(prefix)) {
+                if (typeof cursor.delete === 'function') {
+                  cursor.delete();
+                } else if (typeof store.delete === 'function') {
+                  store.delete(cursor.key);
+                }
+              }
+              cursor.continue();
+            } catch (err) {
+              reject(err);
+            }
+          };
+          req.onerror = () => reject(req.error || new Error('Failed clearing existing save slot'));
+        });
+      }
+    } else {
+      writeAllEntries();
     }
 
-    await idbTxDone(tx);
+    await txDone;
     return { count: extracted.length, totalBytes };
   } finally {
     db.close();
@@ -1111,6 +1161,7 @@ export async function deleteSaveSlot(saveKey, idb = globalThis.indexedDB) {
   const db = await openIdbfsDb(idb);
   try {
     const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
+    const txDone = idbTxDone(tx);
     const store = tx.objectStore(IDBFS_STORE_NAME);
     const prefixRange =
       typeof globalThis.IDBKeyRange?.bound === 'function'
@@ -1128,7 +1179,7 @@ export async function deleteSaveSlot(saveKey, idb = globalThis.indexedDB) {
       const [exactCount, prefixCount] = await Promise.all([
         idbReq(exactCountReq),
         idbReq(prefixCountReq),
-        idbTxDone(tx),
+        txDone,
       ]);
       deleted = (Number(exactCount) || 0) + (Number(prefixCount) || 0);
       return deleted;
@@ -1161,7 +1212,7 @@ export async function deleteSaveSlot(saveKey, idb = globalThis.indexedDB) {
         };
         req.onerror = () => reject(req.error || new Error('Failed to delete IDBFS saves'));
       });
-      await idbTxDone(tx);
+      await txDone;
       return deleted;
     }
 
@@ -1183,7 +1234,7 @@ export async function deleteSaveSlot(saveKey, idb = globalThis.indexedDB) {
       req.onerror = () => reject(req.error || new Error('Failed to delete IDBFS saves'));
     });
 
-    await idbTxDone(tx);
+    await txDone;
     return deleted;
   } finally {
     db.close();

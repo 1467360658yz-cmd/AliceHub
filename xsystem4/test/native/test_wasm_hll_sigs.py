@@ -329,6 +329,66 @@ int main(void) {
             modifier_c,
         )
 
+    def test_wasm_cmake_asyncify_and_r2_tooling_guards(self):
+        """Verify xsystem35 Asyncify indirect instrumentation, System 3 CD-DA loop polarity, and optimize_r2_web hardening."""
+        sys35_cmake = (REPO_ROOT / "xsystem35/src/CMakeLists.txt").read_text(encoding="utf-8")
+        sys35_cmake_code = "\n".join(
+            line for line in sys35_cmake.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn(
+            "ASYNCIFY_IGNORE_INDIRECT",
+            sys35_cmake_code,
+            "ASYNCIFY_IGNORE_INDIRECT=1 breaks musl fread -> __stdio_read and cddev->start indirect calls under LAZYFS",
+        )
+        self.assertIn("ASYNCIFY_STACK_SIZE=131072", sys35_cmake_code)
+
+        sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn(
+            "globalThis.xsystem35.cdPlayer.play($0, $1); },\n\t\t\t   cd_track[page] + 1, next_loop ? 1 : 0);",
+            sys3_cmake,
+            "System 3 CD-DA BGM loop flag must pass 1 for looping tracks and 0 for one-shot tracks",
+        )
+
+        import importlib.util
+        import tempfile
+        import zipfile
+
+        spec = importlib.util.spec_from_file_location(
+            "optimize_r2_web", REPO_ROOT / "scripts/optimize_r2_web.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Path traversal & drive letter rejection
+        for bad in ("../evil.txt", "a/../../b", "C:\\Windows\\win.ini", "/etc/passwd", "foo\x00bar", ".", ".."):
+            self.assertEqual(mod.sanitize_rel_path(bad), "", f"Should reject unsafe path: {bad!r}")
+        self.assertEqual(mod.sanitize_rel_path("Data\\Sub/File.afa"), "Data/Sub/File.afa")
+        self.assertEqual(mod.sanitize_basename("mod.zip"), "mod.zip")
+        for bad_base in ("../mod.zip", "-evil.rar", "a/b.zip", ".."):
+            self.assertEqual(mod.sanitize_basename(bad_base), "", f"Should reject unsafe basename: {bad_base!r}")
+
+        # Symlinks inside extracted mod directories must be skipped when repacking STORE ZIPs
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "mod"
+            src.mkdir()
+            (src / "Rance10.ain").write_bytes(b"AIN0")
+            secret = root / "secret.txt"
+            secret.write_text("TOP_SECRET", encoding="utf-8")
+            (src / "leak.txt").symlink_to(secret)
+            out_zip = root / "out.zip"
+            count = mod.repack_dir_as_store_zip(src, out_zip)
+            self.assertEqual(count, 1)
+            with zipfile.ZipFile(out_zip) as zf:
+                self.assertEqual(zf.namelist(), ["Rance10.ain"])
+
+        # Cloudflare CORS rule must never emit invalid wildcard port syntax (`http://localhost:*`)
+        rule = mod.build_cloudflare_rule_doc("alicehub.000.moe")
+        origins = rule["recommended_r2_cors"][0]["AllowedOrigins"]
+        self.assertTrue(origins)
+        for origin in origins:
+            self.assertNotIn(":*", origin)
+
 
 if __name__ == "__main__":
     unittest.main()

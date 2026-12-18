@@ -139,8 +139,12 @@ export function createLazyFs(FS, options = {}) {
     if (existing) return existing;
     const start = idx * chunkSize;
     const end = Math.min(start + chunkSize, node._lazySize);
+    const expectedLen = end - start;
     const promise = readSlice(node._lazyFile, start, end)
       .then((data) => {
+        if (expectedLen > 0 && (!data || data.byteLength < expectedLen)) {
+          throw new Error(`Short LAZYFS chunk read (${data ? data.byteLength : 0} < ${expectedLen})`);
+        }
         if (!disposed) {
           cache.set(key, data);
         }
@@ -295,11 +299,11 @@ export function createLazyFs(FS, options = {}) {
       }
 
       // Multi-iovec fd_read guard: musl stdio fread() issues readv(iov[0]=userBuf, iov[1]=BUFSIZ).
-      // If iov[0] ends near an uncached next chunk boundary, include lastChunk + 1 now so
-      // Asyncify.handleSleep unwinds on iov[0] BEFORE stream.position is mutated, ensuring both
-      // iov[0] and iov[1] hit cache synchronously on rewind with zero stream corruption.
+      // Emscripten's FS.read passes numeric `stream.position` as `position` for sequential reads,
+      // so match either `position === undefined` OR `position === (stream.position || 0)`.
+      // Including lastChunk + 1 ensures Asyncify unwinds BEFORE stream.position mutates.
       if (
-        !hasPosition &&
+        (!hasPosition || readPos === (stream.position || 0)) &&
         effectiveLookaheadBytes > 0 &&
         asyncify &&
         typeof asyncify.handleSleep === 'function'
@@ -336,10 +340,12 @@ export function createLazyFs(FS, options = {}) {
       asyncify.handleSleep((wakeUp) => {
         Promise.all(missing.map((idx) => fetchChunkDedup(node, idx))).then(
           () => {
+            if (disposed) return;
             maybePrefetchNext(node, firstChunk, lastChunk);
             wakeUp(0);
           },
           (err) => {
+            if (disposed) return;
             node._lazyError = err || new Error('LAZYFS slice read failed');
             wakeUp(0);
           },
@@ -404,7 +410,9 @@ export function createLazyFs(FS, options = {}) {
       const fullPath = `${cleanRoot}/${normalized}`;
       const size = typeof file.size === 'number' ? file.size : file.byteLength || 0;
 
-      if (size >= threshold) {
+      // Always keep RemoteRangeFile entries lazy so streaming launches never eagerly
+      // download multi-MB remote archives/movies/overlays into MEMFS before boot.
+      if (file?.isRemoteRangeFile || size >= threshold) {
         lazyQueue.push({ normalized, fullPath, file, size });
       } else {
         smallCandidates.push({ normalized, fullPath, file, size });

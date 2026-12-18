@@ -179,16 +179,15 @@ if (EMSCRIPTEN)
       -sJSPI_IMPORTS=wait_vsync,wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
       )
   else()
+    # NOTE: Do NOT enable -sASYNCIFY_IGNORE_INDIRECT=1 for xsystem35:
+    # musl stdio fread() invokes FILE::read (__stdio_read -> fd_read) indirectly and
+    # muscd_start() invokes prv.cddev->start() indirectly on LAZYFS-backed *SA/*BA.ALD archives.
     target_link_options(xsystem35 PRIVATE
       -sASYNCIFY=1
+      -sASYNCIFY_STACK_SIZE=131072
       -sSUPPORT_LONGJMP=wasm
-      -sASYNCIFY_IGNORE_INDIRECT=1
       -sASYNCIFY_REMOVE=SDL_Delay
       -sASYNCIFY_IMPORTS=wait_vsync,wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
-      # Functions that call an asynchronous function via a function pointer must
-      # be added to ASYNCIFY_ADD, even if it had a direct call to another
-      # asynchronous function, so that the indirect call itself is instrumented.
-      -sASYNCIFY_ADD=commands2F60,nact_main,send_agsevent,cb_waitkey_sprite,modal_run
       )
   endif()
 

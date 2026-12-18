@@ -74,11 +74,15 @@ export function detectMobileCapabilities(win = globalThis.window, nav = globalTh
  * Attach a pointer-captured, thumb-sliding 8-way virtual D-pad controller.
  */
 export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInteract }) {
-  if (!dpadEl) return { releaseAll() {}, invalidateRect() {} };
+  if (!dpadEl) return { releaseAll() {}, invalidateRect() {}, dispose() {} };
 
   const held = { up: false, down: false, left: false, right: false };
   let activePointerId = null;
   let cachedRect = null;
+  let directTapDir = null;
+  let downX = 0;
+  let downY = 0;
+  const DRAG_THRESHOLD_SQ = 7 * 7;
 
   function invalidateRect() {
     cachedRect = null;
@@ -111,6 +115,7 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
   function releaseAll() {
     activePointerId = null;
     cachedRect = null;
+    directTapDir = null;
     applyDirections({ up: false, down: false, left: false, right: false });
   }
 
@@ -139,11 +144,13 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
     return null;
   }
 
-  dpadEl.addEventListener('pointerdown', (e) => {
+  const onPointerDown = (e) => {
     e.preventDefault();
     onInteract?.();
     if (activePointerId !== null && activePointerId !== e.pointerId) return;
     activePointerId = e.pointerId;
+    downX = e.clientX || 0;
+    downY = e.clientY || 0;
     // Snapshot geometry once on gesture start so 120 Hz pointermove never forces reflow
     cachedRect = dpadEl.getBoundingClientRect();
     try {
@@ -151,15 +158,21 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
     } catch {
       // Ignore synthetic events without active pointer id
     }
-    const directDir = resolveDirectDir(e.target);
-    updateFromPointer(e, directDir);
-  });
+    directTapDir = resolveDirectDir(e.target);
+    updateFromPointer(e, directTapDir);
+  };
 
-  dpadEl.addEventListener('pointermove', (e) => {
+  const onPointerMove = (e) => {
     if (activePointerId !== e.pointerId) return;
     e.preventDefault();
+    if (directTapDir) {
+      const dx = (e.clientX || 0) - downX;
+      const dy = (e.clientY || 0) - downY;
+      if (dx * dx + dy * dy < DRAG_THRESHOLD_SQ) return;
+      directTapDir = null;
+    }
     updateFromPointer(e, null);
-  });
+  };
 
   const endPointer = (e) => {
     if (activePointerId !== e.pointerId) return;
@@ -174,13 +187,30 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
     releaseAll();
   };
 
-  dpadEl.addEventListener('pointerup', endPointer);
-  dpadEl.addEventListener('pointercancel', endPointer);
-  dpadEl.addEventListener('lostpointercapture', (e) => {
+  const onLostCapture = (e) => {
     if (activePointerId !== null && e.pointerId === activePointerId) {
       releaseAll();
     }
-  });
+  };
 
-  return { releaseAll, invalidateRect };
+  dpadEl.addEventListener('pointerdown', onPointerDown);
+  dpadEl.addEventListener('pointermove', onPointerMove);
+  dpadEl.addEventListener('pointerup', endPointer);
+  dpadEl.addEventListener('pointercancel', endPointer);
+  dpadEl.addEventListener('lostpointercapture', onLostCapture);
+
+  function dispose() {
+    releaseAll();
+    dpadEl.removeEventListener('pointerdown', onPointerDown);
+    dpadEl.removeEventListener('pointermove', onPointerMove);
+    dpadEl.removeEventListener('pointerup', endPointer);
+    dpadEl.removeEventListener('pointercancel', endPointer);
+    dpadEl.removeEventListener('lostpointercapture', onLostCapture);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', invalidateRect);
+      window.removeEventListener('orientationchange', invalidateRect);
+    }
+  }
+
+  return { releaseAll, invalidateRect, dispose };
 }

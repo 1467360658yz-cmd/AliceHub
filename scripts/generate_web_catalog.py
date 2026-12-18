@@ -98,6 +98,11 @@ def build_web_catalog() -> dict[str, Any]:
     store_games: dict[str, list[dict[str, str]]] = store_doc.get("games", {})
     store_aliases: dict[str, str] = store_doc.get("aliases", {})
     fallback_stores: list[dict[str, str]] = store_doc.get("fallback", [])
+    compact_fallback = [
+        {"s": item["store"], "l": item["lang"], "u": item["url"]}
+        for item in fallback_stores
+        if item.get("url")
+    ]
 
     id_consts = _load_id_const_map()
     ratings = _load_vndb_ratings(id_consts)
@@ -106,7 +111,10 @@ def build_web_catalog() -> dict[str, Any]:
     out_games: list[dict[str, Any]] = []
     for g in raw_games:
         gid = g["id"]
-        slug = _extract_slug(g.get("onlineBaseCdnUrl") or "", gid)
+        cdn_url = g.get("onlineBaseCdnUrl") or ""
+        if cdn_url and not cdn_url.startswith(DEFAULT_CDN_BASE):
+            raise ValueError(f"Unexpected CDN host for {gid}: {cdn_url}")
+        slug = _extract_slug(cdn_url, gid)
         store_key = store_aliases.get(gid, gid)
         stores = store_games.get(store_key) or []
         # Keep non-fallback direct links compact; client falls back to `fallbackStores`
@@ -115,6 +123,8 @@ def build_web_catalog() -> dict[str, Any]:
             for item in stores
             if item.get("url")
         ]
+        if compact_stores == compact_fallback:
+            compact_stores = []
 
         entry: dict[str, Any] = {
             "id": gid,
@@ -124,7 +134,7 @@ def build_web_catalog() -> dict[str, Any]:
             "titles": g["titles"],
             "hasChinese": bool(g.get("hasChinese")),
         }
-        if g.get("expectedAinName"):
+        if g["engine"] == "xsystem4" and g.get("expectedAinName"):
             entry["ain"] = g["expectedAinName"]
         if g.get("supportsUncensoredPatch"):
             entry["hasUncensored"] = True
@@ -136,10 +146,10 @@ def build_web_catalog() -> dict[str, Any]:
             entry["releaseDate"] = g["releaseDate"]
         if gid in ratings:
             entry["rating"] = ratings[gid]
-        if gid in approx_sizes:
-            entry["sizeBytes"] = approx_sizes[gid]
-        elif slug in approx_sizes:
-            entry["sizeBytes"] = approx_sizes[slug]
+        size_val = approx_sizes.get(gid) or approx_sizes.get(slug)
+        if not size_val or size_val <= 0:
+            raise ValueError(f"Missing DEFAULT_*_BYTES size metadata for {gid} ({slug})")
+        entry["sizeBytes"] = size_val
         if g.get("aliases"):
             entry["aliases"] = g["aliases"][:8]
         if compact_stores:
@@ -149,10 +159,7 @@ def build_web_catalog() -> dict[str, Any]:
     return {
         "version": 1,
         "defaultCdnBaseUrl": DEFAULT_CDN_BASE,
-        "fallbackStores": [
-            {"s": item["store"], "l": item["lang"], "u": item["url"]}
-            for item in fallback_stores
-        ],
+        "fallbackStores": compact_fallback,
         "games": out_games,
     }
 

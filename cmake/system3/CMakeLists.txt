@@ -1723,7 +1723,7 @@ alicehub_patch_replace(patched_mako_cpp
 	int track = (page >= 0 && page < 100) ? cd_track[page] : 0;
 	if (track && is_cd_available()) {
 		EM_ASM({ if (globalThis.xsystem35?.cdPlayer?.play) globalThis.xsystem35.cdPlayer.play($0, $1); },
-			   cd_track[page] + 1, next_loop ? 0 : 1);
+			   cd_track[page] + 1, next_loop ? 1 : 0);
 	} else {
 		std::vector<uint8_t> data = amus.load(page);
 		if (data.size() < 4 + 9 * 4 ||

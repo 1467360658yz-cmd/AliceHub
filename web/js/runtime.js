@@ -97,15 +97,13 @@ async function fetchBinaryOptional(url, onProgress = null) {
 }
 
 async function loadSharedGothicFont(onProgress = null) {
-  if (cachedGothicFont === false) return null;
   if (cachedGothicFont instanceof Uint8Array) return cachedGothicFont;
   const bytes = await fetchBinaryOptional(GOTHIC_FONT_URL, onProgress);
-  cachedGothicFont = bytes || false;
+  if (bytes) cachedGothicFont = bytes;
   return bytes;
 }
 
 async function loadSharedCjkFont(onProgress = null) {
-  if (cachedCjkFont === false) return null;
   if (cachedCjkFont && cachedCjkFont.bytes instanceof Uint8Array) return cachedCjkFont;
   const notoBytes = await fetchBinaryOptional(CJK_FONT_URL, onProgress);
   if (notoBytes) {
@@ -117,7 +115,6 @@ async function loadSharedCjkFont(onProgress = null) {
     cachedCjkFont = { bytes: legacyBytes, filename: 'HanaMinA.ttf' };
     return cachedCjkFont;
   }
-  cachedCjkFont = false;
   return null;
 }
 
@@ -171,7 +168,9 @@ async function loadSystem3MdaAssets() {
   } catch {
     // Graceful fallback if manifest absent
   }
-  cachedMdaFiles = map;
+  if (map.size > 0) {
+    cachedMdaFiles = map;
+  }
   return map;
 }
 
@@ -504,8 +503,10 @@ export async function launchGameRuntime({
   }
 
   function resumeAudioOnVisible() {
-    if (stopped || userMasterMuted) return;
+    if (stopped) return;
     if (game.engine === ENGINES.XSYSTEM4) {
+      // Always resume xsystem4 AudioContext on foreground return so sts_mixer fade/voice
+      // completion clocks keep ticking even while muted (C-side user_master_muted enforces silence).
       const sdlCtx = getEngineAudioContext();
       if (
         sdlCtx &&
@@ -517,6 +518,7 @@ export async function launchGameRuntime({
       }
       return;
     }
+    if (userMasterMuted) return;
     bridge?.resumeAudio?.();
   }
 
@@ -541,6 +543,7 @@ export async function launchGameRuntime({
     bridge?.dispose();
     bridge = null;
     disposeXSystem4Audio();
+    clearRuntimeAssetMemoryCache();
     customFontBytes = null;
   };
 
@@ -1160,6 +1163,9 @@ export async function launchGameRuntime({
       wasmModule._xsystem35_set_audio_mixer(m, b, s, v, mask);
     } else {
       bridge.setUserMixer({ master: m, bgm: b, se: s, voice: v, muteMask: mask });
+    }
+    if (!userMasterMuted && !(typeof document !== 'undefined' && document.hidden)) {
+      resumeAudioOnVisible();
     }
     return { master: m, bgm: b, se: s, voice: v, muteMask: mask };
   }

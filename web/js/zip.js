@@ -56,11 +56,30 @@ export function sanitizeZipPath(rawPath) {
   return safe.join('/');
 }
 
-function decodeZipFilename(bytes, utf8Flag) {
+function decodeZipFilename(bytes, utf8Flag, extraBytes = null) {
   if (utf8Flag) {
     return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   }
-  return decodeIniBytes(bytes);
+  // Check Info-ZIP Unicode Path Extra Field (0x7075) when UTF-8 bit is clear
+  if (extraBytes && extraBytes.byteLength >= 9) {
+    const dv = new DataView(extraBytes.buffer, extraBytes.byteOffset, extraBytes.byteLength);
+    let pos = 0;
+    while (pos + 4 <= extraBytes.byteLength) {
+      const headerId = dv.getUint16(pos, true);
+      const dataSize = dv.getUint16(pos + 2, true);
+      pos += 4;
+      if (headerId === 0x7075 && dataSize >= 5 && pos + dataSize <= extraBytes.byteLength) {
+        const version = extraBytes[pos];
+        const expectedCrc = dv.getUint32(pos + 1, true);
+        if (version === 1 && crc32(bytes) === expectedCrc) {
+          const nameSlice = extraBytes.subarray(pos + 5, pos + dataSize);
+          return new TextDecoder('utf-8', { fatal: false }).decode(nameSlice);
+        }
+      }
+      pos += dataSize;
+    }
+  }
+  return decodeIniBytes(bytes, { legacyFile: true });
 }
 
 function wrapSource(input) {
@@ -152,7 +171,7 @@ export async function openZip(blobOrBytes) {
     throw new Error('Invalid ZIP archive: file too small');
   }
 
-  const tailSize = Math.min(source.size, 65536 + 22);
+  const tailSize = Math.min(source.size, 65536 + 22 + 20);
   const tailOffset = source.size - tailSize;
   const tail = await source.readRange(tailOffset, source.size);
   const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
@@ -194,6 +213,9 @@ export async function openZip(blobOrBytes) {
     }
   }
 
+  if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error('Invalid ZIP archive: unresolved ZIP64 Central Directory sentinel');
+  }
   if (cdOffset + cdSize > source.size) {
     throw new Error('Invalid ZIP archive: Central Directory out of bounds');
   }
@@ -255,7 +277,8 @@ export async function openZip(blobOrBytes) {
     }
 
     const rawNameBytes = cdBytes.subarray(nameStart, nameStart + nameLen);
-    const rawName = decodeZipFilename(rawNameBytes, (flags & 0x0800) !== 0);
+    const extraBytes = extraLen > 0 ? cdBytes.subarray(extraStart, extraStart + extraLen) : null;
+    const rawName = decodeZipFilename(rawNameBytes, (flags & 0x0800) !== 0, extraBytes);
     const isDir = rawName.endsWith('/') || rawName.endsWith('\\') || ((externalAttr & 0x10) !== 0 && uncompSize === 0);
 
     ptr = nextPtr;
@@ -342,22 +365,28 @@ function createZipEntry(source, meta) {
     const reader = stream.getReader();
     const chunks = [];
     let collected = 0;
+    let finished = false;
     try {
       while (collected < limit) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          finished = true;
+          break;
+        }
         if (!value || value.byteLength === 0) continue;
         const needed = limit - collected;
         if (value.byteLength > needed) {
           chunks.push(value.subarray(0, needed));
           collected += needed;
-          await reader.cancel();
           break;
         }
         chunks.push(value);
         collected += value.byteLength;
       }
     } finally {
+      if (!finished) {
+        await reader.cancel().catch(() => {});
+      }
       reader.releaseLock();
     }
 
