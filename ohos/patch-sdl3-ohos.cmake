@@ -3,16 +3,21 @@ cmake_minimum_required(VERSION 3.16)
 # HarmonyOS NEXT (OpenHarmony) patches for SDL3 (pinned commit b733aef37d2f4f48d201a2a98603160dde8b797e):
 # 1. SDL_JS_ProvideArkTSObjects: accept 5 or 6 args (optional takeOverAbility, default true);
 #    export explicit NAPI lifecycle/window functions matching libSDL3/Index.d.ts;
-#    guard CallJSChangeSysBars/CallJSChangeScreenSaver against cleared window_ref and
-#    honor SDL_VIDEO_ALLOW_SCREENSAVER=1 in CallJSChangeScreenSaver.
+#    harden CallNapiMethod + all NAPI TSFN callbacks with handle scopes & exception clearing;
+#    guard CallJSChangeSysBars/CallJSChangeScreenSaver/CallJSChangeMousePointer/RawFile APIs;
+#    evaluate SDL_VIDEO_ALLOW_SCREENSAVER on the caller thread (never getenv() on UI thread).
 # 2. Export SDL_OpenHarmonySetSurfaceCallbacks(on_created, on_destroyed) (SDL_DECLSPEC +
-#    SDL_dynapi.sym) to let AliceHub own engine startup/teardown; guard commonevent_subscriber
-#    registration across multi-session GamePage remounts.
+#    SDL_dynapi.sym) to let AliceHub own engine startup/teardown; never fall back to
+#    SDL_OpenHarmonyMainSurfaceCreated() (dlopen("libmain.so") -> exit(1)) when
+#    takeOverAbility == false; skip unused OnFrameCallback when takeOverAbility == false;
+#    guard commonevent_subscriber registration across multi-session GamePage remounts.
 # 3. Fix GetOpenHarmonyPath static buffer aliasing between storage path and cache path.
 # 4. Add OPENHARMONY_Window null guards to Touch/Mouse/UIInput/Key/VideoSurfaceChanged handlers
 #    and disable verbose mouse debug logging (#if 1 -> #if 0).
 # 5. Add mutex-guarded surface/background lifecycle tracking across window/video/EGL/events
-#    so multi-session SDL_CreateWindow() and background pause/resume never race OnSurfaceDestroyed.
+#    so multi-session SDL_CreateWindow() and background pause/resume never race OnSurfaceDestroyed,
+#    guard 0x0 XComponent size in OPENHARMONY_CreateWindow, guard OHAudio fallback/0-frame
+#    divide-by-zero, and synchronize pasteboard observer teardown.
 
 if(NOT DEFINED SOURCE_DIR OR NOT EXISTS "${SOURCE_DIR}")
   message(FATAL_ERROR "SOURCE_DIR must point to the extracted SDL3 source tree")
@@ -62,6 +67,88 @@ endfunction()
 # 1. src/core/openharmony/SDL_openharmony.c
 # ---------------------------------------------------------------------------
 set(ohos_core_c "${SOURCE_DIR}/src/core/openharmony/SDL_openharmony.c")
+
+# Fix 1 (NAPI safety): Harden CallNapiMethod against null/non-function targets & pending JS exceptions
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallNapiMethod function check and exception clearing"
+[=[static napi_value CallNapiMethod(napi_env env, napi_value obj, const char *method, int num_args, napi_value *args)
+{
+    napi_value retval = NULL;
+    if (napi_call_function(env, obj, GetNapiObjField(env, obj, method), num_args, args, &retval) != napi_ok) {
+        return NULL;
+    }
+    return retval;
+}]=]
+[=[static void ClearPendingNapiException(napi_env env)
+{
+    bool pending = false;
+    if (env && napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+        napi_value exc = NULL;
+        napi_get_and_clear_last_exception(env, &exc);
+    }
+}
+
+static napi_value CallNapiMethod(napi_env env, napi_value obj, const char *method, int num_args, napi_value *args)
+{
+    if (!env || !obj || !method) {
+        return NULL;
+    }
+    napi_value fn = GetNapiObjField(env, obj, method);
+    if (!fn) {
+        ClearPendingNapiException(env);
+        return NULL;
+    }
+    napi_valuetype fntype = napi_undefined;
+    if (napi_typeof(env, fn, &fntype) != napi_ok || fntype != napi_function) {
+        ClearPendingNapiException(env);
+        return NULL;
+    }
+    napi_value retval = NULL;
+    if (napi_call_function(env, obj, fn, num_args, args, &retval) != napi_ok) {
+        ClearPendingNapiException(env);
+        return NULL;
+    }
+    ClearPendingNapiException(env);
+    return retval;
+}]=])
+
+# Fix 1 (RawFile null safety): Guard native_resource_mgr in Release builds where SDL_assert is compiled out
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: RawFile native_resource_mgr null guards"
+[=[    SDL_assert(native_resource_mgr != NULL);   // ArkTS should have sent us this at startup.
+    SDL_assert(puserdata != NULL);
+
+    if (mode && (SDL_strcmp(mode, "r") != 0) && (SDL_strcmp(mode, "rb") != 0)) {
+        return SDL_SetError("RawFile access is read-only");
+    }
+
+    RawFile64 *rf64 = OH_ResourceManager_OpenRawFile64(native_resource_mgr, fileName);]=]
+[=[    if (!native_resource_mgr) {
+        return SDL_SetError("OpenHarmony native_resource_mgr not initialized");
+    }
+    if (!puserdata) {
+        return SDL_InvalidParamError("puserdata");
+    }
+
+    if (mode && (SDL_strcmp(mode, "r") != 0) && (SDL_strcmp(mode, "rb") != 0)) {
+        return SDL_SetError("RawFile access is read-only");
+    }
+
+    RawFile64 *rf64 = OH_ResourceManager_OpenRawFile64(native_resource_mgr, fileName);]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: RawDir native_resource_mgr null guard"
+[=[    SDL_assert(native_resource_mgr != NULL);   // ArkTS should have sent us this at startup.
+    RawDir *rawdir = OH_ResourceManager_OpenRawDir(native_resource_mgr, path);]=]
+[=[    if (!native_resource_mgr) {
+        return SDL_SetError("OpenHarmony native_resource_mgr not initialized");
+    }
+    RawDir *rawdir = OH_ResourceManager_OpenRawDir(native_resource_mgr, path);]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: GetAssetPathInfo native_resource_mgr null guard"
+[=[    SDL_assert(native_resource_mgr != NULL);   // ArkTS should have sent us this at startup.
+    SDL_zerop(info);]=]
+[=[    if (!native_resource_mgr) {
+        return SDL_SetError("OpenHarmony native_resource_mgr not initialized");
+    }
+    SDL_zerop(info);]=])
 
 # Fix 3: Separate static buffers for internal storage path vs internal cache path
 sdl3_patch_exact("${ohos_core_c}" "Fix 3: GetOpenHarmonyPath separate static buffers"
@@ -160,30 +247,119 @@ const char *SDL_GetOpenHarmonyInternalCachePath(void)
     return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetCacheDir, &cache_path);
 }]=])
 
-# Fix 1 (null ref safety): Guard CallJSChangeSysBars and CallJSChangeScreenSaver when window_ref is cleared
-sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSChangeSysBars null window_ref guard"
-[=[    napi_value window = GetNapiRefValue(env, window_ref);
-    napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
-    CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);]=]
-[=[    if (!window_ref) {
-        return;
-    }
-    napi_value window = GetNapiRefValue(env, window_ref);
-    if (!window) {
-        return;
-    }
-    napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
-    CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);]=])
-
-sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver null window_ref guard and SDL_VIDEO_ALLOW_SCREENSAVER respect"
-[=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
+# Fix 1 (null ref safety + handle scopes + thread-safe screensaver env check + modern system bar API):
+# Guard CallJSChangeSysBars, CallJSChangeScreenSaver, CallJSChangeMousePointer, and other TSFN callbacks
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSRequestPermissions & CallJSOpenURL handle scopes"
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSRequestPermissions(napi_env env, napi_value js_callback, void *context, void *userdata)
 {
-    napi_value window = GetNapiRefValue(env, window_ref);
-    napi_value args[] = { GetNapiBoolean(env, (userdata != NULL)), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
-    CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
+    RequestPermissionData *data = (RequestPermissionData *) userdata;
+    napi_value ability = GetNapiRefValue(env, ability_object_ref);
+    napi_value atmanager = GetNapiRefValue(env, atmanager_ref);
+    napi_value args[] = { GetNapiObjField(env, ability, "context"), CreateNapiArray(env, 1), CreateNapiFunction(env, NULL, SDL_JS_RequestPermissionResult, data) };
+    SetNapiArrayElement(env, args[1], 0, CreateNapiString(env, data->permission));
+    CallNapiMethod(env, atmanager, "requestPermissionsFromUser", SDL_arraysize(args), args);
+    // okay, assuming this worked out, we'll get a callback to SDL_JS_RequestPermissionResult() at some point in the future (if we haven't already).
 }]=]
-[=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSRequestPermissions(napi_env env, napi_value js_callback, void *context, void *userdata)
 {
+    RequestPermissionData *data = (RequestPermissionData *) userdata;
+    if (!env || !ability_object_ref || !atmanager_ref) {
+        if (data) {
+            if (data->callback) {
+                data->callback(data->callback_userdata, data->permission, false);
+            }
+            SDL_free(data->permission);
+            SDL_free(data);
+        }
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        return;
+    }
+    napi_value ability = GetNapiRefValue(env, ability_object_ref);
+    napi_value atmanager = GetNapiRefValue(env, atmanager_ref);
+    napi_value args[] = { GetNapiObjField(env, ability, "context"), CreateNapiArray(env, 1), CreateNapiFunction(env, NULL, SDL_JS_RequestPermissionResult, data) };
+    SetNapiArrayElement(env, args[1], 0, CreateNapiString(env, data->permission));
+    CallNapiMethod(env, atmanager, "requestPermissionsFromUser", SDL_arraysize(args), args);
+    napi_close_handle_scope(env, scope);
+}]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSOpenURL handle scope"
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSOpenURL(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    char *url = (char *) userdata;
+    napi_value ability = GetNapiRefValue(env, ability_object_ref);
+    napi_value abcontext = GetNapiObjField(env, ability, "context");
+    napi_value args[] = { CreateNapiString(env, url), CreateNapiFunction(env, NULL, SDL_JS_OpenURLResult, url) };
+    CallNapiMethod(env, abcontext, "openLink", SDL_arraysize(args), args);
+}]=]
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSOpenURL(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    char *url = (char *) userdata;
+    if (!env || !ability_object_ref) {
+        SDL_free(url);
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        SDL_free(url);
+        return;
+    }
+    napi_value ability = GetNapiRefValue(env, ability_object_ref);
+    napi_value abcontext = ability ? GetNapiObjField(env, ability, "context") : NULL;
+    napi_value args[] = { CreateNapiString(env, url), CreateNapiFunction(env, NULL, SDL_JS_OpenURLResult, url) };
+    CallNapiMethod(env, abcontext, "openLink", SDL_arraysize(args), args);
+    napi_close_handle_scope(env, scope);
+}]=])
+
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1: CallJSChangeSysBars handle scope, AliceHub guard, and modern API"
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSChangeSysBars(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    const intptr_t flags = (const intptr_t) userdata;
+    const bool status_bar = (flags & (1 << 0)) != 0;
+    const bool navigation_bar = (flags & (1 << 1)) != 0;
+    int arrlen = 0;
+    if (status_bar) { arrlen++; }
+    if (navigation_bar) { arrlen++; }
+
+    napi_value arr = CreateNapiArray(env, arrlen);
+    arrlen = 0;
+    if (status_bar) {
+        SetNapiArrayElement(env, arr, arrlen++, CreateNapiString(env, "status"));
+    }
+    if (navigation_bar) {
+        SetNapiArrayElement(env, arr, arrlen++, CreateNapiString(env, "navigation"));
+    }
+
+    napi_value window = GetNapiRefValue(env, window_ref);
+    napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
+    CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);
+}]=]
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSChangeSysBars(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    const intptr_t flags = (const intptr_t) userdata;
+    const bool status_bar = (flags & (1 << 0)) != 0;
+    const bool navigation_bar = (flags & (1 << 1)) != 0;
+    int arrlen = 0;
+    if (status_bar) { arrlen++; }
+    if (navigation_bar) { arrlen++; }
+
+    napi_value arr = CreateNapiArray(env, arrlen);
+    arrlen = 0;
+    if (status_bar) {
+        SetNapiArrayElement(env, arr, arrlen++, CreateNapiString(env, "status"));
+    }
+    if (navigation_bar) {
+        SetNapiArrayElement(env, arr, arrlen++, CreateNapiString(env, "navigation"));
+    }
+
     if (!window_ref) {
         return;
     }
@@ -191,8 +367,61 @@ sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver nul
     if (!window) {
         return;
     }
+    napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
+    CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);
+}]=]
+[=[static bool sdl_take_over_ability = true;
+
+// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSChangeSysBars(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!env || !window_ref || !sdl_take_over_ability) {
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        return;
+    }
+    const intptr_t flags = (const intptr_t) userdata;
+    const bool status_bar = (flags & (1 << 0)) != 0;
+    const bool navigation_bar = (flags & (1 << 1)) != 0;
+    int arrlen = 0;
+    if (status_bar) { arrlen++; }
+    if (navigation_bar) { arrlen++; }
+
+    napi_value arr = CreateNapiArray(env, arrlen);
+    arrlen = 0;
+    if (status_bar) {
+        SetNapiArrayElement(env, arr, arrlen++, CreateNapiString(env, "status"));
+    }
+    if (navigation_bar) {
+        SetNapiArrayElement(env, arr, arrlen++, CreateNapiString(env, "navigation"));
+    }
+
+    napi_value window = GetNapiRefValue(env, window_ref);
+    if (window) {
+        napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
+        if (!CallNapiMethod(env, window, "setWindowSystemBarEnable", SDL_arraysize(args), args)) {
+            CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);
+        }
+    }
+    napi_close_handle_scope(env, scope);
+}]=])
+
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver handle scope and engine-thread SDL_VIDEO_ALLOW_SCREENSAVER check"
+[=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    napi_value window = GetNapiRefValue(env, window_ref);
     napi_value args[] = { GetNapiBoolean(env, (userdata != NULL)), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
     CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
+}
+
+bool SDL_OpenHarmonyChangeScreenSaver(bool enable)
+{
+    if (!window_ref) {
+        return SDL_SetError("Window not initialized");
+    }
+    return (CallNapiThreadsafeFunction(change_screensaver_threadsafefn, (void *) (size_t) (enable ? 0x1 : 0x0), napi_tsfn_nonblocking) == napi_ok);
 }]=]
 [=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
 {
@@ -210,6 +439,199 @@ sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver nul
     }
     napi_value args[] = { GetNapiBoolean(env, keep_screen_on), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
     CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
+}
+
+bool SDL_OpenHarmonyChangeScreenSaver(bool enable)
+{
+    if (!window_ref) {
+        return SDL_SetError("Window not initialized");
+    }
+    return (CallNapiThreadsafeFunction(change_screensaver_threadsafefn, (void *) (size_t) (enable ? 0x1 : 0x0), napi_tsfn_nonblocking) == napi_ok);
+}]=]
+[=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!env || !window_ref) {
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        return;
+    }
+    napi_value window = GetNapiRefValue(env, window_ref);
+    if (window) {
+        bool keep_screen_on = (userdata != NULL);
+        napi_value args[] = { GetNapiBoolean(env, keep_screen_on), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
+        CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
+    }
+    napi_close_handle_scope(env, scope);
+}
+
+bool SDL_OpenHarmonyChangeScreenSaver(bool enable)
+{
+    if (!window_ref || !change_screensaver_threadsafefn) {
+        return SDL_SetError("Window not initialized");
+    }
+    /* Check SDL_VIDEO_ALLOW_SCREENSAVER on the engine caller thread (never via getenv()
+     * on the ArkTS main thread, which would race game_thread_main's setenv()/unsetenv()). */
+    const char *allow_screensaver = getenv("SDL_VIDEO_ALLOW_SCREENSAVER");
+    if (allow_screensaver && SDL_strcmp(allow_screensaver, "1") == 0) {
+        enable = false;
+    }
+    return (CallNapiThreadsafeFunction(change_screensaver_threadsafefn, (void *) (size_t) (enable ? 0x1 : 0x0), napi_tsfn_nonblocking) == napi_ok);
+}]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: Keyboard, MousePointer, and Locale TSFN handle scopes & safety"
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSShowScreenKeyboard(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    ShowKeyboardData *data = (ShowKeyboardData *) userdata;
+    napi_value ime_controller = GetNapiRefValue(env, ime_controller_ref);
+
+    napi_value inputAttribute = CreateNapiObject(env);
+    SetNapiObjField(env, inputAttribute, "textInputType", CreateNapiInt(env, data->input_type));
+    SetNapiObjField(env, inputAttribute, "capitalizeMode", CreateNapiInt(env, data->cap_type));
+    SetNapiObjField(env, inputAttribute, "enterKeyType", CreateNapiInt(env, 0 /*inputMethod.enterKeyType.UNSPECIFIED*/));  // !!! FIXME
+
+    napi_value attach_params = CreateNapiObject(env);
+    SetNapiObjField(env, attach_params, "inputAttribute", inputAttribute);
+    
+    napi_value args[] = { GetNapiBoolean(env, true) /*showkeyboard*/, attach_params, CreateNapiFunction(env, NULL, SDL_JS_ShowScreenKeyboardResult, userdata) };
+    CallNapiMethod(env, ime_controller, "attach", SDL_arraysize(args), args);
+}]=]
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSShowScreenKeyboard(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    ShowKeyboardData *data = (ShowKeyboardData *) userdata;
+    if (!env || !ime_controller_ref) {
+        SDL_free(data);
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        SDL_free(data);
+        return;
+    }
+    napi_value ime_controller = GetNapiRefValue(env, ime_controller_ref);
+    if (ime_controller) {
+        napi_value inputAttribute = CreateNapiObject(env);
+        SetNapiObjField(env, inputAttribute, "textInputType", CreateNapiInt(env, data->input_type));
+        SetNapiObjField(env, inputAttribute, "capitalizeMode", CreateNapiInt(env, data->cap_type));
+        SetNapiObjField(env, inputAttribute, "enterKeyType", CreateNapiInt(env, 0 /*inputMethod.enterKeyType.UNSPECIFIED*/));  // !!! FIXME
+
+        napi_value attach_params = CreateNapiObject(env);
+        SetNapiObjField(env, attach_params, "inputAttribute", inputAttribute);
+
+        napi_value args[] = { GetNapiBoolean(env, true) /*showkeyboard*/, attach_params, CreateNapiFunction(env, NULL, SDL_JS_ShowScreenKeyboardResult, userdata) };
+        CallNapiMethod(env, ime_controller, "attach", SDL_arraysize(args), args);
+    } else {
+        SDL_free(data);
+    }
+    napi_close_handle_scope(env, scope);
+}]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSHideScreenKeyboard & CallJSChangeMousePointer handle scopes & pointer dispatch"
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSHideScreenKeyboard(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    napi_value ime_controller = GetNapiRefValue(env, ime_controller_ref);
+    napi_value args[] = { CreateNapiFunction(env, NULL, SDL_JS_HideScreenKeyboardResult, userdata) };
+    CallNapiMethod(env, ime_controller, "hideTextInput", SDL_arraysize(args), args);
+}
+
+bool SDL_OpenHarmonyHideScreenKeyboard(void)
+{
+    if (!ime_controller_ref) {
+        return SDL_SetError("IME controller not initialized");
+    }
+    return (CallNapiThreadsafeFunction(hide_screenkeyboard_threadsafefn, NULL, napi_tsfn_nonblocking) == napi_ok);
+}
+
+// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSChangeMousePointer(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    const bool enable = (userdata != NULL);
+    napi_value pointer = GetNapiRefValue(env, pointer_ref);
+    napi_value args[] = { GetNapiBoolean(env, enable) };
+//SDL_Log("%s MOUSE POINTER!", enable ? "SHOW" : "HIDE");
+    CallNapiMethod(env, pointer, "setPointerVisibleSync", SDL_arraysize(args), args);
+}]=]
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSHideScreenKeyboard(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!env || !ime_controller_ref) {
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        return;
+    }
+    napi_value ime_controller = GetNapiRefValue(env, ime_controller_ref);
+    if (ime_controller) {
+        napi_value args[] = { CreateNapiFunction(env, NULL, SDL_JS_HideScreenKeyboardResult, userdata) };
+        CallNapiMethod(env, ime_controller, "hideTextInput", SDL_arraysize(args), args);
+    }
+    napi_close_handle_scope(env, scope);
+}
+
+bool SDL_OpenHarmonyHideScreenKeyboard(void)
+{
+    if (!ime_controller_ref || !hide_screenkeyboard_threadsafefn) {
+        return SDL_SetError("IME controller not initialized");
+    }
+    return (CallNapiThreadsafeFunction(hide_screenkeyboard_threadsafefn, NULL, napi_tsfn_nonblocking) == napi_ok);
+}
+
+// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSChangeMousePointer(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!env || !pointer_ref) {
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        return;
+    }
+    const bool enable = (userdata != NULL);
+    napi_value pointer = GetNapiRefValue(env, pointer_ref);
+    if (pointer) {
+        napi_value args[] = { GetNapiBoolean(env, enable) };
+        napi_valuetype ptr_type = napi_undefined;
+        if (napi_typeof(env, pointer, &ptr_type) == napi_ok && ptr_type == napi_function) {
+            napi_value retval = NULL;
+            if (napi_call_function(env, GetNapiUndefined(env), pointer, SDL_arraysize(args), args, &retval) != napi_ok) {
+                ClearPendingNapiException(env);
+            } else {
+                ClearPendingNapiException(env);
+            }
+        } else {
+            CallNapiMethod(env, pointer, "setPointerVisibleSync", SDL_arraysize(args), args);
+        }
+    }
+    napi_close_handle_scope(env, scope);
+}]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSSystemLocaleChanged handle scope"
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSSystemLocaleChanged(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (UpdateSystemLocale(env)) {
+        SDL_SendLocaleChangedEvent();
+    }
+}]=]
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSSystemLocaleChanged(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!env) {
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        return;
+    }
+    if (UpdateSystemLocale(env)) {
+        SDL_SendLocaleChangedEvent();
+    }
+    napi_close_handle_scope(env, scope);
 }]=])
 
 # Fix 2: Export SDL_OpenHarmonySetSurfaceCallbacks and dispatch custom surface callbacks
@@ -243,10 +665,15 @@ static void (*alicehub_surface_destroyed_cb)(void) = NULL;
 
 SDL_DECLSPEC void SDLCALL SDL_OpenHarmonySetSurfaceCallbacks(void (*on_created)(void), void (*on_destroyed)(void))
 {
+    bool already_valid = false;
     SDL_OpenHarmonyLockActivityMutex();
     alicehub_surface_created_cb = on_created;
     alicehub_surface_destroyed_cb = on_destroyed;
+    already_valid = (on_created != NULL) && SDL_OpenHarmonyHasValidSurface();
     SDL_OpenHarmonyUnlockActivityMutex();
+    if (already_valid) {
+        on_created();
+    }
 }
 
 // Callbacks into our custom XComponent.
@@ -278,7 +705,10 @@ static void SDL_XComponent_OnSurfaceChangedCallback(OH_NativeXComponent* compone
 
 static void SDL_XComponent_OnSurfaceDestroyedCallback(OH_NativeXComponent* component, void* window)
 {
-    SDL_OpenHarmonyVideoSurfaceDestroyed(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    const bool matched_active = SDL_OpenHarmonyVideoSurfaceDestroyedMatched(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
+    if (!matched_active) {
+        return;
+    }
     SDL_OpenHarmonyLockActivityMutex();
     void (*cb)(void) = alicehub_surface_destroyed_cb;
     SDL_OpenHarmonyUnlockActivityMutex();
@@ -305,7 +735,6 @@ SDL_DECLSPEC void SDLCALL SDL_OpenHarmonySetSurfaceCallbacks(void (*on_created)(
 // Callbacks into our custom XComponent.
 static void SDL_XComponent_OnSurfaceCreatedCallback(OH_NativeXComponent* component, void* window)
 {
-    SDL_assert(native_resource_mgr != NULL);   // ArkTS should have sent us this at startup. Are you using our startup scripts?
     extern void SDL_OpenHarmonyMainSurfaceCreated(void);  // this is in src/main/openharmony/SDL_sysmain_runapp.c
     SDL_OpenHarmonyVideoSurfaceCreated(component, window);  // this is in src/video/openharmony/SDL_openharmonyvideo.c
     SDL_OpenHarmonyLockActivityMutex();
@@ -313,8 +742,11 @@ static void SDL_XComponent_OnSurfaceCreatedCallback(OH_NativeXComponent* compone
     SDL_OpenHarmonyUnlockActivityMutex();
     if (cb) {
         cb();
-    } else {
+    } else if (sdl_take_over_ability) {
         SDL_OpenHarmonyMainSurfaceCreated();  // start the actual native code app if this is the first surface.
+    } else {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, "SDL/STARTUP",
+                     "XComponent surface created before custom surface callback was registered; deferring replay");
     }
 }
 
@@ -548,7 +980,7 @@ static napi_value SDL_JS_UIAbility_OnWindowStageCreate(napi_env env, napi_callba
 }]=])
 
 # Fix 1: SDL_JS_ProvideArkTSObjects optional 6th arg takeOverAbility
-sdl3_patch_exact("${ohos_core_c}" "Fix 1: SDL_JS_ProvideArkTSObjects optional takeOverAbility"
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1: SDL_JS_ProvideArkTSObjects optional takeOverAbility"
 [=[// ArkTS calls this once near startup to pass us the Ability, so we can call back into Javascript as necessary.
 static napi_value SDL_JS_ProvideArkTSObjects(napi_env env, napi_callback_info info)
 {
@@ -617,10 +1049,53 @@ static napi_value SDL_JS_ProvideArkTSObjects(napi_env env, napi_callback_info in
 
     if (take_over_ability) {
         TakeOverUIAbility(env, ability);
+    }]=]
+[=[// ArkTS calls this once near startup to pass us the Ability, so we can call back into Javascript as necessary.
+static napi_value SDL_JS_ProvideArkTSObjects(napi_env env, napi_callback_info info)
+{
+    if (native_resource_mgr) {
+        return GetNapiUndefined(env);
+    }
+
+    // we don't bother cleaning up most things in this function, because they are intended to live as long as the process.
+    // !!! FIXME: but for completeness, maybe we should, in SDL_JS_UIAbility_OnDestroy().
+    SDL_JS_ENTRY(6);
+    if (argc < 5 || argc > 6) {
+        // if you hit this, we probably changed either this C code or the ArkTS code in EntryAbility.ets and you need to update one or both to get the back in sync.
+        OH_LOG_Print(LOG_APP, LOG_FATAL, LOG_DOMAIN, "SDL/STARTUP", "ProvideArkTSObjects: expected 5 or 6 objects, but got %{public}d! Script is out of sync? Aborting!", (int) argc);
+        exit(1);
+    }
+
+    bool take_over_ability = true;
+    if (argc >= 6) {
+        napi_valuetype argtype = napi_undefined;
+        if (napi_typeof(env, argv[5], &argtype) == napi_ok && argtype == napi_boolean) {
+            bool val = true;
+            if (napi_get_value_bool(env, argv[5], &val) == napi_ok) {
+                take_over_ability = val;
+            }
+        }
+    }
+
+    sdl_take_over_ability = take_over_ability;
+
+    napi_value ability = argv[0];
+    napi_value atmanager = argv[1];
+    napi_value i18nsystem = argv[2];
+    napi_value pointer = argv[3];
+    napi_value ime_controller = argv[4];
+    napi_create_reference(env, ability, 1, &ability_object_ref);
+    napi_create_reference(env, atmanager, 1, &atmanager_ref);
+    napi_create_reference(env, i18nsystem, 1, &i18nsystem_ref);
+    napi_create_reference(env, pointer, 1, &pointer_ref);
+    napi_create_reference(env, ime_controller, 1, &ime_controller_ref);
+
+    if (take_over_ability) {
+        TakeOverUIAbility(env, ability);
     }]=])
 
 # Fix 1 + Fix 2: Export all explicit NAPI functions & guard commonevent_subscriber once-init
-sdl3_patch_exact("${ohos_core_c}" "Fix 1+2: SDL_Init_Native_Interfaces NAPI exports & commonevent guard"
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1+2: SDL_Init_Native_Interfaces NAPI exports & commonevent guard"
 [=[    napi_property_descriptor desc[] = {
         { "provideArkTSObjects", NULL, SDL_JS_ProvideArkTSObjects, NULL, NULL, NULL, napi_default, NULL },
     };
@@ -701,6 +1176,66 @@ sdl3_patch_exact("${ohos_core_c}" "Fix 1+2: SDL_Init_Native_Interfaces NAPI expo
     };
     OH_NativeXComponent_RegisterCallback(nativeXComponent, &xcomp_callbacks);
     OH_NativeXComponent_RegisterOnFrameCallback(nativeXComponent, SDL_XComponent_OnFrameCallback);
+
+    static OH_NativeXComponent_MouseEvent_Callback xcomp_mouse_callbacks = {
+        .DispatchMouseEvent = SDL_XComponent_DispatchMouseEventCallback,
+        .DispatchHoverEvent = SDL_XComponent_DispatchHoverEventCallback
+    };
+    OH_NativeXComponent_RegisterMouseEventCallback(nativeXComponent, &xcomp_mouse_callbacks);
+
+    // only AXIS events supported here, at the moment, apparently, but most of the other things (mouse, touch, key) come through other supported callbacks.
+    // "Axis" in this case only means mousewheel, afaict.
+    OH_NativeXComponent_RegisterUIInputEventCallback(nativeXComponent, SDL_XComponent_DispatchUIInputEventCallback, ARKUI_UIINPUTEVENT_TYPE_AXIS);
+
+    OH_NativeXComponent_RegisterKeyEventCallback(nativeXComponent, SDL_XComponent_DispatchKeyEventCallback);
+
+    if (!commonevent_subscriber) {
+        static const char * const common_events[] = { COMMON_EVENT_LOCALE_CHANGED };
+        CommonEvent_SubscribeInfo *subinfo = OH_CommonEvent_CreateSubscribeInfo((const char **) common_events, SDL_arraysize(common_events));
+        if (subinfo) {
+            commonevent_subscriber = OH_CommonEvent_CreateSubscriber(subinfo, OpenHarmonyCommonEventReceiver);
+            if (commonevent_subscriber) {
+                OH_CommonEvent_Subscribe(commonevent_subscriber);
+            }
+            OH_CommonEvent_DestroySubscribeInfo(subinfo);
+        }
+    }]=]
+[=[    napi_property_descriptor desc[] = {
+        { "provideArkTSObjects", NULL, SDL_JS_ProvideArkTSObjects, NULL, NULL, NULL, napi_default, NULL },
+        { "setMainWindow", NULL, SDL_JS_SetMainWindow, NULL, NULL, NULL, napi_default, NULL },
+        { "onForeground", NULL, SDL_JS_UIAbility_OnForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "onBackground", NULL, SDL_JS_UIAbility_OnBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "onWillForeground", NULL, SDL_JS_UIAbility_OnWillForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "onDidForeground", NULL, SDL_JS_UIAbility_OnDidForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "onWillBackground", NULL, SDL_JS_UIAbility_OnWillBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "onDidBackground", NULL, SDL_JS_UIAbility_OnDidBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "onDestroy", NULL, SDL_JS_UIAbility_OnDestroy, NULL, NULL, NULL, napi_default, NULL },
+        { "onMemoryLevel", NULL, SDL_JS_UIAbility_OnMemoryLevel, NULL, NULL, NULL, napi_default, NULL },
+        { "onConfigurationUpdate", NULL, SDL_JS_UIAbility_OnConfigurationUpdate, NULL, NULL, NULL, napi_default, NULL },
+    };
+    napi_define_properties(env, exports, SDL_arraysize(desc), desc);
+
+    // Wire into our XComponent, so we can take control from C code. If any of this fails, I assume the app will either blow up or do nothing.
+    napi_value xcompobj = GetNapiObjField(env, exports, OH_NATIVE_XCOMPONENT_OBJ);
+    if (!xcompobj) {
+        return exports;
+    }
+
+    OH_NativeXComponent *nativeXComponent = NULL;
+    if (napi_unwrap(env, xcompobj, (void **) &nativeXComponent) != napi_ok || !nativeXComponent) {
+        return exports;
+    }
+
+    static OH_NativeXComponent_Callback xcomp_callbacks = {  // this MUST be static! It keeps a pointer to this, and doesn't make a copy, afaict!
+        .OnSurfaceCreated = SDL_XComponent_OnSurfaceCreatedCallback,
+        .OnSurfaceChanged = SDL_XComponent_OnSurfaceChangedCallback,
+        .OnSurfaceDestroyed = SDL_XComponent_OnSurfaceDestroyedCallback,
+        .DispatchTouchEvent = SDL_XComponent_DispatchTouchEventCallback
+    };
+    OH_NativeXComponent_RegisterCallback(nativeXComponent, &xcomp_callbacks);
+    if (sdl_take_over_ability) {
+        OH_NativeXComponent_RegisterOnFrameCallback(nativeXComponent, SDL_XComponent_OnFrameCallback);
+    }
 
     static OH_NativeXComponent_MouseEvent_Callback xcomp_mouse_callbacks = {
         .DispatchMouseEvent = SDL_XComponent_DispatchMouseEventCallback,
@@ -1073,6 +1608,33 @@ sdl3_patch_exact("${ohos_window_c}" "Fix 5: Mutex-guarded OPENHARMONY_CreateWind
 
     void *voidxcomp = NULL, *native_window = NULL;
     SDL_OpenHarmonyGetNativeWindowPointersLocked(&voidxcomp, &native_window);]=])
+
+sdl3_patch_exact("${ohos_window_c}" "Fix 5: Guard 0x0 XComponent size in OPENHARMONY_CreateWindow"
+[=[    uint64_t w, h;
+    OH_NativeXComponent_GetXComponentSize(native_xcomponent, native_window, &w, &h);
+
+    // Adjust the window data to match the screen
+    window->x = 0;
+    window->y = 0;
+    window->w = (int) w;
+    window->h = (int) h;]=]
+[=[    uint64_t w = 0, h = 0;
+    if (OH_NativeXComponent_GetXComponentSize(native_xcomponent, native_window, &w, &h) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS || w == 0 || h == 0) {
+        SDL_VideoDisplay *dpy = SDL_GetPrimaryDisplay() ? SDL_GetVideoDisplay(SDL_GetPrimaryDisplay()) : NULL;
+        if (dpy && dpy->desktop_mode.w > 0 && dpy->desktop_mode.h > 0) {
+            w = (uint64_t) dpy->desktop_mode.w;
+            h = (uint64_t) dpy->desktop_mode.h;
+        } else {
+            w = (window->w > 0) ? (uint64_t) window->w : 1280;
+            h = (window->h > 0) ? (uint64_t) window->h : 720;
+        }
+    }
+
+    // Adjust the window data to match the screen
+    window->x = 0;
+    window->y = 0;
+    window->w = (int) w;
+    window->h = (int) h;]=])
 
 sdl3_patch_exact("${ohos_window_c}" "Fix 5: Consume surface_changed & unlock mutex in OPENHARMONY_CreateWindow"
 [=[    window->internal = data;
@@ -1550,4 +2112,305 @@ void OPENHARMONY_PumpEvents(SDL_VideoDevice *_this)
     }
     SDL_OpenHarmonyUnlockActivityMutex();
 #endif
+}]=])
+
+# ---------------------------------------------------------------------------
+# 7. src/audio/ohaudio/SDL_ohaudio.c (Fix 5: latency fallback & zero-frame guard)
+# ---------------------------------------------------------------------------
+set(ohos_audio_c "${SOURCE_DIR}/src/audio/ohaudio/SDL_ohaudio.c")
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 5: OHAudio normal-latency fallback and zero-frame divide-by-zero guard"
+[=[    if (device->recording) {
+        // try to use a microphone that is for recording external audio, otherwise you might end up with one used for telephone calls right when holding the device near your face.
+        ctx.OH_AudioStreamBuilder_SetCapturerInfo(builder, AUDIOSTREAM_SOURCE_TYPE_CAMCORDER);
+        ctx.OH_AudioStreamBuilder_SetCapturerReadDataCallback(builder, ReadDataCallback, device);
+        // !!! FIXME: we can't seem to bind a stream to a specific device, so I don't see a lot of value in knowing when routing changes.
+        //OH_AudioStream_Result OH_AudioStreamBuilder_SetCapturerDeviceChangeCallback(OH_AudioStreamBuilder* builder, OH_AudioCapturer_OnDeviceChangeCallback  callback, void* userData);
+        ctx.OH_AudioStreamBuilder_SetCapturerErrorCallback(builder, ErrorCallbackCapturer, device);
+        res = ctx.OH_AudioStreamBuilder_GenerateCapturer(builder, &hidden->stream.capturer);
+    } else {
+        SetOptionalStreamUsage(builder);
+        ctx.OH_AudioStreamBuilder_SetRendererErrorCallback(builder, ErrorCallbackRenderer, device);
+        ctx.OH_AudioStreamBuilder_SetRendererWriteDataCallback(builder, WriteDataCallback, device);
+        // !!! FIXME: we can't seem to bind a stream to a specific device, so I don't see a lot of value in knowing when routing changes.
+        //OH_AudioStream_Result OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(OH_AudioStreamBuilder* builder, OH_AudioRenderer_OutputDeviceChangeCallback callback, void* userData);
+        res = ctx.OH_AudioStreamBuilder_GenerateRenderer(builder, &hidden->stream.renderer);
+    }
+
+    ctx.OH_AudioStreamBuilder_Destroy(builder);
+
+    if (res != AUDIOSTREAM_SUCCESS) {
+        LOGI("SDL Failed OH_AudioStreamBuilder_Generate%s %d %s", streamtypestr, res, AudioStreamResultToString(res));
+        return SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(res));
+    }
+
+    // !!! FIXME: it's not clear to me if OHAudio streams will promise you the format you requested, converting if necessary, if Generate(Renderer|Capturer) succeeded.
+    // !!! FIXME:  AAudio goes and queries to see what it _actually_ got from the stream, so we'll do that too.
+
+    // I assume all of these succeed...why would it fail to tell you the sampling rate of the stream, etc?
+    int32_t sample_frames = 0, freq = 0, channels = 0;
+    if (device->recording) {
+        ctx.OH_AudioCapturer_GetFrameSizeInCallback(hidden->stream.capturer, &sample_frames);
+        ctx.OH_AudioCapturer_GetSamplingRate(hidden->stream.capturer, &freq);
+        ctx.OH_AudioCapturer_GetChannelCount(hidden->stream.capturer, &channels);
+        ctx.OH_AudioCapturer_GetSampleFormat(hidden->stream.capturer, &format);
+    } else {
+        ctx.OH_AudioRenderer_GetFrameSizeInCallback(hidden->stream.renderer, &sample_frames);
+        ctx.OH_AudioRenderer_GetSamplingRate(hidden->stream.renderer, &freq);
+        ctx.OH_AudioRenderer_GetChannelCount(hidden->stream.renderer, &channels);
+        ctx.OH_AudioRenderer_GetSampleFormat(hidden->stream.renderer, &format);
+    }
+
+    device->sample_frames = (int) sample_frames;  // OHAudio docs claim this is always consistent, never returns something like AAUDIO_UNSPECIFIED like AAudio.
+    device->spec.freq = (int) freq;
+    device->spec.channels = (int) channels;]=]
+[=[    if (device->recording) {
+        // try to use a microphone that is for recording external audio, otherwise you might end up with one used for telephone calls right when holding the device near your face.
+        ctx.OH_AudioStreamBuilder_SetCapturerInfo(builder, AUDIOSTREAM_SOURCE_TYPE_CAMCORDER);
+        ctx.OH_AudioStreamBuilder_SetCapturerReadDataCallback(builder, ReadDataCallback, device);
+        // !!! FIXME: we can't seem to bind a stream to a specific device, so I don't see a lot of value in knowing when routing changes.
+        //OH_AudioStream_Result OH_AudioStreamBuilder_SetCapturerDeviceChangeCallback(OH_AudioStreamBuilder* builder, OH_AudioCapturer_OnDeviceChangeCallback  callback, void* userData);
+        ctx.OH_AudioStreamBuilder_SetCapturerErrorCallback(builder, ErrorCallbackCapturer, device);
+        res = ctx.OH_AudioStreamBuilder_GenerateCapturer(builder, &hidden->stream.capturer);
+        if (res != AUDIOSTREAM_SUCCESS) {
+            ctx.OH_AudioStreamBuilder_SetLatencyMode(builder, AUDIOSTREAM_LATENCY_MODE_NORMAL);
+            res = ctx.OH_AudioStreamBuilder_GenerateCapturer(builder, &hidden->stream.capturer);
+        }
+    } else {
+        SetOptionalStreamUsage(builder);
+        ctx.OH_AudioStreamBuilder_SetRendererErrorCallback(builder, ErrorCallbackRenderer, device);
+        ctx.OH_AudioStreamBuilder_SetRendererWriteDataCallback(builder, WriteDataCallback, device);
+        // !!! FIXME: we can't seem to bind a stream to a specific device, so I don't see a lot of value in knowing when routing changes.
+        //OH_AudioStream_Result OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(OH_AudioStreamBuilder* builder, OH_AudioRenderer_OutputDeviceChangeCallback callback, void* userData);
+        res = ctx.OH_AudioStreamBuilder_GenerateRenderer(builder, &hidden->stream.renderer);
+        if (res != AUDIOSTREAM_SUCCESS) {
+            ctx.OH_AudioStreamBuilder_SetLatencyMode(builder, AUDIOSTREAM_LATENCY_MODE_NORMAL);
+            res = ctx.OH_AudioStreamBuilder_GenerateRenderer(builder, &hidden->stream.renderer);
+        }
+    }
+
+    ctx.OH_AudioStreamBuilder_Destroy(builder);
+
+    if (res != AUDIOSTREAM_SUCCESS) {
+        LOGI("SDL Failed OH_AudioStreamBuilder_Generate%s %d %s", streamtypestr, res, AudioStreamResultToString(res));
+        return SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(res));
+    }
+
+    // !!! FIXME: it's not clear to me if OHAudio streams will promise you the format you requested, converting if necessary, if Generate(Renderer|Capturer) succeeded.
+    // !!! FIXME:  AAudio goes and queries to see what it _actually_ got from the stream, so we'll do that too.
+
+    // I assume all of these succeed...why would it fail to tell you the sampling rate of the stream, etc?
+    int32_t sample_frames = 0, freq = 0, channels = 0;
+    if (device->recording) {
+        ctx.OH_AudioCapturer_GetFrameSizeInCallback(hidden->stream.capturer, &sample_frames);
+        ctx.OH_AudioCapturer_GetSamplingRate(hidden->stream.capturer, &freq);
+        ctx.OH_AudioCapturer_GetChannelCount(hidden->stream.capturer, &channels);
+        ctx.OH_AudioCapturer_GetSampleFormat(hidden->stream.capturer, &format);
+    } else {
+        ctx.OH_AudioRenderer_GetFrameSizeInCallback(hidden->stream.renderer, &sample_frames);
+        ctx.OH_AudioRenderer_GetSamplingRate(hidden->stream.renderer, &freq);
+        ctx.OH_AudioRenderer_GetChannelCount(hidden->stream.renderer, &channels);
+        ctx.OH_AudioRenderer_GetSampleFormat(hidden->stream.renderer, &format);
+    }
+
+    if (sample_frames <= 0) {
+        sample_frames = (device->sample_frames > 0) ? device->sample_frames : 1024;
+    }
+    if (freq <= 0) {
+        freq = (device->spec.freq > 0) ? device->spec.freq : 48000;
+    }
+    if (channels <= 0) {
+        channels = (device->spec.channels > 0) ? device->spec.channels : 2;
+    }
+
+    device->sample_frames = (int) sample_frames;
+    device->spec.freq = (int) freq;
+    device->spec.channels = (int) channels;]=])
+
+# ---------------------------------------------------------------------------
+# 8. src/video/openharmony/SDL_openharmonyclipboard.c (Fix 5: teardown race guard)
+# ---------------------------------------------------------------------------
+set(ohos_clipboard_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyclipboard.c")
+
+sdl3_patch_exact("${ohos_clipboard_c}" "Fix 5: Synchronize PasteboardNotifyCallback against OPENHARMONY_QuitClipboard"
+[=[#include "SDL_openharmonyvideo.h"
+#include "SDL_openharmonyclipboard.h"
+#include "../../core/openharmony/SDL_openharmony.h"
+#include "../../events/SDL_events_c.h"
+
+static void PasteboardNotifyCallback(void *userdata, Pasteboard_NotifyType type)
+{
+    SDL_assert(userdata != NULL);
+    SDL_VideoDevice *_this = (SDL_VideoDevice *) userdata;
+    SDL_VideoData *data = _this->internal;
+
+    if (data->clipboard_set) {
+        data->clipboard_set = false;  // this was us, ignore it.
+        return;
+    }
+
+    OH_Pasteboard *pasteboard = (OH_Pasteboard *) data->oh_pasteboard;
+    SDL_assert(pasteboard != NULL);
+
+    const char *mimetype = "text/plain";
+    if (OH_Pasteboard_HasType(pasteboard, mimetype)) {
+        const size_t slen = SDL_strlen(mimetype);
+        const size_t allocationsize = (slen + 1) + (sizeof (char *) * 2);
+        char **new_mime_types = SDL_AllocateTemporaryMemory(allocationsize);
+        if (new_mime_types) {
+            char *ptr = (char *)(new_mime_types + 2);
+            SDL_strlcpy(ptr, mimetype, slen + 1);
+            new_mime_types[0] = ptr;
+            new_mime_types[1] = NULL;
+            SDL_SendClipboardUpdate(false, new_mime_types, 1);
+        }
+    }
+}
+
+static void PasteboardFinalizeCallback(void *userdata)
+{
+    // do nothing.
+}
+
+void OPENHARMONY_InitClipboard(SDL_VideoDevice *_this)
+{
+    SDL_VideoData *data = _this->internal;
+
+    data->clipboard_set = false;
+
+    OH_Pasteboard *pasteboard = OH_Pasteboard_Create();
+    data->oh_pasteboard = pasteboard;
+
+    OH_PasteboardObserver *observer = OH_PasteboardObserver_Create();
+    data->oh_pasteboard_observer = observer;
+    if (observer) {
+        OH_PasteboardObserver_SetData(observer, _this, PasteboardNotifyCallback, PasteboardFinalizeCallback);
+    }
+
+    if (pasteboard && observer) {
+        OH_Pasteboard_Subscribe(pasteboard, NOTIFY_LOCAL_DATA_CHANGE, observer);
+    }
+}
+
+void OPENHARMONY_QuitClipboard(SDL_VideoDevice *_this)
+{
+    SDL_VideoData *data = _this->internal;
+
+    OH_PasteboardObserver *observer = (OH_PasteboardObserver *) data->oh_pasteboard_observer;
+    OH_Pasteboard *pasteboard = (OH_Pasteboard *) data->oh_pasteboard;
+
+    if (observer && pasteboard) {
+        OH_Pasteboard_Unsubscribe(pasteboard, NOTIFY_LOCAL_DATA_CHANGE, observer);
+    }
+
+    if (observer) {
+        OH_PasteboardObserver_Destroy(observer);
+        data->oh_pasteboard_observer = NULL;
+    }
+
+    if (pasteboard) {
+        OH_Pasteboard_Destroy(pasteboard);
+        data->oh_pasteboard = NULL;
+    }
+}]=]
+[=[#include <pthread.h>
+#include "SDL_openharmonyvideo.h"
+#include "SDL_openharmonyclipboard.h"
+#include "../../core/openharmony/SDL_openharmony.h"
+#include "../../events/SDL_events_c.h"
+
+static pthread_mutex_t ohos_clipboard_mutex = PTHREAD_MUTEX_INITIALIZER;
+static SDL_VideoDevice *ohos_clipboard_device = NULL;
+
+static void PasteboardNotifyCallback(void *userdata, Pasteboard_NotifyType type)
+{
+    (void) type;
+    pthread_mutex_lock(&ohos_clipboard_mutex);
+    SDL_VideoDevice *_this = (SDL_VideoDevice *) userdata;
+    if (!_this || _this != ohos_clipboard_device || !_this->internal) {
+        pthread_mutex_unlock(&ohos_clipboard_mutex);
+        return;
+    }
+    SDL_VideoData *data = _this->internal;
+
+    if (data->clipboard_set) {
+        data->clipboard_set = false;  // this was us, ignore it.
+        pthread_mutex_unlock(&ohos_clipboard_mutex);
+        return;
+    }
+
+    OH_Pasteboard *pasteboard = (OH_Pasteboard *) data->oh_pasteboard;
+    if (!pasteboard) {
+        pthread_mutex_unlock(&ohos_clipboard_mutex);
+        return;
+    }
+
+    const char *mimetype = "text/plain";
+    if (OH_Pasteboard_HasType(pasteboard, mimetype)) {
+        const size_t slen = SDL_strlen(mimetype);
+        const size_t allocationsize = (slen + 1) + (sizeof (char *) * 2);
+        char **new_mime_types = SDL_AllocateTemporaryMemory(allocationsize);
+        if (new_mime_types) {
+            char *ptr = (char *)(new_mime_types + 2);
+            SDL_strlcpy(ptr, mimetype, slen + 1);
+            new_mime_types[0] = ptr;
+            new_mime_types[1] = NULL;
+            SDL_SendClipboardUpdate(false, new_mime_types, 1);
+        }
+    }
+    pthread_mutex_unlock(&ohos_clipboard_mutex);
+}
+
+static void PasteboardFinalizeCallback(void *userdata)
+{
+    (void) userdata;
+}
+
+void OPENHARMONY_InitClipboard(SDL_VideoDevice *_this)
+{
+    pthread_mutex_lock(&ohos_clipboard_mutex);
+    SDL_VideoData *data = _this->internal;
+    ohos_clipboard_device = _this;
+    data->clipboard_set = false;
+
+    OH_Pasteboard *pasteboard = OH_Pasteboard_Create();
+    data->oh_pasteboard = pasteboard;
+
+    OH_PasteboardObserver *observer = OH_PasteboardObserver_Create();
+    data->oh_pasteboard_observer = observer;
+    if (observer) {
+        OH_PasteboardObserver_SetData(observer, _this, PasteboardNotifyCallback, PasteboardFinalizeCallback);
+    }
+    pthread_mutex_unlock(&ohos_clipboard_mutex);
+
+    if (pasteboard && observer) {
+        OH_Pasteboard_Subscribe(pasteboard, NOTIFY_LOCAL_DATA_CHANGE, observer);
+    }
+}
+
+void OPENHARMONY_QuitClipboard(SDL_VideoDevice *_this)
+{
+    pthread_mutex_lock(&ohos_clipboard_mutex);
+    SDL_VideoData *data = _this->internal;
+    if (ohos_clipboard_device == _this) {
+        ohos_clipboard_device = NULL;
+    }
+
+    OH_PasteboardObserver *observer = (OH_PasteboardObserver *) data->oh_pasteboard_observer;
+    OH_Pasteboard *pasteboard = (OH_Pasteboard *) data->oh_pasteboard;
+    data->oh_pasteboard_observer = NULL;
+    data->oh_pasteboard = NULL;
+    pthread_mutex_unlock(&ohos_clipboard_mutex);
+
+    if (observer && pasteboard) {
+        OH_Pasteboard_Unsubscribe(pasteboard, NOTIFY_LOCAL_DATA_CHANGE, observer);
+    }
+
+    if (observer) {
+        OH_PasteboardObserver_Destroy(observer);
+    }
+
+    if (pasteboard) {
+        OH_Pasteboard_Destroy(pasteboard);
+    }
 }]=])

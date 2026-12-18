@@ -2442,8 +2442,10 @@ int gfx_init(void)
 #endif
 
 	uint32_t flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO;
+#ifndef ALICEHUB_OHOS
 	if (config.joypad)
 		flags |= SDL_INIT_GAMECONTROLLER;
+#endif
 	if (SDL_Init(flags) < 0)
 		ERROR("SDL_Init failed: %s", SDL_GetError());
 
@@ -2478,8 +2480,10 @@ int gfx_init(void)
 #else
 	uint32_t window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
 #endif
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
+#ifdef ALICEHUB_IOS
 	window_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
+#elif defined(ALICEHUB_OHOS)
+	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
 #elif defined(__SWITCH__) || defined(__vita__)
 	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #else

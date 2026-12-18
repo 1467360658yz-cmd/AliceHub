@@ -690,7 +690,9 @@ static void window_init(const char *render_driver) {
 	SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 #endif
 
-	SDL_Init(SDL_INIT_VIDEO);
+	if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+		SYSERROR("SDL_Init(SDL_INIT_VIDEO) failed: %s", SDL_GetError());
+	}
 	
 #ifdef __EMSCRIPTEN__
 	// Stop SDL from calling emscripten_sleep() in functions that are called
@@ -741,12 +743,18 @@ static void window_init(const char *render_driver) {
 
 	gfx_window = sdl_CreateWindow(
 		title, SYS35_DEFAULT_WIDTH, SYS35_DEFAULT_HEIGHT, flags);
+	if (!gfx_window) {
+		SYSERROR("SDL_CreateWindow failed: %s", SDL_GetError());
+	}
 #if XSYSTEM35_SDL_VERSION == 2
 #ifdef __ANDROID__
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
 #endif
 #endif
 	gfx_renderer = sdl_CreateRenderer(gfx_window);
+	if (!gfx_renderer) {
+		SYSERROR("SDL_CreateRenderer failed: %s", SDL_GetError());
+	}
 #ifdef ALICEHUB_IOS
 	alicehub_ios_set_background_hook(ios_background_changed);
 	alicehub_ios_set_audio_retry_hook(mixer_retry_audio_device);

@@ -136,6 +136,7 @@ struct GamePage {
   private pageDisappeared: boolean = false;
   private launchRetryTimerId: number = -1;
   private exitWaitTimerId: number = -1;
+  private immersiveLandscapeInFlight: boolean = false;
 
   private clearLifecycleTimers(): void {
     if (this.launchRetryTimerId !== -1) {
@@ -290,6 +291,10 @@ struct GamePage {
   }
 
   private enterImmersiveLandscape(): void {
+    if (this.immersiveLandscapeInFlight || this.pageDisappeared) {
+      return;
+    }
+    this.immersiveLandscapeInFlight = true;
     this.resolveMainWindow().then(async (win: window.Window | null) => {
       if (win === null || this.pageDisappeared) {
         return;
@@ -305,6 +310,8 @@ struct GamePage {
       }
     }).catch((_err: Error) => {
       // Ignore
+    }).finally(() => {
+      this.immersiveLandscapeInFlight = false;
     });
   }
 

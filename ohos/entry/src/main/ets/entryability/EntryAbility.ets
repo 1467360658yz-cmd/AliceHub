@@ -15,6 +15,16 @@ import { GlobalSettings } from '../model/Types';
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubEntryAbility';
 
+class SdlPointerBridge {
+  setPointerVisibleSync(visible: boolean): void {
+    try {
+      pointer.setPointerVisibleSync(visible);
+    } catch (_err) {
+      // Ignore on touch-only devices where pointer visibility is unsupported
+    }
+  }
+}
+
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
 
@@ -30,7 +40,7 @@ export default class EntryAbility extends UIAbility {
         this,
         abilityAccessCtrl.createAtManager(),
         i18n.System,
-        pointer.setPointerVisibleSync,
+        new SdlPointerBridge(),
         inputMethod.getController(),
         false
       );
@@ -48,24 +58,39 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private bindMainWindow(win: window.Window): void {
+    this.mainWindow = win;
+    AppStorage.setOrCreate<window.Window>('alicehub_window', win);
+    try {
+      sdl.setMainWindow(win);
+    } catch (sdlErr) {
+      const msg: string = sdlErr instanceof Error ? sdlErr.message : String(sdlErr);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'sdl.setMainWindow failed: %{public}s', msg);
+    }
+    const mode: number = this.context.config.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+    this.applySystemBarStyle(win, mode);
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onWindowStageCreate');
-    windowStage.getMainWindow((err: BusinessError, win: window.Window) => {
-      if (err !== undefined && err !== null && err.code !== 0) {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'getMainWindow failed: %{public}d %{public}s', err.code, err.message);
-      } else {
-        this.mainWindow = win;
-        AppStorage.setOrCreate<window.Window>('alicehub_window', win);
-        try {
-          sdl.setMainWindow(win);
-        } catch (sdlErr) {
-          const msg: string = sdlErr instanceof Error ? sdlErr.message : String(sdlErr);
-          hilog.error(LOG_DOMAIN, LOG_TAG, 'sdl.setMainWindow failed: %{public}s', msg);
+    let boundSync: boolean = false;
+    try {
+      const syncWin: window.Window = windowStage.getMainWindowSync();
+      this.bindMainWindow(syncWin);
+      boundSync = true;
+    } catch (_syncErr) {
+      boundSync = false;
+    }
+
+    if (!boundSync) {
+      windowStage.getMainWindow((err: BusinessError, win: window.Window) => {
+        if (err !== undefined && err !== null && err.code !== 0) {
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'getMainWindow failed: %{public}d %{public}s', err.code, err.message);
+        } else {
+          this.bindMainWindow(win);
         }
-        const mode: number = this.context.config.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
-        this.applySystemBarStyle(win, mode);
-      }
-    });
+      });
+    }
 
     windowStage.loadContent('pages/Index', (err: BusinessError) => {
       if (err !== undefined && err !== null && err.code !== 0) {

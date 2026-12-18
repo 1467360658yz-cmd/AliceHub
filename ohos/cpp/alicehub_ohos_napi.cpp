@@ -605,9 +605,10 @@ bool ensure_sdl2_symbols(bool allow_load)
     if (g_sdl2_syms_ready.load(std::memory_order_relaxed))
         return g_sdl_syms.push_event != nullptr;
 
+    /* Never pass RTLD_GLOBAL for libSDL2.so to avoid colliding with libSDL3.so */
     void *h = dlopen("libSDL2.so", RTLD_NOW | RTLD_NOLOAD);
     if (!h && allow_load)
-        h = dlopen("libSDL2.so", RTLD_NOW | RTLD_GLOBAL);
+        h = dlopen("libSDL2.so", RTLD_NOW | RTLD_LOCAL);
     if (!h)
         return false;
 
@@ -753,19 +754,34 @@ void on_surface_destroyed_bridge_hook(void)
 /* AI translation C trampoline -> JS main thread                             */
 /* ------------------------------------------------------------------------- */
 
+void clear_pending_napi_exception(napi_env env)
+{
+    bool pending = false;
+    if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+        napi_value exc = nullptr;
+        napi_get_and_clear_last_exception(env, &exc);
+    }
+}
+
 void call_js_ai_translate(napi_env env, napi_value js_cb, void * /*context*/, void *data)
 {
     auto *payload = static_cast<AiSourcePayload *>(data);
     if (!payload)
         return;
     if (env && js_cb) {
-        napi_value arg = nullptr;
-        if (napi_create_string_utf8(env, payload->source_text.c_str(),
-                                    payload->source_text.size(), &arg) == napi_ok) {
-            napi_value undefined = nullptr;
-            napi_get_undefined(env, &undefined);
-            napi_value result = nullptr;
-            napi_call_function(env, undefined, js_cb, 1, &arg, &result);
+        napi_handle_scope scope = nullptr;
+        if (napi_open_handle_scope(env, &scope) == napi_ok && scope) {
+            napi_value arg = nullptr;
+            if (napi_create_string_utf8(env, payload->source_text.c_str(),
+                                        payload->source_text.size(), &arg) == napi_ok) {
+                napi_value undefined = nullptr;
+                napi_get_undefined(env, &undefined);
+                napi_value result = nullptr;
+                if (napi_call_function(env, undefined, js_cb, 1, &arg, &result) != napi_ok) {
+                    clear_pending_napi_exception(env);
+                }
+            }
+            napi_close_handle_scope(env, scope);
         }
     }
     delete payload;
@@ -795,14 +811,20 @@ void call_js_on_exit(napi_env env, napi_value js_cb, void * /*context*/, void *d
     if (!payload)
         return;
     if (env && js_cb) {
-        napi_value argv[2] = { nullptr, nullptr };
-        napi_create_int32(env, payload->exit_code, &argv[0]);
-        napi_create_string_utf8(env, payload->error_message.c_str(),
-                                payload->error_message.size(), &argv[1]);
-        napi_value undefined = nullptr;
-        napi_get_undefined(env, &undefined);
-        napi_value result = nullptr;
-        napi_call_function(env, undefined, js_cb, 2, argv, &result);
+        napi_handle_scope scope = nullptr;
+        if (napi_open_handle_scope(env, &scope) == napi_ok && scope) {
+            napi_value argv[2] = { nullptr, nullptr };
+            napi_create_int32(env, payload->exit_code, &argv[0]);
+            napi_create_string_utf8(env, payload->error_message.c_str(),
+                                    payload->error_message.size(), &argv[1]);
+            napi_value undefined = nullptr;
+            napi_get_undefined(env, &undefined);
+            napi_value result = nullptr;
+            if (napi_call_function(env, undefined, js_cb, 2, argv, &result) != napi_ok) {
+                clear_pending_napi_exception(env);
+            }
+            napi_close_handle_scope(env, scope);
+        }
     }
     delete payload;
 }
@@ -1156,12 +1178,17 @@ void *game_thread_main(void *arg)
         }
 
         eng_session->active.store(false, std::memory_order_release);
+        bool is_latest_gen = false;
+        {
+            std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+            is_latest_gen = (g_launch_generation == session->launch_gen);
+        }
         {
             std::lock_guard<std::mutex> lock(g_engine_mutex);
             if (g_engine_session == eng_session) {
                 g_engine_session.reset();
             }
-            if (!g_launch_pending.load(std::memory_order_acquire)) {
+            if (is_latest_gen && !g_launch_pending.load(std::memory_order_acquire)) {
                 g_cached = CachedRuntimeOptions{};
             }
         }
@@ -1181,8 +1208,13 @@ void *game_thread_main(void *arg)
 
 finish:
     {
+        bool is_latest_gen = false;
+        {
+            std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+            is_latest_gen = (g_launch_generation == session->launch_gen);
+        }
         std::lock_guard<std::mutex> lock(g_engine_mutex);
-        if (!g_launch_pending.load(std::memory_order_acquire)) {
+        if (is_latest_gen && !g_launch_pending.load(std::memory_order_acquire)) {
             g_cached = CachedRuntimeOptions{};
         }
     }
@@ -1502,6 +1534,12 @@ bool schedule_launch_async_work(
 
     session->launch_gen = next_gen;
 
+    /* Ensure SDL3 surface callbacks are registered synchronously on the UI
+     * thread before GamePage.build() mounts XComponent, preventing any race
+     * between OnSurfaceCreated and launch_execute_cb(). */
+    ohos_platform_set_destroy_hook(on_surface_destroyed_bridge_hook);
+    (void)ohos_platform_ensure_surface_callbacks();
+
     /* Optional onExit callback */
     if (on_exit_val) {
         napi_valuetype cb_type = napi_undefined;
@@ -1683,14 +1721,20 @@ void call_js_extract_progress(napi_env env, napi_value js_cb, void * /*context*/
     if (!p)
         return;
     if (env && js_cb) {
-        napi_value argv[3] = { nullptr, nullptr, nullptr };
-        napi_create_int32(env, p->files_done, &argv[0]);
-        napi_create_int64(env, p->bytes_done, &argv[1]);
-        napi_create_string_utf8(env, p->current_entry.c_str(), p->current_entry.size(), &argv[2]);
-        napi_value undefined = nullptr;
-        napi_get_undefined(env, &undefined);
-        napi_value result = nullptr;
-        napi_call_function(env, undefined, js_cb, 3, argv, &result);
+        napi_handle_scope scope = nullptr;
+        if (napi_open_handle_scope(env, &scope) == napi_ok && scope) {
+            napi_value argv[3] = { nullptr, nullptr, nullptr };
+            napi_create_int32(env, p->files_done, &argv[0]);
+            napi_create_int64(env, p->bytes_done, &argv[1]);
+            napi_create_string_utf8(env, p->current_entry.c_str(), p->current_entry.size(), &argv[2]);
+            napi_value undefined = nullptr;
+            napi_get_undefined(env, &undefined);
+            napi_value result = nullptr;
+            if (napi_call_function(env, undefined, js_cb, 3, argv, &result) != napi_ok) {
+                clear_pending_napi_exception(env);
+            }
+            napi_close_handle_scope(env, scope);
+        }
     }
     delete p;
 }

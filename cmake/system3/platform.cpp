@@ -52,9 +52,14 @@ extern "C" uint64_t alicehub_sys3_get_rendered_frame_count(void)
     return sys3_rendered_frames.load(std::memory_order_relaxed);
 }
 
+extern "C" void alicehub_sys3_remove_idle_event_watch(void);
 extern "C" void alicehub_sys3_wake_idle(void);
 
 #ifdef __EMSCRIPTEN__
+extern "C" void alicehub_sys3_remove_idle_event_watch(void)
+{
+}
+
 extern "C" void alicehub_sys3_wake_idle(void)
 {
 }
@@ -171,6 +176,13 @@ void sys3_reinstall_idle_event_watch()
 }
 
 }  // namespace
+
+extern "C" void alicehub_sys3_remove_idle_event_watch(void)
+{
+    if (g_sys3_idle_watch_installed.exchange(false, std::memory_order_acq_rel)) {
+        SDL_DelEventWatch(sys3_idle_event_watch, nullptr);
+    }
+}
 
 extern "C" void alicehub_sys3_wake_idle(void)
 {

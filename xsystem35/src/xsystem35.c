@@ -547,6 +547,7 @@ bool sys_is_quit_requested(void) {
 	return quit_requested != 0;
 }
 
+#ifndef ALICEHUB_OHOS
 static void signal_handler(int sig_num) {
 	(void)sig_num;
 	quit_requested = 1;
@@ -559,8 +560,13 @@ static void signal_handler_segv(int sig_num) {
 	sys_write_crash_log(msg);
 	_exit(1);
 }
+#endif
 
 void sys_set_signalhandler(int SIG, void (*handler)(int)) {
+#ifdef ALICEHUB_OHOS
+	(void)SIG;
+	(void)handler;
+#else
 	struct sigaction act;
 	sigset_t smask;
 	
@@ -572,8 +578,10 @@ void sys_set_signalhandler(int SIG, void (*handler)(int)) {
 	act.sa_flags = 0;
 	
 	sigaction(SIG, &act, NULL);
+#endif
 }
 
+#ifndef ALICEHUB_OHOS
 static void init_signalhandler(void) {
 	quit_requested = 0;
 	sys_set_signalhandler(SIGINT, signal_handler);
@@ -581,6 +589,7 @@ static void init_signalhandler(void) {
 	sys_set_signalhandler(SIGPIPE, SIG_IGN);
 	sys_set_signalhandler(SIGSEGV, signal_handler_segv);
 }
+#endif
 #else
 bool sys_is_quit_requested(void) {
 	return false;
@@ -932,7 +941,7 @@ int main(int argc, char **argv) {
 #endif
 	registerGameFiles();
 	
-#ifdef HAVE_SIGACTION
+#if defined(HAVE_SIGACTION) && !defined(ALICEHUB_OHOS)
 	init_signalhandler();
 #endif
 

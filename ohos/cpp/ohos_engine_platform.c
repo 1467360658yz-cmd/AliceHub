@@ -94,9 +94,13 @@ static sdl_ohos_set_surface_cbs_fn resolve_set_surface_callbacks(void)
     void *sym = dlsym(RTLD_DEFAULT, "SDL_OpenHarmonySetSurfaceCallbacks");
     void *opened_handle = NULL;
     if (!sym) {
+        /* Never pass RTLD_GLOBAL for libSDL3.so: libSDL3.so and libSDL2.so
+         * (sdl2-compat) export 400+ identically named SDL_* functions with
+         * incompatible ABIs; promoting libSDL3.so into the global scope would
+         * hijack engine SDL2 calls and crash on game launch. */
         void *handle = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
         if (!handle)
-            handle = dlopen("libSDL3.so", RTLD_NOW | RTLD_GLOBAL);
+            handle = dlopen("libSDL3.so", RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
             OHOS_LOGW("libSDL3.so not loaded yet: %{public}s", dlerror() ? dlerror() : "unknown");
             return NULL;

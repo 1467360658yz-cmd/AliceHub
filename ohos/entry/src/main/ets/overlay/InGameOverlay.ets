@@ -62,14 +62,6 @@ const SPEED_PRESETS: SpeedPreset[] = [
   new SpeedPreset(300, '3.0x')
 ];
 
-const OVERLAY_TABS: TabItem[] = [
-  new TabItem('quick', '快捷', $r('app.media.ic_menu')),
-  new TabItem('quicksave', '存档', $r('app.media.ic_save')),
-  new TabItem('audio', '混音', $r('app.media.ic_volume_up')),
-  new TabItem('display', '画面', $r('app.media.ic_upscale')),
-  new TabItem('modifier', '修改器', $r('app.media.ic_tune'))
-];
-
 function formatCompactSpeed(pct: number): string {
   const clamped: number = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct)));
   if (clamped % 100 === 0) {
@@ -91,6 +83,21 @@ function formatFullSpeed(pct: number): string {
 
 @Component
 export struct InGameOverlay {
+  private cachedOverlayTabs: TabItem[] = [];
+
+  private getOverlayTabs(): TabItem[] {
+    if (this.cachedOverlayTabs.length === 0) {
+      this.cachedOverlayTabs = [
+        new TabItem('quick', '快捷', $r('app.media.ic_menu')),
+        new TabItem('quicksave', '存档', $r('app.media.ic_save')),
+        new TabItem('audio', '混音', $r('app.media.ic_volume_up')),
+        new TabItem('display', '画面', $r('app.media.ic_upscale')),
+        new TabItem('modifier', '修改器', $r('app.media.ic_tune'))
+      ];
+    }
+    return this.cachedOverlayTabs;
+  }
+
   @Prop gameId: string = '';
   @Prop gameTitle: string = 'AliceHub';
   @Prop engine: string = 'xsystem4';
@@ -595,7 +602,7 @@ export struct InGameOverlay {
         // 5-tab segmented bar with Material SVG icons + readable contrast
         Row({ space: 3 }) {
           ForEach(
-            OVERLAY_TABS,
+            this.getOverlayTabs(),
             (tab: TabItem) => {
               if (tab.id !== 'modifier' || this.showModifierEntry) {
                 Column({ space: 2 }) {

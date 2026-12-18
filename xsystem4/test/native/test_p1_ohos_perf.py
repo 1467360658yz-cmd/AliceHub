@@ -139,6 +139,7 @@ typedef struct napi_callback_info__ *napi_callback_info;
 typedef struct napi_deferred__ *napi_deferred;
 typedef struct napi_async_work__ *napi_async_work;
 typedef struct napi_threadsafe_function__ *napi_threadsafe_function;
+typedef struct napi_handle_scope__ *napi_handle_scope;
 
 typedef enum {
     napi_ok = 0,
@@ -236,6 +237,10 @@ napi_status napi_create_threadsafe_function(napi_env, napi_value, napi_value, na
                                             napi_threadsafe_function_call_js, napi_threadsafe_function *);
 napi_status napi_call_threadsafe_function(napi_threadsafe_function, void *, napi_threadsafe_function_call_mode);
 napi_status napi_release_threadsafe_function(napi_threadsafe_function, napi_threadsafe_function_release_mode);
+napi_status napi_open_handle_scope(napi_env, napi_handle_scope *);
+napi_status napi_close_handle_scope(napi_env, napi_handle_scope);
+napi_status napi_is_exception_pending(napi_env, bool *);
+napi_status napi_get_and_clear_last_exception(napi_env, napi_value *);
 
 #ifdef __cplusplus
 }

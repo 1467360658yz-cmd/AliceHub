@@ -9100,6 +9100,7 @@ elseif(ALICEHUB_OHOS)
 		SDL_DestroyWindow(g_window);
 		g_window = nullptr;
 	}
+	alicehub_sys3_remove_idle_event_watch();
 	SDL_Quit();
 	FILEIO::set_savedir(".");
 	system3_reset_input_state();
@@ -9114,6 +9115,7 @@ elseif(ALICEHUB_OHOS)
 			SDL_DestroyWindow(g_window);
 			g_window = nullptr;
 		}
+		alicehub_sys3_remove_idle_event_watch();
 		SDL_Quit();
 		FILEIO::set_savedir(".");
 		system3_reset_input_state();
@@ -9128,7 +9130,7 @@ elseif(ALICEHUB_OHOS)
 	throw System3OhosError{};]=]
     "System 3 OHOS sys_error exception throw")
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
-  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "namespace { struct System3OhosError {}; }\nvoid system3_reset_input_state();\nextern \"C\" void alicehub_s3_set_last_error(const char *msg);\n${ohos_main}" @ONLY)
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "namespace { struct System3OhosError {}; }\nvoid system3_reset_input_state();\nextern \"C\" void alicehub_s3_set_last_error(const char *msg);\nextern \"C\" void alicehub_sys3_remove_idle_event_watch(void);\n${ohos_main}" @ONLY)
   set_source_files_properties("${sdlmain_source}" PROPERTIES COMPILE_DEFINITIONS "main=system3_entry")
   target_link_libraries(system3 PRIVATE hilog_ndk.z m)
 else()

@@ -1049,6 +1049,74 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         ability_src = (ETS_DIR / "entryability/EntryAbility.ets").read_text(encoding="utf-8")
         self.assertIn("CatalogService.getInstance().releaseIconCache()", ability_src)
 
+    def test_launch_crash_regressions_guarded(self) -> None:
+        # 1. Never promote libSDL3.so or libSDL2.so into global symbol scope (prevents 431-symbol ABI collision)
+        plat_src = (OHOS_DIR / "cpp/ohos_engine_platform.c").read_text(encoding="utf-8")
+        plat_code = re.sub(r"/\*.*?\*/", "", plat_src, flags=re.S)
+        plat_code = re.sub(r"//.*", "", plat_code)
+        self.assertNotIn("RTLD_GLOBAL", plat_code)
+        self.assertIn("RTLD_LOCAL", plat_code)
+
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        napi_code = re.sub(r"/\*.*?\*/", "", napi_src, flags=re.S)
+        napi_code = re.sub(r"//.*", "", napi_code)
+        self.assertNotIn("RTLD_GLOBAL", napi_code)
+        self.assertIn("napi_open_handle_scope", napi_code)
+        self.assertIn("napi_get_and_clear_last_exception", napi_code)
+
+        # Surface callbacks must also be registered synchronously inside schedule_launch_async_work
+        m_sched = re.search(r"bool schedule_launch_async_work\b(.*?)^\}", napi_code, re.S | re.M)
+        self.assertIsNotNone(m_sched)
+        self.assertIn("ohos_platform_ensure_surface_callbacks()", m_sched.group(1))
+
+        # 2. SDL3 OHOS patch must never fall back to libmain.so exit(1) when takeOverAbility == false,
+        #    must clear pending JS exceptions and use handle scopes in TSFN callbacks, and must not
+        #    call getenv() on the ArkTS UI thread inside CallJSChangeScreenSaver.
+        patch_src = (OHOS_DIR / "patch-sdl3-ohos.cmake").read_text(encoding="utf-8")
+        self.assertIn("else if (sdl_take_over_ability)", patch_src)
+        self.assertIn("ClearPendingNapiException", patch_src)
+        self.assertIn("napi_open_handle_scope", patch_src)
+        self.assertIn("setWindowSystemBarEnable", patch_src)
+        self.assertIn("AUDIOSTREAM_LATENCY_MODE_NORMAL", patch_src)
+        self.assertIn("ohos_clipboard_mutex", patch_src)
+        self.assertIn("if (sample_frames <= 0)", patch_src)
+        self.assertIn("if (!native_resource_mgr)", patch_src)
+
+        # 3. ArkTS launch safety: no top-level $r() in InGameOverlay.ets; pass SdlPointerBridge object (not bare function/namespace) & sync main window
+        overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        struct_pos = overlay_src.index("export struct InGameOverlay")
+        self.assertNotIn("$r(", overlay_src[:struct_pos])
+
+        ability_src = (ETS_DIR / "entryability/EntryAbility.ets").read_text(encoding="utf-8")
+        self.assertIn("class SdlPointerBridge", ability_src)
+        self.assertIn("new SdlPointerBridge()", ability_src)
+        self.assertIn("getMainWindowSync()", ability_src)
+
+        # 4. Engines: xsystem4 OHOS font fallback, no joystick init / desktop fullscreen, no POSIX crash handler;
+        #    xsystem35 skips sigaction & checks SDL_CreateWindow/Renderer; system3 removes idle event watch before SDL_Quit.
+        text_c = (REPO_ROOT / "xsystem4/src/text.c").read_text(encoding="utf-8")
+        self.assertIn('#define DEFAULT_FONT_MINCHO "fonts/mincho.ttf"', text_c)
+        self.assertIn("ohos_bundled_fallbacks", text_c)
+
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
+        self.assertIn("#ifndef ALICEHUB_OHOS\n\tif (config.joypad)", video_c.replace("\r\n", "\n"))
+        self.assertIn("#elif defined(ALICEHUB_OHOS)\n\twindow_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP", video_c.replace("\r\n", "\n"))
+
+        sys4_c = (REPO_ROOT / "xsystem4/src/system4.c").read_text(encoding="utf-8")
+        self.assertIn("!defined(ALICEHUB_OHOS)\n#define HAVE_POSIX_CRASH_HANDLER", sys4_c)
+
+        sys35_c = (REPO_ROOT / "xsystem35/src/xsystem35.c").read_text(encoding="utf-8")
+        self.assertIn("#if defined(HAVE_SIGACTION) && !defined(ALICEHUB_OHOS)", sys35_c)
+
+        sys35_gfx_c = (REPO_ROOT / "xsystem35/src/gfx_video.c").read_text(encoding="utf-8")
+        self.assertIn("SDL_CreateWindow failed", sys35_gfx_c)
+        self.assertIn("SDL_CreateRenderer failed", sys35_gfx_c)
+
+        sys3_plat = (REPO_ROOT / "cmake/system3/platform.cpp").read_text(encoding="utf-8")
+        self.assertIn("alicehub_sys3_remove_idle_event_watch", sys3_plat)
+        sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertGreaterEqual(sys3_cmake.count("alicehub_sys3_remove_idle_event_watch()"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

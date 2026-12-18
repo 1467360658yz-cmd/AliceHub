@@ -69,7 +69,11 @@
  */
 
 #define DEFAULT_FONT_GOTHIC "fonts/VL-Gothic-Regular.ttf"
+#ifdef ALICEHUB_OHOS
+#define DEFAULT_FONT_MINCHO "fonts/mincho.ttf"
+#else
 #define DEFAULT_FONT_MINCHO "fonts/HanaMinA.ttf"
+#endif
 
 #define MAX_FNL_FONTS 32
 struct font *font_ttf[2] = {0};
@@ -349,6 +353,27 @@ static struct font *load_font(enum font_face type)
 #ifdef __SWITCH__
 	if ((font = ft_font_load_switch_shared(use_sc_fonts)))
 		return font;
+#endif
+#ifdef ALICEHUB_OHOS
+	{
+		const char *const *sys_paths = type == FONT_GOTHIC ? gbk_gothic_paths : gbk_mincho_paths;
+		size_t nr_sys = type == FONT_GOTHIC
+			? sizeof(gbk_gothic_paths) / sizeof(gbk_gothic_paths[0])
+			: sizeof(gbk_mincho_paths) / sizeof(gbk_mincho_paths[0]);
+		for (size_t i = 0; i < nr_sys; i++) {
+			if ((font = ft_font_load(sys_paths[i])))
+				return font;
+		}
+		static const char *const ohos_bundled_fallbacks[] = {
+			"fonts/mincho.ttf",
+			"fonts/VL-Gothic-Regular.ttf",
+			"fonts/MTLc3m.ttf",
+		};
+		for (size_t i = 0; i < sizeof(ohos_bundled_fallbacks) / sizeof(ohos_bundled_fallbacks[0]); i++) {
+			if ((font = load_bundled_font(ohos_bundled_fallbacks[i])))
+				return font;
+		}
+	}
 #endif
 	ERROR("Failed to load %s font", type == FONT_GOTHIC ? "gothic" : "mincho");
 }

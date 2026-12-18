@@ -32,7 +32,7 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__) && !defined(__vita__) && !defined(ALICEHUB_OHOS)
 #define HAVE_POSIX_CRASH_HANDLER
 #if !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 #ifdef ALICEHUB_MACOS
@@ -1584,6 +1584,7 @@ static uint8_t crash_alt_stack_mem[65536];
 static const int crash_signals[] = { SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL };
 #define NR_CRASH_SIGNALS (sizeof(crash_signals) / sizeof(crash_signals[0]))
 static struct sigaction old_sigactions[NR_CRASH_SIGNALS];
+static bool crash_handlers_installed = false;
 
 static void crash_signal_handler(int sig, siginfo_t *info, void *ucontext)
 {
@@ -1662,6 +1663,7 @@ static void install_crash_signal_handlers(void)
 	for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
 		sigaction(crash_signals[i], &sa, &old_sigactions[i]);
 	}
+	crash_handlers_installed = true;
 }
 #endif
 
@@ -2312,8 +2314,13 @@ int xsystem4_main(int argc, char **argv)
 	resolved_ain_path = NULL;
 	reset_config();
 	set_utf8_release(false);
-	for (size_t i = 0; i < NR_CRASH_SIGNALS; i++)
-		sigaction(crash_signals[i], &old_sigactions[i], NULL);
+#ifdef HAVE_POSIX_CRASH_HANDLER
+	if (crash_handlers_installed) {
+		for (size_t i = 0; i < NR_CRASH_SIGNALS; i++)
+			sigaction(crash_signals[i], &old_sigactions[i], NULL);
+		crash_handlers_installed = false;
+	}
+#endif
 	return ios_exit_code;
 }
 #endif
