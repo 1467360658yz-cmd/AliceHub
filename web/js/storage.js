@@ -1011,7 +1011,12 @@ export async function exportSaveSlotZip(saveKey, idb = globalThis.indexedDB) {
  * Import a ZIP archive directly into `/save/<saveKey>/...` inside Emscripten's IDBFS.
  * Returns { count, totalBytes }.
  */
-export async function importSaveZipToSlot(saveKey, zipBlobOrBytes, idb = globalThis.indexedDB) {
+export async function importSaveZipToSlot(
+  saveKey,
+  zipBlobOrBytes,
+  idb = globalThis.indexedDB,
+  { stripSaveDataWrapper = true } = {},
+) {
   const cleanKey = sanitizeZipPath(saveKey);
   if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
 
@@ -1023,11 +1028,13 @@ export async function importSaveZipToSlot(saveKey, zipBlobOrBytes, idb = globalT
 
   // Strip a single common SaveData / SaveDataDSR wrapper folder if all entries sit inside it
   let stripPrefix = '';
-  const topSegments = new Set(filtered.map((e) => (e.path.includes('/') ? e.path.split('/')[0] : '')));
-  if (topSegments.size === 1) {
-    const onlyTop = Array.from(topSegments)[0];
-    if (onlyTop && /^savedata/i.test(onlyTop)) {
-      stripPrefix = `${onlyTop}/`;
+  if (stripSaveDataWrapper) {
+    const topSegments = new Set(filtered.map((e) => (e.path.includes('/') ? e.path.split('/')[0] : '')));
+    if (topSegments.size === 1) {
+      const onlyTop = Array.from(topSegments)[0];
+      if (onlyTop && /^savedata/i.test(onlyTop)) {
+        stripPrefix = `${onlyTop}/`;
+      }
     }
   }
 

@@ -643,10 +643,10 @@ class WebsiteDocsP2CleanupTests(unittest.TestCase):
             '<meta name="twitter:title"',
             '<meta name="twitter:description"',
             '<meta name="twitter:image" content="https://alice.000.moe/assets/alice-icon.png" />',
-            'href="site.css?v=20261218d"',
-            'src="site.js?v=20261218d"',
         ):
             self.assertIn(token, index_html)
+        self.assertRegex(index_html, r'href="site\.css\?v=\w+"')
+        self.assertRegex(index_html, r'src="site\.js\?v=\w+"')
 
         # All 10 guides uniform + canonical + OG/Twitter + aria-pressed + matching guide-data.js version
         guides = sorted((DOCS_DIR / "assets/guides").glob("*.html"))

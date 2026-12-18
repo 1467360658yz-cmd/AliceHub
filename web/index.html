@@ -50,6 +50,11 @@
           </div>
           <a href="../" class="nav-link nav-hide-sm" data-i18n="nav.home">官网</a>
           <a href="https://github.com/TomorrowX6/AliceHub" target="_blank" rel="noopener" class="nav-link nav-hide-sm" data-i18n="nav.github">GitHub</a>
+          <button type="button" id="btn-online-center" class="nav-btn nav-btn-online" data-i18n-title="nav.online" data-i18n-aria="nav.online">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+            <span class="nav-online-label" data-i18n="nav.online">在线资源</span>
+            <span id="nav-online-dot" class="nav-online-dot" hidden aria-hidden="true"></span>
+          </button>
           <button type="button" id="btn-open-saves" class="nav-btn nav-btn-saves" data-i18n-title="nav.saves" data-i18n-aria="nav.saves">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
             <span class="nav-saves-label" data-i18n="nav.saves">存档管理</span>
@@ -144,6 +149,7 @@
         <div class="hud-game-id">
           <span id="player-title" class="hud-title">AliceHub</span>
           <span id="player-engine-badge" class="badge badge-engine badge-xsystem4">System 4</span>
+          <span id="player-stream-indicator" class="hud-stream-pill" hidden data-i18n="player.streaming">流式加载中…</span>
         </div>
       </div>
 
@@ -494,9 +500,175 @@
         </div>
       </div>
 
+      <div id="gs-official-group" class="setting-group" hidden>
+        <h3 class="setting-heading" data-i18n="gameSettings.officialTitle">支持正版</h3>
+        <div id="gs-store-links" class="gs-store-links"></div>
+      </div>
+
+      <div id="gs-online-group" class="setting-group" hidden>
+        <h3 class="setting-heading" data-i18n="gameSettings.onlineTitle">在线资源与扩展</h3>
+        <div class="gs-online-box">
+          <div id="gs-online-prompt-row" class="gs-online-row" hidden>
+            <div class="gs-online-info">
+              <span class="panel-hint" data-i18n="online.enablePromptHint">开启「在线资源」后可使用全 CG 存档、去码 CG 与在线汉化/MOD</span>
+            </div>
+            <div class="gs-online-actions">
+              <button type="button" id="btn-gs-open-online" class="btn btn-secondary" data-i18n="online.openOnlineCenter">前往开启</button>
+            </div>
+          </div>
+
+          <div id="gs-allcg-row" class="gs-online-row" hidden>
+            <div class="gs-online-info">
+              <strong data-i18n="online.allCgTitle">全 CG 存档</strong>
+              <span id="gs-allcg-status" class="panel-hint"></span>
+            </div>
+            <div class="gs-online-actions">
+              <button type="button" id="btn-gs-allcg" class="btn btn-secondary" data-i18n="online.installAllCg">安装全 CG 存档</button>
+              <button type="button" id="btn-gs-restore-backup" class="btn btn-ghost" hidden data-i18n="online.restoreBackup">恢复备份</button>
+            </div>
+          </div>
+
+          <div id="gs-uncensored-row" class="gs-online-row" hidden>
+            <div class="gs-online-info">
+              <strong data-i18n="online.uncensoredTitle">去码 CG 覆盖层</strong>
+              <span id="gs-uncensored-status" class="panel-hint"></span>
+            </div>
+            <div class="gs-online-actions">
+              <button type="button" id="btn-gs-uncensored" class="btn btn-secondary" data-i18n="online.enableUncensored">启用去码</button>
+            </div>
+          </div>
+
+          <div id="gs-mods-row" class="gs-online-block" hidden>
+            <div class="gs-online-row">
+              <div class="gs-online-info">
+                <strong id="gs-mods-heading" data-i18n="online.modsTitle">在线汉化 / MOD</strong>
+                <span id="gs-mods-status" class="panel-hint"></span>
+              </div>
+              <div class="gs-online-actions">
+                <button type="button" id="btn-gs-mods-load" class="btn btn-secondary" data-i18n="online.loadMods">查看可用版本</button>
+                <button type="button" id="btn-gs-mods-remove" class="btn btn-ghost" hidden data-i18n="online.removeMod">移除扩展</button>
+              </div>
+            </div>
+            <div id="gs-mods-list" class="gs-mods-list" hidden></div>
+          </div>
+
+          <div id="gs-offline-row" class="gs-online-row" hidden>
+            <div class="gs-online-info">
+              <strong data-i18n="online.offlineUpgradeTitle">离线完整下载</strong>
+              <span id="gs-offline-status" class="panel-hint" data-i18n="online.offlineUpgradeDesc">将全部游戏文件下载至浏览器本地 OPFS，断网亦可离线游玩。</span>
+            </div>
+            <div class="gs-online-actions">
+              <button type="button" id="btn-gs-download-offline" class="btn btn-secondary" data-i18n="online.downloadOffline">离线下载</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="panel-footer-row">
         <span></span>
         <button type="button" id="btn-gs-save" class="btn btn-primary" data-i18n="gameSettings.save">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       OPTIONAL ONLINE RESOURCES & CATALOG MODAL
+       ==================================================================== -->
+  <div id="online-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="online-modal-title" hidden>
+    <div class="modal-backdrop" data-close-online></div>
+    <div class="modal-dialog modal-dialog-wide online-dialog">
+      <div class="modal-head">
+        <div>
+          <h2 id="online-modal-title" class="modal-title" data-i18n="online.title">在线资源</h2>
+          <p id="online-modal-sub" class="modal-sub" data-i18n="online.subtitle">默认关闭 · 需阅读并同意在线资源协议后启用，支持流式即玩与离线缓存</p>
+        </div>
+        <div class="modal-head-actions">
+          <button type="button" class="modal-close" data-close-online aria-label="Close">×</button>
+        </div>
+      </div>
+
+      <div class="panel-tabs online-tabs" role="tablist">
+        <button type="button" id="online-tab-btn-catalog" class="panel-tab" role="tab" data-online-tab="catalog" data-i18n="online.tabCatalog">在线游戏目录</button>
+        <button type="button" id="online-tab-btn-settings" class="panel-tab is-active" role="tab" data-online-tab="settings" data-i18n="online.tabSettings">协议与设置</button>
+      </div>
+
+      <!-- Download progress banner -->
+      <div id="online-dl-banner" class="online-dl-banner" hidden>
+        <div class="online-dl-head">
+          <span id="online-dl-label" class="online-dl-label"></span>
+          <button type="button" id="btn-online-dl-cancel" class="btn btn-ghost btn-sm" data-i18n="online.cancel">取消</button>
+        </div>
+        <div class="loading-progress"><div id="online-dl-bar" class="loading-progress-bar"></div></div>
+        <span id="online-dl-detail" class="panel-hint"></span>
+      </div>
+
+      <!-- Pane 1: Catalog -->
+      <div id="online-pane-catalog" class="panel-pane" hidden>
+        <div class="online-toolbar">
+          <div class="filter-pills online-engine-pills" role="tablist">
+            <button type="button" class="filter-pill is-active" data-online-engine="all" data-i18n="filter.all">全部</button>
+            <button type="button" class="filter-pill" data-online-engine="xsystem4" data-i18n="filter.xsystem4">System 4</button>
+            <button type="button" class="filter-pill" data-online-engine="xsystem35" data-i18n="filter.xsystem35">System 3.5</button>
+            <button type="button" class="filter-pill" data-online-engine="system3" data-i18n="filter.system3">System 3</button>
+          </div>
+          <div class="online-toolbar-right">
+            <label class="online-check-pill">
+              <input id="online-only-cn" type="checkbox" />
+              <span data-i18n="online.onlyCn">仅看中文</span>
+            </label>
+            <select id="online-sort" class="panel-select online-sort-select" aria-label="Sort">
+              <option value="default" data-i18n="online.sortDefault">默认排序</option>
+              <option value="rating" data-i18n="online.sortRating">评分最高</option>
+              <option value="date" data-i18n="online.sortDate">发售最新</option>
+              <option value="size" data-i18n="online.sortSize">体积从小到大</option>
+            </select>
+            <input id="online-search" type="search" class="panel-input online-search-input" data-i18n-placeholder="online.searchPlaceholder" placeholder="搜索 173 款作品…" />
+          </div>
+        </div>
+        <p id="online-catalog-meta" class="panel-hint"></p>
+        <div id="online-catalog-list" class="online-catalog-grid"></div>
+      </div>
+
+      <!-- Pane 2: Terms & Settings -->
+      <div id="online-pane-settings" class="panel-pane">
+        <div class="online-status-bar">
+          <div class="online-status-info">
+            <strong id="online-status-label" data-i18n="online.statusOff">当前状态：已关闭（默认）</strong>
+            <span id="online-cache-stats" class="panel-hint"></span>
+          </div>
+          <div class="online-status-actions">
+            <button type="button" id="btn-online-disable" class="btn btn-ghost" hidden data-i18n="online.disable">关闭在线资源</button>
+            <button type="button" id="btn-online-clear-cache" class="btn btn-ghost" data-i18n="online.clearCache">清理流式缓存</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <span class="field-label" data-i18n="online.termsHeading">在线资源使用协议</span>
+          <div id="online-terms-box" class="online-terms-box" tabindex="0"></div>
+          <div class="online-consent-row">
+            <button type="button" id="btn-online-accept" class="btn btn-primary" data-i18n="online.acceptAndEnable">已阅读并同意，开启在线资源</button>
+          </div>
+        </div>
+
+        <div class="online-advanced-grid">
+          <div class="setting-group">
+            <label class="field-label" for="online-cdn-input" data-i18n="online.cdnLabel">在线资源源地址（可选自定义）</label>
+            <input id="online-cdn-input" type="url" class="panel-input" placeholder="https://alicehub.000.moe" />
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="online-cache-limit" data-i18n="online.cacheLimitLabel">流式分片缓存上限</label>
+            <select id="online-cache-limit" class="panel-select">
+              <option value="256">256 MiB</option>
+              <option value="512">512 MiB</option>
+              <option value="1024">1 GiB</option>
+              <option value="2048">2 GiB</option>
+            </select>
+          </div>
+        </div>
+        <div class="panel-footer-row">
+          <span class="panel-hint" data-i18n="online.safariNote">提示：Safari 浏览器建议添加到主屏幕并定期导出重要存档备份。</span>
+          <button type="button" id="btn-online-save-settings" class="btn btn-secondary" data-i18n="online.saveConfig">保存配置</button>
+        </div>
       </div>
     </div>
   </div>

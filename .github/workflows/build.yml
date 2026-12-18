@@ -1152,6 +1152,7 @@ jobs:
 
       - name: Run WASM unit tests (HLL dispatcher & web player)
         run: |
+          python3 scripts/generate_web_catalog.py --check
           PYTHONPATH=xsystem4/test/native python3 -B -m unittest test_wasm_hll_sigs -v
           node --test web/tests/*.test.mjs
 
