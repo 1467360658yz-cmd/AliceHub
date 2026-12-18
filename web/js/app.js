@@ -667,6 +667,10 @@ async function importFromZipFile(zipFile) {
 
     await persistExtractedFiles(detected, selected, detected.title || zipFile.name);
   } catch (err) {
+    if (err?.code === 'ZIP_ENCRYPTED') {
+      showToast(t('toast.zipEncrypted'), { duration: 5000 });
+      return;
+    }
     showToast(t('toast.importFailed', { reason: err?.message || String(err) }), { duration: 4500 });
   }
 }
@@ -723,6 +727,10 @@ async function importFromFileList(fileList, fallbackName = 'game') {
 
     await persistExtractedFiles(detected, selected, detected.title || sourceName);
   } catch (err) {
+    if (err?.code === 'ZIP_ENCRYPTED') {
+      showToast(t('toast.zipEncrypted'), { duration: 5000 });
+      return;
+    }
     showToast(t('toast.importFailed', { reason: err?.message || String(err) }), { duration: 4500 });
   }
 }
@@ -1127,6 +1135,15 @@ async function startGame(game) {
           // Subtle indicator via button pulse without noisy toast on auto-sync
           els.btnSaveSync.classList.add('is-synced');
           setTimeout(() => els.btnSaveSync.classList.remove('is-synced'), 900);
+        },
+        onContextLost: () => {
+          if (isCancelled()) return;
+          showToast(t('toast.webglContextLost'), { persist: true });
+        },
+        onContextRestored: () => {
+          if (isCancelled()) return;
+          showToast(t('toast.webglContextRestored'), { duration: 3000 });
+          requestAnimationFrame(fitCanvasToStage);
         },
         onExit: (code) => {
           if (isCancelled()) return;
@@ -2254,6 +2271,10 @@ function bindEvents() {
       showToast(t('toast.saveImported', { count: res.count }));
       await refreshSaves();
     } catch (err) {
+      if (err?.code === 'ZIP_ENCRYPTED') {
+        showToast(t('toast.zipEncrypted'), { duration: 5000 });
+        return;
+      }
       showToast(t('toast.saveImportFailed', { reason: err?.message || String(err) }), { duration: 4500 });
     }
   });
@@ -2738,6 +2759,22 @@ function bindEvents() {
   });
 }
 
+function registerServiceWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  if (typeof window !== 'undefined' && window.location) {
+    const proto = window.location.protocol;
+    if (proto !== 'https:' && proto !== 'http:') return;
+  }
+  const register = () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  };
+  if (typeof document !== 'undefined' && document.readyState === 'complete') {
+    register();
+  } else if (typeof window !== 'undefined') {
+    window.addEventListener('load', register, { once: true });
+  }
+}
+
 async function boot() {
   initDomRefs();
   syncViewportHeight();
@@ -2746,6 +2783,7 @@ async function boot() {
   applyI18nToDOM();
   applyMobileDropzoneHints();
   bindEvents();
+  registerServiceWorker();
   await refreshData();
 }
 

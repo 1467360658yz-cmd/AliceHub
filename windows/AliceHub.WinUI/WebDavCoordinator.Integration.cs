@@ -9,11 +9,12 @@ internal sealed partial class WebDavCoordinator
         bridge = new SharedWebDavIntegration(dataRoot, RunningGameTracker.Shared);
     }
 
-    private sealed class SharedWebDavIntegration : IWebDavIntegration
+    private sealed class SharedWebDavIntegration : IWebDavIntegration, IDisposable
     {
         private readonly string dataRoot;
         private readonly IRunningGameTracker tracker;
         private string? lastRunningInstanceId;
+        private int disposed;
 
         public event Action<string>? GameExited;
 
@@ -27,6 +28,8 @@ internal sealed partial class WebDavCoordinator
 
         private void OnTrackerStateChanged(object? sender, RunningGameState state)
         {
+            if (Volatile.Read(ref disposed) != 0)
+                return;
             string? previous = lastRunningInstanceId;
             lastRunningInstanceId = state.IsRunning ? state.InstanceId : null;
             if (!state.IsRunning && !string.IsNullOrWhiteSpace(previous))
@@ -40,5 +43,13 @@ internal sealed partial class WebDavCoordinator
 
         public bool IsRunning(GameEntry game) =>
             tracker.IsInstanceRunning(game.InstanceId) || tracker.IsPathRunning(game.FolderPath);
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+                return;
+            tracker.StateChanged -= OnTrackerStateChanged;
+            GameExited = null;
+        }
     }
 }

@@ -1,0 +1,298 @@
+import { common } from '@kit.AbilityKit';
+import { image } from '@kit.ImageKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+
+const LOG_DOMAIN: number = 0xA11C;
+const LOG_TAG: string = 'IconCacheService';
+
+const DEFAULT_MAX_ENTRIES: number = 48;
+const DEFAULT_MAX_BYTES: number = 16 * 1024 * 1024;
+const MAX_MISSING_KEYS: number = 256;
+const MIN_THUMBNAIL_PX: number = 64;
+const MAX_THUMBNAIL_PX: number = 256;
+
+interface IconCacheEntry {
+  key: string;
+  pixelMap: image.PixelMap;
+  estimatedBytes: number;
+}
+
+function clampThumbnailPx(rawPx: number): number {
+  const rounded: number = Math.round(rawPx);
+  if (rounded < MIN_THUMBNAIL_PX) {
+    return MIN_THUMBNAIL_PX;
+  }
+  if (rounded > MAX_THUMBNAIL_PX) {
+    return MAX_THUMBNAIL_PX;
+  }
+  return rounded;
+}
+
+export class IconCacheService {
+  private static instance: IconCacheService | null = null;
+
+  private readonly maxEntries: number;
+  private readonly maxBytes: number;
+  private cache: Map<string, IconCacheEntry> = new Map<string, IconCacheEntry>();
+  private pendingLoads: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
+  private missingKeys: Set<string> = new Set<string>();
+  private refCounts: Map<image.PixelMap, number> = new Map<image.PixelMap, number>();
+  private deferredRelease: Set<image.PixelMap> = new Set<image.PixelMap>();
+  private totalEstimatedBytes: number = 0;
+  private epoch: number = 0;
+
+  constructor(maxEntries: number = DEFAULT_MAX_ENTRIES, maxBytes: number = DEFAULT_MAX_BYTES) {
+    this.maxEntries = Math.max(8, maxEntries);
+    this.maxBytes = Math.max(1024 * 1024, maxBytes);
+  }
+
+  public static getInstance(): IconCacheService {
+    if (IconCacheService.instance === null) {
+      IconCacheService.instance = new IconCacheService();
+    }
+    return IconCacheService.instance;
+  }
+
+  public buildCacheKey(iconFile: string, desiredPx: number): string {
+    const clean: string = iconFile.trim();
+    const px: number = clampThumbnailPx(desiredPx);
+    return clean + '@' + px.toString();
+  }
+
+  public getCacheSize(): number {
+    return this.cache.size;
+  }
+
+  public getEstimatedBytes(): number {
+    return this.totalEstimatedBytes;
+  }
+
+  public getCached(iconFile: string, desiredPx: number = 192): image.PixelMap | null | undefined {
+    const clean: string = iconFile.trim();
+    if (clean.length === 0) {
+      return null;
+    }
+    const key: string = this.buildCacheKey(clean, desiredPx);
+    if (this.missingKeys.has(key)) {
+      return null;
+    }
+    const entry: IconCacheEntry | undefined = this.cache.get(key);
+    if (entry === undefined) {
+      return undefined;
+    }
+    // Promote hit to most-recently-used position
+    this.cache.delete(key);
+    this.cache.set(key, entry);
+    return entry.pixelMap;
+  }
+
+  public retainPixelMap(pm: image.PixelMap): void {
+    const cur: number | undefined = this.refCounts.get(pm);
+    this.refCounts.set(pm, cur !== undefined ? cur + 1 : 1);
+  }
+
+  public releasePixelMap(pm: image.PixelMap): void {
+    const cur: number | undefined = this.refCounts.get(pm);
+    if (cur === undefined) {
+      return;
+    }
+    if (cur <= 1) {
+      this.refCounts.delete(pm);
+      if (this.deferredRelease.has(pm)) {
+        this.deferredRelease.delete(pm);
+        this.safeReleaseNativePixelMap(pm);
+      }
+    } else {
+      this.refCounts.set(pm, cur - 1);
+    }
+  }
+
+  public async loadThumbnail(iconFile: string, desiredPx: number = 192): Promise<image.PixelMap | null> {
+    const clean: string = iconFile.trim();
+    if (clean.length === 0) {
+      return null;
+    }
+    const targetPx: number = clampThumbnailPx(desiredPx);
+    const key: string = clean + '@' + targetPx.toString();
+
+    const cached: image.PixelMap | null | undefined = this.getCached(clean, targetPx);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const inflight: Promise<image.PixelMap | null> | undefined = this.pendingLoads.get(key);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+
+    const startEpoch: number = this.epoch;
+    const taskPromise: Promise<image.PixelMap | null> = this.decodeAndStoreThumbnail(
+      clean,
+      targetPx,
+      key,
+      startEpoch
+    );
+    this.pendingLoads.set(key, taskPromise);
+
+    try {
+      return await taskPromise;
+    } finally {
+      if (this.pendingLoads.get(key) === taskPromise) {
+        this.pendingLoads.delete(key);
+      }
+    }
+  }
+
+  private async decodeAndStoreThumbnail(
+    iconFile: string,
+    targetPx: number,
+    key: string,
+    startEpoch: number
+  ): Promise<image.PixelMap | null> {
+    const pm: image.PixelMap | null = await this.decodeThumbnailAsync(iconFile, targetPx);
+    if (this.epoch !== startEpoch) {
+      if (pm !== null) {
+        this.safeReleaseNativePixelMap(pm);
+      }
+      return null;
+    }
+    if (pm === null) {
+      this.recordMissingKey(key);
+      return null;
+    }
+    const estimatedBytes: number = targetPx * targetPx * 4;
+    this.putLruEntry(key, pm, estimatedBytes);
+    return pm;
+  }
+
+  public releaseAll(): void {
+    this.epoch += 1;
+    const toRelease: image.PixelMap[] = [];
+    this.cache.forEach((entry: IconCacheEntry) => {
+      toRelease.push(entry.pixelMap);
+    });
+    this.deferredRelease.forEach((pm: image.PixelMap) => {
+      toRelease.push(pm);
+    });
+    this.cache.clear();
+    this.deferredRelease.clear();
+    this.pendingLoads.clear();
+    this.missingKeys.clear();
+    this.refCounts.clear();
+    this.totalEstimatedBytes = 0;
+
+    for (let i = 0; i < toRelease.length; i++) {
+      this.safeReleaseNativePixelMap(toRelease[i]);
+    }
+    if (toRelease.length > 0) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'Released %{public}d cached thumbnail PixelMaps', toRelease.length);
+    }
+  }
+
+  private recordMissingKey(key: string): void {
+    if (this.missingKeys.size >= MAX_MISSING_KEYS) {
+      this.missingKeys.clear();
+    }
+    this.missingKeys.add(key);
+  }
+
+  private putLruEntry(key: string, pm: image.PixelMap, estimatedBytes: number): void {
+    const existing: IconCacheEntry | undefined = this.cache.get(key);
+    if (existing !== undefined) {
+      this.cache.delete(key);
+      this.totalEstimatedBytes = Math.max(0, this.totalEstimatedBytes - existing.estimatedBytes);
+      if (existing.pixelMap !== pm) {
+        this.retirePixelMap(existing.pixelMap);
+      }
+    }
+    const nextEntry: IconCacheEntry = {
+      key: key,
+      pixelMap: pm,
+      estimatedBytes: estimatedBytes
+    };
+    this.cache.set(key, nextEntry);
+    this.totalEstimatedBytes += estimatedBytes;
+    this.evictIfNeeded(key);
+  }
+
+  private evictIfNeeded(protectKey: string): void {
+    while (this.cache.size > this.maxEntries || this.totalEstimatedBytes > this.maxBytes) {
+      let unpinnedOldestKey: string | null = null;
+      let anyOldestKey: string | null = null;
+
+      this.cache.forEach((entry: IconCacheEntry, key: string) => {
+        if (key === protectKey) {
+          return;
+        }
+        if (anyOldestKey === null) {
+          anyOldestKey = key;
+        }
+        if (unpinnedOldestKey === null) {
+          const refs: number | undefined = this.refCounts.get(entry.pixelMap);
+          if (refs === undefined || refs <= 0) {
+            unpinnedOldestKey = key;
+          }
+        }
+      });
+
+      const victimKey: string | null = unpinnedOldestKey !== null ? unpinnedOldestKey : anyOldestKey;
+      if (victimKey === null) {
+        break;
+      }
+      const victim: IconCacheEntry | undefined = this.cache.get(victimKey);
+      this.cache.delete(victimKey);
+      if (victim !== undefined) {
+        this.totalEstimatedBytes = Math.max(0, this.totalEstimatedBytes - victim.estimatedBytes);
+        this.retirePixelMap(victim.pixelMap);
+      }
+    }
+  }
+
+  private retirePixelMap(pm: image.PixelMap): void {
+    const refs: number | undefined = this.refCounts.get(pm);
+    if (refs !== undefined && refs > 0) {
+      this.deferredRelease.add(pm);
+      return;
+    }
+    this.safeReleaseNativePixelMap(pm);
+  }
+
+  private safeReleaseNativePixelMap(pm: image.PixelMap): void {
+    pm.release().catch((_err: Error) => {
+      // Ignore native PixelMap release warnings during teardown
+    });
+  }
+
+  private async decodeThumbnailAsync(iconFile: string, targetPx: number): Promise<image.PixelMap | null> {
+    const context: common.UIAbilityContext | undefined =
+      AppStorage.get<common.UIAbilityContext>('alicehub_context');
+    if (context === undefined) {
+      return null;
+    }
+    let src: image.ImageSource | null = null;
+    try {
+      const rawBytes: Uint8Array = await context.resourceManager.getRawFileContent('icons/' + iconFile);
+      const buf: ArrayBuffer = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength);
+      src = image.createImageSource(buf);
+      const desiredSize: image.Size = {
+        width: targetPx,
+        height: targetPx
+      };
+      const decodingOptions: image.DecodingOptions = {
+        editable: false,
+        desiredPixelFormat: image.PixelMapFormat.RGBA_8888,
+        desiredSize: desiredSize
+      };
+      const pm: image.PixelMap = await src.createPixelMap(decodingOptions);
+      return pm;
+    } catch (_err) {
+      return null;
+    } finally {
+      if (src !== null) {
+        src.release().catch((_e: Error) => {
+          // Ignore ImageSource release warnings
+        });
+      }
+    }
+  }
+}

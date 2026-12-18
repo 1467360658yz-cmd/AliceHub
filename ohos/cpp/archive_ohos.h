@@ -49,6 +49,27 @@ int ohos_extract_archive(
     char *error_buf,
     size_t error_buf_size);
 
+/**
+ * Extract a ZIP / 7z / RAR / RAR5 / TAR / ISO archive directly from an open
+ * file descriptor to dest_dir using libarchive without creating a temporary
+ * archive copy on disk.
+ *
+ * The caller retains ownership of fd; this function duplicates fd via dup(fd)
+ * and rewinds seekable descriptors with lseek(dup_fd, 0, SEEK_SET) before
+ * passing the duplicate to archive_read_open_fd().
+ *
+ * Returns >= 0 (number of extracted files) on success, or -1 on error (with UTF-8
+ * message written to error_buf if non-NULL and error_buf_size > 0).
+ */
+int archive_ohos_extract_fd(
+    int fd,
+    const char *dest_dir,
+    ohos_archive_progress_cb progress_cb,
+    void *userdata,
+    const volatile int *cancel_flag,
+    char *error_buf,
+    size_t error_buf_size);
+
 #ifdef __cplusplus
 }
 #endif

@@ -12,20 +12,77 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTimer>
 #include <QUrl>
 #include <atomic>
 
 namespace {
 std::atomic<qint64> g_launchErrorSeq{0};
+constexpr int kMaxRetainedEngineLogs = 20;
+
+QString sanitizeLogSlug(const QString &name)
+{
+    QString out;
+    out.reserve(qMin(name.size(), 48));
+    bool prevDash = false;
+    for (const QChar ch : name) {
+        if (ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
+            out.append(ch);
+            prevDash = false;
+        } else if (!prevDash && !out.isEmpty()) {
+            out.append(QLatin1Char('-'));
+            prevDash = true;
+        }
+        if (out.size() >= 48)
+            break;
+    }
+    while (out.endsWith(QLatin1Char('-')))
+        out.chop(1);
+    return out.isEmpty() ? QStringLiteral("game") : out;
+}
+
+void pruneOldEngineLogs(const QString &logsDir, const QSet<QString> &activeLogPaths)
+{
+    QDir dir(logsDir);
+    const QFileInfoList entries = dir.entryInfoList(
+        {QStringLiteral("engine-*.log")},
+        QDir::Files | QDir::NoSymLinks,
+        QDir::Time);
+    int kept = 0;
+    for (const QFileInfo &fi : entries) {
+        const QString name = fi.fileName();
+        if (name == QLatin1String("engine-latest.log") || name == QLatin1String("engine-prev.log"))
+            continue;
+        if (activeLogPaths.contains(fi.absoluteFilePath()))
+            continue;
+        if (++kept > kMaxRetainedEngineLogs)
+            QFile::remove(fi.absoluteFilePath());
+    }
+}
 }
 
 EngineLauncher::EngineLauncher(AppSettings *s, QObject *parent) : QObject(parent), m_settings(s) {}
 
 EngineLauncher::~EngineLauncher()
 {
-    // Games are independent processes: detach instead of killing them when the launcher quits.
-    for (const Run &r : std::as_const(m_runs)) { r.proc->disconnect(this); r.proc->setParent(nullptr); }
+    // Games are independent processes: detach instead of killing them when the launcher quits,
+    // while still cleaning up their temporary IPC directory once the process finishes.
+    for (const Run &r : std::as_const(m_runs)) {
+        r.proc->disconnect(this);
+        r.proc->setParent(nullptr);
+        if (r.proc->state() == QProcess::NotRunning) {
+            if (!r.ipcDir.isEmpty()) QDir(r.ipcDir).removeRecursively();
+            r.proc->deleteLater();
+        } else {
+            QProcess *p = r.proc;
+            const QString ipc = r.ipcDir;
+            QObject::connect(p, &QProcess::finished, p, [p, ipc](int, QProcess::ExitStatus) {
+                if (!ipc.isEmpty()) QDir(ipc).removeRecursively();
+                p->deleteLater();
+            });
+        }
+    }
 }
 
 QObject *EngineLauncher::settingsObject() const { return m_settings; }
@@ -34,7 +91,12 @@ QString EngineLauncher::enginePath(int engine) const { return Paths::findEngineB
 QProcess *EngineLauncher::process(const QString &d) const { return m_runs.value(d).proc; }
 RuntimeSession *EngineLauncher::runtimeSession(const QString &d) const { return m_runs.value(d).session; }
 QObject *EngineLauncher::session(const QString &d) const { return m_runs.value(d).session; }
-QString EngineLauncher::engineLogPath() const { return Paths::logsDir() + QStringLiteral("/engine-latest.log"); }
+QString EngineLauncher::engineLogPath() const
+{
+    return !m_lastEngineLogPath.isEmpty()
+        ? m_lastEngineLogPath
+        : Paths::logsDir() + QStringLiteral("/engine-latest.log");
+}
 
 QVariantList EngineLauncher::sessions() const
 {
@@ -177,22 +239,66 @@ QString EngineLauncher::start(int engine, const QString &name)
     proc->setArguments(plan.args);
     proc->setProcessEnvironment(plan.env);
     proc->setWorkingDirectory(plan.gameDir);
-    // Engine output goes to logs/engine-latest.log (previous run kept as engine-prev.log), like Windows.
-    QDir().mkpath(Paths::logsDir());
-    const QString log = engineLogPath(), prev = Paths::logsDir() + QStringLiteral("/engine-prev.log");
-    QFile::remove(prev);
-    QFile::rename(log, prev);
+    // Use a unique per-instance log file so concurrently running games never clobber each
+    // other's logs, and keep logs/engine-latest.log linked to the newest launch for diagnostics.
+    const QString logsDir = Paths::logsDir();
+    QDir().mkpath(logsDir);
+    const QString slug = sanitizeLogSlug(name);
+    const QString log = logsDir + QStringLiteral("/engine-%1-%2-%3.log")
+        .arg(slug)
+        .arg(QCoreApplication::applicationPid())
+        .arg(seq);
+    m_lastEngineLogPath = log;
+    QSet<QString> activeLogs;
+    activeLogs.insert(log);
+    for (const Run &r : std::as_const(m_runs)) {
+        if (!r.logPath.isEmpty()) activeLogs.insert(r.logPath);
+    }
+    pruneOldEngineLogs(logsDir, activeLogs);
     proc->setProcessChannelMode(QProcess::MergedChannels);
-    proc->setStandardOutputFile(log, QIODevice::Append);
+    proc->setStandardOutputFile(log, QIODevice::Truncate);
 
     auto *session = new RuntimeSession(name, engine, plan.gameDir, req.instanceId, req.root, req.ipcDir, req.perfFile, this);
     const QString key = plan.gameDir, errFile = plan.errorFile, ipc = req.ipcDir;
     connect(session, &RuntimeSession::closeRequested, this, [this, key]() { stop(key); });
+    connect(proc, &QProcess::started, this, [this, proc, key, name]() {
+        const auto it = m_runs.constFind(key);
+        if (it == m_runs.cend() || it->proc != proc)
+            return;
+        if (it->session) it->session->setPid(proc->processId());
+        emit gameStarted(name);
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, key, name, errFile, ipc](QProcess::ProcessError pe) {
+        if (pe != QProcess::FailedToStart)
+            return;
+        m_stoppingKeys.remove(key);
+        if (!errFile.isEmpty()) QFile::remove(errFile);
+        const auto it = m_runs.constFind(key);
+        if (it == m_runs.cend() || it->proc != proc) {
+            if (!ipc.isEmpty()) QDir(ipc).removeRecursively();
+            proc->deleteLater();
+            return;
+        }
+        const Run run = m_runs.take(key);
+        if (run.translation && m_translation) m_translation->endSession(run.translation);
+        if (run.session) run.session->deleteLater();
+        if (!ipc.isEmpty()) QDir(ipc).removeRecursively();
+        const QString err = proc->errorString();
+        proc->deleteLater();
+        emit runningChanged();
+        emit gameFinished(name, -1, false, err);
+    });
     connect(proc, &QProcess::finished, this, [this, proc, key, name, engine, errFile, ipc](int code, QProcess::ExitStatus st) {
         const bool intentionalStop = m_stoppingKeys.remove(key);
         QString err;
         QFile f(errFile);
         if (f.open(QIODevice::ReadOnly)) { err = QString::fromUtf8(f.readAll()).trimmed(); f.close(); f.remove(); }
+        const auto it = m_runs.constFind(key);
+        if (it == m_runs.cend() || it->proc != proc) {
+            if (!ipc.isEmpty()) QDir(ipc).removeRecursively();
+            proc->deleteLater();
+            return;
+        }
         const Run run = m_runs.take(key);
         if (run.translation && m_translation) m_translation->endSession(run.translation);
         if (run.session) run.session->deleteLater();
@@ -205,19 +311,13 @@ QString EngineLauncher::start(int engine, const QString &name)
             m_webdav->syncGame(engine, name, true, [self](bool, const QString &msg) { if (self && !msg.isEmpty()) emit self->syncMessage(msg); });
         }
     });
+    // Start asynchronously so launching never blocks the GUI thread with waitForStarted().
+    m_runs.insert(key, Run{proc, session, ts, ipc, log});
     proc->start();
-    if (!proc->waitForStarted(5000)) {
-        const QString e = proc->errorString();
-        delete proc;
-        delete session;
-        if (ts) m_translation->endSession(ts);
-        if (!ipc.isEmpty()) QDir(ipc).removeRecursively();
-        return e;
-    }
-    session->setPid(proc->processId());
-    m_runs.insert(key, Run{proc, session, ts, ipc});
+    const QString latestLink = logsDir + QStringLiteral("/engine-latest.log");
+    QFile::remove(latestLink);
+    QFile::link(log, latestLink);
     emit runningChanged();
-    emit gameStarted(name);
     return {};
 }
 

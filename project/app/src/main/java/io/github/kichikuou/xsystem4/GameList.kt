@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4
 
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -120,6 +121,28 @@ data class Item @JvmOverloads constructor(
                 }
             }
         }
+
+        fun clearIconBitmapCache() {
+            synchronized(iconBitmapCache) {
+                iconBitmapCache.evictAll()
+            }
+        }
+
+        fun trimIconBitmapCache(level: Int) {
+            when {
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                    clearIconBitmapCache()
+                }
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+                    synchronized(iconBitmapCache) {
+                        iconBitmapCache.trimToSize(iconBitmapCache.maxSize() / 2)
+                    }
+                }
+            }
+        }
+
+        internal fun iconBitmapCacheSizeKbForTest(): Int =
+            synchronized(iconBitmapCache) { iconBitmapCache.size() }
 
         @JvmOverloads
         fun fromDirectory(dir: File, homedir: File, context: Context, isLinked: Boolean = false): Item =
@@ -909,6 +932,14 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                 runCatching { File(appCtx.filesDir, STARTUP_CACHE_FILE).delete() }
                 runCatching { File(appCtx.filesDir, "$STARTUP_CACHE_FILE.tmp").delete() }
             }
+        }
+
+        fun clearIconCaches() {
+            Item.clearIconBitmapCache()
+        }
+
+        fun trimMemory(level: Int) {
+            Item.trimIconBitmapCache(level)
         }
 
         internal fun computeDirSignature(dir: File, saveDir: File? = null): DirSignature =

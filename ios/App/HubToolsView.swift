@@ -57,9 +57,13 @@ struct HubCacheView: View {
     @MainActor private func scan() async {
         let cache = cache
         sizes = await Task.detached(priority: .utility) {
-            let routine = cache.size(of: cache.targets(includeDownloads: false))
-            let total = cache.size(of: cache.targets(includeDownloads: true))
-            return (routine, max(0, total - routine))
+            let routineTargets = cache.targets(includeDownloads: false)
+            let routinePaths = Set(routineTargets.map { $0.standardizedFileURL.path })
+            let downloadTargets = cache.targets(includeDownloads: true)
+                .filter { !routinePaths.contains($0.standardizedFileURL.path) }
+            let routine = cache.size(of: routineTargets)
+            let downloads = cache.size(of: downloadTargets)
+            return (routine, downloads)
         }.value
     }
 
@@ -100,7 +104,7 @@ private struct LabeledCacheSize: View {
 }
 
 struct HubLicensesView: View {
-    private struct LicenseEntry: Identifiable {
+    private struct LicenseEntry: Identifiable, Sendable {
         let id: String
         let url: URL
         let displayName: String
@@ -160,8 +164,9 @@ struct HubLicensesView: View {
 
     private let licenses = Bundle.main.resourceURL?
         .appendingPathComponent("licenses", isDirectory: true)
+    @State private var entries: [LicenseEntry]?
 
-    private var entries: [LicenseEntry] {
+    private static func loadEntries(in licenses: URL?) -> [LicenseEntry] {
         guard let licenses else { return [] }
         let urls = (try? FileManager.default.contentsOfDirectory(at: licenses, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         let byName = Dictionary(uniqueKeysWithValues: urls.map { ($0.lastPathComponent, $0) })
@@ -184,23 +189,34 @@ struct HubLicensesView: View {
 
     var body: some View {
         List {
-            if entries.isEmpty { Text("没有许可证") }
-            ForEach(entries) { entry in
-                NavigationLink {
-                    HubToolTextView(title: entry.displayName, text: (try? String(contentsOf: entry.url, encoding: .utf8)) ?? hubText("无法读取文件"))
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(entry.displayName).foregroundColor(HubTheme.text)
-                        Spacer(minLength: 8)
-                        if let license = entry.license {
-                            Text(license).font(.caption).foregroundColor(HubTheme.secondary)
+            if let entries {
+                if entries.isEmpty { Text("没有许可证") }
+                ForEach(entries) { entry in
+                    NavigationLink {
+                        HubToolFileTextView(title: entry.displayName, url: entry.url)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(entry.displayName).foregroundColor(HubTheme.text)
+                            Spacer(minLength: 8)
+                            if let license = entry.license {
+                                Text(license).font(.caption).foregroundColor(HubTheme.secondary)
+                            }
                         }
                     }
                 }
+            } else {
+                ProgressView()
             }
         }.listRowBackground(HubTheme.surface)
             .listStyle(.insetGrouped).modifier(HubListStyle())
             .navigationTitle("开源许可证").navigationBarTitleDisplayMode(.inline)
+            .task {
+                guard entries == nil else { return }
+                let directory = licenses
+                entries = await Task.detached(priority: .utility) {
+                    Self.loadEntries(in: directory)
+                }.value
+            }
     }
 }
 
@@ -247,6 +263,31 @@ struct HubErrorReportView: View {
     private func report(_ text: String) -> String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         return "AliceHub \(version) · iOS \(UIDevice.current.systemVersion)\n\n\(text)"
+    }
+}
+
+private struct HubToolFileTextView: View {
+    let title: String
+    let url: URL
+    @State private var text: String?
+
+    var body: some View {
+        Group {
+            if let text {
+                HubToolTextView(title: title, text: text)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(HubTheme.background.ignoresSafeArea())
+                    .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .task(id: url) {
+            let fileURL = url
+            text = await Task.detached(priority: .utility) {
+                (try? String(contentsOf: fileURL, encoding: .utf8)) ?? hubText("无法读取文件")
+            }.value
+        }
     }
 }
 

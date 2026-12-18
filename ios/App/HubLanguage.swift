@@ -43,10 +43,56 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         return .english
     }
 
+    private struct ResolvedBundle {
+        let primary: Bundle?
+        let fallback: Bundle?
+        let hasNativeZhHant: Bool
+    }
+
+    private static let bundleCacheLock = NSLock()
+    private static var bundleCache: [String: ResolvedBundle] = [:]
+    private static let simplifiedToTraditional = StringTransform("Simplified-Traditional")
+    private static let missingSentinel = "\u{1F}__ALICEHUB_MISSING__\u{1F}"
+
+    private static func loadSubBundle(code: String, in bundle: Bundle) -> Bundle? {
+        if let url = bundle.url(forResource: code, withExtension: "lproj"),
+           let sub = Bundle(url: url) {
+            return sub
+        }
+        guard let url = bundle.resourceURL?.appendingPathComponent(code + ".lproj", isDirectory: true) else {
+            return nil
+        }
+        return Bundle(url: url)
+    }
+
+    private static func resolvedBundle(for language: HubLanguage, in bundle: Bundle) -> ResolvedBundle {
+        let cacheKey = bundle.bundlePath + "\0" + language.rawValue
+        bundleCacheLock.lock()
+        if let cached = bundleCache[cacheKey] {
+            bundleCacheLock.unlock()
+            return cached
+        }
+        bundleCacheLock.unlock()
+
+        let primary = loadSubBundle(code: language.rawValue, in: bundle)
+        let fallback: Bundle? = language == .traditionalChinese
+            ? loadSubBundle(code: Self.chinese.rawValue, in: bundle)
+            : nil
+        let resolved = ResolvedBundle(
+            primary: primary,
+            fallback: fallback,
+            hasNativeZhHant: language == .traditionalChinese && primary != nil
+        )
+        bundleCacheLock.lock()
+        bundleCache[cacheKey] = resolved
+        bundleCacheLock.unlock()
+        return resolved
+    }
+
     var locale: Locale {
         let language = resolved()
         if language == .traditionalChinese,
-           Bundle.main.url(forResource: "zh-Hant", withExtension: "lproj") == nil {
+           !Self.resolvedBundle(for: .traditionalChinese, in: .main).hasNativeZhHant {
             return Locale(identifier: Self.chinese.rawValue)
         }
         return Locale(identifier: language.rawValue)
@@ -54,13 +100,24 @@ enum HubLanguage: String, CaseIterable, Identifiable {
 
     func text(_ key: String, table: String? = nil, arguments: [CVarArg] = [], bundle: Bundle = .main) -> String {
         let language = resolved()
-        let url = bundle.resourceURL?.appendingPathComponent(language.rawValue + ".lproj", isDirectory: true)
-        let fallbackURL = language == .traditionalChinese
-            ? bundle.resourceURL?.appendingPathComponent(Self.chinese.rawValue + ".lproj", isDirectory: true)
-            : nil
-        let localizedBundle = url.flatMap(Bundle.init(url:)) ?? fallbackURL.flatMap(Bundle.init(url:))
-        let rawFormat = localizedBundle?.localizedString(forKey: key, value: key, table: table) ?? key
-        let format = language == .traditionalChinese ? (rawFormat.applyingTransform(StringTransform("Simplified-Traditional"), reverse: false) ?? rawFormat) : rawFormat
+        let resolved = Self.resolvedBundle(for: language, in: bundle)
+        let format: String
+        if language == .traditionalChinese {
+            if resolved.hasNativeZhHant, let primary = resolved.primary {
+                let native = primary.localizedString(forKey: key, value: Self.missingSentinel, table: table)
+                if native != Self.missingSentinel {
+                    format = native
+                } else {
+                    let rawFormat = resolved.fallback?.localizedString(forKey: key, value: key, table: table) ?? key
+                    format = rawFormat.applyingTransform(Self.simplifiedToTraditional, reverse: false) ?? rawFormat
+                }
+            } else {
+                let rawFormat = resolved.fallback?.localizedString(forKey: key, value: key, table: table) ?? key
+                format = rawFormat.applyingTransform(Self.simplifiedToTraditional, reverse: false) ?? rawFormat
+            }
+        } else {
+            format = resolved.primary?.localizedString(forKey: key, value: key, table: table) ?? key
+        }
         return arguments.isEmpty ? format : String(format: format, locale: language.locale, arguments: arguments)
     }
 }

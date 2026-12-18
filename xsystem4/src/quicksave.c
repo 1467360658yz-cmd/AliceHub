@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include <SDL.h>
@@ -1241,34 +1242,49 @@ char *quicksave_request_load_json(int slot)
 	return qs_request_op_json(QS_OP_LOAD, slot);
 }
 
-static int64_t qs_get_file_size(const char *path)
+static bool qs_inspect_slot_file(const char *path, bool *exists_out, uint64_t *ain_sig_out,
+                                 uint64_t *ts_out, int64_t *size_out)
 {
-	FILE *fp = file_open_utf8(path, "rb");
-	if (!fp)
-		return -1;
-	int64_t sz = -1;
-	if (fseek(fp, 0, SEEK_END) == 0)
-		sz = (int64_t)ftell(fp);
-	fclose(fp);
-	return sz;
-}
+	if (exists_out) *exists_out = false;
+	if (ain_sig_out) *ain_sig_out = 0;
+	if (ts_out) *ts_out = 0;
+	if (size_out) *size_out = -1;
+	if (!path)
+		return false;
 
-static bool qs_read_header_info(const char *path, uint64_t *ain_sig_out, uint64_t *ts_out)
-{
 	FILE *fp = file_open_utf8(path, "rb");
 	if (!fp)
 		return false;
+	if (exists_out) *exists_out = true;
+
 	uint8_t hdr[AHQS_HEADER_SIZE];
 	bool ok = (fread(hdr, 1, sizeof(hdr), fp) == sizeof(hdr)) &&
 	          hdr[0] == AHQS_MAGIC_0 && hdr[1] == AHQS_MAGIC_1 &&
 	          hdr[2] == AHQS_MAGIC_2 && hdr[3] == AHQS_MAGIC_3 &&
 	          LittleEndian_getDW(hdr, 4) == QUICKSAVE_FORMAT_VERSION;
+	if (ok) {
+		if (ain_sig_out) *ain_sig_out = qs_get_u64(hdr, 8);
+		if (ts_out) *ts_out = qs_get_u64(hdr, 16);
+	}
+
+	if (size_out) {
+		int64_t sz = -1;
+#ifdef _WIN32
+		struct __stat64 st;
+		if (_fstat64(_fileno(fp), &st) == 0 && st.st_size >= 0)
+			sz = (int64_t)st.st_size;
+#else
+		struct stat st;
+		if (fstat(fileno(fp), &st) == 0 && st.st_size >= 0)
+			sz = (int64_t)st.st_size;
+#endif
+		if (sz < 0 && fseek(fp, 0, SEEK_END) == 0)
+			sz = (int64_t)ftell(fp);
+		*size_out = sz;
+	}
+
 	fclose(fp);
-	if (!ok)
-		return false;
-	if (ain_sig_out) *ain_sig_out = qs_get_u64(hdr, 8);
-	if (ts_out) *ts_out = qs_get_u64(hdr, 16);
-	return true;
+	return ok;
 }
 
 char *quicksave_list_json(void)
@@ -1289,17 +1305,17 @@ char *quicksave_list_json(void)
 
 		char *state_path = qs_slot_path(slot, ".ahqs");
 		char *thumb_path = qs_slot_path(slot, ".png");
-		bool exists = (state_path && file_exists(state_path));
+		bool exists = false;
+		uint64_t file_sig = 0;
+		uint64_t ts = 0;
+		int64_t sz = -1;
+		bool hdr_ok = qs_inspect_slot_file(state_path, &exists, &file_sig, &ts, &sz);
 		cJSON_AddBoolToObject(item, "exists", exists);
 
 		if (exists) {
-			uint64_t file_sig = 0;
-			uint64_t ts = 0;
-			bool hdr_ok = qs_read_header_info(state_path, &file_sig, &ts);
 			bool compatible = hdr_ok && (live_sig == 0 || file_sig == live_sig);
 			cJSON_AddBoolToObject(item, "compatible", compatible);
 			cJSON_AddNumberToObject(item, "timestampMs", (double)ts);
-			int64_t sz = qs_get_file_size(state_path);
 			if (sz >= 0)
 				cJSON_AddNumberToObject(item, "sizeBytes", (double)sz);
 			if (thumb_path && file_exists(thumb_path))

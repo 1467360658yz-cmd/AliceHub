@@ -6,6 +6,15 @@ enum SaveZip {
         var data: Data
         var modified: Date = Date()
     }
+    struct StreamEntry {
+        enum Source {
+            case data(Data)
+            case file(URL, expectedSize: Int? = nil)
+        }
+        var name: String
+        var source: Source
+        var modified: Date = Date()
+    }
     struct EntryHeader {
         let name: String
         let uncompressedSize: Int
@@ -26,35 +35,6 @@ enum SaveZip {
         }
     }
 
-    private static func crc(_ data: Data) -> UInt32 {
-        data.withUnsafeBytes { UInt32(crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, uInt(data.count))) }
-    }
-
-    private static func transform(_ data: Data, size: Int? = nil) throws -> Data {
-        var stream = z_stream()
-        let reading = size != nil
-        let status = reading
-            ? inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-            : deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-        guard status == Z_OK else { throw Failure.invalidArchive }
-        defer { if reading { inflateEnd(&stream) } else { deflateEnd(&stream) } }
-        var output = Data(count: max(1, size ?? Int(deflateBound(&stream, uLong(data.count)))))
-        let capacity = output.count
-        let result = data.withUnsafeBytes { input in
-            output.withUnsafeMutableBytes { target -> Int32 in
-                stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: Bytef.self).baseAddress)
-                stream.avail_in = uInt(data.count)
-                stream.next_out = target.bindMemory(to: Bytef.self).baseAddress
-                stream.avail_out = uInt(capacity)
-                return reading ? inflate(&stream, Z_FINISH) : deflate(&stream, Z_FINISH)
-            }
-        }
-        guard result == Z_STREAM_END, stream.total_in == data.count,
-              size.map({ Int(stream.total_out) == $0 }) ?? true else { throw Failure.invalidArchive }
-        output.count = Int(stream.total_out)
-        return output
-    }
-
     private static let gregorian = Calendar(identifier: .gregorian)
     private static let streamChunkBytes = 64 * 1024
     static let maxEntryDecompressedBytes = 256 * 1024 * 1024
@@ -67,35 +47,261 @@ enum SaveZip {
     }
 
     static func write(_ entries: [Entry], to url: URL) throws {
-        var out = Data(), central = Data()
+        try write(entries.map { StreamEntry(name: $0.name, source: .data($0.data), modified: $0.modified) }, to: url)
+    }
+
+    static func write(_ entries: [StreamEntry], to url: URL) throws {
         guard entries.count < 65535 else { throw Failure.unsupportedArchive }
-        var totalUncompressed = 0
+        var knownTotal = 0
         for entry in entries {
-            guard entry.data.count <= Self.maxEntryDecompressedBytes,
-                  entry.data.count <= Self.maxTotalDecompressedBytes - totalUncompressed else {
+            let knownSize: Int?
+            switch entry.source {
+            case .data(let data): knownSize = data.count
+            case .file(_, let expectedSize): knownSize = expectedSize
+            }
+            if let knownSize {
+                guard knownSize >= 0,
+                      knownSize <= Self.maxEntryDecompressedBytes,
+                      knownSize <= Self.maxTotalDecompressedBytes - knownTotal else {
+                    throw Failure.unsupportedArchive
+                }
+                knownTotal += knownSize
+            }
+        }
+
+        let files = FileManager.default
+        let parent = url.deletingLastPathComponent()
+        let tempURL = parent.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard files.createFile(atPath: tempURL.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var openHandle: FileHandle? = try FileHandle(forUpdating: tempURL)
+        var committed = false
+        defer {
+            if let handle = openHandle {
+                openHandle = nil
+                try? handle.close()
+            }
+            if !committed {
+                try? files.removeItem(at: tempURL)
+            }
+        }
+        guard let handle = openHandle else { throw CocoaError(.fileWriteUnknown) }
+
+        var outOffset: UInt64 = 0
+        var totalUncompressed: UInt64 = 0
+        var central = Data()
+        var outBuffer = [Bytef](repeating: 0, count: streamChunkBytes)
+
+        func writeBytes(_ data: Data) throws {
+            guard !data.isEmpty else { return }
+            try handle.write(contentsOf: data)
+            outOffset += UInt64(data.count)
+        }
+
+        func flushProduced(_ produced: Int, compressedCount: inout UInt64) throws {
+            guard produced > 0 else { return }
+            let compressedChunk = outBuffer.withUnsafeBufferPointer { fullBuf -> Data in
+                guard let base = fullBuf.baseAddress else { return Data() }
+                return Data(bytes: base, count: produced)
+            }
+            try writeBytes(compressedChunk)
+            compressedCount += UInt64(produced)
+            guard compressedCount < UInt64(UInt32.max), outOffset < UInt64(UInt32.max) else {
                 throw Failure.unsupportedArchive
             }
-            totalUncompressed += entry.data.count
         }
+
+        func feedDeflate(
+            _ chunk: Data,
+            stream: inout z_stream,
+            runningCrc: inout uLong,
+            entryUncompressed: inout UInt64,
+            entryCompressed: inout UInt64
+        ) throws {
+            guard !chunk.isEmpty else { return }
+            let chunkLen = UInt64(chunk.count)
+            guard chunkLen <= UInt64(Self.maxEntryDecompressedBytes),
+                  entryUncompressed <= UInt64(Self.maxEntryDecompressedBytes) - chunkLen,
+                  totalUncompressed <= UInt64(Self.maxTotalDecompressedBytes) - chunkLen else {
+                throw Failure.unsupportedArchive
+            }
+            entryUncompressed += chunkLen
+            totalUncompressed += chunkLen
+
+            try chunk.withUnsafeBytes { inRaw in
+                guard let base = inRaw.bindMemory(to: Bytef.self).baseAddress else { return }
+                runningCrc = crc32(runningCrc, base, uInt(chunk.count))
+                stream.next_in = UnsafeMutablePointer(mutating: base)
+                stream.avail_in = uInt(chunk.count)
+                while stream.avail_in > 0 {
+                    var produced = 0
+                    let status: Int32 = outBuffer.withUnsafeMutableBufferPointer { outBuf in
+                        stream.next_out = outBuf.baseAddress
+                        stream.avail_out = uInt(outBuf.count)
+                        let res = deflate(&stream, Z_NO_FLUSH)
+                        produced = outBuf.count - Int(stream.avail_out)
+                        return res
+                    }
+                    guard status == Z_OK else { throw Failure.invalidArchive }
+                    try flushProduced(produced, compressedCount: &entryCompressed)
+                }
+            }
+        }
+
         for entry in entries {
-            let name = Data(entry.name.utf8), packed = try transform(entry.data)
-            guard name.count <= 65535, entry.data.count < Int(UInt32.max), packed.count < Int(UInt32.max), out.count < Int(UInt32.max) else { throw Failure.unsupportedArchive }
-            let offset = out.count, checksum = crc(entry.data), (time, date) = dos(entry.modified)
-            out.put32(0x04034b50); out.put16(20); out.put16(0x800); out.put16(8)
-            out.put16(time); out.put16(date); out.put32(checksum)
-            out.put32(UInt32(packed.count)); out.put32(UInt32(entry.data.count)); out.put16(UInt16(name.count)); out.put16(0)
-            out.append(name); out.append(packed)
-            central.put32(0x02014b50); central.put16(20); central.put16(20); central.put16(0x800); central.put16(8)
-            central.put16(time); central.put16(date); central.put32(checksum)
-            central.put32(UInt32(packed.count)); central.put32(UInt32(entry.data.count)); central.put16(UInt16(name.count))
-            central.put16(0); central.put16(0); central.put16(0); central.put16(0); central.put32(0); central.put32(UInt32(offset)); central.append(name)
+            let name = Data(entry.name.utf8)
+            guard name.count <= 65535, outOffset < UInt64(UInt32.max) else {
+                throw Failure.unsupportedArchive
+            }
+            let localOffset = outOffset
+            let (time, date) = dos(entry.modified)
+
+            var localHeader = Data(capacity: 30 + name.count)
+            localHeader.put32(0x04034b50)
+            localHeader.put16(20)
+            localHeader.put16(0x800)
+            localHeader.put16(8)
+            localHeader.put16(time)
+            localHeader.put16(date)
+            localHeader.put32(0) // CRC-32 placeholder (patched after streaming)
+            localHeader.put32(0) // Compressed size placeholder
+            localHeader.put32(0) // Uncompressed size placeholder
+            localHeader.put16(UInt16(name.count))
+            localHeader.put16(0)
+            localHeader.append(name)
+            try writeBytes(localHeader)
+
+            var stream = z_stream()
+            guard deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+                throw Failure.invalidArchive
+            }
+            var runningCrc: uLong = crc32(0, nil, 0)
+            var entryUncompressed: UInt64 = 0
+            var entryCompressed: UInt64 = 0
+
+            do {
+                defer { deflateEnd(&stream) }
+                switch entry.source {
+                case .data(let data):
+                    var cursor = data.startIndex
+                    while cursor < data.endIndex {
+                        let remaining = data.distance(from: cursor, to: data.endIndex)
+                        let sliceLen = min(remaining, streamChunkBytes)
+                        let nextCursor = data.index(cursor, offsetBy: sliceLen)
+                        try feedDeflate(
+                            data[cursor..<nextCursor],
+                            stream: &stream,
+                            runningCrc: &runningCrc,
+                            entryUncompressed: &entryUncompressed,
+                            entryCompressed: &entryCompressed
+                        )
+                        cursor = nextCursor
+                    }
+                case .file(let fileURL, _):
+                    let inputHandle = try FileHandle(forReadingFrom: fileURL)
+                    defer { try? inputHandle.close() }
+                    while true {
+                        let chunk: Data? = try autoreleasepool {
+                            try inputHandle.read(upToCount: streamChunkBytes)
+                        }
+                        guard let chunk, !chunk.isEmpty else { break }
+                        try feedDeflate(
+                            chunk,
+                            stream: &stream,
+                            runningCrc: &runningCrc,
+                            entryUncompressed: &entryUncompressed,
+                            entryCompressed: &entryCompressed
+                        )
+                    }
+                }
+
+                stream.next_in = nil
+                stream.avail_in = 0
+                while true {
+                    var produced = 0
+                    let status: Int32 = outBuffer.withUnsafeMutableBufferPointer { outBuf in
+                        stream.next_out = outBuf.baseAddress
+                        stream.avail_out = uInt(outBuf.count)
+                        let res = deflate(&stream, Z_FINISH)
+                        produced = outBuf.count - Int(stream.avail_out)
+                        return res
+                    }
+                    try flushProduced(produced, compressedCount: &entryCompressed)
+                    if status == Z_STREAM_END {
+                        break
+                    }
+                    if status == Z_OK || status == Z_BUF_ERROR {
+                        if produced == 0 && stream.avail_out > 0 {
+                            throw Failure.invalidArchive
+                        }
+                        continue
+                    }
+                    throw Failure.invalidArchive
+                }
+            }
+
+            guard entryUncompressed < UInt64(UInt32.max),
+                  entryCompressed < UInt64(UInt32.max),
+                  outOffset < UInt64(UInt32.max) else {
+                throw Failure.unsupportedArchive
+            }
+
+            let checksum = UInt32(truncatingIfNeeded: runningCrc)
+            let endOffset = outOffset
+            var patch = Data(capacity: 12)
+            patch.put32(checksum)
+            patch.put32(UInt32(entryCompressed))
+            patch.put32(UInt32(entryUncompressed))
+            try handle.seek(toOffset: localOffset + 14)
+            try handle.write(contentsOf: patch)
+            try handle.seek(toOffset: endOffset)
+
+            central.put32(0x02014b50)
+            central.put16(20)
+            central.put16(20)
+            central.put16(0x800)
+            central.put16(8)
+            central.put16(time)
+            central.put16(date)
+            central.put32(checksum)
+            central.put32(UInt32(entryCompressed))
+            central.put32(UInt32(entryUncompressed))
+            central.put16(UInt16(name.count))
+            central.put16(0)
+            central.put16(0)
+            central.put16(0)
+            central.put16(0)
+            central.put32(0)
+            central.put32(UInt32(localOffset))
+            central.append(name)
         }
-        let offset = out.count
-        guard offset < Int(UInt32.max), central.count < Int(UInt32.max) else { throw Failure.unsupportedArchive }
-        out.append(central)
-        out.put32(0x06054b50); out.put16(0); out.put16(0); out.put16(UInt16(entries.count)); out.put16(UInt16(entries.count))
-        out.put32(UInt32(central.count)); out.put32(UInt32(offset)); out.put16(0)
-        try out.write(to: url, options: .atomic)
+
+        let centralOffset = outOffset
+        guard centralOffset < UInt64(UInt32.max), central.count < Int(UInt32.max) else {
+            throw Failure.unsupportedArchive
+        }
+        try writeBytes(central)
+
+        var eocd = Data(capacity: 22)
+        eocd.put32(0x06054b50)
+        eocd.put16(0)
+        eocd.put16(0)
+        eocd.put16(UInt16(entries.count))
+        eocd.put16(UInt16(entries.count))
+        eocd.put32(UInt32(central.count))
+        eocd.put32(UInt32(centralOffset))
+        eocd.put16(0)
+        try writeBytes(eocd)
+
+        openHandle = nil
+        try handle.close()
+        if files.fileExists(atPath: url.path) {
+            _ = try files.replaceItemAt(url, withItemAt: tempURL)
+        } else {
+            try files.moveItem(at: tempURL, to: url)
+        }
+        committed = true
     }
 
     private protocol ZipRandomAccess {

@@ -42,6 +42,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val LAUNCHER_INSTALL_ARCHIVE_REQ = 31
@@ -57,7 +59,7 @@ private const val STATE_DEFAULT_HOME_FILTER = "STATE_DEFAULT_HOME_FILTER"
 private const val STATE_ENGINES_EXPANDED = "STATE_ENGINES_EXPANDED"
 private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
 
-private class GameSelectAdapter(
+internal class GameSelectAdapter(
     private val activity: Activity,
     private var gameList: GameList,
     initialRunningRoot: String? = GameCatalog.getRunningGameRoot(activity)
@@ -65,16 +67,221 @@ private class GameSelectAdapter(
     companion object {
         const val VIEW_TYPE_GAME = 0
         const val VIEW_TYPE_HEADER = 1
+        private const val HEADER_ID_FAVORITES = -1L
+        private const val HEADER_ID_ALL_GAMES = -2L
+        private const val SEARCH_FIELD_SEP = '\u0000'
+
+        private val EXTRA_SEARCH_KEYWORDS: Map<String, String> = mapOf(
+            GameCatalog.ID_TSUMAMIGUI3JUN to "tsuma3so_junai",
+            GameCatalog.ID_TSUMAMIGUI3NTR to "tsuma3so_netorare"
+        )
+
+        /**
+         * Prebuilt O(1) lookup index mapping catalog game IDs to their alias predicate,
+         * avoiding a 160-branch sequential scan per row on every search keystroke.
+         */
+        internal val ALIAS_MATCHERS: Map<String, (String) -> Boolean> = HashMap<String, (String) -> Boolean>(256).apply {
+            put(GameCatalog.ID_RANCE04, GameCatalog::isRance04Alias)
+            put(GameCatalog.ID_RANCE41, GameCatalog::isRance41Alias)
+            put(GameCatalog.ID_RANCE42, GameCatalog::isRance42Alias)
+            put(GameCatalog.ID_RANCE5D, GameCatalog::isRance5dAlias)
+            put(GameCatalog.ID_RANCE06, GameCatalog::isRance06Alias)
+            put(GameCatalog.ID_DAIAKUJI, GameCatalog::isDaiakujiAlias)
+            put(GameCatalog.ID_DAIBANCHOU, GameCatalog::isDaibanchouAlias)
+            put(GameCatalog.ID_DAITEIKOKU, GameCatalog::isDaiteikokuAlias)
+            put(GameCatalog.ID_GALZOO, GameCatalog::isGalzooAlias)
+            put(GameCatalog.ID_IXSEAL, GameCatalog::isIxsealAlias)
+            put(GameCatalog.ID_HARUKA, GameCatalog::isHarukaAlias)
+            put(GameCatalog.ID_TSUMASHIBORI, GameCatalog::isTsumashiboriAlias)
+            put(GameCatalog.ID_TSUMAMIGUI, GameCatalog::isTsumamiguiAlias)
+            put(GameCatalog.ID_TSUMAMIGUI3, GameCatalog::isTsumamigui3Alias)
+            put(GameCatalog.ID_KAERUNYO, GameCatalog::isKaerunyoAlias)
+            put(GameCatalog.ID_ATLACHNACHA, GameCatalog::isAtlachnachaAlias)
+            put(GameCatalog.ID_REISHIKI, GameCatalog::isReishikiAlias)
+            put(GameCatalog.ID_HARUURARE, GameCatalog::isHaruurareAlias)
+            put(GameCatalog.ID_OKUSAMAJUN, GameCatalog::isOkusamaJunAlias)
+            put(GameCatalog.ID_OKUSAMANTR, GameCatalog::isOkusamaNtrAlias)
+            put(GameCatalog.ID_EVENICLE2RANCE, GameCatalog::isEvenicle2RanceAlias)
+            put(GameCatalog.ID_EVENICLEGAIDEN, GameCatalog::isEvenicleGaidenAlias)
+            put(GameCatalog.ID_WAIDONYO, GameCatalog::isWaidonyoAlias)
+            put(GameCatalog.ID_RANCE6AFTER, GameCatalog::isRance6AfterAlias)
+            put(GameCatalog.ID_YAKATA2, GameCatalog::isYakata2Alias)
+            put(GameCatalog.ID_SDPSMARIA, GameCatalog::isSdpsMariaAlias)
+            put(GameCatalog.ID_TOUSHIN3, GameCatalog::isToushin3Alias)
+            put(GameCatalog.ID_OYAKORANKAN, GameCatalog::isOyakorankanAlias)
+            put(GameCatalog.ID_YORUGAKURU, GameCatalog::isYorugakuruAlias)
+            put(GameCatalog.ID_RANCE1DIGEST, GameCatalog::isRance1DigestAlias)
+            put(GameCatalog.ID_MAMAN, GameCatalog::isMamanAlias)
+            put(GameCatalog.ID_EVENICLERANCE, GameCatalog::isEvenicleRanceAlias)
+            put(GameCatalog.ID_HAHARANMAN, GameCatalog::isHaharanmanAlias)
+            put(GameCatalog.ID_TSUMAMIGUI2, GameCatalog::isTsumamigui2Alias)
+            put(GameCatalog.ID_TSUMAMIGUI3JUN, GameCatalog::isTsumamigui3JunAlias)
+            put(GameCatalog.ID_TSUMAMIGUI3NTR, GameCatalog::isTsumamigui3NtrAlias)
+            put(GameCatalog.ID_DIABOLIQUE, GameCatalog::isDiaboliqueAlias)
+            put(GameCatalog.ID_GAKUENKING, GameCatalog::isGakuenKingAlias)
+            put(GameCatalog.ID_GAKUENKINGEX, GameCatalog::isGakuenKingExAlias)
+            put(GameCatalog.ID_OUDOUYUUSHA, GameCatalog::isOudouYuushaAlias)
+            put(GameCatalog.ID_TOUSHIN1, GameCatalog::isToushin1Alias)
+            put(GameCatalog.ID_TOUSHIN2, GameCatalog::isToushin2Alias)
+            put(GameCatalog.ID_DARCROWS, GameCatalog::isDarcrowsAlias)
+            put(GameCatalog.ID_IKUSAMIKO, GameCatalog::isIkusaMikoAlias)
+            put(GameCatalog.ID_ONLYYOU, GameCatalog::isOnlyYouAlias)
+            put(GameCatalog.ID_SANBIKI, GameCatalog::isSanbikiAlias)
+            put(GameCatalog.ID_PERSIOM, GameCatalog::isPersiomAlias)
+            put(GameCatalog.ID_SEEINAO, GameCatalog::isSeeInAoAlias)
+            put(GameCatalog.ID_HUSHABY, GameCatalog::isHushabyAlias)
+            put(GameCatalog.ID_AYUMI, GameCatalog::isAyumiAlias)
+            put(GameCatalog.ID_CIELCLAIRE, GameCatalog::isCielClaireAlias)
+            put(GameCatalog.ID_NIGHTDEMON, GameCatalog::isNightDemonAlias)
+            put(GameCatalog.ID_KATSUMI, GameCatalog::isKatsumiAlias)
+            put(GameCatalog.ID_DRSTOP, GameCatalog::isDrStopAlias)
+            put(GameCatalog.ID_DPSALL, GameCatalog::isDpsAllAlias)
+            put(GameCatalog.ID_KOREDPS, GameCatalog::isKoreDpsAlias)
+            put(GameCatalog.ID_KAERUALICE, GameCatalog::isKaeruAliceAlias)
+            put(GameCatalog.ID_PROSTUDENTG, GameCatalog::isProstudentGAlias)
+            put(GameCatalog.ID_PROSTUDENTGOOD, GameCatalog::isProstudentGoodAlias)
+            put(GameCatalog.ID_PASTELCHIME, GameCatalog::isPastelChimeAlias)
+            put(GameCatalog.ID_PASTELCHIME2, GameCatalog::isPastelChime2Alias)
+            put(GameCatalog.ID_YAKATA3, GameCatalog::isYakata3Alias)
+            put(GameCatalog.ID_DALK, GameCatalog::isDalkAlias)
+            put(GameCatalog.ID_NINGENGARI, GameCatalog::isNingenGariAlias)
+            put(GameCatalog.ID_PASCHACPP, GameCatalog::isPaschaCppAlias)
+            put(GameCatalog.ID_PASCHA3, GameCatalog::isPascha3Alias)
+            put(GameCatalog.ID_MAMATOTO, GameCatalog::isMamatotoAlias)
+            put(GameCatalog.ID_ONLYYOURECROSS, GameCatalog::isOnlyYouReCrossAlias)
+            put(GameCatalog.ID_MAMORIGAMI, GameCatalog::isMamorigamiAlias)
+            put(GameCatalog.ID_AMBIVALENZ, GameCatalog::isAmbivalenzAlias)
+            put(GameCatalog.ID_FUNNYBEE, GameCatalog::isFunnyBeeAlias)
+            put(GameCatalog.ID_TOUSHIN2SP, GameCatalog::isToushin2SpAlias)
+            put(GameCatalog.ID_MUGENHOUYOU, GameCatalog::isMugenHouyouAlias)
+            put(GameCatalog.ID_OTOMESENKI, GameCatalog::isOtomeSenkiAlias)
+            put(GameCatalog.ID_GAKUENHYOURYUU, GameCatalog::isGakuenHyouryuuAlias)
+            put(GameCatalog.ID_MAIDNOSUSUME, GameCatalog::isMaidNoSusumeAlias)
+            put(GameCatalog.ID_DALKGAIDEN, GameCatalog::isDalkGaidenAlias)
+            put(GameCatalog.ID_MAMANYONYO, GameCatalog::isMamanyonyoAlias)
+            put(GameCatalog.ID_MAJONOSHOKUZAI, GameCatalog::isMajoNoShokuzaiAlias)
+            put(GameCatalog.ID_SABOTEN, GameCatalog::isSabotenAlias)
+            put(GameCatalog.ID_DOUBLESENSEI, GameCatalog::isDoubleSenseiAlias)
+            put(GameCatalog.ID_OJOUSAMA, GameCatalog::isOjousamaAlias)
+            put(GameCatalog.ID_EDORANZE, GameCatalog::isEdoranzeAlias)
+            put(GameCatalog.ID_VANISH, GameCatalog::isVanishAlias)
+            put(GameCatalog.ID_HOKENSHITSU, GameCatalog::isHokenshitsuAlias)
+            put(GameCatalog.ID_KAMUNAGARA, GameCatalog::isKamunagaraAlias)
+            put(GameCatalog.ID_ERUMEIFLOWER, GameCatalog::isErumeiFlowerAlias)
+            put(GameCatalog.ID_ERUMEIWAKARE, GameCatalog::isErumeiWakareAlias)
+            put(GameCatalog.ID_MANANA1, GameCatalog::isManana1Alias)
+            put(GameCatalog.ID_MANANA2, GameCatalog::isManana2Alias)
+            put(GameCatalog.ID_MANANA3, GameCatalog::isManana3Alias)
+            put(GameCatalog.ID_MANANA4, GameCatalog::isManana4Alias)
+            put(GameCatalog.ID_MANANA5, GameCatalog::isManana5Alias)
+            put(GameCatalog.ID_TSUMASAKURA, GameCatalog::isTsumaSakuraAlias)
+            put(GameCatalog.ID_SHAMANSSANCTUARY, GameCatalog::isShamansSanctuaryAlias)
+            put(GameCatalog.ID_ALIVEZ, GameCatalog::isAliveZAlias)
+            put(GameCatalog.ID_DUNGEONSDOLLS, GameCatalog::isDungeonsDollsAlias)
+            put(GameCatalog.ID_SUZUMIYA, GameCatalog::isSuzumiyaAlias)
+            put(GameCatalog.ID_SHIMAIMA, GameCatalog::isShimaimaAlias)
+            put(GameCatalog.ID_DAIBANCHOUGAIDEN, GameCatalog::isDaibanchouGaidenAlias)
+            put(GameCatalog.ID_COSPLAYLEMON, GameCatalog::isCosplayLemonAlias)
+            put(GameCatalog.ID_WHIPHONEY, GameCatalog::isWhipHoneyAlias)
+            put(GameCatalog.ID_ONIMUSU, GameCatalog::isOnimusuAlias)
+            put(GameCatalog.ID_PROGRX, GameCatalog::isProGrxAlias)
+            put(GameCatalog.ID_DPSVERN, GameCatalog::isDpsVerNAlias)
+            put(GameCatalog.ID_SUKIIRONO, GameCatalog::isSukiironoAlias)
+            put(GameCatalog.ID_GIRLS, GameCatalog::isGirlsAlias)
+            put(GameCatalog.ID_DEBUT, GameCatalog::isDebutAlias)
+            put(GameCatalog.ID_HARUKAVSESCA, GameCatalog::isHarukaVsEscaAlias)
+            put(GameCatalog.ID_HARUKANINJA, GameCatalog::isHarukaNinjaAlias)
+            put(GameCatalog.ID_MEGANE, GameCatalog::isMeganeAlias)
+            put(GameCatalog.ID_RACHELSAKURA, GameCatalog::isRachelSakuraAlias)
+            put(GameCatalog.ID_SABAKUNIKA, GameCatalog::isSabakuNikaAlias)
+            put(GameCatalog.ID_VANISHPALM, GameCatalog::isVanishPalmAlias)
+            put(GameCatalog.ID_BLADEBRIDERS, GameCatalog::isBladeBridersAlias)
+            put(GameCatalog.ID_DORAPEKO, GameCatalog::isDorapekoAlias)
+            put(GameCatalog.ID_HANIWAPETIT, GameCatalog::isHaniwaPetitAlias)
+            put(GameCatalog.ID_YAKATA456, GameCatalog::isYakata456Alias)
+            put(GameCatalog.ID_UMINIOCHITE, GameCatalog::isUmiNiOchiteAlias)
+            put(GameCatalog.ID_GAKUENHYOURYUU2, GameCatalog::isGakuenHyouryuu2Alias)
+            put(GameCatalog.ID_YOUSEI, GameCatalog::isYouseiAlias)
+            put(GameCatalog.ID_TOBIRA, GameCatalog::isTobiraAlias)
+            put(GameCatalog.ID_BUROBURO, GameCatalog::isBuroburoAlias)
+            put(GameCatalog.ID_KUDAKERO, GameCatalog::isKudakeroAlias)
+            put(GameCatalog.ID_LITTLEVAMPIRE, GameCatalog::isLittleVampireAlias)
+            put(GameCatalog.ID_INTRUDER, GameCatalog::isIntruderAlias)
+            put(GameCatalog.ID_CRESCENT, GameCatalog::isCrescentAlias)
+            put(GameCatalog.ID_TENGU, GameCatalog::isTenguAlias)
+            put(GameCatalog.ID_DPS, GameCatalog::isDpsAlias)
+            put(GameCatalog.ID_YAKATA1, GameCatalog::isYakata1Alias)
+            put(GameCatalog.ID_SDPSTONO, GameCatalog::isSdpsTonoAlias)
+            put(GameCatalog.ID_SDPSKAIZOKU, GameCatalog::isSdpsKaizokuAlias)
+            put(GameCatalog.ID_PROGOMAKE, GameCatalog::isProgOmakeAlias)
+            put(GameCatalog.ID_AYUMIHINT, GameCatalog::isAyumiHintAlias)
+            put(GameCatalog.ID_AYUMILIVE, GameCatalog::isAyumiLiveAlias)
+            put(GameCatalog.ID_NISENAGURI, GameCatalog::isNiseNaguriAlias)
+            put(GameCatalog.ID_CAROL, GameCatalog::isCarolAlias)
+            put(GameCatalog.ID_OTHELLOT, GameCatalog::isOthellotAlias)
+            put(GameCatalog.ID_MASQUERADE, GameCatalog::isMasqueradeAlias)
+            put(GameCatalog.ID_DEKIRUKANA, GameCatalog::isDekirukanaAlias)
+            put(GameCatalog.ID_TATAKIKOROSHI, GameCatalog::isTatakikoroshiAlias)
+            put(GameCatalog.ID_BALLOONPOP, GameCatalog::isBalloonPopAlias)
+            put(GameCatalog.ID_HIYOKO2, GameCatalog::isHiyoko2Alias)
+            put(GameCatalog.ID_SELFGAME, GameCatalog::isSelfGameAlias)
+            put(GameCatalog.ID_MOMOIROGUARDIAN, GameCatalog::isMomoiroGuardianAlias)
+            put(GameCatalog.ID_RANCE1CLASSIC, GameCatalog::isRance1ClassicAlias)
+            put(GameCatalog.ID_RANCE2CLASSIC, GameCatalog::isRance2ClassicAlias)
+            put(GameCatalog.ID_RANCE3CLASSIC, GameCatalog::isRance3ClassicAlias)
+            put(GameCatalog.ID_DPSSGFAHREN, GameCatalog::isDpsSgFahrenAlias)
+            put(GameCatalog.ID_DPSSGKATEI, GameCatalog::isDpsSgKateiAlias)
+            put(GameCatalog.ID_DPSSGNOBUNAGA, GameCatalog::isDpsSgNobunagaAlias)
+            put(GameCatalog.ID_DPSSG2ANTIQUE, GameCatalog::isDpsSg2AntiqueAlias)
+            put(GameCatalog.ID_DPSSG2IKENAI, GameCatalog::isDpsSg2IkenaiAlias)
+            put(GameCatalog.ID_DPSSG2AKAI, GameCatalog::isDpsSg2AkaiAlias)
+            put(GameCatalog.ID_DPSSG3RABBIT, GameCatalog::isDpsSg3RabbitAlias)
+            put(GameCatalog.ID_DPSSG3SHINKON, GameCatalog::isDpsSg3ShinkonAlias)
+            put(GameCatalog.ID_DPSSG3SOTSUGYOU, GameCatalog::isDpsSg3SotsugyouAlias)
+            put(GameCatalog.ID_FUKEI, GameCatalog::isFukeiAlias)
+            put(GameCatalog.ID_BUNKASAI, GameCatalog::isBunkasaiAlias)
+            put(GameCatalog.ID_NINGYO, GameCatalog::isNingyoAlias)
+        }
+
+        internal fun buildSearchHaystackLower(entry: GameSelectEntry, translationLabel: String): String {
+            val desc = entry.descriptor
+            val sb = StringBuilder(96)
+            fun appendField(value: String?) {
+                if (value.isNullOrEmpty()) return
+                if (sb.isNotEmpty()) sb.append(SEARCH_FIELD_SEP)
+                sb.append(value.lowercase(Locale.ROOT))
+            }
+            appendField(translationLabel)
+            appendField(desc.title)
+            appendField(desc.defaultDirName)
+            appendField(desc.id.removePrefix(GameCatalog.PREFIX_CUSTOM))
+            appendField(desc.expectedAinName)
+            appendField(EXTRA_SEARCH_KEYWORDS[desc.id])
+            for (item in entry.items) {
+                appendField(item.name)
+                appendField(item.path.name)
+            }
+            return sb.toString()
+        }
+    }
+
+    private enum class DiffKind {
+        UNCHANGED,
+        IN_PLACE_CONTENT_ONLY,
+        STRUCTURAL
     }
 
     private data class BoundRow(
+        val stableId: Long,
         val entry: GameSelectEntry,
         val engine: GameEngine,
         val badgeLabel: String,
         val badgeTone: UiKit.Tone,
         val translationLabel: String,
         val translationTone: UiKit.Tone,
-        val iconKey: String
+        val iconKey: String,
+        val searchHaystackLower: String,
+        val aliasMatcher: ((String) -> Boolean)?
     )
 
     private sealed class AdapterItem {
@@ -84,7 +291,7 @@ private class GameSelectAdapter(
             val isFavorites: Boolean
         ) : AdapterItem()
 
-        data class GameRow(val row: BoundRow) : AdapterItem()
+        data class GameRow(val row: BoundRow, val isFavorite: Boolean) : AdapterItem()
     }
 
     private class HeaderViewHolder(
@@ -92,7 +299,12 @@ private class GameSelectAdapter(
         val icon: ImageView,
         val title: TextView,
         val count: TextView
-    )
+    ) {
+        var boundTitleRes: Int = 0
+        var boundCount: Int = -1
+        var boundIsFavorites: Boolean? = null
+        var boundPrimaryColor: Int = 0
+    }
 
     private class RowViewHolder(
         val card: View,
@@ -110,7 +322,10 @@ private class GameSelectAdapter(
     ) {
         val cardStyle = UiKit.AccentCard(card.context, boundAccent, R.dimen.ui_radius_card, clickable = true, colors = colors)
         var boundIconKey: String? = null
+        var boundTitle: String? = null
+        var boundBadgeLabel: String? = null
         var boundChipTone: UiKit.Tone? = null
+        var boundTranslationLabel: String? = null
         var boundTranslationTone: UiKit.Tone? = null
         var boundEngineTone: UiKit.Tone? = null
         var boundEngineLabel: String? = null
@@ -126,13 +341,29 @@ private class GameSelectAdapter(
     private val favoriteStarDesc: String = context.getString(R.string.action_favorite)
     // ThemedActivity recreates this adapter on palette and night-mode changes.
     private val colors = UiKit.ListColors(context)
+    private val night = UiKit.isNight(context)
+    private val headerSidePad = UiKit.dpInt(context, 4)
+    private val headerFavTopPad = UiKit.dpInt(context, 4)
+    private val headerOtherTopPad = UiKit.dpInt(context, 12)
+    private val stableRowIds = HashMap<String, Long>(256)
+    private var nextStableRowId: Long = 1L
+    private var attachedListViewRef: WeakReference<ListView>? = null
     private var runningRoot: String? = initialRunningRoot
     private var allRows: List<BoundRow> = buildRows(GameCatalog.buildSelectEntries(activity, gameList))
     private var filterQuery: String = ""
     private var categoryFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
-    private var favoriteIds: Set<String> = AppSettings.getFavoriteGameIds(context)
-    private var displayItems: List<AdapterItem> = buildDisplayItems(allRows, favoriteIds)
+    private var cachedFavoriteIds: Set<String> = AppSettings.getFavoriteGameIds(context)
+    private var displayItems: List<AdapterItem> = buildDisplayItems(allRows, cachedFavoriteIds)
     internal var deferAsyncIconDecode: Boolean = false
+    internal var notifyDataSetChangedCountForTest: Int = 0
+    internal var inPlaceRowRebindCountForTest: Int = 0
+
+    fun attachListView(listView: ListView?) {
+        attachedListViewRef = if (listView != null) WeakReference(listView) else null
+    }
+
+    private fun stableIdFor(gameId: String): Long =
+        stableRowIds.getOrPut(gameId) { nextStableRowId++ }
 
     fun updateGameList(newGameList: GameList, runningGameRoot: String? = GameCatalog.getRunningGameRoot(context)) {
         gameList = newGameList
@@ -142,17 +373,17 @@ private class GameSelectAdapter(
     fun reload(runningGameRoot: String? = GameCatalog.getRunningGameRoot(context)) {
         runningRoot = runningGameRoot
         allRows = buildRows(GameCatalog.buildSelectEntries(context, gameList))
-        applyFilter()
+        applyFilter(refreshFavorites = true)
     }
 
     fun refreshTransientStates(runningGameRoot: String? = GameCatalog.getRunningGameRoot(context)) {
         runningRoot = runningGameRoot
         allRows = buildRows(allRows.map { it.entry })
-        applyFilter()
+        applyFilter(refreshFavorites = true)
     }
 
     fun refreshFavorites() {
-        applyFilter()
+        applyFilter(refreshFavorites = true)
     }
 
     private fun buildRows(entries: List<GameSelectEntry>): List<BoundRow> {
@@ -199,7 +430,18 @@ private class GameSelectAdapter(
                 "file:${desc.id}:${desc.iconFrameColor}:${primary?.icon?.absolutePath.orEmpty()}:${primary?.iconFingerprint().orEmpty()}"
             }
             val engine = GameCatalog.resolveEngine(desc, primary)
-            BoundRow(entry, engine, badgeLabel, badgeTone, translationLabel, translationTone, iconKey)
+            BoundRow(
+                stableId = stableIdFor(desc.id),
+                entry = entry,
+                engine = engine,
+                badgeLabel = badgeLabel,
+                badgeTone = badgeTone,
+                translationLabel = translationLabel,
+                translationTone = translationTone,
+                iconKey = iconKey,
+                searchHaystackLower = buildSearchHaystackLower(entry, translationLabel),
+                aliasMatcher = ALIAS_MATCHERS[desc.id]
+            )
         }
     }
 
@@ -207,22 +449,74 @@ private class GameSelectAdapter(
         val trimmed = query.trim()
         if (trimmed == filterQuery) return
         filterQuery = trimmed
-        applyFilter()
+        applyFilter(refreshFavorites = false)
     }
 
     fun setCategoryFilter(filter: LauncherHomeFilter) {
         if (filter == categoryFilter) return
         categoryFilter = filter
-        applyFilter()
+        applyFilter(refreshFavorites = true)
     }
 
     fun getCategoryFilter(): LauncherHomeFilter = categoryFilter
 
     fun hasQuery(): Boolean = filterQuery.isNotEmpty()
 
-    private fun applyFilter() {
-        val favoriteIds = AppSettings.getFavoriteGameIds(context)
-        this.favoriteIds = favoriteIds
+    private fun matchesRow(row: BoundRow, rawQuery: String, normalizedQuery: String): Boolean {
+        if (row.searchHaystackLower.contains(normalizedQuery)) {
+            return true
+        }
+        return row.aliasMatcher?.invoke(rawQuery) == true
+    }
+
+    private fun sameHeaderVisual(a: AdapterItem.SectionHeader, b: AdapterItem.SectionHeader): Boolean =
+        a.titleRes == b.titleRes && a.count == b.count && a.isFavorites == b.isFavorites
+
+    private fun sameRowVisual(a: AdapterItem.GameRow, b: AdapterItem.GameRow): Boolean =
+        a.isFavorite == b.isFavorite &&
+            a.row.stableId == b.row.stableId &&
+            a.row.engine == b.row.engine &&
+            a.row.entry.descriptor.title == b.row.entry.descriptor.title &&
+            a.row.entry.descriptor.accentColor == b.row.entry.descriptor.accentColor &&
+            a.row.badgeLabel == b.row.badgeLabel &&
+            a.row.badgeTone == b.row.badgeTone &&
+            a.row.translationLabel == b.row.translationLabel &&
+            a.row.translationTone == b.row.translationTone &&
+            a.row.iconKey == b.row.iconKey &&
+            a.row.entry.primaryItem?.path == b.row.entry.primaryItem?.path &&
+            a.row.entry.items.size == b.row.entry.items.size
+
+    private fun diffDisplayItems(oldItems: List<AdapterItem>, newItems: List<AdapterItem>): DiffKind {
+        if (oldItems.size != newItems.size) return DiffKind.STRUCTURAL
+        var contentChanged = false
+        for (i in oldItems.indices) {
+            val oldItem = oldItems[i]
+            val newItem = newItems[i]
+            when {
+                oldItem is AdapterItem.SectionHeader && newItem is AdapterItem.SectionHeader -> {
+                    if (oldItem.isFavorites != newItem.isFavorites) return DiffKind.STRUCTURAL
+                    if (!sameHeaderVisual(oldItem, newItem)) contentChanged = true
+                }
+                oldItem is AdapterItem.GameRow && newItem is AdapterItem.GameRow -> {
+                    if (oldItem.row.stableId != newItem.row.stableId) return DiffKind.STRUCTURAL
+                    if (!sameRowVisual(oldItem, newItem)) contentChanged = true
+                }
+                else -> return DiffKind.STRUCTURAL
+            }
+        }
+        return if (contentChanged) DiffKind.IN_PLACE_CONTENT_ONLY else DiffKind.UNCHANGED
+    }
+
+    override fun notifyDataSetChanged() {
+        notifyDataSetChangedCountForTest++
+        super.notifyDataSetChanged()
+    }
+
+    private fun applyFilter(refreshFavorites: Boolean = true) {
+        if (refreshFavorites) {
+            cachedFavoriteIds = AppSettings.getFavoriteGameIds(context)
+        }
+        val favoriteIds = cachedFavoriteIds
         val byCategory = when (categoryFilter) {
             LauncherHomeFilter.ALL -> allRows
             LauncherHomeFilter.FAVORITES -> allRows.filter { it.entry.descriptor.id in favoriteIds }
@@ -234,14 +528,60 @@ private class GameSelectAdapter(
         val filtered = if (filterQuery.isEmpty()) {
             byCategory
         } else {
-            byCategory.filter {
-                it.translationLabel.contains(filterQuery, ignoreCase = true) ||
-                    matchesQuery(it.entry, filterQuery)
-            }
+            val normalizedQuery = filterQuery.lowercase(Locale.ROOT)
+            byCategory.filter { matchesRow(it, filterQuery, normalizedQuery) }
         }
         deferAsyncIconDecode = false
-        displayItems = buildDisplayItems(filtered, favoriteIds)
-        notifyDataSetChanged()
+        val previousItems = displayItems
+        val nextItems = buildDisplayItems(filtered, favoriteIds)
+        val diff = diffDisplayItems(previousItems, nextItems)
+        displayItems = nextItems
+        when (diff) {
+            DiffKind.UNCHANGED -> return
+            DiffKind.IN_PLACE_CONTENT_ONLY -> {
+                val lv = attachedListViewRef?.get()
+                if (lv != null && lv.childCount > 0) {
+                    rebindChangedVisibleViews(lv, previousItems, nextItems)
+                    return
+                }
+                notifyDataSetChanged()
+            }
+            DiffKind.STRUCTURAL -> {
+                notifyDataSetChanged()
+            }
+        }
+    }
+
+    private fun rebindChangedVisibleViews(
+        listView: ListView,
+        previousItems: List<AdapterItem>,
+        nextItems: List<AdapterItem>
+    ) {
+        val firstVisible = listView.firstVisiblePosition
+        val headerCount = listView.headerViewsCount
+        for (i in 0 until listView.childCount) {
+            val child = listView.getChildAt(i) ?: continue
+            val adapterPos = firstVisible + i - headerCount
+            if (adapterPos !in nextItems.indices || adapterPos !in previousItems.indices) continue
+            val prev = previousItems[adapterPos]
+            val next = nextItems[adapterPos]
+            when {
+                next is AdapterItem.SectionHeader && prev is AdapterItem.SectionHeader -> {
+                    if (!sameHeaderVisual(prev, next)) {
+                        val holder = child.tag as? HeaderViewHolder ?: continue
+                        bindHeaderViewHolder(holder, next)
+                        inPlaceRowRebindCountForTest++
+                    }
+                }
+                next is AdapterItem.GameRow && prev is AdapterItem.GameRow -> {
+                    if (!sameRowVisual(prev, next)) {
+                        val holder = child.tag as? RowViewHolder ?: continue
+                        bindGameRowViewHolder(holder, next.row, next.isFavorite)
+                        inPlaceRowRebindCountForTest++
+                    }
+                }
+            }
+        }
     }
 
     fun bindVisibleDeferredIcons(listView: ListView) {
@@ -270,198 +610,24 @@ private class GameSelectAdapter(
     private fun buildDisplayItems(filtered: List<BoundRow>, favoriteIds: Set<String>): List<AdapterItem> {
         if (filtered.isEmpty()) return emptyList()
         if (categoryFilter == LauncherHomeFilter.FAVORITES || favoriteIds.isEmpty()) {
-            return filtered.map { AdapterItem.GameRow(it) }
+            return filtered.map { AdapterItem.GameRow(it, it.entry.descriptor.id in favoriteIds) }
         }
         val (favRows, otherRows) = filtered.partition { it.entry.descriptor.id in favoriteIds }
         if (favRows.isEmpty()) {
-            return filtered.map { AdapterItem.GameRow(it) }
+            return filtered.map { AdapterItem.GameRow(it, false) }
         }
         val built = ArrayList<AdapterItem>(filtered.size + 2)
         built.add(AdapterItem.SectionHeader(R.string.launcher_section_favorites, favRows.size, isFavorites = true))
         for (row in favRows) {
-            built.add(AdapterItem.GameRow(row))
+            built.add(AdapterItem.GameRow(row, isFavorite = true))
         }
         if (otherRows.isNotEmpty()) {
             built.add(AdapterItem.SectionHeader(R.string.launcher_section_all_games, otherRows.size, isFavorites = false))
             for (row in otherRows) {
-                built.add(AdapterItem.GameRow(row))
+                built.add(AdapterItem.GameRow(row, isFavorite = false))
             }
         }
         return built
-    }
-
-    private fun matchesQuery(entry: GameSelectEntry, q: String): Boolean {
-        val desc = entry.descriptor
-        if (desc.title.contains(q, ignoreCase = true) ||
-            desc.defaultDirName.contains(q, ignoreCase = true) ||
-            desc.id.removePrefix(GameCatalog.PREFIX_CUSTOM).contains(q, ignoreCase = true) ||
-            (desc.expectedAinName?.contains(q, ignoreCase = true) == true) ||
-            (desc.id == GameCatalog.ID_RANCE04 && GameCatalog.isRance04Alias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE41 && GameCatalog.isRance41Alias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE42 && GameCatalog.isRance42Alias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE5D && GameCatalog.isRance5dAlias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE06 && GameCatalog.isRance06Alias(q)) ||
-            (desc.id == GameCatalog.ID_DAIAKUJI && GameCatalog.isDaiakujiAlias(q)) ||
-            (desc.id == GameCatalog.ID_DAIBANCHOU && GameCatalog.isDaibanchouAlias(q)) ||
-            (desc.id == GameCatalog.ID_DAITEIKOKU && GameCatalog.isDaiteikokuAlias(q)) ||
-            (desc.id == GameCatalog.ID_GALZOO && GameCatalog.isGalzooAlias(q)) ||
-            (desc.id == GameCatalog.ID_IXSEAL && GameCatalog.isIxsealAlias(q)) ||
-            (desc.id == GameCatalog.ID_HARUKA && GameCatalog.isHarukaAlias(q)) ||
-            (desc.id == GameCatalog.ID_TSUMASHIBORI && GameCatalog.isTsumashiboriAlias(q)) ||
-            (desc.id == GameCatalog.ID_TSUMAMIGUI && GameCatalog.isTsumamiguiAlias(q)) ||
-            (desc.id == GameCatalog.ID_TSUMAMIGUI3 && GameCatalog.isTsumamigui3Alias(q)) ||
-            (desc.id == GameCatalog.ID_KAERUNYO && GameCatalog.isKaerunyoAlias(q)) ||
-            (desc.id == GameCatalog.ID_ATLACHNACHA && GameCatalog.isAtlachnachaAlias(q)) ||
-            (desc.id == GameCatalog.ID_REISHIKI && GameCatalog.isReishikiAlias(q)) ||
-            (desc.id == GameCatalog.ID_HARUURARE && GameCatalog.isHaruurareAlias(q)) ||
-            (desc.id == GameCatalog.ID_OKUSAMAJUN && GameCatalog.isOkusamaJunAlias(q)) ||
-            (desc.id == GameCatalog.ID_OKUSAMANTR && GameCatalog.isOkusamaNtrAlias(q)) ||
-            (desc.id == GameCatalog.ID_EVENICLE2RANCE && GameCatalog.isEvenicle2RanceAlias(q)) ||
-            (desc.id == GameCatalog.ID_EVENICLEGAIDEN && GameCatalog.isEvenicleGaidenAlias(q)) ||
-            (desc.id == GameCatalog.ID_WAIDONYO && GameCatalog.isWaidonyoAlias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE6AFTER && GameCatalog.isRance6AfterAlias(q)) ||
-            (desc.id == GameCatalog.ID_YAKATA2 && GameCatalog.isYakata2Alias(q)) ||
-            (desc.id == GameCatalog.ID_SDPSMARIA && GameCatalog.isSdpsMariaAlias(q)) ||
-            (desc.id == GameCatalog.ID_TOUSHIN3 && GameCatalog.isToushin3Alias(q)) ||
-            (desc.id == GameCatalog.ID_OYAKORANKAN && GameCatalog.isOyakorankanAlias(q)) ||
-            (desc.id == GameCatalog.ID_YORUGAKURU && GameCatalog.isYorugakuruAlias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE1DIGEST && GameCatalog.isRance1DigestAlias(q)) ||
-            (desc.id == GameCatalog.ID_MAMAN && GameCatalog.isMamanAlias(q)) ||
-            (desc.id == GameCatalog.ID_EVENICLERANCE && GameCatalog.isEvenicleRanceAlias(q)) ||
-            (desc.id == GameCatalog.ID_HAHARANMAN && GameCatalog.isHaharanmanAlias(q)) ||
-            (desc.id == GameCatalog.ID_TSUMAMIGUI2 && GameCatalog.isTsumamigui2Alias(q)) ||
-            (desc.id == GameCatalog.ID_TSUMAMIGUI3JUN && ("tsuma3so_junai".contains(q, ignoreCase = true) || GameCatalog.isTsumamigui3JunAlias(q))) ||
-            (desc.id == GameCatalog.ID_TSUMAMIGUI3NTR && ("tsuma3so_netorare".contains(q, ignoreCase = true) || GameCatalog.isTsumamigui3NtrAlias(q))) ||
-            (desc.id == GameCatalog.ID_DIABOLIQUE && GameCatalog.isDiaboliqueAlias(q)) ||
-            (desc.id == GameCatalog.ID_GAKUENKING && GameCatalog.isGakuenKingAlias(q)) ||
-            (desc.id == GameCatalog.ID_GAKUENKINGEX && GameCatalog.isGakuenKingExAlias(q)) ||
-            (desc.id == GameCatalog.ID_OUDOUYUUSHA && GameCatalog.isOudouYuushaAlias(q)) ||
-            (desc.id == GameCatalog.ID_TOUSHIN1 && GameCatalog.isToushin1Alias(q)) ||
-            (desc.id == GameCatalog.ID_TOUSHIN2 && GameCatalog.isToushin2Alias(q)) ||
-            (desc.id == GameCatalog.ID_DARCROWS && GameCatalog.isDarcrowsAlias(q)) ||
-            (desc.id == GameCatalog.ID_IKUSAMIKO && GameCatalog.isIkusaMikoAlias(q)) ||
-            (desc.id == GameCatalog.ID_ONLYYOU && GameCatalog.isOnlyYouAlias(q)) ||
-            (desc.id == GameCatalog.ID_SANBIKI && GameCatalog.isSanbikiAlias(q)) ||
-            (desc.id == GameCatalog.ID_PERSIOM && GameCatalog.isPersiomAlias(q)) ||
-            (desc.id == GameCatalog.ID_SEEINAO && GameCatalog.isSeeInAoAlias(q)) ||
-            (desc.id == GameCatalog.ID_HUSHABY && GameCatalog.isHushabyAlias(q)) ||
-            (desc.id == GameCatalog.ID_AYUMI && GameCatalog.isAyumiAlias(q)) ||
-            (desc.id == GameCatalog.ID_CIELCLAIRE && GameCatalog.isCielClaireAlias(q)) ||
-            (desc.id == GameCatalog.ID_NIGHTDEMON && GameCatalog.isNightDemonAlias(q)) ||
-            (desc.id == GameCatalog.ID_KATSUMI && GameCatalog.isKatsumiAlias(q)) ||
-            (desc.id == GameCatalog.ID_DRSTOP && GameCatalog.isDrStopAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSALL && GameCatalog.isDpsAllAlias(q)) ||
-            (desc.id == GameCatalog.ID_KOREDPS && GameCatalog.isKoreDpsAlias(q)) ||
-            (desc.id == GameCatalog.ID_KAERUALICE && GameCatalog.isKaeruAliceAlias(q)) ||
-            (desc.id == GameCatalog.ID_PROSTUDENTG && GameCatalog.isProstudentGAlias(q)) ||
-            (desc.id == GameCatalog.ID_PROSTUDENTGOOD && GameCatalog.isProstudentGoodAlias(q)) ||
-            (desc.id == GameCatalog.ID_PASTELCHIME && GameCatalog.isPastelChimeAlias(q)) ||
-            (desc.id == GameCatalog.ID_PASTELCHIME2 && GameCatalog.isPastelChime2Alias(q)) ||
-            (desc.id == GameCatalog.ID_YAKATA3 && GameCatalog.isYakata3Alias(q)) ||
-            (desc.id == GameCatalog.ID_DALK && GameCatalog.isDalkAlias(q)) ||
-            (desc.id == GameCatalog.ID_NINGENGARI && GameCatalog.isNingenGariAlias(q)) ||
-            (desc.id == GameCatalog.ID_PASCHACPP && GameCatalog.isPaschaCppAlias(q)) ||
-            (desc.id == GameCatalog.ID_PASCHA3 && GameCatalog.isPascha3Alias(q)) ||
-            (desc.id == GameCatalog.ID_MAMATOTO && GameCatalog.isMamatotoAlias(q)) ||
-            (desc.id == GameCatalog.ID_ONLYYOURECROSS && GameCatalog.isOnlyYouReCrossAlias(q)) ||
-            (desc.id == GameCatalog.ID_MAMORIGAMI && GameCatalog.isMamorigamiAlias(q)) ||
-            (desc.id == GameCatalog.ID_AMBIVALENZ && GameCatalog.isAmbivalenzAlias(q)) ||
-            (desc.id == GameCatalog.ID_FUNNYBEE && GameCatalog.isFunnyBeeAlias(q)) ||
-            (desc.id == GameCatalog.ID_TOUSHIN2SP && GameCatalog.isToushin2SpAlias(q)) ||
-            (desc.id == GameCatalog.ID_MUGENHOUYOU && GameCatalog.isMugenHouyouAlias(q)) ||
-            (desc.id == GameCatalog.ID_OTOMESENKI && GameCatalog.isOtomeSenkiAlias(q)) ||
-            (desc.id == GameCatalog.ID_GAKUENHYOURYUU && GameCatalog.isGakuenHyouryuuAlias(q)) ||
-            (desc.id == GameCatalog.ID_MAIDNOSUSUME && GameCatalog.isMaidNoSusumeAlias(q)) ||
-            (desc.id == GameCatalog.ID_DALKGAIDEN && GameCatalog.isDalkGaidenAlias(q)) ||
-            (desc.id == GameCatalog.ID_MAMANYONYO && GameCatalog.isMamanyonyoAlias(q)) ||
-            (desc.id == GameCatalog.ID_MAJONOSHOKUZAI && GameCatalog.isMajoNoShokuzaiAlias(q)) ||
-            (desc.id == GameCatalog.ID_SABOTEN && GameCatalog.isSabotenAlias(q)) ||
-            (desc.id == GameCatalog.ID_DOUBLESENSEI && GameCatalog.isDoubleSenseiAlias(q)) ||
-            (desc.id == GameCatalog.ID_OJOUSAMA && GameCatalog.isOjousamaAlias(q)) ||
-            (desc.id == GameCatalog.ID_EDORANZE && GameCatalog.isEdoranzeAlias(q)) ||
-            (desc.id == GameCatalog.ID_VANISH && GameCatalog.isVanishAlias(q)) ||
-            (desc.id == GameCatalog.ID_HOKENSHITSU && GameCatalog.isHokenshitsuAlias(q)) ||
-            (desc.id == GameCatalog.ID_KAMUNAGARA && GameCatalog.isKamunagaraAlias(q)) ||
-            (desc.id == GameCatalog.ID_ERUMEIFLOWER && GameCatalog.isErumeiFlowerAlias(q)) ||
-            (desc.id == GameCatalog.ID_ERUMEIWAKARE && GameCatalog.isErumeiWakareAlias(q)) ||
-            (desc.id == GameCatalog.ID_MANANA1 && GameCatalog.isManana1Alias(q)) ||
-            (desc.id == GameCatalog.ID_MANANA2 && GameCatalog.isManana2Alias(q)) ||
-            (desc.id == GameCatalog.ID_MANANA3 && GameCatalog.isManana3Alias(q)) ||
-            (desc.id == GameCatalog.ID_MANANA4 && GameCatalog.isManana4Alias(q)) ||
-            (desc.id == GameCatalog.ID_MANANA5 && GameCatalog.isManana5Alias(q)) ||
-            (desc.id == GameCatalog.ID_TSUMASAKURA && GameCatalog.isTsumaSakuraAlias(q)) ||
-            (desc.id == GameCatalog.ID_SHAMANSSANCTUARY && GameCatalog.isShamansSanctuaryAlias(q)) ||
-            (desc.id == GameCatalog.ID_ALIVEZ && GameCatalog.isAliveZAlias(q)) ||
-            (desc.id == GameCatalog.ID_DUNGEONSDOLLS && GameCatalog.isDungeonsDollsAlias(q)) ||
-            (desc.id == GameCatalog.ID_SUZUMIYA && GameCatalog.isSuzumiyaAlias(q)) ||
-            (desc.id == GameCatalog.ID_SHIMAIMA && GameCatalog.isShimaimaAlias(q)) ||
-            (desc.id == GameCatalog.ID_DAIBANCHOUGAIDEN && GameCatalog.isDaibanchouGaidenAlias(q)) ||
-            (desc.id == GameCatalog.ID_COSPLAYLEMON && GameCatalog.isCosplayLemonAlias(q)) ||
-            (desc.id == GameCatalog.ID_WHIPHONEY && GameCatalog.isWhipHoneyAlias(q)) ||
-            (desc.id == GameCatalog.ID_ONIMUSU && GameCatalog.isOnimusuAlias(q)) ||
-            (desc.id == GameCatalog.ID_PROGRX && GameCatalog.isProGrxAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSVERN && GameCatalog.isDpsVerNAlias(q)) ||
-            (desc.id == GameCatalog.ID_SUKIIRONO && GameCatalog.isSukiironoAlias(q)) ||
-            (desc.id == GameCatalog.ID_GIRLS && GameCatalog.isGirlsAlias(q)) ||
-            (desc.id == GameCatalog.ID_DEBUT && GameCatalog.isDebutAlias(q)) ||
-            (desc.id == GameCatalog.ID_HARUKAVSESCA && GameCatalog.isHarukaVsEscaAlias(q)) ||
-            (desc.id == GameCatalog.ID_HARUKANINJA && GameCatalog.isHarukaNinjaAlias(q)) ||
-            (desc.id == GameCatalog.ID_MEGANE && GameCatalog.isMeganeAlias(q)) ||
-            (desc.id == GameCatalog.ID_RACHELSAKURA && GameCatalog.isRachelSakuraAlias(q)) ||
-            (desc.id == GameCatalog.ID_SABAKUNIKA && GameCatalog.isSabakuNikaAlias(q)) ||
-            (desc.id == GameCatalog.ID_VANISHPALM && GameCatalog.isVanishPalmAlias(q)) ||
-            (desc.id == GameCatalog.ID_BLADEBRIDERS && GameCatalog.isBladeBridersAlias(q)) ||
-            (desc.id == GameCatalog.ID_DORAPEKO && GameCatalog.isDorapekoAlias(q)) ||
-            (desc.id == GameCatalog.ID_HANIWAPETIT && GameCatalog.isHaniwaPetitAlias(q)) ||
-            (desc.id == GameCatalog.ID_YAKATA456 && GameCatalog.isYakata456Alias(q)) ||
-            (desc.id == GameCatalog.ID_UMINIOCHITE && GameCatalog.isUmiNiOchiteAlias(q)) ||
-            (desc.id == GameCatalog.ID_GAKUENHYOURYUU2 && GameCatalog.isGakuenHyouryuu2Alias(q)) ||
-            (desc.id == GameCatalog.ID_YOUSEI && GameCatalog.isYouseiAlias(q)) ||
-            (desc.id == GameCatalog.ID_TOBIRA && GameCatalog.isTobiraAlias(q)) ||
-            (desc.id == GameCatalog.ID_BUROBURO && GameCatalog.isBuroburoAlias(q)) ||
-            (desc.id == GameCatalog.ID_KUDAKERO && GameCatalog.isKudakeroAlias(q)) ||
-            (desc.id == GameCatalog.ID_LITTLEVAMPIRE && GameCatalog.isLittleVampireAlias(q)) ||
-            (desc.id == GameCatalog.ID_INTRUDER && GameCatalog.isIntruderAlias(q)) ||
-            (desc.id == GameCatalog.ID_CRESCENT && GameCatalog.isCrescentAlias(q)) ||
-            (desc.id == GameCatalog.ID_TENGU && GameCatalog.isTenguAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPS && GameCatalog.isDpsAlias(q)) ||
-            (desc.id == GameCatalog.ID_YAKATA1 && GameCatalog.isYakata1Alias(q)) ||
-            (desc.id == GameCatalog.ID_SDPSTONO && GameCatalog.isSdpsTonoAlias(q)) ||
-            (desc.id == GameCatalog.ID_SDPSKAIZOKU && GameCatalog.isSdpsKaizokuAlias(q)) ||
-            (desc.id == GameCatalog.ID_PROGOMAKE && GameCatalog.isProgOmakeAlias(q)) ||
-            (desc.id == GameCatalog.ID_AYUMIHINT && GameCatalog.isAyumiHintAlias(q)) ||
-            (desc.id == GameCatalog.ID_AYUMILIVE && GameCatalog.isAyumiLiveAlias(q)) ||
-            (desc.id == GameCatalog.ID_NISENAGURI && GameCatalog.isNiseNaguriAlias(q)) ||
-            (desc.id == GameCatalog.ID_CAROL && GameCatalog.isCarolAlias(q)) ||
-            (desc.id == GameCatalog.ID_OTHELLOT && GameCatalog.isOthellotAlias(q)) ||
-            (desc.id == GameCatalog.ID_MASQUERADE && GameCatalog.isMasqueradeAlias(q)) ||
-            (desc.id == GameCatalog.ID_DEKIRUKANA && GameCatalog.isDekirukanaAlias(q)) ||
-            (desc.id == GameCatalog.ID_TATAKIKOROSHI && GameCatalog.isTatakikoroshiAlias(q)) ||
-            (desc.id == GameCatalog.ID_BALLOONPOP && GameCatalog.isBalloonPopAlias(q)) ||
-            (desc.id == GameCatalog.ID_HIYOKO2 && GameCatalog.isHiyoko2Alias(q)) ||
-            (desc.id == GameCatalog.ID_SELFGAME && GameCatalog.isSelfGameAlias(q)) ||
-            (desc.id == GameCatalog.ID_MOMOIROGUARDIAN && GameCatalog.isMomoiroGuardianAlias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE1CLASSIC && GameCatalog.isRance1ClassicAlias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE2CLASSIC && GameCatalog.isRance2ClassicAlias(q)) ||
-            (desc.id == GameCatalog.ID_RANCE3CLASSIC && GameCatalog.isRance3ClassicAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSGFAHREN && GameCatalog.isDpsSgFahrenAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSGKATEI && GameCatalog.isDpsSgKateiAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSGNOBUNAGA && GameCatalog.isDpsSgNobunagaAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSG2ANTIQUE && GameCatalog.isDpsSg2AntiqueAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSG2IKENAI && GameCatalog.isDpsSg2IkenaiAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSG2AKAI && GameCatalog.isDpsSg2AkaiAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSG3RABBIT && GameCatalog.isDpsSg3RabbitAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSG3SHINKON && GameCatalog.isDpsSg3ShinkonAlias(q)) ||
-            (desc.id == GameCatalog.ID_DPSSG3SOTSUGYOU && GameCatalog.isDpsSg3SotsugyouAlias(q)) ||
-            (desc.id == GameCatalog.ID_FUKEI && GameCatalog.isFukeiAlias(q)) ||
-            (desc.id == GameCatalog.ID_BUNKASAI && GameCatalog.isBunkasaiAlias(q)) ||
-            (desc.id == GameCatalog.ID_NINGYO && GameCatalog.isNingyoAlias(q))
-        ) {
-            return true
-        }
-        return entry.items.any {
-            it.name.contains(q, ignoreCase = true) || it.path.name.contains(q, ignoreCase = true)
-        }
     }
 
     override fun getViewTypeCount(): Int = 2
@@ -476,6 +642,8 @@ private class GameSelectAdapter(
     override fun isEnabled(position: Int): Boolean =
         displayItems.getOrNull(position) is AdapterItem.GameRow
 
+    override fun hasStableIds(): Boolean = true
+
     override fun getCount(): Int = displayItems.size
 
     override fun getItem(position: Int): Any = when (val item = displayItems[position]) {
@@ -486,7 +654,96 @@ private class GameSelectAdapter(
     fun getGameEntry(position: Int): GameSelectEntry? =
         (displayItems.getOrNull(position) as? AdapterItem.GameRow)?.row?.entry
 
-    override fun getItemId(position: Int): Long = position.toLong()
+    override fun getItemId(position: Int): Long = when (val item = displayItems[position]) {
+        is AdapterItem.GameRow -> item.row.stableId
+        is AdapterItem.SectionHeader -> if (item.isFavorites) HEADER_ID_FAVORITES else HEADER_ID_ALL_GAMES
+    }
+
+    private fun bindHeaderViewHolder(holder: HeaderViewHolder, item: AdapterItem.SectionHeader) {
+        if (holder.boundIsFavorites != item.isFavorites) {
+            holder.icon.visibility = if (item.isFavorites) View.VISIBLE else View.GONE
+            val topPad = if (item.isFavorites) headerFavTopPad else headerOtherTopPad
+            holder.container.setPaddingRelative(headerSidePad, topPad, headerSidePad, 0)
+            holder.boundIsFavorites = item.isFavorites
+        }
+        if (holder.boundTitleRes != item.titleRes) {
+            holder.title.setText(item.titleRes)
+            holder.boundTitleRes = item.titleRes
+        }
+        if (holder.boundPrimaryColor != colors.primary) {
+            holder.title.setTextColor(colors.primary)
+            holder.boundPrimaryColor = colors.primary
+        }
+        if (holder.boundCount != item.count) {
+            holder.count.text = item.count.toString()
+            holder.boundCount = item.count
+        }
+    }
+
+    private fun bindGameRowViewHolder(holder: RowViewHolder, row: BoundRow, isFavorite: Boolean) {
+        val entry = row.entry
+        val desc = entry.descriptor
+        val primary = entry.primaryItem
+
+        if (holder.boundGameId != desc.id) {
+            // End the outgoing row's ripple even when the next game has the same accent.
+            if (holder.card.isPressed) holder.card.isPressed = false
+            holder.cardStyle.background.jumpToCurrentState()
+            holder.boundGameId = desc.id
+        }
+        if (holder.boundAccent != desc.accentColor) {
+            holder.cardStyle.setAccent(desc.accentColor)
+            holder.boundAccent = desc.accentColor
+        }
+
+        if (holder.boundIconKey != row.iconKey) {
+            val bound = UiKit.bindGameIcon(
+                frame = holder.iconFrame,
+                iconView = holder.icon,
+                desc = desc,
+                item = primary,
+                radiusDp = 16f,
+                deferAsyncDecode = deferAsyncIconDecode
+            )
+            holder.boundIconKey = if (bound) row.iconKey else null
+        }
+
+        if (holder.boundTitle != desc.title) {
+            holder.title.text = desc.title
+            holder.boundTitle = desc.title
+        }
+        if (holder.boundBadgeLabel != row.badgeLabel) {
+            holder.badge.text = row.badgeLabel
+            holder.boundBadgeLabel = row.badgeLabel
+        }
+        if (holder.boundChipTone != row.badgeTone) {
+            UiKit.styleChip(holder.badge, row.badgeTone, dot = true, colors = colors)
+            holder.boundChipTone = row.badgeTone
+        }
+        if (holder.boundTranslationLabel != row.translationLabel) {
+            holder.translationBadge.text = row.translationLabel
+            holder.boundTranslationLabel = row.translationLabel
+        }
+        if (holder.boundTranslationTone != row.translationTone) {
+            UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false, colors = colors)
+            holder.boundTranslationTone = row.translationTone
+        }
+        val engineLabel = row.engine.versionBadgeLabel()
+        if (holder.boundEngineLabel != engineLabel) {
+            holder.engineBadge.text = engineLabel
+            holder.boundEngineLabel = engineLabel
+        }
+        val engineTone = row.engine.versionBadgeTone()
+        if (holder.boundEngineTone != engineTone) {
+            UiKit.styleChip(holder.engineBadge, engineTone, dot = false, colors = colors)
+            holder.boundEngineTone = engineTone
+        }
+        if (holder.boundIsFavorite != isFavorite) {
+            holder.favoriteStar.visibility = if (isFavorite) View.VISIBLE else View.GONE
+            holder.favoriteStar.contentDescription = if (isFavorite) favoriteStarDesc else null
+            holder.boundIsFavorite = isFavorite
+        }
+    }
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
         when (val item = displayItems[position]) {
@@ -506,23 +763,14 @@ private class GameSelectAdapter(
                     )
                     view.tag = holder
                 }
-                holder.icon.visibility = if (item.isFavorites) View.VISIBLE else View.GONE
-                holder.title.setText(item.titleRes)
-                holder.title.setTextColor(colors.primary)
-                holder.count.text = item.count.toString()
-                val sidePad = UiKit.dpInt(context, 4)
-                val topPad = UiKit.dpInt(context, if (item.isFavorites) 4 else 12)
-                holder.container.setPaddingRelative(sidePad, topPad, sidePad, 0)
+                bindHeaderViewHolder(holder, item)
                 return view
             }
             is AdapterItem.GameRow -> {
                 val row = item.row
-                val entry = row.entry
-                val desc = entry.descriptor
-                val primary = entry.primaryItem
+                val desc = row.entry.descriptor
                 val view: View
                 val holder: RowViewHolder
-                val night = UiKit.isNight(context)
                 val recycled = convertView?.tag as? RowViewHolder
                 if (convertView != null && recycled != null && recycled.colors === colors && recycled.night == night) {
                     view = convertView
@@ -545,64 +793,7 @@ private class GameSelectAdapter(
                     )
                     view.tag = holder
                 }
-
-                if (holder.boundGameId != desc.id) {
-                    // End the outgoing row's ripple even when the next game has the same accent.
-                    if (holder.card.isPressed) holder.card.isPressed = false
-                    holder.cardStyle.background.jumpToCurrentState()
-                    holder.boundGameId = desc.id
-                }
-                if (holder.boundAccent != desc.accentColor) {
-                    holder.cardStyle.setAccent(desc.accentColor)
-                    holder.boundAccent = desc.accentColor
-                }
-
-                if (holder.boundIconKey != row.iconKey) {
-                    val bound = UiKit.bindGameIcon(
-                        frame = holder.iconFrame,
-                        iconView = holder.icon,
-                        desc = desc,
-                        item = primary,
-                        radiusDp = 16f,
-                        deferAsyncDecode = deferAsyncIconDecode
-                    )
-                    holder.boundIconKey = if (bound) row.iconKey else null
-                }
-
-                if (holder.title.text != desc.title) {
-                    holder.title.text = desc.title
-                }
-                if (holder.badge.text != row.badgeLabel) {
-                    holder.badge.text = row.badgeLabel
-                }
-                if (holder.boundChipTone != row.badgeTone) {
-                    UiKit.styleChip(holder.badge, row.badgeTone, dot = true, colors = colors)
-                    holder.boundChipTone = row.badgeTone
-                }
-                if (holder.translationBadge.text != row.translationLabel) {
-                    holder.translationBadge.text = row.translationLabel
-                }
-                if (holder.boundTranslationTone != row.translationTone) {
-                    UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false, colors = colors)
-                    holder.boundTranslationTone = row.translationTone
-                }
-                val engineLabel = row.engine.versionBadgeLabel()
-                if (holder.boundEngineLabel != engineLabel) {
-                    holder.engineBadge.text = engineLabel
-                    holder.boundEngineLabel = engineLabel
-                }
-                val engineTone = row.engine.versionBadgeTone()
-                if (holder.boundEngineTone != engineTone) {
-                    UiKit.styleChip(holder.engineBadge, engineTone, dot = false, colors = colors)
-                    holder.boundEngineTone = engineTone
-                }
-                val isFavorite = row.entry.descriptor.id in favoriteIds
-                if (holder.boundIsFavorite != isFavorite) {
-                    holder.favoriteStar.visibility = if (isFavorite) View.VISIBLE else View.GONE
-                    holder.favoriteStar.contentDescription = if (isFavorite) favoriteStarDesc else null
-                    holder.boundIsFavorite = isFavorite
-                }
-
+                bindGameRowViewHolder(holder, row, item.isFavorite)
                 return view
             }
         }
@@ -713,6 +904,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiKit.ensureTrimMemoryRegistered(this)
         AppSettings.clearLegacyDownloadRoutePref(this)
         AppSettings.applyPlatformNightMode(this)
         setContentView(R.layout.launcher)
@@ -873,6 +1065,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         }
 
         listView.adapter = adapter
+        adapter.attachListView(listView)
         listView.setOnScrollListener(object : AbsListView.OnScrollListener {
             override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
                 when (scrollState) {
@@ -1364,12 +1557,27 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         super.onPause()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        UiKit.trimMemory(level)
+        GameList.trimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        UiKit.clearIconCaches()
+        GameList.clearIconCaches()
+    }
+
     override fun onDestroy() {
         cancelPendingSearchDebounce()
         storageCheckJob?.cancel()
         launcherScope.cancel()
         SharedStorageMigration.detach(this)
         syncSearchBackCallback(false)
+        if (::adapter.isInitialized) {
+            adapter.attachListView(null)
+        }
         if (::gameList.isInitialized && gameList.observer === this) {
             gameList.observer = null
         }

@@ -333,7 +333,15 @@ elseif(EMSCRIPTEN)
     XSYS4_DATA_DIR="/share/xsystem4"
   )
   set_target_properties(xsystem4 PROPERTIES SUFFIX ".js")
+  # NOTE: Do NOT enable -sASYNCIFY_IGNORE_INDIRECT=1 for xsystem4:
+  # wasm_hll_invoke() (ffi.c), libsys4 archive_ops vtables, and FreeType/libsndfile
+  # stream callbacks reach emscripten_sleep() and wasi_snapshot_preview1.fd_read/fd_pread
+  # through WASM call_indirect. Pass -O3/-O1 at link time so Binaryen optimizes the
+  # Asyncify pass and strips unreachable code, and exclude SDL_Delay (xsystem4 calls
+  # emscripten_sleep directly on __EMSCRIPTEN__).
   target_link_options(xsystem4 PRIVATE
+    $<$<CONFIG:Release>:-O3>
+    $<$<CONFIG:Debug>:-O1>
     -lidbfs.js
     -sUSE_SDL=2
     -sUSE_FREETYPE=1
@@ -345,6 +353,7 @@ elseif(EMSCRIPTEN)
     -sASYNCIFY=1
     -sASYNCIFY_STACK_SIZE=131072
     -sSUPPORT_LONGJMP=wasm
+    -sASYNCIFY_REMOVE=SDL_Delay
     -sASYNCIFY_IMPORTS=wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
     -sENVIRONMENT=web
     -sMODULARIZE=1

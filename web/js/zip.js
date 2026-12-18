@@ -261,6 +261,12 @@ export async function openZip(blobOrBytes) {
     ptr = nextPtr;
 
     if (isDir) continue;
+    if ((flags & 0x0001) !== 0) {
+      const err = new Error(`Encrypted ZIP entry is not supported: ${rawName}`);
+      err.code = 'ZIP_ENCRYPTED';
+      err.entryName = rawName;
+      throw err;
+    }
     const safePath = sanitizeZipPath(rawName);
     if (!safePath) continue; // Guard against Zip Slip
 
@@ -294,6 +300,13 @@ function createZipEntry(source, meta) {
     const dv = new DataView(lfh.buffer, lfh.byteOffset, lfh.byteLength);
     if (dv.getUint32(0, true) !== SIG_LFH) {
       throw new Error(`Invalid Local File Header signature for ${meta.path}`);
+    }
+    const lfhFlags = dv.getUint16(6, true);
+    if ((lfhFlags & 0x0001) !== 0) {
+      const err = new Error(`Encrypted ZIP entry is not supported: ${meta.path}`);
+      err.code = 'ZIP_ENCRYPTED';
+      err.entryName = meta.path;
+      throw err;
     }
     const lfhNameLen = dv.getUint16(26, true);
     const lfhExtraLen = dv.getUint16(28, true);

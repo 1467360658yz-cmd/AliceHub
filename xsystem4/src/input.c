@@ -934,12 +934,58 @@ void key_clear_flag(bool no_ctrl)
 		key_state[VK_CONTROL] = true;
 }
 
+#ifdef ALICEHUB_MACOS
+static void macos_window_to_drawable(int wx, int wy, int *dx_out, int *dy_out)
+{
+	int win_w = 0, win_h = 0, draw_w = 0, draw_h = 0;
+	if (sdl.window) {
+		SDL_GetWindowSize(sdl.window, &win_w, &win_h);
+		SDL_GL_GetDrawableSize(sdl.window, &draw_w, &draw_h);
+	}
+	if (win_w > 0 && win_h > 0 && draw_w > 0 && draw_h > 0 &&
+	    (draw_w != win_w || draw_h != win_h)) {
+		*dx_out = (int)(((int64_t)wx * draw_w + (wx >= 0 ? win_w / 2 : -win_w / 2)) / win_w);
+		*dy_out = (int)(((int64_t)wy * draw_h + (wy >= 0 ? win_h / 2 : -win_h / 2)) / win_h);
+		return;
+	}
+	*dx_out = wx;
+	*dy_out = wy;
+}
+
+static void macos_drawable_to_window(int dx, int dy, int *wx_out, int *wy_out)
+{
+	int win_w = 0, win_h = 0, draw_w = 0, draw_h = 0;
+	if (sdl.window) {
+		SDL_GetWindowSize(sdl.window, &win_w, &win_h);
+		SDL_GL_GetDrawableSize(sdl.window, &draw_w, &draw_h);
+	}
+	if (win_w > 0 && win_h > 0 && draw_w > 0 && draw_h > 0 &&
+	    (draw_w != win_w || draw_h != win_h)) {
+		int wx = (int)(((int64_t)dx * win_w + (dx >= 0 ? draw_w / 2 : -draw_w / 2)) / draw_w);
+		int wy = (int)(((int64_t)dy * win_h + (dy >= 0 ? draw_h / 2 : -draw_h / 2)) / draw_h);
+		if (dx >= 0 && dx < draw_w && wx >= win_w)
+			wx = win_w - 1;
+		if (dy >= 0 && dy < draw_h && wy >= win_h)
+			wy = win_h - 1;
+		*wx_out = wx;
+		*wy_out = wy;
+		return;
+	}
+	*wx_out = dx;
+	*wy_out = dy;
+}
+#endif
+
 void mouse_get_pos(int *x, int *y)
 {
-	int wx, wy;
+	int raw_wx, raw_wy;
 	fire_deferred_events(false, false);
 	SDL_PumpEvents();
-	SDL_GetMouseState(&wx, &wy);
+	SDL_GetMouseState(&raw_wx, &raw_wy);
+	int wx = raw_wx, wy = raw_wy;
+#ifdef ALICEHUB_MACOS
+	macos_window_to_drawable(raw_wx, raw_wy, &wx, &wy);
+#endif
 	if (has_synthetic_mouse_pos) {
 		if (!gamepad_cursor_active && !vpad_cursor_btn_down &&
 		    nr_deferred_synthetic_mouse_events == 0 &&
@@ -947,7 +993,7 @@ void mouse_get_pos(int *x, int *y)
 		    ((key_state[VK_LBUTTON] && sdl_mouse_down[VK_LBUTTON]) ||
 		     (key_state[VK_RBUTTON] && sdl_mouse_down[VK_RBUTTON]))) {
 			if (synthetic_mouse_warped &&
-			    (wx != synthetic_mouse_warp_raw_x || wy != synthetic_mouse_warp_raw_y)) {
+			    (raw_wx != synthetic_mouse_warp_raw_x || raw_wy != synthetic_mouse_warp_raw_y)) {
 				synthetic_mouse_warped = false;
 			}
 			if (!synthetic_mouse_warped) {
@@ -1001,7 +1047,11 @@ void mouse_set_pos(int x, int y)
 		synthetic_mouse_warped = true;
 		return;
 	}
-	SDL_WarpMouseInWindow(sdl.window, wx, wy);
+	int warp_x = wx, warp_y = wy;
+#ifdef ALICEHUB_MACOS
+	macos_drawable_to_window(wx, wy, &warp_x, &warp_y);
+#endif
+	SDL_WarpMouseInWindow(sdl.window, warp_x, warp_y);
 }
 
 static int wheel_dir = 0;
@@ -3610,6 +3660,11 @@ static void handle_window_event(SDL_Event *e, bool *did_swap, bool *returned_for
 		reset_input_on_focus_loss();
 		mixer_set_window_focus(false);
 		break;
+#ifdef SDL_VERSION_ATLEAST
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+	case SDL_WINDOWEVENT_DISPLAY_CHANGED:
+#endif
+#endif
 	case SDL_WINDOWEVENT_SIZE_CHANGED:
 		gfx_update_screen_scale();
 		if (has_synthetic_mouse_pos && gamepad_cursor_active && sdl.viewport.w > 0 && sdl.viewport.h > 0) {
@@ -4168,7 +4223,11 @@ void handle_events(void)
 			if (e.motion.which != SDL_TOUCH_MOUSEID) {
 				has_synthetic_mouse_pos = false;
 				synthetic_mouse_warped = false;
-				sync_gamepad_cursor_from_window(e.motion.x, e.motion.y);
+				int dx = e.motion.x, dy = e.motion.y;
+#ifdef ALICEHUB_MACOS
+				macos_window_to_drawable(e.motion.x, e.motion.y, &dx, &dy);
+#endif
+				sync_gamepad_cursor_from_window(dx, dy);
 			} else if (synthetic_mouse_warped &&
 			           (e.motion.x != synthetic_mouse_warp_raw_x ||
 			            e.motion.y != synthetic_mouse_warp_raw_y)) {
@@ -4178,11 +4237,21 @@ void handle_events(void)
 		case SDL_MOUSEBUTTONUP:
 		case SDL_MOUSEBUTTONDOWN:
 			if (e.button.which == SDL_TOUCH_MOUSEID) {
+#ifdef ALICEHUB_MACOS
+				SDL_MouseButtonEvent scaled = e.button;
+				macos_window_to_drawable(e.button.x, e.button.y, &scaled.x, &scaled.y);
+				handle_touch_mouse_button(&scaled);
+#else
 				handle_touch_mouse_button(&e.button);
+#endif
 			} else {
 				has_synthetic_mouse_pos = false;
 				synthetic_mouse_warped = false;
-				sync_gamepad_cursor_from_window(e.button.x, e.button.y);
+				int dx = e.button.x, dy = e.button.y;
+#ifdef ALICEHUB_MACOS
+				macos_window_to_drawable(e.button.x, e.button.y, &dx, &dy);
+#endif
+				sync_gamepad_cursor_from_window(dx, dy);
 				if (movie_has_active_playback() || suppress_mouse_until_release) {
 					if (e.button.state == SDL_PRESSED && movie_has_active_playback()) {
 						if (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT) {

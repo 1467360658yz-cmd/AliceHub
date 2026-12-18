@@ -32,12 +32,14 @@ public partial class App : Application
     public static event EventHandler? DevConfigChanged;
     public static DeveloperLogger Logger { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
+    private static App? _instance;
     private static bool _isLaunched;
     internal static SemaphoreSlim StorageOperations { get; } = new(1);
     public static UpdateCheckResult? LatestUpdateCheck { get; set; }
 
     public App()
     {
+        _instance = this;
         InitializeComponent();
         UpdateDataRoot(PortablePaths.ResolveDataRoot(), persistBootstrap: false);
         RuntimeSessionManager.CleanupStaleIpcDirectories(DataRoot);
@@ -222,9 +224,13 @@ public partial class App : Application
         {
             try { win.Close(); } catch { }
         }
+        App? app = Interlocked.Exchange(ref _instance, null);
+        if (app is not null)
+            RuntimeSessionManager.Shared.SessionEnded -= app.OnRuntimeSessionEnded;
         try { TranslationUi.ShutdownAll(); } catch { }
         try { WebDav?.Dispose(); } catch { }
         try { (Pages.SavesPage.EditorStore as IDisposable)?.Dispose(); } catch { }
+        try { Program.ReleaseSingleInstanceMutex(); } catch { }
     }
 
     private void OnRuntimeSessionEnded(object? sender, RuntimeGameSession session)

@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -24,12 +25,20 @@ private enum GameArtworkStore {
         GameExecutableIcon.clearCache()
     }
 
-    private static func bundledCacheKey(for key: String) -> NSString {
-        ("b:" + key) as NSString
+    static func targetPixelSize(points: CGFloat, displayScale: CGFloat) -> Int {
+        let scale = max(1, displayScale)
+        let raw = Int(ceil(max(16, points) * scale))
+        if raw <= 192 { return 192 }
+        if raw <= 320 { return 320 }
+        return min(512, raw)
     }
 
-    private static func executableCacheKey(for gameURL: URL) -> NSString {
-        ("e:" + gameURL.standardizedFileURL.path) as NSString
+    private static func bundledCacheKey(for key: String, maxPixelSize: Int) -> NSString {
+        ("b:\(maxPixelSize):" + key) as NSString
+    }
+
+    private static func executableCacheKey(for gameURL: URL, maxPixelSize: Int) -> NSString {
+        ("e:\(maxPixelSize):" + gameURL.standardizedFileURL.path) as NSString
     }
 
     private static func isBundledKeyMissing(_ key: String) -> Bool {
@@ -39,9 +48,9 @@ private enum GameArtworkStore {
         return missing
     }
 
-    static func memoryCachedImage(key: String?, gameURL: URL?) -> UIImage? {
+    static func memoryCachedImage(key: String?, gameURL: URL?, maxPixelSize: Int) -> UIImage? {
         if let key {
-            if let cached = imageCache.object(forKey: bundledCacheKey(for: key)) {
+            if let cached = imageCache.object(forKey: bundledCacheKey(for: key, maxPixelSize: maxPixelSize)) {
                 return cached
             }
             if !isBundledKeyMissing(key) {
@@ -49,23 +58,77 @@ private enum GameArtworkStore {
             }
         }
         guard let gameURL else { return nil }
-        return imageCache.object(forKey: executableCacheKey(for: gameURL))
+        return imageCache.object(forKey: executableCacheKey(for: gameURL, maxPixelSize: maxPixelSize))
     }
 
-    private static func cachePreparedImage(_ raw: UIImage, forKey nsKey: NSString, generation: UInt64) -> UIImage {
-        let decoded = raw.preparingForDisplay() ?? raw
-        let cost = decoded.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+    private static func decodeDownsampledCGImage(at url: URL, maxPixelSize: Int) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(32, maxPixelSize),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+    }
+
+    private static func downsampleCGImage(_ source: CGImage, maxPixelSize: Int) -> CGImage {
+        let limit = max(32, maxPixelSize)
+        let width = source.width
+        let height = source.height
+        let longest = max(width, height)
+        guard longest > limit, width > 0, height > 0 else {
+            return source
+        }
+        let ratio = Double(limit) / Double(longest)
+        let targetWidth = max(1, Int((Double(width) * ratio).rounded()))
+        let targetHeight = max(1, Int((Double(height) * ratio).rounded()))
+        guard let context = CGContext(
+            data: nil,
+            width: targetWidth,
+            height: targetHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return source
+        }
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        return context.makeImage() ?? source
+    }
+
+    private static func cacheCGImage(_ cgImage: CGImage, forKey nsKey: NSString, generation: UInt64) -> UIImage {
+        let cost = cgImage.bytesPerRow * cgImage.height
+        let image = UIImage(cgImage: cgImage)
         stateLock.lock()
         let isCurrent = cacheGeneration == generation
         stateLock.unlock()
         if isCurrent {
-            imageCache.setObject(decoded, forKey: nsKey, cost: cost)
+            imageCache.setObject(image, forKey: nsKey, cost: cost)
         }
-        return decoded
+        return image
     }
 
-    private static func loadBundledImage(forKey key: String, generation: UInt64) -> UIImage? {
-        let nsKey = bundledCacheKey(for: key)
+    private static func cacheFallbackImage(_ raw: UIImage, forKey nsKey: NSString, generation: UInt64) -> UIImage {
+        let cost = Int(raw.size.width * raw.size.height) * 4
+        stateLock.lock()
+        let isCurrent = cacheGeneration == generation
+        stateLock.unlock()
+        if isCurrent {
+            imageCache.setObject(raw, forKey: nsKey, cost: cost)
+        }
+        return raw
+    }
+
+    private static func loadBundledImage(forKey key: String, maxPixelSize: Int, generation: UInt64) -> UIImage? {
+        let nsKey = bundledCacheKey(for: key, maxPixelSize: maxPixelSize)
         if let cached = imageCache.object(forKey: nsKey) {
             return cached
         }
@@ -73,8 +136,7 @@ private enum GameArtworkStore {
             return nil
         }
         guard let path = Bundle.main.path(forResource: "ic_game_" + key, ofType: "webp", inDirectory: "drawable-nodpi")
-                ?? Bundle.main.path(forResource: "ic_game_" + key, ofType: "png", inDirectory: "drawable-nodpi"),
-              let raw = UIImage(contentsOfFile: path) else {
+                ?? Bundle.main.path(forResource: "ic_game_" + key, ofType: "png", inDirectory: "drawable-nodpi") else {
             stateLock.lock()
             if cacheGeneration == generation {
                 missingBundledKeys.insert(key)
@@ -82,17 +144,29 @@ private enum GameArtworkStore {
             stateLock.unlock()
             return nil
         }
-        return cachePreparedImage(raw, forKey: nsKey, generation: generation)
+        let fileURL = URL(fileURLWithPath: path)
+        if let cgImage = decodeDownsampledCGImage(at: fileURL, maxPixelSize: maxPixelSize) {
+            return cacheCGImage(cgImage, forKey: nsKey, generation: generation)
+        }
+        guard let raw = UIImage(contentsOfFile: path) else {
+            stateLock.lock()
+            if cacheGeneration == generation {
+                missingBundledKeys.insert(key)
+            }
+            stateLock.unlock()
+            return nil
+        }
+        return cacheFallbackImage(raw, forKey: nsKey, generation: generation)
     }
 
-    private static func loadExecutableImage(in gameURL: URL, generation: UInt64) -> UIImage? {
-        let nsKey = executableCacheKey(for: gameURL)
+    private static func loadExecutableImage(in gameURL: URL, maxPixelSize: Int, generation: UInt64) -> UIImage? {
+        let nsKey = executableCacheKey(for: gameURL, maxPixelSize: maxPixelSize)
         if let cached = imageCache.object(forKey: nsKey) {
             return cached
         }
-        guard let cgImage = GameExecutableIcon.image(in: gameURL) else { return nil }
-        let raw = UIImage(cgImage: cgImage)
-        return cachePreparedImage(raw, forKey: nsKey, generation: generation)
+        guard let rawCGImage = GameExecutableIcon.image(in: gameURL) else { return nil }
+        let cgImage = downsampleCGImage(rawCGImage, maxPixelSize: maxPixelSize)
+        return cacheCGImage(cgImage, forKey: nsKey, generation: generation)
     }
 
     private static func finishInFlight(dedupKey: String, generation: UInt64) {
@@ -122,26 +196,26 @@ private enum GameArtworkStore {
         return created
     }
 
-    static func loadArtwork(key: String?, gameURL: URL?) async -> UIImage? {
-        if let cached = memoryCachedImage(key: key, gameURL: gameURL) {
+    static func loadArtwork(key: String?, gameURL: URL?, maxPixelSize: Int) async -> UIImage? {
+        if let cached = memoryCachedImage(key: key, gameURL: gameURL, maxPixelSize: maxPixelSize) {
             return cached
         }
         if let key, !isBundledKeyMissing(key) {
-            let bundledKey = "b:" + key
+            let bundledKey = "b:\(maxPixelSize):" + key
             let task = sharedLoadTask(dedupKey: bundledKey) { gen in
-                loadBundledImage(forKey: key, generation: gen)
+                loadBundledImage(forKey: key, maxPixelSize: maxPixelSize, generation: gen)
             }
             if let bundled = await task.value {
                 return bundled
             }
         }
         guard let gameURL else { return nil }
-        let exeKey = "e:" + gameURL.standardizedFileURL.path
+        let exeKey = "e:\(maxPixelSize):" + gameURL.standardizedFileURL.path
         if let cached = imageCache.object(forKey: exeKey as NSString) {
             return cached
         }
         let task = sharedLoadTask(dedupKey: exeKey) { gen in
-            loadExecutableImage(in: gameURL, generation: gen)
+            loadExecutableImage(in: gameURL, maxPixelSize: maxPixelSize, generation: gen)
         }
         return await task.value
     }
@@ -151,6 +225,7 @@ struct GameArtwork: View {
     var game: Game? = nil
     var catalogID: String? = nil
     var size: CGFloat = 64
+    @Environment(\.displayScale) private var displayScale
     @State private var loadedArtwork: UIImage?
     @State private var loadedTaskID: ArtworkTaskID?
 
@@ -163,6 +238,7 @@ struct GameArtwork: View {
     private struct ArtworkTaskID: Equatable {
         let key: String?
         let url: URL?
+        let maxPixelSize: Int
     }
 
     static func clearCache() {
@@ -173,12 +249,16 @@ struct GameArtwork: View {
         catalogID ?? game?.artworkKey
     }
 
+    private var maxPixelSize: Int {
+        GameArtworkStore.targetPixelSize(points: size, displayScale: displayScale)
+    }
+
     private var currentTaskID: ArtworkTaskID {
-        ArtworkTaskID(key: artworkKey, url: game?.url)
+        ArtworkTaskID(key: artworkKey, url: game?.url, maxPixelSize: maxPixelSize)
     }
 
     private var memoryCachedArtwork: UIImage? {
-        GameArtworkStore.memoryCachedImage(key: artworkKey, gameURL: game?.url)
+        GameArtworkStore.memoryCachedImage(key: artworkKey, gameURL: game?.url, maxPixelSize: maxPixelSize)
     }
 
     var body: some View {
@@ -211,8 +291,9 @@ struct GameArtwork: View {
                 loadedArtwork = nil
                 let key = taskID.key
                 let url = taskID.url
+                let targetPixels = taskID.maxPixelSize
                 guard key != nil || url != nil else { return }
-                let image = await GameArtworkStore.loadArtwork(key: key, gameURL: url)
+                let image = await GameArtworkStore.loadArtwork(key: key, gameURL: url, maxPixelSize: targetPixels)
                 guard !Task.isCancelled else { return }
                 loadedTaskID = taskID
                 loadedArtwork = image

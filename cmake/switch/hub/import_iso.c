@@ -114,18 +114,24 @@ static bool decode(const Image *image, const unsigned char *data, size_t len, ch
 static bool file_extract(const Image *image, Extent file, const char *path, const char *name,
                          const ImportCallbacks *cb)
 {
+    const size_t buf_cap = (size_t)32 * SECTOR;
+    unsigned char *buffer = malloc(buf_cap);
+    if (!buffer) return false;
     FILE *out = fopen(path, "wbx");
-    if (!out) return false;
+    if (!out) {
+        free(buffer);
+        return false;
+    }
     uint64_t written = 0;
     bool ok = true;
-    unsigned char buffer[32 * SECTOR];
     while (ok && written < file.size) {
-        size_t capacity = image->stride == SECTOR ? sizeof(buffer) : SECTOR;
+        size_t capacity = image->stride == SECTOR ? buf_cap : SECTOR;
         size_t n = file.size - written < capacity ? file.size - written : capacity;
         ok = block_read(image, (uint64_t)file.block + written / SECTOR, buffer, n) &&
              fwrite(buffer, 1, n, out) == n && import_update(cb, name, written + n, file.size);
         written += n;
     }
+    free(buffer);
     return !fclose(out) && ok;
 }
 

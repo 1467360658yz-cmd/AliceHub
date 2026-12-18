@@ -1027,7 +1027,9 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
 
         index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
         self.assertNotIn("listItemKey", index_src)
-        self.assertIn("(item: GameListItem) => item.key", index_src)
+        self.assertNotIn("listRevision", index_src)
+        self.assertIn("LazyForEach(this.dataSource", index_src)
+        self.assertIn("(item: GameListItem) => this.buildItemKey(item)", index_src)
 
         qs_src = (OVERLAY_DIR / "QuickSavePanel.ets").read_text(encoding="utf-8")
         self.assertIn("(item: QuickSaveSlotItem) => item.slot.toString()", qs_src)

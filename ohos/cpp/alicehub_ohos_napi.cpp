@@ -306,7 +306,18 @@ struct LaunchSession {
     std::vector<std::string> args;
     std::vector<std::pair<std::string, std::string>> env;
     std::string work_dir;
+    uint64_t launch_gen = 0;
     napi_threadsafe_function on_exit_tsfn = nullptr;
+};
+
+struct LaunchWorkData {
+    std::unique_ptr<LaunchSession> session;
+    uint64_t launch_gen = 0;
+    napi_deferred deferred = nullptr; /* non-null for launchGameAsync; null for launchGame */
+    napi_async_work work = nullptr;
+    bool started = false;
+    bool cancelled = false;
+    std::string error_message;
 };
 
 struct ExitPayload {
@@ -326,6 +337,8 @@ struct ExtractProgressPayload {
 
 struct ExtractWorkData {
     std::string archive_path;
+    int archive_fd = -1;
+    bool use_fd = false;
     std::string dest_dir;
     napi_deferred deferred = nullptr;
     napi_async_work work = nullptr;
@@ -333,6 +346,14 @@ struct ExtractWorkData {
     alignas(4) int cancel_flag = 0;
     int files_extracted = -1;
     std::string error_message;
+
+    ~ExtractWorkData()
+    {
+        if (archive_fd >= 0) {
+            close(archive_fd);
+            archive_fd = -1;
+        }
+    }
 };
 
 struct AsyncBoolWorkData {
@@ -354,12 +375,13 @@ std::mutex g_engine_mutex;
 std::shared_ptr<EngineSession> g_engine_session;
 CachedRuntimeOptions g_cached;
 
-std::mutex g_thread_mutex;
 std::mutex g_exit_wait_mutex;
 std::condition_variable g_exit_wait_cv;
-pthread_t g_game_thread;
-bool g_has_unjoined_thread = false;
+uint64_t g_launch_generation = 0;
+uint64_t g_stop_generation = 0;
+uint64_t g_active_session_gen = 0;
 std::atomic<bool> g_game_running{ false };
+std::atomic<bool> g_launch_pending{ false };
 std::atomic<bool> g_stop_requested{ false };
 
 std::mutex g_extract_mutex;
@@ -952,6 +974,12 @@ struct EnvBackupEntry {
     std::string prev_val;
 };
 
+bool is_session_stop_requested(uint64_t launch_gen)
+{
+    std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+    return g_stop_generation >= launch_gen;
+}
+
 void *game_thread_main(void *arg)
 {
     std::unique_ptr<LaunchSession> session(static_cast<LaunchSession *>(arg));
@@ -981,18 +1009,27 @@ void *game_thread_main(void *arg)
         }
     };
 
-    /* 1. Wait for XComponent surface to become ready (15s timeout, aborts immediately on stopGame) */
-    int wait_rc = ohos_platform_wait_for_surface(15000);
-    if (wait_rc < 0) {
-        OHOS_LOGI("Game launch cancelled before surface became ready");
+    /* 0. Abort immediately if stopGame() arrived during thread spawn */
+    if (is_session_stop_requested(session->launch_gen)) {
+        OHOS_LOGI("Game launch cancelled before surface wait");
         exit_code = 0;
         goto finish;
     }
-    if (wait_rc == 0) {
-        err_msg = "Timed out waiting for XComponent surface";
-        OHOS_LOGE("%{public}s", err_msg.c_str());
-        exit_code = 1;
-        goto finish;
+
+    /* 1. Wait for XComponent surface to become ready (15s timeout, aborts immediately on stopGame) */
+    {
+        int wait_rc = ohos_platform_wait_for_surface(15000);
+        if (wait_rc < 0) {
+            OHOS_LOGI("Game launch cancelled before surface became ready");
+            exit_code = 0;
+            goto finish;
+        }
+        if (wait_rc == 0) {
+            err_msg = "Timed out waiting for XComponent surface";
+            OHOS_LOGE("%{public}s", err_msg.c_str());
+            exit_code = 1;
+            goto finish;
+        }
     }
 
     /* 2. Switch working directory */
@@ -1124,7 +1161,9 @@ void *game_thread_main(void *arg)
             if (g_engine_session == eng_session) {
                 g_engine_session.reset();
             }
-            g_cached = CachedRuntimeOptions{};
+            if (!g_launch_pending.load(std::memory_order_acquire)) {
+                g_cached = CachedRuntimeOptions{};
+            }
         }
 
         /* Clear any synthetic System 3 dpad tracking */
@@ -1143,13 +1182,19 @@ void *game_thread_main(void *arg)
 finish:
     {
         std::lock_guard<std::mutex> lock(g_engine_mutex);
-        g_cached = CachedRuntimeOptions{};
+        if (!g_launch_pending.load(std::memory_order_acquire)) {
+            g_cached = CachedRuntimeOptions{};
+        }
     }
     restore_env();
     {
         std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
-        g_game_running.store(false, std::memory_order_release);
-        g_stop_requested.store(false, std::memory_order_release);
+        if (g_active_session_gen == session->launch_gen) {
+            g_game_running.store(false, std::memory_order_release);
+            if (g_stop_generation == session->launch_gen) {
+                g_stop_requested.store(false, std::memory_order_release);
+            }
+        }
     }
     g_exit_wait_cv.notify_all();
 
@@ -1237,26 +1282,25 @@ napi_value NapiInitBridge(napi_env env, napi_callback_info info)
     return make_bool(env, ok);
 }
 
-napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
+bool parse_launch_session_config(
+    napi_env env,
+    napi_value cfg_val,
+    std::unique_ptr<LaunchSession> *out_session)
 {
-    size_t argc = 2;
-    napi_value argv[2] = { nullptr, nullptr };
-    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-
-    if (argc < 1 || !argv[0])
-        return make_bool(env, false);
+    if (!cfg_val || !out_session)
+        return false;
 
     napi_valuetype cfg_type = napi_undefined;
-    if (napi_typeof(env, argv[0], &cfg_type) != napi_ok || cfg_type != napi_object)
-        return make_bool(env, false);
+    if (napi_typeof(env, cfg_val, &cfg_type) != napi_ok || cfg_type != napi_object)
+        return false;
 
     auto session = std::make_unique<LaunchSession>();
 
     /* engine */
     napi_value prop = nullptr;
-    if (napi_get_named_property(env, argv[0], "engine", &prop) != napi_ok ||
+    if (napi_get_named_property(env, cfg_val, "engine", &prop) != napi_ok ||
         !get_napi_string(env, prop, &session->engine_name)) {
-        return make_bool(env, false);
+        return false;
     }
 
     if (session->engine_name == "xsystem4") {
@@ -1267,16 +1311,16 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
         session->kind = EngineKind::System3;
     } else {
         OHOS_LOGE("launchGame: unsupported engine '%{public}s'", session->engine_name.c_str());
-        return make_bool(env, false);
+        return false;
     }
 
     /* workDir */
-    if (napi_get_named_property(env, argv[0], "workDir", &prop) == napi_ok && prop) {
+    if (napi_get_named_property(env, cfg_val, "workDir", &prop) == napi_ok && prop) {
         get_napi_string(env, prop, &session->work_dir);
     }
 
     /* args: string[] */
-    if (napi_get_named_property(env, argv[0], "args", &prop) == napi_ok && prop) {
+    if (napi_get_named_property(env, cfg_val, "args", &prop) == napi_ok && prop) {
         bool is_arr = false;
         if (napi_is_array(env, prop, &is_arr) == napi_ok && is_arr) {
             uint32_t arr_len = 0;
@@ -1294,10 +1338,10 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
 
     /* env?: Record<string, string> */
     bool has_env = false;
-    if (napi_has_named_property(env, argv[0], "env", &has_env) == napi_ok && has_env) {
+    if (napi_has_named_property(env, cfg_val, "env", &has_env) == napi_ok && has_env) {
         napi_value env_obj = nullptr;
         napi_valuetype env_type = napi_undefined;
-        if (napi_get_named_property(env, argv[0], "env", &env_obj) == napi_ok &&
+        if (napi_get_named_property(env, cfg_val, "env", &env_obj) == napi_ok &&
             napi_typeof(env, env_obj, &env_type) == napi_ok &&
             env_type == napi_object) {
             napi_value keys = nullptr;
@@ -1321,33 +1365,150 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
         }
     }
 
-    /* Ensure only one engine runs at a time, waiting briefly if a previous session
-     * is actively shutting down, and join any prior finished thread. */
-    std::lock_guard<std::mutex> tlock(g_thread_mutex);
-    if (g_game_running.load(std::memory_order_acquire)) {
-        if (g_stop_requested.load(std::memory_order_acquire)) {
-            std::unique_lock<std::mutex> wlock(g_exit_wait_mutex);
-            g_exit_wait_cv.wait_for(wlock, std::chrono::milliseconds(1500), []() {
-                return !g_game_running.load(std::memory_order_acquire);
+    *out_session = std::move(session);
+    return true;
+}
+
+void launch_execute_cb(napi_env /*env*/, void *data)
+{
+    auto *wd = static_cast<LaunchWorkData *>(data);
+
+    /* Wait off the ArkTS UI thread if a previous stopping session is still tearing down */
+    {
+        std::unique_lock<std::mutex> wlock(g_exit_wait_mutex);
+        if (g_game_running.load(std::memory_order_acquire)) {
+            g_exit_wait_cv.wait_for(wlock, std::chrono::milliseconds(1500), [wd]() {
+                return !g_game_running.load(std::memory_order_acquire) ||
+                       g_stop_generation >= wd->launch_gen;
             });
         }
+        if (g_stop_generation >= wd->launch_gen) {
+            g_launch_pending.store(false, std::memory_order_release);
+            wd->cancelled = true;
+            wd->started = false;
+            g_exit_wait_cv.notify_all();
+            return;
+        }
         if (g_game_running.load(std::memory_order_acquire)) {
-            OHOS_LOGW("launchGame rejected: a game session is already running");
-            return make_bool(env, false);
+            g_launch_pending.store(false, std::memory_order_release);
+            wd->started = false;
+            wd->error_message = "Previous game session did not exit in time";
+            g_exit_wait_cv.notify_all();
+            OHOS_LOGW("launchGame rejected after async wait: previous session still running");
+            return;
         }
     }
-    if (g_has_unjoined_thread) {
-        pthread_join(g_game_thread, nullptr);
-        g_has_unjoined_thread = false;
+
+    /* Register surface callbacks off the ArkTS main thread */
+    ohos_platform_set_destroy_hook(on_surface_destroyed_bridge_hook);
+    (void)ohos_platform_ensure_surface_callbacks();
+
+    {
+        std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+        if (g_stop_generation >= wd->launch_gen) {
+            g_launch_pending.store(false, std::memory_order_release);
+            wd->cancelled = true;
+            wd->started = false;
+            g_exit_wait_cv.notify_all();
+            return;
+        }
+        ohos_platform_reset_stop_flag();
+        g_stop_requested.store(false, std::memory_order_release);
+        g_active_session_gen = wd->launch_gen;
+        g_game_running.store(true, std::memory_order_release);
+        g_launch_pending.store(false, std::memory_order_release);
     }
 
+    /* Use detached 8 MB thread (musl default stack is 128 KB); detached teardown
+     * automatically reclaims resources without ever blocking the UI thread in pthread_join. */
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 8U * 1024U * 1024U);
+
+    LaunchSession *raw_session = wd->session.release();
+    pthread_t tid;
+    int rc = pthread_create(&tid, &attr, game_thread_main, raw_session);
+    pthread_attr_destroy(&attr);
+
+    if (rc != 0) {
+        wd->session.reset(raw_session);
+        {
+            std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+            if (g_active_session_gen == wd->launch_gen) {
+                g_game_running.store(false, std::memory_order_release);
+            }
+        }
+        g_exit_wait_cv.notify_all();
+        wd->started = false;
+        wd->error_message = std::string("pthread_create failed for game thread: ") + std::to_string(rc);
+        OHOS_LOGE("%{public}s", wd->error_message.c_str());
+        return;
+    }
+
+    wd->started = true;
+}
+
+void launch_complete_cb(napi_env env, napi_status status, void *data)
+{
+    auto *wd = static_cast<LaunchWorkData *>(data);
+    bool ok = (status == napi_ok && wd->started);
+
+    if (!ok && wd->session && wd->session->on_exit_tsfn) {
+        if (wd->deferred != nullptr) {
+            napi_release_threadsafe_function(wd->session->on_exit_tsfn, napi_tsfn_abort);
+            wd->session->on_exit_tsfn = nullptr;
+        } else {
+            auto *payload = new ExitPayload();
+            payload->exit_code = wd->cancelled ? 0 : 1;
+            payload->error_message = wd->cancelled ? "" : wd->error_message;
+            if (napi_call_threadsafe_function(wd->session->on_exit_tsfn, payload, napi_tsfn_nonblocking) != napi_ok) {
+                delete payload;
+            }
+            napi_release_threadsafe_function(wd->session->on_exit_tsfn, napi_tsfn_release);
+            wd->session->on_exit_tsfn = nullptr;
+        }
+    }
+
+    if (wd->deferred != nullptr) {
+        napi_resolve_deferred(env, wd->deferred, make_bool(env, ok));
+    }
+
+    napi_delete_async_work(env, wd->work);
+    delete wd;
+}
+
+bool schedule_launch_async_work(
+    napi_env env,
+    std::unique_ptr<LaunchSession> session,
+    napi_value on_exit_val,
+    napi_deferred deferred)
+{
+    uint64_t next_gen = 0;
+    {
+        std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+        if (g_launch_pending.load(std::memory_order_acquire)) {
+            OHOS_LOGW("launchGame rejected: another game launch is already pending");
+            return false;
+        }
+        if (g_game_running.load(std::memory_order_acquire) &&
+            g_stop_generation < g_launch_generation) {
+            OHOS_LOGW("launchGame rejected: a game session is already running");
+            return false;
+        }
+        next_gen = ++g_launch_generation;
+        g_launch_pending.store(true, std::memory_order_release);
+    }
+
+    session->launch_gen = next_gen;
+
     /* Optional onExit callback */
-    if (argc >= 2 && argv[1]) {
+    if (on_exit_val) {
         napi_valuetype cb_type = napi_undefined;
-        if (napi_typeof(env, argv[1], &cb_type) == napi_ok && cb_type == napi_function) {
+        if (napi_typeof(env, on_exit_val, &cb_type) == napi_ok && cb_type == napi_function) {
             napi_value res_name = make_string(env, "AliceHubOnExit");
             napi_status st = napi_create_threadsafe_function(
-                env, argv[1], nullptr, res_name,
+                env, on_exit_val, nullptr, res_name,
                 0, 1, nullptr, nullptr, nullptr,
                 call_js_on_exit, &session->on_exit_tsfn);
             if (st != napi_ok) {
@@ -1356,46 +1517,85 @@ napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
         }
     }
 
-    /* Keep runtime options queued before launchGame() (e.g. GamePage.applyInitialRuntimeOptions());
-     * previous sessions clear g_cached during game_thread_main() teardown. */
+    auto *wd = new LaunchWorkData();
+    wd->launch_gen = next_gen;
+    wd->session = std::move(session);
+    wd->deferred = deferred;
 
-    /* Re-ensure surface callbacks are registered before spawning thread */
-    ohos_platform_set_destroy_hook(on_surface_destroyed_bridge_hook);
-    (void)ohos_platform_ensure_surface_callbacks();
-    ohos_platform_reset_stop_flag();
-    g_stop_requested.store(false, std::memory_order_release);
-    g_game_running.store(true, std::memory_order_release);
-
-    /* Use 8 MB stack: musl default pthread stack is only 128 KB! */
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 8U * 1024U * 1024U);
-
-    LaunchSession *raw_session = session.release();
-    int rc = pthread_create(&g_game_thread, &attr, game_thread_main, raw_session);
-    pthread_attr_destroy(&attr);
-
-    if (rc != 0) {
+    napi_value work_name = make_string(env, deferred ? "AliceHubLaunchGameAsync" : "AliceHubLaunchGame");
+    if (napi_create_async_work(env, nullptr, work_name,
+                               launch_execute_cb, launch_complete_cb,
+                               wd, &wd->work) != napi_ok ||
+        napi_queue_async_work(env, wd->work) != napi_ok) {
         {
             std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
-            g_game_running.store(false, std::memory_order_release);
+            g_launch_pending.store(false, std::memory_order_release);
         }
         g_exit_wait_cv.notify_all();
-        if (raw_session->on_exit_tsfn) {
-            napi_release_threadsafe_function(raw_session->on_exit_tsfn, napi_tsfn_abort);
+        if (wd->session && wd->session->on_exit_tsfn) {
+            napi_release_threadsafe_function(wd->session->on_exit_tsfn, napi_tsfn_abort);
+            wd->session->on_exit_tsfn = nullptr;
         }
-        delete raw_session;
-        OHOS_LOGE("pthread_create failed for game thread: %{public}d", rc);
-        return make_bool(env, false);
+        if (wd->work)
+            napi_delete_async_work(env, wd->work);
+        delete wd;
+        OHOS_LOGE("launchGame: failed to queue napi_async_work");
+        return false;
     }
 
-    g_has_unjoined_thread = true;
-    return make_bool(env, true);
+    return true;
+}
+
+napi_value NapiLaunchGame(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    std::unique_ptr<LaunchSession> session;
+    if (argc < 1 || !parse_launch_session_config(env, argv[0], &session))
+        return make_bool(env, false);
+
+    /* Never block the ArkTS UI thread: wait/setup and detached thread creation
+     * run asynchronously on the libuv worker pool via napi_create_async_work,
+     * while preserving the boolean return contract expected by GamePage.ets. */
+    bool queued = schedule_launch_async_work(
+        env, std::move(session), (argc >= 2 ? argv[1] : nullptr), nullptr);
+    return make_bool(env, queued);
+}
+
+napi_value NapiLaunchGameAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    napi_deferred deferred = nullptr;
+    napi_value promise = nullptr;
+    napi_create_promise(env, &deferred, &promise);
+
+    std::unique_ptr<LaunchSession> session;
+    if (argc < 1 || !parse_launch_session_config(env, argv[0], &session)) {
+        napi_resolve_deferred(env, deferred, make_bool(env, false));
+        return promise;
+    }
+
+    if (!schedule_launch_async_work(
+            env, std::move(session), (argc >= 2 ? argv[1] : nullptr), deferred)) {
+        napi_resolve_deferred(env, deferred, make_bool(env, false));
+    }
+    return promise;
 }
 
 napi_value NapiStopGame(napi_env env, napi_callback_info /*info*/)
 {
-    g_stop_requested.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
+        g_stop_generation = g_launch_generation;
+        g_stop_requested.store(true, std::memory_order_release);
+    }
+    g_exit_wait_cv.notify_all();
+
     auto session = acquire_active_session();
     if (session) {
         std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
@@ -1424,7 +1624,10 @@ napi_value NapiStopGame(napi_env env, napi_callback_info /*info*/)
 
 napi_value NapiIsGameRunning(napi_env env, napi_callback_info /*info*/)
 {
-    return make_bool(env, g_game_running.load(std::memory_order_acquire));
+    return make_bool(
+        env,
+        g_game_running.load(std::memory_order_acquire) ||
+        g_launch_pending.load(std::memory_order_acquire));
 }
 
 napi_value NapiNotifyBackground(napi_env env, napi_callback_info info)
@@ -1516,14 +1719,29 @@ void extract_execute_cb(napi_env /*env*/, void *data)
     char err_buf[512];
     err_buf[0] = '\0';
 
-    wd->files_extracted = ohos_extract_archive(
-        wd->archive_path.c_str(),
-        wd->dest_dir.c_str(),
-        wd->progress_tsfn ? extract_progress_trampoline : nullptr,
-        wd,
-        &wd->cancel_flag,
-        err_buf,
-        sizeof(err_buf));
+    if (wd->use_fd) {
+        wd->files_extracted = archive_ohos_extract_fd(
+            wd->archive_fd,
+            wd->dest_dir.c_str(),
+            wd->progress_tsfn ? extract_progress_trampoline : nullptr,
+            wd,
+            &wd->cancel_flag,
+            err_buf,
+            sizeof(err_buf));
+        if (wd->archive_fd >= 0) {
+            close(wd->archive_fd);
+            wd->archive_fd = -1;
+        }
+    } else {
+        wd->files_extracted = ohos_extract_archive(
+            wd->archive_path.c_str(),
+            wd->dest_dir.c_str(),
+            wd->progress_tsfn ? extract_progress_trampoline : nullptr,
+            wd,
+            &wd->cancel_flag,
+            err_buf,
+            sizeof(err_buf));
+    }
 
     if (wd->files_extracted < 0) {
         wd->error_message = err_buf[0] ? err_buf : "Archive extraction failed";
@@ -1557,6 +1775,56 @@ void extract_complete_cb(napi_env env, napi_status status, void *data)
     delete wd;
 }
 
+void resolve_extract_error(napi_env env, napi_deferred deferred, const std::string &error_msg)
+{
+    napi_value result_obj = nullptr;
+    napi_create_object(env, &result_obj);
+    napi_set_named_property(env, result_obj, "ok", make_bool(env, false));
+    napi_set_named_property(env, result_obj, "filesExtracted", make_int32(env, 0));
+    napi_set_named_property(env, result_obj, "error", make_string(env, error_msg));
+    napi_resolve_deferred(env, deferred, result_obj);
+}
+
+void queue_extract_work(
+    napi_env env,
+    napi_deferred deferred,
+    ExtractWorkData *wd,
+    napi_value progress_cb_val,
+    const char *work_label)
+{
+    if (progress_cb_val) {
+        napi_valuetype cb_type = napi_undefined;
+        if (napi_typeof(env, progress_cb_val, &cb_type) == napi_ok && cb_type == napi_function) {
+            napi_value res_name = make_string(env, "AliceHubExtractProgress");
+            if (napi_create_threadsafe_function(
+                    env, progress_cb_val, nullptr, res_name,
+                    0, 1, nullptr, nullptr, nullptr,
+                    call_js_extract_progress, &wd->progress_tsfn) != napi_ok) {
+                wd->progress_tsfn = nullptr;
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_extract_mutex);
+        g_active_extracts.push_back(wd);
+    }
+
+    napi_value work_name = make_string(env, work_label);
+    if (napi_create_async_work(env, nullptr, work_name,
+                               extract_execute_cb, extract_complete_cb,
+                               wd, &wd->work) != napi_ok ||
+        napi_queue_async_work(env, wd->work) != napi_ok) {
+        unregister_active_extract(wd);
+        if (wd->progress_tsfn)
+            napi_release_threadsafe_function(wd->progress_tsfn, napi_tsfn_abort);
+        if (wd->work)
+            napi_delete_async_work(env, wd->work);
+        resolve_extract_error(env, deferred, "Failed to queue archive extraction");
+        delete wd;
+    }
+}
+
 napi_value NapiExtractArchive(napi_env env, napi_callback_info info)
 {
     size_t argc = 3;
@@ -1572,57 +1840,60 @@ napi_value NapiExtractArchive(napi_env env, napi_callback_info info)
     if (argc < 2 || !argv[0] || !argv[1] ||
         !get_napi_string(env, argv[0], &archive_path) ||
         !get_napi_string(env, argv[1], &dest_dir)) {
-        napi_value result_obj = nullptr;
-        napi_create_object(env, &result_obj);
-        napi_set_named_property(env, result_obj, "ok", make_bool(env, false));
-        napi_set_named_property(env, result_obj, "filesExtracted", make_int32(env, 0));
-        napi_set_named_property(env, result_obj, "error", make_string(env, "Invalid extractArchive arguments"));
-        napi_resolve_deferred(env, deferred, result_obj);
+        resolve_extract_error(env, deferred, "Invalid extractArchive arguments");
         return promise;
     }
 
     auto *wd = new ExtractWorkData();
     wd->archive_path = std::move(archive_path);
+    wd->use_fd = false;
     wd->dest_dir = std::move(dest_dir);
     wd->deferred = deferred;
 
-    if (argc >= 3 && argv[2]) {
-        napi_valuetype cb_type = napi_undefined;
-        if (napi_typeof(env, argv[2], &cb_type) == napi_ok && cb_type == napi_function) {
-            napi_value res_name = make_string(env, "AliceHubExtractProgress");
-            if (napi_create_threadsafe_function(
-                    env, argv[2], nullptr, res_name,
-                    0, 1, nullptr, nullptr, nullptr,
-                    call_js_extract_progress, &wd->progress_tsfn) != napi_ok) {
-                wd->progress_tsfn = nullptr;
-            }
-        }
+    queue_extract_work(env, deferred, wd, (argc >= 3 ? argv[2] : nullptr), "AliceHubExtractArchive");
+    return promise;
+}
+
+napi_value NapiExtractArchiveFd(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value argv[3] = { nullptr, nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    napi_deferred deferred = nullptr;
+    napi_value promise = nullptr;
+    napi_create_promise(env, &deferred, &promise);
+
+    int32_t src_fd = -1;
+    std::string dest_dir;
+    if (argc < 2 || !argv[0] || !argv[1] ||
+        napi_get_value_int32(env, argv[0], &src_fd) != napi_ok ||
+        src_fd < 0 ||
+        !get_napi_string(env, argv[1], &dest_dir) ||
+        dest_dir.empty()) {
+        resolve_extract_error(env, deferred, "Invalid extractArchiveFd arguments");
+        return promise;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(g_extract_mutex);
-        g_active_extracts.push_back(wd);
+    /* Duplicate fd synchronously on the JS thread so caller closing its fs.File
+     * cannot invalidate or recycle the fd while async extraction runs. */
+    int dup_fd = dup(src_fd);
+    if (dup_fd < 0) {
+        resolve_extract_error(
+            env, deferred, std::string("Failed to duplicate archive fd: ") + strerror(errno));
+        return promise;
     }
+    int fd_flags = fcntl(dup_fd, F_GETFD);
+    if (fd_flags >= 0)
+        (void)fcntl(dup_fd, F_SETFD, fd_flags | FD_CLOEXEC);
 
-    napi_value work_name = make_string(env, "AliceHubExtractArchive");
-    if (napi_create_async_work(env, nullptr, work_name,
-                               extract_execute_cb, extract_complete_cb,
-                               wd, &wd->work) != napi_ok ||
-        napi_queue_async_work(env, wd->work) != napi_ok) {
-        unregister_active_extract(wd);
-        if (wd->progress_tsfn)
-            napi_release_threadsafe_function(wd->progress_tsfn, napi_tsfn_abort);
-        if (wd->work)
-            napi_delete_async_work(env, wd->work);
-        napi_value result_obj = nullptr;
-        napi_create_object(env, &result_obj);
-        napi_set_named_property(env, result_obj, "ok", make_bool(env, false));
-        napi_set_named_property(env, result_obj, "filesExtracted", make_int32(env, 0));
-        napi_set_named_property(env, result_obj, "error", make_string(env, "Failed to queue archive extraction"));
-        napi_resolve_deferred(env, deferred, result_obj);
-        delete wd;
-    }
+    auto *wd = new ExtractWorkData();
+    wd->archive_fd = dup_fd;
+    wd->use_fd = true;
+    wd->dest_dir = std::move(dest_dir);
+    wd->deferred = deferred;
 
+    queue_extract_work(env, deferred, wd, (argc >= 3 ? argv[2] : nullptr), "AliceHubExtractArchiveFd");
     return promise;
 }
 
@@ -2638,11 +2909,14 @@ napi_value Init(napi_env env, napi_value exports)
     napi_property_descriptor desc[] = {
         { "initBridge",              nullptr, NapiInitBridge,              nullptr, nullptr, nullptr, napi_default, nullptr },
         { "launchGame",              nullptr, NapiLaunchGame,              nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "launchGameAsync",         nullptr, NapiLaunchGameAsync,         nullptr, nullptr, nullptr, napi_default, nullptr },
         { "stopGame",                nullptr, NapiStopGame,                nullptr, nullptr, nullptr, napi_default, nullptr },
         { "isGameRunning",           nullptr, NapiIsGameRunning,           nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyBackground",        nullptr, NapiNotifyBackground,        nullptr, nullptr, nullptr, napi_default, nullptr },
         { "extractArchive",          nullptr, NapiExtractArchive,          nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "extractArchiveFd",        nullptr, NapiExtractArchiveFd,        nullptr, nullptr, nullptr, napi_default, nullptr },
         { "cancelArchiveExtraction", nullptr, NapiCancelArchiveExtraction, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "cancelArchiveExtract",    nullptr, NapiCancelArchiveExtraction, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setGameSpeed",            nullptr, NapiSetGameSpeed,            nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getGameSpeed",            nullptr, NapiGetGameSpeed,            nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCtrlSkip",             nullptr, NapiSetCtrlSkip,             nullptr, nullptr, nullptr, napi_default, nullptr },

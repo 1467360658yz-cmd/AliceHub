@@ -1,9 +1,18 @@
 package io.github.kichikuou.xsystem4
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import org.json.JSONObject
 import java.io.File
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import java.util.Base64
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Cross-process AI machine translation configuration stored in app-private storage
@@ -14,6 +23,9 @@ import java.util.Locale
  */
 object AiTranslateConfig {
     private const val CONFIG_FILE_NAME = "ai_translate_config.json"
+    private const val KEYSTORE_ALIAS = "alicehub_ai_translate_aes_v1"
+    private const val API_KEY_ENC_FIELD = "apiKey_enc"
+    private const val LEGACY_API_KEY_FIELD = "apiKey"
 
     const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
     const val DEFAULT_MODEL = "deepseek-flash"
@@ -321,6 +333,85 @@ object AiTranslateConfig {
 
     private val fileLock = Any()
 
+    @Volatile
+    internal var secretKeyProviderForTest: (() -> SecretKey?)? = null
+
+    private fun getOrCreateSecretKey(): SecretKey? {
+        secretKeyProviderForTest?.let { provider ->
+            return try {
+                provider()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        return try {
+            val ks = KeyStore.getInstance("AndroidKeyStore")
+            ks.load(null)
+            (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey) ?: run {
+                val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                kg.init(
+                    KeyGenParameterSpec.Builder(
+                        KEYSTORE_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .build()
+                )
+                kg.generateKey()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun encryptApiKey(plain: String): String {
+        if (plain.isEmpty()) return ""
+        val key = getOrCreateSecretKey()
+        if (key != null) {
+            try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+                val iv = cipher.iv
+                val ct = cipher.doFinal(plain.toByteArray(StandardCharsets.UTF_8))
+                val combined = ByteArray(1 + iv.size + ct.size)
+                combined[0] = iv.size.toByte()
+                System.arraycopy(iv, 0, combined, 1, iv.size)
+                System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
+                return "ks:" + Base64.getEncoder().encodeToString(combined)
+            } catch (_: Throwable) {
+            }
+        }
+        return "b64:" + Base64.getEncoder().encodeToString(plain.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    internal fun decryptApiKey(encoded: String): String {
+        if (encoded.isEmpty()) return ""
+        return try {
+            when {
+                encoded.startsWith("ks:") -> {
+                    val key = getOrCreateSecretKey() ?: return ""
+                    val raw = Base64.getDecoder().decode(encoded.substring(3))
+                    if (raw.size < 2) return ""
+                    val ivLen = raw[0].toInt() and 0xFF
+                    if (ivLen == 0 || raw.size <= 1 + ivLen) return ""
+                    val iv = raw.copyOfRange(1, 1 + ivLen)
+                    val ct = raw.copyOfRange(1 + ivLen, raw.size)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                    String(cipher.doFinal(ct), StandardCharsets.UTF_8)
+                }
+                encoded.startsWith("b64:") -> {
+                    String(Base64.getDecoder().decode(encoded.substring(4)), StandardCharsets.UTF_8)
+                }
+                else -> encoded
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     fun normalizeDisplayMode(raw: String?): String =
         if (raw?.trim().equals(MODE_OVERLAY, ignoreCase = true)) MODE_OVERLAY else MODE_INJECT
 
@@ -380,7 +471,21 @@ object AiTranslateConfig {
         val file = configFile(context)
         if (!file.isFile) return GlobalConfig()
         return try {
-            fromJson(JSONObject(file.readText(Charsets.UTF_8)))
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val config = fromJson(root)
+            // Seamlessly migrate legacy plaintext apiKey on disk to encrypted apiKey_enc.
+            val hasLegacyPlaintextKey = root.has(LEGACY_API_KEY_FIELD) &&
+                root.optString(LEGACY_API_KEY_FIELD, "").isNotEmpty()
+            val needsUpgradeToKeyStore = !hasLegacyPlaintextKey &&
+                root.optString(API_KEY_ENC_FIELD, "").startsWith("b64:") &&
+                getOrCreateSecretKey() != null
+            if (hasLegacyPlaintextKey || needsUpgradeToKeyStore) {
+                try {
+                    writeAtomically(file, toJson(config).toString(2))
+                } catch (_: Throwable) {
+                }
+            }
+            config
         } catch (_: Throwable) {
             GlobalConfig()
         }
@@ -497,7 +602,7 @@ object AiTranslateConfig {
         val root = JSONObject()
         root.put("revision", config.revision)
         root.put("apiBaseUrl", config.apiBaseUrl)
-        root.put("apiKey", config.apiKey)
+        root.put(API_KEY_ENC_FIELD, encryptApiKey(config.apiKey))
         root.put("model", config.model)
         root.put("targetLanguage", config.targetLanguage)
         root.put("contextTurns", config.contextTurns)
@@ -546,10 +651,16 @@ object AiTranslateConfig {
                 )
             }
         }
+        val encApiKey = root.optString(API_KEY_ENC_FIELD, "")
+        val resolvedApiKey = if (encApiKey.isNotEmpty()) {
+            decryptApiKey(encApiKey)
+        } else {
+            root.optString(LEGACY_API_KEY_FIELD, "")
+        }
         return GlobalConfig(
             revision = root.optLong("revision", 0L),
             apiBaseUrl = root.optString("apiBaseUrl", DEFAULT_BASE_URL),
-            apiKey = root.optString("apiKey", ""),
+            apiKey = resolvedApiKey,
             model = root.optString("model", DEFAULT_MODEL),
             targetLanguage = root.optString("targetLanguage", "").trim(),
             contextTurns = root.optInt("contextTurns", DEFAULT_CONTEXT_TURNS)

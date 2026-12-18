@@ -629,7 +629,7 @@ public sealed class RuntimeControlClient : IDisposable
             }
 
             var json = JsonSerializer.Serialize(payload);
-            if (!WriteFileAtomic(_requestPath, json))
+            if (!await WriteFileAtomicAsync(_requestPath, json, ct).ConfigureAwait(false))
                 return null;
 
             var deadline = DateTime.UtcNow + effectiveTimeout;
@@ -684,34 +684,46 @@ public sealed class RuntimeControlClient : IDisposable
         }
     }
 
-    private static bool WriteFileAtomic(string targetPath, string content)
+    private static async Task<bool> WriteFileAtomicAsync(string targetPath, string content, CancellationToken ct)
     {
         var tmpPath = $"{targetPath}.{Environment.ProcessId}.tmp";
         var bytes = Encoding.UTF8.GetBytes(content);
-        using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        bool moved = false;
+        try
         {
-            fs.Write(bytes, 0, bytes.Length);
-            fs.Flush();
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush();
+            }
+            const int maxAttempts = 20;
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    File.Move(tmpPath, targetPath, overwrite: true);
+                    moved = true;
+                    return true;
+                }
+                catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts - 1)
+                {
+                    await Task.Delay(attempt < 5 ? 5 : attempt < 12 ? 10 : 15, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    break;
+                }
+            }
+            return false;
         }
-        const int maxAttempts = 20;
-        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        finally
         {
-            try
+            if (!moved)
             {
-                File.Move(tmpPath, targetPath, overwrite: true);
-                return true;
-            }
-            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts - 1)
-            {
-                Thread.Sleep(attempt < 5 ? 5 : attempt < 12 ? 10 : 15);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                break;
+                try { File.Delete(tmpPath); } catch { }
             }
         }
-        try { File.Delete(tmpPath); } catch { }
-        return false;
     }
 
     private static string? TryReadSharedUtf8(string path)

@@ -115,16 +115,22 @@ get_directory_property(SYSTEM3_SOURCE_DIR
   DEFINITION system3_source_SOURCE_DIR)
 
 # Resolve Mozilla CA bundle for HTTPS (libcurl + OpenSSL on PS Vita has no OS cert store)
-set(VITA_CA_SRC "")
-foreach(_ca_candidate
-    "/etc/ssl/certs/ca-certificates.crt"
-    "/etc/pki/tls/certs/ca-bundle.crt"
-    "$ENV{VITASDK}/arm-vita-eabi/share/curl/cacert.pem")
-  if(EXISTS "${_ca_candidate}")
-    set(VITA_CA_SRC "${_ca_candidate}")
-    break()
-  endif()
-endforeach()
+set(VITA_CA_SRC "" CACHE FILEPATH "Path to Mozilla CA certificate bundle (cacert.pem) for PS Vita HTTPS/WebDAV")
+if(NOT VITA_CA_SRC OR NOT EXISTS "${VITA_CA_SRC}")
+  set(VITA_CA_SRC "")
+  foreach(_ca_candidate
+      "/etc/ssl/certs/ca-certificates.crt"
+      "/etc/pki/tls/certs/ca-bundle.crt"
+      "$ENV{VITASDK}/arm-vita-eabi/share/curl/cacert.pem")
+    if(EXISTS "${_ca_candidate}")
+      set(VITA_CA_SRC "${_ca_candidate}")
+      break()
+    endif()
+  endforeach()
+endif()
+if(NOT VITA_CA_SRC OR NOT EXISTS "${VITA_CA_SRC}")
+  message(FATAL_ERROR "No CA certificate bundle (cacert.pem) found for PS Vita HTTPS/WebDAV; install ca-certificates or pass -DVITA_CA_SRC=/path/to/cacert.pem")
+endif()
 
 set(VITA_ICON_SRC "${REPO_ROOT}/project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png")
 set(VITA_LIVEAREA_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/generate_livearea.py")
@@ -152,12 +158,8 @@ set(_stage_cmds
     --out-dir "${VPK_SCE_SYS}"
 )
 
-if(VITA_CA_SRC)
-  list(APPEND _stage_cmds
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VITA_CA_SRC}" "${VPK_ASSETS}/cacert.pem")
-else()
-  message(WARNING "No CA certificate bundle found; HTTPS downloads on PS Vita may fail certificate verification")
-endif()
+list(APPEND _stage_cmds
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VITA_CA_SRC}" "${VPK_ASSETS}/cacert.pem")
 
 # Also copy system3 fetched licenses into support/
 set(_sys3_lic_dir "${CMAKE_BINARY_DIR}/system3/licenses")

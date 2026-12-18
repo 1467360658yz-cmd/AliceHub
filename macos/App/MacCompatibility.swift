@@ -72,19 +72,222 @@ struct HubUpdateSheet: View {
 }
 
 enum MacEngineTool {
-    static func run(_ arguments: [String]) -> (Int32, String) {
+    struct ExportPCJob: Codable, Sendable {
+        let source: String
+        let destination: String
+    }
+
+    struct ExportPCResult: Codable, Sendable {
+        let ok: Bool
+        let hasXSystem4OnlyState: Bool
+    }
+
+    private static let gd11Magic = Data([0x47, 0x44, 0x01, 0x01])
+    private static let x4ssMagic = Data([0x58, 0x34, 0x53, 0x53])
+
+    private static func fileMagicHeader(atPath path: String) -> Data? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 4)) ?? nil
+    }
+
+    static func isGD11File(_ path: String) -> Bool {
+        fileMagicHeader(atPath: path) == gd11Magic
+    }
+
+    static func needsEngineExport(_ path: String) -> Bool {
+        guard let header = fileMagicHeader(atPath: path) else { return false }
+        return header == gd11Magic || header == x4ssMagic
+    }
+
+    static func run(_ arguments: [String], stdin: Data? = nil) -> (Int32, String) {
         let process = Process()
         process.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("xsystem4")
         process.arguments = ["--mac-tool"] + arguments
-        let pipe = Pipe(); process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
-        do { try process.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit(); return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "") }
-        catch { return (-1, error.localizedDescription) }
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
+        var stdinFileURL: URL? = nil
+        var stdinHandle: FileHandle? = nil
+        defer {
+            if let handle = stdinHandle {
+                try? handle.close()
+            }
+            if let url = stdinFileURL {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        do {
+            if let stdin {
+                let tempURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(".alicehub-tool-stdin-\(UUID().uuidString).tmp")
+                try stdin.write(to: tempURL, options: .atomic)
+                stdinFileURL = tempURL
+                let handle = try FileHandle(forReadingFrom: tempURL)
+                stdinHandle = handle
+                process.standardInput = handle
+            }
+            try process.run()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+        } catch {
+            return (-1, error.localizedDescription)
+        }
     }
+
     static func text(_ args: [String]) -> String? { let result = run(args); return result.0 == 0 ? result.1 : nil }
     static func succeeded(_ args: [String]) -> Bool { run(args).0 == 0 }
+
+    /// Exports and inspects multiple save files in a single `xsystem4 --mac-tool export-pc-batch`
+    /// subprocess instead of 2*N spawns, fast-pathing plain files locally and falling back to
+    /// single-file tool invocations when an older engine binary lacks `export-pc-batch`.
+    static func exportPCBatch(_ jobs: [ExportPCJob], ain: String?) -> [ExportPCResult] {
+        guard !jobs.isEmpty else { return [] }
+        var results = Array(repeating: ExportPCResult(ok: false, hasXSystem4OnlyState: false), count: jobs.count)
+        var engineIndices: [Int] = []
+        var engineJobs: [ExportPCJob] = []
+
+        for (index, job) in jobs.enumerated() {
+            if !needsEngineExport(job.source) {
+                let copied: Bool
+                do {
+                    try MacFileExport.copyAtomically(
+                        from: URL(fileURLWithPath: job.source),
+                        to: URL(fileURLWithPath: job.destination)
+                    )
+                    copied = true
+                } catch {
+                    copied = false
+                }
+                results[index] = ExportPCResult(ok: copied, hasXSystem4OnlyState: false)
+            } else {
+                engineIndices.append(index)
+                engineJobs.append(job)
+            }
+        }
+
+        guard !engineJobs.isEmpty else { return results }
+
+        if let payload = try? JSONEncoder().encode(engineJobs) {
+            let (status, stdout) = run(["export-pc-batch", ain ?? ""], stdin: payload)
+            if status == 0,
+               let parsed = try? JSONDecoder().decode([ExportPCResult].self, from: Data(stdout.utf8)),
+               parsed.count == engineJobs.count {
+                for (offset, originalIndex) in engineIndices.enumerated() {
+                    results[originalIndex] = parsed[offset]
+                }
+                return results
+            }
+        }
+
+        for (offset, originalIndex) in engineIndices.enumerated() {
+            let job = engineJobs[offset]
+            let ok = succeeded(["export-pc", job.source, job.destination, ain ?? ""])
+            let hasOnlyState = ok && savedata_file_has_xsystem4_only_state(job.destination)
+            results[originalIndex] = ExportPCResult(ok: ok, hasXSystem4OnlyState: hasOnlyState)
+        }
+        return results
+    }
+
+    final class ExportPCSession {
+        private let stagingDirectory: URL
+        private let ain: String?
+        private let lock = NSLock()
+        private var preExported: [String: (stagedURL: URL, ok: Bool, hasXSystem4OnlyState: Bool)] = [:]
+        private var destinationState: [String: Bool] = [:]
+
+        init(sources: [URL], ain: String?) {
+            self.ain = ain
+            self.stagingDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("alicehub-export-batch-\(UUID().uuidString)", isDirectory: true)
+            guard !sources.isEmpty else { return }
+            do {
+                try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+            } catch {
+                return
+            }
+            var uniqueSources: [URL] = []
+            var seen: Set<String> = []
+            for source in sources {
+                let key = source.standardizedFileURL.path
+                if seen.insert(key).inserted {
+                    uniqueSources.append(source)
+                }
+            }
+            let jobs: [ExportPCJob] = uniqueSources.enumerated().map { idx, source in
+                ExportPCJob(
+                    source: source.path,
+                    destination: stagingDirectory.appendingPathComponent("item-\(idx)").path
+                )
+            }
+            let results = MacEngineTool.exportPCBatch(jobs, ain: ain)
+            lock.lock()
+            for (idx, source) in uniqueSources.enumerated() where idx < results.count {
+                let key = source.standardizedFileURL.path
+                let res = results[idx]
+                preExported[key] = (
+                    stagedURL: URL(fileURLWithPath: jobs[idx].destination),
+                    ok: res.ok,
+                    hasXSystem4OnlyState: res.hasXSystem4OnlyState
+                )
+            }
+            lock.unlock()
+        }
+
+        deinit {
+            cleanup()
+        }
+
+        func convert(source: URL, destination: URL) -> Bool {
+            let key = source.standardizedFileURL.path
+            lock.lock()
+            let cached = preExported[key]
+            lock.unlock()
+            if let cached {
+                guard cached.ok else { return false }
+                do {
+                    try MacFileExport.copyAtomically(from: cached.stagedURL, to: destination)
+                    lock.lock()
+                    destinationState[destination.standardizedFileURL.path] = cached.hasXSystem4OnlyState
+                    lock.unlock()
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            return savedata_export_pc_file_with_ain(source.path, destination.path, ain)
+        }
+
+        func hasXSystem4OnlyState(at destination: URL) -> Bool {
+            let key = destination.standardizedFileURL.path
+            lock.lock()
+            let cached = destinationState[key]
+            lock.unlock()
+            if let cached { return cached }
+            return savedata_file_has_xsystem4_only_state(destination.path)
+        }
+
+        func cleanup() {
+            try? FileManager.default.removeItem(at: stagingDirectory)
+        }
+    }
 }
-func savedata_file_has_xsystem4_only_state(_ path: String) -> Bool { MacEngineTool.succeeded(["has-state", path]) }
-func savedata_export_pc_file_with_ain(_ source: String, _ destination: String, _ ain: String?) -> Bool { MacEngineTool.succeeded(["export-pc", source, destination, ain ?? ""]) }
+func savedata_file_has_xsystem4_only_state(_ path: String) -> Bool {
+    guard MacEngineTool.isGD11File(path) else { return false }
+    return MacEngineTool.succeeded(["has-state", path])
+}
+func savedata_export_pc_file_with_ain(_ source: String, _ destination: String, _ ain: String?) -> Bool {
+    if !MacEngineTool.needsEngineExport(source) {
+        do {
+            try MacFileExport.copyAtomically(from: URL(fileURLWithPath: source), to: URL(fileURLWithPath: destination))
+            return true
+        } catch {
+            return false
+        }
+    }
+    return MacEngineTool.succeeded(["export-pc", source, destination, ain ?? ""])
+}
 
 struct MacOnlineTerms: View {
     let agree: () -> Void

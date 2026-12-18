@@ -42,7 +42,6 @@ typedef struct {
     bool used;
 } ArtworkSlot;
 
-#ifdef ALICEHUB_LINUX
 typedef enum {
     HIT_NONE,
     HIT_ONLINE_BANNER,
@@ -61,6 +60,7 @@ typedef struct {
 
 enum { MAX_HITS = 32, MAX_CONTROLLERS = 8 };
 
+#ifdef ALICEHUB_LINUX
 enum {
     PAD_UP        = 1u << 0,
     PAD_DOWN      = 1u << 1,
@@ -129,9 +129,9 @@ struct HubApp {
     float list_target_y;
     float online_glow;
     float online_target_glow;
-#ifdef ALICEHUB_LINUX
     HitRect hits[MAX_HITS];
     size_t hit_count;
+#ifdef ALICEHUB_LINUX
     SDL_GameController *controllers[MAX_CONTROLLERS];
     u64 prev_pad;
     u64 repeat_dir;
@@ -152,11 +152,12 @@ static bool https_ready;
 
 bool hub_https_ready(void) { return https_ready; }
 
-#ifdef ALICEHUB_LINUX
 static void add_hit(HubApp *app, int x, int y, int w, int h, HitKind kind, size_t index, HubInput input)
 {
     if (app->hit_count < MAX_HITS)
-        app->hits[app->hit_count++] = (HitRect){x, y, w, h, kind, index, input};
+        app->hits[app->hit_count++] = (HitRect){
+            picker_sx(x), picker_sy(y), picker_sdim_x(w), picker_sdim_y(h), kind, index, input
+        };
 }
 
 static const HitRect *find_hit(const HubApp *app, int x, int y)
@@ -168,6 +169,58 @@ static const HitRect *find_hit(const HubApp *app, int x, int y)
     }
     return NULL;
 }
+
+#ifndef ALICEHUB_LINUX
+static pthread_t switch_asset_sync_thread;
+static bool switch_asset_sync_started = false;
+
+static void *switch_asset_sync_worker(void *unused)
+{
+    (void)unused;
+    (void)hub_sync_shared_switch_assets();
+    return NULL;
+}
+
+static void switch_asset_sync_start(void)
+{
+    if (switch_asset_sync_started)
+        return;
+    if (pthread_create(&switch_asset_sync_thread, NULL, switch_asset_sync_worker, NULL) == 0) {
+        switch_asset_sync_started = true;
+    } else {
+        (void)hub_sync_shared_switch_assets();
+    }
+}
+
+static void switch_asset_sync_join(void)
+{
+    if (!switch_asset_sync_started)
+        return;
+    pthread_join(switch_asset_sync_thread, NULL);
+    switch_asset_sync_started = false;
+}
+
+static u64 switch_stick_directions(const PadState *pad, u64 raw_buttons)
+{
+    const s32 deadzone = 16384;
+    HidAnalogStickState stick = padGetStickPos(pad, 0);
+    u64 dir = 0;
+    if (stick.x != 0 || stick.y != 0) {
+        if (stick.y > deadzone) dir |= HidNpadButton_Up;
+        else if (stick.y < -deadzone) dir |= HidNpadButton_Down;
+        if (stick.x < -deadzone) dir |= HidNpadButton_Left;
+        else if (stick.x > deadzone) dir |= HidNpadButton_Right;
+        return dir;
+    }
+    if (raw_buttons & HidNpadButton_StickLUp) dir |= HidNpadButton_Up;
+    if (raw_buttons & HidNpadButton_StickLDown) dir |= HidNpadButton_Down;
+    if (raw_buttons & HidNpadButton_StickLLeft) dir |= HidNpadButton_Left;
+    if (raw_buttons & HidNpadButton_StickLRight) dir |= HidNpadButton_Right;
+    return dir;
+}
+#endif
+
+#ifdef ALICEHUB_LINUX
 
 static void open_controller_device(HubApp *app, int device_index)
 {
@@ -359,7 +412,12 @@ static const u16 *visible_artwork(HubApp *app, size_t index, HubArtworkKey looku
     snprintf(cached->key, sizeof(cached->key), "%s", key);
     cached->used = true;
     cached->last_used = ++app->artwork_clock;
+#ifdef ALICEHUB_VITA
+    cached->image = cover ? picker_art_cover(key, picker_sdim_x(ART_WIDTH), picker_sdim_y(ART_HEIGHT))
+                          : picker_art_catalog(key, picker_sdim_x(48), picker_sdim_y(48));
+#else
     cached->image = cover ? picker_art_cover(key, ART_WIDTH, ART_HEIGHT) : picker_art_catalog(key, 48, 48);
+#endif
     return cached->image;
 }
 
@@ -371,7 +429,9 @@ static uint64_t cover_slot_sig(const char *key, const u16 *image)
         h *= 1099511628211ULL;
     }
     h ^= (uint64_t)(uintptr_t)image * 0x9e3779b97f4a7c15ULL;
-    h ^= ((uint64_t)image[0] << 16) ^ ((uint64_t)image[(size_t)ART_WIDTH * ART_HEIGHT / 2] << 32);
+    const size_t aw = (size_t)picker_sdim_x(ART_WIDTH);
+    const size_t ah = (size_t)picker_sdim_y(ART_HEIGHT);
+    h ^= ((uint64_t)image[0] << 16) ^ ((uint64_t)image[aw * ah / 2] << 32);
     return h ? h : 1ULL;
 }
 
@@ -379,17 +439,19 @@ static unsigned cached_cover_accent(HubApp *app, const u16 *image)
 {
     if (!app || !image)
         return 0;
+    const int aw = picker_sdim_x(ART_WIDTH);
+    const int ah = picker_sdim_y(ART_HEIGHT);
     for (size_t i = 0; i < COVER_CACHE_SLOTS; ++i) {
         if (app->cover_artwork[i].used && app->cover_artwork[i].image == image) {
             uint64_t sig = cover_slot_sig(app->cover_artwork[i].key, image);
             if (app->cover_accent_sig[i] != sig || app->cover_accents[i] == 0) {
                 app->cover_accent_sig[i] = sig;
-                app->cover_accents[i] = ui_extract_cover_accent(image, ART_WIDTH, ART_HEIGHT, PRIMARY);
+                app->cover_accents[i] = ui_extract_cover_accent(image, aw, ah, PRIMARY);
             }
             return app->cover_accents[i];
         }
     }
-    return ui_extract_cover_accent(image, ART_WIDTH, ART_HEIGHT, PRIMARY);
+    return ui_extract_cover_accent(image, aw, ah, PRIMARY);
 }
 
 static void start_screen_transition(HubApp *app, int dir, uint64_t duration_ms)
@@ -662,6 +724,9 @@ void hub_launch(HubApp *app, const HubGame *game)
         return;
     }
     hub_webdav_sync_before_launch(hub_root(), game);
+#ifndef ALICEHUB_LINUX
+    switch_asset_sync_join();
+#endif
     char error[160] = {0};
     if (!hub_launch_game(app, game, error)) {
         launch_error(app, game, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
@@ -755,9 +820,7 @@ void hub_library_heading(HubApp *app, const char *subtitle, bool online_focused)
         if (sub_x > 400) sub_x = 400;
         picker_label(p, sub_x, 221, 1020, 17, MUTED, subtitle);
     }
-#ifdef ALICEHUB_LINUX
     add_hit(app, 64, 115, 1152, 64, HIT_ONLINE_BANNER, 0, HUB_CONFIRM);
-#endif
 }
 
 void hub_link_card(HubApp *app, const char *detail, const char *url)
@@ -780,8 +843,8 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
                      const char *secondary, bool paging)
 {
     Picker *p = &app->picker;
-    picker_panel_alpha(p, 0, 631, PICKER_WIDTH, 1, 0, 0xFFFFFF, 28u);
-    picker_gradient_panel(p, 0, 632, PICKER_WIDTH, 88, 0, 0x131724, 0x0D1018, 255u);
+    picker_panel_alpha(p, 0, 631, PICKER_DESIGN_WIDTH, 1, 0, 0xFFFFFF, 28u);
+    picker_gradient_panel(p, 0, 632, PICKER_DESIGN_WIDTH, 88, 0, 0x131724, 0x0D1018, 255u);
     if (paging) {
         picker_hint(p, 64, "L", hub_tr("上一页", "前のページ", "Previous"), false);
         picker_hint(p, 268, "R", hub_tr("下一页", "次のページ", "Next"), false);
@@ -806,7 +869,6 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
         picker_hint(p, 892, key_confirm, confirm, true);
     if (back)
         picker_hint(p, 1094, key_back, back, false);
-#ifdef ALICEHUB_LINUX
     if (paging) {
         add_hit(app, 64, 646, 196, 48, HIT_HINT, 0, HUB_PREV_PAGE);
         add_hit(app, 268, 646, 196, 48, HIT_HINT, 0, HUB_NEXT_PAGE);
@@ -819,7 +881,6 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
         add_hit(app, 892, 646, 194, 48, HIT_HINT, 0, HUB_CONFIRM);
     if (back)
         add_hit(app, 1094, 646, 152, 48, HIT_HINT, 0, HUB_BACK);
-#endif
 }
 
 void hub_empty(HubApp *app, const char *title, const char *detail)
@@ -940,9 +1001,7 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
                          active ? ui_lerp_rgb24(card_accent, 0xFFFFFF, 40u) : OUTLINE,
                          active ? 255u : 170u);
 
-#ifdef ALICEHUB_LINUX
         add_hit(app, x, 240, CARD_WIDTH, 340, HIT_GRID_CARD, i, HUB_CONFIRM);
-#endif
     }
 
     /* Count badge pill in top-right of section header */
@@ -963,7 +1022,7 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
         int total_w = 0;
         for (size_t d = 0; d < max_dots; ++d)
             total_w += (d == (cur_page % max_dots) ? 26 : 8) + (d + 1 < max_dots ? dot_gap : 0);
-        int dx = (PICKER_WIDTH - total_w) / 2;
+        int dx = (PICKER_DESIGN_WIDTH - total_w) / 2;
         int dy = 598;
         unsigned accent = app->current_accent ? app->current_accent : PRIMARY;
         for (size_t d = 0; d < max_dots; ++d) {
@@ -1049,9 +1108,7 @@ void hub_list_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
         }
         if (active)
             picker_label(p, 64 + row_w - 28, y + 39, 64 + row_w - 8, 22, ui_lerp_rgb24(accent, INK, 120u), "›");
-#ifdef ALICEHUB_LINUX
         add_hit(app, 64, y, row_w, 60, HIT_LIST_ROW, i, HUB_CONFIRM);
-#endif
     }
 
     /* Vertical sleek scrollbar track + thumb when list exceeds 1 page */
@@ -1158,15 +1215,15 @@ static bool hub_has_active_animation(const HubApp *app, uint64_t now_ms)
 
 static void draw_frame_contents(HubApp *app)
 {
-    app->loaded_artwork = false;
-#ifdef ALICEHUB_LINUX
+    /* Defer uncached cover JPEG decoding while a slide-fade transition is running
+     * so screen/page transitions stay locked at smooth 60 FPS. */
+    app->loaded_artwork = app->screen_anim_active;
     app->hit_count = 0;
-#endif
     Picker *p = &app->picker;
     uint64_t now_ms = hub_monotonic_ms();
     unsigned accent = app->current_accent ? app->current_accent : ACCENT_ROSE;
 
-    /* Ambient obsidian backdrop (cached 1280x720 RGB565 surface) */
+    /* Ambient obsidian backdrop (cached RGB565 surface at native PICKER_WIDTH x PICKER_HEIGHT) */
     if (app->bg_cache) {
         if (!app->bg_cache_valid || app->bg_cache_accent != accent) {
             if (app->ambient_bg.bg_base && app->ambient_bg.left_alpha) {
@@ -1186,13 +1243,13 @@ static void draw_frame_contents(HubApp *app)
                        (size_t)PICKER_WIDTH * sizeof(u16));
         }
     } else {
-        for (int y = 0; y < PICKER_HEIGHT; ++y)
-            picker_panel(p, 0, y, PICKER_WIDTH, 1, 0, picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / PICKER_HEIGHT)));
+        for (int y = 0; y < PICKER_DESIGN_HEIGHT; ++y)
+            picker_panel(p, 0, y, PICKER_DESIGN_WIDTH, 1, 0, picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / PICKER_DESIGN_HEIGHT)));
     }
 
     /* Frosted dark-glass top header + AliceHub tri-tone accent hairline */
-    picker_gradient_panel(p, 0, 0, PICKER_WIDTH, 95, 0, 0x161B2B, 0x101420, 235u);
-    picker_gradient_h_bar(p, 0, 95, PICKER_WIDTH, 2, accent, PRIMARY, ACCENT_CYAN);
+    picker_gradient_panel(p, 0, 0, PICKER_DESIGN_WIDTH, 95, 0, 0x161B2B, 0x101420, 235u);
+    picker_gradient_h_bar(p, 0, 95, PICKER_DESIGN_WIDTH, 2, accent, PRIMARY, ACCENT_CYAN);
 
     if (app->logo) {
         picker_shadow(p, 64, 21, 54, 54, 15, 4, 2, 95u);
@@ -1256,7 +1313,7 @@ static void draw_frame_contents(HubApp *app)
             int box_w = tw + 68;
             if (box_w < 260) box_w = 260;
             if (box_w > 880) box_w = 880;
-            int box_x = (PICKER_WIDTH - box_w) / 2;
+            int box_x = (PICKER_DESIGN_WIDTH - box_w) / 2;
             int box_y = 577 + ui_lerp_i(20, 0, vis);
             picker_shadow(p, box_x, box_y, box_w, 46, 23, 8, 4, (unsigned)(135.0f * vis));
             picker_gradient_panel(p, box_x, box_y, box_w, 46, 23, 0x20273D, 0x161B2B, ta);
@@ -1272,7 +1329,7 @@ static void draw_frame_contents(HubApp *app)
         float dt = (app->dialog_start_ms && now_ms >= app->dialog_start_ms && now_ms < app->dialog_start_ms + 190u)
             ? ui_ease_out_cubic((float)(now_ms - app->dialog_start_ms) / 190.0f)
             : 1.0f;
-        picker_dim_rect(p, 0, 0, PICKER_WIDTH, PICKER_HEIGHT, (unsigned)(165.0f * dt));
+        picker_dim_rect(p, 0, 0, PICKER_DESIGN_WIDTH, PICKER_DESIGN_HEIGHT, (unsigned)(165.0f * dt));
         int dy = 232 + ui_lerp_i(18, 0, dt);
         picker_shadow(p, 216, dy, 848, 256, 24, 16, 10, (unsigned)(170.0f * dt));
         picker_gradient_panel(p, 216, dy, 848, 256, 24, 0x1E2538, 0x151A28, (unsigned)(255.0f * dt));
@@ -1294,9 +1351,7 @@ static void draw_frame_contents(HubApp *app)
         picker_label_centered(p, 256, dy + 174, 178, 46, 20, ON_PRIMARY,
                               hub_tr("A  关闭", "A  閉じる", "A  Dismiss"));
 #endif
-#ifdef ALICEHUB_LINUX
         add_hit(app, 216, dy, 848, 256, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
-#endif
     }
 }
 
@@ -1335,7 +1390,8 @@ static void draw_frame(HubApp *app)
                 picker_begin(p, false);
                 ui_compose_slide_fade(p->pixels, (int)p->stride,
                                       app->prev_frame, app->curr_frame,
-                                      PICKER_WIDTH, PICKER_HEIGHT, 97, 632,
+                                      PICKER_WIDTH, PICKER_HEIGHT,
+                                      picker_sy(97), picker_sy(632),
                                       progress, app->screen_anim_dir);
                 still_anim = true;
                 picker_present(p);
@@ -1431,6 +1487,43 @@ static void modal_backspace_utf8(char *buf)
     buf[len] = '\0';
 }
 
+static bool hub_is_steamos_gamepad_ui(void)
+{
+#if defined(__linux__) && !defined(ALICEHUB_VITA)
+    const char *deck = getenv("SteamDeck");
+    const char *ui1 = getenv("SteamGamepadUI");
+    const char *ui2 = getenv("STEAM_GAMEPADUI");
+    return (deck && !strcmp(deck, "1")) ||
+           (ui1 && !strcmp(ui1, "1")) ||
+           (ui2 && !strcmp(ui2, "1"));
+#else
+    return false;
+#endif
+}
+
+static void hub_modal_request_osk(const HubApp *app, const SDL_Rect *input_rect)
+{
+#ifdef SDL_HINT_ENABLE_SCREEN_KEYBOARD
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "1");
+#endif
+#ifdef SDL_HINT_IME_SHOW_UI
+    SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+#endif
+    if (input_rect)
+        SDL_SetTextInputRect((SDL_Rect *)input_rect);
+    SDL_StartTextInput();
+#if defined(__linux__) && !defined(ALICEHUB_VITA)
+    /* On SteamOS Gaming Mode / Gamescope, SDL_StartTextInput() triggers the native OSK
+     * when supported; fall back to steam://open/keyboard when SDL reports it not shown. */
+    if (hub_is_steamos_gamepad_ui() &&
+        (!app || !app->picker.window || !SDL_IsScreenKeyboardShown(app->picker.window))) {
+        (void)SDL_OpenURL("steam://open/keyboard");
+    }
+#else
+    (void)app;
+#endif
+}
+
 bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guide,
                                const char *initial, bool numeric, char *out, size_t cap)
 {
@@ -1443,9 +1536,10 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
         snprintf(buf, cap, "%s", initial);
 
     char composition[128] = {0};
-    SDL_Rect input_rect = {246, 314, 788, 56};
-    SDL_SetTextInputRect(&input_rect);
-    SDL_StartTextInput();
+    SDL_Rect input_rect = {
+        picker_sx(246), picker_sy(314), picker_sdim_x(788), picker_sdim_y(56)
+    };
+    hub_modal_request_osk(app, &input_rect);
 
     bool accepted = false;
     bool active = true;
@@ -1471,7 +1565,7 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
                 picker_begin(p, false);
                 app->frame_dt_ms = 0;
                 draw_frame_contents(app);
-                picker_dim_rect(p, 0, 0, PICKER_WIDTH, PICKER_HEIGHT, 165u);
+                picker_dim_rect(p, 0, 0, PICKER_DESIGN_WIDTH, PICKER_DESIGN_HEIGHT, 165u);
                 if (backdrop)
                     memcpy(backdrop, p->pixels, (size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(*backdrop));
                 backdrop_dirty = false;
@@ -1604,12 +1698,18 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
                 } else if (ev.button.button == SDL_BUTTON_LEFT) {
                     int mx = ev.button.x, my = ev.button.y;
                     /* Confirm button: {246, 412, 184, 46} */
-                    if (mx >= 246 && mx < 430 && my >= 412 && my < 458) {
+                    if (mx >= picker_sx(246) && mx < picker_sx(430) &&
+                        my >= picker_sy(412) && my < picker_sy(458)) {
                         accepted = true;
                         active = false;
                     /* Cancel button: {450, 412, 168, 46} */
-                    } else if (mx >= 450 && mx < 618 && my >= 412 && my < 458) {
+                    } else if (mx >= picker_sx(450) && mx < picker_sx(618) &&
+                               my >= picker_sy(412) && my < picker_sy(458)) {
                         active = false;
+                    /* Input box tap re-summons OSK on Steam Deck / touch devices */
+                    } else if (mx >= picker_sx(244) && mx < picker_sx(1036) &&
+                               my >= picker_sy(312) && my < picker_sy(372)) {
+                        hub_modal_request_osk(app, &input_rect);
                     }
                 }
                 break;
@@ -1630,6 +1730,8 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
             active = false;
         } else if (edge & PAD_BACK) {
             active = false;
+        } else if (edge & PAD_ACTION) {
+            hub_modal_request_osk(app, &input_rect);
         }
     }
 
@@ -1661,6 +1763,33 @@ static void dispatch(HubApp *app, HubInput input)
         return;
     if (input == HUB_BACK && !hub_pop(app))
         app->running = false;
+}
+
+static void activate_hit_at(HubApp *app, int x, int y)
+{
+    if (*app->dialog_title) {
+        dispatch(app, HUB_CONFIRM);
+        return;
+    }
+    const HitRect *hit = find_hit(app, x, y);
+    if (!hit || app->depth == 0)
+        return;
+    Frame *top = &app->stack[app->depth - 1];
+    if (hit->kind == HIT_ONLINE_BANNER) {
+        top->focus = 0;
+        dispatch(app, HUB_CONFIRM);
+    } else if (hit->kind == HIT_GRID_CARD) {
+        size_t offset = !strcmp(top->screen->id, "library") ? 1 : 0;
+        top->focus = offset + hit->index;
+        dispatch(app, HUB_CONFIRM);
+    } else if (hit->kind == HIT_LIST_ROW) {
+        top->focus = hit->index;
+        dispatch(app, HUB_CONFIRM);
+    } else if (hit->kind == HIT_HINT) {
+        dispatch(app, hit->input);
+    } else if (hit->kind == HIT_DIALOG_DISMISS) {
+        dispatch(app, HUB_CONFIRM);
+    }
 }
 
 #ifdef ALICEHUB_LINUX
@@ -1745,7 +1874,9 @@ int main(int argc, char **argv)
     if (https_ready)
         atexit(curl_global_cleanup);
     char logo_path[HUB_PATH_SIZE];
-    app.logo = hub_asset_path(logo_path, "alicehub.png") ? picker_art_load(logo_path, 54, 54) : NULL;
+    app.logo = hub_asset_path(logo_path, "alicehub.png")
+        ? picker_art_load(logo_path, picker_sdim_x(54), picker_sdim_y(54))
+        : NULL;
     app.bg_cache = malloc((size_t)PICKER_WIDTH * PICKER_HEIGHT * sizeof(u16));
     if (app.bg_cache)
         (void)picker_ambient_bg_init(&app.ambient_bg, PICKER_WIDTH, PICKER_HEIGHT);
@@ -1766,7 +1897,7 @@ int main(int argc, char **argv)
     bool root_ok = !mkdir(hub_root(), 0777) || errno == EEXIST;
 #ifndef ALICEHUB_LINUX
     if (root_ok)
-        (void)hub_sync_shared_switch_assets();
+        switch_asset_sync_start();
 #endif
     bool recovered = false;
     if (root_ok) {
@@ -1925,29 +2056,7 @@ int main(int argc, char **argv)
                 }
                 if (ev.button.button != SDL_BUTTON_LEFT)
                     break;
-                if (*app.dialog_title) {
-                    dispatch(&app, HUB_CONFIRM);
-                    break;
-                }
-                const HitRect *hit = find_hit(&app, ev.button.x, ev.button.y);
-                if (!hit || app.depth == 0)
-                    break;
-                Frame *top = &app.stack[app.depth - 1];
-                if (hit->kind == HIT_ONLINE_BANNER) {
-                    top->focus = 0;
-                    dispatch(&app, HUB_CONFIRM);
-                } else if (hit->kind == HIT_GRID_CARD) {
-                    size_t offset = !strcmp(top->screen->id, "library") ? 1 : 0;
-                    top->focus = offset + hit->index;
-                    dispatch(&app, HUB_CONFIRM);
-                } else if (hit->kind == HIT_LIST_ROW) {
-                    top->focus = hit->index;
-                    dispatch(&app, HUB_CONFIRM);
-                } else if (hit->kind == HIT_HINT) {
-                    dispatch(&app, hit->input);
-                } else if (hit->kind == HIT_DIALOG_DISMISS) {
-                    dispatch(&app, HUB_CONFIRM);
-                }
+                activate_hit_at(&app, ev.button.x, ev.button.y);
                 break;
             }
             case SDL_MOUSEWHEEL:
@@ -2015,30 +2124,75 @@ int main(int argc, char **argv)
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     padRepeaterInitialize(&repeat, 18, 6);
+    hidInitializeTouchScreen();
+    u64 prev_held = 0;
+    bool touch_down = false;
+    bool touch_ignored = false;
+    int touch_start_x = 0, touch_start_y = 0;
+    int touch_last_x = 0, touch_last_y = 0;
     while (app.running && appletMainLoop()) {
         padUpdate(&pad);
-        u64 held = padGetButtons(&pad);
+        u64 raw_held = padGetButtons(&pad);
+        u64 held = (raw_held & ~(HidNpadButton_StickLUp | HidNpadButton_StickLDown |
+                                 HidNpadButton_StickLLeft | HidNpadButton_StickLRight)) |
+                   switch_stick_directions(&pad, raw_held);
+        u64 down = held & ~prev_held;
+        prev_held = held;
         if (app.latch_release) {
             app.blocked = held;
             app.latch_release = false;
+            if (touch_down)
+                touch_ignored = true;
         }
         app.blocked &= held;
         padRepeaterUpdate(&repeat, held & directions & ~app.blocked);
-        u64 keys = (padGetButtonsDown(&pad) | padRepeaterGetButtons(&repeat)) & ~app.blocked;
+        u64 keys = (down | padRepeaterGetButtons(&repeat)) & ~app.blocked;
         for (size_t i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i)
             if (keys & inputs[i].button) {
                 dispatch(&app, inputs[i].event);
                 break;
             }
         if (app.running) {
+            HidTouchScreenState touch = {0};
+            if (hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0) {
+                int tx = (int)touch.touches[0].x;
+                int ty = (int)touch.touches[0].y;
+                if (!touch_down) {
+                    touch_down = true;
+                    touch_ignored = app.latch_release;
+                    touch_start_x = tx;
+                    touch_start_y = ty;
+                }
+                touch_last_x = tx;
+                touch_last_y = ty;
+            } else if (touch_down) {
+                touch_down = false;
+                bool ignored = touch_ignored;
+                touch_ignored = false;
+                if (!ignored) {
+                    int dx = touch_last_x - touch_start_x;
+                    int dy = touch_last_y - touch_start_y;
+                    if (dx * dx + dy * dy <= 28 * 28)
+                        activate_hit_at(&app, touch_last_x, touch_last_y);
+                }
+            }
+        }
+        bool drew = false;
+        if (app.running) {
             sync_async_dirty_state(&app);
             if (app.dirty || app.artwork_pending) {
                 app.dirty = false;
                 app.artwork_pending = false;
                 draw_frame(&app);
+                drew = true;
             }
         }
-        svcSleepThread(16000000);
+        /* framebufferEnd() already paces drawn frames to 60 Hz VSync; only sleep when idle
+         * so Switch animations and transitions stay at smooth 60 FPS instead of dropping to ~30 FPS. */
+        if (!drew && !app.dirty && !app.artwork_pending &&
+            !hub_has_active_animation(&app, hub_monotonic_ms())) {
+            svcSleepThread(16000000);
+        }
     }
     hub_lifecycle_notify_exit();
 #endif
@@ -2046,6 +2200,8 @@ int main(int argc, char **argv)
 finish:
 #ifdef ALICEHUB_LINUX
     hub_progress_set_wakeup((uint32_t)-1);
+#else
+    switch_asset_sync_join();
 #endif
     hub_stop_update_check();
     hub_details_invalidate();

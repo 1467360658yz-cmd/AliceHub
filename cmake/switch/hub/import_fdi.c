@@ -357,6 +357,79 @@ static unsigned char *read_chain(const ExtractState *st, const Volume *v, unsign
     return buf;
 }
 
+static bool stream_chain_to_file(const ExtractState *st, const Volume *v, unsigned start,
+                                 uint32_t size, const char *path, const char *name,
+                                 const ImportCallbacks *cb)
+{
+    if (size > 0 && start < 2u)
+        return false;
+
+    FILE *out = fopen(path, "wbx");
+    if (!out)
+        return false;
+    if (size == 0)
+        return fclose(out) == 0;
+
+    const size_t cluster_bytes = (size_t)v->spc * v->bps;
+    const size_t chunk_cap = cluster_bytes < 65536u ? cluster_bytes : 65536u;
+    const unsigned eof = v->fat16 ? 0xfff8u : 0x0ff8u;
+    const size_t visited_bytes = ((size_t)v->total_clusters + 2u + 7u) / 8u;
+    unsigned char *visited = calloc(visited_bytes, 1);
+    unsigned char *chunk = malloc(chunk_cap);
+    if (!visited || !chunk) {
+        free(visited);
+        free(chunk);
+        fclose(out);
+        remove(path);
+        return false;
+    }
+
+    uint32_t pos = 0;
+    unsigned c = start;
+    bool ok = true;
+    while (c >= 2u && c < eof && pos < size) {
+        if (c >= v->total_clusters + 2u || (visited[c >> 3] & (1u << (c & 7u)))) {
+            ok = false;
+            break;
+        }
+        visited[c >> 3] |= (unsigned char)(1u << (c & 7u));
+        uint64_t cluster_off = v->data_offset + (uint64_t)(c - 2u) * cluster_bytes;
+        size_t cluster_rem = (size_t)(size - pos);
+        if (cluster_rem > cluster_bytes)
+            cluster_rem = cluster_bytes;
+        size_t in_cluster = 0;
+        while (in_cluster < cluster_rem) {
+            size_t n = cluster_rem - in_cluster;
+            if (n > chunk_cap)
+                n = chunk_cap;
+            if (!read_at(st->file, st->file_size, cluster_off + in_cluster, chunk, n) ||
+                fwrite(chunk, 1, n, out) != n) {
+                ok = false;
+                break;
+            }
+            in_cluster += n;
+            pos += (uint32_t)n;
+            if (!import_update(cb, name, st->extracted_bytes + pos, st->progress_total)) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok)
+            break;
+        c = next_cluster(v, c);
+    }
+
+    free(visited);
+    free(chunk);
+    if (fclose(out) != 0)
+        ok = false;
+    if (!ok || pos < size) {
+        remove(path);
+        return false;
+    }
+    return true;
+}
+
 static bool is_dos_boot_file(const char *name)
 {
     return !strcasecmp(name, "IO.SYS") || !strcasecmp(name, "MSDOS.SYS") ||
@@ -461,23 +534,7 @@ static bool extract_dir(ExtractState *st, const Volume *v, const unsigned char *
                 return false;
             if (!import_update(cb, name, st->extracted_bytes, st->progress_total))
                 return false;
-            size_t data_len = 0;
-            unsigned char *data = NULL;
-            if (size) {
-                if (start < 2u)
-                    return false;
-                data = read_chain(st, v, start, size, &data_len);
-                if (!data || data_len < size) {
-                    free(data);
-                    return false;
-                }
-            }
-            FILE *out = fopen(path, "wbx");
-            bool ok = out && (!size || fwrite(data, 1, size, out) == size);
-            if (out && fclose(out))
-                ok = false;
-            free(data);
-            if (!ok)
+            if (!stream_chain_to_file(st, v, start, size, path, name, cb))
                 return false;
             st->extracted_bytes += size;
         }

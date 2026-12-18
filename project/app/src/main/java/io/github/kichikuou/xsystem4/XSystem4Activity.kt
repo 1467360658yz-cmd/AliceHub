@@ -439,7 +439,7 @@ class XSystem4Activity : SDLActivity() {
 
     external override fun sendPartsTextInput(session: Int, text: ByteArray?, composing: Boolean, backspaces: Int)
 
-    private fun requestNativeRedrawSafely() {
+    internal fun requestNativeRedrawSafely() {
         if (isFinishing || isDestroyed || isSystem3xGame()) {
             return
         }
@@ -2165,7 +2165,7 @@ class XSystem4Activity : SDLActivity() {
                 GameModifierBridge.syncLockMaskFromNative(this, localSeq)
             }
         }
-        if (!isDestroying) {
+        if (!isDestroying && !isFinishing) {
             launchedSaveDir?.takeIf { it.isNotBlank() }?.let { dirPath ->
                 WebDavSaveSync.triggerBackgroundUploadAsync(this, java.io.File(dirPath))
             }

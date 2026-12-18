@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using AliceHub.Core;
 using Windows.Security.Cryptography;
@@ -58,11 +59,23 @@ internal sealed partial class WebDavCoordinator : IDisposable
 
     private static async Task<string> UnprotectAsync(string secret)
     {
-        if (secret.Length == 0)
+        if (string.IsNullOrEmpty(secret))
             return "";
-        var plain = await new DataProtectionProvider().UnprotectAsync(
-            CryptographicBuffer.DecodeFromBase64String(secret));
-        return CryptographicBuffer.ConvertBinaryToString(BinaryStringEncoding.Utf8, plain);
+        try
+        {
+            var plain = await new DataProtectionProvider().UnprotectAsync(
+                CryptographicBuffer.DecodeFromBase64String(secret));
+            return CryptographicBuffer.ConvertBinaryToString(BinaryStringEncoding.Utf8, plain);
+        }
+        catch (CryptographicException)
+        {
+            return "";
+        }
+        catch (Exception)
+        {
+            // Roaming/copied portable profile from another Windows user or machine, or corrupt DPAPI payload.
+            return "";
+        }
     }
 
     public async Task SaveAsync(WebDavEndpoint endpoint, bool enabled)

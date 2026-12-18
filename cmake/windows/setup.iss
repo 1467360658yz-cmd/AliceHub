@@ -2,6 +2,7 @@
 [Setup]
 AppId=TomorrowX6.AliceHub
 AppName=AliceHub
+AppMutex=AliceHub_SingleInstance_Mutex
 AppVersion={#BuildId}
 AppPublisher=TomorrowX6
 AppPublisherURL=https://github.com/TomorrowX6/AliceHub

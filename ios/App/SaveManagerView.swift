@@ -8,8 +8,29 @@ struct SaveManagerView: View {
     @Environment(\.hubThemeRevision) private var themeRevision
     @HubLocalizedText private var localized
     @AppStorage(OnlineInstall.storageKey) private var onlineInstallEnabled = false
+    private struct ResolvedConfig: Sendable {
+        let bootEntry: String
+        let saveFolder: String
+        let ainPath: String?
+    }
+
+    private struct BackupItem: Identifiable, Sendable {
+        let url: URL
+        let timestamp: String
+        var id: String { url.path }
+    }
+
+    private struct LoadedState {
+        let config: ResolvedConfig
+        let entries: [SaveManager.FileEntry]
+        let backups: [BackupItem]
+        let conflicts: [String]
+        let webDavConflicts: [WebDavSaveSync.ConflictEntry]
+    }
+
     @State private var entries: [SaveManager.FileEntry] = []
-    @State private var backups: [URL] = []
+    @State private var backups: [BackupItem] = []
+    @State private var resolvedConfig: ResolvedConfig?
     @State private var conflicts: [String] = []
     @State private var webDavConflicts: [WebDavSaveSync.ConflictEntry] = []
     @State private var allCgPack: AllCgSavePack?
@@ -28,31 +49,38 @@ struct SaveManagerView: View {
         "\(onlineInstallEnabled):\(canonicalGameID ?? "")"
     }
 
-    private var resolvedBootEntry: String {
-        guard game.engine == .system4 else { return "" }
-        let configured = UserDefaults.standard.string(forKey: "hub.system4BootEntry." + game.id) ?? ""
-        guard let info = try? GameLibrary.launchInfo(game.url, bootEntry: configured) else { return configured }
-        return info.target.standardizedFileURL.path == game.url.standardizedFileURL.path ? "" : info.target.lastPathComponent
-    }
-
-    private var saveFolderName: String {
-        guard game.engine == .system4 else { return "SaveData" }
+    private static func resolveConfig(
+        gameURL: URL,
+        gameID: String,
+        isSystem4: Bool,
+        saveDirectoryName: String
+    ) -> ResolvedConfig {
+        guard isSystem4 else {
+            return ResolvedConfig(bootEntry: "", saveFolder: "SaveData", ainPath: nil)
+        }
+        let configured = UserDefaults.standard.string(forKey: "hub.system4BootEntry." + gameID) ?? ""
+        let bootEntry: String
+        if let info = try? GameLibrary.launchInfo(gameURL, bootEntry: configured) {
+            bootEntry = info.target.standardizedFileURL.path == gameURL.standardizedFileURL.path ? "" : info.target.lastPathComponent
+        } else {
+            bootEntry = configured
+        }
         let isDsr = saveDirectoryName.hasSuffix(GameLibrary.daiSengokuSaveDirSuffix)
-        return SaveManager.resolveSaveFolder(in: game.url, bootEntry: resolvedBootEntry, isDaiSengokuSave: isDsr)
+        let saveFolder = SaveManager.resolveSaveFolder(in: gameURL, bootEntry: bootEntry, isDaiSengokuSave: isDsr)
+        let isDsrForAin = isDsr || saveFolder.caseInsensitiveCompare("SaveDataDSR") == .orderedSame
+        let ainPath = SaveManager.resolveAinPath(in: gameURL, bootEntry: bootEntry, isDaiSengokuSave: isDsrForAin)
+        return ResolvedConfig(bootEntry: bootEntry, saveFolder: saveFolder, ainPath: ainPath)
     }
 
-    private var ainPath: String? {
-        guard game.engine == .system4 else { return nil }
-        let isDsr = saveDirectoryName.hasSuffix(GameLibrary.daiSengokuSaveDirSuffix) ||
-            saveFolderName.caseInsensitiveCompare("SaveDataDSR") == .orderedSame
-        return SaveManager.resolveAinPath(in: game.url, bootEntry: resolvedBootEntry, isDaiSengokuSave: isDsr)
-    }
-
-    private var manager: SaveManager {
-        let resolvedAinPath = ainPath
+    private static func makeManager(
+        game: Game,
+        saveDirectoryName: String,
+        config: ResolvedConfig
+    ) -> SaveManager {
+        let resolvedAinPath = config.ainPath
         return SaveManager(
             game: saveDirectoryName,
-            saveFolder: saveFolderName,
+            saveFolder: config.saveFolder,
             hasXSystem4OnlyState: { savedata_file_has_xsystem4_only_state($0.path) }
         ) { source, destination in
             let ok: Bool
@@ -63,6 +91,41 @@ struct SaveManagerView: View {
             }
             guard ok else { throw SaveManager.Failure.conversionFile(source.lastPathComponent) }
         }
+    }
+
+    private static func runExport(
+        saveManager: SaveManager,
+        config: ResolvedConfig,
+        to destination: URL,
+        pc: Bool,
+        zip: Bool,
+        single: SaveManager.FileEntry?
+    ) throws -> SaveManager.ExportSummary {
+#if os(macOS)
+        if pc {
+            let targets = try single.map { [$0] } ?? saveManager.list().filter { !SaveManager.isExcludedFromPcExport($0.url.lastPathComponent) }
+            let session = MacEngineTool.ExportPCSession(sources: targets.map(\.url), ain: config.ainPath)
+            defer { session.cleanup() }
+            let batchManager = SaveManager(
+                game: saveManager.game,
+                directoryURL: saveManager.directory,
+                documents: MacPaths.root,
+                saveFolder: config.saveFolder,
+                hasXSystem4OnlyState: { session.hasXSystem4OnlyState(at: $0) }
+            ) { source, target in
+                guard session.convert(source: source, destination: target) else {
+                    throw SaveManager.Failure.conversionFile(source.lastPathComponent)
+                }
+            }
+            return try batchManager.exportWithReport(to: destination, pc: true, zip: zip, single: single)
+        }
+#endif
+        return try saveManager.exportWithReport(to: destination, pc: pc, zip: zip, single: single)
+    }
+
+    private func cachedManager() -> SaveManager {
+        let config = resolvedConfig ?? ResolvedConfig(bootEntry: "", saveFolder: "SaveData", ainPath: nil)
+        return Self.makeManager(game: game, saveDirectoryName: saveDirectoryName, config: config)
     }
 
     var body: some View {
@@ -89,7 +152,7 @@ struct SaveManagerView: View {
                     }.disabled(entries.isEmpty)
                     Button("清空存档", role: .destructive) {
                         confirmation = SaveConfirmation("确定清空全部 %lld 个存档文件吗？此操作不可恢复。", entries.count) {
-                            operate { try SaveSyncFolder.clear(using: manager); return hubText("已清空存档") }
+                            operate { saveManager, _ in try SaveSyncFolder.clear(using: saveManager); return hubText("已清空存档") }
                         }
                     }.disabled(entries.isEmpty)
                 }.listRowBackground(HubTheme.surface)
@@ -131,13 +194,13 @@ struct SaveManagerView: View {
                                 Label(path, systemImage: "exclamationmark.triangle").font(.subheadline.weight(.medium))
                                 HStack(spacing: 12) {
                                     Button("保留本机") {
-                                        operate {
+                                        operate { saveManager, _ in
                                             try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true)
                                             return hubText("已保留本机版本：%@", path)
                                         }
                                     }.buttonStyle(.bordered)
                                     Button("保留云端") {
-                                        operate {
+                                        operate { saveManager, _ in
                                             try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false)
                                             return hubText("已恢复云端版本：%@", path)
                                         }
@@ -160,23 +223,21 @@ struct SaveManagerView: View {
                                 }
                                 HStack(spacing: 12) {
                                     Button("保留本地") {
-                                        let targetDirectory = manager.directory
-                                        operate {
+                                        operate { saveManager, _ in
                                             try WebDavSaveSync.resolveConflictKeepLocal(
                                                 game: saveDirectoryName,
                                                 path: conflict.relativePath,
-                                                localDirectory: targetDirectory
+                                                localDirectory: saveManager.directory
                                             )
                                             return hubText("已保留本地版本并覆盖云端：%@", conflict.relativePath)
                                         }
                                     }.buttonStyle(.bordered)
                                     Button("采用云端") {
-                                        let targetDirectory = manager.directory
-                                        operate {
+                                        operate { saveManager, _ in
                                             try WebDavSaveSync.resolveConflictKeepCloud(
                                                 game: saveDirectoryName,
                                                 path: conflict.relativePath,
-                                                localDirectory: targetDirectory
+                                                localDirectory: saveManager.directory
                                             )
                                             return hubText("已采用云端版本：%@", conflict.relativePath)
                                         }
@@ -188,11 +249,11 @@ struct SaveManagerView: View {
                 }
                 if !backups.isEmpty {
                     Section(header: Text("恢复备份")) {
-                        ForEach(backups, id: \.path) { backup in
-                            Button(localized("恢复备份（%@）", backupTime(backup))) {
-                                confirmation = SaveConfirmation("用 %@ 的备份替换当前存档吗？当前存档会先自动备份。", backupTime(backup)) {
-                                    operate {
-                                        try manager.restore(backup)
+                        ForEach(backups) { backup in
+                            Button(localized("恢复备份（%@）", backup.timestamp)) {
+                                confirmation = SaveConfirmation("用 %@ 的备份替换当前存档吗？当前存档会先自动备份。", backup.timestamp) {
+                                    operate { saveManager, _ in
+                                        try saveManager.restore(backup.url)
                                         SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
                                         return hubText("已恢复备份")
                                     }
@@ -218,7 +279,7 @@ struct SaveManagerView: View {
                             Button("重命名") { askName(for: entry, copy: false) }
                             Button("删除存档", role: .destructive) {
                                 confirmation = SaveConfirmation("确定删除 %@？", entry.path) {
-                                    operate { try SaveSyncFolder.delete(entry, using: manager); return hubText("已删除 %@", entry.path) }
+                                    operate { saveManager, _ in try SaveSyncFolder.delete(entry, using: saveManager); return hubText("已删除 %@", entry.path) }
                                 }
                             }
                         }
@@ -234,18 +295,18 @@ struct SaveManagerView: View {
         }
         .navigationViewStyle(.stack).modifier(HubAppearanceModifier())
         .interactiveDismissDisabled(busy)
-        .onAppear { refresh() }
+        .task { await refreshAsync() }
         .task(id: allCgTaskKey) { await loadAllCgPack() }
         .sheet(item: $naming) { item in
-            SaveNameView(item: item, manager: manager) { name, overwrite in
+            SaveNameView(item: item, manager: cachedManager()) { name, overwrite in
                 naming = nil
                 if !item.copy && name == item.entry.url.lastPathComponent { return }
-                operate {
+                operate { saveManager, _ in
                     if item.copy {
-                        try manager.duplicate(item.entry, named: name, overwrite: overwrite)
+                        try saveManager.duplicate(item.entry, named: name, overwrite: overwrite)
                         return hubText("已备份为 %@", name)
                     }
-                    try SaveSyncFolder.rename(item.entry, named: name, using: manager)
+                    try SaveSyncFolder.rename(item.entry, named: name, using: saveManager)
                     return hubText("已重命名为 %@", name)
                 }
             }
@@ -256,17 +317,17 @@ struct SaveManagerView: View {
                 switch request.kind {
                 case .importFiles, .importFolder:
                     guard !urls.isEmpty else { return }
-                    operate {
-                        try manager.importURLs(urls, folder: request.kind == .importFolder)
+                    operate { saveManager, _ in
+                        try saveManager.importURLs(urls, folder: request.kind == .importFolder)
                         SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
                         return hubText("存档导入完成")
                     }
                 case .folder(let pc):
                     guard let url = urls.first else { return }
-                    operate {
+                    operate { saveManager, config in
                         let access = url.startAccessingSecurityScopedResource()
                         defer { if access { url.stopAccessingSecurityScopedResource() } }
-                        return exportMessage(try manager.exportWithReport(to: url, pc: pc, zip: false), pc: pc)
+                        return exportMessage(try Self.runExport(saveManager: saveManager, config: config, to: url, pc: pc, zip: false, single: nil), pc: pc)
                     }
                 case .exportFile(let url, let result):
                     try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
@@ -282,31 +343,83 @@ struct SaveManagerView: View {
         }
     }
 
-    private func backupTime(_ url: URL) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date())
-    }
-
     private func askName(for entry: SaveManager.FileEntry, copy: Bool) {
         naming = SaveNaming(entry: entry, copy: copy)
     }
 
-    private func refresh() {
-        do {
-            entries = try manager.list()
-            backups = try manager.backups()
-            conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName)
-            webDavConflicts = WebDavSaveSync.listConflicts(game: saveDirectoryName, localDirectory: manager.directory)
-        } catch { message = error.localizedDescription }
+    @MainActor
+    private func refreshAsync() async {
+        let gameSnapshot = game
+        let dirName = saveDirectoryName
+        let cachedConfig = resolvedConfig
+        let outcome: Result<LoadedState, Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let config = cachedConfig ?? Self.resolveConfig(
+                    gameURL: gameSnapshot.url,
+                    gameID: gameSnapshot.id,
+                    isSystem4: gameSnapshot.engine == .system4,
+                    saveDirectoryName: dirName
+                )
+                let saveManager = Self.makeManager(game: gameSnapshot, saveDirectoryName: dirName, config: config)
+                let listed = try saveManager.list()
+                let rawBackups = try saveManager.backups()
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                let formattedBackups = rawBackups.map { url in
+                    let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+                    return BackupItem(url: url, timestamp: formatter.string(from: date))
+                }
+                let loadedConflicts = SaveSyncFolder.conflictedPaths(game: dirName)
+                let loadedWebDavConflicts = WebDavSaveSync.listConflicts(game: dirName, localDirectory: saveManager.directory)
+                return .success(LoadedState(
+                    config: config,
+                    entries: listed,
+                    backups: formattedBackups,
+                    conflicts: loadedConflicts,
+                    webDavConflicts: loadedWebDavConflicts
+                ))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        guard !Task.isCancelled else { return }
+        switch outcome {
+        case .success(let loaded):
+            resolvedConfig = loaded.config
+            entries = loaded.entries
+            backups = loaded.backups
+            conflicts = loaded.conflicts
+            webDavConflicts = loaded.webDavConflicts
+        case .failure(let error):
+            message = error.localizedDescription
+        }
     }
 
-    private func operate(onSyncQueue: Bool = true, _ work: @escaping () throws -> String) {
+    private func operate(onSyncQueue: Bool = true, _ work: @escaping (SaveManager, ResolvedConfig) throws -> String) {
         busy = true
-        let run: @Sendable () -> Void = {
+        let gameSnapshot = game
+        let dirName = saveDirectoryName
+        let cachedConfig = resolvedConfig
+        let run: () -> Void = {
             let result: String
-            do { result = try work() } catch { result = hubText("操作失败：%@", error.localizedDescription) }
-            DispatchQueue.main.async { busy = false; busyText = nil; refresh(); message = result }
+            do {
+                let config = cachedConfig ?? Self.resolveConfig(
+                    gameURL: gameSnapshot.url,
+                    gameID: gameSnapshot.id,
+                    isSystem4: gameSnapshot.engine == .system4,
+                    saveDirectoryName: dirName
+                )
+                let saveManager = Self.makeManager(game: gameSnapshot, saveDirectoryName: dirName, config: config)
+                result = try work(saveManager, config)
+            } catch {
+                result = hubText("操作失败：%@", error.localizedDescription)
+            }
+            DispatchQueue.main.async {
+                busy = false
+                busyText = nil
+                message = result
+                Task { await refreshAsync() }
+            }
         }
         if onSyncQueue { SaveSyncFolder.enqueue(run) }
         else { DispatchQueue.global(qos: .userInitiated).async(execute: run) }
@@ -358,13 +471,13 @@ struct SaveManagerView: View {
                 let zipURL = try await AllCgSaveCatalog.downloadAndVerifyToFile(pack: pack)
                 await MainActor.run {
                     busyText = localized("正在处理，请稍候…")
-                    operate {
+                    operate { saveManager, _ in
                         defer { try? FileManager.default.removeItem(at: zipURL) }
-                        let hadExistingSaves = (try? manager.list().isEmpty) == false
+                        let hadExistingSaves = (try? saveManager.list().isEmpty) == false
                         let mirrorSaveData = AllCgSaveCatalog.normalizeGameID(pack.gameId) == "rance10"
                         let count = try AllCgSaveCatalog.installVerifiedPack(
                             from: zipURL,
-                            into: manager,
+                            into: saveManager,
                             mirrorExistingSaveData: mirrorSaveData
                         )
                         SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
@@ -414,14 +527,23 @@ struct SaveManagerView: View {
 
     private func prepareExport(pc: Bool, zip: Bool, single: SaveManager.FileEntry? = nil) {
         guard zip || single != nil else { picker = SavePickerRequest(kind: .folder(pc: pc)); return }
-        let saveManager = manager
+        let gameSnapshot = game
+        let dirName = saveDirectoryName
+        let cachedConfig = resolvedConfig
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             do {
+                let config = cachedConfig ?? Self.resolveConfig(
+                    gameURL: gameSnapshot.url,
+                    gameID: gameSnapshot.id,
+                    isSystem4: gameSnapshot.engine == .system4,
+                    saveDirectoryName: dirName
+                )
+                let saveManager = Self.makeManager(game: gameSnapshot, saveDirectoryName: dirName, config: config)
                 try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
                 let url = temporary.appendingPathComponent(single?.url.lastPathComponent ?? saveManager.exportName(pc: pc))
-                let summary = try saveManager.exportWithReport(to: url, pc: pc, zip: zip, single: single)
+                let summary = try Self.runExport(saveManager: saveManager, config: config, to: url, pc: pc, zip: zip, single: single)
                 DispatchQueue.main.async {
                     busy = false
                     picker = SavePickerRequest(kind: .exportFile(url, exportMessage(summary, pc: pc)))

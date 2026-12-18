@@ -38,6 +38,12 @@
 
 #define MAX_FONT_SIZES 512
 
+#if defined(ALICEHUB_VITA) || defined(__vita__)
+#define FT_GLYPH_TABLE_INIT_BUCKETS 128
+#else
+#define FT_GLYPH_TABLE_INIT_BUCKETS 256
+#endif
+
 struct font_ft {
 	struct font super;
 	FT_Face font;
@@ -111,7 +117,7 @@ static struct font_size *ft_font_get_size(struct font *_font, float size)
 	}
 	fs->y_offset = -roundf(size * desc_ratio);
 	fs->font = _font;
-	fs->glyph_table = ht_create(4096);
+	fs->glyph_table = ht_create(FT_GLYPH_TABLE_INIT_BUCKETS);
 	return fs;
 }
 

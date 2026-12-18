@@ -364,12 +364,14 @@ struct GameDetailView: View {
                     }.modifier(HubCard())
                     VStack(spacing: 0) {
                         upscalingActionRow(for: active)
-                        Divider()
                         if active.engine != .legacySystem3 {
-                            action("手柄设置", "gamecontroller", .gamepad)
                             Divider()
+                            action("手柄设置", "gamecontroller", .gamepad)
                         }
+#if !os(macOS)
+                        Divider()
                         action("触屏操作说明", "hand.tap", .touchGuide)
+#endif
                         if state?.supportsSaveEditor == true {
                             Divider()
                             Button {

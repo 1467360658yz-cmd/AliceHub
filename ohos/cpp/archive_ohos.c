@@ -1039,8 +1039,8 @@ static int skip_entry(
     }
 }
 
-int ohos_extract_archive(
-    const char *archive_path,
+static int extract_archive_from_owned_fd(
+    int in_fd,
     const char *dest_dir,
     ohos_archive_progress_cb progress_cb,
     void *userdata,
@@ -1048,25 +1048,17 @@ int ohos_extract_archive(
     char *error_buf,
     size_t error_buf_size)
 {
-    if (error_buf && error_buf_size > 0)
-        error_buf[0] = '\0';
-
-    if (!archive_path || !archive_path[0] || !dest_dir || !dest_dir[0]) {
+    if (is_cancelled(cancel_flag)) {
         if (error_buf && error_buf_size > 0)
-            snprintf(error_buf, error_buf_size, "Invalid archive or destination path");
+            snprintf(error_buf, error_buf_size, "Extraction cancelled");
+        close(in_fd);
         return -1;
     }
 
     if (mkdir_p(dest_dir) < 0) {
         if (error_buf && error_buf_size > 0)
             snprintf(error_buf, error_buf_size, "Failed to create destination directory: %s", strerror(errno));
-        return -1;
-    }
-
-    int in_fd = open(archive_path, O_RDONLY | O_CLOEXEC);
-    if (in_fd < 0) {
-        if (error_buf && error_buf_size > 0)
-            snprintf(error_buf, error_buf_size, "Failed to open archive: %s", strerror(errno));
+        close(in_fd);
         return -1;
     }
 
@@ -1398,4 +1390,85 @@ done:
     }
 
     return result_count;
+}
+
+int archive_ohos_extract_fd(
+    int fd,
+    const char *dest_dir,
+    ohos_archive_progress_cb progress_cb,
+    void *userdata,
+    const volatile int *cancel_flag,
+    char *error_buf,
+    size_t error_buf_size)
+{
+    if (error_buf && error_buf_size > 0)
+        error_buf[0] = '\0';
+
+    if (fd < 0 || !dest_dir || !dest_dir[0]) {
+        if (error_buf && error_buf_size > 0)
+            snprintf(error_buf, error_buf_size, "Invalid archive fd or destination path");
+        return -1;
+    }
+
+    if (is_cancelled(cancel_flag)) {
+        if (error_buf && error_buf_size > 0)
+            snprintf(error_buf, error_buf_size, "Extraction cancelled");
+        return -1;
+    }
+
+    int dup_fd = dup(fd);
+    if (dup_fd < 0) {
+        if (error_buf && error_buf_size > 0)
+            snprintf(error_buf, error_buf_size, "Failed to duplicate archive fd: %s", strerror(errno));
+        return -1;
+    }
+
+    int fd_flags = fcntl(dup_fd, F_GETFD);
+    if (fd_flags >= 0)
+        (void)fcntl(dup_fd, F_SETFD, fd_flags | FD_CLOEXEC);
+
+    if (lseek(dup_fd, 0, SEEK_SET) < 0 && errno != ESPIPE) {
+        if (error_buf && error_buf_size > 0)
+            snprintf(error_buf, error_buf_size, "Failed to seek archive fd: %s", strerror(errno));
+        close(dup_fd);
+        return -1;
+    }
+
+    return extract_archive_from_owned_fd(
+        dup_fd, dest_dir, progress_cb, userdata, cancel_flag, error_buf, error_buf_size);
+}
+
+int ohos_extract_archive(
+    const char *archive_path,
+    const char *dest_dir,
+    ohos_archive_progress_cb progress_cb,
+    void *userdata,
+    const volatile int *cancel_flag,
+    char *error_buf,
+    size_t error_buf_size)
+{
+    if (error_buf && error_buf_size > 0)
+        error_buf[0] = '\0';
+
+    if (!archive_path || !archive_path[0] || !dest_dir || !dest_dir[0]) {
+        if (error_buf && error_buf_size > 0)
+            snprintf(error_buf, error_buf_size, "Invalid archive or destination path");
+        return -1;
+    }
+
+    if (is_cancelled(cancel_flag)) {
+        if (error_buf && error_buf_size > 0)
+            snprintf(error_buf, error_buf_size, "Extraction cancelled");
+        return -1;
+    }
+
+    int in_fd = open(archive_path, O_RDONLY | O_CLOEXEC);
+    if (in_fd < 0) {
+        if (error_buf && error_buf_size > 0)
+            snprintf(error_buf, error_buf_size, "Failed to open archive: %s", strerror(errno));
+        return -1;
+    }
+
+    return extract_archive_from_owned_fd(
+        in_fd, dest_dir, progress_cb, userdata, cancel_flag, error_buf, error_buf_size);
 }

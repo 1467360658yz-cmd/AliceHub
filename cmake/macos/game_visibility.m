@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -14,35 +15,116 @@
 __attribute__((constructor)) static void AliceHubVisibilityStart(void) {
     @autoreleasepool {
         const char *path = getenv("ALICEHUB_VISIBILITY_DIR");
+        if (!path || !*path) path = getenv("ALICEHUB_RUNTIME_IPC_DIR");
         if (!path || !*path) return;
         NSString *directory = [NSString stringWithUTF8String:path];
         if (!directory) return;
         NSString *reqPath = [directory stringByAppendingPathComponent:@"request"];
         NSString *ackPath = [directory stringByAppendingPathComponent:@"ack"];
+        char dirPathBuf[PATH_MAX];
         char reqPathBuf[PATH_MAX];
+        if (![directory getFileSystemRepresentation:dirPathBuf maxLength:sizeof(dirPathBuf)]) return;
         if (![reqPath getFileSystemRepresentation:reqPathBuf maxLength:sizeof(reqPathBuf)]) return;
+        NSData *dirPathBytes = [NSData dataWithBytes:dirPathBuf length:strlen(dirPathBuf) + 1];
         NSData *reqPathBytes = [NSData dataWithBytes:reqPathBuf length:strlen(reqPathBuf) + 1];
 
-        // Poll request file metadata on a background serial queue so idle ticks never wake
-        // the main thread or perform main-thread disk I/O. Only dispatch to main on change.
+        // Watch IPC directory and request file via kqueue VNODE events on a background serial
+        // queue so idle ticks never wake the main thread or poll at 20Hz. Keep only a 2s safety
+        // fallback timer and AppKit visibility/key notifications to guarantee prompt delivery.
         dispatch_queue_t pollQueue = dispatch_queue_create("AliceHub.Visibility.Poll", DISPATCH_QUEUE_SERIAL);
         NSHashTable<NSWindow *> *windows = [NSHashTable weakObjectsHashTable];
+        static dispatch_source_t dirSource;
+        static dispatch_source_t fileSource;
+        static dispatch_source_t fallbackTimer;
+        static dispatch_block_t checkRequest;
+        static NSArray *appObservers;
+
         __block NSString *lastAcked = nil;
         __block BOOL inFlight = NO;
+        __block BOOL pendingRescan = NO;
         __block BOOL hasLastStat = NO;
         __block ino_t lastIno = 0;
         __block off_t lastSize = 0;
         __block struct timespec lastMtime = {0, 0};
         __block struct timespec lastCtime = {0, 0};
+        __block ino_t watchedFileIno = 0;
 
-        static dispatch_source_t timer;
-        timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pollQueue);
-        dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(timer, ^{
-            if (inFlight) return;
+        void (^attachFileWatcher)(ino_t) = ^(ino_t targetIno) {
+            if (fileSource) {
+                dispatch_source_cancel(fileSource);
+                fileSource = nil;
+                watchedFileIno = 0;
+            }
+            const char *reqCPath = (const char *)reqPathBytes.bytes;
+            int reqFd = open(reqCPath, O_EVTONLY);
+            if (reqFd < 0) return;
+            dispatch_source_t fs = dispatch_source_create(
+                DISPATCH_SOURCE_TYPE_VNODE,
+                (uintptr_t)reqFd,
+                DISPATCH_VNODE_WRITE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_ATTRIB,
+                pollQueue
+            );
+            if (!fs) {
+                close(reqFd);
+                return;
+            }
+            watchedFileIno = targetIno;
+            fileSource = fs;
+            dispatch_source_set_cancel_handler(fs, ^{ close(reqFd); });
+            dispatch_source_set_event_handler(fs, ^{
+                if (fileSource && watchedFileIno == targetIno) {
+                    unsigned long flags = dispatch_source_get_data(fileSource);
+                    if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
+                        dispatch_source_cancel(fileSource);
+                        fileSource = nil;
+                        watchedFileIno = 0;
+                    }
+                }
+                if (checkRequest) checkRequest();
+            });
+            dispatch_resume(fs);
+        };
+
+        void (^attachDirWatcher)(void) = ^{
+            if (dirSource) return;
+            const char *dirCPath = (const char *)dirPathBytes.bytes;
+            int dirFd = open(dirCPath, O_EVTONLY);
+            if (dirFd < 0) return;
+            dispatch_source_t ds = dispatch_source_create(
+                DISPATCH_SOURCE_TYPE_VNODE,
+                (uintptr_t)dirFd,
+                DISPATCH_VNODE_WRITE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND,
+                pollQueue
+            );
+            if (!ds) {
+                close(dirFd);
+                return;
+            }
+            dirSource = ds;
+            dispatch_source_set_cancel_handler(ds, ^{ close(dirFd); });
+            dispatch_source_set_event_handler(ds, ^{
+                if (checkRequest) checkRequest();
+            });
+            dispatch_resume(ds);
+        };
+
+        checkRequest = ^{
+            attachDirWatcher();
+            if (inFlight) {
+                pendingRescan = YES;
+                return;
+            }
             struct stat st;
             const char *reqCPath = (const char *)reqPathBytes.bytes;
-            if (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 4096)
+            if (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode))
+                return;
+            if (!fileSource || watchedFileIno != st.st_ino) {
+                attachFileWatcher(st.st_ino);
+                // Re-stat in case a non-atomic writer populated the file between stat and open.
+                if (st.st_size == 0 && (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode)))
+                    return;
+            }
+            if (st.st_size <= 0 || st.st_size > 4096)
                 return;
             if (hasLastStat &&
                 st.st_ino == lastIno &&
@@ -113,7 +195,7 @@ __attribute__((constructor)) static void AliceHubVisibilityStart(void) {
                                     lastAcked = request;
                                 }
                                 // Always record the stat snapshot so a failed ack write cannot
-                                // trigger an unbounded 50ms retry storm on the same request file.
+                                // trigger an unbounded retry storm on the same request file.
                                 lastIno = snapIno;
                                 lastSize = snapSize;
                                 lastMtime = snapMtime;
@@ -121,11 +203,40 @@ __attribute__((constructor)) static void AliceHubVisibilityStart(void) {
                                 hasLastStat = YES;
                             }
                             inFlight = NO;
+                            if (pendingRescan) {
+                                pendingRescan = NO;
+                                if (checkRequest) checkRequest();
+                            }
                         });
                     });
                 });
             }
+        };
+
+        fallbackTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pollQueue);
+        dispatch_source_set_timer(fallbackTimer, DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC, 500 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(fallbackTimer, ^{
+            if (checkRequest) checkRequest();
         });
-        dispatch_resume(timer);
+        dispatch_resume(fallbackTimer);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+            NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
+            NSMutableArray *observers = [NSMutableArray array];
+            for (NSNotificationName name in @[
+                NSWindowDidBecomeKeyNotification,
+                NSWindowDidMiniaturizeNotification,
+                NSApplicationDidHideNotification,
+                NSApplicationDidUnhideNotification,
+            ]) {
+                [observers addObject:[center addObserverForName:name object:nil queue:mainQueue usingBlock:^(__unused NSNotification *note) {
+                    dispatch_async(pollQueue, ^{
+                        if (checkRequest) checkRequest();
+                    });
+                }]];
+            }
+            appObservers = [observers copy];
+        });
     }
 }

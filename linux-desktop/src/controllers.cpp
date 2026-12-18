@@ -84,6 +84,35 @@ int ImportController::detectEngine(const QString &pathOrUrl) const
     return Launch::detectEngine(localPath(pathOrUrl));
 }
 
+static bool isEphemeralPortalPath(const QString &path)
+{
+    const QString clean = QDir::cleanPath(path);
+    const QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (!runtimeDir.isEmpty()) {
+        const QString portalPrefix = QDir::cleanPath(runtimeDir) + QStringLiteral("/doc/");
+        if (clean.startsWith(portalPrefix))
+            return true;
+    }
+    for (const QLatin1String prefix : {QLatin1String("/run/user/"), QLatin1String("/var/run/user/")}) {
+        if (!clean.startsWith(prefix))
+            continue;
+        const int uidStart = prefix.size();
+        const int slash = clean.indexOf(QLatin1Char('/'), uidStart);
+        if (slash <= uidStart)
+            continue;
+        bool uidOk = true;
+        for (int i = uidStart; i < slash; ++i) {
+            if (!clean.at(i).isDigit()) {
+                uidOk = false;
+                break;
+            }
+        }
+        if (uidOk && clean.mid(slash).startsWith(QLatin1String("/doc/")))
+            return true;
+    }
+    return false;
+}
+
 QString ImportController::linkFolder(const QString &pathOrUrl)
 {
     const QString src = QDir::cleanPath(QFileInfo(localPath(pathOrUrl)).absoluteFilePath());
@@ -95,6 +124,14 @@ QString ImportController::linkFolder(const QString &pathOrUrl)
     const QString name = QFileInfo(src).fileName();
     const QString dest = games + '/' + name;
     if (QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) return tr("A game named \"%1\" already exists").arg(name);
+    if (isEphemeralPortalPath(src)) {
+        // XDG Desktop Portal FUSE mounts (/run/user/<uid>/doc/<id>/...) are ephemeral and
+        // vanish across reboots / sandbox restarts; copy asynchronously instead of creating
+        // a symlink that will break.
+        if (!importPath(src))
+            return tr("Import already in progress");
+        return {};
+    }
     if (!QFile::link(src, dest)) return tr("Could not create the link");
     emit imported(engine, name);
     return {};

@@ -1,5 +1,7 @@
 import { promptAction, router } from '@kit.ArkUI';
+import { image } from '@kit.ImageKit';
 import {
+  CancelToken,
   CatalogFilter,
   CatalogSort,
   GameDetailParams,
@@ -12,16 +14,21 @@ import {
 } from '../model/Types';
 import {
   accentCardWashStart,
+  computeReadableAccent,
+  computeSoftTintBg,
+  contrastOnColor,
   resolveActivePalette,
+  sanitizeHexColor,
   ThemePalette,
   withAlphaHex
 } from '../model/Theme';
 import { CatalogService } from '../services/CatalogService';
+import { GameDataSource } from '../services/GameDataSource';
 import { GameStorageService } from '../services/GameStorageService';
+import { IconCacheService } from '../services/IconCacheService';
 import { OfficialStoreService } from '../services/OfficialStoreService';
 import { SettingsService } from '../services/SettingsService';
 import { UpdateCheckService } from '../services/UpdateCheckService';
-import { GameIconView } from '../components/GameIconView';
 import {
   CardDivider,
   StatusChip,
@@ -55,6 +62,166 @@ const SORT_OPTIONS: SortOption[] = [
   { key: 'recent', label: '最近游玩', subtitle: '按最近启动游玩时间排序' }
 ];
 
+@Component
+struct CachedGameIcon {
+  @Prop @Watch('onIconFileChange') iconFile: string = '';
+  @Prop title: string = '';
+  @Prop accentColor: string = '#3F51B5';
+  @Prop frameBorderColor: string = '';
+  @Prop frameColor: string = '';
+  @Prop iconSize: number = 64;
+  @Prop cornerRadius: number = 16;
+  @Prop isDark: boolean = false;
+  @StorageProp('alicehub_icon_epoch') @Watch('onIconEpochChange') iconEpoch: number = 0;
+  @StorageProp('alicehub_icon_visible_rev') @Watch('onIconVisibleChange') iconVisibleRev: number = 0;
+  @State private pixelMap: image.PixelMap | null = null;
+
+  private activeIconKey: string = '';
+  private retainedPixelMap: image.PixelMap | null = null;
+  private disposed: boolean = false;
+
+  aboutToAppear(): void {
+    this.disposed = false;
+    this.loadIcon();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.activeIconKey = '';
+    this.unbindPixelMap();
+  }
+
+  private onIconFileChange(): void {
+    this.loadIcon();
+  }
+
+  private onIconEpochChange(): void {
+    this.unbindPixelMap();
+  }
+
+  private onIconVisibleChange(): void {
+    if (!this.disposed && this.pixelMap === null && this.iconFile.trim().length > 0) {
+      this.loadIcon();
+    }
+  }
+
+  private desiredPixelSize(): number {
+    return Math.max(64, Math.min(256, Math.round(this.iconSize * 3)));
+  }
+
+  private bindPixelMap(pm: image.PixelMap | null): void {
+    if (pm === this.retainedPixelMap) {
+      this.pixelMap = pm;
+      return;
+    }
+    const cacheSvc: IconCacheService = IconCacheService.getInstance();
+    if (pm !== null) {
+      cacheSvc.retainPixelMap(pm);
+    }
+    const prev: image.PixelMap | null = this.retainedPixelMap;
+    this.retainedPixelMap = pm;
+    this.pixelMap = pm;
+    if (prev !== null) {
+      cacheSvc.releasePixelMap(prev);
+    }
+  }
+
+  private unbindPixelMap(): void {
+    const prev: image.PixelMap | null = this.retainedPixelMap;
+    this.retainedPixelMap = null;
+    this.pixelMap = null;
+    if (prev !== null) {
+      IconCacheService.getInstance().releasePixelMap(prev);
+    }
+  }
+
+  private loadIcon(): void {
+    const key: string = this.iconFile.trim();
+    this.activeIconKey = key;
+    if (key.length === 0) {
+      this.unbindPixelMap();
+      return;
+    }
+    const targetPx: number = this.desiredPixelSize();
+    const cacheSvc: IconCacheService = IconCacheService.getInstance();
+    const cached: image.PixelMap | null | undefined = cacheSvc.getCached(key, targetPx);
+    if (cached !== undefined) {
+      this.bindPixelMap(cached);
+      return;
+    }
+    this.unbindPixelMap();
+    cacheSvc.loadThumbnail(key, targetPx).then((pm: image.PixelMap | null) => {
+      if (!this.disposed && this.activeIconKey === key) {
+        this.bindPixelMap(pm);
+      }
+    }).catch((_err: Error) => {
+      if (!this.disposed && this.activeIconKey === key) {
+        this.unbindPixelMap();
+      }
+    });
+  }
+
+  private getInitialChar(): string {
+    const clean: string = this.title.trim();
+    if (clean.length === 0) {
+      return 'A';
+    }
+    return clean.substring(0, 1).toUpperCase();
+  }
+
+  private getFallbackBg(): string {
+    return computeReadableAccent(this.accentColor, this.isDark);
+  }
+
+  private getFrameBackdrop(): string {
+    if (this.frameColor.trim().length > 0) {
+      return sanitizeHexColor(this.frameColor, this.accentColor);
+    }
+    return computeSoftTintBg(this.accentColor, this.isDark);
+  }
+
+  private getOutlineColor(): string {
+    if (this.frameBorderColor.trim().length > 0) {
+      return withAlphaHex(this.frameBorderColor, this.isDark ? 0x38 : 0x22);
+    }
+    return this.isDark ? '#1AFFFFFF' : '#14101828';
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.pixelMap !== null) {
+        Image(this.pixelMap)
+          .width(this.iconSize)
+          .height(this.iconSize)
+          .objectFit(ImageFit.Cover)
+          .borderRadius(this.cornerRadius)
+      } else {
+        Column() {
+          Text(this.getInitialChar())
+            .fontSize(Math.max(16, Math.round(this.iconSize * 0.42)))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(contrastOnColor(this.getFallbackBg()))
+        }
+        .width(this.iconSize)
+        .height(this.iconSize)
+        .borderRadius(this.cornerRadius)
+        .backgroundColor(this.getFallbackBg())
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      }
+    }
+    .width(this.iconSize)
+    .height(this.iconSize)
+    .borderRadius(this.cornerRadius)
+    .backgroundColor(this.getFrameBackdrop())
+    .border({
+      width: 1,
+      color: this.getOutlineColor()
+    })
+    .clip(true)
+  }
+}
+
 @Entry
 @Component
 struct Index {
@@ -63,9 +230,9 @@ struct Index {
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
   @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
   @StorageProp('alicehub_settings_rev') @Watch('onSettingsRevChange') settingsRev: number = 0;
+  @StorageProp('alicehub_icon_epoch') @Watch('onIconEpochChange') iconEpoch: number = 0;
 
-  @State private items: GameListItem[] = [];
-  @State private itemsVersion: number = 0;
+  @State private itemCount: number = 0;
   @State private activeFilter: CatalogFilter = 'all';
   @State private activeSort: CatalogSort = 'default';
   @State private searchQuery: string = '';
@@ -73,12 +240,14 @@ struct Index {
   @State private showSortDialog: boolean = false;
   @State private showImportDialog: boolean = false;
   @State private importing: boolean = false;
+  @State private importCancelling: boolean = false;
   @State private importProgressMsg: string = '';
   @State private importProgressPercent: number = 0;
   @State private availableUpdate: UpdateReleaseInfo | null = null;
 
+  private dataSource: GameDataSource = new GameDataSource();
   private installedCache: InstalledGameInfo[] = [];
-  private itemsByKey: Map<string, GameListItem> = new Map<string, GameListItem>();
+  private importCancelToken: CancelToken | null = null;
   private lastDefaultFilter: CatalogFilter = 'all';
   private lastDefaultSort: CatalogSort = 'default';
   private hasCheckedStartupUpdate: boolean = false;
@@ -117,6 +286,14 @@ struct Index {
     }
   }
 
+  aboutToDisappear(): void {
+    if (this.importCancelToken !== null) {
+      this.importCancelToken.cancel();
+      this.importCancelToken = null;
+    }
+    IconCacheService.getInstance().releaseAll();
+  }
+
   onPageShow(): void {
     this.syncDefaultsIfChanged();
     CatalogService.getInstance().notifyIconViewsVisible();
@@ -124,6 +301,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.importing) {
+      this.cancelActiveImport();
+      return true;
+    }
     if (this.showImportDialog) {
       this.showImportDialog = false;
       return true;
@@ -146,6 +327,10 @@ struct Index {
   private onSettingsRevChange(): void {
     this.syncDefaultsIfChanged();
     this.rebuildVisibleList();
+  }
+
+  private onIconEpochChange(): void {
+    IconCacheService.getInstance().releaseAll();
   }
 
   private syncDefaultsIfChanged(): void {
@@ -176,22 +361,21 @@ struct Index {
       this.activeSort,
       this.searchQuery
     );
-    const nextMap: Map<string, GameListItem> = new Map<string, GameListItem>();
-    for (let i = 0; i < nextItems.length; i++) {
-      nextMap.set(nextItems[i].key, nextItems[i]);
-    }
-    this.itemsByKey = nextMap;
-    this.items = nextItems;
-    this.itemsVersion += 1;
+    this.itemCount = nextItems.length;
+    this.dataSource.setData(nextItems);
   }
 
-  private currentItem(itemKey: string, fallback: GameListItem): GameListItem {
-    const _v: number = this.itemsVersion;
-    const found: GameListItem | undefined = this.itemsByKey.get(itemKey);
-    if (found !== undefined) {
-      return _v >= 0 ? found : found;
-    }
-    return fallback;
+  private buildItemKey(item: GameListItem): string {
+    const modFlag: string = this.itemHasMod(item) ? '1' : '0';
+    const dirTag: string = item.installed !== null ? item.installed.dirName : '';
+    return item.key + '|' +
+      dirTag + '|' +
+      (item.isInstalled ? '1' : '0') + '|' +
+      (item.isFavorite ? '1' : '0') + '|' +
+      (item.hasChinese ? '1' : '0') + '|' +
+      modFlag + '|' +
+      item.title + '|' +
+      item.iconFile;
   }
 
   private openGameDetail(item: GameListItem): void {
@@ -224,45 +408,82 @@ struct Index {
     });
   }
 
+  private cancelActiveImport(): void {
+    if (!this.importing || this.importCancelling) {
+      return;
+    }
+    this.importCancelling = true;
+    this.importProgressMsg = '正在取消导入并清理临时文件…';
+    if (this.importCancelToken !== null) {
+      this.importCancelToken.cancel();
+    }
+  }
+
   private startImportArchive(): void {
     this.showImportDialog = false;
     this.importing = true;
+    this.importCancelling = false;
     this.importProgressMsg = '正在选择游戏压缩包…';
     this.importProgressPercent = 5;
+    const cancelToken: CancelToken = new CancelToken();
+    this.importCancelToken = cancelToken;
 
     GameStorageService.getInstance().importLocalArchive(undefined, (p: TransferProgress) => {
-      this.importProgressMsg = p.message;
-      this.importProgressPercent = p.percent;
-    }).then((info: InstalledGameInfo | null) => {
+      if (!this.importCancelling) {
+        this.importProgressMsg = p.message;
+        this.importProgressPercent = p.percent;
+      }
+    }, cancelToken).then((info: InstalledGameInfo | null) => {
       this.importing = false;
+      this.importCancelling = false;
+      this.importCancelToken = null;
       if (info !== null) {
         this.refreshLibrary();
         promptAction.showToast({ message: '已导入游戏: ' + info.displayName });
       }
     }).catch((err: Error) => {
       this.importing = false;
-      promptAction.showToast({ message: '导入失败: ' + err.message });
+      this.importCancelling = false;
+      this.importCancelToken = null;
+      if (cancelToken.isCancelled()) {
+        promptAction.showToast({ message: '已取消导入' });
+      } else {
+        promptAction.showToast({ message: '导入失败: ' + err.message });
+      }
     });
   }
 
   private startImportFolder(): void {
     this.showImportDialog = false;
     this.importing = true;
+    this.importCancelling = false;
     this.importProgressMsg = '正在选择游戏文件夹…';
     this.importProgressPercent = 10;
+    const cancelToken: CancelToken = new CancelToken();
+    this.importCancelToken = cancelToken;
 
     GameStorageService.getInstance().importLocalFolder(undefined, (p: TransferProgress) => {
-      this.importProgressMsg = p.message;
-      this.importProgressPercent = p.percent;
-    }).then((info: InstalledGameInfo | null) => {
+      if (!this.importCancelling) {
+        this.importProgressMsg = p.message;
+        this.importProgressPercent = p.percent;
+      }
+    }, cancelToken).then((info: InstalledGameInfo | null) => {
       this.importing = false;
+      this.importCancelling = false;
+      this.importCancelToken = null;
       if (info !== null) {
         this.refreshLibrary();
         promptAction.showToast({ message: '已导入游戏: ' + info.displayName });
       }
     }).catch((err: Error) => {
       this.importing = false;
-      promptAction.showToast({ message: '导入失败: ' + err.message });
+      this.importCancelling = false;
+      this.importCancelToken = null;
+      if (cancelToken.isCancelled()) {
+        promptAction.showToast({ message: '已取消导入' });
+      } else {
+        promptAction.showToast({ message: '导入失败: ' + err.message });
+      }
     });
   }
 
@@ -275,21 +496,21 @@ struct Index {
   }
 
   @Builder
-  private buildGameCard(itemKey: string, fallback: GameListItem) {
+  private buildGameCard(item: GameListItem) {
     Row() {
-      GameIconView({
-        iconFile: this.currentItem(itemKey, fallback).iconFile,
-        title: this.currentItem(itemKey, fallback).title,
-        accentColor: this.currentItem(itemKey, fallback).accentColor,
-        frameBorderColor: this.currentItem(itemKey, fallback).borderColor,
-        frameColor: this.itemFrameColor(this.currentItem(itemKey, fallback)),
+      CachedGameIcon({
+        iconFile: item.iconFile,
+        title: item.title,
+        accentColor: item.accentColor,
+        frameBorderColor: item.borderColor,
+        frameColor: this.itemFrameColor(item),
         iconSize: 64,
         cornerRadius: 16,
         isDark: this.palette().isDark
       })
 
       Column() {
-        Text(this.currentItem(itemKey, fallback).title)
+        Text(item.title)
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
@@ -299,22 +520,22 @@ struct Index {
 
         Row({ space: 6 }) {
           StatusChip({
-            label: this.currentItem(itemKey, fallback).isInstalled ? '已安装' : '未安装',
-            tone: this.currentItem(itemKey, fallback).isInstalled ? 'success' : 'neutral',
+            label: item.isInstalled ? '已安装' : '未安装',
+            tone: item.isInstalled ? 'success' : 'neutral',
             showDot: true,
             palette: this.palette()
           })
 
           StatusChip({
-            label: this.currentItem(itemKey, fallback).hasChinese ? '熟肉' : '生肉',
-            tone: this.currentItem(itemKey, fallback).hasChinese ? 'primary' : 'warning',
+            label: item.hasChinese ? '熟肉' : '生肉',
+            tone: item.hasChinese ? 'primary' : 'warning',
             palette: this.palette()
           })
 
-          if (this.itemHasMod(this.currentItem(itemKey, fallback))) {
+          if (this.itemHasMod(item)) {
             StatusChip({
               label: 'MOD',
-              customAccentHex: this.currentItem(itemKey, fallback).accentColor,
+              customAccentHex: item.accentColor,
               palette: this.palette()
             })
           }
@@ -341,15 +562,15 @@ struct Index {
     .linearGradient({
       direction: GradientDirection.Right,
       colors: [
-        [accentCardWashStart(this.currentItem(itemKey, fallback).accentColor, this.palette().isDark), 0.0],
-        [withAlphaHex(this.currentItem(itemKey, fallback).accentColor, 0), 0.55],
-        [withAlphaHex(this.currentItem(itemKey, fallback).accentColor, 0), 1.0]
+        [accentCardWashStart(item.accentColor, this.palette().isDark), 0.0],
+        [withAlphaHex(item.accentColor, 0), 0.55],
+        [withAlphaHex(item.accentColor, 0), 1.0]
       ]
     })
     .border({ width: 1, color: this.palette().cardBorder })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      this.openGameDetail(this.currentItem(itemKey, fallback));
+      this.openGameDetail(item);
     })
   }
 
@@ -544,8 +765,8 @@ struct Index {
         .scrollBar(BarState.Off)
         .width('100%')
 
-        // Single-Column Horizontal Game Card List (matches launcher.xml + launcher_item.xml)
-        if (this.items.length === 0) {
+        // Single-Column Horizontal Game Card List (virtualized via LazyForEach)
+        if (this.itemCount === 0) {
           Column({ space: 12 }) {
             Text('暂无匹配的游戏')
               .fontSize(16)
@@ -581,12 +802,13 @@ struct Index {
           .alignItems(HorizontalAlign.Center)
         } else {
           List({ space: 12 }) {
-            ForEach(this.items, (item: GameListItem) => {
+            LazyForEach(this.dataSource, (item: GameListItem) => {
               ListItem() {
-                this.buildGameCard(item.key, item)
+                this.buildGameCard(item)
               }
-            }, (item: GameListItem) => item.key)
+            }, (item: GameListItem) => this.buildItemKey(item))
           }
+          .cachedCount(6)
           .width('100%')
           .layoutWeight(1)
           .padding({ left: 16, right: 16, top: 4, bottom: 92 })
@@ -883,6 +1105,19 @@ struct Index {
               .maxLines(3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
+
+            Button(this.importCancelling ? '正在取消…' : '取消导入')
+              .width('100%')
+              .height(42)
+              .fontSize(14.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().textPrimary)
+              .backgroundColor(this.palette().btnTonal)
+              .borderRadius(14)
+              .enabled(!this.importCancelling)
+              .onClick(() => {
+                this.cancelActiveImport();
+              })
           }
           .width('88%')
           .constraintSize({ maxWidth: 420 })

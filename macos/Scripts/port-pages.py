@@ -221,20 +221,20 @@ for name in names:
 
         let manifestData = try JSONEncoder().encode(AllSavesArchiveManifest(version: 1, kind: "all-saves"))
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
-        var entries: [SaveZip.Entry] = []
+        var entries: [SaveZip.StreamEntry] = []
         var games: Set<String> = []
         var totalBytes = manifestData.count''', '''        let locations = MacPaths.allBackupSaveLocations(root: root)
         guard !locations.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
-        var entries: [SaveZip.Entry] = []
+        var entries: [SaveZip.StreamEntry] = []
         var games: Set<String> = []
         var locationMetadata: [String: AllSavesArchiveLocation] = [:]
         var totalBytes = 0''', label=name)
   s=must_replace(s, '''        try visit(saves, [])
         guard !entries.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
-        var archiveEntries = [SaveZip.Entry(name: allSavesManifestEntryName, data: manifestData, modified: Date())]''', '''        for location in locations {
+        var archiveEntries = [SaveZip.StreamEntry(name: allSavesManifestEntryName, source: .data(manifestData), modified: Date())]''', '''        for location in locations {
             try visit(location.directory, [location.archiveKey])
             if games.contains(location.archiveKey) {
                 locationMetadata[location.archiveKey] = AllSavesArchiveLocation(
@@ -259,7 +259,7 @@ for name in names:
               manifestData.count <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
             throw SaveSync.Failure.archiveTooLarge
         }
-        var archiveEntries = [SaveZip.Entry(name: allSavesManifestEntryName, data: manifestData, modified: Date())]''', label=name)
+        var archiveEntries = [SaveZip.StreamEntry(name: allSavesManifestEntryName, source: .data(manifestData), modified: Date())]''', label=name)
   s=must_replace(s, '''        let root = documents ?? MacPaths.root
         let saves = root.appendingPathComponent("Saves")''', '''        let root = documents ?? MacPaths.root''', label=name)
   s=must_replace(s, '''        var hasValidManifest = false
@@ -524,13 +524,41 @@ for name in names:
   s=must_replace(s, '                case .saves(let saveDirectoryName):\n                    SaveManagerView(game: active, saveDirectoryName: saveDirectoryName)', '                case .saves(let saveDirectoryName, let savesDirectory):\n                    SaveManagerView(game: active, saveDirectoryName: saveDirectoryName, directoryURL: savesDirectory)', label=name)
   s=must_replace(s, 'return "\\(item.name) · \\(displayBadge)"', 'return "\\(item.id) · \\(displayBadge)"', label=name)
   s=must_replace(s, 'activeDiskState?.instanceSummaries[game.id]?.installationLabel ?? game.name', 'activeDiskState?.instanceSummaries[game.id]?.installationLabel ?? game.id', label=name)
+  s=must_replace(s, '''                        upscalingActionRow(for: active)
+                        Divider()
+                        if active.engine != .legacySystem3 {
+                            action("手柄设置", "gamecontroller", .gamepad)
+                            Divider()
+                        }
+                        action("触屏操作说明", "hand.tap", .touchGuide)''', '''                        upscalingActionRow(for: active)
+                        if active.engine != .legacySystem3 {
+                            Divider()
+                            action("手柄设置", "gamecontroller", .gamepad)
+                        }
+#if !os(macOS)
+                        Divider()
+                        action("触屏操作说明", "hand.tap", .touchGuide)
+#endif''', label=name)
  if name=='SaveManagerView':
   s=must_replace(s, '    let saveDirectoryName: String', '    let saveDirectoryName: String\n    var directoryURL: URL? = nil', label=name)
-  s=must_replace(s, 'return SaveManager(\n            game: saveDirectoryName,','return SaveManager(\n            game: saveDirectoryName, directoryURL: directoryURL ?? MacPaths.saves(game: game, name: saveDirectoryName, bootEntry: resolvedBootEntry), documents: MacPaths.root,', label=name)
-  s=must_replace(s, 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true)', 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true, localDirectory: manager.directory)', label=name)
-  s=must_replace(s, 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false)', 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false, localDirectory: manager.directory)', label=name)
-  s=must_replace(s, 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)', 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, localDirectory: manager.directory)', label=name)
-  s=must_replace(s, 'conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName)', 'conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName, localDirectory: manager.directory)', label=name)
+  s=must_replace(s, '''    private static func makeManager(
+        game: Game,
+        saveDirectoryName: String,
+        config: ResolvedConfig
+    ) -> SaveManager {''', '''    private static func makeManager(
+        game: Game,
+        saveDirectoryName: String,
+        config: ResolvedConfig,
+        directoryURL: URL? = nil
+    ) -> SaveManager {''', label=name)
+  s=must_replace(s, 'return SaveManager(\n            game: saveDirectoryName,','return SaveManager(\n            game: saveDirectoryName, directoryURL: directoryURL ?? MacPaths.saves(game: game, name: saveDirectoryName, bootEntry: config.bootEntry), documents: MacPaths.root,', label=name)
+  s=must_replace(s, '        let cachedConfig = resolvedConfig', '        let cachedConfig = resolvedConfig\n        let explicitDir = directoryURL', label=name)
+  s=must_replace(s, 'Self.makeManager(game: gameSnapshot, saveDirectoryName: dirName, config: config)', 'Self.makeManager(game: gameSnapshot, saveDirectoryName: dirName, config: config, directoryURL: explicitDir)', label=name)
+  s=must_replace(s, 'Self.makeManager(game: game, saveDirectoryName: saveDirectoryName, config: config)', 'Self.makeManager(game: game, saveDirectoryName: saveDirectoryName, config: config, directoryURL: directoryURL)', label=name)
+  s=must_replace(s, 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true)', 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true, localDirectory: saveManager.directory)', label=name)
+  s=must_replace(s, 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false)', 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false, localDirectory: saveManager.directory)', label=name)
+  s=must_replace(s, 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)', 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, localDirectory: saveManager.directory)', label=name)
+  s=must_replace(s, 'let loadedConflicts = SaveSyncFolder.conflictedPaths(game: dirName)', 'let loadedConflicts = SaveSyncFolder.conflictedPaths(game: dirName, localDirectory: saveManager.directory)', label=name)
   s=block(s,'private struct SaveDocumentPicker:', '''private struct SaveDocumentPicker: View {
     let request: SavePickerRequest
     let selected: ([URL]) -> Void
@@ -552,7 +580,29 @@ for name in names:
 }''')
   s=s.replace('UIViewRepresentable','NSViewRepresentable').replace('makeUIView','makeNSView').replace('updateUIView','updateNSView')
  if name == "HubSettingsView":
-  s=must_replace(s, 'Section("操作") {', 'MacPrivacyShortcutSettings()\n                Section("操作") {', label=name)
+  s=must_replace(s, '    @AppStorage("hub.longPressCtrl") private var longPressCtrl = false', '#if !os(macOS)\n    @AppStorage("hub.longPressCtrl") private var longPressCtrl = false\n#endif', label=name)
+  s=must_replace(s, '''                Section("操作") {
+                    NavigationLink { TouchControlsGuideView(initialEngine: .system35) } label: {
+                        HubActionLabel(title: "触屏操作说明", symbol: "hand.tap", navigates: false)
+                    }
+                    Button { gamepad = true } label: {
+                        HubActionLabel(title: "手柄设置", symbol: "gamecontroller")
+                    }.buttonStyle(.plain)
+                    Toggle(padText("Long Press to Skip (Hold Ctrl)"), isOn: $longPressCtrl)
+                }.listRowBackground(HubTheme.surface)''', '''                MacPrivacyShortcutSettings()
+                Section("操作") {
+#if !os(macOS)
+                    NavigationLink { TouchControlsGuideView(initialEngine: .system35) } label: {
+                        HubActionLabel(title: "触屏操作说明", symbol: "hand.tap", navigates: false)
+                    }
+#endif
+                    Button { gamepad = true } label: {
+                        HubActionLabel(title: "手柄设置", symbol: "gamecontroller")
+                    }.buttonStyle(.plain)
+#if !os(macOS)
+                    Toggle(padText("Long Press to Skip (Hold Ctrl)"), isOn: $longPressCtrl)
+#endif
+                }.listRowBackground(HubTheme.surface)''', label=name)
  s=adapt_queue(name, s, block)
  s=adapt_review(name, s, block)
  s="\n".join(line.rstrip() for line in s.split("\n"))

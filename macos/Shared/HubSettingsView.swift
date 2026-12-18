@@ -17,7 +17,9 @@ struct HubSettingsView: View {
 #if os(iOS)
     @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
 #endif
+#if !os(macOS)
     @AppStorage("hub.longPressCtrl") private var longPressCtrl = false
+#endif
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
     @AppStorage(UpdateCheck.storageKey) private var checkForUpdates = true
     @State private var onlineDisclaimer = false
@@ -217,13 +219,17 @@ struct HubSettingsView: View {
                 }.listRowBackground(HubTheme.surface)
                 MacPrivacyShortcutSettings()
                 Section("操作") {
+#if !os(macOS)
                     NavigationLink { TouchControlsGuideView(initialEngine: .system35) } label: {
                         HubActionLabel(title: "触屏操作说明", symbol: "hand.tap", navigates: false)
                     }
+#endif
                     Button { gamepad = true } label: {
                         HubActionLabel(title: "手柄设置", symbol: "gamecontroller")
                     }.buttonStyle(.plain)
+#if !os(macOS)
                     Toggle(padText("Long Press to Skip (Hold Ctrl)"), isOn: $longPressCtrl)
+#endif
                 }.listRowBackground(HubTheme.surface)
                 Section {
                     if let syncFolder {

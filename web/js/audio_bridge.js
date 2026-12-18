@@ -5,6 +5,7 @@
  */
 
 import { ensureFsDir } from './lazyfs.js';
+import { fetchAssetWithCache } from './asset_cache.js';
 
 const DRIFILE_WAVE = 2;
 const DRIFILE_BGM = 6;
@@ -93,6 +94,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
   const {
     AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext || null,
     fetchFn = globalThis.fetch?.bind(globalThis),
+    cacheStorage = undefined,
     promptFn = typeof globalThis.prompt === 'function' ? globalThis.prompt.bind(globalThis) : null,
     minchoFontUrl = './assets/fonts/mincho.ttf',
     mixerMode = 'engine', // 'bridge' applies user master/bgm/se/mute directly (System 3); 'engine' delegates to C volume_set_user_overrides
@@ -1238,10 +1240,12 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     if (minchoLoadPromise) return minchoLoadPromise;
     minchoLoadPromise = (async () => {
       try {
-        if (!fetchFn) return false;
-        const resp = await fetchFn(minchoFontUrl);
-        if (!resp.ok) return false;
-        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const res = await fetchAssetWithCache(minchoFontUrl, {
+          fetchFn,
+          cacheStorage,
+        });
+        const bytes = res?.bytes;
+        if (!bytes || bytes.byteLength === 0) return false;
         ensureFsDir(FS, '/fonts');
         FS.writeFile('/fonts/mincho.ttf', bytes);
         return true;
@@ -1256,6 +1260,27 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
 
   function unlockAudio() {
     ensureAudioContext();
+  }
+
+  function suspendAudio() {
+    if (disposed || !audioCtx) return;
+    if (audioCtx.state === 'running' && typeof audioCtx.suspend === 'function') {
+      audioCtx.suspend().catch(() => {});
+    }
+  }
+
+  function resumeAudio() {
+    if (disposed || !enableWebAudio) return;
+    if (bgMuted) return;
+    if (mixerMode === 'bridge' && (userMixer.muteMask & 1) !== 0) return;
+    if (
+      audioCtx &&
+      audioCtx.state !== 'running' &&
+      audioCtx.state !== 'closed' &&
+      typeof audioCtx.resume === 'function'
+    ) {
+      audioCtx.resume().catch(() => {});
+    }
   }
 
   function setMuted(muted) {
@@ -1433,6 +1458,8 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     flushSyncFs,
     hasPendingSync,
     unlockAudio,
+    suspendAudio,
+    resumeAudio,
     setMuted,
     setUserMixer,
     getUserMixer,

@@ -130,8 +130,12 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         return getHolder().getSurface();
     }
 
-    // A window-level vote can override the child Surface. Android 8-10 also
-    // have no Surface.setFrameRate API, so request a mode on the game window.
+    // A window-level vote can override the child Surface. Android 8-10 have no
+    // Surface.setFrameRate API, so lock preferredDisplayModeId only on API < 30.
+    // On Android 11+ (API 30+), avoid locking preferredDisplayModeId so LTPO OLED
+    // displays can still drop refresh rate on static visual novel frames; request
+    // preferredRefreshRate on the window and let Surface.setFrameRate drive
+    // seamless high-refresh transitions during active motion.
     private void requestHighRefreshWindowMode() {
         if (mTargetFps <= 60 || !(getContext() instanceof Activity)) {
             return;
@@ -142,7 +146,13 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         }
         Display display = getDisplay();
         if (display == null) display = mDisplay;
+        if (display == null) {
+            return;
+        }
         Display.Mode current = display.getMode();
+        if (current == null) {
+            return;
+        }
         Display.Mode matching = null;
         Display.Mode fastest = null;
         for (Display.Mode mode : display.getSupportedModes()) {
@@ -160,8 +170,14 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         }
         Display.Mode selected = matching != null ? matching : fastest;
         Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
         WindowManager.LayoutParams attrs = window.getAttributes();
-        int modeId = selected == null ? 0 : selected.getModeId();
+        if (attrs == null) {
+            return;
+        }
+        int modeId = (Build.VERSION.SDK_INT < 30 && selected != null) ? selected.getModeId() : 0;
         float hz = selected == null ? 0f : selected.getRefreshRate();
         // Avoid a layout loop when surfaceChanged follows a mode change.
         if (attrs.preferredDisplayModeId != modeId || attrs.preferredRefreshRate != hz) {

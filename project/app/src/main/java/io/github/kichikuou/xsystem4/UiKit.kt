@@ -2,6 +2,7 @@ package io.github.kichikuou.xsystem4
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -843,6 +844,76 @@ internal object UiKit {
                 .coerceAtLeast(1)
     }
 
+    private val trimCallbackLock = Any()
+    @Volatile
+    private var registeredTrimAppCtxRef: WeakReference<Context>? = null
+
+    /**
+     * Releases strong references to cached launcher icon bitmaps (built-in up to 32 MiB +
+     * custom game icons up to 8 MiB). Does not call Bitmap.recycle() so any currently-visible
+     * ImageView remains safe across process/UI backgrounding.
+     */
+    fun clearIconCaches() {
+        synchronized(builtInIconCache) {
+            builtInIconCache.evictAll()
+        }
+        Item.clearIconBitmapCache()
+    }
+
+    /**
+     * Responds to Android memory trim signals so launching `:game` (`TRIM_MEMORY_UI_HIDDEN`) or
+     * system RAM pressure (`TRIM_MEMORY_RUNNING_LOW`+, `TRIM_MEMORY_BACKGROUND`+) frees up to
+     * ~40 MiB of launcher hardware icon bitmaps immediately.
+     */
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                // Covers TRIM_MEMORY_RUNNING_LOW (10), TRIM_MEMORY_RUNNING_CRITICAL (15),
+                // TRIM_MEMORY_UI_HIDDEN (20), TRIM_MEMORY_BACKGROUND (40),
+                // TRIM_MEMORY_MODERATE (60), and TRIM_MEMORY_COMPLETE (80).
+                clearIconCaches()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+                synchronized(builtInIconCache) {
+                    builtInIconCache.trimToSize(builtInIconCache.maxSize() / 2)
+                }
+                Item.trimIconBitmapCache(level)
+            }
+        }
+    }
+
+    internal fun ensureTrimMemoryRegistered(context: Context) {
+        val appCtx = context.applicationContext ?: return
+        if (registeredTrimAppCtxRef?.get() === appCtx) return
+        synchronized(trimCallbackLock) {
+            if (registeredTrimAppCtxRef?.get() === appCtx) return
+            try {
+                appCtx.registerComponentCallbacks(object : ComponentCallbacks2 {
+                    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+                    override fun onLowMemory() {
+                        clearIconCaches()
+                    }
+                    override fun onTrimMemory(level: Int) {
+                        trimMemory(level)
+                    }
+                })
+                registeredTrimAppCtxRef = WeakReference(appCtx)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    internal fun builtInIconCacheSizeKbForTest(): Int =
+        synchronized(builtInIconCache) { builtInIconCache.size() }
+
+    internal fun putBuiltInIconForTest(resId: Int, targetPx: Int, bitmap: Bitmap) {
+        val clampedPx = normalizeBuiltInIconTargetPx(targetPx)
+        val cacheKey = builtInIconCacheKey(resId, clampedPx)
+        synchronized(builtInIconCache) {
+            builtInIconCache.put(cacheKey, bitmap)
+        }
+    }
+
     private val nonBitmapIconResIds = ConcurrentHashMap.newKeySet<Int>()
     private val inFlightIconBinds = ConcurrentHashMap<String, CopyOnWriteArrayList<PendingIconBind>>()
     private val iconMainHandler = Handler(Looper.getMainLooper())
@@ -1017,6 +1088,7 @@ internal object UiKit {
         deferAsyncDecode: Boolean = false,
     ): Boolean {
         val ctx = frame.context
+        ensureTrimMemoryRegistered(ctx)
         val radius = dp(ctx, radiusDp)
         val frameState = ensureIconFrameState(frame, radius, desc.iconFrameColor)
 

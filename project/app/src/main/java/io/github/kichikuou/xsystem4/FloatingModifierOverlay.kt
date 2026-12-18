@@ -3980,14 +3980,40 @@ class FloatingModifierOverlay(private val activity: Activity) {
             .show()
     }
 
+    @Volatile
+    internal var liveUiScalePreviewHookForTest: ((Int, Int) -> Unit)? = null
+
+    @Volatile
+    internal var redrawHookForTest: (() -> Unit)? = null
+
     private fun currentGameFontPath(): String? =
         (activity as? XSystem4Activity)?.currentGameFontPath()
 
-    private fun showFontScaleDialog() {
+    private fun requestImmediateNativeRedraw() {
+        redrawHookForTest?.invoke()
+        (activity as? XSystem4Activity)?.requestNativeRedrawSafely()
+    }
+
+    private fun applyLiveUiScalePreview(fontPct: Int, scrollbarPct: Int) {
+        val clampedFont = GameModifierBridge.clampFontScale(fontPct)
+        val clampedScrollbar = GameModifierBridge.clampScrollbarScale(scrollbarPct)
+        liveUiScalePreviewHookForTest?.invoke(clampedFont, clampedScrollbar)
+        if (GameModifierBridge.isLoaded()) {
+            try {
+                GameModifierBridge.nativeSetUiScale(clampedFont, clampedScrollbar)
+            } catch (_: Throwable) {
+            }
+        }
+        requestImmediateNativeRedraw()
+    }
+
+    @JvmName("showFontScaleDialog")
+    internal fun showFontScaleDialog() {
         val gameKey = currentUiScaleGameKey() ?: return
         val fontPath = currentGameFontPath()
         val fontId = (activity as? XSystem4Activity)?.currentGameFontIdOrNull()
             ?: FontAdjustments.fontIdForPath(activity, fontPath)
+        val currentScrollbarPct = GameModifierBridge.getScrollbarScalePercent(activity, gameKey)
         showScaleSliderDialog(
             title = tr("字体大小", "文字サイズ", "Font Size"),
             description = tr(
@@ -4003,7 +4029,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
             presets = listOf(80, 90, 100, 115, 130, 150),
             applyPct = { pct ->
                 FontAdjustments.setFontSizePercentForFontId(activity, gameKey, fontId, pct)
-                GameModifierBridge.syncUiScaleToNative(activity, gameKey, fontPath)
+                GameModifierBridge.syncUiScaleToNativeWithFontId(activity, gameKey, fontPath, fontId)
+                requestImmediateNativeRedraw()
+            },
+            previewPct = { pct ->
+                applyLiveUiScalePreview(fontPct = pct, scrollbarPct = currentScrollbarPct)
             },
             onConfirmedToast = { pct, isReset ->
                 val msg = if (isReset) {
@@ -4016,8 +4046,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
         )
     }
 
-    private fun showScrollbarScaleDialog() {
+    @JvmName("showScrollbarScaleDialog")
+    internal fun showScrollbarScaleDialog() {
         val gameKey = currentUiScaleGameKey() ?: return
+        val fontPath = currentGameFontPath()
+        val fontId = (activity as? XSystem4Activity)?.currentGameFontIdOrNull()
+            ?: FontAdjustments.fontIdForPath(activity, fontPath)
+        val currentFontPct = FontAdjustments.effectiveFontSizePercentForFontId(activity, gameKey, fontId)
         showScaleSliderDialog(
             title = tr("滚动条", "スクロールバー", "Scrollbar"),
             description = tr(
@@ -4031,7 +4066,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
             stepPct = 10,
             currentPct = GameModifierBridge.getScrollbarScalePercent(activity, gameKey),
             presets = listOf(100, 130, 160, 200, 250, 300),
-            applyPct = { pct -> GameModifierBridge.setScrollbarScalePercent(activity, gameKey, pct) },
+            applyPct = { pct ->
+                GameModifierBridge.setScrollbarScalePercent(activity, gameKey, pct)
+                requestImmediateNativeRedraw()
+            },
+            previewPct = { pct ->
+                applyLiveUiScalePreview(fontPct = currentFontPct, scrollbarPct = pct)
+            },
             onConfirmedToast = { pct, isReset ->
                 val msg = if (isReset) {
                     tr("已恢复默认 100%", "100% に戻しました", "Reset to 100%")
@@ -4137,6 +4178,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
         currentPct: Int,
         presets: List<Int>,
         applyPct: (Int) -> Unit,
+        previewPct: (Int) -> Unit,
         onConfirmedToast: (Int, Boolean) -> Unit,
         sliderQuantum: Int = 1,
         formatValue: (Int) -> String = { "$it%" },
@@ -4147,8 +4189,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 "現在倍率：${formatValue(pct)}",
                 "Current: ${formatValue(pct)}"
             )
-        },
-        previewPct: (Int) -> Unit = applyPct
+        }
     ) {
         val quantum = sliderQuantum.coerceAtLeast(1)
         val initialPct = currentPct.coerceIn(minPct, maxPct)
@@ -4238,7 +4279,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (updatingBar) return
-                updateSelected(minPct + progress * quantum, false, false)
+                updateSelected(minPct + progress * quantum, syncSeek = false, previewNow = fromUser)
             }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) {
@@ -4271,6 +4312,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
         updateSelected(selectedPct, true, false)
         scroll.addView(container)
 
+        fun revertPreviewIfUnconfirmed() {
+            if (!confirmed && lastPreviewedPct != initialPct) {
+                lastPreviewedPct = initialPct
+                previewPct(initialPct)
+            }
+        }
+
         val defaultLabel = formatValue(defaultPct)
         dialogBuilder()
             .setTitle(title)
@@ -4288,16 +4336,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 onConfirmedToast(defaultPct, true)
             }
             .setNegativeButton(R.string.cancel) { _, _ ->
-                if (!confirmed && lastPreviewedPct != initialPct) {
-                    lastPreviewedPct = initialPct
-                    previewPct(initialPct)
-                }
+                revertPreviewIfUnconfirmed()
             }
             .setOnCancelListener {
-                if (!confirmed && lastPreviewedPct != initialPct) {
-                    lastPreviewedPct = initialPct
-                    previewPct(initialPct)
-                }
+                revertPreviewIfUnconfirmed()
+            }
+            .setOnDismissListener {
+                revertPreviewIfUnconfirmed()
             }
             .show()
     }

@@ -80,6 +80,21 @@ jobs:
             rm -f "${ERR_FILE}"
           fi
 
+          # Pre-generate static latest-release.json so website visitors avoid client-side
+          # unauthenticated GitHub API rate limits (60 req/hr per IP).
+          RELEASE_API_PATH="repos/${GH_REPO}/releases/latest"
+          if [ -n "${TAG}" ]; then
+            RELEASE_API_PATH="repos/${GH_REPO}/releases/tags/${TAG}"
+          fi
+          if retry gh api "${RELEASE_API_PATH}" \
+            --jq '{tag_name: .tag_name, published_at: .published_at, html_url: .html_url, assets: [.assets[] | {name: .name, size: .size, browser_download_url: .browser_download_url}]}' \
+            > _site/latest-release.json.tmp; then
+            mv _site/latest-release.json.tmp _site/latest-release.json
+          else
+            rm -f _site/latest-release.json.tmp
+            echo "::warning::Could not generate static latest-release.json; client will fall back to live GitHub API."
+          fi
+
           if [ -n "${TAG}" ]; then
             rm -rf /tmp/pages-wasm
             mkdir -p /tmp/pages-wasm

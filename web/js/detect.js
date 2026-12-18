@@ -651,7 +651,8 @@ async function readSmallBytes(entry, maxBytes = 256 * 1024) {
 function resolveConfiguredCodeFile(codeName, dirPath, dirNode, fileIndexByLowerPath) {
   if (!codeName) return null;
   const cleaned = codeName.replace(/\\/g, '/').trim().replace(/^\/+/, '');
-  if (!cleaned || cleaned.includes('..') || cleaned.includes(':')) return null;
+  const segments = cleaned.split('/');
+  if (!cleaned || cleaned.includes('\0') || segments.includes('..') || cleaned.includes(':')) return null;
 
   // Check exact relative path inside candidate root first
   const fullLower = (dirPath ? `${dirPath}/${cleaned}` : cleaned).toLowerCase();

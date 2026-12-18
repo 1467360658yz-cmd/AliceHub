@@ -109,6 +109,9 @@ static struct {
 	uint64_t driver_fingerprint;
 	uint32_t max_files;
 	size_t max_bytes;
+	bool budget_tracked;
+	size_t tracked_files;
+	size_t tracked_bytes;
 	uint32_t hits;
 	uint32_t misses;
 	uint32_t stores;
@@ -304,18 +307,56 @@ static void sha256_update_lstr(struct sha256_ctx *ctx, const char *s)
 }
 
 /* --------------------------------------------------------------------------
- * IEEE 802.3 CRC32 (zero external dependencies)
+ * IEEE 802.3 CRC32 (slicing-by-4 table, matches zlib crc32() bit-for-bit
+ * with zero external link dependencies for standalone test harnesses)
  * -------------------------------------------------------------------------- */
+
+static uint32_t sc_crc32_tables[4][256];
+static bool sc_crc32_tables_ready = false;
+
+static void sc_crc32_init_tables(void)
+{
+	if (sc_crc32_tables_ready)
+		return;
+	for (uint32_t i = 0; i < 256u; i++) {
+		uint32_t c = i;
+		for (int bit = 0; bit < 8; bit++) {
+			uint32_t mask = 0u - (c & 1u);
+			c = (c >> 1) ^ (0xedb88320u & mask);
+		}
+		sc_crc32_tables[0][i] = c;
+	}
+	for (uint32_t i = 0; i < 256u; i++) {
+		uint32_t c = sc_crc32_tables[0][i];
+		for (int t = 1; t < 4; t++) {
+			c = sc_crc32_tables[0][c & 0xffu] ^ (c >> 8);
+			sc_crc32_tables[t][i] = c;
+		}
+	}
+	sc_crc32_tables_ready = true;
+}
 
 static uint32_t sc_crc32(const uint8_t *data, size_t len)
 {
+	if (!sc_crc32_tables_ready)
+		sc_crc32_init_tables();
 	uint32_t crc = 0xffffffffu;
-	for (size_t i = 0; i < len; i++) {
-		crc ^= data[i];
-		for (int bit = 0; bit < 8; bit++) {
-			uint32_t mask = -(crc & 1u);
-			crc = (crc >> 1) ^ (0xedb88320u & mask);
-		}
+	size_t i = 0;
+	while (i + 4u <= len) {
+		uint32_t w = ((uint32_t)data[i])
+		           | ((uint32_t)data[i + 1u] << 8)
+		           | ((uint32_t)data[i + 2u] << 16)
+		           | ((uint32_t)data[i + 3u] << 24);
+		crc ^= w;
+		crc = sc_crc32_tables[3][crc & 0xffu]
+		    ^ sc_crc32_tables[2][(crc >> 8) & 0xffu]
+		    ^ sc_crc32_tables[1][(crc >> 16) & 0xffu]
+		    ^ sc_crc32_tables[0][(crc >> 24) & 0xffu];
+		i += 4u;
+	}
+	while (i < len) {
+		crc = sc_crc32_tables[0][(crc ^ data[i]) & 0xffu] ^ (crc >> 8);
+		i++;
 	}
 	return ~crc;
 }
@@ -691,6 +732,7 @@ static void sc_prune_cache_budget(const char *keep_filename)
 	size_t n_entries = 0;
 	size_t cap = 0;
 	size_t total_bytes = 0;
+	bool scan_complete = true;
 
 #ifdef _WIN32
 	char pattern[PATH_MAX];
@@ -719,8 +761,10 @@ static void sc_prune_cache_budget(const char *keep_filename)
 		if (n_entries == cap) {
 			size_t ncap = cap ? cap * 2 : 64;
 			struct sc_cache_entry *nptr = realloc(entries, ncap * sizeof(*entries));
-			if (!nptr)
+			if (!nptr) {
+				scan_complete = false;
 				break;
+			}
 			entries = nptr;
 			cap = ncap;
 		}
@@ -752,8 +796,10 @@ static void sc_prune_cache_budget(const char *keep_filename)
 		if (n_entries == cap) {
 			size_t ncap = cap ? cap * 2 : 64;
 			struct sc_cache_entry *nptr = realloc(entries, ncap * sizeof(*entries));
-			if (!nptr)
+			if (!nptr) {
+				scan_complete = false;
 				break;
+			}
 			entries = nptr;
 			cap = ncap;
 		}
@@ -774,6 +820,11 @@ static void sc_prune_cache_budget(const char *keep_filename)
 
 	size_t live_files = n_entries;
 	if (live_files <= sc.max_files && total_bytes <= sc.max_bytes) {
+		if (scan_complete) {
+			sc.budget_tracked = true;
+			sc.tracked_files = live_files;
+			sc.tracked_bytes = total_bytes;
+		}
 		free(entries);
 		return;
 	}
@@ -793,6 +844,11 @@ static void sc_prune_cache_budget(const char *keep_filename)
 			live_files--;
 			sc.purged_files++;
 		}
+	}
+	if (scan_complete) {
+		sc.budget_tracked = true;
+		sc.tracked_files = live_files;
+		sc.tracked_bytes = total_bytes;
 	}
 	free(entries);
 }
@@ -935,6 +991,9 @@ static void sc_check_driver_signature(void)
 	if (!matches) {
 		uint32_t purged = sc_purge_cache_files(sc.cache_dir);
 		sc.purged_files += purged;
+		sc.budget_tracked = true;
+		sc.tracked_files = 0;
+		sc.tracked_bytes = 0;
 		if (purged > 0) {
 			NOTICE("Shader binary cache: driver fingerprint changed (%016" PRIx64 "), purged %u stale entries",
 				sc.driver_fingerprint, purged);
@@ -957,6 +1016,9 @@ static void sc_reset_runtime_handles(void)
 	sc.num_formats = 0;
 	sc.enabled = false;
 	sc.driver_fingerprint = 0;
+	sc.budget_tracked = false;
+	sc.tracked_files = 0;
+	sc.tracked_bytes = 0;
 	sc.fn_program_parameteri = NULL;
 	sc.fn_get_program_binary = NULL;
 	sc.fn_program_binary = NULL;
@@ -1274,7 +1336,8 @@ bool gfx_shader_cache_store_program(const char *key_hex, GLuint program)
 		return false;
 	}
 
-	bool ok = sc_write_file_atomic(dst_path, blob, SC_HEADER_SIZE + (size_t)written);
+	size_t stored_bytes = SC_HEADER_SIZE + (size_t)written;
+	bool ok = sc_write_file_atomic(dst_path, blob, stored_bytes);
 	free(blob);
 	if (!ok) {
 		sc.store_failures++;
@@ -1282,6 +1345,15 @@ bool gfx_shader_cache_store_program(const char *key_hex, GLuint program)
 	}
 
 	sc.stores++;
+	if (sc.budget_tracked) {
+		sc.tracked_files++;
+		if (stored_bytes <= SIZE_MAX - sc.tracked_bytes)
+			sc.tracked_bytes += stored_bytes;
+		else
+			sc.tracked_bytes = SIZE_MAX;
+		if (sc.tracked_files <= sc.max_files && sc.tracked_bytes <= sc.max_bytes)
+			return true;
+	}
 	sc_prune_cache_budget(filename);
 	return true;
 }

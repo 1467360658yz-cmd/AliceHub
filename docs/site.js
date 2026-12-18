@@ -232,7 +232,7 @@ let modalOpen = false;
    ========================================================================== */
 function initThreeWall() {
   const canvas = document.getElementById('webgl-stage');
-  if (!canvas) return { triggerPop: () => {} };
+  if (!canvas) return { triggerPop: () => {}, syncPlayback: () => {} };
 
   let renderer;
   try {
@@ -240,19 +240,29 @@ function initThreeWall() {
       canvas,
       antialias: true,
       alpha: false,
-      powerPreference: 'high-performance',
     });
   } catch {
-    return { triggerPop: () => {} };
+    return { triggerPop: () => {}, syncPlayback: () => {} };
   }
 
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  let viewportW = Math.max(1, window.innerWidth);
+  let viewportH = Math.max(1, window.innerHeight);
+
+  function getTargetDpr() {
+    const isMobile =
+      viewportW < 720 ||
+      (typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 0);
+    return Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
+  }
+
+  const initialDpr = getTargetDpr();
+  renderer.setPixelRatio(initialDpr);
+  renderer.setSize(viewportW, viewportH, false);
   renderer.setClearColor(0x070709, 1);
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 80);
-  camera.position.set(0, 0, window.innerWidth < 720 ? 15.2 : 12.8);
+  const camera = new THREE.PerspectiveCamera(42, viewportW / viewportH, 0.1, 80);
+  camera.position.set(0, 0, viewportW < 720 ? 15.2 : 12.8);
 
   const auroraMat = new THREE.ShaderMaterial({
     depthWrite: false,
@@ -416,7 +426,7 @@ function initThreeWall() {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: { uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) } },
+    uniforms: { uPixelRatio: { value: initialDpr } },
     vertexShader: `
       attribute float aScale; attribute vec3 aColor; varying vec3 vColor; uniform float uPixelRatio;
       void main() {
@@ -466,8 +476,8 @@ function initThreeWall() {
 
   window.addEventListener('pointermove', (e) => {
     if (modalOpen) return;
-    const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-    const ny = -(e.clientY / Math.max(1, window.innerHeight)) * 2 + 1;
+    const nx = (e.clientX / viewportW) * 2 - 1;
+    const ny = -(e.clientY / viewportH) * 2 + 1;
     mouse.tx = nx;
     mouse.ty = ny;
     pointerNdc.set(nx, ny);
@@ -485,8 +495,8 @@ function initThreeWall() {
     dragging = false;
     canvas.classList.remove('is-dragging');
     if (dragMoved < 8) {
-      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-      const ny = -(e.clientY / Math.max(1, window.innerHeight)) * 2 + 1;
+      const nx = (e.clientX / viewportW) * 2 - 1;
+      const ny = -(e.clientY / viewportH) * 2 + 1;
       raycaster.setFromCamera(new THREE.Vector2(nx, ny), camera);
       const hits = raycaster.intersectObjects(meshes, false);
       if (hits.length > 0) {
@@ -506,14 +516,14 @@ function initThreeWall() {
   });
 
   window.addEventListener('resize', () => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    camera.aspect = w / h;
-    camera.position.z = w < 720 ? 15.2 : 12.8;
+    viewportW = Math.max(1, window.innerWidth);
+    viewportH = Math.max(1, window.innerHeight);
+    camera.aspect = viewportW / viewportH;
+    camera.position.z = viewportW < 720 ? 15.2 : 12.8;
     camera.updateProjectionMatrix();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = getTargetDpr();
     renderer.setPixelRatio(dpr);
-    renderer.setSize(w, h, false);
+    renderer.setSize(viewportW, viewportH, false);
     pMat.uniforms.uPixelRatio.value = dpr;
     if (REDUCED_MOTION) renderOnce();
   }, { passive: true });
@@ -521,9 +531,21 @@ function initThreeWall() {
   let lastTime = performance.now();
   let elapsed = 0;
   let rayTick = 0;
+  let rafId = 0;
+  let loopPaused = false;
+
+  function shouldPauseWall() {
+    return Boolean(document.hidden || modalOpen);
+  }
 
   function animate(now) {
-    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    rafId = 0;
+    if (!REDUCED_MOTION && shouldPauseWall()) {
+      loopPaused = true;
+      return;
+    }
+
+    const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
     lastTime = now;
     elapsed += REDUCED_MOTION ? 0 : dt;
 
@@ -531,7 +553,7 @@ function initThreeWall() {
     mouse.y += (mouse.ty - mouse.y) * 0.055;
     if (!dragging) dragVel *= 0.93;
 
-    const baseZ = window.innerWidth < 720 ? 15.2 : 12.8;
+    const baseZ = viewportW < 720 ? 15.2 : 12.8;
     camera.position.x = mouse.x * 1.0;
     camera.position.y = mouse.y * 0.55;
     camera.position.z = baseZ;
@@ -613,11 +635,36 @@ function initThreeWall() {
     }
 
     renderer.render(scene, camera);
-    if (!REDUCED_MOTION) requestAnimationFrame(animate);
+    if (!REDUCED_MOTION) {
+      if (shouldPauseWall()) {
+        loopPaused = true;
+      } else {
+        rafId = requestAnimationFrame(animate);
+      }
+    }
   }
 
+  function syncPlayback() {
+    if (REDUCED_MOTION) return;
+    if (shouldPauseWall()) {
+      loopPaused = true;
+      if (rafId) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        rafId = 0;
+      }
+    } else if (loopPaused || !rafId) {
+      loopPaused = false;
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(animate);
+    }
+  }
+
+  document.addEventListener('visibilitychange', syncPlayback);
+
   animate(performance.now());
-  return { triggerPop };
+  return { triggerPop, syncPlayback };
 }
 
 /* ==========================================================================
@@ -633,7 +680,7 @@ function initAliceEmblem(triggerPop) {
   if (!REDUCED_MOTION) {
     const scheduleBlink = () => {
       setTimeout(() => {
-        if (!box.classList.contains('is-winking')) {
+        if (!document.hidden && !modalOpen && !box.classList.contains('is-winking')) {
           box.classList.add('is-blinking');
           setTimeout(() => box.classList.remove('is-blinking'), 110);
         }
@@ -642,9 +689,19 @@ function initAliceEmblem(triggerPop) {
     };
     scheduleBlink();
 
+    let cachedBoxRect = null;
+    const refreshBoxRect = () => {
+      cachedBoxRect = typeof box.getBoundingClientRect === 'function' ? box.getBoundingClientRect() : null;
+    };
+    refreshBoxRect();
+    window.addEventListener('resize', refreshBoxRect, { passive: true });
+    window.addEventListener('scroll', refreshBoxRect, { passive: true });
+
     window.addEventListener('pointermove', (e) => {
-      if (modalOpen || !eyeM || !eyeC) return;
-      const r = box.getBoundingClientRect();
+      if (modalOpen || document.hidden || !eyeM || !eyeC) return;
+      if (!cachedBoxRect) refreshBoxRect();
+      const r = cachedBoxRect;
+      if (!r) return;
       const dx = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / 240));
       const dy = Math.max(-1, Math.min(1, (e.clientY - (r.top + r.height * 0.7)) / 240));
       const tr = `translate3d(${(dx * 1.8).toFixed(2)}px, ${(dy * 1.3).toFixed(2)}px, 0)`;
@@ -663,7 +720,7 @@ function initAliceEmblem(triggerPop) {
 /* ==========================================================================
    3. RELEASE MODAL, HUD, I18N & LIVE GITHUB RELEASE SYNC
    ========================================================================== */
-function initModal() {
+function initModal(onModalStateChange = () => {}) {
   const dlModal = document.getElementById('dl-modal');
   const qqModal = document.getElementById('qq-modal');
   const tgModal = document.getElementById('tg-modal');
@@ -679,6 +736,7 @@ function initModal() {
     if (qqModal) qqModal.setAttribute('hidden', '');
     if (tgModal) tgModal.setAttribute('hidden', '');
     if (discordModal) discordModal.setAttribute('hidden', '');
+    onModalStateChange();
     if (restoreFocus && lastTrigger && typeof lastTrigger.focus === 'function') {
       lastTrigger.focus();
     }
@@ -692,6 +750,7 @@ function initModal() {
     activeModal = el;
     lastTrigger = trigger || document.activeElement;
     el.removeAttribute('hidden');
+    onModalStateChange();
     const focusables = el.querySelectorAll(focusableSel);
     if (focusables.length > 0) focusables[0].focus();
   };
@@ -751,28 +810,41 @@ function applyReleaseUI() {
   }
 }
 
+function applyReleaseData(data) {
+  if (!data || !data.tag_name || !Array.isArray(data.assets)) return false;
+  RELEASE.tag = data.tag_name;
+  const fmt = (b) => `${(b / (1024 * 1024)).toFixed(1)} MiB`;
+  for (const [platform, suffixes] of Object.entries(ASSET_SUFFIXES)) {
+    let asset = null;
+    for (const suffix of [].concat(suffixes)) {
+      asset = data.assets.find((a) => (a.name || '').toLowerCase().endsWith(suffix));
+      if (asset) break;
+    }
+    if (asset?.browser_download_url) {
+      RELEASE.assets[platform] = { size: fmt(asset.size), url: asset.browser_download_url };
+    }
+  }
+  applyReleaseUI();
+  return true;
+}
+
 function fetchLatestRelease() {
-  fetch('https://api.github.com/repos/TomorrowX6/AliceHub/releases/latest', {
-    headers: { Accept: 'application/vnd.github+json' },
-  })
+  const fetchLiveApi = () =>
+    fetch('https://api.github.com/repos/TomorrowX6/AliceHub/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((live) => {
+        applyReleaseData(live);
+      })
+      .catch(() => {});
+
+  fetch('./latest-release.json', { headers: { Accept: 'application/json' } })
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
-      if (!data || !data.tag_name || !Array.isArray(data.assets)) return;
-      RELEASE.tag = data.tag_name;
-      const fmt = (b) => `${(b / (1024 * 1024)).toFixed(1)} MiB`;
-      for (const [platform, suffixes] of Object.entries(ASSET_SUFFIXES)) {
-        let asset = null;
-        for (const suffix of [].concat(suffixes)) {
-          asset = data.assets.find((a) => (a.name || '').toLowerCase().endsWith(suffix));
-          if (asset) break;
-        }
-        if (asset?.browser_download_url) {
-          RELEASE.assets[platform] = { size: fmt(asset.size), url: asset.browser_download_url };
-        }
-      }
-      applyReleaseUI();
+      if (!applyReleaseData(data)) return fetchLiveApi();
     })
-    .catch(() => {});
+    .catch(() => fetchLiveApi());
 }
 
 let toastTimer = null;
@@ -824,7 +896,7 @@ function resolveInitialLang() {
    ========================================================================== */
 const wall = initThreeWall();
 initAliceEmblem(wall.triggerPop);
-initModal();
+initModal(wall.syncPlayback);
 applyReleaseUI();
 applyLanguage(resolveInitialLang());
 fetchLatestRelease();

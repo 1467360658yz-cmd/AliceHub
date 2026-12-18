@@ -146,7 +146,17 @@ async function loadSystem3MdaAssets() {
       while (cursor < list.length) {
         const idx = cursor++;
         const rawName = String(list[idx] || '').trim();
-        if (!rawName || rawName.includes('..') || rawName.includes('/')) continue;
+        const segments = rawName.replace(/\\/g, '/').split('/');
+        if (
+          !rawName ||
+          rawName.includes('\0') ||
+          rawName.includes('/') ||
+          rawName.includes('\\') ||
+          segments.includes('..') ||
+          rawName === '.'
+        ) {
+          continue;
+        }
         const bytes = await fetchBinaryOptional(`${MDA_BASE_URL}${encodeURIComponent(rawName)}`);
         if (bytes) {
           map.set(rawName, bytes);
@@ -364,6 +374,8 @@ export async function launchGameRuntime({
   onWindowSizeChanged = null,
   onSyncComplete = null,
   onSyncError = null,
+  onContextLost = null,
+  onContextRestored = null,
   onExit = null,
   onLog = null,
 }) {
@@ -379,6 +391,8 @@ export async function launchGameRuntime({
   let handleVisibility = null;
   let handlePageHide = null;
   let handleBeforeUnload = null;
+  let handleContextLost = null;
+  let handleContextRestored = null;
   let syncHookRef = null;
 
   const encoding = launchOptions.encoding || game.encoding || 'auto';
@@ -388,6 +402,7 @@ export async function launchGameRuntime({
       : null;
   const hasCustomFont = Boolean(customFontBytes);
   const initialMixer = launchOptions.audioMixer || null;
+  let userMasterMuted = Boolean(initialMixer && ((initialMixer.muteMask | 0) & 1) !== 0);
   const initialUpscaler = launchOptions.upscaler || null;
   const initialUiScale = launchOptions.uiScale || null;
   const initialDisplaySize = launchOptions.initialDisplaySize || null;
@@ -400,10 +415,14 @@ export async function launchGameRuntime({
     }
   };
 
+  function getEngineAudioContext() {
+    return wasmModule?.SDL2?.audioContext || wasmModule?.AL?.currentCtx?.audioCtx || null;
+  }
+
   function unlockAudio() {
     if (stopped) return;
     if (game.engine === ENGINES.XSYSTEM4) {
-      const sdlCtx = wasmModule?.SDL2?.audioContext || wasmModule?.AL?.currentCtx?.audioCtx;
+      const sdlCtx = getEngineAudioContext();
       if (
         sdlCtx &&
         sdlCtx.state !== 'running' &&
@@ -417,6 +436,35 @@ export async function launchGameRuntime({
     bridge?.unlockAudio();
   }
 
+  function suspendAudio() {
+    if (stopped) return;
+    if (game.engine === ENGINES.XSYSTEM4) {
+      const sdlCtx = getEngineAudioContext();
+      if (sdlCtx && sdlCtx.state === 'running' && typeof sdlCtx.suspend === 'function') {
+        sdlCtx.suspend().catch(() => {});
+      }
+      return;
+    }
+    bridge?.suspendAudio?.();
+  }
+
+  function resumeAudioOnVisible() {
+    if (stopped || userMasterMuted) return;
+    if (game.engine === ENGINES.XSYSTEM4) {
+      const sdlCtx = getEngineAudioContext();
+      if (
+        sdlCtx &&
+        sdlCtx.state !== 'running' &&
+        sdlCtx.state !== 'closed' &&
+        typeof sdlCtx.resume === 'function'
+      ) {
+        sdlCtx.resume().catch(() => {});
+      }
+      return;
+    }
+    bridge?.resumeAudio?.();
+  }
+
   const cleanupOnLaunchFailure = () => {
     stopped = true;
     stopping = true;
@@ -424,6 +472,10 @@ export async function launchGameRuntime({
       if (handleVisibility) document.removeEventListener('visibilitychange', handleVisibility);
       if (handlePageHide) window.removeEventListener('pagehide', handlePageHide);
       if (handleBeforeUnload) window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (canvas && typeof canvas.removeEventListener === 'function') {
+        if (handleContextLost) canvas.removeEventListener('webglcontextlost', handleContextLost, false);
+        if (handleContextRestored) canvas.removeEventListener('webglcontextrestored', handleContextRestored, false);
+      }
       listenersAttached = false;
     }
     if (syncHookRef && globalThis.alicehubSyncFS === syncHookRef) {
@@ -665,7 +717,7 @@ export async function launchGameRuntime({
     await lazyFs.mountGameFiles(fileMap, '/game');
     checkAborted();
 
-    // Lifecycle listeners for save durability, foreground audio unlock, & background mute
+    // Lifecycle listeners for save durability, AudioContext suspend/resume, & WebGL context recovery
     handleVisibility = () => {
       if (stopped) return;
       const isHidden = Boolean(document.hidden);
@@ -678,9 +730,10 @@ export async function launchGameRuntime({
         }
       }
       if (isHidden) {
+        suspendAudio();
         bridge.flushSyncFs().catch(() => {});
       } else {
-        unlockAudio();
+        resumeAudioOnVisible();
       }
     };
     handlePageHide = () => {
@@ -696,9 +749,25 @@ export async function launchGameRuntime({
         return '';
       }
     };
+    handleContextLost = (e) => {
+      if (typeof e?.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (stopped) return;
+      bridge?.flushSyncFs().catch(() => {});
+      onContextLost?.(e);
+    };
+    handleContextRestored = (e) => {
+      if (stopped) return;
+      onContextRestored?.(e);
+    };
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('beforeunload', handleBeforeUnload);
+    if (canvas && typeof canvas.addEventListener === 'function') {
+      canvas.addEventListener('webglcontextlost', handleContextLost, false);
+      canvas.addEventListener('webglcontextrestored', handleContextRestored, false);
+    }
     listenersAttached = true;
 
     // Build exact CLI arguments & launch
@@ -865,6 +934,7 @@ export async function launchGameRuntime({
     const s = Math.max(0, Math.min(200, Math.round(se)));
     const v = Math.max(0, Math.min(200, Math.round(voice)));
     const mask = (muteMask | 0) & 0x0f;
+    userMasterMuted = (mask & 1) !== 0;
     if (!wasmModule || stopped) return { master: m, bgm: b, se: s, voice: v, muteMask: mask };
     if (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule._alicehub_xsystem4_set_audio_mixer === 'function') {
       wasmModule._alicehub_xsystem4_set_audio_mixer(m, b, s, v, mask);
@@ -1137,6 +1207,10 @@ export async function launchGameRuntime({
       if (handleVisibility) document.removeEventListener('visibilitychange', handleVisibility);
       if (handlePageHide) window.removeEventListener('pagehide', handlePageHide);
       if (handleBeforeUnload) window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (canvas && typeof canvas.removeEventListener === 'function') {
+        if (handleContextLost) canvas.removeEventListener('webglcontextlost', handleContextLost, false);
+        if (handleContextRestored) canvas.removeEventListener('webglcontextrestored', handleContextRestored, false);
+      }
       listenersAttached = false;
     }
 

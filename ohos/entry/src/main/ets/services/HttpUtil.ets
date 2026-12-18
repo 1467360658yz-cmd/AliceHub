@@ -2,7 +2,9 @@ import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { CancelToken, ALICEHUB_CDN_ORIGIN } from '../model/Types';
-import { bytesToHexLower, ensureDirSync, parentDir, removeRecursiveSync } from './FileUtil';
+import { bytesToHexLower, parentDir, removeRecursiveAsync } from './FileUtil';
+
+const MAX_WRITE_COALESCE_BYTES: number = 256 * 1024;
 
 export interface HttpTextResponse {
   statusCode: number;
@@ -179,6 +181,64 @@ export async function httpPostJson(
   }
 }
 
+async function ensureDirAsync(dirPath: string): Promise<void> {
+  if (dirPath.length === 0) {
+    return;
+  }
+  try {
+    if (await fs.access(dirPath)) {
+      return;
+    }
+  } catch (_err) {
+    // Directory does not exist yet
+  }
+  const normalized: string = dirPath.endsWith('/') ? dirPath.substring(0, dirPath.length - 1) : dirPath;
+  const parts: string[] = normalized.split('/');
+  let current: string = normalized.startsWith('/') ? '' : '.';
+  for (let i = 0; i < parts.length; i++) {
+    const seg: string = parts[i];
+    if (seg.length === 0) {
+      continue;
+    }
+    current = current + '/' + seg;
+    let exists: boolean = false;
+    try {
+      exists = await fs.access(current);
+    } catch (_e) {
+      exists = false;
+    }
+    if (!exists) {
+      try {
+        await fs.mkdir(current);
+      } catch (_mkErr) {
+        let isDir: boolean = false;
+        try {
+          const st: fs.Stat = await fs.stat(current);
+          isDir = st.isDirectory();
+        } catch (_stErr) {
+          isDir = false;
+        }
+        if (!isDir) {
+          throw new Error('无法创建目录: ' + current);
+        }
+      }
+    }
+  }
+}
+
+async function writeBufferFullyAsync(fd: number, data: ArrayBuffer): Promise<void> {
+  const total: number = data.byteLength;
+  let offset: number = 0;
+  while (offset < total) {
+    const slice: ArrayBuffer = offset === 0 ? data : data.slice(offset);
+    const writtenNow: number = await fs.write(fd, slice);
+    if (writtenNow <= 0) {
+      throw new Error('磁盘写入失败');
+    }
+    offset += writtenNow;
+  }
+}
+
 export async function downloadFileToPath(
   url: string,
   destPath: string,
@@ -188,7 +248,7 @@ export async function downloadFileToPath(
   cancelToken?: CancelToken
 ): Promise<StreamDownloadResult> {
   const effectiveUrl: string = canonicalCdnUrl(url);
-  ensureDirSync(parentDir(destPath));
+  await ensureDirAsync(parentDir(destPath));
   const partPath: string = destPath + '.part';
   const maxAttempts: number = 3;
   let lastError: Error = new Error('下载失败');
@@ -197,7 +257,7 @@ export async function downloadFileToPath(
     if (cancelToken !== undefined) {
       cancelToken.throwIfCancelled();
     }
-    removeRecursiveSync(partPath);
+    await removeRecursiveAsync(partPath);
     let req: http.HttpRequest | null = null;
     let outFile: fs.File | null = null;
     let fileClosed: boolean = false;
@@ -205,11 +265,19 @@ export async function downloadFileToPath(
     let writeErrorMsg: string = '';
     let lastEmitMs: number = 0;
 
-    const closeOut = (): void => {
+    const pendingChunks: ArrayBuffer[] = [];
+    let queueHead: number = 0;
+    let pumpActive: boolean = false;
+    let streamStopped: boolean = false;
+    let pumpPromise: Promise<void> = Promise.resolve();
+
+    const closeOutAsync = async (): Promise<void> => {
       if (!fileClosed && outFile !== null) {
         fileClosed = true;
+        const fdToClose: number = outFile.fd;
+        outFile = null;
         try {
-          fs.closeSync(outFile.fd);
+          await fs.close(fdToClose);
         } catch (_e) {
           // Ignore
         }
@@ -226,10 +294,53 @@ export async function downloadFileToPath(
       }
     };
 
+    const takeNextBatch = (): ArrayBuffer | null => {
+      if (queueHead >= pendingChunks.length) {
+        pendingChunks.length = 0;
+        queueHead = 0;
+        return null;
+      }
+      const first: ArrayBuffer = pendingChunks[queueHead];
+      queueHead += 1;
+      if (first.byteLength >= MAX_WRITE_COALESCE_BYTES || queueHead >= pendingChunks.length) {
+        if (queueHead >= pendingChunks.length) {
+          pendingChunks.length = 0;
+          queueHead = 0;
+        }
+        return first;
+      }
+      const batchList: ArrayBuffer[] = [first];
+      let totalLen: number = first.byteLength;
+      while (
+        queueHead < pendingChunks.length &&
+        totalLen + pendingChunks[queueHead].byteLength <= MAX_WRITE_COALESCE_BYTES
+      ) {
+        const nextBuf: ArrayBuffer = pendingChunks[queueHead];
+        queueHead += 1;
+        batchList.push(nextBuf);
+        totalLen += nextBuf.byteLength;
+      }
+      if (queueHead >= pendingChunks.length) {
+        pendingChunks.length = 0;
+        queueHead = 0;
+      }
+      if (batchList.length === 1) {
+        return first;
+      }
+      const merged: Uint8Array = new Uint8Array(totalLen);
+      let pos: number = 0;
+      for (let i = 0; i < batchList.length; i++) {
+        const part: Uint8Array = new Uint8Array(batchList[i]);
+        merged.set(part, pos);
+        pos += part.byteLength;
+      }
+      return merged.buffer;
+    };
+
     try {
       req = http.createHttp();
       const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
-      outFile = fs.openSync(
+      outFile = await fs.open(
         partPath,
         fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
       );
@@ -237,29 +348,93 @@ export async function downloadFileToPath(
         cancelToken.onCancel(abortFn);
       }
 
+      // Serialized async pump: offloads disk writes (fs.write) and SHA-256
+      // updates (md.update) onto native worker threads while preserving strict
+      // FIFO chunk order for both the output file and the digest.
+      const drainPendingChunks = async (): Promise<void> => {
+        try {
+          while (true) {
+            const batch: ArrayBuffer | null = takeNextBatch();
+            if (batch === null) {
+              break;
+            }
+            if (streamStopped || writeErrorMsg.length > 0 || fileClosed || outFile === null) {
+              pendingChunks.length = 0;
+              queueHead = 0;
+              break;
+            }
+            if (cancelToken !== undefined && cancelToken.isCancelled()) {
+              writeErrorMsg = '操作已取消';
+              pendingChunks.length = 0;
+              queueHead = 0;
+              abortFn();
+              break;
+            }
+            try {
+              await writeBufferFullyAsync(outFile.fd, batch);
+              const blob: cryptoFramework.DataBlob = { data: new Uint8Array(batch) };
+              await md.update(blob);
+              written += batch.byteLength;
+              if (onProgress !== undefined) {
+                const now: number = Date.now();
+                if (now - lastEmitMs >= 80) {
+                  lastEmitMs = now;
+                  onProgress(written, expectedSize > 0 ? expectedSize : written);
+                }
+              }
+            } catch (ioErr) {
+              writeErrorMsg = ioErr instanceof Error ? ioErr.message : String(ioErr);
+              pendingChunks.length = 0;
+              queueHead = 0;
+              abortFn();
+              break;
+            }
+          }
+        } finally {
+          pumpActive = false;
+          if (!streamStopped && queueHead < pendingChunks.length && writeErrorMsg.length === 0 && !fileClosed && outFile !== null) {
+            pumpActive = true;
+            pumpPromise = drainPendingChunks();
+          }
+        }
+      };
+
+      const drainAllWrites = async (): Promise<void> => {
+        while (true) {
+          if (pumpActive) {
+            await pumpPromise;
+            continue;
+          }
+          if (
+            !streamStopped &&
+            queueHead < pendingChunks.length &&
+            writeErrorMsg.length === 0 &&
+            !fileClosed &&
+            outFile !== null
+          ) {
+            pumpActive = true;
+            pumpPromise = drainPendingChunks();
+            await pumpPromise;
+            continue;
+          }
+          break;
+        }
+      };
+
       req.on('dataReceive', (chunk: ArrayBuffer) => {
-        if (writeErrorMsg.length > 0 || fileClosed || outFile === null) {
+        if (streamStopped || writeErrorMsg.length > 0 || fileClosed || outFile === null) {
           return;
         }
         if (cancelToken !== undefined && cancelToken.isCancelled()) {
           writeErrorMsg = '操作已取消';
+          abortFn();
           return;
         }
         if (chunk.byteLength > 0) {
-          try {
-            fs.writeSync(outFile.fd, chunk);
-            const blob: cryptoFramework.DataBlob = { data: new Uint8Array(chunk) };
-            md.updateSync(blob);
-            written += chunk.byteLength;
-            if (onProgress !== undefined) {
-              const now: number = Date.now();
-              if (now - lastEmitMs >= 80) {
-                lastEmitMs = now;
-                onProgress(written, expectedSize > 0 ? expectedSize : written);
-              }
-            }
-          } catch (ioErr) {
-            writeErrorMsg = ioErr instanceof Error ? ioErr.message : String(ioErr);
+          pendingChunks.push(chunk);
+          if (!pumpActive) {
+            pumpActive = true;
+            pumpPromise = drainPendingChunks();
           }
         }
       });
@@ -275,10 +450,11 @@ export async function downloadFileToPath(
         readTimeout: 60000
       };
       const statusCode: number = await req.requestInStream(effectiveUrl, options);
-      closeOut();
+      await drainAllWrites();
+      await closeOutAsync();
 
       if (cancelToken !== undefined && cancelToken.isCancelled()) {
-        removeRecursiveSync(partPath);
+        await removeRecursiveAsync(partPath);
         throw new Error('操作已取消');
       }
       if (writeErrorMsg.length > 0) {
@@ -287,28 +463,28 @@ export async function downloadFileToPath(
       if (statusCode !== 200) {
         if (isRetryableStatus(statusCode) && attempt + 1 < maxAttempts) {
           lastError = new Error('下载失败 (HTTP ' + statusCode.toString() + ')');
-          removeRecursiveSync(partPath);
+          await removeRecursiveAsync(partPath);
           await delayMs((attempt + 1) * 700);
           continue;
         }
-        removeRecursiveSync(partPath);
+        await removeRecursiveAsync(partPath);
         throw new Error('下载失败 (HTTP ' + statusCode.toString() + ')');
       }
       if (expectedSize > 0 && written !== expectedSize) {
-        removeRecursiveSync(partPath);
+        await removeRecursiveAsync(partPath);
         throw new Error('文件大小校验失败: 预期 ' + expectedSize.toString() + ' 字节，实际 ' + written.toString() + ' 字节');
       }
 
-      const digest: cryptoFramework.DataBlob = md.digestSync();
+      const digest: cryptoFramework.DataBlob = await md.digest();
       const actualSha: string = bytesToHexLower(digest.data);
       const wantSha: string = expectedSha256.trim().toLowerCase();
       if (wantSha.length === 64 && actualSha !== wantSha) {
-        removeRecursiveSync(partPath);
+        await removeRecursiveAsync(partPath);
         throw new Error('文件 SHA-256 完整性校验失败');
       }
 
-      removeRecursiveSync(destPath);
-      fs.renameSync(partPath, destPath);
+      await removeRecursiveAsync(destPath);
+      await fs.rename(partPath, destPath);
       if (onProgress !== undefined) {
         onProgress(written, expectedSize > 0 ? expectedSize : written);
       }
@@ -317,18 +493,42 @@ export async function downloadFileToPath(
         sha256: actualSha
       };
     } catch (err) {
-      closeOut();
-      removeRecursiveSync(partPath);
+      streamStopped = true;
+      pendingChunks.length = 0;
+      queueHead = 0;
+      while (pumpActive) {
+        try {
+          await pumpPromise;
+        } catch (_pumpErr) {
+          // Ignore
+        }
+      }
+      await closeOutAsync();
+      await removeRecursiveAsync(partPath);
       if (cancelToken !== undefined && cancelToken.isCancelled()) {
         throw new Error('操作已取消');
       }
-      lastError = err instanceof Error ? err : new Error(String(err));
+      if (writeErrorMsg.length > 0) {
+        lastError = new Error(writeErrorMsg);
+      } else {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
       if (attempt + 1 >= maxAttempts) {
         throw lastError;
       }
       await delayMs((attempt + 1) * 700);
     } finally {
-      closeOut();
+      streamStopped = true;
+      pendingChunks.length = 0;
+      queueHead = 0;
+      while (pumpActive) {
+        try {
+          await pumpPromise;
+        } catch (_pumpErr) {
+          // Ignore
+        }
+      }
+      await closeOutAsync();
       if (cancelToken !== undefined) {
         cancelToken.removeOnCancel(abortFn);
       }

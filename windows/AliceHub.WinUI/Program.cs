@@ -6,10 +6,66 @@ namespace AliceHub.WinUI;
 
 public static class Program
 {
+    internal const string SingleInstanceMutexName = @"Local\AliceHub_SingleInstance_Mutex";
+
     [DllImport("kernel32.dll")]
     private static extern bool AttachConsole(int dwProcessId);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint FindWindowW(string? lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(nint hWnd);
+
     private const int ATTACH_PARENT_PROCESS = -1;
+    private const int SW_RESTORE = 9;
+
+    private static readonly object MutexLock = new();
+    private static Mutex? _singleInstanceMutex;
+    private static bool _mutexOwned;
+
+    internal static void ReleaseSingleInstanceMutex()
+    {
+        Mutex? mutex;
+        bool owned;
+        lock (MutexLock)
+        {
+            mutex = _singleInstanceMutex;
+            owned = _mutexOwned;
+            _singleInstanceMutex = null;
+            _mutexOwned = false;
+        }
+        if (mutex is null)
+            return;
+        if (owned)
+        {
+            try { mutex.ReleaseMutex(); } catch { }
+        }
+        try { mutex.Dispose(); } catch { }
+    }
+
+    private static void TryFocusExistingInstance()
+    {
+        try
+        {
+            nint hwnd = FindWindowW(null, "AliceHub");
+            if (hwnd != 0)
+            {
+                if (IsIconic(hwnd))
+                    ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+        }
+        catch
+        {
+        }
+    }
 
     [STAThread]
     public static int Main(string[] args)
@@ -23,13 +79,45 @@ public static class Program
             return 0;
         }
 
-        WinRT.ComWrappersSupport.InitializeComWrappers();
-        Application.Start(p =>
+        var mutex = new Mutex(initiallyOwned: false, SingleInstanceMutexName, out _);
+        bool owned = false;
+        try
         {
-            var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
-            SynchronizationContext.SetSynchronizationContext(context);
-            new App();
-        });
-        return 0;
+            owned = mutex.WaitOne(0, exitContext: false);
+        }
+        catch (AbandonedMutexException)
+        {
+            // Previous instance terminated unexpectedly; this instance now owns the mutex.
+            owned = true;
+        }
+
+        if (!owned)
+        {
+            mutex.Dispose();
+            TryFocusExistingInstance();
+            return 0;
+        }
+
+        lock (MutexLock)
+        {
+            _singleInstanceMutex = mutex;
+            _mutexOwned = true;
+        }
+
+        try
+        {
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            Application.Start(p =>
+            {
+                var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
+                SynchronizationContext.SetSynchronizationContext(context);
+                new App();
+            });
+            return 0;
+        }
+        finally
+        {
+            ReleaseSingleInstanceMutex();
+        }
     }
 }

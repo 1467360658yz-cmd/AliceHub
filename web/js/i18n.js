@@ -229,6 +229,9 @@ export const MESSAGES = {
     'toast.cacheCleared': '已清理本地字体缓存，下次启动将重新获取。',
     'toast.muted': '已静音',
     'toast.unmuted': '已恢复声音',
+    'toast.zipEncrypted': '暂不支持带密码加密的 ZIP 压缩包，请先在本地解压后导入文件夹或重新打包为无密码 ZIP。',
+    'toast.webglContextLost': 'WebGL 渲染上下文已丢失，正在尝试恢复…',
+    'toast.webglContextRestored': 'WebGL 渲染上下文已恢复',
   },
 
   en: {
@@ -454,6 +457,9 @@ export const MESSAGES = {
     'toast.cacheCleared': 'Cleared local font cache.',
     'toast.muted': 'Audio muted',
     'toast.unmuted': 'Audio unmuted',
+    'toast.zipEncrypted': 'Password-protected (encrypted) ZIP archives are not supported. Please extract locally and import the folder or an unencrypted ZIP.',
+    'toast.webglContextLost': 'WebGL graphics context lost — attempting to restore…',
+    'toast.webglContextRestored': 'WebGL graphics context restored',
   },
 
   ja: {
@@ -679,6 +685,9 @@ export const MESSAGES = {
     'toast.cacheCleared': 'ローカルフォントキャッシュを削除しました。',
     'toast.muted': 'ミュートしました',
     'toast.unmuted': 'ミュートを解除しました',
+    'toast.zipEncrypted': 'パスワード保護（暗号化）された ZIP には対応していません。先にローカルで展開してからフォルダまたは無暗号 ZIP を読み込んでください。',
+    'toast.webglContextLost': 'WebGL 描画コンテキストが失われました。復旧を試みています…',
+    'toast.webglContextRestored': 'WebGL 描画コンテキストが復旧しました',
   },
 };
 

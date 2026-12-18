@@ -2232,14 +2232,27 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
                             can_load ? 0x2B4D84u : 0x1A2030u,
                             can_load ? 0x1E3864u : 0x151A28u, 255u);
         rm_stroke_rounded(panel, 334, 260, 88, 22, 11, 1, can_load ? 0x6CA0F2u : 0x2A354Cu, 210u);
+#ifdef ALICEHUB_VITA
+        {
+            char load_btn[32];
+            snprintf(load_btn, sizeof(load_btn), "%s %s",
+                     hub_vita_confirm_is_circle() ? "○" : "×",
+                     switch_menu_tr_lang(lang, "读档", "読込", "Load"));
+            text_centered(panel, face, 334, 260, 88, 22, 12, can_load ? 0xf5f7ffu : 0x62728cu, load_btn);
+        }
+#else
         text_centered(panel, face, 334, 260, 88, 22, 12, can_load ? 0xf5f7ffu : 0x62728cu,
                       switch_menu_tr_lang(lang, "A 读档", "A 読込", "A Load"));
+#endif
 
         rm_gradient_rounded(panel, 428, 260, 88, 22, 11,
                             can_save ? 0x225A42u : 0x1A2030u,
                             can_save ? 0x184230u : 0x151A28u, 255u);
         rm_stroke_rounded(panel, 428, 260, 88, 22, 11, 1, can_save ? 0x52C08Eu : 0x2A354Cu, 210u);
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+        text_centered(panel, face, 428, 260, 88, 22, 12, can_save ? 0xf5f7ffu : 0x62728cu,
+                      switch_menu_tr_lang(lang, "□ 存档", "□ 保存", "□ Save"));
+#elif defined(ALICEHUB_LINUX)
         text_centered(panel, face, 428, 260, 88, 22, 12, can_save ? 0xf5f7ffu : 0x62728cu,
                       switch_menu_tr_lang(lang, "X/S 存档", "X/S 保存", "X/S Save"));
 #else
@@ -2251,7 +2264,10 @@ static void draw_quicksave_picker(SDL_Surface *panel, FT_Face face, const MenuPa
                             can_del ? 0x65272Eu : 0x1A2030u,
                             can_del ? 0x4A1B22u : 0x151A28u, 255u);
         rm_stroke_rounded(panel, 522, 260, 88, 22, 11, 1, can_del ? 0xE5737Au : 0x2A354Cu, 210u);
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+        text_centered(panel, face, 522, 260, 88, 22, 12, can_del ? 0xffd7d7u : 0x62728cu,
+                      switch_menu_tr_lang(lang, "△ 删除", "△ 削除", "△ Delete"));
+#elif defined(ALICEHUB_LINUX)
         text_centered(panel, face, 522, 260, 88, 22, 12, can_del ? 0xffd7d7u : 0x62728cu,
                       switch_menu_tr_lang(lang, "Y/Del 删", "Y/Del 削", "Y/Del"));
 #else

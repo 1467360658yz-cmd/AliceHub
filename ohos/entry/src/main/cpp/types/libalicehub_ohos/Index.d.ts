@@ -24,6 +24,10 @@ export const launchGame: (
   config: LaunchConfig,
   onExit: (exitCode: number, errorMessage: string) => void
 ) => boolean;
+export const launchGameAsync: (
+  config: LaunchConfig,
+  onExit?: (exitCode: number, errorMessage: string) => void
+) => Promise<boolean>;
 export const stopGame: () => void;
 export const isGameRunning: () => boolean;
 export const notifyBackground: (inBackground: boolean) => void;
@@ -34,7 +38,13 @@ export const extractArchive: (
   destDir: string,
   onProgress?: (filesDone: number, bytesDone: number, currentEntry: string) => void
 ) => Promise<ExtractResult>;
+export const extractArchiveFd: (
+  fd: number,
+  destDir: string,
+  onProgress?: (filesDone: number, bytesDone: number, currentEntry: string) => void
+) => Promise<ExtractResult>;
 export const cancelArchiveExtraction: () => void;
+export const cancelArchiveExtract: () => void;
 
 // Runtime speed & Ctrl fast-forward
 export const setGameSpeed: (percent: number) => void;

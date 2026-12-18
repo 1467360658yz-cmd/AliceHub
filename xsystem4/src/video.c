@@ -67,6 +67,9 @@ static bool effective_wait_vsync(bool requested);
 #include "xsystem4.h"
 #ifdef ALICEHUB_LINUX
 #include "perf_telemetry.h"
+static int s_perf_telemetry_enabled = -1;
+static char s_cached_gl_renderer[256];
+static bool s_cached_gl_renderer_valid = false;
 #endif
 #ifdef ALICEHUB_WINDOWS
 #include "hub/platform.h"
@@ -2106,6 +2109,15 @@ static int gl_initialize(void)
 	NOTICE("GLES driver: vendor=%s renderer=%s version=%s", glGetString(GL_VENDOR),
 		glGetString(GL_RENDERER), glGetString(GL_VERSION));
 #endif
+#ifdef ALICEHUB_LINUX
+	{
+		const char *env = SDL_getenv("ALICEHUB_PERF_TELEMETRY_FILE");
+		s_perf_telemetry_enabled = (env && env[0]) ? 1 : 0;
+		const char *renderer = (const char *)glGetString(GL_RENDERER);
+		snprintf(s_cached_gl_renderer, sizeof(s_cached_gl_renderer), "%s", renderer ? renderer : "Unknown");
+		s_cached_gl_renderer_valid = true;
+	}
+#endif
 #if defined(USE_GLES) && defined(__linux__)
 	gl_enable_diagnostics();
 #endif
@@ -2471,6 +2483,9 @@ int gfx_init(void)
 #elif defined(__SWITCH__) || defined(__vita__)
 	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #else
+#ifdef ALICEHUB_MACOS
+	window_flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
 	{
 		const char *fs_env = SDL_getenv("ALICEHUB_FULLSCREEN");
 		bool env_fullscreen = fs_env && (!strcmp(fs_env, "1") || !strcmp(fs_env, "true") || !strcmp(fs_env, "on"));
@@ -2739,6 +2754,11 @@ void gfx_fini(void)
 	memset(&upscaler_override, 0, sizeof(upscaler_override));
 	SDL_AtomicUnlock(&upscaler_cfg_lock);
 	atomic_store_explicit(&upscaler_reload_requested, false, memory_order_release);
+#ifdef ALICEHUB_LINUX
+	s_perf_telemetry_enabled = -1;
+	s_cached_gl_renderer[0] = '\0';
+	s_cached_gl_renderer_valid = false;
+#endif
 #ifdef __EMSCRIPTEN__
 	SDL_AtomicLock(&display_resize_lock);
 	pending_display_w = 0;
@@ -3801,8 +3821,18 @@ void gfx_swap(void)
 	emscripten_sleep(0);
 #endif
 #ifdef ALICEHUB_LINUX
-	if (SDL_getenv("ALICEHUB_PERF_TELEMETRY_FILE"))
-		perf_record_present("xsystem4", (const char *)glGetString(GL_RENDERER));
+	if (s_perf_telemetry_enabled < 0) {
+		const char *env = SDL_getenv("ALICEHUB_PERF_TELEMETRY_FILE");
+		s_perf_telemetry_enabled = (env && env[0]) ? 1 : 0;
+	}
+	if (s_perf_telemetry_enabled > 0) {
+		if (!s_cached_gl_renderer_valid) {
+			const char *renderer = (const char *)glGetString(GL_RENDERER);
+			snprintf(s_cached_gl_renderer, sizeof(s_cached_gl_renderer), "%s", renderer ? renderer : "Unknown");
+			s_cached_gl_renderer_valid = true;
+		}
+		perf_record_present("xsystem4", s_cached_gl_renderer);
+	}
 #endif
 	if (s_desktop_pacer_active)
 		frame_pacer_after_swap(&s_desktop_pacer, wait_vsync, android_monotonic_ns());
@@ -4469,9 +4499,20 @@ void gfx_init_texture_rgb(struct texture *t, int w, int h, SDL_Color color)
 void gfx_init_texture_amap(struct texture *t, int w, int h, uint8_t *amap, SDL_Color color)
 {
 	uint32_t *pixels = xmalloc(sizeof(uint32_t) * w * h);
-	for (int i = 0; i < w*h; i++) {
-		uint32_t c = SDL_MapRGBA(sdl.format, color.r, color.g, color.b, amap[i]);
-		pixels[i] = c;
+	const uint32_t amask = sdl.format->Amask;
+	const uint8_t ashift = sdl.format->Ashift;
+	const uint8_t aloss = sdl.format->Aloss;
+	const uint32_t rgb = SDL_MapRGBA(sdl.format, color.r, color.g, color.b, 0) & ~amask;
+	const size_t count = (w > 0 && h > 0) ? (size_t)w * (size_t)h : 0;
+	if (aloss == 0 && amask == ((uint32_t)0xffu << ashift)) {
+		for (size_t i = 0; i < count; i++) {
+			pixels[i] = rgb | ((uint32_t)amap[i] << ashift);
+		}
+	} else {
+		for (size_t i = 0; i < count; i++) {
+			uint32_t a = amask ? ((((uint32_t)amap[i] >> aloss) << ashift) & amask) : 0;
+			pixels[i] = rgb | a;
+		}
 	}
 
 	init_texture(t, w, h);

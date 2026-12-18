@@ -1,7 +1,9 @@
 // Session-local mailbox for the native UI. All VM changes use the engine's queued APIs.
 #import <AppKit/AppKit.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #if defined(ALICEHUB_MODIFIER_SYSTEM4)
 #include "../../xsystem4/include/modifier_api.h"
 extern void input_set_gamepad_config_json(const char *json);
@@ -33,24 +35,52 @@ extern bool alicehub_s3_save_screenshot(const char *path);
 static void installModifierButton(NSString *directory) {
     dispatch_async(dispatch_get_main_queue(), ^{
         static AliceHubModifierButton *target;
+        static NSArray *uiObservers;
         target = [AliceHubModifierButton new]; target.directory = directory;
         NSHashTable<NSWindow *> *installed = [NSHashTable weakObjectsHashTable];
-        static dispatch_source_t uiTimer;
-        uiTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(uiTimer, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100*NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(uiTimer, ^{
+        void (^attachWindow)(NSWindow *) = ^(NSWindow *window) {
+            if (!window || !(window.styleMask & NSWindowStyleMaskTitled) || [installed containsObject:window]) return;
+            NSString *label = @(getenv("ALICEHUB_MODIFIER_LABEL") ?: "Modifier");
+            NSButton *button = [NSButton buttonWithTitle:label target:target action:@selector(open:)];
+            button.toolTip = [label stringByAppendingString:@" (⌘⇧M)"];
+            button.frame = NSMakeRect(0, 0, 100, 24);
+            NSTitlebarAccessoryViewController *accessory = [NSTitlebarAccessoryViewController new];
+            accessory.view = button; accessory.layoutAttribute = NSLayoutAttributeRight;
+            [window addTitlebarAccessoryViewController:accessory];
+            [installed addObject:window];
+        };
+        void (^scanWindows)(void) = ^{
             for (NSWindow *window in NSApp.windows) {
-                if (!(window.styleMask & NSWindowStyleMaskTitled) || [installed containsObject:window]) continue;
-                NSString *label = @(getenv("ALICEHUB_MODIFIER_LABEL") ?: "Modifier");
-                NSButton *button = [NSButton buttonWithTitle:label target:target action:@selector(open:)];
-                button.toolTip = [label stringByAppendingString:@" (⌘⇧M)"];
-                button.frame = NSMakeRect(0, 0, 100, 24);
-                NSTitlebarAccessoryViewController *accessory = [NSTitlebarAccessoryViewController new];
-                accessory.view = button; accessory.layoutAttribute = NSLayoutAttributeRight;
-                [window addTitlebarAccessoryViewController:accessory];
-                [installed addObject:window];
+                attachWindow(window);
             }
-        });
+        };
+        scanWindows();
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
+        NSMutableArray *observers = [NSMutableArray array];
+        for (NSNotificationName name in @[
+            NSWindowDidBecomeKeyNotification,
+            NSWindowDidBecomeMainNotification,
+            NSWindowDidChangeOcclusionStateNotification,
+            NSWindowDidDeminiaturizeNotification,
+        ]) {
+            [observers addObject:[center addObserverForName:name object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+                if ([note.object isKindOfClass:NSWindow.class]) {
+                    attachWindow((NSWindow *)note.object);
+                } else {
+                    scanWindows();
+                }
+            }]];
+        }
+        for (NSNotificationName name in @[
+            NSApplicationDidFinishLaunchingNotification,
+            NSApplicationDidUnhideNotification,
+        ]) {
+            [observers addObject:[center addObserverForName:name object:nil queue:mainQueue usingBlock:^(__unused NSNotification *note) {
+                scanWindows();
+            }]];
+        }
+        uiObservers = [observers copy];
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
             NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
             if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"m"]) {
@@ -58,7 +88,6 @@ static void installModifierButton(NSString *directory) {
             }
             return event;
         }];
-        dispatch_resume(uiTimer);
     });
 }
 
@@ -243,73 +272,160 @@ static NSDictionary *handle(NSDictionary *q) {
 }
 
 __attribute__((constructor)) static void startModifier(void) {
-    const char *path = getenv("ALICEHUB_VISIBILITY_DIR");
-    if (!path || !*path) return;
-    NSString *directory = @(path);
-    installModifierButton(directory);
-    // A serial worker remains responsive when the SDL main thread is busy drawing.
-    dispatch_queue_t queue = dispatch_queue_create("AliceHub.Modifier", DISPATCH_QUEUE_SERIAL);
-    static dispatch_source_t timer;
-    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
-    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 20*NSEC_PER_MSEC, 5*NSEC_PER_MSEC);
+    @autoreleasepool {
+        const char *path = getenv("ALICEHUB_VISIBILITY_DIR");
+        if (!path || !*path) path = getenv("ALICEHUB_RUNTIME_IPC_DIR");
+        if (!path || !*path) return;
+        NSString *directory = @(path);
+        installModifierButton(directory);
 #if defined(ALICEHUB_MODIFIER_SYSTEM4)
-    if (getenv("ALICEHUB_GAME_SPEED")) modifier_api_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
+        if (getenv("ALICEHUB_GAME_SPEED")) modifier_api_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
 #elif !defined(ALICEHUB_MODIFIER_SYSTEM3)
-    if (getenv("ALICEHUB_GAME_SPEED")) xsystem35_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
+        if (getenv("ALICEHUB_GAME_SPEED")) xsystem35_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
 #endif
-    NSString *reqPath = [directory stringByAppendingPathComponent:@"modifier-request.json"];
-    NSString *respPath = [directory stringByAppendingPathComponent:@"modifier-response.json"];
-    char reqPathBuf[PATH_MAX];
-    if (![reqPath getFileSystemRepresentation:reqPathBuf maxLength:sizeof(reqPathBuf)]) return;
-    NSString *reqPathCopy = [reqPath copy];
-    NSString *respPathCopy = [respPath copy];
-    NSData *reqPathBytes = [NSData dataWithBytes:reqPathBuf length:strlen(reqPathBuf) + 1];
-    __block NSString *last = nil;
-    __block BOOL hasLastStat = NO;
-    __block ino_t lastIno = 0;
-    __block off_t lastSize = 0;
-    __block struct timespec lastMtime = {0, 0};
-    __block struct timespec lastCtime = {0, 0};
-    dispatch_source_set_event_handler(timer, ^{
-        struct stat st;
-        const char *reqCPath = (const char *)reqPathBytes.bytes;
-        if (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 1024 * 1024)
-            return;
-        if (hasLastStat &&
-            st.st_ino == lastIno &&
-            st.st_size == lastSize &&
-            st.st_mtimespec.tv_sec == lastMtime.tv_sec &&
-            st.st_mtimespec.tv_nsec == lastMtime.tv_nsec &&
-            st.st_ctimespec.tv_sec == lastCtime.tv_sec &&
-            st.st_ctimespec.tv_nsec == lastCtime.tv_nsec) {
-            return;
-        }
-        @autoreleasepool {
-            NSData *data = [NSData dataWithContentsOfFile:reqPathCopy];
-            if (!data || data.length > 1024*1024) return;
-            NSDictionary *q = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if (![q isKindOfClass:NSDictionary.class] || ![q[@"id"] isKindOfClass:NSString.class] || ![q[@"op"] isKindOfClass:NSString.class] || ![q[@"expires"] isKindOfClass:NSNumber.class]) return;
-            NSString *reqID = q[@"id"];
-            if ([reqID isEqual:last]) {
-                lastIno = st.st_ino;
-                lastSize = st.st_size;
-                lastMtime = st.st_mtimespec;
-                lastCtime = st.st_ctimespec;
-                hasLastStat = YES;
+        NSString *reqPath = [directory stringByAppendingPathComponent:@"modifier-request.json"];
+        NSString *respPath = [directory stringByAppendingPathComponent:@"modifier-response.json"];
+        char dirPathBuf[PATH_MAX];
+        char reqPathBuf[PATH_MAX];
+        if (![directory getFileSystemRepresentation:dirPathBuf maxLength:sizeof(dirPathBuf)]) return;
+        if (![reqPath getFileSystemRepresentation:reqPathBuf maxLength:sizeof(reqPathBuf)]) return;
+        NSString *reqPathCopy = [reqPath copy];
+        NSString *respPathCopy = [respPath copy];
+        NSData *dirPathBytes = [NSData dataWithBytes:dirPathBuf length:strlen(dirPathBuf) + 1];
+        NSData *reqPathBytes = [NSData dataWithBytes:reqPathBuf length:strlen(reqPathBuf) + 1];
+
+        // A serial worker remains responsive when the SDL main thread is busy drawing.
+        // Drive IPC via kqueue VNODE events on the IPC directory and active request file,
+        // keeping only a 2s safety fallback timer instead of 50Hz idle polling.
+        dispatch_queue_t queue = dispatch_queue_create("AliceHub.Modifier", DISPATCH_QUEUE_SERIAL);
+        static dispatch_source_t dirSource;
+        static dispatch_source_t fileSource;
+        static dispatch_source_t fallbackTimer;
+        static dispatch_block_t checkRequest;
+
+        __block NSString *last = nil;
+        __block BOOL hasLastStat = NO;
+        __block ino_t lastIno = 0;
+        __block off_t lastSize = 0;
+        __block struct timespec lastMtime = {0, 0};
+        __block struct timespec lastCtime = {0, 0};
+        __block ino_t watchedFileIno = 0;
+
+        void (^attachFileWatcher)(ino_t) = ^(ino_t targetIno) {
+            if (fileSource) {
+                dispatch_source_cancel(fileSource);
+                fileSource = nil;
+                watchedFileIno = 0;
+            }
+            const char *reqCPath = (const char *)reqPathBytes.bytes;
+            int reqFd = open(reqCPath, O_EVTONLY);
+            if (reqFd < 0) return;
+            dispatch_source_t fs = dispatch_source_create(
+                DISPATCH_SOURCE_TYPE_VNODE,
+                (uintptr_t)reqFd,
+                DISPATCH_VNODE_WRITE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_ATTRIB,
+                queue
+            );
+            if (!fs) {
+                close(reqFd);
                 return;
             }
-            NSDictionary *result = [q[@"expires"] doubleValue] < NSDate.date.timeIntervalSince1970 ? @{@"error":@"Request expired"} : handle(q);
-            NSMutableDictionary *reply = [result mutableCopy]; reply[@"id"] = reqID;
-            NSData *output = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
-            if (output && [output writeToFile:respPathCopy atomically:YES]) {
-                last = reqID;
-                lastIno = st.st_ino;
-                lastSize = st.st_size;
-                lastMtime = st.st_mtimespec;
-                lastCtime = st.st_ctimespec;
-                hasLastStat = YES;
+            watchedFileIno = targetIno;
+            fileSource = fs;
+            dispatch_source_set_cancel_handler(fs, ^{ close(reqFd); });
+            dispatch_source_set_event_handler(fs, ^{
+                if (fileSource && watchedFileIno == targetIno) {
+                    unsigned long flags = dispatch_source_get_data(fileSource);
+                    if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
+                        dispatch_source_cancel(fileSource);
+                        fileSource = nil;
+                        watchedFileIno = 0;
+                    }
+                }
+                if (checkRequest) checkRequest();
+            });
+            dispatch_resume(fs);
+        };
+
+        void (^attachDirWatcher)(void) = ^{
+            if (dirSource) return;
+            const char *dirCPath = (const char *)dirPathBytes.bytes;
+            int dirFd = open(dirCPath, O_EVTONLY);
+            if (dirFd < 0) return;
+            dispatch_source_t ds = dispatch_source_create(
+                DISPATCH_SOURCE_TYPE_VNODE,
+                (uintptr_t)dirFd,
+                DISPATCH_VNODE_WRITE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND,
+                queue
+            );
+            if (!ds) {
+                close(dirFd);
+                return;
             }
-        }
-    });
-    dispatch_resume(timer);
+            dirSource = ds;
+            dispatch_source_set_cancel_handler(ds, ^{ close(dirFd); });
+            dispatch_source_set_event_handler(ds, ^{
+                if (checkRequest) checkRequest();
+            });
+            dispatch_resume(ds);
+        };
+
+        checkRequest = ^{
+            attachDirWatcher();
+            struct stat st;
+            const char *reqCPath = (const char *)reqPathBytes.bytes;
+            if (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode))
+                return;
+            if (!fileSource || watchedFileIno != st.st_ino) {
+                attachFileWatcher(st.st_ino);
+                // Re-stat in case a non-atomic writer populated the file between stat and open.
+                if (st.st_size == 0 && (stat(reqCPath, &st) != 0 || !S_ISREG(st.st_mode)))
+                    return;
+            }
+            if (st.st_size <= 0 || st.st_size > 1024 * 1024)
+                return;
+            if (hasLastStat &&
+                st.st_ino == lastIno &&
+                st.st_size == lastSize &&
+                st.st_mtimespec.tv_sec == lastMtime.tv_sec &&
+                st.st_mtimespec.tv_nsec == lastMtime.tv_nsec &&
+                st.st_ctimespec.tv_sec == lastCtime.tv_sec &&
+                st.st_ctimespec.tv_nsec == lastCtime.tv_nsec) {
+                return;
+            }
+            @autoreleasepool {
+                NSData *data = [NSData dataWithContentsOfFile:reqPathCopy];
+                if (!data || data.length > 1024*1024) return;
+                NSDictionary *q = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                if (![q isKindOfClass:NSDictionary.class] || ![q[@"id"] isKindOfClass:NSString.class] || ![q[@"op"] isKindOfClass:NSString.class] || ![q[@"expires"] isKindOfClass:NSNumber.class]) return;
+                NSString *reqID = q[@"id"];
+                if ([reqID isEqual:last]) {
+                    lastIno = st.st_ino;
+                    lastSize = st.st_size;
+                    lastMtime = st.st_mtimespec;
+                    lastCtime = st.st_ctimespec;
+                    hasLastStat = YES;
+                    return;
+                }
+                NSDictionary *result = [q[@"expires"] doubleValue] < NSDate.date.timeIntervalSince1970 ? @{@"error":@"Request expired"} : handle(q);
+                NSMutableDictionary *reply = [result mutableCopy]; reply[@"id"] = reqID;
+                NSData *output = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
+                if (output && [output writeToFile:respPathCopy atomically:YES]) {
+                    last = reqID;
+                    lastIno = st.st_ino;
+                    lastSize = st.st_size;
+                    lastMtime = st.st_mtimespec;
+                    lastCtime = st.st_ctimespec;
+                    hasLastStat = YES;
+                }
+            }
+        };
+
+        fallbackTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+        dispatch_source_set_timer(fallbackTimer, DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC, 500 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(fallbackTimer, ^{
+            if (checkRequest) checkRequest();
+        });
+        dispatch_resume(fallbackTimer);
+    }
 }

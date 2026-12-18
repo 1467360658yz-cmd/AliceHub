@@ -398,7 +398,8 @@ export function createLazyFs(FS, options = {}) {
     for (let i = 0; i < rawEntries.length; i++) {
       const [relPath, file] = rawEntries[i];
       const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-      if (!normalized || normalized.includes('..')) continue;
+      const segments = normalized.split('/');
+      if (!normalized || normalized.includes('\0') || segments.includes('..')) continue;
 
       const fullPath = `${cleanRoot}/${normalized}`;
       const size = typeof file.size === 'number' ? file.size : file.byteLength || 0;

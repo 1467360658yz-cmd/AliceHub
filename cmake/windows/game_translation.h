@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define ALICEHUB_TRANSLATION_MAX 8192
+#define ALICEHUB_TRANSLATION_PIPE_TIMEOUT_MS 300
 
 static inline int alicehub_translation_mode(void)
 {
@@ -53,6 +54,10 @@ static inline char *alicehub_translation_request(char kind, const char *text, bo
 	char path[64] = "\\\\.\\pipe\\";
 	strcat(path, name);
 	HANDLE pipe = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+	if (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
+		if (WaitNamedPipeA(path, ALICEHUB_TRANSLATION_PIPE_TIMEOUT_MS))
+			pipe = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+	}
 	if (pipe == INVALID_HANDLE_VALUE)
 		return NULL;
 	OVERLAPPED io = {0};
@@ -67,7 +72,7 @@ static inline char *alicehub_translation_request(char kind, const char *text, bo
 	DWORD count = 0;
 	BOOL ok = WriteFile(pipe, buffer, (DWORD)len + 1, &count, &io);
 	if (!ok && GetLastError() == ERROR_IO_PENDING) {
-		if (WaitForSingleObject(io.hEvent, 20) != WAIT_OBJECT_0)
+		if (WaitForSingleObject(io.hEvent, ALICEHUB_TRANSLATION_PIPE_TIMEOUT_MS) != WAIT_OBJECT_0)
 			CancelIo(pipe);
 		ok = GetOverlappedResult(pipe, &io, &count, TRUE);
 	}
@@ -173,7 +178,7 @@ static inline char *alicehub_translation_request(char kind, const char *text, bo
 	memcpy(addr.sun_path, name, strlen(name));
 	uint64_t start = alicehub_translation_now_ms();
 	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 &&
-	    (errno != EINPROGRESS || !alicehub_translation_wait(fd, POLLOUT, start + 20, NULL))) {
+	    (errno != EINPROGRESS || !alicehub_translation_wait(fd, POLLOUT, start + ALICEHUB_TRANSLATION_PIPE_TIMEOUT_MS, NULL))) {
 		close(fd);
 		return NULL;
 	}

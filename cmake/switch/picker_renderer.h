@@ -33,11 +33,63 @@ typedef uint64_t u64;
 #include <zlib.h>
 #endif
 
+#ifdef ALICEHUB_VITA
 enum {
+    PICKER_DESIGN_WIDTH = 1280, PICKER_DESIGN_HEIGHT = 720,
+    PICKER_WIDTH = 960, PICKER_HEIGHT = 544, CARD_COUNT = 4,
+    CARD_WIDTH = 274, ART_WIDTH = 250, ART_HEIGHT = 194,
+    PICKER_GLYPH_CACHE_SIZE = 512,
+};
+#else
+enum {
+    PICKER_DESIGN_WIDTH = 1280, PICKER_DESIGN_HEIGHT = 720,
     PICKER_WIDTH = 1280, PICKER_HEIGHT = 720, CARD_COUNT = 4,
     CARD_WIDTH = 274, ART_WIDTH = 250, ART_HEIGHT = 194,
     PICKER_GLYPH_CACHE_SIZE = 512,
 };
+#endif
+
+static inline int picker_sx(int v)
+{
+#ifdef ALICEHUB_VITA
+    return (v * PICKER_WIDTH + (v >= 0 ? PICKER_DESIGN_WIDTH / 2 : -PICKER_DESIGN_WIDTH / 2)) / PICKER_DESIGN_WIDTH;
+#else
+    return v;
+#endif
+}
+
+static inline int picker_sy(int v)
+{
+#ifdef ALICEHUB_VITA
+    return (v * PICKER_HEIGHT + (v >= 0 ? PICKER_DESIGN_HEIGHT / 2 : -PICKER_DESIGN_HEIGHT / 2)) / PICKER_DESIGN_HEIGHT;
+#else
+    return v;
+#endif
+}
+
+static inline int picker_sdim_x(int v)
+{
+#ifdef ALICEHUB_VITA
+    if (v <= 0)
+        return v;
+    int s = (v * PICKER_WIDTH + PICKER_DESIGN_WIDTH / 2) / PICKER_DESIGN_WIDTH;
+    return s > 0 ? s : 1;
+#else
+    return v;
+#endif
+}
+
+static inline int picker_sdim_y(int v)
+{
+#ifdef ALICEHUB_VITA
+    if (v <= 0)
+        return v;
+    int s = (v * PICKER_HEIGHT + PICKER_DESIGN_HEIGHT / 2) / PICKER_DESIGN_HEIGHT;
+    return s > 0 ? s : 1;
+#else
+    return v;
+#endif
+}
 
 typedef struct {
     u32 codepoint;
@@ -227,7 +279,8 @@ static inline bool picker_load_faces(Picker *picker)
 
     /* Tier 2: Bundled fonts — unified CJK (HanaMinA) BEFORE Japanese-only Gothic (VL-Gothic /
      * MTLc3m) so even on minimal systems without Noto/WQY/SourceHan, CJK strings never mix
-     * bold Gothic with thin MingTi. */
+     * bold Gothic with thin MingTi. Opened via file-backed FT_New_Face (FT_Stream) so the
+     * 22 MiB HanaMinA.ttf is never read wholly into heap RAM (critical on PS Vita). */
     static const char *const bundled_rels[] = {
         "fonts/HanaMinA.ttf",
         "fonts/VL-Gothic-Regular.ttf",
@@ -280,30 +333,31 @@ static inline void picker_load_bundled_fonts(Picker *picker)
     picker->bundled_attempted = true;
     int sz = picker->text_size > 0 ? picker->text_size : 24;
 
-    /* Slot 0: Unified CJK (HanaMinA) first so fallback never mixes bold Gothic + thin MingTi. */
-#ifdef ALICEHUB_PICKER_COMPRESSED_FONT_SIZE
-    gzFile compressed = gzopen("romfs:/fonts/HanaMinA.ttf.gz", "rb");
-    if (compressed) {
-        const int size = ALICEHUB_PICKER_COMPRESSED_FONT_SIZE;
-        unsigned char *data = malloc(size);
-        int bytes = data ? gzread(compressed, data, size) : -1;
-        if (gzclose(compressed) == Z_OK && bytes == size &&
-            !FT_New_Memory_Face(picker->library, data, size, 0, &picker->bundled[0]))
-            picker->fallback_data = data;
-        else
-            free(data);
+    /* Slot 0: Unified CJK (HanaMinA) first so fallback never mixes bold Gothic + thin MingTi.
+     * Prefer file-backed FT_New_Face (FT_Stream) before decompressing the 22 MiB .gz into heap. */
+    static const char *const unified_candidates[] = {
+        "romfs:/fonts/HanaMinA.ttf",
+        "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
+    };
+    for (size_t i = 0; i < sizeof(unified_candidates) / sizeof(*unified_candidates); ++i) {
+        if (!FT_New_Face(picker->library, unified_candidates[i], 0, &picker->bundled[0]))
+            break;
     }
-#endif
+#ifdef ALICEHUB_PICKER_COMPRESSED_FONT_SIZE
     if (!picker->bundled[0]) {
-        static const char *const unified_candidates[] = {
-            "romfs:/fonts/HanaMinA.ttf",
-            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
-        };
-        for (size_t i = 0; i < sizeof(unified_candidates) / sizeof(*unified_candidates); ++i) {
-            if (!FT_New_Face(picker->library, unified_candidates[i], 0, &picker->bundled[0]))
-                break;
+        gzFile compressed = gzopen("romfs:/fonts/HanaMinA.ttf.gz", "rb");
+        if (compressed) {
+            const int size = ALICEHUB_PICKER_COMPRESSED_FONT_SIZE;
+            unsigned char *data = malloc(size);
+            int bytes = data ? gzread(compressed, data, size) : -1;
+            if (gzclose(compressed) == Z_OK && bytes == size &&
+                !FT_New_Memory_Face(picker->library, data, size, 0, &picker->bundled[0]))
+                picker->fallback_data = data;
+            else
+                free(data);
         }
     }
+#endif
     if (picker->bundled[0]) {
         FT_Set_Pixel_Sizes(picker->bundled[0], 0, (FT_UInt)sz);
         picker->bundled_sizes[0] = sz;
@@ -335,7 +389,7 @@ static inline void picker_load_bundled_fonts(Picker *picker)
 
 static inline bool picker_load_fonts(Picker *picker)
 {
-    picker->text_size = 24;
+    picker->text_size = picker_sdim_y(24);
     if (!picker->glyph_cache)
         picker->glyph_cache = calloc(PICKER_GLYPH_CACHE_SIZE, sizeof(*picker->glyph_cache));
     if (!picker->library && FT_Init_FreeType(&picker->library))
@@ -497,7 +551,7 @@ static inline const PickerCachedGlyph *picker_glyph_cached(Picker *picker, u32 c
 
 static inline void picker_font_size(Picker *picker, int size)
 {
-    picker->text_size = size;
+    picker->text_size = picker_sdim_y(size);
 }
 
 static inline u16 picker_rgb(unsigned color)
@@ -607,6 +661,10 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
 {
     if (!text)
         return;
+    x = picker_sx(x);
+    baseline = picker_sy(baseline);
+    right = picker_sx(right);
+    const int ellipsis_pad = picker_sdim_x(12);
     u16 fg_rgb = picker_rgb(color);
     while (*text && x < right) {
         u32 codepoint;
@@ -620,7 +678,7 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
             codepoint = '?';
         const PickerCachedGlyph *cached = picker_glyph_cached(picker, codepoint);
         if (cached) {
-            bool cropped = x + cached->advance_x + (*text ? 12 : 0) > right;
+            bool cropped = x + cached->advance_x + (*text ? ellipsis_pad : 0) > right;
             if (cropped && !(cached = picker_glyph_cached(picker, 0x2026)))
                 break;
             for (unsigned row = 0; row < cached->rows; ++row) {
@@ -651,7 +709,7 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
         FT_GlyphSlot glyph = picker_glyph(picker, codepoint);
         if (!glyph)
             continue;
-        bool cropped = x + (glyph->advance.x >> 6) + (*text ? 12 : 0) > right;
+        bool cropped = x + (glyph->advance.x >> 6) + (*text ? ellipsis_pad : 0) > right;
         if (cropped && !(glyph = picker_glyph(picker, 0x2026)))
             break;
         const FT_Bitmap *bitmap = &glyph->bitmap;
@@ -764,7 +822,11 @@ static inline int picker_text_width(Picker *picker, int size, const char *text)
                 w += (int)(glyph->advance.x >> 6);
         }
     }
+#ifdef ALICEHUB_VITA
+    return (w * PICKER_DESIGN_WIDTH + PICKER_WIDTH - 1) / PICKER_WIDTH;
+#else
     return w;
+#endif
 }
 
 static inline void picker_label_centered(Picker *picker, int x, int y, int w, int h,
@@ -776,8 +838,8 @@ static inline void picker_label_centered(Picker *picker, int x, int y, int w, in
     bool fits = tw <= w - 8;
     int tx = fits ? x + (w - tw) / 2 : x + 4;
     int right = fits ? x + w + 14 : x + w - 4;
-    if (right > PICKER_WIDTH)
-        right = PICKER_WIDTH;
+    if (right > PICKER_DESIGN_WIDTH)
+        right = PICKER_DESIGN_WIDTH;
     int baseline = y + (h + (size * 7) / 10) / 2;
     picker_label(picker, tx, baseline, right, size, color, text);
 }
@@ -797,6 +859,17 @@ static inline void picker_panel_alpha(Picker *picker, int x, int y, int w, int h
 {
     if (!picker->pixels || w <= 0 || h <= 0 || alpha255 == 0u)
         return;
+#ifdef ALICEHUB_VITA
+    int sx0 = picker_sx(x);
+    int sy0 = picker_sy(y);
+    int sx1 = picker_sx(x + w);
+    int sy1 = picker_sy(y + h);
+    x = sx0;
+    y = sy0;
+    w = sx1 > sx0 ? (sx1 - sx0) : 1;
+    h = sy1 > sy0 ? (sy1 - sy0) : 1;
+    radius = radius > 0 ? picker_sdim_x(radius) : 0;
+#endif
     int max_r = (w < h ? w : h) / 2;
     if (radius > max_r)
         radius = max_r;
@@ -861,6 +934,17 @@ static inline void picker_gradient_panel(Picker *picker, int x, int y, int w, in
 {
     if (!picker->pixels || w <= 0 || h <= 0 || alpha255 == 0u)
         return;
+#ifdef ALICEHUB_VITA
+    int sx0 = picker_sx(x);
+    int sy0 = picker_sy(y);
+    int sx1 = picker_sx(x + w);
+    int sy1 = picker_sy(y + h);
+    x = sx0;
+    y = sy0;
+    w = sx1 > sx0 ? (sx1 - sx0) : 1;
+    h = sy1 > sy0 ? (sy1 - sy0) : 1;
+    radius = radius > 0 ? picker_sdim_x(radius) : 0;
+#endif
     int max_r = (w < h ? w : h) / 2;
     if (radius > max_r)
         radius = max_r;
@@ -931,6 +1015,16 @@ static inline void picker_gradient_h_bar(Picker *picker, int x, int y, int w, in
 {
     if (!picker->pixels || w <= 0 || h <= 0)
         return;
+#ifdef ALICEHUB_VITA
+    int sx0 = picker_sx(x);
+    int sy0 = picker_sy(y);
+    int sx1 = picker_sx(x + w);
+    int sy1 = picker_sy(y + h);
+    x = sx0;
+    y = sy0;
+    w = sx1 > sx0 ? (sx1 - sx0) : 1;
+    h = sy1 > sy0 ? (sy1 - sy0) : 1;
+#endif
     int col_min = x < 0 ? -x : 0;
     int col_max = x + w > PICKER_WIDTH ? PICKER_WIDTH - x : w;
     int row_min = y < 0 ? -y : 0;
@@ -956,6 +1050,18 @@ static inline void picker_stroke_aa(Picker *picker, int x, int y, int w, int h,
 {
     if (!picker->pixels || w <= 0 || h <= 0 || thickness <= 0 || alpha255 == 0u)
         return;
+#ifdef ALICEHUB_VITA
+    int sx0 = picker_sx(x);
+    int sy0 = picker_sy(y);
+    int sx1 = picker_sx(x + w);
+    int sy1 = picker_sy(y + h);
+    x = sx0;
+    y = sy0;
+    w = sx1 > sx0 ? (sx1 - sx0) : 1;
+    h = sy1 > sy0 ? (sy1 - sy0) : 1;
+    radius = radius > 0 ? picker_sdim_x(radius) : 0;
+    thickness = picker_sdim_x(thickness);
+#endif
     int max_r = (w < h ? w : h) / 2;
     if (radius > max_r)
         radius = max_r;
@@ -1029,10 +1135,10 @@ static inline void picker_ambient_bg(u16 *buf, int w, int h, unsigned accent)
     /* Pre-scale coordinates for fast radial falloff without float math or 64-bit divisions. */
     const int lx = (w * 15) / 100, ly = (h * 6) / 100;
     const int rx = (w * 86) / 100, ry = (h * 10) / 100;
-    const int r_max = 460;
-    const int r_max2 = r_max * r_max; /* 211600 */
-    /* Reciprocal multiplier: ((u64)k * 20298ULL) >> 24 maps k in [0, 211600] -> [0, 256]. */
-    const u64 inv_r2_mul = 20298ULL;
+    const int r_max = (460 * w + 640) / 1280;
+    const int r_max2 = r_max > 0 ? r_max * r_max : 1;
+    /* Reciprocal multiplier: ((u64)k * inv_r2_mul) >> 24 maps k in [0, r_max2] -> [0, 256]. */
+    const u64 inv_r2_mul = ((256ULL << 24) + (u64)r_max2 / 2u) / (u64)r_max2;
     for (int y = 0; y < h; ++y) {
         unsigned base = picker_mix(BG_TOP, BG_BOTTOM, (unsigned)(y * 255 / (h > 1 ? h - 1 : 1)));
         u16 *row = buf + (size_t)y * (size_t)w;
@@ -1101,12 +1207,12 @@ static inline bool picker_ambient_bg_init(PickerAmbientBg *bg, int w, int h)
     memset(bg, 0, sizeof(*bg));
     const int lx = (w * 15) / 100, ly = (h * 6) / 100;
     const int rx = (w * 86) / 100, ry = (h * 10) / 100;
-    const int r_max = 460;
-    const int r_max2 = r_max * r_max;
-    const u64 inv_r2_mul = 20298ULL;
+    const int r_max = (460 * w + 640) / 1280;
+    const int r_max2 = r_max > 0 ? r_max * r_max : 1;
+    const u64 inv_r2_mul = ((256ULL << 24) + (u64)r_max2 / 2u) / (u64)r_max2;
 
-    /* Tight bounding box where left glow quadratic alpha >= 1 (radius <= 425 px). */
-    const int eff_r = 425;
+    /* Tight bounding box where left glow quadratic alpha >= 1 (scaled with canvas width). */
+    const int eff_r = (425 * w + 640) / 1280;
     int lx0 = lx - eff_r;
     int ly0 = ly - eff_r;
     int lx1 = lx + eff_r + 1;
@@ -1226,6 +1332,16 @@ static inline void picker_dim_rect(Picker *picker, int x, int y, int w, int h, u
 {
     if (!picker->pixels || w <= 0 || h <= 0 || alpha255 == 0u)
         return;
+#ifdef ALICEHUB_VITA
+    int sx0 = picker_sx(x);
+    int sy0 = picker_sy(y);
+    int sx1 = picker_sx(x + w);
+    int sy1 = picker_sy(y + h);
+    x = sx0;
+    y = sy0;
+    w = sx1 > sx0 ? (sx1 - sx0) : 1;
+    h = sy1 > sy0 ? (sy1 - sy0) : 1;
+#endif
     int x0 = x < 0 ? 0 : x;
     int y0 = y < 0 ? 0 : y;
     int x1 = x + w > PICKER_WIDTH ? PICKER_WIDTH : x + w;
@@ -1249,6 +1365,13 @@ static inline void picker_image(Picker *picker, int x, int y, int w, int h, int 
 {
     if (!picker->pixels || !image || w <= 0 || h <= 0)
         return;
+#ifdef ALICEHUB_VITA
+    x = picker_sx(x);
+    y = picker_sy(y);
+    w = picker_sdim_x(w);
+    h = picker_sdim_y(h);
+    radius = radius > 0 ? picker_sdim_x(radius) : 0;
+#endif
     int max_r = (w < h ? w : h) / 2;
     if (radius > max_r)
         radius = max_r;
@@ -1300,19 +1423,29 @@ static inline void picker_placeholder(Picker *picker, int x, int y, const char *
     const unsigned *tone = tones[hash % 4u];
     picker_gradient_panel(picker, x, y, ART_WIDTH, ART_HEIGHT, 16, tone[0], tone[1], 255u);
     /* Decorative subtle concentric rings clipped inside the AA cover frame */
-    int row_start = y < 0 ? -y : 0;
-    int row_end = y + ART_HEIGHT > PICKER_HEIGHT ? PICKER_HEIGHT - y : ART_HEIGHT;
-    int col_min = x < 0 ? -x : 0;
-    int col_max = x + ART_WIDTH > PICKER_WIDTH ? PICKER_WIDTH - x : ART_WIDTH;
+    int px = picker_sx(x);
+    int py = picker_sy(y);
+    int pw = picker_sdim_x(ART_WIDTH);
+    int ph = picker_sdim_y(ART_HEIGHT);
+    int pr = picker_sdim_x(16);
+    int ring_cx = picker_sdim_x(188);
+    int ring_cy = picker_sdim_y(62);
+    int r1_lo = picker_sdim_x(66), r1_hi = picker_sdim_x(68);
+    int r2_lo = picker_sdim_x(98), r2_hi = picker_sdim_x(100);
+    int row_start = py < 0 ? -py : 0;
+    int row_end = py + ph > PICKER_HEIGHT ? PICKER_HEIGHT - py : ph;
+    int col_min = px < 0 ? -px : 0;
+    int col_max = px + pw > PICKER_WIDTH ? PICKER_WIDTH - px : pw;
     for (int row = row_start; row < row_end; ++row) {
-        u16 *pixels = picker->pixels + (size_t)(y + row) * picker->stride + x;
-        int dy = row - 62;
+        u16 *pixels = picker->pixels + (size_t)(py + row) * picker->stride + px;
+        int dy = row - ring_cy;
         int dy2 = dy * dy;
         for (int col = col_min; col < col_max; ++col) {
-            int dx = col - 188;
+            int dx = col - ring_cx;
             int d2 = dx * dx + dy2;
-            if ((d2 >= 66 * 66 && d2 <= 68 * 68) || (d2 >= 98 * 98 && d2 <= 100 * 100)) {
-                unsigned cov = picker_corner_alpha(col, row, ART_WIDTH, ART_HEIGHT, 16);
+            if ((d2 >= r1_lo * r1_lo && d2 <= r1_hi * r1_hi) ||
+                (d2 >= r2_lo * r2_lo && d2 <= r2_hi * r2_hi)) {
+                unsigned cov = picker_corner_alpha(col, row, pw, ph, pr);
                 if (cov)
                     pixels[col] = picker_blend_rgb565(pixels[col], picker_rgb(0xFFFFFF), (cov * 38u) / 255u);
             }
@@ -1417,17 +1550,23 @@ static inline bool picker_open(Picker *picker)
         return false;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
 #ifdef ALICEHUB_VITA
-    /* Force native SceGxm 2D renderer instead of SDL2's default opengles2/vitaGL driver
-     * so Hub runs hardware-accelerated without requiring libshacccg.suprx. */
+    /* Force native SceGxm 2D renderer at native 960x544 instead of 1280x720 downscaled
+     * (saves ~43% framebuffer/texture RAM and avoids libshacccg.suprx). */
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "VITA gxm");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
     SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "1");
     picker->window = SDL_CreateWindow(
         "AliceHub PS Vita",
         SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-        960, 544, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
+        PICKER_WIDTH, PICKER_HEIGHT, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
     picker->fullscreen = true;
 #else
+#ifdef SDL_HINT_ENABLE_SCREEN_KEYBOARD
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "1");
+#endif
+#ifdef SDL_HINT_IME_SHOW_UI
+    SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+#endif
     picker->window = SDL_CreateWindow(
 #ifdef ALICEHUB_MACOS
         "AliceHub",
@@ -1439,9 +1578,14 @@ static inline bool picker_open(Picker *picker)
 #endif
     if (!picker->window)
         return false;
+#ifndef ALICEHUB_VITA
+    /* SDL2 starts text input automatically on desktop init; stop it until a text modal opens
+     * so SteamOS/Gamescope OSK only pops up when text entry is requested. */
+    SDL_StopTextInput();
     char icon_path[HUB_PATH_SIZE];
     if (hub_asset_path(icon_path, "alicehub.png"))
         picker_set_window_icon(picker->window, icon_path);
+#endif
     picker->renderer = SDL_CreateRenderer(
         picker->window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!picker->renderer)

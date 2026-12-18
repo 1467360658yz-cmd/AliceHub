@@ -3,6 +3,7 @@ import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub, { ExtractResult, LaunchConfig } from 'libalicehub_ohos.so';
 import {
+  CancelToken,
   CatalogGame,
   EngineLaunchBundle,
   GameEngine,
@@ -334,10 +335,30 @@ export class GameStorageService {
     return clean + '_' + Date.now().toString();
   }
 
+  private isCancelExtractError(errMsg: string | undefined): boolean {
+    if (errMsg === undefined || errMsg.length === 0) {
+      return false;
+    }
+    const lower: string = errMsg.toLowerCase();
+    return lower.includes('cancel') || errMsg.includes('取消');
+  }
+
+  private isNonFallbackExtractError(errMsg: string | undefined): boolean {
+    if (errMsg === undefined || errMsg.length === 0) {
+      return false;
+    }
+    const lower: string = errMsg.toLowerCase();
+    return lower.includes('encrypted') || lower.includes('insufficient storage');
+  }
+
   public async importLocalArchive(
     preferredDirName?: string,
-    onProgress?: TransferProgressCallback
+    onProgress?: TransferProgressCallback,
+    cancelToken?: CancelToken
   ): Promise<InstalledGameInfo | null> {
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
+    }
     const ctx: common.UIAbilityContext = this.getContext();
     const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
     const opt: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
@@ -348,6 +369,9 @@ export class GameStorageService {
     if (uris.length === 0) {
       return null;
     }
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
+    }
 
     const pickedUri: string = uris[0];
     const pickedFileName: string = baseName(decodeURIComponent(uriToLocalPath(pickedUri)));
@@ -356,46 +380,170 @@ export class GameStorageService {
     const stagingDir: string = joinPath(tempBase, 'extracted');
     ensureDirSync(stagingDir);
 
-    try {
-      if (onProgress !== undefined) {
-        onProgress({ message: '正在读取压缩包: ' + pickedFileName, completedBytes: 0, totalBytes: 0, percent: 5 });
+    const cancelNativeExtract = (): void => {
+      try {
+        alicehub.cancelArchiveExtract();
+      } catch (_e) {
+        // Ignore
       }
-      await copyFileStreamAsync(pickedUri, tempArchive, (copiedBytes: number) => {
+    };
+    if (cancelToken !== undefined) {
+      cancelToken.onCancel(cancelNativeExtract);
+    }
+
+    try {
+      let totalArchiveBytes: number = 0;
+      let res: ExtractResult | null = null;
+      let pickedFile: fs.File | null = null;
+
+      // Primary path: open the picked URI read-only and extract directly from its FD
+      // (avoids copying multi-GB archives into cache, saving ~3x temp space and ~50% time).
+      try {
+        if (onProgress !== undefined) {
+          onProgress({ message: '正在打开压缩包: ' + pickedFileName, completedBytes: 0, totalBytes: 0, percent: 8 });
+        }
+        pickedFile = await fs.open(pickedUri, fs.OpenMode.READ_ONLY);
+        try {
+          const st: fs.Stat = await fs.stat(pickedFile.fd);
+          if (st.size > 0) {
+            totalArchiveBytes = st.size;
+          }
+        } catch (_statErr) {
+          // Optional size hint for progress display
+        }
+
+        if (cancelToken !== undefined) {
+          cancelToken.throwIfCancelled();
+        }
         if (onProgress !== undefined) {
           onProgress({
-            message: '正在读取压缩包: ' + pickedFileName,
-            completedBytes: copiedBytes,
-            totalBytes: 0,
-            percent: 10
+            message: '正在直接解压游戏文件…',
+            completedBytes: 0,
+            totalBytes: totalArchiveBytes,
+            percent: 12
           });
         }
-      });
-
-      if (onProgress !== undefined) {
-        onProgress({ message: '正在解压游戏文件…', completedBytes: 0, totalBytes: 0, percent: 15 });
-      }
-      const res: ExtractResult = await alicehub.extractArchive(
-        tempArchive,
-        stagingDir,
-        (filesDone: number, bytesDone: number, currentEntry: string) => {
-          if (onProgress !== undefined) {
-            const label: string = currentEntry.length > 0 ? currentEntry : pickedFileName;
-            onProgress({
-              message: '已解压 ' + filesDone.toString() + ' 个文件: ' + label,
-              completedBytes: bytesDone,
-              totalBytes: 0,
-              percent: 55
-            });
+        res = await alicehub.extractArchiveFd(
+          pickedFile.fd,
+          stagingDir,
+          (filesDone: number, bytesDone: number, currentEntry: string) => {
+            if (onProgress !== undefined) {
+              const label: string = currentEntry.length > 0 ? currentEntry : pickedFileName;
+              let pct: number = 55;
+              if (totalArchiveBytes > 0) {
+                const ratio: number = Math.min(1, bytesDone / Math.max(1, totalArchiveBytes));
+                pct = Math.min(88, Math.max(12, Math.round(12 + ratio * 76)));
+              }
+              onProgress({
+                message: '已解压 ' + filesDone.toString() + ' 个文件: ' + label,
+                completedBytes: bytesDone,
+                totalBytes: totalArchiveBytes,
+                percent: pct
+              });
+            }
           }
+        );
+      } catch (fdErr) {
+        if (cancelToken !== undefined && cancelToken.isCancelled()) {
+          throw new Error('操作已取消');
         }
-      );
-      if (!res.ok) {
-        throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '压缩包解压失败');
+        const msg: string = fdErr instanceof Error ? fdErr.message : String(fdErr);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Direct FD open/extract failed, falling back to temp copy: %{public}s', msg);
+        res = null;
+      } finally {
+        if (pickedFile !== null) {
+          try {
+            await fs.close(pickedFile.fd);
+          } catch (_closeErr) {
+            // Ignore
+          }
+          pickedFile = null;
+        }
+      }
+
+      if (cancelToken !== undefined && cancelToken.isCancelled()) {
+        throw new Error('操作已取消');
+      }
+      if (res !== null && !res.ok) {
+        if (this.isCancelExtractError(res.error)) {
+          throw new Error('操作已取消');
+        }
+        if (this.isNonFallbackExtractError(res.error)) {
+          throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '压缩包解压失败');
+        }
+      }
+
+      // Fallback path: only copy to temporary cache and extract by path if direct FD extraction failed.
+      if (res === null || !res.ok) {
+        const fdErrMsg: string = res !== null && res.error !== undefined ? res.error : 'FD extraction unavailable';
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Falling back to copy-then-extract after FD failure: %{public}s', fdErrMsg);
+        await removeRecursiveAsync(stagingDir);
+        ensureDirSync(stagingDir);
+
+        if (onProgress !== undefined) {
+          onProgress({ message: '正在读取压缩包: ' + pickedFileName, completedBytes: 0, totalBytes: totalArchiveBytes, percent: 10 });
+        }
+        await copyFileStreamAsync(
+          pickedUri,
+          tempArchive,
+          (copiedBytes: number) => {
+            if (onProgress !== undefined) {
+              let copyPct: number = 20;
+              if (totalArchiveBytes > 0) {
+                const ratio: number = Math.min(1, copiedBytes / Math.max(1, totalArchiveBytes));
+                copyPct = Math.min(35, Math.max(10, Math.round(10 + ratio * 25)));
+              }
+              onProgress({
+                message: '正在读取压缩包: ' + pickedFileName,
+                completedBytes: copiedBytes,
+                totalBytes: totalArchiveBytes,
+                percent: copyPct
+              });
+            }
+          },
+          cancelToken
+        );
+
+        if (cancelToken !== undefined) {
+          cancelToken.throwIfCancelled();
+        }
+        if (onProgress !== undefined) {
+          onProgress({ message: '正在解压游戏文件…', completedBytes: 0, totalBytes: totalArchiveBytes, percent: 38 });
+        }
+        res = await alicehub.extractArchive(
+          tempArchive,
+          stagingDir,
+          (filesDone: number, bytesDone: number, currentEntry: string) => {
+            if (onProgress !== undefined) {
+              const label: string = currentEntry.length > 0 ? currentEntry : pickedFileName;
+              onProgress({
+                message: '已解压 ' + filesDone.toString() + ' 个文件: ' + label,
+                completedBytes: bytesDone,
+                totalBytes: totalArchiveBytes,
+                percent: 65
+              });
+            }
+          }
+        );
+      }
+
+      if (cancelToken !== undefined && cancelToken.isCancelled()) {
+        throw new Error('操作已取消');
+      }
+      if (res === null || !res.ok) {
+        if (res !== null && this.isCancelExtractError(res.error)) {
+          throw new Error('操作已取消');
+        }
+        throw new Error(res !== null && res.error !== undefined && res.error.length > 0 ? res.error : '压缩包解压失败');
       }
 
       const detectedRoot: string | null = this.findGameRootInsideExtracted(stagingDir);
       if (detectedRoot === null) {
         throw new Error('压缩包中未检测到有效的 System 3 / System 3.5 / System 4 游戏文件');
+      }
+
+      if (cancelToken !== undefined) {
+        cancelToken.throwIfCancelled();
       }
 
       const archiveStem: string = pickedFileName.replace(/\.(tar\.gz|tar\.xz|zip|7z|rar|tar|tgz|iso)$/i, '');
@@ -411,7 +559,7 @@ export class GameStorageService {
       try {
         fs.renameSync(detectedRoot, finalDirPath);
       } catch (_renameErr) {
-        await copyDirectoryRecursiveAsync(detectedRoot, finalDirPath);
+        await copyDirectoryRecursiveAsync(detectedRoot, finalDirPath, undefined, cancelToken);
       }
       this.invalidateDirSizeCache(finalDirPath);
 
@@ -424,14 +572,21 @@ export class GameStorageService {
       }
       return info;
     } finally {
+      if (cancelToken !== undefined) {
+        cancelToken.removeOnCancel(cancelNativeExtract);
+      }
       await removeRecursiveAsync(tempBase);
     }
   }
 
   public async importLocalFolder(
     preferredDirName?: string,
-    onProgress?: TransferProgressCallback
+    onProgress?: TransferProgressCallback,
+    cancelToken?: CancelToken
   ): Promise<InstalledGameInfo | null> {
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
+    }
     const ctx: common.UIAbilityContext = this.getContext();
     const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
     const opt: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
@@ -440,6 +595,9 @@ export class GameStorageService {
     const uris: string[] = await docPicker.select(opt);
     if (uris.length === 0) {
       return null;
+    }
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
     }
 
     const srcPath: string = uriToLocalPath(uris[0]);
@@ -458,16 +616,21 @@ export class GameStorageService {
     const finalDirPath: string = joinPath(this.getGamesRootDir(), finalDirName);
 
     try {
-      await copyDirectoryRecursiveAsync(detectedSrc, finalDirPath, (relPath: string, totalBytes: number) => {
-        if (onProgress !== undefined) {
-          onProgress({
-            message: '正在复制: ' + relPath,
-            completedBytes: totalBytes,
-            totalBytes: 0,
-            percent: 50
-          });
-        }
-      });
+      await copyDirectoryRecursiveAsync(
+        detectedSrc,
+        finalDirPath,
+        (relPath: string, totalBytes: number) => {
+          if (onProgress !== undefined) {
+            onProgress({
+              message: '正在复制: ' + relPath,
+              completedBytes: totalBytes,
+              totalBytes: 0,
+              percent: 50
+            });
+          }
+        },
+        cancelToken
+      );
       this.invalidateDirSizeCache(finalDirPath);
       if (onProgress !== undefined) {
         onProgress({ message: '文件夹导入完成', completedBytes: 1, totalBytes: 1, percent: 100 });

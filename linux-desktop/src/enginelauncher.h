@@ -64,7 +64,7 @@ signals:
     void syncMessage(const QString &message);
 private:
     QString start(int engine, const QString &name);
-    struct Run { QProcess *proc = nullptr; RuntimeSession *session = nullptr; QPointer<TranslationSession> translation; QString ipcDir; };
+    struct Run { QProcess *proc = nullptr; RuntimeSession *session = nullptr; QPointer<TranslationSession> translation; QString ipcDir; QString logPath; };
     AppSettings *m_settings;
     TranslationManager *m_translation = nullptr;
     WebDavController *m_webdav = nullptr;
@@ -72,5 +72,6 @@ private:
     QSet<QString> m_stoppingKeys;
     QStringList m_syncing;
     QStringList m_locked;
+    QString m_lastEngineLogPath;
     bool m_privacy = false;
 };

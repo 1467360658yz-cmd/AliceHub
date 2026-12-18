@@ -173,14 +173,26 @@ internal static class TranslationUi
     private static PasswordCredential? ReadCredential(PasswordVault vault)
     {
         try { return vault.Retrieve(CredentialResource, "provider"); }
-        catch (Exception ex) when (ex.HResult == unchecked((int)0x80070490)) { return null; }
+        catch (CryptographicException) { return null; }
+        catch (Exception) { return null; }
     }
 
     private static string ReadKey()
     {
-        var credential = ReadCredential(new PasswordVault());
-        credential?.RetrievePassword();
-        return credential?.Password ?? "";
+        try
+        {
+            var credential = ReadCredential(new PasswordVault());
+            credential?.RetrievePassword();
+            return credential?.Password ?? "";
+        }
+        catch (CryptographicException)
+        {
+            return "";
+        }
+        catch (Exception)
+        {
+            return "";
+        }
     }
 
     private static void SaveKey(string key)

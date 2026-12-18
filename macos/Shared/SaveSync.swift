@@ -8,6 +8,44 @@ import Darwin
 import Security
 #endif
 
+fileprivate struct SyncFileStamp: Codable, Equatable {
+    var size: Int64
+    var mtimeSec: Int64
+    var mtimeNsec: Int64
+    var ctimeSec: Int64
+    var ctimeNsec: Int64
+    var ino: UInt64
+
+    static func read(at url: URL) -> SyncFileStamp? {
+        var st = stat()
+        guard fstatat(AT_FDCWD, url.path, &st, 0) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        #if canImport(Darwin)
+        return SyncFileStamp(
+            size: Int64(st.st_size),
+            mtimeSec: Int64(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
+            ctimeSec: Int64(st.st_ctimespec.tv_sec),
+            ctimeNsec: Int64(st.st_ctimespec.tv_nsec),
+            ino: UInt64(st.st_ino)
+        )
+        #else
+        return SyncFileStamp(
+            size: Int64(st.st_size),
+            mtimeSec: Int64(st.st_mtim.tv_sec),
+            mtimeNsec: Int64(st.st_mtim.tv_nsec),
+            ctimeSec: Int64(st.st_ctim.tv_sec),
+            ctimeNsec: Int64(st.st_ctim.tv_nsec),
+            ino: UInt64(st.st_ino)
+        )
+        #endif
+    }
+
+    /// Guards against same-second edits on filesystems with 1-second ctime granularity.
+    func isTrusted(nowSec: Int64) -> Bool {
+        ctimeNsec != 0 || nowSec - ctimeSec >= 2
+    }
+}
+
 /// Two-way mirror between Documents/Saves/<game> and
 /// <sync folder>/<game>, where the sync folder is any folder the user picked in
 /// Files (typically iCloud Drive). A file counts as changed only when its content
@@ -69,16 +107,13 @@ final class SaveSync {
         let modified: Date
     }
 
-    private struct FileStamp: Equatable {
-        let size: Int
-        let modified: Date
-    }
-
     private enum WriteResult: Equatable { case written, sourceChanged, cancelled }
 
     private struct Record: Codable {
         var hash: String
         var conflict: [String]?
+        var localStamp: SyncFileStamp? = nil
+        var remoteStamp: SyncFileStamp? = nil
     }
 
     private struct Rename: Codable {
@@ -174,33 +209,55 @@ final class SaveSync {
         return Snapshot(data: data, modified: modified)
     }
 
-    private func stamp(_ url: URL) -> FileStamp? {
-        guard let attributes = try? files.attributesOfItem(atPath: url.path),
-              let size = attributes[.size] as? NSNumber,
-              let modified = attributes[.modificationDate] as? Date else { return nil }
-        return FileStamp(size: size.intValue, modified: modified)
+    private func stableLocalSnapshotWithStamp(_ url: URL) -> (snapshot: Snapshot, stamp: SyncFileStamp)? {
+        guard let before = SyncFileStamp.read(at: url),
+              let data = try? Data(contentsOf: url),
+              Int64(data.count) == before.size,
+              SyncFileStamp.read(at: url) == before else { return nil }
+        let modified = Date(timeIntervalSince1970: TimeInterval(before.mtimeSec) + TimeInterval(before.mtimeNsec) / 1_000_000_000.0)
+        return (Snapshot(data: data, modified: modified), before)
     }
 
     private func stableLocalSnapshot(_ url: URL) -> Snapshot? {
-        guard let before = stamp(url), let data = try? Data(contentsOf: url),
-              data.count == before.size, stamp(url) == before else { return nil }
-        return Snapshot(data: data, modified: before.modified)
+        stableLocalSnapshotWithStamp(url)?.snapshot
     }
 
-    private func coordinatedRead(path: [String], under root: URL) throws -> Snapshot {
+    private func coordinatedStat(path: [String], under root: URL) throws -> SyncFileStamp? {
         let url = try checkedURL(path, under: root)
         let coordinator = NSFileCoordinator()
         var error: NSError?
-        var result: Result<Snapshot, Error> = .failure(Failure.folderUnavailable)
-        coordinator.coordinate(readingItemAt: url, options: [], error: &error) { coordinatedURL in
+        var result: Result<SyncFileStamp?, Error> = .failure(Failure.folderUnavailable)
+        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &error) { coordinatedURL in
             result = Result {
                 let target = try checkedURL(path, under: root)
                 guard canonical(coordinatedURL).pathComponents == canonical(target).pathComponents else { throw Failure.unsafePath }
-                return try snapshot(coordinatedURL)
+                return SyncFileStamp.read(at: coordinatedURL)
             }
         }
         if let error { throw error }
         return try result.get()
+    }
+
+    private func coordinatedReadWithStamp(path: [String], under root: URL) throws -> (snapshot: Snapshot, stamp: SyncFileStamp?) {
+        let url = try checkedURL(path, under: root)
+        let coordinator = NSFileCoordinator()
+        var error: NSError?
+        var result: Result<(Snapshot, SyncFileStamp?), Error> = .failure(Failure.folderUnavailable)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &error) { coordinatedURL in
+            result = Result {
+                let target = try checkedURL(path, under: root)
+                guard canonical(coordinatedURL).pathComponents == canonical(target).pathComponents else { throw Failure.unsafePath }
+                let snap = try snapshot(coordinatedURL)
+                let st = SyncFileStamp.read(at: coordinatedURL)
+                return (snap, st)
+            }
+        }
+        if let error { throw error }
+        return try result.get()
+    }
+
+    private func coordinatedRead(path: [String], under root: URL) throws -> Snapshot {
+        try coordinatedReadWithStamp(path: path, under: root).snapshot
     }
 
     private func existingBytes(at url: URL) throws -> Data? {
@@ -354,7 +411,7 @@ final class SaveSync {
                     throw error
                 }
                 records.removeValue(forKey: entry.path)
-                records[destination] = base
+                records[destination] = Record(hash: base.hash)
                 try? saveRecords(records)
             }
         }
@@ -380,25 +437,46 @@ final class SaveSync {
         var backedUp = false
         var pendingRenames: [Rename] = []
         var reconciledRemote: [String: String] = [:]
+        let syncNowSec = Int64(Date().timeIntervalSince1970)
         paths: for path in mine.union(theirs).sorted() {
             guard !isCancelled() else { break }
             if mode == .uploadOnly && !mine.contains(path) { continue }
             let parts = path.split(separator: "/").map(String.init)
             let localPath = localParts + parts
             let remotePath = [game] + parts
+            let base = records[path]
+            if mine.contains(path), theirs.contains(path),
+               let base, base.conflict == nil, !base.hash.isEmpty,
+               let cachedLocal = base.localStamp,
+               let cachedRemote = base.remoteStamp {
+                let source = try checkedURL(localPath, under: documents)
+                if let currentLocal = SyncFileStamp.read(at: source),
+                   currentLocal == cachedLocal,
+                   currentLocal.isTrusted(nowSec: syncNowSec),
+                   let currentRemote = try coordinatedStat(path: remotePath, under: folder),
+                   currentRemote == cachedRemote,
+                   currentRemote.isTrusted(nowSec: syncNowSec) {
+                    reconciledRemote[path] = base.hash
+                    continue
+                }
+            }
             let a: Snapshot?
+            let localStamp: SyncFileStamp?
             if mine.contains(path) {
                 let source = try checkedURL(localPath, under: documents)
-                guard let snapshot = stableLocalSnapshot(source) else {
+                guard let pair = stableLocalSnapshotWithStamp(source) else {
                     summary.skipped += 1
                     continue
                 }
-                a = snapshot
+                a = pair.snapshot
+                localStamp = pair.stamp
             } else {
                 a = nil
+                localStamp = nil
             }
-            let b = theirs.contains(path) ? try coordinatedRead(path: remotePath, under: folder) : nil
-            let base = records[path]
+            let remotePair = theirs.contains(path) ? try coordinatedReadWithStamp(path: remotePath, under: folder) : nil
+            let b = remotePair?.snapshot
+            let remoteStamp = remotePair?.stamp
             if let a, b == nil, let base, let rename = try publishedRename(source: path, hash: base.hash) {
                 guard Self.digest(a.data) == base.hash, base.conflict == nil else {
                     summary.conflicts += 1
@@ -412,7 +490,7 @@ final class SaveSync {
                 let localHash = Self.digest(a.data)
                 let remoteHash = Self.digest(b.data)
                 if localHash == remoteHash {
-                    records[path] = Record(hash: localHash)
+                    records[path] = Record(hash: localHash, localStamp: localStamp, remoteStamp: remoteStamp)
                     reconciledRemote[path] = localHash
                     continue
                 }
@@ -436,7 +514,8 @@ final class SaveSync {
                 guard try coordinatedWrite(b, path: localPath, under: documents, expected: a?.data,
                                            isCancelled: isCancelled) == .written else { break }
                 let hash = Self.digest(b.data)
-                records[path] = Record(hash: hash)
+                let updatedLocalStamp = (try? checkedURL(localPath, under: documents)).flatMap(SyncFileStamp.read(at:))
+                records[path] = Record(hash: hash, localStamp: updatedLocalStamp, remoteStamp: remoteStamp)
                 reconciledRemote[path] = hash
                 summary.pulled += 1
             } else if let a {
@@ -450,7 +529,8 @@ final class SaveSync {
                 }
                 switch result {
                 case .written:
-                    records[path] = Record(hash: hash)
+                    let updatedRemoteStamp = (try? coordinatedStat(path: remotePath, under: folder)) ?? nil
+                    records[path] = Record(hash: hash, localStamp: localStamp, remoteStamp: updatedRemoteStamp)
                     summary.pushed += 1
                 case .sourceChanged:
                     summary.skipped += 1
@@ -937,7 +1017,7 @@ enum SaveSyncFolder {
         guard !locations.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
-        var entries: [SaveZip.Entry] = []
+        var entries: [SaveZip.StreamEntry] = []
         var games: Set<String> = []
         var locationMetadata: [String: AllSavesArchiveLocation] = [:]
         var totalBytes = 0
@@ -953,20 +1033,18 @@ enum SaveSyncFolder {
                 if values.isDirectory == true {
                     try visit(child, prefix + [name])
                 } else if let game = prefix.first {
-                    if let fileSize = values.fileSize {
-                        guard fileSize <= SaveZip.maxEntryDecompressedBytes,
-                              fileSize <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
-                            throw SaveSync.Failure.archiveTooLarge
-                        }
-                    }
-                    let data = try Data(contentsOf: child)
-                    guard data.count <= SaveZip.maxEntryDecompressedBytes,
-                          data.count <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
+                    let fileSize = values.fileSize ?? archiveFileSize(at: child, files: files) ?? 0
+                    guard fileSize <= SaveZip.maxEntryDecompressedBytes,
+                          fileSize <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
                         throw SaveSync.Failure.archiveTooLarge
                     }
-                    totalBytes += data.count
+                    totalBytes += fileSize
                     let modified = values.contentModificationDate ?? Date()
-                    entries.append(SaveZip.Entry(name: (prefix + [name]).joined(separator: "/"), data: data, modified: modified))
+                    entries.append(SaveZip.StreamEntry(
+                        name: (prefix + [name]).joined(separator: "/"),
+                        source: .file(child, expectedSize: fileSize),
+                        modified: modified
+                    ))
                     games.insert(game)
                 }
             }
@@ -997,7 +1075,7 @@ enum SaveSyncFolder {
               manifestData.count <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
             throw SaveSync.Failure.archiveTooLarge
         }
-        var archiveEntries = [SaveZip.Entry(name: allSavesManifestEntryName, data: manifestData, modified: Date())]
+        var archiveEntries = [SaveZip.StreamEntry(name: allSavesManifestEntryName, source: .data(manifestData), modified: Date())]
         archiveEntries.append(contentsOf: entries)
 
         let formatter = DateFormatter()
@@ -1819,6 +1897,7 @@ enum WebDavSaveSync {
         var size: Int64
         var conflict: [String]?
         var conflictFile: String? = nil
+        var localStamp: SyncFileStamp? = nil
     }
 
     private struct StateStore: Codable {
@@ -2187,19 +2266,18 @@ enum WebDavSaveSync {
         return candidate
     }
 
-    private static func readStableData(_ url: URL) -> Data? {
-        let fm = FileManager.default
-        guard let attr1 = try? fm.attributesOfItem(atPath: url.path),
-              let size1 = attr1[.size] as? NSNumber,
-              let mod1 = attr1[.modificationDate] as? Date,
+    private static func readStableDataWithStamp(_ url: URL) -> (data: Data, stamp: SyncFileStamp)? {
+        guard let before = SyncFileStamp.read(at: url),
               let data = try? Data(contentsOf: url),
-              data.count == size1.intValue,
-              let attr2 = try? fm.attributesOfItem(atPath: url.path),
-              let mod2 = attr2[.modificationDate] as? Date,
-              mod1 == mod2 else {
+              Int64(data.count) == before.size,
+              SyncFileStamp.read(at: url) == before else {
             return nil
         }
-        return data
+        return (data, before)
+    }
+
+    private static func readStableData(_ url: URL) -> Data? {
+        readStableDataWithStamp(url)?.data
     }
 
     @discardableResult
@@ -2380,7 +2458,8 @@ enum WebDavSaveSync {
         let root = documents ?? MacPaths.root
         let localDir = localDirectory ?? root.appendingPathComponent("Saves").appendingPathComponent(game)
         let localURL = try checkedNoSymlinkURL(root: localDir, relPath: relPath)
-        guard let localData = readStableData(localURL) else { throw SaveSync.Failure.targetChanged }
+        guard let localSnap = readStableDataWithStamp(localURL) else { throw SaveSync.Failure.targetChanged }
+        let localData = localSnap.data
         let localHash = sha256Hex(localData)
 
         let remoteRoot = String(config.normalizedRemotePath().drop(while: { $0 == "/" }))
@@ -2410,7 +2489,8 @@ enum WebDavSaveSync {
             lastModified: uploaded.lastModified,
             size: hasUploadMeta ? Int64(localData.count) : -1,
             conflict: nil,
-            conflictFile: nil
+            conflictFile: nil,
+            localStamp: localSnap.stamp
         )
         try saveState(records, to: stateFile)
         deleteConflictCopies(root: localDir, relPath: relPath, recordedConflictRel: previousConflictFile)
@@ -2469,7 +2549,8 @@ enum WebDavSaveSync {
             lastModified: fresh.lastModified,
             size: Int64(remoteData.count),
             conflict: nil,
-            conflictFile: nil
+            conflictFile: nil,
+            localStamp: SyncFileStamp.read(at: targetURL)
         )
         try saveState(records, to: stateFile)
         deleteConflictCopies(root: localDir, relPath: relPath, recordedConflictRel: previousConflictFile)
@@ -2523,6 +2604,7 @@ enum WebDavSaveSync {
         }
 
         func uploadWithConflictCheck(relPath: String, localData: Data, localHash: String,
+                                     localStamp: SyncFileStamp?,
                                      base: FileRecord?, expectedEtag: String?, createOnly: Bool) throws {
             try ensureRemoteParent(relPath)
             do {
@@ -2533,7 +2615,7 @@ enum WebDavSaveSync {
                     createOnly: createOnly,
                     isCancelled: isCancelled
                 )
-                records[relPath] = FileRecord(hash: localHash, etag: etag, lastModified: lastMod, size: Int64(localData.count), conflict: nil)
+                records[relPath] = FileRecord(hash: localHash, etag: etag, lastModified: lastMod, size: Int64(localData.count), conflict: nil, localStamp: localStamp)
                 stateDirty = true
                 summary.pushed += 1
             } catch WebDavError.httpStatus(412, _) {
@@ -2548,7 +2630,7 @@ enum WebDavSaveSync {
                 let remoteData = try client.download(path, expected: fresh, isCancelled: isCancelled)
                 let remoteHash = sha256Hex(remoteData)
                 if remoteHash == localHash {
-                    records[relPath] = FileRecord(hash: localHash, etag: nil, lastModified: nil, size: Int64(remoteData.count), conflict: nil)
+                    records[relPath] = FileRecord(hash: localHash, etag: nil, lastModified: nil, size: Int64(remoteData.count), conflict: nil, localStamp: localStamp)
                     stateDirty = true
                 } else {
                     try recordConflict(relPath: relPath, base: base, localHash: localHash,
@@ -2557,6 +2639,7 @@ enum WebDavSaveSync {
             }
         }
 
+        let syncNowSec = Int64(Date().timeIntervalSince1970)
         func syncPath(_ relPath: String) throws {
             let localURL = localFiles[relPath]
             let remoteEntry = remoteFiles[relPath]
@@ -2564,17 +2647,33 @@ enum WebDavSaveSync {
 
             let base = records[relPath]
             if let localURL, let remoteEntry {
-                guard let localData = readStableData(localURL) else {
+                let remoteMetaUnchanged = base.map { remoteMetadataMatches(remoteEntry, $0) } ?? false
+                if let base, remoteMetaUnchanged, !base.hash.isEmpty,
+                   let cachedStamp = base.localStamp,
+                   let currentStamp = SyncFileStamp.read(at: localURL),
+                   currentStamp == cachedStamp,
+                   currentStamp.isTrusted(nowSec: syncNowSec) {
+                    return
+                }
+                guard let localSnap = readStableDataWithStamp(localURL) else {
                     summary.skipped += 1
                     return
                 }
+                let localData = localSnap.data
+                let localStamp = localSnap.stamp
                 let localHash = sha256Hex(localData)
                 let localChanged = (base == nil || localHash != base?.hash)
-                let remoteMetaUnchanged = base.map { remoteMetadataMatches(remoteEntry, $0) } ?? false
 
-                if !localChanged && remoteMetaUnchanged { return }
+                if !localChanged && remoteMetaUnchanged {
+                    if base?.localStamp != localStamp {
+                        records[relPath]?.localStamp = localStamp
+                        stateDirty = true
+                    }
+                    return
+                }
                 if localChanged && remoteMetaUnchanged {
                     try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
+                                                localStamp: localStamp,
                                                 base: base, expectedEtag: remoteEntry.etag, createOnly: false)
                     return
                 }
@@ -2582,7 +2681,7 @@ enum WebDavSaveSync {
                 let remoteData = try client.download("\(remoteGamePath)/\(relPath)", expected: remoteEntry, isCancelled: isCancelled)
                 let remoteHash = sha256Hex(remoteData)
                 if remoteHash == localHash {
-                    records[relPath] = FileRecord(hash: localHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
+                    records[relPath] = FileRecord(hash: localHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil, localStamp: localStamp)
                     stateDirty = true
                     return
                 }
@@ -2603,27 +2702,30 @@ enum WebDavSaveSync {
                     }
                     guard let target = safeTargetURL(root: localDir, relPath: relPath) else { return }
                     try install(remoteData, at: target, replacing: localData)
-                    records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
+                    records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil, localStamp: SyncFileStamp.read(at: target))
                     stateDirty = true
                     summary.pulled += 1
                 } else if localChanged {
                     try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
+                                                localStamp: localStamp,
                                                 base: base, expectedEtag: remoteEntry.etag, createOnly: false)
                 }
             } else if let localURL {
-                guard let localData = readStableData(localURL) else {
+                guard let localSnap = readStableDataWithStamp(localURL) else {
                     summary.skipped += 1
                     return
                 }
+                let localData = localSnap.data
                 let localHash = sha256Hex(localData)
                 try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
+                                            localStamp: localSnap.stamp,
                                             base: base, expectedEtag: nil, createOnly: true)
             } else if let remoteEntry, mode == .twoWay {
                 guard let target = safeTargetURL(root: localDir, relPath: relPath) else { return }
                 let remoteData = try client.download("\(remoteGamePath)/\(relPath)", expected: remoteEntry, isCancelled: isCancelled)
                 let remoteHash = sha256Hex(remoteData)
                 try install(remoteData, at: target)
-                records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
+                records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil, localStamp: SyncFileStamp.read(at: target))
                 stateDirty = true
                 summary.pulled += 1
             }

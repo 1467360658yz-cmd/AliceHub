@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.os.Build;
 import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -107,6 +108,10 @@ public class TargetFpsTest {
                 .newInstance(id, width, height, hz);
     }
 
+    private static int expectedModeId(int modeId) {
+        return Build.VERSION.SDK_INT < 30 ? modeId : 0;
+    }
+
     @Test @Config(sdk = {28, 34})
     public void highFpsRequestsMatchingWindowModeOnLaunchAndResume() throws Exception {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
@@ -119,15 +124,19 @@ public class TargetFpsTest {
                     mode(12, w, h, 144f), mode(13, w, h, 119.88f), mode(14, w, h, 90f));
             SDLSurface view = new SDLSurface(activity, 120);
             view.reapplyPreferredFrameRate();
-            assertEquals(13, activity.getWindow().getAttributes().preferredDisplayModeId);
+            assertEquals(expectedModeId(13), activity.getWindow().getAttributes().preferredDisplayModeId);
+            assertEquals(119.88f, activity.getWindow().getAttributes().preferredRefreshRate, 0.01f);
 
             activity.getWindow().getAttributes().preferredDisplayModeId = 0;
+            activity.getWindow().getAttributes().preferredRefreshRate = 0f;
             view.handleResume();
-            assertEquals(13, activity.getWindow().getAttributes().preferredDisplayModeId);
+            assertEquals(expectedModeId(13), activity.getWindow().getAttributes().preferredDisplayModeId);
+            assertEquals(119.88f, activity.getWindow().getAttributes().preferredRefreshRate, 0.01f);
         }
     }
 
-    @Test public void windowAvoidsResolutionChangesAndFallsBackToAvailableHighRefresh() throws Exception {
+    @Test @Config(sdk = {28, 34})
+    public void windowAvoidsResolutionChangesAndFallsBackToAvailableHighRefresh() throws Exception {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             Display display = activity.getWindowManager().getDefaultDisplay();
@@ -138,14 +147,17 @@ public class TargetFpsTest {
             ShadowDisplayManager.setSupportedModes(display.getDisplayId(), base, other);
             new SDLSurface(activity, 120).reapplyPreferredFrameRate();
             assertEquals(0, activity.getWindow().getAttributes().preferredDisplayModeId);
+            assertEquals(0f, activity.getWindow().getAttributes().preferredRefreshRate, 0f);
 
             ShadowDisplayManager.setSupportedModes(display.getDisplayId(), base, other, mode(15, w, h, 90f));
             for (int cap : new int[]{30, 60}) {
                 new SDLSurface(activity, cap).reapplyPreferredFrameRate();
                 assertEquals(0, activity.getWindow().getAttributes().preferredDisplayModeId);
+                assertEquals(0f, activity.getWindow().getAttributes().preferredRefreshRate, 0f);
             }
             new SDLSurface(activity, 120).reapplyPreferredFrameRate();
-            assertEquals(15, activity.getWindow().getAttributes().preferredDisplayModeId);
+            assertEquals(expectedModeId(15), activity.getWindow().getAttributes().preferredDisplayModeId);
+            assertEquals(90f, activity.getWindow().getAttributes().preferredRefreshRate, 0f);
         }
     }
 
