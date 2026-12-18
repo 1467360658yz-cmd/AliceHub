@@ -3,7 +3,8 @@ cmake_minimum_required(VERSION 3.16)
 # HarmonyOS NEXT (OpenHarmony) patches for SDL3 (pinned commit b733aef37d2f4f48d201a2a98603160dde8b797e):
 # 1. SDL_JS_ProvideArkTSObjects: accept 5 or 6 args (optional takeOverAbility, default true);
 #    export explicit NAPI lifecycle/window functions matching libSDL3/Index.d.ts;
-#    guard CallJSChangeSysBars/CallJSChangeScreenSaver against cleared window_ref.
+#    guard CallJSChangeSysBars/CallJSChangeScreenSaver against cleared window_ref and
+#    honor SDL_VIDEO_ALLOW_SCREENSAVER=1 in CallJSChangeScreenSaver.
 # 2. Export SDL_OpenHarmonySetSurfaceCallbacks(on_created, on_destroyed) (SDL_DECLSPEC +
 #    SDL_dynapi.sym) to let AliceHub own engine startup/teardown; guard commonevent_subscriber
 #    registration across multi-session GamePage remounts.
@@ -174,7 +175,7 @@ sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSChangeSysBars null window_ref gu
     napi_value args[] = { arr, CreateNapiFunction(env, NULL, SDL_JS_ChangeSysBarsResult, NULL) };
     CallNapiMethod(env, window, "setSystemBarEnable", SDL_arraysize(args), args);]=])
 
-sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver null window_ref guard"
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver null window_ref guard and SDL_VIDEO_ALLOW_SCREENSAVER respect"
 [=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
 {
     napi_value window = GetNapiRefValue(env, window_ref);
@@ -191,6 +192,23 @@ sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSChangeScreenSaver null window_re
         return;
     }
     napi_value args[] = { GetNapiBoolean(env, (userdata != NULL)), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
+    CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
+}]=]
+[=[static void CallJSChangeScreenSaver(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!window_ref) {
+        return;
+    }
+    napi_value window = GetNapiRefValue(env, window_ref);
+    if (!window) {
+        return;
+    }
+    bool keep_screen_on = (userdata != NULL);
+    const char *allow_screensaver = getenv("SDL_VIDEO_ALLOW_SCREENSAVER");
+    if (allow_screensaver && SDL_strcmp(allow_screensaver, "1") == 0) {
+        keep_screen_on = false;
+    }
+    napi_value args[] = { GetNapiBoolean(env, keep_screen_on), CreateNapiFunction(env, NULL, SDL_JS_ChangeScreenSaverResult, NULL) };
     CallNapiMethod(env, window, "setWindowKeepScreenOn", SDL_arraysize(args), args);
 }]=])
 

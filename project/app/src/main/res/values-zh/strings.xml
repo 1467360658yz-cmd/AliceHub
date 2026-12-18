@@ -155,6 +155,7 @@
     <string name="dev_force_rgba_desc">兼容部分手机 RGB 渲染异常</string>
     <string name="target_fps_title">全局帧率上限</string>
     <string name="target_fps_desc">适用于所有游戏，下次启动游戏时生效。默认 60 FPS。实际帧率受游戏和设备限制，高帧率可能影响兼容性。</string>
+    <string name="settings_keep_screen_on_title">游戏中保持屏幕常亮</string>
     <string name="dev_vsync_title">VSync 垂直同步</string>
     <string name="dev_vsync_on">开启</string>
     <string name="dev_vsync_off">关闭</string>

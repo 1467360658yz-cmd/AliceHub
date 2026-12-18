@@ -780,6 +780,11 @@ class XSystem4Activity : SDLActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
+    override fun applyKeepScreenOnCommand(enabled: Boolean) {
+        val win = window ?: return
+        GameScreenOn.applyFromSettings(this, win)
+    }
+
     override fun createSDLSurface(context: Context): SDLSurface = SDLSurface(context, targetFps)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -843,7 +848,7 @@ class XSystem4Activity : SDLActivity() {
         super.onCreate(savedInstanceState)
         // Apply immersive fullscreen directly without blocking UI thread on SDL wait(500)
         applyImmersiveFullscreen()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        GameScreenOn.apply(window, launchConfig.keepScreenOn)
         val devCfg = launchConfig
         if (devCfg.resumeTraceEnabled || devCfg.fullLogEnabled) {
             val appCtx = applicationContext
@@ -2172,6 +2177,21 @@ class XSystem4Activity : SDLActivity() {
     override fun onResume() {
         traceEditorReturn("onResume.begin")
         super.onResume()
+        // Re-read the cross-process setting every time so a change made in the hub or the
+        // in-game menu takes effect immediately when returning to the game.
+        try {
+            val enabled = GameScreenOn.isEnabled(this)
+            GameScreenOn.apply(window, enabled)
+            // On recent Android releases the first onResume can run before the window is
+            // focused. Re-apply after it is attached so the setting is honored from launch,
+            // not only after the user toggles it or unlocks the screen.
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    GameScreenOn.apply(window, enabled)
+                }
+            }
+        } catch (_: Throwable) {
+        }
         isActivityResumed = true
         developerDebugHud?.onResume()
         aiTranslatorOverlay?.onActivityResume()
@@ -2277,8 +2297,17 @@ class XSystem4Activity : SDLActivity() {
             return
         }
         if (!isFinishing && !isDestroyed) {
+            // Re-apply after focus is granted (including after unlocking the screen), and
+            // once more after the focus pass has rebuilt the window/frame-rate attributes.
+            val enabled = GameScreenOn.isEnabled(this)
+            GameScreenOn.apply(window, enabled)
             restoreWindowAndFrameRate(reapplyStyle = true)
-            window.decorView.post { restoreWindowAndFrameRate(reapplyStyle = false) }
+            window.decorView.post {
+                restoreWindowAndFrameRate(reapplyStyle = false)
+                if (!isFinishing && !isDestroyed) {
+                    GameScreenOn.apply(window, enabled)
+                }
+            }
         }
     }
 

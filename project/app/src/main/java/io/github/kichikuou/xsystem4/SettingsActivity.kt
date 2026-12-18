@@ -131,6 +131,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
         findViewById<ImageView>(R.id.icon_settings_target_fps)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_tune, accent))
+        findViewById<ImageView>(R.id.icon_settings_keep_screen_on)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_keep_screen_on, accent))
         findViewById<ImageView>(R.id.icon_settings_gamepad)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_gamepad, accent))
         findViewById<ImageView>(R.id.icon_settings_clear_cache)
@@ -144,6 +146,7 @@ class SettingsActivity : ThemedActivity() {
 
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
         UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
+        UiKit.tintSwitch(findViewById(R.id.switch_settings_keep_screen_on), accent)
 
         val btnErrorLog = findViewById<Button>(R.id.btn_settings_error_log)
         val btnDeveloper = findViewById<Button>(R.id.btn_settings_developer)
@@ -190,6 +193,10 @@ class SettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_settings_target_fps).setOnClickListener {
             if (isFinishing || isDestroyed) return@setOnClickListener
             trackDialog(targetFpsPicker(this) { bindTargetFps(it.targetFps) }.show())
+        }
+        findViewById<View>(R.id.row_settings_keep_screen_on).setOnClickListener {
+            val saved = DeveloperConfig.update(this) { current -> current.copy(keepScreenOn = !current.keepScreenOn) }
+            findViewById<Switch>(R.id.switch_settings_keep_screen_on).isChecked = saved.keepScreenOn
         }
         findViewById<View>(R.id.row_settings_gamepad).setOnClickListener {
             startActivity(Intent(this, GamepadSettingsActivity::class.java))
@@ -459,7 +466,9 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun refreshSettingsUi() {
-        bindTargetFps(DeveloperConfig.load(this).targetFps)
+        val displayConfig = DeveloperConfig.load(this)
+        bindTargetFps(displayConfig.targetFps)
+        findViewById<Switch>(R.id.switch_settings_keep_screen_on).isChecked = displayConfig.keepScreenOn
         val mode = AppSettings.getThemeMode(this)
         findViewById<TextView>(R.id.value_settings_theme).text = when (mode) {
             AppSettings.THEME_LIGHT -> getString(R.string.theme_light)

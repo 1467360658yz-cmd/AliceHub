@@ -154,6 +154,7 @@ export interface GlobalSettings {
   defaultSort: CatalogSort;
   defaultHomeFilter: CatalogFilter;
   highRefreshRate: boolean;
+  keepScreenOn: boolean;
   onlineDisclaimerAgreed: boolean;
   onlineInstallEnabled: boolean;
   autoCheckUpdates: boolean;
@@ -468,6 +469,7 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     defaultSort: 'default',
     defaultHomeFilter: 'all',
     highRefreshRate: true,
+    keepScreenOn: true,
     onlineDisclaimerAgreed: false,
     onlineInstallEnabled: false,
     autoCheckUpdates: true,
@@ -490,6 +492,7 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     defaultSort: src.defaultSort,
     defaultHomeFilter: src.defaultHomeFilter,
     highRefreshRate: src.highRefreshRate,
+    keepScreenOn: src.keepScreenOn,
     onlineDisclaimerAgreed: src.onlineDisclaimerAgreed,
     onlineInstallEnabled: src.onlineInstallEnabled,
     autoCheckUpdates: src.autoCheckUpdates,

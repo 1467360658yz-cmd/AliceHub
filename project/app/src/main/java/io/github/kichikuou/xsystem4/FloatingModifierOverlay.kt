@@ -998,6 +998,14 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 }
             )
         }
+        val keepScreenOn = GameScreenOn.isEnabled(activity)
+        menuEntries.add(
+            (if (keepScreenOn) {
+                tr("屏幕常亮 · 开", "画面点灯 · ON", "Keep Screen On · ON")
+            } else {
+                tr("屏幕常亮 · 关", "画面点灯 · OFF", "Keep Screen On · OFF")
+            }) to { toggleKeepScreenOn() }
+        )
         if (isRance10) {
             menuEntries.add(streamerItemLabel to { triggerDisableStreamerModeInGame(inGame) })
         }
@@ -1139,6 +1147,20 @@ class FloatingModifierOverlay(private val activity: Activity) {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    private fun toggleKeepScreenOn() {
+        val saved = DeveloperConfig.update(activity) { current -> current.copy(keepScreenOn = !current.keepScreenOn) }
+        (activity as? XSystem4Activity)?.let { GameScreenOn.apply(it.window, saved.keepScreenOn) }
+        Toast.makeText(
+            activity,
+            if (saved.keepScreenOn) {
+                tr("已开启屏幕常亮", "画面を常時点灯にしました", "Screen will stay on")
+            } else {
+                tr("已关闭屏幕常亮", "画面の常時点灯をオフにしました", "Screen may turn off")
+            },
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun showGamepadSensitivityDialog(initialProfile: GamepadProfile, xsAct: XSystem4Activity?) {

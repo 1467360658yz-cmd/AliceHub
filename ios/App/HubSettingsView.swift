@@ -12,6 +12,9 @@ struct HubSettingsView: View {
     @AppStorage(LibraryHomeFilter.storageKey) private var defaultHomeFilterRaw = LibraryHomeFilter.all.rawValue
     @AppStorage(DownloadConcurrency.storageKey) private var downloadConcurrency = DownloadConcurrency.defaultValue
     @AppStorage(HubTargetFps.storageKey) private var targetFpsRaw = HubTargetFps.auto.rawValue
+#if os(iOS)
+    @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
+#endif
     @AppStorage("hub.longPressCtrl") private var longPressCtrl = false
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
     @AppStorage(UpdateCheck.storageKey) private var checkForUpdates = true
@@ -197,6 +200,9 @@ struct HubSettingsView: View {
                             Text(option == .auto ? localized(option.labelKey) : option.labelKey).tag(option)
                         }
                     }
+#if os(iOS)
+                    Toggle("游戏中保持屏幕常亮", isOn: $keepScreenOn)
+#endif
                     NavigationLink {
                         CustomFontSettingsView(
                             game: nil,

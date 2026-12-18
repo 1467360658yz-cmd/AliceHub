@@ -131,6 +131,7 @@ struct ModifierView: View {
     @State private var lastScreenshotURL: URL?
     @State private var shareScreenshotItem: SharedScreenshotItem?
     @State private var screenshotOverlayEnabled = ModifierBridge.isScreenshotOverlayEnabled()
+    @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
 #endif
 
     private static let quickSaveDateFormatter: DateFormatter = {
@@ -233,6 +234,15 @@ struct ModifierView: View {
                         }
                     )) {
                         Label("纯净截图悬浮窗", systemImage: "camera.viewfinder")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { keepScreenOn },
+                        set: { enabled in
+                            keepScreenOn = enabled
+                            HubScreenAwake.applyEnabled(enabled)
+                        }
+                    )) {
+                        Label("屏幕常亮", systemImage: "sun.max")
                     }
                     NavigationLink {
                         TouchControlsGuideView(initialEngine: touchGuideEngine)

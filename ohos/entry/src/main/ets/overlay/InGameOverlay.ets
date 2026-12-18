@@ -98,6 +98,7 @@ export struct InGameOverlay {
   @Prop accentColor: string = '#E14B86';
   @Prop showModifierEntry: boolean = true;
   @Prop showFloatingOrb: boolean = true;
+  @Prop keepScreenOn: boolean = true;
 
   @Link panelExpanded: boolean;
   @Link showGamepad: boolean;
@@ -117,6 +118,7 @@ export struct InGameOverlay {
 
   onFloatingOrbChanged: (enabled: boolean) => void = (_enabled: boolean) => {};
   onRequestExit: () => void = () => {};
+  onKeepScreenOnChanged: (enabled: boolean) => void = (_enabled: boolean) => {};
 
   @State activeTab: OverlayTab = 'quick';
   @State orbX: number = 14;
@@ -454,6 +456,31 @@ export struct InGameOverlay {
               .selectedColor(this.readableAccent())
               .onChange((isOn: boolean) => {
                 this.onFloatingOrbChanged(isOn);
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          Divider().color('#1AFFFFFF')
+
+          Row() {
+            Column({ space: 2 }) {
+              Text('屏幕常亮')
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#F2F4F8')
+              Text('游戏运行时保持屏幕点亮，不自动熄屏')
+                .fontSize(11)
+                .fontColor('#8F9AB0')
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.keepScreenOn })
+              .selectedColor(this.readableAccent())
+              .onChange((isOn: boolean) => {
+                if (isOn !== this.keepScreenOn) {
+                  this.onKeepScreenOnChanged(isOn);
+                }
               })
           }
           .width('100%')

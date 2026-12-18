@@ -58,6 +58,7 @@ interface RawGlobalSettings {
   defaultSort?: string;
   defaultHomeFilter?: string;
   highRefreshRate?: boolean;
+  keepScreenOn?: boolean;
   onlineDisclaimerAgreed?: boolean;
   onlineInstallEnabled?: boolean;
   autoCheckUpdates?: boolean;
@@ -344,6 +345,7 @@ export class SettingsService {
         defaultSort: normalizeCatalogSort(parsed.defaultSort),
         defaultHomeFilter: normalizeCatalogFilter(parsed.defaultHomeFilter),
         highRefreshRate: parsed.highRefreshRate !== undefined ? parsed.highRefreshRate : defaults.highRefreshRate,
+        keepScreenOn: parsed.keepScreenOn !== undefined ? parsed.keepScreenOn === true : defaults.keepScreenOn,
         onlineDisclaimerAgreed: onlineEnabled,
         onlineInstallEnabled: onlineEnabled,
         autoCheckUpdates: parsed.autoCheckUpdates !== undefined ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,

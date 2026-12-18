@@ -1350,6 +1350,8 @@
 "Ctrl 快进" = "Ctrl Skip";
 "显示与性能" = "Display & Performance";
 "目标帧率" = "Target FPS";
+"游戏中保持屏幕常亮" = "Keep Screen On in Game";
+"屏幕常亮" = "Keep Screen On";
 "字体设置" = "Font Settings";
 "字体管理" = "Custom Fonts";
 "自定义字体" = "Custom Fonts";

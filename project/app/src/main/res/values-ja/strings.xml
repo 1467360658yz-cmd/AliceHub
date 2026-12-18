@@ -155,6 +155,7 @@
     <string name="dev_force_rgba_desc">一部 GPU の RGB 描画不具合を回避</string>
     <string name="target_fps_title">フレームレート上限</string>
     <string name="target_fps_desc">すべてのゲームに次回起動時から適用されます。初期値は 60 FPS です。実際のフレームレートはゲームや端末に依存し、高い値では互換性の問題が生じる場合があります。</string>
+    <string name="settings_keep_screen_on_title">ゲーム中は画面を常時点灯</string>
     <string name="dev_vsync_title">VSync 垂直同期</string>
     <string name="dev_vsync_on">オン</string>
     <string name="dev_vsync_off">オフ</string>

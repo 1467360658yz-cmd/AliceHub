@@ -157,6 +157,7 @@
     <string name="target_fps_title">Frame rate limit</string>
     <string name="target_fps_desc">Applies to all games on their next launch. The default is 60 FPS. Actual FPS depends on the game and device. Higher rates may cause compatibility issues.</string>
     <string name="target_fps_value">%1$d FPS</string>
+    <string name="settings_keep_screen_on_title">Keep screen on during games</string>
     <string name="dev_vsync_title">VSync</string>
     <string name="dev_vsync_on">On</string>
     <string name="dev_vsync_off">Off</string>

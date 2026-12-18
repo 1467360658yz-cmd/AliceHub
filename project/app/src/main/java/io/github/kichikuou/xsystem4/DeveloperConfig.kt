@@ -60,6 +60,8 @@ object DeveloperConfig {
         val extraEngineArgs: String = "",
         val targetFps: Int = DEFAULT_TARGET_FPS,
         val glesShaderCacheEnabled: Boolean = true,
+        /** Keep the display awake while a game is running (ordinary user setting). */
+        val keepScreenOn: Boolean = true,
     ) {
         /** Environment variables applied on the SDL thread before gameplay and the System 4 benchmark. */
         @JvmOverloads
@@ -73,6 +75,7 @@ object DeveloperConfig {
             if (glesShaderCacheEnabled && shaderCacheDir != null) {
                 env["ALICEHUB_SHADER_CACHE_DIR"] = shaderCacheDir.absolutePath
             }
+            env["SDL_VIDEO_ALLOW_SCREENSAVER"] = if (keepScreenOn) "0" else "1"
             return env
         }
 
@@ -109,7 +112,7 @@ object DeveloperConfig {
             else -> 5
         }
 
-        fun hasAnyNonDefaultOption(): Boolean = this != Config(targetFps = targetFps)
+        fun hasAnyNonDefaultOption(): Boolean = this != Config(targetFps = targetFps, keepScreenOn = keepScreenOn)
 
         fun activeOverrideTags(): List<String> {
             val tags = ArrayList<String>()
@@ -305,9 +308,11 @@ object DeveloperConfig {
         save(context, transform(load(context)))
     }
 
-    // Keep the user's global frame rate in the original cross-process file.
-    // Resetting developer options must leave this ordinary setting intact.
-    fun reset(context: Context): Config = update(context) { Config(targetFps = it.targetFps) }
+    // Keep the user's ordinary display settings (global frame rate and keep-screen-on) in the original cross-process file.
+    // Resetting developer options must leave these ordinary settings intact.
+    fun reset(context: Context): Config = update(context) {
+        Config(targetFps = it.targetFps, keepScreenOn = it.keepScreenOn)
+    }
 
     internal fun toJson(config: Config): JSONObject = JSONObject().apply {
         put("full_log_enabled", config.fullLogEnabled)
@@ -321,6 +326,7 @@ object DeveloperConfig {
         put("force_rgba_fbo", config.forceRgbaFbo)
         put("gles_shader_cache_enabled", config.glesShaderCacheEnabled)
         put("target_fps", config.targetFps)
+        put("keep_screen_on", config.keepScreenOn)
         put("vsync_override", config.vsyncOverride)
         put("audio_driver_override", config.audioDriverOverride)
         put("sys35_renderer_override", config.sys35RendererOverride)
@@ -345,6 +351,7 @@ object DeveloperConfig {
         audioDriverOverride = normalizeAudioDriver(root.optString("audio_driver_override", AUDIO_AUTO)),
         sys35RendererOverride = normalizeSys35Renderer(root.optString("sys35_renderer_override", RENDERER_AUTO)),
         sys4SaveFormatOverride = normalizeSys4SaveFormat(root.optString("sys4_save_format_override", SAVE_FORMAT_RSM)),
-        extraEngineArgs = root.optString("extra_engine_args", "").trim()
+        extraEngineArgs = root.optString("extra_engine_args", "").trim(),
+        keepScreenOn = root.optBoolean("keep_screen_on", true)
     )
 }

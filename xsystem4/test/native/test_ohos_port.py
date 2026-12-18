@@ -275,11 +275,16 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
         self.assertIn("XComponentType.SURFACE", src)
         self.assertIn("libraryname: 'SDL3'", src)
         self.assertIn("AUTO_ROTATION_LANDSCAPE", src)
-        self.assertIn("setWindowKeepScreenOn(true)", src)
+        self.assertIn("setWindowKeepScreenOn(this.keepScreenOn)", src)
         self.assertIn("setWindowKeepScreenOn(false)", src)
+        self.assertIn("SDL_VIDEO_ALLOW_SCREENSAVER", src)
+        self.assertIn("const settings: GlobalSettings =", src)
         self.assertIn("setWindowSystemBarEnable([])", src)
         self.assertIn("onBackPress()", src)
         self.assertIn("router.back()", src)
+
+        sdl3_patch = (OHOS_DIR / "patch-sdl3-ohos.cmake").read_text(encoding="utf-8")
+        self.assertIn('getenv("SDL_VIDEO_ALLOW_SCREENSAVER")', sdl3_patch)
 
     def test_modifier_panel_uses_native_xsystem4_action_keys(self) -> None:
         src = (OVERLAY_DIR / "ModifierPanel.ets").read_text(encoding="utf-8")

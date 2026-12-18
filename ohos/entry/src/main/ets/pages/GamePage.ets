@@ -9,6 +9,7 @@ import {
   clonePerGameSettings,
   EngineLaunchBundle,
   GamepadLayoutConfig,
+  GlobalSettings,
   PerGameSettings,
   UpscalerMode
 } from '../model/Types';
@@ -105,6 +106,7 @@ struct GamePage {
   @State aiTranslateEnabled: boolean = false;
   @State ctrlSkipActive: boolean = false;
   @State gameSpeedPct: number = 100;
+  @State keepScreenOn: boolean = true;
 
   @State upscalerMode: string = 'default';
   @State upscalerStrength: number = 80;
@@ -164,6 +166,8 @@ struct GamePage {
       }
     }
 
+    this.keepScreenOn = SettingsService.getInstance().getGlobalSettings().keepScreenOn;
+
     this.loadRouterParamsAndSettings();
     this.enterImmersiveLandscape();
     this.launchWhenPreviousSessionStopped(0);
@@ -222,6 +226,7 @@ struct GamePage {
     } catch (_err) {
       // Ignore
     }
+    this.keepScreenOn = SettingsService.getInstance().getGlobalSettings().keepScreenOn;
     this.enterImmersiveLandscape();
   }
 
@@ -293,7 +298,7 @@ struct GamePage {
         await win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_LANDSCAPE);
         await win.setWindowLayoutFullScreen(true);
         await win.setWindowSystemBarEnable([]);
-        await win.setWindowKeepScreenOn(true);
+        await win.setWindowKeepScreenOn(this.keepScreenOn);
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'enterImmersiveLandscape warning: %{public}s', msg);
@@ -316,6 +321,30 @@ struct GamePage {
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'restoreWindowState warning: %{public}s', msg);
+      }
+    }).catch((_err: Error) => {
+      // Ignore
+    });
+  }
+
+  private updateKeepScreenOn(enabled: boolean): void {
+    this.keepScreenOn = enabled;
+    const settings: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    settings.keepScreenOn = enabled;
+    SettingsService.getInstance().saveGlobalSettings(settings);
+    this.applyKeepScreenOn(enabled);
+  }
+
+  private applyKeepScreenOn(enabled: boolean): void {
+    this.resolveMainWindow().then(async (win: window.Window | null) => {
+      if (win === null || this.pageDisappeared) {
+        return;
+      }
+      try {
+        await win.setWindowKeepScreenOn(enabled);
+      } catch (err) {
+        const msg: string = err instanceof Error ? err.message : String(err);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowKeepScreenOn warning: %{public}s', msg);
       }
     }).catch((_err: Error) => {
       // Ignore
@@ -617,6 +646,7 @@ struct GamePage {
         envCopy['ALICEHUB_UPSCALER_VIBRANCE'] = this.upscalerVibrance.toString();
         envCopy['ALICEHUB_UPSCALER_GAMMA'] = this.upscalerGamma.toString();
       }
+      envCopy['SDL_VIDEO_ALLOW_SCREENSAVER'] = this.keepScreenOn ? '0' : '1';
       return {
         engine: this.engine,
         args: this.parsedArgs,
@@ -632,12 +662,15 @@ struct GamePage {
     this.engine = bundle.engine;
     this.saveDir = bundle.saveDir;
 
-    if (this.hasExplicitEnv && bundle.launchConfig.env !== undefined) {
+    const env: Record<string, string> = bundle.launchConfig.env !== undefined ? bundle.launchConfig.env : {};
+    if (this.hasExplicitEnv) {
       const keys: string[] = Object.keys(this.parsedEnv);
       for (let i = 0; i < keys.length; i++) {
-        bundle.launchConfig.env[keys[i]] = this.parsedEnv[keys[i]];
+        env[keys[i]] = this.parsedEnv[keys[i]];
       }
     }
+    env['SDL_VIDEO_ALLOW_SCREENSAVER'] = this.keepScreenOn ? '0' : '1';
+    bundle.launchConfig.env = env;
     return bundle.launchConfig;
   }
 
@@ -814,6 +847,7 @@ struct GamePage {
         accentColor: this.accentColor,
         showModifierEntry: this.showModifier,
         showFloatingOrb: this.floatingOverlayEnabled,
+        keepScreenOn: this.keepScreenOn,
         panelExpanded: $panelExpanded,
         showGamepad: $showGamepad,
         ctrlSkipActive: $ctrlSkipActive,
@@ -831,6 +865,9 @@ struct GamePage {
         showExitConfirm: $showExitConfirm,
         onFloatingOrbChanged: (enabled: boolean) => {
           this.floatingOverlayEnabled = enabled;
+        },
+        onKeepScreenOnChanged: (enabled: boolean) => {
+          this.updateKeepScreenOn(enabled);
         },
         onRequestExit: () => {
           this.requestExitGame();

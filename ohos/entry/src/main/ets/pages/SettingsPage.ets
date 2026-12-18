@@ -649,6 +649,21 @@ struct SettingsPage {
 
               CardDivider({ palette: this.palette() })
 
+              ToggleRowItem({
+                iconRes: $r('app.media.ic_keep_screen_on'),
+                rowTitle: '游戏中保持屏幕常亮',
+                rowSubtitle: '游戏运行时不会自动熄屏',
+                isChecked: this.settings.keepScreenOn,
+                palette: this.palette(),
+                onToggleChange: (checked: boolean) => {
+                  const next: GlobalSettings = cloneGlobalSettings(this.settings);
+                  next.keepScreenOn = checked;
+                  this.saveSettings(next, false);
+                }
+              })
+
+              CardDivider({ palette: this.palette() })
+
               ActionRowItem({
                 iconRes: $r('app.media.ic_touch_guide'),
                 rowTitle: '触屏操作说明',
