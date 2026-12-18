@@ -4,6 +4,7 @@
   <p><strong>开源跨平台 AliceSoft System 1–4 游戏原生运行环境</strong></p>
   <p>
     <a href="https://alice.000.moe/"><img src="https://img.shields.io/badge/Website-alice.000.moe-111116.svg" alt="Website" /></a>
+    <a href="https://alice.000.moe/play/"><img src="https://img.shields.io/badge/Web%20Player-alice.000.moe%2Fplay-654FF0.svg" alt="Web Player (WASM)" /></a>
     <a href="https://store.000.moe/"><img src="https://img.shields.io/badge/Store-store.000.moe-E14B86.svg" alt="Self-Hosted Store" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
     <a href="xsystem4/COPYING"><img src="https://img.shields.io/badge/License-GPL%20v2-blue.svg" alt="License: GPL v2" /></a>
@@ -15,13 +16,15 @@
     <a href="https://t.me/alicehub_xyz"><img src="https://img.shields.io/badge/Telegram-%40alicehub__xyz-26A5E4.svg?logo=telegram&logoColor=white" alt="Telegram: @alicehub_xyz" /></a>
     <a href="https://discord.gg/YfSPQUaAZB"><img src="https://img.shields.io/badge/Discord-Join-5865F2.svg?logo=discord&logoColor=white" alt="Discord" /></a>
     <br />
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-HarmonyOS%20NEXT%20%28API%2016%2B%29-0A59F7.svg" alt="HarmonyOS NEXT API 16+ arm64-v8a" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
+    <a href="https://alice.000.moe/play/"><img src="https://img.shields.io/badge/Platform-Web%20%28WASM%29-654FF0.svg" alt="WebAssembly Browser" /></a>
   </p>
   <a href="https://trendshift.io/repositories/380483?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-380483" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/380483/daily?language=C" alt="TomorrowX6/AliceHub | Trendshift" width="250" height="55" /></a>
   <p><strong>简体中文</strong> | <a href="README.en.md"><strong>English</strong></a> | <a href="README.ja.md"><strong>日本語</strong></a></p>
@@ -29,29 +32,32 @@
 
 ---
 
-**AliceHub** 是在 **Android、iOS / iPadOS、macOS（Apple Silicon）、Windows x64、Nintendo Switch、Linux 与 Steam Deck** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件。
+**AliceHub** 是在 **Android、iOS / iPadOS、HarmonyOS NEXT（纯血鸿蒙）、macOS（Apple Silicon）、Windows x64、Nintendo Switch、Linux、Steam Deck 与浏览器（WebAssembly）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 / SDL3 与 WebAssembly 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件；详情页亦提供正版购买渠道链接支持正版。
 
 ## 核心特性
 
-- **三引擎自动识别**：内置 `system3-sdl2`（System 1–3）、`xsystem35`（System 3.5–3.9）与 `xsystem4`（System 4.x），导入后自动匹配引擎。
-- **多格式导入与外置目录**：支持文件夹、`.zip` / `.rar` / `.7z` 压缩包与 `.iso` / `.mdf` 镜像，自动多碟合并与乱码文件名修复；支持关联外置目录或 SD 卡。
-- **PC 兼容存档管理**：按游戏隔离存档，支持备份还原与 **Windows PC 兼容格式**导出；iOS 支持「文件」/ iCloud 同步。
-- **无损 MOD 与补丁**：覆盖前自动备份原文件，支持一键卸载还原；支持 System 4 多启动入口切换、多实例目录与自定义字体。
-- **触控、手柄与局内工具**：内置可视化虚拟按键编辑器、蓝牙/USB 手柄映射及局内菜单（快进、截图、修改器、界面与文字缩放）。
+- **三引擎自动识别**：内置 `system3-sdl2`（System 1–3）、`xsystem35`（System 3.5–3.9）与 `xsystem4`（System 4.x），导入后自动识别引擎及 `AliceStart.CHS` / `AliceStart2.ini` / `AliceStart.ini` / `System40.ini` 等入口。
+- **多格式导入与外置目录**：支持文件夹、`.zip` / `.rar` / `.7z` 压缩包与 `.iso` / `.mdf` 镜像，支持多碟合并、乱码文件名修复及关联外置目录 / SD 卡。
+- **PC 兼容存档、即时存档与云同步**：按游戏隔离存档，支持 **Windows PC 兼容格式**导出、10 槽**即时存档**（含缩略图预览与删除二次确认）、多端 **WebDAV 云同步**与全 CG 存档包；iOS 支持「文件」/ iCloud。
+- **无损 MOD、补丁与排版定制**：覆盖前自动备份原文件，一键安装与还原 MOD / 汉化补丁 / 反和谐补丁；支持 System 4 多启动入口与多实例目录；支持自定义字体与界面/滚轮缩放，Android 端还支持按字体独立的字号、字距、行距与防溢出保护。
+- **画面超分、独立混音与 AI 实时翻译**：内置 Anime4K / AMD FSR / CAS / Lanczos 等多算法画面超分与局内热切换（支持强度 / 鲜艳度 / 伽马微调）；主音量 / BGM / 语音 / 音效四轨独立混音器且跨端持久化；内置支持 OpenAI / DeepSeek / Claude / Gemini / Ollama 等接口的局内 AI 实时翻译。
+- **触控、手柄与局内工具**：可视化虚拟按键编辑器（支持 **ABXY / BAYX** 布局切换）、蓝牙/USB 手柄映射、一键纯净截图、局内修改器与快速重启 / 快速关闭游戏；全端详情页统一采用「正版支持 / 本地文件 / 游戏工具」三卡片分组。
 
 ## 下载与软件源
 
-前往 [官网](https://alice.000.moe/)、[最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 或 [自建软件源](https://store.000.moe/) 下载（开发版见 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml)）：
+前往 [官网](https://alice.000.moe/)、[网页版直玩](https://alice.000.moe/play/)、[最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 或 [自建软件源](https://store.000.moe/) 获取（开发版见 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml)）：
 
-| 平台 | 系统要求 | 安装包 | 官方软件源 |
+| 平台 | 系统要求 | 安装包 | 官方软件源 / 入口 |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | `*.apk` | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
-| **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未签名） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | `*-arm64-v8a.apk` | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
+| **iOS / iPadOS** | iOS 15+ · `arm64` | `*-ios-unsigned.ipa`（未签名） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
+| **HarmonyOS NEXT** | HarmonyOS NEXT 5.0.4+ (API 16) · `arm64-v8a` | `*-ohos-unsigned.hap`（未签名） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest)（自签名见 [`ohos/README.md`](ohos/README.md)） |
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
-| **Nintendo Switch** | Homebrew（应用模式） | `*.zip`（4 个 NRO） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas` |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
+| **Nintendo Switch** | Homebrew（应用模式） | `*-switch.zip`（4 个 NRO） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas` |
 | **Linux**（KDE 桌面版） | 带 Flatpak 的 x86_64 桌面发行版（KDE Plasma / GNOME 等） | `*-linux-x86_64.flatpak` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux-flatpak) |
 | **Steam Deck**（手柄版） | Steam Deck / SteamOS 及 glibc 2.35+ 的 x86_64 Linux · 手柄界面（与 Switch 版相同） | `*-steamdeck-x86_64.AppImage` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#steamdeck) |
+| **Web / 浏览器（WASM）** | 现代桌面 / 移动浏览器（Chrome / Edge / Safari / Firefox） | `*-web-wasm.zip`（离线静态包） | [在线游玩 `alice.000.moe/play/`](https://alice.000.moe/play/) |
 
 - **F-Droid SHA-256 指纹**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：下载 [`repos.json`](https://store.000.moe/hbas/repos.json) 放至 SD 卡 `/switch/appstore/.get/repos.json` 即可在商店内安装与更新。
@@ -64,16 +70,16 @@
 <summary><strong>Android 详细安装教程</strong></summary>
 
 1. **安装应用**
-   - **直接安装**：在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*.apk` 安装（需允许安装未知来源应用）。
+   - **直接安装**：在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-arm64-v8a.apk` 安装（需允许安装未知来源应用）。
    - **F-Droid 源更新**：在 F-Droid 中添加仓库 `https://store.000.moe/fdroid/repo`（核对上方 SHA-256 指纹）即可自动接收更新。
 2. **选择存储方式（可选）**
    - 打开「设置 → 存储位置」：默认使用应用私有目录；切换为共享目录（`内部存储/AliceHub`）后方便用文件管理器管理游戏与存档（Android 11+ 需授予「所有文件访问权限」）。
    - 如游戏已在本地文件夹或 TF 卡中，可直接通过「关联外置目录」加载，无需重复复制。
 3. **导入并启动游戏**
-   - 点击主页右上角菜单 → **导入游戏**，支持直接选择文件夹、`.zip` / `.rar` / `.7z` 压缩包或 `.iso` / `.mdf` 镜像。
-   - 导入完成后在游戏详情页点击 **开始游戏**；详情页还可管理存档、安装/卸载 MOD 与补丁、切换字体或编码。
+   - 点击主页右下角 **`+`** 悬浮按钮（或在游戏详情页点击「本地安装」）选择文件夹、`.zip` / `.rar` / `.7z` 压缩包或 `.iso` / `.mdf` 镜像。
+   - 导入完成后在游戏详情页点击 **开始游戏**；详情页分为「正版支持」「本地文件」「游戏工具」三组卡片，可管理存档、MOD/补丁、字体排版（字号/字距/行距/防溢出）、画面超分、AI 翻译、修改器与手柄。
 4. **局内操作**
-   - 单指点击模拟左键、双指点击模拟右键；通过局内悬浮球或系统返回键可打开菜单（快进、修改器、虚拟手柄与按键映射）。
+   - 单指点击模拟左键、双指点击模拟右键；通过局内悬浮球或系统返回键可打开菜单（10 槽即时存档、独立混音器、画面超分热切、纯净截图、快进、修改器、虚拟手柄 ABXY/BAYX 切换与快速关闭游戏）。
 
 </details>
 
@@ -82,14 +88,41 @@
 
 1. **侧载安装（二选一）**
    - **SideStore / AltStore（推荐）**：添加软件源 `https://store.000.moe/altstore/source.json` 后直接安装并自动续签。
-   - **自签工具**：在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载未签名 `AliceHub-*.ipa`，使用 Sideloadly、巨魔商店（TrollStore）或个人证书签名安装。
+   - **自签工具**：在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载未签名 `AliceHub-*-ios-unsigned.ipa`，使用 Sideloadly、巨魔商店（TrollStore）或个人证书签名安装。
 2. **首次信任证书**
    - 使用个人 Apple ID 侧载时，前往系统「设置 → 通用 → VPN 与设备管理」信任对应开发者证书（iOS 16+ 需在「隐私与安全性」开启开发者模式）。
 3. **导入并启动游戏**
    - 方式一：打开 AliceHub，点击 **导入游戏** 选择压缩包或文件夹。
    - 方式二：通过系统「文件」App 或电脑 iTunes / Finder 文件共享，将游戏文件夹复制到 `我的 iPhone/iPad → AliceHub → Games`。
 4. **存档与操作**
-   - 存档位于 `AliceHub → Saves`，支持通过「文件」/ iCloud 备份或导出 PC 兼容存档；支持触控、外接蓝牙/USB 手柄与局内菜单。
+   - 存档位于 `AliceHub → Saves`，支持通过「文件」/ iCloud 或 WebDAV 同步，支持导出 PC 兼容存档；支持触控虚拟手柄（含 ABXY/BAYX 切换）、蓝牙/USB 手柄与完整局内菜单（即时存档、独立混音器、超分热切、纯净截图、修改器与快速关闭游戏）。
+
+</details>
+
+<details>
+<summary><strong>HarmonyOS NEXT（纯血鸿蒙）详细安装教程</strong></summary>
+
+> 支持 HarmonyOS NEXT 5.0.4（API 16）及以上 · `arm64-v8a`，UI 与交互 1:1 对齐 Android 端。详细自签名与构建说明见 [`ohos/README.md`](ohos/README.md)。
+
+1. **签名与安装未签名 HAP（二选一）**
+   - **方式一（推荐）**：在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-ohos-unsigned.hap`，开启设备「开发者模式 + USB 调试」，使用社区自签工具或华为 `hap-sign-tool.jar` 配合个人调试证书签名后通过 `hdc install -r AliceHub-signed.hap` 安装。
+   - **方式二（开发者）**：按 [`ohos/README.md`](ohos/README.md) 编译原生库后，用 DevEco Studio 打开 `ohos/` 勾选自动签名并直接连接真机运行。
+2. **导入与启动游戏**
+   - 点击首页 **`+`** 按钮或进入作品详情页选择本地文件夹、`.zip` / `.rar` / `.7z` / `.tar` / `.iso` 压缩包导入；自动识别 System 4 / System 3.5 / System 3 三引擎。
+3. **局内悬浮面板**
+   - 点击游戏内悬浮球可打开控制面板，支持倍速、Ctrl 快进、10 槽即时存档、四轨独立混音器、画面超分热切、字体与滚动条缩放、一键纯净截图、实时修改器、AI 翻译、虚拟手柄（支持 A/B 键位互换与拖拽自定义）及快速退出游戏。
+
+</details>
+
+<details>
+<summary><strong>Windows（x64）详细安装教程</strong></summary>
+
+1. **下载与安装**
+   - 前往 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-windows-x86_64-setup.exe`（需 Windows 10 19041+ 或 Windows 11 x64），双击运行安装程序完成安装。
+2. **导入与启动游戏**
+   - 打开 AliceHub 后可导入本地文件夹、压缩包或光盘镜像，或直接关联已有游戏目录；支持多实例管理、无损 MOD/补丁、字体与编码设置及 WebDAV 存档同步。
+3. **运行时控制窗口**
+   - 启动游戏后可打开独立「运行时控制」窗口，支持倍速、Ctrl 快进、10 槽即时存档（含缩略图）、独立混音器、画面超分热切、纯净截图、实时修改器、虚拟手柄/按键映射（支持 Xbox ABXY / 任天堂 BAYX 切换）及快速重启/关闭游戏。
 
 </details>
 
@@ -107,7 +140,7 @@
      2. 打开苹果菜单 → **系统设置 → 隐私与安全性 → 安全性**；
      3. 找到 AliceHub 条目，点击 **仍要打开** 并输入密码确认（无需关闭 Gatekeeper 或 SIP）。
 3. **导入游戏与数据目录**
-   - 打开应用后点击 **导入游戏** 选择本地目录或压缩包即可启动，支持多游戏窗口同时运行。
+   - 打开应用后点击 **导入游戏** 选择本地目录或压缩包即可启动，支持多游戏窗口同时运行及独立修改器/混音/即时存档控制面板（快捷键 **F5** / **F7** 快速存读档）。
    - 游戏、存档与日志默认位于 `~/Library/Application Support/AliceHub`。
 4. **更新版本**
    - 保存进度并完全退出所有游戏及 AliceHub，解压新版后拖入 `/Applications` 选择 **替换**（用户数据与存档不会丢失）。
@@ -126,7 +159,7 @@
    - 在主界面按 **Y** 打开设置，使用内置导入功能扫描 SD 卡目录或压缩包；
    - 或手动按引擎放入 SD 卡：`/switch/alicehub/<system3|xsystem35|xsystem4>/games/<游戏名>/`。
 4. **局内快捷键**
-   - 游戏中同时按 **L + R**（横握单只 Joy-Con 为 **SL + SR**）唤出局内菜单（快进、截图、修改器、缩放与退出）。
+   - 游戏中同时按 **L + R**（横握单只 Joy-Con 为 **SL + SR**）唤出局内菜单（即时存档、独立混音器、超分、快进、截图、修改器、缩放与快速关闭游戏）。
 
 </details>
 
@@ -168,7 +201,19 @@ Steam Deck 版即原来的「Linux AppImage」，手柄优先、界面与 Switch
 </details>
 
 <details>
-<summary><strong>从源码构建（Android / iOS / macOS / Switch / Linux / Steam Deck）</strong></summary>
+<summary><strong>Web / 浏览器版（WebAssembly）使用教程</strong></summary>
+
+1. **在线直接游玩（无需安装）**
+   - 打开 [https://alice.000.moe/play/](https://alice.000.moe/play/)，选择本地游戏文件夹或 `.zip` 压缩包导入即可在浏览器本地直接运行 System 1–4 游戏（所有游戏文件与存档仅留在浏览器本地 OPFS / IndexedDB，不上传至任何服务器）。
+2. **功能支持**
+   - 内嵌 Noto Sans CJK 字体并支持上传自定义字体与文字编码切换；支持 HiDPI WebGL2 画面缩放与超分、倍速、Ctrl 快进、10 槽即时存档、独立混音器、修改器面板、移动端横屏虚拟按键、手柄支持与存档 ZIP 导入/导出。
+3. **自部署 / 离线包**
+   - 在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-web-wasm.zip`，解压后通过任意静态 HTTP 服务器（如 `python3 -m http.server` 或 Nginx）托管即可使用。
+
+</details>
+
+<details>
+<summary><strong>从源码构建（全平台）</strong></summary>
 
 ### Android APK
 
@@ -192,6 +237,17 @@ ios/build-app.sh ipa  # ios/build/AliceHub.ipa（未签名）
 ios/build-app.sh sim  # arm64 模拟器应用
 ```
 
+### HarmonyOS NEXT HAP
+
+需要 HarmonyOS Command Line Tools（6.0.1.251）、Ninja、Python 3 等，详见 [ohos/README.md](ohos/README.md)：
+
+```bash
+python3 scripts/generate_ohos_catalog.py --sync
+./ohos/build-native.sh
+(cd ohos && ohpm install --all && hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon)
+# 输出：ohos/entry/build/default/outputs/default/entry-default-unsigned.hap
+```
+
 ### macOS App
 
 需要 Apple Silicon Mac、Xcode 命令行工具与 Python 3，详见 [macos/DEPLOYMENT.zh-CN.md](macos/DEPLOYMENT.zh-CN.md)：
@@ -201,6 +257,17 @@ bash macos/build.sh --rebuild-engines
 # 输出：build-macos-native.noindex/Build/Products/Release/AliceHub.app
 bash macos/package-release.sh
 # 输出：build-macos-release/
+```
+
+### Windows x64 安装包
+
+需要 MSYS2 UCRT64（CMake / Ninja / GCC 与 SDL2 等依赖）、.NET 8 SDK（WinUI 3）与 Inno Setup，构建流程见 `.github/workflows/build.yml` 中的 `windows` 作业：
+
+```bash
+cmake -G Ninja -S cmake/windows -B build-windows -DCMAKE_BUILD_TYPE=Release
+cmake --build build-windows --parallel
+dotnet publish windows/AliceHub.WinUI/AliceHub.WinUI.csproj -c Release -r win-x64 -p:Platform=x64 -o build-windows/winui-publish
+./cmake/windows/package-portable.sh build-windows - build-windows/portable-stage build-windows/winui-publish
 ```
 
 ### Nintendo Switch NRO
@@ -229,6 +296,16 @@ cmake --build build-linux --parallel
 # 输出：AliceHub-steamdeck-x86_64.AppImage
 ```
 
+### Web / WebAssembly（WASM）
+
+需要 Emscripten SDK（CI 使用 `emsdk 7.0.5`）、CMake、Ninja 与 Node.js：
+
+```bash
+source /path/to/emsdk/emsdk_env.sh
+bash cmake/wasm/build.sh --package
+# 输出：dist-web/ 与 AliceHub-<sha>-web-wasm.zip（会自动交叉编译 WASM 依赖）
+```
+
 </details>
 
 ## 致谢与许可
@@ -238,7 +315,7 @@ cmake --build build-linux --parallel
 - [kichikuou/xsystem35-sdl2](https://github.com/kichikuou/xsystem35-sdl2) — System 3.x（xsystem35）引擎
 - [kichikuou/xsystem4-android](https://github.com/kichikuou/xsystem4-android) — Android 移植基础框架
 - 以及项目贡献者
-<a href="https://github.com/OWNER/REPO/graphs/contributors">
+<a href="https://github.com/TomorrowX6/AliceHub/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=TomorrowX6/AliceHub&max=100&columns=12&anon=0" alt="Contributors" />
 </a>
 
@@ -251,7 +328,7 @@ cmake --build build-linux --parallel
 <a href="https://www.star-history.com/?repos=tomorrowx6%2Falicehub&type=date&legend=top-left">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=tomorrowx6/alicehub&type=date&theme=dark&legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=tomorrowx6/alicehub&type=date&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=tomorrowx6/alicehub&type=date&theme=light&legend=top-left" />
     <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=tomorrowx6/alicehub&type=date&legend=top-left" />
   </picture>
 </a>
