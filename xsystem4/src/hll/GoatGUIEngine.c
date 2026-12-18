@@ -200,7 +200,10 @@ HLL_LIBRARY(GoatGUIEngine,
 	    HLL_EXPORT(AddFillGradationHorizonToPartsConstructionProcess, PE_AddFillGradationHorizonToPartsConstructionProcess),
 	    HLL_EXPORT(AddDrawRectToPartsConstructionProcess, PE_AddDrawRectToPartsConstructionProcess),
 	    HLL_EXPORT(BuildPartsConstructionProcess, PE_BuildPartsConstructionProcess),
-	    HLL_EXPORT(AddDrawTextToPartsConstructionProcess, PE_AddDrawTextToPartsConstructionProcess));
+	    HLL_EXPORT(AddDrawTextToPartsConstructionProcess, PE_AddDrawTextToPartsConstructionProcess),
+	    HLL_EXPORT(AddCopyTextToPartsConstructionProcess, PE_AddCopyTextToPartsConstructionProcess),
+	    HLL_EXPORT(AddAlphaBlendTextToPartsConstructionProcess, PE_AddAlphaBlendTextToPartsConstructionProcess),
+	    HLL_EXPORT(AddOnlyAlphaTextToPartsConstructionProcess, PE_AddOnlyAlphaTextToPartsConstructionProcess));
 
 static struct ain_hll_function *get_fun(int libno, const char *name)
 {

@@ -26,10 +26,44 @@
 #include "system4/utfsjis.h"
 #include "system4/zlib.h"
 
+static bool try_skip_flat_string(struct buffer *r)
+{
+	if (buffer_remaining(r) < 4)
+		return false;
+	int32_t len = buffer_read_int32(r);
+	if (len < 0 || (size_t)len > buffer_remaining(r))
+		return false;
+	buffer_skip(r, (size_t)len);
+	size_t aligned = (r->index + 3) & ~(size_t)3;
+	if (aligned > r->size)
+		return false;
+	r->index = aligned;
+	return true;
+}
+
+static bool try_read_flat_string(struct buffer *r, struct string **out)
+{
+	if (buffer_remaining(r) < 4)
+		return false;
+	int32_t len = buffer_read_int32(r);
+	if (len < 0 || (size_t)len > buffer_remaining(r))
+		return false;
+	struct string *s = make_string(buffer_strdata(r), len);
+	buffer_skip(r, (size_t)len);
+	size_t aligned = (r->index + 3) & ~(size_t)3;
+	if (aligned > r->size) {
+		free_string(s);
+		return false;
+	}
+	r->index = aligned;
+	*out = s;
+	return true;
+}
+
 static struct string *buffer_read_flat_string(struct buffer *r)
 {
 	int32_t len = buffer_read_int32(r);
-	if (len < 0 || buffer_remaining(r) < len) {
+	if (len < 0 || buffer_remaining(r) < (size_t)len) {
 		ERROR("Invalid string length %d", len);
 	}
 
@@ -207,7 +241,90 @@ static size_t graphic_key_data_size(const int version)
 	return sz;
 }
 
-static void read_graphic_tl(struct flat_timeline *tl, struct buffer *r, const int version)
+static bool validate_timelines_layout(const struct buffer *orig, const int version,
+		bool per_frame_counts, bool allow_trailing)
+{
+	struct buffer r = *orig;
+	if (buffer_remaining(&r) < 4)
+		return false;
+	int32_t raw_nr = buffer_read_int32(&r);
+	if (raw_nr < 0 || raw_nr > 65536)
+		return false;
+
+	const size_t ksz = graphic_key_data_size(version);
+	for (int32_t i = 0; i < raw_nr; i++) {
+		if (!try_skip_flat_string(&r) || !try_skip_flat_string(&r))
+			return false;
+		if (buffer_remaining(&r) < 12)
+			return false;
+		int32_t type = buffer_read_int32(&r);
+		int32_t begin_frame = buffer_read_int32(&r);
+		int32_t frame_count = buffer_read_int32(&r);
+		if (begin_frame < 0 || frame_count < 0 || frame_count > 1000000)
+			return false;
+
+		switch (type) {
+		case FLAT_TIMELINE_GRAPHIC:
+			if (frame_count == 0)
+				break;
+			if (!per_frame_counts) {
+				if (ksz > 0 && (size_t)frame_count > buffer_remaining(&r) / ksz)
+					return false;
+				buffer_skip(&r, (size_t)frame_count * ksz);
+			} else {
+				for (int32_t f = 0; f < frame_count; f++) {
+					if (buffer_remaining(&r) < 4)
+						return false;
+					uint32_t n = (uint32_t)buffer_read_int32(&r);
+					if (ksz > 0 && n > buffer_remaining(&r) / ksz)
+						return false;
+					buffer_skip(&r, (size_t)n * ksz);
+				}
+			}
+			break;
+		case FLAT_TIMELINE_SCRIPT: {
+			if (buffer_remaining(&r) < 4)
+				return false;
+			int32_t count = buffer_read_int32(&r);
+			if (count < 0 || count > 1000000)
+				return false;
+			for (int32_t k = 0; k < count; k++) {
+				if (buffer_remaining(&r) < 4)
+					return false;
+				buffer_skip(&r, 4);
+				for (;;) {
+					if (buffer_remaining(&r) < 4)
+						return false;
+					int32_t op = buffer_read_int32(&r);
+					if (op == 0)
+						break;
+					else if (op == 1) {
+						if (buffer_remaining(&r) < 4)
+							return false;
+						buffer_skip(&r, 4);
+					} else if (op == 2) {
+						continue;
+					} else if (op == 3) {
+						if (!try_skip_flat_string(&r))
+							return false;
+					} else {
+						return false;
+					}
+				}
+			}
+			break;
+		}
+		case FLAT_TIMELINE_SOUND:
+			return true;
+		default:
+			return false;
+		}
+	}
+	return allow_trailing || buffer_remaining(&r) == 0;
+}
+
+static void read_graphic_tl(struct flat_timeline *tl, struct buffer *r, const int version,
+		bool per_frame_counts)
 {
 	if (tl->frame_count <= 0) {
 		WARNING("Timeline has no frames");
@@ -220,13 +337,13 @@ static void read_graphic_tl(struct flat_timeline *tl, struct buffer *r, const in
 
 	const size_t ksz = graphic_key_data_size(version);
 
-	if (version < 15) {
+	if (!per_frame_counts) {
 		tl->graphic.count = tl->frame_count;
 		tl->graphic.keys = xcalloc(tl->graphic.count, sizeof *tl->graphic.keys);
 
 		for (size_t i = 0; i < tl->graphic.count; i++) {
 			if (buffer_remaining(r) < ksz) {
-				WARNING("Not enough data for graphic key %zu/%d (v<15)", i, tl->frame_count);
+				WARNING("Not enough data for graphic key %zu/%d (flat)", i, tl->frame_count);
 				tl->graphic.count = i;
 				break;
 			}
@@ -238,8 +355,13 @@ static void read_graphic_tl(struct flat_timeline *tl, struct buffer *r, const in
 
 	tl->graphic.frames = xcalloc(tl->frame_count, sizeof *tl->graphic.frames);
 
-	for (size_t f = 0; f < tl->frame_count; f++) {
-		uint32_t n = buffer_read_int32(r);
+	for (size_t f = 0; f < (size_t)tl->frame_count; f++) {
+		if (buffer_remaining(r) < 4) {
+			WARNING("Frame %zu/%d: unexpected end of graphic timeline (%zu bytes remain)",
+					f, tl->frame_count, buffer_remaining(r));
+			break;
+		}
+		uint32_t n = (uint32_t)buffer_read_int32(r);
 
 		tl->graphic.frames[f].count = n;
 
@@ -251,15 +373,19 @@ static void read_graphic_tl(struct flat_timeline *tl, struct buffer *r, const in
 			tl->graphic.frames[f].count = n;
 		}
 
-		tl->graphic.frames[f].keys = xcalloc(n, sizeof *tl->graphic.frames[f].keys);
-		for (size_t i = 0; i < n; i++) {
-			parse_graphic_key(r, &tl->graphic.frames[f].keys[i], version);
+		if (n > 0) {
+			tl->graphic.frames[f].keys = xcalloc(n, sizeof *tl->graphic.frames[f].keys);
+			for (size_t i = 0; i < n; i++) {
+				parse_graphic_key(r, &tl->graphic.frames[f].keys[i], version);
+			}
 		}
 	}
 }
 
-static void parse_script_key(struct buffer *r, struct flat_script_key *out)
+static bool parse_script_key(struct buffer *r, struct flat_script_key *out)
 {
+	if (buffer_remaining(r) < 4)
+		return false;
 	out->frame_index = buffer_read_int32(r);
 	out->has_jump = false;
 	out->jump_frame = -1;
@@ -267,55 +393,97 @@ static void parse_script_key(struct buffer *r, struct flat_script_key *out)
 	out->text = NULL;
 
 	for (;;) {
+		if (buffer_remaining(r) < 4)
+			return false;
 		const int32_t op = buffer_read_int32(r);
 		switch (op) {
-			case 0: return;
+			case 0: return true;
 			case 1:
+				if (buffer_remaining(r) < 4)
+					return false;
 				out->has_jump = true;
 				out->jump_frame = buffer_read_int32(r);
 				break;
 			case 2:
 				out->is_stop = true;
 				break;
-			case 3:
+			case 3: {
+				struct string *s = NULL;
+				if (!try_read_flat_string(r, &s))
+					return false;
 				if (out->text)
 					free_string(out->text);
-				out->text = buffer_read_flat_string(r);
+				out->text = s;
 				break;
+			}
 			default:
-				ERROR("Unknown script key operation %d", op);
+				WARNING("Unknown script key operation %d", op);
+				return false;
 		}
 	}
 }
 
-static void read_script_tl(struct flat_timeline *tl, struct buffer *r)
+static bool read_script_tl(struct flat_timeline *tl, struct buffer *r)
 {
 	if (buffer_remaining(r) < 4) {
 		WARNING("Not enough data for script timeline");
-		return;
+		return false;
 	}
-	tl->script.count = buffer_read_int32(r);
+	int32_t raw_count = buffer_read_int32(r);
+	if (raw_count < 0 || raw_count > 1000000) {
+		WARNING("Invalid script timeline key count %d", raw_count);
+		return false;
+	}
+	tl->script.count = (size_t)raw_count;
+	if (!tl->script.count)
+		return true;
 	tl->script.keys = xcalloc(tl->script.count, sizeof(struct flat_script_key));
 
 	for (size_t i = 0; i < tl->script.count; i++) {
-		parse_script_key(r, &tl->script.keys[i]);
+		if (!parse_script_key(r, &tl->script.keys[i])) {
+			WARNING("Truncated or invalid script key %zu/%u", i, tl->script.count);
+			if (tl->script.keys[i].text) {
+				free_string(tl->script.keys[i].text);
+				tl->script.keys[i].text = NULL;
+			}
+			tl->script.count = i;
+			return false;
+		}
 	}
+	return true;
 }
 
-static bool parse_timeline(struct flat *fl, struct flat_timeline *tl, struct buffer *r)
+static bool parse_timeline(struct flat *fl, struct flat_timeline *tl, struct buffer *r,
+		bool per_frame_counts)
 {
-	tl->name = buffer_read_flat_string(r);
-	tl->library_name = buffer_read_flat_string(r);
+	if (!try_read_flat_string(r, &tl->name))
+		return false;
+	if (!try_read_flat_string(r, &tl->library_name)) {
+		free_string(tl->name);
+		tl->name = NULL;
+		return false;
+	}
+	if (buffer_remaining(r) < 12) {
+		free_string(tl->name);
+		tl->name = NULL;
+		free_string(tl->library_name);
+		tl->library_name = NULL;
+		return false;
+	}
 	tl->type = buffer_read_int32(r);
 	tl->begin_frame = buffer_read_int32(r);
 	tl->frame_count = buffer_read_int32(r);
 
 	switch (tl->type) {
 		case FLAT_TIMELINE_GRAPHIC:
-			read_graphic_tl(tl, r, fl->hdr.version);
+			read_graphic_tl(tl, r, fl->hdr.version, per_frame_counts);
 			break;
 		case FLAT_TIMELINE_SCRIPT:
-			read_script_tl(tl, r);
+			if (!read_script_tl(tl, r)) {
+				free_timeline(tl);
+				memset(tl, 0, sizeof(*tl));
+				return false;
+			}
 			break;
 		case FLAT_TIMELINE_SOUND:
 			WARNING("Unimplemented timeline SOUND");
@@ -352,6 +520,8 @@ static bool parse_timelines(struct flat *fl,  struct buffer *r, struct flat_time
 
 
 	if (is_compressed) {
+		if (buffer_remaining(r) < 4)
+			goto error;
 		int32_t raw_uncomp = buffer_read_int32(r);
 		if (raw_uncomp < 0 || raw_uncomp > 256 * 1024 * 1024)
 			goto error;
@@ -366,11 +536,31 @@ static bool parse_timelines(struct flat *fl,  struct buffer *r, struct flat_time
 		buffer_init(r, allocated, uncompressed_size);
 	}
 
-	*nr_timelines = buffer_read_int32(r);
+	if (buffer_remaining(r) < 4)
+		goto error;
+
+	bool per_frame_counts = fl->hdr.version >= 15;
+	if (!validate_timelines_layout(r, fl->hdr.version, per_frame_counts, false)) {
+		if (validate_timelines_layout(r, fl->hdr.version, !per_frame_counts, false)) {
+			per_frame_counts = !per_frame_counts;
+			WARNING("FLAT v%d timelines use %s graphic key layout; adapting parser",
+					fl->hdr.version, per_frame_counts ? "per-frame-count" : "flat single-key");
+		} else if (!validate_timelines_layout(r, fl->hdr.version, per_frame_counts, true)
+				&& validate_timelines_layout(r, fl->hdr.version, !per_frame_counts, true)) {
+			per_frame_counts = !per_frame_counts;
+			WARNING("FLAT v%d timelines use %s graphic key layout; adapting parser",
+					fl->hdr.version, per_frame_counts ? "per-frame-count" : "flat single-key");
+		}
+	}
+
+	int32_t raw_nr = buffer_read_int32(r);
+	if (raw_nr < 0 || raw_nr > 65536)
+		goto error;
+	*nr_timelines = (size_t)raw_nr;
 	*timelines = xcalloc(*nr_timelines, sizeof(struct flat_timeline));
 
 	for (size_t i = 0; i < *nr_timelines; i++) {
-		if (!parse_timeline(fl, &(*timelines)[i], r)) {
+		if (!parse_timeline(fl, &(*timelines)[i], r, per_frame_counts)) {
 			WARNING("Failed to parse timeline %zu", i);
 			*nr_timelines = i;
 			goto error;
@@ -846,7 +1036,7 @@ static void write_graphic_key(struct buffer *b, const struct flat_key_data_graph
 
 static void write_graphic_tl(struct buffer *b, const struct flat_timeline *tl, int version)
 {
-	if (version < 15) {
+	if (!tl->graphic.frames) {
 		for (size_t i = 0; i < tl->graphic.count; i++)
 			write_graphic_key(b, &tl->graphic.keys[i], version);
 		return;

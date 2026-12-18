@@ -307,6 +307,22 @@ static bool PartsEngine_AddCopyCutCGToPartsConstructionProcess_old(int parts_no,
 			sx, sy, w, h, 0, state);
 }
 
+static bool PartsEngine_AddCutCGAlphaBlendToPartsConstructionProcess(int parts_no,
+		struct string *cg_name, int dx, int dy, int dw, int dh,
+		int sx, int sy, int sw, int sh, int interp_type, int state)
+{
+	return PE_AddCutCGAlphaBlendToPartsConstructionProcess(parts_no, cg_name, dx, dy, dw, dh,
+			sx, sy, sw, sh, interp_type, sw != dw || sh != dh, state);
+}
+
+static bool PartsEngine_AddCutCGOnlyAlphaToPartsConstructionProcess(int parts_no,
+		struct string *cg_name, int dx, int dy, int dw, int dh,
+		int sx, int sy, int sw, int sh, int interp_type, int state)
+{
+	return PE_AddCutCGOnlyAlphaToPartsConstructionProcess(parts_no, cg_name, dx, dy, dw, dh,
+			sx, sy, sw, sh, interp_type, sw != dw || sh != dh, state);
+}
+
 // Rance 9: argument types changed from int to float
 static void PartsEngine_SetComponentPos(int parts_no, float x, float y)
 {
@@ -3307,16 +3323,25 @@ HLL_LIBRARY(PartsEngine,
 	    HLL_EXPORT(AddFillAMapToPartsConstructionProcess, PE_AddFillAMapToPartsConstructionProcess),
 	    HLL_EXPORT(AddFillWithAlphaToPartsConstructionProcess, PE_AddFillWithAlphaToPartsConstructionProcess),
 	    HLL_EXPORT(AddFillGradationHorizonToPartsConstructionProcess, PE_AddFillGradationHorizonToPartsConstructionProcess),
+	    HLL_EXPORT(AddMulAMapGradationHorizonToPartsConstructionProcess, PE_AddMulAMapGradationHorizonToPartsConstructionProcess),
+	    HLL_EXPORT(AddMulAMapGradationVerticalToPartsConstructionProcess, PE_AddMulAMapGradationVerticalToPartsConstructionProcess),
 	    HLL_EXPORT(AddDrawRectToPartsConstructionProcess, PE_AddDrawRectToPartsConstructionProcess),
 	    HLL_EXPORT(AddDrawLineToPartsConstructionProcess, PE_AddDrawLineToPartsConstructionProcess),
 	    HLL_EXPORT(AddDrawCutCGToPartsConstructionProcess, PartsEngine_AddDrawCutCGToPartsConstructionProcess_old),
 	    HLL_EXPORT(AddCopyCutCGToPartsConstructionProcess, PartsEngine_AddCopyCutCGToPartsConstructionProcess_old),
+	    HLL_EXPORT(AddCutCGAlphaBlendToPartsConstructionProcess, PartsEngine_AddCutCGAlphaBlendToPartsConstructionProcess),
+	    HLL_EXPORT(AddCutCGOnlyAlphaToPartsConstructionProcess, PartsEngine_AddCutCGOnlyAlphaToPartsConstructionProcess),
+	    HLL_EXPORT(AddCGBlendToPartsConstructionProcess, PE_AddCGBlendToPartsConstructionProcess),
 	    HLL_EXPORT(AddGrayFilterToPartsConstructionProcess, PE_AddGrayFilterToPartsConstructionProcess),
 	    HLL_EXPORT(AddAddFilterToPartsConstructionProcess, PE_AddAddFilterToPartsConstructionProcess),
 	    HLL_EXPORT(AddMulFilterToPartsConstructionProcess, PE_AddMulFilterToPartsConstructionProcess),
+	    HLL_EXPORT(AddHBlurFilterToPartsConstructionProcess, PE_AddHBlurFilterToPartsConstructionProcess),
+	    HLL_EXPORT(AddVBlurFilterToPartsConstructionProcess, PE_AddVBlurFilterToPartsConstructionProcess),
 	    HLL_EXPORT(BuildPartsConstructionProcess, PE_BuildPartsConstructionProcess),
 	    HLL_EXPORT(AddDrawTextToPartsConstructionProcess, PE_AddDrawTextToPartsConstructionProcess),
 	    HLL_EXPORT(AddCopyTextToPartsConstructionProcess, PE_AddCopyTextToPartsConstructionProcess),
+	    HLL_EXPORT(AddAlphaBlendTextToPartsConstructionProcess, PE_AddAlphaBlendTextToPartsConstructionProcess),
+	    HLL_EXPORT(AddOnlyAlphaTextToPartsConstructionProcess, PE_AddOnlyAlphaTextToPartsConstructionProcess),
 	    HLL_EXPORT(SetPartsConstructionSurfaceArea, PE_SetPartsConstructionSurfaceArea),
 	    HLL_EXPORT(ReleaseParts, PE_ReleaseParts),
 	    HLL_EXPORT(SuspendTexture, PE_SuspendTexture),
@@ -4100,16 +4125,25 @@ HLL_LIBRARY(PartsEngine,
 	    HLL_EXPORT(Parts_AddFillAMapToPartsConstructionProcess, PE_AddFillAMapToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddFillWithAlphaToPartsConstructionProcess, PE_AddFillWithAlphaToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddFillGradationHorizonToPartsConstructionProcess, PE_AddFillGradationHorizonToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddMulAMapGradationHorizonToPartsConstructionProcess, PE_AddMulAMapGradationHorizonToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddMulAMapGradationVerticalToPartsConstructionProcess, PE_AddMulAMapGradationVerticalToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddDrawRectToPartsConstructionProcess, PE_AddDrawRectToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddDrawCutCGToPartsConstructionProcess, PE_AddDrawCutCGToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddCopyCutCGToPartsConstructionProcess, PE_AddCopyCutCGToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddCutCGAlphaBlendToPartsConstructionProcess, PartsEngine_AddCutCGAlphaBlendToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddCutCGOnlyAlphaToPartsConstructionProcess, PartsEngine_AddCutCGOnlyAlphaToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddCGBlendToPartsConstructionProcess, PE_AddCGBlendToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddGrayFilterToPartsConstructionProcess, PE_AddGrayFilterToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddAddFilterToPartsConstructionProcess, PE_AddAddFilterToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddMulFilterToPartsConstructionProcess, PE_AddMulFilterToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddHBlurFilterToPartsConstructionProcess, PE_AddHBlurFilterToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddVBlurFilterToPartsConstructionProcess, PE_AddVBlurFilterToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddDrawLineToPartsConstructionProcess, PE_AddDrawLineToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_BuildPartsConstructionProcess, PE_BuildPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddDrawTextToPartsConstructionProcess, PE_AddDrawTextToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_AddCopyTextToPartsConstructionProcess, PE_AddCopyTextToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddAlphaBlendTextToPartsConstructionProcess, PE_AddAlphaBlendTextToPartsConstructionProcess),
+	    HLL_EXPORT(Parts_AddOnlyAlphaTextToPartsConstructionProcess, PE_AddOnlyAlphaTextToPartsConstructionProcess),
 	    HLL_EXPORT(Parts_SetPartsConstructionSurfaceArea, PE_SetPartsConstructionSurfaceArea),
 	    HLL_EXPORT(GetConstructionSurfaceArea, PartsEngine_GetConstructionSurfaceArea),
 	    HLL_EXPORT(Parts_CreateParts3DLayerPluginID, PE_CreateParts3DLayerPluginID),
