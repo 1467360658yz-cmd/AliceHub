@@ -925,6 +925,207 @@ int main(void) {
         ):
             self.assertIn(token, extra_inc)
 
+    def test_vm_reset_ain_init_republishes_vm_ready_for_dohna_save_load_real_c(self):
+        fn_ain_init = extract_function("src/modifier.c", "modifier_on_ain_init")
+        fn_take_snap = extract_function("src/modifier.c", "modifier_take_frame_snapshot")
+        fn_get_live = extract_function("src/modifier.c", "modifier_api_get_live_state_json")
+        fn_cur_game = extract_function("src/modifier.c", "modifier_api_current_game")
+
+        harness = (
+            r"""
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+enum { MOD_PENDING_ACTION_CAP = 8 };
+static pthread_mutex_t g_mod_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_mod_cond = PTHREAD_COND_INITIALIZER;
+static atomic_bool g_quit_requested = false;
+static atomic_uint_fast64_t g_mod_state_ver = 1;
+static uint64_t s_mod_seen_ver = 0;
+static bool s_vm_ready_published = false;
+static bool s_in_modifier_frame = false;
+static bool g_vm_ready_cached = false;
+static char *g_cached_live_state_json = NULL;
+static uint32_t g_live_state_req_seq = 0;
+static uint32_t g_live_state_built_seq = 0;
+static bool g_initial_cfg_checked = true;
+static int g_font_scale_pct = 100;
+static int g_scrollbar_scale_pct = 100;
+static int g_live_lock_mask = 0;
+static int g_dohna_lock_mask = 0;
+static int g_evenicle_lock_mask = 0;
+static int g_sr_lock_mask = 0;
+static int g_r01_lock_mask = 0;
+static int g_r02_lock_mask = 0;
+static int g_r03_lock_mask = 0;
+static int g_r08_lock_mask = 0;
+static int g_r09_lock_mask = 0;
+static int g_pending_lock_streamer_mode = -1;
+
+static int s_dd_cached_timer_slot = 99;
+static uint32_t s_dd_cached_timer_seq = 77;
+static int s_card_org_mdata_slot = 55;
+static int s_card_org_pair0_slot = 66;
+static bool s_game_config_ready = false;
+static bool s_game_config_loaded = false;
+static bool s_r03_compatible = false;
+static bool s_r03_applying = false;
+static struct ain *ain = NULL;
+static struct ain *s_r03_inspected_ain = NULL;
+
+static bool game_rance10 = false;
+static bool game_dohnadohna = true;
+static bool game_evenicle_rance = false;
+static bool game_evenicle_gaiden = false;
+static bool game_evenicle = false;
+static bool game_sengokurance = false;
+static bool game_rance01 = false;
+static bool game_rance02 = false;
+static bool game_rance03 = false;
+static bool game_rance8 = false;
+static bool game_rance9 = false;
+
+static struct {
+	bool initial_cfg_checked;
+	bool has_pending_sm;
+	int font_pct;
+	int sb_pct;
+	int r10_lock_mask;
+	int dd_lock_mask;
+	int ev_lock_mask;
+	int sr_lock_mask;
+	int r01_lock_mask;
+	int r02_lock_mask;
+	int r03_lock_mask;
+	int r08_lock_mask;
+	int r09_lock_mask;
+	int ex_lock_mask;
+	uint32_t req_seq;
+	uint32_t built_seq;
+} s_mod_snap = { .font_pct = 100, .sb_pct = 100 };
+
+struct ain_function { int nr_args; uint32_t crc; };
+struct ain { struct ain_function *functions; };
+enum { AIN_INT, AIN_BOOL, AIN_ARRAY_INT, AIN_ARRAY_STRUCT, AIN_STRING, R03_HOOK_COUNT = 1 };
+static const struct { const char *name; int args; uint32_t crc; } s_r03_sigs[1] = { { "", 0, 0 } };
+static int s_r03_player_type, s_r03_common_type, s_r03_result_type, s_r03_item_type, s_r03_count_type, s_r03_mon_type;
+static int s_r03_players_glob, s_r03_common_glob, s_r03_items_glob, s_r03_funcs[1];
+
+static inline void modifier_bump_state_ver(void) {
+	atomic_fetch_add_explicit(&g_mod_state_ver, 1, memory_order_release);
+}
+static void input_clear_force_quit_request(void) {}
+static void modifier_clear_actions_locked(void) {}
+static char *modifier_dequeue_action_locked(void) { return NULL; }
+static void vm_reset_rcs_session_state(bool free_override_strings) { (void)free_override_strings; }
+static void ex_hhr_reset_assists(void) {}
+static bool ex_is_active_extra_game(void) { return false; }
+static const char *ex_current_game_id(void) { return ""; }
+static int ex_get_lock_mask_locked(const char *id) { (void)id; return 0; }
+static void r08_on_ain_init(void) {}
+static void r09_on_ain_init(void) {}
+static void r01_on_ain_init(void) {}
+static void r02_on_ain_init(void) {}
+static int ain_get_struct(struct ain *a, const char *n) { (void)a; (void)n; return -1; }
+static int ain_get_global(struct ain *a, const char *n) { (void)a; (void)n; return -1; }
+static int ain_get_function(struct ain *a, char *n) { (void)a; (void)n; return -1; }
+static bool r03_member_is(int s, int i, const char *n, int t) { (void)s; (void)i; (void)n; (void)t; return false; }
+"""
+            + fn_ain_init
+            + "\n"
+            + fn_take_snap
+            + "\n"
+            + fn_cur_game
+            + "\n"
+            + fn_get_live
+            + r"""
+static void run_vm_frame_step(void) {
+	uint64_t cur_ver = atomic_load_explicit(&g_mod_state_ver, memory_order_acquire);
+	bool need_sync = (cur_ver != s_mod_seen_ver) || !s_vm_ready_published || (s_mod_snap.req_seq != s_mod_snap.built_seq);
+	if (need_sync) {
+		modifier_take_frame_snapshot(false, NULL, NULL, NULL);
+		s_mod_seen_ver = cur_ver;
+	}
+	if (s_mod_snap.req_seq != s_mod_snap.built_seq) {
+		char *snap = strdup("{\"isDohnaDohna\":true,\"inGame\":true,\"turn\":313}");
+		pthread_mutex_lock(&g_mod_mutex);
+		free(g_cached_live_state_json);
+		g_cached_live_state_json = snap;
+		g_live_state_built_seq = s_mod_snap.req_seq;
+		s_mod_snap.built_seq = s_mod_snap.req_seq;
+		pthread_cond_broadcast(&g_mod_cond);
+		pthread_mutex_unlock(&g_mod_mutex);
+	}
+}
+
+static atomic_bool stop_vm_thread = false;
+static void *vm_loop_thread(void *arg) {
+	(void)arg;
+	struct timespec nap = { 0, 2000000L }; /* 2ms */
+	while (!atomic_load(&stop_vm_thread)) {
+		run_vm_frame_step();
+		nanosleep(&nap, NULL);
+	}
+	return NULL;
+}
+
+int main(void) {
+	/* 1. Title screen before save load: first frame publishes g_vm_ready_cached */
+	run_vm_frame_step();
+	assert(g_vm_ready_cached == true);
+	assert(s_vm_ready_published == true);
+	assert(strcmp(modifier_api_current_game(), "dohnadohna") == 0);
+
+	/* 2. User loads save -> Dohna Dohna ResetLoadManager::Run triggers vm_reset() -> modifier_on_ain_init() */
+	s_dd_cached_timer_slot = 42;
+	s_dd_cached_timer_seq = 100;
+	s_card_org_mdata_slot = 11;
+	s_card_org_pair0_slot = 22;
+	modifier_on_ain_init();
+	assert(g_vm_ready_cached == false);
+	assert(s_vm_ready_published == false);
+	assert(s_mod_seen_ver == 0);
+	assert(s_dd_cached_timer_slot == -1);
+	assert(s_dd_cached_timer_seq == 0);
+	assert(s_card_org_mdata_slot == -1);
+	assert(s_card_org_pair0_slot == -1);
+
+	/* 3. First frame after vm_reset() MUST re-publish g_vm_ready_cached == true */
+	run_vm_frame_step();
+	assert(g_vm_ready_cached == true);
+	assert(s_vm_ready_published == true);
+	assert(strcmp(modifier_api_current_game(), "dohnadohna") == 0);
+
+	/* 4. UI thread requesting live state JSON after vm_reset() receives inGame:true (not "{\"inGame\":false}") */
+	pthread_t tid;
+	assert(pthread_create(&tid, NULL, vm_loop_thread, NULL) == 0);
+	char *json = modifier_api_get_live_state_json();
+	atomic_store(&stop_vm_thread, true);
+	pthread_join(tid, NULL);
+
+	assert(json != NULL);
+	assert(strstr(json, "\"inGame\":true") != NULL);
+	assert(strstr(json, "\"turn\":313") != NULL);
+	free(json);
+	return 0;
+}
+"""
+        )
+        _compile_and_run(
+            harness,
+            extra_cflags=["-pthread"],
+            extra_ldflags=["-pthread"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5357,6 +5357,12 @@ static bool vm_dd_is_on_title_screen(void)
 		if (fno >= 0 && fno < ain->nr_functions && ain->functions[fno].name) {
 			const char *fn = ain->functions[fno].name;
 			if (!strncmp(fn, "LocalGame@", 10) ||
+			    !strncmp(fn, "DohnaDohna@RunGame", 18) ||
+			    !strncmp(fn, "DohnaDohna@RunHome", 18) ||
+			    !strncmp(fn, "DohnaDohna@RunHaruuri", 21) ||
+			    !strncmp(fn, "DohnaDohna@RunHitokari", 22) ||
+			    !strncmp(fn, "SceneAzito@", 11) ||
+			    !strncmp(fn, "SceneHome@", 10) ||
 			    !strncmp(fn, "BattleSceneSet::", 16) ||
 			    !strncmp(fn, "BattleSceneSet@", 15) ||
 			    !strncmp(fn, "MapSceneSet::", 13) ||
@@ -8105,6 +8111,14 @@ void modifier_on_ain_init(void)
 	modifier_clear_actions_locked();
 	pthread_cond_broadcast(&g_mod_cond);
 	pthread_mutex_unlock(&g_mod_mutex);
+	/* Must reset s_vm_ready_published / s_mod_seen_ver on vm_reset() so the
+	 * first modifier_on_frame() after loading a save re-publishes g_vm_ready_cached. */
+	s_vm_ready_published = false;
+	s_mod_seen_ver = 0;
+	s_dd_cached_timer_slot = -1;
+	s_dd_cached_timer_seq = 0;
+	s_card_org_mdata_slot = -1;
+	s_card_org_pair0_slot = -1;
 	/* Also runs after vm_reset() with the same ain: globals are defaults again. */
 	vm_reset_rcs_session_state(false);
 	s_game_config_ready = false;
@@ -10805,7 +10819,7 @@ char *modifier_api_get_live_state_json(void)
 		modifier_bump_state_ver();
 		struct timespec ts;
 		if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
-			ts.tv_nsec += 25000000L; /* 25ms max wait (~1.5 frames at 60fps) */
+			ts.tv_nsec += 60000000L; /* 60ms max wait (covers 30fps frames & 30ms idle tick) */
 			if (ts.tv_nsec >= 1000000000L) {
 				ts.tv_sec += 1;
 				ts.tv_nsec -= 1000000000L;
