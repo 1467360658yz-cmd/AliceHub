@@ -1248,7 +1248,7 @@ struct GameDetailPage {
                     .objectFit(ImageFit.Contain)
                     .fillColor(this.palette().textSecondary)
 
-                  Text(this.shortEncodingLabel(this.gameSettings.encoding))
+                  Text('文字编码')
                     .fontSize(14)
                     .fontColor(this.palette().textPrimary)
                     .maxLines(1)
@@ -1256,7 +1256,7 @@ struct GameDetailPage {
                     .layoutWeight(1)
                     .margin({ left: 10, right: 12 })
 
-                  Button('文字编码')
+                  Button(this.shortEncodingLabel(this.gameSettings.encoding))
                     .height(34)
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)

@@ -299,9 +299,11 @@ public class System4BootEntryTest {
             GameHubActivity activity = Robolectric.buildActivity(GameHubActivity.class, intent).create().resume().get();
 
             View bootRow = activity.findViewById(R.id.hub_boot_entry_row);
-            TextView bootValue = activity.findViewById(R.id.hub_boot_entry_value);
+            TextView bootLabel = activity.findViewById(R.id.hub_boot_entry_label);
+            TextView bootValue = activity.findViewById(R.id.btn_hub_switch_boot_entry);
             assertEquals(View.VISIBLE, bootRow.getVisibility());
-            assertEquals(activity.getString(R.string.hub_boot_entry_default), bootValue.getText().toString());
+            assertEquals("setting name stays on the left", activity.getString(R.string.hub_boot_entry), bootLabel.getText().toString());
+            assertEquals("setting value is shown in the right pill", activity.getString(R.string.hub_boot_entry_default), bootValue.getText().toString());
 
             activity.findViewById(R.id.btn_hub_switch_boot_entry).performClick();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();

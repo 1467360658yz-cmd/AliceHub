@@ -189,9 +189,11 @@ public class GameTextEncodingTest {
             GameHubActivity sys4Act = Robolectric.buildActivity(GameHubActivity.class, sys4Intent).create().resume().get();
 
             View encRow = sys4Act.findViewById(R.id.hub_text_encoding_row);
-            TextView encValue = sys4Act.findViewById(R.id.hub_text_encoding_value);
+            TextView encLabel = sys4Act.findViewById(R.id.hub_text_encoding_label);
+            TextView encValue = sys4Act.findViewById(R.id.btn_hub_text_encoding);
             assertEquals(View.VISIBLE, encRow.getVisibility());
-            assertEquals(sys4Act.getString(R.string.hub_text_encoding_auto), encValue.getText().toString());
+            assertEquals("setting name stays on the left", sys4Act.getString(R.string.hub_text_encoding), encLabel.getText().toString());
+            assertEquals("setting value is shown in the right pill", sys4Act.getString(R.string.hub_text_encoding_auto), encValue.getText().toString());
 
             sys4Act.findViewById(R.id.btn_hub_text_encoding).performClick();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();

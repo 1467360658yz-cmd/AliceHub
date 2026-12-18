@@ -180,13 +180,14 @@
                     android:tint="@color/ui_text_secondary" />
 
                 <TextView
-                    android:id="@+id/hub_boot_entry_value"
+                    android:id="@+id/hub_boot_entry_label"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
-                    android:ellipsize="middle"
+                    android:ellipsize="end"
                     android:singleLine="true"
+                    android:text="@string/hub_boot_entry"
                     android:textAppearance="@style/TextAppearance.Launcher.Body" />
 
                 <Button
@@ -195,7 +196,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:text="@string/hub_boot_entry" />
+                    android:ellipsize="middle"
+                    android:maxWidth="160dp" />
             </LinearLayout>
 
             <!-- Shown for installed System 3.5 / System 4 games to override script text encoding when needed. -->
@@ -216,13 +218,14 @@
                     android:tint="@color/ui_text_secondary" />
 
                 <TextView
-                    android:id="@+id/hub_text_encoding_value"
+                    android:id="@+id/hub_text_encoding_label"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
                     android:ellipsize="end"
                     android:singleLine="true"
+                    android:text="@string/hub_text_encoding"
                     android:textAppearance="@style/TextAppearance.Launcher.Body" />
 
                 <Button
@@ -231,7 +234,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:text="@string/hub_text_encoding" />
+                    android:ellipsize="end"
+                    android:maxWidth="160dp" />
             </LinearLayout>
 
         </LinearLayout>

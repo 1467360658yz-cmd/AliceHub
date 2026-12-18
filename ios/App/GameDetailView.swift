@@ -548,7 +548,7 @@ struct GameDetailView: View {
     private func textEncodingPicker(for game: Game) -> some View {
         if game.engine != .legacySystem3 {
             HStack(spacing: 10) {
-                Label(localized(library.textEncoding(for: game).labelKey), systemImage: "globe")
+                Label("文字编码", systemImage: "globe")
                     .font(.subheadline)
                     .foregroundColor(HubTheme.text)
                     .lineLimit(1)
@@ -563,8 +563,9 @@ struct GameDetailView: View {
                         }
                     }
                 } label: {
-                    Text("文字编码")
+                    Text(localized(library.textEncoding(for: game).labelKey))
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .foregroundColor(HubTheme.primary)

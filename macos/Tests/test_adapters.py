@@ -30,4 +30,17 @@ class AdapterChecks(unittest.TestCase):
             with patch.object(deps.subprocess,'check_output',return_value='binary:\n\t'+path+' (compatibility version 1)\n'):
                 with self.assertRaises(ValueError):deps.check('binary')
         with patch.object(deps.subprocess,'check_output',return_value='binary:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1)\n'):deps.check('binary')
+    def test_game_detail_encoding_row_label_value_order(self):
+        for rel in ('ios/App/GameDetailView.swift','macos/Shared/GameDetailView.swift'):
+            src=(root/rel).read_text(encoding='utf-8')
+            start=src.index('private func textEncodingPicker')
+            end=src.index('private func upscalingActionRow',start)
+            body=src[start:end]
+            label='Label("文字编码", systemImage: "globe")'
+            value='Text(localized(library.textEncoding(for: game).labelKey))'
+            self.assertIn(label,body,rel)
+            self.assertIn(value,body,rel)
+            self.assertLess(body.index(label),body.index(value),rel)
+            self.assertNotIn('Label(localized(library.textEncoding(for: game).labelKey), systemImage: "globe")',body,rel)
+
 if __name__=='__main__':unittest.main()
