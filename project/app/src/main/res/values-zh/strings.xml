@@ -266,7 +266,7 @@
     <string name="font_delete_failed">无法删除该字体文件</string>
     <string name="font_delete_in_use">该字体正在被本游戏使用，已恢复为系统默认字体</string>
     <string name="font_file_meta">%1$s · %2$s</string>
-    <string name="font_settings_hint">长按字体可删除；字体文件保存在上方目录中</string>
+    <string name="font_settings_hint">长按字体可删除</string>
     <string name="font_settings_font_size">字体大小</string>
     <string name="font_settings_font_spacing">字间距</string>
     <string name="font_settings_font_size_value">字体大小：%1$d%%</string>

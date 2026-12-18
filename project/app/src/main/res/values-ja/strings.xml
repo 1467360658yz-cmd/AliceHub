@@ -266,7 +266,7 @@
     <string name="font_delete_failed">フォントファイルを削除できませんでした</string>
     <string name="font_delete_in_use">使用中のフォントを削除したため、システム標準フォントに戻しました</string>
     <string name="font_file_meta">%1$s · %2$s</string>
-    <string name="font_settings_hint">フォントを長押しすると削除できます。フォントは上のフォルダに保存されます。</string>
+    <string name="font_settings_hint">フォントを長押しすると削除できます。</string>
     <string name="font_settings_font_size">文字サイズ</string>
     <string name="font_settings_font_spacing">文字間隔</string>
     <string name="font_settings_font_size_value">文字サイズ：%1$d%%</string>

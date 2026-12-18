@@ -573,11 +573,10 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(current.toString())
             setSelection(text.length)
-            hint = getString(hintRes, min, max)
         }
         val container = FrameLayout(this).apply {
             setPadding(
-                padding, UiKit.dpInt(this@FontSettingsActivity, 8),
+                padding, 0,
                 padding, UiKit.dpInt(this@FontSettingsActivity, 4)
             )
             addView(
@@ -645,6 +644,11 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             }
         }
         dialog.show()
+        // The dialog message has a large bottom padding; tighten it so the input field
+        // sits right below the description instead of leaving a big empty gap.
+        dialog.findViewById<TextView>(android.R.id.message)?.let { message ->
+            message.setPadding(message.paddingLeft, message.paddingTop, message.paddingRight, 0)
+        }
         HighRefreshRate.apply(dialog)
         accentColor?.let { UiKit.tintAlertDialog(dialog, it) }
     }

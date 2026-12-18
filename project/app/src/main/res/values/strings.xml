@@ -273,7 +273,7 @@
     <string name="font_delete_failed">Could not delete the font file</string>
     <string name="font_delete_in_use">That font was in use; the game now uses the system default font</string>
     <string name="font_file_meta">%1$s · %2$s</string>
-    <string name="font_settings_hint">Long-press a font to delete it. Fonts are stored in the folder shown above.</string>
+    <string name="font_settings_hint">Long-press a font to delete it.</string>
     <string name="font_settings_font_size">Font Size</string>
     <string name="font_settings_font_spacing">Letter Spacing</string>
     <string name="font_settings_font_size_value">Font size: %1$d%%</string>
