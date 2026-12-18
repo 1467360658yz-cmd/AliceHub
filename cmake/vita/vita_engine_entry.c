@@ -146,6 +146,7 @@ static void vita_return_to_hub(void)
         (void)hub_handoff_write(hub_root(), true, &g_vita_return_handoff);
     }
 
+    fflush(NULL);
     char *ret_argv[] = { (char *)HUB_RETURN_ARG, NULL };
     sceAppMgrLoadExec("app0:/eboot.bin", ret_argv, NULL);
     sceKernelExitProcess(0);

@@ -49,6 +49,15 @@ else()
   endif()
 endif()
 
+# Built-in CP932/Shift-JIS (s2utbl.h) and GBK (gbk_table.h) lookup tables from libsys4
+# so HarmonyOS NEXT (musl libc, which lacks CJK iconv tables) decodes CJK archive names natively.
+set(ALICEHUB_LIBSYS4_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../xsystem4/subprojects/libsys4/include")
+set(ALICEHUB_LIBSYS4_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../xsystem4/subprojects/libsys4/src")
+if(NOT EXISTS "${ALICEHUB_LIBSYS4_INCLUDE_DIR}/system4/s2utbl.h" OR
+   NOT EXISTS "${ALICEHUB_LIBSYS4_SRC_DIR}/gbk_table.h")
+  message(FATAL_ERROR "Missing libsys4 CJK tables (s2utbl.h / gbk_table.h) under xsystem4/subprojects/libsys4")
+endif()
+
 # Optional SDL2 header include dir for exact SDL_Event struct layout (symbols resolved via dlsym)
 find_path(ALICEHUB_SDL2_INCLUDE_DIR
   NAMES SDL.h
@@ -68,6 +77,8 @@ target_compile_definitions(alicehub_ohos PRIVATE
 
 target_include_directories(alicehub_ohos PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${ALICEHUB_LIBSYS4_INCLUDE_DIR}"
+  "${ALICEHUB_LIBSYS4_SRC_DIR}"
   ${ALICEHUB_ARCHIVE_INCLUDES}
 )
 

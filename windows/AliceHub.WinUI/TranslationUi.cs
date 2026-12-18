@@ -10,6 +10,160 @@ namespace AliceHub.WinUI;
 
 internal static class TranslationUi
 {
+    private static readonly object ActiveSessionsLock = new();
+    private static readonly HashSet<ActiveSession> ActiveSessions = new();
+
+    private sealed class ActiveSession
+    {
+        private readonly object _gate = new();
+        private readonly object _endLock = new();
+        private readonly CancellationTokenSource _end = new();
+        private readonly CancellationToken _token;
+        private SubtitleWindow? _overlay;
+        private Task _listening = Task.CompletedTask;
+        private Task? _finishTask;
+        private int _finished;
+        private bool _disposed;
+
+        internal ActiveSession()
+        {
+            _token = _end.Token;
+        }
+
+        internal CancellationToken Token => _token;
+        internal bool IsFinished => Volatile.Read(ref _finished) != 0;
+
+        internal void SetListening(Task listening)
+        {
+            lock (_gate)
+                _listening = listening;
+        }
+
+        internal bool TryAttachOverlay(SubtitleWindow overlay)
+        {
+            lock (_gate)
+            {
+                if (Volatile.Read(ref _finished) != 0)
+                    return false;
+                _overlay = overlay;
+                return true;
+            }
+        }
+
+        internal SubtitleWindow? GetOverlay()
+        {
+            lock (_gate)
+                return _overlay;
+        }
+
+        private void CancelEndSafely()
+        {
+            lock (_endLock)
+            {
+                if (!_disposed && !_end.IsCancellationRequested)
+                {
+                    try { _end.Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }
+            }
+        }
+
+        private void DisposeEndSafely()
+        {
+            lock (_endLock)
+            {
+                if (!_disposed)
+                {
+                    _disposed = true;
+                    _end.Dispose();
+                }
+            }
+        }
+
+        internal void CancelAndDismissNow()
+        {
+            Volatile.Write(ref _finished, 1);
+            SubtitleWindow? overlay;
+            lock (_gate)
+            {
+                overlay = _overlay;
+                _overlay = null;
+            }
+            CancelEndSafely();
+            overlay?.Dismiss();
+        }
+
+        internal Task FinishAsync(bool reportErrors)
+        {
+            lock (_gate)
+            {
+                _finishTask ??= FinishCoreAsync(reportErrors);
+                return _finishTask;
+            }
+        }
+
+        private async Task FinishCoreAsync(bool reportErrors)
+        {
+            try
+            {
+                Volatile.Write(ref _finished, 1);
+                SubtitleWindow? overlay;
+                Task listening;
+                lock (_gate)
+                {
+                    overlay = _overlay;
+                    _overlay = null;
+                    listening = _listening;
+                }
+                CancelEndSafely();
+                overlay?.Dismiss();
+                try { await listening; }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    if (reportErrors)
+                        App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+                }
+            }
+            finally
+            {
+                UnregisterSession(this);
+                DisposeEndSafely();
+            }
+        }
+    }
+
+    private static void RegisterSession(ActiveSession active)
+    {
+        lock (ActiveSessionsLock)
+            ActiveSessions.Add(active);
+    }
+
+    private static void UnregisterSession(ActiveSession active)
+    {
+        lock (ActiveSessionsLock)
+            ActiveSessions.Remove(active);
+    }
+
+    internal static void ShutdownAll()
+    {
+        ActiveSession[] snapshot;
+        lock (ActiveSessionsLock)
+        {
+            snapshot = ActiveSessions.ToArray();
+            ActiveSessions.Clear();
+        }
+        foreach (var active in snapshot)
+        {
+            try
+            {
+                active.CancelAndDismissNow();
+                _ = active.FinishAsync(reportErrors: false);
+            }
+            catch { }
+        }
+    }
+
     private static string T(string zh, string en, string ja) =>
         Strings.T(Strings.ResolveLanguage(App.Settings.Language), zh, en, ja);
     internal static string Label => T("AI 翻译", "AI Translation", "AI 翻訳");
@@ -235,17 +389,17 @@ internal static class TranslationUi
 
         var client = new TranslationClient(App.DataRoot, instanceId, settings, entry, ReadKey());
         var session = new TranslationSession();
-        var end = new CancellationTokenSource();
-        int finished = 0;
-        SubtitleWindow? overlay = null;
+        var active = new ActiveSession();
+        RegisterSession(active);
         var dispatcher = App.MainAppWindow?.DispatcherQueue;
-        Task listening = Task.CompletedTask;
         void ShowSubtitle(string source, string translation)
         {
+            if (active.IsFinished)
+                return;
             dispatcher?.TryEnqueue(() =>
             {
-                if (Volatile.Read(ref finished) == 0)
-                    overlay?.ShowLine(source, translation);
+                if (!active.IsFinished)
+                    active.GetOverlay()?.ShowLine(source, translation);
             });
         }
 
@@ -259,18 +413,18 @@ internal static class TranslationUi
                 configureLaunch: info =>
                 {
                     session.ConfigureLaunch(info, entry.Mode, settings.TimeoutSeconds);
-                    listening = session.RunAsync(client, entry.Mode, ShowSubtitle, end.Token);
+                    active.SetListening(session.RunAsync(client, entry.Mode, ShowSubtitle, active.Token));
                 });
         }
         catch
         {
-            _ = FinishAsync();
+            _ = active.FinishAsync(reportErrors: false);
             throw;
         }
 
         if (launchResult.FocusedExisting)
         {
-            _ = FinishAsync();
+            _ = active.FinishAsync(reportErrors: false);
             return launchResult;
         }
 
@@ -286,10 +440,15 @@ internal static class TranslationUi
                 {
                     try { pid = gameProcess.Id; } catch { }
                 }
-                if (entry.Mode == TranslationMode.Subtitles && pid.HasValue)
-                    overlay = new SubtitleWindow(pid.Value, settings,
-                        paused => session.SetSubtitlePausedAsync(paused, client, ShowSubtitle, end.Token),
-                        () => session.RetranslateSubtitleAsync(client, ShowSubtitle, end.Token),
+                if (entry.Mode == TranslationMode.Subtitles && pid.HasValue && !active.IsFinished)
+                {
+                    var created = new SubtitleWindow(pid.Value, settings,
+                        paused => active.IsFinished
+                            ? Task.CompletedTask
+                            : session.SetSubtitlePausedAsync(paused, client, ShowSubtitle, active.Token),
+                        () => active.IsFinished
+                            ? Task.CompletedTask
+                            : session.RetranslateSubtitleAsync(client, ShowSubtitle, active.Token),
                         locked =>
                         {
                             try { (TranslationSettings.Load(App.DataRoot) with { Locked = locked }).Save(App.DataRoot); }
@@ -306,27 +465,27 @@ internal static class TranslationUi
                                 App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
                             }
                         });
+                    if (!active.TryAttachOverlay(created))
+                        created.Dismiss();
+                }
                 try
                 {
-                    await gameProcess.WaitForExitAsync();
+                    await gameProcess.WaitForExitAsync(active.Token);
                 }
-                catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+                catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or OperationCanceledException)
                 {
-                    // Process was already exited/disposed by RunningGameTracker.
+                    // Process was already exited/disposed by RunningGameTracker, or app is shutting down.
                 }
             }
-            catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
-            finally { await FinishAsync(); }
-        }
-
-        async Task FinishAsync()
-        {
-            Volatile.Write(ref finished, 1);
-            await end.CancelAsync();
-            overlay?.Dismiss();
-            try { await listening; }
-            catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
-            finally { end.Dispose(); }
+            catch (Exception ex)
+            {
+                if (!active.IsFinished)
+                    App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            }
+            finally
+            {
+                await active.FinishAsync(reportErrors: !active.IsFinished);
+            }
         }
     }
 }

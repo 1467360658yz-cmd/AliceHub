@@ -594,6 +594,7 @@ public sealed partial class MainWindow : Window
             },
         };
         CancellationTokenSource? download = null;
+        bool warnRunningGame = false;
         dialog.CloseButtonClick += (_, args) =>
         {
             if (download is not null)
@@ -610,10 +611,18 @@ public sealed partial class MainWindow : Window
         };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
-            args.Cancel = true;
             if (!App.Settings.OnlineFeaturesEnabled)
+            {
+                args.Cancel = true;
                 return;
+            }
+            if (RunningGameTracker.Shared.GetState().IsRunning || HasActiveGameSession())
+            {
+                warnRunningGame = true;
+                return;
+            }
 
+            args.Cancel = true;
             var deferral = args.GetDeferral();
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(OnlineRequestsToken);
             download = cancellation;
@@ -639,6 +648,12 @@ public sealed partial class MainWindow : Window
                 {
                     string installer = await AppUpdater.DownloadInstallerAsync(UpdateHttp, release, progress, cancellation.Token);
                     cancellation.Token.ThrowIfCancellationRequested();
+                    if (RunningGameTracker.Shared.GetState().IsRunning || HasActiveGameSession())
+                    {
+                        TryDeleteUpdateTempDir(System.IO.Path.GetDirectoryName(installer));
+                        warnRunningGame = true;
+                        return;
+                    }
                     using var setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                     {
                         FileName = installer,
@@ -649,6 +664,12 @@ public sealed partial class MainWindow : Window
                     return;
                 }
                 StagedAppUpdate staged = await AppUpdater.DownloadAndStageUpdateAsync(UpdateHttp, release, App.DataRoot, progress, cancellation.Token);
+                if (RunningGameTracker.Shared.GetState().IsRunning || HasActiveGameSession())
+                {
+                    TryDeleteUpdateTempDir(staged.StagingRoot);
+                    warnRunningGame = true;
+                    return;
+                }
                 string script = AppUpdater.CreateWindowsUpdateScript(staged, PortablePaths.GetExecutableDirectory(), App.DataRoot, Environment.ProcessId);
                 AppUpdater.LaunchWindowsUpdateScript(script);
                 Application.Current.Exit();
@@ -670,6 +691,8 @@ public sealed partial class MainWindow : Window
                 skip.IsEnabled = true;
                 progressBar.Visibility = Visibility.Collapsed;
                 deferral.Complete();
+                if (warnRunningGame)
+                    dialog.Hide();
             }
         };
 
@@ -677,6 +700,11 @@ public sealed partial class MainWindow : Window
         try
         {
             await dialog.ShowAsync();
+            if (warnRunningGame)
+            {
+                await ShowRunningGameBlocksUpdateDialogAsync(xamlRoot);
+                return;
+            }
             if (skip.IsChecked == true)
             {
                 App.Settings.IgnoredUpdateTag = release.TagName;
@@ -689,6 +717,40 @@ public sealed partial class MainWindow : Window
         {
             _showingUpdateDialog = false;
         }
+    }
+
+    private static void TryDeleteUpdateTempDir(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch { }
+    }
+
+    private async Task ShowRunningGameBlocksUpdateDialogAsync(XamlRoot xamlRoot)
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string T(string zh, string en, string ja) => Strings.T(lang, zh, en, ja);
+        var warning = new ContentDialog
+        {
+            XamlRoot = xamlRoot,
+            RequestedTheme = RootGrid.RequestedTheme,
+            Title = T("请先关闭正在运行的游戏", "Close running games first", "実行中のゲームを先に終了してください"),
+            Content = new TextBlock
+            {
+                Text = T(
+                    "检测到仍有游戏正在运行。安装更新需要关闭 AliceHub 并替换引擎文件，请先在游戏内保存进度并关闭游戏后再尝试更新。",
+                    "A game is currently running. Installing an update requires closing AliceHub and replacing engine files. Please save your progress and close all running games before updating.",
+                    "ゲームが実行中です。更新の適用には AliceHub を終了してエンジンファイルを置き換える必要があります。ゲーム内でセーブしてから終了し、再度お試しください。"),
+                TextWrapping = TextWrapping.Wrap,
+            },
+            CloseButtonText = T("知道了", "OK", "OK"),
+        };
+        await warning.ShowAsync();
     }
 
     public void ShowBanner(string message, bool isError = false) =>

@@ -25,6 +25,7 @@ class ImportController : public QObject
     Q_PROPERTY(QString lastError READ lastError NOTIFY changed)
 public:
     using QObject::QObject;
+    ~ImportController() override;
     bool busy() const { return m_busy; }
     QString label() const { return m_label; }
     double progress() const { return m_progress; }
@@ -34,7 +35,7 @@ public:
     // Register an external folder in place via a symlink (engine auto-detected).
     Q_INVOKABLE QString linkFolder(const QString &pathOrUrl);
     Q_INVOKABLE int detectEngine(const QString &pathOrUrl) const;
-    Q_INVOKABLE void cancel() { m_cancel = true; }
+    Q_INVOKABLE void cancel() { if (m_cancel) m_cancel->store(true); }
 signals:
     void changed();
     void imported(int engine, const QString &name);
@@ -43,7 +44,7 @@ private:
     bool m_busy = false;
     QString m_label, m_error;
     double m_progress = -1;
-    std::atomic_bool m_cancel{false};
+    std::shared_ptr<std::atomic_bool> m_cancel = std::make_shared<std::atomic_bool>(false);
 };
 
 // ---------------------------------------------------------------- saves
@@ -110,6 +111,7 @@ class GameTools : public QObject
 public:
     explicit GameTools(AppSettings *settings = nullptr, QObject *parent = nullptr)
         : QObject(parent), m_settings(settings) {}
+    ~GameTools() override;
     bool busy() const { return m_busy; }
     Q_INVOKABLE QStringList bootEntries(const QString &gameDir) const;
     Q_INVOKABLE QString bootEntry(const QString &gameDir) const;
@@ -137,7 +139,7 @@ signals:
 private:
     AppSettings *m_settings = nullptr;
     bool m_busy = false;
-    std::atomic_bool m_cancel{false};
+    std::shared_ptr<std::atomic_bool> m_cancel = std::make_shared<std::atomic_bool>(false);
 };
 
 // ---------------------------------------------------------------- downloads / store
@@ -211,7 +213,7 @@ public:
     Q_INVOKABLE void setPassword(const QString &password);
     Q_INVOKABLE void test();
     Q_INVOKABLE void syncNow(bool uploadOnly = false);
-    Q_INVOKABLE void stop() { m_stop = true; }
+    Q_INVOKABLE void stop() { if (m_stop) m_stop->store(true); }
     static QString secretKey(const QVariantMap &cfg);
     // Automatic per-game sync around launches (hub_webdav_sync_before_launch / exit upload).
     Q_INVOKABLE bool autoSyncActive() const;
@@ -235,7 +237,7 @@ private:
     QVariantMap m_cfg;
     bool m_busy = false;
     QString m_status;
-    std::atomic_bool m_stop{false};
+    std::shared_ptr<std::atomic_bool> m_stop = std::make_shared<std::atomic_bool>(false);
 };
 
 // ---------------------------------------------------------------- update check

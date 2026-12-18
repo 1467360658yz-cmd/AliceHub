@@ -1,7 +1,14 @@
+#define SWITCH_MENU_LANG_STATE_IMPL 1
 #include "runtime_menu.h"
 #include "runtime_capture.h"
 #include "controller_runtime.h"
 #include "ui_anim.h"
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <windows.h>
+#else
+#include <stdatomic.h>
+#endif
 
 #include <stdint.h>
 #include <stdio.h>
@@ -1894,6 +1901,44 @@ static void text_wrapped(SDL_Surface *panel, FT_Face face, int x, int y, int max
     }
 }
 
+#if defined(_MSC_VER) && !defined(__clang__)
+static volatile LONG g_menu_session_lang = -1;
+static volatile LONG g_menu_cached_sys_lang = -1;
+
+static int menu_atomic_load(volatile LONG *p)
+{
+    return (int)InterlockedCompareExchange(p, 0, 0);
+}
+
+static void menu_atomic_store(volatile LONG *p, int v)
+{
+    InterlockedExchange(p, (LONG)v);
+}
+#else
+static atomic_int g_menu_session_lang = -1;
+static atomic_int g_menu_cached_sys_lang = -1;
+
+static int menu_atomic_load(atomic_int *p)
+{
+    return atomic_load_explicit(p, memory_order_acquire);
+}
+
+static void menu_atomic_store(atomic_int *p, int v)
+{
+    atomic_store_explicit(p, v, memory_order_release);
+}
+#endif
+
+int switch_menu_get_session_lang_override(void)
+{
+    return menu_atomic_load(&g_menu_session_lang);
+}
+
+int switch_menu_get_cached_sys_lang(void)
+{
+    return menu_atomic_load(&g_menu_cached_sys_lang);
+}
+
 static void sync_switch_system_language(void)
 {
 #ifdef __SWITCH__
@@ -1914,36 +1959,28 @@ static void sync_switch_system_language(void)
         }
         setExit();
     }
-    setenv("ALICEHUB_RUNTIME_MENU_SYS_LANG", lang == 2 ? "zh" : lang == 1 ? "ja" : "en", 1);
+    menu_atomic_store(&g_menu_cached_sys_lang, lang);
 #elif defined(ALICEHUB_VITA)
     static bool probed;
     if (probed)
         return;
     probed = true;
     int lang = hub_system_language();
-    setenv("ALICEHUB_RUNTIME_MENU_SYS_LANG", lang == 2 ? "zh" : lang == 1 ? "ja" : "en", 1);
+    menu_atomic_store(&g_menu_cached_sys_lang, lang);
 #endif
 }
 
 static SwitchMenuLang begin_menu_lang_session(void)
 {
-#ifndef _WIN32
-    unsetenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG");
-#endif
+    menu_atomic_store(&g_menu_session_lang, -1);
     SwitchMenuLang lang = switch_menu_current_lang();
-#ifndef _WIN32
-    setenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG",
-           lang == SWITCH_MENU_LANG_ZH ? "zh" : lang == SWITCH_MENU_LANG_JA ? "ja" : "en",
-           1);
-#endif
+    menu_atomic_store(&g_menu_session_lang, (int)lang);
     return lang;
 }
 
 static void end_menu_lang_session(void)
 {
-#ifndef _WIN32
-    unsetenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG");
-#endif
+    menu_atomic_store(&g_menu_session_lang, -1);
 }
 
 static void clear_confirm(MenuPage *page)

@@ -41,12 +41,33 @@ struct MacFilePanel: View {
 struct HubUpdateSheet: View {
     let release: UpdateCheck.ReleaseInfo
     @Environment(\.dismiss) private var dismiss
+    private var formattedSize: String? {
+        guard release.ipaSize > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: release.ipaSize, countStyle: .file)
+    }
     var body: some View { ScrollView { VStack(alignment: .leading, spacing: 16) {
-        Text(release.tag).font(.title)
-        ReleaseNotesView(notes: release.notes).textSelection(.enabled)
-        Text(macLocalized("這是上游版本資訊。macOS 移植版請使用 Xcode 原始碼更新，iOS 安裝包不適用於 Mac。"))
-        Link(macLocalized("開啟上游發行頁"), destination: URL(string: "https://github.com/TomorrowX6/AliceHub/releases")!)
-        Button(macLocalized("完成")) { dismiss() }
+        Text(release.title).font(.title)
+        HStack(spacing: 12) {
+            Text("\(UpdateCheck.currentVersionLabel) → \(release.tag)").foregroundStyle(.secondary)
+            if let size = formattedSize {
+                Text("· \(size)").foregroundStyle(.secondary)
+            }
+        }.font(.subheadline)
+        ReleaseNotesView(
+            notes: release.notes,
+            sectionTitle: "更新内容",
+            fallback: macLocalized("新版本已就緒，可下載 macOS 更新包或前往發行頁查看詳情。")
+        ).textSelection(.enabled)
+        Text(macLocalized("下載解壓後將 AliceHub 拖入「應用程式」資料夾即可完成更新。"))
+            .font(.callout).foregroundStyle(.secondary)
+        HStack(spacing: 16) {
+            if let downloadURL = release.ipaURLs.first {
+                Link(macLocalized("下載 macOS 更新包"), destination: downloadURL)
+            }
+            Link(macLocalized("開啟發行頁"), destination: release.releaseURL)
+            Spacer()
+            Button(macLocalized("完成")) { dismiss() }
+        }
     }.padding(24) }.frame(minWidth: 620, minHeight: 440) }
 }
 

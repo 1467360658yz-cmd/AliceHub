@@ -9,10 +9,10 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <iconv.h>
 #include <limits.h>
 #include <locale.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +20,15 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+#include "system4/s2utbl.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif
+#include "gbk_table.h"
 
 #define OHOS_EXTRACT_WBUF_SIZE            (256 * 1024)
 #define OHOS_EXTRACT_PROGRESS_BYTES       (512 * 1024)
@@ -148,91 +157,423 @@ static bool is_valid_utf8(const unsigned char *s, size_t len)
     return true;
 }
 
-static bool looks_like_sjis(const unsigned char *s, size_t len)
+/* Extra GB18030 2-byte non-PUA entries beyond gbk_table.h (sorted by code) */
+static const struct { uint16_t code; uint16_t cp; } g_gb18030_2b_extras[81] = {
+    {0xA2E3, 0x20AC}, {0xA8BF, 0x01F9}, {0xA989, 0x303E}, {0xA98A, 0x2FF0}, {0xA98B, 0x2FF1}, {0xA98C, 0x2FF2},
+    {0xA98D, 0x2FF3}, {0xA98E, 0x2FF4}, {0xA98F, 0x2FF5}, {0xA990, 0x2FF6}, {0xA991, 0x2FF7}, {0xA992, 0x2FF8},
+    {0xA993, 0x2FF9}, {0xA994, 0x2FFA}, {0xA995, 0x2FFB}, {0xFE50, 0x2E81}, {0xFE54, 0x2E84}, {0xFE55, 0x3473},
+    {0xFE56, 0x3447}, {0xFE57, 0x2E88}, {0xFE58, 0x2E8B}, {0xFE5A, 0x359E}, {0xFE5B, 0x361A}, {0xFE5C, 0x360E},
+    {0xFE5D, 0x2E8C}, {0xFE5E, 0x2E97}, {0xFE5F, 0x396E}, {0xFE60, 0x3918}, {0xFE62, 0x39CF}, {0xFE63, 0x39DF},
+    {0xFE64, 0x3A73}, {0xFE65, 0x39D0}, {0xFE68, 0x3B4E}, {0xFE69, 0x3C6E}, {0xFE6A, 0x3CE0}, {0xFE6B, 0x2EA7},
+    {0xFE6E, 0x2EAA}, {0xFE6F, 0x4056}, {0xFE70, 0x415F}, {0xFE71, 0x2EAE}, {0xFE72, 0x4337}, {0xFE73, 0x2EB3},
+    {0xFE74, 0x2EB6}, {0xFE75, 0x2EB7}, {0xFE77, 0x43B1}, {0xFE78, 0x43AC}, {0xFE79, 0x2EBB}, {0xFE7A, 0x43DD},
+    {0xFE7B, 0x44D6}, {0xFE7C, 0x4661}, {0xFE7D, 0x464C}, {0xFE80, 0x4723}, {0xFE81, 0x4729}, {0xFE82, 0x477C},
+    {0xFE83, 0x478D}, {0xFE84, 0x2ECA}, {0xFE85, 0x4947}, {0xFE86, 0x497A}, {0xFE87, 0x497D}, {0xFE88, 0x4982},
+    {0xFE89, 0x4983}, {0xFE8A, 0x4985}, {0xFE8B, 0x4986}, {0xFE8C, 0x499F}, {0xFE8D, 0x499B}, {0xFE8E, 0x49B7},
+    {0xFE8F, 0x49B6}, {0xFE92, 0x4CA3}, {0xFE93, 0x4C9F}, {0xFE94, 0x4CA0}, {0xFE95, 0x4CA1}, {0xFE96, 0x4C77},
+    {0xFE97, 0x4CA2}, {0xFE98, 0x4D13}, {0xFE99, 0x4D14}, {0xFE9A, 0x4D15}, {0xFE9B, 0x4D16}, {0xFE9C, 0x4D17},
+    {0xFE9D, 0x4D18}, {0xFE9E, 0x4D19}, {0xFE9F, 0x4DAE},
+};
+
+/* GB18030 4-byte BMP ranges (linear ptr 0..39419, zero gaps) */
+static const struct { uint16_t ptr; uint16_t cp; } g_gb18030_4b_bmp_ranges[206] = {
+    {0U, 0x0080}, {36U, 0x00A5}, {38U, 0x00A9}, {45U, 0x00B2}, {50U, 0x00B8}, {81U, 0x00D8},
+    {89U, 0x00E2}, {95U, 0x00EB}, {96U, 0x00EE}, {100U, 0x00F4}, {103U, 0x00F8}, {104U, 0x00FB},
+    {105U, 0x00FD}, {109U, 0x0102}, {126U, 0x0114}, {133U, 0x011C}, {148U, 0x012C}, {172U, 0x0145},
+    {175U, 0x0149}, {179U, 0x014E}, {208U, 0x016C}, {306U, 0x01CF}, {307U, 0x01D1}, {308U, 0x01D3},
+    {309U, 0x01D5}, {310U, 0x01D7}, {311U, 0x01D9}, {312U, 0x01DB}, {313U, 0x01DD}, {341U, 0x01FA},
+    {428U, 0x0252}, {443U, 0x0262}, {544U, 0x02C8}, {545U, 0x02CC}, {558U, 0x02DA}, {741U, 0x03A2},
+    {742U, 0x03AA}, {749U, 0x03C2}, {750U, 0x03CA}, {805U, 0x0402}, {819U, 0x0450}, {820U, 0x0452},
+    {7922U, 0x2011}, {7924U, 0x2017}, {7925U, 0x201A}, {7927U, 0x201E}, {7934U, 0x2027}, {7943U, 0x2031},
+    {7944U, 0x2034}, {7945U, 0x2036}, {7950U, 0x203C}, {8062U, 0x20AD}, {8148U, 0x2104}, {8149U, 0x2106},
+    {8152U, 0x210A}, {8164U, 0x2117}, {8174U, 0x2122}, {8236U, 0x216C}, {8240U, 0x217A}, {8262U, 0x2194},
+    {8264U, 0x219A}, {8374U, 0x2209}, {8380U, 0x2210}, {8381U, 0x2212}, {8384U, 0x2216}, {8388U, 0x221B},
+    {8390U, 0x2221}, {8392U, 0x2224}, {8393U, 0x2226}, {8394U, 0x222C}, {8396U, 0x222F}, {8401U, 0x2238},
+    {8406U, 0x223E}, {8416U, 0x2249}, {8419U, 0x224D}, {8424U, 0x2253}, {8437U, 0x2262}, {8439U, 0x2268},
+    {8445U, 0x2270}, {8482U, 0x2296}, {8485U, 0x229A}, {8496U, 0x22A6}, {8521U, 0x22C0}, {8603U, 0x2313},
+    {8936U, 0x246A}, {8946U, 0x249C}, {9046U, 0x254C}, {9050U, 0x2574}, {9063U, 0x2590}, {9066U, 0x2596},
+    {9076U, 0x25A2}, {9092U, 0x25B4}, {9100U, 0x25BE}, {9108U, 0x25C8}, {9111U, 0x25CC}, {9113U, 0x25D0},
+    {9131U, 0x25E6}, {9162U, 0x2607}, {9164U, 0x260A}, {9218U, 0x2641}, {9219U, 0x2643}, {11329U, 0x2E82},
+    {11331U, 0x2E85}, {11334U, 0x2E89}, {11336U, 0x2E8D}, {11346U, 0x2E98}, {11361U, 0x2EA8}, {11363U, 0x2EAB},
+    {11366U, 0x2EAF}, {11370U, 0x2EB4}, {11372U, 0x2EB8}, {11375U, 0x2EBC}, {11389U, 0x2ECB}, {11682U, 0x2FFC},
+    {11686U, 0x3004}, {11687U, 0x3018}, {11692U, 0x301F}, {11694U, 0x302A}, {11714U, 0x303F}, {11716U, 0x3094},
+    {11723U, 0x309F}, {11725U, 0x30F7}, {11730U, 0x30FF}, {11736U, 0x312A}, {11982U, 0x322A}, {11989U, 0x3232},
+    {12102U, 0x32A4}, {12336U, 0x3390}, {12348U, 0x339F}, {12350U, 0x33A2}, {12384U, 0x33C5}, {12393U, 0x33CF},
+    {12395U, 0x33D3}, {12397U, 0x33D6}, {12510U, 0x3448}, {12553U, 0x3474}, {12851U, 0x359F}, {12962U, 0x360F},
+    {12973U, 0x361B}, {13738U, 0x3919}, {13823U, 0x396F}, {13919U, 0x39D1}, {13933U, 0x39E0}, {14080U, 0x3A74},
+    {14298U, 0x3B4F}, {14585U, 0x3C6F}, {14698U, 0x3CE1}, {15583U, 0x4057}, {15847U, 0x4160}, {16318U, 0x4338},
+    {16434U, 0x43AD}, {16438U, 0x43B2}, {16481U, 0x43DE}, {16729U, 0x44D7}, {17102U, 0x464D}, {17122U, 0x4662},
+    {17315U, 0x4724}, {17320U, 0x472A}, {17402U, 0x477D}, {17418U, 0x478E}, {17859U, 0x4948}, {17909U, 0x497B},
+    {17911U, 0x497E}, {17915U, 0x4984}, {17916U, 0x4987}, {17936U, 0x499C}, {17939U, 0x49A0}, {17961U, 0x49B8},
+    {18664U, 0x4C78}, {18703U, 0x4CA4}, {18814U, 0x4D1A}, {18962U, 0x4DAF}, {19043U, 0x9FA6}, {33469U, 0xE76C},
+    {33470U, 0xE7C8}, {33471U, 0xE7E7}, {33484U, 0xE815}, {33485U, 0xE819}, {33490U, 0xE81F}, {33497U, 0xE827},
+    {33501U, 0xE82D}, {33505U, 0xE833}, {33513U, 0xE83C}, {33520U, 0xE844}, {33536U, 0xE856}, {33550U, 0xE865},
+    {37845U, 0xF92D}, {37921U, 0xF97A}, {37948U, 0xF996}, {38029U, 0xF9E8}, {38038U, 0xF9F2}, {38064U, 0xFA10},
+    {38065U, 0xFA12}, {38066U, 0xFA15}, {38069U, 0xFA19}, {38075U, 0xFA22}, {38076U, 0xFA25}, {38078U, 0xFA2A},
+    {39108U, 0xFE32}, {39109U, 0xFE45}, {39113U, 0xFE53}, {39114U, 0xFE58}, {39115U, 0xFE67}, {39116U, 0xFE6C},
+    {39265U, 0xFF5F}, {39394U, 0xFFE6},
+};
+
+static bool encode_utf8_cp(uint32_t cp, char **dstp)
 {
-    size_t i = 0;
-    while (i < len) {
-        unsigned char c = s[i];
-        if (c < 0x80) {
-            i++;
-        } else if (c >= 0xA1 && c <= 0xDF) {
-            i++; /* half-width katakana */
-        } else if ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) {
-            if (i + 1 >= len)
-                return false;
-            unsigned char c2 = s[i + 1];
-            if (!((c2 >= 0x40 && c2 <= 0x7E) || (c2 >= 0x80 && c2 <= 0xFC)))
-                return false;
-            i += 2;
-        } else {
-            return false;
-        }
+    if (cp == 0 || cp > 0x10FFFFU || (cp >= 0xD800U && cp <= 0xDFFFU))
+        return false;
+    char *p = *dstp;
+    if (cp < 0x80U) {
+        *p++ = (char)cp;
+    } else if (cp < 0x800U) {
+        *p++ = (char)(0xC0U | (cp >> 6));
+        *p++ = (char)(0x80U | (cp & 0x3FU));
+    } else if (cp < 0x10000U) {
+        *p++ = (char)(0xE0U | (cp >> 12));
+        *p++ = (char)(0x80U | ((cp >> 6) & 0x3FU));
+        *p++ = (char)(0x80U | (cp & 0x3FU));
+    } else {
+        *p++ = (char)(0xF0U | (cp >> 18));
+        *p++ = (char)(0x80U | ((cp >> 12) & 0x3FU));
+        *p++ = (char)(0x80U | ((cp >> 6) & 0x3FU));
+        *p++ = (char)(0x80U | (cp & 0x3FU));
     }
+    *dstp = p;
     return true;
 }
 
-static bool looks_like_gbk(const unsigned char *s, size_t len)
-{
-    size_t i = 0;
-    while (i < len) {
-        unsigned char c = s[i];
-        if (c < 0x80) {
-            i++;
-        } else if (c >= 0x81 && c <= 0xFE) {
-            if (i + 1 >= len)
-                return false;
-            unsigned char c2 = s[i + 1];
-            if (c2 < 0x40 || c2 == 0x7F || c2 > 0xFE)
-                return false;
-            i += 2;
-        } else {
-            return false;
-        }
-    }
-    return true;
-}
-
-static char *try_iconv_decode(const unsigned char *bytes, size_t len, const char *encoding)
+static char *try_sjis_decode(const unsigned char *bytes, size_t len)
 {
     if (!bytes || len == 0 || len > (SIZE_MAX - 1) / 4)
         return NULL;
-    iconv_t cd = iconv_open("UTF-8", encoding);
-    if (cd == (iconv_t)-1)
+    char *out = (char *)malloc(len * 4 + 1);
+    if (!out)
         return NULL;
-
-    size_t cap = len * 4 + 4;
-    char *out = (char *)malloc(cap);
-    if (!out) {
-        iconv_close(cd);
-        return NULL;
-    }
-
-    char *in_ptr = (char *)bytes;
-    size_t in_left = len;
-    char *out_ptr = out;
-    size_t out_left = cap - 1;
-
-    while (in_left > 0) {
-        size_t res = iconv(cd, &in_ptr, &in_left, &out_ptr, &out_left);
-        if (res == (size_t)-1) {
+    char *p = out;
+    size_t i = 0;
+    while (i < len) {
+        unsigned char b0 = bytes[i];
+        if (b0 < 0x80) {
+            *p++ = (char)b0;
+            i++;
+        } else if (b0 >= 0xA1 && b0 <= 0xDF) {
+            uint32_t cp = 0xFF61U + (uint32_t)(b0 - 0xA1);
+            if (!encode_utf8_cp(cp, &p)) {
+                free(out);
+                return NULL;
+            }
+            i++;
+        } else if ((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xFC)) {
+            if (i + 1 >= len) {
+                free(out);
+                return NULL;
+            }
+            unsigned char b1 = bytes[i + 1];
+            if (!((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFC))) {
+                free(out);
+                return NULL;
+            }
+            size_t r = (size_t)(b0 - 0x80);
+            size_t c = (size_t)(b1 - 0x40);
+            if (r >= sizeof(s2u) / sizeof(s2u[0]) || c >= sizeof(s2u_80) / sizeof(s2u_80[0])) {
+                free(out);
+                return NULL;
+            }
+            uint32_t cp = s2u[r][c];
+            if (cp == 0x30FBU && (b0 != 0x81 || b1 != 0x45)) {
+                free(out);
+                return NULL;
+            }
+            if (!encode_utf8_cp(cp, &p)) {
+                free(out);
+                return NULL;
+            }
+            i += 2;
+        } else {
             free(out);
-            iconv_close(cd);
             return NULL;
         }
     }
-    *out_ptr = '\0';
-    iconv_close(cd);
-
-    if (!is_valid_utf8((const unsigned char *)out, (size_t)(out_ptr - out))) {
-        free(out);
-        return NULL;
-    }
+    *p = '\0';
     return out;
 }
 
-/* Fallback when musl lacks CJK iconv tables: preserve ASCII, decode half-width
- * Shift-JIS katakana (0xA1-0xDF -> U+FF61..U+FF9F), and percent-escape remaining
- * raw bytes so the resulting filename is always valid UTF-8 and filesystem-safe. */
+static uint32_t gb18030_lookup_2b(unsigned char lead, unsigned char trail)
+{
+    uint32_t u = gbk_to_unicode[lead - 0x81][trail - 0x40];
+    if (u != 0)
+        return u;
+    uint16_t key = (uint16_t)(((uint16_t)lead << 8) | (uint16_t)trail);
+    size_t lo = 0;
+    size_t hi = sizeof(g_gb18030_2b_extras) / sizeof(g_gb18030_2b_extras[0]);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (g_gb18030_2b_extras[mid].code < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < sizeof(g_gb18030_2b_extras) / sizeof(g_gb18030_2b_extras[0]) &&
+        g_gb18030_2b_extras[lo].code == key) {
+        return g_gb18030_2b_extras[lo].cp;
+    }
+    return 0;
+}
+
+static uint32_t gb18030_lookup_4b(unsigned char b0, unsigned char b1, unsigned char b2, unsigned char b3)
+{
+    uint32_t ptr = (((uint32_t)(b0 - 0x81) * 10U + (uint32_t)(b1 - 0x30)) * 1260U) +
+                   (uint32_t)(b2 - 0x81) * 10U + (uint32_t)(b3 - 0x30);
+    if (ptr <= 39419U) {
+        size_t lo = 0;
+        size_t hi = sizeof(g_gb18030_4b_bmp_ranges) / sizeof(g_gb18030_4b_bmp_ranges[0]);
+        while (lo + 1 < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (g_gb18030_4b_bmp_ranges[mid].ptr <= ptr)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        uint32_t cp = (uint32_t)g_gb18030_4b_bmp_ranges[lo].cp +
+                      (ptr - (uint32_t)g_gb18030_4b_bmp_ranges[lo].ptr);
+        if (cp <= 0xFFFFU && !(cp >= 0xD800U && cp <= 0xDFFFU))
+            return cp;
+        return 0;
+    }
+    if (ptr >= 189000U && ptr <= 1237575U) {
+        return ptr - 189000U + 0x10000U;
+    }
+    return 0;
+}
+
+static char *try_gb18030_decode(const unsigned char *bytes, size_t len)
+{
+    if (!bytes || len == 0 || len > (SIZE_MAX - 1) / 4)
+        return NULL;
+    char *out = (char *)malloc(len * 4 + 1);
+    if (!out)
+        return NULL;
+    char *p = out;
+    size_t i = 0;
+    while (i < len) {
+        unsigned char b0 = bytes[i];
+        if (b0 < 0x80) {
+            *p++ = (char)b0;
+            i++;
+        } else if (b0 == 0x80) {
+            if (!encode_utf8_cp(0x20ACU, &p)) {
+                free(out);
+                return NULL;
+            }
+            i++;
+        } else if (b0 >= 0x81 && b0 <= 0xFE) {
+            if (i + 1 >= len) {
+                free(out);
+                return NULL;
+            }
+            unsigned char b1 = bytes[i + 1];
+            if (b1 >= 0x40 && b1 != 0x7F && b1 <= 0xFE) {
+                uint32_t cp = gb18030_lookup_2b(b0, b1);
+                if (!encode_utf8_cp(cp, &p)) {
+                    free(out);
+                    return NULL;
+                }
+                i += 2;
+            } else if (b1 >= 0x30 && b1 <= 0x39) {
+                if (i + 3 >= len) {
+                    free(out);
+                    return NULL;
+                }
+                unsigned char b2 = bytes[i + 2];
+                unsigned char b3 = bytes[i + 3];
+                if (b2 < 0x81 || b2 > 0xFE || b3 < 0x30 || b3 > 0x39) {
+                    free(out);
+                    return NULL;
+                }
+                uint32_t cp = gb18030_lookup_4b(b0, b1, b2, b3);
+                if (!encode_utf8_cp(cp, &p)) {
+                    free(out);
+                    return NULL;
+                }
+                i += 4;
+            } else {
+                free(out);
+                return NULL;
+            }
+        } else {
+            free(out);
+            return NULL;
+        }
+    }
+    *p = '\0';
+    return out;
+}
+
+static bool is_ascii_letter(unsigned char b)
+{
+    return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z');
+}
+
+static bool is_cp1252_punct_or_accented(unsigned char b)
+{
+    return b == 0x85 || (b >= 0x91 && b <= 0x94) || b == 0x96 || b == 0x97 || b == 0x99 ||
+           b == 0xA9 || b == 0xAE || b == 0xB0 ||
+           (b >= 0xC0 && b != 0xD7 && b != 0xF7);
+}
+
+static bool is_english_contraction_after_apostrophe(const unsigned char *s, size_t len, size_t idx)
+{
+    if (idx < 1 || !is_ascii_letter(s[idx - 1]) || idx + 1 >= len)
+        return false;
+    bool has_two_letters = idx >= 2 && is_ascii_letter(s[idx - 2]);
+    bool is_standalone_i = s[idx - 1] == 'I' && (idx == 1 || !is_ascii_letter(s[idx - 2]));
+    if (!has_two_letters && !is_standalone_i)
+        return false;
+    unsigned char n1 = s[idx + 1];
+    unsigned char l1 = (n1 >= 'A' && n1 <= 'Z') ? (unsigned char)(n1 + 32) : n1;
+    int n2 = idx + 2 < len ? (int)s[idx + 2] : -1;
+    int l2 = (n2 >= 'A' && n2 <= 'Z') ? (n2 + 32) : n2;
+    int n3 = idx + 3 < len ? (int)s[idx + 3] : -1;
+    bool n2_not_letter = n2 < 0 || !is_ascii_letter((unsigned char)n2);
+    bool n3_not_letter = n3 < 0 || !is_ascii_letter((unsigned char)n3);
+    if (is_standalone_i) {
+        if (l1 == 'm' || l1 == 'd')
+            return n2_not_letter;
+        if (l1 == 'v')
+            return l2 == 'e' && n3_not_letter;
+        if (l1 == 'l')
+            return l2 == 'l' && n3_not_letter;
+        return false;
+    }
+    if (l1 == 's' || l1 == 't' || l1 == 'd' || l1 == 'm')
+        return n2_not_letter;
+    if (l1 == 'r' || l1 == 'v')
+        return l2 == 'e' && n3_not_letter;
+    if (l1 == 'l')
+        return l2 == 'l' && n3_not_letter;
+    return false;
+}
+
+static size_t stem_ascii_letters_around(const unsigned char *s, size_t len, size_t idx)
+{
+    size_t seg_start = idx;
+    while (seg_start > 0 && s[seg_start - 1] != '/' && s[seg_start - 1] != '\\')
+        --seg_start;
+    size_t seg_end = idx;
+    while (seg_end < len && s[seg_end] != '/' && s[seg_end] != '\\')
+        ++seg_end;
+    size_t stem_end = seg_end;
+    for (size_t k = seg_end; k > seg_start; --k) {
+        if (s[k - 1] == '.') {
+            if (k - 1 > seg_start)
+                stem_end = k - 1;
+            break;
+        }
+    }
+    size_t count = 0;
+    for (size_t k = seg_start; k < stem_end; ++k) {
+        if (is_ascii_letter(s[k]))
+            ++count;
+    }
+    return count;
+}
+
+static bool utf8_has_kana(const char *s)
+{
+    if (!s)
+        return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ) {
+        if (p[0] == 0xE3 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+            uint32_t cp = ((uint32_t)(p[0] & 0x0F) << 12) |
+                          ((uint32_t)(p[1] & 0x3F) << 6) |
+                          (uint32_t)(p[2] & 0x3F);
+            if ((cp >= 0x3041U && cp <= 0x309FU) || (cp >= 0x30A1U && cp <= 0x30FFU))
+                return true;
+            p += 3;
+        } else {
+            ++p;
+        }
+    }
+    return false;
+}
+
+static bool looks_like_cp1252(const unsigned char *s, size_t len, const char *sjis, const char *gbk)
+{
+    size_t high = 0, ascii_letters = 0;
+    bool adj_high = false, all_cp1252 = true, all_strict = true;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char b = s[i];
+        if (b < 0x80) {
+            if (is_ascii_letter(b))
+                ++ascii_letters;
+            continue;
+        }
+        ++high;
+        int prev = i > 0 ? (int)s[i - 1] : -1;
+        int next = i + 1 < len ? (int)s[i + 1] : -1;
+        if (prev >= 0x80 || next >= 0x80) {
+            adj_high = true;
+            all_cp1252 = false;
+        }
+        if (!is_cp1252_punct_or_accented(b))
+            all_cp1252 = false;
+        bool byte_ok;
+        if (b >= 0x80 && b <= 0x9F) {
+            if (next >= 0x40)
+                byte_ok = b == 0x92 && is_english_contraction_after_apostrophe(s, len, i);
+            else
+                byte_ok = is_cp1252_punct_or_accented(b);
+        } else if (b >= 0xE0 && b <= 0xEF) {
+            size_t stem = stem_ascii_letters_around(s, len, i);
+            bool next_ok = next < 0 || (next >= 'a' && next <= 'z') || next == ' ' ||
+                           next == '.' || next == '-' || next == '_' || next == '/' || next == '\\';
+            byte_ok = next_ok && stem >= 2 && (
+                (prev >= 0 && is_ascii_letter((unsigned char)prev)) ||
+                (next >= 'a' && next <= 'z' && i + 2 < len && is_ascii_letter(s[i + 2]))
+            );
+        } else {
+            size_t stem = stem_ascii_letters_around(s, len, i);
+            byte_ok = is_cp1252_punct_or_accented(b) && stem >= 2 && (
+                (prev >= 0 && is_ascii_letter((unsigned char)prev)) ||
+                (next >= 'a' && next <= 'z' &&
+                 (prev < 0 || prev == ' ' || prev == '/' || prev == '\\' || prev == '-' || prev == '_'))
+            );
+        }
+        if (!byte_ok)
+            all_strict = false;
+    }
+    if (!high)
+        return false;
+    if (!sjis && !gbk)
+        return all_cp1252 || (ascii_letters >= 2 && !adj_high);
+    if (!adj_high && all_cp1252 && all_strict && ascii_letters >= 2)
+        return !sjis || !utf8_has_kana(sjis);
+    return false;
+}
+
+static char *try_cp1252_decode(const unsigned char *bytes, size_t len)
+{
+    static const uint16_t map80[32] = {
+        0x20AC, 0x0000, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017D, 0x0000,
+        0x0000, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x0000, 0x017E, 0x0178,
+    };
+    if (!bytes || len == 0 || len > (SIZE_MAX - 1) / 3)
+        return NULL;
+    char *out = (char *)malloc(len * 3 + 1);
+    if (!out)
+        return NULL;
+    char *p = out;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = bytes[i];
+        uint32_t cp = (c < 0x80) ? (uint32_t)c : ((c < 0xA0) ? (uint32_t)map80[c - 0x80] : (uint32_t)c);
+        if (!encode_utf8_cp(cp, &p)) {
+            free(out);
+            return NULL;
+        }
+    }
+    *p = '\0';
+    return out;
+}
+
+/* Last-resort sanitizer for raw bytes that are not valid UTF-8, Shift-JIS, GB18030, or CP1252. */
 static char *fallback_sanitize_legacy_bytes(const unsigned char *bytes, size_t len)
 {
     if (len > (SIZE_MAX - 1) / 3)
@@ -277,20 +618,58 @@ static char *decode_entry_name_utf8(const char *utf8_cand, const char *raw_cand)
     if (is_valid_utf8(bytes, len))
         return strdup(src);
 
-    bool sjis_ok = looks_like_sjis(bytes, len);
-    bool gbk_ok = looks_like_gbk(bytes, len);
+    char *sjis = try_sjis_decode(bytes, len);
+    char *gbk = try_gb18030_decode(bytes, len);
 
-    const char *order_sjis_first[] = { "CP932", "SHIFT_JIS", "GB18030", "GBK", "CP1252", NULL };
-    const char *order_gbk_first[]  = { "GB18030", "GBK", "CP932", "SHIFT_JIS", "CP1252", NULL };
-    const char **order = (!sjis_ok && gbk_ok) ? order_gbk_first : order_sjis_first;
-
-    for (int i = 0; order[i] != NULL; i++) {
-        char *decoded = try_iconv_decode(bytes, len, order[i]);
-        if (decoded)
-            return decoded;
+    if (looks_like_cp1252(bytes, len, sjis, gbk)) {
+        char *cp1252 = try_cp1252_decode(bytes, len);
+        if (cp1252) {
+            free(sjis);
+            free(gbk);
+            return cp1252;
+        }
+    }
+    if (sjis && !gbk)
+        return sjis;
+    if (gbk && !sjis)
+        return gbk;
+    if (sjis && gbk) {
+        size_t gb2312_pairs = 0;
+        for (size_t i = 0; i < len; ) {
+            unsigned char a = bytes[i];
+            if (a < 0x80) {
+                i++;
+                continue;
+            }
+            if (i + 1 < len) {
+                unsigned char b = bytes[i + 1];
+                if (((a >= 0xB0 && a <= 0xF7) || (a >= 0xA1 && a <= 0xA9)) &&
+                    b >= 0xA1 && b <= 0xFE) {
+                    gb2312_pairs++;
+                }
+                i += 2;
+            } else {
+                break;
+            }
+        }
+        if (gb2312_pairs > 0 && !utf8_has_kana(sjis)) {
+            free(sjis);
+            return gbk;
+        }
+        free(gbk);
+        return sjis;
     }
 
+    char *cp1252 = try_cp1252_decode(bytes, len);
+    if (cp1252)
+        return cp1252;
+
     return fallback_sanitize_legacy_bytes(bytes, len);
+}
+
+char *ohos_decode_archive_entry_name_utf8(const char *utf8_cand, const char *raw_cand)
+{
+    return decode_entry_name_utf8(utf8_cand, raw_cand);
 }
 
 /* Normalize an archive relative path and reject traversal/absolute/drive paths.

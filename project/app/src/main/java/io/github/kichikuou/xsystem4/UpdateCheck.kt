@@ -17,6 +17,9 @@ object UpdateCheck {
     private val fdroidApkTag = Regex("""^AliceHub-([0-9a-fA-F]{7,40})(?:-.+)?\.apk$""", RegexOption.IGNORE_CASE)
     private val buildCommit = Regex("[0-9a-fA-F]{40}")
     private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
+    private val sha256SumsLine = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+)$""")
+    private const val MAX_SHA256SUMS_BYTES = 256 * 1024
+    private const val MAX_SUMS_REDIRECTS = 6
 
     internal fun extractFdroidReleaseTag(versionName: String, apkName: String = ""): String? {
         fdroidVersionTag.matchEntire(versionName.trim())?.groupValues?.get(1)?.let { return it }
@@ -72,6 +75,7 @@ object UpdateCheck {
         var chosenName = ""
         var chosenUrl = ""
         var chosenSize = 0L
+        var chosenSha256: String? = null
         val assets = json.optJSONArray("assets")
         if (assets != null) {
             for (i in 0 until assets.length()) {
@@ -80,11 +84,16 @@ object UpdateCheck {
                 val url = asset.optString("browser_download_url").trim()
                 if (!isSafeApkFilename(name) || !url.startsWith("https://")) continue
                 val size = asset.optLong("size", 0L).coerceAtLeast(0L)
+                val rawDigest = asset.optString("digest").trim()
+                val assetSha = rawDigest.removePrefix("sha256:").takeIf {
+                    rawDigest.startsWith("sha256:", ignoreCase = true) && sha256Pattern.matches(it)
+                }?.lowercase(Locale.ROOT)
                 val isPreferred = name.contains("arm64", ignoreCase = true)
                 if (chosenUrl.isEmpty() || isPreferred) {
                     chosenName = name
                     chosenUrl = url
                     chosenSize = size
+                    chosenSha256 = assetSha
                     if (isPreferred) break
                 }
             }
@@ -100,8 +109,103 @@ object UpdateCheck {
             downloadUrls = urls,
             apkName = apkName,
             apkSize = chosenSize,
-            sha256 = null
+            sha256 = chosenSha256
         )
+    }
+
+    fun sha256SumsUrl(tag: String): String? {
+        val clean = tag.trim()
+        return if (releaseTag.matches(clean)) {
+            "https://github.com/TomorrowX6/AliceHub/releases/download/$clean/SHA256SUMS.txt"
+        } else null
+    }
+
+    fun extractSha256SumsUrl(json: JSONObject): String? {
+        val assets = json.optJSONArray("assets") ?: return null
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name").trim()
+            val url = asset.optString("browser_download_url").trim()
+            if (name.equals("SHA256SUMS.txt", ignoreCase = true) && url.startsWith("https://")) {
+                return url
+            }
+        }
+        return null
+    }
+
+    @JvmStatic
+    fun parseSha256Sums(content: String, assetName: String): String? {
+        val target = assetName.substringAfterLast('/').substringAfterLast('\\').trim()
+        if (target.isEmpty()) return null
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val m = sha256SumsLine.matchEntire(line) ?: continue
+            val hash = m.groupValues[1].lowercase(Locale.ROOT)
+            val fileToken = m.groupValues[2].trim().removePrefix("./")
+            val base = fileToken.substringAfterLast('/').substringAfterLast('\\')
+            if (fileToken.equals(target, ignoreCase = true) || base.equals(target, ignoreCase = true)) {
+                return hash
+            }
+        }
+        return null
+    }
+
+    fun fetchSha256ForAsset(
+        tag: String,
+        apkName: String,
+        sumsUrl: String? = null,
+        timeoutMs: Int = 5_000
+    ): String? {
+        val startUrlStr = sumsUrl?.takeIf { it.isNotBlank() } ?: sha256SumsUrl(tag) ?: return null
+        return try {
+            var currentUrl = URL(startUrlStr)
+            if (!AppUpdater.isAllowedUpdateUrl(currentUrl)) return null
+            val initialHost = currentUrl.host
+            var hops = 0
+            while (hops <= MAX_SUMS_REDIRECTS) {
+                if (!AppUpdater.isAllowedUpdateUrl(currentUrl, initialHost)) return null
+                val conn = currentUrl.openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
+                conn.setRequestProperty("User-Agent", "AliceHub")
+                try {
+                    val code = conn.responseCode
+                    if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                        code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                        code == HttpURLConnection.HTTP_SEE_OTHER ||
+                        code == 307 ||
+                        code == 308
+                    ) {
+                        val location = conn.getHeaderField("Location") ?: return null
+                        currentUrl = URL(currentUrl, location)
+                        hops++
+                        continue
+                    }
+                    if (code != HttpURLConnection.HTTP_OK) return null
+                    val bytes = conn.inputStream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8 * 1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_SHA256SUMS_BYTES) return null
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                    return parseSha256Sums(String(bytes, Charsets.UTF_8), apkName)
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun parseFdroidIndex(
@@ -234,10 +338,21 @@ object UpdateCheck {
             val comparison = cmpUrl?.let { tryFetchJson(it, timeoutMs = 5_000) }
             if (parsed != null && comparison != null) {
                 if (!isBehind(comparison)) return CheckResult.UpToDate
-                val enriched = mergeFdroidMirror(
+                var enriched = mergeFdroidMirror(
                     parsed,
                     tryFetchJson(STORE_FDROID_INDEX_URL, timeoutMs = 3_500)
                 )
+                if (enriched.sha256.isNullOrBlank()) {
+                    val ghSha = fetchSha256ForAsset(
+                        tag = enriched.tag,
+                        apkName = enriched.apkName,
+                        sumsUrl = extractSha256SumsUrl(ghReleaseJson),
+                        timeoutMs = 5_000
+                    )
+                    if (!ghSha.isNullOrBlank()) {
+                        enriched = enriched.copy(sha256 = ghSha)
+                    }
+                }
                 return CheckResult.UpdateAvailable(enriched)
             }
         }

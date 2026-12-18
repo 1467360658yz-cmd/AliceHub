@@ -16,6 +16,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -756,6 +757,7 @@ static struct glyph *font_get_glyph(struct font_size *size, uint32_t code, enum 
 				return cached;
 			}
 			cached->t[weight] = (Texture){0};
+			cached->rect[weight] = (Rectangle){0};
 			cached->atlas_page_plus1[weight] = 0;
 			cached->atlas_gen[weight] = 0;
 			cached->atlas_rect[weight] = (Rectangle){0};
@@ -900,6 +902,7 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 
 		// render glyph
 		Texture *t = &glyph->t[tm->weight];
+		Rectangle rect = glyph->rect[tm->weight];
 		if (has_batch_api) {
 			if (batch_active) {
 				Rectangle tile = glyph->atlas_page_plus1[tm->weight] > 0
@@ -907,37 +910,37 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 					: (Rectangle){ 0, 0, t->w, t->h };
 				if (tm->mode == RENDER_PMAP || tm->mode == RENDER_AMAP) {
 					Rectangle src = {
-						tile.x + glyph->rect.x,
-						tile.y + glyph->rect.y,
-						glyph->rect.w,
-						glyph->rect.h
+						tile.x + rect.x,
+						tile.y + rect.y,
+						rect.w,
+						rect.h
 					};
 					gfx_glyph_batch_push(t, src, tile,
 							(int)pos_x, pos_y,
-							(int)(glyph->rect.w * draw_scale_x),
-							glyph->rect.h);
+							(int)(rect.w * draw_scale_x),
+							rect.h);
 				} else {
-					float x = pos_x - glyph->rect.x * draw_scale_x;
+					float x = pos_x - rect.x * draw_scale_x;
 					gfx_glyph_batch_push(t, tile, tile,
-							(int)roundf(x), pos_y - glyph->rect.y,
+							(int)roundf(x), pos_y - rect.y,
 							(int)(tile.w * draw_scale_x),
 							tile.h);
 				}
 			}
 		} else if (tm->mode == RENDER_COPY) {
-			float x = pos_x - glyph->rect.x * draw_scale_x;
-			int y = pos_y - glyph->rect.y;
+			float x = pos_x - rect.x * draw_scale_x;
+			int y = pos_y - rect.y;
 			gfx_draw_glyph(dst, x, y, t, tm->color, draw_scale_x, tm->edge_width, false);
 		} else if (tm->mode == RENDER_BLENDED) {
-			float x = pos_x - glyph->rect.x * draw_scale_x;
-			int y = pos_y - glyph->rect.y;
+			float x = pos_x - rect.x * draw_scale_x;
+			int y = pos_y - rect.y;
 			gfx_draw_glyph(dst, x, y, t, tm->color, draw_scale_x, tm->edge_width, true);
 		} else if (tm->mode == RENDER_PMAP) {
-			gfx_draw_glyph_to_pmap(dst, pos_x, pos_y, t, glyph->rect, tm->color, draw_scale_x);
+			gfx_draw_glyph_to_pmap(dst, pos_x, pos_y, t, rect, tm->color, draw_scale_x);
 		} else if (tm->mode == RENDER_AMAP) {
-			gfx_draw_glyph_to_amap(dst, pos_x, pos_y, t, glyph->rect, draw_scale_x);
+			gfx_draw_glyph_to_amap(dst, pos_x, pos_y, t, rect, draw_scale_x);
 		} else if (tm->mode == RENDER_BLEND_ALPHA || tm->mode == RENDER_ALPHA_ONLY) {
-			gfx_draw_glyph_mode(dst, pos_x - glyph->rect.x * draw_scale_x, pos_y - glyph->rect.y,
+			gfx_draw_glyph_mode(dst, pos_x - rect.x * draw_scale_x, pos_y - rect.y,
 					t, tm->color, draw_scale_x, tm->edge_width,
 					tm->mode == RENDER_BLEND_ALPHA ? GLYPH_BLEND_ALPHA : GLYPH_ALPHA_ONLY);
 		}
@@ -1139,7 +1142,7 @@ static struct font_metrics font_metrics = {
 	}
 };
 
-static int s_modifier_font_scale_pct = 100;
+static _Atomic int s_modifier_font_scale_pct = 100;
 
 #define MAX_FONT_SCALE_REFRESH_CBS 8
 static void (*s_font_scale_refresh_cbs[MAX_FONT_SCALE_REFRESH_CBS])(void);
@@ -1211,7 +1214,7 @@ void gfx_font_fini(void)
 	gfx_text_advance_edges = false;
 	font_metrics = (struct font_metrics){ .size = 16, .face = FONT_GOTHIC, .weight = FW_BOLD,
 		.color = { 255, 255, 255, 255 } };
-	s_modifier_font_scale_pct = 100;
+	atomic_store_explicit(&s_modifier_font_scale_pct, 100, memory_order_release);
 	__atomic_store_n(&s_modifier_letter_spacing_pct, 100, __ATOMIC_RELEASE);
 	__atomic_store_n(&s_overflow_guard_enabled, 1, __ATOMIC_RELEASE);
 	__atomic_store_n(&s_modifier_line_spacing_pct, 100, __ATOMIC_RELEASE);
@@ -1232,15 +1235,14 @@ void gfx_set_modifier_font_scale(int pct)
 		pct = 70;
 	if (pct > 180)
 		pct = 180;
-	if (s_modifier_font_scale_pct != pct) {
-		s_modifier_font_scale_pct = pct;
+	if (atomic_exchange_explicit(&s_modifier_font_scale_pct, pct, memory_order_acq_rel) != pct) {
 		__atomic_add_fetch(&s_draw_text_track_gen, 1, __ATOMIC_RELEASE);
 	}
 }
 
 int gfx_get_modifier_font_scale(void)
 {
-	return s_modifier_font_scale_pct;
+	return atomic_load_explicit(&s_modifier_font_scale_pct, memory_order_acquire);
 }
 
 void gfx_set_letter_spacing_pct(int pct)
@@ -1340,7 +1342,7 @@ static void gfx_draw_text(Texture *dst, int x, int y, char *text, enum text_rend
 		draw_text_track_next = 0;
 		s_draw_text_track_seen_gen = track_gen;
 	}
-	int pct = s_modifier_font_scale_pct;
+	int pct = atomic_load_explicit(&s_modifier_font_scale_pct, memory_order_acquire);
 	float base_size = (float)font_metrics.size;
 	float eff_size = gfx_scale_modifier_font_size_pct(base_size, pct);
 	float eff_scale_x = 1.0f;

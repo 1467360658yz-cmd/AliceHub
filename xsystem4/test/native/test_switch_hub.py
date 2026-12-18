@@ -727,11 +727,17 @@ void xsystem35_modifier_apply_action(const char *spec);
             (mock / "gfx.h").write_text("#pragma once\n#include <stdbool.h>\nbool save_screenshot(const char *p);\n", encoding="utf-8")
             (mock / "xsystem35_main.h").write_text(
                 "#pragma once\n"
+                "#define XSYSTEM35_HAS_UPSCALER_CONFIG 1\n"
+                "struct xsystem35_upscaler_config {\n"
+                "    char mode[32];\n"
+                "    int strength, deblur, edge_threshold, softness, anti_ring, min_scale, vibrance, gamma;\n"
+                "};\n"
                 "void xsystem35_set_game_speed(int speed_pct);\n"
                 "int xsystem35_get_game_speed(void);\n"
                 "void xsystem35_set_font_scale(int font_pct);\n"
                 "int xsystem35_get_font_scale(void);\n"
-                "void xsystem35_reload_upscaler(void);\n",
+                "void xsystem35_reload_upscaler(void);\n"
+                "void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg);\n",
                 encoding="utf-8",
             )
             (mock / "volume.h").write_text(
@@ -943,6 +949,7 @@ int main()
 #include "escalayer_modifier.h"
 #include "savedata.h"
 #include "volume.h"
+#include "xsystem35_main.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -972,9 +979,11 @@ static int s4_quit_calls = 0;
 static bool s4_ctrl_skip = false;
 static int s4_speed = 100;
 static int s4_reload_upscaler_calls = 0;
+static char s4_last_upscaler_json[128];
 static int s35_speed = 100;
 static int s35_font_scale = 100;
 static int s35_reload_upscaler_calls = 0;
+static char s35_last_upscaler_mode[64];
 static char s35_last_action[64];
 static bool s4_movie_playing = false;
 static struct mixer_user_state s4_mixer = {100, 100, 100, 100, 0, true, true};
@@ -997,6 +1006,11 @@ void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
 int modifier_api_get_game_speed(void) { return s4_speed; }
 void modifier_api_set_game_speed(int pct) { s4_speed = pct; }
 void modifier_api_reload_upscaler(void) { s4_reload_upscaler_calls++; }
+bool modifier_api_set_upscaler_json(const char *json) {
+    s4_reload_upscaler_calls++;
+    snprintf(s4_last_upscaler_json, sizeof(s4_last_upscaler_json), "%s", json ? json : "");
+    return true;
+}
 void mixer_get_user_volumes(struct mixer_user_state *out) { *out = s4_mixer; }
 void mixer_set_user_volumes(int m, int b, int s, int v, unsigned mask) {
     s4_mixer.master_pct = m; s4_mixer.bgm_pct = b; s4_mixer.se_pct = s; s4_mixer.voice_pct = v; s4_mixer.mute_mask = mask;
@@ -1044,6 +1058,10 @@ void xsystem35_set_game_speed(int pct) { s35_speed = pct; }
 int xsystem35_get_font_scale(void) { return s35_font_scale; }
 void xsystem35_set_font_scale(int pct) { s35_font_scale = pct; }
 void xsystem35_reload_upscaler(void) { s35_reload_upscaler_calls++; }
+void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg) {
+    s35_reload_upscaler_calls++;
+    snprintf(s35_last_upscaler_mode, sizeof(s35_last_upscaler_mode), "%s", (cfg && cfg->mode[0]) ? cfg->mode : "");
+}
 void volume_get_user_overrides(struct volume_user_state *out) { *out = s35_mixer; }
 void volume_set_user_overrides(int m, int b, int s, int v, unsigned mask) {
     s35_mixer.master_pct = m; s35_mixer.bgm_pct = b; s35_mixer.se_pct = s; s35_mixer.voice_pct = v; s35_mixer.mute_mask = mask;
@@ -1148,18 +1166,21 @@ int main(void)
         setenv("ALICEHUB_UPSCALER_STRENGTH", "150", 1);
         char ustatus[SWITCH_MENU_STATUS] = {0};
         s4_reload_upscaler_calls = 0;
+        s4_last_upscaler_json[0] = 0;
         s4->activate(NULL, base[4].action, 1, ustatus);
         assert(s4_reload_upscaler_calls == 1);
-        assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "anime4k"));
-        assert(getenv("ALICEHUB_UPSCALER_STRENGTH") == NULL);
+        assert(!strcmp(s4_last_upscaler_json, "{\"mode\":\"anime4k\"}"));
+        /* Runtime menu must not mutate process environ via setenv/unsetenv. */
+        assert(getenv("ALICEHUB_UPSCALER") == NULL);
+        assert(!strcmp(getenv("ALICEHUB_UPSCALER_STRENGTH"), "150"));
         assert(hub_game_upscaler_get("s4_game_dir") == HUB_UPSCALER_ANIME4K);
         assert(s4->options(NULL, false, base) == 7 && !strcmp(base[4].value, "Anime4K"));
         s4->activate(NULL, base[4].action, -1, ustatus);
         assert(s4_reload_upscaler_calls == 2);
-        assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "default"));
+        assert(!strcmp(s4_last_upscaler_json, "{\"mode\":\"default\"}"));
         assert(hub_game_upscaler_get("s4_game_dir") == HUB_UPSCALER_DEFAULT);
         unsetenv("ALICEHUB_GAME_DIR");
-        unsetenv("ALICEHUB_UPSCALER");
+        unsetenv("ALICEHUB_UPSCALER_STRENGTH");
     }
     assert(!strcmp(base[5].label, "Restart game") && base[5].confirm && base[5].close_after);
     {
@@ -1409,19 +1430,20 @@ int main(void)
         for (size_t i = 0; i < SDL_arraysize(expected_modes); ++i) {
             s35->activate(NULL, base[3].action, 1, ustatus);
             assert(s35_reload_upscaler_calls == (int)(i + 1));
-            const char *env_val = getenv("ALICEHUB_UPSCALER");
-            assert(env_val && !strcmp(env_val, expected_modes[i].env));
-            assert(getenv("ALICEHUB_UPSCALER_STRENGTH") == NULL);
+            assert(!strcmp(s35_last_upscaler_mode, expected_modes[i].env));
+            /* Runtime menu must not mutate process environ via setenv/unsetenv. */
+            assert(getenv("ALICEHUB_UPSCALER") == NULL);
+            assert(!strcmp(getenv("ALICEHUB_UPSCALER_STRENGTH"), "150"));
             assert(s35->options(NULL, false, base) == 6 &&
                    !strcmp(base[3].value, expected_modes[i].label));
         }
         /* Wrapping backward from Default -> Nearest */
         s35->activate(NULL, base[3].action, -1, ustatus);
         assert(s35_reload_upscaler_calls == 10);
-        assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "nearest"));
+        assert(!strcmp(s35_last_upscaler_mode, "nearest"));
         assert(hub_game_upscaler_get("s35_game_dir") == HUB_UPSCALER_NEAREST);
         unsetenv("ALICEHUB_GAME_DIR");
-        unsetenv("ALICEHUB_UPSCALER");
+        unsetenv("ALICEHUB_UPSCALER_STRENGTH");
     }
     assert(!strcmp(base[4].label, "Restart game") && base[4].confirm && base[4].close_after);
     {

@@ -1,4 +1,5 @@
 #pragma once
+#include "async.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -16,7 +17,9 @@
         qputenv("ALICEHUB_NO_KEYRING", "1");                                        \
         QCoreApplication app(argc, argv);                                           \
         Class t;                                                                    \
-        return QTest::qExec(&t, argc, argv);                                        \
+        const int rc = QTest::qExec(&t, argc, argv);                                \
+        Async::shutdownAndDrain();                                                  \
+        return rc;                                                                  \
     }
 
 namespace TestUtil {

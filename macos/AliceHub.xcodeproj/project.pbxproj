@@ -410,6 +410,7 @@
 		363EF92026F7F6BC692D967C /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ALICEHUB_GIT_COMMIT = "";
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = "$(NATIVE_ARCH_ACTUAL)";
 				CLANG_ANALYZER_NONNULL = YES;
@@ -501,6 +502,7 @@
 		9CBEAA58C4E6ECF5899368BC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ALICEHUB_GIT_COMMIT = "";
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = "$(NATIVE_ARCH_ACTUAL)";
 				CLANG_ANALYZER_NONNULL = YES;

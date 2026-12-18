@@ -27,6 +27,20 @@ static float clamp_volume(int value) {
 	return value < 0 ? 0 : value > 100 ? 100 : value;
 }
 
+static float clamp_balance_pct(int value) {
+	return value < 0 ? 0.0f : value > 300 ? 300.0f : (float)value;
+}
+
+static inline float midi_soft_clip(float s) {
+	if (!isfinite(s))
+		return 0.0f;
+	if (s > 0.9f)
+		return 0.9f + 0.1f * tanhf((s - 0.9f) / 0.1f);
+	if (s < -0.9f)
+		return -0.9f + 0.1f * tanhf((s + 0.9f) / 0.1f);
+	return s;
+}
+
 static void rewind_song(void) {
 	tsf_reset(synth);
 	for (int ch = 0; ch < 16; ch++)
@@ -155,8 +169,9 @@ static void postmix(void *unused, Uint8 *stream, int len) {
 			Sint16 old;
 			memcpy(&old, stream + i * 2, 2);
 			old = SDL_SwapLE16(old);
-			float mixed = old + samples[i] * 32767.0f;
-			Sint16 value = mixed > 32767 ? 32767 : mixed < -32768 ? -32768 : (Sint16)mixed;
+			float norm = (float)old / 32768.0f + samples[i];
+			float mixed = midi_soft_clip(norm) * 32767.0f;
+			Sint16 value = mixed > 32767 ? 32767 : mixed < -32768 ? -32768 : (Sint16)lroundf(mixed);
 			value = SDL_SwapLE16(value);
 			memcpy(stream + i * 2, &value, 2);
 		}
@@ -345,7 +360,7 @@ static bool fading(void) {
 
 static void reapply_volume(void) {
 	SDL_LockMutex(mutex);
-	balance = clamp_volume(prv.volval[BGM_VOLVAL_CH]) / 100.0f;
+	balance = clamp_balance_pct(prv.volval[BGM_VOLVAL_CH]) / 100.0f;
 	SDL_UnlockMutex(mutex);
 }
 

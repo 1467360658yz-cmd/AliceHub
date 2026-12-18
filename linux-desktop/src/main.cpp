@@ -18,6 +18,7 @@
 #endif
 
 #include "appsettings.h"
+#include "async.h"
 #include "controllers.h"
 #include "corebridge.h"
 #include "covers.h"
@@ -36,6 +37,7 @@ int main(int argc, char **argv)
     Paths::bootstrap();
 
     QApplication app(argc, argv);
+    Async::installShutdownHook();
     QApplication::setOrganizationName("AliceHub");
     QApplication::setApplicationName("alicehub-linux");
     QApplication::setApplicationDisplayName("AliceHub");
@@ -176,5 +178,7 @@ int main(int argc, char **argv)
     } else if (settings.onlineFeaturesEnabled() && settings.autoCheckUpdates()) {
         QTimer::singleShot(3000, &updater, &UpdateChecker::check);
     }
-    return app.exec();
+    const int rc = app.exec();
+    Async::shutdownAndDrain();
+    return rc;
 }

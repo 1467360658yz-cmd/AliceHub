@@ -2078,7 +2078,7 @@ final class GameLibrary: ObservableObject {
             setenv("XSYSTEM4_CRASH_LOG_PATH", logs.appendingPathComponent("crash.log").path, 1)
             Self.setSystemSansFontDefaults()
             setenv("XSYSTEM35_FONT_GOTHIC", resources.appendingPathComponent("MTLc3m.ttf").path, 1)
-            setenv("XSYSTEM35_FONT_MINCHO", resources.appendingPathComponent("mincho.ttf").path, 1)
+            setenv("XSYSTEM35_FONT_MINCHO", resources.appendingPathComponent("fonts/HanaMinA.ttf").path, 1)
             setenv("XSYSTEM35_FONT_FALLBACK", resources.appendingPathComponent("fonts/HanaMinA.ttf").path, 1)
             setenv("XSYSTEM35_SOUNDFONT", resources.appendingPathComponent("soundfonts/TimGM6mb.sf2").path, 1)
             launching = true
@@ -2158,7 +2158,7 @@ final class GameLibrary: ObservableObject {
                             defer { unsetenv("ALICEHUB_SYS3_MODIFIER_LOCKS") }
                             _ = system3_main(Int32(arguments.count), buffer.baseAddress)
                         case .system3:
-                            let modifierGameID = Self.resolvedCatalogID(for: game) ?? game.id
+                            let modifierGameID = Self.resolvedCatalogID(for: game) ?? game.artworkKey ?? game.id
                             let savedS35Locks = UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierGameID)")
                             let fontScalePct = GameDisplayScale.font.percent(for: game.id)
                             setenv("XSYSTEM35_MODIFIER_GAME", modifierGameID, 1)

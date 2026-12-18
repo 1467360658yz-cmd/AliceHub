@@ -7,7 +7,9 @@ import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -37,6 +39,18 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val MAX_REDIRECTS = 6
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+    private val ALLOWED_UPDATE_EXACT_HOSTS = setOf(
+        "github.com",
+        "api.github.com",
+        "store.000.moe"
+    )
+    private val ALLOWED_UPDATE_SUFFIX_HOSTS = listOf(
+        ".github.com",
+        ".githubusercontent.com",
+        ".000.moe",
+        ".r2.cloudflarestorage.com"
+    )
 
     @Volatile
     private var cachedRelease: UpdateCheck.ReleaseInfo? = null
@@ -316,15 +330,23 @@ object AppUpdater {
             var errorMessage: String? = null
             var succeeded = false
             try {
+                var expectedSha256 = release.sha256?.trim()?.takeIf { SHA256_HEX_REGEX.matches(it) }
+                if (expectedSha256 == null && !cancelled.get()) {
+                    expectedSha256 = UpdateCheck.fetchSha256ForAsset(release.tag, release.apkName)
+                }
+                if (expectedSha256 == null && !cancelled.get()) {
+                    throw IOException("Missing SHA-256 digest for release ${release.tag}")
+                }
+
                 // Verify any already-cached APK on the background thread (avoids main-thread SHA-256 I/O).
-                if (targetApk.isFile) {
+                if (targetApk.isFile && !cancelled.get()) {
                     activity.runOnUiThread {
                         if (progressDlg.isShowing && !activity.isFinishing && !activity.isDestroyed) {
                             progressBar.isIndeterminate = true
                             statusTv.text = activity.getString(R.string.update_verifying_package)
                         }
                     }
-                    if (verifyApkIntegrity(targetApk, release.apkSize, release.sha256) &&
+                    if (verifyApkIntegrity(targetApk, release.apkSize, expectedSha256) &&
                         verifyApkPackage(appCtx, targetApk)
                     ) {
                         succeeded = true
@@ -373,11 +395,11 @@ object AppUpdater {
                                 }
                             }
 
-                            if (!verifyApkIntegrity(partFile, release.apkSize, release.sha256, precomputedSha256 = dl.sha256Hex)) {
+                            if (!verifyApkIntegrity(partFile, release.apkSize, expectedSha256, precomputedSha256 = dl.sha256Hex)) {
                                 throw IOException("Downloaded APK failed integrity verification")
                             }
                             if (!verifyApkPackage(appCtx, partFile)) {
-                                throw IOException("Downloaded APK package name mismatch")
+                                throw IOException("Downloaded APK package or signing certificate mismatch")
                             }
                             if (targetApk.exists() && !targetApk.delete()) {
                                 throw IOException("Could not replace existing cached APK")
@@ -545,6 +567,8 @@ object AppUpdater {
     ): Boolean {
         if (!file.isFile || file.length() < 4L) return false
         if (expectedSize > 0L && file.length() != expectedSize) return false
+        val expected = expectedSha256?.trim().orEmpty()
+        if (!SHA256_HEX_REGEX.matches(expected)) return false
         // Verify ZIP/APK local file header magic ("PK\x03\x04").
         val magic = ByteArray(4)
         FileInputStream(file).use { fis ->
@@ -555,28 +579,94 @@ object AppUpdater {
         ) {
             return false
         }
-        if (!expectedSha256.isNullOrBlank()) {
-            val actual = precomputedSha256 ?: computeSha256(file)
-            if (!actual.equals(expectedSha256.trim(), ignoreCase = true)) return false
-        }
+        val actual = precomputedSha256 ?: computeSha256(file)
+        if (!actual.equals(expected, ignoreCase = true)) return false
         return true
     }
 
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
+
+    @JvmStatic
     @Suppress("DEPRECATION")
-    private fun verifyApkPackage(context: Context, file: File): Boolean {
-        return try {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageArchiveInfo(
-                    file.absolutePath,
-                    PackageManager.PackageInfoFlags.of(0L)
-                )
+    internal fun extractSigningCertSha256Set(info: PackageInfo): Set<String> {
+        val rawSigs: Array<Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo
+            if (si != null) {
+                if (si.hasMultipleSigners()) {
+                    si.apkContentsSigners
+                } else {
+                    si.apkContentsSigners?.takeIf { it.isNotEmpty() } ?: si.signingCertificateHistory
+                }
             } else {
-                context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                info.signatures
             }
-            info != null && info.packageName == context.packageName
+        } else {
+            info.signatures
+        }
+        if (rawSigs.isNullOrEmpty()) return emptySet()
+        val out = LinkedHashSet<String>(rawSigs.size)
+        for (sig in rawSigs) {
+            val bytes = sig.toByteArray()
+            if (bytes.isEmpty()) continue
+            out.add(sha256Hex(bytes))
+        }
+        return out
+    }
+
+    @JvmStatic
+    @Suppress("DEPRECATION")
+    fun verifyApkPackage(context: Context, file: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val installedInfo: PackageInfo?
+            val archiveInfo: PackageInfo?
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                installedInfo = pm.getPackageInfo(context.packageName, flags)
+                archiveInfo = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val flags = PackageManager.GET_SIGNING_CERTIFICATES
+                installedInfo = pm.getPackageInfo(context.packageName, flags)
+                archiveInfo = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            } else {
+                val flags = PackageManager.GET_SIGNATURES
+                installedInfo = pm.getPackageInfo(context.packageName, flags)
+                archiveInfo = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            }
+            if (installedInfo == null || archiveInfo == null) return false
+            if (archiveInfo.packageName != context.packageName) return false
+            val installedCerts = extractSigningCertSha256Set(installedInfo)
+            val archiveCerts = extractSigningCertSha256Set(archiveInfo)
+            installedCerts.isNotEmpty() && installedCerts == archiveCerts
         } catch (_: Throwable) {
             false
         }
+    }
+
+    private fun normalizeHost(rawHost: String?): String =
+        rawHost?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
+
+    private fun isOfficialUpdateHost(host: String): Boolean {
+        if (host.isEmpty()) return false
+        if (host in ALLOWED_UPDATE_EXACT_HOSTS) return true
+        return ALLOWED_UPDATE_SUFFIX_HOSTS.any { suffix ->
+            host.length > suffix.length && host.endsWith(suffix)
+        }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun isAllowedUpdateUrl(url: URL, initialHost: String? = null): Boolean {
+        if (!url.protocol.equals("https", ignoreCase = true)) return false
+        if (!url.userInfo.isNullOrEmpty()) return false
+        val host = normalizeHost(url.host)
+        if (host.isEmpty()) return false
+        if (isOfficialUpdateHost(host)) return true
+        val normInitial = normalizeHost(initialHost)
+        return normInitial.isNotEmpty() && host == normInitial
     }
 
     @JvmStatic
@@ -603,11 +693,21 @@ object AppUpdater {
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): DownloadResult {
         var currentUrl = URL(urlStr)
+        if (!currentUrl.protocol.equals("https", ignoreCase = true)) {
+            throw IOException("Refusing non-HTTPS update URL")
+        }
+        if (!isAllowedUpdateUrl(currentUrl)) {
+            throw IOException("Refusing untrusted update host: ${currentUrl.host}")
+        }
+        val initialHost = normalizeHost(currentUrl.host)
         var hops = 0
         while (hops <= MAX_REDIRECTS) {
             if (cancelled.get()) throw IOException("Cancelled")
             if (!currentUrl.protocol.equals("https", ignoreCase = true)) {
                 throw IOException("Refusing non-HTTPS update URL")
+            }
+            if (!isAllowedUpdateUrl(currentUrl, initialHost)) {
+                throw IOException("Refusing update redirect to untrusted host: ${currentUrl.host}")
             }
             val conn = currentUrl.openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = false

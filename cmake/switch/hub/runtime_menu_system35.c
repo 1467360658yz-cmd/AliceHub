@@ -263,20 +263,21 @@ static int next_step(int current, int direction, const int *steps, size_t count)
     return steps[0];
 }
 
-static void set_env_var(const char *name, const char *value)
+static bool s_upscaler_override_set;
+static HubUpscaler s_upscaler_override = HUB_UPSCALER_DEFAULT;
+
+#if defined(XSYSTEM35_HAS_UPSCALER_CONFIG) && (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+__attribute__((weak)) void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg)
 {
-#ifdef _WIN32
-    _putenv_s(name, value ? value : "");
-#else
-    if (value)
-        setenv(name, value, 1);
-    else
-        unsetenv(name);
-#endif
+    (void)cfg;
+    xsystem35_reload_upscaler();
 }
+#endif
 
 static HubUpscaler current_upscaler_mode(void)
 {
+    if (s_upscaler_override_set)
+        return s_upscaler_override;
     const char *env = getenv("ALICEHUB_UPSCALER");
     if (!env || !*env)
         return HUB_UPSCALER_DEFAULT;
@@ -308,24 +309,22 @@ static const char *upscaler_label_lang(HubUpscaler mode, SwitchMenuLang lang)
 
 static void apply_upscaler_mode(HubUpscaler mode)
 {
-    static const char *const tuning_vars[] = {
-        "ALICEHUB_UPSCALER_STRENGTH",
-        "ALICEHUB_UPSCALER_DEBLUR",
-        "ALICEHUB_UPSCALER_EDGE_THRESHOLD",
-        "ALICEHUB_UPSCALER_SOFTNESS",
-        "ALICEHUB_UPSCALER_ANTI_RING",
-        "ALICEHUB_UPSCALER_VIBRANCE",
-        "ALICEHUB_UPSCALER_GAMMA",
-        "ALICEHUB_UPSCALER_MIN_SCALE",
-    };
     const char *val = hub_upscaler_value(mode);
-    set_env_var("ALICEHUB_UPSCALER", val ? val : "default");
-    for (size_t i = 0; i < SDL_arraysize(tuning_vars); ++i)
-        set_env_var(tuning_vars[i], NULL);
+    if (!val || !*val)
+        val = "default";
+    s_upscaler_override = mode;
+    s_upscaler_override_set = true;
     const char *game_dir = getenv("ALICEHUB_GAME_DIR");
     if (game_dir && *game_dir)
         hub_game_upscaler_set(game_dir, mode);
+#ifdef XSYSTEM35_HAS_UPSCALER_CONFIG
+    struct xsystem35_upscaler_config cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    snprintf(cfg.mode, sizeof(cfg.mode), "%s", val);
+    xsystem35_set_upscaler_config(&cfg);
+#else
     xsystem35_reload_upscaler();
+#endif
 }
 
 static const Sys35GameSpec *current_spec(void)

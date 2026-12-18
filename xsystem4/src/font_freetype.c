@@ -235,7 +235,7 @@ static bool ft_font_get_glyph(struct font_size *size, struct glyph *glyph, uint3
 	// create texture from bitmap
 	FT_Bitmap *bitmap = &font->font->glyph->bitmap;
 	if (bitmap->pixel_mode == FT_PIXEL_MODE_GRAY) {
-		glyph->rect = init_glyph_texture(t, bitmap, font->font->glyph->bitmap_left,
+		glyph->rect[weight] = init_glyph_texture(t, bitmap, font->font->glyph->bitmap_left,
 				font->font->glyph->bitmap_top, size->size, half_width);
 	} else if (bitmap->pixel_mode == FT_PIXEL_MODE_MONO) {
 		FT_Bitmap tmp;
@@ -258,7 +258,7 @@ static bool ft_font_get_glyph(struct font_size *size, struct glyph *glyph, uint3
 				}
 			}
 		}
-		glyph->rect = init_glyph_texture(t, &tmp, font->font->glyph->bitmap_left,
+		glyph->rect[weight] = init_glyph_texture(t, &tmp, font->font->glyph->bitmap_left,
 				font->font->glyph->bitmap_top, size->size, half_width);
 		FT_Bitmap_Done(ft_lib, &tmp);
 	} else {

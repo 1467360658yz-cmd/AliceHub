@@ -25,6 +25,7 @@ void xsystem35_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voic
 char *xsystem35_get_audio_mixer_json(void);
 void xsystem35_set_font_scale(int font_pct);
 int xsystem35_get_font_scale(void);
+#define XSYSTEM35_HAS_UPSCALER_CONFIG 1
 struct xsystem35_upscaler_config {
 	char mode[32];
 	bool has_strength;

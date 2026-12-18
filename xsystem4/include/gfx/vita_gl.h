@@ -98,12 +98,14 @@ static inline void vita_glBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 
 /* Texture parameter shadow table: vitaGL has no glGetTexParameteriv and does not
  * accept GL_TEXTURE_BASE_LEVEL / GL_TEXTURE_MAX_LEVEL / GL_TEXTURE_WRAP_R. */
+void vita_glActiveTexture(GLenum texture);
 void vita_glBindTexture(GLenum target, GLuint texture);
 void vita_glTexParameteri(GLenum target, GLenum pname, GLint param);
 void vita_glGetTexParameteriv(GLenum target, GLenum pname, GLint *params);
 void vita_glDeleteTextures(GLsizei n, const GLuint *textures);
 
 #ifndef VITA_GL_NO_WRAPPERS
+#define glActiveTexture vita_glActiveTexture
 #define glBindTexture vita_glBindTexture
 #define glTexParameteri vita_glTexParameteri
 #define glGetTexParameteriv vita_glGetTexParameteriv

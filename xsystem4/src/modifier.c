@@ -10824,7 +10824,7 @@ char *modifier_api_get_live_state_json(void)
 				ts.tv_sec += 1;
 				ts.tv_nsec -= 1000000000L;
 			}
-			while (g_live_state_built_seq != target_seq) {
+			while (g_vm_ready_cached && (int32_t)(g_live_state_built_seq - target_seq) < 0) {
 				if (pthread_cond_timedwait(&g_mod_cond, &g_mod_mutex, &ts) == ETIMEDOUT)
 					break;
 			}

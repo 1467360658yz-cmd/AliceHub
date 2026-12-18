@@ -332,10 +332,21 @@ function initThreeWall() {
   const HALF_WIDTH = LOOP_WIDTH * 0.5;
   const ROW_SPEEDS = [-0.46, 0.38, -0.42, 0.45, -0.36];
 
+  let reducedRenderRaf = 0;
+  function renderOnce() {
+    if (!REDUCED_MOTION || reducedRenderRaf) return;
+    reducedRenderRaf = requestAnimationFrame(() => {
+      reducedRenderRaf = 0;
+      renderer.render(scene, camera);
+    });
+  }
+
   const textures = new Map();
   function getTexture(slug) {
     if (!textures.has(slug)) {
-      const tex = texLoader.load(`assets/games/${slug}.webp`);
+      const tex = texLoader.load(`assets/games/${slug}.webp`, () => {
+        if (REDUCED_MOTION) renderOnce();
+      });
       tex.colorSpace = THREE.NoColorSpace;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
@@ -498,11 +509,13 @@ function initThreeWall() {
     const w = window.innerWidth;
     const h = window.innerHeight;
     camera.aspect = w / h;
+    camera.position.z = w < 720 ? 15.2 : 12.8;
     camera.updateProjectionMatrix();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     pMat.uniforms.uPixelRatio.value = dpr;
+    if (REDUCED_MOTION) renderOnce();
   }, { passive: true });
 
   let lastTime = performance.now();

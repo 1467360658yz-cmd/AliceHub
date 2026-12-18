@@ -92,6 +92,9 @@ bool g_pending_restart = false;
 bool g_pending_quit = false;
 bool g_screenshot_pending = false;
 bool g_screenshot_busy = false;
+uint64_t g_screenshot_next_req_id = 0;
+uint64_t g_screenshot_active_req_id = 0;
+bool g_screenshot_abandoned = false;
 bool g_screenshot_done = false;
 bool g_screenshot_ok = false;
 std::string g_screenshot_path;
@@ -516,8 +519,13 @@ void system3_modifier_reset(NACT *nact)
 			g_session_active = false;
 			if (g_screenshot_pending || (g_screenshot_busy && !g_screenshot_done)) {
 				g_screenshot_pending = false;
-				g_screenshot_ok = false;
-				g_screenshot_done = true;
+				if (g_screenshot_abandoned) {
+					g_screenshot_abandoned = false;
+					g_screenshot_busy = false;
+				} else {
+					g_screenshot_ok = false;
+					g_screenshot_done = true;
+				}
 				g_screenshot_cv.notify_all();
 			}
 			if (!g_preserve_locks_on_restart) {
@@ -602,6 +610,7 @@ void system3_modifier_tick(NACT *nact)
 	bool restart_now = false;
 	bool quit_now = false;
 	bool capture_now = false;
+	uint64_t capture_req_id = 0;
 	std::string capture_path;
 	{
 		std::lock_guard<std::mutex> lock(g_mod_mutex);
@@ -610,6 +619,7 @@ void system3_modifier_tick(NACT *nact)
 		if (g_screenshot_pending) {
 			g_screenshot_pending = false;
 			capture_now = true;
+			capture_req_id = g_screenshot_active_req_id;
 			capture_path = g_screenshot_path;
 			update_active_work_flag_locked();
 		}
@@ -642,8 +652,15 @@ void system3_modifier_tick(NACT *nact)
 		bool ok = (nact->ags != nullptr) && nact->ags->save_screenshot(capture_path.c_str());
 		{
 			std::lock_guard<std::mutex> lock(g_mod_mutex);
-			g_screenshot_ok = ok;
-			g_screenshot_done = true;
+			if (g_screenshot_active_req_id == capture_req_id) {
+				if (g_screenshot_abandoned) {
+					g_screenshot_abandoned = false;
+					g_screenshot_busy = false;
+				} else {
+					g_screenshot_ok = ok;
+					g_screenshot_done = true;
+				}
+			}
 		}
 		g_screenshot_cv.notify_all();
 	}
@@ -821,7 +838,10 @@ bool system3_modifier_save_screenshot(const char *path)
 	}
 	if (g_screenshot_busy)
 		return false;
+	const uint64_t my_req_id = ++g_screenshot_next_req_id;
 	g_screenshot_busy = true;
+	g_screenshot_active_req_id = my_req_id;
+	g_screenshot_abandoned = false;
 	g_screenshot_done = false;
 	g_screenshot_ok = false;
 	g_screenshot_path.assign(path);
@@ -832,8 +852,11 @@ bool system3_modifier_save_screenshot(const char *path)
 	alicehub_sys3_wake_idle();
 
 	lock.lock();
+	const auto is_done = [&] {
+		return g_screenshot_done && g_screenshot_active_req_id == my_req_id;
+	};
 	const bool finished = g_screenshot_cv.wait_for(
-		lock, std::chrono::seconds(5), [] { return g_screenshot_done; });
+		lock, std::chrono::seconds(5), is_done);
 	if (!finished) {
 		if (g_screenshot_pending) {
 			g_screenshot_pending = false;
@@ -842,9 +865,15 @@ bool system3_modifier_save_screenshot(const char *path)
 			return false;
 		}
 		g_screenshot_cv.wait_for(
-			lock, std::chrono::seconds(5), [] { return g_screenshot_done; });
+			lock, std::chrono::seconds(5), is_done);
 	}
-	const bool ok = g_screenshot_done && g_screenshot_ok;
+	if (!is_done()) {
+		// Game thread is still executing this capture; hand release ownership to it.
+		if (g_screenshot_active_req_id == my_req_id)
+			g_screenshot_abandoned = true;
+		return false;
+	}
+	const bool ok = g_screenshot_ok;
 	g_screenshot_busy = false;
 	return ok;
 }

@@ -153,6 +153,20 @@ static bool slice_eq(const char *s, size_t n, const char *lit)
 	return strlen(lit) == n && memcmp(s, lit, n) == 0;
 }
 
+static bool slice_has_ident(const char *start, const char *end, const char *ident)
+{
+	size_t len = strlen(ident);
+	if (end <= start || (size_t)(end - start) < len)
+		return false;
+	for (const char *p = start; p + len <= end; p++) {
+		if (memcmp(p, ident, len) == 0 &&
+		    (p == start || !is_ident_char((unsigned char)p[-1])) &&
+		    (p + len == end || !is_ident_char((unsigned char)p[len])))
+			return true;
+	}
+	return false;
+}
+
 /* Rewrite textureSize(sampler, lod) and texelFetch(sampler, coord, lod) calls,
  * plus `int idx = vertex_bone_index[i];` and `reign_shadow` uvec4 packing. */
 static char *rewrite_es3_expressions(const char *src, bool *need_tex_size,
@@ -338,8 +352,9 @@ static char *rewrite_es3_declarations(const char *src, bool is_vertex, bool *has
 						const char *rest = q + 3;
 						while (rest < line_end && (*rest == ' ' || *rest == '\t'))
 							rest++;
-						if ((size_t)(line_end - rest) >= 22 &&
-								strncmp(rest, "ivec4 vertex_bone_index", 23) == 0) {
+						if ((size_t)(line_end - rest) >= 23 &&
+								strncmp(rest, "ivec4 vertex_bone_index", 23) == 0 &&
+								(rest + 23 == line_end || !is_ident_char((unsigned char)rest[23]))) {
 							sb_append(&out, "attribute vec4 ");
 							sb_append_n(&out, rest + 6, (size_t)(line_end - (rest + 6)));
 						} else {
@@ -358,8 +373,16 @@ static char *rewrite_es3_declarations(const char *src, bool is_vertex, bool *has
 						const char *rest = q + 4;
 						while (rest < line_end && (*rest == ' ' || *rest == '\t'))
 							rest++;
-						if (strstr(rest, "frag_color") != NULL &&
-								(strncmp(rest, "vec4 ", 5) == 0 || strncmp(rest, "uvec4 ", 6) == 0)) {
+						const char *code_end = line_end;
+						for (const char *c = rest; c + 1 < line_end; c++) {
+							if (c[0] == '/' && c[1] == '/') {
+								code_end = c;
+								break;
+							}
+						}
+						bool is_vec4 = ((size_t)(code_end - rest) >= 5 && strncmp(rest, "vec4 ", 5) == 0);
+						bool is_uvec4 = ((size_t)(code_end - rest) >= 6 && strncmp(rest, "uvec4 ", 6) == 0);
+						if ((is_vec4 || is_uvec4) && slice_has_ident(rest, code_end, "frag_color")) {
 							*has_frag_color_out = true;
 							sb_append(&out, "/* frag_color mapped to gl_FragColor */\n");
 						} else {
@@ -477,7 +500,7 @@ char *vita_glsl_translate(const char *label, unsigned shader_type,
  * ========================================================================= */
 #ifdef __vita__
 
-enum { VITA_TEX_CACHE_SLOTS = 2048 };
+enum { VITA_TEX_CACHE_SLOTS = 2048, VITA_MAX_TEX_UNITS = 8 };
 
 typedef struct {
 	GLuint id;
@@ -488,41 +511,47 @@ typedef struct {
 } VitaTexParams;
 
 static VitaTexParams vita_tex_cache[VITA_TEX_CACHE_SLOTS];
-static GLuint vita_bound_tex_2d = 0;
+static GLuint vita_bound_tex_2d[VITA_MAX_TEX_UNITS];
+static unsigned vita_active_tex_unit = 0;
 
 static VitaTexParams *vita_tex_slot(GLuint id, bool create)
 {
 	if (!id)
 		return NULL;
 	size_t idx = (size_t)id % VITA_TEX_CACHE_SLOTS;
+	VitaTexParams *first_free = NULL;
 	for (size_t probe = 0; probe < 16; probe++) {
 		size_t slot = (idx + probe) % VITA_TEX_CACHE_SLOTS;
 		if (vita_tex_cache[slot].id == id)
 			return &vita_tex_cache[slot];
-		if (create && vita_tex_cache[slot].id == 0) {
-			vita_tex_cache[slot].id = id;
-			vita_tex_cache[slot].min_filter = GL_LINEAR;
-			vita_tex_cache[slot].mag_filter = GL_LINEAR;
-			vita_tex_cache[slot].wrap_s = GL_CLAMP_TO_EDGE;
-			vita_tex_cache[slot].wrap_t = GL_CLAMP_TO_EDGE;
-			return &vita_tex_cache[slot];
-		}
+		if (!first_free && vita_tex_cache[slot].id == 0)
+			first_free = &vita_tex_cache[slot];
 	}
 	if (!create)
 		return NULL;
-	/* Overwrite primary hashed slot on heavy collision. */
-	vita_tex_cache[idx].id = id;
-	vita_tex_cache[idx].min_filter = GL_LINEAR;
-	vita_tex_cache[idx].mag_filter = GL_LINEAR;
-	vita_tex_cache[idx].wrap_s = GL_CLAMP_TO_EDGE;
-	vita_tex_cache[idx].wrap_t = GL_CLAMP_TO_EDGE;
-	return &vita_tex_cache[idx];
+	/* Insert into first free slot in probe window, or overwrite primary slot on heavy collision. */
+	VitaTexParams *dst = first_free ? first_free : &vita_tex_cache[idx];
+	dst->id = id;
+	dst->min_filter = GL_LINEAR;
+	dst->mag_filter = GL_LINEAR;
+	dst->wrap_s = GL_CLAMP_TO_EDGE;
+	dst->wrap_t = GL_CLAMP_TO_EDGE;
+	return dst;
+}
+
+void vita_glActiveTexture(GLenum texture)
+{
+	if (texture >= GL_TEXTURE0)
+		vita_active_tex_unit = (unsigned)(texture - GL_TEXTURE0);
+	else
+		vita_active_tex_unit = VITA_MAX_TEX_UNITS;
+	glActiveTexture(texture);
 }
 
 void vita_glBindTexture(GLenum target, GLuint texture)
 {
-	if (target == GL_TEXTURE_2D)
-		vita_bound_tex_2d = texture;
+	if (target == GL_TEXTURE_2D && vita_active_tex_unit < VITA_MAX_TEX_UNITS)
+		vita_bound_tex_2d[vita_active_tex_unit] = texture;
 	glBindTexture(target, texture);
 }
 
@@ -533,8 +562,10 @@ void vita_glTexParameteri(GLenum target, GLenum pname, GLint param)
 	    pname == GL_TEXTURE_WRAP_R) {
 		return;
 	}
-	if (target == GL_TEXTURE_2D && vita_bound_tex_2d != 0) {
-		VitaTexParams *tp = vita_tex_slot(vita_bound_tex_2d, true);
+	GLuint bound = (vita_active_tex_unit < VITA_MAX_TEX_UNITS)
+		? vita_bound_tex_2d[vita_active_tex_unit] : 0;
+	if (target == GL_TEXTURE_2D && bound != 0) {
+		VitaTexParams *tp = vita_tex_slot(bound, true);
 		if (tp) {
 			switch (pname) {
 			case GL_TEXTURE_MIN_FILTER: tp->min_filter = param; break;
@@ -552,7 +583,9 @@ void vita_glGetTexParameteriv(GLenum target, GLenum pname, GLint *params)
 {
 	if (!params)
 		return;
-	VitaTexParams *tp = (target == GL_TEXTURE_2D) ? vita_tex_slot(vita_bound_tex_2d, false) : NULL;
+	GLuint bound = (vita_active_tex_unit < VITA_MAX_TEX_UNITS)
+		? vita_bound_tex_2d[vita_active_tex_unit] : 0;
+	VitaTexParams *tp = (target == GL_TEXTURE_2D) ? vita_tex_slot(bound, false) : NULL;
 	switch (pname) {
 	case GL_TEXTURE_MIN_FILTER:
 		*params = tp ? tp->min_filter : GL_LINEAR;
@@ -576,8 +609,10 @@ void vita_glDeleteTextures(GLsizei n, const GLuint *textures)
 {
 	if (textures && n > 0) {
 		for (GLsizei i = 0; i < n; i++) {
-			if (textures[i] == vita_bound_tex_2d)
-				vita_bound_tex_2d = 0;
+			for (unsigned u = 0; u < VITA_MAX_TEX_UNITS; u++) {
+				if (vita_bound_tex_2d[u] == textures[i])
+					vita_bound_tex_2d[u] = 0;
+			}
 			VitaTexParams *tp = vita_tex_slot(textures[i], false);
 			if (tp)
 				tp->id = 0;

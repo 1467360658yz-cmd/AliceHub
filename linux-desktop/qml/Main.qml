@@ -25,13 +25,13 @@ Kirigami.ApplicationWindow {
     function navigate(name) {
         if (!(name in pageUrls)) name = "library"
         currentPage = name
+        while (pageStack.layers.depth > 1) pageStack.layers.pop()
         pageStack.clear()
-        const page = Qt.createComponent(Qt.resolvedUrl(pageUrls[name])).createObject(pageStack)
-        pageStack.push(page)
+        pageStack.push(Qt.resolvedUrl(pageUrls[name]))
     }
     function openGame(game) {
         while (pageStack.depth > 1) pageStack.pop()
-        pageStack.push(Qt.createComponent(Qt.resolvedUrl("pages/GameDetailPage.qml")).createObject(pageStack, { game: game }))
+        pageStack.push(Qt.resolvedUrl("pages/GameDetailPage.qml"), { game: game })
     }
     function showMessage(text) { passiveNotification(text, "long") }
     // Sub-pages opened from a game (runtime controls, mods, save editor, input, translation)
@@ -40,17 +40,17 @@ Kirigami.ApplicationWindow {
         input: "pages/InputPage.qml", translation: "pages/TranslationPage.qml"
     })
     function openSub(kind, props) {
-        const comp = Qt.createComponent(Qt.resolvedUrl(subUrls[kind]))
-        if (comp.status !== Component.Ready) console.warn(comp.errorString())
+        if (!(kind in subUrls)) return null
         // Sub-pages open as a layer over the columns (like the separate tool windows on Windows/macOS),
         // with a back button; the library / detail columns stay where they were.
         while (pageStack.layers.depth > 1) pageStack.layers.pop()
-        const page = comp.createObject(pageStack.layers, props)
-        pageStack.layers.push(page)
-        return page
+        const url = Qt.resolvedUrl(subUrls[kind])
+        return props ? pageStack.layers.push(url, props) : pageStack.layers.push(url)
     }
     function openRuntime(session) {
         if (!session) return
+        if (pageStack.layers.depth > 1 && pageStack.layers.currentItem && pageStack.layers.currentItem.session === session)
+            return
         openSub("runtime", { session: session })
     }
     function sessionFor(game) { return game && game.path ? Launcher.session(game.path) : null }

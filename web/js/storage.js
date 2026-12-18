@@ -139,11 +139,367 @@ export async function removeLibraryGame(id) {
    OPFS (Origin Private File System) Helpers
    ========================================================================== */
 
-export function isOpfsSupported() {
+/**
+ * Lightweight Dedicated Worker script for Safari / iOS Safari OPFS writes.
+ * Safari exposes `navigator.storage.getDirectory()` on the main thread, but does
+ * not implement `FileSystemFileHandle.prototype.createWritable()` on the main
+ * thread — only `createSyncAccessHandle()` inside a Dedicated Worker.
+ * All access handle calls use `await` so both Safari 15.2–16.3 (async) and
+ * Safari 16.4+ / WHATWG standard (sync) implementations work seamlessly.
+ */
+export const OPFS_SYNC_WORKER_CODE = `
+const openHandles = new Map();
+
+async function writeAll(access, view, startOffset) {
+  let offset = startOffset;
+  let pos = 0;
+  while (pos < view.byteLength) {
+    const written = await access.write(view.subarray(pos), { at: offset });
+    if (!(written > 0)) {
+      throw new Error('OPFS sync access handle wrote 0 bytes');
+    }
+    pos += written;
+    offset += written;
+  }
+  return offset;
+}
+
+function assertSyncAccessHandle(fileHandle) {
+  if (!fileHandle || typeof fileHandle.createSyncAccessHandle !== 'function') {
+    const err = new TypeError('OPFS createSyncAccessHandle is not available in worker');
+    err.code = 'OPFS_UNSUPPORTED';
+    throw err;
+  }
+}
+
+self.onmessage = async (ev) => {
+  const msg = ev.data || {};
+  const { reqId, op, streamId } = msg;
+  try {
+    if (op === 'writeBlob') {
+      const { fileHandle, blob } = msg;
+      assertSyncAccessHandle(fileHandle);
+      const access = await fileHandle.createSyncAccessHandle();
+      try {
+        await access.truncate(0);
+        const CHUNK = 4 * 1024 * 1024;
+        let offset = 0;
+        const size = blob ? blob.size : 0;
+        while (offset < size) {
+          const buf = await blob.slice(offset, Math.min(size, offset + CHUNK)).arrayBuffer();
+          const u8 = new Uint8Array(buf);
+          if (u8.byteLength > 0) {
+            offset = await writeAll(access, u8, offset);
+          } else {
+            break;
+          }
+        }
+        await access.flush();
+      } finally {
+        await access.close();
+      }
+      self.postMessage({ reqId, ok: true });
+      return;
+    }
+
+    if (op === 'writeBuffer') {
+      const { fileHandle, buffer } = msg;
+      assertSyncAccessHandle(fileHandle);
+      const access = await fileHandle.createSyncAccessHandle();
+      try {
+        await access.truncate(0);
+        const u8 = new Uint8Array(buffer);
+        if (u8.byteLength > 0) {
+          await writeAll(access, u8, 0);
+        }
+        await access.flush();
+      } finally {
+        await access.close();
+      }
+      self.postMessage({ reqId, ok: true });
+      return;
+    }
+
+    if (op === 'open') {
+      const { fileHandle } = msg;
+      assertSyncAccessHandle(fileHandle);
+      const access = await fileHandle.createSyncAccessHandle();
+      try {
+        await access.truncate(0);
+      } catch (e) {
+        try {
+          await access.close();
+        } catch {}
+        throw e;
+      }
+      openHandles.set(streamId, { access, offset: 0 });
+      self.postMessage({ reqId, ok: true });
+      return;
+    }
+
+    if (op === 'chunk') {
+      const entry = openHandles.get(streamId);
+      if (!entry) throw new Error('OPFS stream handle not open');
+      const u8 = new Uint8Array(msg.buffer);
+      if (u8.byteLength > 0) {
+        entry.offset = await writeAll(entry.access, u8, entry.offset);
+      }
+      self.postMessage({ reqId, ok: true });
+      return;
+    }
+
+    if (op === 'close') {
+      const entry = openHandles.get(streamId);
+      if (entry) {
+        openHandles.delete(streamId);
+        try {
+          await entry.access.flush();
+        } finally {
+          await entry.access.close();
+        }
+      }
+      self.postMessage({ reqId, ok: true });
+      return;
+    }
+
+    if (op === 'abort') {
+      const entry = openHandles.get(streamId);
+      if (entry) {
+        openHandles.delete(streamId);
+        try {
+          await entry.access.truncate(0);
+        } catch {}
+        try {
+          await entry.access.close();
+        } catch {}
+      }
+      self.postMessage({ reqId, ok: true });
+      return;
+    }
+
+    throw new Error('Unknown OPFS worker op: ' + String(op));
+  } catch (err) {
+    self.postMessage({
+      reqId,
+      ok: false,
+      name: err?.name || 'Error',
+      message: err?.message || String(err),
+      code: err?.code || null,
+    });
+  }
+};
+`;
+
+let opfsWorker = null;
+let opfsWorkerUrl = null;
+let opfsWorkerUnavailable = false;
+let opfsWorkerReqSeq = 1;
+let opfsWorkerStreamSeq = 1;
+const opfsWorkerPending = new Map();
+
+function teardownOpfsWorker(err = null) {
+  const worker = opfsWorker;
+  const url = opfsWorkerUrl;
+  opfsWorker = null;
+  opfsWorkerUrl = null;
+  if (worker) {
+    try {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      worker.terminate?.();
+    } catch {
+      // ignore
+    }
+  }
+  if (url && typeof URL?.revokeObjectURL === 'function') {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+  if (opfsWorkerPending.size > 0) {
+    const failure = err || new Error('OPFS worker terminated');
+    const entries = Array.from(opfsWorkerPending.values());
+    opfsWorkerPending.clear();
+    for (const item of entries) {
+      item.reject(failure);
+    }
+  }
+}
+
+export function closeOpfsWorker() {
+  teardownOpfsWorker();
+}
+
+export function resetOpfsWorkerState() {
+  teardownOpfsWorker();
+  opfsWorkerUnavailable = false;
+}
+
+function hasOpfsDirectoryApi() {
   return (
     typeof navigator !== 'undefined' &&
     typeof navigator.storage?.getDirectory === 'function'
   );
+}
+
+export function hasMainThreadOpfsWritable() {
+  return (
+    typeof FileSystemFileHandle !== 'undefined' &&
+    typeof FileSystemFileHandle.prototype?.createWritable === 'function'
+  );
+}
+
+function hasWorkerOpfsFallback() {
+  return (
+    !opfsWorkerUnavailable &&
+    typeof FileSystemFileHandle !== 'undefined' &&
+    typeof Worker === 'function' &&
+    typeof Blob === 'function' &&
+    typeof URL?.createObjectURL === 'function'
+  );
+}
+
+export function isOpfsSupported() {
+  if (!hasOpfsDirectoryApi()) return false;
+  return hasMainThreadOpfsWritable() || hasWorkerOpfsFallback();
+}
+
+function getOpfsSyncWorker() {
+  if (opfsWorker) return opfsWorker;
+  if (
+    opfsWorkerUnavailable ||
+    typeof Worker !== 'function' ||
+    typeof Blob !== 'function' ||
+    typeof URL?.createObjectURL !== 'function'
+  ) {
+    const err = new TypeError('OPFS worker fallback is unavailable');
+    err.code = 'OPFS_UNSUPPORTED';
+    throw err;
+  }
+  const blob = new Blob([OPFS_SYNC_WORKER_CODE], { type: 'application/javascript' });
+  const url = URL.createObjectURL(blob);
+  let worker;
+  try {
+    worker = new Worker(url);
+  } catch (err) {
+    if (typeof URL?.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }
+    opfsWorkerUnavailable = true;
+    const wrapped = new Error(err?.message || 'Failed to start OPFS worker');
+    wrapped.code = 'OPFS_UNSUPPORTED';
+    wrapped.cause = err;
+    throw wrapped;
+  }
+  opfsWorker = worker;
+  opfsWorkerUrl = url;
+  worker.onmessage = (ev) => {
+    const data = ev?.data || {};
+    const pending = opfsWorkerPending.get(data.reqId);
+    if (!pending) return;
+    opfsWorkerPending.delete(data.reqId);
+    if (data.ok) {
+      pending.resolve(data);
+    } else {
+      const err = new Error(data.message || 'OPFS worker write failed');
+      if (data.name) err.name = data.name;
+      if (data.code) err.code = data.code;
+      if (data.code === 'OPFS_UNSUPPORTED') {
+        opfsWorkerUnavailable = true;
+      }
+      pending.reject(err);
+    }
+  };
+  worker.onerror = (ev) => {
+    opfsWorkerUnavailable = true;
+    const err = new Error(ev?.message || 'OPFS worker execution failed');
+    err.code = 'OPFS_UNSUPPORTED';
+    teardownOpfsWorker(err);
+  };
+  worker.onmessageerror = () => {
+    const err = new Error('OPFS worker message deserialization failed');
+    err.code = 'OPFS_UNSUPPORTED';
+    teardownOpfsWorker(err);
+  };
+  return worker;
+}
+
+function callOpfsWorker(payload, transfer = undefined) {
+  const worker = getOpfsSyncWorker();
+  const reqId = opfsWorkerReqSeq++;
+  return new Promise((resolve, reject) => {
+    opfsWorkerPending.set(reqId, { resolve, reject });
+    try {
+      if (transfer && transfer.length > 0) {
+        worker.postMessage({ ...payload, reqId }, transfer);
+      } else {
+        worker.postMessage({ ...payload, reqId });
+      }
+    } catch (err) {
+      opfsWorkerPending.delete(reqId);
+      reject(err);
+    }
+  });
+}
+
+async function writeFileHandleViaWorker(fileHandle, source) {
+  if (typeof Blob !== 'undefined' && source instanceof Blob) {
+    await callOpfsWorker({ op: 'writeBlob', fileHandle, blob: source });
+    return;
+  }
+  if (source instanceof Uint8Array || ArrayBuffer.isView(source)) {
+    const copy = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+    await callOpfsWorker({ op: 'writeBuffer', fileHandle, buffer: copy }, [copy]);
+    return;
+  }
+  if (source instanceof ArrayBuffer) {
+    const copy = source.slice(0);
+    await callOpfsWorker({ op: 'writeBuffer', fileHandle, buffer: copy }, [copy]);
+    return;
+  }
+  if (source && (typeof source.getReader === 'function' || typeof source.stream === 'function')) {
+    const streamId = opfsWorkerStreamSeq++;
+    const reader = typeof source.getReader === 'function' ? source.getReader() : source.stream().getReader();
+    let opened = false;
+    try {
+      await callOpfsWorker({ op: 'open', streamId, fileHandle });
+      opened = true;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const buf = ArrayBuffer.isView(value)
+          ? value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)
+          : value instanceof ArrayBuffer
+            ? value.slice(0)
+            : null;
+        if (!buf) throw new TypeError('Unsupported OPFS stream chunk type');
+        await callOpfsWorker({ op: 'chunk', streamId, buffer: buf }, [buf]);
+      }
+      await callOpfsWorker({ op: 'close', streamId });
+      opened = false;
+    } catch (err) {
+      if (opened) {
+        await callOpfsWorker({ op: 'abort', streamId }).catch(() => {});
+      }
+      throw err;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+  throw new TypeError('Unsupported OPFS write source');
 }
 
 async function getOpfsGamesRoot(create = true) {
@@ -182,6 +538,8 @@ async function resolveOpfsSubdir(gameDirHandle, parts, dirCache) {
 /**
  * Stream a ReadableStream<Uint8Array>, Blob/File, or Uint8Array directly into OPFS
  * without buffering multi-GB files in RAM.
+ * Uses main-thread `createWritable()` on Chromium/Firefox and automatically falls
+ * back to a Dedicated Worker `createSyncAccessHandle()` writer on Safari / iOS Safari.
  */
 export async function writeFileToOpfs(gameDirHandle, relPath, source, options = {}) {
   const clean = sanitizeZipPath(relPath);
@@ -191,6 +549,12 @@ export async function writeFileToOpfs(gameDirHandle, relPath, source, options = 
 
   const dir = await resolveOpfsSubdir(gameDirHandle, parts, options?.dirCache || null);
   const fileHandle = await dir.getFileHandle(fileName, { create: true });
+
+  if (typeof fileHandle.createWritable !== 'function') {
+    await writeFileHandleViaWorker(fileHandle, source);
+    return;
+  }
+
   const writable = await fileHandle.createWritable();
 
   // Fast path: stream directly into WritableStream via native pipeTo() with backpressure
@@ -253,7 +617,7 @@ export async function listOpfsGameFiles(opfsDirName) {
 }
 
 export async function deleteOpfsGame(opfsDirName) {
-  if (!isOpfsSupported() || !opfsDirName) return;
+  if (!hasOpfsDirectoryApi() || !opfsDirName) return;
   try {
     const gamesRoot = await getOpfsGamesRoot(false);
     await gamesRoot.removeEntry(opfsDirName, { recursive: true });

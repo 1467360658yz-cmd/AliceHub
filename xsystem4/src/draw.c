@@ -182,6 +182,7 @@ static struct {
 	int render_mode;
 	int sc_x0, sc_y0, sc_x1, sc_y1;
 	GLuint tex;
+	int tex_w, tex_h;
 	int count;
 	struct glyph_batch_vertex verts[GLYPH_BATCH_CAP * 4];
 } glyph_batch;
@@ -537,6 +538,10 @@ static void load_box_blur_shader(void)
 	box_blur_shader.s.texture = glGetUniformLocation(program, "tex");
 	box_blur_shader.s.vertex_pos = glGetAttribLocation(program, "vertex_pos");
 	box_blur_shader.s.vertex_uv = glGetAttribLocation(program, "vertex_uv");
+#ifdef __vita__
+	box_blur_shader.s.vita_tex_size = glGetUniformLocation(program, "vita_tex_size");
+	box_blur_shader.s.vita_dst_size = -1;
+#endif
 	box_blur_shader.s.prepare = prepare_box_blur_shader;
 	box_blur_shader.rect_min = glGetUniformLocation(program, "rect_min");
 	box_blur_shader.rect_max = glGetUniformLocation(program, "rect_max");
@@ -2397,6 +2402,8 @@ bool gfx_glyph_batch_begin(Texture *dst, SDL_Color color, float bold_width, int 
 	glyph_batch.sc_x1 = (int)sc_x1;
 	glyph_batch.sc_y1 = (int)sc_y1;
 	glyph_batch.tex = 0;
+	glyph_batch.tex_w = 0;
+	glyph_batch.tex_h = 0;
 	glyph_batch.count = 0;
 	return true;
 }
@@ -2470,8 +2477,11 @@ void gfx_glyph_batch_flush(void)
 	if (use_dilate && sh->threshold >= 0)
 		glUniform1f(sh->threshold, glyph_batch.bold_width);
 #ifdef __vita__
-	if (sh->vita_tex_size >= 0)
-		glUniform2f(sh->vita_tex_size, (GLfloat)GLYPH_ATLAS_SIZE, (GLfloat)GLYPH_ATLAS_SIZE);
+	if (sh->vita_tex_size >= 0) {
+		GLfloat tw = (GLfloat)(glyph_batch.tex_w > 0 ? glyph_batch.tex_w : GLYPH_ATLAS_SIZE);
+		GLfloat th = (GLfloat)(glyph_batch.tex_h > 0 ? glyph_batch.tex_h : GLYPH_ATLAS_SIZE);
+		glUniform2f(sh->vita_tex_size, tw, th);
+	}
 #endif
 
 	glActiveTexture(GL_TEXTURE0);
@@ -2505,8 +2515,11 @@ void gfx_glyph_batch_push(Texture *tex, Rectangle src_rect, Rectangle tile_rect,
 
 	if (glyph_batch.count > 0 && glyph_batch.tex != tex->handle)
 		gfx_glyph_batch_flush();
-	if (glyph_batch.count == 0)
+	if (glyph_batch.count == 0) {
 		glyph_batch.tex = tex->handle;
+		glyph_batch.tex_w = tex->w;
+		glyph_batch.tex_h = tex->h;
+	}
 
 	float inv_w = 1.0f / (float)tex->w;
 	float inv_h = 1.0f / (float)tex->h;
@@ -2545,6 +2558,8 @@ void gfx_glyph_batch_end(void)
 	glyph_batch.active = false;
 	glyph_batch.count = 0;
 	glyph_batch.tex = 0;
+	glyph_batch.tex_w = 0;
+	glyph_batch.tex_h = 0;
 }
 
 void gfx_copy_stretch_blend_straight_alpha(Texture *dst, int dx, int dy, int dw, int dh,

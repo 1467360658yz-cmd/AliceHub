@@ -48,6 +48,9 @@ import Foundation
         precondition(plan.environment["ALICEHUB_AUDIO_MIXER"] == nil)
         precondition(!(plan.environment["ALICEHUB_GAMEPAD_JSON"] ?? "").isEmpty)
         precondition(Array(plan.arguments.suffix(4)) == ["-ttfont_gothic", importedFont.url.path, "-ttfont_mincho", importedFont.url.path])
+        precondition(plan.environment["XSYSTEM35_FONT_GOTHIC"] == root.appendingPathComponent("Resources/fonts/MTLc3m.ttf").path)
+        precondition(plan.environment["XSYSTEM35_FONT_MINCHO"] == root.appendingPathComponent("Resources/fonts/HanaMinA.ttf").path)
+        precondition(plan.environment["XSYSTEM35_FONT_FALLBACK"] == root.appendingPathComponent("Resources/fonts/HanaMinA.ttf").path)
         GameDisplayScale.font.save(130, for: game.id)
         defer { GameDisplayScale.font.save(GameDisplayScale.defaultPercent, for: game.id) }
         HubAudioMixerStore.save(.init(master: 80, bgm: 60, se: 110, voice: 125, muteMask: 2), for: game.id)
@@ -401,6 +404,45 @@ import Foundation
         precondition(macCgMode == Data("mac-cg".utf8))
         let macCgBackups = try cgMgr.backups()
         precondition(macCgBackups.count == 1)
+
+        // macOS UpdateCheck selects the architecture-matched ZIP and store.000.moe endpoint.
+        #if arch(x86_64)
+        let expectedMacSuffix = "-macos-x86_64.zip"
+        let expectedMacArch = "x86_64"
+        let expectedMacStore = "https://store.000.moe/macos-intel/latest.json"
+        let expectedMacMirror = "https://store.000.moe/macos-intel/AliceHub-c351b0c-macos-x86_64.zip"
+        let expectedMacSize: Int64 = 44556677
+        let wrongMacArch = "arm64"
+        #else
+        let expectedMacSuffix = "-macos-arm64.zip"
+        let expectedMacArch = "arm64"
+        let expectedMacStore = "https://store.000.moe/macos/latest.json"
+        let expectedMacMirror = "https://store.000.moe/macos/AliceHub-c351b0c-macos-arm64.zip"
+        let expectedMacSize: Int64 = 33445566
+        let wrongMacArch = "x86_64"
+        #endif
+        precondition(UpdateCheck.macAssetSuffix == expectedMacSuffix)
+        precondition(UpdateCheck.storeMacLatestURL.absoluteString == expectedMacStore)
+        let ghMacRelease = Data(#"{"tag_name":"c351b0c","name":"AliceHub c351b0c","body":"Fix update","html_url":"https://github.com/TomorrowX6/AliceHub/releases/tag/c351b0c","assets":[{"name":"AliceHub-c351b0c-ios-unsigned.ipa","size":11223344,"browser_download_url":"https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c-ios-unsigned.ipa"},{"name":"AliceHub-c351b0c-macos-arm64.zip","size":33445566,"browser_download_url":"https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c-macos-arm64.zip"},{"name":"AliceHub-c351b0c-macos-x86_64.zip","size":44556677,"browser_download_url":"https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c-macos-x86_64.zip"}]}"#.utf8)
+        let parsedMacGH = UpdateCheck.parseGitHubRelease(ghMacRelease)
+        precondition(parsedMacGH?.tag == "c351b0c")
+        precondition(parsedMacGH?.ipaName == "AliceHub-c351b0c\(expectedMacSuffix)")
+        precondition(parsedMacGH?.ipaSize == expectedMacSize)
+        precondition(parsedMacGH?.ipaURLs.count == 1)
+        precondition(parsedMacGH?.ipaURLs.first?.absoluteString.hasSuffix(expectedMacSuffix) == true)
+        let macSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let macStoreJSON = Data("{\"version\":\"c351b0c\",\"published\":\"2026-04-01T00:00:00Z\",\"arch\":\"\(expectedMacArch)\",\"filename\":\"AliceHub-c351b0c\(expectedMacSuffix)\",\"size\":\(expectedMacSize),\"sha256\":\"\(macSha)\",\"downloadUrl\":\"\(expectedMacMirror)\",\"githubUrl\":\"https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c\(expectedMacSuffix)\"}".utf8)
+        let mergedMac = UpdateCheck.mergeMacStoreMirror(parsedMacGH!, latestData: macStoreJSON)
+        precondition(mergedMac.ipaURLs.count == 2)
+        precondition(mergedMac.ipaURLs[0].absoluteString == expectedMacMirror)
+        precondition(mergedMac.sha256 == macSha)
+        let macCommit = "abcdef0123456789abcdef0123456789abcdef01"
+        let fromMacStore = UpdateCheck.parseMacStoreLatest(macStoreJSON, currentCommit: macCommit)
+        precondition(fromMacStore?.tag == "c351b0c" && fromMacStore?.sha256 == macSha && fromMacStore?.ipaURLs.first?.absoluteString == expectedMacMirror)
+        precondition(UpdateCheck.parseMacStoreLatest(macStoreJSON, currentCommit: "c351b0c8aa2dc093969bff51696a12cc8edd5eb8") == nil)
+        let wrongArchJSON = Data("{\"version\":\"c351b0c\",\"arch\":\"\(wrongMacArch)\",\"filename\":\"AliceHub-c351b0c\(expectedMacSuffix)\",\"downloadUrl\":\"\(expectedMacMirror)\"}".utf8)
+        precondition(UpdateCheck.parseMacStoreLatest(wrongArchJSON, currentCommit: macCommit) == nil)
+        precondition(UpdateCheck.mergeMacStoreMirror(parsedMacGH!, latestData: wrongArchJSON).ipaURLs.count == 1)
 
         print("PASS: native and legacy save sync locations, scoped conflict resolution, legacy custom SaveFolder, same-named Game.id, all-saves export, and macOS cache isolation")
         print("PASS: folder import, Chinese/space paths, engine detection, launch plan, duplicate preservation, ZIP import")

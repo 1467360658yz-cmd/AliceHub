@@ -17,6 +17,7 @@ import {
 } from './detect.js';
 import { openZip } from './zip.js';
 import {
+  closeOpfsWorker,
   deleteOpfsGame,
   deleteSaveSlot,
   exportSaveSlotZip,
@@ -485,27 +486,16 @@ async function importFromDirectoryHandle(dirHandle) {
 }
 
 async function persistExtractedFiles(detected, items, sourceLabel) {
-  const useOpfs = isOpfsSupported();
-  const id = makeUniqueId(detected.engine, detected.gameId, useOpfs ? 'opfs' : 'session');
+  let useOpfs = isOpfsSupported();
   const existingGames = await listLibraryGames().catch(() => state.games);
-  const existingRecord = existingGames.find((g) => g.id === id) || null;
-  const previousOpfsDir = existingRecord?.opfsDirName || null;
-  const stagedOpfsDirName = useOpfs
+  let stagedOpfsDirName = useOpfs
     ? `${detected.engine}-${detected.gameId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
     : null;
-  let opfsDir = null;
-  const sessionMap = useOpfs ? null : new Map();
+  let totalBytes = 0;
 
   if (useOpfs) {
-    opfsDir = await getOpfsGameDir(stagedOpfsDirName, true);
-  } else {
-    showToast(t('toast.opfsFallback'), { duration: 4000 });
-  }
-
-  let totalBytes = 0;
-  let record = null;
-  try {
-    if (useOpfs) {
+    try {
+      const opfsDir = await getOpfsGameDir(stagedOpfsDirName, true);
       const dirCache = new Map();
       const OPFS_SMALL_FILE_LIMIT = 4 * 1024 * 1024; // 4 MiB
       const OPFS_SMALL_CONCURRENCY = 4;
@@ -562,7 +552,32 @@ async function persistExtractedFiles(detected, items, sourceLabel) {
       for (const item of largeItems) {
         await writeOne(item);
       }
-    } else {
+    } catch (opfsErr) {
+      if (stagedOpfsDirName) {
+        await deleteOpfsGame(stagedOpfsDirName).catch(() => {});
+      }
+      if (opfsErr?.name === 'AbortError') {
+        throw opfsErr;
+      }
+      // Gracefully fall back to session storage if OPFS is restricted or unsupported
+      // (e.g. Safari Private Browsing or missing createWritable/createSyncAccessHandle).
+      useOpfs = false;
+      stagedOpfsDirName = null;
+      totalBytes = 0;
+    } finally {
+      closeOpfsWorker();
+    }
+  }
+
+  const id = makeUniqueId(detected.engine, detected.gameId, useOpfs ? 'opfs' : 'session');
+  const existingRecord = existingGames.find((g) => g.id === id) || null;
+  const previousOpfsDir = useOpfs ? existingRecord?.opfsDirName || null : null;
+  const sessionMap = useOpfs ? null : new Map();
+
+  let record = null;
+  try {
+    if (!useOpfs) {
+      showToast(t('toast.opfsFallback'), { duration: 4000 });
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (i === 0 || (i + 1) % 8 === 0 || i === items.length - 1) {

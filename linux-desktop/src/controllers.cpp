@@ -37,31 +37,45 @@ static QString localPath(const QString &pathOrUrl)
 }
 
 // ================================================================ ImportController
+ImportController::~ImportController()
+{
+    cancel();
+}
+
 bool ImportController::importPath(const QString &pathOrUrl)
 {
     if (m_busy) return false;
     const QString src = QDir::cleanPath(localPath(pathOrUrl));
     if (!QFileInfo::exists(src)) { m_error = tr("Source does not exist"); emit changed(); emit failed(m_error); return false; }
-    m_busy = true; m_cancel = false; m_error.clear(); m_label = QFileInfo(src).fileName(); m_progress = -1;
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_cancel = cancel;
+    m_busy = true; m_error.clear(); m_label = QFileInfo(src).fileName(); m_progress = -1;
     emit changed();
     const QString root = Paths::dataRoot();
+    QPointer<ImportController> self(this);
+    QObject *dispatcher = Async::dispatcherFor(this);
     struct R { bool ok; CoreGame game; QString error; };
-    runAsync(this, [this, root, src] {
+    runAsync(this, [root, src, cancel, self, dispatcher] {
         R r{};
-        r.ok = Core::importSource(root, src, [this](const QString &label, quint64 done, quint64 total) {
+        r.ok = Core::importSource(root, src, [cancel, self, dispatcher](const QString &label, quint64 done, quint64 total) {
             const double p = total ? double(done) / double(total) : -1.0;
-            QMetaObject::invokeMethod(this, [this, label, p] { m_label = label; m_progress = p; emit changed(); }, Qt::QueuedConnection);
-            return !m_cancel.load();
+            Async::invokeOnGui(dispatcher, [self, label, p] {
+                if (!self) return;
+                self->m_label = label;
+                self->m_progress = p;
+                emit self->changed();
+            });
+            return !cancel->load();
         }, &r.game, &r.error);
         return r;
-    }, [this](const R &r) {
+    }, [this, cancel](const R &r) {
         m_busy = false;
         m_progress = r.ok ? 1.0 : -1;
-        m_error = r.ok ? QString() : (m_cancel ? tr("Cancelled") : r.error);
+        m_error = r.ok ? QString() : (cancel->load() ? tr("Cancelled") : r.error);
         emit changed();
         if (r.ok) emit imported(r.game.engine, r.game.name);
         else emit failed(m_error);
-    });
+    }, cancel);
     return true;
 }
 
@@ -374,6 +388,11 @@ void SaveController::installAllCgSaves(const QString &engine, const QString &nam
 }
 
 // ================================================================ GameTools
+GameTools::~GameTools()
+{
+    if (m_cancel) m_cancel->store(true);
+}
+
 QStringList GameTools::bootEntries(const QString &d) const { return Core::bootEntries(d); }
 QString GameTools::bootEntry(const QString &d) const { return Core::bootEntry(d); }
 bool GameTools::setBootEntry(const QString &d, const QString &e) { return Core::setBootEntry(d, e); }
@@ -458,15 +477,17 @@ QString GameTools::instanceMessage(int code)
 bool GameTools::copyInstance(int engine, const QString &name, const QString &newName)
 {
     if (m_busy) return false;
-    m_busy = true; m_cancel = false; emit changed();
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_cancel = cancel;
+    m_busy = true; emit changed();
     const QString root = Paths::dataRoot();
-    runAsync(this, [this, root, engine, name, newName] {
-        return Core::copyInstance(root, engine, name, newName, &m_cancel);
+    runAsync(this, [root, engine, name, newName, cancel] {
+        return Core::copyInstance(root, engine, name, newName, cancel.get());
     }, [this, engine, newName](int code) {
         m_busy = false; emit changed();
         emit instanceCopied(engine, newName, code == 0, instanceMessage(code));
         if (code == 0) emit libraryChanged();
-    });
+    }, cancel);
     return true;
 }
 
@@ -633,27 +654,30 @@ void DownloadQueue::pump()
     emitTasksChangedNow();
     const QString id = next->id;
     auto stop = next->stop;
+    QPointer<DownloadQueue> self(this);
+    QObject *dispatcher = Async::dispatcherFor(this);
     struct R { Core::OnlinePlanInfo info; };
-    runAsync(this, [this, id, stop] {
+    runAsync(this, [self, dispatcher, id, stop] {
         R r;
         QElapsedTimer workerThrottle;
         QString lastStep;
         r.info = Core::onlineInstall(id, [stop] { return stop->load(); },
-            [this, id, &workerThrottle, &lastStep](const QString &step, quint64 done, quint64 total) {
+            [self, dispatcher, id, &workerThrottle, &lastStep](const QString &step, quint64 done, quint64 total) {
                 constexpr qint64 kProgressThrottleMs = 100;
                 const bool stepChanged = (step != lastStep);
                 if (!stepChanged && workerThrottle.isValid() && workerThrottle.elapsed() < kProgressThrottleMs)
                     return;
                 lastStep = step;
                 workerThrottle.restart();
-                QMetaObject::invokeMethod(this, [this, id, step, done, total] {
-                    if (Task *t = find(id)) {
+                Async::invokeOnGui(dispatcher, [self, id, step, done, total] {
+                    if (!self) return;
+                    if (Task *t = self->find(id)) {
                         t->step = step;
                         t->done = done;
                         t->total = total;
-                        emitTasksProgressThrottled();
+                        self->emitTasksProgressThrottled();
                     }
-                }, Qt::QueuedConnection);
+                });
             });
         return r;
     }, [this, id](const R &r) {
@@ -668,7 +692,7 @@ void DownloadQueue::pump()
         emitTasksChangedNow();
         if (r.info.ok) emit installed(r.info.game.engine, r.info.game.name);
         pump();
-    });
+    }, stop);
 }
 
 void DownloadQueue::persist() const
@@ -702,6 +726,7 @@ WebDavController::WebDavController(SecretStore *secrets, EngineLauncher *launche
 
 WebDavController::~WebDavController()
 {
+    stop();
     releaseGameLock();
 }
 
@@ -780,9 +805,11 @@ void WebDavController::test()
 void WebDavController::syncNow(bool uploadOnly)
 {
     if (m_busy) return;
-    m_busy = true; m_stop = false; m_status = tr("Syncing…"); emit changed();
+    auto stopFlag = std::make_shared<std::atomic_bool>(false);
+    m_stop = stopFlag;
+    m_busy = true; m_status = tr("Syncing…"); emit changed();
     const QVariantMap cfg = m_cfg; const QString pw = password(); const QString root = Paths::dataRoot();
-    runAsync(this, [this, cfg, pw, root, uploadOnly] { return Core::webdavSyncAll(root, cfg, pw, uploadOnly, &m_stop); },
+    runAsync(this, [cfg, pw, root, uploadOnly, stopFlag] { return Core::webdavSyncAll(root, cfg, pw, uploadOnly, stopFlag.get()); },
         [this](const Core::WebDavResult &r) {
             m_busy = false;
             m_status = r.ok ? tr("Synced: %1 pulled, %2 pushed, %3 conflicts, %4 skipped").arg(r.pulled).arg(r.pushed).arg(r.conflicts).arg(r.skipped)
@@ -791,7 +818,7 @@ void WebDavController::syncNow(bool uploadOnly)
             emit changed();
             emit conflictsChanged();
             emit finished(r.ok, m_status);
-        });
+        }, stopFlag);
 }
 
 bool WebDavController::autoSyncActive() const
@@ -852,15 +879,17 @@ bool WebDavController::resolveConflict(int engine, const QString &name, const QS
             m_lockedGamePath = g.path;
         }
     }
-    m_busy = true; m_stop = false;
+    auto stopFlag = std::make_shared<std::atomic_bool>(false);
+    m_stop = stopFlag;
+    m_busy = true;
     m_status = keepCloud ? tr("Applying cloud save…") : tr("Uploading local save…");
     emit changed();
     const QVariantMap cfg = m_cfg;
     const QString pw = password();
     struct R { bool ok = false; QString error; };
-    runAsync(this, [this, root, cfg, pw, engine, name, relPath, keepCloud] {
+    runAsync(this, [root, cfg, pw, engine, name, relPath, keepCloud, stopFlag] {
         R r;
-        r.ok = Core::webdavResolveConflict(root, cfg, pw, engine, name, relPath, keepCloud, &r.error, &m_stop);
+        r.ok = Core::webdavResolveConflict(root, cfg, pw, engine, name, relPath, keepCloud, &r.error, stopFlag.get());
         return r;
     }, [this, relPath, keepCloud](const R &r) {
         releaseGameLock();
@@ -875,7 +904,7 @@ bool WebDavController::resolveConflict(int engine, const QString &name, const QS
         emit changed();
         emit conflictsChanged();
         emit finished(r.ok, m_status);
-    });
+    }, stopFlag);
     return true;
 }
 
@@ -897,7 +926,7 @@ void WebDavController::syncGame(int engine, const QString &name, bool uploadOnly
                 emit conflictsChanged();
             }
             if (done) done(o.r.ok, msg);
-        });
+        }, stop);
 }
 
 // ================================================================ UpdateChecker

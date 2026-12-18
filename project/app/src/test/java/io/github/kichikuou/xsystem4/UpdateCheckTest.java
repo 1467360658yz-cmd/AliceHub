@@ -3,6 +3,9 @@ package io.github.kichikuou.xsystem4;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -28,7 +31,9 @@ import org.robolectric.shadows.ShadowPackageManager;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.net.URL;
 import java.util.Collections;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -319,6 +324,11 @@ public class UpdateCheckTest {
         assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length + 1, sha, null));
         assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length,
                 "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", null));
+        // Blank, null, or malformed expectedSha256 must never silently pass verification
+        assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length, null, null));
+        assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length, "", null));
+        assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length, "   ", null));
+        assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length, "not-a-valid-sha256", null));
 
         File badMagic = new File(dir, "bad.apk");
         try (FileOutputStream fos = new FileOutputStream(badMagic)) {
@@ -407,5 +417,170 @@ public class UpdateCheckTest {
             assertTrue((started.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
             apk.delete();
         }
+    }
+
+    @Test
+    public void updateUrlAllowlistEnforcesHttpsAndTrustedHosts() throws Exception {
+        assertTrue(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c-arm64-v8a.apk")));
+        assertTrue(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://objects.githubusercontent.com/github-production-release-asset/foo.apk"), "github.com"));
+        assertTrue(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://release-assets.githubusercontent.com/foo.apk"), "github.com"));
+        assertTrue(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://store.000.moe/fdroid/repo/AliceHub-c351b0c-arm64-v8a.apk")));
+        assertTrue(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://cdn.000.moe/AliceHub.apk"), "store.000.moe"));
+        assertTrue(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://bucket.r2.cloudflarestorage.com/AliceHub.apk"), "store.000.moe"));
+
+        // Reject HTTP downgrades, non-HTTPS schemes, userinfo tricks, and untrusted hosts
+        assertFalse(AppUpdater.isAllowedUpdateUrl(
+                new URL("http://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/a.apk"), "github.com"));
+        assertFalse(AppUpdater.isAllowedUpdateUrl(
+                new URL("http://store.000.moe/fdroid/repo/a.apk"), "store.000.moe"));
+        assertFalse(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://evil.com/AliceHub.apk"), "github.com"));
+        assertFalse(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://evilgithub.com/AliceHub.apk"), "github.com"));
+        assertFalse(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://github.com.evil.com/AliceHub.apk"), "github.com"));
+        assertFalse(AppUpdater.isAllowedUpdateUrl(
+                new URL("https://github.com@evil.com/AliceHub.apk"), "github.com"));
+        assertFalse(AppUpdater.isAllowedUpdateUrl(
+                new URL("file:///data/local/tmp/evil.apk"), "github.com"));
+    }
+
+    private static SigningInfo signingInfoOf(Signature... sigs) {
+        SigningInfo si = new SigningInfo();
+        Shadows.shadowOf(si).setSignatures(sigs);
+        return si;
+    }
+
+    @Test
+    @Config(sdk = 32)
+    public void verifyApkPackageRequiresMatchingSigningCertificateAndPackageName() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ShadowPackageManager spm = Shadows.shadowOf(context.getPackageManager());
+        String pkgName = context.getPackageName();
+
+        Signature certA = new Signature(new byte[]{0x30, (byte) 0x82, 0x01, 0x0A, 0x11, 0x22, 0x33, 0x44});
+        Signature certB = new Signature(new byte[]{0x30, (byte) 0x82, 0x01, 0x0A, 0x55, 0x66, 0x77, (byte) 0x88});
+
+        PackageInfo installed = context.getPackageManager().getPackageInfo(pkgName, 0);
+        installed.signingInfo = signingInfoOf(certA);
+        installed.signatures = new Signature[]{certA};
+        spm.installPackage(installed);
+
+        File fakeApk = new File(UpdateApkProvider.Companion.updatesDir(context), "signed-test.apk");
+        assertTrue(fakeApk.getParentFile().exists() || fakeApk.getParentFile().mkdirs());
+        try (FileOutputStream fos = new FileOutputStream(fakeApk)) {
+            fos.write(new byte[]{0x50, 0x4B, 0x03, 0x04});
+        }
+
+        // 1. Matching packageName + matching cert -> accepted
+        PackageInfo matchingArchive = new PackageInfo();
+        matchingArchive.packageName = pkgName;
+        matchingArchive.signingInfo = signingInfoOf(certA);
+        spm.setPackageArchiveInfo(fakeApk.getAbsolutePath(), matchingArchive);
+        assertTrue(AppUpdater.verifyApkPackage(context, fakeApk));
+
+        // 2. Matching packageName + mismatched cert -> rejected
+        PackageInfo wrongCertArchive = new PackageInfo();
+        wrongCertArchive.packageName = pkgName;
+        wrongCertArchive.signingInfo = signingInfoOf(certB);
+        spm.setPackageArchiveInfo(fakeApk.getAbsolutePath(), wrongCertArchive);
+        assertFalse(AppUpdater.verifyApkPackage(context, fakeApk));
+
+        // 3. Matching packageName + missing certs -> rejected
+        PackageInfo unsignedArchive = new PackageInfo();
+        unsignedArchive.packageName = pkgName;
+        unsignedArchive.signingInfo = null;
+        unsignedArchive.signatures = null;
+        spm.setPackageArchiveInfo(fakeApk.getAbsolutePath(), unsignedArchive);
+        assertFalse(AppUpdater.verifyApkPackage(context, fakeApk));
+
+        // 4. Different packageName + matching cert -> rejected
+        PackageInfo wrongPkgArchive = new PackageInfo();
+        wrongPkgArchive.packageName = "com.evil.impostor";
+        wrongPkgArchive.signingInfo = signingInfoOf(certA);
+        spm.setPackageArchiveInfo(fakeApk.getAbsolutePath(), wrongPkgArchive);
+        assertFalse(AppUpdater.verifyApkPackage(context, fakeApk));
+
+        Set<String> certSetA = AppUpdater.extractSigningCertSha256Set$app_debug(matchingArchive);
+        Set<String> certSetB = AppUpdater.extractSigningCertSha256Set$app_debug(wrongCertArchive);
+        assertEquals(1, certSetA.size());
+        assertEquals(64, certSetA.iterator().next().length());
+        assertFalse(certSetA.equals(certSetB));
+
+        fakeApk.delete();
+    }
+
+    @Test
+    @Config(sdk = 27)
+    public void verifyApkPackagePreApi28UsesLegacySignatures() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ShadowPackageManager spm = Shadows.shadowOf(context.getPackageManager());
+        String pkgName = context.getPackageName();
+
+        Signature certA = new Signature(new byte[]{0x30, (byte) 0x82, 0x01, 0x0A, 0x11, 0x22, 0x33, 0x44});
+        Signature certB = new Signature(new byte[]{0x30, (byte) 0x82, 0x01, 0x0A, 0x55, 0x66, 0x77, (byte) 0x88});
+
+        PackageInfo installed = context.getPackageManager().getPackageInfo(pkgName, 0);
+        installed.signatures = new Signature[]{certA};
+        spm.installPackage(installed);
+
+        File fakeApk = new File(UpdateApkProvider.Companion.updatesDir(context), "signed-api27.apk");
+        assertTrue(fakeApk.getParentFile().exists() || fakeApk.getParentFile().mkdirs());
+        try (FileOutputStream fos = new FileOutputStream(fakeApk)) {
+            fos.write(new byte[]{0x50, 0x4B, 0x03, 0x04});
+        }
+
+        PackageInfo matchingArchive = new PackageInfo();
+        matchingArchive.packageName = pkgName;
+        matchingArchive.signatures = new Signature[]{certA};
+        spm.setPackageArchiveInfo(fakeApk.getAbsolutePath(), matchingArchive);
+        assertTrue(AppUpdater.verifyApkPackage(context, fakeApk));
+
+        PackageInfo wrongCertArchive = new PackageInfo();
+        wrongCertArchive.packageName = pkgName;
+        wrongCertArchive.signatures = new Signature[]{certB};
+        spm.setPackageArchiveInfo(fakeApk.getAbsolutePath(), wrongCertArchive);
+        assertFalse(AppUpdater.verifyApkPackage(context, fakeApk));
+
+        fakeApk.delete();
+    }
+
+    @Test
+    public void parseSha256SumsAndGitHubAssetDigestWork() throws Exception {
+        String shaArm64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        String shaHap   = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        String sums = "# checksums\n"
+                + shaArm64.toUpperCase(java.util.Locale.ROOT) + "  AliceHub-c351b0c-arm64-v8a.apk\n"
+                + shaHap + " *./AliceHub-c351b0c-ohos-unsigned.hap\n";
+
+        assertEquals(shaArm64, UpdateCheck.parseSha256Sums(sums, "AliceHub-c351b0c-arm64-v8a.apk"));
+        assertEquals(shaHap, UpdateCheck.parseSha256Sums(sums, "AliceHub-c351b0c-ohos-unsigned.hap"));
+        assertNull(UpdateCheck.parseSha256Sums(sums, "Missing.apk"));
+
+        JSONObject ghWithDigest = new JSONObject()
+                .put("tag_name", "c351b0c")
+                .put("name", "AliceHub c351b0c")
+                .put("body", "Notes")
+                .put("html_url", "https://github.com/TomorrowX6/AliceHub/releases/tag/c351b0c")
+                .put("assets", new JSONArray()
+                        .put(new JSONObject()
+                                .put("name", "AliceHub-c351b0c-arm64-v8a.apk")
+                                .put("size", 31_013_917L)
+                                .put("digest", "sha256:" + shaArm64.toUpperCase(java.util.Locale.ROOT))
+                                .put("browser_download_url", "https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c-arm64-v8a.apk"))
+                        .put(new JSONObject()
+                                .put("name", "SHA256SUMS.txt")
+                                .put("browser_download_url", "https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/SHA256SUMS.txt")));
+        UpdateCheck.ReleaseInfo parsed = UpdateCheck.INSTANCE.parseGitHubRelease(ghWithDigest);
+        assertNotNull(parsed);
+        assertEquals(shaArm64, parsed.getSha256());
+        assertEquals("https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/SHA256SUMS.txt",
+                UpdateCheck.INSTANCE.extractSha256SumsUrl(ghWithDigest));
     }
 }

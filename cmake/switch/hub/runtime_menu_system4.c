@@ -451,20 +451,23 @@ static int next_scale(int current, int direction, const int *steps, size_t count
     return steps[0];
 }
 
-static void set_env_var(const char *name, const char *value)
+static bool s_upscaler_override_set;
+static HubUpscaler s_upscaler_override = HUB_UPSCALER_DEFAULT;
+
+bool modifier_api_set_upscaler_json(const char *json);
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+__attribute__((weak)) bool modifier_api_set_upscaler_json(const char *json)
 {
-#ifdef _WIN32
-    _putenv_s(name, value ? value : "");
-#else
-    if (value)
-        setenv(name, value, 1);
-    else
-        unsetenv(name);
-#endif
+    (void)json;
+    modifier_api_reload_upscaler();
+    return true;
 }
+#endif
 
 static HubUpscaler current_upscaler_mode(void)
 {
+    if (s_upscaler_override_set)
+        return s_upscaler_override;
     const char *env = getenv("ALICEHUB_UPSCALER");
     if (!env || !*env)
         return HUB_UPSCALER_DEFAULT;
@@ -501,24 +504,17 @@ static const char *upscaler_label(HubUpscaler mode)
 
 static void apply_upscaler_mode(HubUpscaler mode)
 {
-    static const char *const tuning_vars[] = {
-        "ALICEHUB_UPSCALER_STRENGTH",
-        "ALICEHUB_UPSCALER_DEBLUR",
-        "ALICEHUB_UPSCALER_EDGE_THRESHOLD",
-        "ALICEHUB_UPSCALER_SOFTNESS",
-        "ALICEHUB_UPSCALER_ANTI_RING",
-        "ALICEHUB_UPSCALER_VIBRANCE",
-        "ALICEHUB_UPSCALER_GAMMA",
-        "ALICEHUB_UPSCALER_MIN_SCALE",
-    };
     const char *val = hub_upscaler_value(mode);
-    set_env_var("ALICEHUB_UPSCALER", val ? val : "default");
-    for (size_t i = 0; i < SDL_arraysize(tuning_vars); ++i)
-        set_env_var(tuning_vars[i], NULL);
+    if (!val || !*val)
+        val = "default";
+    s_upscaler_override = mode;
+    s_upscaler_override_set = true;
     const char *game_dir = getenv("ALICEHUB_GAME_DIR");
     if (game_dir && *game_dir)
         hub_game_upscaler_set(game_dir, mode);
-    modifier_api_reload_upscaler();
+    char json[64];
+    snprintf(json, sizeof(json), "{\"mode\":\"%s\"}", val);
+    modifier_api_set_upscaler_json(json);
 }
 
 static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)

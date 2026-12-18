@@ -631,4 +631,65 @@ describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
 
     bridge.dispose();
   });
+
+  it('guards System 3 FM pumpFmBuffer against re-entering WASM while Asyncify is suspended', () => {
+    const mod = createMockWasmModule();
+    let audioCallbackCalls = 0;
+    let mallocCalls = 0;
+    const origMalloc = mod._malloc.bind(mod);
+    const origAudioCallback = mod._audio_callback.bind(mod);
+    mod._malloc = (size) => {
+      mallocCalls += 1;
+      return origMalloc(size);
+    };
+    mod._audio_callback = (ptr, frames) => {
+      audioCallbackCalls += 1;
+      return origAudioCallback(ptr, frames);
+    };
+    mod.Asyncify = { state: 0 };
+
+    const { MockAudioContext, MockAudioBuffer, instances } = createMockAudioContextClass();
+    const bridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+
+    bridge.audio.enable_audio_hook();
+    const ctx = instances[0];
+    const sp = ctx.scriptProcessors[0];
+    const mallocAfterEnable = mallocCalls;
+
+    // 1. Normal state (Asyncify.state === 0): renders live PCM
+    const outBuf = new MockAudioBuffer(2, 128, 44100);
+    sp.onaudioprocess({ outputBuffer: outBuf });
+    assert.equal(audioCallbackCalls, 1);
+    assert.equal(outBuf.getChannelData(0)[0], 0.5);
+    assert.equal(outBuf.getChannelData(1)[0], -0.5);
+
+    // 2. Asyncify unwinding (state === 1): must NOT call _audio_callback or _malloc (even for oversized buffer!)
+    mod.Asyncify.state = 1;
+    const bigBuf = new MockAudioBuffer(2, 4096, 44100);
+    bigBuf.getChannelData(0).fill(99);
+    bigBuf.getChannelData(1).fill(99);
+    sp.onaudioprocess({ outputBuffer: bigBuf });
+    assert.equal(audioCallbackCalls, 1, 'Must not re-enter _audio_callback while Asyncify is unwinding');
+    assert.equal(mallocCalls, mallocAfterEnable, 'Must not call _malloc while Asyncify is unwinding');
+    assert.equal(bigBuf.getChannelData(0)[0], 0);
+    assert.equal(bigBuf.getChannelData(1)[0], 0);
+
+    // 3. Asyncify rewinding (state === 2): also guarded cleanly
+    mod.Asyncify.state = 2;
+    outBuf.getChannelData(0).fill(99);
+    outBuf.getChannelData(1).fill(99);
+    sp.onaudioprocess({ outputBuffer: outBuf });
+    assert.equal(audioCallbackCalls, 1, 'Must not re-enter _audio_callback while Asyncify is rewinding');
+    assert.equal(outBuf.getChannelData(0)[0], 0);
+    assert.equal(outBuf.getChannelData(1)[0], 0);
+
+    // 4. Asyncify idle again (state === 0): live FM resumes immediately
+    mod.Asyncify.state = 0;
+    sp.onaudioprocess({ outputBuffer: outBuf });
+    assert.equal(audioCallbackCalls, 2);
+    assert.equal(outBuf.getChannelData(0)[0], 0.5);
+    assert.equal(outBuf.getChannelData(1)[0], -0.5);
+
+    bridge.dispose();
+  });
 });

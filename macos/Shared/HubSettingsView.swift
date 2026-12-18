@@ -129,6 +129,19 @@ struct HubSettingsView: View {
                     }
                 }.listRowBackground(HubTheme.surface)
                 Section("下载") {
+                    Toggle("检查更新", isOn: $checkForUpdates)
+                    Button { checkUpdateNow() } label: {
+                        HStack {
+                            Text("立即检查更新").foregroundColor(HubTheme.text)
+                            Spacer()
+                            if checkingUpdate {
+                                ProgressView()
+                            } else {
+                                Text(UpdateCheck.currentVersionLabel)
+                                    .foregroundColor(HubTheme.secondary)
+                            }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(checkingUpdate)
                     Toggle("在线安装", isOn: Binding(
                         get: { onlineInstall },
                         set: { enabled in if enabled { onlineDisclaimer = true } else { onlineInstall = false } }

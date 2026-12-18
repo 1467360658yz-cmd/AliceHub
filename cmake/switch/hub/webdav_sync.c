@@ -411,7 +411,7 @@ static bool write_file_atomic(const char *path, const void *data, size_t len, mo
     bool ok = (len == 0 || fwrite(data, 1, len, fp) == len);
     if (ok && fflush(fp) != 0)
         ok = false;
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
     if (ok && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != ENOSYS)
         ok = false;
 #endif
@@ -420,9 +420,9 @@ static bool write_file_atomic(const char *path, const void *data, size_t len, mo
     /* Recheck after slow GET, backup and flush, just before publishing. */
     if (ok && expected_hash && !local_save_matches(path, expected_hash))
         ok = false;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
     (void)mode;
-    /* fsdev cannot replace an existing file with a single rename. */
+    /* Switch fsdev and PS Vita ux0: cannot replace an existing file with a single rename. */
     ok = ok && hub_save_replace_file(tmp, path, expected_hash && !*expected_hash);
 #else
     if (ok && mode && chmod(tmp, mode) != 0)
@@ -1791,7 +1791,7 @@ static bool scan_local_recursive(const char *dir, const char *prefix, unsigned d
                 continue;
         }
         struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
         if (stat(full, &st) != 0)
             continue;
 #else
@@ -2147,7 +2147,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
     if (mkdir(dir_copy, 0777) != 0 && errno != EEXIST)
         return false;
 
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
     struct stat base_st;
     if (lstat(local_dir, &base_st) != 0 || S_ISLNK(base_st.st_mode) || !S_ISDIR(base_st.st_mode))
         return false;
@@ -2159,7 +2159,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
 
     char cur[WEBDAV_PATH_BUF];
     if ((size_t)snprintf(cur, sizeof(cur), "%s", local_dir) >= sizeof(cur)) {
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
         free(base_real);
 #endif
         return false;
@@ -2167,7 +2167,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
 
     char rel_copy[512];
     if ((size_t)snprintf(rel_copy, sizeof(rel_copy), "%s", rel_path) >= sizeof(rel_copy)) {
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
         free(base_real);
 #endif
         return false;
@@ -2176,7 +2176,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
     char *saveptr = NULL;
     char *tok = strtok_r(rel_copy, "/", &saveptr);
     if (!tok) {
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
         free(base_real);
 #endif
         return false;
@@ -2184,7 +2184,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
     while (tok) {
         char *next = strtok_r(NULL, "/", &saveptr);
         if (!is_safe_segment(tok)) {
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
             free(base_real);
 #endif
             return false;
@@ -2192,7 +2192,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
         size_t clen = strlen(cur);
         int n = snprintf(cur + clen, sizeof(cur) - clen, "/%s", tok);
         if (n < 0 || (size_t)n >= sizeof(cur) - clen) {
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
             free(base_real);
 #endif
             return false;
@@ -2200,7 +2200,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
         if (next) {
             /* Intermediate directory: reject symlink, create if missing, check containment */
             struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
             if (stat(cur, &st) == 0) {
                 if (!S_ISDIR(st.st_mode))
                     return false;
@@ -2241,7 +2241,11 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
 #endif
         } else {
             /* Final target leaf: reject if symlink or directory */
-#ifndef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
+            struct stat st;
+            if (stat(cur, &st) == 0 && S_ISDIR(st.st_mode))
+                return false;
+#else
             struct stat st;
             if (lstat(cur, &st) == 0 && (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode))) {
                 free(base_real);
@@ -2252,7 +2256,7 @@ static bool ensure_safe_local_target(const char *local_dir, const char *rel_path
         tok = next;
     }
 
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
     free(base_real);
 #endif
     snprintf(out_full, WEBDAV_PATH_BUF, "%s", cur);
@@ -3002,7 +3006,7 @@ static bool is_safe_rel_path(const char *rel, bool allow_conflict)
 static bool stat_regular_size(const char *path, int64_t *out_size)
 {
     struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
         return false;
 #else
@@ -3099,7 +3103,7 @@ static bool scan_conflict_files_recursive(const char *dir, const char *prefix,
                 continue;
         }
         struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
         if (stat(full, &st) != 0)
             continue;
 #else

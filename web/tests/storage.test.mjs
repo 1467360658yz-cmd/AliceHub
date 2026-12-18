@@ -2,10 +2,15 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  closeOpfsWorker,
   deleteSaveSlot,
   exportSaveSlotZip,
+  hasMainThreadOpfsWritable,
+  isOpfsSupported,
   listAllSaveSlots,
   openIdbfsDb,
+  OPFS_SYNC_WORKER_CODE,
+  resetOpfsWorkerState,
   writeFileToOpfs,
 } from '../js/storage.js';
 import { openZip } from '../js/zip.js';
@@ -342,5 +347,201 @@ describe('storage.js — Emscripten IDBFS schema & repair', () => {
     assert.equal(pipedPayloads.length, 1);
     assert.equal(pipedPayloads[0].name, 'b.dat');
     assert.deepEqual(pipedPayloads[0].chunks[0], new Uint8Array([4, 5]));
+  });
+
+  it('detects Safari OPFS capability accurately and writes Blob, TypedArray, and ReadableStream via Dedicated Worker createSyncAccessHandle', async () => {
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const prevFileHandle = Object.getOwnPropertyDescriptor(globalThis, 'FileSystemFileHandle');
+    const prevWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+    const prevCreateObjUrl = URL.createObjectURL;
+    const prevRevokeObjUrl = URL.revokeObjectURL;
+
+    const restore = (name, desc) => {
+      if (desc) Object.defineProperty(globalThis, name, desc);
+      else delete globalThis[name];
+    };
+
+    const setGlobal = (name, value) => {
+      Object.defineProperty(globalThis, name, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    };
+
+    const revokedUrls = [];
+    let workerSpawnCount = 0;
+    let workerTerminatedCount = 0;
+
+    // Compile and execute the real OPFS_SYNC_WORKER_CODE inside an in-process mock Worker
+    class InProcessOpfsWorker {
+      constructor(url) {
+        workerSpawnCount += 1;
+        this.url = url;
+        this.onmessage = null;
+        this.onerror = null;
+        this.onmessageerror = null;
+        this._self = {
+          onmessage: null,
+          postMessage: (data) => {
+            queueMicrotask(() => this.onmessage?.({ data }));
+          },
+        };
+        const fn = new Function('self', OPFS_SYNC_WORKER_CODE);
+        fn(this._self);
+      }
+      postMessage(data) {
+        queueMicrotask(() => this._self.onmessage?.({ data }));
+      }
+      terminate() {
+        workerTerminatedCount += 1;
+      }
+    }
+
+    const storedFiles = new Map();
+    function makeSafariDirHandle({ asyncSyncAccess = false, allowSyncAccess = true } = {}) {
+      const subdirs = new Map();
+      const files = new Map();
+      return {
+        async getDirectoryHandle(name) {
+          if (!subdirs.has(name)) {
+            subdirs.set(name, makeSafariDirHandle({ asyncSyncAccess, allowSyncAccess }));
+          }
+          return subdirs.get(name);
+        },
+        async getFileHandle(name) {
+          if (!files.has(name)) {
+            const state = { bytes: new Uint8Array(0), flushed: false, closed: false };
+            storedFiles.set(name, state);
+            const handle = {};
+            // Safari main thread has NO createWritable(); only createSyncAccessHandle() inside a Worker!
+            if (allowSyncAccess) {
+              handle.createSyncAccessHandle = async () => {
+                const wrap = (v) => (asyncSyncAccess ? Promise.resolve(v) : v);
+                return {
+                  truncate(size) {
+                    const next = new Uint8Array(size);
+                    next.set(state.bytes.subarray(0, Math.min(size, state.bytes.length)));
+                    state.bytes = next;
+                    return wrap(undefined);
+                  },
+                  write(view, opts = {}) {
+                    const at = opts.at || 0;
+                    const src = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+                    // Simulate partial write to verify writeAll loop handles short writes cleanly
+                    const toWrite = Math.min(src.byteLength, 3);
+                    const end = at + toWrite;
+                    if (end > state.bytes.length) {
+                      const next = new Uint8Array(end);
+                      next.set(state.bytes);
+                      state.bytes = next;
+                    }
+                    state.bytes.set(src.subarray(0, toWrite), at);
+                    return wrap(toWrite);
+                  },
+                  flush() {
+                    state.flushed = true;
+                    return wrap(undefined);
+                  },
+                  close() {
+                    state.closed = true;
+                    return wrap(undefined);
+                  },
+                };
+              };
+            }
+            files.set(name, handle);
+          }
+          return files.get(name);
+        },
+      };
+    }
+
+    try {
+      resetOpfsWorkerState();
+      setGlobal('navigator', { storage: { getDirectory: async () => ({}) } });
+      URL.createObjectURL = () => 'blob:alicehub-opfs-worker';
+      URL.revokeObjectURL = (u) => revokedUrls.push(u);
+
+      // 1. Chrome / Edge / Firefox: FileSystemFileHandle.prototype.createWritable exists
+      class ChromeFileHandle {
+        createWritable() {}
+      }
+      setGlobal('FileSystemFileHandle', ChromeFileHandle);
+      setGlobal('Worker', undefined);
+      assert.equal(hasMainThreadOpfsWritable(), true);
+      assert.equal(isOpfsSupported(), true);
+
+      // 2. Safari-like without Worker: NOT supported (must NOT falsely report true!)
+      class SafariFileHandle {}
+      setGlobal('FileSystemFileHandle', SafariFileHandle);
+      setGlobal('Worker', undefined);
+      assert.equal(hasMainThreadOpfsWritable(), false);
+      assert.equal(isOpfsSupported(), false);
+
+      // 3. Safari / iOS Safari with Dedicated Worker: supported via Worker createSyncAccessHandle
+      setGlobal('Worker', InProcessOpfsWorker);
+      assert.equal(hasMainThreadOpfsWritable(), false);
+      assert.equal(isOpfsSupported(), true);
+
+      // Test Safari 16.4+ synchronous access handle: Blob, sub-view Uint8Array, ReadableStream, and empty Blob
+      const safariDir = makeSafariDirHandle({ asyncSyncAccess: false });
+      const blobData = new Uint8Array([10, 20, 30, 40, 50, 60, 70]);
+      await writeFileToOpfs(safariDir, 'Data/blob.dat', new Blob([blobData]));
+      assert.deepEqual(storedFiles.get('blob.dat').bytes, blobData);
+      assert.equal(storedFiles.get('blob.dat').flushed, true);
+      assert.equal(storedFiles.get('blob.dat').closed, true);
+
+      const backing = new Uint8Array([99, 1, 2, 3, 4, 5, 88]);
+      const sliceView = backing.subarray(1, 6);
+      await writeFileToOpfs(safariDir, 'Data/typed.dat', sliceView);
+      assert.deepEqual(storedFiles.get('typed.dat').bytes, new Uint8Array([1, 2, 3, 4, 5]));
+      assert.equal(backing.byteLength, 7, 'Caller backing ArrayBuffer must NOT be detached');
+
+      await writeFileToOpfs(
+        safariDir,
+        'Data/stream.dat',
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new Uint8Array([11, 22, 33, 44]));
+            c.enqueue(new Uint8Array([55, 66, 77]));
+            c.close();
+          },
+        }),
+      );
+      assert.deepEqual(storedFiles.get('stream.dat').bytes, new Uint8Array([11, 22, 33, 44, 55, 66, 77]));
+      assert.equal(storedFiles.get('stream.dat').flushed, true);
+      assert.equal(storedFiles.get('stream.dat').closed, true);
+
+      await writeFileToOpfs(safariDir, 'empty.dat', new Blob([]));
+      assert.deepEqual(storedFiles.get('empty.dat').bytes, new Uint8Array(0));
+
+      // Test Safari 15.2–16.3 async Promise-returning access handle
+      const oldSafariDir = makeSafariDirHandle({ asyncSyncAccess: true });
+      await writeFileToOpfs(oldSafariDir, 'legacy.dat', new Uint8Array([7, 8, 9, 10, 11]));
+      assert.deepEqual(storedFiles.get('legacy.dat').bytes, new Uint8Array([7, 8, 9, 10, 11]));
+      assert.equal(storedFiles.get('legacy.dat').closed, true);
+
+      // Single reusable worker spawned and cleanly torn down + Blob URL revoked on closeOpfsWorker()
+      assert.equal(workerSpawnCount, 1);
+      closeOpfsWorker();
+      assert.equal(workerTerminatedCount, 1);
+      assert.deepEqual(revokedUrls, ['blob:alicehub-opfs-worker']);
+
+      // 4. When worker reports missing createSyncAccessHandle, reject with OPFS_UNSUPPORTED and disable future OPFS attempts
+      const unsupportedDir = makeSafariDirHandle({ allowSyncAccess: false });
+      await assert.rejects(
+        () => writeFileToOpfs(unsupportedDir, 'fail.dat', new Uint8Array([1, 2])),
+        (err) => err?.code === 'OPFS_UNSUPPORTED',
+      );
+      assert.equal(isOpfsSupported(), false);
+    } finally {
+      resetOpfsWorkerState();
+      restore('navigator', prevNavigator);
+      restore('FileSystemFileHandle', prevFileHandle);
+      restore('Worker', prevWorker);
+      URL.createObjectURL = prevCreateObjUrl;
+      URL.revokeObjectURL = prevRevokeObjUrl;
+    }
   });
 });

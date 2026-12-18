@@ -51,6 +51,7 @@ static uint32_t live_state_req_seq = 0;
 static uint32_t live_state_built_seq = 0;
 static uint32_t live_state_session_gen = 0;
 static bool session_active = false;
+static atomic_int session_state = 0; /* 0 = initial, 1 = active, -1 = inactive/torn down */
 static pthread_t owner_thread;
 static bool owner_thread_valid = false;
 static atomic_bool owner_recorded = false;
@@ -543,9 +544,18 @@ static void oyr_apply_fixed_indices_locked(void) {
 }
 
 static void refresh_escalayer_cache_locked(void) {
-	if (!nact)
+	int st = atomic_load_explicit(&session_state, memory_order_acquire);
+	if (st < 0 || !nact) {
+		reset_cache_indices_locked();
 		return;
-	const char *sco0 = (nact->files.cnt[DRIFILE_SCO] > 0) ? nact->files.game_fname[DRIFILE_SCO][0] : NULL;
+	}
+	bool has_sco = (nact->files.cnt[DRIFILE_SCO] > 0 && nact->files.game_fname[DRIFILE_SCO][0] != NULL);
+	bool has_ain = (nact->ain.varnum > 0 && nact->ain.var != NULL);
+	if (st == 0 && !has_sco && !has_ain) {
+		reset_cache_indices_locked();
+		return;
+	}
+	const char *sco0 = has_sco ? nact->files.game_fname[DRIFILE_SCO][0] : NULL;
 	if (esc_cache.checked && esc_cache.ain_ptr == nact->ain.var &&
 	    esc_cache.varnum == nact->ain.varnum && esc_cache.sco_fname == sco0)
 		return;
@@ -790,7 +800,7 @@ static const char *game_id_str(enum s35_mod_game g) {
 }
 
 static inline bool esc_valid_var(int idx) {
-	return idx >= 0 && idx < 65537 && (nact->ain.varnum <= 0 || idx < nact->ain.varnum);
+	return nact && idx >= 0 && idx < 65537 && (nact->ain.varnum <= 0 || idx < nact->ain.varnum);
 }
 
 static vmvar_t clamp_u16(int v) {
@@ -2291,6 +2301,7 @@ void escalayer_modifier_tick(void)
 		owner_thread = pthread_self();
 		owner_thread_valid = true;
 		session_active = true;
+		atomic_store_explicit(&session_state, 1, memory_order_release);
 		pthread_mutex_unlock(&live_state_lock);
 		atomic_store_explicit(&owner_recorded, true, memory_order_release);
 	}
@@ -2347,6 +2358,12 @@ void escalayer_modifier_tick(void)
 
 void escalayer_modifier_reset(bool active)
 {
+	if (!active) {
+		/* Mark session inactive BEFORE resetting cache so concurrent UI readers cannot
+		 * re-enter refresh_escalayer_cache_locked() against a tearing-down nact. */
+		atomic_store_explicit(&session_state, -1, memory_order_release);
+	}
+
 	pthread_mutex_lock(&esc_cache_lock);
 	reset_cache_indices_locked();
 	s_none_state_published = false;
@@ -2379,8 +2396,10 @@ void escalayer_modifier_reset(bool active)
 	if (active) {
 		owner_thread = pthread_self();
 		owner_thread_valid = true;
+		atomic_store_explicit(&session_state, 1, memory_order_release);
 	} else {
 		owner_thread_valid = false;
+		atomic_store_explicit(&session_state, -1, memory_order_release);
 	}
 	pthread_cond_broadcast(&live_state_cond);
 	pthread_mutex_unlock(&live_state_lock);

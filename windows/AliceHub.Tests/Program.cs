@@ -36,7 +36,8 @@ void Check(bool condition, string message)
 
 bool portableChecks = args is ["--portable-checks"];
 bool saveChecksOnly = args is ["--save-checks"];
-string baseTestRoot = !portableChecks && !saveChecksOnly && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
+bool updaterChecksOnly = args is ["--updater-checks"];
+string baseTestRoot = !portableChecks && !saveChecksOnly && !updaterChecksOnly && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
     ? Path.GetFullPath(args[0])
     : Path.Combine(Path.GetTempPath(), $"alicehub-winui-test-{Guid.NewGuid():N}");
 string root = Path.Combine(baseTestRoot, $"run-{Guid.NewGuid():N}");
@@ -59,6 +60,12 @@ try
         await AllCgSaveCatalogTests.RunAsync(root, Check);
         await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
         Console.WriteLine($"Save workflow checks: {checks - failures}/{checks} passed.");
+        return failures == 0 ? 0 : 1;
+    }
+    if (updaterChecksOnly)
+    {
+        await TestAppUpdaterAsync();
+        Console.WriteLine($"Updater checks: {checks - failures}/{checks} passed.");
         return failures == 0 ? 0 : 1;
     }
 
@@ -186,6 +193,7 @@ try
     if (portableChecks)
     {
         Console.WriteLine("Portable subset skips NTFS junctions, Windows translation pipes and the packaged app checks.");
+        await TestAppUpdaterAsync();
         await TranslationTests.RunPortableAsync(root, Check);
         await OnlineHttpTests.RunAsync(Path.Combine(root, "http-installs"), Check);
         Console.WriteLine($"Portable workflow checks: {checks - failures}/{checks} passed (excludes Windows-only tests).");
@@ -2829,11 +2837,20 @@ async Task TestAppUpdaterAsync()
     string sha = Convert.ToHexString(SHA256.HashData(zip));
     const string assetName = "AliceHub-v2-windows-x86_64.zip";
     const string notes = "\r\n## What’s new\r\n\r\n\r\n - [Engine fixes](https://example.test)\r\n* More\n ";
-    string MakeReleaseJson(string asset, string? title = "AliceHub 2.0", string? body = notes, string? digest = null) =>
+    string MakeReleaseJson(string asset, string? title = "AliceHub 2.0", string? body = notes, string? digest = null, string? downloadUrl = null) =>
         JsonSerializer.Serialize(new
         {
             tag_name = "v2", name = title, body,
-            assets = new[] { new { name = asset, size = zip.Length, browser_download_url = "https://example.test/" + assetName, digest } },
+            assets = new[]
+            {
+                new
+                {
+                    name = asset,
+                    size = zip.Length,
+                    browser_download_url = downloadUrl ?? $"https://github.com/TomorrowX6/AliceHub/releases/download/v2/{assetName}",
+                    digest,
+                }
+            },
         });
 
     UpdateReleaseInfo release = UpdateChecker.ParseLatestReleaseJson(MakeReleaseJson(assetName, digest: $"sha256:{sha}"))!;
@@ -2870,7 +2887,7 @@ async Task TestAppUpdaterAsync()
     string downloaded = await AppUpdater.DownloadInstallerAsync(http, setup);
     Check(File.ReadAllBytes(downloaded).SequenceEqual(zip), "Verified installer is staged without ZIP extraction");
     Directory.Delete(Path.GetDirectoryName(downloaded)!, true);
-    foreach (var invalid in new[] { setup with { Sha256 = null }, setup with { Sha256 = new string('0', 64) },
+    foreach (var invalid in new[] { setup with { Sha256 = null }, setup with { Sha256 = "" }, setup with { Sha256 = new string('0', 64) },
         setup with { SizeBytes = zip.Length + 1 }, setup with { DownloadUrl = release.DownloadUrl } })
     {
         bool rejected = false;
@@ -2882,11 +2899,25 @@ async Task TestAppUpdaterAsync()
     Check(File.ReadAllBytes(staged.ZipPath).SequenceEqual(zip) && !File.Exists(staged.ZipPath + ".part")
         && staged.ExtractedRoot == Path.Combine(staged.StagingRoot, "extracted", "AliceHub"),
         "ZIP is published and a wrapped payload root resolved");
-    using var flatHttp = new HttpClient(new TestUpdateHandler(CreateUpdateZip(("AliceHub.exe", "flat launcher"))));
+    byte[] flatZip = CreateUpdateZip(("AliceHub.exe", "flat launcher"));
+    string flatSha = Convert.ToHexString(SHA256.HashData(flatZip));
+    using var flatHttp = new HttpClient(new TestUpdateHandler(flatZip));
     StagedAppUpdate flat = await AppUpdater.DownloadAndStageUpdateAsync(flatHttp,
-        release with { TagName = "flat", SizeBytes = 0, Sha256 = null }, dataRoot);
-    Check(flat.ExtractedRoot == Path.Combine(flat.StagingRoot, "extracted"), "Flat update payload is resolved");
-    await CheckRejectedAsync("bad-sha", zip, sha256: new string('0', 64));
+        release with
+        {
+            TagName = "flat",
+            DownloadUrl = $"https://store.000.moe/releases/{assetName}",
+            SizeBytes = 0,
+            Sha256 = flatSha,
+        }, dataRoot);
+    Check(flat.ExtractedRoot == Path.Combine(flat.StagingRoot, "extracted"), "Flat update payload is resolved from trusted store mirror with verified SHA-256");
+    await CheckRejectedAsync("missing-sha", zip, explicitSha256: null, useExplicitSha: true);
+    await CheckRejectedAsync("blank-sha", zip, explicitSha256: "   ", useExplicitSha: true);
+    await CheckRejectedAsync("bad-sha", zip, explicitSha256: new string('0', 64), useExplicitSha: true);
+    await CheckRejectedAsync("untrusted-host", zip, downloadUrl: $"https://example.test/{assetName}");
+    await CheckRejectedAsync("untrusted-repo", zip, downloadUrl: $"https://github.com/EvilOrg/AliceHub/releases/download/v2/{assetName}");
+    await CheckRejectedAsync("http-downgrade", zip, downloadUrl: $"http://github.com/TomorrowX6/AliceHub/releases/download/v2/{assetName}");
+    await CheckRejectedAsync("mirror-lookalike", zip, downloadUrl: $"https://store.000.moe.evil.test/releases/{assetName}");
     await CheckRejectedAsync("bad-size", zip, size: zip.Length + 1);
     await CheckRejectedAsync("empty", []);
     await CheckRejectedAsync("zip-slip", CreateUpdateZip(("AliceHub.exe", "launcher"), ("dir/../../escaped.txt", "bad")));
@@ -2926,20 +2957,26 @@ async Task TestAppUpdaterAsync()
 
     string scriptPath = AppUpdater.CreateWindowsUpdateScript(staged, installDir, dataRoot, Environment.ProcessId);
     string script = File.ReadAllText(scriptPath);
+    int catchIndex = script.IndexOf("catch {", StringComparison.Ordinal);
+    int throwIndex = catchIndex >= 0 ? script.IndexOf("throw $failure", catchIndex, StringComparison.Ordinal) : -1;
+    string catchBody = catchIndex >= 0 && throwIndex > catchIndex ? script[catchIndex..throwIndex] : "";
     Check(Path.GetDirectoryName(scriptPath) == staged.StagingRoot
         && new[] { "AliceHub-data", "games", "backups", "saves", "SaveData", "settings.json" }.All(n => script.Contains($"'{n}'"))
         && script.Contains(Path.GetRelativePath(installDir, dataRoot).Replace("'", "''"))
-        && script.Contains("WaitForExit(30000)") && script.Contains("Start-Process -FilePath (Join-Path $installDir 'AliceHub.exe')"),
-        "PowerShell updater contains preserved paths, process wait and relaunch");
+        && script.Contains("WaitForExit(30000)") && script.Contains("Start-Process -FilePath (Join-Path $installDir 'AliceHub.exe')")
+        && catchBody.Contains("Start-Process -FilePath $exePath -WorkingDirectory $installDir")
+        && catchBody.Contains("update-error.log"),
+        "PowerShell updater contains preserved paths, process wait, relaunch, and rollback recovery relaunch");
 
-    async Task CheckRejectedAsync(string tag, byte[] body, long size = 0, string? sha256 = null)
+    async Task CheckRejectedAsync(string tag, byte[] body, long size = 0, string? explicitSha256 = null, bool useExplicitSha = false, string? downloadUrl = null)
     {
         using var invalidHttp = new HttpClient(new TestUpdateHandler(body));
         bool rejected = false;
+        string? sha256 = useExplicitSha ? explicitSha256 : Convert.ToHexString(SHA256.HashData(body));
         try
         {
             await AppUpdater.DownloadAndStageUpdateAsync(invalidHttp,
-                release with { TagName = tag, SizeBytes = size, Sha256 = sha256 }, dataRoot);
+                release with { TagName = tag, SizeBytes = size, Sha256 = sha256, DownloadUrl = downloadUrl ?? release.DownloadUrl }, dataRoot);
         }
         catch (InvalidDataException)
         {

@@ -378,7 +378,7 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], char target[HUB
         card_lift[selected % CARD_COUNT] = 1.0f;
     size_t page = selected / CARD_COUNT * CARD_COUNT, loaded = 0;
     int accepted = 0;
-    bool redraw = true;
+    int dirty_frames = 2;
     bool wait_for_a_release = initial_error != NULL;
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -404,12 +404,13 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], char target[HUB
                 }
                 snprintf(error_game, sizeof(error_game), "%s", names[selected]);
             }
-            redraw = true;
+            dirty_frames = 2;
         }
         if (count && (keys & directions)) {
             size_t next = keys & (HidNpadButton_Up | HidNpadButton_Left)
                 ? (selected + count - 1) % count : (selected + 1) % count;
-            redraw |= selected != next || error != NULL;
+            if (selected != next || error != NULL)
+                dirty_frames = 2;
             selected = next;
             error = NULL;
         }
@@ -422,31 +423,34 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], char target[HUB
             memset(card_lift, 0, sizeof(card_lift));
             page = first;
             loaded = 0;
+            dirty_frames = 2;
         }
         if (count) {
             size_t active_slot = selected - first;
             for (size_t s = 0; s < CARD_COUNT; ++s) {
                 float target_lift = (s == active_slot) ? 1.0f : 0.0f;
                 if (ui_step_exp_f(&card_lift[s], target_lift, 16u, 38.0f, 0.015f))
-                    redraw = true;
+                    dirty_frames = 2;
             }
         }
-        if (!redraw && loaded < CARD_COUNT && first + loaded < count) {
+        if (dirty_frames == 0 && loaded < CARD_COUNT && first + loaded < count) {
             char path[512];
             if ((size_t)snprintf(path, sizeof(path), GAMES "/%s", names[first + loaded]) < sizeof(path)) {
                 covers[loaded] = picker_art_cover(path, ART_WIDTH, ART_HEIGHT);
-                redraw = covers[loaded] != NULL;
+                if (covers[loaded] != NULL)
+                    dirty_frames = 2;
             }
             ++loaded;
         }
-        // The linear framebuffer retains its pixels between presentations.
-        picker_begin(picker, false);
-        if (redraw) {
+        // Double-buffered linear framebuffer: refresh both backbuffers after any state change,
+        // and only present while dirty so stale backbuffers cannot flicker.
+        if (dirty_frames > 0) {
+            picker_begin(picker, false);
             picker_draw(picker, names, count, selected, logo, covers, card_lift, bg_cache,
                         base_accent, error_game, error);
-            redraw = false;
+            framebufferEnd(&picker->fb);
+            --dirty_frames;
         }
-        framebufferEnd(&picker->fb);
         svcSleepThread(16000000);
     }
     free(bg_cache);
@@ -751,10 +755,10 @@ static int launch_game(const char *game, char *target, char *save)
     setenv("XSYSTEM4_HOME", ROOT, 1);
     setenv("XSYS4_MOD_CONFIG_FILE", ROOT "/modifier_config.json", 1);
     HubSettings hub_cfg = {0};
-    (void)hub_settings_load(ROOT, &hub_cfg);
+    (void)hub_settings_load(HUB_ROOT, &hub_cfg);
     setenv("ALICEHUB_SHADER_CACHE", hub_cfg.shader_cache_disabled ? "0" : "1", 1);
     char shader_cache_dir[HUB_PATH_SIZE] = {0};
-    if (!hub_cfg.shader_cache_disabled && hub_shader_cache_dir(ROOT, shader_cache_dir))
+    if (!hub_cfg.shader_cache_disabled && hub_shader_cache_dir(HUB_ROOT, shader_cache_dir))
         setenv("ALICEHUB_SHADER_CACHE_DIR", shader_cache_dir, 1);
     else
         unsetenv("ALICEHUB_SHADER_CACHE_DIR");

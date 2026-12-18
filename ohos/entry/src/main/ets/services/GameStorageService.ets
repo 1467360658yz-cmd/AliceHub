@@ -577,9 +577,45 @@ export class GameStorageService {
     return gameDir;
   }
 
+  private normalizeDirPath(path: string): string {
+    let normalized: string = path.trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+    while (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
+  private resolveInstalledGameForLaunch(gameId: string, gameDir: string): InstalledGameInfo | null {
+    const list: InstalledGameInfo[] = this.scanInstalledGames();
+    const normTarget: string = this.normalizeDirPath(gameDir);
+    if (normTarget.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        if (this.normalizeDirPath(list[i].dirPath) === normTarget) {
+          return list[i];
+        }
+      }
+      const folderName: string = baseName(normTarget);
+      if (folderName.length > 0) {
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].dirName === folderName) {
+            return list[i];
+          }
+        }
+      }
+    }
+    if (gameId.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === gameId || list[i].catalogId === gameId) {
+          return list[i];
+        }
+      }
+    }
+    return null;
+  }
+
   public buildLaunchConfig(gameId: string, gameDir: string): EngineLaunchBundle {
     const engine: GameEngine = this.detectEngineInDir(gameDir) ?? 'xsystem4';
-    const inst: InstalledGameInfo | null = this.findInstalledByIdOrDir(gameId);
+    const inst: InstalledGameInfo | null = this.resolveInstalledGameForLaunch(gameId, gameDir);
     const saveDir: string = inst !== null ? inst.saveDir : this.getSaveDirForGame(gameId);
     ensureDirSync(saveDir);
 

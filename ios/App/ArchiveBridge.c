@@ -5,7 +5,9 @@
 #include <fcntl.h>
 #include <iconv.h>
 #include <locale.h>
-#include <pthread.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,17 +81,11 @@ static int ah_skip_entry_data(struct archive *a, char *buffer, AHModArchiveProgr
     }
 }
 
-static pthread_once_t locale_once = PTHREAD_ONCE_INIT;
 struct extracted_path {
     char *name;
     char *path;
     struct extracted_path *next;
 };
-static void init_locale(void)
-{
-    if (!setlocale(LC_CTYPE, "UTF-8") && !setlocale(LC_CTYPE, "C.UTF-8"))
-        setlocale(LC_CTYPE, "en_US.UTF-8");
-}
 
 char *ah_archive_decode(const uint8_t *bytes, size_t size, const char *encoding)
 {
@@ -117,9 +113,16 @@ char *ah_archive_decode(const uint8_t *bytes, size_t size, const char *encoding)
 int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveProgress progress,
                        void *context, char *error, size_t error_size)
 {
-    pthread_once(&locale_once, init_locale);
+    locale_t utf8_locale = newlocale(LC_CTYPE_MASK, "UTF-8", (locale_t)0);
+    if (!utf8_locale) utf8_locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+    if (!utf8_locale) utf8_locale = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", (locale_t)0);
+    locale_t previous_locale = utf8_locale ? uselocale(utf8_locale) : (locale_t)0;
     struct archive *a = archive_read_new();
-    if (!a) { snprintf(error, error_size, "Cannot allocate archive reader"); return -1; }
+    if (!a) {
+        snprintf(error, error_size, "Cannot allocate archive reader");
+        if (utf8_locale) { uselocale(previous_locale); freelocale(utf8_locale); }
+        return -1;
+    }
     archive_read_support_format_zip(a);
     archive_read_support_format_rar(a);
     archive_read_support_format_rar5(a);
@@ -270,5 +273,6 @@ cleanup:
         free(paths->name); free(paths->path); free(paths); paths = next;
     }
     archive_read_free(a);
+    if (utf8_locale) { uselocale(previous_locale); freelocale(utf8_locale); }
     return result;
 }

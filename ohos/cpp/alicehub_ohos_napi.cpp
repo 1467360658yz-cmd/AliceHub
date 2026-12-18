@@ -717,9 +717,13 @@ void push_sdl2_mouse_button_event(int button, bool pressed)
 
 void on_surface_destroyed_bridge_hook(void)
 {
+    /* Transient XComponent surface destruction (backgrounding, screen lock,
+     * foldable posture / window transitions) must not kill a running game.
+     * SDL3's OPENHARMONY_GLES_SyncSurfaceLocked() detaches and recreates the
+     * EGL surface cleanly on resume, while explicit exit / GamePage.aboutToDisappear()
+     * stops the engine cleanly via NapiStopGame(). */
     if (g_game_running.load(std::memory_order_acquire)) {
-        OHOS_LOGI("Surface destroyed while game running; pushing SDL_QUIT");
-        push_sdl_quit_event();
+        OHOS_LOGI("Surface destroyed while game running; preserving session for EGL surface recreate");
     }
 }
 

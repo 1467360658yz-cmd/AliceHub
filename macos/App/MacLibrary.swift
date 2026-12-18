@@ -77,7 +77,6 @@ struct MacLaunchPlan {
             env[prefix + "_FONT_FALLBACK"] = resources.appendingPathComponent("fonts/HanaMinA.ttf").path
         }
         env["XSYSTEM35_FONT_GOTHIC"] = resources.appendingPathComponent("fonts/MTLc3m.ttf").path
-        env["XSYSTEM35_FONT_MINCHO"] = resources.appendingPathComponent("fonts/mincho.ttf").path
         env["XSYSTEM35_SOUNDFONT"] = resources.appendingPathComponent("soundfonts/TimGM6mb.sf2").path
         environment = env
     }

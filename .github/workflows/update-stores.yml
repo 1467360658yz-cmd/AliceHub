@@ -199,15 +199,26 @@ jobs:
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
           LINUX_FLATPAK_PATH: ${{ steps.assets.outputs.linux_flatpak }}
         run: |
+          set -euo pipefail
           KS_PATH="${RUNNER_TEMP}/fdroid-repo-keystore.p12"
-          printf '%s' "${FDROID_KEYSTORE_BASE64}" | base64 -d > "${KS_PATH}"
+          trap 'rm -f "${KS_PATH}"' EXIT
+          CLEAN_KS_B64=$(printf '%s' "${FDROID_KEYSTORE_BASE64:-}" | tr -d '\r\n')
+          if [ -z "${CLEAN_KS_B64}" ]; then
+            echo "::error::FDROID_KEYSTORE_BASE64 secret is missing or empty."
+            exit 1
+          fi
+          (umask 077 && printf '%s' "${CLEAN_KS_B64}" | base64 -d > "${KS_PATH}")
           chmod 600 "${KS_PATH}"
+          if [ ! -s "${KS_PATH}" ]; then
+            echo "::error::Decoded F-Droid keystore ${KS_PATH} is empty."
+            exit 1
+          fi
 
           NOTES=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("body") or "")' "${RUNNER_TEMP}/release.json")
           EXTRA_ARGS=()
-          if [ -n "$MACOS_PATH" ]; then EXTRA_ARGS+=(--macos "$MACOS_PATH"); fi
-          if [ -n "$MACOS_INTEL_PATH" ]; then EXTRA_ARGS+=(--macos-intel "$MACOS_INTEL_PATH"); fi
-          if [ -n "$WINDOWS_PATH" ]; then EXTRA_ARGS+=(--windows "$WINDOWS_PATH"); fi
+          if [ -n "${MACOS_PATH:-}" ]; then EXTRA_ARGS+=(--macos "$MACOS_PATH"); fi
+          if [ -n "${MACOS_INTEL_PATH:-}" ]; then EXTRA_ARGS+=(--macos-intel "$MACOS_INTEL_PATH"); fi
+          if [ -n "${WINDOWS_PATH:-}" ]; then EXTRA_ARGS+=(--windows "$WINDOWS_PATH"); fi
           if [ -n "${APPIMAGE_PATH:-}" ] && [ -f "${APPIMAGE_PATH}" ]; then
             EXTRA_ARGS+=(--steamdeck-appimage "${APPIMAGE_PATH}")
           fi
@@ -227,6 +238,10 @@ jobs:
             --out "${RUNNER_TEMP}/store_out"
 
           rm -f "${KS_PATH}"
+
+      - name: Clean up F-Droid keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/fdroid-repo-keystore.p12"
 
       - name: Upload self-hosted stores to Cloudflare R2
         if: steps.rel.outputs.skip != 'true'

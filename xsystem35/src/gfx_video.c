@@ -83,6 +83,7 @@ static bool gfx_fullscreen;
 static bool gfx_integer_scaling;
 
 #ifndef __EMSCRIPTEN__
+#include <stdatomic.h>
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -99,24 +100,32 @@ static inline void s35_spin_unlock(SDL_SpinLock *l) { SDL_UnlockSpinlock(l); }
 #endif
 
 static SDL_SpinLock s35_sc_init_spin = 0;
+static atomic_int s35_sc_sync_state = 0;
 static SDL_Mutex *s35_sc_mutex = NULL;
 static SDL_Condition *s35_sc_cond = NULL;
 static s35_thread_id_t s35_gfx_owner_thread = 0;
 static bool s35_gfx_active = false;
 static bool s35_sc_pending = false;
 static bool s35_sc_busy = false;
+static uint64_t s35_sc_next_req_id = 0;
+static uint64_t s35_sc_active_req_id = 0;
+static bool s35_sc_abandoned = false;
 static bool s35_sc_done = false;
 static bool s35_sc_ok = false;
 static char s35_sc_path[PATH_MAX];
 
 static void s35_sc_ensure_sync(void) {
-	if (s35_sc_mutex && s35_sc_cond)
+	if (atomic_load_explicit(&s35_sc_sync_state, memory_order_acquire) != 0)
 		return;
 	s35_spin_lock(&s35_sc_init_spin);
-	if (!s35_sc_mutex)
-		s35_sc_mutex = SDL_CreateMutex();
-	if (!s35_sc_cond)
-		s35_sc_cond = SDL_CreateCondition();
+	if (atomic_load_explicit(&s35_sc_sync_state, memory_order_relaxed) == 0) {
+		if (!s35_sc_mutex)
+			s35_sc_mutex = SDL_CreateMutex();
+		if (!s35_sc_cond)
+			s35_sc_cond = SDL_CreateCondition();
+		if (s35_sc_mutex && s35_sc_cond)
+			atomic_store_explicit(&s35_sc_sync_state, 1, memory_order_release);
+	}
 	s35_spin_unlock(&s35_sc_init_spin);
 }
 #endif
@@ -582,7 +591,7 @@ int gfx_Initialize(const char *render_driver) {
 #endif
 #ifndef __EMSCRIPTEN__
 	s35_sc_ensure_sync();
-	if (s35_sc_mutex) {
+	if (atomic_load_explicit(&s35_sc_sync_state, memory_order_acquire) != 0) {
 		SDL_LockMutex(s35_sc_mutex);
 		s35_gfx_owner_thread = s35_current_thread_id();
 		s35_gfx_active = true;
@@ -944,7 +953,7 @@ void gfx_servicePendingScreenshot(void) {
 #ifndef __EMSCRIPTEN__
 	if (!__atomic_load_n(&s35_sc_pending, __ATOMIC_ACQUIRE))
 		return;
-	if (!s35_sc_mutex || !s35_sc_cond) {
+	if (atomic_load_explicit(&s35_sc_sync_state, memory_order_acquire) == 0) {
 		__atomic_store_n(&s35_sc_pending, false, __ATOMIC_RELEASE);
 		return;
 	}
@@ -954,22 +963,31 @@ void gfx_servicePendingScreenshot(void) {
 		SDL_UnlockMutex(s35_sc_mutex);
 		return;
 	}
+	uint64_t req_id = s35_sc_active_req_id;
 	snprintf(path, sizeof(path), "%s", s35_sc_path);
 	SDL_UnlockMutex(s35_sc_mutex);
 
 	bool ok = save_screenshot(path);
 
 	SDL_LockMutex(s35_sc_mutex);
-	s35_sc_ok = ok;
-	s35_sc_done = true;
-	SDL_SignalCondition(s35_sc_cond);
+	if (s35_sc_active_req_id == req_id) {
+		if (s35_sc_abandoned) {
+			/* Caller already timed out; discard stale completion and release slot. */
+			s35_sc_abandoned = false;
+			s35_sc_busy = false;
+		} else {
+			s35_sc_ok = ok;
+			s35_sc_done = true;
+		}
+		SDL_SignalCondition(s35_sc_cond);
+	}
 	SDL_UnlockMutex(s35_sc_mutex);
 #endif
 }
 
 void gfx_cancelPendingScreenshot(void) {
 #ifndef __EMSCRIPTEN__
-	if (!s35_sc_mutex || !s35_sc_cond) {
+	if (atomic_load_explicit(&s35_sc_sync_state, memory_order_acquire) == 0) {
 		__atomic_store_n(&s35_sc_pending, false, __ATOMIC_RELEASE);
 		return;
 	}
@@ -978,8 +996,13 @@ void gfx_cancelPendingScreenshot(void) {
 	s35_gfx_owner_thread = 0;
 	__atomic_store_n(&s35_sc_pending, false, __ATOMIC_RELEASE);
 	if (s35_sc_busy && !s35_sc_done) {
-		s35_sc_ok = false;
-		s35_sc_done = true;
+		if (s35_sc_abandoned) {
+			s35_sc_abandoned = false;
+			s35_sc_busy = false;
+		} else {
+			s35_sc_ok = false;
+			s35_sc_done = true;
+		}
 		SDL_SignalCondition(s35_sc_cond);
 	}
 	SDL_UnlockMutex(s35_sc_mutex);
@@ -995,7 +1018,7 @@ bool xsystem35_save_screenshot(const char *path) {
 	if (strlen(path) >= sizeof(s35_sc_path))
 		return false;
 	s35_sc_ensure_sync();
-	if (!s35_sc_mutex || !s35_sc_cond)
+	if (atomic_load_explicit(&s35_sc_sync_state, memory_order_acquire) == 0)
 		return false;
 
 	SDL_LockMutex(s35_sc_mutex);
@@ -1011,7 +1034,10 @@ bool xsystem35_save_screenshot(const char *path) {
 		SDL_UnlockMutex(s35_sc_mutex);
 		return false;
 	}
+	uint64_t my_req_id = ++s35_sc_next_req_id;
 	s35_sc_busy = true;
+	s35_sc_active_req_id = my_req_id;
+	s35_sc_abandoned = false;
 	s35_sc_done = false;
 	s35_sc_ok = false;
 	snprintf(s35_sc_path, sizeof(s35_sc_path), "%s", path);
@@ -1039,7 +1065,15 @@ bool xsystem35_save_screenshot(const char *path) {
 		SDL_WaitConditionTimeout(s35_sc_cond, s35_sc_mutex, (Sint32)(5000u - elapsed));
 	}
 
-	bool ok = s35_sc_done && s35_sc_ok;
+	if (!s35_sc_done || s35_sc_active_req_id != my_req_id) {
+		/* Render thread is still saving this screenshot; keep s35_sc_busy=true until it completes. */
+		if (s35_sc_active_req_id == my_req_id)
+			s35_sc_abandoned = true;
+		SDL_UnlockMutex(s35_sc_mutex);
+		return false;
+	}
+
+	bool ok = s35_sc_ok;
 	s35_sc_busy = false;
 	SDL_UnlockMutex(s35_sc_mutex);
 	return ok;

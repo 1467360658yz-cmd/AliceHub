@@ -78,6 +78,8 @@ modules:
     buildsystem: cmake-ninja
     builddir: true
     subdir: linux-desktop
+    # Because .git is skipped below, stage `git rev-parse HEAD > linux-desktop/GIT_COMMIT` before
+    # invoking flatpak-builder (or pass -DALICEHUB_GIT_COMMIT=<sha>) so update checks embed the SHA.
     config-opts:
       - -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - -DALICEHUB_DESKTOP_TESTS=OFF

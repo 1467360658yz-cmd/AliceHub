@@ -2869,6 +2869,8 @@ public sealed class TranslationSession
         catch (OperationCanceledException) when (session.IsCancellationRequested) { }
         finally
         {
+            lock (_subtitleGate)
+                CancelSubtitleWork();
             await session.CancelAsync().ConfigureAwait(false);
             await Task.WhenAll(handlers).ConfigureAwait(false);
             Task[] prefetches = _backgroundPrefetches.Keys.ToArray();

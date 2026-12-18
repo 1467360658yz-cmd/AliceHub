@@ -313,6 +313,21 @@ static inline bool switch_menu_read_hub_lang_from_root(const char *root, int *ou
     return false;
 }
 
+/* Thread-safe runtime menu language state implemented in runtime_menu.c
+ * (avoids mutating process environment via setenv/unsetenv from runtime threads). */
+int switch_menu_get_session_lang_override(void);
+int switch_menu_get_cached_sys_lang(void);
+#if !defined(SWITCH_MENU_LANG_STATE_IMPL) && (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+__attribute__((weak)) int switch_menu_get_session_lang_override(void)
+{
+    return -1;
+}
+__attribute__((weak)) int switch_menu_get_cached_sys_lang(void)
+{
+    return -1;
+}
+#endif
+
 static inline SwitchMenuLang switch_menu_resolve_lang(const char *root, int system_lang)
 {
     const char *env_lang = getenv("ALICEHUB_LANG");
@@ -329,6 +344,12 @@ static inline SwitchMenuLang switch_menu_resolve_lang(const char *root, int syst
                  : parsed == 1 ? SWITCH_MENU_LANG_JA
                                : SWITCH_MENU_LANG_EN;
         }
+    }
+    int session_override = switch_menu_get_session_lang_override();
+    if (session_override >= 0) {
+        return session_override == 2 ? SWITCH_MENU_LANG_ZH
+             : session_override == 1 ? SWITCH_MENU_LANG_JA
+                                     : SWITCH_MENU_LANG_EN;
     }
     const char *session_lang = getenv("ALICEHUB_RUNTIME_MENU_SESSION_LANG");
     if (session_lang && *session_lang) {
@@ -383,15 +404,20 @@ static inline SwitchMenuLang switch_menu_current_lang(void)
     }
 
     int sys_lang = 0;
-    const char *cached_sys = getenv("ALICEHUB_RUNTIME_MENU_SYS_LANG");
-    if (cached_sys && *cached_sys) {
-        int parsed = switch_menu_parse_lang_token(cached_sys, strlen(cached_sys));
-        if (parsed >= 0)
-            sys_lang = parsed;
+    int cached_sys_override = switch_menu_get_cached_sys_lang();
+    if (cached_sys_override >= 0) {
+        sys_lang = cached_sys_override;
     } else {
+        const char *cached_sys = getenv("ALICEHUB_RUNTIME_MENU_SYS_LANG");
+        if (cached_sys && *cached_sys) {
+            int parsed = switch_menu_parse_lang_token(cached_sys, strlen(cached_sys));
+            if (parsed >= 0)
+                sys_lang = parsed;
+        } else {
 #ifdef ALICEHUB_LINUX
-        sys_lang = switch_menu_detect_posix_lang();
+            sys_lang = switch_menu_detect_posix_lang();
 #endif
+        }
     }
     return switch_menu_resolve_lang(root, sys_lang);
 }

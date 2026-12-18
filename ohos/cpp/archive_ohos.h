@@ -19,6 +19,14 @@ typedef int (*ohos_archive_progress_cb)(
     void *userdata);
 
 /**
+ * Decode an archive entry pathname to a newly heap-allocated UTF-8 string.
+ * Supports UTF-8, Shift-JIS / CP932, GBK / GB18030 (2-byte and 4-byte), and CP1252
+ * using built-in conversion tables (independent of musl libc iconv limitations).
+ * Caller must free() the returned string.
+ */
+char *ohos_decode_archive_entry_name_utf8(const char *utf8_cand, const char *raw_cand);
+
+/**
  * Extract a ZIP / 7z / RAR / RAR5 / TAR / ISO archive to dest_dir using libarchive.
  *
  * Security & compatibility features:

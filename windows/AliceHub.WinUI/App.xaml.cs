@@ -222,6 +222,7 @@ public partial class App : Application
         {
             try { win.Close(); } catch { }
         }
+        try { TranslationUi.ShutdownAll(); } catch { }
         try { WebDav?.Dispose(); } catch { }
         try { (Pages.SavesPage.EditorStore as IDisposable)?.Dispose(); } catch { }
     }

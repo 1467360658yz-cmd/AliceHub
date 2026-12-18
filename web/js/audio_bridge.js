@@ -496,6 +496,10 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     if (disposed || !mod || typeof mod._audio_callback !== 'function' || !fmWasmBufPtr || frames <= 0) {
       return null;
     }
+    // Never re-enter WASM exports (_malloc / _audio_callback) while an Asyncify unwind/rewind is active.
+    if (mod.Asyncify && mod.Asyncify.state !== 0) {
+      return null;
+    }
     let nFrames = frames | 0;
     if (nFrames > fmWasmBufFrames) {
       if (typeof mod._malloc === 'function') {

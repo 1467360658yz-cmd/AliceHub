@@ -304,13 +304,17 @@ def inspect_ipa(ipa_path: Path) -> dict[str, Any]:
 
 
 def export_keystore_fingerprint(keystore: Path, alias: str, storepass: str) -> str:
-    der = subprocess.check_output([
-        "keytool", "-exportcert",
-        "-keystore", str(keystore),
-        "-storetype", "PKCS12",
-        "-alias", alias,
-        "-storepass", storepass,
-    ])
+    env = {**os.environ, "ALICEHUB_FDROID_STOREPASS": storepass}
+    der = subprocess.check_output(
+        [
+            "keytool", "-exportcert",
+            "-keystore", str(keystore),
+            "-storetype", "PKCS12",
+            "-alias", alias,
+            "-storepass:env", "ALICEHUB_FDROID_STOREPASS",
+        ],
+        env=env,
+    )
     return hashlib.sha256(der).hexdigest().upper()
 
 
@@ -329,13 +333,18 @@ def make_signed_jar(
         zi = zipfile.ZipInfo(json_filename, date_time=(2026, 1, 1, 0, 0, 0))
         zi.compress_type = zipfile.ZIP_DEFLATED
         zf.writestr(zi, json_bytes)
+    env = {
+        **os.environ,
+        "ALICEHUB_FDROID_STOREPASS": storepass,
+        "ALICEHUB_FDROID_KEYPASS": keypass,
+    }
     subprocess.run(
         [
             "jarsigner",
             "-keystore", str(keystore),
             "-storetype", "PKCS12",
-            "-storepass", storepass,
-            "-keypass", keypass,
+            "-storepass:env", "ALICEHUB_FDROID_STOREPASS",
+            "-keypass:env", "ALICEHUB_FDROID_KEYPASS",
             "-digestalg", "SHA-256",
             "-sigalg", "SHA256withRSA",
             str(out_jar),
@@ -343,6 +352,7 @@ def make_signed_jar(
         ],
         check=True,
         stdout=subprocess.DEVNULL,
+        env=env,
     )
 
 

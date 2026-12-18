@@ -2124,7 +2124,7 @@ int main(int argc, char *argv[])
 	// NOTE: some command line options are handled here so that they
 	//       will override settings from .xsys4rc files
 	if (font_mincho) {
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_VITA)
 		free(config.font_paths[FONT_MINCHO]);
 		config.font_paths[FONT_MINCHO] = xstrdup(font_mincho);
 #else
@@ -2132,7 +2132,7 @@ int main(int argc, char *argv[])
 #endif
 	}
 	if (font_gothic) {
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_VITA)
 		free(config.font_paths[FONT_GOTHIC]);
 		config.font_paths[FONT_GOTHIC] = xstrdup(font_gothic);
 #else
@@ -2140,7 +2140,7 @@ int main(int argc, char *argv[])
 #endif
 	}
 	if (font_fnl) {
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_VITA)
 		free(config.fnl_path);
 		config.fnl_path = xstrdup(font_fnl);
 #else

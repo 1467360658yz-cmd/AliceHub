@@ -36,6 +36,7 @@ internal sealed class SubtitleWindow : Window
     private bool _transparent;
     private bool _paused;
     private bool _ended;
+    private bool _toolbarClosed;
     private bool _placed;
     private string _lastSource = "";
     private string _lastTranslated = "";
@@ -99,6 +100,8 @@ internal sealed class SubtitleWindow : Window
         _text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => UpdateRetry());
         _pauseButton.Click += async (_, _) =>
         {
+            if (_ended)
+                return;
             _paused = !_paused;
             _pauseButton.Content = _paused
                 ? T("继续翻译", "Resume translation", "翻訳を再開")
@@ -106,17 +109,32 @@ internal sealed class SubtitleWindow : Window
             _status.Text = _paused ? T("已暂停", "Paused", "一時停止") : "";
             _status.Visibility = _paused && !_transparent ? Visibility.Visible : Visibility.Collapsed;
             UpdateRetry();
-            await setPaused(_paused);
+            try
+            {
+                await setPaused(_paused);
+            }
+            catch (ObjectDisposedException) { }
+            catch (OperationCanceledException) { }
+            catch (Exception) { }
         };
         _retryButton.Click += async (_, _) =>
         {
+            if (_ended)
+                return;
             retrying = true;
             UpdateRetry();
-            try { await retranslate(); }
+            try
+            {
+                await retranslate();
+            }
+            catch (ObjectDisposedException) { }
+            catch (OperationCanceledException) { }
+            catch (Exception) { }
             finally
             {
                 retrying = false;
-                UpdateRetry();
+                if (!_ended)
+                    UpdateRetry();
             }
         };
 
@@ -172,8 +190,8 @@ internal sealed class SubtitleWindow : Window
         Closed += (_, _) =>
         {
             _ended = true;
-            _visibility.Stop();
-            _toolbar.Close();
+            try { _visibility.Stop(); } catch { }
+            CloseToolbarSafely();
         };
 
         static Button MakeButton(string label) => new()
@@ -286,7 +304,7 @@ internal sealed class SubtitleWindow : Window
 
     private void PositionToolbar()
     {
-        if (!GetWindowRect(_handle, out var rect))
+        if (_ended || !GetWindowRect(_handle, out var rect))
             return;
         uint dpi = GetDpiForWindow(_handle);
         int height = (int)(ToolbarHeight * dpi / 96);
@@ -312,14 +330,37 @@ internal sealed class SubtitleWindow : Window
         UpdateVisibility();
     }
 
+    private void CloseToolbarSafely()
+    {
+        if (_toolbarClosed)
+            return;
+        _toolbarClosed = true;
+        try { _toolbar.Close(); } catch { }
+    }
+
     internal void Dismiss()
     {
-        if (!_ended)
-            Close();
+        if (_ended)
+            return;
+        void CloseNow()
+        {
+            if (_ended)
+                return;
+            _ended = true;
+            try { _visibility.Stop(); } catch { }
+            CloseToolbarSafely();
+            try { Close(); } catch { }
+        }
+        if (DispatcherQueue.HasThreadAccess)
+            CloseNow();
+        else
+            DispatcherQueue.TryEnqueue(CloseNow);
     }
 
     private void UpdateVisibility()
     {
+        if (_ended)
+            return;
         nint foreground = GetForegroundWindow();
         GetWindowThreadProcessId(foreground, out uint processId);
         const uint ownerWindow = 4;

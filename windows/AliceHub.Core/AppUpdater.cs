@@ -15,11 +15,43 @@ public static class AppUpdater
     private static readonly string[] ProtectedNames = ["AliceHub-data", "games", "backups", "saves", "SaveData", "settings.json"];
     private static readonly Regex ReservedWindowsName = new(
         @"\A(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Sha256Hex = new(
+        @"\A[0-9a-f]{64}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static bool IsSafePathComponent(string name) =>
         !string.IsNullOrWhiteSpace(name) && name[^1] is not ('.' or ' ')
         && !name.Any(c => char.IsControl(c) || "<>:\"/\\|?*~".Contains(c))
         && !ReservedWindowsName.IsMatch(name);
+
+    internal static bool IsValidSha256(string? sha256) =>
+        !string.IsNullOrWhiteSpace(sha256) && Sha256Hex.IsMatch(sha256);
+
+    internal static bool IsTrustedReleaseUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Contains("..", StringComparison.Ordinal))
+            return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || !uri.IsDefaultPort
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Fragment))
+        {
+            return false;
+        }
+
+        string host = uri.Host;
+        string path = uri.AbsolutePath;
+        if (string.Equals(host, "github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            const string prefix = "/TomorrowX6/AliceHub/releases/download/";
+            return path.StartsWith(prefix, StringComparison.Ordinal) && path.Length > prefix.Length;
+        }
+
+        if (string.Equals(host, "store.000.moe", StringComparison.OrdinalIgnoreCase))
+            return path.Length > 1;
+
+        return false;
+    }
 
     public static async Task<StagedAppUpdate> DownloadAndStageUpdateAsync(HttpClient http, UpdateReleaseInfo release,
         string dataRoot, IProgress<AppUpdateProgress>? progress = null, CancellationToken ct = default)
@@ -27,6 +59,10 @@ public static class AppUpdater
         if (!IsSafePathComponent(release.AssetName) || release.AssetName.Contains("..", StringComparison.Ordinal)
             || !release.AssetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Invalid update ZIP name.");
+        if (!IsValidSha256(release.Sha256))
+            throw new InvalidDataException("Update package SHA-256 is required.");
+        if (!IsTrustedReleaseUrl(release.DownloadUrl))
+            throw new InvalidDataException("Update package URL is not from a trusted release host.");
 
         string safeTag = IsSafePathComponent(release.TagName) && release.TagName.Length <= 80
             ? release.TagName
@@ -62,7 +98,8 @@ public static class AppUpdater
         string name = $"AliceHub-{release.TagName}{UpdateChecker.InstallerSuffix}";
         string url = $"https://github.com/TomorrowX6/AliceHub/releases/download/{Uri.EscapeDataString(release.TagName)}/{name}";
         if (!IsSafePathComponent(name) || name.Contains("..", StringComparison.Ordinal)
-            || release.AssetName != name || release.DownloadUrl != url || release.SizeBytes <= 0 || release.Sha256 is null)
+            || release.AssetName != name || release.DownloadUrl != url || !IsTrustedReleaseUrl(release.DownloadUrl)
+            || release.SizeBytes <= 0 || !IsValidSha256(release.Sha256))
             throw new InvalidDataException("Invalid installer metadata.");
 
         string staging = Directory.CreateTempSubdirectory("AliceHub-").FullName;
@@ -83,6 +120,11 @@ public static class AppUpdater
     private static async Task<long> DownloadAsync(HttpClient http, UpdateReleaseInfo release, string destination,
         IProgress<AppUpdateProgress>? progress, CancellationToken ct)
     {
+        if (!IsValidSha256(release.Sha256))
+            throw new InvalidDataException("Update package SHA-256 is required.");
+        if (!IsTrustedReleaseUrl(release.DownloadUrl))
+            throw new InvalidDataException("Update package URL is not from a trusted release host.");
+
         string part = destination + ".part";
         using var request = new HttpRequestMessage(HttpMethod.Get, release.DownloadUrl);
         request.Headers.UserAgent.ParseAdd("AliceHub-WinUI/1.0");
@@ -90,7 +132,7 @@ public static class AppUpdater
         response.EnsureSuccessStatusCode();
         long total = release.SizeBytes > 0 ? release.SizeBytes : response.Content.Headers.ContentLength ?? 0;
         long received = 0;
-        using var hash = release.Sha256 is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await using (Stream input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
         await using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
@@ -102,7 +144,7 @@ public static class AppUpdater
                 received += count;
                 if (release.SizeBytes > 0 && received > release.SizeBytes)
                     throw new InvalidDataException("Update package size does not match the release.");
-                hash?.AppendData(buffer, 0, count);
+                hash.AppendData(buffer, 0, count);
                 await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
                 progress?.Report(new("download", received, total, total > 0 ? Math.Min(100, 100.0 * received / total) : null));
             }
@@ -110,7 +152,7 @@ public static class AppUpdater
 
         if (received == 0 || (release.SizeBytes > 0 && received != release.SizeBytes))
             throw new InvalidDataException("Update package is empty or its size does not match the release.");
-        if (hash is not null && !string.Equals(Convert.ToHexString(hash.GetHashAndReset()), release.Sha256, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(Convert.ToHexString(hash.GetHashAndReset()), release.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Update package SHA-256 does not match the release.");
 
         File.Move(part, destination);
@@ -402,7 +444,16 @@ public static class AppUpdater
             if ($restoreErrors.Count -eq 0 -and [IO.Directory]::Exists($rollback)) {
                 Remove-Item -LiteralPath $rollback -Recurse -Force -ErrorAction SilentlyContinue
             }
-            @($failure; $restoreErrors) | Out-File -LiteralPath (Join-Path $PSScriptRoot 'update-error.log') -Encoding utf8
+            $errorLog = Join-Path $PSScriptRoot 'update-error.log'
+            @($failure; $restoreErrors) | Out-File -LiteralPath $errorLog -Encoding utf8
+            $stillRunning = Get-Process -Id $waitPid -ErrorAction SilentlyContinue
+            $exePath = Join-Path $installDir 'AliceHub.exe'
+            if (-not $stillRunning -and [IO.File]::Exists($exePath)) {
+                try { Start-Process -FilePath $exePath -WorkingDirectory $installDir } catch { }
+            }
+            if ([IO.File]::Exists($errorLog)) {
+                try { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $errorLog + '"') } catch { }
+            }
             throw $failure
         }
 

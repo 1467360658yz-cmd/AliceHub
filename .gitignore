@@ -10,3 +10,7 @@
 # macOS & PS Vita build outputs
 /build-macos*/
 /build-vita/
+
+# Python bytecode
+__pycache__/
+*.pyc

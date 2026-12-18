@@ -42,11 +42,6 @@ def adapt_review(name, s, block):
         s=required(s, '{ GameLibrary.resolvedSaveDirectoryName(for: $0, documents: docs) }', '{ MacPaths.saveSyncName(game: Game(url: $0), name: GameLibrary.resolvedSaveDirectoryName(for: $0, documents: docs), bootEntry: GameLibrary.storedBootEntry(for: $0)) }')
         for signature in ['private func syncNow(picking folder: URL? = nil) {', 'private func exportAllSaves() {', 'private func importAllSaves(from url: URL) {']:
             s=required(s, signature, signature+'\n        guard sessions.entries.isEmpty else { return }')
-        a=s.index('                    Toggle("检查更新"'); b=s.index('                    Toggle("在线安装"', a)
-        s=s[:a]+s[b:]
-    if name == 'LauncherView':
-        a=s.index('        .task {\n            guard !didCheckForUpdates'); b=s.index('        .onChange(of: defaultHomeFilterRaw)',a)
-        s=s[:a]+s[b:]
     if name == 'HubToolsView':
         s=required(s, 'HubCacheFiles(caches: MacPaths.caches, games: games)', 'HubCacheFiles(caches: MacPaths.caches, games: games, allowedRoot: MacPaths.root)')
         s=required(s, '["crash.log", "engine.log"].compactMap { name in\n                        HubToolFiles.logTail(directory.appendingPathComponent(name)).map { Log(id: name, text: $0) }\n                    }', '''let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])

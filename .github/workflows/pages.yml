@@ -48,29 +48,65 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          retry() {
+            local attempt=1 max=3 delay=3
+            while true; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -ge "$max" ]; then return 1; fi
+              echo "::warning::Command failed (attempt ${attempt}/${max}); retrying in ${delay}s..." >&2
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+
           rm -rf _site
           mkdir -p _site/play
           cp -R docs/. _site/
 
           TAG="${RELEASE_TAG}"
           if [ -z "${TAG}" ]; then
-            TAG=$(gh release view --repo "${GH_REPO}" --json tagName --jq '.tagName' 2>/dev/null || true)
-          fi
-
-          WASM_ZIP=""
-          if [ -n "${TAG}" ]; then
-            mkdir -p /tmp/pages-wasm
-            if gh release download "${TAG}" --repo "${GH_REPO}" --pattern 'AliceHub-*-web-wasm.zip' --dir /tmp/pages-wasm --clobber 2>/dev/null; then
-              WASM_ZIP=$(ls -1 /tmp/pages-wasm/AliceHub-*-web-wasm.zip 2>/dev/null | head -n 1 || true)
+            ERR_FILE=$(mktemp)
+            if OUT=$(retry gh release view --repo "${GH_REPO}" --json tagName --jq '.tagName' 2>"${ERR_FILE}"); then
+              TAG="${OUT}"
+            elif grep -qi "release not found" "${ERR_FILE}"; then
+              TAG=""
+            else
+              cat "${ERR_FILE}" >&2
+              rm -f "${ERR_FILE}"
+              echo "::error::Failed to query latest release for ${GH_REPO}"
+              exit 1
             fi
+            rm -f "${ERR_FILE}"
           fi
 
-          if [ -n "${WASM_ZIP}" ] && [ -f "${WASM_ZIP}" ]; then
+          if [ -n "${TAG}" ]; then
+            rm -rf /tmp/pages-wasm
+            mkdir -p /tmp/pages-wasm
+            retry gh release download "${TAG}" \
+              --repo "${GH_REPO}" \
+              --pattern 'AliceHub-*-web-wasm.zip' \
+              --dir /tmp/pages-wasm \
+              --clobber
+            WASM_ZIP=$(find /tmp/pages-wasm -maxdepth 1 -type f -name 'AliceHub-*-web-wasm.zip' | sort | head -n 1)
+            if [ -z "${WASM_ZIP}" ] || [ ! -f "${WASM_ZIP}" ]; then
+              echo "::error::Failed to locate AliceHub-*-web-wasm.zip for release ${TAG}"
+              exit 1
+            fi
             echo "Unpacking WASM player from release ${TAG}: ${WASM_ZIP}"
             python3 -m zipfile -e "${WASM_ZIP}" _site/play
             rm -rf _site/play/tests
+
+            for eng in xsystem4 xsystem35 system3; do
+              WASM_FILE="_site/play/engines/${eng}.wasm"
+              JS_FILE="_site/play/engines/${eng}.js"
+              if [ ! -s "${WASM_FILE}" ] || [ ! -s "${JS_FILE}" ]; then
+                echo "::error::Missing or empty required WASM engine output in _site/play/: ${WASM_FILE} / ${JS_FILE}"
+                exit 1
+              fi
+            done
           elif [ -d web ]; then
-            echo "No web-wasm.zip on release '${TAG:-latest}'; staging web/ frontend shell into _site/play/"
+            echo "No published release found for ${GH_REPO}; staging web/ frontend shell into _site/play/"
             cp -R web/. _site/play/
             rm -rf _site/play/tests
           fi

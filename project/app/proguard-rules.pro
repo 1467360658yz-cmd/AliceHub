@@ -52,3 +52,9 @@
     public static byte[] pollTranslateForInject(byte[]);
     public static void prefetchBatchForInject(byte[], boolean);
 }
+
+# Android 15 (API 35) invokes Service.onTimeout(int, int) on dataSync FGS timeout;
+# preserve it when compiling against API 34 so R8 does not strip or obfuscate it.
+-keepclassmembers class io.github.kichikuou.xsystem4.InstallForegroundService {
+    public void onTimeout(int, int);
+}

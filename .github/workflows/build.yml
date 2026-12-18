@@ -572,6 +572,7 @@ jobs:
           set -euo pipefail
           export ALICEHUB_MAC_ARCH=arm64
           export PYTHON="$PWD/build-macos-tools/bin/python"
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
           bash cmake/macos/build.sh
           xcodebuild -project macos/AliceHub.xcodeproj \
             -scheme AliceHub \
@@ -579,6 +580,9 @@ jobs:
             -derivedDataPath build-macos-native.noindex \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
+            ALICEHUB_GIT_COMMIT="${GITHUB_SHA}" \
+            MARKETING_VERSION="${SHORT_SHA}" \
+            CURRENT_PROJECT_VERSION="$((100 + GITHUB_RUN_NUMBER))" \
             build
 
       - name: Verify app bundle, architecture, and dynamic dependencies
@@ -675,6 +679,7 @@ jobs:
         run: |
           set -euo pipefail
           export PYTHON="$PWD/build-macos-tools/bin/python"
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
           bash cmake/macos/build.sh
           xcodebuild -project macos/AliceHub.xcodeproj \
             -scheme AliceHub \
@@ -682,6 +687,9 @@ jobs:
             -derivedDataPath build-macos-native.noindex \
             ARCHS=x86_64 \
             ONLY_ACTIVE_ARCH=NO \
+            ALICEHUB_GIT_COMMIT="${GITHUB_SHA}" \
+            MARKETING_VERSION="${SHORT_SHA}" \
+            CURRENT_PROJECT_VERSION="$((100 + GITHUB_RUN_NUMBER))" \
             build
 
       - name: Verify app bundle, architecture, and dynamic dependencies
@@ -1038,7 +1046,10 @@ jobs:
 
       - name: Build Flatpak
         run: |
+          set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          trap 'rm -f linux-desktop/GIT_COMMIT' EXIT
+          printf '%s\n' "$GITHUB_SHA" > linux-desktop/GIT_COMMIT
           flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           FB_DEPS_ARGS="--install-deps-from=flathub"
           if flatpak info org.kde.Sdk//6.11 >/dev/null 2>&1 && flatpak info org.kde.Platform//6.11 >/dev/null 2>&1; then
@@ -1168,7 +1179,9 @@ jobs:
     timeout-minutes: 75
     env:
       OHOS_CMDTOOLS_VERSION: '6.0.1.251'
-      OHOS_CMDTOOLS_URL: 'https://huggingface.co/csukuangfj/harmonyos-commandline-tools/resolve/main/commandline-tools-linux-x64-6.0.1.251.zip'
+      OHOS_CMDTOOLS_COMMIT: '9fddf73bec2217cb16aee23a4179100f2f055bfa'
+      OHOS_CMDTOOLS_URL: 'https://huggingface.co/csukuangfj/harmonyos-commandline-tools/resolve/9fddf73bec2217cb16aee23a4179100f2f055bfa/commandline-tools-linux-x64-6.0.1.251.zip'
+      OHOS_CMDTOOLS_SHA256: 'e971348eabe959b41b1d07fae037b3cc53ab2c0a8306f0895357dd45f98ad421'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1187,7 +1200,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/ohos-cmdtools
-          key: ohos-cmdtools-linux-x64-${{ env.OHOS_CMDTOOLS_VERSION }}-v1
+          key: ohos-cmdtools-linux-x64-${{ env.OHOS_CMDTOOLS_VERSION }}-${{ env.OHOS_CMDTOOLS_SHA256 }}
 
       - name: Set up HarmonyOS Command Line Tools
         run: |
@@ -1196,12 +1209,18 @@ jobs:
           if [ -z "${CMD_ROOT}" ] || [ ! -f "${CMD_ROOT}/bin/hvigorw" ]; then
             rm -rf "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools"
             mkdir -p "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools"
+            CLT_ZIP="${GITHUB_WORKSPACE}/.cache/ohos-cmdtools/commandline-tools.zip"
             curl -fSL --retry 3 --retry-delay 5 \
               "${OHOS_CMDTOOLS_URL}" \
-              -o "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools/commandline-tools.zip"
-            unzip -q -o "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools/commandline-tools.zip" \
+              -o "${CLT_ZIP}"
+            if ! echo "${OHOS_CMDTOOLS_SHA256}  ${CLT_ZIP}" | sha256sum -c -; then
+              rm -f "${CLT_ZIP}"
+              echo "::error::SHA-256 verification failed for HarmonyOS Command Line Tools"
+              exit 1
+            fi
+            unzip -q -o "${CLT_ZIP}" \
               -d "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools"
-            rm -f "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools/commandline-tools.zip"
+            rm -f "${CLT_ZIP}"
             CMD_ROOT=$(find "${GITHUB_WORKSPACE}/.cache/ohos-cmdtools" -maxdepth 3 -name hvigorw -type f -printf '%h\n' | head -n 1 | xargs -r dirname)
           fi
           if [ -z "${CMD_ROOT}" ] || [ ! -f "${CMD_ROOT}/bin/hvigorw" ]; then

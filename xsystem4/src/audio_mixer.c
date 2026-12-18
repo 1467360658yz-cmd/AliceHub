@@ -620,22 +620,16 @@ static void audio_callback(possibly_unused void *data, Uint8 *stream, int len)
 		SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
 	}
 #endif
-	sts_mixer_mix_audio(&master->mixer, stream, len / (sizeof(float) * 2));
+	sts_mixer_mix_audio_unclamped(&master->mixer, (float *)stream, len / (sizeof(float) * 2));
 	bool user_master_muted = false;
 	float user_master_gain = mixer_user_effective_gain(MIXER_ROLE_MASTER, &user_master_muted);
 	if (master->muted || user_master_muted || user_master_gain <= 0.0f) {
 		memset(stream, 0, len);
 	} else {
-		bool any_boost = user_master_gain > 1.0f
-			|| atomic_load_explicit(&mixer_user_bgm_pct, memory_order_relaxed) > 100
-			|| atomic_load_explicit(&mixer_user_se_pct, memory_order_relaxed) > 100
-			|| atomic_load_explicit(&mixer_user_voice_pct, memory_order_relaxed) > 100;
-		if (user_master_gain != 1.0f || any_boost) {
-			float *out = (float *)stream;
-			size_t nr_samples = (size_t)len / sizeof(float);
-			for (size_t i = 0; i < nr_samples; i++) {
-				out[i] = mixer_soft_clip(out[i] * user_master_gain);
-			}
+		float *out = (float *)stream;
+		size_t nr_samples = (size_t)len / sizeof(float);
+		for (size_t i = 0; i < nr_samples; i++) {
+			out[i] = mixer_soft_clip(out[i] * user_master_gain);
 		}
 	}
 #ifdef ALICEHUB_IOS
@@ -659,7 +653,7 @@ static void advance_audio_clock_locked(Uint64 now)
 		float discard[CHUNK_SIZE * 2];
 		while (frames) {
 			unsigned count = min(frames, CHUNK_SIZE);
-			sts_mixer_mix_audio(&master->mixer, discard, count);
+			sts_mixer_mix_audio_unclamped(&master->mixer, discard, count);
 			frames -= count;
 		}
 	} else {
@@ -874,7 +868,7 @@ static int refill_stream(sts_mixer_sample_t *sample, void *data)
 static int refill_mixer(sts_mixer_sample_t *sample, void *data)
 {
 	struct mixer *mixer = data;
-	sts_mixer_mix_audio(&mixer->mixer, &mixer->data, CHUNK_SIZE);
+	sts_mixer_mix_audio_unclamped(&mixer->mixer, mixer->data, CHUNK_SIZE);
 	bool user_muted = false;
 	float user_gain = mixer_user_effective_gain(mixer->user_role, &user_muted);
 	if (mixer->muted || user_muted || user_gain <= 0.0f) {
@@ -1777,8 +1771,24 @@ int mixer_set_name(int n, const char *name)
 {
 	if (!mixers || !name || n < 0 || n >= (int)config.mixer_nr_channels || n >= nr_mixers)
 		return 0;
-	free(mixers[n].name);
-	mixers[n].name = strdup(name);
+	char *copy = strdup(name);
+	if (!copy)
+		return 0;
+	audio_lock();
+	char *old = mixers[n].name;
+	mixers[n].name = copy;
+	bool master_at_zero = (master == &mixers[0]);
+	mixers[n].user_role = mixer_classify_user_role(n, &mixers[n], master_at_zero);
+	bool has_voice = false;
+	for (int i = 0; i < nr_mixers; i++) {
+		if (mixers[i].user_role == MIXER_ROLE_VOICE) {
+			has_voice = true;
+			break;
+		}
+	}
+	atomic_store_explicit(&mixer_has_voice_channel, has_voice, memory_order_release);
+	audio_unlock();
+	free(old);
 	return 1;
 }
 

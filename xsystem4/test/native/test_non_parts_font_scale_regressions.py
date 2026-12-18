@@ -124,6 +124,7 @@ class NonPartsFontScaleRegressionTests(unittest.TestCase):
             r"""
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -474,6 +475,7 @@ int main(void) {
             r"""
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -700,6 +702,7 @@ int main(void) {
             r"""
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1275,6 +1278,7 @@ int main(void) {
             r"""
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1405,6 +1409,7 @@ int main(void) {
             r"""
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1682,7 +1687,7 @@ int main(void) {
     def test_gfx_draw_text_multiline_paired_and_tight_fit(self) -> None:
         """Tests real gfx_draw_text() from src/text.c (used by DrawGraph, DrawSimpleText, Gpx2Plus.DrawText)."""
         text_src = (SRC / "text.c").read_text(encoding="utf-8")
-        start = text_src.index("static int s_modifier_font_scale_pct = 100;")
+        start = text_src.index("static _Atomic int s_modifier_font_scale_pct = 100;")
         end = text_src.index("bool gfx_set_font_size(unsigned int size)")
         snippet = text_src[start:end]
         # Strip #ifdef ALICEHUB_IOS block from snippet if present
@@ -1695,6 +1700,7 @@ int main(void) {
             r"""
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

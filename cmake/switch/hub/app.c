@@ -667,7 +667,7 @@ void hub_launch(HubApp *app, const HubGame *game)
         launch_error(app, game, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
                      *error ? error : hub_tr("引擎启动失败。", "エンジンの起動に失敗しました。", "Engine launch failed."));
     }
-#ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA)
     else {
         hub_webdav_start_exit_upload(hub_root(), game);
     }

@@ -29,7 +29,7 @@ foreach(page IN LISTS ALICEHUB_UI_PAGES)
                      ALICEHUB_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/ui-root
                      $<TARGET_FILE:alicehub-linux> --page ${page} --screenshot ${CMAKE_CURRENT_BINARY_DIR}/ui-${page}.png)
     set_tests_properties(ui_page_${page} PROPERTIES LABELS ui
-        FAIL_REGULAR_EXPRESSION "alicehub[^ ]*\\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|.*is not a type|Cannot assign|Unable to assign|.*Error)")
+        FAIL_REGULAR_EXPRESSION "alicehub[^ ]*\\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|[^\\r\\n]*is not a type|Cannot assign|Unable to assign|[^\\r\\n]*Error)")
 endforeach()
 
 # Sub-pages and dialogs that need no game data (--view).
@@ -44,7 +44,7 @@ foreach(pv IN LISTS ALICEHUB_UI_VIEWS)
                      ALICEHUB_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/ui-root
                      $<TARGET_FILE:alicehub-linux> --page ${page} --view ${view} --screenshot ${CMAKE_CURRENT_BINARY_DIR}/ui-view-${view}.png)
     set_tests_properties(ui_view_${view} PROPERTIES LABELS ui
-        FAIL_REGULAR_EXPRESSION "alicehub[^ ]*\\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|.*is not a type|Cannot assign|Unable to assign|.*Error)")
+        FAIL_REGULAR_EXPRESSION "alicehub[^ ]*\\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|[^\\r\\n]*is not a type|Cannot assign|Unable to assign|[^\\r\\n]*Error)")
 endforeach()
 
 # End-to-end UI run with sample data: every page, sub-page and dialog, including runtime controls,

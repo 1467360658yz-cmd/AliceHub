@@ -27,6 +27,7 @@ public:
     enum Kind { All = -2, Archive = 0, Translation = 1, Uncensored = 2 };
     Q_ENUM(Kind)
     explicit ModsController(EngineLauncher *launcher, QObject *parent = nullptr);
+    ~ModsController() override;
     bool busy() const { return m_busy; }
     QString status() const { return m_status; }
     double progress() const { return m_progress; }
@@ -38,7 +39,7 @@ public:
     Q_INVOKABLE void install(int engine, const QString &name, int index);
     Q_INVOKABLE void installLocal(int engine, const QString &name, int kind, const QString &archive);
     Q_INVOKABLE void uninstall(int engine, const QString &name, int kind);
-    Q_INVOKABLE void cancel() { *m_stop = true; }
+    Q_INVOKABLE void cancel() { if (m_stop) m_stop->store(true); }
 signals:
     void changed();
     void finished(bool ok, const QString &message);

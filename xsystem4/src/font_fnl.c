@@ -184,10 +184,10 @@ static bool fnl_font_get_glyph(struct font_size *_size, struct glyph *glyph, uin
 	}
 
 	gfx_init_texture_rmap(&glyph->t[weight], width, height, pixels);
-	glyph->rect.x = off_x;
-	glyph->rect.y = off_y;
-	glyph->rect.w = block_width;
-	glyph->rect.h = block_height;
+	glyph->rect[weight].x = off_x;
+	glyph->rect[weight].y = off_y;
+	glyph->rect[weight].w = block_width;
+	glyph->rect[weight].h = block_height;
 	glyph->advance = fullsize->advance / (float)size->denominator;
 
 	free(pixels);

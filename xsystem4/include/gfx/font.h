@@ -45,7 +45,7 @@ enum font_weight {
 #define NR_FONT_WEIGHTS (FONT_WEIGHT_HEAVY+1)
 
 struct glyph {
-	Rectangle rect;
+	Rectangle rect[NR_FONT_WEIGHTS];
 	float advance;
 	Texture t[NR_FONT_WEIGHTS];
 	Rectangle atlas_rect[NR_FONT_WEIGHTS];

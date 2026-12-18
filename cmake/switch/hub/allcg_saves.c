@@ -1,4 +1,4 @@
-#if !defined(__SWITCH__) && defined(__linux__) && !defined(_GNU_SOURCE)
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA) && defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
 #include "allcg_saves.h"
@@ -16,7 +16,7 @@
 #include <errno.h>
 #if defined(__APPLE__)
 #include <xlocale.h>
-#elif defined(__linux__) && !defined(__SWITCH__)
+#elif defined(__linux__) && !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
 #include <locale.h>
 #endif
 #include <pthread.h>
@@ -507,7 +507,7 @@ void hub_allcg_clear_cache(void)
 static bool ensure_dir_exists(const char *path)
 {
     struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
     if (stat(path, &st) == 0)
         return S_ISDIR(st.st_mode);
 #else
@@ -519,7 +519,7 @@ static bool ensure_dir_exists(const char *path)
 
 static bool atomic_replace_file(const char *tmp, const char *dst)
 {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
     if (rename(tmp, dst) == 0)
         return true;
     char old[HUB_PATH_SIZE * 2];
@@ -565,7 +565,7 @@ static void write_manifest_disk_cache(const char *root, const char *json, size_t
     if (!fp)
         return;
     bool ok = fwrite(json, 1, len, fp) == len && fflush(fp) == 0;
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
     if (ok && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != ENOSYS)
         ok = false;
 #endif
@@ -581,7 +581,7 @@ static bool load_manifest_disk_cache(const char *root, HubAllCgPack **out_packs,
     if (!manifest_cache_path(root, path))
         return false;
     struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
         return false;
 #else
@@ -821,7 +821,7 @@ bool hub_allcg_extract_zip_to_dir(const char *zip_path, const char *dest_dir,
         set_err(err, err_cap, "Out of memory opening archive");
         return false;
     }
-#if (defined(__linux__) && !defined(__SWITCH__)) || defined(__APPLE__)
+#if (defined(__linux__) && !defined(__SWITCH__) && !defined(ALICEHUB_VITA)) || defined(__APPLE__)
     locale_t utf8_loc = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
     if (!utf8_loc)
         utf8_loc = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", (locale_t)0);
@@ -833,7 +833,7 @@ bool hub_allcg_extract_zip_to_dir(const char *zip_path, const char *dest_dir,
         archive_read_open_filename(a, zip_path, ALLCG_EXTRACT_BUF) != ARCHIVE_OK) {
         set_err(err, err_cap, "Could not open ZIP archive");
         archive_read_free(a);
-#if (defined(__linux__) && !defined(__SWITCH__)) || defined(__APPLE__)
+#if (defined(__linux__) && !defined(__SWITCH__) && !defined(ALICEHUB_VITA)) || defined(__APPLE__)
         if (utf8_loc) {
             uselocale(prev_loc);
             freelocale(utf8_loc);
@@ -846,7 +846,7 @@ bool hub_allcg_extract_zip_to_dir(const char *zip_path, const char *dest_dir,
     if (!buf) {
         set_err(err, err_cap, "Out of memory during extraction");
         archive_read_free(a);
-#if (defined(__linux__) && !defined(__SWITCH__)) || defined(__APPLE__)
+#if (defined(__linux__) && !defined(__SWITCH__) && !defined(ALICEHUB_VITA)) || defined(__APPLE__)
         if (utf8_loc) {
             uselocale(prev_loc);
             freelocale(utf8_loc);
@@ -968,7 +968,7 @@ bool hub_allcg_extract_zip_to_dir(const char *zip_path, const char *dest_dir,
 
     free(buf);
     archive_read_free(a);
-#if (defined(__linux__) && !defined(__SWITCH__)) || defined(__APPLE__)
+#if (defined(__linux__) && !defined(__SWITCH__) && !defined(ALICEHUB_VITA)) || defined(__APPLE__)
     if (utf8_loc) {
         uselocale(prev_loc);
         freelocale(utf8_loc);
@@ -1011,7 +1011,7 @@ static bool make_temp_work_dir(const char *root, char out[HUB_PATH_SIZE])
 static bool copy_file_atomic(const char *src, const char *dst, unsigned char *buf, size_t buf_cap)
 {
     struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
     if (stat(dst, &st) == 0 && !S_ISREG(st.st_mode))
         return false;
 #else
@@ -1043,7 +1043,7 @@ static bool copy_file_atomic(const char *src, const char *dst, unsigned char *bu
     fclose(in);
     if (ok && fflush(out) != 0)
         ok = false;
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(ALICEHUB_VITA)
     if (ok && fsync(fileno(out)) != 0 && errno != EINVAL && errno != ENOSYS)
         ok = false;
 #endif
@@ -1105,7 +1105,7 @@ static bool mirror_dir_atomic(const char *src_dir, const char *dst_dir,
             break;
         }
         struct stat st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
         if (stat(sfull, &st) != 0) {
             ok = false;
             break;
@@ -1225,7 +1225,7 @@ bool hub_allcg_install_pack(const char *root, const HubGame *game, const HubAllC
             hub_game_save_path(root, &validated, save_dir) &&
             (size_t)snprintf(legacy_dir, sizeof(legacy_dir), "%s/SaveData", save_dir) < sizeof(legacy_dir)) {
             struct stat sd_st;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
             bool has_legacy = (stat(legacy_dir, &sd_st) == 0 && S_ISDIR(sd_st.st_mode));
 #else
             bool has_legacy = (lstat(legacy_dir, &sd_st) == 0 &&

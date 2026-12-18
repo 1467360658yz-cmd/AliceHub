@@ -48,6 +48,11 @@ struct ModsController::Row { Core::ModRelease r; };
 ModsController::ModsController(EngineLauncher *launcher, QObject *parent)
     : QObject(parent), m_launcher(launcher), m_rows(std::make_shared<QList<Row>>()), m_stop(std::make_shared<std::atomic_bool>(false)) {}
 
+ModsController::~ModsController()
+{
+    cancel();
+}
+
 QVariantList ModsController::releases() const
 {
     QVariantList out;
@@ -98,11 +103,12 @@ void ModsController::browse(int engine, const QString &name, int kind)
         emit changed();
         return;
     }
-    m_busy = true; *m_stop = false;
+    auto stop = std::make_shared<std::atomic_bool>(false);
+    m_stop = stop;
+    m_busy = true;
     m_status = tr("Loading releases…");
     emit changed();
     const QString dir = Core::describe(Paths::dataRoot(), engine, name).path;
-    auto stop = m_stop;
     struct R { QList<Core::ModRelease> rows; QString error; };
     runAsync(this, [dir, engine, kinds, stop] {
         R r;
@@ -122,7 +128,7 @@ void ModsController::browse(int engine, const QString &name, int kind)
         m_status = r.error.isEmpty() ? (r.rows.isEmpty() ? tr("No releases") : QString()) : r.error;
         emit changed();
         emit finished(r.error.isEmpty(), m_status);
-    });
+    }, stop);
 }
 
 void ModsController::install(int engine, const QString &name, int index)
@@ -151,19 +157,21 @@ void ModsController::apply(int engine, const QString &name, int kind, int index,
             for (const Row &row : *m_rows) if (row.r.kind == rel->kind && row.r.fileId == rel->baseId) { base = row.r; break; }
         if (rel->patch && !base) { emit finished(false, tr("The base release for this patch is missing.")); return; }
     }
-    m_busy = true; m_progress = 0; *m_stop = false;
+    auto stop = std::make_shared<std::atomic_bool>(false);
+    m_stop = stop;
+    m_busy = true; m_progress = 0;
     m_status = index >= 0 || !local.isEmpty() ? tr("Installing…") : tr("Restoring original files…");
     emit changed();
     const QString root = Paths::dataRoot();
-    auto stop = m_stop;
     QPointer<ModsController> self(this);
-    auto step = [self](const QString &detail, quint64 done, quint64 total) {
-        QMetaObject::invokeMethod(qApp, [self, detail, done, total] {
+    QObject *dispatcher = Async::dispatcherFor(this);
+    auto step = [self, dispatcher](const QString &detail, quint64 done, quint64 total) {
+        Async::invokeOnGui(dispatcher, [self, detail, done, total] {
             if (!self) return;
             self->m_status = detail;
             self->m_progress = total ? double(done) / double(total) : 0;
             emit self->changed();
-        }, Qt::QueuedConnection);
+        });
     };
     struct R { bool ok; QString error; };
     runAsync(this, [root, engine, name, kind, rel, base, local, step, stop] {
@@ -177,7 +185,7 @@ void ModsController::apply(int engine, const QString &name, int kind, int index,
         m_status = r.ok ? tr("Done") : (r.error.isEmpty() ? tr("Failed") : r.error);
         emit changed();
         emit finished(r.ok, m_status);
-    });
+    }, stop);
 }
 
 // ======================================================================= save editor

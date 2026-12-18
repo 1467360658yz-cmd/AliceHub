@@ -333,10 +333,14 @@ void screenshot_save(void)
 #endif // ALICEHUB_RUNTIME_MENU || __SWITCH__ || __ANDROID__ || ALICEHUB_IOS
 
 static SDL_SpinLock sc_init_spin = 0;
+static atomic_int sc_sync_state = 0;
 static SDL_mutex *sc_mutex = NULL;
 static SDL_cond *sc_cond = NULL;
 static atomic_bool sc_pending = false;
 static bool sc_busy = false;
+static uint64_t sc_next_req_id = 0;
+static uint64_t sc_active_req_id = 0;
+static bool sc_req_abandoned = false;
 static bool sc_done = false;
 static bool sc_ok = false;
 static char sc_req_path[PATH_MAX] = {0};
@@ -344,13 +348,17 @@ static char sc_req_err[128] = {0};
 
 static void sc_ensure_sync(void)
 {
-	if (sc_mutex && sc_cond)
+	if (atomic_load_explicit(&sc_sync_state, memory_order_acquire) != 0)
 		return;
 	SDL_AtomicLock(&sc_init_spin);
-	if (!sc_mutex)
-		sc_mutex = SDL_CreateMutex();
-	if (!sc_cond)
-		sc_cond = SDL_CreateCond();
+	if (atomic_load_explicit(&sc_sync_state, memory_order_relaxed) == 0) {
+		if (!sc_mutex)
+			sc_mutex = SDL_CreateMutex();
+		if (!sc_cond)
+			sc_cond = SDL_CreateCond();
+		if (sc_mutex && sc_cond)
+			atomic_store_explicit(&sc_sync_state, 1, memory_order_release);
+	}
 	SDL_AtomicUnlock(&sc_init_spin);
 }
 
@@ -392,7 +400,7 @@ void screenshot_service_pending(void)
 {
 	if (!atomic_load_explicit(&sc_pending, memory_order_acquire))
 		return;
-	if (!sc_mutex || !sc_cond) {
+	if (atomic_load_explicit(&sc_sync_state, memory_order_acquire) == 0) {
 		atomic_store_explicit(&sc_pending, false, memory_order_release);
 		vm_irq_clear(VM_IRQ_SCREENSHOT);
 		return;
@@ -405,6 +413,7 @@ void screenshot_service_pending(void)
 		SDL_UnlockMutex(sc_mutex);
 		return;
 	}
+	uint64_t req_id = sc_active_req_id;
 	snprintf(path, sizeof(path), "%s", sc_req_path);
 	SDL_UnlockMutex(sc_mutex);
 
@@ -412,16 +421,24 @@ void screenshot_service_pending(void)
 	bool ok = sc_save_on_gl_thread(path, err, sizeof(err));
 
 	SDL_LockMutex(sc_mutex);
-	sc_ok = ok;
-	snprintf(sc_req_err, sizeof(sc_req_err), "%s", err);
-	sc_done = true;
-	SDL_CondBroadcast(sc_cond);
+	if (sc_active_req_id == req_id) {
+		if (sc_req_abandoned) {
+			/* Caller already timed out; discard stale completion and release slot. */
+			sc_req_abandoned = false;
+			sc_busy = false;
+		} else {
+			sc_ok = ok;
+			snprintf(sc_req_err, sizeof(sc_req_err), "%s", err);
+			sc_done = true;
+		}
+		SDL_CondBroadcast(sc_cond);
+	}
 	SDL_UnlockMutex(sc_mutex);
 }
 
 void screenshot_cancel_pending(void)
 {
-	if (!sc_mutex || !sc_cond) {
+	if (atomic_load_explicit(&sc_sync_state, memory_order_acquire) == 0) {
 		atomic_store_explicit(&sc_pending, false, memory_order_release);
 		vm_irq_clear(VM_IRQ_SCREENSHOT);
 		return;
@@ -430,9 +447,14 @@ void screenshot_cancel_pending(void)
 	atomic_store_explicit(&sc_pending, false, memory_order_release);
 	vm_irq_clear(VM_IRQ_SCREENSHOT);
 	if (sc_busy && !sc_done) {
-		sc_ok = false;
-		snprintf(sc_req_err, sizeof(sc_req_err), "%s", "vm_stopped");
-		sc_done = true;
+		if (sc_req_abandoned) {
+			sc_req_abandoned = false;
+			sc_busy = false;
+		} else {
+			sc_ok = false;
+			snprintf(sc_req_err, sizeof(sc_req_err), "%s", "vm_stopped");
+			sc_done = true;
+		}
 		SDL_CondBroadcast(sc_cond);
 	}
 	SDL_UnlockMutex(sc_mutex);
@@ -450,7 +472,7 @@ char *screenshot_request_clean_json(const char *path)
 	}
 
 	sc_ensure_sync();
-	if (!sc_mutex || !sc_cond)
+	if (atomic_load_explicit(&sc_sync_state, memory_order_acquire) == 0)
 		return sc_make_result_json(false, NULL, "sync_init_failed");
 
 	SDL_LockMutex(sc_mutex);
@@ -458,7 +480,10 @@ char *screenshot_request_clean_json(const char *path)
 		SDL_UnlockMutex(sc_mutex);
 		return sc_make_result_json(false, NULL, "busy");
 	}
+	uint64_t my_req_id = ++sc_next_req_id;
 	sc_busy = true;
+	sc_active_req_id = my_req_id;
+	sc_req_abandoned = false;
 	sc_done = false;
 	sc_ok = false;
 	snprintf(sc_req_path, sizeof(sc_req_path), "%s", path);
@@ -488,9 +513,17 @@ char *screenshot_request_clean_json(const char *path)
 		SDL_CondWaitTimeout(sc_cond, sc_mutex, (Uint32)(deadline - now));
 	}
 
-	bool ok = sc_done && sc_ok;
+	if (!sc_done || sc_active_req_id != my_req_id) {
+		/* GL thread is still running this capture; keep sc_busy=true until GL thread finishes. */
+		if (sc_active_req_id == my_req_id)
+			sc_req_abandoned = true;
+		SDL_UnlockMutex(sc_mutex);
+		return sc_make_result_json(false, NULL, "timeout");
+	}
+
+	bool ok = sc_ok;
 	char err[128];
-	snprintf(err, sizeof(err), "%s", sc_done ? sc_req_err : "timeout");
+	snprintf(err, sizeof(err), "%s", sc_req_err);
 	sc_busy = false;
 	SDL_UnlockMutex(sc_mutex);
 

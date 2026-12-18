@@ -12,6 +12,7 @@ Kirigami.ScrollablePage {
     id: page
     globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var session: null
+    readonly property var appWin: QQC2.ApplicationWindow.window
     readonly property var def: session ? session.definition : ({})
     readonly property bool sys4: !!session && session.engine === 2
     readonly property bool sys35: !!session && session.engine === 1
@@ -129,12 +130,23 @@ Kirigami.ScrollablePage {
         )
     }
 
+    function deactivateSession() {
+        speedTimer.stop()
+        mixerTimer.stop()
+        if (!session) return
+        const win = page.appWin
+        const cur = win && win.pageStack && win.pageStack.layers && win.pageStack.layers.depth > 1
+            ? win.pageStack.layers.currentItem : null
+        if (!cur || cur === page || cur.session !== session)
+            session.active = false
+    }
+
     title: session ? I18n.tr("运行时控制", "Runtime controls", "ランタイム制御") + " · " + session.title : ""
     onSessionChanged: {
         if (!session) {
             speedTimer.stop()
             mixerTimer.stop()
-            const win = applicationWindow()
+            const win = page.appWin
             if (win && win.pageStack && win.pageStack.layers && win.pageStack.layers.currentItem === page) {
                 win.pageStack.layers.pop()
             }
@@ -152,11 +164,8 @@ Kirigami.ScrollablePage {
         syncSelectedCharacter()
         if (session) session.active = true
     }
-    Component.onDestruction: {
-        speedTimer.stop()
-        mixerTimer.stop()
-        if (session) session.active = false
-    }
+    QQC2.StackView.onRemoved: deactivateSession()
+    Component.onDestruction: deactivateSession()
     Connections {
         target: page.session
         function onUiScaleChanged() { page.syncUiScale() }
@@ -164,8 +173,8 @@ Kirigami.ScrollablePage {
         function onCharactersChanged() { page.syncSelectedCharacter() }
         function onAudioMixerChanged() { page.syncMixer(false) }
         function onScreenshotCompleted(ok, message) {
-            if (message && message.length > 0 && applicationWindow())
-                applicationWindow().showMessage(message)
+            if (message && message.length > 0 && page.appWin)
+                page.appWin.showMessage(message)
         }
     }
 
@@ -187,7 +196,7 @@ Kirigami.ScrollablePage {
     }
 
     actions: [
-        Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
+        Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: if (page.appWin) page.appWin.pageStack.layers.pop() },
         Kirigami.Action {
             text: I18n.tr("纯净截图", "Clean Screenshot", "クリーン撮影")
             icon.name: "camera-photo-symbolic"
@@ -275,8 +284,8 @@ Kirigami.ScrollablePage {
                             : I18n.tr("在文件管理器中打开截图保存目录", "Open screenshots directory in file manager", "ファイルマネージャーでスクリーンショットフォルダを開く")
                         QQC2.ToolTip.visible: hovered
                         onClicked: {
-                            if (page.session && !page.session.openScreenshotsFolder() && applicationWindow())
-                                applicationWindow().showMessage(I18n.tr("无法打开截图目录", "Could not open screenshots folder", "スクリーンショットフォルダを開けませんでした"))
+                            if (page.session && !page.session.openScreenshotsFolder() && page.appWin)
+                                page.appWin.showMessage(I18n.tr("无法打开截图目录", "Could not open screenshots folder", "スクリーンショットフォルダを開けませんでした"))
                         }
                     }
                     QQC2.BusyIndicator {

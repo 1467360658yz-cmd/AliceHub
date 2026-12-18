@@ -91,3 +91,7 @@
 "遊戲正忙，請稍後重試" = "Game is busy, please try again";
 "即時存檔失敗" = "Quick Save failed";
 "即時讀檔失敗" = "Quick Load failed";
+"新版本已就緒，可下載 macOS 更新包或前往發行頁查看詳情。" = "A new version is ready. Download the macOS update package or open the release page for details.";
+"下載解壓後將 AliceHub 拖入「應用程式」資料夾即可完成更新。" = "Download, extract, and drag AliceHub into your Applications folder to update.";
+"下載 macOS 更新包" = "Download macOS Update";
+"開啟發行頁" = "Open Release Page";
