@@ -934,6 +934,9 @@ export async function launchGameRuntime({
     onStatus?.('mountingGame', { count: fileMap.size });
     lazyFs = createLazyFs(FS, {
       Asyncify: wasmModule.Asyncify || globalThis.Asyncify,
+      ...(typeof launchOptions.remotePrefetchWindow === 'number'
+        ? { remotePrefetchWindow: launchOptions.remotePrefetchWindow }
+        : {}),
     });
     await lazyFs.mountGameFiles(fileMap, '/game');
     checkAborted();

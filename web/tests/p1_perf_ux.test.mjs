@@ -311,6 +311,7 @@ describe('P1 Web/WASM UX & Security', () => {
     await cacheStorage.open('alicehub-web-shell-v2');
     await cacheStorage.open('alicehub-web-shell-v3');
     await cacheStorage.open('alicehub-web-shell-v4');
+    await cacheStorage.open('alicehub-web-shell-v5');
     await cacheStorage.open('alicehub-static-assets-v2');
 
     const listeners = new Map();
@@ -353,7 +354,7 @@ describe('P1 Web/WASM UX & Security', () => {
     listeners.get('install')({ waitUntil: (p) => { waitPromise = p; } });
     await waitPromise;
     assert.equal(skipWaitingCalled, true);
-    assert.equal(await cacheStorage.has('alicehub-web-shell-v5'), true);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v6'), true);
 
     // 2. activate cleans old shell caches but preserves asset_cache.js bucket
     listeners.get('activate')({ waitUntil: (p) => { waitPromise = p; } });
@@ -364,6 +365,7 @@ describe('P1 Web/WASM UX & Security', () => {
     assert.equal(await cacheStorage.has('alicehub-web-shell-v2'), false);
     assert.equal(await cacheStorage.has('alicehub-web-shell-v3'), false);
     assert.equal(await cacheStorage.has('alicehub-web-shell-v4'), false);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v5'), false);
     assert.equal(await cacheStorage.has('alicehub-static-assets-v2'), true);
 
     // 3. HTML navigation -> network-first, then falls back to cache when offline

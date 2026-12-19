@@ -13,21 +13,28 @@ import {
 } from '../js/remote_fs.js';
 import {
   DEFAULT_CDN_BASE_URL,
+  DEFAULT_STREAM_PRELOAD_MODE,
   ONLINE_TERMS,
+  ONLINE_TERMS_VERSION,
   applyVirtualOverlays,
   createSha256Hasher,
   createStreamingLibraryRecord,
+  createStreamingPreloader,
   downloadOnlineGameOffline,
   fetchAllCgManifest,
   fetchModReleases,
   fetchUncensoredManifest,
   getOfficialStoresForGame,
+  getRemotePrefetchWindowForMode,
   installAllCgSave,
   installOnlineZipModOverlay,
   isOnlineConsentGranted,
   loadOnlineSettings,
   matchCatalogGameId,
   normalizeCdnBaseUrl,
+  normalizeStreamPreloadMode,
+  parseAfaTocEndOffset,
+  preloadStreamingArchiveHeaders,
   removeOnlineModOverlayFiles,
   resolveLaunchTargetAfterOverlays,
   resolveOnlineStreamingFiles,
@@ -705,7 +712,11 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
       'id="online-pane-catalog"',
       'id="online-pane-settings"',
       'id="online-terms-box"',
+      'id="btn-online-cancel"',
       'id="btn-online-accept"',
+      'id="online-preload-mode"',
+      'id="btn-orientation"',
+      'id="toggle-auto-landscape"',
     ]) {
       assert.equal(html.includes(id), true, `Missing required online UI element: ${id}`);
     }
@@ -1007,5 +1018,227 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
       if (prevFsfh) Object.defineProperty(globalThis, 'FileSystemFileHandle', prevFsfh);
       else delete globalThis.FileSystemFileHandle;
     }
+  });
+
+  it('matches Android 7-article online_disclaimer_msg verbatim in zh/en/ja and requires re-consent for v1 settings', () => {
+    assert.equal(ONLINE_TERMS_VERSION, 2);
+    const androidStrings = {
+      zh: path.resolve(__dirname, '../../project/app/src/main/res/values-zh/strings.xml'),
+      en: path.resolve(__dirname, '../../project/app/src/main/res/values/strings.xml'),
+      ja: path.resolve(__dirname, '../../project/app/src/main/res/values-ja/strings.xml'),
+    };
+    for (const [lang, xmlPath] of Object.entries(androidStrings)) {
+      if (!fs.existsSync(xmlPath)) continue;
+      const xml = fs.readFileSync(xmlPath, 'utf8');
+      const m = /<string name="online_disclaimer_msg">([\s\S]*?)<\/string>/.exec(xml);
+      assert.ok(m, `Android strings.xml (${lang}) must contain online_disclaimer_msg`);
+      const decoded = m[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\'/g, "'")
+        .replace(/\\"/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>');
+      assert.equal(ONLINE_TERMS[lang], decoded, `Web ONLINE_TERMS.${lang} must match Android verbatim`);
+    }
+
+    // Stored v1 consent must be invalidated after bumping ONLINE_TERMS_VERSION to 2
+    const legacyStore = new Map([
+      ['alicehub.web.online.v1', JSON.stringify({ enabled: true, termsAccepted: true, termsVersion: 1 })],
+    ]);
+    const mockStorage = {
+      getItem: (k) => legacyStore.get(k) ?? null,
+      setItem: (k, v) => legacyStore.set(k, v),
+    };
+    const loadedLegacy = loadOnlineSettings(mockStorage);
+    assert.equal(loadedLegacy.termsAccepted, false);
+    assert.equal(isOnlineConsentGranted(loadedLegacy), false);
+    assert.equal(loadedLegacy.streamPreloadMode, DEFAULT_STREAM_PRELOAD_MODE);
+
+    // Persisting streamPreloadMode + normalizing invalid values + prefetch window mapping
+    const savedAgg = saveOnlineSettings({ enabled: true, termsAccepted: true, streamPreloadMode: 'aggressive' }, mockStorage);
+    assert.equal(savedAgg.termsVersion, 2);
+    assert.equal(savedAgg.streamPreloadMode, 'aggressive');
+    assert.equal(loadOnlineSettings(mockStorage).streamPreloadMode, 'aggressive');
+    assert.equal(normalizeStreamPreloadMode('OFF'), 'off');
+    assert.equal(normalizeStreamPreloadMode('invalid'), 'balanced');
+    assert.equal(getRemotePrefetchWindowForMode('off'), 0);
+    assert.equal(getRemotePrefetchWindowForMode('balanced'), 4);
+    assert.equal(getRemotePrefetchWindowForMode('aggressive'), 6);
+  });
+
+  it('supports silent background prefetchRange, accurate concurrent accounting, and abort-safe foreground retry in remote_fs.js', async () => {
+    const chunkSize = 16 * 1024;
+    const payload = new Uint8Array(chunkSize * 4);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 29 + 3) & 0xff;
+    const url = `${DEFAULT_CDN_BASE_URL}/test/files/Archive.afa`;
+
+    const store = createPersistentChunkStore({ useOpfs: false, maxBytes: 4 * 1024 * 1024 });
+    let activityEvents = 0;
+    const { fetchFn, requests } = createRangeMockFetch({ [url]: payload });
+    const rf = createRemoteRangeFile({
+      url,
+      size: payload.byteLength,
+      name: 'Archive.afa',
+      chunkSize,
+      chunkStore: store,
+      fetchFn,
+      onNetworkActivity: () => { activityEvents += 1; },
+    });
+
+    // Silent background prefetchRange warms 3 chunks with concurrency=2 and 0 foreground activity events
+    const firstRes = await rf.prefetchRange(0, chunkSize * 3, { concurrency: 2 });
+    assert.equal(activityEvents, 0, 'Background prefetch must not trigger foreground network indicator');
+    assert.equal(firstRes.chunksWarmed, 3);
+    assert.equal(firstRes.chunksFromCache, 0);
+    assert.equal(firstRes.bytesFetched, chunkSize * 3);
+    assert.equal(rf.getPrefetchedBytes(), chunkSize * 3);
+    assert.equal(rf.isForegroundBusy(), false);
+    assert.equal(requests.length, 3);
+
+    // Second prefetchRange on same range hits cache with 0 network requests
+    const secondRes = await rf.prefetchRange(0, chunkSize * 3, { concurrency: 2 });
+    assert.equal(secondRes.chunksWarmed, 0);
+    assert.equal(secondRes.chunksFromCache, 3);
+    assert.equal(secondRes.bytesFetched, 0);
+    assert.equal(requests.length, 3);
+
+    // Sub-range file prefetchRange delegates cleanly to backing remote file
+    const sub = createRemoteSubRangeFile(rf, chunkSize * 2, chunkSize * 2, 'sub.bin');
+    const subRes = await sub.prefetchRange(0, chunkSize * 2, { concurrency: 2 });
+    assert.equal(subRes.chunksFromCache, 1); // chunk 2 was cached
+    assert.equal(subRes.chunksWarmed, 1); // chunk 3 newly warmed
+    assert.equal(requests.length, 4);
+
+    // Foreground read coalescing onto a background prefetch that gets aborted MUST retry cleanly!
+    const retryStore = createPersistentChunkStore({ useOpfs: false, maxBytes: 4 * 1024 * 1024 });
+    let fetchAttempt = 0;
+    const abortableFetch = async (_u, init = {}) => {
+      fetchAttempt += 1;
+      const attemptNo = fetchAttempt;
+      if (attemptNo === 1) {
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return new Response(payload.slice(0, chunkSize), {
+        status: 206,
+        headers: { 'Content-Range': `bytes 0-${chunkSize - 1}/${payload.byteLength}` },
+      });
+    };
+    const rfRetry = createRemoteRangeFile({
+      url,
+      size: payload.byteLength,
+      name: 'Retry.afa',
+      chunkSize,
+      chunkStore: retryStore,
+      fetchFn: abortableFetch,
+    });
+    const bgAbort = new AbortController();
+    const bgPromise = rfRetry.prefetchRange(0, chunkSize, { signal: bgAbort.signal }).catch((e) => e);
+    await new Promise((r) => setTimeout(r, 10));
+    // Two concurrent foreground reads coalesce onto the in-flight background fetch, then bg aborts
+    const fg1 = rfRetry.slice(0, 64).arrayBuffer();
+    const fg2 = rfRetry.slice(64, 128).arrayBuffer();
+    bgAbort.abort();
+    const [errOrBg, ab1, ab2] = await Promise.all([bgPromise, fg1, fg2]);
+    assert.equal(errOrBg?.name, 'AbortError');
+    assert.deepEqual(new Uint8Array(ab1), payload.subarray(0, 64));
+    assert.deepEqual(new Uint8Array(ab2), payload.subarray(64, 128));
+    assert.equal(fetchAttempt, 2, 'Concurrent foreground readers must coalesce onto a single foreground retry');
+  });
+
+  it('parses .afa INFO TOC length, warms archive headers in parallel, and runs prioritized background preloader with pause/budget/stop', async () => {
+    const chunkSize = 16 * 1024;
+    // Build a valid .afa v2 header whose INFO TOC ends at 28 + (40 KiB) = 40988 bytes (> 2 chunks)
+    function makeAfaBytes(totalSize, infoSize) {
+      const buf = new Uint8Array(totalSize);
+      const enc = new TextEncoder();
+      buf.set(enc.encode('AFAH'), 0);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(4, 0x1c, true);
+      buf.set(enc.encode('AlicArch'), 8);
+      buf.set(enc.encode('INFO'), 28);
+      dv.setUint32(32, infoSize, true);
+      return buf;
+    }
+
+    const validAfa = makeAfaBytes(chunkSize * 8, 40 * 1024);
+    assert.equal(parseAfaTocEndOffset(validAfa.subarray(0, 44)), 28 + 40 * 1024);
+    assert.equal(parseAfaTocEndOffset(new Uint8Array(44)), 0);
+    assert.equal(parseAfaTocEndOffset(new Uint8Array(10)), 0);
+
+    const scriptAfa = makeAfaBytes(chunkSize * 5, 1024); // priority 0 (small / script)
+    const bgmAfa = makeAfaBytes(chunkSize * 6, 1024); // priority 1 (audio)
+    const cgAfa = validAfa; // priority 2 (CG, multi-chunk TOC)
+    const movieBytes = new Uint8Array(chunkSize * 5).fill(0xaa); // priority 3 (movie)
+
+    const urls = {
+      script: `${DEFAULT_CDN_BASE_URL}/g/files/Script.afa`,
+      bgm: `${DEFAULT_CDN_BASE_URL}/g/files/GameBGM.afa`,
+      cg: `${DEFAULT_CDN_BASE_URL}/g/files/GameCG.afa`,
+      movie: `${DEFAULT_CDN_BASE_URL}/g/files/Intro.mpg`,
+    };
+    const { fetchFn, requests } = createRangeMockFetch({
+      [urls.script]: scriptAfa,
+      [urls.bgm]: bgmAfa,
+      [urls.cg]: cgAfa,
+      [urls.movie]: movieBytes,
+    });
+    const store = createPersistentChunkStore({ useOpfs: false, maxBytes: 16 * 1024 * 1024 });
+    const mkRf = (url, bytes, name) =>
+      createRemoteRangeFile({ url, size: bytes.byteLength, name, chunkSize, chunkStore: store, fetchFn });
+
+    const fileMap = new Map([
+      ['Script.afa', mkRf(urls.script, scriptAfa, 'Script.afa')],
+      ['GameBGM.afa', mkRf(urls.bgm, bgmAfa, 'GameBGM.afa')],
+      ['GameCG.afa', mkRf(urls.cg, cgAfa, 'GameCG.afa')],
+      ['Intro.mpg', mkRf(urls.movie, movieBytes, 'Intro.mpg')],
+    ]);
+
+    // Mode 'off' does zero network requests
+    const offRes = await preloadStreamingArchiveHeaders(fileMap, { mode: 'off' });
+    assert.equal(offRes.filesWarmed, 0);
+    assert.equal(requests.length, 0);
+
+    // Mode 'balanced' warms Script.afa (chunk 0), GameBGM.afa (chunk 0), GameCG.afa (chunks 0..2 for 40 KiB TOC), skips Intro.mpg!
+    const headerRes = await preloadStreamingArchiveHeaders(fileMap, { mode: 'balanced', concurrency: 2 });
+    assert.equal(headerRes.filesWarmed, 3);
+    assert.equal(headerRes.bytesFetched, chunkSize * 5);
+    assert.equal(requests.some((r) => r.url.includes('Intro.mpg')), false);
+    assert.equal(requests.filter((r) => r.url.includes('GameCG.afa')).length, 3);
+
+    // Repeating header warmup hits cache with 0 additional bytesFetched
+    const reqCountBefore = requests.length;
+    const headerRes2 = await preloadStreamingArchiveHeaders(fileMap, { mode: 'balanced', concurrency: 2 });
+    assert.equal(headerRes2.bytesFetched, 0);
+    assert.ok(headerRes2.chunksFromCache >= 3);
+    assert.equal(requests.length, reqCountBefore);
+
+    // Idle background preloader in balanced mode: skips movie, respects pause/resume, warms remaining Script -> BGM -> CG chunks
+    let paused = true;
+    const preloader = createStreamingPreloader(fileMap, {
+      mode: 'balanced',
+      cacheLimitMb: 64,
+      saveData: false,
+      isPaused: () => paused,
+    });
+    const runPromise = preloader.start();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(requests.length, reqCountBefore, 'Preloader must remain idle while isPaused() returns true');
+    paused = false;
+    preloader.resume();
+    await runPromise;
+    assert.equal(preloader.getStats().done, true);
+    assert.equal(requests.some((r) => r.url.includes('Intro.mpg')), false, 'Balanced mode must skip movies');
+
+    // Aggressive mode DOES include movies and supports clean mid-flight stop()
+    const aggPreloader = createStreamingPreloader(fileMap, {
+      mode: 'aggressive',
+      cacheLimitMb: 64,
+      saveData: false,
+    });
+    await aggPreloader.start();
+    assert.equal(requests.some((r) => r.url.includes('Intro.mpg')), true, 'Aggressive mode includes movie preloading');
   });
 });

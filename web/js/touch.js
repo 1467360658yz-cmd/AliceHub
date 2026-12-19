@@ -71,9 +71,216 @@ export function detectMobileCapabilities(win = globalThis.window, nav = globalTh
 }
 
 /**
+ * Transform a pointer delta (dx, dy) from screen space into local D-pad space when
+ * the player container is CSS-rotated 90° clockwise for virtual landscape mode.
+ * Screen +Y (downward) -> visual +X (right); screen -X (leftward) -> visual +Y (down).
+ */
+export function transformDpadDelta(dx, dy, rotated90 = false) {
+  if (!rotated90) return { dx, dy };
+  return { dx: dy, dy: -dx };
+}
+
+/**
+ * Remap a screen-space pointer/touch coordinate (clientX, clientY) inside a 90° CW
+ * CSS-rotated canvas bounding rect so Emscripten SDL2's standard
+ * `(clientX - rect.left) / rect.width` formula lands on the exact visual canvas pixel.
+ */
+export function remapRotatedPoint(clientX, clientY, rect) {
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+    return { clientX, clientY, u: 0, v: 0 };
+  }
+  const u = (clientY - rect.top) / rect.height;
+  const v = (rect.right - clientX) / rect.width;
+  return {
+    clientX: rect.left + u * rect.width,
+    clientY: rect.top + v * rect.height,
+    u,
+    v,
+  };
+}
+
+/**
+ * Resolve effective mobile orientation layout given viewport dimensions and user preference.
+ * Automatically disables CSS virtual rotation the instant real hardware landscape is active.
+ */
+export function resolveOrientationLayout({
+  width = 0,
+  height = 0,
+  preferredOrientation = null,
+  isTouch = false,
+} = {}) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  const isHardwareLandscape = w > h && w > 0 && h > 0;
+  const useRotatedLandscape = Boolean(isTouch && preferredOrientation === 'landscape' && h > w && w > 0);
+  const effectiveOrientation = isHardwareLandscape || useRotatedLandscape ? 'landscape' : 'portrait';
+  return {
+    isHardwareLandscape,
+    useRotatedLandscape,
+    effectiveOrientation,
+  };
+}
+
+const REMAPPED_INPUT_FLAG = '__alicehubRotatedRemapped';
+
+/**
+ * Capture-phase input bridge for `#canvas` that transparently remaps mouse/touch coordinates
+ * whenever CSS 90° clockwise virtual landscape rotation is active. Zero overhead when unrotated.
+ */
+export function createRotatedCanvasInputBridge({ canvas, isRotated }) {
+  if (!canvas || typeof canvas.addEventListener !== 'function') {
+    return { dispose() {} };
+  }
+  const checkRotated = typeof isRotated === 'function' ? isRotated : () => Boolean(isRotated);
+
+  const mouseTypes = ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu'];
+  const touchTypes = ['touchstart', 'touchmove', 'touchend', 'touchcancel'];
+
+  const handleMouse = (e) => {
+    if (!checkRotated() || e[REMAPPED_INPUT_FLAG]) return;
+    const rect = canvas.getBoundingClientRect?.();
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) return;
+    e.stopImmediatePropagation();
+    const mapped = remapRotatedPoint(e.clientX, e.clientY, rect);
+    const cloned = new MouseEvent(e.type, {
+      bubbles: true,
+      cancelable: true,
+      view: e.view || (typeof window !== 'undefined' ? window : null),
+      detail: e.detail || 0,
+      screenX: mapped.clientX,
+      screenY: mapped.clientY,
+      clientX: mapped.clientX,
+      clientY: mapped.clientY,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      shiftKey: e.shiftKey,
+      metaKey: e.metaKey,
+      button: e.button,
+      buttons: e.buttons,
+      relatedTarget: e.relatedTarget || null,
+    });
+    Object.defineProperty(cloned, REMAPPED_INPUT_FLAG, { value: true });
+    canvas.dispatchEvent(cloned);
+  };
+
+  const cloneTouch = (touch, rect, scrollX, scrollY) => {
+    const mapped = remapRotatedPoint(touch.clientX, touch.clientY, rect);
+    const pageX = mapped.clientX + scrollX;
+    const pageY = mapped.clientY + scrollY;
+    if (typeof Touch === 'function') {
+      try {
+        return new Touch({
+          identifier: touch.identifier,
+          target: touch.target || canvas,
+          clientX: mapped.clientX,
+          clientY: mapped.clientY,
+          pageX,
+          pageY,
+          screenX: mapped.clientX,
+          screenY: mapped.clientY,
+          radiusX: touch.radiusX || 1,
+          radiusY: touch.radiusY || 1,
+          rotationAngle: touch.rotationAngle || 0,
+          force: touch.force || 0,
+        });
+      } catch {
+        // Fall through to lightweight object clone
+      }
+    }
+    return {
+      identifier: touch.identifier,
+      target: touch.target || canvas,
+      clientX: mapped.clientX,
+      clientY: mapped.clientY,
+      pageX,
+      pageY,
+      screenX: mapped.clientX,
+      screenY: mapped.clientY,
+      radiusX: touch.radiusX || 1,
+      radiusY: touch.radiusY || 1,
+      rotationAngle: touch.rotationAngle || 0,
+      force: touch.force || 0,
+    };
+  };
+
+  const handleTouch = (e) => {
+    if (!checkRotated() || e[REMAPPED_INPUT_FLAG]) return;
+    const rect = canvas.getBoundingClientRect?.();
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) return;
+    e.stopImmediatePropagation();
+    if (typeof e.preventDefault === 'function' && e.cancelable !== false) {
+      e.preventDefault();
+    }
+    const scrollX = typeof window !== 'undefined' ? window.scrollX || 0 : 0;
+    const scrollY = typeof window !== 'undefined' ? window.scrollY || 0 : 0;
+    const mapList = (list) => Array.from(list || []).map((pt) => cloneTouch(pt, rect, scrollX, scrollY));
+    const touches = mapList(e.touches);
+    const targetTouches = mapList(e.targetTouches);
+    const changedTouches = mapList(e.changedTouches);
+
+    let cloned = null;
+    if (typeof TouchEvent === 'function' && typeof Touch === 'function') {
+      try {
+        cloned = new TouchEvent(e.type, {
+          bubbles: true,
+          cancelable: true,
+          touches,
+          targetTouches,
+          changedTouches,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+        });
+      } catch {
+        cloned = null;
+      }
+    }
+    if (!cloned) {
+      cloned = new Event(e.type, { bubbles: true, cancelable: true });
+      Object.defineProperties(cloned, {
+        touches: { value: touches },
+        targetTouches: { value: targetTouches },
+        changedTouches: { value: changedTouches },
+        ctrlKey: { value: Boolean(e.ctrlKey) },
+        altKey: { value: Boolean(e.altKey) },
+        shiftKey: { value: Boolean(e.shiftKey) },
+        metaKey: { value: Boolean(e.metaKey) },
+      });
+    }
+    Object.defineProperty(cloned, REMAPPED_INPUT_FLAG, { value: true });
+    canvas.dispatchEvent(cloned);
+  };
+
+  for (const type of mouseTypes) {
+    canvas.addEventListener(type, handleMouse, true);
+  }
+  for (const type of touchTypes) {
+    canvas.addEventListener(type, handleTouch, { capture: true, passive: false });
+  }
+
+  return {
+    dispose() {
+      for (const type of mouseTypes) {
+        canvas.removeEventListener(type, handleMouse, true);
+      }
+      for (const type of touchTypes) {
+        canvas.removeEventListener(type, handleTouch, true);
+      }
+    },
+  };
+}
+
+/**
  * Attach a pointer-captured, thumb-sliding 8-way virtual D-pad controller.
  */
-export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInteract }) {
+export function attachDpadController({
+  dpadEl,
+  buttons,
+  isRotatedLandscape = null,
+  onDirectionChange,
+  onInteract,
+}) {
   if (!dpadEl) return { releaseAll() {}, invalidateRect() {}, dispose() {} };
 
   const held = { up: false, down: false, left: false, right: false };
@@ -131,7 +338,9 @@ export function attachDpadController({ dpadEl, buttons, onDirectionChange, onInt
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
     const radius = Math.min(rect.width, rect.height) * 0.5;
-    applyDirections(computeDpadDirections(e.clientX - cx, e.clientY - cy, radius));
+    const rotated = typeof isRotatedLandscape === 'function' ? Boolean(isRotatedLandscape()) : Boolean(isRotatedLandscape);
+    const delta = transformDpadDelta(e.clientX - cx, e.clientY - cy, rotated);
+    applyDirections(computeDpadDirections(delta.dx, delta.dy, radius));
   }
 
   function resolveDirectDir(target) {

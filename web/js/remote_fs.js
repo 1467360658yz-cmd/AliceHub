@@ -390,17 +390,44 @@ export function createPersistentChunkStore({
     evictIfNeeded().catch(() => {});
   }
 
+  function hasCached(rawKey) {
+    const key = sanitizeCacheKey(rawKey);
+    return pendingWrites.has(key) || index.has(key);
+  }
+
+  async function hasCachedAsync(rawKey) {
+    const key = sanitizeCacheKey(rawKey);
+    if (pendingWrites.has(key)) return true;
+    await ensureIndexLoaded();
+    return pendingWrites.has(key) || index.has(key);
+  }
+
   return {
     get,
     put,
+    hasCached,
+    hasCachedAsync,
     clear,
     getStats,
     setMaxBytes,
   };
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms, signal = null) {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
 }
 
 function fnv1a64Hex(input) {
@@ -446,32 +473,45 @@ export function createRemoteRangeFile({
   const keyPrefix = sha256
     ? sha256.slice(0, 16).toLowerCase()
     : `u_${fnv1a64Hex(`${String(url || name)}\0${fileSize}`)}`;
-  const inFlight = new Map(); // chunkIdx -> Promise<Uint8Array>
+  const inFlight = new Map(); // chunkIdx -> { promise: Promise<Uint8Array>, background: boolean }
   // Only send If-Range on unhashed mutable endpoints with strong ETags; avoids extra
   // CORS preflight variations on immutable SHA-256-addressed R2 objects.
   let activeEtag = !sha256 && isStrongEtag(etag) ? etag.trim() : '';
   let fetchedBytes = 0;
+  let prefetchedBytes = 0;
+  let activeForegroundCount = 0;
 
-  async function fetchRangeBytes(start, endExclusive) {
+  async function fetchRangeBytes(start, endExclusive, { background = false, signal = null } = {}) {
     if (typeof fetchFn !== 'function') {
       throw new Error('Fetch API unavailable');
+    }
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
     }
     const wantLen = endExclusive - start;
     if (wantLen <= 0) return new Uint8Array(0);
     const rangeHeader = `bytes=${start}-${endExclusive - 1}`;
 
     let lastErr = null;
-    onNetworkActivity?.(1);
+    if (!background) {
+      activeForegroundCount += 1;
+      onNetworkActivity?.(1);
+    }
     try {
       for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt++) {
+        if (signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
         try {
           const headers = { Range: rangeHeader };
           if (activeEtag) headers['If-Range'] = activeEtag;
-          const res = await fetchFn(url, {
+          const fetchInit = {
             method: 'GET',
             mode: 'cors',
             headers,
-          });
+          };
+          if (signal) fetchInit.signal = signal;
+          const res = await fetchFn(url, fetchInit);
 
           if (res.status === 206) {
             const respEtag = res.headers?.get?.('etag');
@@ -486,12 +526,14 @@ export function createRemoteRangeFile({
             const u8 = new Uint8Array(ab);
             if (u8.byteLength === wantLen) {
               fetchedBytes += u8.byteLength;
+              if (background) prefetchedBytes += u8.byteLength;
               onBytesFetched?.(u8.byteLength);
               return u8;
             }
             if (u8.byteLength > wantLen) {
               const sliced = u8.slice(0, wantLen);
               fetchedBytes += sliced.byteLength;
+              if (background) prefetchedBytes += sliced.byteLength;
               onBytesFetched?.(sliced.byteLength);
               return sliced;
             }
@@ -518,6 +560,7 @@ export function createRemoteRangeFile({
             if (u8.byteLength >= endExclusive) {
               const sliced = u8.slice(start, endExclusive);
               fetchedBytes += sliced.byteLength;
+              if (background) prefetchedBytes += sliced.byteLength;
               onBytesFetched?.(sliced.byteLength);
               return sliced;
             }
@@ -535,36 +578,65 @@ export function createRemoteRangeFile({
           }
           lastErr = new Error(`HTTP ${res.status} fetching ${name || url}`);
         } catch (err) {
+          if (err?.name === 'AbortError' || signal?.aborted) {
+            throw err?.name === 'AbortError' ? err : new DOMException('Aborted', 'AbortError');
+          }
           lastErr = err;
           if (/HTTP 4\d\d/.test(String(err?.message || '')) && !/HTTP 4(08|12|29)/.test(String(err.message))) {
             throw err;
           }
         }
         if (attempt + 1 < MAX_FETCH_ATTEMPTS) {
-          await sleep(180 * (attempt + 1));
+          await sleep(180 * (attempt + 1), signal);
         }
       }
       throw lastErr || new Error(`Failed to fetch range ${rangeHeader} for ${name || url}`);
     } finally {
-      onNetworkActivity?.(-1);
+      if (!background) {
+        activeForegroundCount = Math.max(0, activeForegroundCount - 1);
+        onNetworkActivity?.(-1);
+      }
     }
   }
 
-  async function loadChunk(chunkIdx) {
+  async function loadChunk(chunkIdx, { background = false, signal = null, meta = null } = {}) {
     const start = chunkIdx * cSize;
     const end = Math.min(fileSize, start + cSize);
     const expectedLen = end - start;
-    if (expectedLen <= 0) return new Uint8Array(0);
+    if (expectedLen <= 0) {
+      if (meta) meta.fromCache = true;
+      return new Uint8Array(0);
+    }
 
     const cacheKey = `${keyPrefix}_${cSize}_${chunkIdx}`;
     if (chunkStore) {
       const cached = await chunkStore.get(cacheKey, expectedLen);
-      if (cached && cached.byteLength === expectedLen) return cached;
+      if (cached && cached.byteLength === expectedLen) {
+        if (meta) meta.fromCache = true;
+        return cached;
+      }
     }
     const existing = inFlight.get(chunkIdx);
-    if (existing) return existing;
+    if (existing) {
+      if (background) {
+        if (meta) meta.fromCache = true;
+        return existing.promise;
+      }
+      // Foreground read coalescing onto a background prefetch: if that prefetch gets aborted,
+      // transparently fall through and re-fetch at foreground priority!
+      try {
+        return await existing.promise;
+      } catch (err) {
+        if (err?.name !== 'AbortError' || !existing.background) throw err;
+        const retryExisting = inFlight.get(chunkIdx);
+        if (retryExisting && !retryExisting.background) {
+          return retryExisting.promise;
+        }
+      }
+    }
 
-    const p = fetchRangeBytes(start, end)
+    const entry = { promise: null, background };
+    const p = fetchRangeBytes(start, end, { background, signal })
       .then((bytes) => {
         if (chunkStore && bytes.byteLength === expectedLen) {
           // pendingWrites in chunkStore guarantees immediate race-free reads while OPFS writes asynchronously
@@ -573,13 +645,72 @@ export function createRemoteRangeFile({
         return bytes;
       })
       .finally(() => {
-        inFlight.delete(chunkIdx);
+        if (inFlight.get(chunkIdx) === entry) {
+          inFlight.delete(chunkIdx);
+        }
       });
-    inFlight.set(chunkIdx, p);
+    entry.promise = p;
+    inFlight.set(chunkIdx, entry);
     return p;
   }
 
-  async function readRange(start, end) {
+  async function prefetchChunk(chunkIdx, { signal = null } = {}) {
+    const start = chunkIdx * cSize;
+    const end = Math.min(fileSize, start + cSize);
+    const expectedLen = end - start;
+    if (expectedLen <= 0) return { bytesFetched: 0, fromCache: true };
+    if (signal?.aborted) return { bytesFetched: 0, fromCache: false, aborted: true };
+
+    const cacheKey = `${keyPrefix}_${cSize}_${chunkIdx}`;
+    if (chunkStore) {
+      const already =
+        typeof chunkStore.hasCachedAsync === 'function'
+          ? await chunkStore.hasCachedAsync(cacheKey)
+          : Boolean(chunkStore.hasCached?.(cacheKey));
+      if (already) return { bytesFetched: 0, fromCache: true };
+    }
+    if (inFlight.has(chunkIdx)) {
+      await inFlight.get(chunkIdx).promise;
+      return { bytesFetched: 0, fromCache: true };
+    }
+    const meta = { fromCache: false };
+    const bytes = await loadChunk(chunkIdx, { background: true, signal, meta });
+    return {
+      bytesFetched: meta.fromCache ? 0 : bytes.byteLength,
+      fromCache: meta.fromCache,
+      bytes,
+    };
+  }
+
+  async function prefetchRange(start = 0, end = fileSize, { signal = null, concurrency = 2 } = {}) {
+    const s = Math.max(0, Math.min(fileSize, Math.floor(Number(start) || 0)));
+    const e = Math.max(s, Math.min(fileSize, Math.floor(end === undefined ? fileSize : Number(end) || 0)));
+    if (e <= s) return { bytesFetched: 0, chunksWarmed: 0, chunksFromCache: 0 };
+
+    const firstChunk = Math.floor(s / cSize);
+    const lastChunk = Math.floor((e - 1) / cSize);
+    const totalChunks = lastChunk - firstChunk + 1;
+    let nextOffset = 0;
+    let bytesFetched = 0;
+    let chunksWarmed = 0;
+    let chunksFromCache = 0;
+    const workerCount = Math.max(1, Math.min(Number(concurrency) || 2, MAX_RANGE_CONCURRENCY, totalChunks));
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextOffset < totalChunks && !signal?.aborted) {
+          const i = nextOffset++;
+          const res = await prefetchChunk(firstChunk + i, { signal });
+          bytesFetched += res.bytesFetched || 0;
+          if (res.fromCache) chunksFromCache += 1;
+          else if (!res.aborted) chunksWarmed += 1;
+        }
+      }),
+    );
+    return { bytesFetched, chunksWarmed, chunksFromCache };
+  }
+
+  async function readRange(start, end, { background = false, signal = null } = {}) {
     const s = Math.max(0, Math.min(fileSize, Math.floor(Number(start) || 0)));
     const e = Math.max(s, Math.min(fileSize, Math.floor(end === undefined ? fileSize : Number(end) || 0)));
     const len = e - s;
@@ -589,7 +720,7 @@ export function createRemoteRangeFile({
     const lastChunk = Math.floor((e - 1) / cSize);
 
     if (firstChunk === lastChunk) {
-      const chunk = await loadChunk(firstChunk);
+      const chunk = await loadChunk(firstChunk, { background, signal });
       const rel = s - firstChunk * cSize;
       return chunk.buffer.slice(chunk.byteOffset + rel, chunk.byteOffset + rel + len);
     }
@@ -597,12 +728,12 @@ export function createRemoteRangeFile({
     const totalChunks = lastChunk - firstChunk + 1;
     const chunks = new Array(totalChunks);
     let nextOffset = 0;
-    const workerCount = Math.min(MAX_RANGE_CONCURRENCY, totalChunks);
+    const workerCount = Math.min(background ? 2 : MAX_RANGE_CONCURRENCY, totalChunks);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
         while (nextOffset < totalChunks) {
           const i = nextOffset++;
-          chunks[i] = await loadChunk(firstChunk + i);
+          chunks[i] = await loadChunk(firstChunk + i, { background, signal });
         }
       }),
     );
@@ -631,12 +762,16 @@ export function createRemoteRangeFile({
     chunkSize: cSize,
     isRemoteRangeFile: true,
     getFetchedBytes: () => fetchedBytes,
-    slice(start = 0, end = fileSize) {
+    getPrefetchedBytes: () => prefetchedBytes,
+    isForegroundBusy: () => activeForegroundCount > 0,
+    prefetchChunk,
+    prefetchRange,
+    slice(start = 0, end = fileSize, opts = undefined) {
       const s = Math.max(0, Math.min(fileSize, Math.floor(Number(start) || 0)));
       const e = Math.max(s, Math.min(fileSize, Math.floor(end === undefined ? fileSize : Number(end) || 0)));
       return {
         size: e - s,
-        arrayBuffer: () => readRange(s, e),
+        arrayBuffer: () => readRange(s, e, opts),
       };
     },
     arrayBuffer: () => readRange(0, fileSize),
@@ -654,10 +789,19 @@ export function createRemoteSubRangeFile(parentRangeFile, byteOffset, byteLength
     size: len,
     chunkSize: parentRangeFile.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE,
     isRemoteRangeFile: true,
-    slice(start = 0, end = len) {
+    isForegroundBusy: () => Boolean(parentRangeFile.isForegroundBusy?.()),
+    prefetchRange(start = 0, end = len, opts = undefined) {
       const s = Math.max(0, Math.min(len, Math.floor(Number(start) || 0)));
       const e = Math.max(s, Math.min(len, Math.floor(end === undefined ? len : Number(end) || 0)));
-      return parentRangeFile.slice(base + s, base + e);
+      if (typeof parentRangeFile.prefetchRange === 'function') {
+        return parentRangeFile.prefetchRange(base + s, base + e, opts);
+      }
+      return Promise.resolve({ bytesFetched: 0, chunksWarmed: 0, chunksFromCache: 0 });
+    },
+    slice(start = 0, end = len, opts = undefined) {
+      const s = Math.max(0, Math.min(len, Math.floor(Number(start) || 0)));
+      const e = Math.max(s, Math.min(len, Math.floor(end === undefined ? len : Number(end) || 0)));
+      return parentRangeFile.slice(base + s, base + e, opts);
     },
     arrayBuffer: () => parentRangeFile.slice(base, base + len).arrayBuffer(),
   };

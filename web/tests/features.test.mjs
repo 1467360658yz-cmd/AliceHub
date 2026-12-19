@@ -343,9 +343,18 @@ describe('modifiers.js — title cleaning, canvas scaling, prefs & modifier cata
     assert.equal(saved.display.scaleMode, 'integer');
     assert.equal(saved.display.pixelArt, true);
     assert.equal(saved.display.upscalerMode, 'anime4k');
+    assert.equal(saved.display.autoLandscape, true);
 
     const loaded = loadPlayerPrefs(mockStorage);
     assert.deepEqual(loaded, saved);
+
+    // Explicit autoLandscape=false persists cleanly
+    const disabledAuto = savePlayerPrefs({
+      ...saved,
+      display: { ...saved.display, autoLandscape: false },
+    }, mockStorage);
+    assert.equal(disabledAuto.display.autoLandscape, false);
+    assert.equal(loadPlayerPrefs(mockStorage).display.autoLandscape, false);
   });
 
   it('exposes complete System 4 and System 3 live modifier specs with zh/ja translations', () => {

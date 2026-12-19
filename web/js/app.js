@@ -37,7 +37,9 @@ import { launchGameRuntime } from './runtime.js';
 import { createPlaybackAudioContext } from './audio_bridge.js';
 import {
   attachDpadController,
+  createRotatedCanvasInputBridge,
   detectMobileCapabilities,
+  resolveOrientationLayout,
 } from './touch.js';
 import {
   deleteCustomFont,
@@ -63,6 +65,7 @@ import {
   applyVirtualOverlays,
   clearOnlineCoreCache,
   createStreamingLibraryRecord,
+  createStreamingPreloader,
   DEFAULT_CDN_BASE_URL,
   deletePartialOfflineDownload,
   downloadOnlineGameOffline,
@@ -70,6 +73,7 @@ import {
   fetchModReleases,
   fetchUncensoredManifest,
   getOfficialStoresForGame,
+  getRemotePrefetchWindowForMode,
   getSharedRemoteChunkStore,
   installAllCgSave,
   installOnlineZipModOverlay,
@@ -79,6 +83,7 @@ import {
   matchCatalogGameId,
   normalizeCatalogGameId,
   ONLINE_TERMS,
+  preloadStreamingArchiveHeaders,
   readSaveBackupZip,
   removeOnlineModOverlayFiles,
   resolveLaunchTargetAfterOverlays,
@@ -125,7 +130,13 @@ const state = {
   gamepadRaf: 0,
   gamepadPrev: new Map(),
   dpadController: null,
+  rotatedInputBridge: null,
   holdButtonControllers: [],
+  preferredOrientation: null,
+  rotatedLandscape: false,
+  nativeOrientationLocked: false,
+  orientationEnteredFullscreen: false,
+  orientationSeq: 0,
   canvasResizeObserver: null,
   canvasMutationObserver: null,
   lastDisplayBackingW: 0,
@@ -141,6 +152,8 @@ const state = {
   onlineDownloadBusy: false,
   streamLaunchPending: false,
   launchAbortController: null,
+  streamHeaderAbort: null,
+  streamPreloader: null,
   streamIndicatorTimer: null,
   streamActiveCount: 0,
   editingCatalogId: null,
@@ -226,7 +239,11 @@ function isTouchDevice() {
 
 function syncViewportHeight() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const w = Math.round(window.visualViewport?.width || window.innerWidth || 0);
   const h = Math.round(window.visualViewport?.height || window.innerHeight || 0);
+  if (w > 0) {
+    document.documentElement.style.setProperty('--app-width', `${w}px`);
+  }
   if (h > 0) {
     document.documentElement.style.setProperty('--app-height', `${h}px`);
   }
@@ -912,9 +929,158 @@ function setPlayerLoading(visible, message = '', progressPct = null) {
   }
 }
 
+function getStageLayoutSize() {
+  if (!els.playerStage) return { width: 0, height: 0 };
+  const cw = els.playerStage.clientWidth || 0;
+  const ch = els.playerStage.clientHeight || 0;
+  if (cw > 0 && ch > 0) return { width: cw, height: ch };
+  const rect = els.playerStage.getBoundingClientRect?.();
+  return { width: rect?.width || 0, height: rect?.height || 0 };
+}
+
+function isMobileOrientationUi() {
+  const caps = detectMobileCapabilities();
+  return Boolean(caps.isTouch || caps.isPortraitMobile || caps.isCompactLandscape || caps.isNarrowScreen);
+}
+
+function applyPlayerOrientationUi() {
+  if (!els.playerView) return;
+  const mobileUi = isMobileOrientationUi();
+  els.playerView.classList.toggle('is-mobile-device', mobileUi);
+  const vw = Math.round(window.visualViewport?.width || window.innerWidth || 0);
+  const vh = Math.round(window.visualViewport?.height || window.innerHeight || 0);
+  const activeInPlayer = !els.playerView.hidden;
+  const layout = resolveOrientationLayout({
+    width: vw,
+    height: vh,
+    preferredOrientation: activeInPlayer ? state.preferredOrientation : null,
+    isTouch: mobileUi,
+  });
+
+  state.rotatedLandscape = activeInPlayer && layout.useRotatedLandscape;
+  els.playerView.classList.toggle('is-rotated-landscape', state.rotatedLandscape);
+  document.body?.classList?.toggle('is-player-rotated-landscape', state.rotatedLandscape);
+
+  if (els.btnOrientation) {
+    const isLandscape = layout.effectiveOrientation === 'landscape';
+    const tip = t(isLandscape ? 'player.rotatePortrait' : 'player.rotateLandscape');
+    const shortLabel = t(isLandscape ? 'player.portraitShort' : 'player.landscapeShort');
+    els.btnOrientation.classList.toggle('is-active', isLandscape);
+    els.btnOrientation.title = tip;
+    els.btnOrientation.setAttribute('aria-label', tip);
+    if (els.btnOrientationLabel) els.btnOrientationLabel.textContent = shortLabel;
+  }
+
+  state.dpadController?.invalidateRect?.();
+  if (activeInPlayer) {
+    requestAnimationFrame(fitCanvasToStage);
+  }
+}
+
+async function requestPlayerOrientation(targetOrientation, { fromUserGesture = false, enterFullscreen = false, announce = false } = {}) {
+  const seq = (state.orientationSeq += 1);
+  const wantLandscape = targetOrientation === 'landscape';
+  state.preferredOrientation = wantLandscape ? 'landscape' : 'portrait';
+  const fsTarget = document.documentElement;
+  const reqFs = fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen;
+  const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
+  const getFsEl = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+
+  if (wantLandscape) {
+    let enteredFs = false;
+    let lockedNative = false;
+    try {
+      if (fromUserGesture && enterFullscreen && !getFsEl() && typeof reqFs === 'function') {
+        await reqFs.call(fsTarget);
+        enteredFs = true;
+      }
+      if (seq !== state.orientationSeq) {
+        if (enteredFs && getFsEl() && typeof exitFs === 'function') {
+          exitFs.call(document).catch?.(() => {});
+        }
+        return;
+      }
+      if (typeof screen?.orientation?.lock === 'function') {
+        await screen.orientation.lock('landscape');
+        lockedNative = true;
+      }
+    } catch {
+      lockedNative = false;
+    }
+    if (seq !== state.orientationSeq) {
+      if (lockedNative && typeof screen?.orientation?.unlock === 'function') {
+        try { screen.orientation.unlock(); } catch { /* ignore */ }
+      }
+      if (enteredFs && getFsEl() && typeof exitFs === 'function') {
+        exitFs.call(document).catch?.(() => {});
+      }
+      return;
+    }
+    state.nativeOrientationLocked = lockedNative;
+    if (enteredFs) {
+      state.orientationEnteredFullscreen = true;
+    }
+    syncViewportHeight();
+    applyPlayerOrientationUi();
+    if (announce && !els.playerView.hidden) {
+      showToast(t('player.rotatedLandscapeHint'), { duration: 2400 });
+    }
+    return;
+  }
+
+  // Switching back to portrait
+  try {
+    if (typeof screen?.orientation?.unlock === 'function') {
+      screen.orientation.unlock();
+    }
+  } catch {
+    // ignore
+  }
+  const shouldExitFs = Boolean((state.nativeOrientationLocked || state.orientationEnteredFullscreen) && getFsEl());
+  if (shouldExitFs && typeof exitFs === 'function') {
+    try {
+      await exitFs.call(document);
+    } catch {
+      // ignore
+    }
+  }
+  if (seq !== state.orientationSeq) return;
+  state.nativeOrientationLocked = false;
+  state.orientationEnteredFullscreen = false;
+  syncViewportHeight();
+  applyPlayerOrientationUi();
+  if (announce && !els.playerView.hidden) {
+    showToast(t('player.rotatedPortraitHint'), { duration: 2000 });
+  }
+}
+
+function resetPlayerOrientation() {
+  state.orientationSeq += 1;
+  state.preferredOrientation = null;
+  state.rotatedLandscape = false;
+  els.playerView?.classList?.remove('is-rotated-landscape');
+  document.body?.classList?.remove('is-player-rotated-landscape');
+  try {
+    if (typeof screen?.orientation?.unlock === 'function') {
+      screen.orientation.unlock();
+    }
+  } catch {
+    // ignore
+  }
+  if (state.nativeOrientationLocked || state.orientationEnteredFullscreen) {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement || null;
+    const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
+    if (fsEl && typeof exitFs === 'function') {
+      exitFs.call(document).catch?.(() => {});
+    }
+    state.nativeOrientationLocked = false;
+    state.orientationEnteredFullscreen = false;
+  }
+}
+
 function fitCanvasToStage() {
   if (!els.canvas || !els.playerStage || els.playerView.hidden) return;
-  const stageRect = els.playerStage.getBoundingClientRect();
+  const stageRect = getStageLayoutSize();
   const logical = state.activeRuntime?.getLogicalSize?.();
   const cw = logical?.width || els.canvas.width || 0;
   const ch = logical?.height || els.canvas.height || 0;
@@ -1026,6 +1192,13 @@ function updateSpeedUi(pct) {
   }
 }
 
+function stopStreamingPreload() {
+  state.streamHeaderAbort?.abort();
+  state.streamHeaderAbort = null;
+  state.streamPreloader?.stop?.();
+  state.streamPreloader = null;
+}
+
 function resetStreamIndicator() {
   if (state.streamIndicatorTimer) {
     clearTimeout(state.streamIndicatorTimer);
@@ -1041,6 +1214,7 @@ function handleStreamNetworkActivity(delta) {
   if (!els.playerStreamIndicator) return;
   state.streamActiveCount = Math.max(0, state.streamActiveCount + Number(delta || 0));
   if (state.streamActiveCount > 0) {
+    state.streamPreloader?.pause?.();
     if (!state.streamIndicatorTimer && els.playerStreamIndicator.hidden) {
       state.streamIndicatorTimer = setTimeout(() => {
         state.streamIndicatorTimer = null;
@@ -1050,6 +1224,9 @@ function handleStreamNetworkActivity(delta) {
       }, 250);
     }
   } else {
+    if (!document.hidden) {
+      state.streamPreloader?.resume?.();
+    }
     if (state.streamIndicatorTimer) {
       clearTimeout(state.streamIndicatorTimer);
       state.streamIndicatorTimer = null;
@@ -1070,7 +1247,7 @@ async function startGame(game) {
   const isCancelled = () => myToken !== state.launchToken;
 
   // Synchronously capture user gesture activation for WebAudio (especially Safari/iOS)
-  // before any async file/WASM awaits run.
+  // AND mobile auto-landscape fullscreen/orientation lock before any async awaits run.
   let prewarmedAudioCtx = createPlaybackAudioContext(undefined, {
     sampleRate: game.engine === 'xsystem4' ? 44100 : 0,
   });
@@ -1078,6 +1255,19 @@ async function startGame(game) {
     prewarmedAudioCtx.resume().catch(() => {});
   }
   let handedOffAudioCtx = false;
+
+  const launchMobileCaps = detectMobileCapabilities();
+  const shouldAutoLandscape = Boolean(
+    state.prefs.display.autoLandscape &&
+      (launchMobileCaps.isTouch || launchMobileCaps.isPortraitMobile || launchMobileCaps.isCompactLandscape),
+  );
+  if (shouldAutoLandscape) {
+    requestPlayerOrientation('landscape', {
+      fromUserGesture: true,
+      enterFullscreen: launchMobileCaps.supportsFullscreen && launchMobileCaps.isPortraitMobile,
+      announce: false,
+    }).catch(() => {});
+  }
 
   try {
     let fileMap = null;
@@ -1118,16 +1308,19 @@ async function startGame(game) {
     if (els.btnQuickSave) els.btnQuickSave.hidden = game.engine !== 'xsystem4';
     const mobileCaps = detectMobileCapabilities();
     const isMobileGpu = mobileCaps.coarsePointer || mobileCaps.isPortraitMobile || mobileCaps.isCompactLandscape;
-    updateHudCollapsed(mobileCaps.isTouch && mobileCaps.isCompactLandscape);
-    updateVpadVisible(mobileCaps.isTouch);
     syncViewportHeight();
+    applyPlayerOrientationUi();
+    updateHudCollapsed(mobileCaps.isTouch && (mobileCaps.isCompactLandscape || state.rotatedLandscape));
+    updateVpadVisible(mobileCaps.isTouch);
     state.lastDisplayBackingW = 0;
     state.lastDisplayBackingH = 0;
     startCanvasFitObservers();
     setPlayerLoading(true, t(game.sourceType === 'online-stream' ? 'player.loadingManifest' : 'player.loading'));
 
     const abortBackToLibrary = () => {
+      stopStreamingPreload();
       stopCanvasFitObservers();
+      resetPlayerOrientation();
       resetStreamIndicator();
       setPlayerLoading(false);
       els.playerView.hidden = true;
@@ -1246,7 +1439,7 @@ async function startGame(game) {
 
     // Compute initial physical HiDPI drawing-buffer target for System 4 fit mode
     // (capped at DPR <= 2 and 2560px desktop / 1920px mobile to avoid wasteful fillrate)
-    const initialStageRect = els.playerStage?.getBoundingClientRect?.();
+    const initialStageRect = getStageLayoutSize();
     const initDpr = Math.max(1, Math.min(2, Number(window.devicePixelRatio) || 1));
     const initMaxDim = isMobileGpu ? 1920 : 2560;
     const initCssPixelArt =
@@ -1270,6 +1463,26 @@ async function startGame(game) {
       };
     }
 
+    // Start warming remote archive headers & .afa TOC tables in parallel with WASM + font startup
+    // so archive_open() hits local OPFS/RAM cache immediately instead of serializing Range RTTs.
+    stopStreamingPreload();
+    const preloadMode = state.onlineSettings.streamPreloadMode || 'balanced';
+    let hasRemoteFiles = false;
+    for (const f of fileMap.values()) {
+      if (f?.isRemoteRangeFile) {
+        hasRemoteFiles = true;
+        break;
+      }
+    }
+    let headerWarmPromise = null;
+    if (hasRemoteFiles && preloadMode !== 'off') {
+      state.streamHeaderAbort = new AbortController();
+      headerWarmPromise = preloadStreamingArchiveHeaders(fileMap, {
+        mode: preloadMode,
+        signal: state.streamHeaderAbort.signal,
+      }).catch(() => {});
+    }
+
     try {
       handedOffAudioCtx = true;
       const runtime = await launchGameRuntime({
@@ -1290,6 +1503,7 @@ async function startGame(game) {
           },
           uiScale: state.prefs.uiScale,
           initialDisplaySize,
+          remotePrefetchWindow: getRemotePrefetchWindowForMode(preloadMode),
         },
         onStatus: (stage, vars) => {
           if (isCancelled()) return;
@@ -1376,11 +1590,30 @@ async function startGame(game) {
       }, 250);
       els.canvas.focus();
       startGamepadPolling();
+
+      // After boot header warmup finishes, gently preload high-priority streaming chunks in idle background
+      if (hasRemoteFiles && preloadMode !== 'off') {
+        const preloader = createStreamingPreloader(fileMap, {
+          mode: preloadMode,
+          cacheLimitMb: state.onlineSettings.cacheLimitMb,
+          isPaused: () => Boolean(document.hidden || state.streamActiveCount > 0),
+        });
+        state.streamPreloader = preloader;
+        Promise.resolve(headerWarmPromise)
+          .catch(() => {})
+          .finally(() => {
+            if (!isCancelled() && state.streamPreloader === preloader) {
+              preloader.start().catch(() => {});
+            }
+          });
+      }
     } catch (err) {
+      stopStreamingPreload();
       if (err?.code === 'LAUNCH_ABORTED' || isCancelled()) {
         return;
       }
       stopCanvasFitObservers();
+      resetPlayerOrientation();
       setPlayerLoading(false);
       els.playerView.hidden = true;
       els.libraryView.hidden = false;
@@ -1400,6 +1633,9 @@ async function startGame(game) {
       prewarmedAudioCtx.close?.().catch(() => {});
     }
     prewarmedAudioCtx = null;
+    if (!state.activeRuntime && els.playerView?.hidden) {
+      resetPlayerOrientation();
+    }
     if (myToken === state.launchToken) {
       state.launching = false;
     }
@@ -1411,11 +1647,13 @@ async function exitToLibrary() {
   state.launching = false;
   state.launchAbortController?.abort();
   state.launchAbortController = null;
+  stopStreamingPreload();
   resetStreamIndicator();
   flushPersistPrefs();
   closePanelModal();
   stopGamepadPolling();
   stopCanvasFitObservers();
+  resetPlayerOrientation();
   setPlayerLoading(false);
   state.lastDisplayBackingW = 0;
   state.lastDisplayBackingH = 0;
@@ -2153,6 +2391,7 @@ function renderDisplayTab() {
     btn.classList.toggle('is-active', btn.dataset.scaleMode === d.scaleMode);
   }
   if (els.togglePixelArt) els.togglePixelArt.checked = Boolean(d.pixelArt);
+  if (els.toggleAutoLandscape) els.toggleAutoLandscape.checked = Boolean(d.autoLandscape);
 
   const hasUpscaler = Boolean(state.activeRuntime?.supportsUpscaler?.());
   if (els.displayUpscalerGroup) els.displayUpscalerGroup.hidden = !hasUpscaler;
@@ -2395,6 +2634,7 @@ function renderOnlineSettingsPane() {
   const statusBar = els.onlineStatusLabel?.closest('.online-status-bar');
   statusBar?.classList.toggle('is-enabled', consented);
   if (els.btnOnlineDisable) els.btnOnlineDisable.hidden = !consented;
+  if (els.btnOnlineCancel) els.btnOnlineCancel.hidden = consented;
   if (els.btnOnlineAccept) els.btnOnlineAccept.hidden = consented;
   if (els.onlineTermsBox) {
     els.onlineTermsBox.textContent = ONLINE_TERMS[lang] || ONLINE_TERMS.zh;
@@ -2404,6 +2644,9 @@ function renderOnlineSettingsPane() {
   }
   if (els.onlineCacheLimit) {
     els.onlineCacheLimit.value = String(state.onlineSettings.cacheLimitMb || 512);
+  }
+  if (els.onlinePreloadMode) {
+    els.onlinePreloadMode.value = state.onlineSettings.streamPreloadMode || 'balanced';
   }
   refreshOnlineCacheStats();
 }
@@ -2940,6 +3183,8 @@ function initDomRefs() {
   els.btnCtrlSkip = $('btn-ctrl-skip');
   els.btnScreenshot = $('btn-screenshot');
   els.btnVpad = $('btn-vpad');
+  els.btnOrientation = $('btn-orientation');
+  els.btnOrientationLabel = $('btn-orientation-label');
   els.btnSaveSync = $('btn-save-sync');
   els.btnSaveExport = $('btn-save-export');
   els.btnFullscreen = $('btn-fullscreen');
@@ -2962,6 +3207,7 @@ function initDomRefs() {
   els.qsUnsupported = $('qs-unsupported');
   els.qsGrid = $('qs-grid');
   els.togglePixelArt = $('toggle-pixel-art');
+  els.toggleAutoLandscape = $('toggle-auto-landscape');
   els.displayUpscalerGroup = $('display-upscaler-group');
   els.selectUpscaler = $('select-upscaler');
   els.upscalerStrength = $('upscaler-strength');
@@ -3044,9 +3290,11 @@ function initDomRefs() {
   els.btnOnlineDisable = $('btn-online-disable');
   els.btnOnlineClearCache = $('btn-online-clear-cache');
   els.onlineTermsBox = $('online-terms-box');
+  els.btnOnlineCancel = $('btn-online-cancel');
   els.btnOnlineAccept = $('btn-online-accept');
   els.onlineCdnInput = $('online-cdn-input');
   els.onlineCacheLimit = $('online-cache-limit');
+  els.onlinePreloadMode = $('online-preload-mode');
   els.btnOnlineSaveSettings = $('btn-online-save-settings');
 }
 
@@ -3058,6 +3306,7 @@ function bindEvents() {
       updateLangButtons();
       applyI18nToDOM();
       applyMobileDropzoneHints();
+      applyPlayerOrientationUi();
       renderLibrary();
       if (!els.saveModal.hidden) renderSaveModal();
       if (!els.panelModal.hidden) selectPanelTab(state.panelActiveTab);
@@ -3263,6 +3512,13 @@ function bindEvents() {
       display: { ...state.prefs.display, pixelArt: Boolean(e.target.checked) },
     });
     fitCanvasToStage();
+  });
+  els.toggleAutoLandscape?.addEventListener('change', (e) => {
+    flushPersistPrefs();
+    state.prefs = savePlayerPrefs({
+      ...state.prefs,
+      display: { ...state.prefs.display, autoLandscape: Boolean(e.target.checked) },
+    });
   });
   els.selectUpscaler?.addEventListener('change', (e) => {
     flushPersistPrefs();
@@ -3739,6 +3995,9 @@ function bindEvents() {
     state.onlineSearch = e.target.value || '';
     renderOnlineCatalog();
   });
+  els.btnOnlineCancel?.addEventListener('click', () => {
+    closeOnlineModal();
+  });
   els.btnOnlineAccept?.addEventListener('click', () => {
     state.onlineSettings = saveOnlineSettings({
       ...state.onlineSettings,
@@ -3760,6 +4019,7 @@ function bindEvents() {
     renderOnlineSettingsPane();
   });
   els.btnOnlineClearCache?.addEventListener('click', async () => {
+    stopStreamingPreload();
     const store = getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb);
     await store.clear().catch(() => {});
     await clearOnlineCoreCache().catch(() => {});
@@ -3769,12 +4029,17 @@ function bindEvents() {
   els.btnOnlineSaveSettings?.addEventListener('click', () => {
     const cdnBaseUrl = els.onlineCdnInput?.value || DEFAULT_CDN_BASE_URL;
     const cacheLimitMb = Number(els.onlineCacheLimit?.value) || 512;
+    const streamPreloadMode = els.onlinePreloadMode?.value || 'balanced';
     state.onlineSettings = saveOnlineSettings({
       ...state.onlineSettings,
       cdnBaseUrl,
       cacheLimitMb,
+      streamPreloadMode,
     });
     getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb);
+    if (streamPreloadMode === 'off') {
+      stopStreamingPreload();
+    }
     renderOnlineSettingsPane();
     showToast(t('online.configSaved'));
   });
@@ -3783,6 +4048,24 @@ function bindEvents() {
   });
 
   els.btnVpad.addEventListener('click', () => updateVpadVisible(!state.vpadVisible));
+  els.btnOrientation?.addEventListener('click', () => {
+    updateHudDrawerOpen(false);
+    const vw = Math.round(window.visualViewport?.width || window.innerWidth || 0);
+    const vh = Math.round(window.visualViewport?.height || window.innerHeight || 0);
+    const curLayout = resolveOrientationLayout({
+      width: vw,
+      height: vh,
+      preferredOrientation: state.preferredOrientation,
+      isTouch: isMobileOrientationUi(),
+    });
+    const next = curLayout.effectiveOrientation === 'landscape' ? 'portrait' : 'landscape';
+    const caps = detectMobileCapabilities();
+    requestPlayerOrientation(next, {
+      fromUserGesture: true,
+      enterFullscreen: next === 'landscape' && caps.supportsFullscreen,
+      announce: true,
+    });
+  });
   els.vpadHideHudBtn.addEventListener('click', (e) => {
     e.preventDefault();
     updateHudCollapsed(!state.hudCollapsed);
@@ -3809,12 +4092,17 @@ function bindEvents() {
 
   const syncFullscreenUi = () => {
     const isFs = Boolean(getFullscreenElement());
+    if (!isFs) {
+      state.orientationEnteredFullscreen = false;
+    }
     const fsLabel = t(isFs ? 'player.exitFullscreen' : 'player.fullscreen');
     els.btnFullscreen.classList.toggle('is-active', isFs);
     els.btnFullscreen.title = fsLabel;
     els.btnFullscreen.setAttribute('aria-label', fsLabel);
     const label = els.btnFullscreen.querySelector('.hud-drawer-only-label');
     if (label) label.textContent = fsLabel;
+    syncViewportHeight();
+    applyPlayerOrientationUi();
     requestAnimationFrame(fitCanvasToStage);
   };
 
@@ -3854,6 +4142,12 @@ function bindEvents() {
   document.addEventListener('fullscreenchange', syncFullscreenUi);
   document.addEventListener('webkitfullscreenchange', syncFullscreenUi);
 
+  // Capture-phase coordinate remapping for CSS 90° virtual rotated landscape mode on #canvas
+  state.rotatedInputBridge = createRotatedCanvasInputBridge({
+    canvas: els.canvas,
+    isRotated: () => state.rotatedLandscape,
+  });
+
   // Virtual touch D-pad (8-way thumb-sliding with pointer capture) & action buttons
   state.dpadController = attachDpadController({
     dpadEl: els.vpadDpad,
@@ -3863,6 +4157,7 @@ function bindEvents() {
       left: $('vpad-left'),
       right: $('vpad-right'),
     },
+    isRotatedLandscape: () => state.rotatedLandscape,
     onInteract: () => state.activeRuntime?.unlockAudio?.(),
     onDirectionChange: (_dir, spec, down) => {
       state.activeRuntime?.sendKey(spec.code, spec.key, spec.keyCode, down);
@@ -3875,20 +4170,30 @@ function bindEvents() {
 
   // Viewport height sync (iOS Safari / Android Chrome dynamic address bars) & blur cleanup
   syncViewportHeight();
-  window.visualViewport?.addEventListener('resize', syncViewportHeight);
+  window.visualViewport?.addEventListener('resize', () => {
+    syncViewportHeight();
+    applyPlayerOrientationUi();
+  });
   window.addEventListener('resize', () => {
     syncViewportHeight();
     applyMobileDropzoneHints();
+    applyPlayerOrientationUi();
     fitCanvasToStage();
   });
   window.addEventListener('orientationchange', () => setTimeout(() => {
     syncViewportHeight();
+    applyPlayerOrientationUi();
     fitCanvasToStage();
   }, 120));
   window.addEventListener('blur', releaseAllVirtualInputs);
   window.addEventListener('pagehide', flushPersistPrefs);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) releaseAllVirtualInputs();
+    if (document.hidden) {
+      releaseAllVirtualInputs();
+      state.streamPreloader?.pause?.();
+    } else if (state.streamActiveCount === 0) {
+      state.streamPreloader?.resume?.();
+    }
   });
 
   // Gamepad connect/disconnect lifecycle (event-driven polling + stuck-key release)
@@ -3992,6 +4297,7 @@ async function boot() {
   syncOnlineNavUi();
   applyI18nToDOM();
   applyMobileDropzoneHints();
+  applyPlayerOrientationUi();
   bindEvents();
   registerServiceWorker();
   await refreshData();

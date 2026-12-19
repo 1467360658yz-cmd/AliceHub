@@ -414,4 +414,83 @@ describe('lazyfs.js — Emscripten 7.0.5 Asyncify streaming protocol', () => {
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(woke, false, 'Disposed LAZYFS must not wake up Asyncify after dispose()');
   });
+
+  it('scales sliding-window remote prefetch (1 -> 2 -> remotePrefetchWindow) with background flag and honors window=0', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const chunkSize = 8192;
+    const totalChunks = 10;
+    const payload = new Uint8Array(chunkSize * totalChunks);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 19 + 5) & 0xff;
+
+    const sliceLog = [];
+    const makeRemoteMockFile = () => ({
+      isRemoteRangeFile: true,
+      size: payload.byteLength,
+      lastModified: 1700000000000,
+      slice(start, end, opts = {}) {
+        sliceLog.push({ chunk: Math.floor(start / chunkSize), background: Boolean(opts.background) });
+        return {
+          async arrayBuffer() {
+            return payload.buffer.slice(start, end);
+          },
+        };
+      },
+    });
+
+    const lazy = createLazyFs(FS, {
+      Asyncify,
+      threshold: 1024,
+      chunkSize,
+      cacheBytes: chunkSize * 32, // 32/4 = maxSafeAhead 8 >= 4
+      remotePrefetchWindow: 4,
+    });
+    const node = lazy.mountLazyFile('/game/BgmTrack.ogg', makeRemoteMockFile());
+    const stream = { node, position: 0 };
+    const dst = new Uint8Array(64);
+
+    // 1. Read header of chunk 0 (far from chunk boundary) -> medium streaming file (<= 4 MiB) warms chunk 1 in background!
+    assert.equal(node.stream_ops.read(stream, dst, 0, 64, 0), 0);
+    await Asyncify.pendingWake;
+    assert.equal(node.stream_ops.read(stream, dst, 0, 64, 0), 64);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(lazy.cache.has(`${node._lazyId}:1`), true, 'Opening chunk 0 of medium remote file must warm chunk 1');
+    assert.equal(sliceLog.find((s) => s.chunk === 1)?.background, true, 'Remote prefetch must pass { background: true }');
+
+    // 2. Sequential read of chunk 1 -> sync hit! seqStreak === 1 -> warms chunks 2 and 3 (aheadCount = 2)
+    assert.equal(node.stream_ops.read(stream, dst, 0, 64, chunkSize), 64);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(lazy.cache.has(`${node._lazyId}:2`), true);
+    assert.equal(lazy.cache.has(`${node._lazyId}:3`), true);
+    assert.equal(lazy.cache.has(`${node._lazyId}:4`), false);
+
+    // 3. Sequential read of chunk 2 -> sync hit! seqStreak === 2 -> scales to full window=4 (chunks 3..6)
+    assert.equal(node.stream_ops.read(stream, dst, 0, 64, chunkSize * 2), 64);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(lazy.cache.has(`${node._lazyId}:4`), true);
+    assert.equal(lazy.cache.has(`${node._lazyId}:5`), true);
+    assert.equal(lazy.cache.has(`${node._lazyId}:6`), true);
+    assert.equal(lazy.cache.has(`${node._lazyId}:7`), false);
+    assert.equal(sliceLog.filter((s) => s.chunk >= 1 && s.chunk <= 6).every((s) => s.background), true);
+    lazy.dispose();
+
+    // 4. remotePrefetchWindow: 0 disables remote speculative prefetch completely
+    const FS2 = createMockEmscriptenFS();
+    const Asyncify2 = createMockAsyncify();
+    const lazyOff = createLazyFs(FS2, {
+      Asyncify: Asyncify2,
+      threshold: 1024,
+      chunkSize,
+      cacheBytes: chunkSize * 32,
+      remotePrefetchWindow: 0,
+    });
+    const nodeOff = lazyOff.mountLazyFile('/game/NoPrefetch.ogg', makeRemoteMockFile());
+    const streamOff = { node: nodeOff, position: 0 };
+    assert.equal(nodeOff.stream_ops.read(streamOff, dst, 0, 64, 0), 0);
+    await Asyncify2.pendingWake;
+    assert.equal(nodeOff.stream_ops.read(streamOff, dst, 0, 64, 0), 64);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(lazyOff.cache.has(`${nodeOff._lazyId}:1`), false, 'remotePrefetchWindow: 0 must disable remote prefetch');
+    lazyOff.dispose();
+  });
 });

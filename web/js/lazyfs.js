@@ -15,6 +15,7 @@ export const LAZY_THRESHOLD = 16 * 1024 * 1024; // 16 MiB
 export const DEFAULT_MAX_MEMFS_BYTES = 64 * 1024 * 1024; // 64 MiB cumulative MEMFS budget
 export const DEFAULT_CHUNK_SIZE = 256 * 1024; // 256 KiB (4x lower read amplification for random audio/SE reads)
 export const DEFAULT_CACHE_BYTES = 48 * 1024 * 1024; // 48 MiB shared LRU cache (192 chunks)
+export const DEFAULT_REMOTE_PREFETCH_WINDOW = 4; // Adaptive up to 1 MiB sliding lookahead for HTTP Range streaming
 export const IOVEC_LOOKAHEAD_BYTES = 16384; // Covers musl stdio BUFSIZ (1024) + multi-iovec fd_read tail
 const MEMFS_LOAD_CONCURRENCY = 8;
 
@@ -102,9 +103,11 @@ export function createLazyFs(FS, options = {}) {
     chunkSize = DEFAULT_CHUNK_SIZE,
     cacheBytes = DEFAULT_CACHE_BYTES,
     lookaheadBytes = undefined,
+    remotePrefetchWindow = DEFAULT_REMOTE_PREFETCH_WINDOW,
   } = options;
 
   const cache = new ChunkLruCache(cacheBytes);
+  const effectiveRemoteWindow = Math.max(0, Math.min(8, Math.floor(Number(remotePrefetchWindow ?? DEFAULT_REMOTE_PREFETCH_WINDOW))));
   // Leave room for at least 1 extra lookahead chunk (plus unaligned boundary span) so LRU never evicts firstChunk.
   const maxSingleReadBytes = Math.max(
     chunkSize,
@@ -131,7 +134,7 @@ export function createLazyFs(FS, options = {}) {
     return `${nodeId}:${chunkIdx}`;
   }
 
-  function fetchChunkDedup(node, idx) {
+  function fetchChunkDedup(node, idx, { background = false } = {}) {
     const key = makeChunkKey(node._lazyId, idx);
     const cached = cache.map.get(key);
     if (cached) return Promise.resolve(cached);
@@ -140,7 +143,7 @@ export function createLazyFs(FS, options = {}) {
     const start = idx * chunkSize;
     const end = Math.min(start + chunkSize, node._lazySize);
     const expectedLen = end - start;
-    const promise = readSlice(node._lazyFile, start, end)
+    const promise = readSlice(node._lazyFile, start, end, { background })
       .then((data) => {
         if (expectedLen > 0 && (!data || data.byteLength < expectedLen)) {
           throw new Error(`Short LAZYFS chunk read (${data ? data.byteLength : 0} < ${expectedLen})`);
@@ -163,21 +166,43 @@ export function createLazyFs(FS, options = {}) {
     const isSeq = prevLast !== undefined && firstChunk <= prevLast + 1 && lastChunk >= prevLast;
     node._lazyLastChunk = lastChunk;
     node._lazySeqStreak = isSeq ? (node._lazySeqStreak || 0) + 1 : 0;
-    if (node._lazySeqStreak < 1) return;
 
-    const nextIdx = lastChunk + 1;
-    if (nextIdx * chunkSize >= node._lazySize) return;
-    const key = makeChunkKey(node._lazyId, nextIdx);
-    if (cache.has(key) || inFlight.has(key)) return;
-    cache.stats.prefetches += 1;
-    fetchChunkDedup(node, nextIdx).catch(() => {
-      // Speculative prefetch failures are non-fatal; foreground read will retry if needed
-    });
+    const isRemote = Boolean(node._lazyFile?.isRemoteRangeFile);
+    let aheadCount = 0;
+    if (isRemote) {
+      if (effectiveRemoteWindow <= 0) return;
+      if (node._lazySeqStreak >= 2) {
+        aheadCount = effectiveRemoteWindow;
+      } else if (node._lazySeqStreak === 1) {
+        aheadCount = Math.min(2, effectiveRemoteWindow);
+      } else if (firstChunk === 0 && node._lazySize > chunkSize && node._lazySize <= 4 * 1024 * 1024) {
+        // Warm chunk 1 immediately on opening medium streaming audio/CG files so playback starts stutter-free
+        aheadCount = 1;
+      }
+    } else if (node._lazySeqStreak >= 1) {
+      aheadCount = 1;
+    }
+
+    if (aheadCount <= 0) return;
+    // Never prefetch more than 1/4 of the RAM LRU cache in a single burst
+    const maxSafeAhead = Math.max(1, Math.floor(cache.maxBytes / (chunkSize * 4)));
+    aheadCount = Math.min(aheadCount, maxSafeAhead);
+
+    for (let step = 1; step <= aheadCount; step++) {
+      const nextIdx = lastChunk + step;
+      if (nextIdx * chunkSize >= node._lazySize) break;
+      const key = makeChunkKey(node._lazyId, nextIdx);
+      if (cache.has(key) || inFlight.has(key)) continue;
+      cache.stats.prefetches += 1;
+      fetchChunkDedup(node, nextIdx, { background: isRemote }).catch(() => {
+        // Speculative prefetch failures are non-fatal; foreground read will retry if needed
+      });
+    }
   }
 
-  async function readSlice(file, start, end) {
+  async function readSlice(file, start, end, { background = false } = {}) {
     if (typeof file.slice === 'function') {
-      const sliced = file.slice(start, end);
+      const sliced = file.isRemoteRangeFile ? file.slice(start, end, { background }) : file.slice(start, end);
       const buf = await sliced.arrayBuffer();
       return new Uint8Array(buf);
     }

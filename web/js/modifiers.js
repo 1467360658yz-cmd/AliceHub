@@ -21,6 +21,7 @@ export const MIXER_MUTE_VOICE = 1 << 3;
 export const DEFAULT_DISPLAY_PREFS = Object.freeze({
   scaleMode: 'fit', // 'fit' | 'integer' | 'native'
   pixelArt: false,
+  autoLandscape: true,
   upscalerMode: 'default', // 'default' | 'anime4k' | 'fsr' | 'cas' | 'lanczos' | 'catmull_rom' | 'xbrz' | 'sharp_bilinear' | 'nearest'
   upscalerStrength: 80,
   upscalerVibrance: 0,
@@ -68,6 +69,7 @@ export function normalizePlayerPrefs(raw = {}) {
     display: {
       scaleMode: validScaleModes.has(d.scaleMode) ? d.scaleMode : DEFAULT_DISPLAY_PREFS.scaleMode,
       pixelArt: Boolean(d.pixelArt),
+      autoLandscape: d.autoLandscape !== undefined ? Boolean(d.autoLandscape) : DEFAULT_DISPLAY_PREFS.autoLandscape,
       upscalerMode: validUpscalers.has(d.upscalerMode) ? d.upscalerMode : DEFAULT_DISPLAY_PREFS.upscalerMode,
       upscalerStrength: clampInt(d.upscalerStrength, 0, 200, DEFAULT_DISPLAY_PREFS.upscalerStrength),
       upscalerVibrance: clampInt(d.upscalerVibrance, -50, 50, DEFAULT_DISPLAY_PREFS.upscalerVibrance),
