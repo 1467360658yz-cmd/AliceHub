@@ -289,9 +289,11 @@ int main(int argc, char **argv)
     vita_set_env_if("ALICEHUB_TARGET_FPS", target_fps_str[0] ? target_fps_str : NULL);
     vita_set_env_if("ALICEHUB_FORCE_VSYNC", force_vsync);
 
-    /* Front touchscreen -> mouse clicks for VN interaction; disable accidental rear-touch clicks. */
+    /* Disable rear touchpad (port 1 / touchId 2) before SDL_Init so fingers resting on the back
+     * never emit phantom multi-touch events, and route ONLY the front touchscreen ("0") to mouse. */
+    SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
-    SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "1");
+    SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "0");
 #ifndef ALICEHUB_VITA_XSYSTEM4
     /* Use native SceGxm 2D renderer for xsystem35 and system3 (zero vitaGL / libshacccg dependency). */
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "VITA gxm");
@@ -334,6 +336,7 @@ int main(int argc, char **argv)
         }
     } else {
         eng_argv[eng_argc++] = (char *)"system3";
+        eng_argv[eng_argc++] = (char *)"-fullscreen";
         eng_argv[eng_argc++] = (char *)"-gamedir";
         eng_argv[eng_argc++] = target;
         eng_argv[eng_argc++] = (char *)"-savedir";

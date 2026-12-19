@@ -622,6 +622,9 @@ void gfx_Remove(void) {
 		SDL_DestroyPalette(gfx_palette);
 	if (main_surface)
 		SDL_DestroySurface(main_surface);
+#ifdef ALICEHUB_VITA
+	gfx_vita_invalidateCursor();
+#endif
 	if (gfx_renderer)
 		SDL_DestroyRenderer(gfx_renderer);
 	SDL_Quit();
@@ -924,6 +927,9 @@ void gfx_handleRenderReset(void) {
 		SDL_DestroyTexture(gfx_texture);
 		gfx_texture = NULL;
 	}
+#ifdef ALICEHUB_VITA
+	gfx_vita_invalidateCursor();
+#endif
 	gfx_texture = SDL_CreateTexture(
 		gfx_renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, view_w, view_h);
 	gfx_invalidateStaging();

@@ -338,10 +338,14 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn("ATTRIBUTE2=12", cmake_src)
         self.assertIn("ALHB00001", cmake_src)
         self.assertIn("-Wl,--wrap=opendir", cmake_src)
+        self.assertIn("-Wl,--wrap=statvfs", cmake_src)
+        self.assertIn("-Wl,--wrap=getaddrinfo", cmake_src)
         self.assertIn("-Wl,--wrap=_vfprintf_r", cmake_src)
         self.assertIn("-Wl,--wrap=_svfprintf_r", cmake_src)
         self.assertIn("-Wl,--wrap=exit", cmake_src)
         self.assertIn("__wrap_opendir", platform_src)
+        self.assertIn("__wrap_statvfs", platform_src)
+        self.assertIn("__wrap_getaddrinfo", platform_src)
         self.assertIn("__wrap__svfprintf_r", platform_src)
         self.assertIn("__wrap_exit", entry_src)
         for self_name in ("eboot.bin", "xsystem4.self", "xsystem35.self", "system3.self"):
@@ -377,6 +381,103 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn('"△"', app_c)
         self.assertIn('"□"', app_c)
         self.assertIn('"PlayStation Vita"', sup_c)
+
+    def test_vita_issue370_controls_and_cursor_contracts(self) -> None:
+        """Issue #370: Verify front touch, rear-touch suppression, controls, and software cursor across all 3 engines."""
+        picker_h = (REPO_ROOT / "cmake/switch/picker_renderer.h").read_text(encoding="utf-8")
+        entry_c = ENGINE_ENTRY_C.read_text(encoding="utf-8")
+        rm_c = (REPO_ROOT / "cmake/switch/hub/runtime_menu.c").read_text(encoding="utf-8")
+        xs4_input_h = (REPO_ROOT / "xsystem4/include/input.h").read_text(encoding="utf-8")
+        xs4_gfx_h = (REPO_ROOT / "xsystem4/include/gfx/gfx.h").read_text(encoding="utf-8")
+        xs4_input_c = (REPO_ROOT / "xsystem4/src/input.c").read_text(encoding="utf-8")
+        xs4_video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
+        xs4_sys_svc = (REPO_ROOT / "xsystem4/src/hll/SystemService.c").read_text(encoding="utf-8")
+        xs35_event_h = (REPO_ROOT / "xsystem35/src/event.h").read_text(encoding="utf-8")
+        xs35_event_c = (REPO_ROOT / "xsystem35/src/event.c").read_text(encoding="utf-8")
+        xs35_gfx_draw = (REPO_ROOT / "xsystem35/src/gfx_draw.c").read_text(encoding="utf-8")
+        xs35_gfx_video = (REPO_ROOT / "xsystem35/src/gfx_video.c").read_text(encoding="utf-8")
+        xs35_menu_c = (REPO_ROOT / "xsystem35/src/menu.c").read_text(encoding="utf-8")
+        sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+
+        # 1. Shared SDL2 Vita touch config: "0" = front touchscreen only (NEVER "1" = rear touchpad only)
+        for label, src in (("picker_renderer.h", picker_h), ("vita_engine_entry.c", entry_c), ("xsystem4/src/video.c", xs4_video_c)):
+            self.assertIn('SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1)', src, label)
+            self.assertIn('SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "0")', src, label)
+            self.assertNotIn('SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "1")', src, label)
+        self.assertIn('"-fullscreen"', entry_c)
+        self.assertIn("tid == 2", rm_c)
+        self.assertIn("event->tfinger.touchId == 2", rm_c)
+
+        # 2. xsystem4: handheld gamepad fallback, direct controller polling, and vitaGL textured-quad software cursor
+        self.assertIn("defined(__SWITCH__) || defined(__vita__)", xs4_input_h)
+        self.assertIn("defined(__SWITCH__) || defined(__vita__)", xs4_gfx_h)
+        self.assertIn("poll_vita_controllers", xs4_input_c)
+        self.assertIn("hub_vita_confirm_is_circle()", xs4_input_c)
+        self.assertIn("vita_cursor_tex", xs4_video_c)
+        self.assertIn('return cstr_to_string("PlayStation Vita")', xs4_sys_svc)
+        # Ensure glFenceSync remains Switch-only (GLES3-only; unavailable in vitaGL)
+        fence_idx = xs4_video_c.index("glFenceSync")
+        swap_gen_idx = xs4_video_c.rindex("switch_swap_gen++", 0, fence_idx)
+        between = xs4_video_c[swap_gen_idx:fence_idx]
+        self.assertIn("#ifdef __SWITCH__", between, "glFenceSync must remain guarded by #ifdef __SWITCH__ only")
+
+        # 3. xsystem35: Vita virtual cursor + gamepad-to-mouse/key/AGSEvent pump + SDL_Texture cursor overlay
+        self.assertIn("event_get_vita_cursor", xs35_event_h)
+        self.assertIn("vita_poll_gamepad", xs35_event_c)
+        self.assertIn("hub_vita_confirm_is_circle()", xs35_event_c)
+        self.assertIn("draw_vita_cursor", xs35_gfx_draw)
+        self.assertIn("gfx_vita_invalidateCursor", xs35_gfx_video)
+        self.assertIn("defined(__SWITCH__) || defined(ALICEHUB_VITA)", xs35_menu_c)
+
+        # 4. system3: Vita virtual cursor, set_cursor sync, fullscreen/quit guards, and SDL_Texture cursor overlay
+        self.assertIn("&& !defined(ALICEHUB_VITA)", sys3_cmake)
+        self.assertIn("vita_sys3_poll_gamepad", sys3_cmake)
+        self.assertIn("system3_get_vita_cursor", sys3_cmake)
+        self.assertIn("vita_sys3_draw_cursor", sys3_cmake)
+        self.assertIn("vita_sys3_invalidate_cursor", sys3_cmake)
+        self.assertIn("hub_vita_confirm_is_circle()", sys3_cmake)
+
+    def test_vita_issue370_online_download_and_net_contracts(self) -> None:
+        """Issue #370: Verify VitaSDK statvfs/getaddrinfo wraps, SceNet EBUSY, 64-bit stat, CA cache, and fsync guards."""
+        platform_src = PLATFORM_VITA_C.read_text(encoding="utf-8")
+        online_c = (REPO_ROOT / "cmake/switch/hub/online.c").read_text(encoding="utf-8")
+        online_dl_c = (REPO_ROOT / "cmake/switch/hub/online_download.c").read_text(encoding="utf-8")
+        online_inst_c = (REPO_ROOT / "cmake/switch/hub/online_install.c").read_text(encoding="utf-8")
+        install_tx_c = (REPO_ROOT / "cmake/switch/hub/install_transaction.c").read_text(encoding="utf-8")
+        build_sh = (VITA_DIR / "build-vpk.sh").read_text(encoding="utf-8")
+
+        # 1. __wrap_statvfs fixes VitaSDK libc.a missing `return 0;` with sceIoDevctl + sceAppMgrGetDevInfo fallback
+        self.assertIn("int __wrap_statvfs(", platform_src)
+        self.assertIn("sceIoDevctl(dev, 0x3001", platform_src)
+        self.assertIn("sceAppMgrGetDevInfo(", platform_src)
+        self.assertIn("int __wrap_getaddrinfo(", platform_src)
+
+        # 2. SceNet init checks SCE_NET_ERROR_EBUSY (0x80410110), NOT SCE_NET_ERROR_EIO (0x80410105)
+        self.assertIn("SCE_NET_ERROR_EBUSY", platform_src)
+        self.assertIn("SCE_NET_ERROR_ENOTINIT", platform_src)
+        self.assertIn("sceSysmoduleIsLoaded(SCE_SYSMODULE_NET)", platform_src)
+        self.assertNotIn("0x80410105u", platform_src)
+
+        # 3. libcurl CA bundle cached in RAM (CURLOPT_CAINFO_BLOB) + IPv4-only
+        self.assertIn("CURLOPT_CAINFO_BLOB", platform_src)
+        self.assertIn("CURL_IPRESOLVE_V4", platform_src)
+
+        # 4. 64-bit file sizes via sceIoGetstat (avoids 32-bit off_t overflow on 2-4 GiB files) & Vita timeouts
+        self.assertIn("sceIoGetstat(path, &io_st)", online_dl_c)
+        self.assertIn("file_regular_size", online_dl_c)
+        self.assertIn("CURLOPT_CONNECTTIMEOUT, 20L", online_dl_c)
+        self.assertIn("CURLOPT_LOW_SPEED_TIME, 30L", online_dl_c)
+
+        # 5. fsync guarded on ALICEHUB_VITA across online consent, download, install marker, and overlay journal
+        for label, src in (
+            ("online.c", online_c),
+            ("online_download.c", online_dl_c),
+            ("online_install.c", online_inst_c),
+            ("install_transaction.c", install_tx_c),
+        ):
+            self.assertIn("ALICEHUB_VITA", src, f"{label} missing ALICEHUB_VITA fsync/storage guard")
+        self.assertIn('sceIoSync("ux0:", 0)', install_tx_c)
+        self.assertIn('"assets/cacert.pem"', build_sh)
 
     def test_built_vpk_if_present(self) -> None:
         vpk_env = os.environ.get("ALICEHUB_TEST_VPK", "")

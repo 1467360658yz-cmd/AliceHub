@@ -1549,6 +1549,13 @@ static inline bool picker_open(Picker *picker)
 #if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA) && !defined(ALICEHUB_WINDOWS) && !defined(ALICEHUB_MACOS)
     setenv("SDL_VIDEO_X11_WMCLASS", "AliceHub", 0);
 #endif
+#ifdef ALICEHUB_VITA
+    /* Disable rear touchpad before SDL_Init so resting fingers never generate phantom touches,
+     * and map ONLY the front touchscreen ("0") to SDL mouse events. */
+    SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+    SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "0");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0)
         return false;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
@@ -1557,7 +1564,7 @@ static inline bool picker_open(Picker *picker)
      * (saves ~43% framebuffer/texture RAM and avoids libshacccg.suprx). */
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "VITA gxm");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
-    SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "1");
+    SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "0");
     picker->window = SDL_CreateWindow(
         "AliceHub PS Vita",
         SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,

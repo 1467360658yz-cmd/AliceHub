@@ -10,6 +10,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef ALICEHUB_VITA
+#include <psp2/io/stat.h>
+#endif
 
 #define ONLINE_IO_BUFFER (256 * 1024)
 
@@ -182,9 +185,16 @@ static CURL *acquire_curl(const char *url, OnlineTransfer *transfer)
     hub_curl_apply_ca(curl);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "identity");
     curl_easy_setopt(curl, CURLOPT_HTTP_CONTENT_DECODING, 0L);
+#ifdef ALICEHUB_VITA
+    /* 2.4 GHz Wi-Fi + 444 MHz ARM TLS 1.3 handshake + CA parsing need more headroom than desktop. */
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+#else
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 12L);
+#endif
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress);
@@ -327,12 +337,31 @@ static bool write_resume(const char *meta, const char *url, const OnlineEntry *e
     return !fclose(file) && okay;
 }
 
+static bool file_regular_size(const char *path, uint64_t *out_size)
+{
+#ifdef ALICEHUB_VITA
+    /* VitaSDK newlib struct stat.st_size is 32-bit signed off_t (overflows >= 2 GiB).
+     * Query 64-bit SceOff st_size directly via sceIoGetstat(). */
+    SceIoStat io_st;
+    if (sceIoGetstat(path, &io_st) < 0 || !SCE_S_ISREG(io_st.st_mode) || io_st.st_size < 0)
+        return false;
+    *out_size = (uint64_t)io_st.st_size;
+    return true;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+        return false;
+    *out_size = (uint64_t)st.st_size;
+    return true;
+#endif
+}
+
 static uint64_t present_bytes(const char *path, uint64_t max)
 {
-    struct stat st;
-    if (stat(path, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > max)
+    uint64_t size = 0;
+    if (!file_regular_size(path, &size) || size > max)
         return 0;
-    return (uint64_t)st.st_size;
+    return size;
 }
 
 uint64_t online_cached_bytes(const char *id, const OnlineEntry *entry, const char *cache)
@@ -346,8 +375,8 @@ uint64_t online_cached_bytes(const char *id, const OnlineEntry *entry, const cha
 
 bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTransfer *transfer)
 {
-    struct stat st;
-    if (stat(path, &st) || !S_ISREG(st.st_mode) || (uint64_t)st.st_size != entry->size || stop(transfer))
+    uint64_t file_size = 0;
+    if (!file_regular_size(path, &file_size) || file_size != entry->size || stop(transfer))
         return false;
     FILE *file = fopen(path, "rb");
     if (!file)
@@ -431,10 +460,9 @@ static bool finish_stream_sha(const char *path, const OnlineEntry *entry,
 {
     if (stop(transfer))
         return false;
-    struct stat st;
+    uint64_t file_size = 0;
     if (sha->active && sha->hashed_bytes == entry->size &&
-        !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 &&
-        (uint64_t)st.st_size == entry->size &&
+        file_regular_size(path, &file_size) && file_size == entry->size &&
         present_bytes(path, entry->size) == entry->size) {
         unsigned char hash[32];
         char actual[ONLINE_SHA_SIZE];
@@ -763,14 +791,17 @@ static bool fetch_payload(Payload *p)
     if (p->output) {
         if (fflush(p->output))
             p->storage_error = true;
-#if defined(__SWITCH__) || !defined(__linux__)
-        if (!p->storage_error && fsync(fileno(p->output)))
+#if defined(ALICEHUB_VITA)
+        /* Vita ux0:/SD2Vita sceIoSyncByFd can return EINVAL/ENOSYS; commit_device()
+         * syncs ux0: after transaction commit. */
+#elif defined(__SWITCH__) || !defined(__linux__)
+        if (!p->storage_error && fsync(fileno(p->output)) != 0 && errno != EINVAL && errno != ENOSYS)
             p->storage_error = true;
 #else
         /* Cached multi-file installs (p->meta != NULL) rely on the single syncfs()
          * durability barrier before commit in online_install.c; standalone downloads
          * (online_fetch_verified_to, p->meta == NULL) still flush directly. */
-        if (!p->storage_error && !p->meta && fsync(fileno(p->output)))
+        if (!p->storage_error && !p->meta && fsync(fileno(p->output)) != 0 && errno != EINVAL && errno != ENOSYS)
             p->storage_error = true;
 #endif
         if (fclose(p->output))

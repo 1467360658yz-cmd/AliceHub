@@ -273,7 +273,7 @@ struct window_settings {
 	bool close_game_confirm;
 };
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(__vita__)
 #define SYSTEMSERVICE_MOBILE_PLATFORM 1
 #endif
 
@@ -951,6 +951,8 @@ static struct string *SystemService_GetOSInfo(void)
 	return cstr_to_string("iOS");
 #elif defined(__SWITCH__)
 	return cstr_to_string("Nintendo Switch");
+#elif defined(__vita__)
+	return cstr_to_string("PlayStation Vita");
 #elif defined(_WIN32)
 	return cstr_to_string("Windows");
 #elif defined(__APPLE__)

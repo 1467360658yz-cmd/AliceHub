@@ -303,7 +303,11 @@ static bool save_consent(bool enabled)
     FILE *file = fopen(path, "wb");
     if (!file)
         return false;
-    bool okay = fputc('1', file) != EOF && !fflush(file) && !fsync(fileno(file));
+    bool okay = fputc('1', file) != EOF && !fflush(file);
+#ifndef ALICEHUB_VITA
+    if (okay && fsync(fileno(file)) != 0 && errno != EINVAL && errno != ENOSYS)
+        okay = false;
+#endif
     okay = !fclose(file) && okay;
     if (!okay)
         unlink(path);

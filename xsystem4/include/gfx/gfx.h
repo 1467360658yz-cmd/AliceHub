@@ -118,7 +118,7 @@ void gfx_set_clear_color(int r, int g, int b, int a);
 void gfx_set_view_offset(int x, int y);
 void gfx_clear(void);
 void gfx_swap(void);
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 void gfx_switch_present_cursor(void);
 uint32_t gfx_switch_swap_generation(void);
 uint32_t gfx_switch_last_scene_swap_tick(void);

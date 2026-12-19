@@ -494,8 +494,12 @@ static bool move_or_copy_payload(const char *payload, const char *dest, bool can
         }
         int err = errno;
         free(stage_copy);
+#ifdef ALICEHUB_VITA
+        (void)err;
+#else
         if (err != EXDEV)
             return fail(transfer, "Could not stage and verify game file");
+#endif
     }
     return copy_payload(payload, dest, entry, transfer, step, done_base, total_bytes);
 }
@@ -665,7 +669,11 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
     }
     char marker[HUB_PATH_SIZE];
     FILE *owner = hub_install_stage_file(tx, ONLINE_MARKER, marker) ? fopen(marker, "wb") : NULL;
-    bool marked = owner && fputs(id, owner) >= 0 && !fflush(owner) && !fsync(fileno(owner));
+    bool marked = owner && fputs(id, owner) >= 0 && !fflush(owner);
+#ifndef ALICEHUB_VITA
+    if (marked && fsync(fileno(owner)) != 0 && errno != EINVAL && errno != ENOSYS)
+        marked = false;
+#endif
 #if !defined(__SWITCH__) && defined(__linux__)
     if (marked && syncfs(fileno(owner)) != 0)
         marked = false;

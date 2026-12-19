@@ -79,12 +79,15 @@ static bool s_cached_gl_renderer_valid = false;
 static Texture *switch_menu_surface;
 static Texture switch_menu_tex;
 #endif
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 #include "input.h"
 #include "mixer.h"
 static uint32_t switch_swap_gen;
 static uint32_t switch_last_scene_swap_tick;
 static bool switch_cursor_swap_in_progress;
+#endif
+#ifdef __vita__
+static Texture vita_cursor_tex[2];
 #endif
 #ifdef ALICEHUB_IOS
 #include "EnginePlatform.h"
@@ -206,6 +209,9 @@ static void draw_switch_cursor(void)
 	if (!enabled)
 		glDisable(GL_SCISSOR_TEST);
 }
+#endif
+
+#if defined(__SWITCH__) || defined(__vita__)
 
 void gfx_switch_present_cursor(void)
 {
@@ -2248,7 +2254,7 @@ void gfx_trace_resume(const char *phase)
  */
 static void init_window_size(void)
 {
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__) && !defined(ALICEHUB_OHOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__) && !defined(ALICEHUB_OHOS) && !defined(__vita__)
 	if (SDL_GetWindowFlags(sdl.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP))
 		return;
 
@@ -2436,8 +2442,9 @@ int gfx_init(void)
 	if (!vita_has_runtime_shader_compiler()) {
 		ERROR("libshacccg.suprx not found (install via ShaRKBR33D to run System 4 games on PS Vita)");
 	}
+	SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
-	SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "1");
+	SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "0");
 	vita_configure_vgl_before_context();
 #endif
 
@@ -2839,6 +2846,13 @@ void gfx_fini(void)
 	memset(&switch_menu_tex, 0, sizeof(switch_menu_tex));
 	switch_menu_surface = NULL;
 #endif
+#ifdef __vita__
+	for (int i = 0; i < 2; i++) {
+		if (vita_cursor_tex[i].handle && has_ctx)
+			gfx_delete_texture(&vita_cursor_tex[i]);
+	}
+	memset(vita_cursor_tex, 0, sizeof(vita_cursor_tex));
+#endif
 	if (has_ctx)
 		release_upscaler();
 	else
@@ -3073,7 +3087,7 @@ static bool apply_pending_display_resize(void)
 
 bool gfx_set_fullscreen(bool enable)
 {
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(__vita__)
 	(void)enable;
 	return true;
 #else
@@ -3105,7 +3119,7 @@ bool gfx_set_fullscreen(bool enable)
 
 bool gfx_is_fullscreen(void)
 {
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(__vita__)
 	return true;
 #else
 	return SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -3634,6 +3648,94 @@ static void render_game_view(struct gfx_render_job *job, const Texture *source)
 	glActiveTexture(GL_TEXTURE0);
 }
 
+#ifdef __vita__
+static void draw_switch_cursor(void)
+{
+	float norm_x = 0.0f, norm_y = 0.0f;
+	bool clicking = false;
+	if (!input_get_switch_cursor(&norm_x, &norm_y, &clicking))
+		return;
+	if (!sdl.window || sdl.viewport.w <= 0 || sdl.viewport.h <= 0)
+		return;
+	int width = 0, height = 0;
+	SDL_GL_GetDrawableSize(sdl.window, &width, &height);
+	if (width <= 0 || height <= 0)
+		return;
+	if (norm_x < 0.0f) norm_x = 0.0f;
+	if (norm_x > 1.0f) norm_x = 1.0f;
+	if (norm_y < 0.0f) norm_y = 0.0f;
+	if (norm_y > 1.0f) norm_y = 1.0f;
+	int cx = sdl.viewport.x + (int)(norm_x * max(1, sdl.viewport.w - 1));
+	int cy = sdl.viewport.y + (int)(norm_y * max(1, sdl.viewport.h - 1));
+	static const uint16_t outline[16] = {
+		0x0001, 0x0003, 0x0007, 0x000f,
+		0x001f, 0x003f, 0x007f, 0x00ff,
+		0x01ff, 0x03ff, 0x07ff, 0x007f,
+		0x00f7, 0x00f3, 0x01e0, 0x00c0,
+	};
+	static const uint16_t fill[16] = {
+		0x0000, 0x0000, 0x0002, 0x0006,
+		0x000e, 0x001e, 0x003e, 0x007e,
+		0x00fe, 0x01fe, 0x003e, 0x0036,
+		0x0062, 0x0060, 0x00c0, 0x0000,
+	};
+	SDL_Color border = { 20, 24, 34, 255 };
+	SDL_Color inner = clicking ? (SDL_Color){ 127, 206, 255, 255 } : (SDL_Color){ 248, 250, 255, 255 };
+	int slot = clicking ? 1 : 0;
+	Texture *tex = &vita_cursor_tex[slot];
+	if (!tex->handle || tex->ctx_gen != gfx_ctx_gen) {
+		if (tex->handle && tex->ctx_gen == gfx_ctx_gen)
+			gfx_delete_texture(tex);
+		else
+			memset(tex, 0, sizeof(*tex));
+		uint8_t rgba[16 * 16 * 4];
+		memset(rgba, 0, sizeof(rgba));
+		for (int row = 0; row < 16; row++) {
+			for (int col = 0; col < 16; col++) {
+				uint8_t *px = &rgba[(row * 16 + col) * 4];
+				if (fill[row] & (1u << col)) {
+					px[0] = inner.r; px[1] = inner.g; px[2] = inner.b; px[3] = 255;
+				} else if (outline[row] & (1u << col)) {
+					px[0] = border.r; px[1] = border.g; px[2] = border.b; px[3] = 255;
+				}
+			}
+		}
+		gfx_init_texture_with_pixels(tex, 16, 16, rgba);
+		if (!tex->handle)
+			return;
+		glBindTexture(GL_TEXTURE_2D, tex->handle);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glBindTexture(GL_TEXTURE_2D, 0);
+	}
+	int scale = max(1, (height + 180) / 360);
+	GLint prev_vp[4];
+	glGetIntegerv(GL_VIEWPORT, prev_vp);
+	glViewport(0, 0, width, height);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	mat4 wt = WORLD_TRANSFORM((float)(16 * scale), (float)(16 * scale), (float)cx, (float)cy);
+	mat4 vt = MAT4(
+		2.0f / (float)width,  0.0f,                  0.0f, -1.0f,
+		0.0f,                -2.0f / (float)height,  0.0f,  1.0f,
+		0.0f,                 0.0f,                  1.0f,  0.0f,
+		0.0f,                 0.0f,                  0.0f,  1.0f);
+	struct gfx_render_job job = {
+		.shader = &default_shader,
+		.shape = GFX_RECTANGLE,
+		.texture = tex->handle,
+		.world_transform = wt[0],
+		.view_transform = vt[0],
+		.data = tex,
+	};
+	bool prev_in_swap = in_gfx_swap;
+	in_gfx_swap = true;
+	gfx_render(&job);
+	in_gfx_swap = prev_in_swap;
+	glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+}
+#endif
+
 void gfx_swap(void)
 {
 	last_swap_succeeded = false;
@@ -3783,7 +3885,7 @@ void gfx_swap(void)
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 		draw_switch_controls();
 #endif
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 		draw_switch_cursor();
 #endif
 	}
@@ -3873,10 +3975,12 @@ void gfx_swap(void)
 	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
 		gfx_release_context_backup();
 #endif
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	switch_swap_gen++;
 	if (!switch_cursor_swap_in_progress)
 		switch_last_scene_swap_tick = SDL_GetTicks();
+#endif
+#ifdef __SWITCH__
 	/* Bound GPU queue depth to 2 frames so stock 307.2 MHz Switch GPU drains Nouveau BOs. */
 	unsigned fslot = switch_frame_fence_slot;
 	if (switch_frame_fences[fslot]) {
@@ -4083,6 +4187,9 @@ bool gfx_recover_gl_if_needed(void)
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	memset(&switch_menu_tex, 0, sizeof(switch_menu_tex));
 	switch_menu_surface = NULL;
+#endif
+#ifdef __vita__
+	memset(vita_cursor_tex, 0, sizeof(vita_cursor_tex));
 #endif
 	sdl.gl.vao = 0;
 	sdl.gl.vbo = 0;

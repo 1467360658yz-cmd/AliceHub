@@ -14,6 +14,9 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
+#ifdef ALICEHUB_VITA
+#include <psp2/io/fcntl.h>
+#endif
 
 #define INSTALL_DIR ".install-v1"
 
@@ -53,6 +56,8 @@ static bool commit_device(void)
         errno = EIO;
         return false;
     }
+#elif defined(ALICEHUB_VITA)
+    (void)sceIoSync("ux0:", 0);
 #endif
     return true;
 }
@@ -1102,8 +1107,12 @@ bool hub_install_overlay_commit(HubInstallTransaction *tx, const HubOverlayOp *o
     }
     if (wrote && fputs("END\n", fp) == EOF)
         wrote = false;
-    if (wrote && (fflush(fp) || fsync(fileno(fp))))
+    if (wrote && fflush(fp))
         wrote = false;
+#ifndef ALICEHUB_VITA
+    if (wrote && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != ENOSYS)
+        wrote = false;
+#endif
     if (fclose(fp))
         wrote = false;
     if (!wrote || !commit_device()) {

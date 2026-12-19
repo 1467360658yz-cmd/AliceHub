@@ -54,6 +54,9 @@
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 #include "hub/controller_runtime.h"
 #endif
+#ifdef ALICEHUB_VITA
+#include "hub/platform.h"
+#endif
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu.h"
 #include "hub/runtime_menu_engines.h"
@@ -183,7 +186,7 @@ static void sync_gamepad_cursor_from_window(int wx, int wy)
 	gamepad_cursor_visible = false;
 }
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 static bool prev_switch_cursor_visible = false;
 static int prev_switch_cursor_x = -1;
 static int prev_switch_cursor_y = -1;
@@ -1854,7 +1857,7 @@ static void close_controller_instance(SDL_JoystickID id)
 
 static bool raw_left_stick_drives_joyaxis_locked(void)
 {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	return gp_cfg.initialized && gp_cfg.phys_enabled && gp_cfg.phys_left_stick_mode == STICK_MODE_JOYPAD;
 #else
 	return !gp_cfg.initialized || !gp_cfg.phys_enabled || gp_cfg.phys_left_stick_mode == STICK_MODE_JOYPAD;
@@ -2117,7 +2120,7 @@ static bool is_movie_skip_action(const struct input_action_spec *act)
 
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H) && !defined(ALICEHUB_OHOS)
 static bool direct_quicksave_pending = false;
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__vita__)
 #define INPUT_TITLE_FLASH_MS 2000
 static bool title_flash_active = false;
 static uint32_t title_flash_expire_tick = 0;
@@ -2176,7 +2179,7 @@ static void input_report_direct_quicksave_feedback(bool is_load, bool ok, int sl
 		else
 			snprintf(tag, sizeof(tag), "%s Failed", is_load ? "Quick Load" : "Quick Save");
 	}
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__vita__)
 	input_flash_window_title(tag);
 #else
 	(void)tag;
@@ -2839,10 +2842,20 @@ static void process_gamepad_frame(void)
 			apply_directional_stick(cfg.phys_right_stick_mode, phys_rx, phys_ry, cfg.deadzone,
 					now, pad_vk_down, &mouse_vx, &mouse_vy, &joy_vx, &joy_vy, &has_joy_stick_source);
 		}
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	} else if (has_sdl_pad && !in_movie) {
+#ifdef __vita__
+		bool vita_circle_confirm = !use_switch_profile && hub_vita_confirm_is_circle();
+		pad_vk_down[VK_LBUTTON] = vita_circle_confirm ? raw_phys[PAD_SLOT_B] : raw_phys[PAD_SLOT_A];
+		pad_vk_down[VK_RBUTTON] = vita_circle_confirm ? raw_phys[PAD_SLOT_A] : raw_phys[PAD_SLOT_B];
+		pad_vk_down[VK_SPACE] = raw_phys[PAD_SLOT_X];
+		pad_vk_down[VK_RETURN] = raw_phys[PAD_SLOT_Y];
+		pad_vk_down[VK_ESCAPE] = raw_phys[PAD_SLOT_START];
+		pad_vk_down[VK_CONTROL] = raw_phys[PAD_SLOT_BACK];
+#else
 		pad_vk_down[VK_LBUTTON] = raw_phys[PAD_SLOT_A];
 		pad_vk_down[VK_RBUTTON] = raw_phys[PAD_SLOT_B];
+#endif
 		pad_vk_down[VK_UP] = raw_phys[PAD_SLOT_DPAD_UP];
 		pad_vk_down[VK_DOWN] = raw_phys[PAD_SLOT_DPAD_DOWN];
 		pad_vk_down[VK_LEFT] = raw_phys[PAD_SLOT_DPAD_LEFT];
@@ -2855,8 +2868,14 @@ static void process_gamepad_frame(void)
 				has_synthetic_mouse_pos = true;
 				synthetic_mouse_warped = false;
 			}
+#ifdef __vita__
+			gamepad_cursor_active = true;
+			gamepad_cursor_visible = true;
+			last_cursor_move_tick = now;
+#else
 			if (gamepad_cursor_visible)
 				last_cursor_move_tick = now;
+#endif
 		}
 		apply_directional_stick(STICK_MODE_MOUSE, phys_lx, phys_ly, cfg.deadzone,
 				now, pad_vk_down, &mouse_vx, &mouse_vy, &joy_vx, &joy_vy, &has_joy_stick_source);
@@ -2886,7 +2905,7 @@ static void process_gamepad_frame(void)
 	}
 
 	// Update joyaxis_state for STICK_MODE_JOYPAD sticks/D-Pads and reset cleanly to 0 on release.
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	bool suppress_raw_joyaxis = !cfg.phys_enabled || cfg.phys_left_stick_mode != STICK_MODE_JOYPAD;
 #else
 	bool suppress_raw_joyaxis = cfg.phys_enabled && cfg.phys_left_stick_mode != STICK_MODE_JOYPAD;
@@ -3114,7 +3133,7 @@ void input_end_session(void)
 
 	gamepad_cursor_active = false;
 	gamepad_cursor_visible = false;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	prev_switch_cursor_visible = false;
 	prev_switch_cursor_x = -1;
 	prev_switch_cursor_y = -1;
@@ -3127,7 +3146,7 @@ void input_end_session(void)
 
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H) && !defined(ALICEHUB_OHOS)
 	direct_quicksave_pending = false;
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__vita__)
 	title_flash_active = false;
 	title_flash_saved[0] = '\0';
 	title_flash_shown[0] = '\0';
@@ -4046,6 +4065,62 @@ void input_drain_stale_taps_after_wait(void)
 	}
 }
 
+#ifdef __vita__
+static void poll_vita_controllers(void)
+{
+	if (!config.joypad)
+		return;
+	if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+		SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+	SDL_GameControllerUpdate();
+	bool has_active = false;
+	pthread_mutex_lock(&gp_mutex);
+	for (int i = 0; i < MAX_CONTROLLERS; i++) {
+		if (pad_slots[i].active) {
+			has_active = true;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&gp_mutex);
+	if (!has_active) {
+		int n = SDL_NumJoysticks();
+		for (int i = 0; i < n; i++) {
+			if (SDL_IsGameController(i))
+				open_game_controller_index(i);
+		}
+	}
+	bool any_polled = false;
+	pthread_mutex_lock(&gp_mutex);
+	for (int i = 0; i < MAX_CONTROLLERS; i++) {
+		struct pad_device_slot *s = &pad_slots[i];
+		if (!s->active || !s->is_game_controller || !s->ctrl)
+			continue;
+		if (!SDL_GameControllerGetAttached(s->ctrl))
+			continue;
+		any_polled = true;
+		for (int b = 0; b < 15; b++)
+			s->btn_down[b] = SDL_GameControllerGetButton(s->ctrl, (SDL_GameControllerButton)b) != 0;
+		s->axes[0] = normalize_sdl_axis(SDL_GameControllerGetAxis(s->ctrl, SDL_CONTROLLER_AXIS_LEFTX), false);
+		s->axes[1] = normalize_sdl_axis(SDL_GameControllerGetAxis(s->ctrl, SDL_CONTROLLER_AXIS_LEFTY), false);
+		s->axes[2] = normalize_sdl_axis(SDL_GameControllerGetAxis(s->ctrl, SDL_CONTROLLER_AXIS_RIGHTX), false);
+		s->axes[3] = normalize_sdl_axis(SDL_GameControllerGetAxis(s->ctrl, SDL_CONTROLLER_AXIS_RIGHTY), false);
+		float lt = normalize_sdl_axis(SDL_GameControllerGetAxis(s->ctrl, SDL_CONTROLLER_AXIS_TRIGGERLEFT), true);
+		float rt = normalize_sdl_axis(SDL_GameControllerGetAxis(s->ctrl, SDL_CONTROLLER_AXIS_TRIGGERRIGHT), true);
+		s->axes[4] = lt;
+		s->axes[5] = rt;
+		if (!s->trigger_latched[0] && lt > 0.35f) s->trigger_latched[0] = true;
+		else if (s->trigger_latched[0] && lt < 0.25f) s->trigger_latched[0] = false;
+		if (!s->trigger_latched[1] && rt > 0.35f) s->trigger_latched[1] = true;
+		else if (s->trigger_latched[1] && rt < 0.25f) s->trigger_latched[1] = false;
+		s->btn_down[PAD_SLOT_LT] = s->trigger_latched[0];
+		s->btn_down[PAD_SLOT_RT] = s->trigger_latched[1];
+	}
+	pthread_mutex_unlock(&gp_mutex);
+	if (any_polled)
+		gp_mark_dirty();
+}
+#endif
+
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 void input_reset_after_runtime_menu(void)
 {
@@ -4086,7 +4161,7 @@ void handle_events(void)
 	screenshot_service_pending();
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && defined(SYSTEM4_INPUT_H) && !defined(ALICEHUB_OHOS)
 	input_poll_direct_quicksave_result();
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__vita__)
 	input_service_title_flash();
 #endif
 #endif
@@ -4281,9 +4356,17 @@ void handle_events(void)
 			wheel_dir = e.wheel.y;
 			break;
 		case SDL_FINGERDOWN:
+#ifdef __vita__
+			if (e.tfinger.touchId == 2)
+				break;
+#endif
 			handle_touch_finger_event(&e.tfinger, true);
 			break;
 		case SDL_FINGERMOTION:
+#ifdef __vita__
+			if (e.tfinger.touchId == 2)
+				break;
+#endif
 			if ((long_touch_armed || long_touch_ctrl_down) &&
 			    e.tfinger.fingerId == single_touch_finger_id &&
 			    !(e.tfinger.x >= long_touch_finger_rect.x &&
@@ -4302,6 +4385,10 @@ void handle_events(void)
 			}
 			break;
 		case SDL_FINGERUP:
+#ifdef __vita__
+			if (e.tfinger.touchId == 2)
+				break;
+#endif
 			handle_touch_finger_event(&e.tfinger, false);
 			break;
 		case SDL_MULTIGESTURE:
@@ -4388,8 +4475,11 @@ void handle_events(void)
 #endif
 	finish_event_drain(did_swap, returned_foreground);
 	reconcile_stale_touch_fingers();
+#ifdef __vita__
+	poll_vita_controllers();
+#endif
 	process_gamepad_frame();
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	{
 		float cx = 0.0f, cy = 0.0f;
 		bool clicking = false;

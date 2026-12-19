@@ -200,7 +200,7 @@ void menu_open(void) {
 #endif  // !_WIN32
 
 static bool confirm_lose_progress(const char *title, const char *confirm_label) {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
 	bool confirmed = false;
 	if (switch_menu35_confirm_dialog(gfx_renderer, title,
 			_("Any unsaved progress will be lost."),

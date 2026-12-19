@@ -7486,7 +7486,7 @@ alicehub_patch_replace(patched_ags_cpp
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_SetWindowSize(g_window, window_width, window_height);
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
-  [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
+  [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS) && !defined(ALICEHUB_VITA)
 	if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
 		SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
@@ -7815,7 +7815,7 @@ alicehub_patch_replace(patched_ags_cpp
 			SDL_DestroyTexture(scanline_texture);
 			scanline_texture = NULL;
 		}
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__) && !defined(ALICEHUB_OHOS) && !defined(ALICEHUB_VITA)
 		if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
 			SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
@@ -8840,6 +8840,87 @@ elseif(ALICEHUB_LINUX)
 			if (SDL_IsGameController(i))
 				sdl_gamecontroller = SDL_GameControllerOpen(i);
 	}]=] linux_input "${linux_input}")
+  elseif(ALICEHUB_VITA)
+    set(vita_quit_dialog "case SDL_QUIT:\n\t\tshow_quit_dialog();")
+    set(vita_gc_block [=[	bool use_profile = switch_controls_remapping();
+	if(sdl_gamecontroller) {
+		if((!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_UP)) || SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTY) <= -8000) val |= 0x01;
+		if((!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) || SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTY) >= 8000) val |= 0x02;
+		if((!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) || SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTX) <= -8000) val |= 0x04;
+		if((!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) || SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTX) >= 8000) val |= 0x08;
+		if(!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_A)) val |= 0x10;
+		if(!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_B)) val |= 0x20;
+		if(!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_X)) val |= 0x40;
+		if(!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_Y)) val |= 0x80;
+	}]=])
+    set(vita_set_cursor [=[void NACT::set_cursor(int x, int y)
+{
+	if (!mouse_move_enabled)
+		return;
+	ags->translate_mouse_coords(&x, &y);
+	SDL_WarpMouseInWindow(g_window, x, y);
+}]=])
+    set(vita_finger_case "\tcase SDL_FINGERDOWN:\n\tcase SDL_FINGERUP:\n\tcase SDL_FINGERMOTION:\n\t\t{")
+    foreach(fragment vita_quit_dialog vita_gc_block vita_set_cursor vita_finger_case)
+      string(FIND "${linux_input}" "${${fragment}}" offset)
+      if(offset EQUAL -1)
+        message(FATAL_ERROR "Could not apply System 3 Vita input patch: ${fragment}")
+      endif()
+    endforeach()
+    string(REPLACE "${vita_quit_dialog}" "case SDL_QUIT:\n\t\tquit(0);" linux_input "${linux_input}")
+    string(REPLACE "${touch_dispatch}"
+      [=[void NACT::handle_event(SDL_Event e)
+{
+	if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) {
+		if (sdl_gamecontroller && !SDL_GameControllerGetAttached(sdl_gamecontroller)) {
+			SDL_GameControllerClose(sdl_gamecontroller);
+			sdl_gamecontroller = nullptr;
+		}
+		for (int i = 0; !sdl_gamecontroller && i < SDL_NumJoysticks(); ++i)
+			if (SDL_IsGameController(i))
+				sdl_gamecontroller = SDL_GameControllerOpen(i);
+	}]=] linux_input "${linux_input}")
+    string(REPLACE "${vita_finger_case}"
+      [=[	case SDL_FINGERDOWN:
+	case SDL_FINGERUP:
+	case SDL_FINGERMOTION:
+		{
+			if (e.tfinger.touchId == 2)
+				break;
+			if (e.type == SDL_FINGERDOWN)
+				vita_sys3_on_touch(static_cast<int>(e.tfinger.x * ags->screen_width), static_cast<int>(e.tfinger.y * ags->screen_height));]=]
+      linux_input "${linux_input}")
+    string(REPLACE "${vita_gc_block}"
+      [=[	bool use_profile = switch_controls_remapping();
+	if (sdl_gamecontroller && !use_profile) {
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_UP)) val |= 0x01;
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) val |= 0x02;
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) val |= 0x04;
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) val |= 0x08;
+		SDL_GameControllerButton confirm_btn = hub_vita_confirm_is_circle()
+			? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
+		SDL_GameControllerButton cancel_btn = hub_vita_confirm_is_circle()
+			? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, confirm_btn)) val |= 0x10;
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, cancel_btn)) val |= 0x20;
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_X) ||
+		    SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_START)) val |= 0x40;
+		if (SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_Y)) val |= 0x80;
+	}]=] linux_input "${linux_input}")
+    string(REPLACE "${vita_set_cursor}"
+      [=[void NACT::set_cursor(int x, int y)
+{
+	if (!mouse_move_enabled)
+		return;
+	mousex = x;
+	mousey = y;
+	vita_sys3_sync_cursor(x, y);
+	ags->translate_mouse_coords(&x, &y);
+	SDL_WarpMouseInWindow(g_window, x, y);
+}]=] linux_input "${linux_input}")
+    string(REPLACE "\treconcile_touch_fingers();\n}"
+      "\treconcile_touch_fingers();\n\tvita_sys3_poll_gamepad(ags, sdl_gamecontroller, mousex, mousey, wheel);\n}"
+      linux_input "${linux_input}")
   endif()
   set(input_pump "void NACT::pump_events()\n{\n")
   string(FIND "${linux_input}" "${input_pump}" pump_offset)
@@ -8849,7 +8930,147 @@ elseif(ALICEHUB_LINUX)
   string(REPLACE "${input_pump}"
     "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t\tags_request_present();\n\t}\n"
     linux_input "${linux_input}")
-  file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${linux_input}" @ONLY)
+  if(ALICEHUB_VITA)
+    set(vita_cursor_helpers [=[
+namespace {
+bool g_vita_cur_visible = false;
+bool g_vita_cur_init = false;
+float g_vita_cur_x = 0.0f;
+float g_vita_cur_y = 0.0f;
+Uint32 g_vita_cur_last_step = 0;
+Uint32 g_vita_cur_last_move = 0;
+Uint32 g_vita_cur_last_present = 0;
+Uint32 g_vita_wheel_last = 0;
+bool g_vita_cur_clicking = false;
+bool g_vita_prev_vis = false;
+int g_vita_prev_x = -1;
+int g_vita_prev_y = -1;
+bool g_vita_prev_click = false;
+
+void vita_sys3_sync_cursor(int x, int y)
+{
+	g_vita_cur_x = static_cast<float>(x);
+	g_vita_cur_y = static_cast<float>(y);
+	g_vita_cur_init = true;
+}
+
+void vita_sys3_on_touch(int x, int y)
+{
+	vita_sys3_sync_cursor(x, y);
+	if (g_vita_cur_visible) {
+		g_vita_cur_visible = false;
+		ags_request_present();
+	}
+}
+
+void vita_sys3_poll_gamepad(AGS *ags_ptr, SDL_GameController *&ctrl, int &mx, int &my, int &wheel_val)
+{
+	if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+		SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+	if (ctrl && !SDL_GameControllerGetAttached(ctrl)) {
+		SDL_GameControllerClose(ctrl);
+		ctrl = nullptr;
+	}
+	if (!ctrl) {
+		for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+			if (SDL_IsGameController(i)) {
+				ctrl = SDL_GameControllerOpen(i);
+				if (ctrl)
+					break;
+			}
+		}
+	}
+	if (!ctrl || !ags_ptr)
+		return;
+	SDL_GameControllerUpdate();
+	const Uint32 now = SDL_GetTicks();
+	const int sw = ags_ptr->screen_width > 0 ? ags_ptr->screen_width : 640;
+	const int sh = ags_ptr->screen_height > 0 ? ags_ptr->screen_height : 400;
+	if (!g_vita_cur_init) {
+		g_vita_cur_x = static_cast<float>(sw) * 0.5f;
+		g_vita_cur_y = static_cast<float>(sh) * 0.5f;
+		mx = static_cast<int>(g_vita_cur_x);
+		my = static_cast<int>(g_vita_cur_y);
+		g_vita_cur_init = true;
+	}
+	float dz = switch_controls_deadzone();
+	if (dz < 0.05f) dz = 0.05f;
+	if (dz > 0.90f) dz = 0.90f;
+	float sens = switch_controls_sensitivity();
+	if (sens < 0.25f) sens = 0.25f;
+	if (sens > 3.0f) sens = 3.0f;
+
+	float lx = static_cast<float>(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_LEFTX)) / 32767.0f;
+	float ly = static_cast<float>(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_LEFTY)) / 32767.0f;
+	float mag = std::sqrt(lx * lx + ly * ly);
+	if (mag > dz) {
+		float dt = g_vita_cur_last_step ? (static_cast<float>(now - g_vita_cur_last_step) / 1000.0f) : 0.016f;
+		if (dt > 0.05f) dt = 0.05f;
+		float scale = (mag - dz) / (1.0f - dz);
+		if (scale > 1.0f) scale = 1.0f;
+		float speed = 420.0f * sens * (static_cast<float>(sw) / 640.0f);
+		g_vita_cur_x += (lx / mag) * scale * speed * dt;
+		g_vita_cur_y += (ly / mag) * scale * speed * dt;
+		if (g_vita_cur_x < 0.0f) g_vita_cur_x = 0.0f;
+		if (g_vita_cur_x > static_cast<float>(sw - 1)) g_vita_cur_x = static_cast<float>(sw - 1);
+		if (g_vita_cur_y < 0.0f) g_vita_cur_y = 0.0f;
+		if (g_vita_cur_y > static_cast<float>(sh - 1)) g_vita_cur_y = static_cast<float>(sh - 1);
+		mx = static_cast<int>(g_vita_cur_x);
+		my = static_cast<int>(g_vita_cur_y);
+		g_vita_cur_visible = true;
+		g_vita_cur_last_move = now;
+	}
+	g_vita_cur_last_step = now;
+
+	float ry = static_cast<float>(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_RIGHTY)) / 32767.0f;
+	if (std::fabs(ry) > dz && (now - g_vita_wheel_last) >= 110u) {
+		wheel_val += (ry < 0.0f ? 1 : -1);
+		g_vita_wheel_last = now;
+	}
+
+	bool clicking = SDL_GameControllerGetButton(ctrl, SDL_CONTROLLER_BUTTON_A) ||
+	                SDL_GameControllerGetButton(ctrl, SDL_CONTROLLER_BUTTON_B);
+	if (clicking) {
+		g_vita_cur_visible = true;
+		g_vita_cur_last_move = now;
+	}
+	g_vita_cur_clicking = clicking;
+	if (g_vita_cur_visible && g_vita_cur_last_move &&
+	    (now - g_vita_cur_last_move) > 5000u && !clicking) {
+		g_vita_cur_visible = false;
+	}
+	int cx = static_cast<int>(g_vita_cur_x);
+	int cy = static_cast<int>(g_vita_cur_y);
+	bool changed = (g_vita_cur_visible != g_vita_prev_vis) ||
+		(g_vita_cur_visible && (cx != g_vita_prev_x || cy != g_vita_prev_y || clicking != g_vita_prev_click));
+	if (changed) {
+		g_vita_prev_vis = g_vita_cur_visible;
+		g_vita_prev_x = cx;
+		g_vita_prev_y = cy;
+		g_vita_prev_click = clicking;
+		ags_request_present();
+		if (!g_vita_cur_last_present || (now - g_vita_cur_last_present) >= 16u) {
+			ags_ptr->update_screen();
+			g_vita_cur_last_present = now;
+		}
+	}
+}
+} // namespace
+
+extern "C" bool system3_get_vita_cursor(int *x, int *y, bool *clicking)
+{
+	if (!g_vita_cur_visible)
+		return false;
+	if (x) *x = static_cast<int>(g_vita_cur_x);
+	if (y) *y = static_cast<int>(g_vita_cur_y);
+	if (clicking) *clicking = g_vita_cur_clicking;
+	return true;
+}
+]=])
+    file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include <cmath>\n#include \"hub/controller_runtime.h\"\n#include \"hub/platform.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\nvoid ags_request_present();\nnamespace {\nvoid vita_sys3_sync_cursor(int x, int y);\nvoid vita_sys3_on_touch(int x, int y);\nvoid vita_sys3_poll_gamepad(AGS *ags_ptr, SDL_GameController *&ctrl, int &mx, int &my, int &wheel_val);\n}\n${linux_input}\n${vita_cursor_helpers}" @ONLY)
+  else()
+    file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${linux_input}" @ONLY)
+  endif()
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")
   set(linux_ags "${patched_ags_cpp}")
   set(present "\tSDL_RenderPresent(g_renderer);")
@@ -8857,8 +9078,92 @@ elseif(ALICEHUB_LINUX)
   if(offset EQUAL -1)
     message(FATAL_ERROR "Could not apply System 3 Linux overlay draw patch")
   endif()
-  string(REPLACE "${present}" "\tswitch_controls_draw_sdl(g_renderer);\n${present}\n\tperf_record_sdl_present(\"system3\", g_renderer);" linux_ags "${linux_ags}")
-  file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n#include \"perf_telemetry.h\"\n${linux_ags}" @ONLY)
+  if(ALICEHUB_VITA)
+    string(REPLACE "${present}" "\tswitch_controls_draw_sdl(g_renderer);\n\tvita_sys3_draw_cursor(g_renderer, screen_width, screen_height, window_width, window_height);\n${present}\n\tperf_record_sdl_present(\"system3\", g_renderer);" linux_ags "${linux_ags}")
+    string(REPLACE "\t\tif (scanline_texture) {\n\t\t\tSDL_DestroyTexture(scanline_texture);\n\t\t\tscanline_texture = NULL;\n\t\t}"
+      "\t\tvita_sys3_invalidate_cursor();\n\t\tif (scanline_texture) {\n\t\t\tSDL_DestroyTexture(scanline_texture);\n\t\t\tscanline_texture = NULL;\n\t\t}"
+      linux_ags "${linux_ags}")
+    string(REPLACE "\tif (sdlTexture) {\n\t\tSDL_DestroyTexture(sdlTexture);\n\t\tsdlTexture = NULL;\n\t}\n\tg_ags_tex_w = 0;"
+      "\tvita_sys3_invalidate_cursor();\n\tif (sdlTexture) {\n\t\tSDL_DestroyTexture(sdlTexture);\n\t\tsdlTexture = NULL;\n\t}\n\tg_ags_tex_w = 0;"
+      linux_ags "${linux_ags}")
+    set(vita_ags_cursor [=[
+#include <cstring>
+extern "C" bool system3_get_vita_cursor(int *x, int *y, bool *clicking);
+namespace {
+SDL_Texture *g_vita_s3_cursor_tex[2] = { nullptr, nullptr };
+SDL_Renderer *g_vita_s3_cursor_ren = nullptr;
+
+void vita_sys3_invalidate_cursor()
+{
+	for (int i = 0; i < 2; ++i) {
+		if (g_vita_s3_cursor_tex[i]) {
+			SDL_DestroyTexture(g_vita_s3_cursor_tex[i]);
+			g_vita_s3_cursor_tex[i] = nullptr;
+		}
+	}
+	g_vita_s3_cursor_ren = nullptr;
+}
+
+void vita_sys3_draw_cursor(SDL_Renderer *ren, int sw, int sh, int ww, int wh)
+{
+	int cx = 0, cy = 0;
+	bool clicking = false;
+	if (!ren || sw <= 0 || sh <= 0 || ww <= 0 || wh <= 0 || !system3_get_vita_cursor(&cx, &cy, &clicking))
+		return;
+	if (g_vita_s3_cursor_ren != ren)
+		vita_sys3_invalidate_cursor();
+	int slot = clicking ? 1 : 0;
+	if (!g_vita_s3_cursor_tex[slot]) {
+		static const uint16_t outline[16] = {
+			0x0001, 0x0003, 0x0007, 0x000f,
+			0x001f, 0x003f, 0x007f, 0x00ff,
+			0x01ff, 0x03ff, 0x07ff, 0x007f,
+			0x00f7, 0x00f3, 0x01e0, 0x00c0,
+		};
+		static const uint16_t fill[16] = {
+			0x0000, 0x0000, 0x0002, 0x0006,
+			0x000e, 0x001e, 0x003e, 0x007e,
+			0x00fe, 0x01fe, 0x003e, 0x0036,
+			0x0062, 0x0060, 0x00c0, 0x0000,
+		};
+		uint8_t rgba[16 * 16 * 4];
+		std::memset(rgba, 0, sizeof(rgba));
+		SDL_Color border = { 20, 24, 34, 255 };
+		SDL_Color inner = clicking ? SDL_Color{ 127, 206, 255, 255 } : SDL_Color{ 248, 250, 255, 255 };
+		for (int row = 0; row < 16; ++row) {
+			for (int col = 0; col < 16; ++col) {
+				uint8_t *px = &rgba[(row * 16 + col) * 4];
+				if (fill[row] & (1u << col)) {
+					px[0] = inner.r; px[1] = inner.g; px[2] = inner.b; px[3] = 255;
+				} else if (outline[row] & (1u << col)) {
+					px[0] = border.r; px[1] = border.g; px[2] = border.b; px[3] = 255;
+				}
+			}
+		}
+		SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 16, 16);
+		if (!t)
+			return;
+		SDL_UpdateTexture(t, nullptr, rgba, 16 * 4);
+		SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+		SDL_SetTextureScaleMode(t, SDL_ScaleModeNearest);
+#endif
+		g_vita_s3_cursor_tex[slot] = t;
+		g_vita_s3_cursor_ren = ren;
+	}
+	int lx = cx * ww / sw;
+	int ly = cy * wh / sh;
+	int sz = wh / 17;
+	if (sz < 16) sz = 16;
+	SDL_Rect dst = { lx, ly, sz, sz };
+	SDL_RenderCopy(ren, g_vita_s3_cursor_tex[slot], nullptr, &dst);
+}
+} // namespace
+]=])
+    file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n#include \"perf_telemetry.h\"\n${vita_ags_cursor}\n${linux_ags}" @ONLY)
+  else()
+    file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n#include \"perf_telemetry.h\"\n${linux_ags}" @ONLY)
+  endif()
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp")
   set(linux_main "${patched_sdlmain_cpp}")
   set(main_entry "int main(int argc, char *argv[])\n{")

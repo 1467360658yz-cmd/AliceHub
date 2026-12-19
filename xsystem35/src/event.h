@@ -44,5 +44,8 @@ void event_post_debugger_command(void *data);
 void event_post_win_menu_command(uintptr_t wparam);
 #endif
 void event_handle_event(SDL_Event *e);
+#ifdef ALICEHUB_VITA
+bool event_get_vita_cursor(int *x, int *y, bool *clicking);
+#endif
 
 #endif // __EVENT_H__

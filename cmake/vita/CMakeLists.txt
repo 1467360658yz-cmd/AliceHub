@@ -27,10 +27,12 @@ get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
 # Dead-strip unused sections to keep SELF binaries lean within Vita RAM budgets,
 # wrap opendir() to fix VitaSDK newlib setting ENOTDIR on missing directories,
+# wrap statvfs() to fix VitaSDK libc.a missing `return 0;` (which broke Online Install free-space checks),
+# wrap getaddrinfo() to serialize VitaSDK's non-reentrant gethostbyname() across threads,
 # and wrap newlib's printf cores to support C99 %z/%t/%j length modifiers.
 add_compile_options(-ffunction-sections -fdata-sections)
 add_compile_definitions(PATH_MAX=4096)
-add_link_options(-Wl,--gc-sections -Wl,--wrap=opendir -Wl,--wrap=_vfprintf_r -Wl,--wrap=_svfprintf_r)
+add_link_options(-Wl,--gc-sections -Wl,--wrap=opendir -Wl,--wrap=statvfs -Wl,--wrap=getaddrinfo -Wl,--wrap=_vfprintf_r -Wl,--wrap=_svfprintf_r)
 set(THREADS_PREFER_PTHREAD_FLAG FALSE CACHE BOOL "" FORCE)
 
 # Shared flags consumed by hub, xsystem4, xsystem35, and system3 subprojects.

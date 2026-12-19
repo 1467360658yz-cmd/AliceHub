@@ -196,8 +196,14 @@ static MenuInput read_input(bool capture_input)
     if (neutral && key) {
         for (int i = 0; i < num_keys && neutral; ++i)
             neutral = !key[i];
-        for (int i = 0, m = SDL_GetNumTouchDevices(); i < m && neutral; ++i)
-            neutral = SDL_GetNumTouchFingers(SDL_GetTouchDevice(i)) <= 0;
+        for (int i = 0, m = SDL_GetNumTouchDevices(); i < m && neutral; ++i) {
+            SDL_TouchID tid = SDL_GetTouchDevice(i);
+#ifdef ALICEHUB_VITA
+            if (tid == 2)
+                continue;
+#endif
+            neutral = SDL_GetNumTouchFingers(tid) <= 0;
+        }
     }
     return (MenuInput){keys, neutral};
 }
@@ -3088,6 +3094,10 @@ static int SDLCALL dialog_event_filter(void *userdata, SDL_Event *event)
             if (event->tfinger.touchId == SDL_MOUSE_TOUCHID)
                 return keep_engine_event(&st->window_dirty, event);
 #endif
+#ifdef ALICEHUB_VITA
+            if (event->tfinger.touchId == 2)
+                return 0;
+#endif
             if (map_normalized_touch_to_panel(event->tfinger.x, event->tfinger.y, &px, &py)) {
                 int hit = dialog_hit_test(st, px, py);
                 st->pressed_hit = hit;
@@ -3098,6 +3108,10 @@ static int SDLCALL dialog_event_filter(void *userdata, SDL_Event *event)
 #ifdef SDL_MOUSE_TOUCHID
             if (event->tfinger.touchId == SDL_MOUSE_TOUCHID)
                 return keep_engine_event(&st->window_dirty, event);
+#endif
+#ifdef ALICEHUB_VITA
+            if (event->tfinger.touchId == 2)
+                return 0;
 #endif
             if (map_normalized_touch_to_panel(event->tfinger.x, event->tfinger.y, &px, &py)) {
                 int hit = dialog_hit_test(st, px, py);

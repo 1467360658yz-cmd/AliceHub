@@ -240,7 +240,7 @@ void input_set_android_pad_motion(int device_id, float lx, float ly, float rx, f
 		float lt, float rt, float hat_x, float hat_y);
 char *input_get_controller_status_json(void);
 void input_reset_gamepad_cursor(bool visible);
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 bool input_get_switch_cursor(float *norm_x, float *norm_y, bool *clicking);
 #endif
 void mouse_get_pos(int *x, int *y);

@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <netdb.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -15,12 +16,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <psp2/appmgr.h>
 #include <psp2/apputil.h>
 #include <psp2/common_dialog.h>
 #include <psp2/ime_dialog.h>
+#include <psp2/io/devctl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/net/net.h>
@@ -167,6 +170,76 @@ DIR *__wrap_opendir(const char *path)
             errno = ENOTDIR;
     }
     return d;
+}
+
+/* VitaSDK's libc.a statvfs() omits `return 0;`, returning non-zero f_bavail in r0
+ * on success (breaking every POSIX `if (statvfs(...) != 0)` check such as Online
+ * Install's free-space probe) and leaks __realpath(). Wrap statvfs() using
+ * sceIoDevctl(0x3001) with sceAppMgrGetDevInfo() fallback and return 0 cleanly. */
+int __wrap_statvfs(const char *path, struct statvfs *buf)
+{
+    if (!path || !buf) {
+        errno = EFAULT;
+        return -1;
+    }
+    char dev[32];
+    const char *colon = strchr(path, ':');
+    if (colon && colon > path && (size_t)(colon - path + 1) < sizeof(dev)) {
+        size_t len = (size_t)(colon - path + 1);
+        memcpy(dev, path, len);
+        dev[len] = '\0';
+    } else {
+        strcpy(dev, "ux0:");
+    }
+    memset(buf, 0, sizeof(*buf));
+    uint64_t unit = 0;
+    uint64_t max_bytes = 0;
+    uint64_t free_bytes = 0;
+    bool ok = false;
+    SceIoDevInfo info;
+    memset(&info, 0, sizeof(info));
+    if (sceIoDevctl(dev, 0x3001, NULL, 0, &info, sizeof(info)) >= 0 &&
+        info.cluster_size > 0 && info.max_size >= 0 && info.free_size >= 0) {
+        unit = (uint64_t)info.cluster_size;
+        max_bytes = (uint64_t)info.max_size;
+        free_bytes = (uint64_t)info.free_size;
+        ok = true;
+    } else {
+        uint64_t app_max = 0, app_free = 0;
+        if (sceAppMgrGetDevInfo(dev, &app_max, &app_free) >= 0) {
+            unit = 4096;
+            max_bytes = app_max;
+            free_bytes = app_free;
+            ok = true;
+        }
+    }
+    if (!ok || unit == 0) {
+        errno = EIO;
+        return -1;
+    }
+    buf->f_bsize = (unsigned long)unit;
+    buf->f_frsize = (unsigned long)unit;
+    buf->f_blocks = (fsblkcnt_t)(max_bytes / unit);
+    buf->f_bfree = (fsblkcnt_t)(free_bytes / unit);
+    buf->f_bavail = (fsblkcnt_t)(free_bytes / unit);
+    buf->f_flag = ST_NOSUID;
+    buf->f_namemax = 256;
+    return 0;
+}
+
+/* VitaSDK's getaddrinfo() delegates to gethostbyname() using unprotected static
+ * buffers; serialize it so background update checks / WebDAV never race Online CDN. */
+static pthread_mutex_t vita_dns_lock = PTHREAD_MUTEX_INITIALIZER;
+int __real_getaddrinfo(const char *node, const char *service,
+                       const struct addrinfo *hints, struct addrinfo **res);
+
+int __wrap_getaddrinfo(const char *node, const char *service,
+                       const struct addrinfo *hints, struct addrinfo **res)
+{
+    pthread_mutex_lock(&vita_dns_lock);
+    int rc = __real_getaddrinfo(node, service, hints, res);
+    pthread_mutex_unlock(&vita_dns_lock);
+    return rc;
 }
 
 /* VitaSDK's newlib is built without _WANT_IO_C99_FORMATS (so %zu/%zd/%tu/%ju
@@ -468,23 +541,33 @@ bool hub_socket_acquire(void)
 {
     pthread_mutex_lock(&vita_net_lock);
     if (!vita_net_ready) {
-        sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
-        SceNetInitParam param;
-        param.size = 1 * 1024 * 1024;
-        vita_net_mem = malloc((size_t)param.size);
-        if (vita_net_mem) {
-            param.memory = vita_net_mem;
-            param.flags = 0;
-            int rc = sceNetInit(&param);
-            if (rc >= 0 || (unsigned)rc == 0x80410105u /* already initialized */) {
-                int ctl_rc = sceNetCtlInit();
-                if (ctl_rc >= 0 || (unsigned)ctl_rc == 0x80412102u)
-                    vita_net_ready = true;
+        if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED)
+            sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
+
+        bool net_ok = (sceNetShowNetstat() != (int)SCE_NET_ERROR_ENOTINIT);
+        if (!net_ok) {
+            SceNetInitParam param;
+            param.size = 1 * 1024 * 1024;
+            vita_net_mem = malloc((size_t)param.size);
+            if (vita_net_mem) {
+                param.memory = vita_net_mem;
+                param.flags = 0;
+                int rc = sceNetInit(&param);
+                if (rc >= 0) {
+                    net_ok = true;
+                } else {
+                    free(vita_net_mem);
+                    vita_net_mem = NULL;
+                    /* 0x80410110 = SCE_NET_ERROR_EBUSY (already initialized) */
+                    if ((unsigned)rc == (unsigned)SCE_NET_ERROR_EBUSY)
+                        net_ok = true;
+                }
             }
-            if (!vita_net_ready) {
-                free(vita_net_mem);
-                vita_net_mem = NULL;
-            }
+        }
+        if (net_ok) {
+            int ctl_rc = sceNetCtlInit();
+            if (ctl_rc >= 0 || (unsigned)ctl_rc == 0x80412102u)
+                vita_net_ready = true;
         }
     }
     bool ok = vita_net_ready;
@@ -503,13 +586,63 @@ void hub_socket_release(void)
     pthread_mutex_unlock(&vita_net_lock);
 }
 
+static pthread_mutex_t vita_ca_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned char *vita_ca_pem_buf = NULL;
+static size_t vita_ca_pem_len = 0;
+static bool vita_ca_pem_loaded = false;
+
+static void vita_load_ca_bundle_once(void)
+{
+    if (vita_ca_pem_loaded)
+        return;
+    vita_ca_pem_loaded = true;
+    FILE *fp = fopen(VITA_CACERT_PATH, "rb");
+    if (!fp)
+        return;
+    if (fseek(fp, 0, SEEK_END) == 0) {
+        long sz = ftell(fp);
+        if (sz > 0 && sz <= 4 * 1024 * 1024 && fseek(fp, 0, SEEK_SET) == 0) {
+            unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+            if (buf) {
+                if (fread(buf, 1, (size_t)sz, fp) == (size_t)sz) {
+                    vita_ca_pem_buf = buf;
+                    vita_ca_pem_len = (size_t)sz;
+                } else {
+                    free(buf);
+                }
+            }
+        }
+    }
+    fclose(fp);
+}
+
 void hub_curl_apply_ca(void *curl_handle)
 {
     if (!curl_handle)
         return;
+    CURL *curl = (CURL *)curl_handle;
+    /* PS Vita SceNet is IPv4-only; avoid wasting time on IPv6 resolution attempts. */
+    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+#ifdef CURLOPT_CAINFO_BLOB
+    pthread_mutex_lock(&vita_ca_lock);
+    vita_load_ca_bundle_once();
+    unsigned char *pem_buf = vita_ca_pem_buf;
+    size_t pem_len = vita_ca_pem_len;
+    pthread_mutex_unlock(&vita_ca_lock);
+    if (pem_buf && pem_len > 0) {
+        struct curl_blob blob = {
+            .data = pem_buf,
+            .len = pem_len,
+            .flags = CURL_BLOB_NOCOPY,
+        };
+        curl_easy_setopt(curl, CURLOPT_CAINFO, NULL);
+        curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &blob);
+        return;
+    }
+#endif
     SceIoStat st;
     if (sceIoGetstat(VITA_CACERT_PATH, &st) >= 0) {
-        curl_easy_setopt((CURL *)curl_handle, CURLOPT_CAINFO, VITA_CACERT_PATH);
+        curl_easy_setopt(curl, CURLOPT_CAINFO, VITA_CACERT_PATH);
     }
 }
 

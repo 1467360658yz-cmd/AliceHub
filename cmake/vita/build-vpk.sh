@@ -59,6 +59,7 @@ required = [
     "sce_sys/livearea/contents/bg.png",
     "sce_sys/livearea/contents/startup.png",
     "sce_sys/livearea/contents/template.xml",
+    "assets/cacert.pem",
     "assets/fonts/HanaMinA.ttf",
     "assets/fonts/VL-Gothic-Regular.ttf",
     "assets/fonts/MTLc3m.ttf",

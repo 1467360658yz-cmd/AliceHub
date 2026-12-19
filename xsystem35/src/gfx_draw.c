@@ -50,6 +50,9 @@
 #include "modal.h"
 #include "debugger.h"
 #include "xsystem35_main.h"
+#ifdef ALICEHUB_VITA
+#include "event.h"
+#endif
 #ifdef ALICEHUB_SDL_UPSCALER
 #include "../../cmake/sdl_upscaler.h"
 static SdlUpscaler upscaler;
@@ -385,6 +388,76 @@ uint64_t gfx_android_get_rendered_frame_count(void) {
 }
 #endif
 
+#ifdef ALICEHUB_VITA
+static SDL_Texture *vita_cursor_tex[2] = { NULL, NULL };
+static SDL_Renderer *vita_cursor_renderer = NULL;
+
+void gfx_vita_invalidateCursor(void) {
+	for (int i = 0; i < 2; i++) {
+		if (vita_cursor_tex[i]) {
+			SDL_DestroyTexture(vita_cursor_tex[i]);
+			vita_cursor_tex[i] = NULL;
+		}
+	}
+	vita_cursor_renderer = NULL;
+}
+
+static void draw_vita_cursor(void) {
+	int cx = 0, cy = 0;
+	bool clicking = false;
+	if (!gfx_renderer || !event_get_vita_cursor(&cx, &cy, &clicking))
+		return;
+	if (vita_cursor_renderer != gfx_renderer)
+		gfx_vita_invalidateCursor();
+	int slot = clicking ? 1 : 0;
+	if (!vita_cursor_tex[slot]) {
+		static const uint16_t outline[16] = {
+			0x0001, 0x0003, 0x0007, 0x000f,
+			0x001f, 0x003f, 0x007f, 0x00ff,
+			0x01ff, 0x03ff, 0x07ff, 0x007f,
+			0x00f7, 0x00f3, 0x01e0, 0x00c0,
+		};
+		static const uint16_t fill[16] = {
+			0x0000, 0x0000, 0x0002, 0x0006,
+			0x000e, 0x001e, 0x003e, 0x007e,
+			0x00fe, 0x01fe, 0x003e, 0x0036,
+			0x0062, 0x0060, 0x00c0, 0x0000,
+		};
+		uint8_t rgba[16 * 16 * 4];
+		memset(rgba, 0, sizeof(rgba));
+		SDL_Color border = { 20, 24, 34, 255 };
+		SDL_Color inner = clicking ? (SDL_Color){ 127, 206, 255, 255 } : (SDL_Color){ 248, 250, 255, 255 };
+		for (int row = 0; row < 16; row++) {
+			for (int col = 0; col < 16; col++) {
+				uint8_t *px = &rgba[(row * 16 + col) * 4];
+				if (fill[row] & (1u << col)) {
+					px[0] = inner.r; px[1] = inner.g; px[2] = inner.b; px[3] = 255;
+				} else if (outline[row] & (1u << col)) {
+					px[0] = border.r; px[1] = border.g; px[2] = border.b; px[3] = 255;
+				}
+			}
+		}
+		SDL_Texture *t = SDL_CreateTexture(gfx_renderer, SDL_PIXELFORMAT_RGBA32,
+		                                   SDL_TEXTUREACCESS_STATIC, 16, 16);
+		if (!t)
+			return;
+		SDL_UpdateTexture(t, NULL, rgba, 16 * 4);
+		SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+		SDL_SetTextureScaleMode(t, SDL_ScaleModeNearest);
+#endif
+		vita_cursor_tex[slot] = t;
+		vita_cursor_renderer = gfx_renderer;
+	}
+	int vw = 640, vh = 480;
+	gfx_getViewSize(&vw, &vh);
+	int sz = (vh >= 360) ? (vh / 18) : 20;
+	if (sz < 16) sz = 16;
+	SDL_Rect dst = { cx, cy, sz, sz };
+	SDL_RenderCopy(gfx_renderer, vita_cursor_tex[slot], NULL, &dst);
+}
+#endif
+
 void gfx_updateScreen(void) {
 	gfx_servicePendingScreenshot();
 #ifdef ALICEHUB_SDL_UPSCALER
@@ -452,6 +525,9 @@ void gfx_updateScreen(void) {
 	modal_render_overlay();
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	switch_controls_draw_sdl(gfx_renderer);
+#endif
+#ifdef ALICEHUB_VITA
+	draw_vita_cursor();
 #endif
 #ifdef __ANDROID__
 	gfx_android_on_pre_swap();
