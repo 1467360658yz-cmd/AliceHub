@@ -109,8 +109,7 @@ class GameTools : public QObject
     Q_OBJECT
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
 public:
-    explicit GameTools(AppSettings *settings = nullptr, QObject *parent = nullptr)
-        : QObject(parent), m_settings(settings) {}
+    explicit GameTools(AppSettings *settings = nullptr, EngineLauncher *launcher = nullptr, QObject *parent = nullptr);
     ~GameTools() override;
     bool busy() const { return m_busy; }
     Q_INVOKABLE QStringList bootEntries(const QString &gameDir) const;
@@ -137,7 +136,10 @@ signals:
     void instanceCopied(int engine, const QString &name, bool ok, const QString &message);
     void libraryChanged();
 private:
+    void releaseGameLock();
     AppSettings *m_settings = nullptr;
+    QPointer<EngineLauncher> m_launcher;
+    QString m_lockedGamePath;
     bool m_busy = false;
     std::shared_ptr<std::atomic_bool> m_cancel = std::make_shared<std::atomic_bool>(false);
 };

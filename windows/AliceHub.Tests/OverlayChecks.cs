@@ -484,6 +484,37 @@ internal static class OverlayChecks
             check(OverlayCatalog.IdentifyGame(hGame) == "haruka",
                 $"OverlayCatalog identifies Haruka via {marker}");
         }
+
+        // 5. ZIP entry encoding: GBK (CP936) and Info-ZIP 0x7075 Unicode Path Extra Field in MOD ZIPs
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        string gbkModZip = Path.Combine(parent, "gbk-mod.zip");
+        using (var output = File.Create(gbkModZip))
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: false, entryNameEncoding: Encoding.GetEncoding(936)))
+        {
+            using (var e1 = archive.CreateEntry("MyCustomS4.ain").Open()) e1.Write("gbk-ain"u8);
+            using (var e2 = archive.CreateEntry("与.afa").Open()) e2.Write("gbk-afa"u8);
+        }
+        await customS4Manager.InstallLocalAsync(gbkModZip, default);
+        check(File.ReadAllText(customS4Ain) == "gbk-ain" &&
+            File.ReadAllText(Path.Combine(customS4Dir, "与.afa")) == "gbk-afa",
+            "MOD ZIP decodes CP936 (GBK) filenames cleanly via ZipEntryNames");
+        await customS4Manager.RestoreVanillaAsync(default);
+        check(File.ReadAllText(customS4Ain) == "custom-vanilla-ain" &&
+            !File.Exists(Path.Combine(customS4Dir, "与.afa")),
+            "Restoring GBK MOD ZIP removes added GBK-named file cleanly");
+
+        string unicodeExtraModZip = Path.Combine(parent, "unicode-extra-mod.zip");
+        // Stored fallback.ain with a version-1 0x7075 path 資料/日本語.ain and matching filename CRC.
+        byte[] unicodeExtraFixture = Convert.FromBase64String(
+            "UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAMAB0AZmFsbGJhY2suYWludXAZAAGl7iyU6LOH5paZL+aXpeacrOiqni5haW5maXh0dXJlUEsBAhQAFAAAAAAAAAAhAO5A5QUHAAAABwAAAAwAHQAAAAAAAAAAAIABAAAAAGZhbGxiYWNrLmFpbnVwGQABpe4slOizh+aWmS/ml6XmnKzoqp4uYWluUEsFBgAAAAABAAEAVwAAAE4AAAAAAA==");
+        File.WriteAllBytes(unicodeExtraModZip, unicodeExtraFixture);
+        await customS4Manager.InstallLocalAsync(unicodeExtraModZip, default);
+        check(File.ReadAllText(Path.Combine(customS4Dir, "日本語.ain")) == "fixture" &&
+            !File.Exists(Path.Combine(customS4Dir, "fallback.ain")),
+            "MOD ZIP honors Info-ZIP 0x7075 Unicode path extra field");
+        await customS4Manager.RestoreVanillaAsync(default);
+        check(!File.Exists(Path.Combine(customS4Dir, "日本語.ain")),
+            "Restoring Info-ZIP 0x7075 MOD ZIP removes extracted Unicode file cleanly");
     }
 
     private static byte[] MakeSystem3DiskBytes(string tag)

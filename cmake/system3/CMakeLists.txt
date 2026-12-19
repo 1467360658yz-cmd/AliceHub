@@ -2213,13 +2213,23 @@ alicehub_patch_replace(patched_fileio_cpp
 #endif]=]
   [=[#include "fileio.h"
 #include <ctype.h>
+#include <errno.h>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/types.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <io.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dirent.h>
 #include <unistd.h>
 #endif]=]
@@ -2431,6 +2441,85 @@ void RecordCreatedFile(const std::string& dir, const std::string& actual_path) {
 }
 #endif
 
+#ifndef __EMSCRIPTEN__
+struct StagedSave {
+	std::string dir;
+	std::string final_path;
+	std::string tmp_path;
+};
+
+std::mutex g_staged_saves_mutex;
+std::unordered_map<FILE*, StagedSave> g_staged_saves;
+
+#ifdef _WIN32
+bool utf8_to_wide_path(const std::string& path, std::wstring& out) {
+	if (path.empty())
+		return false;
+	UINT cp = CP_UTF8;
+	DWORD flags = MB_ERR_INVALID_CHARS;
+	int n = MultiByteToWideChar(cp, flags, path.c_str(), -1, nullptr, 0);
+	if (n <= 0) {
+		cp = CP_ACP;
+		flags = 0;
+		n = MultiByteToWideChar(cp, flags, path.c_str(), -1, nullptr, 0);
+	}
+	if (n <= 0)
+		return false;
+	out.resize(static_cast<size_t>(n));
+	return MultiByteToWideChar(cp, flags, path.c_str(), -1, &out[0], n) > 0;
+}
+
+void remove_staged_tmp(const std::string& tmp_path) {
+	std::wstring wtmp;
+	if (utf8_to_wide_path(tmp_path, wtmp)) {
+		if (_wremove(wtmp.c_str()) == 0)
+			return;
+	}
+	remove(tmp_path.c_str());
+}
+#else
+void remove_staged_tmp(const std::string& tmp_path) {
+	remove(tmp_path.c_str());
+}
+#endif
+
+bool atomic_replace_save(const std::string& tmp_path, const std::string& final_path) {
+#ifdef _WIN32
+	std::wstring wtmp, wdst;
+	if (!utf8_to_wide_path(tmp_path, wtmp) || !utf8_to_wide_path(final_path, wdst))
+		return false;
+	const DWORD flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+	for (int attempt = 0; attempt < 5; ++attempt) {
+		if (MoveFileExW(wtmp.c_str(), wdst.c_str(), flags))
+			return true;
+		DWORD err = GetLastError();
+		if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION)
+			break;
+		Sleep(static_cast<DWORD>(10u * static_cast<unsigned>(attempt + 1)));
+	}
+	return false;
+#elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
+	if (rename(tmp_path.c_str(), final_path.c_str()) == 0)
+		return true;
+	struct stat st;
+	if (stat(final_path.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+		return false;
+	std::string bak = final_path + ".switch-old";
+	remove(bak.c_str());
+	if (rename(final_path.c_str(), bak.c_str()) != 0)
+		return false;
+	if (rename(tmp_path.c_str(), final_path.c_str()) == 0) {
+		remove(bak.c_str());
+		return true;
+	}
+	rename(bak.c_str(), final_path.c_str());
+	return false;
+#else
+	return rename(tmp_path.c_str(), final_path.c_str()) == 0;
+#endif
+}
+#endif
+
 } // namespace
 
 void fileio_clear_dir_cache()
@@ -2472,6 +2561,43 @@ int FILEIO::stat_save(int index, struct stat* buf)
 
 FILEIO::~FILEIO(void)
 {
+#ifndef __EMSCRIPTEN__
+	StagedSave staged;
+	bool is_staged = false;
+	if (fp) {
+		std::lock_guard<std::mutex> lock(g_staged_saves_mutex);
+		auto it = g_staged_saves.find(fp);
+		if (it != g_staged_saves.end()) {
+			staged = std::move(it->second);
+			g_staged_saves.erase(it);
+			is_staged = true;
+		}
+	}
+	if (is_staged) {
+		bool ok = !ferror(fp) && fflush(fp) == 0;
+#ifdef _WIN32
+		if (ok && _commit(_fileno(fp)) != 0)
+			ok = false;
+#elif !defined(__SWITCH__) && !defined(__vita__) && !defined(ALICEHUB_VITA)
+		if (ok && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != EROFS && errno != ENOSYS)
+			ok = false;
+#endif
+		if (fclose(fp) != 0)
+			ok = false;
+		if (ok) {
+			if (atomic_replace_save(staged.tmp_path, staged.final_path)) {
+#ifndef _WIN32
+				RecordCreatedFile(staged.dir, staged.final_path);
+#endif
+			} else {
+				remove_staged_tmp(staged.tmp_path);
+			}
+		} else {
+			remove_staged_tmp(staged.tmp_path);
+		}
+		return;
+	}
+#endif
 	fclose(fp);
 #ifdef __EMSCRIPTEN__
 	if (mode_ & FILEIO_WRITE_BINARY)
@@ -2482,7 +2608,8 @@ FILEIO::~FILEIO(void)
 // static
 std::unique_ptr<FILEIO> FILEIO::open(const char *file_name, int mode)
 {
-	const std::string dir = (mode & FILEIO_SAVEDATA) ? savedir : ".";
+	const bool is_savedata = (mode & FILEIO_SAVEDATA) != 0;
+	const std::string dir = is_savedata ? savedir : ".";
 	mode &= ~FILEIO_SAVEDATA;
 
 	FILE* fp = NULL;
@@ -2511,11 +2638,23 @@ std::unique_ptr<FILEIO> FILEIO::open(const char *file_name, int mode)
 			path = FindFileCached(dir, file_name, false, nullptr);
 		}
 #endif
-		fp = fopen(path.c_str(), "wb");
-#ifndef _WIN32
-		if (fp)
-			RecordCreatedFile(dir, path);
+#ifndef __EMSCRIPTEN__
+		if (is_savedata) {
+			std::string tmp_path = path + ".tmp";
+			fp = fopen(tmp_path.c_str(), "wb");
+			if (fp) {
+				std::lock_guard<std::mutex> lock(g_staged_saves_mutex);
+				g_staged_saves[fp] = StagedSave{dir, path, tmp_path};
+			}
+		} else
 #endif
+		{
+			fp = fopen(path.c_str(), "wb");
+#ifndef _WIN32
+			if (fp)
+				RecordCreatedFile(dir, path);
+#endif
+		}
 	}
 	return fp ? std::unique_ptr<FILEIO>(new FILEIO(fp, mode)) : nullptr;
 }]=]

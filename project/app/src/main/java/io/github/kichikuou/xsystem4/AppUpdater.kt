@@ -91,8 +91,44 @@ object AppUpdater {
         )
         checkingDlg.show()
         CustomPalette.applyToDialog(checkingDlg)
+        (activity as? ThemedActivity)?.trackHostedDialog(checkingDlg)
 
         val appCtx = activity.applicationContext
+        val application = appCtx as? Application
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val lifecycleUnregistered = AtomicBoolean(false)
+        var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+        fun unregisterLifecycleCallbacks() {
+            val cb = lifecycleCallbacks ?: return
+            if (lifecycleUnregistered.compareAndSet(false, true)) {
+                application?.unregisterActivityLifecycleCallbacks(cb)
+            }
+        }
+        if (application != null) {
+            val cb = object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(a: Activity, savedInstanceState: Bundle?) {}
+                override fun onActivityStarted(a: Activity) {}
+                override fun onActivityResumed(a: Activity) {}
+                override fun onActivityPaused(a: Activity) {}
+                override fun onActivityStopped(a: Activity) {}
+                override fun onActivitySaveInstanceState(a: Activity, outState: Bundle) {}
+                override fun onActivityDestroyed(a: Activity) {
+                    if (a === activity) {
+                        cancelled.set(true)
+                        if (checkingDlg.isShowing) {
+                            try {
+                                checkingDlg.dismiss()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        unregisterLifecycleCallbacks()
+                    }
+                }
+            }
+            lifecycleCallbacks = cb
+            application.registerActivityLifecycleCallbacks(cb)
+        }
+
         val lang = AppSettings.resolveLocale(activity).language
         Thread({
             val result = UpdateCheck.checkForUpdate(
@@ -100,14 +136,15 @@ object AppUpdater {
                 currentVersionCode = BuildConfig.VERSION_CODE,
                 lang = lang
             )
-            activity.runOnUiThread {
+            mainHandler.post {
+                unregisterLifecycleCallbacks()
                 if (checkingDlg.isShowing) {
                     try {
                         checkingDlg.dismiss()
                     } catch (_: Throwable) {
                     }
                 }
-                if (cancelled.get() || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                if (cancelled.get() || activity.isFinishing || activity.isDestroyed) return@post
                 when (result) {
                     is UpdateCheck.CheckResult.UpdateAvailable -> {
                         cachedRelease = result.release
@@ -147,6 +184,7 @@ object AppUpdater {
             .setNegativeButton(R.string.cancel, null)
             .show()
         CustomPalette.applyToDialog(dlg)
+        (activity as? ThemedActivity)?.trackHostedDialog(dlg)
     }
 
     fun showUpdateDialog(activity: Activity, release: UpdateCheck.ReleaseInfo): AlertDialog? {
@@ -213,6 +251,7 @@ object AppUpdater {
 
         val dlg = builder.show()
         CustomPalette.applyToDialog(dlg)
+        (activity as? ThemedActivity)?.trackHostedDialog(dlg)
         return dlg
     }
 
@@ -478,6 +517,7 @@ object AppUpdater {
                             .setNegativeButton(R.string.cancel, null)
                             .show()
                         CustomPalette.applyToDialog(dlg)
+                        (deliveryActivity as? ThemedActivity)?.trackHostedDialog(dlg)
                     }
                 }
             }
@@ -509,6 +549,7 @@ object AppUpdater {
                 }
                 .show()
             CustomPalette.applyToDialog(dlg)
+            (activity as? ThemedActivity)?.trackHostedDialog(dlg)
             return false
         }
 

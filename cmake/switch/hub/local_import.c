@@ -5,13 +5,21 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef ALICEHUB_VITA
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 
 #define IMPORT_MAX_CODES 8
+#ifdef ALICEHUB_VITA
+#define IMPORT_VITA_BUF_SIZE 32768u
+#endif
 
 typedef struct {
     HubEngine engine;
@@ -84,6 +92,203 @@ bool import_seek(FILE *file, uint64_t offset)
            !fseeko(file, (off_t)offset, SEEK_SET);
 }
 
+static bool import_stat_entry(const char *path, bool *is_dir, bool *is_reg, uint64_t *size)
+{
+#ifdef ALICEHUB_VITA
+    /* VitaSDK newlib struct stat.st_size is 32-bit signed off_t (overflows >= 2 GiB).
+     * Query 64-bit SceOff st_size directly via sceIoGetstat(). */
+    SceIoStat io_st;
+    if (sceIoGetstat(path, &io_st) < 0)
+        return false;
+    if (is_dir)
+        *is_dir = SCE_S_ISDIR(io_st.st_mode);
+    if (is_reg)
+        *is_reg = SCE_S_ISREG(io_st.st_mode);
+    if (size)
+        *size = io_st.st_size >= 0 ? (uint64_t)io_st.st_size : 0;
+    return true;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return false;
+    if (is_dir)
+        *is_dir = S_ISDIR(st.st_mode);
+    if (is_reg)
+        *is_reg = S_ISREG(st.st_mode);
+    if (size)
+        *size = st.st_size >= 0 ? (uint64_t)st.st_size : 0;
+    return true;
+#endif
+}
+
+bool import_file_size(const char *path, uint64_t *out_size)
+{
+    if (!path || !out_size)
+        return false;
+#ifdef ALICEHUB_VITA
+    /* VitaSDK newlib struct stat.st_size is 32-bit signed off_t (overflows >= 2 GiB).
+     * Query 64-bit SceOff st_size directly via sceIoGetstat(). */
+    SceIoStat io_st;
+    if (sceIoGetstat(path, &io_st) < 0 || !SCE_S_ISREG(io_st.st_mode) || io_st.st_size < 0)
+        return false;
+    *out_size = (uint64_t)io_st.st_size;
+    return true;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+        return false;
+    *out_size = (uint64_t)st.st_size;
+    return true;
+#endif
+}
+
+bool import_reader_open(ImportReader *reader, const char *path)
+{
+    if (!reader || !path)
+        return false;
+    memset(reader, 0, sizeof(*reader));
+#ifdef ALICEHUB_VITA
+    reader->fd = -1;
+    uint64_t size = 0;
+    if (!import_file_size(path, &size))
+        return false;
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    unsigned char *buf = malloc(IMPORT_VITA_BUF_SIZE);
+    if (!buf) {
+        sceIoClose(fd);
+        return false;
+    }
+    reader->fd = (int)fd;
+    reader->size = size;
+    reader->buf = buf;
+    return true;
+#else
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return false;
+    struct stat st;
+    if (fstat(fileno(file), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        fclose(file);
+        return false;
+    }
+    reader->file = file;
+    reader->size = (uint64_t)st.st_size;
+    return true;
+#endif
+}
+
+void import_reader_close(ImportReader *reader)
+{
+    if (!reader)
+        return;
+#ifdef ALICEHUB_VITA
+    if (reader->fd >= 0) {
+        sceIoClose((SceUID)reader->fd);
+        reader->fd = -1;
+    }
+    free(reader->buf);
+    reader->buf = NULL;
+    reader->buf_len = 0;
+#else
+    if (reader->file) {
+        fclose(reader->file);
+        reader->file = NULL;
+    }
+#endif
+}
+
+bool import_reader_seek(ImportReader *reader, uint64_t offset)
+{
+    if (!reader)
+        return false;
+#ifdef ALICEHUB_VITA
+    if (reader->fd < 0 || offset > (uint64_t)INT64_MAX || offset > reader->size)
+        return false;
+    if (!reader->seek_dirty && reader->buf_len > 0 &&
+        offset >= reader->buf_off && offset <= reader->buf_off + reader->buf_len) {
+        reader->pos = offset;
+        return true;
+    }
+    reader->buf_len = 0;
+    reader->seek_dirty = true;
+    SceOff landed = sceIoLseek((SceUID)reader->fd, (SceOff)offset, SCE_SEEK_SET);
+    if (landed < 0 || (uint64_t)landed != offset)
+        return false;
+    reader->pos = offset;
+    reader->buf_off = offset;
+    reader->seek_dirty = false;
+    return true;
+#else
+    return reader->file && import_seek(reader->file, offset);
+#endif
+}
+
+bool import_reader_skip(ImportReader *reader, uint64_t delta)
+{
+    if (!reader)
+        return false;
+    if (!delta)
+        return true;
+#ifdef ALICEHUB_VITA
+    if (reader->fd < 0 || reader->seek_dirty || delta > reader->size || reader->pos > reader->size - delta)
+        return false;
+    return import_reader_seek(reader, reader->pos + delta);
+#else
+    if (!reader->file)
+        return false;
+    return delta <= (uint64_t)INT64_MAX && (uint64_t)(off_t)delta == delta && (off_t)delta >= 0 &&
+           !fseeko(reader->file, (off_t)delta, SEEK_CUR);
+#endif
+}
+
+bool import_reader_read(ImportReader *reader, void *buf, size_t n)
+{
+    if (!reader)
+        return false;
+    if (!n)
+        return true;
+    if (!buf)
+        return false;
+#ifdef ALICEHUB_VITA
+    if (reader->fd < 0 || reader->seek_dirty)
+        return false;
+    unsigned char *dst = (unsigned char *)buf;
+    while (n > 0) {
+        size_t avail = (size_t)((reader->buf_off + reader->buf_len) - reader->pos);
+        if (avail > 0) {
+            size_t take = n < avail ? n : avail;
+            memcpy(dst, reader->buf + (size_t)(reader->pos - reader->buf_off), take);
+            dst += take;
+            reader->pos += take;
+            n -= take;
+            continue;
+        }
+        if (n >= IMPORT_VITA_BUF_SIZE) {
+            size_t want = n > (size_t)INT_MAX ? (size_t)INT_MAX : n;
+            int got = sceIoRead((SceUID)reader->fd, dst, (SceSize)want);
+            if (got <= 0)
+                return false;
+            dst += (size_t)got;
+            reader->pos += (uint64_t)got;
+            reader->buf_off = reader->pos;
+            reader->buf_len = 0;
+            n -= (size_t)got;
+            continue;
+        }
+        int got = sceIoRead((SceUID)reader->fd, reader->buf, (SceSize)IMPORT_VITA_BUF_SIZE);
+        if (got <= 0)
+            return false;
+        reader->buf_off = reader->pos;
+        reader->buf_len = (size_t)got;
+    }
+    return true;
+#else
+    return reader->file && fread(buf, 1, n, reader->file) == n;
+#endif
+}
+
 uint16_t import_le16(const unsigned char *p)
 {
     return p[0] | (uint16_t)p[1] << 8;
@@ -121,7 +326,7 @@ static bool scenario(const char *name)
            !strcasecmp(name, "adisk.ald");
 }
 
-static bool scenario_dat(const char *path, off_t size)
+static bool scenario_dat(const char *path, uint64_t size)
 {
     unsigned char h[4];
     FILE *f = fopen(path, "rb");
@@ -130,7 +335,7 @@ static bool scenario_dat(const char *path, off_t size)
     fclose(f);
     if (!ok) return false;
     unsigned link = import_le16(h), data = import_le16(h + 2);
-    return link && data > link && (data - 1) * 256L < size;
+    return link && data > link && (uint64_t)(data - 1) * 256ULL < size;
 }
 
 static void configured_code(const char *path, char code[HUB_NAME_SIZE])
@@ -206,8 +411,8 @@ static bool markers(const char *dir, Markers *m)
         const char *name = entry->d_name;
         if (!import_leaf(name) || import_skip(name, false)) continue;
         char path[HUB_PATH_SIZE];
-        struct stat st;
-        if (!import_path(path, dir, name) || lstat(path, &st) || !S_ISREG(st.st_mode) || !st.st_size)
+        uint64_t file_size = 0;
+        if (!import_path(path, dir, name) || !import_file_size(path, &file_size) || !file_size)
             continue;
         if (hub_system4_standard_ini(name)) {
             m->ini = true;
@@ -225,13 +430,15 @@ static bool markers(const char *dir, Markers *m)
             sys35 = true;
         } else if (!strcasecmp(name, "adisk.dat") || !strcasecmp(name, "gdisk.dat") ||
                    !strcasecmp(name, "agame.dat")) {
-            m->dat |= scenario_dat(path, st.st_size);
+            m->dat |= scenario_dat(path, file_size);
         } else if (!strcasecmp(name, "acg.dat") || !strcasecmp(name, "acg0.dat") ||
                    !strcasecmp(name, "acg3.dat")) {
             m->graphics = true;
         }
         char script[HUB_PATH_SIZE];
-        if (hub_system4_configured_script(dir, name, script) && !lstat(script, &st) && st.st_size) {
+        uint64_t script_size = 0;
+        if (hub_system4_configured_script(dir, name, script) &&
+            import_file_size(script, &script_size) && script_size) {
             m->ini = true;
             pick_name(configured_script, leaf(script));
             add_code(m, leaf(script));
@@ -246,9 +453,9 @@ static bool markers(const char *dir, Markers *m)
             if (!d) return false;
             for (struct dirent *e; (e = readdir(d)); ) {
                 char path[HUB_PATH_SIZE];
-                struct stat st;
+                uint64_t file_size = 0;
                 if (!strcasecmp(e->d_name, configured) && import_path(path, dir, e->d_name) &&
-                    !lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size) {
+                    import_file_size(path, &file_size) && file_size) {
                     add_code(m, e->d_name);
                     break;
                 }
@@ -345,16 +552,17 @@ static bool copy_tree(const char *from, const char *to, unsigned depth, const Im
         }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char source[HUB_PATH_SIZE], dest[HUB_PATH_SIZE];
-        struct stat st;
-        if (!import_leaf(e->d_name) || !import_path(source, from, e->d_name) || lstat(source, &st)) {
+        bool folder = false, regular = false;
+        uint64_t file_size = 0;
+        if (!import_leaf(e->d_name) || !import_path(source, from, e->d_name) ||
+            !import_stat_entry(source, &folder, &regular, &file_size)) {
             ok = false;
             break;
         }
-        bool folder = S_ISDIR(st.st_mode);
-        if (import_skip(e->d_name, folder) || (!folder && !S_ISREG(st.st_mode))) continue;
+        if (import_skip(e->d_name, folder) || (!folder && !regular)) continue;
         if (!import_update(cb, e->d_name, 0, 0) || !import_path(dest, to, e->d_name) ||
             !(folder ? depth < IMPORT_DEPTH && import_mkdir(dest) && copy_tree(source, dest, depth + 1, cb)
-                     : copy_file(source, dest, cb, st.st_size))) {
+                     : copy_file(source, dest, cb, file_size))) {
             ok = false;
             break;
         }
@@ -577,6 +785,8 @@ static bool merge_disc(const char *dir, const char *dest, const Markers *main, b
         return true;
     DIR *d = opendir(dir);
     if (!d) return false;
+    char **names = NULL;
+    size_t count = 0, cap = 0;
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -586,22 +796,59 @@ static bool merge_disc(const char *dir, const char *dest, const Markers *main, b
             break;
         }
         const char *name = e->d_name;
-        char source[HUB_PATH_SIZE], path[HUB_PATH_SIZE];
-        struct stat st;
-        bool exists;
-        if (!import_leaf(name) || import_skip(name, true) || excluded_root(name) ||
-            !import_path(source, dir, name) || lstat(source, &st))
+        if (!import_leaf(name) || import_skip(name, true) || excluded_root(name))
             continue;
-        if (S_ISDIR(st.st_mode))
-            ok = m.engine == HUB_ENGINE_COUNT && *m.code == 0 && !*m.scenario
-                ? merge_disc(source, dest, main, move, depth + 1, cb) : true;
-        else if (S_ISREG(st.st_mode) && disc_asset(main, name))
-            ok = import_update(cb, name, 0, 0) && import_path(path, dest, name) &&
-                 already_present(dest, name, &exists) &&
-                 (exists || (move ? !rename(source, path) : copy_file(source, path, cb, st.st_size)));
-        if (!ok) break;
+        if (count == cap) {
+            size_t next = cap ? cap * 2 : 16;
+            char **grown = realloc(names, next * sizeof(*names));
+            if (!grown) {
+                errno = ENOMEM;
+                ok = false;
+                break;
+            }
+            names = grown;
+            cap = next;
+        }
+        char *copy = strdup(name);
+        if (!copy) {
+            errno = ENOMEM;
+            ok = false;
+            break;
+        }
+        names[count++] = copy;
     }
-    closedir(d);
+    int saved = errno;
+    if (closedir(d)) {
+        if (ok) saved = errno;
+        ok = false;
+    }
+    if (ok) {
+        for (size_t i = 0; i < count; ++i) {
+            const char *name = names[i];
+            char source[HUB_PATH_SIZE], path[HUB_PATH_SIZE];
+            bool folder = false, regular = false;
+            uint64_t file_size = 0;
+            bool exists;
+            if (!import_path(source, dir, name) ||
+                !import_stat_entry(source, &folder, &regular, &file_size))
+                continue;
+            if (folder)
+                ok = m.engine == HUB_ENGINE_COUNT && *m.code == 0 && !*m.scenario
+                    ? merge_disc(source, dest, main, move, depth + 1, cb) : true;
+            else if (regular && disc_asset(main, name))
+                ok = import_update(cb, name, 0, 0) && import_path(path, dest, name) &&
+                     already_present(dest, name, &exists) &&
+                     (exists || (move ? !rename(source, path) : copy_file(source, path, cb, file_size)));
+            if (!ok) {
+                saved = errno;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; ++i)
+        free(names[i]);
+    free(names);
+    if (!ok) errno = saved;
     return ok;
 }
 
@@ -610,6 +857,8 @@ static bool merge_discs(const char *parent, const char *member, const char *key,
 {
     DIR *d = opendir(parent);
     if (!d) return false;
+    char **names = NULL;
+    size_t count = 0, cap = 0;
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -618,18 +867,51 @@ static bool merge_discs(const char *parent, const char *member, const char *key,
             ok = !errno;
             break;
         }
-        char next[HUB_NAME_SIZE], path[HUB_PATH_SIZE];
+        char next[HUB_NAME_SIZE];
         unsigned number;
-        struct stat st;
         if (!strcmp(e->d_name, member) || !disc_key(e->d_name, next, &number) || strcasecmp(key, next))
             continue;
-        if (import_path(path, parent, e->d_name) && !lstat(path, &st) && S_ISDIR(st.st_mode) &&
-            !merge_disc(path, dest, &main->markers, move, 0, cb)) {
+        if (count == cap) {
+            size_t next_cap = cap ? cap * 2 : 8;
+            char **grown = realloc(names, next_cap * sizeof(*names));
+            if (!grown) {
+                errno = ENOMEM;
+                ok = false;
+                break;
+            }
+            names = grown;
+            cap = next_cap;
+        }
+        char *copy = strdup(e->d_name);
+        if (!copy) {
+            errno = ENOMEM;
             ok = false;
             break;
         }
+        names[count++] = copy;
     }
-    closedir(d);
+    int saved = errno;
+    if (closedir(d)) {
+        if (ok) saved = errno;
+        ok = false;
+    }
+    if (ok) {
+        for (size_t i = 0; i < count; ++i) {
+            char path[HUB_PATH_SIZE];
+            bool folder = false;
+            if (import_path(path, parent, names[i]) &&
+                import_stat_entry(path, &folder, NULL, NULL) && folder &&
+                !merge_disc(path, dest, &main->markers, move, 0, cb)) {
+                saved = errno;
+                ok = false;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; ++i)
+        free(names[i]);
+    free(names);
+    if (!ok) errno = saved;
     return ok;
 }
 
@@ -647,14 +929,15 @@ static bool copy_companion_pc98_font(const char *dir, const char *dest, unsigned
         const char *name = e->d_name;
         if (!import_leaf(name)) continue;
         char path[HUB_PATH_SIZE];
-        struct stat st;
-        if (!import_path(path, dir, name) || lstat(path, &st)) continue;
-        if (S_ISDIR(st.st_mode)) {
+        bool folder = false, regular = false;
+        uint64_t file_size = 0;
+        if (!import_path(path, dir, name) || !import_stat_entry(path, &folder, &regular, &file_size)) continue;
+        if (folder) {
             if (depth < max_depth && strcmp(path, dest) != 0)
                 copy_companion_pc98_font(path, dest, depth + 1, max_depth, cb);
             if (already_present(dest, "FONT.bmp", &exists) && exists)
                 copied = true;
-        } else if (S_ISREG(st.st_mode) && !strcasecmp(name, "FONT.bmp") && st.st_size >= 62 + 256 * 2048) {
+        } else if (regular && !strcasecmp(name, "FONT.bmp") && file_size >= 62 + 256 * 2048) {
             unsigned char hdr[34];
             FILE *f = fopen(path, "rb");
             bool valid = f && fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
@@ -667,7 +950,7 @@ static bool copy_companion_pc98_font(const char *dir, const char *dest, unsigned
             if (f) fclose(f);
             char out[HUB_PATH_SIZE];
             if (valid && import_path(out, dest, "FONT.bmp"))
-                copied = copy_file(path, out, cb, st.st_size);
+                copied = copy_file(path, out, cb, file_size);
         }
     }
     closedir(d);
@@ -704,11 +987,12 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
         strcpy(error, !source ? "Choose an existing folder, ZIP or ISO on SD." : "Source path is too long.");
         return false;
     }
-    if (lstat(source, &st) || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
+    bool folder = false, regular = false;
+    if (!import_stat_entry(source, &folder, &regular, NULL) || (!folder && !regular)) {
         strcpy(error, "Choose an existing folder, ZIP or ISO on SD.");
         return false;
     }
-    bool folder = S_ISDIR(st.st_mode), move = !folder;
+    bool move = !folder;
     char set[HUB_NAME_SIZE], image_parent[HUB_PATH_SIZE];
     unsigned number;
     bool direct_set = false;

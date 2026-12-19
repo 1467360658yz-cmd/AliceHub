@@ -101,8 +101,8 @@ enum LocalGameImport {
     }
 
     private static func contains(_ child: URL, in parent: URL) -> Bool {
-        let parentPath = parent.resolvingSymlinksInPath().standardizedFileURL.path
-        let childPath = child.resolvingSymlinksInPath().standardizedFileURL.path
+        let parentPath = parent.canonicalFileURL.path
+        let childPath = child.canonicalFileURL.path
         return childPath == parentPath || childPath.hasPrefix(parentPath + "/")
     }
 
@@ -121,8 +121,8 @@ enum LocalGameImport {
                                                primaryNames: Set<String>, into output: URL,
                                                exclude: (String, Bool) -> Bool) throws {
         guard let mainDisc = discContainer(primary), let otherDisc = discContainer(source),
-              mainDisc.path != otherDisc.path,
-              mainDisc.deletingLastPathComponent().path == otherDisc.deletingLastPathComponent().path,
+              mainDisc.canonicalFileURL.path != otherDisc.canonicalFileURL.path,
+              mainDisc.deletingLastPathComponent().canonicalFileURL.path == otherDisc.deletingLastPathComponent().canonicalFileURL.path,
               !hasSystem4Root(names), system4Code(names).isEmpty else { return }
         let stems = system4Code(primaryNames).map { ($0 as NSString).deletingPathExtension }
         let assets = names.filter { name in name.hasSuffix(".afa") && stems.contains(where: name.hasPrefix) }
@@ -275,7 +275,8 @@ enum LocalGameImport {
         }
         guard let primary else { throw LibraryError.notGame }
         if primary.engine == .system4 {
-            for candidate in weakSystem4Candidates where candidate.url.path != primary.url.path {
+            let primaryPath = primary.url.canonicalFileURL.path
+            for candidate in weakSystem4Candidates where candidate.url.canonicalFileURL.path != primaryPath {
                 if matchesDisc(engine: .system4, names: candidate.names, primaryEngine: primary.engine,
                                primaryNames: primary.names) {
                     sources.append((candidate.url, false, .system4, candidate.names))
@@ -293,9 +294,11 @@ enum LocalGameImport {
         try merge(primary.url, into: output, exclude: rules.skip)
         if primary.engine == .system4, let disc = discContainer(primary.url),
            contains(disc.deletingLastPathComponent(), in: source) {
-            for sibling in try gameDirectories(entries(disc.deletingLastPathComponent())) where sibling.path != disc.path {
+            let discPath = disc.canonicalFileURL.path
+            for sibling in try gameDirectories(entries(disc.deletingLastPathComponent())) where sibling.canonicalFileURL.path != discPath {
+                let siblingPath = sibling.canonicalFileURL.path
                 for payload in try directories(sibling, forGameDiscovery: true)
-                    where discContainer(payload)?.path == sibling.path {
+                    where discContainer(payload)?.canonicalFileURL.path == siblingPath {
                     try mergeSystem4DiscAssets(from: payload, names: names(payload), primary: primary.url,
                                                primaryNames: primary.names, into: output, exclude: rules.skip)
                 }
@@ -368,10 +371,11 @@ enum LocalGameImport {
 
     private static func mergeSiblingFloppyVolumes(primaryArchive: URL, into root: URL, work: URL) throws {
         let dir = primaryArchive.deletingLastPathComponent()
+        let primaryArchivePath = primaryArchive.canonicalFileURL.path
         let siblings = (try? entries(dir))?.filter {
             !directory($0) &&
                 Pc98FloppyExtractor.isDiskImageExtension($0.pathExtension) &&
-                $0.standardizedFileURL.path != primaryArchive.standardizedFileURL.path &&
+                $0.canonicalFileURL.path != primaryArchivePath &&
                 !Pc98FloppyExtractor.containsGameRoot($0)
         } ?? []
         let allowedExts: Set<String> = ["dat", "bmp", "ini"]
@@ -460,9 +464,11 @@ enum LocalGameImport {
         let initial = work.appendingPathComponent("stage0")
         try extract(source, to: initial)
         guard let (root, stage) = try find(initial, depth: 0) else { throw LibraryError.archiveNotGame }
-        let isGeneratedPartition = root.deletingLastPathComponent().standardizedFileURL.path == stage.standardizedFileURL.path &&
-            isGeneratedPartitionDir(root.lastPathComponent)
-        let name = (root.path == stage.path || isGeneratedPartition) ? archiveBaseName(source) : root.lastPathComponent
+        let rootCanonical = root.canonicalFileURL
+        let stageCanonical = stage.canonicalFileURL
+        let isGeneratedPartition = rootCanonical.deletingLastPathComponent().standardizedFileURL.path == stageCanonical.path &&
+            isGeneratedPartitionDir(rootCanonical.lastPathComponent)
+        let name = (rootCanonical.path == stageCanonical.path || isGeneratedPartition) ? archiveBaseName(source) : root.lastPathComponent
         try finishArchive(root, work: work)
         guard GameLibrary.isGame(root) else { throw LibraryError.archiveNotGame }
         return (root, name)
@@ -485,9 +491,12 @@ enum LocalGameImport {
         } else if let engine = try? GameLibrary.launchInfo(root).engine {
             let allowed: Set<String> = ["ald", "bgi", "wai", "alk", "s3l", "ini", "ain", "gr", "tbl"]
             let primary = try names(root)
-            for sibling in all where sibling.path != root.path {
-                let relative = sibling.path.dropFirst(work.path.count).lowercased()
-                guard relative.contains("disc") || relative.contains("disk") || relative.hasSuffix("/gamedata") else { continue }
+            let rootPath = root.canonicalFileURL.path
+            for sibling in all where sibling.canonicalFileURL.path != rootPath {
+                guard let relativePath = sibling.relativeFilePath(to: work) else { continue }
+                let relative = relativePath.lowercased()
+                guard relative.contains("disc") || relative.contains("disk") ||
+                    relative == "gamedata" || relative.hasSuffix("/gamedata") else { continue }
                 if let other = try? GameLibrary.launchInfo(sibling).engine,
                    !matchesDisc(engine: other, names: try names(sibling), primaryEngine: engine, primaryNames: primary) {
                     continue
@@ -498,10 +507,10 @@ enum LocalGameImport {
             }
         }
         let ains = Set(try names(root).filter { $0.hasSuffix(".ain") && $0 != "system39.ain" })
-        let gameDepth = root.resolvingSymlinksInPath().pathComponents.count
+        let gameDepth = root.canonicalFileURL.pathComponents.count
         for patch in all where leaf(patch) == "commonfiles" {
             let inGame = contains(patch, in: root)
-            let patchPath = patch.resolvingSymlinksInPath().pathComponents
+            let patchPath = patch.canonicalFileURL.pathComponents
                 .dropFirst(gameDepth).map { $0.lowercased() }
             if inGame && patchPath != ["updatefiles", "files", "commonfiles"] { continue }
             let local = try names(patch)
@@ -536,16 +545,17 @@ enum LocalGameImport {
                 if contains(parent, in: root), !contains(root, in: parent) { try files.removeItem(at: parent) }
             }
         } else if rules.game == .galzoo {
+            let rootPath = root.canonicalFileURL.path
             let target = try dataDirectory(in: root)
             for data in all where leaf(data) == "data" && !contains(target, in: data) && !contains(data, in: target) {
-                let relative = data.path.dropFirst(searchRoot.path.count).lowercased().split(separator: "/")
+                let relative = (data.relativeFilePath(to: searchRoot) ?? "").lowercased().split(separator: "/")
                 guard relative.allSatisfy({ !["backdata", "补丁", "备份", "备份文件"].contains($0) }),
                       directory(data), try isCompanionData(data, names: names(data)) else { continue }
                 try merge(data, into: target, prefix: "Data", exclude: rules.skip)
                 if contains(data, in: root) {
                     try files.removeItem(at: data)
                     let parent = data.deletingLastPathComponent()
-                    if parent.path != root.path, try files.contentsOfDirectory(atPath: parent.path).isEmpty {
+                    if parent.canonicalFileURL.path != rootPath, try files.contentsOfDirectory(atPath: parent.path).isEmpty {
                         try files.removeItem(at: parent)
                     }
                 }

@@ -270,28 +270,41 @@ function setLanguage(lang, updateUrl = true) {
   renderGuide();
 }
 
+function applyReleaseData(data) {
+  if (!data || !data.tag_name || !Array.isArray(data.assets)) return false;
+  RELEASE.tag = data.tag_name;
+  const fmt = (b) => `${(b / (1024 * 1024)).toFixed(1)} MiB`;
+  for (const [platform, suffixes] of Object.entries(ASSET_SUFFIXES)) {
+    let hit = null;
+    for (const sfx of [].concat(suffixes)) {
+      hit = data.assets.find((a) => (a.name || '').toLowerCase().endsWith(sfx));
+      if (hit) break;
+    }
+    if (hit?.browser_download_url) {
+      RELEASE.assets[platform] = { size: fmt(hit.size), url: hit.browser_download_url };
+    }
+  }
+  renderGuide();
+  return true;
+}
+
 function fetchLatestRelease() {
-  fetch('https://api.github.com/repos/TomorrowX6/AliceHub/releases/latest', {
-    headers: { Accept: 'application/vnd.github+json' },
-  })
+  const fetchLiveApi = () =>
+    fetch('https://api.github.com/repos/TomorrowX6/AliceHub/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((live) => {
+        applyReleaseData(live);
+      })
+      .catch(() => {});
+
+  fetch('../../latest-release.json', { headers: { Accept: 'application/json' } })
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
-      if (!data || !data.tag_name || !Array.isArray(data.assets)) return;
-      RELEASE.tag = data.tag_name;
-      const fmt = (b) => `${(b / (1024 * 1024)).toFixed(1)} MiB`;
-      for (const [platform, suffixes] of Object.entries(ASSET_SUFFIXES)) {
-        let hit = null;
-        for (const sfx of [].concat(suffixes)) {
-          hit = data.assets.find((a) => (a.name || '').toLowerCase().endsWith(sfx));
-          if (hit) break;
-        }
-        if (hit?.browser_download_url) {
-          RELEASE.assets[platform] = { size: fmt(hit.size), url: hit.browser_download_url };
-        }
-      }
-      renderGuide();
+      if (!applyReleaseData(data)) return fetchLiveApi();
     })
-    .catch(() => {});
+    .catch(() => fetchLiveApi());
 }
 
 // Boot

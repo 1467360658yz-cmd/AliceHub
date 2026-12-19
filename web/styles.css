@@ -2708,6 +2708,12 @@ button { cursor: pointer; touch-action: manipulation; }
   padding: 5px 9px;
 }
 
+.player-view.is-rotated-landscape .hud-drawer {
+  right: max(10px, env(safe-area-inset-bottom));
+  left: max(10px, env(safe-area-inset-top));
+  max-height: calc(var(--app-width, 100vw) - 54px - env(safe-area-inset-left) - env(safe-area-inset-right));
+}
+
 .player-view.is-rotated-landscape .vpad-overlay {
   position: absolute;
   inset: 0;

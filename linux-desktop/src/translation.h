@@ -233,6 +233,7 @@ public:
     qint64 backoffRemainingMs() const;
     void resetCircuitBreaker();
     void flushCache();
+    std::function<qint64()> beginClearCache();
     bool isCacheReady() const { return m_cacheReady; }
     int memoryCacheSize() const { return m_memCache.size(); }
     void setClockForTesting(std::function<qint64()> clock) { m_clock = std::move(clock); }
@@ -291,7 +292,7 @@ private:
     TranslationLruCache m_memCache;
     quint64 m_cacheGen = 0;
     bool m_cacheReady = false;
-    std::unique_ptr<CacheWorker> m_cacheWorker;
+    std::shared_ptr<CacheWorker> m_cacheWorker;
     QJsonObject *m_games;
     QList<QPointer<TranslationSession>> m_sessions;
 };

@@ -85,6 +85,7 @@ public partial class App : Application
         Pages.SavesPage.EditorStore = new OfflineSaveEditorStore(root, RunningGameTracker.Shared, () => Settings.DefaultEncoding);
         if (MainAppWindow is not null)
         {
+            MainAppWindow.RebindDownloadQueue(downloads);
             MainAppWindow.ApplyOnlineFeaturesState();
             _ = WebDav.RetryPendingAsync();
         }

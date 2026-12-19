@@ -9,6 +9,7 @@ import sdl from 'libSDL3.so';
 import alicehub from 'libalicehub_ohos.so';
 import { SettingsService } from '../services/SettingsService';
 import { CatalogService } from '../services/CatalogService';
+import { IconCacheService } from '../services/IconCacheService';
 import { resolveActivePalette, ThemePalette } from '../model/Theme';
 import { GlobalSettings } from '../model/Types';
 
@@ -31,6 +32,7 @@ export default class EntryAbility extends UIAbility {
   onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
     AppStorage.setOrCreate<common.UIAbilityContext>('alicehub_context', this.context);
+    AppStorage.setOrCreate<boolean>('alicehub_app_foreground', true);
     const initialMode: number = this.context.config.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
     AppStorage.setOrCreate<number>('alicehub_color_mode', initialMode);
     SettingsService.getInstance().ensureInit(this.context);
@@ -113,6 +115,12 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onForeground');
+    AppStorage.setOrCreate<boolean>('alicehub_app_foreground', true);
+    try {
+      CatalogService.getInstance().notifyIconViewsVisible();
+    } catch (_err) {
+      // Ignore
+    }
     try {
       sdl.onForeground();
     } catch (_err) {
@@ -127,6 +135,7 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onBackground');
+    AppStorage.setOrCreate<boolean>('alicehub_app_foreground', false);
     try {
       sdl.onBackground();
     } catch (_err) {
@@ -142,6 +151,11 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
     try {
+      IconCacheService.getInstance().releaseAll();
+    } catch (_err) {
+      // Ignore
+    }
+    try {
       CatalogService.getInstance().releaseIconCache();
     } catch (_err) {
       // Ignore
@@ -154,6 +168,11 @@ export default class EntryAbility extends UIAbility {
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    try {
+      IconCacheService.getInstance().releaseAll();
+    } catch (_err) {
+      // Ignore
+    }
     try {
       CatalogService.getInstance().releaseIconCache();
     } catch (_err) {

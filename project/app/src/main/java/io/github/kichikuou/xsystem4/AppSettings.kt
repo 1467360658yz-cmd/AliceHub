@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4
 
 import android.app.Activity
+import android.app.Dialog
 import android.app.UiModeManager
 import android.content.ComponentName
 import android.content.Context
@@ -43,12 +44,14 @@ object AppSettings {
     private const val KEY_LEGACY_DOWNLOAD_ROUTE_CLEARED = "legacy_download_route_cleared_v1"
     private const val KEY_CHECK_FOR_UPDATES = "check_for_updates"
     private const val KEY_DOWNLOAD_CONCURRENCY = "download_concurrency"
+    private const val KEY_PUBLIC_STORAGE = "public_storage"
     private const val KEY_PUBLIC_STORAGE_DIRECTORY = "public_storage_directory"
     private const val KEY_BASE_SIZE_PREFIX = "base_size_"
     private const val LANG_FILE_NAME = ".app_lang"
     private const val THEME_FILE_NAME = ".app_theme"
     private const val PALETTE_FILE_NAME = ".app_palette"
     private const val CUSTOM_PALETTE_COLOR_FILE_NAME = ".app_palette_color"
+    internal const val STORAGE_CONFIG_FILE_NAME = ".app_storage"
 
     const val THEME_AUTO = 0
     const val THEME_LIGHT = 1
@@ -260,19 +263,47 @@ object AppSettings {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private data class CachedFileValue<T>(val lastModified: Long, val value: T)
+    private data class StorageConfig(val prefersPublic: Boolean, val directory: String?)
+    private data class CachedStorageConfig(
+        val filePath: String,
+        val lastModified: Long,
+        val length: Long,
+        val value: StorageConfig
+    )
 
     @Volatile private var cachedThemeMode: CachedFileValue<Int>? = null
     @Volatile private var cachedColorPalette: CachedFileValue<String>? = null
     @Volatile private var cachedCustomPaletteColor: CachedFileValue<Int>? = null
     @Volatile private var cachedLanguageMode: CachedFileValue<String>? = null
+    @Volatile private var cachedStorageConfig: CachedStorageConfig? = null
+    private val storageConfigFileLock = Any()
 
     private fun fileStamp(f: File): Long = if (f.isFile) f.lastModified() else -1L
 
     private fun writeCrossProcessFile(f: File, text: String): Long {
         val prevStamp = fileStamp(f)
-        f.writeText(text, Charsets.UTF_8)
+        val parent = f.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmp = File(parent, "${f.name}.tmp.${System.nanoTime()}")
+        val wroteAtomically = try {
+            tmp.writeText(text, Charsets.UTF_8)
+            if (tmp.renameTo(f)) {
+                true
+            } else {
+                tmp.delete()
+                false
+            }
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            false
+        }
+        if (!wroteAtomically) {
+            f.writeText(text, Charsets.UTF_8)
+        }
         var newStamp = fileStamp(f)
-        if (prevStamp > 0L && newStamp == prevStamp) {
+        if (prevStamp > 0L && newStamp <= prevStamp) {
             if (f.setLastModified(prevStamp + 1000L)) {
                 newStamp = fileStamp(f)
             }
@@ -604,30 +635,129 @@ object AppSettings {
             .apply()
     }
 
+    private fun readStorageConfigFromPrefs(context: Context): StorageConfig {
+        val sp = prefs(context)
+        val prefersPublic = sp.getBoolean(KEY_PUBLIC_STORAGE, false)
+        val dir = sp.getString(KEY_PUBLIC_STORAGE_DIRECTORY, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.contains('\n') && !it.contains('\r') && File(it).isAbsolute }
+        return StorageConfig(prefersPublic, dir)
+    }
+
+    private fun parseStorageConfig(text: String, fallback: StorageConfig): StorageConfig {
+        var prefersPublic: Boolean? = null
+        var hasDirKey = false
+        var dirValue: String? = null
+        for (line in text.lineSequence()) {
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val key = line.substring(0, eq).trim()
+            val rawVal = line.substring(eq + 1).trim()
+            when (key) {
+                KEY_PUBLIC_STORAGE -> {
+                    prefersPublic = when (rawVal.lowercase(Locale.ROOT)) {
+                        "1", "true" -> true
+                        "0", "false" -> false
+                        else -> null
+                    }
+                }
+                KEY_PUBLIC_STORAGE_DIRECTORY -> {
+                    hasDirKey = true
+                    dirValue = rawVal.takeIf { it.isNotEmpty() && File(it).isAbsolute }
+                }
+            }
+        }
+        return StorageConfig(
+            prefersPublic = prefersPublic ?: fallback.prefersPublic,
+            directory = if (hasDirKey) dirValue else fallback.directory
+        )
+    }
+
+    private fun serializeStorageConfig(config: StorageConfig): String =
+        "$KEY_PUBLIC_STORAGE=${if (config.prefersPublic) "1" else "0"}\n" +
+            "$KEY_PUBLIC_STORAGE_DIRECTORY=${config.directory.orEmpty()}\n"
+
+    private fun readStorageConfig(context: Context): StorageConfig {
+        val f = File(context.filesDir, STORAGE_CONFIG_FILE_NAME)
+        if (!f.isFile) {
+            cachedStorageConfig = null
+            return readStorageConfigFromPrefs(context)
+        }
+        val stamp = f.lastModified()
+        val len = f.length()
+        val cached = cachedStorageConfig
+        if (stamp > 0L && cached != null &&
+            cached.filePath == f.path &&
+            cached.lastModified == stamp &&
+            cached.length == len
+        ) {
+            return cached.value
+        }
+        val resolved = try {
+            parseStorageConfig(f.readText(Charsets.UTF_8), readStorageConfigFromPrefs(context))
+        } catch (_: Throwable) {
+            readStorageConfigFromPrefs(context)
+        }
+        if (cached != null && cached.filePath == f.path && cached.value != resolved) {
+            AppStorage.invalidateStoragePreparationCache()
+        }
+        if (stamp > 0L) {
+            cachedStorageConfig = CachedStorageConfig(f.path, stamp, len, resolved)
+        }
+        return resolved
+    }
+
+    private fun writeStorageConfigFile(context: Context, config: StorageConfig) {
+        val f = File(context.filesDir, STORAGE_CONFIG_FILE_NAME)
+        val payload = serializeStorageConfig(config)
+        val stamp = try {
+            writeCrossProcessFile(f, payload)
+        } catch (_: Throwable) {
+            fileStamp(f)
+        }
+        if (stamp > 0L) {
+            cachedStorageConfig = CachedStorageConfig(f.path, stamp, f.length(), config)
+        } else {
+            cachedStorageConfig = null
+        }
+    }
+
     fun prefersPublicStorage(context: Context): Boolean =
-        prefs(context).getBoolean("public_storage", false)
+        readStorageConfig(context).prefersPublic
 
     fun setPublicStorage(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean("public_storage", enabled).apply()
-        AppStorage.invalidateStoragePreparationCache()
+        synchronized(storageConfigFileLock) {
+            val current = readStorageConfig(context)
+            val updated = current.copy(prefersPublic = enabled)
+            prefs(context).edit().putBoolean(KEY_PUBLIC_STORAGE, enabled).apply()
+            writeStorageConfigFile(context, updated)
+            AppStorage.invalidateStoragePreparationCache()
+        }
     }
 
     /** An optional absolute path overriding the default shared-storage directory. */
     fun getPublicStorageDirectory(context: Context): String? =
-        prefs(context).getString(KEY_PUBLIC_STORAGE_DIRECTORY, null)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && File(it).isAbsolute }
+        readStorageConfig(context).directory
 
     /** Pass null (or the default path) to return to the default shared-storage directory. */
     fun setPublicStorageDirectory(context: Context, path: String?) {
-        val clean = path?.trim()?.takeIf { it.isNotEmpty() && File(it).isAbsolute }
-        val normalized = clean?.let { File(it).toPath().normalize() }
-        val isDefault = normalized == AppStorage.defaultSharedStorageDirectory().toPath().normalize()
-        val editor = prefs(context).edit()
-        if (clean == null || isDefault) editor.remove(KEY_PUBLIC_STORAGE_DIRECTORY)
-        else editor.putString(KEY_PUBLIC_STORAGE_DIRECTORY, normalized.toString())
-        editor.apply()
-        AppStorage.invalidateStoragePreparationCache()
+        synchronized(storageConfigFileLock) {
+            val clean = path?.trim()?.takeIf {
+                it.isNotEmpty() && !it.contains('\n') && !it.contains('\r') && File(it).isAbsolute
+            }
+            val canonical = clean?.let { AppStorage.resolveCanonicalOrNormalizedPath(File(it)) }
+            val canonicalDefault = AppStorage.resolveCanonicalOrNormalizedPath(AppStorage.defaultSharedStorageDirectory())
+            val isDefault = canonical == canonicalDefault
+            val persisted = if (canonical == null || isDefault) null else canonical.toFile().absolutePath
+            val current = readStorageConfig(context)
+            val updated = current.copy(directory = persisted)
+            val editor = prefs(context).edit()
+            if (persisted == null) editor.remove(KEY_PUBLIC_STORAGE_DIRECTORY)
+            else editor.putString(KEY_PUBLIC_STORAGE_DIRECTORY, persisted)
+            editor.apply()
+            writeStorageConfigFile(context, updated)
+            AppStorage.invalidateStoragePreparationCache()
+        }
     }
 
     fun isUpdateCheckEnabled(context: Context): Boolean =
@@ -969,6 +1099,34 @@ open class ThemedActivity : Activity() {
     }
 
     private val highRefreshRate by lazy { HighRefreshRate.WindowController(this) }
+    private val hostedDialogs = mutableListOf<Dialog>()
+
+    internal fun <T : Dialog> trackHostedDialog(dialog: T): T {
+        if (isFinishing || isDestroyed) {
+            if (dialog.isShowing) {
+                try {
+                    dialog.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+            return dialog
+        }
+        hostedDialogs.removeAll { !it.isShowing }
+        hostedDialogs.add(dialog)
+        return dialog
+    }
+
+    private fun dismissHostedDialogs() {
+        for (dlg in hostedDialogs.toList()) {
+            if (dlg.isShowing) {
+                try {
+                    dlg.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        hostedDialogs.clear()
+    }
 
     override fun onStart() {
         super.onStart()
@@ -1084,6 +1242,8 @@ open class ThemedActivity : Activity() {
     }
 
     override fun onDestroy() {
+        ErrorReportKit.dismissFor(this)
+        dismissHostedDialogs()
         ThemeTransition.cleanup(this)
         super.onDestroy()
     }

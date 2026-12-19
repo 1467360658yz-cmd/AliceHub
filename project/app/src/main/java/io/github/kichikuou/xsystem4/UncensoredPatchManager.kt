@@ -491,6 +491,36 @@ object UncensoredPatchManager {
     }
 
     @JvmOverloads
+    @Throws(IOException::class)
+    internal fun commitInstalledOverlay(
+        gameDir: File,
+        partFile: File,
+        destFile: File,
+        prevInfo: InstalledUncensoredInfo?,
+        manifestFileName: String,
+        expectedSize: Long,
+        expectedSha256: String,
+        checkCancelled: () -> Unit = {},
+        renameFn: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+    ) {
+        checkCancelled()
+        installPartFileAtomically(
+            partFile = partFile,
+            destFile = destFile,
+            expectedSize = expectedSize,
+            expectedSha256 = expectedSha256,
+            checkCancelled = checkCancelled,
+            renameFn = renameFn
+        )
+        if (prevInfo != null && isSafeOverlayFileName(prevInfo.fileName) &&
+            !prevInfo.fileName.equals(manifestFileName, ignoreCase = true)
+        ) {
+            val prevFile = File(gameDir, prevInfo.fileName)
+            if (prevFile.isFile) prevFile.delete()
+        }
+    }
+
+    @JvmOverloads
     fun startInstall(
         gameDir: File,
         gameId: String,
@@ -569,16 +599,12 @@ object UncensoredPatchManager {
                         maxConnections = AppSettings.normalizeDownloadConcurrency(maxConcurrency)
                     )
 
-                    checkCancelled()
-                    if (prevInfo != null && isSafeOverlayFileName(prevInfo.fileName) &&
-                        !prevInfo.fileName.equals(manifest.fileName, ignoreCase = true)
-                    ) {
-                        val prevFile = File(gameDir, prevInfo.fileName)
-                        if (prevFile.isFile) prevFile.delete()
-                    }
-                    installPartFileAtomically(
+                    commitInstalledOverlay(
+                        gameDir = gameDir,
                         partFile = partFile,
                         destFile = destFile,
+                        prevInfo = prevInfo,
+                        manifestFileName = manifest.fileName,
                         expectedSize = manifest.size,
                         expectedSha256 = manifest.sha256,
                         checkCancelled = checkCancelled

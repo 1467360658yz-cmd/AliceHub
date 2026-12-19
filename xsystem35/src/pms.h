@@ -25,6 +25,7 @@
 #ifndef __PMS__
 #define __PMS__
 
+#include <stddef.h>
 #include "portab.h"
 #include "cg.h"
 
@@ -60,9 +61,13 @@ typedef struct {
 */ 
 
 extern bool  pms256_checkfmt(uint8_t *data);
+extern bool  pms256_checkfmt_sized(uint8_t *data, size_t size);
 extern cgdata  *pms256_extract(uint8_t *data);
+extern cgdata  *pms256_extract_sized(uint8_t *data, size_t size);
 extern bool  pms64k_checkfmt(uint8_t *data);
+extern bool  pms64k_checkfmt_sized(uint8_t *data, size_t size);
 extern cgdata  *pms64k_extract(uint8_t *data);
+extern cgdata  *pms64k_extract_sized(uint8_t *data, size_t size);
 
 #endif /* !__PMS__ */
 

@@ -126,8 +126,8 @@ object AppStorage {
     fun sharedStoragePath(context: Context): String = sharedStorageDirectory(context).absolutePath
 
     fun isUsingDefaultSharedStorageDirectory(context: Context): Boolean =
-        sharedStorageDirectory(context).toPath().normalize() ==
-            defaultSharedStorageDirectory().toPath().normalize()
+        resolveCanonicalOrNormalizedPath(sharedStorageDirectory(context)) ==
+            resolveCanonicalOrNormalizedPath(defaultSharedStorageDirectory())
 
     fun privateGamesPath(context: Context): String {
         val external = mountedLegacyGameRoots(context).firstOrNull {
@@ -762,9 +762,11 @@ object AppStorage {
 
     @JvmOverloads
     fun resolveSavePath(context: Context, path: String, forLaunch: Boolean = false): String {
-        val candidate = File(path).toPath().normalize()
-        val privateSaves = File(context.filesDir, SAVES).toPath()
-        val sharedSaves = File(sharedStorageDirectory(context), SAVES).toPath()
+        val inputFile = File(path)
+        if (!inputFile.isAbsolute) return path
+        val candidate = resolveCanonicalOrNormalizedPath(inputFile)
+        val privateSaves = resolveCanonicalOrNormalizedPath(File(context.filesDir, SAVES))
+        val sharedSaves = resolveCanonicalOrNormalizedPath(File(sharedStorageDirectory(context), SAVES))
         val from = when {
             candidate != privateSaves && candidate.startsWith(privateSaves) -> privateSaves
             forLaunch && candidate != sharedSaves && candidate.startsWith(sharedSaves) -> sharedSaves

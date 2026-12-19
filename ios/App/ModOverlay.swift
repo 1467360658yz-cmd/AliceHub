@@ -343,7 +343,7 @@ enum ModOverlay {
         }
     }
     private static func cachedChildren(_ directory: URL, cache: inout [String: [URL]]) -> [URL] {
-        let key = directory.standardizedFileURL.path
+        let key = directory.canonicalFileURL.path
         if let existing = cache[key] { return existing }
         let listed = ModFiles.children(directory)
         cache[key] = listed
@@ -597,13 +597,14 @@ enum ModOverlay {
             if relative.isEmpty || (relative.hasPrefix(".") && !isAllowedHiddenLeaf(relative)) || relative.contains("..") || relative.hasSuffix(".vanilla.bak") || relative.hasSuffix(".vanilla.bak.tmp") || NativeGameImport.skip(rawRelative) || NativeGameImport.skip(relative) || (evenicle2 && isEvenicle2CnPatchJunkRelPath(relative)) { return nil }
             return (file, relative)
         }
+        let targetPath = target.canonicalFileURL.path
+        let targetPrefix = targetPath.hasSuffix("/") ? targetPath : targetPath + "/"
         var dirCache: [String: [URL]] = [:]
         var plannedDestByKey: [String: URL] = [:]
-        var verifiedDirs: Set<String> = [target.standardizedFileURL.path]
+        var verifiedDirs: Set<String> = [targetPath]
         var resolvedAccepted: [(source: URL, destination: URL, resolved: String)] = []
         resolvedAccepted.reserveCapacity(accepted.count)
         do {
-            let targetPath = target.standardizedFileURL.path
             for (source, relative) in accepted {
                 try checkCancelled()
                 let resolvedDest = try resolveCaseInsensitiveDest(target, relative, dirCache: &dirCache)
@@ -628,18 +629,20 @@ enum ModOverlay {
                 }
                 guard !ModFiles.isDirectory(destination) else { throw ModError.message(hubText("MOD 目标路径不是文件：%@", relative)) }
                 let parentDir = destination.deletingLastPathComponent()
-                let parentKey = parentDir.standardizedFileURL.path
+                let parentKey = parentDir.canonicalFileURL.path
                 if !verifiedDirs.contains(parentKey) {
                     if !ModFiles.exists(parentDir) {
                         try ModFiles.files.createDirectory(at: parentDir, withIntermediateDirectories: true)
-                        var ancestor = parentDir
-                        while ancestor.standardizedFileURL.path.hasPrefix(targetPath) {
-                            dirCache.removeValue(forKey: ancestor.standardizedFileURL.path)
-                            if ancestor.standardizedFileURL.path == targetPath { break }
-                            ancestor.deleteLastPathComponent()
+                        var ancestor = parentDir.canonicalFileURL
+                        while ancestor.path == targetPath || ancestor.path.hasPrefix(targetPrefix) {
+                            dirCache.removeValue(forKey: ancestor.path)
+                            if ancestor.path == targetPath { break }
+                            let next = ancestor.deletingLastPathComponent().canonicalFileURL
+                            if next.path == ancestor.path { break }
+                            ancestor = next
                         }
                     }
-                    verifiedDirs.insert(parentKey)
+                    verifiedDirs.insert(parentDir.canonicalFileURL.path)
                 }
                 let resolved = try ModFiles.relative(destination, to: target)
                 if !ModFiles.exists(destination) && addedNames.insert(resolved.lowercased()).inserted { added.append(resolved) }

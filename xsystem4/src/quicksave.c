@@ -61,6 +61,8 @@
 #define NOGDI
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 #include "vm.h"
 #include "vm/page.h"
@@ -350,22 +352,52 @@ static bool qs_rename_replace(const char *src, const char *dst)
 #ifdef _WIN32
 	wchar_t *wsrc = utf8_to_wchar(src);
 	wchar_t *wdst = utf8_to_wchar(dst);
-	bool ok = MoveFileExW(wsrc, wdst, MOVEFILE_REPLACE_EXISTING) != 0;
-	if (!ok) {
-		remove_utf8(dst);
-		ok = (_wrename(wsrc, wdst) == 0);
+	bool ok = false;
+	if (wsrc && wdst) {
+		DWORD flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+		for (int attempt = 0; attempt < 5; attempt++) {
+			if (MoveFileExW(wsrc, wdst, flags)) {
+				ok = true;
+				break;
+			}
+			DWORD win_err = GetLastError();
+			if (win_err != ERROR_ACCESS_DENIED && win_err != ERROR_SHARING_VIOLATION)
+				break;
+			Sleep((DWORD)(10u * (unsigned)(attempt + 1)));
+		}
 	}
 	free(wsrc);
 	free(wdst);
 	if (ok)
 		file_note_fs_mutation();
 	return ok;
-#else
+#elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 	if (rename(src, dst) == 0) {
 		file_note_fs_mutation();
 		return true;
 	}
-	remove_utf8(dst);
+	struct stat st;
+	if (stat(dst, &st) != 0 || !S_ISREG(st.st_mode))
+		return false;
+	size_t rcap = strlen(dst) + sizeof(".switch-old");
+	char *recovery = malloc(rcap);
+	if (!recovery)
+		return false;
+	snprintf(recovery, rcap, "%s.switch-old", dst);
+	if ((unlink(recovery) != 0 && errno != ENOENT) || rename(dst, recovery) != 0) {
+		free(recovery);
+		return false;
+	}
+	if (rename(src, dst) == 0) {
+		unlink(recovery);
+		free(recovery);
+		file_note_fs_mutation();
+		return true;
+	}
+	rename(recovery, dst);
+	free(recovery);
+	return false;
+#else
 	if (rename(src, dst) == 0) {
 		file_note_fs_mutation();
 		return true;

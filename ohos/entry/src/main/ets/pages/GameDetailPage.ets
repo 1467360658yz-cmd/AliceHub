@@ -263,17 +263,20 @@ struct GameDetailPage {
   }
 
   private modifierRowValue(): string {
-    const speedStr: string = (this.gameSettings.gameSpeedPercent / 100.0).toFixed(1) + 'x';
+    const isSystem3: boolean = this.resolvedEngine() === 'system3';
+    const speedSuffix: string = isSystem3
+      ? ''
+      : ' · ' + (this.gameSettings.gameSpeedPercent / 100.0).toFixed(1) + 'x';
     if (this.gameSettings.floatingOverlayEnabled && this.gameSettings.modifierOverlayEnabled) {
-      return '悬浮球与修改器开 · ' + speedStr;
+      return '悬浮球与修改器开' + speedSuffix;
     }
     if (this.gameSettings.floatingOverlayEnabled) {
-      return '悬浮球开 · ' + speedStr;
+      return '悬浮球开' + speedSuffix;
     }
     if (this.gameSettings.modifierOverlayEnabled) {
-      return '修改器开 · ' + speedStr;
+      return '修改器开' + speedSuffix;
     }
-    return '已关闭 · ' + speedStr;
+    return '已关闭' + speedSuffix;
   }
 
   private displaySizeFor(inst: InstalledGameInfo): string {
@@ -1559,34 +1562,32 @@ struct GameDetailPage {
                 }
               })
 
-              if (this.resolvedEngine() !== 'system3') {
-                CardDivider({ palette: this.palette() })
+              CardDivider({ palette: this.palette() })
 
-                ActionRowItem({
-                  iconRes: $r('app.media.ic_tune'),
-                  accentHex: this.rawGameAccent(),
-                  rowTitle: '游戏修改器',
-                  rowValue: this.modifierRowValue(),
-                  palette: this.palette(),
-                  onRowClick: () => {
-                    this.showModifierDialog = true;
-                  }
-                })
+              ActionRowItem({
+                iconRes: $r('app.media.ic_tune'),
+                accentHex: this.rawGameAccent(),
+                rowTitle: '游戏修改器',
+                rowValue: this.modifierRowValue(),
+                palette: this.palette(),
+                onRowClick: () => {
+                  this.showModifierDialog = true;
+                }
+              })
 
-                CardDivider({ palette: this.palette() })
+              CardDivider({ palette: this.palette() })
 
-                ActionRowItem({
-                  iconRes: $r('app.media.ic_gamepad'),
-                  accentHex: this.rawGameAccent(),
-                  rowTitle: '手柄设置',
-                  rowValue: this.gameSettings.gamepadOverlayEnabled ? '已开启' : '已关闭',
-                  valueAccentHighlight: this.gameSettings.gamepadOverlayEnabled,
-                  palette: this.palette(),
-                  onRowClick: () => {
-                    this.activeSheet = 'gamepad';
-                  }
-                })
-              }
+              ActionRowItem({
+                iconRes: $r('app.media.ic_gamepad'),
+                accentHex: this.rawGameAccent(),
+                rowTitle: '手柄设置',
+                rowValue: this.gameSettings.gamepadOverlayEnabled ? '已开启' : '已关闭',
+                valueAccentHighlight: this.gameSettings.gamepadOverlayEnabled,
+                palette: this.palette(),
+                onRowClick: () => {
+                  this.activeSheet = 'gamepad';
+                }
+              })
 
               CardDivider({ palette: this.palette() })
 
@@ -2256,7 +2257,9 @@ struct GameDetailPage {
                   .fontSize(19)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette().textPrimary)
-                Text('配置悬浮球、游戏倍速与独立声道混音')
+                Text(this.resolvedEngine() === 'system3'
+                  ? '配置游戏内悬浮球与属性修改器入口'
+                  : '配置悬浮球、游戏倍速与独立声道混音')
                   .fontSize(12)
                   .fontColor(this.palette().textSecondary)
               }
@@ -2306,193 +2309,195 @@ struct GameDetailPage {
                 .border({ width: 1, color: this.palette().cardBorder })
                 .clip(true)
 
-                // Game Speed Slider (50%~500%)
-                Column({ space: 8 }) {
-                  Row() {
-                    Text('默认游戏倍速')
-                      .fontSize(14.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette().textPrimary)
-                      .layoutWeight(1)
-                    Text((this.gameSettings.gameSpeedPercent / 100.0).toFixed(2) + 'x (' +
-                      this.gameSettings.gameSpeedPercent.toString() + '%)')
-                      .fontSize(13.5)
-                      .fontWeight(FontWeight.Bold)
-                      .fontFamily('monospace')
-                      .fontColor(this.tunedGameAccent())
-                  }
-                  .width('100%')
-
-                  Slider({
-                    value: this.gameSettings.gameSpeedPercent,
-                    min: 50,
-                    max: 500,
-                    step: 25,
-                    style: SliderStyle.OutSet
-                  })
-                    .selectedColor(this.tunedGameAccent())
-                    .trackColor(this.palette().surfaceVariant)
-                    .blockColor('#FFFFFF')
-                    .onChange((val: number, _mode: SliderChangeMode) => {
-                      const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
-                      next.gameSpeedPercent = Math.round(val);
-                      this.persistSettings(next);
-                    })
-
-                  Row({ space: 8 }) {
-                    ForEach(SPEED_QUICK_PRESETS, (pct: number) => {
-                      Text((pct / 100.0).toFixed(1) + 'x')
-                        .layoutWeight(1)
-                        .height(32)
-                        .fontSize(12.5)
+                if (this.resolvedEngine() !== 'system3') {
+                  // Game Speed Slider (50%~500%)
+                  Column({ space: 8 }) {
+                    Row() {
+                      Text('默认游戏倍速')
+                        .fontSize(14.5)
                         .fontWeight(FontWeight.Medium)
-                        .textAlign(TextAlign.Center)
-                        .fontColor(
-                          this.gameSettings.gameSpeedPercent === pct
-                            ? contrastOnColor(this.tunedGameAccent())
-                            : this.palette().textSecondary
-                        )
-                        .backgroundColor(
-                          this.gameSettings.gameSpeedPercent === pct
-                            ? this.tunedGameAccent()
-                            : this.palette().surfaceVariant
-                        )
-                        .borderRadius(10)
-                        .onClick(() => {
-                          const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
-                          next.gameSpeedPercent = pct;
-                          this.persistSettings(next);
-                        })
-                    }, (pct: number) => pct.toString())
-                  }
-                  .width('100%')
-                }
-                .width('100%')
-                .padding(14)
-                .borderRadius(16)
-                .backgroundColor(this.palette().surface)
-                .border({ width: 1, color: this.palette().cardBorder })
-
-                // Audio Mixer Summary & Sliders
-                Column({ space: 8 }) {
-                  Row({ space: 8 }) {
-                    Image($r('app.media.ic_volume_up'))
-                      .width(18)
-                      .height(18)
-                      .objectFit(ImageFit.Contain)
-                      .fillColor(this.tunedGameAccent())
-                    Text('独立音频混音')
-                      .fontSize(14.5)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette().textPrimary)
-                      .layoutWeight(1)
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center)
-
-                  Text(this.audioMixerSummary())
-                    .fontSize(11.5)
-                    .fontFamily('monospace')
-                    .fontColor(this.palette().textMuted)
+                        .fontColor(this.palette().textPrimary)
+                        .layoutWeight(1)
+                      Text((this.gameSettings.gameSpeedPercent / 100.0).toFixed(2) + 'x (' +
+                        this.gameSettings.gameSpeedPercent.toString() + '%)')
+                        .fontSize(13.5)
+                        .fontWeight(FontWeight.Bold)
+                        .fontFamily('monospace')
+                        .fontColor(this.tunedGameAccent())
+                    }
                     .width('100%')
 
-                  // Master Volume
-                  Row() {
-                    Text('主音量')
-                      .fontSize(13)
-                      .fontColor(this.palette().textSecondary)
-                      .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.master, min: 0, max: 200, step: 5 })
-                      .layoutWeight(1)
+                    Slider({
+                      value: this.gameSettings.gameSpeedPercent,
+                      min: 50,
+                      max: 500,
+                      step: 25,
+                      style: SliderStyle.OutSet
+                    })
                       .selectedColor(this.tunedGameAccent())
-                      .onChange((v: number, _mode: SliderChangeMode) => {
+                      .trackColor(this.palette().surfaceVariant)
+                      .blockColor('#FFFFFF')
+                      .onChange((val: number, _mode: SliderChangeMode) => {
                         const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
-                        next.audioMixer.master = Math.round(v);
+                        next.gameSpeedPercent = Math.round(val);
                         this.persistSettings(next);
                       })
-                    Text(this.gameSettings.audioMixer.master.toString() + '%')
-                      .fontSize(12)
-                      .fontFamily('monospace')
-                      .fontColor(this.palette().textPrimary)
-                      .width(44)
-                      .textAlign(TextAlign.End)
-                  }
-                  .width('100%')
 
-                  // BGM Volume
-                  Row() {
-                    Text('BGM')
-                      .fontSize(13)
-                      .fontColor(this.palette().textSecondary)
-                      .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.bgm, min: 0, max: 200, step: 5 })
-                      .layoutWeight(1)
-                      .selectedColor(this.tunedGameAccent())
-                      .onChange((v: number, _mode: SliderChangeMode) => {
-                        const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
-                        next.audioMixer.bgm = Math.round(v);
-                        this.persistSettings(next);
-                      })
-                    Text(this.gameSettings.audioMixer.bgm.toString() + '%')
-                      .fontSize(12)
-                      .fontFamily('monospace')
-                      .fontColor(this.palette().textPrimary)
-                      .width(44)
-                      .textAlign(TextAlign.End)
+                    Row({ space: 8 }) {
+                      ForEach(SPEED_QUICK_PRESETS, (pct: number) => {
+                        Text((pct / 100.0).toFixed(1) + 'x')
+                          .layoutWeight(1)
+                          .height(32)
+                          .fontSize(12.5)
+                          .fontWeight(FontWeight.Medium)
+                          .textAlign(TextAlign.Center)
+                          .fontColor(
+                            this.gameSettings.gameSpeedPercent === pct
+                              ? contrastOnColor(this.tunedGameAccent())
+                              : this.palette().textSecondary
+                          )
+                          .backgroundColor(
+                            this.gameSettings.gameSpeedPercent === pct
+                              ? this.tunedGameAccent()
+                              : this.palette().surfaceVariant
+                          )
+                          .borderRadius(10)
+                          .onClick(() => {
+                            const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
+                            next.gameSpeedPercent = pct;
+                            this.persistSettings(next);
+                          })
+                      }, (pct: number) => pct.toString())
+                    }
+                    .width('100%')
                   }
                   .width('100%')
+                  .padding(14)
+                  .borderRadius(16)
+                  .backgroundColor(this.palette().surface)
+                  .border({ width: 1, color: this.palette().cardBorder })
 
-                  // SE Volume
-                  Row() {
-                    Text('音效')
-                      .fontSize(13)
-                      .fontColor(this.palette().textSecondary)
-                      .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.se, min: 0, max: 200, step: 5 })
-                      .layoutWeight(1)
-                      .selectedColor(this.tunedGameAccent())
-                      .onChange((v: number, _mode: SliderChangeMode) => {
-                        const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
-                        next.audioMixer.se = Math.round(v);
-                        this.persistSettings(next);
-                      })
-                    Text(this.gameSettings.audioMixer.se.toString() + '%')
-                      .fontSize(12)
-                      .fontFamily('monospace')
-                      .fontColor(this.palette().textPrimary)
-                      .width(44)
-                      .textAlign(TextAlign.End)
-                  }
-                  .width('100%')
+                  // Audio Mixer Summary & Sliders
+                  Column({ space: 8 }) {
+                    Row({ space: 8 }) {
+                      Image($r('app.media.ic_volume_up'))
+                        .width(18)
+                        .height(18)
+                        .objectFit(ImageFit.Contain)
+                        .fillColor(this.tunedGameAccent())
+                      Text('独立音频混音')
+                        .fontSize(14.5)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette().textPrimary)
+                        .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
 
-                  // Voice Volume
-                  Row() {
-                    Text('语音')
-                      .fontSize(13)
-                      .fontColor(this.palette().textSecondary)
-                      .width(50)
-                    Slider({ value: this.gameSettings.audioMixer.voice, min: 0, max: 200, step: 5 })
-                      .layoutWeight(1)
-                      .selectedColor(this.tunedGameAccent())
-                      .onChange((v: number, _mode: SliderChangeMode) => {
-                        const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
-                        next.audioMixer.voice = Math.round(v);
-                        this.persistSettings(next);
-                      })
-                    Text(this.gameSettings.audioMixer.voice.toString() + '%')
-                      .fontSize(12)
+                    Text(this.audioMixerSummary())
+                      .fontSize(11.5)
                       .fontFamily('monospace')
-                      .fontColor(this.palette().textPrimary)
-                      .width(44)
-                      .textAlign(TextAlign.End)
+                      .fontColor(this.palette().textMuted)
+                      .width('100%')
+
+                    // Master Volume
+                    Row() {
+                      Text('主音量')
+                        .fontSize(13)
+                        .fontColor(this.palette().textSecondary)
+                        .width(50)
+                      Slider({ value: this.gameSettings.audioMixer.master, min: 0, max: 200, step: 5 })
+                        .layoutWeight(1)
+                        .selectedColor(this.tunedGameAccent())
+                        .onChange((v: number, _mode: SliderChangeMode) => {
+                          const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
+                          next.audioMixer.master = Math.round(v);
+                          this.persistSettings(next);
+                        })
+                      Text(this.gameSettings.audioMixer.master.toString() + '%')
+                        .fontSize(12)
+                        .fontFamily('monospace')
+                        .fontColor(this.palette().textPrimary)
+                        .width(44)
+                        .textAlign(TextAlign.End)
+                    }
+                    .width('100%')
+
+                    // BGM Volume
+                    Row() {
+                      Text('BGM')
+                        .fontSize(13)
+                        .fontColor(this.palette().textSecondary)
+                        .width(50)
+                      Slider({ value: this.gameSettings.audioMixer.bgm, min: 0, max: 200, step: 5 })
+                        .layoutWeight(1)
+                        .selectedColor(this.tunedGameAccent())
+                        .onChange((v: number, _mode: SliderChangeMode) => {
+                          const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
+                          next.audioMixer.bgm = Math.round(v);
+                          this.persistSettings(next);
+                        })
+                      Text(this.gameSettings.audioMixer.bgm.toString() + '%')
+                        .fontSize(12)
+                        .fontFamily('monospace')
+                        .fontColor(this.palette().textPrimary)
+                        .width(44)
+                        .textAlign(TextAlign.End)
+                    }
+                    .width('100%')
+
+                    // SE Volume
+                    Row() {
+                      Text('音效')
+                        .fontSize(13)
+                        .fontColor(this.palette().textSecondary)
+                        .width(50)
+                      Slider({ value: this.gameSettings.audioMixer.se, min: 0, max: 200, step: 5 })
+                        .layoutWeight(1)
+                        .selectedColor(this.tunedGameAccent())
+                        .onChange((v: number, _mode: SliderChangeMode) => {
+                          const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
+                          next.audioMixer.se = Math.round(v);
+                          this.persistSettings(next);
+                        })
+                      Text(this.gameSettings.audioMixer.se.toString() + '%')
+                        .fontSize(12)
+                        .fontFamily('monospace')
+                        .fontColor(this.palette().textPrimary)
+                        .width(44)
+                        .textAlign(TextAlign.End)
+                    }
+                    .width('100%')
+
+                    // Voice Volume
+                    Row() {
+                      Text('语音')
+                        .fontSize(13)
+                        .fontColor(this.palette().textSecondary)
+                        .width(50)
+                      Slider({ value: this.gameSettings.audioMixer.voice, min: 0, max: 200, step: 5 })
+                        .layoutWeight(1)
+                        .selectedColor(this.tunedGameAccent())
+                        .onChange((v: number, _mode: SliderChangeMode) => {
+                          const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
+                          next.audioMixer.voice = Math.round(v);
+                          this.persistSettings(next);
+                        })
+                      Text(this.gameSettings.audioMixer.voice.toString() + '%')
+                        .fontSize(12)
+                        .fontFamily('monospace')
+                        .fontColor(this.palette().textPrimary)
+                        .width(44)
+                        .textAlign(TextAlign.End)
+                    }
+                    .width('100%')
                   }
                   .width('100%')
+                  .padding(14)
+                  .borderRadius(16)
+                  .backgroundColor(this.palette().surface)
+                  .border({ width: 1, color: this.palette().cardBorder })
                 }
-                .width('100%')
-                .padding(14)
-                .borderRadius(16)
-                .backgroundColor(this.palette().surface)
-                .border({ width: 1, color: this.palette().cardBorder })
               }
               .width('100%')
             }

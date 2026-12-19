@@ -8,6 +8,8 @@
 #include "gamefeatures.h"
 #include "launchplan.h"
 #include "paths.h"
+#include "secretstore.h"
+#include "translation.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -445,6 +447,31 @@ private slots:
         mods.installLocal(2, "Rance10", ModsController::Archive, d.path() + "/missing.zip");
         QVERIFY(done.count() > countBeforeMissing || done.wait(2000));
         QCOMPARE(done.last().at(0).toBool(), false);
+
+        // ModsController must honor EngineLauncher mutation locks and release them cleanly.
+        AppSettings lockSettings;
+        EngineLauncher lockLauncher(&lockSettings);
+        ModsController lockedMods(&lockLauncher);
+        const QString r10Path = Core::describe(Paths::dataRoot(), 2, QStringLiteral("Rance10")).path;
+        QVERIFY(!r10Path.isEmpty());
+        QVERIFY(lockLauncher.acquireMutationLock(r10Path));
+        QSignalSpy lockedDone(&lockedMods, &ModsController::finished);
+        lockedMods.installLocal(2, QStringLiteral("Rance10"), ModsController::Archive, zip);
+        QCOMPARE(lockedDone.count(), 1);
+        QCOMPARE(lockedDone.at(0).at(0).toBool(), false);
+        QCOMPARE(lockedDone.at(0).at(1).toString(), QStringLiteral("Close the running game first."));
+        lockLauncher.releaseMutationLock(r10Path);
+        QVERIFY(!lockLauncher.isLocked(r10Path));
+        lockedMods.installLocal(2, QStringLiteral("Rance10"), ModsController::Archive, zip);
+        QVERIFY(lockedMods.busy());
+        QVERIFY(lockLauncher.isLocked(r10Path));
+        QVERIFY(lockedDone.wait(15000));
+        QVERIFY2(lockedDone.last().at(0).toBool(), qPrintable(lockedDone.last().at(1).toString()));
+        QVERIFY(!lockLauncher.isLocked(r10Path));
+        lockedMods.uninstall(2, QStringLiteral("Rance10"), ModsController::Archive);
+        QVERIFY(lockedDone.wait(15000));
+        QVERIFY2(lockedDone.last().at(0).toBool(), qPrintable(lockedDone.last().at(1).toString()));
+        QVERIFY(!lockLauncher.isLocked(r10Path));
     }
 
     // ------------------------------------------------------------------ input profiles
@@ -563,13 +590,40 @@ private slots:
         QCOMPARE(m.shaderCacheStats().value("fileCount").toInt(), 0);
         QVERIFY(!QFileInfo::exists(root + "/.cache/shader_cache/driver.sig"));
         QVERIFY(!QFileInfo::exists(root + "/.cache/shader_cache/partial.bin.tmp.7"));
+
+        // Maintenance routes translation cache clearing through a live TranslationManager.
+        QVERIFY(TestUtil::put(root + "/translation-cache/live-entry", QByteArray(256, 'z')));
+        SecretStore secrets;
+        AppSettings trSettings;
+        TranslationManager trMgr(&secrets, &trSettings);
+        trMgr.flushCache();
+        Maintenance mWithTr(&trSettings, nullptr, nullptr, &trMgr);
+        const QVariantMap cleared = mWithTr.clearCache();
+        QVERIFY(cleared.value("freedBytes").toLongLong() >= 256);
+        QCOMPARE(mWithTr.scanCache().value("translationBytes").toLongLong(), 0);
+        QCOMPARE(trMgr.cacheBytes(), qint64(0));
+
+        QVERIFY(TestUtil::put(root + "/translation-cache/async-entry", QByteArray(128, 'y')));
+        QSignalSpy cacheDone(&mWithTr, &Maintenance::finished);
+        mWithTr.clearCacheAsync();
+        QVERIFY(cacheDone.wait(15000));
+        QCOMPARE(cacheDone.last().at(0).toString(), QStringLiteral("clearCache"));
+        QCOMPARE(cacheDone.last().at(1).toBool(), true);
+        QCOMPARE(mWithTr.scanCache().value("translationBytes").toLongLong(), 0);
+        QCOMPARE(trMgr.cacheBytes(), qint64(0));
     }
 
     void diagnosticsBundleIsRedacted()
     {
         const QString logs = Paths::logsDir();
         QVERIFY(TestUtil::put(logs + "/alicehub.log", "GET /x Authorization: Bearer sk-abcdef1234567890\nhome=" + QDir::homePath().toUtf8() + "/secret\n"));
-        QVERIFY(TestUtil::put(logs + "/engine-latest.log", "xsystem4: started https://bob:hunter2@dav.example/\n"));
+        QFile::remove(logs + "/engine-latest.log");
+        QVERIFY(TestUtil::put(logs + "/engine-test-123-1.log", "xsystem4: started https://bob:hunter2@dav.example/\n"));
+        QVERIFY(QFile::link(logs + "/engine-test-123-1.log", logs + "/engine-latest.log"));
+        const QString outsideSecret = Paths::dataRoot() + "/outside-secret.log";
+        QVERIFY(TestUtil::put(outsideSecret, "TOP_SECRET_OUTSIDE_LOG\n"));
+        QFile::remove(logs + "/engine-prev.log");
+        QVERIFY(QFile::link(outsideSecret, logs + "/engine-prev.log"));
         QVERIFY(TestUtil::put(logs + "/unrelated.txt", "nope"));
         QVERIFY(TestUtil::put(Paths::dataRoot() + "/translation.json", "{\"Endpoint\":\"https://api.example/v1\",\"ApiKey\":\"sk-should-not-leak\",\"Model\":\"m\"}"));
         AppSettings s;
@@ -583,13 +637,17 @@ private slots:
         QVERIFY(files.contains("settings.json"));
         QVERIFY(files.contains("logs/alicehub.log"));
         QVERIFY(files.contains("logs/engine-latest.log"));
+        QVERIFY(!files.contains("logs/engine-prev.log"));
         QVERIFY(!files.contains("logs/unrelated.txt"));
         QByteArray all;
         for (const QByteArray &v : files) all += v;
         QVERIFY2(!all.contains("sk-abcdef1234567890"), files.value("logs/alicehub.log").constData());
         QVERIFY(!all.contains("hunter2"));
+        QVERIFY(!all.contains("TOP_SECRET_OUTSIDE_LOG"));
         QVERIFY(!all.contains("sk-should-not-leak"));
         QVERIFY(!all.contains(QDir::homePath().toUtf8() + "/secret"));
+        QFile::remove(logs + "/engine-prev.log");
+        QFile::remove(outsideSecret);
         QVERIFY(files.value("environment.txt").contains("Data root:"));
         QVERIFY(files.value("environment.txt").contains("SDL audio:"));
         QCOMPARE(Maintenance::redact("password=abc123 token: xyz"), QString("password=<redacted> token: <redacted>"));

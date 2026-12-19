@@ -376,6 +376,15 @@ private slots:
         QCOMPARE(done.at(0).at(2).toString(), QStringLiteral("Close the running game first."));
         QVERIFY(!sc.allCgBusy());
 
+        GameTools tools(&s, &launcher);
+        QCOMPARE(tools.deleteInstance(2, name, false), QStringLiteral("Close the running game first."));
+        QVERIFY(QFileInfo::exists(dir));
+        QSignalSpy copied(&tools, &GameTools::instanceCopied);
+        QVERIFY(!tools.copyInstance(2, name, name + QStringLiteral("Copy")));
+        QCOMPARE(copied.count(), 1);
+        QCOMPARE(copied.at(0).at(2).toBool(), false);
+        QCOMPARE(copied.at(0).at(3).toString(), QStringLiteral("Close the running game first."));
+
         launcher.releaseMutationLock(gamePath);
         QVERIFY(!launcher.isLocked(gamePath));
         s.setOnlineFeaturesEnabled(false);

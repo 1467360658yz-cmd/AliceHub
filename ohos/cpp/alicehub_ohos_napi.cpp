@@ -120,7 +120,14 @@ namespace {
 
 /* Matches xsystem4/include/input.h & xsystem35/src/alicehub_bridge.c */
 constexpr int kStickModeArrows = 2;
+constexpr int kInputActionMouseBtn = 2;
 constexpr int kInputActionJoypadBtn = 5;
+constexpr int kVkMouseLeft = 0x01;
+constexpr int kVkMouseRight = 0x02;
+constexpr int kVkMouseMiddle = 0x04;
+constexpr int kVpadSlotMouseLeft = 24;
+constexpr int kVpadSlotMouseMiddle = 25;
+constexpr int kVpadSlotMouseRight = 26;
 
 /* Standard SDL scancodes for System 3 virtual D-pad fallback */
 constexpr int kScancodeRight = 79;
@@ -184,10 +191,11 @@ using set_ai_cb_fn = void (*)(ohos_ai_cb_t);
 using submit_ai_fn = void (*)(const char *, const char *);
 using set_ai_enabled_fn = void (*)(bool, bool);
 
-/* SDL2/SDL3 dynamic symbols (only thread-safe event queue entrypoints) */
+/* SDL2/SDL3 dynamic symbols (only thread-safe event queue / atomic query entrypoints) */
 using sdl_push_event_fn = int (*)(SDL_Event *);
 using sdl_peep_events_fn = int (*)(SDL_Event *, int, int, Uint32, Uint32);
 using sdl3_push_event_fn = bool (*)(void *);
+using sdl3_get_pointer_pos_fn = void (*)(int *, int *);
 
 /* Ref-counted engine session keeping the dlopen handle alive until the last
  * concurrent NAPI / async-worker caller finishes and drops its shared_ptr. */
@@ -225,6 +233,8 @@ struct EngineSession {
     set_str_bool_fn xsys4_set_upscaler_json = nullptr;
     void_fn reload_upscaler = nullptr;
     xsys35_set_upscaler_fn xsys35_set_upscaler_config = nullptr;
+    /* System 3 shares the exact AliceHubS3UpscalerConfig ABI with XSystem35UpscalerConfig */
+    xsys35_set_upscaler_fn s3_set_upscaler_config = nullptr;
 
     /* Quick-save (xsystem4) */
     quicksave_slot_fn quicksave_save = nullptr;
@@ -589,6 +599,7 @@ struct CachedSdlSymbols {
     sdl_peep_events_fn peep_events = nullptr;
     void *sdl3_handle = nullptr;
     sdl3_push_event_fn sdl3_push_event = nullptr;
+    sdl3_get_pointer_pos_fn sdl3_get_pointer_pos = nullptr;
 };
 
 std::mutex g_sdl_sym_mutex;
@@ -634,6 +645,8 @@ bool ensure_sdl3_push_symbol()
 
     g_sdl_syms.sdl3_handle = h;
     g_sdl_syms.sdl3_push_event = reinterpret_cast<sdl3_push_event_fn>(dlsym(h, "SDL_PushEvent"));
+    g_sdl_syms.sdl3_get_pointer_pos =
+        reinterpret_cast<sdl3_get_pointer_pos_fn>(dlsym(h, "SDL_OpenHarmonyGetLastPointerPosition"));
     g_sdl3_syms_ready.store(true, std::memory_order_release);
     return g_sdl_syms.sdl3_push_event != nullptr;
 }
@@ -726,6 +739,16 @@ void push_sdl2_mouse_button_event(int button, bool pressed)
     if (!ensure_sdl2_symbols(true) || !g_sdl_syms.push_event)
         return;
 
+    int pointer_x = 0;
+    int pointer_y = 0;
+    /* Read the atomic last-pointer position from SDL3's OpenHarmony backend so
+     * fallback clicks preserve the active cursor location without calling any
+     * non-thread-safe SDL video query on the ArkTS UI thread. */
+    ensure_sdl3_push_symbol();
+    if (g_sdl_syms.sdl3_get_pointer_pos) {
+        g_sdl_syms.sdl3_get_pointer_pos(&pointer_x, &pointer_y);
+    }
+
     SDL_Event ev;
     std::memset(&ev, 0, sizeof(ev));
     ev.type = pressed ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
@@ -733,8 +756,8 @@ void push_sdl2_mouse_button_event(int button, bool pressed)
     ev.button.button = static_cast<Uint8>(button);
     ev.button.state = pressed ? SDL_PRESSED : SDL_RELEASED;
     ev.button.clicks = 1;
-    ev.button.x = 0;
-    ev.button.y = 0;
+    ev.button.x = pointer_x;
+    ev.button.y = pointer_y;
     g_sdl_syms.push_event(&ev);
 }
 
@@ -906,6 +929,7 @@ void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
         eng.notify_background       = resolve_sym<notify_bg_fn>(handle, "alicehub_s3_notify_background");
         eng.save_screenshot_bool    = resolve_sym<save_screenshot_bool_fn>(handle, "alicehub_s3_save_screenshot");
         eng.reload_upscaler         = resolve_sym<void_fn>(handle, "alicehub_s3_reload_upscaler");
+        eng.s3_set_upscaler_config  = resolve_sym<xsys35_set_upscaler_fn>(handle, "alicehub_s3_set_upscaler_config");
         eng.modifier_current_game   = resolve_sym<get_str_fn>(handle, "alicehub_s3_current_game");
         eng.modifier_live_state_json = resolve_sym<get_alloc_str_fn>(handle, "alicehub_s3_live_state_json");
         eng.modifier_set_game_locks = resolve_sym<set_game_lock_fn>(handle, "alicehub_s3_set_game_locks");
@@ -940,8 +964,21 @@ void apply_upscaler_to_engine(const EngineSession &eng, const std::string &mode,
             eng.reload_upscaler();
         return;
     }
-    if (eng.kind == EngineKind::System3 && trigger_reload && eng.reload_upscaler) {
-        eng.reload_upscaler();
+    if (eng.kind == EngineKind::System3) {
+        if (eng.s3_set_upscaler_config) {
+            XSystem35UpscalerConfig cfg;
+            std::memset(&cfg, 0, sizeof(cfg));
+            snprintf(cfg.mode, sizeof(cfg.mode), "%s", mode.c_str());
+            cfg.has_strength = true;
+            cfg.strength = strength;
+            cfg.has_vibrance = true;
+            cfg.vibrance = vibrance;
+            cfg.has_gamma = true;
+            cfg.gamma_pct = gamma_pct;
+            eng.s3_set_upscaler_config(&cfg);
+        }
+        if (trigger_reload && eng.reload_upscaler)
+            eng.reload_upscaler();
     }
 }
 
@@ -1054,6 +1091,12 @@ void *game_thread_main(void *arg)
         }
     }
 
+    if (is_session_stop_requested(session->launch_gen)) {
+        OHOS_LOGI("Game launch cancelled after surface wait");
+        exit_code = 0;
+        goto finish;
+    }
+
     /* 2. Switch working directory */
     if (!session->work_dir.empty()) {
         if (chdir(session->work_dir.c_str()) != 0) {
@@ -1110,6 +1153,12 @@ void *game_thread_main(void *arg)
             goto finish;
         }
 
+        if (is_session_stop_requested(session->launch_gen)) {
+            OHOS_LOGI("Game launch cancelled before dlopen");
+            exit_code = 0;
+            goto finish;
+        }
+
         OHOS_LOGI("Loading engine library %{public}s (entry=%{public}s)", lib_name, entry_sym);
         void *handle = dlopen(lib_name, RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
@@ -1134,11 +1183,25 @@ void *game_thread_main(void *arg)
 
         resolve_engine_symbols(*eng_session, session->kind, handle);
 
+        bool cancelled_before_publish = false;
         CachedRuntimeOptions cached_copy;
         {
-            std::lock_guard<std::mutex> lock(g_engine_mutex);
-            g_engine_session = eng_session;
-            cached_copy = g_cached;
+            /* Atomically verify stop generation and publish g_engine_session so a
+             * concurrent NapiStopGame() either aborts launch here or sees the
+             * published session immediately afterward. */
+            std::scoped_lock publish_lock(g_exit_wait_mutex, g_engine_mutex);
+            if (g_stop_generation >= session->launch_gen) {
+                cancelled_before_publish = true;
+            } else {
+                g_engine_session = eng_session;
+                cached_copy = g_cached;
+            }
+        }
+        if (cancelled_before_publish) {
+            OHOS_LOGI("Game launch cancelled before publishing engine session");
+            eng_session->active.store(false, std::memory_order_release);
+            exit_code = 0;
+            goto finish;
         }
 
         /* Apply any runtime options configured before dlopen completed */
@@ -1161,15 +1224,20 @@ void *game_thread_main(void *arg)
         }
         argv_ptrs.push_back(nullptr);
 
-        OHOS_LOGI("Entering %{public}s with argc=%{public}d", entry_sym,
-                  static_cast<int>(argv_storage.size()));
-        exit_code = main_fn(static_cast<int>(argv_storage.size()), argv_ptrs.data());
-        OHOS_LOGI("%{public}s returned %{public}d", entry_sym, exit_code);
+        if (is_session_stop_requested(session->launch_gen)) {
+            OHOS_LOGI("Game launch cancelled immediately before entering %{public}s", entry_sym);
+            exit_code = 0;
+        } else {
+            OHOS_LOGI("Entering %{public}s with argc=%{public}d", entry_sym,
+                      static_cast<int>(argv_storage.size()));
+            exit_code = main_fn(static_cast<int>(argv_storage.size()), argv_ptrs.data());
+            OHOS_LOGI("%{public}s returned %{public}d", entry_sym, exit_code);
 
-        if (eng_session->get_last_error) {
-            const char *last = eng_session->get_last_error();
-            if (last && last[0])
-                err_msg = last;
+            if (eng_session->get_last_error) {
+                const char *last = eng_session->get_last_error();
+                if (last && last[0])
+                    err_msg = last;
+            }
         }
 
         /* Detach AI callback and mark session inactive before draining in-flight calls */
@@ -2400,8 +2468,9 @@ napi_value NapiSetUpscaler(napi_env env, napi_callback_info info)
                 apply_upscaler_to_engine(*session, mode, strength, vibrance, gamma_pct, true);
                 return make_bool(env, true);
             }
-            if (session->kind == EngineKind::System3 && session->reload_upscaler) {
-                session->reload_upscaler();
+            if (session->kind == EngineKind::System3 &&
+                (session->s3_set_upscaler_config || session->reload_upscaler)) {
+                apply_upscaler_to_engine(*session, mode, strength, vibrance, gamma_pct, true);
                 return make_bool(env, true);
             }
         }
@@ -2839,9 +2908,43 @@ napi_value NapiSendMouseButton(napi_env env, napi_callback_info info)
     if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &button);
     if (argc >= 2 && argv[1]) napi_get_value_bool(env, argv[1], &pressed);
 
-    if (button > 0)
-        push_sdl2_mouse_button_event(button, pressed);
+    if (button <= 0)
+        return make_undefined(env);
 
+    /* Route virtual mouse buttons through xsystem4/xsystem35's virtual button
+     * API when available so clicking at the active virtual/touch cursor never
+     * snaps pointer coordinates to (0, 0). */
+    int vpad_slot = -1;
+    int vk_btn = 0;
+    switch (button) {
+    case 1: /* SDL_BUTTON_LEFT */
+        vpad_slot = kVpadSlotMouseLeft;
+        vk_btn = kVkMouseLeft;
+        break;
+    case 2: /* SDL_BUTTON_MIDDLE */
+        vpad_slot = kVpadSlotMouseMiddle;
+        vk_btn = kVkMouseMiddle;
+        break;
+    case 3: /* SDL_BUTTON_RIGHT */
+        vpad_slot = kVpadSlotMouseRight;
+        vk_btn = kVkMouseRight;
+        break;
+    default:
+        break;
+    }
+
+    if (vpad_slot >= 0 && vk_btn != 0) {
+        auto session = acquire_active_session();
+        if (session) {
+            std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+            if (session->active.load(std::memory_order_acquire) && session->set_virtual_button) {
+                session->set_virtual_button(vpad_slot, kInputActionMouseBtn, vk_btn, 0, false, pressed);
+                return make_undefined(env);
+            }
+        }
+    }
+
+    push_sdl2_mouse_button_event(button, pressed);
     return make_undefined(env);
 }
 

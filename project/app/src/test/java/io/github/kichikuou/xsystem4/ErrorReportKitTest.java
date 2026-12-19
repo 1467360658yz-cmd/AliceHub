@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.AppOpsManager;
+import android.app.Dialog;
 import android.content.Context;
 import android.os.Environment;
 
@@ -14,9 +15,11 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowEnvironment;
 
@@ -423,5 +426,35 @@ public class ErrorReportKitTest {
         assertTrue(report.getDisplayLogText().contains(".online_base_staging_NingenGari"));
         assertTrue(report.getDisplayLogText().contains("partFiles=1"));
         assertTrue(report.getDisplayLogText().contains("java.io.IOException"));
+    }
+
+    @Test
+    public void themedActivityDestroyDismissesActiveErrorReportDialog() {
+        Context context = RuntimeEnvironment.getApplication();
+        ErrorReportKit.ReportData report = ErrorReportKit.INSTANCE.buildFromGameMessageBox(
+                context,
+                "Runtime Error",
+                "Something failed",
+                null,
+                null,
+                false);
+
+        ActivityController<ThemedActivity> controller1 = Robolectric.buildActivity(ThemedActivity.class).setup();
+        ThemedActivity act1 = controller1.get();
+        Dialog dlg1 = ErrorReportKit.INSTANCE.showReportDialog(act1, report);
+        assertNotNull(dlg1);
+        assertTrue(dlg1.isShowing());
+
+        // Destroying host ThemedActivity must invoke ErrorReportKit.dismissFor(this) and dismiss the dialog.
+        controller1.pause().stop().destroy();
+        assertFalse("Error report dialog must be dismissed when host ThemedActivity is destroyed", dlg1.isShowing());
+
+        // A new activity must be able to show a fresh error report dialog without being blocked.
+        try (ActivityController<ThemedActivity> controller2 =
+                     Robolectric.buildActivity(ThemedActivity.class).setup()) {
+            Dialog dlg2 = ErrorReportKit.INSTANCE.showReportDialog(controller2.get(), report);
+            assertNotNull(dlg2);
+            assertTrue(dlg2.isShowing());
+        }
     }
 }

@@ -43,6 +43,7 @@ import {
   sha256Hex,
 } from '../js/online.js';
 import { createLazyFs } from '../js/lazyfs.js';
+import { launchCatalogEntrySync } from '../js/app.js';
 import { resolveGameFiles } from '../js/storage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1240,5 +1241,130 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     });
     await aggPreloader.start();
     assert.equal(requests.some((r) => r.url.includes('Intro.mpg')), true, 'Aggressive mode includes movie preloading');
+  });
+
+  it('launches first-time online catalog streaming synchronously before IndexedDB persist and serializes launchGame save after initial record', async () => {
+    const entry = {
+      id: 'rance10',
+      slug: 'rance10',
+      engine: 'xsystem4',
+      ain: 'Rance10.ain',
+      defaultDir: 'Rance10',
+      sizeBytes: 123456,
+      titles: { zh: '兰斯10', en: 'Rance X' },
+    };
+
+    // 1. First-time streaming: closeModal + launch MUST run synchronously inside click turn,
+    //    before saveLibraryGame(record) begins; launchGame persistence waits for initialPersist
+    //    so a slow initial save never overwrites the enriched launchGame record.
+    const events = [];
+    let releaseInitialSave;
+    const initialSaveGate = new Promise((r) => { releaseInitialSave = r; });
+    let modalHidden = false;
+    let launching = false;
+    let launchDoneResolve;
+    const launchSaveDone = new Promise((r) => { launchDoneResolve = r; });
+
+    const res = launchCatalogEntrySync({
+      entry,
+      existing: null,
+      uiLang: 'zh',
+      isModalHidden: () => modalHidden,
+      isBusy: () => launching,
+      isLaunching: () => launching,
+      closeModal: () => {
+        modalHidden = true;
+        events.push('closeModal');
+      },
+      launch: (record, { getInitialPersist }) => {
+        launching = true;
+        events.push(`launch:sync:${record.id}:${record.sourceType}`);
+        // Simulate fast resolveOnlineStreamingFiles finishing on microtask 1 before slow initialSave finishes
+        Promise.resolve().then(() => {
+          const enriched = { ...record, activeIni: 'AliceStart.ini', fileCount: 42, lastPlayedAt: 9999 };
+          return Promise.resolve(getInitialPersist?.())
+            .catch(() => {})
+            .then(() => {
+              events.push(`save:launchGame:${enriched.fileCount}`);
+              launchDoneResolve();
+            });
+        });
+      },
+      saveGame: async (record) => {
+        events.push(`save:initial:start:${record.fileCount}`);
+        await initialSaveGate;
+        events.push(`save:initial:end:${record.fileCount}`);
+      },
+      refresh: async () => {
+        events.push('refresh');
+      },
+    });
+
+    // Synchronously right after click handler returns: modal closed + startGame already invoked!
+    assert.ok(res && res.record);
+    assert.equal(res.record.id, 'online:rance10');
+    assert.equal(res.record.sourceType, 'online-stream');
+    assert.deepEqual(events, ['closeModal', 'launch:sync:online:rance10:online-stream']);
+
+    // Flush microtasks: initial save starts, launchGame save MUST wait for it
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(events, [
+      'closeModal',
+      'launch:sync:online:rance10:online-stream',
+      'save:initial:start:0',
+    ]);
+
+    releaseInitialSave();
+    await launchSaveDone;
+    assert.deepEqual(events, [
+      'closeModal',
+      'launch:sync:online:rance10:online-stream',
+      'save:initial:start:0',
+      'save:initial:end:0',
+      'refresh',
+      'save:launchGame:42',
+    ]);
+
+    // 2. Existing library record: skips initial save/refresh and launches synchronously
+    const existingEvents = [];
+    const existing = { id: 'online:rance10', sourceType: 'online-stream', title: '兰斯10' };
+    let existingLaunching = false;
+    const res2 = launchCatalogEntrySync({
+      entry,
+      existing,
+      isModalHidden: () => false,
+      isBusy: () => false,
+      isLaunching: () => existingLaunching,
+      closeModal: () => existingEvents.push('closeModal'),
+      launch: (rec) => {
+        existingLaunching = true;
+        existingEvents.push(`launch:${rec === existing}`);
+      },
+      saveGame: () => existingEvents.push('unexpectedSave'),
+      refresh: () => existingEvents.push('unexpectedRefresh'),
+    });
+    assert.equal(res2.initialPersist, null);
+    assert.deepEqual(existingEvents, ['closeModal', 'launch:true']);
+
+    // 3. Consent rejected inside startGame (isLaunching stays false): does NOT persist record
+    const deniedEvents = [];
+    const res3 = launchCatalogEntrySync({
+      entry,
+      existing: null,
+      isModalHidden: () => false,
+      isBusy: () => false,
+      isLaunching: () => false,
+      closeModal: () => deniedEvents.push('closeModal'),
+      launch: () => deniedEvents.push('launch:denied'),
+      saveGame: () => deniedEvents.push('unexpectedSave'),
+      refresh: () => deniedEvents.push('unexpectedRefresh'),
+    });
+    assert.equal(res3.initialPersist, null);
+    assert.deepEqual(deniedEvents, ['closeModal', 'launch:denied']);
+
+    // Verify app.js playBtn click handler wires launchCatalogEntrySync without pre-launch awaits
+    const appSrc = fs.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+    assert.equal(appSrc.includes('launchCatalogEntrySync({ entry, existing })'), true);
+    assert.equal(appSrc.includes('streamLaunchPending'), false);
   });
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import {
   attachDpadController,
@@ -353,5 +354,24 @@ describe('touch.js — mobile auto-landscape & 90° CW rotated input math', () =
       if (prevMouse === undefined) delete globalThis.MouseEvent;
       else globalThis.MouseEvent = prevMouse;
     }
+  });
+
+  it('constrains .hud-drawer height and safe-area insets cleanly under .player-view.is-rotated-landscape', () => {
+    const css = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+    const baseIdx = css.indexOf('.hud-drawer {');
+    const rotatedMatch = css.match(/\.player-view\.is-rotated-landscape\s+\.hud-drawer\s*\{([^}]*)\}/);
+    assert.ok(baseIdx >= 0, 'Base .hud-drawer rule must exist');
+    assert.ok(rotatedMatch, 'Missing .player-view.is-rotated-landscape .hud-drawer override');
+    assert.ok(
+      rotatedMatch.index > baseIdx,
+      'Rotated .hud-drawer override must appear after base .hud-drawer rule',
+    );
+    const body = rotatedMatch[1];
+    assert.match(body, /right:\s*max\(10px,\s*env\(safe-area-inset-bottom\)\);/);
+    assert.match(body, /left:\s*max\(10px,\s*env\(safe-area-inset-top\)\);/);
+    assert.match(
+      body,
+      /max-height:\s*calc\(var\(--app-width,\s*100vw\)\s*-\s*54px\s*-\s*env\(safe-area-inset-left\)\s*-\s*env\(safe-area-inset-right\)\);/,
+    );
   });
 });

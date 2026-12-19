@@ -16,6 +16,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -736,13 +737,56 @@ struct ain_reader {
 	struct ain_section *section;
 	struct ain *ain;
 	char *(*conv)(const char*);
+	bool error;
 };
+
+#define AIN_MAX_TYPE_DEPTH 32
+
+static bool ain_check_count(struct ain_reader *r, int32_t count, size_t min_entry_bytes, size_t elem_size)
+{
+	if (r->error)
+		return false;
+	if (count < 0) {
+		WARNING("Invalid negative AIN section count: %d", count);
+		r->error = true;
+		return false;
+	}
+	if (count == 0)
+		return true;
+	size_t rem = r->index <= r->size ? (r->size - r->index) : 0;
+	if (min_entry_bytes > 0 && (size_t)count > rem / min_entry_bytes) {
+		WARNING("AIN section count %d exceeds remaining bytes (%zu, min %zu/entry)",
+		        count, rem, min_entry_bytes);
+		r->error = true;
+		return false;
+	}
+	if (elem_size > 0 && (size_t)count > SIZE_MAX / elem_size) {
+		WARNING("AIN section allocation overflow for count %d", count);
+		r->error = true;
+		return false;
+	}
+	return true;
+}
+
+static void *ain_calloc(struct ain_reader *r, int32_t count, size_t elem_size)
+{
+	if (count <= 0)
+		return NULL;
+	void *p = calloc((size_t)count, elem_size);
+	if (!p) {
+		WARNING("AIN allocation failed for count %d (elem_size %zu)", count, elem_size);
+		r->error = true;
+		return NULL;
+	}
+	return p;
+}
 
 static int32_t read_int32(struct ain_reader *r)
 {
 	if (r->index + 4 > r->size) {
 		WARNING("AIN section truncated");
 		r->index = r->size;
+		r->error = true;
 		return 0;
 	}
 	int32_t v = LittleEndian_getDW(r->buf, r->index);
@@ -753,10 +797,16 @@ static int32_t read_int32(struct ain_reader *r)
 static uint8_t *read_bytes(struct ain_reader *r, size_t len)
 {
 	if (len > r->size - r->index) {
-		WARNING("AIN byte block truncated");
-		len = r->size - r->index;
+		WARNING("AIN byte block truncated (requested %zu, remaining %zu)", len, r->size - r->index);
+		r->index = r->size;
+		r->error = true;
+		return NULL;
 	}
-	uint8_t *bytes = xmalloc(len ? len : 1);
+	uint8_t *bytes = malloc(len ? len : 1);
+	if (!bytes) {
+		r->error = true;
+		return NULL;
+	}
 	if (len)
 		memcpy(bytes, r->buf + r->index, len);
 	r->index += len;
@@ -765,8 +815,10 @@ static uint8_t *read_bytes(struct ain_reader *r, size_t len)
 
 static char *read_string(struct ain_reader *r)
 {
-	if (r->index >= r->size)
+	if (r->index >= r->size) {
+		r->error = true;
 		return xstrdup("");
+	}
 	size_t rem = r->size - r->index;
 	const char *input_str = (const char*)r->buf + r->index;
 	const char *nul = memchr(input_str, '\0', rem);
@@ -775,6 +827,7 @@ static char *read_string(struct ain_reader *r)
 		memcpy(tmp, input_str, rem);
 		tmp[rem] = '\0';
 		r->index = r->size;
+		r->error = true;
 		char *str = r->conv(tmp);
 		free(tmp);
 		return str;
@@ -789,9 +842,15 @@ static char *read_string(struct ain_reader *r)
 //            char **messages; // array of pointers into _messages
 static char **read_strings(struct ain_reader *r, int count)
 {
-	char **strings = calloc(count, sizeof(char*));
+	if (!ain_check_count(r, count, 1, sizeof(char*)) || count == 0)
+		return NULL;
+	char **strings = ain_calloc(r, count, sizeof(char*));
+	if (!strings)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		strings[i] = read_string(r);
+		if (r->error)
+			break;
 	}
 	return strings;
 }
@@ -807,9 +866,15 @@ static struct string *read_vm_string(struct ain_reader *r)
 
 static struct string **read_vm_strings(struct ain_reader *r, int count)
 {
-	struct string **strings = calloc(count, sizeof(struct string*));
+	if (!ain_check_count(r, count, 1, sizeof(struct string*)) || count == 0)
+		return NULL;
+	struct string **strings = ain_calloc(r, count, sizeof(struct string*));
+	if (!strings)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		strings[i] = read_vm_string(r);
+		if (r->error)
+			break;
 	}
 	return strings;
 }
@@ -817,9 +882,10 @@ static struct string **read_vm_strings(struct ain_reader *r, int count)
 static struct string *read_msg1_string(struct ain_reader *r)
 {
 	int32_t len = read_int32(r);
-	if (len < 0 || (size_t)len > r->size - r->index) {
+	if (r->error || len < 0 || (size_t)len > r->size - r->index) {
 		WARNING("Invalid MSG1 string length: %d", len);
 		r->index = r->size;
+		r->error = true;
 		return make_string("", 0);
 	}
 	char *bytes = xmalloc((size_t)len + 1);
@@ -843,27 +909,44 @@ static struct string *read_msg1_string(struct ain_reader *r)
 
 static struct string **read_msg1_strings(struct ain_reader *r, int count)
 {
-	struct string **strings = calloc(count, sizeof(struct string*));
+	if (!ain_check_count(r, count, 4, sizeof(struct string*)) || count == 0)
+		return NULL;
+	struct string **strings = ain_calloc(r, count, sizeof(struct string*));
+	if (!strings)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		strings[i] = read_msg1_string(r);
+		if (r->error)
+			break;
 	}
 	return strings;
 }
 
-static void read_variable_type(struct ain_reader *r, struct ain_type *t);
+static void read_variable_type_depth(struct ain_reader *r, struct ain_type *t, int depth);
 
-static struct ain_type *read_array_type(struct ain_reader *r)
+static struct ain_type *read_array_type_depth(struct ain_reader *r, int depth)
 {
-	struct ain_type *type = xcalloc(1, sizeof(struct ain_type));
-	read_variable_type(r, type);
+	if (depth >= AIN_MAX_TYPE_DEPTH) {
+		WARNING("AIN nested array type depth exceeds limit (%d)", AIN_MAX_TYPE_DEPTH);
+		r->error = true;
+		return NULL;
+	}
+	struct ain_type *type = calloc(1, sizeof(struct ain_type));
+	if (!type) {
+		r->error = true;
+		return NULL;
+	}
+	read_variable_type_depth(r, type, depth + 1);
 	return type;
 }
 
 static void read_variable_initval(struct ain_reader *r, struct ain_variable *v)
 {
 	if ((v->has_initval = read_int32(r))) {
+		if (r->error)
+			return;
 		if (v->has_initval != 1)
-			WARNING("variable->has_initval is not boolean: %d (at %p)", v->has_initval, r->index - 4);
+			WARNING("variable->has_initval is not boolean: %d (at %p)", v->has_initval, (void*)(r->index - 4));
 		switch (v->type.data) {
 		case AIN_STRING:
 			v->initval.s = read_string(r);
@@ -879,11 +962,13 @@ static void read_variable_initval(struct ain_reader *r, struct ain_variable *v)
 	}
 }
 
-static void read_variable_type(struct ain_reader *r, struct ain_type *t)
+static void read_variable_type_depth(struct ain_reader *r, struct ain_type *t, int depth)
 {
 	t->data  = read_int32(r);
 	t->struc = read_int32(r);
 	t->rank  = read_int32(r);
+	if (r->error)
+		return;
 
 	// XXX: in v11+, 'rank' is a boolean which indicates the presence or
 	//      absence of an additional sub-type (which may itself have a
@@ -895,13 +980,22 @@ static void read_variable_type(struct ain_reader *r, struct ain_type *t)
 		if (t->rank < 0 || t->rank > 1)
 			WARNING("non-boolean rank in ain v11+ (%d, %d, %d)", t->data, t->struc, t->rank);
 		if (t->rank)
-			t->array_type = read_array_type(r);
+			t->array_type = read_array_type_depth(r, depth);
 	}
+}
+
+static void read_variable_type(struct ain_reader *r, struct ain_type *t)
+{
+	read_variable_type_depth(r, t, 0);
 }
 
 static struct ain_variable *read_variables(struct ain_reader *r, int count, struct ain *ain, enum ain_variable_type var_type)
 {
-	struct ain_variable *variables = calloc(count, sizeof(struct ain_variable));
+	if (!ain_check_count(r, count, 13, sizeof(struct ain_variable)) || count == 0)
+		return NULL;
+	struct ain_variable *variables = ain_calloc(r, count, sizeof(struct ain_variable));
+	if (!variables)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		struct ain_variable *v = &variables[i];
 		v->var_type = var_type;
@@ -911,6 +1005,8 @@ static struct ain_variable *read_variables(struct ain_reader *r, int count, stru
 		read_variable_type(r, &v->type);
 		if (AIN_VERSION_GTE(ain, 8, 0))
 			read_variable_initval(r, v);
+		if (r->error)
+			break;
 	}
 	return variables;
 }
@@ -928,7 +1024,11 @@ static void read_return_type(struct ain_reader *r, struct ain_type *t, struct ai
 
 static struct ain_function *read_functions(struct ain_reader *r, int count, struct ain *ain)
 {
-	struct ain_function *funs = calloc(count, sizeof(struct ain_function));
+	if (!ain_check_count(r, count, 20, sizeof(struct ain_function)) || count == 0)
+		return NULL;
+	struct ain_function *funs = ain_calloc(r, count, sizeof(struct ain_function));
+	if (!funs)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		funs[i].struct_type = -1;
 		funs[i].enum_type = -1;
@@ -965,28 +1065,42 @@ static struct ain_function *read_functions(struct ain_reader *r, int count, stru
 		read_return_type(r, &funs[i].return_type, ain);
 
 		funs[i].nr_args = read_int32(r);
-		funs[i].nr_vars = read_int32(r);
+		int32_t nr_vars = read_int32(r);
 
 		if (AIN_VERSION_GTE(ain, 11, 0)) {
 			funs[i].is_lambda = read_int32(r); // known values: 0, 1
 			if (funs[i].is_lambda && funs[i].is_lambda != 1) {
-				WARNING("function->is_lambda is not a boolean: %d (at %p)", funs[i].is_lambda, r->index - 4);
+				WARNING("function->is_lambda is not a boolean: %d (at %p)", funs[i].is_lambda, (void*)(r->index - 4));
 			}
 		}
 
 		if (ain->version > 1) {
 			funs[i].crc = read_int32(r);
 		}
-		if (funs[i].nr_vars > 0) {
-			funs[i].vars = read_variables(r, funs[i].nr_vars, ain, AIN_VAR_LOCAL);
+		if (r->error)
+			break;
+		if (nr_vars < 0) {
+			WARNING("Invalid negative function variable count: %d", nr_vars);
+			r->error = true;
+			break;
 		}
+		if (nr_vars > 0) {
+			funs[i].vars = read_variables(r, nr_vars, ain, AIN_VAR_LOCAL);
+			funs[i].nr_vars = funs[i].vars ? nr_vars : 0;
+		}
+		if (r->error)
+			break;
 	}
 	return funs;
 }
 
 static struct ain_variable *read_globals(struct ain_reader *r, int count, struct ain *ain)
 {
-	struct ain_variable *globals = calloc(count, sizeof(struct ain_variable));
+	if (!ain_check_count(r, count, 13, sizeof(struct ain_variable)) || count == 0)
+		return NULL;
+	struct ain_variable *globals = ain_calloc(r, count, sizeof(struct ain_variable));
+	if (!globals)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		globals[i].name = read_string(r);
 		if (AIN_VERSION_GTE(ain, 12, 0))
@@ -995,13 +1109,19 @@ static struct ain_variable *read_globals(struct ain_reader *r, int count, struct
 		if (AIN_VERSION_GTE(ain, 5, 0))
 			globals[i].group_index = read_int32(r);
 		globals[i].var_type = AIN_VAR_GLOBAL;
+		if (r->error)
+			break;
 	}
 	return globals;
 }
 
 static struct ain_initval *read_initvals(struct ain_reader *r, int count)
 {
-	struct ain_initval *values = calloc(count, sizeof(struct ain_initval));
+	if (!ain_check_count(r, count, 9, sizeof(struct ain_initval)) || count == 0)
+		return NULL;
+	struct ain_initval *values = ain_calloc(r, count, sizeof(struct ain_initval));
+	if (!values)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		values[i].global_index = read_int32(r);
 		values[i].data_type = read_int32(r);
@@ -1010,44 +1130,81 @@ static struct ain_initval *read_initvals(struct ain_reader *r, int count)
 		} else {
 			values[i].int_value = read_int32(r);
 		}
+		if (r->error)
+			break;
 	}
 	return values;
 }
 
 static struct ain_struct *read_structures(struct ain_reader *r, int count, struct ain *ain)
 {
-	struct ain_struct *structures = calloc(count, sizeof(struct ain_struct));
+	if (!ain_check_count(r, count, 13, sizeof(struct ain_struct)) || count == 0)
+		return NULL;
+	struct ain_struct *structures = ain_calloc(r, count, sizeof(struct ain_struct));
+	if (!structures)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		structures[i].name = read_string(r);
 		if (AIN_VERSION_GTE(ain, 11, 0)) {
-			structures[i].nr_interfaces = read_int32(r);
-			structures[i].interfaces = xcalloc(structures[i].nr_interfaces, sizeof(struct ain_interface));
-			for (int j = 0; j < structures[i].nr_interfaces; j++) {
-				structures[i].interfaces[j].struct_type = read_int32(r);
-				structures[i].interfaces[j].vtable_offset = read_int32(r);
+			int32_t nr_interfaces = read_int32(r);
+			if (!ain_check_count(r, nr_interfaces, 8, sizeof(struct ain_interface)))
+				break;
+			if (nr_interfaces > 0) {
+				structures[i].interfaces = ain_calloc(r, nr_interfaces, sizeof(struct ain_interface));
+				if (!structures[i].interfaces)
+					break;
+				structures[i].nr_interfaces = nr_interfaces;
+				for (int j = 0; j < nr_interfaces; j++) {
+					structures[i].interfaces[j].struct_type = read_int32(r);
+					structures[i].interfaces[j].vtable_offset = read_int32(r);
+					if (r->error)
+						break;
+				}
+				if (r->error)
+					break;
 			}
 		}
 		structures[i].constructor = read_int32(r);
 		structures[i].destructor = read_int32(r);
-		structures[i].nr_members = read_int32(r);
-		structures[i].members = read_variables(r, structures[i].nr_members, ain, AIN_VAR_MEMBER);
+		int32_t nr_members = read_int32(r);
+		if (r->error)
+			break;
+		structures[i].members = read_variables(r, nr_members, ain, AIN_VAR_MEMBER);
+		structures[i].nr_members = structures[i].members ? nr_members : 0;
+		if (r->error)
+			break;
 
 		// Staring with Hentai Labyrinth, there is a list of functions at the end.
 		// I believe this is a listing of the functions in the vtable.
 		if (AIN_VERSION_GTE(ain, 14, 1)) {
-			structures[i].nr_vmethods = read_int32(r);
-			structures[i].vmethods = xcalloc(structures[i].nr_vmethods, sizeof(int32_t));
-			for (int j = 0; j < structures[i].nr_vmethods; j++) {
-				structures[i].vmethods[j] = read_int32(r);
+			int32_t nr_vmethods = read_int32(r);
+			if (!ain_check_count(r, nr_vmethods, 4, sizeof(int32_t)))
+				break;
+			if (nr_vmethods > 0) {
+				structures[i].vmethods = ain_calloc(r, nr_vmethods, sizeof(int32_t));
+				if (!structures[i].vmethods)
+					break;
+				structures[i].nr_vmethods = nr_vmethods;
+				for (int j = 0; j < nr_vmethods; j++) {
+					structures[i].vmethods[j] = read_int32(r);
+					if (r->error)
+						break;
+				}
+				if (r->error)
+					break;
 			}
 		}
 	}
 
-	if (AIN_VERSION_GTE(ain, 11, 0)) {
+	if (!r->error && AIN_VERSION_GTE(ain, 11, 0)) {
 		for (int i = 0; i < count; i++) {
 			for (int j = 0; j < structures[i].nr_interfaces; j++) {
 				int struct_type = structures[i].interfaces[j].struct_type;
-				assert(struct_type >= 0 && struct_type < count);
+				if (struct_type < 0 || struct_type >= count) {
+					WARNING("Invalid interface struct type %d (count=%d)", struct_type, count);
+					r->error = true;
+					return structures;
+				}
 				structures[struct_type].is_interface = true;
 			}
 		}
@@ -1058,7 +1215,11 @@ static struct ain_struct *read_structures(struct ain_reader *r, int count, struc
 
 static struct ain_hll_argument *read_hll_arguments(struct ain_reader *r, int count)
 {
-	struct ain_hll_argument *arguments = calloc(count, sizeof(struct ain_hll_argument));
+	if (!ain_check_count(r, count, 5, sizeof(struct ain_hll_argument)) || count == 0)
+		return NULL;
+	struct ain_hll_argument *arguments = ain_calloc(r, count, sizeof(struct ain_hll_argument));
+	if (!arguments)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		arguments[i].name = read_string(r);
 		if (AIN_VERSION_GTE(r->ain, 14, 0)) {
@@ -1068,13 +1229,19 @@ static struct ain_hll_argument *read_hll_arguments(struct ain_reader *r, int cou
 			arguments[i].type.struc = -1;
 			arguments[i].type.rank = 0;
 		}
+		if (r->error)
+			break;
 	}
 	return arguments;
 }
 
 static struct ain_hll_function *read_hll_functions(struct ain_reader *r, int count)
 {
-	struct ain_hll_function *functions = calloc(count, sizeof(struct ain_hll_function));
+	if (!ain_check_count(r, count, 9, sizeof(struct ain_hll_function)) || count == 0)
+		return NULL;
+	struct ain_hll_function *functions = ain_calloc(r, count, sizeof(struct ain_hll_function));
+	if (!functions)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		functions[i].name = read_string(r);
 		if (AIN_VERSION_GTE(r->ain, 14, 0)) {
@@ -1084,67 +1251,114 @@ static struct ain_hll_function *read_hll_functions(struct ain_reader *r, int cou
 			functions[i].return_type.struc = -1;
 			functions[i].return_type.rank = 0;
 		}
-		functions[i].nr_arguments = read_int32(r);
-		if (functions[i].nr_arguments > 100 || functions[i].nr_arguments < 0)
-			ERROR("TOO MANY ARGUMENTS (AT 0x%x)", r->index);
-		functions[i].arguments = read_hll_arguments(r, functions[i].nr_arguments);
+		int32_t nr_arguments = read_int32(r);
+		if (r->error)
+			break;
+		if (nr_arguments > 100 || nr_arguments < 0) {
+			WARNING("Invalid HLL argument count %d (at 0x%zx)", nr_arguments, r->index);
+			r->error = true;
+			break;
+		}
+		functions[i].arguments = read_hll_arguments(r, nr_arguments);
+		functions[i].nr_arguments = functions[i].arguments ? nr_arguments : 0;
+		if (r->error)
+			break;
 	}
 	return functions;
 }
 
 static struct ain_library *read_libraries(struct ain_reader *r, int count)
 {
-	struct ain_library *libraries = calloc(count, sizeof(struct ain_library));
+	if (!ain_check_count(r, count, 5, sizeof(struct ain_library)) || count == 0)
+		return NULL;
+	struct ain_library *libraries = ain_calloc(r, count, sizeof(struct ain_library));
+	if (!libraries)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		libraries[i].name = read_string(r);
-		libraries[i].nr_functions = read_int32(r);
-		libraries[i].functions = read_hll_functions(r, libraries[i].nr_functions);
+		int32_t nr_functions = read_int32(r);
+		if (r->error)
+			break;
+		libraries[i].functions = read_hll_functions(r, nr_functions);
+		libraries[i].nr_functions = libraries[i].functions ? nr_functions : 0;
+		if (r->error)
+			break;
 	}
 	return libraries;
 }
 
 static struct ain_switch_case *read_switch_cases(struct ain_reader *r, int count, struct ain_switch *parent)
 {
-	struct ain_switch_case *cases = calloc(count, sizeof(struct ain_switch_case));
+	if (!ain_check_count(r, count, 8, sizeof(struct ain_switch_case)) || count == 0)
+		return NULL;
+	struct ain_switch_case *cases = ain_calloc(r, count, sizeof(struct ain_switch_case));
+	if (!cases)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		cases[i].value = read_int32(r);
 		cases[i].address = read_int32(r);
 		cases[i].parent = parent;
+		if (r->error)
+			break;
 	}
 	return cases;
 }
 
 static struct ain_switch *read_switches(struct ain_reader *r, int count)
 {
-	struct ain_switch *switches = calloc(count, sizeof(struct ain_switch));
+	if (!ain_check_count(r, count, 12, sizeof(struct ain_switch)) || count == 0)
+		return NULL;
+	struct ain_switch *switches = ain_calloc(r, count, sizeof(struct ain_switch));
+	if (!switches)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		switches[i].case_type = read_int32(r);
 		switches[i].default_address = read_int32(r);
-		switches[i].nr_cases = read_int32(r);
-		switches[i].cases = read_switch_cases(r, switches[i].nr_cases, &switches[i]);
+		int32_t nr_cases = read_int32(r);
+		if (r->error)
+			break;
+		switches[i].cases = read_switch_cases(r, nr_cases, &switches[i]);
+		switches[i].nr_cases = switches[i].cases ? nr_cases : 0;
+		if (r->error)
+			break;
 	}
 	return switches;
 }
 
 static struct ain_scenario_label *read_scenario_labels(struct ain_reader *r, int count)
 {
-	struct ain_scenario_label *labels = xcalloc(count, sizeof(struct ain_scenario_label));
+	if (!ain_check_count(r, count, 5, sizeof(struct ain_scenario_label)) || count == 0)
+		return NULL;
+	struct ain_scenario_label *labels = ain_calloc(r, count, sizeof(struct ain_scenario_label));
+	if (!labels)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		labels[i].name = read_string(r);
 		labels[i].address = read_int32(r);
+		if (r->error)
+			break;
 	}
 	return labels;
 }
 
 static struct ain_function_type *read_function_types(struct ain_reader *r, int count, struct ain *ain)
 {
-	struct ain_function_type *types = calloc(count, sizeof(struct ain_function_type));
+	if (!ain_check_count(r, count, 17, sizeof(struct ain_function_type)) || count == 0)
+		return NULL;
+	struct ain_function_type *types = ain_calloc(r, count, sizeof(struct ain_function_type));
+	if (!types)
+		return NULL;
 	for (int i = 0; i < count; i++) {
 		types[i].name = read_string(r);
 		read_return_type(r, &types[i].return_type, ain);
 		types[i].nr_arguments = read_int32(r);
-		types[i].nr_variables = read_int32(r);
-		types[i].variables = read_variables(r, types[i].nr_variables, ain, AIN_VAR_LOCAL);
+		int32_t nr_variables = read_int32(r);
+		if (r->error)
+			break;
+		types[i].variables = read_variables(r, nr_variables, ain, AIN_VAR_LOCAL);
+		types[i].nr_variables = types[i].variables ? nr_variables : 0;
+		if (r->error)
+			break;
 	}
 	return types;
 }
@@ -1169,24 +1383,47 @@ static struct ain_function_type *read_function_types(struct ain_reader *r, int c
 
 struct ain_enum *read_enums(struct ain_reader *r, int count, struct ain *ain)
 {
+	if (!ain_check_count(r, count, 1, sizeof(struct ain_enum)) || count == 0)
+		return NULL;
 	char **names = read_strings(r, count);
-	struct ain_enum *enums = xcalloc(count, sizeof(struct ain_enum));
+	if (!names)
+		return NULL;
+	if (r->error) {
+		for (int i = 0; i < count; i++)
+			free(names[i]);
+		free(names);
+		return NULL;
+	}
+	struct ain_enum *enums = ain_calloc(r, count, sizeof(struct ain_enum));
+	if (!enums) {
+		for (int i = 0; i < count; i++)
+			free(names[i]);
+		free(names);
+		return NULL;
+	}
 
 	for (int i = 0; i < count; i++) {
 		enums[i].name = names[i];
+		if (!ain->code || !ain->functions || !names[i])
+			continue;
 
 		char buf[1024] = { [1023] = '\0' };
 		snprintf(buf, 1023, ain->version < 14 ? "%s@String" : "%s::ToString", names[i]);
 
 		struct func_list *funs = get_function(ain, buf);
-		if (!funs || funs->nr_slots != 1) {
+		if (!funs || funs->nr_slots != 1 || funs->slots[0] < 0 || funs->slots[0] >= ain->nr_functions) {
 			WARNING("Failed to parse enum: %s", names[i]);
+			continue;
+		}
+		int32_t start_addr = ain->functions[funs->slots[0]].address;
+		if (start_addr < 0 || (size_t)start_addr >= ain->code_size) {
+			WARNING("Invalid enum parser start address: %d", start_addr);
 			continue;
 		}
 
 		int j = 0;
 		int this_value = 0xBADC0DE;
-		for_each_instruction(ain, addr, instr, ain->functions[funs->slots[0]].address, {
+		for_each_instruction(ain, addr, instr, (size_t)start_addr, {
 			if (instr->opcode == ENDFUNC)
 				break;
 			if (instr->opcode == PUSH)
@@ -1195,7 +1432,7 @@ struct ain_enum *read_enums(struct ain_reader *r, int count, struct ain *ain)
 				continue;
 
 			int32_t strno = LittleEndian_getDW(ain->code, addr + 2);
-			if (strno < 0 || strno >= ain->nr_strings) {
+			if (strno < 0 || strno >= ain->nr_strings || !ain->strings || !ain->strings[strno]) {
 				WARNING("Encountered invalid string number when parsing enums");
 				continue;
 			}
@@ -1233,6 +1470,8 @@ static void start_section(struct ain_reader *r, struct ain_section *section)
 
 static bool read_tag(struct ain_reader *r, struct ain *ain)
 {
+	if (r->error)
+		return false;
 	if (r->index + 4 >= r->size) {
 		start_section(r, NULL);
 		return false;
@@ -1241,10 +1480,11 @@ static bool read_tag(struct ain_reader *r, struct ain *ain)
 	uint8_t *tag_loc = r->buf + r->index;
 
 #define TAG_EQ(tag) !strncmp((char*)tag_loc, tag, 4)
-	// FIXME: need to check len or could segfault on corrupt AIN file
 	if (TAG_EQ("VERS")) {
 		start_section(r, &ain->VERS);
 		ain->version = read_int32(r);
+		if (r->error)
+			return false;
 		initialize_instructions(ain->version);
 		// XXX: default to 14.1 (14.0 games handled individually)
 		if (ain->version == 14)
@@ -1254,35 +1494,60 @@ static bool read_tag(struct ain_reader *r, struct ain *ain)
 		ain->keycode = read_int32(r);
 	} else if (TAG_EQ("CODE")) {
 		start_section(r, &ain->CODE);
-		ain->code_size = read_int32(r);
-		ain->code = read_bytes(r, ain->code_size);
+		int32_t code_size = read_int32(r);
+		if (r->error || code_size < 0 || (size_t)code_size > r->size - r->index) {
+			WARNING("Invalid or truncated AIN CODE section size: %d", code_size);
+			r->error = true;
+			return false;
+		}
+		free(ain->code);
+		ain->code = NULL;
+		ain->code_size = 0;
+		ain->code = read_bytes(r, (size_t)code_size);
+		if (!ain->code)
+			return false;
+		ain->code_size = (size_t)code_size;
 	} else if (TAG_EQ("FUNC")) {
 		start_section(r, &ain->FUNC);
-		ain->nr_functions = read_int32(r);
-		ain->functions = read_functions(r, ain->nr_functions, ain);
-		ain_index_functions(ain);
+		ain_free_functions(ain);
+		int32_t count = read_int32(r);
+		ain->functions = read_functions(r, count, ain);
+		ain->nr_functions = ain->functions ? count : 0;
+		if (!r->error)
+			ain_index_functions(ain);
 	} else if (TAG_EQ("GLOB")) {
 		start_section(r, &ain->GLOB);
-		ain->nr_globals = read_int32(r);
-		ain->globals = read_globals(r, ain->nr_globals, ain);
+		ain_free_globals(ain);
+		int32_t count = read_int32(r);
+		ain->globals = read_globals(r, count, ain);
+		ain->nr_globals = ain->globals ? count : 0;
 	} else if (TAG_EQ("GSET")) {
 		start_section(r, &ain->GSET);
-		ain->nr_initvals = read_int32(r);
-		ain->global_initvals = read_initvals(r, ain->nr_initvals);
+		ain_free_initvals(ain);
+		int32_t count = read_int32(r);
+		ain->global_initvals = read_initvals(r, count);
+		ain->nr_initvals = ain->global_initvals ? count : 0;
 	} else if (TAG_EQ("STRT")) {
 		start_section(r, &ain->STRT);
-		ain->nr_structures = read_int32(r);
-		ain->structures = read_structures(r, ain->nr_structures, ain);
-		ain_index_structures(ain);
+		ain_free_structures(ain);
+		int32_t count = read_int32(r);
+		ain->structures = read_structures(r, count, ain);
+		ain->nr_structures = ain->structures ? count : 0;
+		if (!r->error)
+			ain_index_structures(ain);
 	} else if (TAG_EQ("MSG0")) {
 		start_section(r, &ain->MSG0);
-		ain->nr_messages = read_int32(r);
-		ain->messages = read_vm_strings(r, ain->nr_messages);
+		ain_free_messages(ain);
+		int32_t count = read_int32(r);
+		ain->messages = read_vm_strings(r, count);
+		ain->nr_messages = ain->messages ? count : 0;
 	} else if (TAG_EQ("MSG1")) {
 		start_section(r, &ain->MSG1);
-		ain->nr_messages = read_int32(r);
+		ain_free_messages(ain);
+		int32_t count = read_int32(r);
 		ain->msg1_uk = read_int32(r); // ???
-		ain->messages = read_msg1_strings(r, ain->nr_messages);
+		ain->messages = read_msg1_strings(r, count);
+		ain->nr_messages = ain->messages ? count : 0;
 	} else if (TAG_EQ("MAIN")) {
 		start_section(r, &ain->MAIN);
 		ain->main = read_int32(r);
@@ -1291,50 +1556,68 @@ static bool read_tag(struct ain_reader *r, struct ain *ain)
 		ain->msgf = read_int32(r);
 	} else if (TAG_EQ("HLL0")) {
 		start_section(r, &ain->HLL0);
-		ain->nr_libraries = read_int32(r);
-		ain->libraries = read_libraries(r, ain->nr_libraries);
+		ain_free_libraries(ain);
+		int32_t count = read_int32(r);
+		ain->libraries = read_libraries(r, count);
+		ain->nr_libraries = ain->libraries ? count : 0;
 	} else if (TAG_EQ("SWI0")) {
 		start_section(r, &ain->SWI0);
-		ain->nr_switches = read_int32(r);
-		ain->switches = read_switches(r, ain->nr_switches);
+		ain_free_switches(ain);
+		int32_t count = read_int32(r);
+		ain->switches = read_switches(r, count);
+		ain->nr_switches = ain->switches ? count : 0;
 	} else if (TAG_EQ("GVER")) {
 		start_section(r, &ain->GVER);
 		ain->game_version = read_int32(r);
 	} else if (TAG_EQ("SLBL")) {
 		start_section(r, &ain->SLBL);
 		ain->SLBL.present = true;
-		ain->nr_scenario_labels = read_int32(r);
-		ain->scenario_labels = read_scenario_labels(r, ain->nr_scenario_labels);
+		ain_free_scenario_labels(ain);
+		int32_t count = read_int32(r);
+		ain->scenario_labels = read_scenario_labels(r, count);
+		ain->nr_scenario_labels = ain->scenario_labels ? count : 0;
 	} else if (TAG_EQ("STR0")) {
 		start_section(r, &ain->STR0);
-		ain->nr_strings = read_int32(r);
-		ain->strings = read_vm_strings(r, ain->nr_strings);
+		ain_free_strings(ain);
+		int32_t count = read_int32(r);
+		ain->strings = read_vm_strings(r, count);
+		ain->nr_strings = ain->strings ? count : 0;
 	} else if (TAG_EQ("FNAM")) {
 		start_section(r, &ain->FNAM);
-		ain->nr_filenames = read_int32(r);
-		ain->filenames = read_strings(r, ain->nr_filenames);
+		ain_free_filenames(ain);
+		int32_t count = read_int32(r);
+		ain->filenames = read_strings(r, count);
+		ain->nr_filenames = ain->filenames ? count : 0;
 	} else if (TAG_EQ("OJMP")) {
 		start_section(r, &ain->OJMP);
 		ain->ojmp = read_int32(r);
 	} else if (TAG_EQ("FNCT")) {
 		start_section(r, &ain->FNCT);
+		ain_free_function_types(ain);
 		ain->fnct_size = read_int32(r);
-		ain->nr_function_types = read_int32(r);
-		ain->function_types = read_function_types(r, ain->nr_function_types, ain);
+		int32_t count = read_int32(r);
+		ain->function_types = read_function_types(r, count, ain);
+		ain->nr_function_types = ain->function_types ? count : 0;
 	} else if (TAG_EQ("DELG")) {
 		start_section(r, &ain->DELG);
+		ain_free_delegates(ain);
 		ain->delg_size = read_int32(r);
-		ain->nr_delegates = read_int32(r);
-		ain->delegates = read_function_types(r, ain->nr_delegates, ain);
+		int32_t count = read_int32(r);
+		ain->delegates = read_function_types(r, count, ain);
+		ain->nr_delegates = ain->delegates ? count : 0;
 	} else if (TAG_EQ("OBJG")) {
 		start_section(r, &ain->OBJG);
-		ain->nr_global_groups = read_int32(r);
-		ain->global_group_names = read_strings(r, ain->nr_global_groups);
+		ain_free_global_groups(ain);
+		int32_t count = read_int32(r);
+		ain->global_group_names = read_strings(r, count);
+		ain->nr_global_groups = ain->global_group_names ? count : 0;
 	} else if (TAG_EQ("ENUM")) {
 		start_section(r, &ain->ENUM);
 		ain->ENUM.present = true;
-		ain->nr_enums = read_int32(r);
-		ain->enums = read_enums(r, ain->nr_enums, ain);
+		ain_free_enums(ain);
+		int32_t count = read_int32(r);
+		ain->enums = read_enums(r, count, ain);
+		ain->nr_enums = ain->enums ? count : 0;
 	} else {
 		start_section(r, NULL);
 		WARNING("Junk at end of AIN file?");
@@ -1342,7 +1625,7 @@ static bool read_tag(struct ain_reader *r, struct ain *ain)
 	}
 #undef TAG_EQ
 
-	return true;
+	return !r->error;
 }
 
 static void distribute_initvals(struct ain *ain)
@@ -1531,9 +1814,10 @@ struct ain *ain_open_conv(const char *path, char*(*conv)(const char*), int *erro
 	ain->version = -1;
 	ain->alloc = -1;
 	ain->msgf = -1;
-	while (read_tag(&r, ain));
-	if (ain->version == -1) {
-		*error = AIN_INVALID;
+	while (!r.error && read_tag(&r, ain));
+	if (r.error || ain->version == -1) {
+		if (error)
+			*error = AIN_INVALID;
 		goto err;
 	}
 	if (ain->MSG1.present && ain->version == 6) {
@@ -1546,11 +1830,13 @@ struct ain *ain_open_conv(const char *path, char*(*conv)(const char*), int *erro
 	init_function_struct_types(ain);
 
 	free(buf);
-	*error = AIN_SUCCESS;
+	if (error)
+		*error = AIN_SUCCESS;
 	return ain;
 err:
 	free(buf);
-	free(ain);
+	if (ain)
+		ain_free(ain);
 	return NULL;
 }
 
@@ -1643,14 +1929,19 @@ struct ain *ain_new(int major_version, int minor_version)
 
 void ain_free_type(struct ain_type *type)
 {
+	if (!type)
+		return;
 	if (type->array_type) {
 		ain_free_type(type->array_type);
 		free(type->array_type);
+		type->array_type = NULL;
 	}
 }
 
 void ain_free_variables(struct ain_variable *vars, int nr_vars)
 {
+	if (!vars)
+		return;
 	for (int i = 0; i < nr_vars; i++) {
 		free(vars[i].name);
 		free(vars[i].name2);
@@ -1663,6 +1954,8 @@ void ain_free_variables(struct ain_variable *vars, int nr_vars)
 
 static void _ain_free_function_types(struct ain_function_type *funs, int n)
 {
+	if (!funs)
+		return;
 	for (int i = 0; i < n; i++) {
 		free(funs[i].name);
 		ain_free_type(&funs[i].return_type);
@@ -1673,14 +1966,19 @@ static void _ain_free_function_types(struct ain_function_type *funs, int n)
 
 static void ain_free_vmstrings(struct string **strings, int n)
 {
+	if (!strings)
+		return;
 	for (int i = 0; i < n; i++) {
-		free_string(strings[i]);
+		if (strings[i])
+			free_string(strings[i]);
 	}
 	free(strings);
 }
 
 static void ain_free_cstrings(char **strings, int n)
 {
+	if (!strings)
+		return;
 	for (int i = 0; i < n; i++) {
 		free(strings[i]);
 	}
@@ -1689,12 +1987,14 @@ static void ain_free_cstrings(char **strings, int n)
 
 void ain_free_functions(struct ain *ain)
 {
-	for (int f = 0; f < ain->nr_functions; f++) {
-		free(ain->functions[f].name);
-		ain_free_type(&ain->functions[f].return_type);
-		ain_free_variables(ain->functions[f].vars, ain->functions[f].nr_vars);
+	if (ain->functions) {
+		for (int f = 0; f < ain->nr_functions; f++) {
+			free(ain->functions[f].name);
+			ain_free_type(&ain->functions[f].return_type);
+			ain_free_variables(ain->functions[f].vars, ain->functions[f].nr_vars);
+		}
+		free(ain->functions);
 	}
-	free(ain->functions);
 	ain->functions = NULL;
 	ain->nr_functions = 0;
 }
@@ -1715,15 +2015,17 @@ void ain_free_initvals(struct ain *ain)
 
 void ain_free_structures(struct ain *ain)
 {
-	for (int s = 0; s < ain->nr_structures; s++) {
-		free(ain->structures[s].name);
-		free(ain->structures[s].interfaces);
-		free(ain->structures[s].vmethods);
-		ain_free_variables(ain->structures[s].members, ain->structures[s].nr_members);
-		_ain_free_function_types(ain->structures[s].iface_methods,
-				ain->structures[s].nr_iface_methods);
+	if (ain->structures) {
+		for (int s = 0; s < ain->nr_structures; s++) {
+			free(ain->structures[s].name);
+			free(ain->structures[s].interfaces);
+			free(ain->structures[s].vmethods);
+			ain_free_variables(ain->structures[s].members, ain->structures[s].nr_members);
+			_ain_free_function_types(ain->structures[s].iface_methods,
+					ain->structures[s].nr_iface_methods);
+		}
+		free(ain->structures);
 	}
-	free(ain->structures);
 	ain->structures = NULL;
 	ain->nr_structures = 0;
 }
@@ -1745,47 +2047,57 @@ void ain_free_hll_function(struct ain_hll_function *f)
 {
 	free(f->name);
 	ain_free_type(&f->return_type);
-	for (int i = 0; i < f->nr_arguments; i++) {
-		ain_free_hll_argument(&f->arguments[i]);
+	if (f->arguments) {
+		for (int i = 0; i < f->nr_arguments; i++) {
+			ain_free_hll_argument(&f->arguments[i]);
+		}
+		free(f->arguments);
 	}
-	free(f->arguments);
 }
 
 void ain_free_library(struct ain_library *lib)
 {
 	free(lib->name);
-	for (int i = 0; i < lib->nr_functions; i++) {
-		ain_free_hll_function(&lib->functions[i]);
+	if (lib->functions) {
+		for (int i = 0; i < lib->nr_functions; i++) {
+			ain_free_hll_function(&lib->functions[i]);
+		}
+		free(lib->functions);
 	}
-	free(lib->functions);
 }
 
 void ain_free_libraries(struct ain *ain)
 {
-	for (int i = 0; i < ain->nr_libraries; i++) {
-		ain_free_library(&ain->libraries[i]);
+	if (ain->libraries) {
+		for (int i = 0; i < ain->nr_libraries; i++) {
+			ain_free_library(&ain->libraries[i]);
+		}
+		free(ain->libraries);
 	}
-	free(ain->libraries);
 	ain->libraries = NULL;
 	ain->nr_libraries = 0;
 }
 
 void ain_free_switches(struct ain *ain)
 {
-	for (int i = 0; i < ain->nr_switches; i++) {
-		free(ain->switches[i].cases);
+	if (ain->switches) {
+		for (int i = 0; i < ain->nr_switches; i++) {
+			free(ain->switches[i].cases);
+		}
+		free(ain->switches);
 	}
-	free(ain->switches);
 	ain->switches = NULL;
 	ain->nr_switches = 0;
 }
 
 void ain_free_scenario_labels(struct ain *ain)
 {
-	for (int i = 0; i < ain->nr_scenario_labels; i++) {
-		free(ain->scenario_labels[i].name);
+	if (ain->scenario_labels) {
+		for (int i = 0; i < ain->nr_scenario_labels; i++) {
+			free(ain->scenario_labels[i].name);
+		}
+		free(ain->scenario_labels);
 	}
-	free(ain->scenario_labels);
 	ain->scenario_labels = NULL;
 	ain->nr_scenario_labels = 0;
 }
@@ -1827,20 +2139,27 @@ void ain_free_global_groups(struct ain *ain)
 
 void ain_free_enums(struct ain *ain)
 {
-	for (int i = 0; i < ain->nr_enums; i++) {
-		free(ain->enums[i].name);
-		for (int j = 0; j < ain->enums[i].nr_values; j++) {
-			free_string(ain->enums[i].values[j].symbol);
+	if (ain->enums) {
+		for (int i = 0; i < ain->nr_enums; i++) {
+			free(ain->enums[i].name);
+			if (ain->enums[i].values) {
+				for (int j = 0; j < ain->enums[i].nr_values; j++) {
+					if (ain->enums[i].values[j].symbol)
+						free_string(ain->enums[i].values[j].symbol);
+				}
+				free(ain->enums[i].values);
+			}
 		}
-		free(ain->enums[i].values);
+		free(ain->enums);
 	}
-	free(ain->enums);
 	ain->enums = NULL;
 	ain->nr_enums = 0;
 }
 
 void ain_free(struct ain *ain)
 {
+	if (!ain)
+		return;
 	free(ain->ain_path);
 	free(ain->code);
 

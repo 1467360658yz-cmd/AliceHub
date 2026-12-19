@@ -429,7 +429,7 @@ static bool get_local_path(HubApp *app)
                  hub_tr("请输入以 %s 开头的 ZIP、RAR、7z 或 TAR 路径。",
                         "%s で始まる ZIP・RAR・7z・TAR のパスを入力してください。",
                         "Enter a ZIP, RAR, 7z or TAR path starting with %s."),
-                 hub_is_absolute_browse_path("/") ? "/" : "sdmc:/");
+                 hub_browse_root());
         hub_toast(app, msg);
         return false;
     }

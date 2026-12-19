@@ -2,16 +2,17 @@
  * AliceHub Web Player — Offline App Shell & Static Asset Service Worker
  *
  * Strategy:
- *  - Network-first for HTML / navigation requests (fresh app updates when online,
- *    instant offline fallback when disconnected).
- *  - Cache-first for static app shell assets, fonts, and WASM engine bundles
- *    (avoids re-downloading multi-MB fonts/engines after short CDN HTTP max-age).
+ *  - Network-first for HTML / navigation requests, app shell scripts/styles/JSON,
+ *    and `.wasm` engine binaries (fresh app updates without JS/WASM ABI skew
+ *    across releases, with instant offline fallback when disconnected).
+ *  - Cache-first for static images and fonts (avoids re-downloading multi-MB
+ *    fonts after short CDN HTTP max-age).
  *  - Versioned cache cleanup on activate (preserves `alicehub-static-assets-*`
  *    managed by asset_cache.js).
  */
 
 const CACHE_PREFIX = 'alicehub-web-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v6`;
+const CACHE_NAME = `${CACHE_PREFIX}v7`;
 
 const APP_SHELL_URLS = [
   './',
@@ -35,8 +36,8 @@ const APP_SHELL_URLS = [
   './js/asset_cache.js',
 ];
 
-const STATIC_ASSET_RE = /\.(?:svg|png|webp|ico|woff2?|ttf|otf|ttc|wasm)$/i;
-const NETWORK_FIRST_SHELL_RE = /\.(?:css|js|mjs|json|webmanifest)$/i;
+const STATIC_ASSET_RE = /\.(?:svg|png|webp|ico|woff2?|ttf|otf|ttc)$/i;
+const NETWORK_FIRST_SHELL_RE = /\.(?:css|js|mjs|json|webmanifest|wasm)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -92,7 +93,7 @@ async function handleNetworkFirstHtml(request) {
   }
 }
 
-async function handleNetworkFirstJson(request) {
+async function handleNetworkFirstShell(request) {
   const cache = await caches.open(CACHE_NAME);
   try {
     const response = await fetch(request);
@@ -140,7 +141,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (NETWORK_FIRST_SHELL_RE.test(url.pathname)) {
-    event.respondWith(handleNetworkFirstJson(request));
+    event.respondWith(handleNetworkFirstShell(request));
     return;
   }
 

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -636,6 +637,7 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 	struct extracted_path_table paths = {0};
 	char *pending_path = NULL;
 	int out_fd = -1;
+	bool unlink_pending = false;
 	uint8_t *io_buf = malloc(ARCHIVE_JNI_IO_BUF_SIZE);
 	if (!io_buf) {
 		throw_io_exception(env, "Out of memory allocating extraction write buffer");
@@ -829,6 +831,7 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			throw_io_exception(env, msg);
 			goto cleanup;
 		}
+		unlink_pending = true;
 
 		const void *chunk = NULL;
 		size_t chunk_len = 0;
@@ -989,6 +992,7 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			throw_io_exception(env, msg);
 			goto cleanup;
 		}
+		unlink_pending = false;
 	entry_complete:;
 		if (track_hardlinks) {
 			char *name = relative_link_name(raw_path);
@@ -1019,9 +1023,9 @@ cleanup:
 	if (out_fd >= 0) {
 		close(out_fd);
 		out_fd = -1;
-		if (pending_path) {
-			unlink(pending_path);
-		}
+	}
+	if (unlink_pending && pending_path) {
+		unlink(pending_path);
 	}
 	free(io_buf);
 	free(pending_path);

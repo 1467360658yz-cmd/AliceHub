@@ -161,8 +161,10 @@ static const HubItem licenses[] = {
     {"libwebp", "BSD-3-Clause"},
 
     /* Platform-specific libraries */
-#ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA)
     {"Mbed TLS", "Apache-2.0 / GPL-2.0"},
+#endif
+#ifdef ALICEHUB_LINUX
     {"minimp3", "CC0-1.0"},
     {"dr_flac", "MIT-0 / PD"},
     {"FLAC (libFLAC)", "BSD-3-Clause"},
@@ -228,8 +230,10 @@ static const char *const license_paths[] = {
     "romfs:/support/libwebp.txt",
 
     /* Platform-specific libraries */
-#ifdef ALICEHUB_LINUX
+#if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA)
     "romfs:/support/mbedtls.txt",
+#endif
+#ifdef ALICEHUB_LINUX
     "romfs:/support/minimp3.txt",
     "romfs:/support/dr_flac.txt",
     "romfs:/support/flac.txt",

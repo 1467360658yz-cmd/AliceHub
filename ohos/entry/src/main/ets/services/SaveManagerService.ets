@@ -99,7 +99,7 @@ export class SaveManagerService {
 
     for (let i = 0; i < uris.length; i++) {
       const uri: string = uris[i];
-      const fileName: string = baseName(decodeURIComponent(uriToLocalPath(uri)));
+      const fileName: string = baseName(uriToLocalPath(uri));
       const cleanName: string = fileName.replace(/[\\/:*?"<>|]/g, '_');
       if (isArchiveExtension(cleanName)) {
         const tempDir: string = joinPath(cacheDir, 'save_import_' + Date.now().toString() + '_' + i.toString());

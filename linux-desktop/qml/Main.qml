@@ -15,6 +15,13 @@ Kirigami.ApplicationWindow {
     minimumWidth: Kirigami.Units.gridUnit * 22
     minimumHeight: Kirigami.Units.gridUnit * 20
 
+    onClosing: (close) => {
+        if (Prefs.closeToTray && Tray.available) {
+            close.accepted = false
+            root.hide()
+        }
+    }
+
     property string currentPage: ""
     readonly property var pageUrls: ({
         library: "pages/LibraryPage.qml", store: "pages/StorePage.qml", downloads: "pages/DownloadsPage.qml",

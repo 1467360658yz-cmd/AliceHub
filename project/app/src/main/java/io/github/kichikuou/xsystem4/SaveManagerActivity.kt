@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -202,6 +203,7 @@ internal fun isGameProcessRunning(context: Context): Boolean =
     GameCatalog.isGameProcessRunning(context)
 
 internal fun ensureGameNotRunning(activity: Activity, onProceed: () -> Unit) {
+    if (activity.isFinishing || activity.isDestroyed) return
     if (!GameCatalog.isGameProcessRunning(activity)) {
         onProceed()
         return
@@ -229,20 +231,27 @@ internal fun ensureGameNotRunning(activity: Activity, onProceed: () -> Unit) {
             GameCatalog.killRunningGameProcess(activity)
             GameCatalog.waitForGameProcessExit(
                 activity = activity,
-                onExited = { onProceed() },
-                onTimeout = { GameCatalog.showGameStopFailedToast(activity) }
+                onExited = {
+                    if (!activity.isFinishing && !activity.isDestroyed) onProceed()
+                },
+                onTimeout = {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        GameCatalog.showGameStopFailedToast(activity)
+                    }
+                }
             )
         }
         .setNegativeButton(R.string.cancel, null)
         .show()
     HighRefreshRate.apply(dlg)
     (activity as? GameAccentHost)?.activeGameAccentColor()?.let { UiKit.tintAlertDialog(dlg, it) }
+    (activity as? ThemedActivity)?.trackHostedDialog(dlg)
 }
 
 // Status-card views live in save_manager_header, added with addHeaderView. Lint only
 // sees the activity layout, so those ids look missing.
 @SuppressLint("MissingInflatedId")
-class SaveManagerActivity : ThemedActivity(), GameAccentHost {
+open class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     companion object {
         const val EXTRA_DIR_NAME = "EXTRA_DIR_NAME"
         const val EXTRA_GAME_ID = "EXTRA_GAME_ID"
@@ -1548,7 +1557,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 FileListSnapshot(selected, entries, webDavConflicts, accent, resolvedGameId, choices)
             },
             render = { snapshot ->
-                if (!isFinishing) {
+                if (!isFinishing && !isDestroyed) {
                     currentTarget = snapshot.target
                     renderFileList(snapshot.entries, snapshot.webDavConflicts, snapshot.accentColor)
                     setSaveActionsEnabled(opJob?.isActive != true)
@@ -1557,9 +1566,11 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 }
             },
             onError = {
-                if (initial) summary.setText(R.string.error)
-                else setSaveActionsEnabled(true)
-                if (!isFinishing) Toast.makeText(this, R.string.error, Toast.LENGTH_SHORT).show()
+                if (!isFinishing && !isDestroyed) {
+                    if (initial) summary.setText(R.string.error)
+                    else setSaveActionsEnabled(true)
+                    Toast.makeText(this, R.string.error, Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
@@ -2054,11 +2065,29 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         )
     }
 
-    private fun chooseImportDirectory() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun launchCreateDocument(intent: Intent, requestCode: Int): Boolean {
+        return try {
+            startActivityForResult(intent, requestCode)
+            true
+        } catch (_: ActivityNotFoundException) {
+            DocumentPickerLauncher.showUnavailable(this)
+            false
+        } catch (_: SecurityException) {
+            DocumentPickerLauncher.showUnavailable(this)
+            false
         }
-        startActivityForResult(intent, REQ_IMPORT_DIR)
+    }
+
+    private fun chooseImportDirectory() {
+        if (!FolderPickerLauncher.launch(
+                this,
+                REQ_IMPORT_DIR,
+                allowWrite = false,
+                persistable = false
+            )
+        ) {
+            FolderPickerLauncher.showUnavailable(this)
+        }
     }
 
     private fun chooseImportFiles() {
@@ -2087,7 +2116,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             type = "application/zip"
             putExtra(Intent.EXTRA_TITLE, defaultName)
         }
-        startActivityForResult(intent, REQ_EXPORT_ZIP)
+        if (!launchCreateDocument(intent, REQ_EXPORT_ZIP)) {
+            pendingExportAsPc = false
+        }
     }
 
     private fun chooseExportDirectory(asPc: Boolean) {
@@ -2096,10 +2127,16 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             return
         }
         pendingExportAsPc = asPc
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        if (!FolderPickerLauncher.launch(
+                this,
+                REQ_EXPORT_DIR,
+                allowWrite = true,
+                persistable = false
+            )
+        ) {
+            pendingExportAsPc = false
+            FolderPickerLauncher.showUnavailable(this)
         }
-        startActivityForResult(intent, REQ_EXPORT_DIR)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -2108,7 +2145,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
         scope.launch {
             loader.awaitLatest()
-            if (!isFinishing && ::currentTarget.isInitialized) handlePickerResult(requestCode, data)
+            if (!isFinishing && !isDestroyed && ::currentTarget.isInitialized) handlePickerResult(requestCode, data)
         }
     }
 
@@ -2263,7 +2300,10 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             type = mimeType
             putExtra(Intent.EXTRA_TITLE, file.name)
         }
-        startActivityForResult(intent, REQ_EXPORT_SINGLE_FILE)
+        if (!launchCreateDocument(intent, REQ_EXPORT_SINGLE_FILE)) {
+            pendingSingleExportFile = null
+            pendingSingleExportAsPc = false
+        }
     }
 
     private fun runExportSingleFile(srcFile: File, destUri: Uri, asPc: Boolean) {

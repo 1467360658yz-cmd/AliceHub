@@ -12,8 +12,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -156,5 +158,93 @@ public class UncensoredPatchManagerTest {
                 GameCatalog.ID_EVENICLE2, null, resId -> "res_" + resId
         );
         assertFalse(unsupported.getSupportsUncensoredPatch());
+    }
+
+    private static String sha256Hex(byte[] bytes) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
+    }
+
+    @Test
+    public void commitInstalledOverlayPreservesLiveOverlayOnCancelledOrFailedFallbackCopy() throws Exception {
+        File gameDir = tmp.newFolder("Rance10OverlayKeep");
+        File cacheDir = tmp.newFolder("UncCache");
+        File prevOverlay = new File(gameDir, "OldUncensoredCG.afa");
+        Files.write(prevOverlay.toPath(), "PREV_LIVE_OVERLAY".getBytes(StandardCharsets.UTF_8));
+        InstalledUncensoredInfo prevInfo = new InstalledUncensoredInfo(
+                "1.0", "rance10", prevOverlay.getName(),
+                prevOverlay.length(), VALID_SHA, 100, "2026-01-01", 1000L
+        );
+
+        byte[] newPayload = "NEW_UNCENSORED_PAYLOAD".getBytes(StandardCharsets.UTF_8);
+        String newSha = sha256Hex(newPayload);
+        File partFile = new File(cacheDir, "new.part");
+        Files.write(partFile.toPath(), newPayload);
+        File destFile = new File(gameDir, "AliceHubUncensoredCG.afa");
+
+        // Case 1: Cancelled during fallback copy -> prevOverlay MUST still exist intact.
+        int[] cancelCalls = {0};
+        try {
+            UncensoredPatchManager.INSTANCE.commitInstalledOverlay$app_debug(
+                    gameDir,
+                    partFile,
+                    destFile,
+                    prevInfo,
+                    destFile.getName(),
+                    newPayload.length,
+                    newSha,
+                    () -> {
+                        if (++cancelCalls[0] >= 2) {
+                            throw new CancellationException("user cancelled");
+                        }
+                        return kotlin.Unit.INSTANCE;
+                    },
+                    (src, dst) -> false // Force fallback copy path
+            );
+            fail("Expected CancellationException during fallback copy");
+        } catch (CancellationException expected) {
+            // ok
+        }
+        assertTrue("Previous live overlay must survive cancelled fallback copy", prevOverlay.isFile());
+        assertFalse(destFile.exists());
+
+        // Case 2: SHA-256 mismatch (IOException) during fallback copy -> prevOverlay MUST still exist intact.
+        try {
+            UncensoredPatchManager.INSTANCE.commitInstalledOverlay$app_debug(
+                    gameDir,
+                    partFile,
+                    destFile,
+                    prevInfo,
+                    destFile.getName(),
+                    newPayload.length,
+                    VALID_SHA, // wrong hash
+                    () -> kotlin.Unit.INSTANCE,
+                    (src, dst) -> false // Force fallback copy path
+            );
+            fail("Expected IOException for SHA-256 mismatch");
+        } catch (IOException expected) {
+            // ok
+        }
+        assertTrue("Previous live overlay must survive failed fallback copy", prevOverlay.isFile());
+        assertFalse(destFile.exists());
+
+        // Case 3: Successful commit -> destFile installed AND prevOverlay cleaned up afterwards.
+        UncensoredPatchManager.INSTANCE.commitInstalledOverlay$app_debug(
+                gameDir,
+                partFile,
+                destFile,
+                prevInfo,
+                destFile.getName(),
+                newPayload.length,
+                newSha,
+                () -> kotlin.Unit.INSTANCE,
+                (src, dst) -> src.renameTo(dst)
+        );
+        assertTrue("New overlay must be installed", destFile.isFile());
+        assertFalse("Old overlay should be removed only after new overlay succeeds", prevOverlay.exists());
     }
 }

@@ -295,6 +295,7 @@ let opfsWorkerUrl = null;
 let opfsWorkerUnavailable = false;
 let opfsWorkerReqSeq = 1;
 let opfsWorkerStreamSeq = 1;
+let opfsWorkerActiveStreams = 0;
 const opfsWorkerPending = new Map();
 
 function teardownOpfsWorker(err = null) {
@@ -331,12 +332,13 @@ function teardownOpfsWorker(err = null) {
 
 export function closeOpfsWorker() {
   // Never kill the shared OPFS worker while concurrent online downloads or chunk cache puts are active
-  if (opfsWorkerPending.size > 0) return;
+  if (opfsWorkerPending.size > 0 || opfsWorkerActiveStreams > 0) return;
   teardownOpfsWorker();
 }
 
 export function resetOpfsWorkerState() {
   teardownOpfsWorker();
+  opfsWorkerActiveStreams = 0;
   opfsWorkerUnavailable = false;
 }
 
@@ -470,6 +472,7 @@ async function writeFileHandleViaWorker(fileHandle, source) {
     const streamId = opfsWorkerStreamSeq++;
     const reader = typeof source.getReader === 'function' ? source.getReader() : source.stream().getReader();
     let opened = false;
+    opfsWorkerActiveStreams += 1;
     try {
       await callOpfsWorker({ op: 'open', streamId, fileHandle });
       opened = true;
@@ -494,6 +497,7 @@ async function writeFileHandleViaWorker(fileHandle, source) {
       }
       throw err;
     } finally {
+      opfsWorkerActiveStreams = Math.max(0, opfsWorkerActiveStreams - 1);
       try {
         reader.releaseLock();
       } catch {
@@ -612,10 +616,15 @@ export async function writeFileToOpfs(gameDirHandle, relPath, source, options = 
   }
 }
 
-export async function listOpfsGameFiles(opfsDirName) {
-  const gameDir = await getOpfsGameDir(opfsDirName, false);
+export async function listOpfsGameFiles(opfsDirName, rootPrefix = '') {
+  let targetDir = await getOpfsGameDir(opfsDirName, false);
+  if (rootPrefix) {
+    for (const seg of rootPrefix.split('/').filter(Boolean)) {
+      targetDir = await targetDir.getDirectoryHandle(seg, { create: false });
+    }
+  }
   const files = new Map();
-  await collectHandleRecursive(gameDir, '', files, false);
+  await collectHandleRecursive(targetDir, '', files, false);
   return files;
 }
 
@@ -718,7 +727,7 @@ export async function resolveGameFiles(game) {
     return collectFilesFromDirectoryHandle(game.dirHandle, game.rootPrefix || '');
   }
   if (game.sourceType === 'opfs') {
-    return listOpfsGameFiles(game.opfsDirName);
+    return listOpfsGameFiles(game.opfsDirName, game.rootPrefix || '');
   }
   if (game.sourceType === 'session') {
     const files = getSessionFiles(game.id);

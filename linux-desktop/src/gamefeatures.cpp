@@ -6,6 +6,7 @@
 #include "corebridge.h"
 #include "enginelauncher.h"
 #include "paths.h"
+#include "translation.h"
 #include "desktop_core.h"
 #include <QAction>
 #include <QCoreApplication>
@@ -51,6 +52,14 @@ ModsController::ModsController(EngineLauncher *launcher, QObject *parent)
 ModsController::~ModsController()
 {
     cancel();
+    releaseGameLock();
+}
+
+void ModsController::releaseGameLock()
+{
+    if (m_launcher && !m_lockedGamePath.isEmpty())
+        m_launcher->releaseMutationLock(m_lockedGamePath);
+    m_lockedGamePath.clear();
 }
 
 QVariantList ModsController::releases() const
@@ -148,7 +157,6 @@ void ModsController::apply(int engine, const QString &name, int kind, int index,
 {
     if (m_busy) return;
     const CoreGame g = Core::describe(Paths::dataRoot(), engine, name);
-    if (m_launcher && m_launcher->isRunning(g.path)) { emit finished(false, tr("Close the running game first.")); return; }
     std::optional<Core::ModRelease> rel, base;
     if (index >= 0) {
         if (index >= m_rows->size()) return;
@@ -156,6 +164,15 @@ void ModsController::apply(int engine, const QString &name, int kind, int index,
         if (rel->patch)
             for (const Row &row : *m_rows) if (row.r.kind == rel->kind && row.r.fileId == rel->baseId) { base = row.r; break; }
         if (rel->patch && !base) { emit finished(false, tr("The base release for this patch is missing.")); return; }
+    }
+    if (m_launcher && !g.path.isEmpty()) {
+        if (!m_launcher->acquireMutationLock(g.path)) {
+            m_status = tr("Close the running game first.");
+            emit changed();
+            emit finished(false, m_status);
+            return;
+        }
+        m_lockedGamePath = g.path;
     }
     auto stop = std::make_shared<std::atomic_bool>(false);
     m_stop = stop;
@@ -180,6 +197,7 @@ void ModsController::apply(int engine, const QString &name, int kind, int index,
                                [stop] { return stop->load(); }, &r.error);
         return r;
     }, [this](const R &r) {
+        releaseGameLock();
         m_busy = false;
         m_progress = r.ok ? 1 : 0;
         m_status = r.ok ? tr("Done") : (r.error.isEmpty() ? tr("Failed") : r.error);
@@ -537,17 +555,21 @@ struct CacheClearResult {
     int skipped = 0;
     QVariantMap afterStats;
 };
-CacheClearResult performCacheClear(const QString &root, const QSet<QString> &queuedOnlineIds)
+CacheClearResult performCacheClear(const QString &root, const QSet<QString> &queuedOnlineIds,
+                                   const std::function<qint64()> &waitTranslationClear = {})
 {
     CacheClearResult res;
-    const qint64 before = computeCacheStats(root).value("totalBytes").toLongLong();
+    const bool managedTranslation = static_cast<bool>(waitTranslationClear);
+    const qint64 trCleared = managedTranslation ? waitTranslationClear() : 0;
+    const qint64 before = computeCacheStats(root).value("totalBytes").toLongLong() + trCleared;
     // Download caches of games that are queued/installing are kept (they hold resumable parts).
     for (const QString &id : QDir(root + "/.online-v1").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (queuedOnlineIds.contains(id)) { ++res.skipped; continue; }
         Core::onlineClearCache(id);
         QDir(root + "/.online-v1/" + id).removeRecursively();
     }
-    QDir(root + "/translation-cache").removeRecursively();
+    if (!managedTranslation)
+        QDir(root + "/translation-cache").removeRecursively();
     QDir(root + "/.cache").removeRecursively();
     for (const QString &e : QDir(root + "/.staging").entryList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden)) {
         const QFileInfo fi(root + "/.staging/" + e);
@@ -572,9 +594,13 @@ void logHandler(QtMsgType type, const QMessageLogContext &, const QString &msg)
 }
 }
 
-Maintenance::Maintenance(AppSettings *settings, EngineLauncher *launcher, DownloadQueue *downloads, QObject *parent)
+Maintenance::Maintenance(AppSettings *settings, EngineLauncher *launcher, DownloadQueue *downloads,
+                         TranslationManager *translation, QObject *parent)
     : QObject(parent), m_settings(settings), m_launcher(launcher), m_downloads(downloads),
+      m_translation(translation),
       m_cacheStats({{"onlineBytes", 0.0}, {"translationBytes", 0.0}, {"tempBytes", 0.0}, {"files", 0.0}, {"totalBytes", 0.0}}) {}
+
+Maintenance::~Maintenance() = default;
 
 QString Maintenance::dataRoot() const { return Paths::dataRoot(); }
 
@@ -644,7 +670,10 @@ QVariantMap Maintenance::clearCache()
             if (m_downloads->isQueued(id)) queued.insert(id);
         }
     }
-    const CacheClearResult res = performCacheClear(root, queued);
+    std::function<qint64()> waitTranslationClear;
+    if (m_translation)
+        waitTranslationClear = m_translation->beginClearCache();
+    const CacheClearResult res = performCacheClear(root, queued, waitTranslationClear);
     m_cacheStats = res.afterStats;
     m_status = tr("Freed %1").arg(QLocale().formattedDataSize(res.freedBytes));
     emit cacheChanged();
@@ -662,12 +691,15 @@ void Maintenance::clearCacheAsync()
             if (m_downloads->isQueued(id)) queued.insert(id);
         }
     }
+    std::function<qint64()> waitTranslationClear;
+    if (m_translation)
+        waitTranslationClear = m_translation->beginClearCache();
     m_busy = true;
     m_status = tr("Cleaning cache…");
     emit changed();
     const quint64 gen = ++m_cacheScanGen;
-    runAsync(this, [root, queued] {
-        return performCacheClear(root, queued);
+    runAsync(this, [root, queued, waitTranslationClear = std::move(waitTranslationClear)] {
+        return performCacheClear(root, queued, waitTranslationClear);
     }, [this, gen](const CacheClearResult &res) {
         m_busy = false;
         if (gen == m_cacheScanGen) {
@@ -925,12 +957,26 @@ QString Maintenance::exportDiagnostics(const QString &zipPath)
         if (d.isObject()) zipText(a, name, QJsonDocument(sanitize(d.object()).toObject()).toJson());
     }
     QDir logs(Paths::logsDir());
+    const QString logsCanonical = QFileInfo(logs.absolutePath()).canonicalFilePath();
+    const QString logsPrefix = logsCanonical.endsWith(QLatin1Char('/')) ? logsCanonical : logsCanonical + QLatin1Char('/');
     static const QRegularExpression crash("^crash-\\d{8}-\\d{6}\\.log$");
     for (const QString &n : logs.entryList(QDir::Files)) {
-        if (!(n == "alicehub.log" || n == "alicehub.prev.log" || n == "engine-latest.log" || n == "engine-prev.log" || n == "full_debug.log" || crash.match(n).hasMatch())) continue;
+        const bool isEngineAlias = (n == QLatin1String("engine-latest.log") || n == QLatin1String("engine-prev.log"));
+        if (!(n == QLatin1String("alicehub.log") || n == QLatin1String("alicehub.prev.log") ||
+              isEngineAlias || n == QLatin1String("full_debug.log") || crash.match(n).hasMatch())) continue;
         const QFileInfo fi(logs.filePath(n));
-        if (fi.isSymLink()) continue;
-        QByteArray data = slurp(fi.absoluteFilePath());
+        QString readPath;
+        if (fi.isSymLink()) {
+            if (!isEngineAlias || logsCanonical.isEmpty()) continue;
+            const QString target = fi.canonicalFilePath();
+            if (target.isEmpty() || !target.startsWith(logsPrefix)) continue;
+            const QFileInfo targetInfo(target);
+            if (!targetInfo.isFile() || targetInfo.isSymLink()) continue;
+            readPath = target;
+        } else {
+            readPath = fi.absoluteFilePath();
+        }
+        QByteArray data = slurp(readPath);
         if (data.contains('\0')) continue;
         if (data.size() > 4 * 1024 * 1024) data = data.right(4 * 1024 * 1024);
         zipText(a, "logs/" + n, redact(QString::fromUtf8(data)).toUtf8());

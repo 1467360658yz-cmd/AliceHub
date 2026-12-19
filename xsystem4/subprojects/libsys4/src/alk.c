@@ -15,6 +15,7 @@
  */
 
 #include <stdbool.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,7 +154,7 @@ static struct archive_data *alk_get(struct archive *_ar, int no)
 static void alk_for_each(struct archive *_ar, void (*iter)(struct archive_data *data, void *user), void *user)
 {
 	struct alk_archive *ar = (struct alk_archive*)_ar;
-	for (uint32_t i = 0; i < ar->nr_files; i++) {
+	for (int i = 0; i < ar->nr_files; i++) {
 		struct archive_data *data = alk_get_descriptor(_ar, i);
 		if (!data)
 			continue;
@@ -184,6 +185,21 @@ static void alk_free(struct archive *_ar)
 
 static bool alk_read_header(FILE *f, struct alk_archive *ar, int *error)
 {
+	int64_t file_size;
+	if (archive_fseek64(f, 0, SEEK_END) != 0 || (file_size = archive_ftell64(f)) < 0) {
+		*error = ARCHIVE_FILE_ERROR;
+		return false;
+	}
+	if (file_size < 8) {
+		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
+		return false;
+	}
+	if (archive_fseek64(f, 0, SEEK_SET) != 0) {
+		*error = ARCHIVE_FILE_ERROR;
+		return false;
+	}
+	ar->file_size = (uint64_t)file_size;
+
 	uint8_t buf[8];
 	if (fread(buf, 8, 1, f) != 1) {
 		*error = ARCHIVE_FILE_ERROR;
@@ -194,23 +210,23 @@ static bool alk_read_header(FILE *f, struct alk_archive *ar, int *error)
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
 		return false;
 	}
-	ar->nr_files = LittleEndian_getDW(buf, 4);
-	ar->files = xcalloc(ar->nr_files, sizeof(struct alk_entry));
-	for (int i = 0; i < ar->nr_files; i++) {
-		if (fread(buf, 8, 1, f) != 1) {
-			*error = ARCHIVE_FILE_ERROR;
-			return false;
-		}
-		ar->files[i].off = LittleEndian_getDW(buf, 0);
-		ar->files[i].size = LittleEndian_getDW(buf, 4);
-	}
-
-	int64_t file_size;
-	if (archive_fseek64(f, 0, SEEK_END) != 0 || (file_size = archive_ftell64(f)) < 0) {
-		*error = ARCHIVE_FILE_ERROR;
+	uint32_t nr_files = (uint32_t)LittleEndian_getDW(buf, 4);
+	if ((uint64_t)nr_files > (ar->file_size - 8) / 8 || nr_files > (uint32_t)INT_MAX) {
+		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
 		return false;
 	}
-	ar->file_size = (uint64_t)file_size;
+	ar->nr_files = (int)nr_files;
+	if (nr_files > 0) {
+		ar->files = xcalloc(nr_files, sizeof(struct alk_entry));
+		for (uint32_t i = 0; i < nr_files; i++) {
+			if (fread(buf, 8, 1, f) != 1) {
+				*error = ARCHIVE_FILE_ERROR;
+				return false;
+			}
+			ar->files[i].off = LittleEndian_getDW(buf, 0);
+			ar->files[i].size = LittleEndian_getDW(buf, 4);
+		}
+	}
 	return true;
 }
 
@@ -233,6 +249,11 @@ struct alk_archive *alk_open(const char *file, int flags, int *error)
 		goto exit_err;
 	}
 	if (flags & ARCHIVE_MMAP) {
+		if (ar->file_size > (uint64_t)SIZE_MAX) {
+			fclose(fp);
+			*error = ARCHIVE_FILE_ERROR;
+			goto exit_err;
+		}
 		if (fclose(fp)) {
 			WARNING("fclose failed: %s", strerror(errno));
 			*error = ARCHIVE_FILE_ERROR;

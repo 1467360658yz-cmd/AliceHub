@@ -4,8 +4,10 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -859,11 +861,14 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         @JvmOverloads
         fun obtainGameList(activity: Activity, refresh: Boolean = false, allowAsyncInit: Boolean = false): GameList {
             val existing = savedGameList
+            val storageChanged = existing != null && existing.publicStorageRoot != AppStorage.publicRoot(activity)
+            val gameRunning = GameCatalog.isGameProcessRunning(activity)
             if (existing == null ||
                 existing.isClosed ||
                 existing.appFilesDir != activity.applicationContext.filesDir ||
-                (refresh && existing.installState is InstallState.Idle && !existing.isRestoringMod) ||
-                (existing.publicStorageRoot != AppStorage.publicRoot(activity) && existing.canRelocateStorage())
+                (refresh && existing.installState is InstallState.Idle && !existing.isRestoringMod &&
+                    (!storageChanged || !gameRunning)) ||
+                (storageChanged && existing.canRelocateStorage() && !gameRunning)
             ) {
                 existing?.close()
                 val created = GameList(activity, initialScanAsync = allowAsyncInit && !refresh)
@@ -909,6 +914,43 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private val searchDebounceHandler = Handler(Looper.getMainLooper())
     private var pendingSearchRunnable: Runnable? = null
     private val searchDebounceMs = 100L
+    private var gameProcessExitReceiverRegistered = false
+    private val gameProcessExitReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == GameCatalog.ACTION_GAME_PROCESS_EXITED &&
+                !isFinishing && !isDestroyed && ::adapter.isInitialized && ::gameList.isInitialized
+            ) {
+                val runningRoot = GameCatalog.getRunningGameRoot(this@LauncherActivity)
+                if (runningRoot != lastRenderedRunningRoot) {
+                    adapter.refreshTransientStates(runningRoot)
+                    recordRenderedSnapshot(runningRoot)
+                }
+            }
+        }
+    }
+
+    private fun registerGameProcessExitReceiver() {
+        if (gameProcessExitReceiverRegistered) return
+        try {
+            val filter = IntentFilter(GameCatalog.ACTION_GAME_PROCESS_EXITED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(gameProcessExitReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(gameProcessExitReceiver, filter)
+            }
+            gameProcessExitReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterGameProcessExitReceiver() {
+        if (!gameProcessExitReceiverRegistered) return
+        gameProcessExitReceiverRegistered = false
+        try {
+            unregisterReceiver(gameProcessExitReceiver)
+        } catch (_: Throwable) {
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1410,6 +1452,11 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        registerGameProcessExitReceiver()
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
@@ -1570,6 +1617,11 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         super.onPause()
     }
 
+    override fun onStop() {
+        unregisterGameProcessExitReceiver()
+        super.onStop()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         UiKit.trimMemory(level)
@@ -1595,6 +1647,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             gameList.observer = null
         }
         dismissProgressDialog()
+        unregisterGameProcessExitReceiver()
         super.onDestroy()
     }
 

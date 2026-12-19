@@ -455,6 +455,7 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun showStorageLocationDialog() {
+        if (isFinishing || isDestroyed) return
         var dialog: AlertDialog? = null
         val options = createStorageOptions(
             AppSettings.prefersPublicStorage(this),
@@ -476,12 +477,41 @@ class SettingsActivity : ThemedActivity() {
             .setPositiveButton(R.string.ok) { _, _ ->
                 val selected = options.findViewById<RadioGroup>(R.id.storage_options).checkedRadioButtonId
                 val usePublic = selected == R.id.storage_option_public
-                AppSettings.setPublicStorage(this, usePublic)
-                refreshStorageLabel()
-                if (usePublic) {
-                    if (!requestSharedStorageAccess()) applyStoragePermission()
-                } else {
-                    ErrorReportKit.markExistingCrashesSeen(this)
+                val wasPublic = AppSettings.prefersPublicStorage(this)
+                if (usePublic == wasPublic) {
+                    if (usePublic && !AppStorage.hasPermission(this)) {
+                        if (PublicStorageDirectoryUi.isStorageRelocationBusyIgnoringGameProcess()) {
+                            Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
+                            return@setPositiveButton
+                        }
+                        ensureGameNotRunning(this) {
+                            if (isFinishing || isDestroyed) return@ensureGameNotRunning
+                            if (PublicStorageDirectoryUi.isStorageRelocationBusy(this)) {
+                                Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
+                                return@ensureGameNotRunning
+                            }
+                            if (!requestSharedStorageAccess()) applyStoragePermission()
+                        }
+                    }
+                    return@setPositiveButton
+                }
+                if (PublicStorageDirectoryUi.isStorageRelocationBusyIgnoringGameProcess()) {
+                    Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                ensureGameNotRunning(this) {
+                    if (isFinishing || isDestroyed) return@ensureGameNotRunning
+                    if (PublicStorageDirectoryUi.isStorageRelocationBusy(this)) {
+                        Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
+                        return@ensureGameNotRunning
+                    }
+                    AppSettings.setPublicStorage(this, usePublic)
+                    refreshStorageLabel()
+                    if (usePublic) {
+                        if (!requestSharedStorageAccess()) applyStoragePermission()
+                    } else {
+                        ErrorReportKit.markExistingCrashesSeen(this)
+                    }
                 }
             }
             .create()

@@ -819,13 +819,13 @@ static void re_upload_frame_uniforms(struct RE_renderer *r, enum reign_program_v
 	struct reign_program *p = &r->programs[variant];
 	const struct re_frame_uniforms *f = &r->frame_uniforms;
 
-	if (p->view_transform >= 0)
+	if (GFX_UNIFORM_VALID(p->view_transform))
 		glUniformMatrix4fv(p->view_transform, 1, GL_FALSE, f->view_transform);
-	if (p->proj_transform >= 0)
+	if (GFX_UNIFORM_VALID(p->proj_transform))
 		glUniformMatrix4fv(p->proj_transform, 1, GL_FALSE, f->proj_transform);
-	if (p->shadow_transform >= 0)
+	if (GFX_UNIFORM_VALID(p->shadow_transform))
 		glUniformMatrix4fv(p->shadow_transform, 1, GL_FALSE, f->shadow_transform);
-	if (p->shadow_bias >= 0)
+	if (GFX_UNIFORM_VALID(p->shadow_bias))
 		glUniform1f(p->shadow_bias, f->shadow_bias);
 
 	if (f->fog_mode) {
@@ -833,38 +833,38 @@ static void re_upload_frame_uniforms(struct RE_renderer *r, enum reign_program_v
 		case RE_FOG_NONE:
 			break;
 		case RE_FOG_LINEAR:
-			if (p->fog_near >= 0) glUniform1f(p->fog_near, f->fog_near);
-			if (p->fog_far >= 0) glUniform1f(p->fog_far, f->fog_far);
-			if (p->fog_color >= 0) glUniform3fv(p->fog_color, 1, f->fog_color);
+			if (GFX_UNIFORM_VALID(p->fog_near)) glUniform1f(p->fog_near, f->fog_near);
+			if (GFX_UNIFORM_VALID(p->fog_far)) glUniform1f(p->fog_far, f->fog_far);
+			if (GFX_UNIFORM_VALID(p->fog_color)) glUniform3fv(p->fog_color, 1, f->fog_color);
 			break;
 		case RE_FOG_LIGHT_SCATTERING:
-			if (p->ls_params >= 0) glUniform4fv(p->ls_params, 1, f->ls_params);
-			if (p->ls_light_dir >= 0) glUniform3fv(p->ls_light_dir, 1, f->ls_light_dir);
-			if (p->ls_light_color >= 0) glUniform3fv(p->ls_light_color, 1, f->ls_light_color);
-			if (p->ls_sun_color >= 0) glUniform3fv(p->ls_sun_color, 1, f->ls_sun_color);
+			if (GFX_UNIFORM_VALID(p->ls_params)) glUniform4fv(p->ls_params, 1, f->ls_params);
+			if (GFX_UNIFORM_VALID(p->ls_light_dir)) glUniform3fv(p->ls_light_dir, 1, f->ls_light_dir);
+			if (GFX_UNIFORM_VALID(p->ls_light_color)) glUniform3fv(p->ls_light_color, 1, f->ls_light_color);
+			if (GFX_UNIFORM_VALID(p->ls_sun_color)) glUniform3fv(p->ls_sun_color, 1, f->ls_sun_color);
 			break;
 		}
 	}
 
-	if (p->camera_pos >= 0)
+	if (GFX_UNIFORM_VALID(p->camera_pos))
 		glUniform3fv(p->camera_pos, 1, f->camera_pos);
-	if (p->global_ambient >= 0)
+	if (GFX_UNIFORM_VALID(p->global_ambient))
 		glUniform3fv(p->global_ambient, 1, f->global_ambient);
 	for (int i = 0; i < NR_DIR_LIGHTS; i++) {
-		if (p->dir_lights[i].dir >= 0)
+		if (GFX_UNIFORM_VALID(p->dir_lights[i].dir))
 			glUniform3fv(p->dir_lights[i].dir, 1, f->dir_lights[i].dir);
-		if (p->dir_lights[i].diffuse >= 0)
+		if (GFX_UNIFORM_VALID(p->dir_lights[i].diffuse))
 			glUniform3fv(p->dir_lights[i].diffuse, 1, f->dir_lights[i].diffuse);
-		if (p->dir_lights[i].globe_diffuse >= 0)
+		if (GFX_UNIFORM_VALID(p->dir_lights[i].globe_diffuse))
 			glUniform3fv(p->dir_lights[i].globe_diffuse, 1, f->dir_lights[i].globe_diffuse);
 	}
-	if (f->has_specular_light_dir && p->specular_light_dir >= 0)
+	if (f->has_specular_light_dir && GFX_UNIFORM_VALID(p->specular_light_dir))
 		glUniform3fv(p->specular_light_dir, 1, f->specular_light_dir);
 	if (f->has_hemi_light) {
-		if (p->hemi_light_dir >= 0) glUniform3fv(p->hemi_light_dir, 1, f->hemi_light_dir);
-		if (p->hemi_sky_color >= 0) glUniform3fv(p->hemi_sky_color, 1, f->hemi_sky_color);
-		if (p->hemi_mid_color >= 0) glUniform3fv(p->hemi_mid_color, 1, f->hemi_mid_color);
-		if (p->hemi_ground_color >= 0) glUniform3fv(p->hemi_ground_color, 1, f->hemi_ground_color);
+		if (GFX_UNIFORM_VALID(p->hemi_light_dir)) glUniform3fv(p->hemi_light_dir, 1, f->hemi_light_dir);
+		if (GFX_UNIFORM_VALID(p->hemi_sky_color)) glUniform3fv(p->hemi_sky_color, 1, f->hemi_sky_color);
+		if (GFX_UNIFORM_VALID(p->hemi_mid_color)) glUniform3fv(p->hemi_mid_color, 1, f->hemi_mid_color);
+		if (GFX_UNIFORM_VALID(p->hemi_ground_color)) glUniform3fv(p->hemi_ground_color, 1, f->hemi_ground_color);
 	}
 	if (f->has_tonemap) {
 		bool dirty = !p->tonemap_cached
@@ -872,9 +872,9 @@ static void re_upload_frame_uniforms(struct RE_renderer *r, enum reign_program_v
 			|| !floats_equal(p->cached_tonemap_param2, f->tonemap_param2, 4)
 			|| p->cached_tonemap_inv_white != f->tonemap_inv_white;
 		if (dirty) {
-			if (p->tonemap_param >= 0) glUniform4fv(p->tonemap_param, 1, f->tonemap_param);
-			if (p->tonemap_param2 >= 0) glUniform4fv(p->tonemap_param2, 1, f->tonemap_param2);
-			if (p->tonemap_inv_white >= 0) glUniform1f(p->tonemap_inv_white, f->tonemap_inv_white);
+			if (GFX_UNIFORM_VALID(p->tonemap_param)) glUniform4fv(p->tonemap_param, 1, f->tonemap_param);
+			if (GFX_UNIFORM_VALID(p->tonemap_param2)) glUniform4fv(p->tonemap_param2, 1, f->tonemap_param2);
+			if (GFX_UNIFORM_VALID(p->tonemap_inv_white)) glUniform1f(p->tonemap_inv_white, f->tonemap_inv_white);
 			memcpy(p->cached_tonemap_param, f->tonemap_param, sizeof(p->cached_tonemap_param));
 			memcpy(p->cached_tonemap_param2, f->tonemap_param2, sizeof(p->cached_tonemap_param2));
 			p->cached_tonemap_inv_white = f->tonemap_inv_white;
@@ -1002,7 +1002,7 @@ static inline struct re_program_uniform_cache *re_active_ucache(struct RE_render
 
 static void re_set_u1i(struct RE_renderer *r, GLint loc, uint32_t bit, int *slot, int val)
 {
-	if (loc < 0)
+	if (!GFX_UNIFORM_VALID(loc))
 		return;
 	struct re_program_uniform_cache *c = re_active_ucache(r);
 	if ((c->valid_mask & bit) && *slot == val)
@@ -1014,7 +1014,7 @@ static void re_set_u1i(struct RE_renderer *r, GLint loc, uint32_t bit, int *slot
 
 static void re_set_u1f(struct RE_renderer *r, GLint loc, uint32_t bit, float *slot, float val)
 {
-	if (loc < 0)
+	if (!GFX_UNIFORM_VALID(loc))
 		return;
 	struct re_program_uniform_cache *c = re_active_ucache(r);
 	if ((c->valid_mask & bit) && *slot == val)
@@ -1026,7 +1026,7 @@ static void re_set_u1f(struct RE_renderer *r, GLint loc, uint32_t bit, float *sl
 
 static void re_set_u2f(struct RE_renderer *r, GLint loc, uint32_t bit, float slot[2], float x, float y)
 {
-	if (loc < 0)
+	if (!GFX_UNIFORM_VALID(loc))
 		return;
 	struct re_program_uniform_cache *c = re_active_ucache(r);
 	if ((c->valid_mask & bit) && slot[0] == x && slot[1] == y)
@@ -1039,7 +1039,7 @@ static void re_set_u2f(struct RE_renderer *r, GLint loc, uint32_t bit, float slo
 
 static void re_set_u3f(struct RE_renderer *r, GLint loc, uint32_t bit, float slot[3], float x, float y, float z)
 {
-	if (loc < 0)
+	if (!GFX_UNIFORM_VALID(loc))
 		return;
 	struct re_program_uniform_cache *c = re_active_ucache(r);
 	if ((c->valid_mask & bit) && slot[0] == x && slot[1] == y && slot[2] == z)
@@ -1053,7 +1053,7 @@ static void re_set_u3f(struct RE_renderer *r, GLint loc, uint32_t bit, float slo
 
 static void re_set_u4f(struct RE_renderer *r, GLint loc, uint32_t bit, float slot[4], float x, float y, float z, float w)
 {
-	if (loc < 0)
+	if (!GFX_UNIFORM_VALID(loc))
 		return;
 	struct re_program_uniform_cache *c = re_active_ucache(r);
 	if ((c->valid_mask & bit) && slot[0] == x && slot[1] == y && slot[2] == z && slot[3] == w)
@@ -1145,9 +1145,9 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 		struct re_program_uniform_cache *uc = re_active_ucache(r);
 
 		if (!xform_uploaded[variant]) {
-			if (p->local_transform >= 0)
+			if (GFX_UNIFORM_VALID(p->local_transform))
 				glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, inst->local_transform[0]);
-			if (p->normal_transform >= 0)
+			if (GFX_UNIFORM_VALID(p->normal_transform))
 				glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, inst->normal_transform[0]);
 			xform_uploaded[variant] = true;
 		}
@@ -1351,9 +1351,9 @@ static void particle_batch_flush(struct RE_renderer *r, struct RE_plugin *plugin
 	re_set_u1f(r, p->grayscale_rate, RE_U_GRAYSCALE_RATE, &uc->grayscale_rate, b->key.grayscale_rate);
 	re_set_u3f(r, p->instance_ambient, RE_U_INSTANCE_AMBIENT, uc->instance_ambient,
 		b->key.instance_ambient[0], b->key.instance_ambient[1], b->key.instance_ambient[2]);
-	if (p->local_transform >= 0)
+	if (GFX_UNIFORM_VALID(p->local_transform))
 		glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, ident4[0]);
-	if (p->normal_transform >= 0)
+	if (GFX_UNIFORM_VALID(p->normal_transform))
 		glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, ident3[0]);
 
 	re_set_blend(r, true);
@@ -1493,9 +1493,9 @@ static void render_billboard(struct RE_instance *inst, struct RE_renderer *r, ma
 	re_set_u1f(r, p->grayscale_rate, RE_U_GRAYSCALE_RATE, &uc->grayscale_rate, inst->grayscale_rate);
 	re_set_u3f(r, p->instance_ambient, RE_U_INSTANCE_AMBIENT, uc->instance_ambient,
 		inst->ambient[0], inst->ambient[1], inst->ambient[2]);
-	if (p->local_transform >= 0)
+	if (GFX_UNIFORM_VALID(p->local_transform))
 		glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, local_transform[0]);
-	if (p->normal_transform >= 0)
+	if (GFX_UNIFORM_VALID(p->normal_transform))
 		glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, normal_transform[0]);
 
 	reset_draw_uniforms(r, inst->plugin);
@@ -1621,9 +1621,9 @@ static void render_polygon_particles(struct RE_renderer *r, struct RE_instance *
 		}
 		re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, alpha);
 		glm_mat4_pick3(local_transform, normal_transform);
-		if (p->local_transform >= 0)
+		if (GFX_UNIFORM_VALID(p->local_transform))
 			glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, local_transform[0]);
-		if (p->normal_transform >= 0)
+		if (GFX_UNIFORM_VALID(p->normal_transform))
 			glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, normal_transform[0]);
 
 		for (int i = 0; i < model->nr_meshes; i++) {
@@ -1735,9 +1735,9 @@ static void render_s3de_polygon_particles(struct RE_renderer *r, struct RE_insta
 		mat3 normal_transform;
 		glm_mat4_pick3(world, normal_transform);
 		re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, alpha);
-		if (p->local_transform >= 0)
+		if (GFX_UNIFORM_VALID(p->local_transform))
 			glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, world[0]);
-		if (p->normal_transform >= 0)
+		if (GFX_UNIFORM_VALID(p->normal_transform))
 			glUniformMatrix3fv(p->normal_transform, 1, GL_FALSE, normal_transform[0]);
 
 		for (int j = 0; j < model->nr_meshes; j++) {

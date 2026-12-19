@@ -134,6 +134,8 @@ struct SettingsPage {
 
   @State private activePicker: string = '';
   @State private concurrencyDraft: number = 8;
+  @State private onlineInstallToggleOn: boolean = false;
+  @State private onlineInstallToggleRev: number = 0;
   @State private showAiSheet: boolean = false;
   @State private showLicensesDialog: boolean = false;
   @State private showAboutDialog: boolean = false;
@@ -196,6 +198,7 @@ struct SettingsPage {
     SettingsService.getInstance().ensureInit();
     this.settings = SettingsService.getInstance().getGlobalSettings();
     this.concurrencyDraft = this.settings.downloadConcurrency;
+    this.onlineInstallToggleOn = this.settings.onlineInstallEnabled;
     this.refreshStorageStats();
   }
 
@@ -226,6 +229,7 @@ struct SettingsPage {
 
   private saveSettings(next: GlobalSettings, showToast: boolean = false): void {
     this.settings = cloneGlobalSettings(next);
+    this.onlineInstallToggleOn = this.settings.onlineInstallEnabled;
     SettingsService.getInstance().saveGlobalSettings(this.settings);
     if (showToast) {
       promptAction.showToast({ message: '设置已保存' });
@@ -273,8 +277,20 @@ struct SettingsPage {
     this.saveSettings(next, false);
   }
 
+  private resetOnlineInstallToggleOff(): void {
+    if (!this.settings.onlineInstallEnabled) {
+      this.onlineInstallToggleOn = false;
+      this.onlineInstallToggleRev += 1;
+    }
+  }
+
   private handleOnlineInstallToggle(nextChecked: boolean): void {
     if (nextChecked) {
+      if (this.settings.onlineInstallEnabled) {
+        this.onlineInstallToggleOn = true;
+        return;
+      }
+      this.onlineInstallToggleOn = true;
       this.disclaimerController = new CustomDialogController({
         builder: DisclaimerDialog({
           colorMode: this.colorMode,
@@ -285,13 +301,20 @@ struct SettingsPage {
             this.saveSettings(next, true);
           },
           onCancel: () => {
-            // Keep disabled
+            this.resetOnlineInstallToggleOff();
           }
         }),
+        cancel: () => {
+          this.resetOnlineInstallToggleOff();
+        },
         autoCancel: true,
         customStyle: true
       });
       this.disclaimerController.open();
+      return;
+    }
+    if (!this.settings.onlineInstallEnabled) {
+      this.onlineInstallToggleOn = false;
       return;
     }
     const next: GlobalSettings = cloneGlobalSettings(this.settings);
@@ -543,15 +566,17 @@ struct SettingsPage {
             })
 
             Column() {
-              ToggleRowItem({
-                iconRes: $r('app.media.ic_cloud_download'),
-                rowTitle: '在线安装',
-                isChecked: this.settings.onlineInstallEnabled,
-                palette: this.palette(),
-                onToggleChange: (checked: boolean) => {
-                  this.handleOnlineInstallToggle(checked);
-                }
-              })
+              ForEach([this.onlineInstallToggleRev], (_rev: number) => {
+                ToggleRowItem({
+                  iconRes: $r('app.media.ic_cloud_download'),
+                  rowTitle: '在线安装',
+                  isChecked: this.onlineInstallToggleOn,
+                  palette: this.palette(),
+                  onToggleChange: (checked: boolean) => {
+                    this.handleOnlineInstallToggle(checked);
+                  }
+                })
+              }, (rev: number) => 'online_install_' + rev.toString())
 
               CardDivider({ palette: this.palette() })
 

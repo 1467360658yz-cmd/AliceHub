@@ -117,8 +117,8 @@ struct ModManagerView: View {
         .onChange(of: model.busy) { busy in if !busy { library.refreshAsync() } }
         .onDisappear { library.refreshAsync() }
         .confirmationDialog(localized(model.descriptor.isCnPatch ? "本地安装汉化补丁" : "本地安装 MOD"), isPresented: $localOptions, titleVisibility: .visible) {
-            Button("从压缩包安装") { importing = ModImport(folder: false) }
-            Button("从文件夹安装") { importing = ModImport(folder: true) }
+            Button("从压缩包安装") { DispatchQueue.main.async { importing = ModImport(folder: false) } }
+            Button("从文件夹安装") { DispatchQueue.main.async { importing = ModImport(folder: true) } }
             Button("取消", role: .cancel) {}
         } message: {
             Text(localized(cleanLocal ? "完整安装将先还原原版，再安装所选文件。" : "增量安装保留现有 MOD 文件，请先安装对应基础版本。"))

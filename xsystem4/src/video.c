@@ -94,9 +94,40 @@ static Texture vita_cursor_tex[2];
 #include "gfx/font.h"
 #include "mixer.h"
 #elif defined(ALICEHUB_OHOS)
+#include <dlfcn.h>
 #include "gfx/font.h"
 #include "mixer.h"
 static atomic_bool s_ohos_in_background = false;
+typedef bool (*ohos_sdl3_bool_fn)(void);
+static ohos_sdl3_bool_fn s_ohos_sdl3_is_in_background = NULL;
+static ohos_sdl3_bool_fn s_ohos_sdl3_has_valid_surface = NULL;
+static bool s_ohos_sdl3_fns_resolved = false;
+
+static void ohos_resolve_sdl3_lifecycle_fns(void)
+{
+	if (s_ohos_sdl3_fns_resolved)
+		return;
+	void *h = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
+	if (!h)
+		return;
+	s_ohos_sdl3_is_in_background = (ohos_sdl3_bool_fn)dlsym(h, "SDL_OpenHarmonyIsInBackground");
+	s_ohos_sdl3_has_valid_surface = (ohos_sdl3_bool_fn)dlsym(h, "SDL_OpenHarmonyHasValidSurface");
+	dlclose(h);
+	if (s_ohos_sdl3_is_in_background || s_ohos_sdl3_has_valid_surface)
+		s_ohos_sdl3_fns_resolved = true;
+}
+
+static bool ohos_sdl3_is_in_background(void)
+{
+	ohos_resolve_sdl3_lifecycle_fns();
+	return s_ohos_sdl3_is_in_background ? s_ohos_sdl3_is_in_background() : false;
+}
+
+static bool ohos_sdl3_has_valid_surface(void)
+{
+	ohos_resolve_sdl3_lifecycle_fns();
+	return s_ohos_sdl3_has_valid_surface ? s_ohos_sdl3_has_valid_surface() : true;
+}
 #endif
 
 struct sdl_private sdl;
@@ -995,6 +1026,28 @@ static SDL_GLContext ensure_current_gl_context(bool allow_recreate)
 					"SDL_GL_CreateContext recovery failed: %s", SDL_GetError());
 				current = NULL;
 			}
+		}
+	}
+	return current;
+#elif defined(ALICEHUB_OHOS)
+	if (!sdl.window || !ohos_sdl3_has_valid_surface())
+		return NULL;
+	if (!current && sdl.gl.context) {
+		if (SDL_GL_MakeCurrent(sdl.window, sdl.gl.context) == 0)
+			current = SDL_GL_GetCurrentContext();
+	}
+	if (!current && allow_recreate &&
+	    !atomic_load_explicit(&s_ohos_in_background, memory_order_acquire) &&
+	    !ohos_sdl3_is_in_background() && sdl.gl.context) {
+		SDL_GL_MakeCurrent(sdl.window, NULL);
+		SDL_GLContext old_ctx = sdl.gl.context;
+		SDL_GLContext rep = SDL_GL_CreateContext(sdl.window);
+		if (rep) {
+			if (old_ctx && old_ctx != rep)
+				SDL_GL_DeleteContext(old_ctx);
+			sdl.gl.context = rep;
+			gfx_force_gl_reset = true;
+			current = SDL_GL_GetCurrentContext();
 		}
 	}
 	return current;
@@ -3231,6 +3284,10 @@ void gfx_android_on_background(void)
 	android_reset_pacer_timestamps();
 	s_consecutive_idle_sleeps = 0;
 	android_set_timerslack_ns(ANDROID_TIMERSLACK_BG_NS);
+#elif defined(ALICEHUB_OHOS)
+	gfx_probe_gl_reset = true;
+	if (ohos_sdl3_has_valid_surface())
+		gfx_prepare_context_backup();
 #endif
 }
 
@@ -3250,6 +3307,12 @@ void gfx_android_on_foreground(void)
 		s_adpf_needs_focus_refresh = false;
 	}
 	android_reset_pacer_timestamps();
+	file_note_fs_mutation();
+#elif defined(ALICEHUB_OHOS)
+	gfx_probe_gl_reset = true;
+	wait_vsync = effective_wait_vsync(wait_vsync);
+	if (gfx_initialized && ohos_sdl3_has_valid_surface())
+		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 	file_note_fs_mutation();
 #endif
 }
@@ -3506,7 +3569,9 @@ static bool is_app_in_background(void)
 #ifdef __ANDROID__
 	return s_android_in_background;
 #elif defined(ALICEHUB_OHOS)
-	return atomic_load_explicit(&s_ohos_in_background, memory_order_acquire);
+	return atomic_load_explicit(&s_ohos_in_background, memory_order_acquire) ||
+	       ohos_sdl3_is_in_background() ||
+	       !ohos_sdl3_has_valid_surface();
 #else
 	return false;
 #endif
@@ -3763,12 +3828,17 @@ void gfx_swap(void)
 	if (s_android_in_background)
 		return;
 #elif defined(ALICEHUB_OHOS)
-	if (atomic_load_explicit(&s_ohos_in_background, memory_order_acquire))
+	if (atomic_load_explicit(&s_ohos_in_background, memory_order_acquire) ||
+	    ohos_sdl3_is_in_background() ||
+	    !ohos_sdl3_has_valid_surface())
 		return;
 #endif
 	gfx_recover_gl_if_needed();
 #ifdef __ANDROID__
 	if (!android_has_bound_draw_surface())
+		return;
+#elif defined(ALICEHUB_OHOS)
+	if (!ohos_sdl3_has_valid_surface())
 		return;
 #endif
 	if (!SDL_GL_GetCurrentContext() || !default_shader.program ||
@@ -4162,6 +4232,9 @@ bool gfx_release_context_backup_if_ready(void)
 #ifdef __ANDROID__
 	if (!last_swap_succeeded || !android_has_bound_draw_surface())
 		return false;
+#elif defined(ALICEHUB_OHOS)
+	if (!last_swap_succeeded || !ohos_sdl3_has_valid_surface())
+		return false;
 #endif
 	SDL_GLContext current = ensure_current_gl_context(false);
 	if (!current)
@@ -4278,7 +4351,7 @@ bool gfx_recover_gl_if_needed(void)
 	if (sdl.w > 0 && sdl.h > 0)
 		glViewport(0, 0, sdl.w, sdl.h);
 	apply_draw_target_color_mask(main_surface.handle);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
 	wait_vsync = effective_wait_vsync(wait_vsync);
 	SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #endif

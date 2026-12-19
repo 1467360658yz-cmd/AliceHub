@@ -749,12 +749,19 @@ static void update_texture(GLuint unit, struct movie_context *mc, int idx, plm_p
 {
 	glActiveTexture(unit);
 	glBindTexture(GL_TEXTURE_2D, mc->textures[idx]);
+#ifdef __vita__
+	const GLenum internal_fmt = GL_LUMINANCE;
+	const GLenum tex_fmt = GL_LUMINANCE;
+#else
+	const GLenum internal_fmt = GL_R8;
+	const GLenum tex_fmt = GL_RED;
+#endif
 	if (mc->tex_w[idx] == plane->width && mc->tex_h[idx] == plane->height) {
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, plane->width, plane->height,
-		                GL_RED, GL_UNSIGNED_BYTE, plane->data);
+		                tex_fmt, GL_UNSIGNED_BYTE, plane->data);
 	} else {
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, plane->width, plane->height, 0,
-		             GL_RED, GL_UNSIGNED_BYTE, plane->data);
+		glTexImage2D(GL_TEXTURE_2D, 0, internal_fmt, plane->width, plane->height, 0,
+		             tex_fmt, GL_UNSIGNED_BYTE, plane->data);
 		mc->tex_w[idx] = plane->width;
 		mc->tex_h[idx] = plane->height;
 	}

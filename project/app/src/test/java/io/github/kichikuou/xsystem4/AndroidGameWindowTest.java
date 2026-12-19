@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.os.Looper;
+import android.widget.Button;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -16,6 +17,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 
@@ -127,6 +129,105 @@ public class AndroidGameWindowTest {
             assertTrue((switched.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0);
         } finally {
             GameCatalog.INSTANCE.clearRunningGameRoot(activity);
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
+        }
+    }
+
+    @Test
+    public void gameHubUpdatesRunningStateOnExitBroadcastWhilePausedInMultiWindow() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File gamesRoot = new File(context.getFilesDir(), "games");
+        File gameDir = new File(gamesRoot, "Rance10");
+        write(new File(gameDir, "AliceStart.ini"),
+                "GameName = \"Rance 10\"\nCodeName = \"Rance10.ain\"\n");
+        write(new File(gameDir, "Rance10.ain"), "x");
+
+        try (ActivityController<SettingsActivity> seedCtrl =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            LauncherActivity.Companion.obtainGameList(seedCtrl.get(), true);
+        }
+
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                new ActivityManager.RunningAppProcessInfo(
+                        context.getPackageName() + ":game", 9240,
+                        new String[]{context.getPackageName()})));
+        GameCatalog.INSTANCE.writeRunningGameRoot(context, gameDir.getPath());
+
+        Intent hubIntent = new Intent(context, GameHubActivity.class);
+        hubIntent.putExtra(GameHubActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10);
+        hubIntent.putExtra(GameHubActivity.EXTRA_GAME_PATH, gameDir.getPath());
+
+        try (ActivityController<GameHubActivity> controller =
+                     Robolectric.buildActivity(GameHubActivity.class, hubIntent).setup()) {
+            GameHubActivity hub = controller.get();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            Button playBtn = hub.findViewById(R.id.btn_hub_play);
+            assertTrue("Expected Resume Game label while running, got: " + playBtn.getText(),
+                    playBtn.getText().toString().contains(hub.getString(R.string.hub_btn_resume_game)));
+
+            // Simulate split-screen / independent game window taking focus: Hub is paused but still started/visible.
+            controller.pause();
+            GameCatalog.INSTANCE.clearRunningGameRoot(context);
+            context.sendBroadcast(
+                    new Intent(GameCatalog.ACTION_GAME_PROCESS_EXITED).setPackage(context.getPackageName()));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertTrue("Paused-but-started Hub must switch from Running to Start on exit broadcast, got: " + playBtn.getText(),
+                    playBtn.getText().toString().contains(hub.getString(R.string.hub_btn_start_game)));
+
+            // Stopping the Hub must unregister the receiver cleanly.
+            controller.stop();
+        } finally {
+            GameCatalog.INSTANCE.clearRunningGameRoot(context);
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
+        }
+    }
+
+    @Test
+    public void launcherUpdatesRunningStateOnExitBroadcastWhilePausedInMultiWindow() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        AppSettings.INSTANCE.completeOnboarding(context, false);
+        File gamesRoot = new File(context.getFilesDir(), "games");
+        File gameDir = new File(gamesRoot, "Rance10");
+        write(new File(gameDir, "AliceStart.ini"),
+                "GameName = \"Rance 10\"\nCodeName = \"Rance10.ain\"\n");
+        write(new File(gameDir, "Rance10.ain"), "x");
+
+        try (ActivityController<SettingsActivity> seedCtrl =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            LauncherActivity.Companion.obtainGameList(seedCtrl.get(), true);
+        }
+
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                new ActivityManager.RunningAppProcessInfo(
+                        context.getPackageName() + ":game", 9241,
+                        new String[]{context.getPackageName()})));
+        GameCatalog.INSTANCE.writeRunningGameRoot(context, gameDir.getPath());
+
+        try (ActivityController<LauncherActivity> controller =
+                     Robolectric.buildActivity(LauncherActivity.class).setup()) {
+            LauncherActivity launcher = controller.get();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            java.lang.reflect.Field lastRunningField =
+                    LauncherActivity.class.getDeclaredField("lastRenderedRunningRoot");
+            lastRunningField.setAccessible(true);
+            assertEquals(gameDir.getPath(), lastRunningField.get(launcher));
+
+            // Simulate multi-window focus moving to :game: Launcher is paused but still started.
+            controller.pause();
+            GameCatalog.INSTANCE.clearRunningGameRoot(context);
+            context.sendBroadcast(
+                    new Intent(GameCatalog.ACTION_GAME_PROCESS_EXITED).setPackage(context.getPackageName()));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(null, lastRunningField.get(launcher));
+            controller.stop();
+        } finally {
+            GameCatalog.INSTANCE.clearRunningGameRoot(context);
             Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
         }
     }

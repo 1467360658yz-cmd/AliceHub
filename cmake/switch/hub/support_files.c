@@ -13,6 +13,9 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
+#ifdef ALICEHUB_VITA
+#include <psp2/io/stat.h>
+#endif
 
 enum { SUPPORT_REMOVE_BATCH = 64, SUPPORT_MAX_DEPTH = 64 };
 
@@ -24,14 +27,29 @@ static bool make_path(char out[HUB_PATH_SIZE], const char *dir, const char *name
 
 static bool walk_size(const char *path, uint64_t *bytes, unsigned depth)
 {
+#ifdef ALICEHUB_VITA
+    /* VitaSDK newlib struct stat.st_size is 32-bit signed off_t (overflows >= 2 GiB).
+     * Query 64-bit SceOff st_size directly via sceIoGetstat(). */
+    SceIoStat io_st;
+    if (sceIoGetstat(path, &io_st) < 0) {
+        struct stat st;
+        return lstat(path, &st) && errno == ENOENT;
+    }
+    if (!SCE_S_ISDIR(io_st.st_mode)) {
+        if (bytes && SCE_S_ISREG(io_st.st_mode) && io_st.st_size > 0)
+            *bytes += (uint64_t)io_st.st_size;
+        return true;
+    }
+#else
     struct stat st;
     if (lstat(path, &st))
         return errno == ENOENT;
     if (!S_ISDIR(st.st_mode)) {
-        if (bytes && S_ISREG(st.st_mode))
-            *bytes += st.st_size;
+        if (bytes && S_ISREG(st.st_mode) && st.st_size > 0)
+            *bytes += (uint64_t)st.st_size;
         return true;
     }
+#endif
     if (depth >= 32)
         return false;
     DIR *dir = opendir(path);
@@ -207,6 +225,21 @@ static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t 
             ok = false;
             continue;
         }
+#ifdef ALICEHUB_VITA
+        SceIoStat io_st;
+        if (sceIoGetstat(child, &io_st) < 0) {
+            struct stat cst;
+            if (!lstat(child, &cst) || errno != ENOENT)
+                ok = false;
+            continue;
+        }
+        if (SCE_S_ISREG(io_st.st_mode)) {
+            if (bytes && io_st.st_size > 0)
+                *bytes += (uint64_t)io_st.st_size;
+            if (files)
+                (*files)++;
+        }
+#else
         struct stat cst;
         if (lstat(child, &cst)) {
             if (errno != ENOENT)
@@ -219,6 +252,7 @@ static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t 
             if (files)
                 (*files)++;
         }
+#endif
     }
     if (closedir(dir))
         ok = false;

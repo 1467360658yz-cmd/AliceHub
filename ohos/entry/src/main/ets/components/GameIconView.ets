@@ -21,11 +21,26 @@ export struct GameIconView {
   @Prop isDark: boolean = false;
   @StorageProp('alicehub_icon_epoch') @Watch('onIconEpochChange') iconEpoch: number = 0;
   @StorageProp('alicehub_icon_visible_rev') @Watch('onIconVisibleChange') iconVisibleRev: number = 0;
+  @StorageProp('alicehub_app_foreground') appForeground: boolean = true;
   @State private pixelMap: image.PixelMap | null = null;
   private activeIconKey: string = '';
+  private retainedPixelMap: image.PixelMap | null = null;
+  private disposed: boolean = false;
+  private reloadTimerId: number = -1;
 
   aboutToAppear(): void {
+    this.disposed = false;
     this.loadIcon();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.activeIconKey = '';
+    if (this.reloadTimerId !== -1) {
+      clearTimeout(this.reloadTimerId);
+      this.reloadTimerId = -1;
+    }
+    this.unbindPixelMap();
   }
 
   private onIconFileChange(): void {
@@ -33,12 +48,49 @@ export struct GameIconView {
   }
 
   private onIconEpochChange(): void {
-    this.pixelMap = null;
+    this.unbindPixelMap();
+    if (!this.disposed && this.appForeground && this.iconFile.trim().length > 0) {
+      if (this.reloadTimerId !== -1) {
+        clearTimeout(this.reloadTimerId);
+      }
+      this.reloadTimerId = setTimeout(() => {
+        this.reloadTimerId = -1;
+        if (!this.disposed && this.appForeground && this.pixelMap === null && this.iconFile.trim().length > 0) {
+          this.loadIcon();
+        }
+      }, 0);
+    }
   }
 
   private onIconVisibleChange(): void {
-    if (this.pixelMap === null && this.iconFile.trim().length > 0) {
+    if (!this.disposed && this.pixelMap === null && this.iconFile.trim().length > 0) {
       this.loadIcon();
+    }
+  }
+
+  private bindPixelMap(pm: image.PixelMap | null): void {
+    if (pm === this.retainedPixelMap) {
+      this.pixelMap = pm;
+      return;
+    }
+    const catalogSvc: CatalogService = CatalogService.getInstance();
+    if (pm !== null) {
+      catalogSvc.retainIconPixelMap(pm);
+    }
+    const prev: image.PixelMap | null = this.retainedPixelMap;
+    this.retainedPixelMap = pm;
+    this.pixelMap = pm;
+    if (prev !== null) {
+      catalogSvc.releaseIconPixelMap(prev);
+    }
+  }
+
+  private unbindPixelMap(): void {
+    const prev: image.PixelMap | null = this.retainedPixelMap;
+    this.retainedPixelMap = null;
+    this.pixelMap = null;
+    if (prev !== null) {
+      CatalogService.getInstance().releaseIconPixelMap(prev);
     }
   }
 
@@ -46,22 +98,22 @@ export struct GameIconView {
     const key: string = this.iconFile.trim();
     this.activeIconKey = key;
     if (key.length === 0) {
-      this.pixelMap = null;
+      this.unbindPixelMap();
       return;
     }
     const cached: image.PixelMap | null | undefined = CatalogService.getInstance().getCachedIcon(key);
     if (cached !== undefined) {
-      this.pixelMap = cached;
+      this.bindPixelMap(cached);
       return;
     }
-    this.pixelMap = null;
+    this.unbindPixelMap();
     CatalogService.getInstance().loadIconPixelMap(key).then((pm: image.PixelMap | null) => {
-      if (this.activeIconKey === key) {
-        this.pixelMap = pm;
+      if (!this.disposed && this.activeIconKey === key) {
+        this.bindPixelMap(pm);
       }
     }).catch((_e: Error) => {
-      if (this.activeIconKey === key) {
-        this.pixelMap = null;
+      if (!this.disposed && this.activeIconKey === key) {
+        this.unbindPixelMap();
       }
     });
   }

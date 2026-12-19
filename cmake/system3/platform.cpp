@@ -25,6 +25,7 @@
 #endif
 #ifdef ALICEHUB_OHOS
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <hilog/log.h>
 #include <unistd.h>
@@ -54,6 +55,33 @@ extern "C" uint64_t alicehub_sys3_get_rendered_frame_count(void)
 
 extern "C" void alicehub_sys3_remove_idle_event_watch(void);
 extern "C" void alicehub_sys3_wake_idle(void);
+
+#ifdef ALICEHUB_OHOS
+extern void ags_mark_textures_lost();
+extern void ags_request_present();
+
+struct AliceHubS3UpscalerConfig {
+    char mode[32];
+    bool has_strength;
+    int strength;
+    bool has_deblur;
+    int deblur;
+    bool has_edge_threshold;
+    int edge_threshold;
+    bool has_softness;
+    int softness;
+    bool has_anti_ring;
+    int anti_ring;
+    bool has_vibrance;
+    int vibrance;
+    bool has_gamma;
+    int gamma_pct;
+    bool has_min_scale;
+    int min_scale_pct;
+};
+
+static void s3_ohos_apply_pending_upscaler_on_render_thread(bool mark_textures_lost);
+#endif
 
 #ifdef __EMSCRIPTEN__
 extern "C" void alicehub_sys3_remove_idle_event_watch(void)
@@ -203,8 +231,12 @@ extern "C" void alicehub_sys3_wake_idle(void)
 
 extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
 {
-    if (max_ms == 0)
+    if (max_ms == 0) {
+#ifdef ALICEHUB_OHOS
+        s3_ohos_apply_pending_upscaler_on_render_thread(true);
+#endif
         return;
+    }
 #ifdef __ANDROID__
     sys3_apply_desired_timerslack_on_current_thread();
 #endif
@@ -215,11 +247,17 @@ extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
     if (g_sys3_idle_wake_pending) {
         g_sys3_idle_wake_pending = false;
         pthread_mutex_unlock(&g_sys3_idle_mutex);
+#ifdef ALICEHUB_OHOS
+        s3_ohos_apply_pending_upscaler_on_render_thread(true);
+#endif
         return;
     }
     if (!g_sys3_idle_cond_ready) {
         pthread_mutex_unlock(&g_sys3_idle_mutex);
         SDL_Delay(max_ms);
+#ifdef ALICEHUB_OHOS
+        s3_ohos_apply_pending_upscaler_on_render_thread(true);
+#endif
         return;
     }
     struct timespec ts;
@@ -245,6 +283,9 @@ extern "C" void alicehub_sys3_idle_wait_ms(Uint32 max_ms)
             [] { return g_sys3_idle_wake_pending; });
     }
     g_sys3_idle_wake_pending = false;
+#endif
+#ifdef ALICEHUB_OHOS
+    s3_ohos_apply_pending_upscaler_on_render_thread(true);
 #endif
 }
 #endif
@@ -272,6 +313,9 @@ extern "C" void alicehub_sys3_set_timerslack_mode(int mode)
     sys3_set_desired_timerslack_ns(ns);
 #else
     (void)mode;
+#ifdef ALICEHUB_OHOS
+    s3_ohos_apply_pending_upscaler_on_render_thread(true);
+#endif
 #endif
 }
 
@@ -375,6 +419,9 @@ static bool sys3_desktop_vsync = true;
 
 bool alicehub_sys3_init_pacing()
 {
+#ifdef ALICEHUB_OHOS
+    s3_ohos_apply_pending_upscaler_on_render_thread(false);
+#endif
     const char *rate = SDL_getenv("ALICEHUB_TARGET_FPS");
     sys3_desktop_pacer_active = (rate && rate[0] != '\0');
     if (sys3_desktop_pacer_active)
@@ -387,6 +434,9 @@ bool alicehub_sys3_init_pacing()
 
 void alicehub_sys3_before_present()
 {
+#ifdef ALICEHUB_OHOS
+    s3_ohos_apply_pending_upscaler_on_render_thread(true);
+#endif
     if (sys3_desktop_pacer_active)
         frame_pacer_before_swap(&sys3_desktop_pacer, sys3_desktop_vsync);
 }
@@ -481,13 +531,60 @@ extern "C" __attribute__((visibility("default"))) int system3_main(int argc, cha
 }
 #elif defined(ALICEHUB_OHOS)
 int system3_entry(int argc, char **argv);
-extern void ags_mark_textures_lost();
 extern "C" void alicehub_system3_on_background(bool paused);
 
 namespace {
 std::mutex g_s3_ohos_err_mutex;
 std::string g_s3_ohos_last_error;
+
+std::mutex g_s3_ohos_upscaler_mutex;
+AliceHubS3UpscalerConfig g_s3_ohos_upscaler_staged{};
+bool g_s3_ohos_upscaler_pending = false;
+
+void s3_ohos_set_or_unset_env_int(const char *name, bool present, int value)
+{
+    if (!present) {
+        unsetenv(name);
+        return;
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%d", value);
+    setenv(name, buf, 1);
+}
 }  // namespace
+
+static void s3_ohos_apply_pending_upscaler_on_render_thread(bool mark_textures_lost)
+{
+    AliceHubS3UpscalerConfig cfg{};
+    bool has_pending = false;
+    {
+        std::lock_guard<std::mutex> lock(g_s3_ohos_upscaler_mutex);
+        if (g_s3_ohos_upscaler_pending) {
+            cfg = g_s3_ohos_upscaler_staged;
+            g_s3_ohos_upscaler_pending = false;
+            has_pending = true;
+        }
+    }
+    if (!has_pending)
+        return;
+
+    if (cfg.mode[0] != '\0')
+        setenv("ALICEHUB_UPSCALER", cfg.mode, 1);
+    else
+        unsetenv("ALICEHUB_UPSCALER");
+
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_STRENGTH", cfg.has_strength, cfg.strength);
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_DEBLUR", cfg.has_deblur, cfg.deblur);
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", cfg.has_edge_threshold, cfg.edge_threshold);
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_SOFTNESS", cfg.has_softness, cfg.softness);
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_ANTI_RING", cfg.has_anti_ring, cfg.anti_ring);
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_VIBRANCE", cfg.has_vibrance, cfg.vibrance);
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_GAMMA", cfg.has_gamma, cfg.gamma_pct);
+    s3_ohos_set_or_unset_env_int("ALICEHUB_UPSCALER_MIN_SCALE", cfg.has_min_scale, cfg.min_scale_pct);
+
+    if (mark_textures_lost)
+        ags_mark_textures_lost();
+}
 
 extern "C" __attribute__((visibility("default"))) void alicehub_s3_set_last_error(const char *msg)
 {
@@ -514,7 +611,13 @@ extern "C" __attribute__((visibility("default"))) int system3_main(int argc, cha
 {
     SDL_SetMainReady();
     SDL_SetHint("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "skip");
-    return system3_entry(argc, argv);
+    s3_ohos_apply_pending_upscaler_on_render_thread(false);
+    int rc = system3_entry(argc, argv);
+    {
+        std::lock_guard<std::mutex> lock(g_s3_ohos_upscaler_mutex);
+        g_s3_ohos_upscaler_pending = false;
+    }
+    return rc;
 }
 
 extern "C" __attribute__((visibility("default"))) void alicehub_s3_notify_background(bool in_background)
@@ -527,9 +630,32 @@ extern "C" __attribute__((visibility("default"))) void alicehub_s3_notify_backgr
     SDL_PushEvent(&ev);
 }
 
+extern "C" __attribute__((visibility("default"))) void alicehub_s3_set_upscaler_config(
+        const AliceHubS3UpscalerConfig *cfg)
+{
+    if (!cfg)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(g_s3_ohos_upscaler_mutex);
+        g_s3_ohos_upscaler_staged = *cfg;
+        g_s3_ohos_upscaler_staged.mode[sizeof(g_s3_ohos_upscaler_staged.mode) - 1] = '\0';
+        g_s3_ohos_upscaler_pending = true;
+    }
+    ags_request_present();
+    alicehub_sys3_wake_idle();
+}
+
 extern "C" __attribute__((visibility("default"))) void alicehub_s3_reload_upscaler(void)
 {
-    ags_mark_textures_lost();
+    bool pending = false;
+    {
+        std::lock_guard<std::mutex> lock(g_s3_ohos_upscaler_mutex);
+        pending = g_s3_ohos_upscaler_pending;
+    }
+    if (pending)
+        ags_request_present();
+    else
+        ags_mark_textures_lost();
     alicehub_sys3_wake_idle();
 }
 

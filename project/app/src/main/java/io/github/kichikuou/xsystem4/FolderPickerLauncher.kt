@@ -17,11 +17,22 @@ internal object FolderPickerLauncher {
         "com.google.android.documentsui"
     )
 
-    fun launch(activity: Activity, requestCode: Int): Boolean {
+    @JvmOverloads
+    fun launch(
+        activity: Activity,
+        requestCode: Int,
+        allowWrite: Boolean = false,
+        persistable: Boolean = true
+    ): Boolean {
         val baseIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            if (allowWrite) {
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+            if (persistable) {
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            }
         }
         try {
             activity.startActivityForResult(baseIntent, requestCode)
@@ -42,5 +53,15 @@ internal object FolderPickerLauncher {
             }
         }
         return false
+    }
+
+    fun showUnavailable(activity: Activity) {
+        val message = GamepadBridge.tr(
+            activity,
+            "未找到可用的文件夹选择器",
+            "フォルダピッカーが見つかりません",
+            "No folder picker available"
+        )
+        android.widget.Toast.makeText(activity, message, android.widget.Toast.LENGTH_SHORT).show()
     }
 }

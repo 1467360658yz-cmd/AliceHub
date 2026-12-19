@@ -76,7 +76,7 @@ static Cache *cg_cache;
 #endif
 
 /* static methods */
-static CG_TYPE check_cgformat(uint8_t *data);
+static CG_TYPE check_cgformat(uint8_t *data, size_t size);
 static void set_vspbank(uint8_t *pic, int bank, int width, int height);
 static SDL_Point set_display_loc(cgdata *cg);
 static void clear_display_loc();
@@ -144,23 +144,27 @@ static void cg_mosaic(cgdata *cg) {
  *   data: pointer to compressed data
  *   return: cg type 
 */
-static CG_TYPE check_cgformat(uint8_t *data) {
-	if (qnt_checkfmt(data)) {
+static CG_TYPE check_cgformat(uint8_t *data, size_t size) {
+	if (!data || size == 0) {
+		WARNING("Empty CG data");
+		return ALCG_UNKNOWN;
+	}
+	if (qnt_checkfmt_sized(data, size)) {
 		return ALCG_QNT;
-	} else if (pms256_checkfmt(data)) {
+	} else if (pms256_checkfmt_sized(data, size)) {
 		return ALCG_PMS8;
-	} else if (pms64k_checkfmt(data) && nact->ags.world_depth >= 15) {
+	} else if (pms64k_checkfmt_sized(data, size) && nact->ags.world_depth >= 15) {
 		return ALCG_PMS16;
-	} else if (bmp16m_checkfmt(data) && nact->ags.world_depth >= 15) {
+	} else if (size >= 54 && bmp16m_checkfmt(data) && nact->ags.world_depth >= 15) {
 		return ALCG_BMP24;
-	} else if (bmp256_checkfmt(data)) {
+	} else if (size >= 54 && bmp256_checkfmt(data)) {
 		return ALCG_BMP8;
-	} else if (vsp_checkfmt(data)) {
+	} else if (vsp_checkfmt_sized(data, size)) {
 		return ALCG_VSP;
-	} else if (jpeg_checkfmt(data) && nact->ags.world_depth >= 15) {
+	} else if (size >= 2 && jpeg_checkfmt(data) && nact->ags.world_depth >= 15) {
 		return ALCG_JPEG;
 #ifdef HAVE_WEBP
-	} else if (webp_checkfmt(data)) {
+	} else if (size >= 12 && webp_checkfmt(data)) {
 		return ALCG_WEBP;
 #endif
 	}
@@ -288,15 +292,15 @@ static cgdata *loader(int no) {
 	increment_cg_load_count(no);
 	
 	/* extract cg */
-	switch (check_cgformat(dfile->data)) {
+	switch (check_cgformat(dfile->data, (size_t)dfile->size)) {
 	case ALCG_VSP:
-		cg = vsp_extract(dfile->data);
+		cg = vsp_extract_sized(dfile->data, (size_t)dfile->size);
 		break;
 	case ALCG_PMS8:
-		cg = pms256_extract(dfile->data);
+		cg = pms256_extract_sized(dfile->data, (size_t)dfile->size);
 		break;
 	case ALCG_PMS16:
-		cg = pms64k_extract(dfile->data);
+		cg = pms64k_extract_sized(dfile->data, (size_t)dfile->size);
 		break;
 	case ALCG_BMP8:
 		cg = bmp256_extract(dfile->data);
@@ -305,7 +309,7 @@ static cgdata *loader(int no) {
 		cg = bmp16m_extract(dfile->data);
 		break;
 	case ALCG_QNT:
-		cg = qnt_extract(dfile->data);
+		cg = qnt_extract_sized(dfile->data, (size_t)dfile->size);
 		break;
 	case ALCG_JPEG:
 		cg = jpeg_extract(dfile->data, dfile->size);
@@ -581,7 +585,7 @@ int cg_load_with_filename(char *fname_utf8, int x, int y) {
 	
 	cg_set_display_location(x, y, OFFSET_ABSOLUTE_GC);
 	
-	type = check_cgformat(data);
+	type = check_cgformat(data, filesize > 0 ? (size_t)filesize : 0);
 	switch(type) {
 	case ALCG_BMP8:
 		cg = bmp256_extract(data);
@@ -652,7 +656,7 @@ void cg_clear_display_loc() {
 
 SDL_Surface *cg_load_as_sdlsurface_from_data(uint8_t *data, size_t size, bool mosaic, bool as_alpha) {
 
-	CG_TYPE type = check_cgformat(data);
+	CG_TYPE type = check_cgformat(data, size);
 #ifdef HAVE_WEBP
 	if (type == ALCG_WEBP)
 		return webp_extract(data, size);
@@ -661,13 +665,13 @@ SDL_Surface *cg_load_as_sdlsurface_from_data(uint8_t *data, size_t size, bool mo
 	cgdata *cg = NULL;
 	switch (type) {
 	case ALCG_PMS8:
-		cg = pms256_extract(data);
+		cg = pms256_extract_sized(data, size);
 		break;
 	case ALCG_PMS16:
-		cg = pms64k_extract(data);
+		cg = pms64k_extract_sized(data, size);
 		break;
 	case ALCG_QNT:
-		cg = qnt_extract(data);
+		cg = qnt_extract_sized(data, size);
 		break;
 	case ALCG_BMP24:
 		cg = bmp16m_extract(data);

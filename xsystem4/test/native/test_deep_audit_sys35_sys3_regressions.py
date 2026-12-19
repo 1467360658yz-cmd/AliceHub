@@ -1829,17 +1829,25 @@ cgdata *vsp_extract(uint8_t *data) {
     return cg;
 }
 bool pms256_checkfmt(uint8_t *d) { (void)d; return false; }
+bool pms256_checkfmt_sized(uint8_t *d, size_t s) { (void)s; return pms256_checkfmt(d); }
 bool pms64k_checkfmt(uint8_t *d) { (void)d; return false; }
+bool pms64k_checkfmt_sized(uint8_t *d, size_t s) { (void)s; return pms64k_checkfmt(d); }
 bool bmp256_checkfmt(uint8_t *d) { (void)d; return false; }
 bool bmp16m_checkfmt(uint8_t *d) { (void)d; return false; }
 bool qnt_checkfmt(uint8_t *d) { (void)d; return false; }
+bool qnt_checkfmt_sized(uint8_t *d, size_t s) { (void)s; return qnt_checkfmt(d); }
+bool vsp_checkfmt_sized(uint8_t *d, size_t s) { (void)s; return vsp_checkfmt(d); }
 bool jpeg_checkfmt(uint8_t *d) { (void)d; return false; }
 bool webp_checkfmt(uint8_t *d) { (void)d; return false; }
 cgdata *pms256_extract(uint8_t *d) { (void)d; return NULL; }
+cgdata *pms256_extract_sized(uint8_t *d, size_t s) { (void)s; return pms256_extract(d); }
 cgdata *pms64k_extract(uint8_t *d) { (void)d; return NULL; }
+cgdata *pms64k_extract_sized(uint8_t *d, size_t s) { (void)s; return pms64k_extract(d); }
 cgdata *bmp256_extract(uint8_t *d) { (void)d; return NULL; }
 cgdata *bmp16m_extract(uint8_t *d) { (void)d; return NULL; }
 cgdata *qnt_extract(uint8_t *d) { (void)d; return NULL; }
+cgdata *qnt_extract_sized(uint8_t *d, size_t s) { (void)s; return qnt_extract(d); }
+cgdata *vsp_extract_sized(uint8_t *d, size_t s) { (void)s; return vsp_extract(d); }
 cgdata *jpeg_extract(uint8_t *d) { (void)d; return NULL; }
 cgdata *webp_extract(uint8_t *d) { (void)d; return NULL; }
 void ags_drawCg(cgdata *cg, int x, int y, int br, int sc, bool ab) { (void)cg;(void)x;(void)y;(void)br;(void)sc;(void)ab; }

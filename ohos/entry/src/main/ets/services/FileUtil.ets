@@ -392,13 +392,33 @@ export async function copyFileToUriAsync(
 }
 
 export function uriToLocalPath(rawUri: string): string {
-  try {
-    if (rawUri.startsWith('file://')) {
+  if (rawUri.startsWith('/')) {
+    return rawUri;
+  }
+  if (rawUri.startsWith('file://')) {
+    try {
       const parsed: fileUri.FileUri = new fileUri.FileUri(rawUri);
-      return parsed.path;
+      if (parsed.path && parsed.path.length > 0) {
+        return parsed.path;
+      }
+    } catch (_err) {
+      // Fall through to safe fallback decoding below
     }
-  } catch (_err) {
-    // Fall through
+    const stripped: string = rawUri.slice('file://'.length);
+    const slashIdx: number = stripped.indexOf('/');
+    const candidate: string = slashIdx >= 0 ? stripped.slice(slashIdx) : stripped;
+    try {
+      return decodeURIComponent(candidate);
+    } catch (_decodeErr) {
+      return candidate;
+    }
+  }
+  if (rawUri.includes('://')) {
+    try {
+      return decodeURIComponent(rawUri);
+    } catch (_decodeErr) {
+      return rawUri;
+    }
   }
   return rawUri;
 }

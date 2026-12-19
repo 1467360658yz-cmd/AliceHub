@@ -374,7 +374,7 @@ export class GameStorageService {
     }
 
     const pickedUri: string = uris[0];
-    const pickedFileName: string = baseName(decodeURIComponent(uriToLocalPath(pickedUri)));
+    const pickedFileName: string = baseName(uriToLocalPath(pickedUri));
     const tempBase: string = joinPath(this.getCacheDir(), 'import_archive_' + Date.now().toString());
     const tempArchive: string = joinPath(tempBase, pickedFileName.length > 0 ? pickedFileName : 'game_archive.zip');
     const stagingDir: string = joinPath(tempBase, 'extracted');

@@ -7,7 +7,7 @@
 #define SECTOR 2048
 
 typedef struct {
-    FILE *file;
+    ImportReader reader;
     uint64_t size;
     unsigned stride, offset;
     bool joliet;
@@ -22,11 +22,12 @@ static uint32_t be32(const unsigned char *p)
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-static bool block_read(const Image *image, uint64_t lba, void *buffer, size_t n)
+static bool block_read(Image *image, uint64_t lba, void *buffer, size_t n)
 {
     uint64_t position = lba * image->stride + image->offset;
     return position <= image->size && n <= image->size - position &&
-           import_seek(image->file, position) && fread(buffer, 1, n, image->file) == n;
+           import_reader_seek(&image->reader, position) &&
+           import_reader_read(&image->reader, buffer, n);
 }
 
 static bool extent(const unsigned char *record, Extent *e)
@@ -111,7 +112,7 @@ static bool decode(const Image *image, const unsigned char *data, size_t len, ch
     return import_leaf(name);
 }
 
-static bool file_extract(const Image *image, Extent file, const char *path, const char *name,
+static bool file_extract(Image *image, Extent file, const char *path, const char *name,
                          const ImportCallbacks *cb)
 {
     const size_t buf_cap = (size_t)32 * SECTOR;
@@ -135,7 +136,7 @@ static bool file_extract(const Image *image, Extent file, const char *path, cons
     return !fclose(out) && ok;
 }
 
-static bool directory_extract(const Image *image, Extent dir, const char *dest, unsigned depth,
+static bool directory_extract(Image *image, Extent dir, const char *dest, unsigned depth,
                               uint32_t parents[IMPORT_DEPTH + 1], const ImportCallbacks *cb)
 {
     if (depth > IMPORT_DEPTH || !dir.size) return false;
@@ -171,16 +172,13 @@ static bool directory_extract(const Image *image, Extent dir, const char *dest, 
 
 bool import_iso(const char *source, const char *dest, const ImportCallbacks *cb)
 {
-    Image image = {.file = fopen(source, "rb")};
-    if (!image.file) return false;
-    struct stat st;
+    Image image = {0};
+    if (!import_reader_open(&image.reader, source))
+        return false;
+    image.size = image.reader.size;
     Extent root;
     uint32_t parents[IMPORT_DEPTH + 1];
-    bool ok = !fstat(fileno(image.file), &st) && st.st_size >= 0;
-    if (ok) {
-        image.size = st.st_size;
-        ok = descriptor(&image, &root) && directory_extract(&image, root, dest, 0, parents, cb);
-    }
-    fclose(image.file);
+    bool ok = descriptor(&image, &root) && directory_extract(&image, root, dest, 0, parents, cb);
+    import_reader_close(&image.reader);
     return ok;
 }

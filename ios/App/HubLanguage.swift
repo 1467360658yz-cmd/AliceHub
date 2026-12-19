@@ -410,3 +410,26 @@ enum CjkTextCodec {
         }.joined(separator: separator)
     }
 }
+
+extension URL {
+    /// Resolves the existing ancestor before appending missing components; Foundation does not resolve
+    /// ancestor symlinks consistently when the full path does not exist.
+    var canonicalFileURL: URL {
+        var ancestor = standardizedFileURL
+        var missing: [String] = []
+        while ancestor.path != "/" && !FileManager.default.fileExists(atPath: ancestor.path) {
+            missing.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+        }
+        var resolved = ancestor.resolvingSymlinksInPath().standardizedFileURL
+        for component in missing.reversed() { resolved.appendPathComponent(component) }
+        return resolved
+    }
+
+    func relativeFilePath(to root: URL) -> String? {
+        let path = canonicalFileURL.pathComponents
+        let base = root.canonicalFileURL.pathComponents
+        guard path.count > base.count, path.starts(with: base) else { return nil }
+        return path.dropFirst(base.count).joined(separator: "/")
+    }
+}

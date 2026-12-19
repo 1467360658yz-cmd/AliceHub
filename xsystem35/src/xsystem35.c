@@ -1139,12 +1139,12 @@ int xsystem35_main(int argc, char **argv) {
 	audio_meta_fini();
 	if (graphics_started) {
 		ags_remove();
-		font_fini();
 		cg_fini();
 		graphics_started = false;
 	} else {
 		SDL_Quit();
 	}
+	font_fini();
 	sl_fini();
 	v_set_names(0, NULL);
 	v_reset();

@@ -136,4 +136,83 @@ public class CustomPublicStorageDirectoryTest {
         assertFalse("unrelated nested folder must never receive .nomedia",
                 new File(unrelatedPhotos, ".nomedia").exists());
     }
+
+    @Test
+    public void crossProcessStorageFileOverridesStaleSharedPreferencesCache() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = tmp.newFolder("xproc-volume");
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        setStorageAccess(context);
+
+        File customA = new File(volume, "DirA/AliceHub");
+        File customB = new File(volume, "DirB/AliceHub");
+        assertTrue(customA.mkdirs());
+        assertTrue(customB.mkdirs());
+
+        // Seed initial state in prefs + file.
+        AppSettings.INSTANCE.setPublicStorage(context, true);
+        AppSettings.INSTANCE.setPublicStorageDirectory(context, customA.getAbsolutePath());
+        assertTrue(AppSettings.INSTANCE.prefersPublicStorage(context));
+        assertEquals(customA.getCanonicalPath(), AppSettings.INSTANCE.getPublicStorageDirectory(context));
+
+        File storageFile = new File(context.getFilesDir(), AppSettings.STORAGE_CONFIG_FILE_NAME);
+        assertTrue(storageFile.isFile());
+
+        // Simulate main process writing new config to .app_storage while :game still holds stale SharedPreferences.
+        long bumpedStamp = Math.max(System.currentTimeMillis(), storageFile.lastModified()) + 5_000L;
+        Files.write(
+                storageFile.toPath(),
+                ("public_storage=1\npublic_storage_directory=" + customB.getCanonicalPath() + "\n")
+                        .getBytes(StandardCharsets.UTF_8)
+        );
+        assertTrue(storageFile.setLastModified(bumpedStamp));
+        assertTrue(AppSettings.INSTANCE.prefersPublicStorage(context));
+        assertEquals(customB.getCanonicalPath(), AppSettings.INSTANCE.getPublicStorageDirectory(context));
+
+        // Simulate resetting to default directory and disabling public storage in another process:
+        // empty directory key must clear override rather than falling back to stale SharedPreferences.
+        Files.write(
+                storageFile.toPath(),
+                "public_storage=0\npublic_storage_directory=\n".getBytes(StandardCharsets.UTF_8)
+        );
+        assertTrue(storageFile.setLastModified(bumpedStamp + 5_000L));
+        assertFalse(AppSettings.INSTANCE.prefersPublicStorage(context));
+        assertNull(AppSettings.INSTANCE.getPublicStorageDirectory(context));
+        assertTrue(AppStorage.INSTANCE.isUsingDefaultSharedStorageDirectory(context));
+    }
+
+    @Test
+    public void canonicalPathsArePersistedAndMatchedAcrossMountAliases() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = tmp.newFolder("canon-volume");
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        setStorageAccess(context);
+
+        File aliasVolume = new File(tmp.getRoot(), "canon_mount_alias");
+        Files.createSymbolicLink(aliasVolume.toPath(), volume.toPath());
+
+        File realCustom = new File(volume, "CustomRoot");
+        assertTrue(realCustom.mkdirs());
+        File aliasedCustom = new File(aliasVolume, "CustomRoot");
+
+        AppSettings.INSTANCE.setPublicStorage(context, true);
+        AppSettings.INSTANCE.setPublicStorageDirectory(context, aliasedCustom.getAbsolutePath());
+        assertEquals(realCustom.getCanonicalPath(), AppSettings.INSTANCE.getPublicStorageDirectory(context));
+        assertFalse(AppStorage.INSTANCE.isUsingDefaultSharedStorageDirectory(context));
+
+        // resolveSavePath must match aliased shared save paths via canonical resolution.
+        File savesDir = new File(realCustom, "saves/Rance10");
+        assertTrue(savesDir.mkdirs());
+        String aliasedSavePath = new File(aliasVolume, "CustomRoot/saves/Rance10/slot01.asd").getAbsolutePath();
+        String resolvedSave = AppStorage.INSTANCE.resolveSavePath(context, aliasedSavePath, true);
+        assertEquals(new File(savesDir, "slot01.asd").getCanonicalPath(), new File(resolvedSave).getCanonicalPath());
+
+        // Setting the default directory via symlink alias clears the override to null.
+        File aliasedDefault = new File(aliasVolume, "AliceHub");
+        AppSettings.INSTANCE.setPublicStorageDirectory(context, aliasedDefault.getAbsolutePath());
+        assertNull(AppSettings.INSTANCE.getPublicStorageDirectory(context));
+        assertTrue(AppStorage.INSTANCE.isUsingDefaultSharedStorageDirectory(context));
+    }
 }

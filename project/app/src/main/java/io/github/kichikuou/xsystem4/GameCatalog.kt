@@ -12118,13 +12118,17 @@ object GameCatalog {
     }
 
     fun launchGameItem(activity: Activity, item: Item) {
+        if (activity.isFinishing || activity.isDestroyed) return
         if (item.error != null) {
             AlertDialog.Builder(activity)
                 .setTitle(R.string.error)
                 .setMessage(item.error)
                 .setPositiveButton(R.string.ok, null)
                 .show()
-                .also { HighRefreshRate.apply(it) }
+                .also {
+                    HighRefreshRate.apply(it)
+                    (activity as? ThemedActivity)?.trackHostedDialog(it)
+                }
             return
         }
         if (item.savedir == null) return
@@ -12134,7 +12138,10 @@ object GameCatalog {
                 .setMessage(R.string.link_error_not_readable)
                 .setPositiveButton(R.string.ok, null)
                 .show()
-                .also { HighRefreshRate.apply(it) }
+                .also {
+                    HighRefreshRate.apply(it)
+                    (activity as? ThemedActivity)?.trackHostedDialog(it)
+                }
             return
         }
         val cachedEngine = item.cachedEngine
@@ -12168,6 +12175,7 @@ object GameCatalog {
         val upscaling = GameUpscaling.getConfig(activity, item.path)
         val targetRoot = item.path.path
         fun startGame(clearTask: Boolean) {
+            if (activity.isFinishing || activity.isDestroyed) return
             startXSystem4Activity(
                 context = activity,
                 gameRoot = targetRoot,
@@ -12204,15 +12212,20 @@ object GameCatalog {
                     waitForGameProcessExit(
                         activity = activity,
                         onExited = {
-                            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
-                                startGame(clearTask = true)
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                                    startGame(clearTask = true)
+                                }
                             }
                         }
                     )
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
-                .also { HighRefreshRate.apply(it) }
+                .also {
+                    HighRefreshRate.apply(it)
+                    (activity as? ThemedActivity)?.trackHostedDialog(it)
+                }
             return
         }
 
@@ -12221,8 +12234,10 @@ object GameCatalog {
             waitForGameProcessExit(
                 activity = activity,
                 onExited = {
-                    WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
-                        startGame(clearTask = true)
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                            startGame(clearTask = true)
+                        }
                     }
                 }
             )
@@ -12286,6 +12301,7 @@ object GameCatalog {
         dirReqCode: Int,
         onLinkDirectPath: (() -> Unit)? = null
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val options = if (onLinkDirectPath != null) {
             arrayOf(
                 activity.getString(R.string.game_opt_zip),
@@ -12314,19 +12330,25 @@ object GameCatalog {
                         }
                     }
                     1 -> {
-                        activity.startActivityForResult(
-                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            },
-                            dirReqCode
-                        )
+                        if (!FolderPickerLauncher.launch(
+                                activity,
+                                dirReqCode,
+                                allowWrite = false,
+                                persistable = false
+                            )
+                        ) {
+                            FolderPickerLauncher.showUnavailable(activity)
+                        }
                     }
                     2 -> onLinkDirectPath?.invoke()
                 }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
-            .also { HighRefreshRate.apply(it) }
+            .also {
+                HighRefreshRate.apply(it)
+                (activity as? ThemedActivity)?.trackHostedDialog(it)
+            }
     }
 
     private fun startXSystem4Activity(

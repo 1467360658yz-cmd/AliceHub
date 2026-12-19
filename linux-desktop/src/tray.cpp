@@ -3,6 +3,7 @@
 #include <QMenu>
 #include <QAction>
 #include <QCoreApplication>
+#include <QPoint>
 #ifdef HAVE_KSNI
 #include <KStatusNotifierItem>
 #endif
@@ -11,6 +12,7 @@
 #endif
 
 Tray::Tray(QObject *parent) : QObject(parent) {}
+Tray::~Tray() = default;
 
 bool Tray::available() const
 {
@@ -25,17 +27,30 @@ void Tray::setWindow(QWindow *w)
 {
     m_window = w;
 #ifdef HAVE_KSNI
+    if (m_item)
+        return;
     auto *sni = new KStatusNotifierItem(QStringLiteral("org.alicehub.AliceHub"), this);
     sni->setIconByName(QStringLiteral("org.alicehub.AliceHub"));
     sni->setTitle(QStringLiteral("AliceHub"));
     sni->setCategory(KStatusNotifierItem::ApplicationStatus);
     sni->setStatus(KStatusNotifierItem::Active);
+    auto showWindow = [this] {
+        if (m_window) {
+            m_window->show();
+            m_window->raise();
+            m_window->requestActivate();
+        }
+    };
     auto *menu = new QMenu();                       // owned by the SNI
-    menu->addAction(tr("Show AliceHub"), this, [this] { if (m_window) { m_window->show(); m_window->raise(); m_window->requestActivate(); } });
+    menu->addAction(tr("Show AliceHub"), this, showWindow);
     menu->addSeparator();
     menu->addAction(tr("Quit"), this, &Tray::quitRequested);
     sni->setContextMenu(menu);
+    QObject::connect(sni, &KStatusNotifierItem::activateRequested, this, [showWindow](bool, const QPoint &) {
+        showWindow();
+    });
     m_item = sni;
+    emit availableChanged();
 #endif
 }
 

@@ -52,3 +52,10 @@ rm -rf \
   "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/support" \
   "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/artwork"
 rm -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/fonts/mincho.ttf"
+
+commit_epoch=$(git -C "$root" show -s --format=%ct HEAD 2>/dev/null || true)
+if [[ "$commit_epoch" =~ ^[0-9]+$ && "$commit_epoch" -gt 0 ]]; then
+  printf '%s\n' "$commit_epoch" > "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/commit-epoch.txt"
+else
+  rm -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/commit-epoch.txt"
+fi

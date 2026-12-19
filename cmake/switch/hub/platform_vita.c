@@ -36,8 +36,10 @@
 #include <psp2/sysmodule.h>
 
 #ifdef ALICEHUB_HUB_APP
+#include "fs_util.h"
 #include "hub.h"
 #include "model.h"
+#include "update_screen.h"
 #include <SDL.h>
 #include <curl/curl.h>
 #endif
@@ -1081,6 +1083,22 @@ bool hub_text_prompt(HubApp *app, const char *header, const char *guide,
  * Multi-SELF Engine Launch via sceAppMgrLoadExec
  * ========================================================================= */
 
+static bool vita_ensure_parent_dirs(const char *path)
+{
+    if (!path || !*path)
+        return false;
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path)
+        return true;
+    char parent[HUB_PATH_SIZE];
+    size_t len = (size_t)(slash - path);
+    if (len >= sizeof(parent))
+        return false;
+    memcpy(parent, path, len);
+    parent[len] = '\0';
+    return vita_mkdir_p(parent);
+}
+
 bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
 {
     if (!game)
@@ -1106,6 +1124,24 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         return false;
     }
 
+    char save_dir[HUB_PATH_SIZE] = {0};
+    if (!hub_game_save_path(hub_root(), game, save_dir)) {
+        snprintf(error, 160, "Save directory path is too long.");
+        return false;
+    }
+    if (!vita_ensure_parent_dirs(save_dir)) {
+        snprintf(error, 160, "Cannot create save parent directory.");
+        return false;
+    }
+    if (!hub_save_recover(save_dir)) {
+        snprintf(error, 160, "Could not recover interrupted save data.");
+        return false;
+    }
+    if (!vita_mkdir_p(save_dir)) {
+        snprintf(error, 160, "Cannot create a writable save folder.");
+        return false;
+    }
+
     HubHandoff request = {0};
     request.game = *game;
     hub_handoff_clear(hub_root(), true);
@@ -1114,15 +1150,38 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         return false;
     }
 
+    /* Stop and join active Hub workers before sceAppMgrLoadExec() replaces the process.
+     * Snapshot registered lifecycle nodes so they can be restored if exec fails. */
+    enum { VITA_MAX_LIFECYCLE_SAVE = 64 };
+    HubLifecycleNode *saved_nodes[VITA_MAX_LIFECYCLE_SAVE];
+    HubLifecycleCallback saved_cbs[VITA_MAX_LIFECYCLE_SAVE];
+    void *saved_datas[VITA_MAX_LIFECYCLE_SAVE];
+    size_t saved_count = 0;
+    pthread_mutex_lock(&vita_lifecycle_mutex);
+    for (HubLifecycleNode *cur = vita_lifecycle_head; cur && saved_count < VITA_MAX_LIFECYCLE_SAVE; cur = cur->next) {
+        saved_nodes[saved_count] = cur;
+        saved_cbs[saved_count] = cur->callback;
+        saved_datas[saved_count] = cur->userdata;
+        ++saved_count;
+    }
+    pthread_mutex_unlock(&vita_lifecycle_mutex);
+
+    hub_lifecycle_notify_exit();
+    hub_stop_update_check();
+    fflush(NULL);
+
     char *argv[] = { (char *)HUB_REQUEST_ARG, NULL };
     int rc = sceAppMgrLoadExec(self_path, argv, NULL);
     if (rc < 0) {
         hub_handoff_clear(hub_root(), false);
+        for (size_t i = saved_count; i-- > 0; )
+            hub_lifecycle_register(saved_nodes[i], saved_cbs[i], saved_datas[i]);
         snprintf(error, 160, "sceAppMgrLoadExec failed (0x%08x).", (unsigned)rc);
         return false;
     }
 
-    hub_request_quit(app);
+    if (app)
+        hub_request_quit(app);
     return true;
 }
 

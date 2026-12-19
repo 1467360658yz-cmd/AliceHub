@@ -150,7 +150,6 @@ const state = {
   onlineSearch: '',
   onlineDownloadAbort: null,
   onlineDownloadBusy: false,
-  streamLaunchPending: false,
   launchAbortController: null,
   streamHeaderAbort: null,
   streamPreloader: null,
@@ -1235,7 +1234,8 @@ function handleStreamNetworkActivity(delta) {
   }
 }
 
-async function startGame(game) {
+async function startGame(game, options = {}) {
+  const { getInitialPersist = null } = options;
   if (state.activeRuntime || state.launching) return;
   if (game.sourceType === 'online-stream' && !isOnlineConsentGranted(state.onlineSettings)) {
     showToast(t('online.consentRequired'), { duration: 4000 });
@@ -1375,7 +1375,11 @@ async function startGame(game) {
         els.playerEngineBadge.textContent = engineDisplayName(launchGame.engine);
         els.playerEngineBadge.className = `badge badge-engine badge-${launchGame.engine}`;
         if (els.btnQuickSave) els.btnQuickSave.hidden = launchGame.engine !== 'xsystem4';
-        saveLibraryGame(launchGame).catch(() => {});
+        Promise.resolve(typeof getInitialPersist === 'function' ? getInitialPersist() : null)
+          .catch(() => {})
+          .then(() => saveLibraryGame(launchGame))
+          .then(() => refreshLibrary())
+          .catch(() => {});
       } catch (err) {
         if (isCancelled() || err?.name === 'AbortError') {
           abortBackToLibrary();
@@ -2687,6 +2691,32 @@ function closeOnlineModal() {
   syncModalOpenClass();
 }
 
+export function launchCatalogEntrySync({
+  entry,
+  existing = null,
+  uiLang = getLang(),
+  closeModal = closeOnlineModal,
+  launch = startGame,
+  saveGame = saveLibraryGame,
+  refresh = refreshLibrary,
+  isLaunching = () => state.launching,
+  isBusy = () => state.launching || Boolean(state.activeRuntime),
+  isModalHidden = () => Boolean(els.onlineModal?.hidden),
+}) {
+  if (isModalHidden() || isBusy()) return null;
+  const record = existing || createStreamingLibraryRecord(entry, uiLang);
+  closeModal();
+  let initialPersist = null;
+  launch(record, { getInitialPersist: () => initialPersist });
+  if (!existing && isLaunching()) {
+    initialPersist = Promise.resolve()
+      .then(() => saveGame(record))
+      .then(() => refresh())
+      .catch(() => {});
+  }
+  return { record, initialPersist };
+}
+
 function renderOnlineEnginePills() {
   for (const btn of document.querySelectorAll('.filter-pill[data-online-engine]')) {
     const active = btn.dataset.onlineEngine === state.onlineFilterEngine;
@@ -2827,24 +2857,8 @@ async function renderOnlineCatalog() {
     playBtn.type = 'button';
     playBtn.className = 'btn btn-primary online-card-stream-btn';
     playBtn.textContent = existing ? t('online.playNow') : t('online.streamPlay');
-    playBtn.addEventListener('click', async () => {
-      if (state.streamLaunchPending || state.launching || state.activeRuntime) return;
-      state.streamLaunchPending = true;
-      playBtn.disabled = true;
-      try {
-        let record = existing;
-        if (!record) {
-          record = createStreamingLibraryRecord(entry, getLang());
-          await saveLibraryGame(record);
-          await refreshLibrary();
-        }
-        if (els.onlineModal.hidden) return;
-        closeOnlineModal();
-        startGame(record);
-      } finally {
-        state.streamLaunchPending = false;
-        playBtn.disabled = false;
-      }
+    playBtn.addEventListener('click', () => {
+      launchCatalogEntrySync({ entry, existing });
     });
     actions.appendChild(playBtn);
 

@@ -22,6 +22,8 @@
 /* $Id: s39ain.c,v 1.9 2003/07/21 23:06:47 chikama Exp $ */
 
 #include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,16 +63,51 @@ static bool s39ain_msg_is_valid_utf8(const uint8_t *s, bool *has_non_ascii) {
 	return true;
 }
 
+static bool s39ain_read_cstr(unsigned char **p, const unsigned char *end, char **out) {
+	if (*p >= end)
+		return false;
+	size_t rem = (size_t)(end - *p);
+	const unsigned char *nul = memchr(*p, '\0', rem);
+	if (!nul)
+		return false;
+	*out = (char *)(*p);
+	*p = (unsigned char *)(nul + 1);
+	return true;
+}
+
+static bool s39ain_read_u32(unsigned char **p, const unsigned char *end, uint32_t *out) {
+	if ((size_t)(end - *p) < 4)
+		return false;
+	*out = (uint32_t)LittleEndian_getDW(*p, 0);
+	*p += 4;
+	return true;
+}
+
+static bool s39ain_read_u16(unsigned char **p, const unsigned char *end, uint16_t *out) {
+	if ((size_t)(end - *p) < 2)
+		return false;
+	*out = (uint16_t)LittleEndian_getW(*p, 0);
+	*p += 2;
+	return true;
+}
+
+void s39ain_fini(S39AIN *ain);
+
 /*
   system39.ain の読み込み
 */
 bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
 	FILE *fp;
 	long len;
-	char *buf;
-	unsigned char *p;
+	char *buf = NULL;
+	unsigned char *p, *end;
+	bool has_vari = false;
 	int i;
-	
+
+	if (!path_to_ain || !ain)
+		return false;
+	memset(ain, 0, sizeof(*ain));
+
 	char *resolved_ain = fc_resolve_existing_path(path_to_ain);
 	fp = fopen(resolved_ain ? resolved_ain : path_to_ain, "rb");
 	free(resolved_ain);
@@ -78,15 +115,21 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
 		WARNING("fail to open %s", path_to_ain);
 		return false;
 	}
-	
-	fseek(fp, 0, SEEK_END);
-	len = ftell(fp);
-	if (len < 20) {
-		WARNING("%s: ain file too small (%ld bytes)", path_to_ain, len);
+
+	if (fseek(fp, 0, SEEK_END) != 0) {
 		fclose(fp);
 		return false;
 	}
-	fseek(fp, 0, SEEK_SET);
+	len = ftell(fp);
+	if (len < 20 || len > 256L * 1024 * 1024) {
+		WARNING("%s: invalid ain file size (%ld bytes)", path_to_ain, len);
+		fclose(fp);
+		return false;
+	}
+	if (fseek(fp, 0, SEEK_SET) != 0) {
+		fclose(fp);
+		return false;
+	}
 	buf = malloc((size_t)len + 4); /* +4 : VARI/MSGI... 拡張のため */
 	if (!buf) {
 		fclose(fp);
@@ -100,108 +143,153 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
 	}
 	memset(buf + len, 0, 4);
 	fclose(fp);
-	
+
 	p = (unsigned char *)buf;
+	end = (unsigned char *)buf + (size_t)len;
 	/* first check */
 	if (0 != memcmp(p, "AIN", 3)) {
 		WARNING("%s is not ain file", path_to_ain);
 		free(buf);
 		return false;
 	}
-	
+
 	/* decode .ain file (thanx to Tajiri) */
-	i = (int)(len - 4);
-	p = (unsigned char *)buf + 4;
-	for (; i > 0; i--) {
-		unsigned char b = (*p) >> 6;
-		unsigned char c = (*p) << 2;
-		*p = b | c;
-		p++;
+	for (size_t k = 4; k < (size_t)len; k++) {
+		unsigned char b = ((unsigned char)buf[k]) >> 6;
+		unsigned char c = (unsigned char)(((unsigned char)buf[k]) << 2);
+		buf[k] = (char)(b | c);
 	}
-	
+
 	p = (unsigned char *)buf + 8;
-	if (0 != memcmp(p, "HEL0", 4)) {
+	if ((size_t)(end - p) < 12 || 0 != memcmp(p, "HEL0", 4)) {
 		WARNING("%s is illigal ain file", path_to_ain);
 		free(buf);
 		return false;
 	}
 	p += 8;
-	ain->dllnum = LittleEndian_getDW(p, 0);
-	ain->dll = calloc(ain->dllnum, sizeof(S39AIN_DLLINF));
-	
-	p += 4;
+	uint32_t dllnum_u32 = 0;
+	if (!s39ain_read_u32(&p, end, &dllnum_u32) ||
+	    dllnum_u32 > (uint32_t)INT_MAX ||
+	    (size_t)dllnum_u32 > (size_t)(end - p) / 5) {
+		WARNING("%s: invalid DLL count (%u)", path_to_ain, dllnum_u32);
+		goto err;
+	}
+	if (dllnum_u32 > 0) {
+		ain->dll = calloc(dllnum_u32, sizeof(S39AIN_DLLINF));
+		if (!ain->dll)
+			goto err;
+		ain->dllnum = (int)dllnum_u32;
+	}
+
 	for (i = 0; i < ain->dllnum; i++) {
-		int fn, j;
-		
-		ain->dll[i].name = p;
-		p += strlen(p) + 1;
-		
-		fn = LittleEndian_getDW(p, 0); /* number of function in DLL */
-		p += 4;
-		
-		ain->dll[i].function_num = fn;
-		ain->dll[i].function = malloc(sizeof(S39AIN_DLLFN) * fn);
-		for (j = 0; j < fn; j++) {
-			int argc, k;
-			
-			ain->dll[i].function[j].name = p;
-			p += strlen(p) + 1;
-			
-			argc = LittleEndian_getDW(p, 0); /* number of argument */
-			p += 4;
-			
-			ain->dll[i].function[j].argc = argc;
-			ain->dll[i].function[j].argv = malloc(sizeof(int) * argc);
-			for (k = 0; k < argc; k++) {
-				ain->dll[i].function[j].argv[k] = LittleEndian_getDW(p, 0);
-				p += 4;
+		uint32_t fn_u32 = 0;
+		if (!s39ain_read_cstr(&p, end, &ain->dll[i].name))
+			goto err;
+		if (!s39ain_read_u32(&p, end, &fn_u32) ||
+		    fn_u32 > (uint32_t)INT_MAX ||
+		    (size_t)fn_u32 > (size_t)(end - p) / 5)
+			goto err;
+
+		if (fn_u32 > 0) {
+			ain->dll[i].function = calloc(fn_u32, sizeof(S39AIN_DLLFN));
+			if (!ain->dll[i].function)
+				goto err;
+			ain->dll[i].function_num = (int)fn_u32;
+		}
+		for (int j = 0; j < ain->dll[i].function_num; j++) {
+			uint32_t argc_u32 = 0;
+			if (!s39ain_read_cstr(&p, end, &ain->dll[i].function[j].name))
+				goto err;
+			if (!s39ain_read_u32(&p, end, &argc_u32) ||
+			    argc_u32 > (uint32_t)INT_MAX ||
+			    (size_t)argc_u32 > (size_t)(end - p) / 4)
+				goto err;
+
+			if (argc_u32 > 0) {
+				ain->dll[i].function[j].argv = malloc(sizeof(int) * (size_t)argc_u32);
+				if (!ain->dll[i].function[j].argv)
+					goto err;
+				ain->dll[i].function[j].argc = (int)argc_u32;
+			}
+			for (int k = 0; k < ain->dll[i].function[j].argc; k++) {
+				uint32_t arg_type = 0;
+				if (!s39ain_read_u32(&p, end, &arg_type))
+					goto err;
+				ain->dll[i].function[j].argv[k] = (int)arg_type;
 			}
 			ain->dll[i].function[j].entrypoint = NULL;
 		}
 	}
-	
+
 	/* check FUNC */
-	if (0 == strncmp(p, "FUNC", 4)) {
-		ain->fncnum = LittleEndian_getDW(p, 8);
-		
-		ain->fnc = malloc(sizeof(S39AIN_FUNCNAME) * ain->fncnum);
+	if ((size_t)(end - p) >= 4 && 0 == memcmp(p, "FUNC", 4)) {
+		if ((size_t)(end - p) < 12)
+			goto err;
+		uint32_t fncnum_u32 = (uint32_t)LittleEndian_getDW(p, 8);
 		p += 12;
-		
+		if (fncnum_u32 > (uint32_t)INT_MAX || (size_t)fncnum_u32 > (size_t)(end - p) / 7)
+			goto err;
+		if (fncnum_u32 > 0) {
+			ain->fnc = calloc(fncnum_u32, sizeof(S39AIN_FUNCNAME));
+			if (!ain->fnc)
+				goto err;
+			ain->fncnum = (int)fncnum_u32;
+		}
 		for (i = 0; i < ain->fncnum; i++) {
-			ain->fnc[i].name = p;
-			p += strlen(p) + 1;
-			ain->fnc[i].page  = LittleEndian_getW(p, 0);
-			ain->fnc[i].index = LittleEndian_getDW(p, 2);
-			p += 6;
+			uint16_t page = 0;
+			uint32_t index = 0;
+			if (!s39ain_read_cstr(&p, end, &ain->fnc[i].name) ||
+			    !s39ain_read_u16(&p, end, &page) ||
+			    !s39ain_read_u32(&p, end, &index))
+				goto err;
+			ain->fnc[i].page  = (int)page;
+			ain->fnc[i].index = (int)index;
 		}
 	}
-	
+
 	/* check VARI */
-	if (0 == strncmp(p, "VARI", 4)) {
-		ain->varnum = LittleEndian_getDW(p, 8);
-
-		ain->var = malloc(sizeof(char *) * ain->varnum);
+	if ((size_t)(end - p) >= 4 && 0 == memcmp(p, "VARI", 4)) {
+		if ((size_t)(end - p) < 12)
+			goto err;
+		uint32_t varnum_u32 = (uint32_t)LittleEndian_getDW(p, 8);
 		p += 12;
-
+		if (varnum_u32 > (uint32_t)INT_MAX || (size_t)varnum_u32 > (size_t)(end - p))
+			goto err;
+		if (varnum_u32 > 0) {
+			ain->var = calloc(varnum_u32, sizeof(char *));
+			if (!ain->var)
+				goto err;
+			ain->varnum = (int)varnum_u32;
+		}
 		for (i = 0; i < ain->varnum; i++) {
-			ain->var[i] = p;
-			p += strlen(p) + 1;
+			if (!s39ain_read_cstr(&p, end, &ain->var[i]))
+				goto err;
 		}
-		v_set_names(ain->varnum, ain->var);
+		has_vari = true;
 	}
-	
+
 	/* check MSGI */
-	if (0 == strncmp(p, "MSGI", 4)) {
-		ain->msgnum = LittleEndian_getDW(p, 8);
-		
-		ain->msg = malloc(sizeof(char *) * ain->msgnum);
+	if ((size_t)(end - p) >= 4 && 0 == memcmp(p, "MSGI", 4)) {
+		if ((size_t)(end - p) < 12)
+			goto err;
+		uint32_t msgnum_u32 = (uint32_t)LittleEndian_getDW(p, 8);
 		p += 12;
-		
+		if (msgnum_u32 > (uint32_t)INT_MAX || (size_t)msgnum_u32 > (size_t)(end - p))
+			goto err;
+		if (msgnum_u32 > 0) {
+			ain->msg = calloc(msgnum_u32, sizeof(char *));
+			if (!ain->msg)
+				goto err;
+			ain->msgnum = (int)msgnum_u32;
+		}
 		for (i = 0; i < ain->msgnum; i++) {
-			ain->msg[i] = p;
-			p += strlen(p) + 1;
+			if (!s39ain_read_cstr(&p, end, &ain->msg[i]))
+				goto err;
 		}
 	}
+
+	if (has_vari)
+		v_set_names(ain->varnum, ain->var);
 
 	if (!sys_isCharacterEncodingLocked() && ain->msgnum > 0) {
 		int sjis_err = 0, gbk_err = 0, gbk_valid = 0, gb2312_valid = 0;
@@ -242,25 +330,45 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
 	ain->file_data = buf;
 #endif
 	return true;
+
+err:
+	WARNING("%s: corrupt or truncated ain file", path_to_ain);
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
+	ain->file_data = buf;
+	s39ain_fini(ain);
+#else
+	s39ain_fini(ain);
+	free(buf);
+#endif
+	return false;
 }
 
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 void s39ain_fini(S39AIN *ain) {
+	if (!ain)
+		return;
 	s39ain_reset(ain);
-	for (int i = 0; i < ain->dllnum; i++) {
-		for (int j = 0; j < ain->dll[i].function_num; j++)
-			free(ain->dll[i].function[j].argv);
-		free(ain->dll[i].function);
+	if (ain->dll) {
+		for (int i = 0; i < ain->dllnum; i++) {
+			if (ain->dll[i].function) {
+				for (int j = 0; j < ain->dll[i].function_num; j++)
+					free(ain->dll[i].function[j].argv);
+				free(ain->dll[i].function);
+			}
+		}
+		free(ain->dll);
 	}
-	free(ain->dll);
 	free(ain->fnc);
 	free(ain->var);
 	free(ain->msg);
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	free(ain->file_data);
-}
 #endif
+	memset(ain, 0, sizeof(*ain));
+}
 
 void s39ain_reset(S39AIN *ain) {
+	if (!ain || !ain->dll)
+		return;
 	for (int i = 0; i < ain->dllnum; i++) {
 		if (ain->dll[i].reset)
 			ain->dll[i].reset();

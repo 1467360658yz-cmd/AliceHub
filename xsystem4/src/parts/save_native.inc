@@ -1127,17 +1127,40 @@ static bool npe_read_ll_sprite(struct native_pe_reader *r, struct parts *parts,
 					if (old_cgs[i]->size == 0 || new_cgs[i]->size == 0)
 						continue;
 					int lib_idx = parts_flat_find_library(state->flat.flat, old_cgs[i]->text);
-					if (lib_idx >= 0 && (size_t)lib_idx < state->flat.nr_libraries) {
-						int cg_no = 0;
-						struct cg *cg = asset_cg_load_by_name(new_cgs[i]->text, &cg_no);
-						if (cg) {
-							if (state->flat.owns_texture && state->flat.owns_texture[lib_idx])
-								gfx_delete_texture(&state->flat.textures[lib_idx]);
-							gfx_init_texture_with_cg(&state->flat.textures[lib_idx], cg);
-							if (state->flat.owns_texture)
-								state->flat.owns_texture[lib_idx] = true;
-							cg_free(cg);
+					if (lib_idx < 0 || (size_t)lib_idx >= state->flat.nr_libraries
+							|| (size_t)lib_idx >= state->flat.flat->nr_libraries
+							|| !state->flat.flat->libraries
+							|| state->flat.flat->libraries[lib_idx].type != FLAT_LIB_CG)
+						continue;
+					int cg_no = 0;
+					struct cg *cg = asset_cg_load_by_name(new_cgs[i]->text, &cg_no);
+					if (cg) {
+						if (!state->flat.asset || (state->flat.owns_texture && state->flat.owns_texture[lib_idx]))
+							gfx_delete_texture(&state->flat.textures[lib_idx]);
+						gfx_init_texture_with_cg(&state->flat.textures[lib_idx], cg);
+						cg_free(cg);
+						if (state->flat.owns_texture)
+							state->flat.owns_texture[lib_idx] = true;
+					} else {
+						int new_lib_idx = parts_flat_find_library(state->flat.flat, new_cgs[i]->text);
+						if (new_lib_idx < 0 || (size_t)new_lib_idx >= state->flat.nr_libraries
+								|| (size_t)new_lib_idx >= state->flat.flat->nr_libraries
+								|| state->flat.flat->libraries[new_lib_idx].type != FLAT_LIB_CG
+								|| !state->flat.asset
+								|| (size_t)new_lib_idx >= state->flat.asset->nr_libraries
+								|| !state->flat.asset->base_textures
+								|| !state->flat.asset->base_textures[new_lib_idx].handle)
+							continue;
+						if (state->flat.owns_texture && state->flat.owns_texture[lib_idx]) {
+							gfx_delete_texture(&state->flat.textures[lib_idx]);
+							state->flat.owns_texture[lib_idx] = false;
 						}
+						state->flat.textures[lib_idx] = state->flat.asset->base_textures[new_lib_idx];
+					}
+					if (state->flat.proxy_cg_names) {
+						if (state->flat.proxy_cg_names[lib_idx])
+							free_string(state->flat.proxy_cg_names[lib_idx]);
+						state->flat.proxy_cg_names[lib_idx] = string_dup(new_cgs[i]);
 					}
 				}
 			}
@@ -4521,9 +4544,10 @@ static void npe_write_ll_sprite(struct native_pe_writer *w, const struct parts *
 		npe_write_cstr(w, state->flat.name);
 		npe_write_surface_area(w, state->flat.common.surface_area);
 		int32_t cg_rep_cnt = 0;
-		if (state->flat.flat && state->flat.owns_texture && state->flat.proxy_cg_names) {
+		if (state->flat.flat && state->flat.flat->libraries && state->flat.proxy_cg_names) {
 			for (size_t i = 0; i < state->flat.nr_libraries && i < state->flat.flat->nr_libraries; i++) {
-				if (state->flat.owns_texture[i] && state->flat.proxy_cg_names[i]
+				if (state->flat.flat->libraries[i].type == FLAT_LIB_CG
+						&& state->flat.proxy_cg_names[i]
 						&& state->flat.proxy_cg_names[i]->size > 0
 						&& state->flat.flat->libraries[i].name)
 					cg_rep_cnt++;
@@ -4532,7 +4556,8 @@ static void npe_write_ll_sprite(struct native_pe_writer *w, const struct parts *
 		npe_write_i32(w, cg_rep_cnt);
 		if (cg_rep_cnt > 0) {
 			for (size_t i = 0; i < state->flat.nr_libraries && i < state->flat.flat->nr_libraries; i++) {
-				if (state->flat.owns_texture[i] && state->flat.proxy_cg_names[i]
+				if (state->flat.flat->libraries[i].type == FLAT_LIB_CG
+						&& state->flat.proxy_cg_names[i]
 						&& state->flat.proxy_cg_names[i]->size > 0
 						&& state->flat.flat->libraries[i].name) {
 					npe_write_cstr(w, state->flat.flat->libraries[i].name);

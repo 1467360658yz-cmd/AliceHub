@@ -75,7 +75,7 @@ int main(int argc, char **argv)
     EngineLauncher launcher(&settings);
     ImportController importer;
     SaveController saves(&settings, &launcher);
-    GameTools tools(&settings);
+    GameTools tools(&settings, &launcher);
     SecretStore secrets;
     WebDavController webdav(&secrets, &launcher);
     TranslationManager translation(&secrets, &settings);
@@ -86,7 +86,7 @@ int main(int argc, char **argv)
     ModsController mods(&launcher);
     SaveEditor saveEditor(&launcher);
     InputProfiles input;
-    Maintenance maintenance(&settings, &launcher, &downloads);
+    Maintenance maintenance(&settings, &launcher, &downloads, &translation);
     Shortcuts shortcuts(&settings, &launcher);
 
     QObject::connect(&importer, &ImportController::imported, &library, [&](int, const QString &name) {
@@ -153,6 +153,13 @@ int main(int argc, char **argv)
 
     auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     tray.setWindow(win);
+    auto syncQuitOnLastWindowClosed = [&tray, &settings]() {
+        QApplication::setQuitOnLastWindowClosed(!(tray.available() && settings.closeToTray()));
+    };
+    syncQuitOnLastWindowClosed();
+    QObject::connect(&settings, &AppSettings::changed, &app, syncQuitOnLastWindowClosed);
+    QObject::connect(&tray, &Tray::availableChanged, &app, syncQuitOnLastWindowClosed);
+    QObject::connect(&engine, &QQmlApplicationEngine::quit, &app, &QApplication::quit);
     QObject::connect(&tray, &Tray::quitRequested, &app, &QApplication::quit);
     QObject::connect(&launcher, &EngineLauncher::gameFinished, &tray, [&](const QString &t, int code, bool crashed, const QString &err) {
         tray.notify(t, !err.isEmpty() ? err : (crashed || code ? QObject::tr("Exited abnormally (%1)").arg(code) : QObject::tr("Game closed")));

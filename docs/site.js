@@ -764,6 +764,10 @@ function initModal(onModalStateChange = () => {}) {
   };
   let userPickedCommunityTab = false;
   const focusableSel = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const getVisibleFocusables = (container) =>
+    Array.from(container.querySelectorAll(focusableSel)).filter(
+      (n) => !n.closest('[hidden]') && n.offsetParent !== null,
+    );
   let activeModal = null;
   let lastTrigger = null;
 
@@ -808,7 +812,7 @@ function initModal(onModalStateChange = () => {}) {
     lastTrigger = trigger || document.activeElement;
     el.removeAttribute('hidden');
     onModalStateChange();
-    const focusables = el.querySelectorAll(focusableSel);
+    const focusables = getVisibleFocusables(el);
     if (focusables.length > 0) focusables[0].focus();
   };
 
@@ -833,7 +837,7 @@ function initModal(onModalStateChange = () => {}) {
       return;
     }
     if (e.key === 'Tab') {
-      const focusables = Array.from(activeModal.querySelectorAll(focusableSel));
+      const focusables = getVisibleFocusables(activeModal);
       if (focusables.length === 0) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];

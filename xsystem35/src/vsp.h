@@ -25,6 +25,7 @@
 #ifndef __VSP__
 #define __VSP__
 
+#include <stddef.h>
 #include "portab.h"
 #include "cg.h"
 
@@ -46,6 +47,8 @@ typedef struct {
 */
 	
 extern bool vsp_checkfmt(uint8_t *data);
+extern bool vsp_checkfmt_sized(uint8_t *data, size_t size);
 extern cgdata *vsp_extract(uint8_t *data);
+extern cgdata *vsp_extract_sized(uint8_t *data, size_t size);
 
 #endif /* !__VSP__ */

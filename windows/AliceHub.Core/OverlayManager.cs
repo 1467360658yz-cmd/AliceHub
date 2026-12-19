@@ -325,15 +325,19 @@ public sealed class OverlayManager
         if (!OverlayCatalog.IsArchive(archive))
             throw new InvalidDataException("Unsupported MOD archive format.");
         string extract = Directory.CreateDirectory(Path.Combine(work, "extracted")).FullName;
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         if (archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            using var zip = ZipFile.Open(archive, ZipArchiveMode.Read, Encoding.GetEncoding(932));
+            using FileStream fs = new(archive, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
+            using ZipArchive zip = new(fs, ZipArchiveMode.Read);
+            IReadOnlyList<ZipArchiveEntry> entries = zip.Entries;
+            string[] names = ZipEntryNames.Read(fs, entries.Count, ct);
             var seen = new HashSet<string>(Paths);
-            foreach (var entry in zip.Entries)
+            for (int i = 0; i < entries.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                string path = entry.FullName.Replace('\\', '/');
+                ZipArchiveEntry entry = entries[i];
+                string path = names[i].Replace('\\', '/');
                 string dest = CheckedPath(extract, path.TrimEnd('/'));
                 if ((entry.ExternalAttributes >> 16 & 0xf000) == 0xa000)
                     throw new InvalidDataException($"Archive links are not supported: '{path}'.");
@@ -347,25 +351,41 @@ public sealed class OverlayManager
         }
         else
         {
-            // Windows ships bsdtar, which extracts without following symlinks or permitting '..' paths by default.
-            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "tar.exe"))
+            bool extractedWithLibarchive = false;
+            try
             {
-                CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true,
-            };
-            foreach (string arg in new[] { "--no-same-owner", "--no-same-permissions", "-xf", Path.GetFullPath(archive), "-C", extract })
-                start.ArgumentList.Add(arg);
-            using var process = Process.Start(start) ?? throw new IOException("Could not start the Windows archive extractor.");
-            Task<string> error = process.StandardError.ReadToEndAsync();
-            try { await process.WaitForExitAsync(ct).ConfigureAwait(false); }
-            catch (OperationCanceledException)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-                await process.WaitForExitAsync().ConfigureAwait(false);
-                throw;
+                await Task.Run(() => ArchiveFiles.Extract(archive, extract, null, ct), ct).ConfigureAwait(false);
+                extractedWithLibarchive = true;
             }
-            if (process.ExitCode != 0)
-                throw new InvalidDataException(await error.ConfigureAwait(false));
+            catch (ImportFailure ex) when (ex.Kind == ImportFailureKind.ArchiveReader)
+            {
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+            }
+
+            if (!extractedWithLibarchive)
+            {
+                // Fallback to Windows bsdtar when bundled libarchive-13.dll is unavailable.
+                var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "tar.exe"))
+                {
+                    CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true,
+                };
+                foreach (string arg in new[] { "--no-same-owner", "--no-same-permissions", "-xf", Path.GetFullPath(archive), "-C", extract })
+                    start.ArgumentList.Add(arg);
+                using var process = Process.Start(start) ?? throw new IOException("Could not start the Windows archive extractor.");
+                Task<string> error = process.StandardError.ReadToEndAsync();
+                try { await process.WaitForExitAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    try { process.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) { }
+                    await process.WaitForExitAsync().ConfigureAwait(false);
+                    throw;
+                }
+                if (process.ExitCode != 0)
+                    throw new InvalidDataException(await error.ConfigureAwait(false));
+            }
         }
 
         CollectPayloadFiles(extract, files, ct);

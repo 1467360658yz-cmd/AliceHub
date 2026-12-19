@@ -4848,10 +4848,12 @@ int main(void)
 
 
 class OpenSourceLicensesCompletenessTest(unittest.TestCase):
-    def _extract_support_ui_paths(self, define_linux: bool):
+    def _extract_support_ui_paths(self, define_linux: bool, define_vita: bool = False):
         cmd = ["cc", "-E", "-P"]
         if define_linux:
             cmd.append("-DALICEHUB_LINUX")
+        if define_vita:
+            cmd.append("-DALICEHUB_VITA")
         cmd += ["-I", str(HUB), str(HUB / "support_ui.c")]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
         m = re.search(
@@ -4865,7 +4867,11 @@ class OpenSourceLicensesCompletenessTest(unittest.TestCase):
     def test_support_ui_compiles_for_linux_and_switch_and_all_paths_are_staged(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            for label, flags in (("switch", []), ("linux", ["-DALICEHUB_LINUX"])):
+            for label, flags in (
+                ("switch", []),
+                ("linux", ["-DALICEHUB_LINUX"]),
+                ("vita", ["-DALICEHUB_LINUX", "-DALICEHUB_VITA"]),
+            ):
                 obj = work / f"support_ui_{label}.o"
                 subprocess.run(
                     [
@@ -4877,23 +4883,31 @@ class OpenSourceLicensesCompletenessTest(unittest.TestCase):
                 )
 
         linux_paths = self._extract_support_ui_paths(define_linux=True)
+        vita_paths = self._extract_support_ui_paths(define_linux=True, define_vita=True)
         switch_paths = self._extract_support_ui_paths(define_linux=False)
         self.assertGreaterEqual(len(linux_paths), 45)
+        self.assertGreaterEqual(len(vita_paths), 45)
         self.assertGreaterEqual(len(switch_paths), 45)
         self.assertEqual(len(linux_paths), len(set(linux_paths)))
+        self.assertEqual(len(vita_paths), len(set(vita_paths)))
         self.assertEqual(len(switch_paths), len(set(switch_paths)))
 
         licenses_cmake = (REPO / "cmake/Licenses.cmake").read_text(encoding="utf-8")
         linux_cm = (REPO / "cmake/linux/CMakeLists.txt").read_text(encoding="utf-8")
         switch_cm = (REPO / "cmake/switch/CMakeLists.txt").read_text(encoding="utf-8")
+        vita_cm = (REPO / "cmake/vita/CMakeLists.txt").read_text(encoding="utf-8")
         hub_cm = (REPO / "cmake/switch/hub/CMakeLists.txt").read_text(encoding="utf-8")
 
         linux_sources = licenses_cmake + "\n" + linux_cm
+        vita_sources = licenses_cmake + "\n" + hub_cm + "\n" + vita_cm
         switch_sources = licenses_cmake + "\n" + switch_cm + "\n" + hub_cm
 
         for p in linux_paths:
             name = p.rsplit("/", 1)[-1]
             self.assertIn(name, linux_sources, f"Linux CMake missing staged license for {p}")
+        for p in vita_paths:
+            name = p.rsplit("/", 1)[-1]
+            self.assertIn(name, vita_sources, f"Vita CMake missing staged license for {p}")
         for p in switch_paths:
             name = p.rsplit("/", 1)[-1]
             self.assertIn(name, switch_sources, f"Switch CMake missing staged license for {p}")
@@ -4901,6 +4915,9 @@ class OpenSourceLicensesCompletenessTest(unittest.TestCase):
         # Verify platform separation
         self.assertIn("romfs:/support/mbedtls.txt", linux_paths)
         self.assertNotIn("romfs:/support/libnx.txt", linux_paths)
+        self.assertNotIn("romfs:/support/mbedtls.txt", vita_paths)
+        self.assertNotIn("romfs:/support/libnx.txt", vita_paths)
+        self.assertIn("romfs:/support/minimp3.txt", vita_paths)
         self.assertIn("romfs:/support/libnx.txt", switch_paths)
         self.assertNotIn("romfs:/support/mbedtls.txt", switch_paths)
 
@@ -9451,5 +9468,261 @@ int main(void)
         self.assertIn("redraw_dirty", rm_src)
         self.assertIn("menu_cache.bg_cache", rm_src)
         self.assertIn("begin_menu_lang_session", rm_src)
+
+
+class HandheldReviewFixesRegressionTest(unittest.TestCase):
+    def test_merge_disc_closes_dir_before_rename(self):
+        """Switch fsdev invariant: merge_disc() must call closedir() before rename()."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            lib = work / "library"
+            lib.mkdir()
+            archive_path = work / "MultiDiscGame.zip"
+            with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Disc1/System40.ini", 'CodeName = "Demo.ain"\n')
+                zf.writestr("Disc1/Demo.ain", b"ain-payload")
+                zf.writestr("Disc1/DemoCG.afa", b"cg-disc1")
+                zf.writestr("Disc2/DemoSound.afa", b"sound-disc2")
+                zf.writestr("Disc2/DemoVoice.afa", b"voice-disc2")
+                zf.writestr("Disc2/Sub/DemoExtra.afa", b"extra-disc2")
+
+            exe = work / "test_merge_disc_fsdev"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(HUB),
+                    *(str(HUB / s) for s in (
+                        "model.c", "fs_util.c", "install_transaction.c",
+                        "local_import.c", "import_zip.c", "import_iso.c", "import_fdi.c",
+                    )),
+                    "-x", "c", "-", "-lz",
+                    "-Wl,--wrap=opendir", "-Wl,--wrap=closedir", "-Wl,--wrap=rename",
+                    "-o", str(exe),
+                ],
+                input=r"""
+#include "local_import.h"
+#include <assert.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+DIR *__real_opendir(const char *);
+int __real_closedir(DIR *);
+int __real_rename(const char *, const char *);
+
+typedef struct {
+    DIR *dir;
+    char path[HUB_PATH_SIZE];
+} OpenDir;
+
+static OpenDir g_open[128];
+static size_t g_open_count;
+static int g_disc_renames;
+static int g_violations;
+
+DIR *__wrap_opendir(const char *path)
+{
+    DIR *d = __real_opendir(path);
+    if (d && g_open_count < sizeof(g_open) / sizeof(*g_open)) {
+        g_open[g_open_count].dir = d;
+        snprintf(g_open[g_open_count].path, sizeof(g_open[g_open_count].path), "%s", path);
+        ++g_open_count;
+    }
+    return d;
+}
+
+int __wrap_closedir(DIR *d)
+{
+    for (size_t i = 0; i < g_open_count; ++i) {
+        if (g_open[i].dir == d) {
+            g_open[i] = g_open[--g_open_count];
+            break;
+        }
+    }
+    return __real_closedir(d);
+}
+
+static bool same_or_ancestor(const char *dir, const char *path)
+{
+    size_t len = strlen(dir);
+    while (len > 1 && dir[len - 1] == '/')
+        --len;
+    if (strncmp(path, dir, len) != 0)
+        return false;
+    return path[len] == '\0' || path[len] == '/';
+}
+
+int __wrap_rename(const char *oldpath, const char *newpath)
+{
+    if (strstr(oldpath, "Disc2"))
+        ++g_disc_renames;
+    for (size_t i = 0; i < g_open_count; ++i) {
+        if (same_or_ancestor(g_open[i].path, oldpath) ||
+            same_or_ancestor(g_open[i].path, newpath)) {
+            fprintf(stderr, "FSDEV VIOLATION: rename(%s -> %s) while DIR* open on %s\n",
+                    oldpath, newpath, g_open[i].path);
+            ++g_violations;
+        }
+    }
+    return __real_rename(oldpath, newpath);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    HubGame game;
+    char error[160] = {0};
+    assert(hub_local_import(argv[1], argv[2], NULL, &game, error));
+    assert(g_disc_renames >= 3);
+    assert(g_violations == 0);
+    assert(g_open_count == 0);
+    puts("MERGE_DISC_FSDEV_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe), str(lib), str(archive_path)], capture_output=True, text=True, check=True)
+            self.assertIn("MERGE_DISC_FSDEV_OK", res.stdout)
+            installed = lib / "xsystem4/games/MultiDiscGame"
+            self.assertEqual((installed / "DemoCG.afa").read_bytes(), b"cg-disc1")
+            self.assertEqual((installed / "DemoSound.afa").read_bytes(), b"sound-disc2")
+            self.assertEqual((installed / "DemoVoice.afa").read_bytes(), b"voice-disc2")
+            self.assertEqual((installed / "DemoExtra.afa").read_bytes(), b"extra-disc2")
+
+    def test_mods_screen_local_path_error_uses_hub_browse_root(self):
+        """mods_screen.c must report hub_browse_root() (e.g. ux0:/ on Vita) instead of hardcoded sdmc:/."""
+        mods_src = (HUB / "mods_screen.c").read_text(encoding="utf-8")
+        self.assertNotIn('hub_is_absolute_browse_path("/") ? "/" : "sdmc:/"', mods_src)
+        self.assertIn("hub_browse_root()", mods_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            game_dir = work / "xsystem4/games/Rance10"
+            game_dir.mkdir(parents=True)
+            (game_dir / "Rance10.ain").write_bytes(b"ain")
+            exe = work / "test_mods_browse_root"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-DALICEHUB_LINUX",
+                    "-I", str(HUB), "-I", str(ENGINE / "include"),
+                    *(str(HUB / f"{s}.c") for s in (
+                        "model", "fs_util", "install_transaction", "mods_catalog", "mods_install",
+                        "mods_screen", "local_import", "import_zip", "import_iso", "import_fdi",
+                    )),
+                    str(ENGINE / "src/cJSON.c"), "-x", "c", "-", "-o", str(exe),
+                    "-larchive", "-lz", "-lpthread",
+                ],
+                input=r"""
+#include "mods.h"
+#include "online_download.h"
+#include "platform.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+void hub_register_mods(HubApp *);
+
+static char g_root[HUB_PATH_SIZE];
+static const HubScreen *g_screens[8];
+static size_t g_screen_count;
+static char g_last_toast[256];
+
+const char *hub_root(void) { return g_root; }
+uint64_t hub_monotonic_ns(void) { static uint64_t t; return t += UINT64_C(200000000); }
+bool hub_progress_publish(const HubProgress *p) { (void)p; return true; }
+size_t hub_progress_snapshot(HubProgress *p, size_t c) { (void)p; (void)c; return 0; }
+void hub_progress_remove(const char *id) { (void)id; }
+void hub_notify_redraw(void) {}
+bool hub_socket_acquire(void) { return true; }
+void hub_socket_release(void) {}
+bool hub_https_ready(void) { return true; }
+bool hub_online_access_enabled(void) { return false; }
+bool hub_online_worker_busy(void) { return false; }
+void hub_exit_lock(void) {}
+void hub_exit_unlock(void) {}
+void hub_lifecycle_register(HubLifecycleNode *n, HubLifecycleCallback cb, void *ctx) { (void)n; (void)cb; (void)ctx; }
+void hub_lifecycle_unregister(HubLifecycleNode *n) { (void)n; }
+void hub_toast(HubApp *a, const char *m) { (void)a; snprintf(g_last_toast, sizeof(g_last_toast), "%s", m ? m : ""); }
+void hub_dialog(HubApp *a, const char *t, const char *d) { (void)a; (void)t; (void)d; }
+bool hub_pop(HubApp *a) { (void)a; return true; }
+bool hub_push(HubApp *a, const char *id, const HubGame *g) { (void)a; (void)id; (void)g; return true; }
+bool hub_refresh_library(HubApp *a) { (void)a; return true; }
+void hub_details_invalidate(void) {}
+void hub_heading(HubApp *a, const char *t, const char *s) { (void)a; (void)t; (void)s; }
+void hub_empty(HubApp *a, const char *t, const char *d) { (void)a; (void)t; (void)d; }
+void hub_hints_extra(HubApp *a, const char *c, const char *b, const char *act, const char *sec, bool p) {
+    (void)a; (void)c; (void)b; (void)act; (void)sec; (void)p;
+}
+void hub_list(HubApp *a, size_t count, size_t focus, HubItems fn, const void *data) {
+    (void)a; (void)count; (void)focus; (void)fn; (void)data;
+}
+bool hub_move_focus(size_t *f, size_t count, size_t cols, size_t page, HubInput in) {
+    (void)f; (void)count; (void)cols; (void)page; (void)in; return false;
+}
+const char *hub_storage_label(void) { return "Memory Card (ux0)"; }
+const char *hub_browse_root(void) { return "ux0:/"; }
+bool hub_is_absolute_browse_path(const char *p) { return p && strncmp(p, "ux0:/", 5) == 0; }
+bool hub_text_prompt(HubApp *a, const char *h, const char *g, const char *init, bool num, char *out, size_t cap) {
+    (void)a; (void)h; (void)g; (void)num;
+    assert(init && strcmp(init, "ux0:/") == 0);
+    snprintf(out, cap, "relative/patch.zip");
+    return true;
+}
+bool hub_register_screen(HubApp *a, const HubScreen *s) {
+    (void)a;
+    g_screens[g_screen_count++] = s;
+    return true;
+}
+bool hub_register_action(HubApp *a, HubActionGroup g, const HubActionEntry *e) {
+    (void)a; (void)g; (void)e; return true;
+}
+bool online_fetch_json(const char *id, const char *rel, size_t limit, char **out, OnlineTransfer *t) {
+    (void)id; (void)rel; (void)limit; (void)out; (void)t; return false;
+}
+bool online_fetch_verified_to(const char *id, const OnlineEntry *e, const char *dest, OnlineTransfer *t) {
+    (void)id; (void)e; (void)dest; (void)t; return false;
+}
+void online_transfer_cleanup(OnlineTransfer *t) { (void)t; }
+
+static const HubScreen *find_screen(const char *id)
+{
+    for (size_t i = 0; i < g_screen_count; ++i)
+        if (!strcmp(g_screens[i]->id, id))
+            return g_screens[i];
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    snprintf(g_root, sizeof(g_root), "%s", argv[1]);
+    hub_language_apply(HUB_LANG_EN, 0);
+    hub_register_mods(NULL);
+    HubGame game;
+    assert(hub_game_init(&game, HUB_XSYSTEM4, "Rance10"));
+    const HubScreen *cats = find_screen("mods.categories");
+    const HubScreen *releases = find_screen("mods.releases");
+    assert(cats && releases);
+    size_t focus = (size_t)-1;
+    cats->draw(NULL, &focus, &game);
+    assert(cats->input(NULL, &focus, &game, HUB_CONFIRM));
+    size_t rfocus = 0;
+    releases->draw(NULL, &rfocus, &game);
+    assert(releases->input(NULL, &rfocus, &game, HUB_ACTION));
+    assert(strstr(g_last_toast, "ux0:/") != NULL);
+    assert(strstr(g_last_toast, "sdmc:/") == NULL);
+    puts("MODS_BROWSE_ROOT_VITA_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe), str(work)], capture_output=True, text=True, check=True)
+            self.assertIn("MODS_BROWSE_ROOT_VITA_OK", res.stdout)
+
 
 

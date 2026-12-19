@@ -1218,10 +1218,12 @@ static int extract_archive_from_owned_fd(
                 failure = "Archive hardlink target was not extracted yet";
                 goto done;
             }
-            if (remove_existing_for_file(full_path) < 0)
-                goto system_error;
-            if (replace_hard_link(src_node->full_path, full_path) < 0)
-                goto system_error;
+            if (strcmp(src_node->full_path, full_path) != 0) {
+                if (remove_existing_for_file(full_path) < 0)
+                    goto system_error;
+                if (replace_hard_link(src_node->full_path, full_path) < 0)
+                    goto system_error;
+            }
             if (skip_entry(a, progress_cb, userdata, cancel_flag, files_done, bytes_done,
                            rel_path, &last_progress_ms, &cancelled) < 0) {
                 if (cancelled) {

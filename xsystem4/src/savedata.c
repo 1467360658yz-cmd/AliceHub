@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 #include <sys/stat.h>
 #endif
 #include <zlib.h>
@@ -306,16 +306,19 @@ void atomic_save_abort(FILE *fp, char *tmp_path)
 	}
 }
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 static int commit_switch_save(const char *tmp_path, const char *path)
 {
 	int rc = rename(tmp_path, path);
-	if (rc == 0 || errno != EEXIST)
-		return rc;
+	if (rc == 0)
+		return 0;
 
+	int orig_err = errno;
 	struct stat st;
-	if (stat(path, &st) != 0)
+	if (stat(path, &st) != 0) {
+		errno = orig_err;
 		return -1;
+	}
 	if (!S_ISREG(st.st_mode)) {
 		errno = EISDIR;
 		return -1;
@@ -350,8 +353,8 @@ bool atomic_save_commit(FILE *fp, const char *path, char *tmp_path, bool keep_ba
 #ifdef _WIN32
 	if (ok && !volatile_mem && _commit(_fileno(fp)) != 0)
 		ok = false;
-#else
-	if (ok && !volatile_mem && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != EROFS)
+#elif !defined(__SWITCH__) && !defined(__vita__) && !defined(ALICEHUB_VITA)
+	if (ok && !volatile_mem && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != EROFS && errno != ENOSYS)
 		ok = false;
 #endif
 	if (fclose(fp) != 0)
@@ -391,7 +394,7 @@ bool atomic_save_commit(FILE *fp, const char *path, char *tmp_path, bool keep_ba
 	free(wpath);
 	if (rc != 0)
 		errno = (win_err == ERROR_ACCESS_DENIED || win_err == ERROR_SHARING_VIOLATION) ? EACCES : EIO;
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 	int rc = commit_switch_save(tmp_path, path);
 #else
 	int rc = rename(tmp_path, path);

@@ -474,7 +474,7 @@ struct GameDetailView: View {
                 }
             }
             Button("新建目录") {
-                prepareCreateInstanceSheet()
+                DispatchQueue.main.async { prepareCreateInstanceSheet() }
             }
             Button("取消", role: .cancel) {}
         }

@@ -684,7 +684,7 @@ export class SettingsService {
       return null;
     }
     const pickedUri: string = uris[0];
-    const localName: string = baseName(decodeURIComponent(uriToLocalPath(pickedUri)));
+    const localName: string = baseName(uriToLocalPath(pickedUri));
     const safeName: string = isSupportedFontExtension(localName)
       ? localName.replace(/[\\/:*?"<>|]/g, '_')
       : 'custom_font_' + Date.now().toString() + '.ttf';

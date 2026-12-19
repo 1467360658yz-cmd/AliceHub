@@ -302,7 +302,7 @@ describe('P1 Web/WASM UX & Security', () => {
     bridge.dispose();
   });
 
-  it('Service Worker (web/sw.js) precaches app shell, cleans old shell caches only, and uses network-first HTML + cache-first static assets', async () => {
+  it('Service Worker (web/sw.js) precaches app shell, cleans old shell caches only, and uses network-first HTML/shell/WASM + cache-first static assets', async () => {
     const swSrc = fs.readFileSync(SW_PATH, 'utf8');
     const cacheStorage = createMockCacheStorage();
     // Seed old shell caches (should be deleted on activate) and asset_cache bucket (must be preserved!)
@@ -312,6 +312,7 @@ describe('P1 Web/WASM UX & Security', () => {
     await cacheStorage.open('alicehub-web-shell-v3');
     await cacheStorage.open('alicehub-web-shell-v4');
     await cacheStorage.open('alicehub-web-shell-v5');
+    await cacheStorage.open('alicehub-web-shell-v6');
     await cacheStorage.open('alicehub-static-assets-v2');
 
     const listeners = new Map();
@@ -319,6 +320,7 @@ describe('P1 Web/WASM UX & Security', () => {
     let claimCalled = false;
     let fetchMode = 'online';
     let networkCalls = [];
+    let releaseVersion = 1;
 
     const sandbox = {
       URL,
@@ -330,7 +332,10 @@ describe('P1 Web/WASM UX & Security', () => {
         const url = typeof req === 'string' ? req : req.url;
         networkCalls.push(url);
         if (fetchMode === 'offline') throw new Error('offline');
-        return new Response(`live:${url}`, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+        return new Response(`live:v${releaseVersion}:${url}`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
       },
       self: {
         location: { origin: 'https://alice.000.moe', href: 'https://alice.000.moe/play/sw.js' },
@@ -354,7 +359,7 @@ describe('P1 Web/WASM UX & Security', () => {
     listeners.get('install')({ waitUntil: (p) => { waitPromise = p; } });
     await waitPromise;
     assert.equal(skipWaitingCalled, true);
-    assert.equal(await cacheStorage.has('alicehub-web-shell-v6'), true);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v7'), true);
 
     // 2. activate cleans old shell caches but preserves asset_cache.js bucket
     listeners.get('activate')({ waitUntil: (p) => { waitPromise = p; } });
@@ -366,6 +371,7 @@ describe('P1 Web/WASM UX & Security', () => {
     assert.equal(await cacheStorage.has('alicehub-web-shell-v3'), false);
     assert.equal(await cacheStorage.has('alicehub-web-shell-v4'), false);
     assert.equal(await cacheStorage.has('alicehub-web-shell-v5'), false);
+    assert.equal(await cacheStorage.has('alicehub-web-shell-v6'), false);
     assert.equal(await cacheStorage.has('alicehub-static-assets-v2'), true);
 
     // 3. HTML navigation -> network-first, then falls back to cache when offline
@@ -375,26 +381,26 @@ describe('P1 Web/WASM UX & Security', () => {
     });
     listeners.get('fetch')({ request: htmlReq, respondWith: (p) => { responsePromise = p; } });
     const liveHtml = await responsePromise;
-    assert.equal(await liveHtml.text(), 'live:https://alice.000.moe/play/index.html');
+    assert.equal(await liveHtml.text(), 'live:v1:https://alice.000.moe/play/index.html');
 
     fetchMode = 'offline';
     listeners.get('fetch')({ request: htmlReq, respondWith: (p) => { responsePromise = p; } });
     const offlineHtml = await responsePromise;
-    assert.equal(await offlineHtml.text(), 'live:https://alice.000.moe/play/index.html');
+    assert.equal(await offlineHtml.text(), 'live:v1:https://alice.000.moe/play/index.html');
 
-    // 4. Static font/WASM -> cache-first (fetches once online, serves cached on 2nd request without network)
+    // 4. Static font -> cache-first (fetches once online, serves cached on 2nd request without network)
     fetchMode = 'online';
     networkCalls = [];
     const fontReq = new Request('https://alice.000.moe/play/assets/fonts/mincho.ttf');
     listeners.get('fetch')({ request: fontReq, respondWith: (p) => { responsePromise = p; } });
     const firstFont = await responsePromise;
-    assert.equal(await firstFont.text(), 'live:https://alice.000.moe/play/assets/fonts/mincho.ttf');
+    assert.equal(await firstFont.text(), 'live:v1:https://alice.000.moe/play/assets/fonts/mincho.ttf');
     assert.equal(networkCalls.length, 1);
 
     fetchMode = 'offline';
     listeners.get('fetch')({ request: fontReq, respondWith: (p) => { responsePromise = p; } });
     const cachedFont = await responsePromise;
-    assert.equal(await cachedFont.text(), 'live:https://alice.000.moe/play/assets/fonts/mincho.ttf');
+    assert.equal(await cachedFont.text(), 'live:v1:https://alice.000.moe/play/assets/fonts/mincho.ttf');
     assert.equal(networkCalls.length, 1);
 
     // 5. catalog.json uses Network-First with offline cache fallback so updates reach users promptly
@@ -403,7 +409,7 @@ describe('P1 Web/WASM UX & Security', () => {
     const catalogReq = new Request('https://alice.000.moe/play/assets/catalog.json');
     listeners.get('fetch')({ request: catalogReq, respondWith: (p) => { responsePromise = p; } });
     const liveCat1 = await responsePromise;
-    assert.equal(await liveCat1.text(), 'live:https://alice.000.moe/play/assets/catalog.json');
+    assert.equal(await liveCat1.text(), 'live:v1:https://alice.000.moe/play/assets/catalog.json');
     assert.equal(networkCalls.length, 1);
 
     // 2nd online request still hits network (Network-First, not stale Cache-First!)
@@ -415,7 +421,31 @@ describe('P1 Web/WASM UX & Security', () => {
     fetchMode = 'offline';
     listeners.get('fetch')({ request: catalogReq, respondWith: (p) => { responsePromise = p; } });
     const offlineCat = await responsePromise;
-    assert.equal(await offlineCat.text(), 'live:https://alice.000.moe/play/assets/catalog.json');
+    assert.equal(await offlineCat.text(), 'live:v1:https://alice.000.moe/play/assets/catalog.json');
+
+    // 6. Engine .js and .wasm both use Network-First with offline cache fallback so releases never skew
+    fetchMode = 'online';
+    networkCalls = [];
+    const jsReq = new Request('https://alice.000.moe/play/engines/xsystem4.js');
+    const wasmReq = new Request('https://alice.000.moe/play/engines/xsystem4.wasm');
+    listeners.get('fetch')({ request: jsReq, respondWith: (p) => { responsePromise = p; } });
+    assert.equal(await (await responsePromise).text(), 'live:v1:https://alice.000.moe/play/engines/xsystem4.js');
+    listeners.get('fetch')({ request: wasmReq, respondWith: (p) => { responsePromise = p; } });
+    assert.equal(await (await responsePromise).text(), 'live:v1:https://alice.000.moe/play/engines/xsystem4.wasm');
+    assert.equal(networkCalls.length, 2);
+
+    // Simulate a new engine release online: BOTH .js and .wasm fetch v2 instead of serving stale v1 .wasm
+    releaseVersion = 2;
+    listeners.get('fetch')({ request: jsReq, respondWith: (p) => { responsePromise = p; } });
+    assert.equal(await (await responsePromise).text(), 'live:v2:https://alice.000.moe/play/engines/xsystem4.js');
+    listeners.get('fetch')({ request: wasmReq, respondWith: (p) => { responsePromise = p; } });
+    assert.equal(await (await responsePromise).text(), 'live:v2:https://alice.000.moe/play/engines/xsystem4.wasm');
+    assert.equal(networkCalls.length, 4);
+
+    // Offline request falls back cleanly to the cached v2 .wasm
+    fetchMode = 'offline';
+    listeners.get('fetch')({ request: wasmReq, respondWith: (p) => { responsePromise = p; } });
+    assert.equal(await (await responsePromise).text(), 'live:v2:https://alice.000.moe/play/engines/xsystem4.wasm');
   });
 
   it('includes localized strings for encrypted ZIP and WebGL context recovery in zh/en/ja', () => {

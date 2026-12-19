@@ -431,7 +431,7 @@ export class ModAndPatchService {
     }
 
     const pickedUri: string = uris[0];
-    const pickedName: string = baseName(decodeURIComponent(uriToLocalPath(pickedUri)));
+    const pickedName: string = baseName(uriToLocalPath(pickedUri));
     const storage: GameStorageService = GameStorageService.getInstance();
     const tempDir: string = joinPath(storage.getCacheDir(), 'local_mod_' + Date.now().toString());
     const archivePath: string = joinPath(tempDir, pickedName.length > 0 ? pickedName : 'mod.zip');

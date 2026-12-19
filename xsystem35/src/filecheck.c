@@ -703,20 +703,28 @@ void fc_backup_oldfile(const char *filename) {
 	char *newname;
 	
 	if (!filename) return;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(_WIN32)
 	newname = malloc(strlen(filename) + 5);
 	if (!newname) return;
 	strcpy(newname, filename);
 	strcat(newname, ".bak");
+#ifdef _WIN32
+	wchar_t wsrc[PATH_MAX + 1];
+	wchar_t wdst[PATH_MAX + 1];
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, filename, -1, wsrc, PATH_MAX + 1) &&
+	    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, newname, -1, wdst, PATH_MAX + 1)) {
+		MoveFileExW(wsrc, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+	}
+#else
 	remove(newname);
+	rename(filename, newname);
+#endif
 #else
 	newname = malloc(strlen(filename) + 3);
 	if (!newname) return;
 	strcpy(newname, filename);
 	strcat(newname, ".");
-#endif
 	rename(filename, newname);
-#ifndef _WIN32
 	fc_dir_cache_invalidate_path(filename);
 #endif
 	

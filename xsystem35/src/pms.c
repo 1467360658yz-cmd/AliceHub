@@ -32,6 +32,8 @@
 */
 /* $Id: pms.c,v 1.2 2000/11/25 18:31:49 chikama Exp $ */
 
+#include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "portab.h"
@@ -39,21 +41,38 @@
 #include "cg.h"
 #include "pms.h"
 
+#define PMS_MIN_HEADER_SIZE 44u
+#define PMS_MAX_DIM 32768
+#define PMS_MAX_PIXELS (64u * 1024u * 1024u)
+
 /*
  * static methods
 */
-static pms_header *extract_header(uint8_t *b);
-static void extract_8bit(pms_header *pms, uint8_t *pic, uint8_t *b);
-static void extract_16bit(pms_header *pms, uint16_t *pic, uint8_t *b);
+static void extract_header(const uint8_t *b, pms_header *pms);
+static void extract_8bit(const pms_header *pms, uint8_t *pic, const uint8_t *b, size_t b_len);
+static void extract_16bit(const pms_header *pms, uint16_t *pic, const uint8_t *b, size_t b_len);
+
+static bool pms_dims_valid(int w, int h, size_t elem_size, size_t *alloc_pixels_out) {
+	if (w <= 0 || h <= 0 || w > PMS_MAX_DIM || h > PMS_MAX_DIM)
+		return false;
+	size_t aw = (size_t)w + 10u;
+	size_t ah = (size_t)h + 10u;
+	if (aw > SIZE_MAX / ah)
+		return false;
+	size_t pixels = aw * ah;
+	if (pixels > PMS_MAX_PIXELS || (elem_size > 0 && pixels > SIZE_MAX / elem_size))
+		return false;
+	if (alloc_pixels_out)
+		*alloc_pixels_out = pixels;
+	return true;
+}
 
 /*
  * Get information from cg header
  *   b: raw data (pointer to header)
- *   return: acquired pms information object
+ *   pms: acquired pms information object
 */
-static pms_header *extract_header(uint8_t *b) {
-	pms_header *pms = malloc(sizeof(pms_header));
-	
+static void extract_header(const uint8_t *b, pms_header *pms) {
 	pms->pmsVer = LittleEndian_getW(b, 2);
 	pms->pmsHdrSize = LittleEndian_getW(b, 4);
 	pms->pmsBpp = b[6];
@@ -67,16 +86,16 @@ static pms_header *extract_header(uint8_t *b) {
 	pms->pmsDp = LittleEndian_getDW(b, 32);
 	pms->pmsPp = LittleEndian_getDW(b, 36);
 	pms->pmsCp = LittleEndian_getDW(b, 40);
-	
-	return pms;
 }
 
 /*
  * Get palette from raw data
  *   b  : raw data (pointer to palette)
 */
-static SDL_Color *getpal(uint8_t *b) {
+static SDL_Color *getpal(const uint8_t *b) {
 	SDL_Color *pal = malloc(sizeof(SDL_Color) * 256);
+	if (!pal)
+		return NULL;
 	for (int i = 0; i < 256; i++) {
 		pal[i].r = *b++;
 		pal[i].g = *b++;
@@ -91,37 +110,73 @@ static SDL_Color *getpal(uint8_t *b) {
  *   pms: pms header information
  *   pic: pixel to be stored
  *   b  : raw data (pointer to pixel)
+ *   b_len: remaining bytes from b to end of input buffer
 */
-static void extract_8bit(pms_header *pms, uint8_t *pic, uint8_t *b) {
-	int c0, c1;
-	int x, y, loc, l, i;
-	int scanline = pms->pmsXW;
-	
-	for (y = 0; y < pms->pmsYW; y ++) {
-		for (x = 0; x < pms->pmsXW; ) {
-			loc = y * scanline + x;
-			c0 = *b++;
+static void extract_8bit(const pms_header *pms, uint8_t *pic, const uint8_t *b, size_t b_len) {
+	size_t scanline = (size_t)pms->pmsXW;
+	size_t height = (size_t)pms->pmsYW;
+	size_t pos = 0;
+
+	for (size_t y = 0; y < height; y++) {
+		for (size_t x = 0; x < scanline; ) {
+			if (pos >= b_len)
+				return;
+			size_t loc = y * scanline + x;
+			size_t rem_x = scanline - x;
+			uint8_t c0 = b[pos++];
 			if (c0 <= 0xf7) {
-				*(pic + loc) = c0; x++;
+				pic[loc] = c0;
+				x++;
 			} else if (c0 == 0xff) {
-				l = (*b) + 3; x+=l; b++;
-				memcpy(pic + loc, pic + loc - scanline, l);
-			} else if (c0 == 0xfe) {
-				l = (*b) + 3; x+=l; b++;
-				memcpy(pic + loc, pic + loc - scanline * 2, l);
-			} else if (c0 == 0xfd) {
-				l = (*b) + 4; x+=l; b++;
-				c0 = *b++;
-				memset(pic + loc, c0, l);
-			} else if (c0 == 0xfc) {
-				l = ((*b) + 3)  * 2; x+=l; b++;
-				c0 = *b++; c1 = *b++;
-				for (i = 0; i < l; i+=2) {
-					*(pic + loc + i    ) = c0;
-					*(pic + loc + i + 1) = c1;
+				if (pos >= b_len)
+					return;
+				size_t l = (size_t)b[pos++] + 3u;
+				if (l > rem_x)
+					l = rem_x;
+				if (loc >= scanline) {
+					memcpy(pic + loc, pic + loc - scanline, l);
+				} else {
+					memset(pic + loc, 0, l);
 				}
+				x += l;
+			} else if (c0 == 0xfe) {
+				if (pos >= b_len)
+					return;
+				size_t l = (size_t)b[pos++] + 3u;
+				if (l > rem_x)
+					l = rem_x;
+				if (loc >= scanline * 2u) {
+					memcpy(pic + loc, pic + loc - scanline * 2u, l);
+				} else {
+					memset(pic + loc, 0, l);
+				}
+				x += l;
+			} else if (c0 == 0xfd) {
+				if (b_len - pos < 2u)
+					return;
+				size_t l = (size_t)b[pos++] + 4u;
+				uint8_t val = b[pos++];
+				if (l > rem_x)
+					l = rem_x;
+				memset(pic + loc, val, l);
+				x += l;
+			} else if (c0 == 0xfc) {
+				if (b_len - pos < 3u)
+					return;
+				size_t l = ((size_t)b[pos++] + 3u) * 2u;
+				uint8_t v0 = b[pos++];
+				uint8_t v1 = b[pos++];
+				if (l > rem_x)
+					l = rem_x;
+				for (size_t i = 0; i < l; i++) {
+					pic[loc + i] = (i & 1u) ? v1 : v0;
+				}
+				x += l;
 			} else {
-				*(pic + loc) = *b++; x++;
+				if (pos >= b_len)
+					return;
+				pic[loc] = b[pos++];
+				x++;
 			}
 		}
 	}
@@ -132,64 +187,110 @@ static void extract_8bit(pms_header *pms, uint8_t *pic, uint8_t *b) {
  *   pms: pms header information
  *   pic: pixel to be stored
  *   b  : raw data (pointer to pixel)
+ *   b_len: remaining bytes from b to end of input buffer
 */
-static void extract_16bit(pms_header *pms, uint16_t *pic, uint8_t *b) {
-	int c0, c1, pc0, pc1;
-	int x, y, i, l, loc;
-	int scanline = pms->pmsXW;
-	
-	for (y = 0; y < pms->pmsYW; y++) {
-		for (x = 0; x < pms->pmsXW;) {
-			loc = y * scanline + x;
-			c0 = *b++;
+static void extract_16bit(const pms_header *pms, uint16_t *pic, const uint8_t *b, size_t b_len) {
+	size_t scanline = (size_t)pms->pmsXW;
+	size_t height = (size_t)pms->pmsYW;
+	size_t total_pixels = scanline * height;
+	size_t pos = 0;
+
+	for (size_t y = 0; y < height; y++) {
+		for (size_t x = 0; x < scanline; ) {
+			if (pos >= b_len)
+				return;
+			size_t loc = y * scanline + x;
+			size_t rem_x = scanline - x;
+			uint8_t c0 = b[pos++];
 			if (c0 <= 0xf7) {
-				c1 = *b++; x++;
-				*(pic + loc) = c0 | (c1 << 8);
+				if (pos >= b_len)
+					return;
+				uint8_t c1 = b[pos++];
+				pic[loc] = (uint16_t)(c0 | ((uint16_t)c1 << 8));
+				x++;
 			} else if (c0 == 0xff) {
-				l = (*b) + 2; x+=l; b++;
-				for (i = 0; i < l; i++) {
-					*(pic + loc + i) = *(pic + loc + i - scanline);
+				if (pos >= b_len)
+					return;
+				size_t l = (size_t)b[pos++] + 2u;
+				if (l > rem_x)
+					l = rem_x;
+				if (loc >= scanline) {
+					for (size_t i = 0; i < l; i++)
+						pic[loc + i] = pic[loc + i - scanline];
+				} else {
+					memset(pic + loc, 0, l * sizeof(uint16_t));
 				}
+				x += l;
 			} else if (c0 == 0xfe) {
-				l = (*b) + 2; x+=l; b++;
-				for (i = 0; i < l; i++) {
-					*(pic + loc + i) = *(pic + loc + i - scanline * 2);
+				if (pos >= b_len)
+					return;
+				size_t l = (size_t)b[pos++] + 2u;
+				if (l > rem_x)
+					l = rem_x;
+				if (loc >= scanline * 2u) {
+					for (size_t i = 0; i < l; i++)
+						pic[loc + i] = pic[loc + i - scanline * 2u];
+				} else {
+					memset(pic + loc, 0, l * sizeof(uint16_t));
 				}
+				x += l;
 			} else if (c0 == 0xfd) {
-				l = (*b) + 3; x+=l; b++;
-				c0 = *b++; c1 = *b++;
-				pc0 = c0 | (c1 << 8);
-				for (i = 0; i < l; i++) {
-					*(pic + loc + i) = pc0;
-				}
+				if (b_len - pos < 3u)
+					return;
+				size_t l = (size_t)b[pos++] + 3u;
+				uint8_t lo = b[pos++];
+				uint8_t hi = b[pos++];
+				uint16_t pc0 = (uint16_t)(lo | ((uint16_t)hi << 8));
+				if (l > rem_x)
+					l = rem_x;
+				for (size_t i = 0; i < l; i++)
+					pic[loc + i] = pc0;
+				x += l;
 			} else if (c0 == 0xfc) {
-				l = ((*b) + 2) * 2; x+=l; b++;
-				c0 = *b++; c1 = *b++; pc0 = c0 | (c1 << 8);
-				c0 = *b++; c1 = *b++; pc1 = c0 | (c1 << 8);
-				for (i = 0; i < l; i+=2) {
-					*(pic + loc + i    ) = pc0;
-					*(pic + loc + i + 1) = pc1;
-				}
+				if (b_len - pos < 5u)
+					return;
+				size_t l = ((size_t)b[pos++] + 2u) * 2u;
+				uint8_t lo0 = b[pos++];
+				uint8_t hi0 = b[pos++];
+				uint16_t pc0 = (uint16_t)(lo0 | ((uint16_t)hi0 << 8));
+				uint8_t lo1 = b[pos++];
+				uint8_t hi1 = b[pos++];
+				uint16_t pc1 = (uint16_t)(lo1 | ((uint16_t)hi1 << 8));
+				if (l > rem_x)
+					l = rem_x;
+				for (size_t i = 0; i < l; i++)
+					pic[loc + i] = (i & 1u) ? pc1 : pc0;
+				x += l;
 			} else if (c0 == 0xfb) {
+				pic[loc] = (loc >= scanline + 1u) ? pic[loc - scanline - 1u] : 0;
 				x++;
-				*(pic + loc) = *(pic + loc - scanline - 1);
 			} else if (c0 == 0xfa) {
+				pic[loc] = (loc >= scanline && (loc - scanline + 1u) < total_pixels)
+					? pic[loc - scanline + 1u] : 0;
 				x++;
-				*(pic + loc) = *(pic + loc - scanline + 1);
 			} else if (c0 == 0xf9) {
-				l = (*b) + 1; x+=l; b++;
-				c0 = *b++; c1 = *b++;
-				pc0 = ((c0 & 0xe0) << 8) + ((c0 & 0x18) << 6) + ((c0 & 0x07) << 2);
-				pc1 = ((c1 & 0xc0) << 5) + ((c1 & 0x3c) << 3) + (c1 & 0x03);
-				*(pic + loc) = pc0 + pc1;
-				for (i = 1; i < l; i++) {
-					c1 = *b++;
-					pc1 = ((c1 & 0xc0) << 5) + ((c1 & 0x3c) << 3) + (c1 & 0x03);
-					*(pic + loc + i) = pc0 | pc1;
+				if (b_len - pos < 2u)
+					return;
+				size_t raw_l = (size_t)b[pos++] + 1u;
+				if (b_len - pos < 1u + raw_l)
+					return;
+				uint8_t hi = b[pos++];
+				uint16_t pc0 = (uint16_t)(((hi & 0xe0u) << 8) + ((hi & 0x18u) << 6) + ((hi & 0x07u) << 2));
+				size_t l = raw_l > rem_x ? rem_x : raw_l;
+				for (size_t i = 0; i < l; i++) {
+					uint8_t lo = b[pos + i];
+					uint16_t pc1 = (uint16_t)(((lo & 0xc0u) << 5) + ((lo & 0x3cu) << 3) + (lo & 0x03u));
+					pic[loc + i] = (i == 0) ? (uint16_t)(pc0 + pc1) : (uint16_t)(pc0 | pc1);
 				}
+				pos += raw_l;
+				x += l;
 			} else {
-				c0 = *b++; c1 = *b++; x++;
-				*(pic + loc) = c0 | (c1 << 8);
+				if (b_len - pos < 2u)
+					return;
+				uint8_t lo = b[pos++];
+				uint8_t hi = b[pos++];
+				pic[loc] = (uint16_t)(lo | ((uint16_t)hi << 8));
+				x++;
 			}
 		}
 	}
@@ -198,102 +299,170 @@ static void extract_16bit(pms_header *pms, uint16_t *pic, uint8_t *b) {
 /*
  * Check data is 8bit pms format cg or not
  *   data: raw data (pointer to data top)
+ *   size: byte length of data buffer
  *   return: true if data is pms
 */
-bool pms256_checkfmt(uint8_t *data) {
+bool pms256_checkfmt_sized(uint8_t *data, size_t size) {
 	int x, y, w, h;
-	
+
+	if (!data || size < PMS_MIN_HEADER_SIZE) return false;
 	if (data[0] != 0x50 || data[1] != 0x4d) return false;
 	if (data[6] != 8) return false;
-	
+
 	x = LittleEndian_getDW(data, 16);
 	y = LittleEndian_getDW(data, 20);
 	w = LittleEndian_getDW(data, 24);
 	h = LittleEndian_getDW(data, 28);
-	
-	if (x < 0 || y < 0 || w < 0 || h < 0) return false;
-	
+
+	if (x < 0 || y < 0 || !pms_dims_valid(w, h, sizeof(uint8_t), NULL)) return false;
+
 	return true;
+}
+
+bool pms256_checkfmt(uint8_t *data) {
+	return pms256_checkfmt_sized(data, SIZE_MAX);
 }
 
 /*
  * Extract 8bit pms, header, palette and pixel
  *   data: raw data (pointer to data top)
+ *   size: byte length of data buffer
  *   return: extracted image data and information
 */
-cgdata *pms256_extract(uint8_t *data) {
+cgdata *pms256_extract_sized(uint8_t *data, size_t size) {
+	if (!pms256_checkfmt_sized(data, size))
+		return NULL;
+	pms_header pms;
+	extract_header(data, &pms);
+
+	size_t alloc_pixels = 0;
+	if (!pms_dims_valid(pms.pmsXW, pms.pmsYW, sizeof(uint8_t), &alloc_pixels))
+		return NULL;
+	if (pms.pmsPp < 0 || pms.pmsDp < 0)
+		return NULL;
+	size_t pp = (size_t)pms.pmsPp;
+	size_t dp = (size_t)pms.pmsDp;
+	if (size != SIZE_MAX) {
+		if (pp > size || size - pp < 256u * 3u || dp > size)
+			return NULL;
+	}
+
 	cgdata *cg = calloc(1, sizeof(cgdata));
-	pms_header *pms = extract_header(data);
-	
-	cg->pal = getpal(data + pms->pmsPp);
-	
+	if (!cg)
+		return NULL;
+
+	cg->pal = getpal(data + pp);
 	/* +10: margin for broken cg */
-	cg->pic = malloc(sizeof(uint8_t) * ((pms->pmsXW + 10) * (pms->pmsYW + 10)));
-	extract_8bit(pms, cg->pic, data + pms->pmsDp);
-	
+	cg->pic = calloc(alloc_pixels, sizeof(uint8_t));
+	if (!cg->pal || !cg->pic) {
+		cgdata_free(cg);
+		return NULL;
+	}
+	size_t dp_len = (size == SIZE_MAX) ? SIZE_MAX : (size - dp);
+	extract_8bit(&pms, cg->pic, data + dp, dp_len);
+
 	cg->type = ALCG_PMS8;
-	cg->x = pms->pmsX0;
-	cg->y = pms->pmsY0;
-	cg->width  = pms->pmsXW;
-	cg->height = pms->pmsYW;
+	cg->x = pms.pmsX0;
+	cg->y = pms.pmsY0;
+	cg->width  = pms.pmsXW;
+	cg->height = pms.pmsYW;
 	cg->depth = 8;
-	cg->pms_bank = pms->pmsBf;
+	cg->pms_bank = pms.pmsBf;
 	cg->alpha = NULL;
-	
-	free(pms);
-	
+
 	return cg;
+}
+
+cgdata *pms256_extract(uint8_t *data) {
+	return pms256_extract_sized(data, SIZE_MAX);
 }
 
 /*
  * Check data is 16bit pms format cg or not
  *   data: raw data (pointer to data top)
+ *   size: byte length of data buffer
  *   return: true if data is pms
 */
-bool pms64k_checkfmt(uint8_t *data) {
+bool pms64k_checkfmt_sized(uint8_t *data, size_t size) {
 	int x, y, w, h;
-	
+
+	if (!data || size < PMS_MIN_HEADER_SIZE) return false;
 	if (data[0] != 0x50 || data[1] != 0x4d) return false;
 	if (data[6] != 16) return false;
-	
+
 	x = LittleEndian_getDW(data, 16);
 	y = LittleEndian_getDW(data, 20);
 	w = LittleEndian_getDW(data, 24);
 	h = LittleEndian_getDW(data, 28);
-	
-	if (x < 0 || y < 0 || w < 0 || h < 0) return false;
-	
+
+	if (x < 0 || y < 0 || !pms_dims_valid(w, h, sizeof(uint16_t), NULL)) return false;
+
 	return true;
+}
+
+bool pms64k_checkfmt(uint8_t *data) {
+	return pms64k_checkfmt_sized(data, SIZE_MAX);
 }
 
 /*
  * Extract 16bit pms, header, palette and pixel
  *   data: raw data (pointer to data top)
+ *   size: byte length of data buffer
  *   return: extracted image data and information
 */
-cgdata *pms64k_extract(uint8_t *data) {
-	cgdata *cg = calloc(1, sizeof(cgdata));
-	pms_header *pms = extract_header(data);
-	
-	/* +10: margin for broken cg */
-	cg->pic = (uint8_t *)malloc(sizeof(uint16_t) * ((pms->pmsXW + 10) * (pms->pmsYW + 10)));
-	extract_16bit(pms, (uint16_t *)cg->pic, data + pms->pmsDp);
-	
-	cg->alpha = NULL;
-	if (pms->pmsPp != 0) {
-		cg->alpha = malloc(sizeof(uint8_t) * ((pms->pmsXW + 10) * (pms->pmsYW + 10)));
-		extract_8bit(pms, cg->alpha, data + pms->pmsPp);
+cgdata *pms64k_extract_sized(uint8_t *data, size_t size) {
+	if (!pms64k_checkfmt_sized(data, size))
+		return NULL;
+	pms_header pms;
+	extract_header(data, &pms);
+
+	size_t alloc_pixels = 0;
+	if (!pms_dims_valid(pms.pmsXW, pms.pmsYW, sizeof(uint16_t), &alloc_pixels))
+		return NULL;
+	if (pms.pmsDp < 0 || pms.pmsPp < 0)
+		return NULL;
+	size_t dp = (size_t)pms.pmsDp;
+	size_t pp = (size_t)pms.pmsPp;
+	if (size != SIZE_MAX) {
+		if (dp > size || (pp != 0 && pp > size))
+			return NULL;
 	}
-	
+
+	cgdata *cg = calloc(1, sizeof(cgdata));
+	if (!cg)
+		return NULL;
+
+	/* +10: margin for broken cg */
+	cg->pic = (uint8_t *)calloc(alloc_pixels, sizeof(uint16_t));
+	if (!cg->pic) {
+		cgdata_free(cg);
+		return NULL;
+	}
+	size_t dp_len = (size == SIZE_MAX) ? SIZE_MAX : (size - dp);
+	extract_16bit(&pms, (uint16_t *)cg->pic, data + dp, dp_len);
+
+	cg->alpha = NULL;
+	if (pp != 0) {
+		cg->alpha = calloc(alloc_pixels, sizeof(uint8_t));
+		if (!cg->alpha) {
+			cgdata_free(cg);
+			return NULL;
+		}
+		size_t pp_len = (size == SIZE_MAX) ? SIZE_MAX : (size - pp);
+		extract_8bit(&pms, cg->alpha, data + pp, pp_len);
+	}
+
 	cg->type = ALCG_PMS16;
-	cg->x = pms->pmsX0;
-	cg->y = pms->pmsY0;
-	cg->width  = pms->pmsXW;
-	cg->height = pms->pmsYW;
+	cg->x = pms.pmsX0;
+	cg->y = pms.pmsY0;
+	cg->width  = pms.pmsXW;
+	cg->height = pms.pmsYW;
 	cg->depth = 16;
 	cg->pal = NULL;
-	
-	free(pms);
-	
+
 	return cg;
+}
+
+cgdata *pms64k_extract(uint8_t *data) {
+	return pms64k_extract_sized(data, SIZE_MAX);
 }

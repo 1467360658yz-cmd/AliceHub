@@ -16,13 +16,18 @@
 
 #include <stdatomic.h>
 #include <assert.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include <sndfile.h>
@@ -438,22 +443,52 @@ static bool mixer_rename_replace(const char *tmp_path, const char *dst_path)
 #ifdef _WIN32
 	wchar_t *wtmp = utf8_to_wchar(tmp_path);
 	wchar_t *wdst = utf8_to_wchar(dst_path);
-	bool ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING) != 0;
-	if (!ok) {
-		remove_utf8(dst_path);
-		ok = (_wrename(wtmp, wdst) == 0);
+	bool ok = false;
+	if (wtmp && wdst) {
+		DWORD flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+		for (int attempt = 0; attempt < 5; attempt++) {
+			if (MoveFileExW(wtmp, wdst, flags)) {
+				ok = true;
+				break;
+			}
+			DWORD win_err = GetLastError();
+			if (win_err != ERROR_ACCESS_DENIED && win_err != ERROR_SHARING_VIOLATION)
+				break;
+			Sleep((DWORD)(10u * (unsigned)(attempt + 1)));
+		}
 	}
 	free(wtmp);
 	free(wdst);
 	if (ok)
 		file_note_fs_mutation();
 	return ok;
-#else
+#elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 	if (rename(tmp_path, dst_path) == 0) {
 		file_note_fs_mutation();
 		return true;
 	}
-	remove_utf8(dst_path);
+	struct stat st;
+	if (stat(dst_path, &st) != 0 || !S_ISREG(st.st_mode))
+		return false;
+	size_t rcap = strlen(dst_path) + sizeof(".switch-old");
+	char *recovery = malloc(rcap);
+	if (!recovery)
+		return false;
+	snprintf(recovery, rcap, "%s.switch-old", dst_path);
+	if ((unlink(recovery) != 0 && errno != ENOENT) || rename(dst_path, recovery) != 0) {
+		free(recovery);
+		return false;
+	}
+	if (rename(tmp_path, dst_path) == 0) {
+		unlink(recovery);
+		free(recovery);
+		file_note_fs_mutation();
+		return true;
+	}
+	rename(recovery, dst_path);
+	free(recovery);
+	return false;
+#else
 	if (rename(tmp_path, dst_path) == 0) {
 		file_note_fs_mutation();
 		return true;
@@ -598,6 +633,13 @@ void mixer_flush_state(bool force)
 			ok = (fwrite(out_buf, 1, out_len, fp) == out_len);
 			if (ok && fflush(fp) != 0)
 				ok = false;
+#ifdef _WIN32
+			if (ok && _commit(_fileno(fp)) != 0)
+				ok = false;
+#elif !defined(__SWITCH__) && !defined(__vita__) && !defined(ALICEHUB_VITA)
+			if (ok && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != EROFS && errno != ENOSYS)
+				ok = false;
+#endif
 			if (fclose(fp) != 0)
 				ok = false;
 			if (ok) {

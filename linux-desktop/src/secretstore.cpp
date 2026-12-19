@@ -91,14 +91,15 @@ void SecretStore::prefetch(const QString &key)
         if (!self)
             return;
         self->m_inFlightReads.remove(key);
-        self->m_loadedKeys.insert(key);
         auto *readJob = static_cast<QKeychain::ReadPasswordJob *>(finishedJob);
         if (readJob->error() == QKeychain::NoError) {
+            self->m_loadedKeys.insert(key);
             self->m_error.clear();
             const QString value = readJob->textData();
             if (!value.isEmpty() && !self->m_session.contains(key))
                 self->m_session.insert(key, value);
         } else if (readJob->error() == QKeychain::EntryNotFound) {
+            self->m_loadedKeys.insert(key);
             self->m_error.clear();
         } else {
             self->m_error = readJob->errorString();
@@ -148,7 +149,8 @@ QString SecretStore::read(const QString &key)
             } else if (state->timedOut && self) {
                 // Job completed after the bounded wait timed out; populate cache asynchronously.
                 self->m_inFlightReads.remove(key);
-                self->m_loadedKeys.insert(key);
+                if (ok)
+                    self->m_loadedKeys.insert(key);
                 self->m_error = err;
                 if (ok && !val.isEmpty() && !self->m_session.contains(key))
                     self->m_session.insert(key, val);
@@ -177,7 +179,8 @@ QString SecretStore::read(const QString &key)
             return {};
         }
         m_inFlightReads.remove(key);
-        m_loadedKeys.insert(key);
+        if (state->ok)
+            m_loadedKeys.insert(key);
         m_error = state->error;
         if (state->ok && !state->value.isEmpty())
             m_session.insert(key, state->value);

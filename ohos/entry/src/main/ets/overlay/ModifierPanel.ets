@@ -141,13 +141,43 @@ class NumericFormSpec {
 
 function isEvenicleId(id: string): boolean {
   return id === 'evenicle' ||
-    id === 'evenicle2' ||
     id === 'eveniclerance' ||
     id === 'evenicle_rance' ||
-    id === 'evenicle2rance' ||
-    id === 'evenicle2_rance' ||
     id === 'eveniclegaiden' ||
     id === 'evenicle_gaiden';
+}
+
+function isEvenicle2Id(id: string): boolean {
+  return id === 'evenicle2' ||
+    id === 'evenicle2rance' ||
+    id === 'evenicle2_rance';
+}
+
+function isEscalayerRebootId(id: string): boolean {
+  return id === 'escalayerreboot' || id === 'escalayer_reboot';
+}
+
+function makeExtraCheatAction(
+  id: string,
+  label: string,
+  cheatKey: string,
+  highRisk: boolean = false
+): ModifierActionItem {
+  const payload: Record<string, string> = {};
+  payload['cheat'] = cheatKey;
+  return new ModifierActionItem(id, label, JSON.stringify(payload), highRisk);
+}
+
+function makeExtraIntAction(
+  id: string,
+  label: string,
+  fieldKey: string,
+  value: number,
+  highRisk: boolean = false
+): ModifierActionItem {
+  const payload: Record<string, number> = {};
+  payload[fieldKey] = value;
+  return new ModifierActionItem(id, label, JSON.stringify(payload), highRisk);
 }
 
 function parseStrictInt(raw: string): number | null {
@@ -187,7 +217,7 @@ function defaultLocksForGame(gameId: string): ModifierLockItem[] {
       new ModifierLockItem(1 << 5, '敌方零攻击力', false),
       new ModifierLockItem(1 << 6, '部队长必定暴击', false),
       new ModifierLockItem(1 << 7, '无限技能次数', false),
-      new ModifierLockItem(1 << 8, '无限食券 / 宝箱', false),
+      new ModifierLockItem(1 << 8, '无限悔棋打火机', false),
       new ModifierLockItem(1 << 9, '最大全资源', false),
       new ModifierLockItem(1 << 10, '100% 宝箱掉落', false)
     ];
@@ -204,7 +234,7 @@ function defaultLocksForGame(gameId: string): ModifierLockItem[] {
       new ModifierLockItem(1 << 7, '春销计时冻结', false)
     ];
   }
-  if (isEvenicleId(id)) {
+  if (isEvenicleId(id) || isEvenicle2Id(id)) {
     return [
       new ModifierLockItem(1 << 0, '禁止随机遇敌', false),
       new ModifierLockItem(1 << 1, '我方全员满 HP', false),
@@ -296,12 +326,33 @@ function defaultLocksForGame(gameId: string): ModifierLockItem[] {
       new ModifierLockItem(1 << 4, '我方星域满治安', false)
     ];
   }
-  if (id === 'escalayer' || id === 'escalayer_reboot' || id === 'escalayerreboot') {
+  if (isEscalayerRebootId(id)) {
+    return [
+      new ModifierLockItem(1 << 0, '性欲槽与精力常满', false),
+      new ModifierLockItem(1 << 1, '无限和平点与好感度', false),
+      new ModifierLockItem(1 << 2, '强化模式常驻 (Boost)', false),
+      new ModifierLockItem(1 << 3, '改造属性全满 (10)', false)
+    ];
+  }
+  if (id === 'escalayer') {
     return [
       new ModifierLockItem(1 << 0, '满 HP', false),
       new ModifierLockItem(1 << 1, '性欲槽最大', false),
       new ModifierLockItem(1 << 2, '敌方一击必杀', false),
       new ModifierLockItem(1 << 3, '满好感度', false)
+    ];
+  }
+  if (id === 'rance41' || id === 'rance41_eng' || id === 'rance42' || id === 'rance42_eng') {
+    return [
+      new ModifierLockItem(1 << 0, '我方全员满血恢复', false),
+      new ModifierLockItem(1 << 1, '敌方 1 HP 秒杀', false)
+    ];
+  }
+  if (id === 'gakuenking' || id === 'gakuen_king') {
+    return [
+      new ModifierLockItem(1 << 0, '我方部队满兵力', false),
+      new ModifierLockItem(1 << 1, '敌方一击必杀', false),
+      new ModifierLockItem(1 << 2, '无限资金', false)
     ];
   }
   return [];
@@ -344,6 +395,21 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
       new ModifierActionItem('ev_sp', '技能点补满 999', '{"evCheatPartySkillP999":true}', true)
     ];
   }
+  if (isEvenicle2Id(id)) {
+    return [
+      makeExtraCheatAction('ev2_heal', '全员回满 HP / BP', 'fullHeal'),
+      makeExtraCheatAction('ev2_1hp', '敌方 HP 设为 1', 'enemy1Hp'),
+      makeExtraIntAction('ev2_gold', '金钱 +10 万', 'addGold', 100000),
+      makeExtraCheatAction('ev2_items', '持有道具补满 99', 'maxItems', true)
+    ];
+  }
+  if (isEscalayerRebootId(id)) {
+    return [
+      makeExtraCheatAction('er_heal', '性欲精力回满并开启 Boost', 'fullHeal'),
+      makeExtraIntAction('er_peace', '和平点 +1 万', 'addPeace', 10000),
+      makeExtraCheatAction('er_boost', '全属性与资源拉满', 'boostAll', true)
+    ];
+  }
   if (id === 'rance01') {
     return [
       new ModifierActionItem('r01_heal', '全员回满 HP', '{"r01HealFull":true}'),
@@ -377,6 +443,35 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
       new ModifierActionItem('r09_heal', '全员回满 HP', '{"r09HealAllParty":true}'),
       new ModifierActionItem('r09_gold', '金钱 +10 万', '{"r09AddGold":100000}'),
       new ModifierActionItem('r09_skill', '全员技能点拉满', '{"r09MaxAllSkillUp":true}', true)
+    ];
+  }
+  if (id === 'rance41' || id === 'rance41_eng') {
+    return [
+      new ModifierActionItem('r41_heal', '我方全员满血恢复', 'r41_heal'),
+      new ModifierActionItem('r41_enemy_onehit', '敌方 HP 设为 1', 'r41_enemy_onehit'),
+      new ModifierActionItem('r41_items_max', '补给道具补满 99', 'r41_items_max'),
+      new ModifierActionItem('r41_exp_max', '经验值拉满升级', 'r41_exp_max'),
+      new ModifierActionItem('r41_stats_boost', '全员属性大幅强化', 'r41_stats_boost', true)
+    ];
+  }
+  if (id === 'rance42' || id === 'rance42_eng') {
+    return [
+      new ModifierActionItem('r42_heal', '我方全员满血恢复', 'r42_heal'),
+      new ModifierActionItem('r42_enemy_onehit', '敌方 HP 设为 1', 'r42_enemy_onehit'),
+      new ModifierActionItem('r42_items_max', '补给道具补满 99', 'r42_items_max'),
+      new ModifierActionItem('r42_exp_max', '经验值拉满升级', 'r42_exp_max'),
+      new ModifierActionItem('r42_stats_boost', '全员属性大幅强化', 'r42_stats_boost', true)
+    ];
+  }
+  if (id === 'gakuenking' || id === 'gakuen_king') {
+    return [
+      new ModifierActionItem('gk_money_add', '资金 +10000', 'gk_money_add=10000'),
+      new ModifierActionItem('gk_money_max', '资金拉满 60000', 'gk_money_max'),
+      new ModifierActionItem('gk_troops_fill', '我方部队补满兵力', 'gk_troops_fill'),
+      new ModifierActionItem('gk_reserve_add', '预备兵 +100', 'gk_reserve_add=100'),
+      new ModifierActionItem('gk_enemy_onehit', '敌方兵力设为 1', 'gk_enemy_onehit'),
+      new ModifierActionItem('gk_items_max', '持有道具补满 99', 'gk_items_max'),
+      new ModifierActionItem('gk_stats_boost', '我方属性大幅强化', 'gk_stats_boost', true)
     ];
   }
   return [];
@@ -422,6 +517,11 @@ function numericFormForGame(gameId: string): NumericFormSpec | null {
   if (isEvenicleId(id)) {
     return new NumericFormSpec('角色与金钱数值', [
       new NumericFieldSpec('evMoney', 'money', '所持金 GOLD', '0~999999999', 0, 999999999, 0)
+    ]);
+  }
+  if (isEvenicle2Id(id)) {
+    return new NumericFormSpec('角色与金钱数值', [
+      new NumericFieldSpec('gold', 'gold', '所持金 GOLD', '0~999999999', 0, 999999999, 0)
     ]);
   }
   if (id === 'rance01') {
@@ -525,6 +625,28 @@ function statLabelForKey(key: string): string {
       return '满意度';
     case 'troopLimit':
       return '兵数上限';
+    case 'hp':
+      return '当前 HP';
+    case 'hpMax':
+      return '最大 HP';
+    case 'life':
+      return '生命值';
+    case 'lifeMax':
+      return '最大生命';
+    case 'spirit':
+      return '气力';
+    case 'reserve':
+      return '预备兵';
+    case 'peace':
+      return '和平点';
+    case 'love':
+      return '好感度';
+    case 'libido':
+      return '性欲槽';
+    case 'energy':
+      return '精力';
+    case 'shield':
+      return '护盾';
     default:
       return key;
   }
@@ -799,6 +921,8 @@ export struct ModifierPanel {
           resolvedMask = Math.floor(stateObj.lockMask);
         } else if (stateObj.mask !== undefined) {
           resolvedMask = Math.floor(stateObj.mask);
+        } else if (typeof stateRec['locks'] === 'number') {
+          resolvedMask = Math.floor(stateRec['locks'] as number);
         }
         if (stateObj.locks !== undefined && Array.isArray(stateObj.locks)) {
           for (let i = 0; i < stateObj.locks.length; i++) {

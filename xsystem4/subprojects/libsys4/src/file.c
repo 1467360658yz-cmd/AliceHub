@@ -55,12 +55,21 @@
 static char *normalize_to_nfc(const char *str)
 {
 	CFStringRef cfstr = CFStringCreateWithCString(kCFAllocatorDefault, str, kCFStringEncodingUTF8);
+	if (!cfstr)
+		return xstrdup(str);
 	CFMutableStringRef normalized = CFStringCreateMutableCopy(kCFAllocatorDefault, 0, cfstr);
+	if (!normalized) {
+		CFRelease(cfstr);
+		return xstrdup(str);
+	}
 	CFStringNormalize(normalized, kCFStringNormalizationFormC);
 	CFIndex utf16_len = CFStringGetLength(normalized);
 	CFIndex len = CFStringGetMaximumSizeForEncoding(utf16_len, kCFStringEncodingUTF8);
 	char *buf = xmalloc(len + 1);
-	CFStringGetCString(normalized, buf, len + 1, kCFStringEncodingUTF8);
+	if (!CFStringGetCString(normalized, buf, len + 1, kCFStringEncodingUTF8)) {
+		free(buf);
+		buf = xstrdup(str);
+	}
 	CFRelease(normalized);
 	CFRelease(cfstr);
 	return buf;
@@ -148,10 +157,16 @@ char *realpath_utf8(const char *upath)
 {
 	wchar_t realpath[PATH_MAX];
 	wchar_t *relpath = utf8_to_wchar(upath);
+	if (!relpath)
+		return NULL;
 	if (!_wfullpath(realpath, relpath, PATH_MAX)) {
+		free(relpath);
 		return NULL;
 	}
+	free(relpath);
 	char *utf8 = wchar_to_utf8(realpath);
+	if (!utf8)
+		return NULL;
 	for (int i = 0; utf8[i]; i++) {
 		if (utf8[i] == '\\')
 			utf8[i] = '/';

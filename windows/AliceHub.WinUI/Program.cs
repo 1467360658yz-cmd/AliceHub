@@ -50,6 +50,52 @@ public static class Program
         try { mutex.Dispose(); } catch { }
     }
 
+    internal static void TryReacquireSingleInstanceMutex()
+    {
+        lock (MutexLock)
+        {
+            if (_singleInstanceMutex is not null)
+                return;
+        }
+        Mutex? mutex = null;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: false, SingleInstanceMutexName, out _);
+            bool owned;
+            try
+            {
+                owned = mutex.WaitOne(0, exitContext: false);
+            }
+            catch (AbandonedMutexException)
+            {
+                owned = true;
+            }
+            if (!owned)
+            {
+                mutex.Dispose();
+                return;
+            }
+            lock (MutexLock)
+            {
+                if (_singleInstanceMutex is null)
+                {
+                    _singleInstanceMutex = mutex;
+                    _mutexOwned = true;
+                    mutex = null;
+                }
+            }
+            if (mutex is not null)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+                try { mutex.Dispose(); } catch { }
+            }
+        }
+        catch
+        {
+            try { mutex?.Dispose(); } catch { }
+        }
+    }
+
     private static void TryFocusExistingInstance()
     {
         try

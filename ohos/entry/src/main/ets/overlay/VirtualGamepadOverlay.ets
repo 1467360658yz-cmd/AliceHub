@@ -113,6 +113,7 @@ export struct VirtualGamepadOverlay {
   @Prop gamepadOpacity: number = 72;
   @Prop gamepadScale: number = 100;
   @Prop @Watch('onLayoutJsonChange') layoutJson: string = '';
+  @Prop @Watch('onTemporarilyHiddenChange') temporarilyHidden: boolean = false;
   onOpenMenu: () => void = () => {};
   onAbxySwapChanged: (swapped: boolean) => void = (_swapped: boolean) => {};
 
@@ -162,6 +163,12 @@ export struct VirtualGamepadOverlay {
 
   private onLayoutJsonChange(): void {
     this.parseLayoutJson();
+  }
+
+  private onTemporarilyHiddenChange(): void {
+    if (this.temporarilyHidden) {
+      this.releaseAll(false);
+    }
   }
 
   private parseLayoutJson(): void {
@@ -438,7 +445,7 @@ export struct VirtualGamepadOverlay {
     return Math.max(10, this.viewportH - h - 18);
   }
 
-  private releaseAll(includeCtrlSkip: boolean = true): void {
+  private releaseAll(includeCtrlSkip: boolean = false): void {
     const wasA: boolean = this.pressedA;
     const wasB: boolean = this.pressedB;
     const wasMenu: boolean = this.pressedMenu;
@@ -503,6 +510,9 @@ export struct VirtualGamepadOverlay {
     try {
       alicehub.setVirtualDpad(false, false, false, false);
       alicehub.clearVirtualInputs();
+      if (!includeCtrlSkip && wasCtrl) {
+        alicehub.setCtrlSkip(true);
+      }
     } catch (_err) {
       // Ignore during teardown
     }
@@ -952,7 +962,8 @@ export struct VirtualGamepadOverlay {
     }
     .width('100%')
     .height('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
+    .visibility(this.temporarilyHidden ? Visibility.Hidden : Visibility.Visible)
+    .hitTestBehavior(this.temporarilyHidden ? HitTestMode.None : HitTestMode.Transparent)
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       const w: number = Number(newArea.width);
       const h: number = Number(newArea.height);

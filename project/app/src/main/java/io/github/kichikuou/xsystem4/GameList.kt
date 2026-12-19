@@ -1752,7 +1752,9 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     }
 
     private fun finishActiveByUser(discardPartial: Boolean) {
-        if (installState !is InstallState.Installing) return
+        val active = installState as? InstallState.Installing ?: return
+        if (!active.cancellable) return
+        if (!discardPartial && !active.resumable) return
         cancelDiscardPartial = discardPartial
         val gen = activeSessionGen
         val job = installJob
@@ -3141,7 +3143,9 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     }
 
     fun restoreMod(item: Item): Boolean {
-        if (installState is InstallState.Installing || installJob?.isActive == true || isRestoringMod) return false
+        if (installState is InstallState.Installing || installJob?.isActive == true ||
+            retiringBarrierJob?.isActive == true || isRestoringMod
+        ) return false
         if (!canRestoreVanilla(item)) return false
         if (item.isLinked && !LinkedGameStorage.isDirectoryWritable(item.path)) return false
         isRestoringMod = true
@@ -3158,7 +3162,9 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     }
 
     fun launchRestoreMod(item: Item, onDone: (Boolean) -> Unit): Boolean {
-        if (installState is InstallState.Installing || installJob?.isActive == true || isRestoringMod) {
+        if (installState is InstallState.Installing || installJob?.isActive == true ||
+            retiringBarrierJob?.isActive == true || isRestoringMod
+        ) {
             return false
         }
         if (!canRestoreVanilla(item)) {
@@ -3219,6 +3225,13 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     if (targetItem.isLinked && !LinkedGameStorage.isDirectoryWritable(targetItem.path)) {
                         throw InstallFailureException(R.string.linked_path_read_only_error)
                     }
+                    val myJob = kotlin.coroutines.coroutineContext[Job]
+                    val checkCancelled = {
+                        if (abortHandle.isAborted || myJob?.isActive == false) {
+                            throw CancellationException()
+                        }
+                    }
+                    checkCancelled()
                     val prevInfo = InstalledModInfo.readOrInfer(targetItem.path)
                     val srcLabel = resolveUriDisplayName(uri)
                     if (useSeriesModLogic && Item.detectInstalledMod(targetItem.path) &&
@@ -3232,17 +3245,50 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         }
                     }
                     staging = NativeGameImport.copyModTree(context, uri, storage) { progress ->
-                        if (abortHandle.isAborted) throw CancellationException()
+                        checkCancelled()
                         withContext(Dispatchers.Main) {
-                            setInstallProgress(sessionGen, progress, cancellable = true, resumable = false)
+                            if (!abortHandle.isAborted && myJob?.isActive == true) {
+                                setInstallProgress(sessionGen, progress, cancellable = true, resumable = false)
+                            }
                         }
                     }
+                    checkCancelled()
+                    val applyTitle = context.getString(
+                        if (isCnPatch) R.string.notif_title_local_cn_patch else R.string.notif_title_local_mod
+                    )
+                    withContext(Dispatchers.Main) {
+                        checkCancelled()
+                        setInstallProgress(
+                            sessionGen,
+                            applyTitle,
+                            permille = null,
+                            cancellable = false,
+                            resumable = false
+                        )
+                    }
+                    val mainHandler = Handler(Looper.getMainLooper())
                     val wasFull = applyModStagingToGameDir(
                         stagingDir = staging!!,
                         targetDir = targetItem.path,
                         cleanReplaceIfStandalone = true,
                         isCnPatch = isCnPatch,
-                        allowEvenicle2IncrementalDetect = true
+                        allowEvenicle2IncrementalDetect = true,
+                        checkCancelled = checkCancelled,
+                        onProgress = { doneFiles, totalFiles, currentName ->
+                            val pct = if (totalFiles > 0) ((doneFiles * 1000L) / totalFiles).toInt().coerceIn(0, 1000) else null
+                            val msg = "${doneFiles}/${totalFiles} · $currentName"
+                            mainHandler.post {
+                                if (myJob?.isActive == true) {
+                                    setInstallProgress(
+                                        sessionGen,
+                                        msg,
+                                        pct,
+                                        cancellable = false,
+                                        resumable = false
+                                    )
+                                }
+                            }
+                        }
                     )
                     val inferredVer = OnlineInstaller.inferLocalOverlayVersion(
                         fileName = srcLabel,
@@ -3322,6 +3368,12 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         throw InstallFailureException(R.string.linked_path_read_only_error)
                     }
                     val myJob = kotlin.coroutines.coroutineContext[Job]
+                    val checkCancelled = {
+                        if (abortHandle.isAborted || myJob?.isActive == false) {
+                            throw CancellationException()
+                        }
+                    }
+                    checkCancelled()
                     val prevInfo = InstalledModInfo.readOrInfer(targetItem.path)
                     val srcLabel = resolveUriDisplayName(uri)
                     if (useSeriesModLogic && Item.detectInstalledMod(targetItem.path) &&
@@ -3344,11 +3396,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         tempScratchParent = storagePath,
                         shouldSkip = { rel -> NativeGameImport.skip(rel) },
                         throwInstallFailureOnNoSpace = true,
-                        checkCancelled = {
-                            if (abortHandle.isAborted || myJob?.isActive == false) {
-                                throw CancellationException()
-                            }
-                        },
+                        checkCancelled = checkCancelled,
                         onProgress = { totalBytes, entryPath ->
                             val msg = context.getString(
                                 R.string.import_extract_progress,
@@ -3362,12 +3410,43 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                             }
                         }
                     )
+                    checkCancelled()
+                    val applyTitle = context.getString(
+                        if (isCnPatch) R.string.notif_title_local_cn_patch else R.string.notif_title_local_mod
+                    )
+                    withContext(Dispatchers.Main) {
+                        mainHandler.removeCallbacksAndMessages(null)
+                        checkCancelled()
+                        setInstallProgress(
+                            sessionGen,
+                            applyTitle,
+                            permille = null,
+                            cancellable = false,
+                            resumable = false
+                        )
+                    }
                     val wasFull = applyModStagingToGameDir(
                         stagingDir = tempDir,
                         targetDir = targetItem.path,
                         cleanReplaceIfStandalone = true,
                         isCnPatch = isCnPatch,
-                        allowEvenicle2IncrementalDetect = true
+                        allowEvenicle2IncrementalDetect = true,
+                        checkCancelled = checkCancelled,
+                        onProgress = { doneFiles, totalFiles, currentName ->
+                            val pct = if (totalFiles > 0) ((doneFiles * 1000L) / totalFiles).toInt().coerceIn(0, 1000) else null
+                            val msg = "${doneFiles}/${totalFiles} · $currentName"
+                            mainHandler.post {
+                                if (myJob?.isActive == true) {
+                                    setInstallProgress(
+                                        sessionGen,
+                                        msg,
+                                        pct,
+                                        cancellable = false,
+                                        resumable = false
+                                    )
+                                }
+                            }
+                        }
                     )
                     val inferredVer = OnlineInstaller.inferLocalOverlayVersion(
                         fileName = srcLabel,

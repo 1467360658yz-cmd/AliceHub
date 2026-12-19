@@ -2,11 +2,9 @@ package io.github.kichikuou.xsystem4
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.text.InputType
 import android.view.View
@@ -78,14 +76,7 @@ object LinkedPathUi {
         onManualPathSelected: (File) -> Unit,
         onTrackDialog: (AlertDialog) -> Unit
     ) {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
-        }
-        try {
-            activity.startActivityForResult(intent, treePickerReqCode)
-        } catch (_: ActivityNotFoundException) {
+        if (!FolderPickerLauncher.launch(activity, treePickerReqCode)) {
             showManualPathInputDialog(
                 activity = activity,
                 initialPath = null,

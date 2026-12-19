@@ -114,6 +114,29 @@ add_subdirectory("${REPO_ROOT}/cmake/system3" "${CMAKE_BINARY_DIR}/system3")
 # libvitaGL.a uses C++ stdlib; link all executables with arm-vita-eabi-g++ so libstdc++ trails all static libs.
 set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES LINKER_LANGUAGE CXX)
 
+# Guarantee >= 64 KiB of virtual-address slack between PT_LOAD segment 0 and segment 1
+# so vita-elf-create never hits "Cannot allocate N bytes for SCE data at end of segment 0;
+# segment 1 overlaps" when code size lands near a 64 KiB page boundary.
+set(VITA_SCE_GAP_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/make_sce_gap_ld.py")
+set(VITA_SCE_GAP_LD "${CMAKE_BINARY_DIR}/vita_sce_gap.x")
+set(_vita_ld "${CMAKE_LINKER}")
+if(NOT _vita_ld OR NOT EXISTS "${_vita_ld}")
+  set(_vita_ld "$ENV{VITASDK}/bin/arm-vita-eabi-ld")
+endif()
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}" "${VITA_SCE_GAP_SCRIPT}"
+    --ld "${_vita_ld}"
+    --out "${VITA_SCE_GAP_LD}"
+  RESULT_VARIABLE _vita_gap_rc
+  OUTPUT_VARIABLE _vita_gap_out
+  ERROR_VARIABLE _vita_gap_err)
+if(NOT _vita_gap_rc EQUAL 0)
+  message(FATAL_ERROR "Failed to generate PS Vita SCE headroom linker script (${_vita_ld}): ${_vita_gap_err}")
+endif()
+foreach(_vita_bin AliceHub xsystem4 xsystem35 system3)
+  target_link_options(${_vita_bin} PRIVATE "-Wl,-T,${VITA_SCE_GAP_LD}")
+endforeach()
+
 # Intercept exit() in bundled engines so fatal exits always chain-load back to app0:/eboot.bin
 # even when C++ static constructors fill newlib's 32-entry static atexit() table (e.g. system3).
 foreach(_vita_eng xsystem4 xsystem35 system3)

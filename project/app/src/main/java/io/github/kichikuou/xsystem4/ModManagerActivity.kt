@@ -3,7 +3,6 @@ package io.github.kichikuou.xsystem4
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.Dialog
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -843,21 +842,14 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                             }
                         }
                         1 -> {
-                            try {
-                                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }, REQ_MOD_LOCAL_DIR)
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(
+                            if (!FolderPickerLauncher.launch(
                                     this,
-                                    GamepadBridge.tr(
-                                        this,
-                                        "未找到可用的文件夹选择器",
-                                        "フォルダピッカーが見つかりません",
-                                        "No folder picker available"
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    REQ_MOD_LOCAL_DIR,
+                                    allowWrite = false,
+                                    persistable = false
+                                )
+                            ) {
+                                FolderPickerLauncher.showUnavailable(this)
                             }
                         }
                     }

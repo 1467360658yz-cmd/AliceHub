@@ -2,7 +2,9 @@ package io.github.kichikuou.xsystem4
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -35,6 +37,27 @@ internal object PublicStorageDirectoryUi {
         "audiobooks",
         "recordings"
     )
+
+    private val KNOWN_PRIMARY_MOUNT_ALIASES: Set<Path> = setOf(
+        File("/sdcard").toPath().toAbsolutePath().normalize(),
+        File("/mnt/sdcard").toPath().toAbsolutePath().normalize(),
+        File("/storage/self/primary").toPath().toAbsolutePath().normalize(),
+        File("/storage/sdcard0").toPath().toAbsolutePath().normalize(),
+        File("/storage/emulated/legacy").toPath().toAbsolutePath().normalize()
+    )
+
+    @Volatile
+    internal var extraMountRootAliasesForTest: Set<Path> = emptySet()
+
+    internal fun isStorageRelocationBusyIgnoringGameProcess(): Boolean =
+        !LauncherActivity.canRelocateStorage() ||
+            SaveManagerActivity.hasActiveSaveOperation() ||
+            UncensoredPatchManager.isAnyDownloading() ||
+            AppUpdater.isDownloadActive()
+
+    internal fun isStorageRelocationBusy(context: Context): Boolean =
+        isStorageRelocationBusyIgnoringGameProcess() ||
+            GameCatalog.isGameProcessRunning(context)
 
     private data class ValidatedCandidate(
         val file: File,
@@ -105,11 +128,13 @@ internal object PublicStorageDirectoryUi {
         onTrackDialog: (AlertDialog) -> Unit,
         onApplied: () -> Unit
     ) {
-        if (validateDirectoryCandidate(activity, directory) == null) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val validated = validateDirectoryCandidate(activity, directory)
+        if (validated == null) {
             invalidDirectory(activity)
             return
         }
-        val checkDirectory = manualPathCheckDirectory(directory)
+        val checkDirectory = manualPathCheckDirectory(validated.file)
         val missing = checkDirectory?.let(::firstMissingFolder)
         if (missing != null) {
             onTrackDialog(AlertDialog.Builder(activity)
@@ -189,6 +214,7 @@ internal object PublicStorageDirectoryUi {
         onTrackDialog: (AlertDialog) -> Unit,
         onApplied: () -> Unit
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val dir = LinkedGameStorage.resolveTreeUriToFile(activity, uri)
         if (dir == null) {
             onTrackDialog(AlertDialog.Builder(activity)
@@ -210,6 +236,7 @@ internal object PublicStorageDirectoryUi {
         onTrackDialog: (AlertDialog) -> Unit,
         onApplied: () -> Unit
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val options = arrayOf(
             activity.getString(R.string.public_storage_directory_use_selected),
             activity.getString(R.string.public_storage_directory_use_child)
@@ -224,13 +251,45 @@ internal object PublicStorageDirectoryUi {
             .show())
     }
 
+    private fun findMatchedVolumePrefix(
+        candidatePath: Path,
+        rawRoot: Path,
+        canonicalRoot: Path,
+        isPrimary: Boolean
+    ): Path? {
+        val allowedRoots = LinkedHashSet<Path>()
+        allowedRoots.add(rawRoot)
+        allowedRoots.add(canonicalRoot)
+        if (isPrimary) {
+            for (alias in KNOWN_PRIMARY_MOUNT_ALIASES) {
+                if (Files.exists(alias) &&
+                    AppStorage.resolveCanonicalOrNormalizedPath(alias.toFile()) == canonicalRoot
+                ) {
+                    allowedRoots.add(alias)
+                }
+            }
+            for (alias in extraMountRootAliasesForTest) {
+                val normAlias = alias.toAbsolutePath().normalize()
+                if (Files.exists(normAlias) &&
+                    AppStorage.resolveCanonicalOrNormalizedPath(normAlias.toFile()) == canonicalRoot
+                ) {
+                    allowedRoots.add(normAlias)
+                }
+            }
+        }
+        return allowedRoots
+            .filter { candidatePath != it && candidatePath.startsWith(it) }
+            .minByOrNull { it.nameCount }
+    }
+
     private fun hasSymlinkUnderRoot(candidate: Path, mountedRoot: Path): Boolean {
+        if (candidate == mountedRoot || !candidate.startsWith(mountedRoot)) return true
         var cursor: Path? = candidate
         while (cursor != null && cursor != mountedRoot && cursor.startsWith(mountedRoot)) {
             if (Files.isSymbolicLink(cursor)) return true
             cursor = cursor.parent
         }
-        return false
+        return cursor != mountedRoot
     }
 
     private fun isProtectedOrPrivateDirectory(
@@ -258,27 +317,43 @@ internal object PublicStorageDirectoryUi {
         return false
     }
 
+    internal fun validateDirectoryCandidateForTest(activity: Activity, directory: File): File? =
+        validateDirectoryCandidate(activity, directory)?.file
+
     private fun validateDirectoryCandidate(activity: Activity, directory: File): ValidatedCandidate? {
         val candidatePath = directory.toPath().toAbsolutePath().normalize()
         val candidate = candidatePath.toFile()
-        val defaultDir = AppStorage.defaultSharedStorageDirectory().toPath().toAbsolutePath().normalize()
-        val isDefault = candidatePath == defaultDir
         if (Files.isSymbolicLink(candidatePath)) return null
-        if (!isDefault) {
-            if (candidatePath.nameCount <= 1) return null
-            val rawMountedRoots = LinkedGameStorage.listMountedStorageRoots(activity)
-            val mountedPairs = rawMountedRoots.map {
-                it.root.toPath().toAbsolutePath().normalize() to
-                    AppStorage.resolveCanonicalOrNormalizedPath(it.root)
-            }
-            val canonicalCandidate = AppStorage.resolveCanonicalOrNormalizedPath(candidate)
-            val matched = mountedPairs.firstOrNull { (_, canonicalRoot) ->
-                canonicalCandidate != canonicalRoot && canonicalCandidate.startsWith(canonicalRoot)
-            } ?: return null
-            if (hasSymlinkUnderRoot(candidatePath, matched.first)) return null
-            if (isProtectedOrPrivateDirectory(activity, canonicalCandidate, matched.second)) return null
+        if (candidatePath.nameCount <= 1) return null
+        val canonicalCandidate = AppStorage.resolveCanonicalOrNormalizedPath(candidate)
+        val canonicalDefaultDir = AppStorage.resolveCanonicalOrNormalizedPath(
+            AppStorage.defaultSharedStorageDirectory()
+        )
+        val isDefault = canonicalCandidate == canonicalDefaultDir
+        val canonicalPrimaryRoot = AppStorage.resolveCanonicalOrNormalizedPath(
+            Environment.getExternalStorageDirectory()
+        )
+        val rawMountedRoots = LinkedGameStorage.listMountedStorageRoots(activity)
+        val mountedRoots = rawMountedRoots.map {
+            val rawRoot = it.root.toPath().toAbsolutePath().normalize()
+            val canonicalRoot = AppStorage.resolveCanonicalOrNormalizedPath(it.root)
+            Triple(rawRoot, canonicalRoot, canonicalRoot == canonicalPrimaryRoot)
         }
-        var existingAncestor: File? = candidate
+        val matched = mountedRoots.firstOrNull { (_, canonicalRoot, _) ->
+            canonicalCandidate != canonicalRoot && canonicalCandidate.startsWith(canonicalRoot)
+        } ?: return null
+        val volumePrefix = findMatchedVolumePrefix(
+            candidatePath = candidatePath,
+            rawRoot = matched.first,
+            canonicalRoot = matched.second,
+            isPrimary = matched.third
+        ) ?: return null
+        if (hasSymlinkUnderRoot(candidatePath, volumePrefix)) return null
+        if (!isDefault && isProtectedOrPrivateDirectory(activity, canonicalCandidate, matched.second)) {
+            return null
+        }
+        val canonicalFile = canonicalCandidate.toFile()
+        var existingAncestor: File? = canonicalFile
         while (existingAncestor != null && !existingAncestor.exists()) {
             val parent = existingAncestor.parentFile
             if (parent == existingAncestor) break
@@ -287,7 +362,7 @@ internal object PublicStorageDirectoryUi {
         if (existingAncestor != null && existingAncestor.exists() && !existingAncestor.isDirectory) {
             return null
         }
-        return ValidatedCandidate(candidate, candidatePath, isDefault)
+        return ValidatedCandidate(canonicalFile, canonicalCandidate, isDefault)
     }
 
     private fun applyDirectory(activity: Activity, directory: File, onApplied: () -> Unit) {
@@ -302,15 +377,12 @@ internal object PublicStorageDirectoryUi {
             return
         }
         val candidate = validated.file
-        val current = AppStorage.sharedStorageDirectory(activity).toPath().toAbsolutePath().normalize()
+        val current = AppStorage.resolveCanonicalOrNormalizedPath(AppStorage.sharedStorageDirectory(activity))
         if (AppSettings.prefersPublicStorage(activity) && validated.path == current) {
             Toast.makeText(activity, R.string.public_storage_directory_unchanged, Toast.LENGTH_SHORT).show()
             return
         }
-        if (!LauncherActivity.canRelocateStorage() || SaveManagerActivity.hasActiveSaveOperation() ||
-            UncensoredPatchManager.isAnyDownloading() || AppUpdater.isDownloadActive() ||
-            GameCatalog.isGameProcessRunning(activity)
-        ) {
+        if (isStorageRelocationBusy(activity)) {
             Toast.makeText(activity, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
             return
         }

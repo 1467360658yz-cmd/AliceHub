@@ -90,6 +90,7 @@ internal object ErrorReportKit {
     private var pendingExportPayload: String? = null
 
     private var activeStandaloneDialog: Dialog? = null
+    private var activeStandaloneDialogHostRef: java.lang.ref.WeakReference<Activity>? = null
     private val pendingCrashCheckInFlight = AtomicBoolean(false)
     @Volatile
     private var latestCrashCheckHostRef: java.lang.ref.WeakReference<Activity>? = null
@@ -203,13 +204,48 @@ internal object ErrorReportKit {
         return selectPendingCrashFile(collectCrashLogCandidates(context), seenMtime)
     }
 
+    private fun hasLiveStandaloneDialog(): Boolean {
+        val dlg = activeStandaloneDialog ?: return false
+        val host = activeStandaloneDialogHostRef?.get()
+        if (host == null || host.isFinishing || host.isDestroyed || !dlg.isShowing) {
+            if (dlg.isShowing) {
+                try {
+                    dlg.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+            activeStandaloneDialog = null
+            activeStandaloneDialogHostRef = null
+            return false
+        }
+        return true
+    }
+
+    fun dismissFor(activity: Activity) {
+        if (latestCrashCheckHostRef?.get() === activity) {
+            latestCrashCheckHostRef = null
+        }
+        val dlg = activeStandaloneDialog ?: return
+        val host = activeStandaloneDialogHostRef?.get()
+        if (host === activity || host == null || host.isDestroyed) {
+            activeStandaloneDialog = null
+            activeStandaloneDialogHostRef = null
+            if (dlg.isShowing) {
+                try {
+                    dlg.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     fun checkAndShowPendingCrash(activity: Activity) {
         checkAndShowPendingCrashInternal(activity, retryAttempt = 0)
     }
 
     private fun checkAndShowPendingCrashInternal(activity: Activity, retryAttempt: Int) {
         if (activity.isFinishing || activity.isDestroyed) return
-        if (activeStandaloneDialog?.isShowing == true) return
+        if (hasLiveStandaloneDialog()) return
         latestCrashCheckHostRef = java.lang.ref.WeakReference(activity)
         if (!pendingCrashCheckInFlight.compareAndSet(false, true)) return
 
@@ -233,7 +269,7 @@ internal object ErrorReportKit {
                     val primary = activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
                     val host = primary ?: latestCrashCheckHostRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
                         ?: return@post
-                    if (activeStandaloneDialog?.isShowing == true) return@post
+                    if (hasLiveStandaloneDialog()) return@post
                     val now = System.currentTimeMillis()
                     val seenMtime = readSeenCrashMtime(appCtx)
                     writeSeenCrashMtime(appCtx, maxOf(seenMtime, now, minOf(newestEffectiveTime, now + 60_000L)))
@@ -493,6 +529,8 @@ internal object ErrorReportKit {
                 }
             }
         }
+        activeStandaloneDialog = null
+        activeStandaloneDialogHostRef = null
         val uiCtx = AppSettings.wrapDialogContext(activity)
         val closeSpec = ErrorDialogButtonSpec(
             id = 0,
@@ -512,10 +550,14 @@ internal object ErrorReportKit {
             onDismissed = { closedDlg ->
                 if (activeStandaloneDialog === closedDlg) {
                     activeStandaloneDialog = null
+                    activeStandaloneDialogHostRef = null
                 }
             }
         )
-        activeStandaloneDialog = dlg
+        if (dlg != null) {
+            activeStandaloneDialog = dlg
+            activeStandaloneDialogHostRef = java.lang.ref.WeakReference(activity)
+        }
         return dlg
     }
 

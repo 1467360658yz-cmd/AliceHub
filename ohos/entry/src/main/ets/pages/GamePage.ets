@@ -203,6 +203,7 @@ struct GamePage {
     } catch (_err) {
       // Ignore
     }
+    this.clearCtrlSkipOnExit();
     try {
       alicehub.clearVirtualInputs();
     } catch (_err) {
@@ -748,6 +749,19 @@ struct GamePage {
     this.navigateBackSafely();
   }
 
+  private clearCtrlSkipOnExit(): void {
+    const wasCtrl: boolean = this.ctrlSkipActive;
+    this.ctrlSkipActive = false;
+    try {
+      if (wasCtrl) {
+        alicehub.sendKeyEvent(224, false);
+      }
+      alicehub.setCtrlSkip(false);
+    } catch (_err) {
+      // Ignore during teardown
+    }
+  }
+
   private requestExitGame(): void {
     if (this.exitInProgress) {
       return;
@@ -761,6 +775,7 @@ struct GamePage {
     } catch (_err) {
       // Ignore
     }
+    this.clearCtrlSkipOnExit();
     let wasRunning: boolean = false;
     try {
       alicehub.clearVirtualInputs();
@@ -828,8 +843,9 @@ struct GamePage {
         .focusable(true)
         .defaultFocus(true)
 
-      // Toggleable virtual gamepad overlay with custom opacity, scale, and layout support
-      if (this.showGamepad && !this.panelExpanded && !this.showExitConfirm && !this.errorDialogVisible) {
+      // Toggleable virtual gamepad overlay with custom opacity, scale, and layout support.
+      // Keep mounted while menus/dialogs are open so active Ctrl-skip is preserved.
+      if (this.showGamepad) {
         VirtualGamepadOverlay({
           ctrlSkipActive: $ctrlSkipActive,
           abxySwap: $gamepadAbxySwap,
@@ -837,6 +853,7 @@ struct GamePage {
           gamepadOpacity: this.gamepadOpacity,
           gamepadScale: this.gamepadScale,
           layoutJson: this.gamepadConfigJson,
+          temporarilyHidden: this.panelExpanded || this.showExitConfirm || this.errorDialogVisible,
           onOpenMenu: () => {
             this.panelExpanded = true;
           },

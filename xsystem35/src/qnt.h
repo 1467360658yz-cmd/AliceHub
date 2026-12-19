@@ -26,6 +26,7 @@
 #ifndef __QNT_H__
 #define __QNT_H__
 
+#include <stddef.h>
 #include "portab.h"
 #include "cg.h"
 
@@ -42,6 +43,8 @@ typedef struct {
 } qnt_header;
 
 extern bool qnt_checkfmt(uint8_t *data);
+extern bool qnt_checkfmt_sized(uint8_t *data, size_t size);
 extern cgdata *qnt_extract(uint8_t *data);
+extern cgdata *qnt_extract_sized(uint8_t *data, size_t size);
 
 #endif /* __QNT_H__ */

@@ -167,25 +167,51 @@ export class IconCacheService {
 
   public releaseAll(): void {
     this.epoch += 1;
-    const toRelease: image.PixelMap[] = [];
+    const toRelease: Set<image.PixelMap> = new Set<image.PixelMap>();
+    const nextDeferred: Set<image.PixelMap> = new Set<image.PixelMap>();
+    const handleCandidate = (pm: image.PixelMap): void => {
+      const refs: number | undefined = this.refCounts.get(pm);
+      if (refs !== undefined && refs > 0) {
+        nextDeferred.add(pm);
+      } else {
+        toRelease.add(pm);
+      }
+    };
     this.cache.forEach((entry: IconCacheEntry) => {
-      toRelease.push(entry.pixelMap);
+      handleCandidate(entry.pixelMap);
     });
     this.deferredRelease.forEach((pm: image.PixelMap) => {
-      toRelease.push(pm);
+      handleCandidate(pm);
     });
     this.cache.clear();
-    this.deferredRelease.clear();
+    this.deferredRelease = nextDeferred;
     this.pendingLoads.clear();
     this.missingKeys.clear();
-    this.refCounts.clear();
     this.totalEstimatedBytes = 0;
 
-    for (let i = 0; i < toRelease.length; i++) {
-      this.safeReleaseNativePixelMap(toRelease[i]);
+    const staleRefKeys: image.PixelMap[] = [];
+    this.refCounts.forEach((count: number, pm: image.PixelMap) => {
+      if (count <= 0) {
+        staleRefKeys.push(pm);
+      }
+    });
+    for (let i = 0; i < staleRefKeys.length; i++) {
+      this.refCounts.delete(staleRefKeys[i]);
     }
-    if (toRelease.length > 0) {
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'Released %{public}d cached thumbnail PixelMaps', toRelease.length);
+
+    let releasedCount: number = 0;
+    toRelease.forEach((pm: image.PixelMap) => {
+      releasedCount += 1;
+      this.safeReleaseNativePixelMap(pm);
+    });
+    if (releasedCount > 0 || nextDeferred.size > 0) {
+      hilog.info(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'Released %{public}d cached thumbnail PixelMaps (%{public}d deferred while bound)',
+        releasedCount,
+        nextDeferred.size
+      );
     }
   }
 

@@ -457,6 +457,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun confirmDeleteFont(file: File) {
+        if (isFinishing || isDestroyed) return
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.font_delete_title)
             .setMessage(getString(R.string.font_delete_message, file.name))
@@ -465,6 +466,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             .show()
         HighRefreshRate.apply(dialog)
         accentColor?.let { UiKit.tintAlertDialog(dialog, it) }
+        trackHostedDialog(dialog)
     }
 
     private fun deleteFont(file: File) {
@@ -528,6 +530,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
      * on top of the engine defaults (100 = default).
      */
     private fun showPercentDialog(kind: Int) {
+        if (isFinishing || isDestroyed) return
         // kind: 0 = font size, 1 = letter spacing, 2 = line spacing
         val fontId = activeFontId
         val min = when (kind) {
@@ -643,5 +646,6 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
         }
         HighRefreshRate.apply(dialog)
         accentColor?.let { UiKit.tintAlertDialog(dialog, it) }
+        trackHostedDialog(dialog)
     }
 }

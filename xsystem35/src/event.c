@@ -57,6 +57,10 @@
 #include "escalayer_modifier.h"
 #include "gfx_private.h"
 #endif
+#ifdef ALICEHUB_OHOS
+#include <dlfcn.h>
+#include "escalayer_modifier.h"
+#endif
 
 static void get_event(void);
 static void keyEventProsess(SDL_KeyboardEvent *e, bool pressed);
@@ -920,8 +924,50 @@ static void rance4v2_hack(void) {
 		cancel_yield();
 }
 
+#ifdef ALICEHUB_OHOS
+typedef bool (*ohos_sdl3_bool_fn)(void);
+static ohos_sdl3_bool_fn s_ohos_sdl3_is_in_background = NULL;
+static ohos_sdl3_bool_fn s_ohos_sdl3_has_valid_surface = NULL;
+static bool s_ohos_sdl3_fns_resolved = false;
+
+static void ohos_resolve_sdl3_lifecycle_fns(void) {
+	if (s_ohos_sdl3_fns_resolved)
+		return;
+	void *h = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
+	if (!h)
+		return;
+	s_ohos_sdl3_is_in_background = (ohos_sdl3_bool_fn)dlsym(h, "SDL_OpenHarmonyIsInBackground");
+	s_ohos_sdl3_has_valid_surface = (ohos_sdl3_bool_fn)dlsym(h, "SDL_OpenHarmonyHasValidSurface");
+	dlclose(h);
+	if (s_ohos_sdl3_is_in_background || s_ohos_sdl3_has_valid_surface)
+		s_ohos_sdl3_fns_resolved = true;
+}
+
+static bool ohos_should_park_engine(void) {
+	ohos_resolve_sdl3_lifecycle_fns();
+	bool in_bg = s_ohos_sdl3_is_in_background ? s_ohos_sdl3_is_in_background() : false;
+	bool valid_surf = s_ohos_sdl3_has_valid_surface ? s_ohos_sdl3_has_valid_surface() : true;
+	return in_bg || !valid_surf;
+}
+
+static void ohos_park_while_backgrounded(void) {
+	SDL_PumpEvents();
+	while (ohos_should_park_engine()) {
+		escalayer_modifier_tick();
+		if (sys_is_quit_requested() || nact->is_quit ||
+		    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT) > 0 ||
+		    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_TERMINATING, SDL_EVENT_TERMINATING) > 0) {
+			break;
+		}
+		SDL_Delay(20);
+		SDL_PumpEvents();
+	}
+	SDL_PumpEvents();
+}
+#endif
+
 static void handle_render_event(SDL_Event *e, bool virtual_input) {
-#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA) || defined(ALICEHUB_OHOS)
 	if (e->type == SDL_EVENT_QUIT) {
 		nact_quit(false);
 		return;
@@ -1052,10 +1098,20 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 			SDL_PumpEvents();
 		}
 		break;
+#elif defined(ALICEHUB_OHOS)
+#if XSYSTEM35_SDL_VERSION == 2
+	case SDL_APP_DIDENTERBACKGROUND:
+#else
+	case SDL_EVENT_DID_ENTER_BACKGROUND:
+#endif
+		ohos_park_while_backgrounded();
+		break;
 #endif
 	case SDL_EVENT_DID_ENTER_FOREGROUND:
 #ifdef __ANDROID__
 		gfx_android_on_foreground();
+#elif defined(ALICEHUB_OHOS)
+		SDL_PumpEvents();
 #endif
 #ifndef __EMSCRIPTEN__
 		mixer_pause_all(false);
@@ -1454,6 +1510,16 @@ static void get_event(void) {
 		scheduler_event = SCHEDULER_EVENT_INPUT_CHECK_HIT;
 		event_handle_event(&e);
 	}
+#ifdef ALICEHUB_OHOS
+	if (ohos_should_park_engine() &&
+	    !sys_is_quit_requested() && !nact->is_quit &&
+	    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT) == 0 &&
+	    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_TERMINATING, SDL_EVENT_TERMINATING) == 0) {
+		ohos_park_while_backgrounded();
+		if (!sys_is_quit_requested() && !nact->is_quit)
+			gfx_requestRedraw();
+	}
+#endif
 #ifdef ALICEHUB_VITA
 	vita_poll_gamepad();
 #endif

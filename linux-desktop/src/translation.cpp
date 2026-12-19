@@ -308,6 +308,7 @@ struct TranslationManager::CacheWorker {
     QHash<QString, qint64> diskIndex;
 
     std::atomic<qint64> cacheBytes{0};
+    std::atomic<qint64> lastClearedBytes{0};
 
     CacheWorker(QString root, TranslationManager *mgr)
         : cacheRoot(std::move(root)), owner(mgr)
@@ -325,6 +326,7 @@ struct TranslationManager::CacheWorker {
             scanRequested = false;
         }
         cv.notify_all();
+        flushDoneCv.notify_all();
         if (thread.joinable()) thread.join();
     }
 
@@ -433,11 +435,15 @@ private:
             }
 
             if (doClear) {
+                qint64 clearedBytes = 0;
                 {
                     std::lock_guard<std::mutex> flock(fileMu);
+                    QDirIterator it(cacheRoot, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+                    while (it.hasNext()) { it.next(); clearedBytes += it.fileInfo().size(); }
                     diskIndex.clear();
                     QDir(cacheRoot).removeRecursively();
                 }
+                lastClearedBytes.fetch_add(clearedBytes, std::memory_order_relaxed);
                 journalExists = false;
                 checkedTrailingNewline = false;
                 journalLineCount = 0;
@@ -576,7 +582,7 @@ private:
                 std::lock_guard<std::mutex> lock(mu);
                 busy = false;
                 const bool idle = !clearRequested && !scanRequested && !flushRequested && pending.empty();
-                if (idle) flushDoneCv.notify_all();
+                if (idle || stop) flushDoneCv.notify_all();
                 if (stop && !clearRequested && pending.empty()) break;
             }
         }
@@ -633,7 +639,7 @@ TranslationManager::TranslationManager(SecretStore *secrets, AppSettings *appSet
     if (m_appSettings != nullptr) {
         connect(m_appSettings, &AppSettings::languageChanged, this, &TranslationManager::changed);
     }
-    m_cacheWorker = std::make_unique<CacheWorker>(cacheRoot(), this);
+    m_cacheWorker = std::make_shared<CacheWorker>(cacheRoot(), this);
 }
 
 QString TranslationManager::effectiveTarget() const
@@ -1684,6 +1690,17 @@ qint64 TranslationManager::cacheBytes() const
 void TranslationManager::flushCache()
 {
     if (m_cacheWorker) m_cacheWorker->flush();
+}
+
+std::function<qint64()> TranslationManager::beginClearCache()
+{
+    clearCache();
+    std::shared_ptr<CacheWorker> worker = m_cacheWorker;
+    return [worker]() -> qint64 {
+        if (!worker) return 0;
+        worker->flush();
+        return worker->lastClearedBytes.exchange(0, std::memory_order_relaxed);
+    };
 }
 
 void TranslationManager::setJournalCompactionCapForTesting(int maxEntries)

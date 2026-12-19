@@ -37,6 +37,12 @@ void Check(bool condition, string message)
 bool portableChecks = args is ["--portable-checks"];
 bool saveChecksOnly = args is ["--save-checks"];
 bool updaterChecksOnly = args is ["--updater-checks"];
+if (!portableChecks && !saveChecksOnly && !updaterChecksOnly &&
+    args.Length > 0 && args[0].StartsWith("--", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine($"FAIL: Unrecognized option: {string.Join(' ', args)}");
+    return 1;
+}
 string baseTestRoot = !portableChecks && !saveChecksOnly && !updaterChecksOnly && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
     ? Path.GetFullPath(args[0])
     : Path.Combine(Path.GetTempPath(), $"alicehub-winui-test-{Guid.NewGuid():N}");

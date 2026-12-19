@@ -62,13 +62,15 @@ QString Paths::assetDir()
     if (!env.isEmpty()) return env;
     const QString appdir = envPath("APPDIR");
     const QStringList cands = {
-        appdir + QStringLiteral("/usr/share/alicehub"),
+        appdir.isEmpty() ? QString() : appdir + QStringLiteral("/usr/share/alicehub"),
         QCoreApplication::applicationDirPath() + QStringLiteral("/share/alicehub"),
         QStringLiteral("/usr/share/alicehub"),
         QStringLiteral("/app/share/alicehub"),   // Flatpak
     };
-    for (const QString &c : cands)
+    for (const QString &c : cands) {
+        if (c.isEmpty()) continue;
         if (QFileInfo(c).isDir()) return c;
+    }
     return {};
 }
 

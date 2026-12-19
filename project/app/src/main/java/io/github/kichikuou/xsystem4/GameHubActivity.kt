@@ -106,7 +106,8 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     private val gameProcessExitReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == GameCatalog.ACTION_GAME_PROCESS_EXITED &&
-                !isFinishing && !isDestroyed) {
+                !isFinishing && !isDestroyed && ::gameList.isInitialized && ::descriptor.isInitialized
+            ) {
                 refreshUi()
             }
         }
@@ -286,9 +287,13 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        registerGameProcessExitReceiver()
+    }
+
     override fun onResume() {
         super.onResume()
-        registerGameProcessExitReceiver()
         val latestList = LauncherActivity.obtainGameList(this, refresh = false, allowAsyncInit = true)
         val listChanged = latestList !== gameList
         gameList = latestList
@@ -334,8 +339,12 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         dismissProgressDialog()
         dismissUncensoredProgressDialog()
         dismissRestoreModProgress()
-        unregisterGameProcessExitReceiver()
         super.onPause()
+    }
+
+    override fun onStop() {
+        unregisterGameProcessExitReceiver()
+        super.onStop()
     }
 
     override fun onDestroy() {

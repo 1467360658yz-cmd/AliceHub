@@ -8,9 +8,11 @@ import {
   hasMainThreadOpfsWritable,
   isOpfsSupported,
   listAllSaveSlots,
+  listOpfsGameFiles,
   openIdbfsDb,
   OPFS_SYNC_WORKER_CODE,
   resetOpfsWorkerState,
+  resolveGameFiles,
   writeFileToOpfs,
 } from '../js/storage.js';
 import { openZip } from '../js/zip.js';
@@ -542,6 +544,280 @@ describe('storage.js — Emscripten IDBFS schema & repair', () => {
       restore('Worker', prevWorker);
       URL.createObjectURL = prevCreateObjUrl;
       URL.revokeObjectURL = prevRevokeObjUrl;
+    }
+  });
+
+  it('guards closeOpfsWorker() via opfsWorkerActiveStreams while a Safari ReadableStream write is paused or aborting', async () => {
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const prevFileHandle = Object.getOwnPropertyDescriptor(globalThis, 'FileSystemFileHandle');
+    const prevWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+    const prevCreateObjUrl = URL.createObjectURL;
+    const prevRevokeObjUrl = URL.revokeObjectURL;
+
+    const restore = (name, desc) => {
+      if (desc) Object.defineProperty(globalThis, name, desc);
+      else delete globalThis[name];
+    };
+    const setGlobal = (name, value) => {
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    };
+
+    let workerSpawnCount = 0;
+    let workerTerminatedCount = 0;
+    class InProcessOpfsWorker {
+      constructor() {
+        workerSpawnCount += 1;
+        this.onmessage = null;
+        this.onerror = null;
+        this.onmessageerror = null;
+        this._self = {
+          onmessage: null,
+          postMessage: (data) => queueMicrotask(() => this.onmessage?.({ data })),
+        };
+        new Function('self', OPFS_SYNC_WORKER_CODE)(this._self);
+      }
+      postMessage(data) {
+        queueMicrotask(() => this._self.onmessage?.({ data }));
+      }
+      terminate() {
+        workerTerminatedCount += 1;
+      }
+    }
+
+    const storedFiles = new Map();
+    function makeDir() {
+      const subdirs = new Map();
+      const files = new Map();
+      return {
+        async getDirectoryHandle(name) {
+          if (!subdirs.has(name)) subdirs.set(name, makeDir());
+          return subdirs.get(name);
+        },
+        async getFileHandle(name) {
+          if (!files.has(name)) {
+            const state = { bytes: new Uint8Array(0), flushed: false, closed: false };
+            storedFiles.set(name, state);
+            files.set(name, {
+              async createSyncAccessHandle() {
+                return {
+                  truncate(size) {
+                    const next = new Uint8Array(size);
+                    next.set(state.bytes.subarray(0, Math.min(size, state.bytes.length)));
+                    state.bytes = next;
+                  },
+                  write(view, opts = {}) {
+                    const at = opts.at || 0;
+                    const src = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+                    const end = at + src.byteLength;
+                    if (end > state.bytes.length) {
+                      const next = new Uint8Array(end);
+                      next.set(state.bytes);
+                      state.bytes = next;
+                    }
+                    state.bytes.set(src, at);
+                    return src.byteLength;
+                  },
+                  flush() {
+                    state.flushed = true;
+                  },
+                  close() {
+                    state.closed = true;
+                  },
+                };
+              },
+            });
+          }
+          return files.get(name);
+        },
+      };
+    }
+
+    try {
+      resetOpfsWorkerState();
+      setGlobal('navigator', { storage: { getDirectory: async () => ({}) } });
+      class SafariFileHandle {}
+      setGlobal('FileSystemFileHandle', SafariFileHandle);
+      setGlobal('Worker', InProcessOpfsWorker);
+      URL.createObjectURL = () => 'blob:alicehub-opfs-stream-guard';
+      URL.revokeObjectURL = () => {};
+
+      const dir = makeDir();
+
+      // 1. Stream pauses between chunks so opfsWorkerPending.size === 0 while worker handle is still open
+      let releaseSecondChunk;
+      let firstChunkConsumed;
+      const firstChunkDone = new Promise((r) => { firstChunkConsumed = r; });
+      let pulls = 0;
+      const pausedStream = new ReadableStream({
+        async pull(controller) {
+          pulls += 1;
+          if (pulls === 1) {
+            controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+            return;
+          }
+          if (pulls === 2) {
+            firstChunkConsumed();
+            await new Promise((r) => { releaseSecondChunk = r; });
+            controller.enqueue(new Uint8Array([5, 6, 7]));
+            controller.close();
+          }
+        },
+      });
+
+      const writePromise = writeFileToOpfs(dir, 'Data/paused.afa', pausedStream);
+      await firstChunkDone;
+      // Drain microtasks so open + chunk 1 RPCs finish completely (opfsWorkerPending.size === 0)
+      await new Promise((r) => setTimeout(r, 15));
+
+      closeOpfsWorker();
+      assert.equal(workerTerminatedCount, 0, 'closeOpfsWorker() must NOT kill worker while stream is active');
+
+      releaseSecondChunk();
+      await writePromise;
+      assert.equal(workerSpawnCount, 1);
+      assert.deepEqual(storedFiles.get('paused.afa').bytes, new Uint8Array([1, 2, 3, 4, 5, 6, 7]));
+      assert.equal(storedFiles.get('paused.afa').flushed, true);
+      assert.equal(storedFiles.get('paused.afa').closed, true);
+
+      // After stream completes, closeOpfsWorker() tears down cleanly
+      closeOpfsWorker();
+      assert.equal(workerTerminatedCount, 1);
+
+      // 2. Failing stream still decrements opfsWorkerActiveStreams in finally after abort completes
+      let failPulls = 0;
+      let releaseFail;
+      let failPausedResolve;
+      const failPaused = new Promise((r) => { failPausedResolve = r; });
+      const failingStream = new ReadableStream({
+        async pull(controller) {
+          failPulls += 1;
+          if (failPulls === 1) {
+            controller.enqueue(new Uint8Array([9, 8]));
+            return;
+          }
+          failPausedResolve();
+          await new Promise((r) => { releaseFail = r; });
+          throw new Error('network reset');
+        },
+      });
+
+      const failPromise = writeFileToOpfs(dir, 'Data/broken.afa', failingStream);
+      await failPaused;
+      await new Promise((r) => setTimeout(r, 15));
+      closeOpfsWorker();
+      assert.equal(workerTerminatedCount, 1, 'closeOpfsWorker() must stay guarded before stream abort finishes');
+
+      releaseFail();
+      await assert.rejects(() => failPromise, /network reset/);
+      assert.equal(storedFiles.get('broken.afa').closed, true);
+
+      closeOpfsWorker();
+      assert.equal(workerTerminatedCount, 2, 'closeOpfsWorker() must tear down once failed stream finishes abort');
+    } finally {
+      resetOpfsWorkerState();
+      restore('navigator', prevNavigator);
+      restore('FileSystemFileHandle', prevFileHandle);
+      restore('Worker', prevWorker);
+      URL.createObjectURL = prevCreateObjUrl;
+      URL.revokeObjectURL = prevRevokeObjUrl;
+    }
+  });
+
+  it('listOpfsGameFiles() and resolveGameFiles() traverse rootPrefix with create:false for wrapped OPFS games', async () => {
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const restore = (name, desc) => {
+      if (desc) Object.defineProperty(globalThis, name, desc);
+      else delete globalThis[name];
+    };
+
+    const dirCalls = [];
+    function makeTree(spec) {
+      return {
+        kind: 'directory',
+        async getDirectoryHandle(name, opts) {
+          dirCalls.push({ name, create: opts?.create });
+          const child = spec[name];
+          if (!child || child.kind !== 'directory') {
+            const err = new Error(`NotFoundError: ${name}`);
+            err.name = 'NotFoundError';
+            throw err;
+          }
+          return child;
+        },
+        async *entries() {
+          for (const [k, v] of Object.entries(spec)) {
+            yield [k, v];
+          }
+        },
+      };
+    }
+    function makeFile(name, text) {
+      const blob = new Blob([text]);
+      return {
+        kind: 'file',
+        async getFile() {
+          return blob;
+        },
+      };
+    }
+
+    const opfsRoot = makeTree({
+      'alicehub-games': makeTree({
+        'online-wrapped': makeTree({
+          'README.txt': makeFile('README.txt', 'outside'),
+          Sub: makeTree({
+            GameRoot: makeTree({
+              'AliceStart.ini': makeFile('AliceStart.ini', 'GameName = "Test"'),
+              Data: makeTree({
+                'cg.afa': makeFile('cg.afa', 'AFAH'),
+              }),
+            }),
+          }),
+        }),
+      }),
+    });
+
+    try {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { storage: { getDirectory: async () => opfsRoot } },
+        configurable: true,
+        writable: true,
+      });
+
+      // Without rootPrefix, all files in the OPFS directory are returned
+      const fullMap = await listOpfsGameFiles('online-wrapped');
+      assert.deepEqual(
+        [...fullMap.keys()].sort(),
+        ['README.txt', 'Sub/GameRoot/AliceStart.ini', 'Sub/GameRoot/Data/cg.afa'],
+      );
+
+      // With rootPrefix, traverses via { create: false } and returns paths rooted inside Sub/GameRoot
+      dirCalls.length = 0;
+      const scopedMap = await listOpfsGameFiles('online-wrapped', '/Sub/GameRoot/');
+      assert.deepEqual([...scopedMap.keys()].sort(), ['AliceStart.ini', 'Data/cg.afa']);
+      assert.deepEqual(dirCalls, [
+        { name: 'alicehub-games', create: false },
+        { name: 'online-wrapped', create: false },
+        { name: 'Sub', create: false },
+        { name: 'GameRoot', create: false },
+      ]);
+
+      // resolveGameFiles() forwards game.rootPrefix for sourceType === 'opfs'
+      const resolved = await resolveGameFiles({
+        id: 'online:wrapped',
+        sourceType: 'opfs',
+        opfsDirName: 'online-wrapped',
+        rootPrefix: 'Sub/GameRoot',
+      });
+      assert.deepEqual([...resolved.keys()].sort(), ['AliceStart.ini', 'Data/cg.afa']);
+
+      // Missing prefix throws cleanly without creating directories
+      await assert.rejects(
+        () => listOpfsGameFiles('online-wrapped', 'Sub/Missing'),
+        /NotFoundError/,
+      );
+    } finally {
+      restore('navigator', prevNavigator);
     }
   });
 });

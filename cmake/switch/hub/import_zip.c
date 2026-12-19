@@ -313,12 +313,12 @@ static uint64_t le64(const unsigned char *p)
     return import_le32(p) | (uint64_t)import_le32(p + 4) << 32;
 }
 
-static bool at(FILE *f, uint64_t pos, void *buf, size_t n)
+static bool at(ImportReader *f, uint64_t pos, void *buf, size_t n)
 {
-    return import_seek(f, pos) && fread(buf, 1, n, f) == n;
+    return import_reader_seek(f, pos) && import_reader_read(f, buf, n);
 }
 
-static bool central_directory(FILE *f, uint64_t size, uint64_t *start, uint64_t *end,
+static bool central_directory(ImportReader *f, uint64_t size, uint64_t *start, uint64_t *end,
                               uint64_t *count)
 {
     size_t n = size < 65557 ? size : 65557;
@@ -374,7 +374,7 @@ done:
     return ok;
 }
 
-static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
+static bool parse_extra_fields(ImportReader *f, size_t length, bool parse_zip64,
                                uint64_t *size, uint64_t *packed,
                                uint64_t *offset, uint32_t *disk_start,
                                const char *raw_name, size_t raw_name_len,
@@ -394,7 +394,7 @@ static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
     uint32_t raw_crc = want_unicode ? crc32(0, (const unsigned char *)raw_name, (uInt)raw_name_len) : 0;
     unsigned char field[4], buf[28];
     while (length >= 4) {
-        if (fread(field, 1, 4, f) != 4)
+        if (!import_reader_read(f, field, 4))
             return false;
         length -= 4;
         uint16_t id = import_le16(field);
@@ -405,7 +405,7 @@ static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
             if (found_zip64)
                 return false;
             if (n == expected) {
-                if (fread(buf, 1, n, f) != n)
+                if (!import_reader_read(f, buf, n))
                     return false;
                 size_t pos = 0;
                 if (need_size) {
@@ -427,7 +427,7 @@ static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
                 continue;
             }
             if ((n == 24 && !need_disk) || n == 28) {
-                if (fread(buf, 1, n, f) != n)
+                if (!import_reader_read(f, buf, n))
                     return false;
                 uint64_t full_size = le64(buf);
                 uint64_t full_packed = le64(buf + 8);
@@ -447,7 +447,7 @@ static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
                 continue;
             }
             if (n == 16 && !need_offset && !need_disk) {
-                if (fread(buf, 1, n, f) != n)
+                if (!import_reader_read(f, buf, n))
                     return false;
                 uint64_t full_size = le64(buf);
                 uint64_t full_packed = le64(buf + 8);
@@ -465,8 +465,8 @@ static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
         if (id == 0x7075 && want_unicode && !*has_unicode && n > 5 && n - 5 < unicode_cap) {
             unsigned char hdr[5];
             size_t uname_len = n - 5;
-            if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
-                fread(unicode_name, 1, uname_len, f) != uname_len)
+            if (!import_reader_read(f, hdr, sizeof(hdr)) ||
+                !import_reader_read(f, unicode_name, uname_len))
                 return false;
             if (hdr[0] == 1 && import_le32(hdr + 1) == raw_crc &&
                 !memchr(unicode_name, 0, uname_len) &&
@@ -480,7 +480,7 @@ static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
             length -= n;
             continue;
         }
-        if (fseeko(f, (off_t)n, SEEK_CUR))
+        if (!import_reader_skip(f, n))
             return false;
         length -= n;
     }
@@ -677,7 +677,7 @@ static bool zip_path(const char *dest, char *name, bool directory, char path[HUB
     return true;
 }
 
-static bool extract(FILE *f, const char *path, const char *detail_name, uint64_t packed, uint64_t size,
+static bool extract(ImportReader *f, const char *path, const char *detail_name, uint64_t packed, uint64_t size,
                     unsigned method, uint32_t crc, unsigned char *buffer,
                     const ImportCallbacks *cb, uint64_t offset, uint64_t total,
                     bool *open_failed)
@@ -686,8 +686,8 @@ static bool extract(FILE *f, const char *path, const char *detail_name, uint64_t
         *open_failed = false;
     FILE *out = NULL;
     if (path) {
-        struct stat st;
-        if (lstat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+        uint64_t existing_size = 0;
+        if (import_file_size(path, &existing_size)) {
             if (unlink(path) != 0)
                 return false;
         }
@@ -712,8 +712,8 @@ static bool extract(FILE *f, const char *path, const char *detail_name, uint64_t
         goto done;
     while (packed || stream.avail_in || (method == 8 && status != Z_STREAM_END)) {
         if (!stream.avail_in && packed) {
-            size_t n = packed < ZIP_CHUNK ? packed : ZIP_CHUNK;
-            if (fread(buffer, 1, n, f) != n)
+            size_t n = packed < ZIP_CHUNK ? (size_t)packed : ZIP_CHUNK;
+            if (!import_reader_read(f, buffer, n))
                 goto done;
             packed -= n;
             offset += n;
@@ -777,16 +777,17 @@ typedef struct {
 
 bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
 {
-    FILE *f = fopen(source, "rb");
-    if (!f) return false;
-    struct stat st;
+    ImportReader reader;
+    if (!import_reader_open(&reader, source))
+        return false;
+    ImportReader *f = &reader;
     unsigned char *buffer = malloc(2 * ZIP_CHUNK);
     ZipScratch *scratch = malloc(sizeof(*scratch));
     uint64_t pos, end, count;
     bool ok = false;
     int fail_errno = 0;
-    if (!buffer || !scratch || fstat(fileno(f), &st) || st.st_size < 0 ||
-        !central_directory(f, (uint64_t)st.st_size, &pos, &end, &count))
+    if (!buffer || !scratch ||
+        !central_directory(f, f->size, &pos, &end, &count))
         goto done;
     const uint64_t start = pos;
     for (uint64_t i = 0; i < count; ++i) {
@@ -802,7 +803,7 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
         uint32_t disk_start = import_le16(h + 34);
         if (!n || n >= sizeof(scratch->raw_name) || record > end - pos ||
             (disk_start != 0 && disk_start != UINT16_MAX) ||
-            fread(scratch->raw_name, 1, n, f) != n || memchr(scratch->raw_name, 0, n))
+            !import_reader_read(f, scratch->raw_name, n) || memchr(scratch->raw_name, 0, n))
             goto done;
         bool has_cd_unicode = false;
         if (!parse_extra_fields(f, extra, true, &size, &packed, &offset, &disk_start,
@@ -834,7 +835,7 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
                     local_extra > 0 &&
                     start - offset - sizeof(local) >= local_n &&
                     start - offset - sizeof(local) - local_n >= local_extra &&
-                    fread(scratch->raw_local_name, 1, local_n, f) == local_n &&
+                    import_reader_read(f, scratch->raw_local_name, local_n) &&
                     !memchr(scratch->raw_local_name, 0, local_n)) {
                     bool has_local_unicode = false;
                     if (parse_extra_fields(f, local_extra, false, NULL, NULL, NULL, NULL,
@@ -868,7 +869,7 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
             import_le16(local + 8) != method || !local_n || local_n >= sizeof(scratch->raw_local_name) ||
             start - offset - sizeof(local) < local_n ||
             start - offset - sizeof(local) - local_n < local_extra ||
-            fread(scratch->raw_local_name, 1, local_n, f) != local_n ||
+            !import_reader_read(f, scratch->raw_local_name, local_n) ||
             memchr(scratch->raw_local_name, 0, local_n))
             goto done;
         bool has_local_unicode = false;
@@ -908,7 +909,7 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
         }
         if (skip)
             continue;
-        if (!import_seek(f, offset))
+        if (!import_reader_seek(f, offset))
             goto done;
         uint32_t expected_crc = import_le32(h + 16);
         if (soft_skip) {
@@ -921,7 +922,7 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
         bool open_failed = false;
         if (!extract(f, path, scratch->name, packed, size, method, expected_crc, buffer, cb, 0, 0, &open_failed)) {
             if (open_failed && aux_skippable && is_fs_name_error(errno)) {
-                if (!import_seek(f, offset) ||
+                if (!import_reader_seek(f, offset) ||
                     !extract(f, NULL, scratch->name, packed, size, method, expected_crc, buffer, cb, 0, 0, NULL)) {
                     fail_errno = errno;
                     goto done;
@@ -936,7 +937,7 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
 done:
     free(scratch);
     free(buffer);
-    fclose(f);
+    import_reader_close(f);
     if (!ok)
         errno = fail_errno;
     return ok;

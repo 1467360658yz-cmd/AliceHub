@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     private bool _perfHudSampling;
     private int _perfHudGeneration;
     private bool _windowClosed;
+    private OnlineInstallQueue? _subscribedDownloads;
     private string? _cachedTelemetryPath;
     private long _cachedTelemetryWriteTicks;
     private long _cachedTelemetryLength;
@@ -63,11 +64,11 @@ public sealed partial class MainWindow : Window
         RunningGameTracker.Shared.StateChanged += OnRunningGameStateChanged;
         App.DevConfigChanged += OnDevConfigChanged;
         SyncPerfHudMonitoring();
-        App.Downloads.Installed += OnlineGameInstalled;
+        RebindDownloadQueue(App.Downloads);
         Closed += (_, _) =>
         {
             _windowClosed = true;
-            App.Downloads.Installed -= OnlineGameInstalled;
+            RebindDownloadQueue(null);
             RuntimeSessionManager.Shared.SessionStarted -= OnRuntimeSessionChanged;
             RuntimeSessionManager.Shared.SessionEnded -= OnRuntimeSessionChanged;
             RunningGameTracker.Shared.StateChanged -= OnRunningGameStateChanged;
@@ -459,8 +460,24 @@ public sealed partial class MainWindow : Window
 
     internal void OpenHelp() => NavigateTo("help");
 
+    internal void RebindDownloadQueue(OnlineInstallQueue? downloads)
+    {
+        if (ReferenceEquals(_subscribedDownloads, downloads))
+            return;
+        if (_subscribedDownloads is not null)
+            _subscribedDownloads.Installed -= OnlineGameInstalled;
+        _subscribedDownloads = null;
+        if (!_windowClosed && downloads is not null)
+        {
+            downloads.Installed += OnlineGameInstalled;
+            _subscribedDownloads = downloads;
+        }
+    }
+
     private void OnlineGameInstalled(GameEntry game) => DispatcherQueue.TryEnqueue(() =>
     {
+        if (_windowClosed)
+            return;
         if (ContentFrame.Content is LibraryPage library)
             library.LoadGames();
         string lang = Strings.ResolveLanguage(App.Settings.Language);
@@ -654,12 +671,21 @@ public sealed partial class MainWindow : Window
                         warnRunningGame = true;
                         return;
                     }
-                    using var setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    Program.ReleaseSingleInstanceMutex();
+                    try
                     {
-                        FileName = installer,
-                        WorkingDirectory = System.IO.Path.GetDirectoryName(installer)!,
-                        UseShellExecute = false,
-                    }) ?? throw new InvalidOperationException("Could not launch Setup.");
+                        using var setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = installer,
+                            WorkingDirectory = System.IO.Path.GetDirectoryName(installer)!,
+                            UseShellExecute = false,
+                        }) ?? throw new InvalidOperationException("Could not launch Setup.");
+                    }
+                    catch
+                    {
+                        Program.TryReacquireSingleInstanceMutex();
+                        throw;
+                    }
                     Application.Current.Exit();
                     return;
                 }

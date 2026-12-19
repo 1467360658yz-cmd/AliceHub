@@ -10,7 +10,8 @@ Kirigami.ScrollablePage {
     id: page
     property var game: ({})
     title: game.title || ""
-    readonly property bool running: Launcher.running.indexOf(game.path) >= 0
+    readonly property bool running: !!game.path && Launcher.running.indexOf(game.path) >= 0
+    readonly property bool gameBusy: running || (!!game.path && (Launcher.syncing.indexOf(game.path) >= 0 || Launcher.locked.indexOf(game.path) >= 0))
     property var plan: ({})
     property var mods: ({})
     property var boots: []
@@ -242,13 +243,14 @@ Kirigami.ScrollablePage {
                     QQC2.TextField { id: cloneName; Layout.preferredWidth: Kirigami.Units.gridUnit * 14 }
                     QQC2.Button {
                         text: Tools.busy ? I18n.tr("复制中…", "Copying…", "コピー中…") : I18n.tr("克隆实例", "Clone instance", "インスタンスを複製")
-                        icon.name: "edit-copy"; enabled: !Tools.busy && cloneName.text.length > 0
+                        icon.name: "edit-copy"; enabled: !Tools.busy && !page.gameBusy && cloneName.text.length > 0
                         onClicked: Tools.copyInstance(game.engine, game.name, cloneName.text)
                     }
                 }
                 QQC2.Button {
                     text: I18n.tr("删除此实例…", "Delete this instance…", "このインスタンスを削除…")
                     icon.name: "edit-delete"
+                    enabled: !page.gameBusy
                     onClicked: deleteDialog.open()
                 }
             }
@@ -499,6 +501,7 @@ Kirigami.ScrollablePage {
         QQC2.CheckBox { id: alsoSaves; text: I18n.tr("同时删除存档", "Also delete saves", "セーブも削除") }
         customFooterActions: [ Kirigami.Action {
             text: I18n.tr("删除", "Delete", "削除"); icon.name: "edit-delete"
+            enabled: !page.gameBusy
             onTriggered: {
                 const err = Tools.deleteInstance(game.engine, game.name, alsoSaves.checked)
                 deleteDialog.close()

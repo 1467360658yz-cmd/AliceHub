@@ -259,6 +259,8 @@ struct Index {
   private lastDefaultFilter: CatalogFilter = 'all';
   private lastDefaultSort: CatalogSort = 'default';
   private hasCheckedStartupUpdate: boolean = false;
+  private pageVisible: boolean = true;
+  private iconReloadTimerId: number = -1;
 
   private palette(): ThemePalette {
     return resolveActivePalette(
@@ -295,6 +297,11 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.pageVisible = false;
+    if (this.iconReloadTimerId !== -1) {
+      clearTimeout(this.iconReloadTimerId);
+      this.iconReloadTimerId = -1;
+    }
     if (this.importCancelToken !== null) {
       this.importCancelToken.cancel();
       this.importCancelToken = null;
@@ -303,9 +310,14 @@ struct Index {
   }
 
   onPageShow(): void {
+    this.pageVisible = true;
     this.syncDefaultsIfChanged();
     CatalogService.getInstance().notifyIconViewsVisible();
     this.refreshLibrary();
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
   }
 
   onBackPress(): boolean {
@@ -335,6 +347,18 @@ struct Index {
 
   private onIconEpochChange(): void {
     IconCacheService.getInstance().releaseAll();
+    const isForeground: boolean = AppStorage.get<boolean>('alicehub_app_foreground') !== false;
+    if (this.pageVisible && isForeground) {
+      if (this.iconReloadTimerId !== -1) {
+        clearTimeout(this.iconReloadTimerId);
+      }
+      this.iconReloadTimerId = setTimeout(() => {
+        this.iconReloadTimerId = -1;
+        if (this.pageVisible && AppStorage.get<boolean>('alicehub_app_foreground') !== false) {
+          CatalogService.getInstance().notifyIconViewsVisible();
+        }
+      }, 0);
+    }
   }
 
   private syncDefaultsIfChanged(): void {

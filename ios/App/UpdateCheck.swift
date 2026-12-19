@@ -254,6 +254,44 @@ enum UpdateCheck {
         name.lowercased().hasSuffix(macAssetSuffix)
     }
 
+    private static func parseISO8601Timestamp(_ raw: String?) -> TimeInterval? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let withFractional = ISO8601DateFormatter()
+        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFractional.date(from: raw) { return date.timeIntervalSince1970 }
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        return basic.date(from: raw)?.timeIntervalSince1970
+    }
+
+    private static var currentBuildTimestamp: TimeInterval? {
+        if let url = Bundle.main.url(forResource: "commit-epoch", withExtension: "txt"),
+           let raw = try? String(contentsOf: url, encoding: .utf8)
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           let epoch = TimeInterval(raw), epoch > 0 {
+            return epoch
+        }
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "AliceHubCommitTimestamp") as? String,
+           let epoch = TimeInterval(raw.trimmingCharacters(in: .whitespacesAndNewlines)), epoch > 0 {
+            return epoch
+        }
+        return nil
+    }
+
+    static func parseMacStorePublished(_ data: Data) -> TimeInterval? {
+        guard let meta = try? JSONDecoder().decode(DesktopStoreLatest.self, from: data) else { return nil }
+        return parseISO8601Timestamp(meta.published)
+    }
+
+    static func isMacStoreReleaseNewer(_ data: Data, currentCommit: String, currentBuildTimestamp: TimeInterval?) -> Bool {
+        guard let buildTimestamp = currentBuildTimestamp, buildTimestamp > 0,
+              parseMacStoreLatest(data, currentCommit: currentCommit) != nil,
+              let published = parseMacStorePublished(data) else {
+            return false
+        }
+        return published > buildTimestamp
+    }
+
     static func parseMacStoreLatest(_ data: Data, currentCommit: String) -> ReleaseInfo? {
         guard let meta = try? JSONDecoder().decode(DesktopStoreLatest.self, from: data),
               let tag = meta.version,
@@ -365,7 +403,11 @@ enum UpdateCheck {
                    let comparison = await fetch(cmpURL) {
                     return isBehind(comparison) ? .updateAvailable(fromStore) : .upToDate
                 }
-                return .updateAvailable(fromStore)
+                return isMacStoreReleaseNewer(
+                    storeData,
+                    currentCommit: commit,
+                    currentBuildTimestamp: currentBuildTimestamp
+                ) ? .updateAvailable(fromStore) : .upToDate
             }
             return .upToDate
         }

@@ -61,6 +61,8 @@ export class CatalogService {
   private loaded: boolean = false;
   private iconCache: Map<string, image.PixelMap | null> = new Map<string, image.PixelMap | null>();
   private pendingIcons: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
+  private iconRefCounts: Map<image.PixelMap, number> = new Map<image.PixelMap, number>();
+  private deferredIconRelease: Set<image.PixelMap> = new Set<image.PixelMap>();
   private iconCacheEpoch: number = 0;
 
   public static getInstance(): CatalogService {
@@ -492,24 +494,78 @@ export class CatalogService {
     return built;
   }
 
+  public retainIconPixelMap(pm: image.PixelMap): void {
+    const cur: number | undefined = this.iconRefCounts.get(pm);
+    this.iconRefCounts.set(pm, cur !== undefined ? cur + 1 : 1);
+  }
+
+  public releaseIconPixelMap(pm: image.PixelMap): void {
+    const cur: number | undefined = this.iconRefCounts.get(pm);
+    if (cur === undefined) {
+      return;
+    }
+    if (cur <= 1) {
+      this.iconRefCounts.delete(pm);
+      if (this.deferredIconRelease.has(pm)) {
+        this.deferredIconRelease.delete(pm);
+        pm.release().catch((_e: Error) => {
+          // Ignore PixelMap release warnings during teardown
+        });
+      }
+    } else {
+      this.iconRefCounts.set(pm, cur - 1);
+    }
+  }
+
   public releaseIconCache(): void {
     this.iconCacheEpoch++;
-    const toRelease: image.PixelMap[] = [];
+    const toRelease: Set<image.PixelMap> = new Set<image.PixelMap>();
+    const nextDeferred: Set<image.PixelMap> = new Set<image.PixelMap>();
+    const handleCandidate = (pm: image.PixelMap): void => {
+      const refs: number | undefined = this.iconRefCounts.get(pm);
+      if (refs !== undefined && refs > 0) {
+        nextDeferred.add(pm);
+      } else {
+        toRelease.add(pm);
+      }
+    };
     this.iconCache.forEach((pm: image.PixelMap | null) => {
       if (pm !== null) {
-        toRelease.push(pm);
+        handleCandidate(pm);
       }
     });
+    this.deferredIconRelease.forEach((pm: image.PixelMap) => {
+      handleCandidate(pm);
+    });
     this.iconCache.clear();
+    this.deferredIconRelease = nextDeferred;
     this.pendingIcons.clear();
+
+    const staleRefKeys: image.PixelMap[] = [];
+    this.iconRefCounts.forEach((count: number, pm: image.PixelMap) => {
+      if (count <= 0) {
+        staleRefKeys.push(pm);
+      }
+    });
+    for (let i = 0; i < staleRefKeys.length; i++) {
+      this.iconRefCounts.delete(staleRefKeys[i]);
+    }
+
     AppStorage.setOrCreate<number>('alicehub_icon_epoch', this.iconCacheEpoch);
-    for (let i = 0; i < toRelease.length; i++) {
-      const pm: image.PixelMap = toRelease[i];
+    let releasedCount: number = 0;
+    toRelease.forEach((pm: image.PixelMap) => {
+      releasedCount += 1;
       pm.release().catch((_e: Error) => {
         // Ignore PixelMap release warnings during memory pressure
       });
-    }
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'Released %{public}d cached icon PixelMaps', toRelease.length);
+    });
+    hilog.info(
+      LOG_DOMAIN,
+      LOG_TAG,
+      'Released %{public}d cached icon PixelMaps (%{public}d deferred while bound)',
+      releasedCount,
+      nextDeferred.size
+    );
   }
 
   public notifyIconViewsVisible(): void {

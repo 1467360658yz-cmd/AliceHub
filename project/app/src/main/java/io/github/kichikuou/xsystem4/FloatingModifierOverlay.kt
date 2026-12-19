@@ -514,6 +514,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         xsAct?.flushStateBeforeForceExit()
                         GameCatalog.clearRunningGameRoot(activity)
                         try {
+                            activity.sendBroadcast(
+                                Intent(GameCatalog.ACTION_GAME_PROCESS_EXITED)
+                                    .setPackage(activity.packageName)
+                            )
+                        } catch (_: Throwable) {
+                        }
+                        try {
                             if (!activity.isFinishing && !activity.isDestroyed) {
                                 activity.finishAndRemoveTask()
                             }

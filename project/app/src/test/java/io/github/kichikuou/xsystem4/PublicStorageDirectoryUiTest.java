@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.AppOpsManager;
 import android.content.ClipData;
@@ -32,10 +33,12 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowEnvironment;
+import org.robolectric.shadows.ShadowToast;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -444,6 +447,163 @@ public class PublicStorageDirectoryUiTest {
             assertEquals(activity.getString(R.string.link_path_opt_pick_folder),
                     options.getListView().getItemAtPosition(0).toString());
             assertFalse(new File(volume, "AliceHub").exists());
+        }
+    }
+
+    @Test
+    public void mountAliasCannotBypassSymlinkValidationAndPersistsCanonicalPath() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File realVolume = enableSharedStorage(context);
+        File knownAlias = new File(tmp.getRoot(), "self_primary_alias");
+        Files.createSymbolicLink(knownAlias.toPath(), realVolume.toPath());
+        File arbitraryAlias = new File(tmp.getRoot(), "untrusted_alias");
+        Files.createSymbolicLink(arbitraryAlias.toPath(), realVolume.toPath());
+
+        File realGames = new File(realVolume, "Games");
+        assertTrue(realGames.mkdirs());
+        File symlinkUnderVolume = new File(realVolume, "MySymlink");
+        Files.createSymbolicLink(symlinkUnderVolume.toPath(), realGames.toPath());
+        File loopToRoot = new File(realVolume, "LoopToRoot");
+        Files.createSymbolicLink(loopToRoot.toPath(), realVolume.toPath());
+
+        PublicStorageDirectoryUi.INSTANCE.setExtraMountRootAliasesForTest$app_debug(
+                Collections.singleton(knownAlias.toPath()));
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+
+            // Symlink under known mount alias must be REJECTED.
+            assertNull(PublicStorageDirectoryUi.INSTANCE.validateDirectoryCandidateForTest$app_debug(
+                    activity, new File(knownAlias, "MySymlink/AliceHub")));
+
+            // Symlink under real volume must be REJECTED.
+            assertNull(PublicStorageDirectoryUi.INSTANCE.validateDirectoryCandidateForTest$app_debug(
+                    activity, new File(realVolume, "MySymlink/AliceHub")));
+
+            // Symlink pointing back to root so canonical path equals defaultDir must STILL be REJECTED.
+            assertNull(PublicStorageDirectoryUi.INSTANCE.validateDirectoryCandidateForTest$app_debug(
+                    activity, new File(realVolume, "LoopToRoot/AliceHub")));
+            assertNull(PublicStorageDirectoryUi.INSTANCE.validateDirectoryCandidateForTest$app_debug(
+                    activity, new File(knownAlias, "LoopToRoot/AliceHub")));
+
+            // Arbitrary non-mount symlink pointing to volume root must be REJECTED.
+            assertNull(PublicStorageDirectoryUi.INSTANCE.validateDirectoryCandidateForTest$app_debug(
+                    activity, new File(arbitraryAlias, "Games/AliceHub")));
+
+            // Known mount alias with real subdirectories is accepted and canonicalized.
+            File accepted = PublicStorageDirectoryUi.INSTANCE.validateDirectoryCandidateForTest$app_debug(
+                    activity, new File(knownAlias, "Games/AliceHub"));
+            assertNotNull(accepted);
+            assertEquals(new File(realGames, "AliceHub").getCanonicalPath(), accepted.getAbsolutePath());
+
+            // Known mount alias pointing to default AliceHub directory is accepted and canonicalized.
+            File acceptedDefault = PublicStorageDirectoryUi.INSTANCE.validateDirectoryCandidateForTest$app_debug(
+                    activity, new File(knownAlias, "AliceHub"));
+            assertNotNull(acceptedDefault);
+            assertEquals(new File(realVolume, "AliceHub").getCanonicalPath(), acceptedDefault.getAbsolutePath());
+        } finally {
+            PublicStorageDirectoryUi.INSTANCE.setExtraMountRootAliasesForTest$app_debug(Collections.emptySet());
+        }
+    }
+
+    @Test
+    public void storageLocationDialogGuardsRunningGameAndIgnoresNoOpSelection() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        enableSharedStorage(context);
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                    new ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", 9910,
+                            new String[]{activity.getPackageName()})));
+
+            // Clicking OK without changing Shared -> Private is a no-op (must NOT prompt to kill game).
+            activity.findViewById(R.id.row_settings_storage).performClick();
+            AlertDialog storageNoOp = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(storageNoOp);
+            storageNoOp.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(AppSettings.INSTANCE.prefersPublicStorage(activity));
+            assertSame(storageNoOp, ShadowAlertDialog.getLatestAlertDialog());
+
+            // Switching Shared -> Private while game is running must prompt ensureGameNotRunning and NOT mutate yet.
+            activity.findViewById(R.id.row_settings_storage).performClick();
+            AlertDialog storageSwitch = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(storageSwitch);
+            storageSwitch.findViewById(R.id.storage_option_private).performClick();
+            storageSwitch.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertTrue("Must not flip storage while game is still running",
+                    AppSettings.INSTANCE.prefersPublicStorage(activity));
+            AlertDialog runningPrompt = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(runningPrompt);
+            assertFalse(runningPrompt == storageSwitch);
+            // Dismiss without confirming -> preference stays unchanged.
+            runningPrompt.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(AppSettings.INSTANCE.prefersPublicStorage(activity));
+        } finally {
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
+        }
+    }
+
+    @Test
+    public void storageLocationDialogBlocksSwitchWhileDownloadIsActive() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        enableSharedStorage(context);
+        java.lang.reflect.Field field = AppUpdater.class.getDeclaredField("downloadActive");
+        field.setAccessible(true);
+        java.util.concurrent.atomic.AtomicBoolean downloadActive =
+                (java.util.concurrent.atomic.AtomicBoolean) field.get(AppUpdater.INSTANCE);
+        downloadActive.set(true);
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            activity.findViewById(R.id.row_settings_storage).performClick();
+            AlertDialog storage = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(storage);
+            storage.findViewById(R.id.storage_option_private).performClick();
+            storage.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertTrue("Storage mode must remain public while updater download is active",
+                    AppSettings.INSTANCE.prefersPublicStorage(activity));
+            assertEquals(activity.getString(R.string.public_storage_directory_busy),
+                    ShadowToast.getTextOfLatestToast());
+        } finally {
+            downloadActive.set(false);
+        }
+    }
+
+    @Test
+    public void obtainGameListDoesNotRelocateWhileGameProcessIsRunning() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = enableSharedStorage(context);
+        assertTrue(new File(volume, "AliceHub/games").mkdirs());
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            GameList initial = LauncherActivity.Companion.obtainGameList(activity, true);
+            assertNotNull(initial);
+
+            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                    new ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", 9911,
+                            new String[]{activity.getPackageName()})));
+            AppSettings.INSTANCE.setPublicStorage(activity, false);
+
+            GameList duringGame = LauncherActivity.Companion.obtainGameList(activity, false);
+            assertSame("Must not recreate/relocate GameList while :game is running", initial, duringGame);
+
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
+            GameList afterExit = LauncherActivity.Companion.obtainGameList(activity, false);
+            assertFalse("GameList should relocate once :game has exited", afterExit == initial);
+        } finally {
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
         }
     }
 }

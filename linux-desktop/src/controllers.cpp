@@ -425,9 +425,20 @@ void SaveController::installAllCgSaves(const QString &engine, const QString &nam
 }
 
 // ================================================================ GameTools
+GameTools::GameTools(AppSettings *settings, EngineLauncher *launcher, QObject *parent)
+    : QObject(parent), m_settings(settings), m_launcher(launcher) {}
+
 GameTools::~GameTools()
 {
     if (m_cancel) m_cancel->store(true);
+    releaseGameLock();
+}
+
+void GameTools::releaseGameLock()
+{
+    if (m_launcher && !m_lockedGamePath.isEmpty())
+        m_launcher->releaseMutationLock(m_lockedGamePath);
+    m_lockedGamePath.clear();
 }
 
 QStringList GameTools::bootEntries(const QString &d) const { return Core::bootEntries(d); }
@@ -514,13 +525,24 @@ QString GameTools::instanceMessage(int code)
 bool GameTools::copyInstance(int engine, const QString &name, const QString &newName)
 {
     if (m_busy) return false;
+    const QString root = Paths::dataRoot();
+    if (m_launcher) {
+        const CoreGame g = Core::describe(root, engine, name);
+        if (!g.path.isEmpty()) {
+            if (!m_launcher->acquireMutationLock(g.path)) {
+                emit instanceCopied(engine, newName, false, tr("Close the running game first."));
+                return false;
+            }
+            m_lockedGamePath = g.path;
+        }
+    }
     auto cancel = std::make_shared<std::atomic_bool>(false);
     m_cancel = cancel;
     m_busy = true; emit changed();
-    const QString root = Paths::dataRoot();
     runAsync(this, [root, engine, name, newName, cancel] {
         return Core::copyInstance(root, engine, name, newName, cancel.get());
     }, [this, engine, newName](int code) {
+        releaseGameLock();
         m_busy = false; emit changed();
         emit instanceCopied(engine, newName, code == 0, instanceMessage(code));
         if (code == 0) emit libraryChanged();
@@ -530,7 +552,19 @@ bool GameTools::copyInstance(int engine, const QString &name, const QString &new
 
 QString GameTools::deleteInstance(int engine, const QString &name, bool deleteSaves)
 {
-    const int code = Core::deleteInstance(Paths::dataRoot(), engine, name, deleteSaves);
+    const QString root = Paths::dataRoot();
+    QString lockedPath;
+    if (m_launcher) {
+        const CoreGame g = Core::describe(root, engine, name);
+        if (!g.path.isEmpty()) {
+            if (!m_launcher->acquireMutationLock(g.path))
+                return tr("Close the running game first.");
+            lockedPath = g.path;
+        }
+    }
+    const int code = Core::deleteInstance(root, engine, name, deleteSaves);
+    if (m_launcher && !lockedPath.isEmpty())
+        m_launcher->releaseMutationLock(lockedPath);
     if (code == 0 || code == 5) emit libraryChanged();
     return instanceMessage(code);
 }

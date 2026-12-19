@@ -63,6 +63,8 @@
 #endif
 #ifdef ALICEHUB_IOS
 #include "EnginePlatform.h"
+#elif defined(ALICEHUB_OHOS)
+#include <dlfcn.h>
 #endif
 
 #ifndef M_PI
@@ -3568,6 +3570,50 @@ static void reset_input_on_focus_loss(void)
 	reset_movie_hold_state();
 }
 
+#ifdef ALICEHUB_OHOS
+typedef bool (*ohos_sdl3_bool_fn)(void);
+static ohos_sdl3_bool_fn s_ohos_sdl3_is_in_background = NULL;
+static ohos_sdl3_bool_fn s_ohos_sdl3_has_valid_surface = NULL;
+static bool s_ohos_sdl3_fns_resolved = false;
+
+static void ohos_resolve_sdl3_lifecycle_fns(void)
+{
+	if (s_ohos_sdl3_fns_resolved)
+		return;
+	void *h = dlopen("libSDL3.so", RTLD_NOW | RTLD_NOLOAD);
+	if (!h)
+		return;
+	s_ohos_sdl3_is_in_background = (ohos_sdl3_bool_fn)dlsym(h, "SDL_OpenHarmonyIsInBackground");
+	s_ohos_sdl3_has_valid_surface = (ohos_sdl3_bool_fn)dlsym(h, "SDL_OpenHarmonyHasValidSurface");
+	dlclose(h);
+	if (s_ohos_sdl3_is_in_background || s_ohos_sdl3_has_valid_surface)
+		s_ohos_sdl3_fns_resolved = true;
+}
+
+static bool ohos_should_park_engine(void)
+{
+	ohos_resolve_sdl3_lifecycle_fns();
+	bool in_bg = s_ohos_sdl3_is_in_background ? s_ohos_sdl3_is_in_background() : false;
+	bool valid_surf = s_ohos_sdl3_has_valid_surface ? s_ohos_sdl3_has_valid_surface() : true;
+	return in_bg || !valid_surf;
+}
+
+static void ohos_park_while_backgrounded(void)
+{
+	SDL_PumpEvents();
+	while (ohos_should_park_engine()) {
+		if (atomic_load(&force_quit_requested) ||
+		    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_QUIT, SDL_QUIT) > 0 ||
+		    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_APP_TERMINATING, SDL_APP_TERMINATING) > 0) {
+			break;
+		}
+		SDL_Delay(20);
+		SDL_PumpEvents();
+	}
+	SDL_PumpEvents();
+}
+#endif
+
 static void on_app_will_enter_background(bool *returned_foreground)
 {
 #ifdef ALICEHUB_OHOS
@@ -3602,6 +3648,8 @@ static void on_app_did_enter_background(void)
 		SDL_PumpEvents();
 		SDL_PumpEvents();
 	}
+#elif defined(ALICEHUB_OHOS)
+	ohos_park_while_backgrounded();
 #endif
 }
 
@@ -4020,6 +4068,18 @@ void handle_window_events(void)
 			break;
 		}
 	}
+#ifdef ALICEHUB_OHOS
+	if (ohos_should_park_engine() &&
+	    !atomic_load(&force_quit_requested) &&
+	    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_QUIT, SDL_QUIT) == 0 &&
+	    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_APP_TERMINATING, SDL_APP_TERMINATING) == 0) {
+		ohos_park_while_backgrounded();
+		if (atomic_load(&force_quit_requested))
+			handle_quit_event();
+		else
+			gfx_request_gl_reset_check();
+	}
+#endif
 	finish_event_drain(did_swap, returned_foreground);
 }
 
@@ -4472,6 +4532,18 @@ void handle_events(void)
 	if (redraw_switch_controls) {
 		gfx_swap();
 		did_swap = true;
+	}
+#endif
+#ifdef ALICEHUB_OHOS
+	if (ohos_should_park_engine() &&
+	    !atomic_load(&force_quit_requested) &&
+	    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_QUIT, SDL_QUIT) == 0 &&
+	    SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_APP_TERMINATING, SDL_APP_TERMINATING) == 0) {
+		ohos_park_while_backgrounded();
+		if (atomic_load(&force_quit_requested))
+			handle_quit_event();
+		else
+			gfx_request_gl_reset_check();
 	}
 #endif
 	finish_event_drain(did_swap, returned_foreground);

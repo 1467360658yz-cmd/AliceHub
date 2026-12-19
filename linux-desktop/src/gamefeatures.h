@@ -6,6 +6,7 @@
 //   Maintenance      — cache cleaner, storage migration, diagnostic bundle, audio diagnostics, custom fonts
 //   Shortcuts        — global privacy shortcut (KGlobalAccel when available)
 #include <QObject>
+#include <QPointer>
 #include <QVariantMap>
 #include <atomic>
 #include <functional>
@@ -14,6 +15,7 @@
 class AppSettings;
 class EngineLauncher;
 class DownloadQueue;
+class TranslationManager;
 
 class ModsController : public QObject
 {
@@ -45,7 +47,9 @@ signals:
     void finished(bool ok, const QString &message);
 private:
     void apply(int engine, const QString &name, int kind, int index, const QString &local);
-    EngineLauncher *m_launcher;
+    void releaseGameLock();
+    QPointer<EngineLauncher> m_launcher;
+    QString m_lockedGamePath;
     bool m_busy = false;
     QString m_status;
     double m_progress = 0;
@@ -107,7 +111,9 @@ class Maintenance : public QObject
     Q_PROPERTY(bool validatingTarget READ validatingTarget NOTIFY targetValidationChanged)
     Q_PROPERTY(QString validatedTarget READ validatedTarget NOTIFY targetValidationChanged)
 public:
-    Maintenance(AppSettings *settings, EngineLauncher *launcher, DownloadQueue *downloads, QObject *parent = nullptr);
+    Maintenance(AppSettings *settings, EngineLauncher *launcher, DownloadQueue *downloads,
+                TranslationManager *translation = nullptr, QObject *parent = nullptr);
+    ~Maintenance() override;
     bool busy() const { return m_busy; }
     QString status() const { return m_status; }
     QString dataRoot() const;
@@ -153,6 +159,7 @@ private:
     AppSettings *m_settings;
     EngineLauncher *m_launcher;
     DownloadQueue *m_downloads;
+    QPointer<TranslationManager> m_translation;
     bool m_busy = false;
     QString m_status;
     QVariantMap m_cacheStats;

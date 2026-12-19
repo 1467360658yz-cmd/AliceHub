@@ -571,6 +571,18 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn("GFX_UNIFORM_VALID(job->shader->vita_tex_size)", video_c)
         self.assertIn("GFX_UNIFORM_VALID(glGetUniformLocation(parts_shader.shader.program, last))", parts_render_c)
         self.assertIn("GFX_UNIFORM_VALID(bone_texture)", reign_render_c)
+        reign_clean = _strip_comments(reign_render_c)
+        self.assertIn("GFX_UNIFORM_VALID(p->view_transform)", reign_clean)
+        self.assertIn("GFX_UNIFORM_VALID(p->local_transform)", reign_clean)
+        self.assertIn("if (!GFX_UNIFORM_VALID(loc))", reign_clean)
+        self.assertIsNone(
+            re.search(r"\b(?:p|sr|or)->[A-Za-z0-9_.\[\]]+\s*(?:>=|<)\s*0\b", reign_clean),
+            "xsystem4/src/3d/renderer.c must use GFX_UNIFORM_VALID() instead of raw >= 0 / < 0 uniform checks",
+        )
+        self.assertIsNone(
+            re.search(r"\bif\s*\(\s*loc\s*(?:<|>=)\s*0\s*\)", reign_clean),
+            "xsystem4/src/3d/renderer.c uniform setters must use GFX_UNIFORM_VALID(loc)",
+        )
 
         # 4. Glyph atlas / rmap uses GL_LUMINANCE on __vita__ (native fast_store=true format)
         self.assertIn("GL_LUMINANCE, GL_UNSIGNED_BYTE, rmap", video_c)
@@ -683,6 +695,828 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn("container: vitasdk/vitasdk", build_yml)
         self.assertIn("AliceHub-psvita", build_yml)
         self.assertRegex(build_yml, r"needs:\s*\[[^\]]*\bpsvita\b[^\]]*\]")
+
+    def test_vita_support_ui_and_mods_browse_root_contracts(self) -> None:
+        """Verify Vita omits missing mbedtls.txt license and uses hub_browse_root() in mods_screen.c."""
+        support_ui_c = (REPO_ROOT / "cmake/switch/hub/support_ui.c").read_text(encoding="utf-8")
+        mods_screen_c = (REPO_ROOT / "cmake/switch/hub/mods_screen.c").read_text(encoding="utf-8")
+        self.assertIn("#if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA)", support_ui_c)
+        self.assertNotIn('hub_is_absolute_browse_path("/") ? "/" : "sdmc:/"', mods_screen_c)
+        self.assertIn("hub_browse_root()", mods_screen_c)
+
+    def test_vita_large_file_64bit_stat_and_seek_helpers(self) -> None:
+        """Compile support_files/local_import/import_zip/import_iso with -DALICEHUB_VITA and verify >= 2 GiB stat/seek/read."""
+        hub = REPO_ROOT / "cmake/switch/hub"
+        with tempfile.TemporaryDirectory(prefix="alicehub_vita_64bit_io_") as td:
+            work = Path(td)
+            inc = work / "mock_inc"
+            (inc / "psp2/io").mkdir(parents=True)
+            (inc / "psp2/io/stat.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+typedef int32_t SceUID;
+typedef uint32_t SceMode;
+typedef uint32_t SceSize;
+typedef int64_t SceOff;
+#define SCE_S_IFMT  0xF000u
+#define SCE_S_IFDIR 0x1000u
+#define SCE_S_IFREG 0x2000u
+#define SCE_S_ISDIR(m) (((m) & SCE_S_IFMT) == SCE_S_IFDIR)
+#define SCE_S_ISREG(m) (((m) & SCE_S_IFMT) == SCE_S_IFREG)
+typedef struct {
+    SceMode st_mode;
+    unsigned int st_attr;
+    SceOff st_size;
+} SceIoStat;
+int sceIoGetstat(const char *file, SceIoStat *st);
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/io/fcntl.h").write_text(
+                r"""#pragma once
+#include <psp2/io/stat.h>
+#define SCE_O_RDONLY 0x0001
+#define SCE_SEEK_SET 0
+#define SCE_SEEK_CUR 1
+#define SCE_SEEK_END 2
+SceUID sceIoOpen(const char *file, int flags, SceMode mode);
+int sceIoClose(SceUID fd);
+int sceIoRead(SceUID fd, void *data, SceSize size);
+SceOff sceIoLseek(SceUID fd, SceOff offset, int whence);
+static inline int sceIoSync(const char *dev, unsigned int unk) { (void)dev; (void)unk; return 0; }
+""",
+                encoding="utf-8",
+            )
+            # Self-contained zlib.h (real IEEE CRC-32 + deflate stubs) so the test
+            # runs cleanly inside minimal cross-build containers without host zlib1g-dev.
+            (inc / "zlib.h").write_text(
+                r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+typedef unsigned char Bytef;
+typedef unsigned int uInt;
+typedef unsigned long uLong;
+#define Z_NULL 0
+#define Z_OK 0
+#define Z_STREAM_END 1
+#define Z_DATA_ERROR (-3)
+#define Z_NO_FLUSH 0
+#define MAX_WBITS 15
+typedef struct {
+    const Bytef *next_in;
+    uInt avail_in;
+    Bytef *next_out;
+    uInt avail_out;
+} z_stream;
+static inline uLong crc32(uLong crc, const Bytef *buf, uInt len) {
+    if (!buf) return 0;
+    uint32_t c = (uint32_t)crc ^ 0xFFFFFFFFu;
+    for (uInt i = 0; i < len; i++) {
+        c ^= buf[i];
+        for (int b = 0; b < 8; b++)
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return (uLong)(c ^ 0xFFFFFFFFu);
+}
+static inline int inflateInit2(z_stream *s, int wb) { (void)s; (void)wb; return Z_DATA_ERROR; }
+static inline int inflate(z_stream *s, int f) { (void)s; (void)f; return Z_DATA_ERROR; }
+static inline int inflateEnd(z_stream *s) { (void)s; return Z_OK; }
+""",
+                encoding="utf-8",
+            )
+
+            # Build real small ZIP64 tail payload placed at virtual offset >= 2.5 GiB (0xA0000000)
+            # and real ISO 9660 volume with file extent at LBA 1310720 (offset 0xA0000000).
+            exe = work / "test_vita_64bit_io"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_VITA",
+                    "-I", str(inc), "-I", str(hub),
+                    *(str(hub / s) for s in (
+                        "model.c", "fs_util.c", "install_transaction.c",
+                        "support_files.c", "local_import.c", "import_zip.c",
+                        "import_iso.c", "import_fdi.c",
+                    )),
+                    "-x", "c", "-", "-o", str(exe),
+                ],
+                input=r"""
+#include "local_import.h"
+#include "support_files.h"
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <zlib.h>
+
+#define BIG_BASE  UINT64_C(0xA0000000) /* 2.5 GiB (> INT32_MAX) */
+#define BIG_STAT  UINT64_C(0xC0000000) /* 3.0 GiB (> INT32_MAX) */
+
+typedef struct {
+    const char *path;
+    uint64_t total_size;
+    uint64_t head_len;
+    const unsigned char *head;
+    uint64_t tail_off;
+    uint64_t tail_len;
+    const unsigned char *tail;
+} VirtualFile;
+
+static VirtualFile g_vfiles[2];
+static size_t g_vfile_count;
+static uint64_t g_fd_pos[4];
+static int g_fd_idx[4] = {-1, -1, -1, -1};
+static int g_high_seeks;
+static char g_big_stat_path[HUB_PATH_SIZE + 32];
+
+static void put16(unsigned char *p, uint16_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
+static void put32(unsigned char *p, uint32_t v) { put16(p, (uint16_t)v); put16(p + 2, (uint16_t)(v >> 16)); }
+static void put64(unsigned char *p, uint64_t v) { put32(p, (uint32_t)v); put32(p + 4, (uint32_t)(v >> 32)); }
+static void put_both32(unsigned char *p, uint32_t v) {
+    put32(p, v);
+    p[4] = (unsigned char)(v >> 24);
+    p[5] = (unsigned char)(v >> 16);
+    p[6] = (unsigned char)(v >> 8);
+    p[7] = (unsigned char)v;
+}
+static void put_both16(unsigned char *p, uint16_t v) {
+    put16(p, v);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+static int find_vfile(const char *path)
+{
+    for (size_t i = 0; i < g_vfile_count; ++i)
+        if (!strcmp(g_vfiles[i].path, path))
+            return (int)i;
+    return -1;
+}
+
+int sceIoGetstat(const char *file, SceIoStat *io_st)
+{
+    memset(io_st, 0, sizeof(*io_st));
+    int vf = find_vfile(file);
+    if (vf >= 0) {
+        io_st->st_mode = SCE_S_IFREG;
+        io_st->st_size = (SceOff)g_vfiles[vf].total_size;
+        return 0;
+    }
+    if (g_big_stat_path[0] && !strcmp(file, g_big_stat_path)) {
+        io_st->st_mode = SCE_S_IFREG;
+        io_st->st_size = (SceOff)BIG_STAT;
+        return 0;
+    }
+    struct stat st;
+    if (lstat(file, &st) != 0)
+        return -1;
+    if (S_ISDIR(st.st_mode))
+        io_st->st_mode = SCE_S_IFDIR;
+    else if (S_ISREG(st.st_mode))
+        io_st->st_mode = SCE_S_IFREG;
+    io_st->st_size = (SceOff)st.st_size;
+    return 0;
+}
+
+SceUID sceIoOpen(const char *file, int flags, SceMode mode)
+{
+    (void)flags; (void)mode;
+    int vf = find_vfile(file);
+    if (vf < 0)
+        return -1;
+    for (int i = 0; i < 4; ++i) {
+        if (g_fd_idx[i] < 0) {
+            g_fd_idx[i] = vf;
+            g_fd_pos[i] = 0;
+            return i + 10;
+        }
+    }
+    return -1;
+}
+
+int sceIoClose(SceUID fd)
+{
+    int slot = fd - 10;
+    if (slot < 0 || slot >= 4 || g_fd_idx[slot] < 0)
+        return -1;
+    g_fd_idx[slot] = -1;
+    g_fd_pos[slot] = 0;
+    return 0;
+}
+
+SceOff sceIoLseek(SceUID fd, SceOff offset, int whence)
+{
+    int slot = fd - 10;
+    if (slot < 0 || slot >= 4 || g_fd_idx[slot] < 0 || whence != SCE_SEEK_SET || offset < 0)
+        return -1;
+    const VirtualFile *vf = &g_vfiles[g_fd_idx[slot]];
+    if ((uint64_t)offset > vf->total_size)
+        return -1;
+    if ((uint64_t)offset >= BIG_BASE)
+        ++g_high_seeks;
+    g_fd_pos[slot] = (uint64_t)offset;
+    return offset;
+}
+
+int sceIoRead(SceUID fd, void *data, SceSize size)
+{
+    int slot = fd - 10;
+    if (slot < 0 || slot >= 4 || g_fd_idx[slot] < 0)
+        return -1;
+    const VirtualFile *vf = &g_vfiles[g_fd_idx[slot]];
+    uint64_t pos = g_fd_pos[slot];
+    if (pos >= vf->total_size)
+        return 0;
+    uint64_t rem = vf->total_size - pos;
+    size_t want = size < rem ? (size_t)size : (size_t)rem;
+    unsigned char *out = (unsigned char *)data;
+    memset(out, 0, want);
+    /* Copy overlap with head region [0, head_len) */
+    if (vf->head && pos < vf->head_len) {
+        size_t n = (size_t)((vf->head_len - pos) < want ? (vf->head_len - pos) : want);
+        memcpy(out, vf->head + pos, n);
+    }
+    /* Copy overlap with tail region [tail_off, tail_off + tail_len) */
+    if (vf->tail && pos + want > vf->tail_off && pos < vf->tail_off + vf->tail_len) {
+        uint64_t lo = pos > vf->tail_off ? pos : vf->tail_off;
+        uint64_t hi = (pos + want) < (vf->tail_off + vf->tail_len) ? (pos + want) : (vf->tail_off + vf->tail_len);
+        memcpy(out + (lo - pos), vf->tail + (lo - vf->tail_off), (size_t)(hi - lo));
+    }
+    g_fd_pos[slot] += want;
+    return (int)want;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    const char *root = argv[1];
+
+    /* 1. support_files.c + local_import.c 64-bit sceIoGetstat (>= 3 GiB) */
+    char game_dir[HUB_PATH_SIZE], big_file[HUB_PATH_SIZE + 32];
+    snprintf(game_dir, sizeof(game_dir), "%s/xsystem4/games/BigGame", root);
+    snprintf(big_file, sizeof(big_file), "%s/BigData.afa", game_dir);
+    snprintf(g_big_stat_path, sizeof(g_big_stat_path), "%s", big_file);
+    uint64_t sz = 0;
+    assert(import_file_size(big_file, &sz) && sz == BIG_STAT);
+    HubStorage storage = hub_support_storage(root);
+    assert(storage.sizes_ok);
+    assert(storage.games == BIG_STAT);
+
+    /* 2. Build a virtual >= 2.5 GiB ZIP64 archive (local header, extra skip, CD, ZIP64 EOCD all > 2.5 GiB) */
+    static unsigned char zip_tail[4096];
+    size_t z = 0;
+    const char *fname = "Game/Demo.ain";
+    size_t fnlen = strlen(fname);
+    const char *payload = "VITA_ZIP64_OVER_2GIB_OK";
+    size_t plen = strlen(payload);
+    uint32_t crc = (uint32_t)crc32(0, (const unsigned char *)payload, (uInt)plen);
+    /* Include a dummy 8-byte extra field (id=0x5555, len=4) to exercise import_reader_skip past 2.5 GiB! */
+    unsigned char dummy_extra[8] = {0x55, 0x55, 4, 0, 1, 2, 3, 4};
+
+    uint64_t lfh_off = BIG_BASE + z;
+    put32(zip_tail + z, 0x04034b50u);
+    put16(zip_tail + z + 4, 45);
+    put16(zip_tail + z + 6, 0x0800);
+    put16(zip_tail + z + 8, 0); /* stored */
+    put32(zip_tail + z + 14, crc);
+    put32(zip_tail + z + 18, (uint32_t)plen);
+    put32(zip_tail + z + 22, (uint32_t)plen);
+    put16(zip_tail + z + 26, (uint16_t)fnlen);
+    put16(zip_tail + z + 28, sizeof(dummy_extra));
+    z += 30;
+    memcpy(zip_tail + z, fname, fnlen); z += fnlen;
+    memcpy(zip_tail + z, dummy_extra, sizeof(dummy_extra)); z += sizeof(dummy_extra);
+    memcpy(zip_tail + z, payload, plen); z += plen;
+
+    uint64_t cd_off = BIG_BASE + z;
+    /* CD extra: dummy extra (8 bytes) + ZIP64 extra for offset (4 + 8 = 12 bytes) */
+    unsigned char cd_extra[20];
+    memcpy(cd_extra, dummy_extra, 8);
+    put16(cd_extra + 8, 0x0001);
+    put16(cd_extra + 10, 8);
+    put64(cd_extra + 12, lfh_off);
+    put32(zip_tail + z, 0x02014b50u);
+    put16(zip_tail + z + 4, 45);
+    put16(zip_tail + z + 6, 45);
+    put16(zip_tail + z + 8, 0x0800);
+    put16(zip_tail + z + 10, 0);
+    put32(zip_tail + z + 16, crc);
+    put32(zip_tail + z + 20, (uint32_t)plen);
+    put32(zip_tail + z + 24, (uint32_t)plen);
+    put16(zip_tail + z + 28, (uint16_t)fnlen);
+    put16(zip_tail + z + 30, sizeof(cd_extra));
+    put16(zip_tail + z + 32, 0);
+    put16(zip_tail + z + 34, 0);
+    put32(zip_tail + z + 42, UINT32_MAX); /* ZIP64 offset sentinel */
+    z += 46;
+    memcpy(zip_tail + z, fname, fnlen); z += fnlen;
+    memcpy(zip_tail + z, cd_extra, sizeof(cd_extra)); z += sizeof(cd_extra);
+    uint64_t cd_len = (BIG_BASE + z) - cd_off;
+
+    uint64_t z64_off = BIG_BASE + z;
+    put32(zip_tail + z, 0x06064b50u);
+    put64(zip_tail + z + 4, 44);
+    put16(zip_tail + z + 12, 45);
+    put16(zip_tail + z + 14, 45);
+    put32(zip_tail + z + 16, 0);
+    put32(zip_tail + z + 20, 0);
+    put64(zip_tail + z + 24, 1);
+    put64(zip_tail + z + 32, 1);
+    put64(zip_tail + z + 40, cd_len);
+    put64(zip_tail + z + 48, cd_off);
+    z += 56;
+
+    /* ZIP64 EOCD Locator */
+    put32(zip_tail + z, 0x07064b50u);
+    put32(zip_tail + z + 4, 0);
+    put64(zip_tail + z + 8, z64_off);
+    put32(zip_tail + z + 16, 1);
+    z += 20;
+
+    /* Classic EOCD with ZIP64 sentinels */
+    put32(zip_tail + z, 0x06054b50u);
+    put16(zip_tail + z + 8, 1);
+    put16(zip_tail + z + 10, 1);
+    put32(zip_tail + z + 12, (uint32_t)cd_len);
+    put32(zip_tail + z + 16, UINT32_MAX);
+    z += 22;
+
+    g_vfiles[0] = (VirtualFile){
+        .path = "ux0:/big_game.zip",
+        .total_size = BIG_BASE + z,
+        .tail_off = BIG_BASE,
+        .tail_len = z,
+        .tail = zip_tail,
+    };
+
+    /* 3. Build a virtual >= 2.5 GiB ISO 9660 disc with file at LBA 1310720 (offset 0xA0000000) */
+    static unsigned char iso_head[24 * 2048];
+    static unsigned char iso_tail[2048];
+    memset(iso_head, 0, sizeof(iso_head));
+    memset(iso_tail, 0, sizeof(iso_tail));
+    const char *iso_payload = "VITA_ISO_OVER_2GIB_OK";
+    size_t iso_plen = strlen(iso_payload);
+    memcpy(iso_tail, iso_payload, iso_plen);
+
+    unsigned char *pvd = iso_head + 16 * 2048;
+    pvd[0] = 1;
+    memcpy(pvd + 1, "CD001", 5);
+    pvd[6] = 1;
+    put_both16(pvd + 128, 2048);
+    unsigned char *root_rec = pvd + 156;
+    root_rec[0] = 34;
+    put_both32(root_rec + 2, 20);
+    put_both32(root_rec + 10, 2048);
+    root_rec[25] = 2;
+    put_both16(root_rec + 28, 1);
+    root_rec[32] = 1;
+    root_rec[33] = 0;
+
+    unsigned char *term = iso_head + 17 * 2048;
+    term[0] = 255;
+    memcpy(term + 1, "CD001", 5);
+    term[6] = 1;
+
+    unsigned char *dir = iso_head + 20 * 2048;
+    memcpy(dir, root_rec, 34);
+    memcpy(dir + 34, root_rec, 34);
+    dir[34 + 33] = 1;
+    unsigned char *frec = dir + 68;
+    const char *iname = "DEMO.AIN;1";
+    size_t inlen = strlen(iname);
+    size_t rlen = 33 + inlen + (1 - inlen % 2);
+    frec[0] = (unsigned char)rlen;
+    put_both32(frec + 2, (uint32_t)(BIG_BASE / 2048u));
+    put_both32(frec + 10, (uint32_t)iso_plen);
+    frec[25] = 0;
+    put_both16(frec + 28, 1);
+    frec[32] = (unsigned char)inlen;
+    memcpy(frec + 33, iname, inlen);
+
+    g_vfiles[1] = (VirtualFile){
+        .path = "ux0:/big_disc.iso",
+        .total_size = BIG_BASE + 2048u,
+        .head_len = sizeof(iso_head),
+        .head = iso_head,
+        .tail_off = BIG_BASE,
+        .tail_len = sizeof(iso_tail),
+        .tail = iso_tail,
+    };
+    g_vfile_count = 2;
+
+    char zip_out[HUB_PATH_SIZE], iso_out[HUB_PATH_SIZE];
+    snprintf(zip_out, sizeof(zip_out), "%s/zip_out", root);
+    snprintf(iso_out, sizeof(iso_out), "%s/iso_out", root);
+    assert(mkdir(zip_out, 0777) == 0 && mkdir(iso_out, 0777) == 0);
+
+    g_high_seeks = 0;
+    assert(import_zip("ux0:/big_game.zip", zip_out, NULL));
+    assert(g_high_seeks > 0);
+    char extracted[HUB_PATH_SIZE + 32];
+    snprintf(extracted, sizeof(extracted), "%s/Game/Demo.ain", zip_out);
+    FILE *fp = fopen(extracted, "rb");
+    assert(fp);
+    char buf[64] = {0};
+    assert(fread(buf, 1, sizeof(buf) - 1, fp) == plen && !strcmp(buf, payload));
+    fclose(fp);
+
+    g_high_seeks = 0;
+    assert(import_iso("ux0:/big_disc.iso", iso_out, NULL));
+    assert(g_high_seeks > 0);
+    snprintf(extracted, sizeof(extracted), "%s/DEMO.AIN", iso_out);
+    fp = fopen(extracted, "rb");
+    assert(fp);
+    memset(buf, 0, sizeof(buf));
+    assert(fread(buf, 1, sizeof(buf) - 1, fp) == iso_plen && !strcmp(buf, iso_payload));
+    fclose(fp);
+
+    puts("VITA_64BIT_IO_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            (work / "xsystem4/games/BigGame").mkdir(parents=True)
+            (work / "xsystem4/games/BigGame/BigData.afa").write_bytes(b"stub")
+            res = subprocess.run([str(exe), str(work)], capture_output=True, text=True, check=True)
+            self.assertIn("VITA_64BIT_IO_OK", res.stdout)
+
+    def test_vita_launch_game_save_recovery_and_worker_shutdown(self) -> None:
+        """Compile platform_vita.c and verify hub_launch_game() runs save recovery + worker shutdown before sceAppMgrLoadExec()."""
+        hub = REPO_ROOT / "cmake/switch/hub"
+        with tempfile.TemporaryDirectory(prefix="alicehub_vita_launch_") as td:
+            work = Path(td)
+            inc = work / "mock_inc"
+            (inc / "psp2/io").mkdir(parents=True)
+            (inc / "psp2/kernel").mkdir(parents=True)
+            (inc / "psp2/net").mkdir(parents=True)
+            (inc / "curl").mkdir(parents=True)
+
+            (inc / "psp2/io/stat.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+typedef int32_t SceUID;
+typedef uint32_t SceMode;
+typedef uint32_t SceSize;
+typedef int64_t SceOff;
+#define SCE_S_IFMT  0xF000u
+#define SCE_S_IFDIR 0x1000u
+#define SCE_S_IFREG 0x2000u
+#define SCE_S_ISDIR(m) (((m) & SCE_S_IFMT) == SCE_S_IFDIR)
+#define SCE_S_ISREG(m) (((m) & SCE_S_IFMT) == SCE_S_IFREG)
+typedef struct { SceMode st_mode; unsigned int st_attr; SceOff st_size; } SceIoStat;
+int sceIoGetstat(const char *file, SceIoStat *st);
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/io/fcntl.h").write_text(
+                r"""#pragma once
+#include <psp2/io/stat.h>
+#define SCE_O_RDONLY 0x0001
+#define SCE_SEEK_SET 0
+SceUID sceIoOpen(const char *file, int flags, SceMode mode);
+int sceIoClose(SceUID fd);
+int sceIoRead(SceUID fd, void *data, SceSize size);
+SceOff sceIoLseek(SceUID fd, SceOff offset, int whence);
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/io/devctl.h").write_text(
+                r"""#pragma once
+#include <psp2/io/stat.h>
+typedef struct { uint32_t cluster_size; int64_t max_size; int64_t free_size; } SceIoDevInfo;
+static inline int sceIoDevctl(const char *d, unsigned c, void *i, SceSize il, void *o, SceSize ol) {
+    (void)d; (void)c; (void)i; (void)il; (void)o; (void)ol; return -1;
+}
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/appmgr.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+int sceAppMgrLoadExec(const char *appPath, char *const argv[], const void *optParam);
+static inline int sceAppMgrLaunchAppByUri(int flags, const char *uri) { (void)flags; (void)uri; return 0; }
+static inline int sceAppMgrGetDevInfo(const char *d, uint64_t *m, uint64_t *f) { (void)d; (void)m; (void)f; return -1; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/apputil.h").write_text(
+                r"""#pragma once
+typedef struct { int dummy; } SceAppUtilInitParam;
+typedef struct { int dummy; } SceAppUtilBootParam;
+static inline int sceAppUtilInit(SceAppUtilInitParam *a, SceAppUtilBootParam *b) { (void)a; (void)b; return 0; }
+static inline int sceAppUtilSystemParamGetInt(unsigned id, int *val) { (void)id; *val = 0; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/common_dialog.h").write_text(
+                r"""#pragma once
+#define SCE_COMMON_DIALOG_STATUS_FINISHED 3
+typedef struct { int dummy; } SceCommonDialogConfigParam;
+static inline void sceCommonDialogConfigParamInit(SceCommonDialogConfigParam *p) { p->dummy = 0; }
+static inline int sceCommonDialogSetConfigParam(const SceCommonDialogConfigParam *p) { (void)p; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/ime_dialog.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+#define SCE_FALSE 0
+#define SCE_IME_TYPE_NUMBER 1
+#define SCE_IME_TYPE_BASIC_LATIN 2
+#define SCE_IME_TYPE_DEFAULT 0
+#define SCE_IME_DIALOG_BUTTON_ENTER 1
+typedef struct {
+    uint32_t supportedLanguages; int languagesForced; int type; int option;
+    const uint16_t *title; uint32_t maxTextLength; const uint16_t *initialText; uint16_t *inputTextBuffer;
+} SceImeDialogParam;
+typedef struct { int button; } SceImeDialogResult;
+static inline void sceImeDialogParamInit(SceImeDialogParam *p) { p->type = 0; }
+static inline int sceImeDialogInit(const SceImeDialogParam *p) { (void)p; return -1; }
+static inline int sceImeDialogGetStatus(void) { return 3; }
+static inline int sceImeDialogGetResult(SceImeDialogResult *r) { r->button = 0; return 0; }
+static inline int sceImeDialogTerm(void) { return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/kernel/processmgr.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+struct _reent;
+static inline uint64_t sceKernelGetProcessTimeWide(void) { return 1000; }
+static inline int sceKernelDelayThread(unsigned us) { (void)us; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/net/net.h").write_text(
+                r"""#pragma once
+#define SCE_NET_ERROR_ENOTINIT (-1)
+#define SCE_NET_ERROR_EBUSY (-2)
+typedef struct { void *memory; int size; int flags; } SceNetInitParam;
+static inline int sceNetShowNetstat(void) { return 0; }
+static inline int sceNetInit(SceNetInitParam *p) { (void)p; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/net/netctl.h").write_text(
+                "static inline int sceNetCtlInit(void) { return 0; }\n",
+                encoding="utf-8",
+            )
+            (inc / "psp2/power.h").write_text(
+                r"""#pragma once
+static inline int scePowerSetArmClockFrequency(int f) { (void)f; return 0; }
+static inline int scePowerSetBusClockFrequency(int f) { (void)f; return 0; }
+static inline int scePowerSetGpuClockFrequency(int f) { (void)f; return 0; }
+static inline int scePowerSetGpuXbarClockFrequency(int f) { (void)f; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/system_param.h").write_text(
+                r"""#pragma once
+#define SCE_SYSTEM_PARAM_ID_ENTER_BUTTON 1
+#define SCE_SYSTEM_PARAM_ID_LANG 2
+#define SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS 1
+#define SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE 0
+#define SCE_SYSTEM_PARAM_LANG_ENGLISH_US 1
+#define SCE_SYSTEM_PARAM_LANG_JAPANESE 0
+#define SCE_SYSTEM_PARAM_LANG_CHINESE_S 11
+#define SCE_SYSTEM_PARAM_LANG_CHINESE_T 10
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/sysmodule.h").write_text(
+                r"""#pragma once
+#define SCE_SYSMODULE_NET 1
+#define SCE_SYSMODULE_LOADED 0
+static inline int sceSysmoduleIsLoaded(int m) { (void)m; return 0; }
+static inline int sceSysmoduleLoadModule(int m) { (void)m; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "SDL.h").write_text(
+                r"""#pragma once
+typedef struct SDL_Renderer SDL_Renderer;
+#define SDL_QUIT 0x100
+typedef struct { unsigned type; } SDL_Event;
+static inline int SDL_PollEvent(SDL_Event *e) { (void)e; return 0; }
+static inline void SDL_RenderPresent(SDL_Renderer *r) { (void)r; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "curl/curl.h").write_text(
+                r"""#pragma once
+#include <stddef.h>
+typedef void CURL;
+#define LIBCURL_VERSION_NUM 0x081100
+#define CURLE_OK 0
+#define CURL_IPRESOLVE_V4 1
+#define CURL_BLOB_NOCOPY 0
+enum { CURLOPT_IPRESOLVE = 1, CURLOPT_CAINFO, CURLOPT_CAPATH, CURLOPT_CAINFO_BLOB };
+struct curl_blob { void *data; size_t len; unsigned flags; };
+static inline int curl_easy_setopt(CURL *c, int o, ...) { (void)c; (void)o; return 0; }
+""",
+                encoding="utf-8",
+            )
+
+            # 1. Verify platform_vita.c compiles cleanly in engine mode (without ALICEHUB_HUB_APP)
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_LINUX", "-DALICEHUB_VITA",
+                    "-I", str(inc), "-I", str(hub),
+                    "-c", str(hub / "platform_vita.c"),
+                    "-o", str(work / "platform_vita_engine.o"),
+                ],
+                check=True,
+            )
+
+            # 2. Compile Hub mode with model.c + fs_util.c and exercise hub_launch_game()
+            hub_obj = work / "platform_vita_hub.o"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_LINUX", "-DALICEHUB_VITA", "-DALICEHUB_HUB_APP",
+                    "-I", str(inc), "-I", str(hub),
+                    "-c", str(hub / "platform_vita.c"),
+                    "-o", str(hub_obj),
+                ],
+                check=True,
+            )
+            exe = work / "test_vita_launch"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_LINUX", "-DALICEHUB_VITA",
+                    "-I", str(inc), "-I", str(hub),
+                    str(hub_obj),
+                    str(hub / "model.c"),
+                    str(hub / "fs_util.c"),
+                    "-x", "c", "-", "-lpthread", "-o", str(exe),
+                ],
+                input=r"""
+#include "fs_util.h"
+#include "hub.h"
+#include "platform.h"
+#include "update_screen.h"
+#include <psp2/appmgr.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <SDL.h>
+#include <assert.h>
+#include <dirent.h>
+#include <netdb.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+struct _reent;
+
+/* Stubs for Vita libc wrap targets */
+DIR *__real_opendir(const char *p) { return opendir(p); }
+int __real_getaddrinfo(const char *n, const char *s, const struct addrinfo *h, struct addrinfo **r) {
+    (void)n; (void)s; (void)h; (void)r; return -1;
+}
+int __real_inet_pton(int af, const char *src, void *dst) { (void)af; (void)src; (void)dst; return 0; }
+int __real__vfprintf_r(struct _reent *p, FILE *fp, const char *fmt, va_list ap) { (void)p; (void)fp; (void)fmt; (void)ap; return 0; }
+int __real__svfprintf_r(struct _reent *p, FILE *fp, const char *fmt, va_list ap) { (void)p; (void)fp; (void)fmt; (void)ap; return 0; }
+
+/* Hub app stubs */
+SDL_Renderer *hub_app_get_renderer(HubApp *app) { (void)app; return NULL; }
+void hub_wait_for_release(HubApp *app) { (void)app; }
+
+static int g_quit_calls;
+void hub_request_quit(HubApp *app) { (void)app; ++g_quit_calls; }
+
+static int g_step;
+static int g_lifecycle_exit_step;
+static int g_lifecycle_calls;
+static int g_update_stop_step;
+static int g_update_stop_calls;
+static int g_load_exec_step;
+static int g_load_exec_calls;
+static int g_load_exec_rc;
+
+void hub_stop_update_check(void)
+{
+    ++g_update_stop_calls;
+    g_update_stop_step = ++g_step;
+}
+
+static void on_worker_lifecycle(bool exiting, void *userdata)
+{
+    (void)userdata;
+    assert(exiting);
+    ++g_lifecycle_calls;
+    g_lifecycle_exit_step = ++g_step;
+}
+
+int sceIoGetstat(const char *file, SceIoStat *st)
+{
+    memset(st, 0, sizeof(*st));
+    if (!strcmp(file, "app0:/xsystem4.self") || !strcmp(file, "ur0:/data/libshacccg.suprx")) {
+        st->st_mode = SCE_S_IFREG;
+        st->st_size = 1024;
+        return 0;
+    }
+    return -1;
+}
+SceUID sceIoOpen(const char *f, int fl, SceMode m) { (void)f; (void)fl; (void)m; return -1; }
+int sceIoClose(SceUID fd) { (void)fd; return 0; }
+int sceIoRead(SceUID fd, void *d, SceSize s) { (void)fd; (void)d; (void)s; return -1; }
+SceOff sceIoLseek(SceUID fd, SceOff o, int w) { (void)fd; (void)o; (void)w; return -1; }
+
+int sceAppMgrLoadExec(const char *appPath, char *const argv[], const void *optParam)
+{
+    (void)optParam;
+    assert(!strcmp(appPath, "app0:/xsystem4.self"));
+    assert(argv && argv[0] && !strcmp(argv[0], HUB_REQUEST_ARG));
+    ++g_load_exec_calls;
+    g_load_exec_step = ++g_step;
+    return g_load_exec_rc;
+}
+
+int main(void)
+{
+    HubGame game;
+    assert(hub_game_init(&game, HUB_XSYSTEM4, "DemoGame"));
+    char save_dir[HUB_PATH_SIZE];
+    assert(hub_game_save_path(hub_root(), &game, save_dir));
+    assert(mkdir("ux0:data", 0777) == 0);
+    assert(mkdir("ux0:data/AliceHub", 0777) == 0);
+    assert(mkdir("ux0:data/AliceHub/xsystem4", 0777) == 0);
+    assert(mkdir("ux0:data/AliceHub/xsystem4/saves", 0777) == 0);
+
+    HubLifecycleNode node = {0};
+    hub_lifecycle_register(&node, on_worker_lifecycle, NULL);
+
+    /* Case 1: Corrupted save-publish journal MUST abort launch before sceAppMgrLoadExec */
+    assert(mkdir("ux0:data/AliceHub/xsystem4/saves/.save-stage-0001", 0777) == 0);
+    FILE *j = fopen("ux0:data/AliceHub/xsystem4/saves/.save-stage-0001/publishing", "wb");
+    assert(j && fputs("BAD", j) >= 0 && fclose(j) == 0);
+    char error[160] = {0};
+    g_load_exec_rc = 0;
+    assert(!hub_launch_game((HubApp *)1, &game, error));
+    assert(error[0] != '\0');
+    assert(g_load_exec_calls == 0);
+    assert(g_lifecycle_calls == 0);
+    assert(g_update_stop_calls == 0);
+    assert(unlink("ux0:data/AliceHub/xsystem4/saves/.save-stage-0001/publishing") == 0);
+    assert(rmdir("ux0:data/AliceHub/xsystem4/saves/.save-stage-0001") == 0);
+
+    /* Case 2: Interrupted .switch-old save is recovered, workers stop before exec, and
+     *         failed sceAppMgrLoadExec restores lifecycle hooks & clears launch handoff. */
+    assert(mkdir(save_dir, 0777) == 0);
+    char old_save[HUB_PATH_SIZE + 32], live_save[HUB_PATH_SIZE + 32];
+    snprintf(old_save, sizeof(old_save), "%s/save01.rsm.switch-old", save_dir);
+    snprintf(live_save, sizeof(live_save), "%s/save01.rsm", save_dir);
+    FILE *sf = fopen(old_save, "wb");
+    assert(sf && fputs("RECOVERED_SAVE", sf) >= 0 && fclose(sf) == 0);
+
+    g_load_exec_rc = -1;
+    memset(error, 0, sizeof(error));
+    assert(!hub_launch_game((HubApp *)1, &game, error));
+    assert(strstr(error, "sceAppMgrLoadExec failed") != NULL);
+    /* Save recovered! */
+    assert(access(live_save, F_OK) == 0);
+    assert(access(old_save, F_OK) != 0);
+    /* Workers stopped and joined strictly BEFORE sceAppMgrLoadExec */
+    assert(g_lifecycle_calls == 1 && g_update_stop_calls == 1 && g_load_exec_calls == 1);
+    assert(g_lifecycle_exit_step < g_load_exec_step);
+    assert(g_update_stop_step < g_load_exec_step);
+    /* Handoff cleared on exec failure */
+    HubHandoff leftover = {0};
+    assert(!hub_handoff_take(hub_root(), false, &leftover));
+    /* Lifecycle hook was restored after exec failure */
+    assert(node.registered);
+
+    /* Case 3: Successful launch writes handoff, stops workers before exec, and requests quit */
+    g_load_exec_rc = 0;
+    assert(hub_launch_game((HubApp *)1, &game, error));
+    assert(g_lifecycle_calls == 2 && g_update_stop_calls == 2 && g_load_exec_calls == 2);
+    assert(g_lifecycle_exit_step < g_load_exec_step);
+    assert(g_update_stop_step < g_load_exec_step);
+    assert(g_quit_calls == 1);
+    HubHandoff written = {0};
+    assert(hub_handoff_take(hub_root(), false, &written) && !strcmp(written.game.name, "DemoGame"));
+
+    puts("VITA_LAUNCH_RECOVERY_AND_WORKERS_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe)], cwd=work, capture_output=True, text=True, check=True)
+            self.assertIn("VITA_LAUNCH_RECOVERY_AND_WORKERS_OK", res.stdout)
 
 
 if __name__ == "__main__":
