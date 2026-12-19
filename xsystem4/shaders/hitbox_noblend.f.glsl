@@ -22,8 +22,8 @@ in vec2 tex_coord;
 out vec4 frag_color;
 
 float point_in_rect(vec2 p, vec2 bot_left, vec2 top_right) {
-        vec2 s = step(bot_left, p) - step(top_right, p);
-        return s.x * s.y;
+        vec2 inside = step(bot_left, p) - step(top_right, p);
+        return inside.x * inside.y;
 }
 
 void main() {
@@ -33,6 +33,6 @@ void main() {
 
         vec4 texel = texture(tex, tex_coord);
         texel.a = 1.0;
-        float t = point_in_rect(tex_coord, tex_bot_left, tex_top_right);
-        frag_color = t * texel + (1.0 - t) * vec4(0, 0, 0, 0);
+        float mask = point_in_rect(tex_coord, tex_bot_left, tex_top_right);
+        frag_color = mask * texel + (1.0 - mask) * vec4(0, 0, 0, 0);
 }

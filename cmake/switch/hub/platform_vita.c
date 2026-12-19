@@ -5,6 +5,7 @@
 
 #include "platform.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -24,6 +26,7 @@
 #include <psp2/common_dialog.h>
 #include <psp2/ime_dialog.h>
 #include <psp2/io/devctl.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/net/net.h>
@@ -240,6 +243,58 @@ int __wrap_getaddrinfo(const char *node, const char *service,
     int rc = __real_getaddrinfo(node, service, hints, res);
     pthread_mutex_unlock(&vita_dns_lock);
     return rc;
+}
+
+/* VitaSDK's libc.a inet_pton(AF_INET, host, dst) returns -1 instead of POSIX 0
+ * whenever sceNetInetPton() fails to parse a hostname (SCE_NET_ERROR_EINVAL).
+ * libcurl 8.17's Curl_ssl_peer_init() checks `if (inet_pton(AF_INET, host, ...))`
+ * (nonzero), which misclassifies every DNS hostname as an IPv4 literal, disables
+ * TLS SNI, and causes Cloudflare/HTTPS servers to reject the handshake with
+ * SSL alert 40 (handshake failure). Implement strict POSIX AF_INET parsing here. */
+int __real_inet_pton(int af, const char *src, void *dst);
+
+int __wrap_inet_pton(int af, const char *src, void *dst)
+{
+    if (af == AF_INET) {
+        if (!src || !*src)
+            return 0;
+        unsigned char octets[4];
+        const char *p = src;
+        for (int part = 0; part < 4; ++part) {
+            if (part > 0) {
+                if (*p != '.')
+                    return 0;
+                ++p;
+            }
+            if (*p < '0' || *p > '9')
+                return 0;
+            if (*p == '0' && p[1] >= '0' && p[1] <= '9')
+                return 0;
+            unsigned val = 0;
+            while (*p >= '0' && *p <= '9') {
+                val = val * 10u + (unsigned)(*p - '0');
+                if (val > 255u)
+                    return 0;
+                ++p;
+            }
+            octets[part] = (unsigned char)val;
+        }
+        if (*p != '\0')
+            return 0;
+        if (dst)
+            memcpy(dst, octets, sizeof(octets));
+        return 1;
+    }
+#ifdef AF_INET6
+    if (af == AF_INET6) {
+        if (!src || !*src)
+            return 0;
+        int rc = __real_inet_pton(af, src, dst);
+        return rc > 0 ? 1 : 0;
+    }
+#endif
+    errno = EAFNOSUPPORT;
+    return -1;
 }
 
 /* VitaSDK's newlib is built without _WANT_IO_C99_FORMATS (so %zu/%zd/%tu/%ju
@@ -587,33 +642,59 @@ void hub_socket_release(void)
 }
 
 static pthread_mutex_t vita_ca_lock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef ALICEHUB_VITA_EMBEDDED_CACERT
+extern const unsigned char hub_vita_cacert_pem[];
+extern const size_t hub_vita_cacert_pem_len;
+#endif
+
 static unsigned char *vita_ca_pem_buf = NULL;
 static size_t vita_ca_pem_len = 0;
 static bool vita_ca_pem_loaded = false;
+
+static bool vita_read_ca_file_sceio(const char *path)
+{
+    SceIoStat st;
+    if (sceIoGetstat(path, &st) < 0 || st.st_size <= 0 || st.st_size > 4 * 1024 * 1024)
+        return false;
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    size_t want = (size_t)st.st_size;
+    unsigned char *buf = (unsigned char *)malloc(want);
+    if (!buf) {
+        sceIoClose(fd);
+        return false;
+    }
+    size_t got = 0;
+    while (got < want) {
+        int n = sceIoRead(fd, buf + got, (SceSize)(want - got));
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+    }
+    sceIoClose(fd);
+    if (got == want) {
+        vita_ca_pem_buf = buf;
+        vita_ca_pem_len = want;
+        return true;
+    }
+    free(buf);
+    return false;
+}
 
 static void vita_load_ca_bundle_once(void)
 {
     if (vita_ca_pem_loaded)
         return;
     vita_ca_pem_loaded = true;
-    FILE *fp = fopen(VITA_CACERT_PATH, "rb");
-    if (!fp)
-        return;
-    if (fseek(fp, 0, SEEK_END) == 0) {
-        long sz = ftell(fp);
-        if (sz > 0 && sz <= 4 * 1024 * 1024 && fseek(fp, 0, SEEK_SET) == 0) {
-            unsigned char *buf = (unsigned char *)malloc((size_t)sz);
-            if (buf) {
-                if (fread(buf, 1, (size_t)sz, fp) == (size_t)sz) {
-                    vita_ca_pem_buf = buf;
-                    vita_ca_pem_len = (size_t)sz;
-                } else {
-                    free(buf);
-                }
-            }
-        }
+    static const char *const ca_paths[] = {
+        "app0:assets/cacert.pem",
+        VITA_CACERT_PATH,
+    };
+    for (size_t i = 0; i < sizeof(ca_paths) / sizeof(ca_paths[0]); ++i) {
+        if (vita_read_ca_file_sceio(ca_paths[i]))
+            return;
     }
-    fclose(fp);
 }
 
 void hub_curl_apply_ca(void *curl_handle)
@@ -623,7 +704,23 @@ void hub_curl_apply_ca(void *curl_handle)
     CURL *curl = (CURL *)curl_handle;
     /* PS Vita SceNet is IPv4-only; avoid wasting time on IPv6 resolution attempts. */
     curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
-#ifdef CURLOPT_CAINFO_BLOB
+#if LIBCURL_VERSION_NUM >= 0x074d00
+    /* CURLOPT_CAINFO_BLOB is a C enum in curl/curl.h (never a preprocessor macro),
+     * so guard by LIBCURL_VERSION_NUM >= 7.77.0. Passing the Mozilla CA bundle in memory
+     * completely avoids OpenSSL/newlib app0: path resolution failures (CURLE_SSL_CACERT_BADFILE). */
+#ifdef ALICEHUB_VITA_EMBEDDED_CACERT
+    if (hub_vita_cacert_pem_len > 0) {
+        struct curl_blob blob = {
+            .data = (void *)hub_vita_cacert_pem,
+            .len = hub_vita_cacert_pem_len,
+            .flags = CURL_BLOB_NOCOPY,
+        };
+        curl_easy_setopt(curl, CURLOPT_CAINFO, NULL);
+        curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+        if (curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &blob) == CURLE_OK)
+            return;
+    }
+#endif
     pthread_mutex_lock(&vita_ca_lock);
     vita_load_ca_bundle_once();
     unsigned char *pem_buf = vita_ca_pem_buf;
@@ -636,13 +733,21 @@ void hub_curl_apply_ca(void *curl_handle)
             .flags = CURL_BLOB_NOCOPY,
         };
         curl_easy_setopt(curl, CURLOPT_CAINFO, NULL);
-        curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &blob);
-        return;
+        curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+        if (curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &blob) == CURLE_OK)
+            return;
     }
 #endif
-    SceIoStat st;
-    if (sceIoGetstat(VITA_CACERT_PATH, &st) >= 0) {
-        curl_easy_setopt(curl, CURLOPT_CAINFO, VITA_CACERT_PATH);
+    static const char *const fallback_paths[] = {
+        "app0:assets/cacert.pem",
+        VITA_CACERT_PATH,
+    };
+    for (size_t i = 0; i < sizeof(fallback_paths) / sizeof(fallback_paths[0]); ++i) {
+        SceIoStat st;
+        if (sceIoGetstat(fallback_paths[i], &st) >= 0) {
+            curl_easy_setopt(curl, CURLOPT_CAINFO, fallback_paths[i]);
+            return;
+        }
     }
 }
 

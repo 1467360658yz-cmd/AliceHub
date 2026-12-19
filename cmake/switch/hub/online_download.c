@@ -244,13 +244,18 @@ static size_t manifest_body(char *body, size_t size, size_t count, void *data)
     return n;
 }
 
-static void http_error(OnlineTransfer *transfer, const char *subject, long status, CURLcode result)
+static void http_error(OnlineTransfer *transfer, const char *subject, long status, CURLcode result,
+                       const char *curl_errbuf)
 {
-    if (status >= 300)
+    if (status >= 300) {
         snprintf(transfer->error, sizeof(transfer->error), "%s: HTTP %ld", subject, status);
-    else
+    } else if (curl_errbuf && *curl_errbuf) {
+        snprintf(transfer->error, sizeof(transfer->error), "%s: %s (%s)",
+                 subject, curl_easy_strerror(result), curl_errbuf);
+    } else {
         snprintf(transfer->error, sizeof(transfer->error), "%s: %s",
                  subject, curl_easy_strerror(result));
+    }
 }
 
 bool online_fetch_json(const char *id, const char *key, size_t limit, char **json, OnlineTransfer *transfer)
@@ -261,7 +266,9 @@ bool online_fetch_json(const char *id, const char *key, size_t limit, char **jso
     CURL *curl = acquire_curl(url, transfer);
     if (!curl)
         return false;
+    char errbuf[CURL_ERROR_SIZE] = {0};
     ManifestBody body = {.limit = limit};
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, manifest_body);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
     CURLcode result = curl_easy_perform(curl);
@@ -269,7 +276,7 @@ bool online_fetch_json(const char *id, const char *key, size_t limit, char **jso
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     release_curl(transfer, curl, result != CURLE_OK);
     if (result != CURLE_OK || status != 200) {
-        http_error(transfer, "Manifest", status, result);
+        http_error(transfer, "Manifest", status, result, errbuf);
         free(body.text);
         return false;
     }
@@ -777,6 +784,8 @@ static bool fetch_payload(Payload *p)
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         curl_easy_setopt(curl, CURLOPT_RANGE, range);
     }
+    char errbuf[CURL_ERROR_SIZE] = {0};
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, payload_header);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, p);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, payload_body);
@@ -823,7 +832,7 @@ static bool fetch_payload(Payload *p)
     else if (p->rejected && status < 300)
         snprintf(p->transfer->error, sizeof(p->transfer->error), "Server sent an invalid download range or length");
     else if (result != CURLE_OK)
-        http_error(p->transfer, "Download", status, result);
+        http_error(p->transfer, "Download", status, result, errbuf);
     else if (p->present != p->entry->size)
         snprintf(p->transfer->error, sizeof(p->transfer->error), "Incomplete response");
     else

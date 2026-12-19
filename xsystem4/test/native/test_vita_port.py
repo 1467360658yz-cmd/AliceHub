@@ -340,6 +340,7 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn("-Wl,--wrap=opendir", cmake_src)
         self.assertIn("-Wl,--wrap=statvfs", cmake_src)
         self.assertIn("-Wl,--wrap=getaddrinfo", cmake_src)
+        self.assertIn("-Wl,--wrap=inet_pton", cmake_src)
         self.assertIn("-Wl,--wrap=_vfprintf_r", cmake_src)
         self.assertIn("-Wl,--wrap=_svfprintf_r", cmake_src)
         self.assertIn("-Wl,--wrap=exit", cmake_src)
@@ -482,6 +483,105 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn('sceIoSync("ux0:", 0)', install_tx_c)
         self.assertIn('"assets/cacert.pem"', build_sh)
 
+    def test_vita_ssl_ca_bundle_and_sni_contracts(self) -> None:
+        """Verify embedded CA bundle, LIBCURL_VERSION_NUM guard, POSIX inet_pton wrap (TLS SNI), and diagnostics."""
+        platform_src = PLATFORM_VITA_C.read_text(encoding="utf-8")
+        cmake_src = (VITA_DIR / "CMakeLists.txt").read_text(encoding="utf-8")
+        online_dl_c = (REPO_ROOT / "cmake/switch/hub/online_download.c").read_text(encoding="utf-8")
+        webdav_c = (REPO_ROOT / "cmake/switch/hub/webdav_sync.c").read_text(encoding="utf-8")
+        update_c = (REPO_ROOT / "cmake/switch/hub/update_screen.c").read_text(encoding="utf-8")
+        build_sh = (VITA_DIR / "build-vpk.sh").read_text(encoding="utf-8")
+
+        # 1. Never guard CURLOPT_CAINFO_BLOB with #ifdef (it is a C enum in curl/curl.h, not a macro)
+        self.assertNotIn("#ifdef CURLOPT_CAINFO_BLOB", platform_src)
+        self.assertIn("#if LIBCURL_VERSION_NUM >= 0x074d00", platform_src)
+        self.assertIn("hub_vita_cacert_pem", platform_src)
+        self.assertIn("CURL_BLOB_NOCOPY", platform_src)
+        self.assertIn("CURLOPT_CAPATH, NULL", platform_src)
+        self.assertIn("sceIoOpen(path, SCE_O_RDONLY, 0)", platform_src)
+        self.assertIn("ALICEHUB_VITA_EMBEDDED_CACERT=1", cmake_src)
+        self.assertIn("AliceHub_vita_cacert", cmake_src)
+        self.assertIn("embed_cacert.py", cmake_src)
+
+        # 2. POSIX inet_pton wrap prevents libcurl 8.17 from misclassifying hostnames as IPv4 and dropping SNI
+        self.assertIn("-Wl,--wrap=inet_pton", cmake_src)
+        self.assertIn("int __wrap_inet_pton(", platform_src)
+
+        # 3. Error buffer diagnostics + Vita TLS timeouts in WebDAV & Update check + VPK CA validation
+        self.assertIn("CURLOPT_ERRORBUFFER", online_dl_c)
+        self.assertIn("#ifdef ALICEHUB_VITA", webdav_c)
+        self.assertIn("#ifdef ALICEHUB_VITA", update_c)
+        self.assertIn("-----BEGIN CERTIFICATE-----", build_sh)
+
+        # 4. Unit-test embed_cacert.py PEM extraction
+        embed_mod = _load_module("vita_embed_cacert", VITA_DIR / "embed_cacert.py")
+        sample_pem = "# comment\n" + (
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n" * 20
+        )
+        extracted = embed_mod.extract_pem_certs(sample_pem)
+        self.assertEqual(extracted.count(b"-----BEGIN CERTIFICATE-----"), 20)
+        self.assertNotIn(b"# comment", extracted)
+        with self.assertRaises(ValueError):
+            embed_mod.extract_pem_certs("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+
+    def test_vita_xsystem4_text_rendering_contracts(self) -> None:
+        """Verify SceGxm blend factors, vitaGL macro safety, negative uniform handles, LUMINANCE atlas, and SC fonts."""
+        gl_h = (REPO_ROOT / "xsystem4/include/gfx/gl.h").read_text(encoding="utf-8")
+        draw_c = DRAW_C.read_text(encoding="utf-8")
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
+        parts_render_c = (REPO_ROOT / "xsystem4/src/parts/render.c").read_text(encoding="utf-8")
+        reign_render_c = (REPO_ROOT / "xsystem4/src/3d/renderer.c").read_text(encoding="utf-8")
+        dungeon_render_c = (REPO_ROOT / "xsystem4/src/dungeon/renderer.c").read_text(encoding="utf-8")
+        text_c = (REPO_ROOT / "xsystem4/src/text.c").read_text(encoding="utf-8")
+        entry_c = ENGINE_ENTRY_C.read_text(encoding="utf-8")
+
+        # 1. Zero standalone s/t/st/ts/ss/tt identifiers in any xsystem4 GLSL shader (clobbered by vitaGL glsl_hdr)
+        swizzle_re = re.compile(r"(?<!\.)\b(s|t|st|ts|ss|tt)\b")
+        for shader_path in sorted(SHADERS_DIR.rglob("*.glsl")):
+            clean = _strip_comments(shader_path.read_text(encoding="utf-8", errors="ignore"))
+            m = swizzle_re.search(clean)
+            if m is not None:
+                self.fail(
+                    f"{shader_path.relative_to(REPO_ROOT)} uses vitaGL-reserved identifier {m.group(0)!r}"
+                )
+        # Also verify inline glyph_batch_dilate_fs_src uses max_dist instead of t
+        dilate_start = draw_c.index("glyph_batch_dilate_fs_src[]")
+        dilate_end = draw_c.index('}\\n";', dilate_start)
+        dilate_block = draw_c[dilate_start:dilate_end]
+        self.assertIn("float max_dist = ceil(threshold);", dilate_block)
+        self.assertNotIn("float t = ceil(threshold);", dilate_block)
+        self.assertIn('glGetUniformLocation(s->s.program, "raster_t")', dungeon_render_c)
+
+        # 2. SceGxm requires alphaSrc=ONE and alphaDst=ONE whenever alphaFunc is GL_MAX or GL_MIN
+        self.assertIn("glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);", draw_c)
+        self.assertNotIn("case GLYPH_COPY:\n\t\tglBlendFunc(GL_ONE, GL_ZERO);", draw_c)
+        self.assertNotIn("case RENDER_COPY:\n\t\tglBlendFunc(GL_ONE, GL_ZERO);", draw_c)
+        for fn in ("gfx_copy_amap_max", "gfx_copy_amap_min"):
+            idx = draw_c.index(f"void {fn}(")
+            snippet = draw_c[idx:idx + 300]
+            self.assertIn("glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);", snippet, fn)
+
+        # 3. GFX_UNIFORM_VALID handles vitaGL's negative uniform locations
+        self.assertIn("#define GFX_UNIFORM_VALID(loc) ((loc) != -1 && (loc) != 0)", gl_h)
+        self.assertIn("GFX_UNIFORM_VALID(sh->threshold)", draw_c)
+        self.assertIn("GFX_UNIFORM_VALID(sh->vita_tex_size)", draw_c)
+        self.assertIn("GFX_UNIFORM_VALID(copy_straight_alpha_shader.vita_dst_size)", draw_c)
+        self.assertNotIn("sh->vita_tex_size >= 0", draw_c)
+        self.assertNotIn("job->shader->vita_tex_size >= 0", video_c)
+        self.assertIn("GFX_UNIFORM_VALID(job->shader->vita_tex_size)", video_c)
+        self.assertIn("GFX_UNIFORM_VALID(glGetUniformLocation(parts_shader.shader.program, last))", parts_render_c)
+        self.assertIn("GFX_UNIFORM_VALID(bone_texture)", reign_render_c)
+
+        # 4. Glyph atlas / rmap uses GL_LUMINANCE on __vita__ (native fast_store=true format)
+        self.assertIn("GL_LUMINANCE, GL_UNSIGNED_BYTE, rmap", video_c)
+        self.assertIn("GL_LUMINANCE, GL_UNSIGNED_BYTE, bitmap", draw_c)
+
+        # 5. SC font env vars and Vita asset fallback paths
+        self.assertIn('"XSYSTEM4_FONT_GOTHIC_SC"', entry_c)
+        self.assertIn('"XSYSTEM4_FONT_MINCHO_SC"', entry_c)
+        self.assertIn('"app0:/assets/%s"', text_c)
+        self.assertIn('"app0:/assets/fonts/HanaMinA.ttf"', text_c)
+
     def test_built_vpk_if_present(self) -> None:
         vpk_env = os.environ.get("ALICEHUB_TEST_VPK", "")
         if not vpk_env:
@@ -517,6 +617,8 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
             sfo = zf.read("sce_sys/param.sfo")
             self.assertEqual(sfo[:4], b"\x00PSF", "Invalid param.sfo header")
             self.assertIn(b"ALHB00001", sfo, "param.sfo missing TITLE_ID ALHB00001")
+            ca_pem = zf.read("assets/cacert.pem").decode("utf-8", errors="ignore")
+            self.assertGreaterEqual(ca_pem.count("-----BEGIN CERTIFICATE-----"), 20)
 
     def test_ci_release_and_website_include_psvita_vpk(self) -> None:
         ra = _load_module("vita_release_assets", RELEASE_ASSETS_SCRIPT)

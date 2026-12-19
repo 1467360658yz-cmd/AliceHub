@@ -256,6 +256,7 @@ int main(int argc, char **argv)
     }
 
     char xs4_gothic[HUB_PATH_SIZE], xs4_mincho[HUB_PATH_SIZE], xs4_fallback[HUB_PATH_SIZE];
+    char xs4_gothic_sc[HUB_PATH_SIZE], xs4_mincho_sc[HUB_PATH_SIZE];
     char xs35_sf[HUB_PATH_SIZE], xs35_gothic[HUB_PATH_SIZE], xs35_mincho[HUB_PATH_SIZE], xs35_fallback[HUB_PATH_SIZE];
     const char *mod_game = (game->engine == HUB_XSYSTEM35)
         ? ah_resolve_xsystem35_modifier_game(game_dir) : NULL;
@@ -277,6 +278,8 @@ int main(int argc, char **argv)
     vita_set_env_if("XSYS4_DATA_DIR", "app0:/assets/xsystem4");
     vita_set_env_if("XSYSTEM4_FONT_GOTHIC", vita_optional_asset(xs4_gothic, "fonts/VL-Gothic-Regular.ttf", NULL));
     vita_set_env_if("XSYSTEM4_FONT_MINCHO", vita_optional_asset(xs4_mincho, "fonts/HanaMinA.ttf", NULL));
+    vita_set_env_if("XSYSTEM4_FONT_GOTHIC_SC", vita_optional_asset(xs4_gothic_sc, "fonts/HanaMinA.ttf", "fonts/VL-Gothic-Regular.ttf"));
+    vita_set_env_if("XSYSTEM4_FONT_MINCHO_SC", vita_optional_asset(xs4_mincho_sc, "fonts/HanaMinA.ttf", "fonts/VL-Gothic-Regular.ttf"));
     vita_set_env_if("XSYSTEM4_FONT_FALLBACK", vita_optional_asset(xs4_fallback, "fonts/HanaMinA.ttf", NULL));
     vita_set_env_if("XSYSTEM35_SOUNDFONT", vita_optional_asset(xs35_sf, "soundfonts/TimGM6mb.sf2", NULL));
     vita_set_env_if("XSYSTEM35_FONT_GOTHIC", vita_optional_asset(xs35_gothic, "fonts/MTLc3m.ttf", "fonts/VL-Gothic-Regular.ttf"));

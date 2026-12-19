@@ -180,7 +180,7 @@ static GLuint load_shader_ex(const char *vertex_shader_path, const char *fragmen
 	SDL_free(fs_body);
 
 	GLint bone_texture = glGetUniformLocation(program, "bone_texture");
-	if (bone_texture >= 0) {
+	if (GFX_UNIFORM_VALID(bone_texture)) {
 		glUseProgram(program);
 		glUniform1i(bone_texture, BONE_TEXTURE_UNIT);
 		glUseProgram(0);
@@ -440,13 +440,13 @@ static void init_reign_program(struct reign_program *p, enum RE_plugin_version v
 	p->use_vertex_color = glGetUniformLocation(p->program, "use_vertex_color");
 
 	glUseProgram(p->program);
-	if (p->texture >= 0) glUniform1i(p->texture, COLOR_TEXTURE_UNIT);
-	if (p->specular_texture >= 0) glUniform1i(p->specular_texture, SPECULAR_TEXTURE_UNIT);
-	if (p->alpha_texture >= 0) glUniform1i(p->alpha_texture, ALPHA_TEXTURE_UNIT);
-	if (p->light_texture >= 0) glUniform1i(p->light_texture, LIGHT_TEXTURE_UNIT);
-	if (p->normal_texture >= 0) glUniform1i(p->normal_texture, NORMAL_TEXTURE_UNIT);
-	if (p->shadow_texture >= 0) glUniform1i(p->shadow_texture, SHADOW_TEXTURE_UNIT);
-	if (p->blend_tex >= 0) glUniform1i(p->blend_tex, BLEND_TEXTURE_UNIT);
+	if (GFX_UNIFORM_VALID(p->texture)) glUniform1i(p->texture, COLOR_TEXTURE_UNIT);
+	if (GFX_UNIFORM_VALID(p->specular_texture)) glUniform1i(p->specular_texture, SPECULAR_TEXTURE_UNIT);
+	if (GFX_UNIFORM_VALID(p->alpha_texture)) glUniform1i(p->alpha_texture, ALPHA_TEXTURE_UNIT);
+	if (GFX_UNIFORM_VALID(p->light_texture)) glUniform1i(p->light_texture, LIGHT_TEXTURE_UNIT);
+	if (GFX_UNIFORM_VALID(p->normal_texture)) glUniform1i(p->normal_texture, NORMAL_TEXTURE_UNIT);
+	if (GFX_UNIFORM_VALID(p->shadow_texture)) glUniform1i(p->shadow_texture, SHADOW_TEXTURE_UNIT);
+	if (GFX_UNIFORM_VALID(p->blend_tex)) glUniform1i(p->blend_tex, BLEND_TEXTURE_UNIT);
 	glUseProgram(0);
 }
 

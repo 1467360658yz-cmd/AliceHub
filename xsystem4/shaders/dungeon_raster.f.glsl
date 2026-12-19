@@ -17,7 +17,7 @@
 uniform sampler2D tex;
 
 uniform float amp;
-uniform float t;
+uniform float raster_t;
 
 const float PI = 3.14159265;
 
@@ -29,7 +29,7 @@ vec4 sample_texture(float offset_x) {
 }
 
 void main() {
-	float a = amp * cos((tex_coord.y + fract(t / 8.0)) * 16.0 * PI);
+	float a = amp * cos((tex_coord.y + fract(raster_t / 8.0)) * 16.0 * PI);
 	float p1 = 6.0 * tex_coord.y + 1.5;
 	float p2 = 4.0 * tex_coord.y + 2.0;
 	float offset1 = cos(p1 * 2.0 * PI) * a;

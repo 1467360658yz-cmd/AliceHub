@@ -138,6 +138,19 @@ static struct font *load_bundled_font(const char *rel_path)
 		if (font)
 			return font;
 	}
+#elif defined(__vita__)
+	n = snprintf(path, sizeof(path), "app0:/assets/%s", rel_path);
+	if (n > 0 && (size_t)n < sizeof(path)) {
+		struct font *font = ft_font_load(path);
+		if (font)
+			return font;
+	}
+	n = snprintf(path, sizeof(path), "app0:assets/%s", rel_path);
+	if (n > 0 && (size_t)n < sizeof(path)) {
+		struct font *font = ft_font_load(path);
+		if (font)
+			return font;
+	}
 #elif defined(__EMSCRIPTEN__)
 	n = snprintf(path, sizeof(path), "/%s", rel_path);
 	if (n > 0 && (size_t)n < sizeof(path)) {
@@ -176,6 +189,9 @@ static struct font *load_font(enum font_face type)
 		"/system/fonts/HarmonyOS_Sans_TC.ttf",
 		"/system/fonts/HarmonyOS_Sans.ttf",
 		"/system/fonts/NotoSansCJK-Regular.ttc",
+#elif defined(__vita__)
+		"app0:/assets/fonts/HanaMinA.ttf",
+		"app0:/assets/fonts/VL-Gothic-Regular.ttf",
 #elif defined(__EMSCRIPTEN__)
 		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
@@ -196,6 +212,9 @@ static struct font *load_font(enum font_face type)
 		"/system/fonts/HarmonyOS_Sans_TC.ttf",
 		"/system/fonts/HarmonyOS_Sans.ttf",
 		"/system/fonts/NotoSansCJK-Regular.ttc",
+#elif defined(__vita__)
+		"app0:/assets/fonts/HanaMinA.ttf",
+		"app0:/assets/fonts/VL-Gothic-Regular.ttf",
 #elif defined(__EMSCRIPTEN__)
 		"/fonts/NotoSansCJK-Regular.ttc",
 		"/fonts/HanaMinA.ttf",
@@ -253,7 +272,7 @@ static struct font *load_font(enum font_face type)
 			fallback = load_bundled_font(local_font_paths[type]);
 		if (fallback)
 			ft_font_set_fallback(font, fallback);
-#elif defined(ALICEHUB_WINDOWS) || defined(__EMSCRIPTEN__)
+#elif defined(ALICEHUB_WINDOWS) || defined(__EMSCRIPTEN__) || defined(__vita__)
 		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
 		if (env_fallback && *env_fallback && strcmp(env_fallback, config.font_paths[type]) != 0)
 			ft_font_set_fallback(font, ft_font_load(env_fallback));

@@ -29,10 +29,11 @@ get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 # wrap opendir() to fix VitaSDK newlib setting ENOTDIR on missing directories,
 # wrap statvfs() to fix VitaSDK libc.a missing `return 0;` (which broke Online Install free-space checks),
 # wrap getaddrinfo() to serialize VitaSDK's non-reentrant gethostbyname() across threads,
+# wrap inet_pton() to return POSIX 0 (not -1) for hostnames so libcurl 8.17 sends TLS SNI,
 # and wrap newlib's printf cores to support C99 %z/%t/%j length modifiers.
 add_compile_options(-ffunction-sections -fdata-sections)
 add_compile_definitions(PATH_MAX=4096)
-add_link_options(-Wl,--gc-sections -Wl,--wrap=opendir -Wl,--wrap=statvfs -Wl,--wrap=getaddrinfo -Wl,--wrap=_vfprintf_r -Wl,--wrap=_svfprintf_r)
+add_link_options(-Wl,--gc-sections -Wl,--wrap=opendir -Wl,--wrap=statvfs -Wl,--wrap=getaddrinfo -Wl,--wrap=inet_pton -Wl,--wrap=_vfprintf_r -Wl,--wrap=_svfprintf_r)
 set(THREADS_PREFER_PTHREAD_FLAG FALSE CACHE BOOL "" FORCE)
 
 # Shared flags consumed by hub, xsystem4, xsystem35, and system3 subprojects.
@@ -65,6 +66,37 @@ if(NOT ALICEHUB_APP_VERSION)
 endif()
 message(STATUS "AliceHub PS Vita build version: ${ALICEHUB_APP_VERSION}")
 
+# Resolve Mozilla CA bundle for HTTPS (libcurl + OpenSSL on PS Vita has no OS cert store)
+set(VITA_CA_SRC "" CACHE FILEPATH "Path to Mozilla CA certificate bundle (cacert.pem) for PS Vita HTTPS/WebDAV")
+if(NOT VITA_CA_SRC OR NOT EXISTS "${VITA_CA_SRC}")
+  set(VITA_CA_SRC "")
+  foreach(_ca_candidate
+      "/etc/ssl/certs/ca-certificates.crt"
+      "/etc/pki/tls/certs/ca-bundle.crt"
+      "$ENV{VITASDK}/arm-vita-eabi/share/curl/cacert.pem")
+    if(EXISTS "${_ca_candidate}")
+      set(VITA_CA_SRC "${_ca_candidate}")
+      break()
+    endif()
+  endforeach()
+endif()
+if(NOT VITA_CA_SRC OR NOT EXISTS "${VITA_CA_SRC}")
+  message(FATAL_ERROR "No CA certificate bundle (cacert.pem) found for PS Vita HTTPS/WebDAV; install ca-certificates or pass -DVITA_CA_SRC=/path/to/cacert.pem")
+endif()
+
+set(VITA_EMBED_CACERT_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/embed_cacert.py")
+set(VITA_CACERT_BUNDLE_C "${CMAKE_BINARY_DIR}/vita_cacert_bundle.c")
+add_custom_command(
+  OUTPUT "${VITA_CACERT_BUNDLE_C}"
+  COMMAND "${Python3_EXECUTABLE}" "${VITA_EMBED_CACERT_SCRIPT}"
+    --in "${VITA_CA_SRC}"
+    --out "${VITA_CACERT_BUNDLE_C}"
+  DEPENDS "${VITA_EMBED_CACERT_SCRIPT}" "${VITA_CA_SRC}"
+  COMMENT "Embedding Mozilla CA bundle into AliceHub ELF (${VITA_CA_SRC})"
+  VERBATIM)
+
+add_library(AliceHub_vita_cacert STATIC "${VITA_CACERT_BUNDLE_C}")
+
 # Stage Hub assets directly into vpk_stage/assets/
 set(VPK_STAGE "${CMAKE_BINARY_DIR}/vpk_stage")
 set(VPK_ASSETS "${VPK_STAGE}/assets")
@@ -73,6 +105,8 @@ set(ALICEHUB_LINUX_ASSETS_DIR "${VPK_ASSETS}" CACHE PATH "Staged asset dir for P
 
 # Subprojects (Hub + 3 engines)
 add_subdirectory("${REPO_ROOT}/cmake/switch/hub" "${CMAKE_BINARY_DIR}/hub")
+target_link_libraries(AliceHub PRIVATE AliceHub_vita_cacert)
+target_compile_definitions(AliceHub PRIVATE ALICEHUB_VITA_EMBEDDED_CACERT=1)
 add_subdirectory("${REPO_ROOT}/xsystem4" "${CMAKE_BINARY_DIR}/xsystem4")
 add_subdirectory("${REPO_ROOT}/xsystem35" "${CMAKE_BINARY_DIR}/xsystem35")
 add_subdirectory("${REPO_ROOT}/cmake/system3" "${CMAKE_BINARY_DIR}/system3")
@@ -115,24 +149,6 @@ alicehub_vita_create_self(system3.self system3)
 get_directory_property(SYSTEM3_SOURCE_DIR
   DIRECTORY "${REPO_ROOT}/cmake/system3"
   DEFINITION system3_source_SOURCE_DIR)
-
-# Resolve Mozilla CA bundle for HTTPS (libcurl + OpenSSL on PS Vita has no OS cert store)
-set(VITA_CA_SRC "" CACHE FILEPATH "Path to Mozilla CA certificate bundle (cacert.pem) for PS Vita HTTPS/WebDAV")
-if(NOT VITA_CA_SRC OR NOT EXISTS "${VITA_CA_SRC}")
-  set(VITA_CA_SRC "")
-  foreach(_ca_candidate
-      "/etc/ssl/certs/ca-certificates.crt"
-      "/etc/pki/tls/certs/ca-bundle.crt"
-      "$ENV{VITASDK}/arm-vita-eabi/share/curl/cacert.pem")
-    if(EXISTS "${_ca_candidate}")
-      set(VITA_CA_SRC "${_ca_candidate}")
-      break()
-    endif()
-  endforeach()
-endif()
-if(NOT VITA_CA_SRC OR NOT EXISTS "${VITA_CA_SRC}")
-  message(FATAL_ERROR "No CA certificate bundle (cacert.pem) found for PS Vita HTTPS/WebDAV; install ca-certificates or pass -DVITA_CA_SRC=/path/to/cacert.pem")
-endif()
 
 set(VITA_ICON_SRC "${REPO_ROOT}/project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png")
 set(VITA_LIVEAREA_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/generate_livearea.py")

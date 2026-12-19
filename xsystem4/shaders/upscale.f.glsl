@@ -43,10 +43,10 @@ vec4 weights(float f)
         return vec4(0.0, 0.0, 1.0, 0.0);
     const float half_pi = 1.5707963267948966;
     float a = half_pi * f;
-    float s = sin(a);
+    float sa = sin(a);
     float c = cos(a);
     vec4 x = vec4(f + 1.0, f, f - 1.0, f - 2.0);
-    vec4 w = vec4(-c, s, c, -s) / (x * x);
+    vec4 w = vec4(-c, sa, c, -sa) / (x * x);
     return w / dot(w, vec4(1.0));
 }
 #elif defined(CATMULL_ROM)
@@ -289,13 +289,13 @@ void main()
     vec2 inv_size = 1.0 / vec2(size);
     vec4 base = texture(tex, tex_coord);
     vec3 n = texture(tex, tex_coord + vec2(0.0, -inv_size.y)).rgb;
-    vec3 s = texture(tex, tex_coord + vec2(0.0,  inv_size.y)).rgb;
+    vec3 south = texture(tex, tex_coord + vec2(0.0,  inv_size.y)).rgb;
     vec3 w = texture(tex, tex_coord + vec2(-inv_size.x, 0.0)).rgb;
     vec3 e = texture(tex, tex_coord + vec2( inv_size.x, 0.0)).rgb;
     vec3 c = base.rgb;
 
-    vec3 mn = min(c, min(min(n, s), min(w, e)));
-    vec3 mx = max(c, max(max(n, s), max(w, e)));
+    vec3 mn = min(c, min(min(n, south), min(w, e)));
+    vec3 mx = max(c, max(max(n, south), max(w, e)));
     vec3 span3 = mx - mn;
     float span = max(span3.r, max(span3.g, span3.b));
     float thr = u_edge_threshold * 0.25;
@@ -306,7 +306,7 @@ void main()
 
     float peak = mix(0.0, -0.20, clamp(u_strength * 0.5, 0.0, 1.0)) * gate;
     vec3 weight = amp * peak;
-    vec3 out_rgb = (c + (n + s + w + e) * weight) / (1.0 + 4.0 * weight);
+    vec3 out_rgb = (c + (n + south + w + e) * weight) / (1.0 + 4.0 * weight);
     if (u_softness > 0.001) {
         out_rgb = mix(out_rgb, c, clamp(u_softness * 0.65, 0.0, 0.85));
     }

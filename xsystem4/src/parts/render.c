@@ -2862,7 +2862,7 @@ static void parts_render_load_shader(void)
 	// Older external shader packs only accept single-quad uniforms.
 	char last[32];
 	snprintf(last, sizeof(last), "world_transform[%d]", FLAT_BATCH_CAPACITY - 1);
-	parts_shader.supports_instances = glGetUniformLocation(parts_shader.shader.program, last) >= 0;
+	parts_shader.supports_instances = GFX_UNIFORM_VALID(glGetUniformLocation(parts_shader.shader.program, last));
 }
 
 static void parts_render_load_quad_shader(void)

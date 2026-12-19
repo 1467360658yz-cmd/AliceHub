@@ -226,12 +226,12 @@ static const GLchar glyph_batch_dilate_fs_src[] =
 	"\tint cutoff = size + 1;\n"
 	"\tfloat edge_weight = fract(threshold) / 4.0;\n"
 	"\tvec2 tex_size = vec2(textureSize(tex, 0).xy);\n"
-	"\tfloat t = ceil(threshold);\n"
+	"\tfloat max_dist = ceil(threshold);\n"
 	"\tfloat a_out = 0.0;\n"
 	"\tfor (int x = -cutoff; x <= cutoff; x++) {\n"
 	"\t\tfor (int y = -cutoff; y <= cutoff; y++) {\n"
 	"\t\t\tfloat d = distance(vec2(x, y), vec2(0.0, 0.0));\n"
-	"\t\t\tif (d > t)\n"
+	"\t\t\tif (d > max_dist)\n"
 	"\t\t\t\tcontinue;\n"
 	"\t\t\tvec2 sc = clamp(tex_coord + vec2(x, y) / tex_size, v_uv_bounds.xy, v_uv_bounds.zw);\n"
 	"\t\t\tfloat a = texture(tex, sc).r;\n"
@@ -384,7 +384,7 @@ static void prepare_copy_straight_alpha_shader(possibly_unused struct gfx_render
 	glUniform1i(copy_straight_alpha_dst, 1);
 	glUniform2i(copy_straight_alpha_origin, d->dx, d->dy);
 #ifdef __vita__
-	if (copy_straight_alpha_shader.vita_dst_size >= 0)
+	if (GFX_UNIFORM_VALID(copy_straight_alpha_shader.vita_dst_size))
 		glUniform2f(copy_straight_alpha_shader.vita_dst_size,
 			(GLfloat)(d->w > 0 ? d->w : 1),
 			(GLfloat)(d->h > 0 ? d->h : 1));
@@ -951,7 +951,7 @@ void gfx_copy_use_amap_border(Texture *dst, int dx, int dy, Texture *src, int sx
 void gfx_copy_amap_max(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h)
 {
 	glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
-	glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ZERO);
+	glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
 
 	struct copy_data data = COPY_DATA(dx, dy, sx, sy, w, h);
 	run_copy_shader(&copy_shader.s, dst, src, &data);
@@ -962,7 +962,7 @@ void gfx_copy_amap_max(Texture *dst, int dx, int dy, Texture *src, int sx, int s
 void gfx_copy_amap_min(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h)
 {
 	glBlendEquationSeparate(GL_FUNC_ADD, GL_MIN);
-	glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ZERO);
+	glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
 
 	struct copy_data data = COPY_DATA(dx, dy, sx, sy, w, h);
 	run_copy_shader(&copy_shader.s, dst, src, &data);
@@ -1986,7 +1986,9 @@ void gfx_draw_glyph_mode(Texture *dst, float dx, int dy, Texture *glyph, SDL_Col
 		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 		break;
 	case GLYPH_COPY:
-		glBlendFunc(GL_ONE, GL_ZERO);
+		/* GL_MAX ignores blend factors in OpenGL/GLES, while SceGxm requires
+		 * alphaSrc=ONE and alphaDst=ONE when alphaFunc is MAX/MIN. */
+		glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
 		glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
 		break;
 	case GLYPH_BLEND_ALPHA:
@@ -2116,7 +2118,11 @@ static bool glyph_atlas_init_or_clear_page(struct glyph_atlas_page *p, bool clea
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, p->tex.handle);
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE,
+#ifdef __vita__
+				GL_LUMINANCE, GL_UNSIGNED_BYTE, zeros);
+#else
 				GL_RED, GL_UNSIGNED_BYTE, zeros);
+#endif
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_len);
 		glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
 	} else {
@@ -2206,7 +2212,11 @@ bool gfx_glyph_atlas_upload(Texture *tex_out, int w, int h, const uint8_t *bitma
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, p->tex.handle);
+#ifdef __vita__
+	glTexSubImage2D(GL_TEXTURE_2D, 0, ax, ay, w, h, GL_LUMINANCE, GL_UNSIGNED_BYTE, bitmap);
+#else
 	glTexSubImage2D(GL_TEXTURE_2D, 0, ax, ay, w, h, GL_RED, GL_UNSIGNED_BYTE, bitmap);
+#endif
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_len);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
 
@@ -2433,7 +2443,9 @@ void gfx_glyph_batch_flush(void)
 		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 		break;
 	case RENDER_COPY:
-		glBlendFunc(GL_ONE, GL_ZERO);
+		/* GL_MAX ignores blend factors in OpenGL/GLES, while SceGxm requires
+		 * alphaSrc=ONE and alphaDst=ONE when alphaFunc is MAX/MIN. */
+		glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
 		glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
 		break;
 	case RENDER_BLEND_ALPHA:
@@ -2474,10 +2486,10 @@ void gfx_glyph_batch_flush(void)
 				glyph_batch.color.b / 255.0f,
 				0.01f);
 	}
-	if (use_dilate && sh->threshold >= 0)
+	if (use_dilate && GFX_UNIFORM_VALID(sh->threshold))
 		glUniform1f(sh->threshold, glyph_batch.bold_width);
 #ifdef __vita__
-	if (sh->vita_tex_size >= 0) {
+	if (GFX_UNIFORM_VALID(sh->vita_tex_size)) {
 		GLfloat tw = (GLfloat)(glyph_batch.tex_w > 0 ? glyph_batch.tex_w : GLYPH_ATLAS_SIZE);
 		GLfloat th = (GLfloat)(glyph_batch.tex_h > 0 ? glyph_batch.tex_h : GLYPH_ATLAS_SIZE);
 		glUniform2f(sh->vita_tex_size, tw, th);

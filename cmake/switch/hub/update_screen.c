@@ -179,6 +179,15 @@ static void configure_https_curl(CURL *curl, long timeout_secs, bool follow_redi
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, transfer_progress);
+#ifdef ALICEHUB_VITA
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
+    if (timeout_secs > 0) {
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_secs);
+    } else {
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+    }
+#else
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
     if (timeout_secs > 0) {
         curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_secs);
@@ -186,6 +195,7 @@ static void configure_https_curl(CURL *curl, long timeout_secs, bool follow_redi
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
     }
+#endif
     hub_curl_apply_ca(curl);
 }
 
@@ -224,7 +234,11 @@ static void run_check_worker(void)
         return;
     }
 
+#ifdef ALICEHUB_VITA
+    configure_https_curl(curl, 20L, true);
+#else
     configure_https_curl(curl, 6L, true);
+#endif
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_json);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
 

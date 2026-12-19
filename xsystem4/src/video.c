@@ -1587,19 +1587,19 @@ static void cache_upscaler_uniforms(void)
 
 static void bind_upscaler_uniforms(void)
 {
-	if (upscaler.strength_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.strength_uniform))
 		glUniform1f(upscaler.strength_uniform, upscaler.strength);
-	if (upscaler.deblur_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.deblur_uniform))
 		glUniform1f(upscaler.deblur_uniform, upscaler.deblur);
-	if (upscaler.edge_threshold_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.edge_threshold_uniform))
 		glUniform1f(upscaler.edge_threshold_uniform, upscaler.edge_threshold);
-	if (upscaler.softness_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.softness_uniform))
 		glUniform1f(upscaler.softness_uniform, upscaler.softness);
-	if (upscaler.anti_ring_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.anti_ring_uniform))
 		glUniform1f(upscaler.anti_ring_uniform, upscaler.anti_ring);
-	if (upscaler.vibrance_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.vibrance_uniform))
 		glUniform1f(upscaler.vibrance_uniform, upscaler.vibrance);
-	if (upscaler.gamma_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.gamma_uniform))
 		glUniform1f(upscaler.gamma_uniform, upscaler.gamma_val);
 }
 
@@ -3642,7 +3642,7 @@ static void render_game_view(struct gfx_render_job *job, const Texture *source)
 	gfx_prepare_job(job);
 	glActiveTexture(GL_TEXTURE1);
 	glBindTexture(GL_TEXTURE_2D, upscaler.textures[1]);
-	if (upscaler.gauss_uniform >= 0)
+	if (GFX_UNIFORM_VALID(upscaler.gauss_uniform))
 		glUniform1i(upscaler.gauss_uniform, 1);
 	bind_upscaler_uniforms();
 	gfx_run_job(job);
@@ -4319,7 +4319,7 @@ void gfx_prepare_job(struct gfx_render_job *job)
 	glBindTexture(GL_TEXTURE_2D, job->texture);
 	glUniform1i(job->shader->texture, 0);
 #ifdef __vita__
-	if (job->shader->vita_tex_size >= 0) {
+	if (GFX_UNIFORM_VALID(job->shader->vita_tex_size)) {
 		struct tracked_tex_entry *live = job->texture ? find_live_texture(job->texture) : NULL;
 		GLfloat tw = (live && live->w > 0) ? (GLfloat)live->w : (GLfloat)(main_surface.w > 0 ? main_surface.w : 1);
 		GLfloat th = (live && live->h > 0) ? (GLfloat)live->h : (GLfloat)(main_surface.h > 0 ? main_surface.h : 1);
@@ -4668,8 +4668,15 @@ void gfx_init_texture_amap(struct texture *t, int w, int h, uint8_t *amap, SDL_C
 void gfx_init_texture_rmap(struct texture *t, int w, int h, uint8_t *rmap)
 {
 	init_texture(t, w, h);
+#ifdef __vita__
+	/* vitaGL maps GL_LUMINANCE to SCE_GXM_TEXTURE_FORMAT_U8_1RRR (fast_store=true
+	 * and sampled as .r == .g == .b == lum, .a == 1.0). */
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w, h, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, rmap);
+	track_live_texture(t->handle, w, h, GL_LUMINANCE, true, false);
+#else
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, rmap);
 	track_live_texture(t->handle, w, h, GL_R8, true, false);
+#endif
 }
 
 void gfx_init_texture_blank(struct texture *t, int w, int h)

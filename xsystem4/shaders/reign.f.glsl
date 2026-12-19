@@ -72,10 +72,10 @@ uniform vec3 hemi_ground_color;
 
 vec3 compute_diffuse(vec3 norm)
 {
-	float t = 0.5 * dot(norm, hemi_light_dir) + 0.5;
-	vec3 low_mid = mix(hemi_ground_color, hemi_mid_color, t);
-	vec3 mid_high = mix(hemi_mid_color, hemi_sky_color, t);
-	return mix(low_mid, mid_high, t);
+	float hemi_t = 0.5 * dot(norm, hemi_light_dir) + 0.5;
+	vec3 low_mid = mix(hemi_ground_color, hemi_mid_color, hemi_t);
+	vec3 mid_high = mix(hemi_mid_color, hemi_sky_color, hemi_t);
+	return mix(low_mid, mid_high, hemi_t);
 }
 
 #else // TAPIR_ENGINE

@@ -73,6 +73,11 @@ with zipfile.ZipFile(vpk, "r") as zf:
     if missing:
         print("ERROR: VPK missing required entries:", missing, file=sys.stderr)
         sys.exit(1)
+    ca_pem = zf.read("assets/cacert.pem").decode("utf-8", errors="ignore")
+    ca_cnt = ca_pem.count("-----BEGIN CERTIFICATE-----")
+    if ca_cnt < 20:
+        print(f"ERROR: assets/cacert.pem has too few certificates ({ca_cnt})", file=sys.stderr)
+        sys.exit(1)
     shader_cnt = sum(1 for n in names if n.startswith("assets/xsystem4/shaders/") and n.endswith(".glsl"))
-    print(f"[vita-build] Verified VPK OK: {len(names)} entries, {shader_cnt} xsystem4 GLSL shaders")
+    print(f"[vita-build] Verified VPK OK: {len(names)} entries, {shader_cnt} xsystem4 GLSL shaders, {ca_cnt} CA certs")
 PY

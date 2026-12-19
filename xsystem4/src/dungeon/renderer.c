@@ -1213,7 +1213,7 @@ static void load_raster_shader(struct raster_shader *s)
 {
 	gfx_load_shader(&s->s, "shaders/render.v.glsl", "shaders/dungeon_raster.f.glsl");
 	s->amp = glGetUniformLocation(s->s.program, "amp");
-	s->t = glGetUniformLocation(s->s.program, "t");
+	s->t = glGetUniformLocation(s->s.program, "raster_t");
 	s->s.prepare = prepare_raster_shader;
 }
 
