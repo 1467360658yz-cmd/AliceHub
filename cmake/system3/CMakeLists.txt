@@ -9388,12 +9388,49 @@ elseif(ALICEHUB_OHOS)
   target_compile_definitions(system3 PRIVATE SDL_MAIN_HANDLED ALICEHUB_OHOS)
   set(ohos_main "${patched_sdlmain_cpp}")
   alicehub_patch_replace(ohos_main
+    [=[	SDL_Init(SDL_INIT_VIDEO);]=]
+    [=[	SDL_SetMainReady();
+	if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+		sys_error("SDL_Init(SDL_INIT_VIDEO) failed: %s", SDL_GetError());
+	}]=]
+    "System 3 OHOS SDL_SetMainReady and SDL_Init error check")
+  alicehub_patch_replace(ohos_main
+    [=[#else
+	Uint32 flags = config.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_RESIZABLE;
+#endif]=]
+    [=[#elif defined(ALICEHUB_OHOS)
+	Uint32 flags = SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
+#else
+	Uint32 flags = config.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_RESIZABLE;
+#endif]=]
+    "System 3 OHOS fullscreen window flags")
+  alicehub_patch_replace(ohos_main
+    [=[	g_window = create_window(config, game_id);]=]
+    [=[	g_window = create_window(config, game_id);
+	if (!g_window) {
+		sys_error("SDL_CreateWindow failed: %s", SDL_GetError());
+	}]=]
+    "System 3 OHOS g_window null check")
+  alicehub_patch_replace(ohos_main
+    [=[	if (!g_renderer)
+		g_renderer = SDL_CreateRenderer(g_window, -1, 0);]=]
+    [=[	if (!g_renderer)
+		g_renderer = SDL_CreateRenderer(g_window, -1, 0);
+	if (!g_renderer) {
+		sys_error("SDL_CreateRenderer failed: %s", SDL_GetError());
+	}]=]
+    "System 3 OHOS g_renderer null check")
+  alicehub_patch_replace(ohos_main
     [=[int main(int argc, char *argv[])
 {]=]
     [=[int main(int argc, char *argv[])
 {
 	system3_reset_input_state();
 	alicehub_s3_set_last_error("");
+	struct System3OhosThreadGuard {
+		System3OhosThreadGuard() { g_sys3_ohos_engine_thread = true; }
+		~System3OhosThreadGuard() { g_sys3_ohos_engine_thread = false; }
+	} ohos_thread_guard;
 	try {]=]
     "System 3 OHOS try wrapper begin")
   alicehub_patch_replace(ohos_main
@@ -9419,6 +9456,10 @@ elseif(ALICEHUB_OHOS)
 	SDL_Quit();
 	FILEIO::set_savedir(".");
 	system3_reset_input_state();
+	const char *ohos_err = alicehub_s3_get_last_error();
+	if (exit_code == 0 && ohos_err && ohos_err[0] != '\0') {
+		return 1;
+	}
 	return exit_code;
 	} catch (const System3OhosError&) {
 		g_nact.reset();
@@ -9442,10 +9483,16 @@ elseif(ALICEHUB_OHOS)
     [=[	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "system3", buf, g_window);
 	exit(1);]=]
     [=[	alicehub_s3_set_last_error(buf);
-	throw System3OhosError{};]=]
+	if (g_sys3_ohos_engine_thread) {
+		throw System3OhosError{};
+	}
+	SDL_Event quit_ev = {};
+	quit_ev.type = SDL_QUIT;
+	SDL_PushEvent(&quit_ev);
+	pthread_exit(nullptr);]=]
     "System 3 OHOS sys_error exception throw")
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
-  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "namespace { struct System3OhosError {}; }\nvoid system3_reset_input_state();\nextern \"C\" void alicehub_s3_set_last_error(const char *msg);\nextern \"C\" void alicehub_sys3_remove_idle_event_watch(void);\n${ohos_main}" @ONLY)
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <pthread.h>\nnamespace { struct System3OhosError {}; thread_local bool g_sys3_ohos_engine_thread = false; }\nvoid system3_reset_input_state();\nextern \"C\" void alicehub_s3_set_last_error(const char *msg);\nextern \"C\" const char *alicehub_s3_get_last_error(void);\nextern \"C\" void alicehub_sys3_remove_idle_event_watch(void);\n${ohos_main}" @ONLY)
   set_source_files_properties("${sdlmain_source}" PROPERTIES COMPILE_DEFINITIONS "main=system3_entry")
   target_link_libraries(system3 PRIVATE hilog_ndk.z m)
 else()

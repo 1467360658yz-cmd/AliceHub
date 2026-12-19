@@ -88,6 +88,7 @@ echo "==> Parallel Jobs        : ${JOBS}"
   -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
   -DOHOS_ARCH="${OHOS_ARCH}" \
   -DOHOS_STL=c++_static \
+  -DOHOS_COMPATIBLE_SDK_VERSION="${OHOS_COMPATIBLE_SDK_VERSION:-16}" \
   -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
 
 "${CMAKE_BIN}" --build "${BUILD_DIR}" --parallel "${JOBS}"

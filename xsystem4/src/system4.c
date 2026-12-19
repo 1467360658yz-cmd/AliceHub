@@ -237,12 +237,36 @@ static _Thread_local jmp_buf *ios_exit_target;
 static int ios_exit_code;
 static struct ain *ios_program;
 #ifdef ALICEHUB_OHOS
+static pthread_mutex_t ohos_last_error_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char ohos_last_error[1024];
+
+static void ohos_record_last_error(const char *msg)
+{
+	if (!msg || !msg[0])
+		return;
+	const char *reason = !strncmp(msg, "*ERROR*(", 8) ? strstr(msg, "): ") : NULL;
+	pthread_mutex_lock(&ohos_last_error_mutex);
+	if (ohos_last_error[0] == '\0')
+		snprintf(ohos_last_error, sizeof(ohos_last_error), "%s", reason ? reason + 3 : msg);
+	pthread_mutex_unlock(&ohos_last_error_mutex);
+}
+
+static bool ohos_has_last_error(void)
+{
+	pthread_mutex_lock(&ohos_last_error_mutex);
+	bool has = ohos_last_error[0] != '\0';
+	pthread_mutex_unlock(&ohos_last_error_mutex);
+	return has;
+}
 
 __attribute__((visibility("default")))
 const char *xsystem4_get_last_error(void)
 {
-	return ohos_last_error;
+	static _Thread_local char tls_copy[1024];
+	pthread_mutex_lock(&ohos_last_error_mutex);
+	snprintf(tls_copy, sizeof(tls_copy), "%s", ohos_last_error);
+	pthread_mutex_unlock(&ohos_last_error_mutex);
+	return tls_copy;
 }
 #endif
 
@@ -252,6 +276,14 @@ static void ios_exit_handler(int code)
 		ios_exit_code = code;
 		longjmp(*ios_exit_target, 1);
 	}
+#ifdef ALICEHUB_OHOS
+	/* Never fall through to process-wide exit() from a background worker thread;
+	 * signal the engine loop to unwind cleanly and exit only this worker thread. */
+	if (code != 0)
+		ohos_record_last_error("Engine worker exited unexpectedly");
+	input_request_force_quit();
+	pthread_exit(NULL);
+#endif
 }
 #endif
 
@@ -1670,9 +1702,11 @@ static void install_crash_signal_handlers(void)
 static void error_handler(const char *msg)
 {
 #ifdef ALICEHUB_OHOS
-	if (msg) {
-		const char *reason = !strncmp(msg, "*ERROR*(", 8) ? strstr(msg, "): ") : NULL;
-		snprintf(ohos_last_error, sizeof(ohos_last_error), "%s", reason ? reason + 3 : msg);
+	ohos_record_last_error(msg);
+	if (!ios_exit_target) {
+		/* Avoid racing on static crash_report_buf / VM state from a worker thread. */
+		input_request_force_quit();
+		return;
 	}
 #endif
 #if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
@@ -2287,7 +2321,9 @@ int xsystem4_main(int argc, char **argv)
 	ios_exit_target = &target;
 	sys_exit_handler = ios_exit_handler;
 #ifdef ALICEHUB_OHOS
+	pthread_mutex_lock(&ohos_last_error_mutex);
 	ohos_last_error[0] = '\0';
+	pthread_mutex_unlock(&ohos_last_error_mutex);
 	optind = 0;
 #else
 	optind = optreset = 1;
@@ -2296,6 +2332,10 @@ int xsystem4_main(int argc, char **argv)
 	set_utf8_release(false);
 	if (setjmp(target) == 0)
 		ios_exit_code = run_xsystem4(argc, argv);
+#ifdef ALICEHUB_OHOS
+	if (ios_exit_code == 0 && ohos_has_last_error())
+		ios_exit_code = 1;
+#endif
 	sys_exit_handler = NULL;
 	ios_exit_target = NULL;
 	ini_abort_parse();

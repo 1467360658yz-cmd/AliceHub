@@ -468,7 +468,7 @@ class OhosDeadToggleCleanupTests(unittest.TestCase):
             self.assertNotIn("优先高刷新率", src, f"Leftover highRefreshRate label in {ets}")
 
         settings_page = (ets_root / "pages/SettingsPage.ets").read_text(encoding="utf-8")
-        idx = settings_page.index("// Section 3: 操控与显示")
+        idx = settings_page.index("// Section 3: 游戏")
         section = settings_page[idx : idx + 1000]
         # Immediately after Column() { must be keepScreenOn ToggleRowItem (no orphan CardDivider!)
         self.assertRegex(

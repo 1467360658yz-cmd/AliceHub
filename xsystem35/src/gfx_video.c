@@ -70,6 +70,9 @@
 #include "mixer.h"
 #include "msgskip.h"
 #endif
+#ifdef ALICEHUB_VITA
+#include "event.h"
+#endif
 
 static SDL_Window *gfx_window;
 SDL_Renderer *gfx_renderer;
@@ -692,6 +695,9 @@ static void window_init(const char *render_driver) {
 #if XSYSTEM35_SDL_VERSION == 2
 	SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 #endif
+#ifdef ALICEHUB_OHOS
+	SDL_SetMainReady();
+#endif
 
 	if (SDL_Init(SDL_INIT_VIDEO) < 0) {
 		SYSERROR("SDL_Init(SDL_INIT_VIDEO) failed: %s", SDL_GetError());
@@ -840,6 +846,9 @@ static SDL_Point view_to_window_point(int x, int y) {
 }
 
 void gfx_warpMouse(int x, int y) {
+#ifdef ALICEHUB_VITA
+	event_set_mouse_internal_location(x, y);
+#endif
 	SDL_Point point = view_to_window_point(x, y);
 	SDL_WarpMouseInWindow(gfx_window, point.x, point.y);
 }

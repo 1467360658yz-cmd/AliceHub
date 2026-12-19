@@ -273,6 +273,8 @@ static inline SDL_Thread *upscaler_create_thread(SDL_ThreadFunction fn, const ch
 {
 #ifdef __SWITCH__
 	return SDL_CreateThreadWithStackSize(fn, name, 128 * 1024, data);
+#elif defined(ALICEHUB_OHOS)
+	return SDL_CreateThreadWithStackSize(fn, name, 512 * 1024, data);
 #else
 	return SDL_CreateThread(fn, name, data);
 #endif

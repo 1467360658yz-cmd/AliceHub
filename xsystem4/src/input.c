@@ -3610,6 +3610,7 @@ static void on_app_did_enter_foreground(bool *returned_foreground)
 #ifdef ALICEHUB_OHOS
 	extern void xsystem4_notify_background(bool in_background);
 	xsystem4_notify_background(false);
+	SDL_PumpEvents();
 #endif
 	if (returned_foreground)
 		*returned_foreground = true;

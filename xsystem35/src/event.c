@@ -245,6 +245,10 @@ static bool joy_open(int id) {
 }
 
 static bool joy_init(void) {
+#ifdef ALICEHUB_OHOS
+	/* HarmonyOS NEXT SDL3 is built with -DSDL_JOYSTICK=OFF; avoid leaving a stale SDL error. */
+	return false;
+#endif
 #ifdef ALICEHUB_LINUX
 	SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER);
 #else
@@ -549,6 +553,11 @@ static void set_raw_key(int code, bool pressed) {
 void event_set_mouse_internal_location(int x, int y) {
 	mouse_pos.x = x;
 	mouse_pos.y = y;
+#ifdef ALICEHUB_VITA
+	vita_cursor_x = (float)x;
+	vita_cursor_y = (float)y;
+	vita_cursor_initialized = true;
+#endif
 	send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
 }
 

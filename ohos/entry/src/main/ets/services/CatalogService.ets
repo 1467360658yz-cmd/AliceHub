@@ -39,6 +39,7 @@ interface RawCatalogGame {
   supportsUncensoredPatch?: boolean;
   hasChinese?: boolean;
   releaseDate?: string;
+  rating?: number | null;
   aliases?: string[];
 }
 
@@ -115,6 +116,7 @@ export class CatalogService {
           supportsUncensoredPatch: item.supportsUncensoredPatch === true,
           hasChinese: item.hasChinese === true,
           releaseDate: item.releaseDate !== undefined ? item.releaseDate : '',
+          rating: typeof item.rating === 'number' && !Number.isNaN(item.rating) ? item.rating : null,
           aliases: aliases
         };
         parsed.push(entry);
@@ -295,6 +297,7 @@ export class CatalogService {
             borderColor: cat.borderColor,
             hasChinese: cat.hasChinese,
             releaseDate: cat.releaseDate,
+            rating: cat.rating,
             isInstalled: true,
             isFavorite: gs.favorite,
             lastPlayedMs: gs.lastPlayedMs,
@@ -314,6 +317,7 @@ export class CatalogService {
           borderColor: cat.borderColor,
           hasChinese: cat.hasChinese,
           releaseDate: cat.releaseDate,
+          rating: cat.rating,
           isInstalled: false,
           isFavorite: gs.favorite,
           lastPlayedMs: gs.lastPlayedMs,
@@ -340,6 +344,7 @@ export class CatalogService {
         borderColor: '#3F51B5',
         hasChinese: false,
         releaseDate: '',
+        rating: null,
         isInstalled: true,
         isFavorite: gs.favorite,
         lastPlayedMs: gs.lastPlayedMs,
@@ -372,40 +377,119 @@ export class CatalogService {
       filtered.push(item);
     }
 
-    if (sort === 'name') {
-      filtered.sort((a: GameListItem, b: GameListItem) => a.title.localeCompare(b.title));
-    } else if (sort === 'releaseDate') {
-      filtered.sort((a: GameListItem, b: GameListItem) => {
-        const da: string = a.releaseDate.length > 0 ? a.releaseDate : '0000-00-00';
-        const db: string = b.releaseDate.length > 0 ? b.releaseDate : '0000-00-00';
-        return db.localeCompare(da);
-      });
-    } else if (sort === 'recent') {
-      filtered.sort((a: GameListItem, b: GameListItem) => {
-        if (a.lastPlayedMs !== b.lastPlayedMs) {
-          return b.lastPlayedMs - a.lastPlayedMs;
-        }
-        if (a.isInstalled !== b.isInstalled) {
-          return a.isInstalled ? -1 : 1;
-        }
+    // Installed games always sort first (matching Android GameSorting.kt),
+    // then apply the selected sort mode with stable fallback to catalog order.
+    filtered.sort((a: GameListItem, b: GameListItem) => {
+      if (a.isInstalled !== b.isInstalled) {
+        return a.isInstalled ? -1 : 1;
+      }
+      if (sort === 'name') {
         return a.title.localeCompare(b.title);
-      });
-    } else {
-      // Default: installed first, then favorites, then Chinese-translated games
-      filtered.sort((a: GameListItem, b: GameListItem) => {
-        if (a.isInstalled !== b.isInstalled) {
-          return a.isInstalled ? -1 : 1;
+      }
+      if (sort === 'rating') {
+        if (a.rating === null && b.rating === null) {
+          return 0;
         }
-        if (a.isFavorite !== b.isFavorite) {
-          return a.isFavorite ? -1 : 1;
+        if (a.rating === null) {
+          return 1;
         }
-        if (a.hasChinese !== b.hasChinese) {
-          return a.hasChinese ? -1 : 1;
+        if (b.rating === null) {
+          return -1;
         }
-        return 0;
-      });
-    }
+        return b.rating - a.rating;
+      }
+      if (sort === 'releaseDate') {
+        const aHas: boolean = a.releaseDate.length > 0;
+        const bHas: boolean = b.releaseDate.length > 0;
+        if (!aHas && !bHas) {
+          return 0;
+        }
+        if (!aHas) {
+          return 1;
+        }
+        if (!bHas) {
+          return -1;
+        }
+        return b.releaseDate.localeCompare(a.releaseDate);
+      }
+      if (a.hasChinese !== b.hasChinese) {
+        return a.hasChinese ? -1 : 1;
+      }
+      return 0;
+    });
     return filtered;
+  }
+
+  public buildSectionedDisplayList(
+    sortedGames: GameListItem[],
+    filter: CatalogFilter
+  ): GameListItem[] {
+    if (sortedGames.length === 0 || filter === 'favorite') {
+      return sortedGames;
+    }
+    const favRows: GameListItem[] = [];
+    const otherRows: GameListItem[] = [];
+    for (let i = 0; i < sortedGames.length; i++) {
+      const item: GameListItem = sortedGames[i];
+      if (item.isFavorite) {
+        favRows.push(item);
+      } else {
+        otherRows.push(item);
+      }
+    }
+    if (favRows.length === 0) {
+      return sortedGames;
+    }
+    const built: GameListItem[] = [];
+    built.push({
+      key: '__section_favorites__',
+      catalogId: '',
+      title: '我的收藏',
+      engine: 'xsystem4',
+      iconFile: '',
+      accentColor: '#3F51B5',
+      borderColor: '#3F51B5',
+      hasChinese: false,
+      releaseDate: '',
+      rating: null,
+      isInstalled: false,
+      isFavorite: false,
+      lastPlayedMs: 0,
+      catalog: null,
+      installed: null,
+      sectionHeader: '我的收藏',
+      sectionCount: favRows.length,
+      sectionIconStar: true
+    });
+    for (let i = 0; i < favRows.length; i++) {
+      built.push(favRows[i]);
+    }
+    if (otherRows.length > 0) {
+      built.push({
+        key: '__section_all_games__',
+        catalogId: '',
+        title: '全部游戏',
+        engine: 'xsystem4',
+        iconFile: '',
+        accentColor: '#3F51B5',
+        borderColor: '#3F51B5',
+        hasChinese: false,
+        releaseDate: '',
+        rating: null,
+        isInstalled: false,
+        isFavorite: false,
+        lastPlayedMs: 0,
+        catalog: null,
+        installed: null,
+        sectionHeader: '全部游戏',
+        sectionCount: otherRows.length,
+        sectionIconStar: false
+      });
+      for (let i = 0; i < otherRows.length; i++) {
+        built.push(otherRows[i]);
+      }
+    }
+    return built;
   }
 
   public releaseIconCache(): void {

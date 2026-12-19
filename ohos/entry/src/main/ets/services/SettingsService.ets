@@ -150,7 +150,7 @@ function normalizeColorPalette(raw: string | undefined): ColorPaletteKey {
 }
 
 function normalizeCatalogSort(raw: string | undefined): CatalogSort {
-  if (raw === 'name' || raw === 'releaseDate' || raw === 'recent') {
+  if (raw === 'name' || raw === 'rating' || raw === 'releaseDate') {
     return raw;
   }
   return 'default';
@@ -290,7 +290,7 @@ export class SettingsService {
     this.refreshWindowSystemBars();
   }
 
-  private refreshWindowSystemBars(): void {
+  public refreshWindowSystemBars(): void {
     const win: window.Window | undefined = AppStorage.get<window.Window>('alicehub_window');
     if (win === undefined) {
       return;
@@ -305,6 +305,11 @@ export class SettingsService {
       this.globalCache.colorPalette,
       this.globalCache.customPaletteColor
     );
+    try {
+      win.setWindowBackgroundColor(palette.background);
+    } catch (_bgErr) {
+      // Ignore if window is not ready for background updates
+    }
     const props: window.SystemBarProperties = {
       statusBarColor: palette.background,
       statusBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21',

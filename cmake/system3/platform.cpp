@@ -492,10 +492,14 @@ std::string g_s3_ohos_last_error;
 extern "C" __attribute__((visibility("default"))) void alicehub_s3_set_last_error(const char *msg)
 {
     std::lock_guard<std::mutex> lock(g_s3_ohos_err_mutex);
-    g_s3_ohos_last_error = msg ? msg : "";
-    if (msg && msg[0]) {
-        OH_LOG_Print(LOG_APP, LOG_FATAL, 0x4148, "AliceHubSys3", "%{public}s", msg);
+    if (!msg || !msg[0]) {
+        g_s3_ohos_last_error.clear();
+        return;
     }
+    if (g_s3_ohos_last_error.empty()) {
+        g_s3_ohos_last_error = msg;
+    }
+    OH_LOG_Print(LOG_APP, LOG_FATAL, 0x4148, "AliceHubSys3", "%{public}s", msg);
 }
 
 extern "C" __attribute__((visibility("default"))) const char *alicehub_s3_get_last_error(void)
@@ -508,6 +512,7 @@ extern "C" __attribute__((visibility("default"))) const char *alicehub_s3_get_la
 
 extern "C" __attribute__((visibility("default"))) int system3_main(int argc, char **argv)
 {
+    SDL_SetMainReady();
     return system3_entry(argc, argv);
 }
 

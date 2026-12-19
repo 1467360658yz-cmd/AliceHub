@@ -215,7 +215,7 @@ def _parse_release_dates_and_vndb(
     sort_meta_path: Path,
     vndb_path: Path,
     id_consts: dict[str, str],
-) -> tuple[dict[str, str], dict[str, list[str]]]:
+) -> tuple[dict[str, str], dict[str, float | None], dict[str, list[str]]]:
     vndb_doc = json.loads(vndb_path.read_text(encoding="utf-8"))
     vndb_by_id: dict[str, dict[str, Any]] = {}
     for entry in vndb_doc.get("response", {}).get("results", []):
@@ -228,6 +228,7 @@ def _parse_release_dates_and_vndb(
             vndb_by_id[rid] = entry
 
     release_dates: dict[str, str] = {}
+    ratings: dict[str, float | None] = {}
     vndb_aliases: dict[str, list[str]] = {}
 
     if sort_meta_path.is_file():
@@ -236,11 +237,15 @@ def _parse_release_dates_and_vndb(
             r'GameCatalog\.(ID_[A-Z0-9_]+)\s+to\s+GameSortInfo\(\s*"([^"]+)"\s*,\s*([^,]+)\s*,\s*([^,]+)\s*,\s*"([^"]+)"\s*\)'
         )
         for m in pat.finditer(src):
-            const_name, date_str, _rating, score_url_raw, rel_url = m.groups()
+            const_name, date_str, rating_raw, score_url_raw, rel_url = m.groups()
             gid = id_consts.get(const_name)
             if not gid:
                 continue
             resolved_date = date_str.strip()
+            rating_token = rating_raw.strip()
+            parsed_rating: float | None = None
+            if rating_token and rating_token != "null":
+                parsed_rating = float(rating_token)
             extra_aliases: list[str] = []
             for url_candidate in (score_url_raw.strip().strip('"'), rel_url.strip()):
                 vm = re.search(r"vndb\.org/([vr]\d+)", url_candidate)
@@ -256,10 +261,11 @@ def _parse_release_dates_and_vndb(
                     if isinstance(val, str) and val.strip() and val.strip() not in extra_aliases:
                         extra_aliases.append(val.strip())
             release_dates[gid] = resolved_date
+            ratings[gid] = parsed_rating
             if extra_aliases:
                 vndb_aliases[gid] = extra_aliases
 
-    return release_dates, vndb_aliases
+    return release_dates, ratings, vndb_aliases
 
 
 def _resolve_cdn_expr(expr: str, cdn_consts: dict[str, str]) -> str | None:
@@ -301,7 +307,7 @@ def build_catalog() -> list[dict[str, Any]]:
         if kt_sys35 != ios_sys35:
             raise RuntimeError(f"system35IDs mismatch between GameCatalog.kt and OnlineGameCatalog.swift: {kt_sys35 ^ ios_sys35}")
 
-    release_dates, vndb_aliases = _parse_release_dates_and_vndb(
+    release_dates, ratings, vndb_aliases = _parse_release_dates_and_vndb(
         GAME_SORT_METADATA_KT, VNDB_SNAPSHOT_JSON, id_consts
     )
 
@@ -405,6 +411,7 @@ def build_catalog() -> list[dict[str, Any]]:
                 alias_list.append(c)
 
         release_date = release_dates.get(gid, "")
+        rating = ratings.get(gid, None)
 
         games.append(
             {
@@ -428,6 +435,7 @@ def build_catalog() -> list[dict[str, Any]]:
                 "supportsUncensoredPatch": supports_uncensored,
                 "hasChinese": has_chinese,
                 "releaseDate": release_date,
+                "rating": rating,
                 "aliases": alias_list,
             }
         )

@@ -45,7 +45,7 @@ interface TouchGuideTab {
 const TOUCH_GUIDE_TABS: TouchGuideTab[] = [
   { engine: 'xsystem4', label: 'System 4' },
   { engine: 'xsystem35', label: 'System 3.5' },
-  { engine: 'system3', label: 'System 1–3' }
+  { engine: 'system3', label: 'System 1-3' }
 ];
 
 const TOUCH_GUIDE_SYSTEM4_ITEMS: TouchGuideItem[] = [
@@ -222,6 +222,7 @@ export struct StatusChip {
   @Prop customAccentHex: string = '';
   @Prop showDot: boolean = false;
   @Prop chipFontSize: number = 11;
+  @Prop horizontalPad: number = 9;
 
   private resolvedColors(): ToneColors {
     if (this.customAccentHex.length > 0) {
@@ -246,7 +247,7 @@ export struct StatusChip {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
-    .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+    .padding({ left: this.horizontalPad, right: this.horizontalPad, top: 3, bottom: 3 })
     .borderRadius(100)
     .backgroundColor(this.resolvedColors().bg)
     .alignItems(VerticalAlign.Center)

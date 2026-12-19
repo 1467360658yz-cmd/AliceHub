@@ -425,8 +425,11 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn("event_get_vita_cursor", xs35_event_h)
         self.assertIn("vita_poll_gamepad", xs35_event_c)
         self.assertIn("hub_vita_confirm_is_circle()", xs35_event_c)
+        self.assertIn("vita_cursor_x = (float)x;", xs35_event_c)
         self.assertIn("draw_vita_cursor", xs35_gfx_draw)
         self.assertIn("gfx_vita_invalidateCursor", xs35_gfx_video)
+        self.assertIn("event_set_mouse_internal_location(x, y);", xs35_gfx_video)
+        self.assertIn('#ifdef ALICEHUB_VITA\n#include "event.h"', xs35_gfx_video)
         self.assertIn("defined(__SWITCH__) || defined(ALICEHUB_VITA)", xs35_menu_c)
 
         # 4. system3: Vita virtual cursor, set_cursor sync, fullscreen/quit guards, and SDL_Texture cursor overlay

@@ -257,7 +257,7 @@ export struct AiTranslateSheet {
                 })
 
                 Column({ space: 4 }) {
-                  Text('为本游戏启用 AI 机器翻译')
+                  Text('为本游戏开启 AI 实时翻译')
                     .fontSize(16)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.textPrimary)
@@ -319,7 +319,7 @@ export struct AiTranslateSheet {
 
           // Card 2: Global OpenAI-Compatible API Config
           SectionHeader({
-            headerTitle: '全局接口配置 (OpenAI 兼容)',
+            headerTitle: 'OpenAI 兼容接口（全局共享）',
             accentHex: this.resolvedAccent(),
             topSpacing: 4,
             palette: this.palette
@@ -399,7 +399,7 @@ export struct AiTranslateSheet {
                   .fontColor(this.palette.textSecondary)
                   .layoutWeight(1)
 
-                Text(this.showApiKey ? '隐藏密钥' : '显示密钥')
+                Text(this.showApiKey ? '隐藏' : '显示')
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.tunedAccent())
@@ -565,7 +565,7 @@ export struct AiTranslateSheet {
             }
             .width('100%')
 
-            Button('清空本地翻译缓存')
+            Button('清空缓存')
               .width('100%')
               .height(40)
               .fontSize(13.5)
@@ -597,11 +597,14 @@ export struct AiTranslateSheet {
         .padding({ left: 16, right: 16, top: 6, bottom: 28 })
         .width('100%')
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.background)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

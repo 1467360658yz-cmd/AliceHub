@@ -65,7 +65,7 @@ export struct FontSettingsSheet {
 
   private activeFontLabel(): string {
     if (this.fontPath.length === 0) {
-      return '默认内置字体';
+      return '系统默认字体';
     }
     return this.fontName.length > 0 ? this.fontName : '自定义字体';
   }
@@ -175,7 +175,7 @@ export struct FontSettingsSheet {
                     .height(17)
                     .objectFit(ImageFit.Contain)
                     .fillColor(contrastOnColor(this.tunedAccent()))
-                  Text('导入自定义字体')
+                  Text('导入字体')
                     .fontSize(13.5)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(contrastOnColor(this.tunedAccent()))
@@ -191,7 +191,7 @@ export struct FontSettingsSheet {
                 this.onImportFont();
               })
 
-              Button('恢复默认')
+              Button('恢复默认设置')
                 .height(44)
                 .padding({ left: 16, right: 16 })
                 .fontSize(13.5)
@@ -255,11 +255,11 @@ export struct FontSettingsSheet {
               .flexShrink(0)
 
               Column({ space: 2 }) {
-                Text('默认内置字体 (HarmonyOS Sans)')
+                Text('系统默认字体')
                   .fontSize(15)
                   .fontWeight(this.fontPath.length === 0 ? FontWeight.Bold : FontWeight.Medium)
                   .fontColor(this.fontPath.length === 0 ? this.tunedAccent() : this.palette.textPrimary)
-                Text('完整支持中日英字符集，开箱即用')
+                Text('不使用自定义字体，由引擎按默认规则渲染')
                   .fontSize(12)
                   .fontColor(this.palette.textMuted)
               }
@@ -495,11 +495,14 @@ export struct FontSettingsSheet {
         .padding({ left: 16, right: 16, top: 6, bottom: 28 })
         .width('100%')
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.background)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

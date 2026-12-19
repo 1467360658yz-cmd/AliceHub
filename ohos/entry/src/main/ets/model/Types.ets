@@ -8,7 +8,7 @@ export type AppLanguage = 'system' | 'zh' | 'en' | 'ja';
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type ColorPaletteKey = 'indigo' | 'sakura' | 'ocean' | 'forest' | 'amber' | 'violet' | 'custom';
 export type CatalogFilter = 'all' | 'favorite' | 'installed' | 'xsystem4' | 'xsystem35' | 'system3';
-export type CatalogSort = 'default' | 'name' | 'releaseDate' | 'recent';
+export type CatalogSort = 'default' | 'name' | 'rating' | 'releaseDate';
 
 export const DEFAULT_CUSTOM_PALETTE_COLOR: string = '#D84374';
 export const APP_VERSION_NAME: string = '1.0.0';
@@ -34,12 +34,19 @@ export const ONLINE_INSTALL_DISCLAIMER: string =
   '第四条 · 年龄分级与地区法律合规\n' +
   '1. 部分游戏作品及相关扩展内容可能包含仅面向成年人的题材或画面。\n' +
   '2. 用户确认自身已年满所在国家或司法辖区规定的法定成年年龄（不低于 18 周岁，如当地法律规定更高年龄标准则从其规定），具备完全民事行为能力，并承诺不向未成年人展示、提供或传播相关内容。\n' +
-  '3. 用户须自行确认并严格遵守所在国家或地区关于数字内容访问、下载、存储及使用的全部适用法律法规。\n\n' +
+  '3. 用户须自行确认并严格遵守所在国家或地区关于数字内容访问、下载、存储及使用的全部适用法律法规。如当地法律禁止使用相关功能或持有相关内容，请立即停止使用。\n\n' +
   '第五条 · 权利人通知与下架处理\n' +
-  '如任何著作权人或合法权利人认为本应用在线索引中包含涉嫌侵犯其合法权益的条目或链接，请通过项目 GitHub 仓库或公开联系方式提供有效权属证明及具体条目信息，开发者核实后将第一时间移除对应条目。\n\n' +
+  '如任何著作权人或合法权利人认为本应用在线索引中包含涉嫌侵犯其合法权益的条目或链接，请通过项目 GitHub 仓库或公开联系方式提供有效权属证明及具体条目信息。开发者在核实后将第一时间断开对应索引或移除相关条目，且不因此承担任何额外赔偿责任。\n\n' +
   '第六条 · 隐私、网络与风险免责\n' +
-  '1. 开启本功能后，应用仅在用户主动触发时发起必要网络请求，不收集用户个人身份信息，不上传用户本地游戏文件或个人存档。\n' +
-  '2. 在线通道、第三方补丁及 MOD 均按「现状」提供，开发者不对其可用性、速度或适配稳定性作任何担保，由此产生的风险与责任由用户自行承担。';
+  '1. 开启本功能后，应用仅在用户主动刷新目录、检查资源或下载文件时发起必要网络请求，不收集用户个人身份信息，不上传用户本地游戏文件或个人存档。\n' +
+  '2. 在线通道、第三方补丁及 MOD 均按「现状」与「现有可用状态」提供，开发者不对网络连通性、下载速度、文件完整性、安全性、适配稳定性及持续可用性作任何明示或暗示担保。\n' +
+  '3. 开发者有权在无需事先通知的情况下，随时对在线通道进行维护、限流、调整条目、暂停或永久终止服务。\n' +
+  '4. 因使用本功能或第三方补丁/MOD 导致的设备异常、存储占用、流量费用、存档损坏或数据丢失，以及因用户违反法律法规或本条款引发的一切纠纷、索赔与法律责任，均由用户本人独立承担，与 AliceHub 及其开发者无关。\n\n' +
+  '第七条 · 条款生效、变更与可分割性\n' +
+  '1. 点击「已阅读并同意」即表示您已完整阅读、充分理解并无条件接受本条款全部内容；如不同意任何一条，请点击「取消」保持关闭状态。\n' +
+  '2. 您可随时在应用设置中关闭「在线安装」功能，关闭后已下载到本地的文件需由您自行管理或删除。\n' +
+  '3. 开发者有权根据法律法规变化或项目需要随时修订本条款，修订后继续使用本功能即视为接受更新后的条款。\n' +
+  '4. 如本条款中任何部分在特定司法辖区被认定为无效或不可执行，该部分应在法律允许范围内作最小限度调整或视为可分割，不影响其余条款的效力与执行。';
 
 export interface CatalogGame {
   id: string;
@@ -62,6 +69,7 @@ export interface CatalogGame {
   supportsUncensoredPatch: boolean;
   hasChinese: boolean;
   releaseDate: string;
+  rating: number | null;
   aliases: string[];
 }
 
@@ -89,11 +97,15 @@ export interface GameListItem {
   borderColor: string;
   hasChinese: boolean;
   releaseDate: string;
+  rating: number | null;
   isInstalled: boolean;
   isFavorite: boolean;
   lastPlayedMs: number;
   catalog: CatalogGame | null;
   installed: InstalledGameInfo | null;
+  sectionHeader?: string;
+  sectionCount?: number;
+  sectionIconStar?: boolean;
 }
 
 export interface AudioMixerConfig {
@@ -507,63 +519,87 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
   };
 }
 
+export function engineDisplayLabel(engine: GameEngine): string {
+  switch (engine) {
+    case 'xsystem35':
+      return 'System 3.5';
+    case 'system3':
+      return 'System 1-3';
+    default:
+      return 'System 4';
+  }
+}
+
 export function upscalerLabel(mode: UpscalerMode): string {
   switch (mode) {
     case 'anime4k':
       return 'Anime4K';
     case 'fsr':
-      return 'AMD FSR';
+      return 'AMD FSR 1.0';
     case 'cas':
-      return 'CAS 锐化';
+      return 'FidelityFX CAS';
     case 'sharp_bilinear':
-      return '锐利双线性';
+      return '锐利像素';
     case 'lanczos':
       return 'Lanczos';
     case 'catmull_rom':
       return 'Catmull-Rom';
     case 'xbrz':
-      return 'xBRZ';
+      return 'xBR 矢量化';
     case 'nearest':
-      return '邻近像素';
+      return '最近邻';
     default:
-      return '关闭 (原画)';
+      return '默认';
   }
 }
 
 export function encodingLabel(enc: TextEncoding): string {
   switch (enc) {
     case 'sjis':
-      return 'Shift-JIS (日文)';
+      return 'Shift-JIS';
     case 'gbk':
-      return 'GBK (简中)';
+      return 'GBK';
     case 'utf8':
       return 'UTF-8';
     default:
-      return '自动检测';
+      return '自动';
   }
 }
 
 export function themeModeLabel(mode: ThemeMode): string {
   switch (mode) {
     case 'light':
-      return '浅色';
+      return '亮色';
     case 'dark':
       return '深色';
     default:
-      return '跟随系统';
+      return '自动';
   }
 }
 
 export function catalogSortLabel(sort: CatalogSort): string {
   switch (sort) {
     case 'name':
-      return '按名称';
+      return '名称';
+    case 'rating':
+      return '评分';
     case 'releaseDate':
-      return '按发售日期';
-    case 'recent':
-      return '按最近游玩';
+      return '发行时间';
     default:
-      return '官方顺序';
+      return '默认';
+  }
+}
+
+export function catalogSortFullLabel(sort: CatalogSort): string {
+  switch (sort) {
+    case 'name':
+      return '名称（升序）';
+    case 'rating':
+      return '评分（高到低）';
+    case 'releaseDate':
+      return '发行时间（由新到旧）';
+    default:
+      return '默认（目录顺序）';
   }
 }
 
@@ -578,7 +614,7 @@ export function catalogFilterLabel(filter: CatalogFilter): string {
     case 'xsystem35':
       return 'System 3.5';
     case 'system3':
-      return 'System 1–3';
+      return 'System 1-3';
     default:
       return '全部';
   }

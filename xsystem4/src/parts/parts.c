@@ -1161,6 +1161,9 @@ static bool parts_cg_async_ensure_started(void)
 #ifdef __SWITCH__
 		SDL_Thread *th = SDL_CreateThreadWithStackSize(
 			parts_cg_worker_main, "parts-cg", 512 * 1024, NULL);
+#elif defined(ALICEHUB_OHOS)
+		SDL_Thread *th = SDL_CreateThreadWithStackSize(
+			parts_cg_worker_main, "parts-cg", 1024 * 1024, NULL);
 #else
 		SDL_Thread *th = SDL_CreateThread(parts_cg_worker_main, "parts-cg", NULL);
 #endif
@@ -3147,6 +3150,11 @@ static void parts_reset_v2_sync_cache(void)
 
 void PE_Reset(void)
 {
+	if (!parts_engine_initialized || !parts_table) {
+		parts_reset_v2_sync_cache();
+		sact_ModuleFini();
+		return;
+	}
 	parts_clear();
 	parts_reset_v2_sync_cache();
 	parts_message_window_show = true;
@@ -3158,6 +3166,7 @@ void PE_Reset(void)
 
 void parts_end_session(void)
 {
+	parts_cg_async_shutdown();
 	if (parts_engine_initialized) {
 		parts_clear();
 		ht_free_int(parts_table);
@@ -5229,6 +5238,8 @@ int PE_GetFreeNumber(void)
 
 bool PE_IsExist(int parts_no)
 {
+	if (!parts_table)
+		return false;
 	return !!ht_get_int(parts_table, parts_no, NULL);
 }
 

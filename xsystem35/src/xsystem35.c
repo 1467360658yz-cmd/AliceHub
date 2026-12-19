@@ -34,6 +34,7 @@
 #endif
 #ifdef ALICEHUB_OHOS
 #include <getopt.h>
+#include <pthread.h>
 #endif
 
 #include <stdio.h>
@@ -132,12 +133,23 @@ static _Thread_local jmp_buf *exit_target;
 static int exit_code;
 static bool music_started;
 static bool graphics_started;
+#ifdef HAVE_SIGACTION
+static volatile sig_atomic_t quit_requested = 0;
+#endif
 
 void xsystem35_ios_exit(int code) {
 	if (exit_target) {
 		exit_code = code;
 		longjmp(*exit_target, 1);
 	}
+#ifdef ALICEHUB_OHOS
+	/* Never fall through to process-wide exit() from a worker thread;
+	 * request quit for the engine loop and exit only this thread. */
+#ifdef HAVE_SIGACTION
+	quit_requested = 1;
+#endif
+	pthread_exit(NULL);
+#endif
 }
 
 void sl_fini(void);
@@ -149,6 +161,7 @@ void s39ain_fini(S39AIN *ain);
 void profile_fini(void);
 #ifdef ALICEHUB_OHOS
 void xsystem35_clear_last_error(void);
+bool xsystem35_has_last_error(void);
 #endif
 #endif
 
@@ -541,7 +554,9 @@ static void check_profile() {
 }
 
 #ifdef HAVE_SIGACTION
+#if !defined(ALICEHUB_IOS) && !defined(ALICEHUB_OHOS)
 static volatile sig_atomic_t quit_requested = 0;
+#endif
 
 bool sys_is_quit_requested(void) {
 	return quit_requested != 0;
@@ -948,6 +963,9 @@ int main(int argc, char **argv) {
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	music_started = true;
 #endif
+#ifdef ALICEHUB_OHOS
+	SDL_SetMainReady();
+#endif
 	mus_init(audio_buffer_size);
 
 #ifdef HAVE_LIBINTL
@@ -1106,6 +1124,10 @@ int xsystem35_main(int argc, char **argv) {
 	if (setjmp(target) == 0)
 		exit_code = run_xsystem35(argc, argv);
 	exit_target = NULL;
+#ifdef ALICEHUB_OHOS
+	if (exit_code == 0 && xsystem35_has_last_error())
+		exit_code = 1;
+#endif
 
 	msgskip_fini();
 	s39ain_fini(&nact->ain);

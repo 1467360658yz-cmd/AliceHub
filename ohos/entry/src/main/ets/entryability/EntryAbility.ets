@@ -188,6 +188,11 @@ export default class EntryAbility extends UIAbility {
       settings.colorPalette,
       settings.customPaletteColor
     );
+    try {
+      win.setWindowBackgroundColor(palette.background);
+    } catch (_bgErr) {
+      // Ignore if window is not yet ready for background updates
+    }
     const props: window.SystemBarProperties = {
       statusBarColor: palette.background,
       statusBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21',

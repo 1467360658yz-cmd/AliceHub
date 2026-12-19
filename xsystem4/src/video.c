@@ -2436,6 +2436,7 @@ int gfx_init(void)
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
 #endif
 #ifdef ALICEHUB_OHOS
+	SDL_SetMainReady();
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
 #endif
 #ifdef __vita__
@@ -2746,7 +2747,7 @@ void xsystem4_notify_background(bool in_background)
 }
 #endif
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS)
 void parts_cg_async_shutdown(void);
 #endif
 
@@ -2779,6 +2780,7 @@ void gfx_fini(void)
 #endif
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	bool quit_sdl = mixer_fini();
+	parts_cg_async_shutdown();
 	if (!sdl.gl.context) {
 		memset(&upscaler, 0, sizeof(upscaler));
 		movie_end_session();

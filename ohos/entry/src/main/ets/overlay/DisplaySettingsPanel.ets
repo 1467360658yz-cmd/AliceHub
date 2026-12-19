@@ -35,14 +35,14 @@ class UpscalerOption {
 }
 
 const UPSCALER_OPTIONS: UpscalerOption[] = [
-  new UpscalerOption('default', '原画', '关闭超分，原始双线性渲染'),
-  new UpscalerOption('anime4k', 'Anime4K', '二次元线条增强与细节恢复'),
-  new UpscalerOption('fsr', 'AMD FSR', '边缘自适应锐化与高倍放大'),
-  new UpscalerOption('cas', 'CAS 锐化', '对比度自适应清晰锐化'),
-  new UpscalerOption('lanczos', 'Lanczos', '高质量平滑插值'),
-  new UpscalerOption('catmull_rom', 'Catmull-Rom', '柔和双三次插值'),
-  new UpscalerOption('xbrz', 'xBRZ', '复古像素矢量边缘平滑'),
-  new UpscalerOption('sharp_bilinear', '锐利双线性', '像素保真抗模糊'),
+  new UpscalerOption('default', '默认', '引擎默认双线性缩放，无额外开销'),
+  new UpscalerOption('anime4k', 'Anime4K', '二次元线条重建与清晰度增强'),
+  new UpscalerOption('fsr', 'AMD FSR 1.0', '边缘自适应空间超分与 RCAS 锐化'),
+  new UpscalerOption('cas', 'FidelityFX CAS', '轻量级对比度自适应文字与细节锐化'),
+  new UpscalerOption('lanczos', 'Lanczos', '4×4 Sinc 高精度平滑重采样'),
+  new UpscalerOption('catmull_rom', 'Catmull-Rom', '4×4 双三次柔润插值'),
+  new UpscalerOption('xbrz', 'xBR 矢量化', '斜线边缘矢量化平滑'),
+  new UpscalerOption('sharp_bilinear', '锐利像素', '亚像素级锐利双线性缩放'),
   new UpscalerOption('nearest', '最近邻', '纯像素点对点放大')
 ];
 

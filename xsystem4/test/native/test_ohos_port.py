@@ -133,6 +133,7 @@ class OhosCatalogGeneratorTests(unittest.TestCase):
             "supportsUncensoredPatch",
             "hasChinese",
             "releaseDate",
+            "rating",
             "aliases",
         }
         by_id = {g["id"]: g for g in games}
@@ -149,6 +150,7 @@ class OhosCatalogGeneratorTests(unittest.TestCase):
             self.assertIsInstance(by_id[anchor]["expectedAinName"], str)
             self.assertIsInstance(by_id[anchor]["onlineBaseCdnUrl"], str)
             self.assertIsInstance(by_id[anchor]["overlayCdnBaseUrl"], str)
+        self.assertEqual(by_id["rance10"]["rating"], 90.7)
 
         rendered = mod.render_catalog_json(games)
         parsed = json.loads(rendered)
@@ -695,7 +697,7 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
             "rowTitle: '在线安装'",
             "rowTitle: '本地安装'",
             "rowTitle: this.modRowTitle()",
-            "rowTitle: '反和谐补丁'",
+            "rowTitle: '无码补丁'",
             "rowTitle: '存档管理'",
             "rowTitle: '字体设置'",
         ]
@@ -1081,6 +1083,20 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         self.assertIn("ohos_clipboard_mutex", patch_src)
         self.assertIn("if (sample_frames <= 0)", patch_src)
         self.assertIn("if (!native_resource_mgr)", patch_src)
+        for token in (
+            "SDL_OpenHarmonyTakesOverAbility",
+            "SDL_MainThreadID = 0;",
+            "min_ohos_stacksize = 1024 * 1024",
+            "OH_NativeWindow_NativeObjectReference",
+            "OH_NativeWindow_NativeObjectUnreference",
+            "SDL_OpenHarmonyConsumePendingResizeLocked",
+            "SDL_OpenHarmonyQueueSystemTheme",
+            "SDL_FULLSCREEN_SUCCEEDED",
+            "fallback_builder",
+            "OH_AudioRenderer_Start",
+            "native_window",
+        ):
+            self.assertIn(token, patch_src, f"patch-sdl3-ohos.cmake missing crash guard: {token}")
 
         # 3. ArkTS launch safety: no top-level $r() in InGameOverlay.ets; pass SdlPointerBridge object (not bare function/namespace) & sync main window
         overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
@@ -1092,30 +1108,133 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         self.assertIn("new SdlPointerBridge()", ability_src)
         self.assertIn("getMainWindowSync()", ability_src)
 
-        # 4. Engines: xsystem4 OHOS font fallback, no joystick init / desktop fullscreen, no POSIX crash handler;
-        #    xsystem35 skips sigaction & checks SDL_CreateWindow/Renderer; system3 removes idle event watch before SDL_Quit.
+        # 4. Engines & build scripts: SDL_SetMainReady(), PE_Reset() null guard, 1 MiB / 512 KiB worker stacks,
+        #    parts_cg_async_shutdown(), off-main-thread pthread_exit, OHOS_COMPATIBLE_SDK_VERSION=16.
         text_c = (REPO_ROOT / "xsystem4/src/text.c").read_text(encoding="utf-8")
         self.assertIn('#define DEFAULT_FONT_MINCHO "fonts/mincho.ttf"', text_c)
         self.assertIn("ohos_bundled_fallbacks", text_c)
 
         video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
-        self.assertIn("#ifndef ALICEHUB_OHOS\n\tif (config.joypad)", video_c.replace("\r\n", "\n"))
-        self.assertIn("#elif defined(ALICEHUB_OHOS)\n\twindow_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP", video_c.replace("\r\n", "\n"))
+        video_c_lf = video_c.replace("\r\n", "\n")
+        self.assertIn("#ifndef ALICEHUB_OHOS\n\tif (config.joypad)", video_c_lf)
+        self.assertIn("#elif defined(ALICEHUB_OHOS)\n\twindow_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP", video_c_lf)
+        self.assertIn("#ifdef ALICEHUB_OHOS\n\tSDL_SetMainReady();", video_c_lf)
+        self.assertIn("defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS)", video_c_lf)
+        self.assertGreaterEqual(video_c_lf.count("parts_cg_async_shutdown();"), 2)
+
+        parts_c = (REPO_ROOT / "xsystem4/src/parts/parts.c").read_text(encoding="utf-8")
+        self.assertIn("if (!parts_engine_initialized || !parts_table)", parts_c)
+        self.assertIn("if (!parts_table)", parts_c)
+        self.assertIn("1024 * 1024", parts_c)
+        self.assertIn("parts_cg_async_shutdown();", parts_c)
+
+        upscaler_c = (REPO_ROOT / "cmake/sdl_upscaler.c").read_text(encoding="utf-8")
+        self.assertIn("512 * 1024", upscaler_c)
 
         sys4_c = (REPO_ROOT / "xsystem4/src/system4.c").read_text(encoding="utf-8")
         self.assertIn("!defined(ALICEHUB_OHOS)\n#define HAVE_POSIX_CRASH_HANDLER", sys4_c)
+        self.assertIn("ohos_last_error_mutex", sys4_c)
+        self.assertIn("pthread_exit(NULL);", sys4_c)
+
+        input_c = (REPO_ROOT / "xsystem4/src/input.c").read_text(encoding="utf-8")
+        self.assertIn("SDL_PumpEvents();", input_c)
 
         sys35_c = (REPO_ROOT / "xsystem35/src/xsystem35.c").read_text(encoding="utf-8")
         self.assertIn("#if defined(HAVE_SIGACTION) && !defined(ALICEHUB_OHOS)", sys35_c)
+        self.assertIn("SDL_SetMainReady();", sys35_c)
+        self.assertIn("pthread_exit(NULL);", sys35_c)
+        self.assertIn("xsystem35_has_last_error()", sys35_c)
+
+        sys35_sys_c = (REPO_ROOT / "xsystem35/src/system.c").read_text(encoding="utf-8")
+        self.assertIn("ohos_sys35_error_mutex", sys35_sys_c)
+        self.assertIn("#include <stdbool.h>", sys35_sys_c)
+
+        sys35_ev_c = (REPO_ROOT / "xsystem35/src/event.c").read_text(encoding="utf-8")
+        self.assertIn("HarmonyOS NEXT SDL3 is built with -DSDL_JOYSTICK=OFF", sys35_ev_c)
 
         sys35_gfx_c = (REPO_ROOT / "xsystem35/src/gfx_video.c").read_text(encoding="utf-8")
+        self.assertIn("SDL_SetMainReady();", sys35_gfx_c)
         self.assertIn("SDL_CreateWindow failed", sys35_gfx_c)
         self.assertIn("SDL_CreateRenderer failed", sys35_gfx_c)
 
         sys3_plat = (REPO_ROOT / "cmake/system3/platform.cpp").read_text(encoding="utf-8")
         self.assertIn("alicehub_sys3_remove_idle_event_watch", sys3_plat)
+        self.assertIn("SDL_SetMainReady();", sys3_plat)
         sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertGreaterEqual(sys3_cmake.count("alicehub_sys3_remove_idle_event_watch()"), 2)
+        self.assertIn("g_sys3_ohos_engine_thread", sys3_cmake)
+        self.assertIn("pthread_exit(nullptr);", sys3_cmake)
+        self.assertIn("SDL_SetMainReady();", sys3_cmake)
+
+        build_native = (OHOS_DIR / "build-native.sh").read_text(encoding="utf-8")
+        ohos_cmake = (OHOS_DIR / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("OHOS_COMPATIBLE_SDK_VERSION", build_native)
+        self.assertIn("OHOS_COMPATIBLE_SDK_VERSION", ohos_cmake)
+
+    def test_bottom_whitespace_and_android_ui_parity(self) -> None:
+        # 1. Bottom whitespace elimination: no clipping bottom: 92 on List, use contentEndOffset + expandSafeArea + window bg
+        index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        self.assertNotIn("bottom: 92", index_src)
+        self.assertIn(".contentEndOffset(88)", index_src)
+        self.assertIn("SafeAreaEdge.BOTTOM", index_src)
+        self.assertIn("buildSortMenu", index_src)
+        self.assertIn("enginesExpanded", index_src)
+        self.assertIn("搜索游戏名称或目录", index_src)
+        self.assertIn("导入其他游戏", index_src)
+        self.assertIn("从压缩包或镜像安装", index_src)
+
+        ability_src = (ETS_DIR / "entryability/EntryAbility.ets").read_text(encoding="utf-8")
+        settings_svc_src = (ETS_DIR / "services/SettingsService.ets").read_text(encoding="utf-8")
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("setWindowBackgroundColor(", ability_src)
+        self.assertIn("setWindowBackgroundColor(", settings_svc_src)
+        self.assertIn("public refreshWindowSystemBars(", settings_svc_src)
+        self.assertIn("refreshWindowSystemBars()", game_page_src)
+
+        # 2. All vertical Scroll() views align top and expand bottom safe area
+        for rel in (
+            "pages/GameDetailPage.ets",
+            "pages/SettingsPage.ets",
+            "components/ModManagerSheet.ets",
+            "components/SaveManagerSheet.ets",
+            "components/UpscalingSheet.ets",
+            "components/FontSettingsSheet.ets",
+            "components/AiTranslateSheet.ets",
+            "components/GamepadSettingsSheet.ets",
+        ):
+            src = (ETS_DIR / rel).read_text(encoding="utf-8")
+            self.assertIn(".align(Alignment.Top)", src, f"{rel} missing .align(Alignment.Top)")
+            self.assertIn("SafeAreaEdge.BOTTOM", src, f"{rel} missing SafeAreaEdge.BOTTOM")
+
+        # 3. Android copy & UI parity checks across Types, CatalogService, GameDetailPage, SettingsPage
+        types_src = (ETS_DIR / "model/Types.ets").read_text(encoding="utf-8")
+        self.assertIn("export type CatalogSort = 'default' | 'name' | 'rating' | 'releaseDate'", types_src)
+        self.assertIn("第七条", types_src)
+        self.assertIn("engineDisplayLabel", types_src)
+
+        catalog_src = (ETS_DIR / "services/CatalogService.ets").read_text(encoding="utf-8")
+        self.assertIn("buildSectionedDisplayList", catalog_src)
+        self.assertIn("我的收藏", catalog_src)
+        self.assertIn("全部游戏", catalog_src)
+
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        self.assertIn("'安装游戏本体'", detail_src)
+        self.assertIn("rowTitle: '无码补丁'", detail_src)
+        self.assertNotIn("反和谐补丁", detail_src)
+        self.assertIn("buildDeleteMenu", detail_src)
+        self.assertIn("已添加到我的收藏", detail_src)
+
+        mod_svc_src = (ETS_DIR / "services/ModAndPatchService.ets").read_text(encoding="utf-8")
+        self.assertNotIn("反和谐补丁", mod_svc_src)
+
+        settings_src = (ETS_DIR / "pages/SettingsPage.ets").read_text(encoding="utf-8")
+        self.assertIn("rowTitle: '检查更新'", settings_src)
+        self.assertIn("rowTitle: '立即检查更新'", settings_src)
+        self.assertIn("iconRes: $r('app.media.ic_download'),\n                rowTitle: '检查更新'", settings_src)
+        self.assertIn("iconRes: $r('app.media.ic_refresh'),\n                rowTitle: '立即检查更新'", settings_src)
+        self.assertIn("'下载与储存'", settings_src)
+        self.assertIn("'开源许可证'", settings_src)
+        self.assertIn("System 1-3", settings_src)
 
 
 if __name__ == "__main__":

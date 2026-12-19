@@ -40,84 +40,84 @@ interface UpscalerScenePreset {
 const ALGORITHM_LIST: UpscalerAlgorithmInfo[] = [
   {
     mode: 'default',
-    title: '关闭 (原画)',
+    title: '默认',
     badge: '原生',
-    description: '直接使用引擎默认线性缩放，零额外着色器开销',
+    description: '引擎默认双线性缩放，无额外显卡或处理器开销。',
     defaultStrength: 0,
     supportsStrength: false
   },
   {
     mode: 'anime4k',
     title: 'Anime4K',
-    badge: '动漫推荐',
-    description: '专为二次元立绘与 CG 线条优化的边缘重建与细化算法',
+    badge: '动漫线条',
+    description: '面向二次元立绘与 CG 的边缘重建超分，强化线条轮廓与清晰度。',
     defaultStrength: 80,
     supportsStrength: true
   },
   {
     mode: 'fsr',
-    title: 'AMD FSR',
-    badge: '高清锐化',
-    description: '自适应边缘方向插值 + RCAS 锐化，兼顾清晰度与观感',
+    title: 'AMD FSR 1.0',
+    badge: '空间超清',
+    description: '边缘自适应空间超分（EASU）配合 RCAS 锐化，适合高倍率高清放大。',
     defaultStrength: 85,
     supportsStrength: true
   },
   {
     mode: 'cas',
-    title: 'CAS 锐化',
-    badge: '轻量锐化',
-    description: '对比度自适应锐化，极低功耗下显著改善模糊文字与立绘',
+    title: 'FidelityFX CAS',
+    badge: '文字锐化',
+    description: '轻量级对比度自适应锐化，有效提升对话框文字与背景细节锐度。',
     defaultStrength: 75,
-    supportsStrength: true
-  },
-  {
-    mode: 'sharp_bilinear',
-    title: '锐利双线性',
-    badge: '清晰',
-    description: '保留像素边缘同时减少非整数倍缩放产生的闪烁与锯齿',
-    defaultStrength: 60,
     supportsStrength: true
   },
   {
     mode: 'lanczos',
     title: 'Lanczos',
-    badge: '平滑',
-    description: '高质量多抽头窗口滤波，画面柔和自然且细节保留优秀',
+    badge: '高清平滑',
+    description: '4×4 Sinc 高精度重采样，兼顾色彩过渡自然与边缘轮廓还原。',
     defaultStrength: 50,
     supportsStrength: true
   },
   {
     mode: 'catmull_rom',
     title: 'Catmull-Rom',
-    badge: '双三次',
-    description: '经典三次卷积插值，平滑过渡且振铃伪影极少',
+    badge: '双三次柔润',
+    description: '4×4 双三次样条插值，渐变柔和且过冲极小，适合厚涂与渐变 CG。',
     defaultStrength: 50,
     supportsStrength: true
   },
   {
     mode: 'xbrz',
-    title: 'xBRZ',
-    badge: '像素矢量',
-    description: '适合 System 1–3 / 3.5 低分辨率复古作品的平滑曲线放大',
+    title: 'xBR 矢量化',
+    badge: '斜线矢量',
+    description: '基于 YUV 感知色差的斜线边缘矢量化，显著抚平经典低分辨率立绘锯齿。',
     defaultStrength: 80,
     supportsStrength: true
   },
   {
+    mode: 'sharp_bilinear',
+    title: '锐利像素',
+    badge: '均匀像素',
+    description: '亚像素级锐利双线性缩放，在非整数倍屏幕上兼顾像素锐度与比例均匀。',
+    defaultStrength: 60,
+    supportsStrength: true
+  },
+  {
     mode: 'nearest',
-    title: '邻近插值',
-    badge: '点对点',
-    description: '纯粹像素风格，完全保留原始点阵边缘不做模糊平滑',
+    title: '最近邻',
+    badge: '复古像素',
+    description: '保留原始像素硬边缘，适合原汁原味复古像素画风。',
     defaultStrength: 0,
     supportsStrength: false
   }
 ];
 
 const SCENE_PRESETS: UpscalerScenePreset[] = [
-  { id: 'off', label: '原画关闭', mode: 'default', strength: 80, vibrance: 0, gamma: 100 },
-  { id: 'anime', label: '立绘线条 · Anime4K', mode: 'anime4k', strength: 80, vibrance: 10, gamma: 100 },
-  { id: 'crisp', label: '清晰锐化 · FSR', mode: 'fsr', strength: 85, vibrance: 5, gamma: 100 },
-  { id: 'light', label: '省电锐化 · CAS', mode: 'cas', strength: 75, vibrance: 0, gamma: 100 },
-  { id: 'retro', label: '复古像素 · xBRZ', mode: 'xbrz', strength: 80, vibrance: 5, gamma: 100 }
+  { id: 'off', label: '默认原画', mode: 'default', strength: 80, vibrance: 0, gamma: 100 },
+  { id: 'anime', label: '动漫均衡', mode: 'anime4k', strength: 80, vibrance: 10, gamma: 100 },
+  { id: 'crisp', label: 'FSR 超清', mode: 'fsr', strength: 85, vibrance: 5, gamma: 100 },
+  { id: 'light', label: '锐利文字', mode: 'cas', strength: 75, vibrance: 0, gamma: 100 },
+  { id: 'retro', label: '像素矢量', mode: 'xbrz', strength: 80, vibrance: 5, gamma: 100 }
 ];
 
 @Component
@@ -272,7 +272,7 @@ export struct UpscalingSheet {
 
           // Scene Presets Strip
           SectionHeader({
-            headerTitle: '快捷场景预设',
+            headerTitle: '场景预设',
             accentHex: this.resolvedAccent(),
             topSpacing: 4,
             palette: this.palette
@@ -522,7 +522,7 @@ export struct UpscalingSheet {
 
           // Bottom Reset & Disable Actions
           Row({ space: 10 }) {
-            Button('重置默认')
+            Button('重置算法参数')
               .layoutWeight(1)
               .height(44)
               .fontSize(14)
@@ -534,7 +534,7 @@ export struct UpscalingSheet {
                 this.resetToDefaults();
               })
 
-            Button('关闭超分')
+            Button('恢复默认原画')
               .layoutWeight(1)
               .height(44)
               .fontSize(14)
@@ -554,11 +554,14 @@ export struct UpscalingSheet {
         .padding({ left: 16, right: 16, top: 6, bottom: 28 })
         .width('100%')
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.background)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

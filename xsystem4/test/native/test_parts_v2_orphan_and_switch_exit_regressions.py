@@ -518,15 +518,20 @@ class TestPartsV2OrphanAndSwitchExitRegressions(unittest.TestCase):
         # 3. video.c includes mixer.h on Switch, stops audio + CG threads before GL fence teardown,
         #    and deletes the GL context before destroying the SDL window.
         switch_inc = re.search(
-            r"#ifdef __SWITCH__\s+#include \"input\.h\"\s+#include \"mixer\.h\"",
+            r"(?:#ifdef __SWITCH__|#if\s+defined\(__SWITCH__\)[^\n]*)\s+#include \"input\.h\"\s+#include \"mixer\.h\"",
             video_c,
         )
-        self.assertIsNotNone(switch_inc, "video.c must include mixer.h under #ifdef __SWITCH__")
+        self.assertIsNotNone(switch_inc, "video.c must include mixer.h when __SWITCH__ is defined")
 
         gfx_fini = extract_function("xsystem4/src/video.c", "gfx_fini")
-        pos_mixer = gfx_fini.index("mixer_switch_fini();")
-        pos_cg = gfx_fini.index("parts_cg_async_shutdown();")
-        pos_fences = gfx_fini.index("switch_release_frame_fences(true);")
+        m_switch_fini = re.search(r"#ifdef __SWITCH__(.*?)#endif", gfx_fini, re.S)
+        self.assertIsNotNone(m_switch_fini, "gfx_fini must contain a #ifdef __SWITCH__ teardown block")
+        switch_fini = m_switch_fini.group(1)
+        pos_mixer = switch_fini.index("mixer_switch_fini();")
+        pos_cg = switch_fini.index("parts_cg_async_shutdown();")
+        m_fences = re.search(r"switch_release_frame_fences\((?:true|has_ctx)\);", switch_fini)
+        self.assertIsNotNone(m_fences, "gfx_fini must release Switch frame fences")
+        pos_fences = m_fences.start()
         pos_del_ctx = gfx_fini.index("SDL_GL_DeleteContext(sdl.gl.context);")
         pos_del_win = gfx_fini.index("SDL_DestroyWindow(sdl.window);")
         self.assertLess(pos_mixer, pos_fences)

@@ -411,11 +411,14 @@ export struct SaveManagerSheet {
         .padding({ left: 16, right: 16, top: 6, bottom: 28 })
         .width('100%')
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.background)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

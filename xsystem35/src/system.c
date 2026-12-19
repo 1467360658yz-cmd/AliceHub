@@ -19,6 +19,7 @@
 
 #include <limits.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -33,15 +34,29 @@
 #include <hilog/log.h>
 #define OHOS_SYS35_LOG_DOMAIN 0x4148
 #define OHOS_SYS35_LOG_TAG "AliceHubSys35"
+static pthread_mutex_t ohos_sys35_error_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char ohos_sys35_last_error[512];
 
 void xsystem35_clear_last_error(void) {
+	pthread_mutex_lock(&ohos_sys35_error_mutex);
 	ohos_sys35_last_error[0] = '\0';
+	pthread_mutex_unlock(&ohos_sys35_error_mutex);
+}
+
+bool xsystem35_has_last_error(void) {
+	pthread_mutex_lock(&ohos_sys35_error_mutex);
+	bool has = ohos_sys35_last_error[0] != '\0';
+	pthread_mutex_unlock(&ohos_sys35_error_mutex);
+	return has;
 }
 
 __attribute__((visibility("default")))
 const char *xsystem35_get_last_error(void) {
-	return ohos_sys35_last_error;
+	static _Thread_local char tls_copy[512];
+	pthread_mutex_lock(&ohos_sys35_error_mutex);
+	snprintf(tls_copy, sizeof(tls_copy), "%s", ohos_sys35_last_error);
+	pthread_mutex_unlock(&ohos_sys35_error_mutex);
+	return tls_copy;
 }
 #endif
 #include "system.h"
@@ -259,7 +274,10 @@ void sys_error(char *format, ...) {
 	va_end(args);
 	sys_write_crash_log(buf);
 #ifdef ALICEHUB_OHOS
-	snprintf(ohos_sys35_last_error, sizeof(ohos_sys35_last_error), "%s", buf);
+	pthread_mutex_lock(&ohos_sys35_error_mutex);
+	if (ohos_sys35_last_error[0] == '\0')
+		snprintf(ohos_sys35_last_error, sizeof(ohos_sys35_last_error), "%s", buf);
+	pthread_mutex_unlock(&ohos_sys35_error_mutex);
 	OH_LOG_Print(LOG_APP, LOG_FATAL, OHOS_SYS35_LOG_DOMAIN, OHOS_SYS35_LOG_TAG, "%{public}s", buf);
 #elif defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	alicehub_switch_set_launch_error(buf);

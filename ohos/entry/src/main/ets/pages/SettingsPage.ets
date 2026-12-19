@@ -64,23 +64,23 @@ interface FilterOption {
 }
 
 const THEME_MODE_OPTIONS: ThemeModeOption[] = [
-  { key: 'auto', label: '跟随系统' },
-  { key: 'light', label: '浅色' },
+  { key: 'auto', label: '自动' },
+  { key: 'light', label: '亮色' },
   { key: 'dark', label: '深色' }
 ];
 
 const LANGUAGE_OPTIONS: LanguageOption[] = [
   { key: 'system', label: '跟随系统' },
   { key: 'zh', label: '简体中文' },
-  { key: 'en', label: 'English' },
-  { key: 'ja', label: '日本語' }
+  { key: 'ja', label: '日本語' },
+  { key: 'en', label: 'English' }
 ];
 
 const SORT_OPTIONS: SortOption[] = [
-  { key: 'default', label: '官方顺序' },
-  { key: 'name', label: '按名称' },
-  { key: 'releaseDate', label: '按发售日期' },
-  { key: 'recent', label: '按最近游玩' }
+  { key: 'default', label: '默认（目录顺序）' },
+  { key: 'name', label: '名称（升序）' },
+  { key: 'rating', label: '评分（高到低）' },
+  { key: 'releaseDate', label: '发行时间（由新到旧）' }
 ];
 
 const FILTER_OPTIONS: FilterOption[] = [
@@ -89,7 +89,7 @@ const FILTER_OPTIONS: FilterOption[] = [
   { key: 'installed', label: '已安装' },
   { key: 'xsystem4', label: 'System 4' },
   { key: 'xsystem35', label: 'System 3.5' },
-  { key: 'system3', label: 'System 1–3' }
+  { key: 'system3', label: 'System 1-3' }
 ];
 
 const CONCURRENCY_QUICK_OPTIONS: number[] = [2, 4, 8, 12, 16];
@@ -335,11 +335,11 @@ struct SettingsPage {
 
   private confirmClearCache(): void {
     promptAction.showDialog({
-      title: '清理缓存',
-      message: '将清理临时下载缓存 (' + formatBytes(this.cacheSizeBytes) + ') 及 AI 翻译内存缓存，不会删除已安装游戏与本地存档。',
+      title: '清空缓存',
+      message: '确定清空全部缓存吗？将释放 ' + formatBytes(this.cacheSizeBytes) + ' 空间，包含临时文件与未完成的下载缓存。',
       buttons: [
         { text: '取消', color: '#727B8E' },
-        { text: '立即清理', color: this.palette().accent }
+        { text: '清空缓存', color: this.palette().accent }
       ]
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
       if (res.index === 1) {
@@ -347,11 +347,11 @@ struct SettingsPage {
           AiTranslateService.getInstance().clearCache();
           if (!this.pageDisappeared) {
             this.refreshStorageStats();
-            promptAction.showToast({ message: '缓存已清理' });
+            promptAction.showToast({ message: '已清空缓存' });
           }
         }).catch((err: Error) => {
           if (!this.pageDisappeared) {
-            promptAction.showToast({ message: '清理缓存失败: ' + err.message });
+            promptAction.showToast({ message: '清空缓存失败: ' + err.message });
           }
         });
       }
@@ -418,7 +418,7 @@ struct SettingsPage {
             router.back();
           })
 
-          Text('应用设置')
+          Text('设置')
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().textPrimary)
@@ -442,7 +442,7 @@ struct SettingsPage {
             Column() {
               ActionRowItem({
                 iconRes: $r('app.media.ic_theme'),
-                rowTitle: '主题模式',
+                rowTitle: '主题',
                 rowValue: themeModeLabel(this.settings.themeMode),
                 palette: this.palette(),
                 onRowClick: () => {
@@ -475,7 +475,7 @@ struct SettingsPage {
                         swatchCanvas: this.swatchColorsFor(pKey).canvasBg,
                         swatchLabel: colorPaletteShortLabel(pKey),
                         isSelected: this.settings.colorPalette === pKey,
-                        swatchSize: 46,
+                        swatchSize: 48,
                         tileWidth: 62,
                         palette: this.palette(),
                         onSwatchTap: () => {
@@ -497,7 +497,7 @@ struct SettingsPage {
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_language'),
-                rowTitle: '界面语言',
+                rowTitle: '语言',
                 rowValue: this.languageLabel(this.settings.language),
                 palette: this.palette(),
                 onRowClick: () => {
@@ -509,7 +509,7 @@ struct SettingsPage {
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_sort'),
-                rowTitle: '默认游戏排序',
+                rowTitle: '游戏排序',
                 rowValue: catalogSortLabel(this.settings.defaultSort),
                 palette: this.palette(),
                 onRowClick: () => {
@@ -521,7 +521,7 @@ struct SettingsPage {
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_home'),
-                rowTitle: '默认首页筛选',
+                rowTitle: '默认主页',
                 rowValue: catalogFilterLabel(this.settings.defaultHomeFilter),
                 palette: this.palette(),
                 onRowClick: () => {
@@ -535,9 +535,9 @@ struct SettingsPage {
             .border({ width: 1, color: this.palette().cardBorder })
             .clip(true)
 
-            // Section 2: 下载与存储
+            // Section 2: 下载与储存
             SectionHeader({
-              headerTitle: '下载与存储',
+              headerTitle: '下载与储存',
               topSpacing: 16,
               palette: this.palette()
             })
@@ -546,7 +546,6 @@ struct SettingsPage {
               ToggleRowItem({
                 iconRes: $r('app.media.ic_cloud_download'),
                 rowTitle: '在线安装',
-                rowSubtitle: this.settings.onlineInstallEnabled ? '已同意免责声明并启用在线通道' : '开启前需先阅读并同意免责声明',
                 isChecked: this.settings.onlineInstallEnabled,
                 palette: this.palette(),
                 onToggleChange: (checked: boolean) => {
@@ -557,9 +556,8 @@ struct SettingsPage {
               CardDivider({ palette: this.palette() })
 
               ToggleRowItem({
-                iconRes: $r('app.media.ic_refresh'),
-                rowTitle: '启动时自动检查更新',
-                rowSubtitle: '后台检查 GitHub 是否有新版本发布',
+                iconRes: $r('app.media.ic_download'),
+                rowTitle: '检查更新',
                 isChecked: this.settings.autoCheckUpdates,
                 palette: this.palette(),
                 onToggleChange: (checked: boolean) => {
@@ -572,7 +570,7 @@ struct SettingsPage {
               CardDivider({ palette: this.palette() })
 
               ActionRowItem({
-                iconRes: $r('app.media.ic_download'),
+                iconRes: $r('app.media.ic_refresh'),
                 rowTitle: '立即检查更新',
                 rowValue: this.currentVersionValue(),
                 rowEnabled: !this.checkingUpdate,
@@ -587,7 +585,7 @@ struct SettingsPage {
               ActionRowItem({
                 iconRes: $r('app.media.ic_download_concurrency'),
                 rowTitle: '下载并发数',
-                rowValue: this.settings.downloadConcurrency.toString() + ' 线程',
+                rowValue: this.settings.downloadConcurrency.toString() + ' 并发',
                 palette: this.palette(),
                 onRowClick: () => {
                   this.concurrencyDraft = this.settings.downloadConcurrency;
@@ -599,7 +597,7 @@ struct SettingsPage {
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_language'),
-                rowTitle: 'AI 机器翻译配置',
+                rowTitle: 'AI 机器翻译',
                 rowValue: this.aiSummaryValue(),
                 palette: this.palette(),
                 onRowClick: () => {
@@ -611,7 +609,7 @@ struct SettingsPage {
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_clear_cache'),
-                rowTitle: '清理缓存',
+                rowTitle: '清空缓存',
                 rowSubtitle: this.storageSubtitleText(),
                 rowValue: formatBytes(this.cacheSizeBytes),
                 palette: this.palette(),
@@ -626,9 +624,9 @@ struct SettingsPage {
             .border({ width: 1, color: this.palette().cardBorder })
             .clip(true)
 
-            // Section 3: 操控与显示
+            // Section 3: 游戏
             SectionHeader({
-              headerTitle: '操控与显示',
+              headerTitle: '游戏',
               topSpacing: 16,
               palette: this.palette()
             })
@@ -637,7 +635,6 @@ struct SettingsPage {
               ToggleRowItem({
                 iconRes: $r('app.media.ic_keep_screen_on'),
                 rowTitle: '游戏中保持屏幕常亮',
-                rowSubtitle: '游戏运行时不会自动熄屏',
                 isChecked: this.settings.keepScreenOn,
                 palette: this.palette(),
                 onToggleChange: (checked: boolean) => {
@@ -652,7 +649,6 @@ struct SettingsPage {
               ActionRowItem({
                 iconRes: $r('app.media.ic_touch_guide'),
                 rowTitle: '触屏操作说明',
-                rowSubtitle: '查看 System 4 / 3.5 / 1–3 多指触屏手势指南',
                 palette: this.palette(),
                 onRowClick: () => {
                   this.openTouchGuide();
@@ -665,9 +661,9 @@ struct SettingsPage {
             .border({ width: 1, color: this.palette().cardBorder })
             .clip(true)
 
-            // Section 4: 诊断与关于
+            // Section 4: 其他
             SectionHeader({
-              headerTitle: '诊断与关于',
+              headerTitle: '其他',
               topSpacing: 16,
               palette: this.palette()
             })
@@ -675,7 +671,7 @@ struct SettingsPage {
             Column() {
               ActionRowItem({
                 iconRes: $r('app.media.ic_licenses'),
-                rowTitle: '开源许可',
+                rowTitle: '开源许可证',
                 palette: this.palette(),
                 onRowClick: () => {
                   this.showLicensesDialog = true;
@@ -686,7 +682,7 @@ struct SettingsPage {
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_info'),
-                rowTitle: '关于 AliceHub',
+                rowTitle: '关于',
                 rowValue: this.currentCommitValue(),
                 palette: this.palette(),
                 onRowClick: () => {
@@ -703,12 +699,15 @@ struct SettingsPage {
           .padding({ left: 16, right: 16, top: 2, bottom: 32 })
           .width('100%')
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%')
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette().background)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
 
       // Radio Picker Dialogs (Theme Mode / Language / Default Sort / Default Home Filter / Download Concurrency)
       if (this.activePicker === 'theme') {
@@ -724,7 +723,7 @@ struct SettingsPage {
           Column({ space: 14 }) {
             Row({ space: 12 }) {
               TonalIconBox({ iconRes: $r('app.media.ic_theme'), palette: this.palette() })
-              Text('主题模式')
+              Text('主题')
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
@@ -809,7 +808,7 @@ struct SettingsPage {
           Column({ space: 14 }) {
             Row({ space: 12 }) {
               TonalIconBox({ iconRes: $r('app.media.ic_language'), palette: this.palette() })
-              Text('界面语言')
+              Text('语言')
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
@@ -894,7 +893,7 @@ struct SettingsPage {
           Column({ space: 14 }) {
             Row({ space: 12 }) {
               TonalIconBox({ iconRes: $r('app.media.ic_sort'), palette: this.palette() })
-              Text('默认游戏排序')
+              Text('游戏排序')
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
@@ -979,7 +978,7 @@ struct SettingsPage {
           Column({ space: 14 }) {
             Row({ space: 12 }) {
               TonalIconBox({ iconRes: $r('app.media.ic_home'), palette: this.palette() })
-              Text('默认首页筛选')
+              Text('默认主页')
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
@@ -1081,11 +1080,11 @@ struct SettingsPage {
 
             Column({ space: 10 }) {
               Row() {
-                Text('当前线程数')
+                Text('当前并发数')
                   .fontSize(14)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
-                Text(this.concurrencyDraft.toString() + ' 线程')
+                Text(this.concurrencyDraft.toString() + ' 并发')
                   .fontSize(16)
                   .fontWeight(FontWeight.Bold)
                   .fontFamily('monospace')
@@ -1266,7 +1265,7 @@ struct SettingsPage {
             Row({ space: 12 }) {
               TonalIconBox({ iconRes: $r('app.media.ic_licenses'), palette: this.palette() })
               Column({ space: 2 }) {
-                Text('开源许可')
+                Text('开源许可证')
                   .fontSize(19)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette().textPrimary)
@@ -1432,5 +1431,7 @@ struct SettingsPage {
     }
     .width('100%')
     .height('100%')
+    .backgroundColor(this.palette().background)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

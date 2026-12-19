@@ -325,6 +325,7 @@ struct GamePage {
         await win.setWindowSystemBarEnable(['status', 'navigation']);
         await win.setWindowLayoutFullScreen(false);
         await win.setPreferredOrientation(window.Orientation.UNSPECIFIED);
+        SettingsService.getInstance().refreshWindowSystemBars();
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'restoreWindowState warning: %{public}s', msg);

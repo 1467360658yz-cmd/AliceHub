@@ -724,13 +724,13 @@ export class ModAndPatchService {
     const url: string = baseUrl + '/files/uncensored/manifest.json';
     const resp: HttpTextResponse = await httpGetText(url, 20000, 3, 'application/json', cancelToken);
     if (resp.statusCode !== 200) {
-      throw new Error('无法获取反和谐补丁清单 (HTTP ' + resp.statusCode.toString() + ')');
+      throw new Error('无法获取无码补丁清单 (HTTP ' + resp.statusCode.toString() + ')');
     }
     let raw: RawUncensoredManifest;
     try {
       raw = JSON.parse(resp.body) as RawUncensoredManifest;
     } catch (_err) {
-      throw new Error('反和谐补丁清单格式无效');
+      throw new Error('无码补丁清单格式无效');
     }
     const fileName: string = raw.fileName !== undefined ? raw.fileName.trim() : '';
     const key: string = raw.key !== undefined ? raw.key.trim() : '';
@@ -739,7 +739,7 @@ export class ModAndPatchService {
 
     if (!isSafeUncensoredOverlayName(fileName) || !key.startsWith('uncensored/') ||
       !isSafeRelativePath(key) || size <= 0 || !isValidSha256Hex(sha256)) {
-      throw new Error('反和谐补丁清单字段不安全或无效');
+      throw new Error('无码补丁清单字段不安全或无效');
     }
 
     return {
@@ -772,7 +772,7 @@ export class ModAndPatchService {
       (received: number, total: number) => {
         const pct: number = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 50;
         onProgress({
-          message: '正在下载反和谐补丁 ' + manifest.fileName,
+          message: '正在下载无码补丁 ' + manifest.fileName,
           completedBytes: received,
           totalBytes: total,
           percent: pct
@@ -790,7 +790,7 @@ export class ModAndPatchService {
     ensureDirSync(parentDir(joinPath(installed.dirPath, UNCENSORED_META_FILE)));
     writeTextFileSync(joinPath(installed.dirPath, UNCENSORED_META_FILE), JSON.stringify(meta));
     GameStorageService.getInstance().invalidateDirSizeCache(installed.dirPath);
-    onProgress({ message: '反和谐补丁安装完成', completedBytes: manifest.size, totalBytes: manifest.size, percent: 100 });
+    onProgress({ message: '无码补丁安装完成', completedBytes: manifest.size, totalBytes: manifest.size, percent: 100 });
     return meta;
   }
 

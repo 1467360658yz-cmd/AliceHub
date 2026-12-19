@@ -181,7 +181,7 @@ export struct InGameOverlay {
       return 'System 3.5';
     }
     if (this.engine === 'system3') {
-      return 'System 1–3';
+      return 'System 1-3';
     }
     return 'System 4';
   }
@@ -712,12 +712,12 @@ export struct InGameOverlay {
   private buildExitConfirmModal(): void {
     Column() {
       Column({ space: 14 }) {
-        Text('退出游戏')
+        Text('关闭游戏')
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor('#F2F4F8')
 
-        Text(`确定要结束「${this.gameTitle.length > 0 ? this.gameTitle : '当前游戏'}」并返回主界面吗？未保存的进度可能会丢失。`)
+        Text('要关闭当前游戏吗？\n※未保存的数据将丢失')
           .fontSize(13)
           .fontColor('#B8C0D0')
           .lineHeight(20)

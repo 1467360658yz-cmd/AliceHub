@@ -6,6 +6,7 @@ import {
   CatalogGame,
   clonePerGameSettings,
   createDefaultPerGameSettings,
+  engineDisplayLabel,
   FontFileEntry,
   GameDetailParams,
   GameEngine,
@@ -29,6 +30,7 @@ import {
   accentOnDarkSurface,
   accentOnSurface,
   blendRgb,
+  ChipTone,
   contrastOnColor,
   formatBytes,
   formatRgbHex,
@@ -72,9 +74,9 @@ interface EncodingOption {
 }
 
 const ENCODING_OPTIONS: EncodingOption[] = [
-  { key: 'auto', shortLabel: '自动', label: '自动检测', subtitle: '根据游戏语言与文件特征自动选择编码' },
-  { key: 'sjis', shortLabel: 'Shift-JIS', label: 'Shift-JIS (日文)', subtitle: '日文原版与生肉作品推荐' },
-  { key: 'gbk', shortLabel: 'GBK', label: 'GBK (简体中文)', subtitle: '常见简体中文汉化补丁与 MOD 推荐' },
+  { key: 'auto', shortLabel: '自动', label: '自动', subtitle: '根据游戏语言与文件特征自动选择编码' },
+  { key: 'sjis', shortLabel: 'Shift-JIS', label: 'Shift-JIS', subtitle: '日文原版与生肉作品推荐' },
+  { key: 'gbk', shortLabel: 'GBK', label: 'GBK', subtitle: '常见简体中文汉化补丁与 MOD 推荐' },
   { key: 'utf8', shortLabel: 'UTF-8', label: 'UTF-8', subtitle: '部分现代移植版或自定义 UTF-8 补丁使用' }
 ];
 
@@ -118,7 +120,6 @@ struct GameDetailPage {
   @State private showInstanceDialog: boolean = false;
   @State private showEncodingDialog: boolean = false;
   @State private showLocalInstallDialog: boolean = false;
-  @State private showDeleteDialog: boolean = false;
   @State private showUncensoredDialog: boolean = false;
   @State private showModifierDialog: boolean = false;
   @State private instanceSizes: Record<string, number> = {};
@@ -206,6 +207,21 @@ struct GameDetailPage {
 
   private supportsOnlineBase(): boolean {
     return this.catalog !== null && this.catalog.supportsOnlineBaseInstall;
+  }
+
+  private supportsAnyMod(): boolean {
+    return this.catalog !== null ? (this.catalog.supportsOnlineMod || this.catalog.supportsLocalMod) : true;
+  }
+
+  private engineChipTone(): ChipTone {
+    const eng: GameEngine = this.resolvedEngine();
+    if (eng === 'xsystem35') {
+      return 'success';
+    }
+    if (eng === 'system3') {
+      return 'warning';
+    }
+    return 'info';
   }
 
   private shouldShowInstanceRow(): boolean {
@@ -331,10 +347,6 @@ struct GameDetailPage {
   onBackPress(): boolean {
     if (this.showModifierDialog) {
       this.showModifierDialog = false;
-      return true;
-    }
-    if (this.showDeleteDialog) {
-      this.showDeleteDialog = false;
       return true;
     }
     if (this.showUncensoredDialog) {
@@ -735,7 +747,6 @@ struct GameDetailPage {
     if (this.installed === null) {
       return;
     }
-    this.showDeleteDialog = false;
     const dirPath: string = this.installed.dirPath;
     promptAction.showDialog({
       title: '卸载 MOD / 还原原版文件',
@@ -802,7 +813,7 @@ struct GameDetailPage {
     this.activeCancelToken = token;
     this.hasCancelToken = true;
     this.busy = true;
-    this.busyTitle = '安装反和谐补丁';
+    this.busyTitle = '安装无码补丁';
     this.busyMessage = '正在获取补丁清单…';
     this.busyPercent = 5;
     this.busyBytesInfo = '';
@@ -823,7 +834,7 @@ struct GameDetailPage {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
         this.reloadState();
-        promptAction.showToast({ message: '反和谐补丁安装完成' });
+        promptAction.showToast({ message: '无码补丁安装完成' });
       })
       .catch((err: Error) => {
         this.busy = false;
@@ -838,10 +849,9 @@ struct GameDetailPage {
       return;
     }
     this.showUncensoredDialog = false;
-    this.showDeleteDialog = false;
     ModAndPatchService.getInstance().uninstallUncensoredPatch(this.installed);
     this.reloadState();
-    promptAction.showToast({ message: '已卸载反和谐补丁' });
+    promptAction.showToast({ message: '已卸载无码补丁' });
   }
 
   private installAllCgSave(): void {
@@ -982,7 +992,6 @@ struct GameDetailPage {
     if (this.installed === null) {
       return;
     }
-    this.showDeleteDialog = false;
     const target: InstalledGameInfo = this.installed;
     promptAction.showDialog({
       title: deleteSaves ? '彻底删除游戏与存档' : '删除游戏本体',
@@ -1038,16 +1047,6 @@ struct GameDetailPage {
       : $r('app.media.ic_extension');
   }
 
-  private onlineInstallRowValue(): string {
-    if (!this.supportsOnlineBase()) {
-      return '暂不支持';
-    }
-    if (this.installed !== null) {
-      return '在线安装新实例';
-    }
-    return '推荐';
-  }
-
   private canInstallAllCgForGame(): boolean {
     if (this.installed === null) {
       return false;
@@ -1058,6 +1057,44 @@ struct GameDetailPage {
 
   private gameHasChinese(): boolean {
     return this.catalog !== null && this.catalog.hasChinese;
+  }
+
+  @Builder
+  private buildDeleteMenu() {
+    Menu() {
+      MenuItem({ content: '删除游戏本体' })
+        .contentFont({ size: 15, weight: FontWeight.Medium })
+        .contentFontColor(this.palette().danger)
+        .onClick(() => {
+          this.confirmDeleteGame(false);
+        })
+
+      MenuItem({ content: '彻底删除游戏与存档' })
+        .contentFont({ size: 15, weight: FontWeight.Medium })
+        .contentFontColor(this.palette().danger)
+        .onClick(() => {
+          this.confirmDeleteGame(true);
+        })
+
+      if (this.installedMod !== null || this.canRestoreVanilla) {
+        MenuItem({ content: '卸载 MOD / 汉化补丁' })
+          .contentFont({ size: 15, weight: FontWeight.Medium })
+          .contentFontColor(this.palette().textPrimary)
+          .onClick(() => {
+            this.confirmRestoreVanilla();
+          })
+      }
+
+      if (this.installedUncensored !== null) {
+        MenuItem({ content: '卸载无码补丁' })
+          .contentFont({ size: 15, weight: FontWeight.Medium })
+          .contentFontColor(this.palette().textPrimary)
+          .onClick(() => {
+            this.uninstallUncensoredPatch();
+          })
+      }
+    }
+    .backgroundColor(this.palette().surfaceDialog)
   }
 
   build() {
@@ -1103,9 +1140,10 @@ struct GameDetailPage {
             const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
             next.favorite = !next.favorite;
             this.persistSettings(next);
+            promptAction.showToast({ message: next.favorite ? '已添加到我的收藏' : '已取消收藏' });
           })
 
-          // Delete Action Icon Button (only when installed)
+          // Delete Action Icon Button (only when installed; toolbar popup menu matching Android)
           if (this.installed !== null) {
             Stack({ alignContent: Alignment.Center }) {
               Image($r('app.media.ic_action_delete'))
@@ -1119,9 +1157,7 @@ struct GameDetailPage {
             .borderRadius(20)
             .enabled(!this.busy)
             .opacity(this.busy ? 0.45 : 1.0)
-            .onClick(() => {
-              this.showDeleteDialog = true;
-            })
+            .bindMenu(this.buildDeleteMenu())
           }
         }
         .width('100%')
@@ -1162,7 +1198,7 @@ struct GameDetailPage {
                         tone: this.installed !== null ? 'success' : 'neutral',
                         showDot: true,
                         palette: this.palette(),
-                        chipFontSize: 12
+                        chipFontSize: 11
                       })
                     }
                     .margin({ right: 6, top: 4 })
@@ -1172,22 +1208,20 @@ struct GameDetailPage {
                         label: this.gameHasChinese() ? '熟肉' : '生肉',
                         tone: this.gameHasChinese() ? 'primary' : 'warning',
                         palette: this.palette(),
-                        chipFontSize: 12
+                        chipFontSize: 11
                       })
                     }
                     .margin({ right: 6, top: 4 })
 
-                    if (this.installedMod !== null) {
-                      Column() {
-                        StatusChip({
-                          label: 'MOD: ' + this.installedMod.version,
-                          customAccentHex: this.rawGameAccent(),
-                          palette: this.palette(),
-                          chipFontSize: 12
-                        })
-                      }
-                      .margin({ right: 6, top: 4 })
+                    Column() {
+                      StatusChip({
+                        label: engineDisplayLabel(this.resolvedEngine()),
+                        tone: this.engineChipTone(),
+                        palette: this.palette(),
+                        chipFontSize: 11
+                      })
                     }
+                    .margin({ right: 6, top: 4 })
                   }
                   .margin({ top: 4 })
                   .width('100%')
@@ -1295,7 +1329,7 @@ struct GameDetailPage {
                   .height(22)
                   .objectFit(ImageFit.Contain)
                   .fillColor(contrastOnColor(this.playButtonBg()))
-                Text(this.installed !== null ? '开始游戏' : '请先安装游戏')
+                Text(this.installed !== null ? '开始游戏' : '安装游戏本体')
                   .fontSize(17)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(contrastOnColor(this.playButtonBg()))
@@ -1399,25 +1433,25 @@ struct GameDetailPage {
 
             // Group Card 2 — Local Files (Installation, Patches, Saves & Fonts)
             Column() {
-              ActionRowItem({
-                iconRes: $r('app.media.ic_cloud_download'),
-                accentHex: this.rawGameAccent(),
-                rowTitle: '在线安装',
-                rowValue: this.onlineInstallRowValue(),
-                rowEnabled: this.supportsOnlineBase() && !this.busy,
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.requestOnlineInstall();
-                }
-              })
+              if (this.supportsOnlineBase()) {
+                ActionRowItem({
+                  iconRes: $r('app.media.ic_cloud_download'),
+                  accentHex: this.rawGameAccent(),
+                  rowTitle: '在线安装',
+                  rowEnabled: !this.busy,
+                  palette: this.palette(),
+                  onRowClick: () => {
+                    this.requestOnlineInstall();
+                  }
+                })
 
-              CardDivider({ palette: this.palette() })
+                CardDivider({ palette: this.palette() })
+              }
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_folder_open'),
                 accentHex: this.rawGameAccent(),
                 rowTitle: '本地安装',
-                rowValue: '导入文件',
                 rowEnabled: !this.busy,
                 palette: this.palette(),
                 onRowClick: () => {
@@ -1425,31 +1459,33 @@ struct GameDetailPage {
                 }
               })
 
-              CardDivider({ palette: this.palette() })
+              if (this.supportsAnyMod()) {
+                CardDivider({ palette: this.palette() })
 
-              ActionRowItem({
-                iconRes: this.modRowIcon(),
-                accentHex: this.rawGameAccent(),
-                rowTitle: this.modRowTitle(),
-                rowValue: this.installedMod !== null ? this.installedMod.version : '',
-                valueAccentHighlight: this.installedMod !== null,
-                rowEnabled: this.installed !== null,
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.activeSheet = 'mod';
-                }
-              })
+                ActionRowItem({
+                  iconRes: this.modRowIcon(),
+                  accentHex: this.rawGameAccent(),
+                  rowTitle: this.modRowTitle(),
+                  rowValue: this.installedMod !== null ? this.installedMod.version : '',
+                  valueAccentHighlight: this.installedMod !== null,
+                  rowEnabled: this.installed !== null,
+                  palette: this.palette(),
+                  onRowClick: () => {
+                    this.activeSheet = 'mod';
+                  }
+                })
+              }
 
-              if (this.catalog !== null && this.catalog.supportsUncensoredPatch) {
+              if (this.installed !== null && this.catalog !== null && this.catalog.supportsUncensoredPatch) {
                 CardDivider({ palette: this.palette() })
 
                 ActionRowItem({
                   iconRes: $r('app.media.ic_extension'),
                   accentHex: this.rawGameAccent(),
-                  rowTitle: '反和谐补丁',
-                  rowValue: this.installedUncensored !== null ? '已安装' : '未安装',
+                  rowTitle: '无码补丁',
+                  rowValue: this.installedUncensored !== null ? '已安装' : '',
                   valueBadgeTone: this.installedUncensored !== null ? 'success' : '',
-                  rowEnabled: this.installed !== null && !this.busy,
+                  rowEnabled: !this.busy,
                   palette: this.palette(),
                   onRowClick: () => {
                     this.showUncensoredDialog = true;
@@ -1471,18 +1507,20 @@ struct GameDetailPage {
                 }
               })
 
-              CardDivider({ palette: this.palette() })
+              if (this.resolvedEngine() !== 'system3') {
+                CardDivider({ palette: this.palette() })
 
-              ActionRowItem({
-                iconRes: $r('app.media.ic_font'),
-                accentHex: this.rawGameAccent(),
-                rowTitle: '字体设置',
-                rowValue: this.fontRowValue(),
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.activeSheet = 'font';
-                }
-              })
+                ActionRowItem({
+                  iconRes: $r('app.media.ic_font'),
+                  accentHex: this.rawGameAccent(),
+                  rowTitle: '字体设置',
+                  rowValue: this.fontRowValue(),
+                  palette: this.palette(),
+                  onRowClick: () => {
+                    this.activeSheet = 'font';
+                  }
+                })
+              }
             }
             .width('100%')
             .margin({ top: 12 })
@@ -1493,19 +1531,21 @@ struct GameDetailPage {
 
             // Group Card 3 — Game Tools
             Column() {
-              ActionRowItem({
-                iconRes: $r('app.media.ic_upscale'),
-                accentHex: this.rawGameAccent(),
-                rowTitle: '画面超分',
-                rowValue: this.upscalingRowValue(),
-                valueAccentHighlight: this.gameSettings.upscaler.mode !== 'default',
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.activeSheet = 'upscaling';
-                }
-              })
+              if (this.installed !== null) {
+                ActionRowItem({
+                  iconRes: $r('app.media.ic_upscale'),
+                  accentHex: this.rawGameAccent(),
+                  rowTitle: '画面超分',
+                  rowValue: this.upscalingRowValue(),
+                  valueAccentHighlight: this.gameSettings.upscaler.mode !== 'default',
+                  palette: this.palette(),
+                  onRowClick: () => {
+                    this.activeSheet = 'upscaling';
+                  }
+                })
 
-              CardDivider({ palette: this.palette() })
+                CardDivider({ palette: this.palette() })
+              }
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_language'),
@@ -1519,32 +1559,34 @@ struct GameDetailPage {
                 }
               })
 
-              CardDivider({ palette: this.palette() })
+              if (this.resolvedEngine() !== 'system3') {
+                CardDivider({ palette: this.palette() })
 
-              ActionRowItem({
-                iconRes: $r('app.media.ic_tune'),
-                accentHex: this.rawGameAccent(),
-                rowTitle: '游戏修改器',
-                rowValue: this.modifierRowValue(),
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.showModifierDialog = true;
-                }
-              })
+                ActionRowItem({
+                  iconRes: $r('app.media.ic_tune'),
+                  accentHex: this.rawGameAccent(),
+                  rowTitle: '游戏修改器',
+                  rowValue: this.modifierRowValue(),
+                  palette: this.palette(),
+                  onRowClick: () => {
+                    this.showModifierDialog = true;
+                  }
+                })
 
-              CardDivider({ palette: this.palette() })
+                CardDivider({ palette: this.palette() })
 
-              ActionRowItem({
-                iconRes: $r('app.media.ic_gamepad'),
-                accentHex: this.rawGameAccent(),
-                rowTitle: '手柄设置',
-                rowValue: this.gameSettings.gamepadOverlayEnabled ? '已开启' : '已关闭',
-                valueAccentHighlight: this.gameSettings.gamepadOverlayEnabled,
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.activeSheet = 'gamepad';
-                }
-              })
+                ActionRowItem({
+                  iconRes: $r('app.media.ic_gamepad'),
+                  accentHex: this.rawGameAccent(),
+                  rowTitle: '手柄设置',
+                  rowValue: this.gameSettings.gamepadOverlayEnabled ? '已开启' : '已关闭',
+                  valueAccentHighlight: this.gameSettings.gamepadOverlayEnabled,
+                  palette: this.palette(),
+                  onRowClick: () => {
+                    this.activeSheet = 'gamepad';
+                  }
+                })
+              }
 
               CardDivider({ palette: this.palette() })
 
@@ -1568,12 +1610,15 @@ struct GameDetailPage {
           .padding({ left: 16, right: 16, top: 8, bottom: 28 })
           .width('100%')
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%')
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette().background)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
 
       // ===== Full-Screen Secondary Sub-Sheets =====
       if (this.activeSheet === 'mod') {
@@ -2052,7 +2097,7 @@ struct GameDetailPage {
               ActionRowItem({
                 iconRes: $r('app.media.ic_download'),
                 accentHex: this.rawGameAccent(),
-                rowTitle: '本地压缩包导入 (ZIP/7z/RAR/ISO)',
+                rowTitle: '从压缩包或镜像安装',
                 rowSubtitle: '自动解压并检测游戏目录与运行引擎',
                 palette: this.palette(),
                 onRowClick: () => {
@@ -2065,7 +2110,7 @@ struct GameDetailPage {
               ActionRowItem({
                 iconRes: $r('app.media.ic_folder_open'),
                 accentHex: this.rawGameAccent(),
-                rowTitle: '本地文件夹导入',
+                rowTitle: '从文件夹安装',
                 rowSubtitle: '将本地已解压的游戏目录复制到应用沙箱',
                 palette: this.palette(),
                 onRowClick: () => {
@@ -2102,124 +2147,7 @@ struct GameDetailPage {
         .height('100%')
       }
 
-      // 4. Delete Action Chooser Dialog (Top-bar Trash Icon)
-      if (this.showDeleteDialog && this.installed !== null) {
-        Stack({ alignContent: Alignment.Center }) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor('#80000000')
-            .onClick(() => {
-              this.showDeleteDialog = false;
-            })
-
-          Column({ space: 14 }) {
-            Row({ space: 12 }) {
-              TonalIconBox({
-                iconRes: $r('app.media.ic_action_delete'),
-                accentHex: this.palette().danger,
-                palette: this.palette()
-              })
-              Column({ space: 2 }) {
-                Text('管理 / 删除本地文件')
-                  .fontSize(19)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette().textPrimary)
-                Text(this.installed.dirName + ' · ' + this.displaySizeFor(this.installed))
-                  .fontSize(12)
-                  .fontColor(this.palette().textSecondary)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            Column() {
-              ActionRowItem({
-                iconRes: $r('app.media.ic_action_delete'),
-                accentHex: this.palette().danger,
-                rowTitle: '删除游戏本体',
-                rowSubtitle: '移除游戏安装目录并保留本地存档',
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.confirmDeleteGame(false);
-                }
-              })
-
-              CardDivider({ palette: this.palette(), insetHorizontal: 16 })
-
-              ActionRowItem({
-                iconRes: $r('app.media.ic_action_delete'),
-                accentHex: this.palette().danger,
-                rowTitle: '彻底删除游戏与存档',
-                rowSubtitle: '同时清除本游戏的全部本地存档文件',
-                palette: this.palette(),
-                onRowClick: () => {
-                  this.confirmDeleteGame(true);
-                }
-              })
-
-              if (this.installedMod !== null || this.canRestoreVanilla) {
-                CardDivider({ palette: this.palette(), insetHorizontal: 16 })
-
-                ActionRowItem({
-                  iconRes: $r('app.media.ic_extension'),
-                  accentHex: this.palette().warning,
-                  rowTitle: '卸载 MOD / 汉化补丁',
-                  rowSubtitle: '还原安装补丁前自动备份的原版游戏文件',
-                  palette: this.palette(),
-                  onRowClick: () => {
-                    this.confirmRestoreVanilla();
-                  }
-                })
-              }
-
-              if (this.installedUncensored !== null) {
-                CardDivider({ palette: this.palette(), insetHorizontal: 16 })
-
-                ActionRowItem({
-                  iconRes: $r('app.media.ic_extension'),
-                  accentHex: this.palette().warning,
-                  rowTitle: '卸载反和谐补丁',
-                  rowSubtitle: '移除已安装的反和谐 CG 覆盖资源',
-                  palette: this.palette(),
-                  onRowClick: () => {
-                    this.uninstallUncensoredPatch();
-                  }
-                })
-              }
-            }
-            .width('100%')
-            .borderRadius(16)
-            .backgroundColor(this.palette().surface)
-            .border({ width: 1, color: this.palette().cardBorder })
-            .clip(true)
-
-            Button('取消')
-              .width('100%')
-              .height(42)
-              .fontSize(14.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette().textPrimary)
-              .backgroundColor(this.palette().btnTonal)
-              .borderRadius(14)
-              .onClick(() => {
-                this.showDeleteDialog = false;
-              })
-          }
-          .width('92%')
-          .constraintSize({ maxWidth: 460 })
-          .padding(20)
-          .borderRadius(24)
-          .backgroundColor(this.palette().surfaceDialog)
-          .border({ width: 1, color: this.palette().cardBorder })
-        }
-        .width('100%')
-        .height('100%')
-      }
-
-      // 5. Uncensored Patch Action Dialog
+      // 4. Uncensored Patch Action Dialog
       if (this.showUncensoredDialog && this.catalog !== null && this.installed !== null) {
         Stack({ alignContent: Alignment.Center }) {
           Column()
@@ -2238,14 +2166,14 @@ struct GameDetailPage {
                 palette: this.palette()
               })
               Column({ space: 2 }) {
-                Text('反和谐补丁')
+                Text('无码补丁')
                   .fontSize(19)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette().textPrimary)
                 Text(
                   this.installedUncensored !== null
                     ? '当前已安装 (' + this.installedUncensored.fileName + ')'
-                    : '未安装 · 可一键在线获取官方无修覆盖包'
+                    : '未安装 · 可一键在线获取无码覆盖包'
                 )
                   .fontSize(12)
                   .fontColor(this.palette().textSecondary)
@@ -2256,7 +2184,7 @@ struct GameDetailPage {
             .width('100%')
             .alignItems(VerticalAlign.Center)
 
-            Button(this.installedUncensored !== null ? '重新下载 / 更新反和谐补丁' : '在线安装反和谐补丁')
+            Button(this.installedUncensored !== null ? '重新下载 / 更新无码补丁' : '在线安装无码补丁')
               .width('100%')
               .height(44)
               .fontSize(14.5)
@@ -2269,7 +2197,7 @@ struct GameDetailPage {
               })
 
             if (this.installedUncensored !== null) {
-              Button('卸载反和谐补丁')
+              Button('卸载无码补丁')
                 .width('100%')
                 .height(42)
                 .fontSize(14)
@@ -2592,9 +2520,12 @@ struct GameDetailPage {
         }
         .width('100%')
         .height('100%')
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       }
     }
     .width('100%')
     .height('100%')
+    .backgroundColor(this.palette().background)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }
