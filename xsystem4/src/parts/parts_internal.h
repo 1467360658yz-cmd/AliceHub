@@ -1094,6 +1094,7 @@ struct iarray_reader;
 void parts_input_save_state(struct iarray_writer *w);
 void parts_input_load_state(struct iarray_reader *r, int version);
 void parts_input_load_legacy_state(void);
+void parts_input_load_native_depth(int depth);
 
 // message.c
 enum parts_message_type {

@@ -1,8 +1,8 @@
-/* Native PC AliceSoft PartsEngine binary save format loader (Rance 03 / System 4.2-4.3).
+/* Native PC AliceSoft PartsEngine binary save format loader (Rance 03 / Tsumamigui 3 / System 4.2-4.3).
  *
  * Included by save.c. Supports zlib-compressed binary PartsScene (Load / LoadBackScene)
- * and single-part (LoadParts) buffers written by Windows PartsEngine.dll / Rance03.exe
- * (versions 1..7), converting them into xsystem4's live parts_current context.
+ * and single-part (LoadParts) buffers written by Windows PartsEngine.dll / Rance03.exe /
+ * Tsumamigui3.exe (versions 1..11), converting them into xsystem4's live parts_current context.
  */
 
 #include <limits.h>
@@ -10,20 +10,26 @@
 #include <stdint.h>
 #include "system4/cg.h"
 #include "system4/little_endian.h"
+#include "system4/utfsjis.h"
 #include "vm.h"
 #include "xsystem4.h"
 
 #define NATIVE_PE_MAX_UNCOMP_SIZE (64u * 1024u * 1024u)
-#define NATIVE_PE_MAX_VERSION 7
+#define NATIVE_PE_MAX_VERSION 11
 #define NATIVE_PE_MAX_COUNT 1000000
 
 struct native_pe_reader {
 	const uint8_t *data;
 	size_t size;
 	size_t pos;
-	int version;          /* 0 = Rance 09 unversioned; 1..7 = Evenicle / Rance 03 */
+	int version;          /* 0 = Rance 09 unversioned; 1..11 = Evenicle / Rance 03 / Tsumamigui 3 */
 	bool movie_legacy_21b; /* true = CMovieSprite is 21 bytes (bool + 5*i32, no fname) */
 	bool error;
+	bool detect_utf8;     /* true during pass 1 validation to vote on UTF-8 CJK strings */
+	bool utf8_checked;    /* true once src_is_utf8 has been determined */
+	bool src_is_utf8;     /* true when payload strings are UTF-8 (e.g. official CN BokiBoki) */
+	int utf8_str_ok;
+	int utf8_str_fail;
 };
 
 static uint8_t npe_read_u8(struct native_pe_reader *r)
@@ -57,6 +63,91 @@ static float npe_read_f32(struct native_pe_reader *r)
 	return u.f;
 }
 
+static bool npe_is_strict_utf8(const uint8_t *p, size_t len)
+{
+	bool has_non_ascii = false;
+	for (size_t i = 0; i < len;) {
+		uint8_t b0 = p[i];
+		if (b0 < 0x80) {
+			i++;
+			continue;
+		}
+		if (b0 >= 0xc2 && b0 <= 0xdf) {
+			if (i + 1 >= len || (p[i + 1] & 0xc0) != 0x80)
+				return false;
+			has_non_ascii = true;
+			i += 2;
+		} else if (b0 >= 0xe0 && b0 <= 0xef) {
+			if (i + 2 >= len)
+				return false;
+			uint8_t b1 = p[i + 1], b2 = p[i + 2];
+			if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80)
+				return false;
+			if (b0 == 0xe0 && b1 < 0xa0)
+				return false;
+			if (b0 == 0xed && b1 >= 0xa0)
+				return false;
+			has_non_ascii = true;
+			i += 3;
+		} else if (b0 >= 0xf0 && b0 <= 0xf4) {
+			if (i + 3 >= len)
+				return false;
+			uint8_t b1 = p[i + 1], b2 = p[i + 2], b3 = p[i + 3];
+			if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80)
+				return false;
+			if (b0 == 0xf0 && b1 < 0x90)
+				return false;
+			if (b0 == 0xf4 && b1 >= 0x90)
+				return false;
+			has_non_ascii = true;
+			i += 4;
+		} else {
+			return false;
+		}
+	}
+	return has_non_ascii;
+}
+
+static bool npe_text_looks_like_utf8_cjk(const uint8_t *p, size_t len)
+{
+	if (!npe_is_strict_utf8(p, len))
+		return false;
+	int expected_non_ascii = 0;
+	int total_non_ascii = 0;
+	int cjk_or_punct = 0;
+	for (size_t i = 0; i < len;) {
+		uint32_t cp = 0;
+		uint8_t b0 = p[i];
+		if (b0 < 0x80) {
+			i++;
+			continue;
+		} else if (b0 <= 0xdf) {
+			cp = ((uint32_t)(b0 & 0x1f) << 6) | (p[i + 1] & 0x3f);
+			i += 2;
+		} else if (b0 <= 0xef) {
+			cp = ((uint32_t)(b0 & 0x0f) << 12) | ((uint32_t)(p[i + 1] & 0x3f) << 6) | (p[i + 2] & 0x3f);
+			i += 3;
+		} else {
+			cp = ((uint32_t)(b0 & 0x07) << 18) | ((uint32_t)(p[i + 1] & 0x3f) << 12)
+				| ((uint32_t)(p[i + 2] & 0x3f) << 6) | (p[i + 3] & 0x3f);
+			i += 4;
+		}
+		total_non_ascii++;
+		bool is_cjk_or_punct = (cp >= 0x2000 && cp <= 0x27ff)
+			|| (cp >= 0x3000 && cp <= 0x33ff)
+			|| (cp >= 0x4e00 && cp <= 0x9fff)
+			|| (cp >= 0xf900 && cp <= 0xfaff)
+			|| (cp >= 0xfe30 && cp <= 0xffef);
+		if (is_cjk_or_punct) {
+			expected_non_ascii++;
+			cjk_or_punct++;
+		} else if (cp >= 0x00a0 && cp <= 0x04ff) {
+			expected_non_ascii++;
+		}
+	}
+	return cjk_or_punct > 0 && expected_non_ascii == total_non_ascii;
+}
+
 static struct string *npe_read_cstr(struct native_pe_reader *r)
 {
 	if (r->error || r->pos >= r->size) {
@@ -73,6 +164,30 @@ static struct string *npe_read_cstr(struct native_pe_reader *r)
 	r->pos += len + 1;
 	if (!len)
 		return string_ref(&EMPTY_STRING);
+	if (r->detect_utf8 || r->src_is_utf8) {
+		bool has_non_ascii = false;
+		for (size_t i = 0; i < len; i++) {
+			if (start[i] >= 0x80) {
+				has_non_ascii = true;
+				break;
+			}
+		}
+		if (has_non_ascii) {
+			if (r->detect_utf8) {
+				if (!npe_is_strict_utf8(start, len))
+					r->utf8_str_fail++;
+				else if (npe_text_looks_like_utf8_cjk(start, len))
+					r->utf8_str_ok++;
+			} else if (r->src_is_utf8 && npe_is_strict_utf8(start, len)) {
+				char *conv = utf2cjk((const char *)start, len, sys4_text_is_gbk);
+				if (conv) {
+					struct string *s = make_string(conv, strlen(conv));
+					free(conv);
+					return s;
+				}
+			}
+		}
+	}
 	return make_string((const char *)start, len);
 }
 
@@ -476,8 +591,10 @@ static bool npe_read_cproc(struct native_pe_reader *r, struct parts *parts,
 			}
 			break;
 		}
-		case 7: /* DrawText */
-		case 8: /* CopyText */ {
+		case 7:  /* DrawText */
+		case 8:  /* CopyText */
+		case 23: /* AlphaBlendText */
+		case 24: /* OnlyAlphaText */ {
 			/* ConstructionProcess text ops store RGB and edge_weight AFTER edge_RGB. */
 			int32_t x = npe_read_i32(r), y = npe_read_i32(r);
 			struct string *txt = npe_read_cstr(r);
@@ -488,7 +605,10 @@ static bool npe_read_cproc(struct native_pe_reader *r, struct parts *parts,
 			float edge = npe_read_f32(r);
 			int32_t char_sp = npe_read_i32(r), line_sp = npe_read_i32(r);
 			if (op) {
-				op->type = op_id == 7 ? PARTS_CP_DRAW_TEXT : PARTS_CP_COPY_TEXT;
+				if (mapped_op == 7) op->type = PARTS_CP_DRAW_TEXT;
+				else if (mapped_op == 8) op->type = PARTS_CP_COPY_TEXT;
+				else if (mapped_op == 23) op->type = PARTS_CP_ALPHA_BLEND_TEXT;
+				else op->type = PARTS_CP_ONLY_ALPHA_TEXT;
 				op->text = (struct parts_cp_text) {
 					.text = txt,
 					.x = x,
@@ -1106,6 +1226,16 @@ static bool npe_read_single_part(struct native_pe_reader *r, int parts_no, bool 
 {
 	if (child_list_out)
 		memset(child_list_out, 0, sizeof(*child_list_out));
+	if (apply && !r->utf8_checked) {
+		struct native_pe_reader probe = *r;
+		probe.detect_utf8 = true;
+		probe.utf8_checked = true;
+		probe.utf8_str_ok = 0;
+		probe.utf8_str_fail = 0;
+		if (npe_read_single_part(&probe, parts_no, false, NULL))
+			r->src_is_utf8 = (probe.utf8_str_ok > 0 && probe.utf8_str_fail == 0);
+		r->utf8_checked = true;
+	}
 
 	/* 1. CGUIModel::Load */
 	int32_t delegate_index = npe_read_i32(r);
@@ -1204,11 +1334,14 @@ static bool npe_read_single_part(struct native_pe_reader *r, int parts_no, bool 
 
 	bool clickable = false, pass_cursor = false, draggable = false, pixel_decide = false;
 	bool pos_for_rate = false;
+	uint8_t swipe_type = 0;
 	struct string *sound_names[4] = {0};
 	if (mok && r->version >= 1) {
 		clickable = npe_read_bool(r);
 		pass_cursor = npe_read_bool(r);
 		draggable = npe_read_bool(r);
+		if (r->version >= 11)
+			swipe_type = npe_read_u8(r);
 		pixel_decide = npe_read_bool(r);
 		if (r->version >= 4)
 			pos_for_rate = npe_read_bool(r);
@@ -1286,6 +1419,7 @@ static bool npe_read_single_part(struct native_pe_reader *r, int parts_no, bool 
 		parts->clickable = clickable;
 		parts->pass_cursor = pass_cursor;
 		parts->draggable = draggable;
+		parts->swipe_type = swipe_type;
 		parts->pixel_decide = pixel_decide;
 		parts->position_is_ratio = pos_for_rate;
 		/* 1-based sound_names[1..3] -> xsystem4 sound_names[0..2] */
@@ -1580,10 +1714,17 @@ static bool npe_read_single_part(struct native_pe_reader *r, int parts_no, bool 
 		struct string *cg_name = npe_read_cstr(r);
 		free_string(cg_name);
 		(void)npe_read_i32(r); /* char_space */
-		if (ctype == 7)
+		if (ctype == 7) {
 			(void)npe_read_i32(r); /* line_space */
-		else if (r->version >= 5)
+			if (r->version >= 9) {
+				(void)npe_read_i32(r); /* padding_top */
+				(void)npe_read_i32(r); /* padding_bottom */
+				(void)npe_read_i32(r); /* padding_left */
+				(void)npe_read_i32(r); /* padding_right */
+			}
+		} else if (r->version >= 5) {
 			(void)npe_read_bool(r); /* open_ime */
+		}
 		if (r->error) {
 			free_string(text);
 			return false;
@@ -1908,8 +2049,163 @@ static void npe_restore_sound_motions(const struct npe_motion_vec *m_sound, bool
 	}
 }
 
+static void npe_free_native_activities(struct parts_native_activity *acts, int nr_acts)
+{
+	if (!acts)
+		return;
+	for (int i = 0; i < nr_acts; i++) {
+		if (acts[i].name)
+			free_string(acts[i].name);
+		if (acts[i].file_name)
+			free_string(acts[i].file_name);
+		for (int j = 0; j < acts[i].nr_parts; j++) {
+			if (acts[i].parts[j].name)
+				free_string(acts[i].parts[j].name);
+		}
+		free(acts[i].parts);
+		for (int j = 0; j < acts[i].nr_close_parts; j++) {
+			if (acts[i].close_parts[j])
+				free_string(acts[i].close_parts[j]);
+		}
+		free(acts[i].close_parts);
+		for (int j = 0; j < acts[i].nr_intents; j++) {
+			if (acts[i].intents[j].src)
+				free_string(acts[i].intents[j].src);
+			for (int k = 0; k < acts[i].intents[j].nr_dests; k++) {
+				if (acts[i].intents[j].dests[k])
+					free_string(acts[i].intents[j].dests[k]);
+			}
+			free(acts[i].intents[j].dests);
+		}
+		free(acts[i].intents);
+		free(acts[i].end_keys);
+	}
+	free(acts);
+}
+
+static bool npe_read_native_activity_data(struct native_pe_reader *r,
+		struct parts_native_activity *out)
+{
+	struct string *fname = npe_read_cstr(r);
+	if (r->error) {
+		free_string(fname);
+		return false;
+	}
+	if (out)
+		out->file_name = fname;
+	else
+		free_string(fname);
+
+	int32_t act_ver = npe_read_i32(r);
+	int32_t id_cnt = npe_read_i32(r);
+	if (r->error || id_cnt < 0 || id_cnt > NATIVE_PE_MAX_COUNT
+			|| (size_t)id_cnt > (r->size - r->pos) / 5) {
+		r->error = true;
+		return false;
+	}
+	if (out && id_cnt > 0)
+		out->parts = xcalloc((size_t)id_cnt, sizeof(*out->parts));
+	for (int32_t i = 0; i < id_cnt; i++) {
+		struct string *pname = npe_read_cstr(r);
+		int32_t pno = npe_read_i32(r);
+		if (r->error) {
+			free_string(pname);
+			return false;
+		}
+		if (out) {
+			out->parts[out->nr_parts].name = pname;
+			out->parts[out->nr_parts].no = pno;
+			out->nr_parts++;
+		} else {
+			free_string(pname);
+		}
+	}
+
+	if (act_ver >= 3) {
+		int32_t close_cnt = npe_read_i32(r);
+		if (r->error || close_cnt < 0 || close_cnt > NATIVE_PE_MAX_COUNT
+				|| (size_t)close_cnt > (r->size - r->pos)) {
+			r->error = true;
+			return false;
+		}
+		if (out && close_cnt > 0)
+			out->close_parts = xcalloc((size_t)close_cnt, sizeof(*out->close_parts));
+		for (int32_t i = 0; i < close_cnt; i++) {
+			struct string *cname = npe_read_cstr(r);
+			if (r->error) {
+				free_string(cname);
+				return false;
+			}
+			if (out)
+				out->close_parts[out->nr_close_parts++] = cname;
+			else
+				free_string(cname);
+		}
+	}
+
+	int32_t intent_cnt = npe_read_i32(r);
+	if (r->error || intent_cnt < 0 || intent_cnt > NATIVE_PE_MAX_COUNT
+			|| (size_t)intent_cnt > (r->size - r->pos) / 9) {
+		r->error = true;
+		return false;
+	}
+	if (out && intent_cnt > 0)
+		out->intents = xcalloc((size_t)intent_cnt, sizeof(*out->intents));
+	for (int32_t i = 0; i < intent_cnt; i++) {
+		struct string *src = npe_read_cstr(r);
+		int32_t dest_cnt = npe_read_i32(r);
+		if (r->error || dest_cnt < 0 || dest_cnt > NATIVE_PE_MAX_COUNT
+				|| (size_t)dest_cnt > (r->size - r->pos)) {
+			free_string(src);
+			r->error = true;
+			return false;
+		}
+		struct parts_native_activity_intent *dst_it = NULL;
+		if (out) {
+			dst_it = &out->intents[out->nr_intents++];
+			dst_it->src = src;
+			if (dest_cnt > 0)
+				dst_it->dests = xcalloc((size_t)dest_cnt, sizeof(*dst_it->dests));
+		} else {
+			free_string(src);
+		}
+		for (int32_t j = 0; j < dest_cnt; j++) {
+			struct string *ds = npe_read_cstr(r);
+			if (r->error) {
+				free_string(ds);
+				return false;
+			}
+			if (dst_it)
+				dst_it->dests[dst_it->nr_dests++] = ds;
+			else
+				free_string(ds);
+		}
+		int32_t itype = npe_read_i32(r);
+		if (r->error)
+			return false;
+		if (dst_it)
+			dst_it->type = itype;
+	}
+
+	int32_t key_cnt = npe_read_i32(r);
+	if (r->error || key_cnt < 0 || key_cnt > NATIVE_PE_MAX_COUNT
+			|| (size_t)key_cnt > (r->size - r->pos) / 4) {
+		r->error = true;
+		return false;
+	}
+	if (out && key_cnt > 0) {
+		out->end_keys = xmalloc((size_t)key_cnt * sizeof(*out->end_keys));
+		for (int32_t i = 0; i < key_cnt; i++)
+			out->end_keys[i] = npe_read_i32(r);
+		out->nr_end_keys = key_cnt;
+	} else {
+		r->pos += (size_t)key_cnt * 4;
+	}
+	return !r->error;
+}
+
 static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version,
-		bool movie_legacy_21b, bool apply)
+		bool movie_legacy_21b, bool apply, bool *src_is_utf8_io)
 {
 	struct native_pe_reader r = {
 		.data = raw,
@@ -1918,6 +2214,9 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 		.version = version,
 		.movie_legacy_21b = movie_legacy_21b,
 		.error = false,
+		.detect_utf8 = !apply,
+		.utf8_checked = apply,
+		.src_is_utf8 = (apply && src_is_utf8_io) ? *src_is_utf8_io : false,
 	};
 
 	/* PartsScene::Load header */
@@ -1942,6 +2241,9 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 	}
 
 	/* CGUIControllerStack */
+	int32_t begin_input_refcount = 0;
+	if (version >= 10)
+		begin_input_refcount = npe_read_i32(&r);
 	struct string *click_miss = npe_read_sound_name(&r);
 	if (r.error) {
 		free_string(click_miss);
@@ -2013,11 +2315,13 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 			}
 		}
 	} else {
-		/* v1..v7: single scene-level CGUIComponentList followed by controller headers */
+		/* v1..v11: single scene-level CGUIComponentList followed by controller headers */
 		int32_t slot_cnt = npe_read_i32(&r);
 		if (r.error || slot_cnt < 0 || slot_cnt > NATIVE_PE_MAX_COUNT
-				|| (size_t)slot_cnt > (r.size - r.pos) / 4)
+				|| (size_t)slot_cnt > (r.size - r.pos) / 4) {
+			npe_motion_vec_free(&m_sound);
 			return false;
+		}
 
 		if (apply && slot_cnt > 0) {
 			cap_child_lists = slot_cnt;
@@ -2081,10 +2385,36 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 	/* CActivityDataList */
 	struct string **act_names = NULL;
 	int32_t nr_act_names = 0;
+	struct parts_native_activity *native_acts = NULL;
+	int32_t nr_native_acts = 0;
 	if (ok) {
 		int32_t act_cnt = npe_read_i32(&r);
-		if (r.error || act_cnt < 0 || act_cnt > NATIVE_PE_MAX_COUNT) {
+		size_t min_act_bytes = version >= 8 ? 18 : 1;
+		if (r.error || act_cnt < 0 || act_cnt > NATIVE_PE_MAX_COUNT
+				|| (size_t)act_cnt > (r.size - r.pos) / min_act_bytes) {
 			ok = false;
+		} else if (version >= 8) {
+			if (apply && !parts_current->background && act_cnt > 0)
+				native_acts = xcalloc((size_t)act_cnt, sizeof(*native_acts));
+			for (int32_t i = 0; i < act_cnt; i++) {
+				struct string *aname = npe_read_cstr(&r);
+				if (r.error) {
+					free_string(aname);
+					ok = false;
+					break;
+				}
+				struct parts_native_activity *dst = NULL;
+				if (native_acts) {
+					dst = &native_acts[nr_native_acts++];
+					dst->name = aname;
+				} else {
+					free_string(aname);
+				}
+				if (!npe_read_native_activity_data(&r, dst)) {
+					ok = false;
+					break;
+				}
+			}
 		} else {
 			if (apply && !parts_current->background && act_cnt > 0)
 				act_names = xcalloc((size_t)act_cnt, sizeof(*act_names));
@@ -2105,6 +2435,8 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 
 	if (ok && r.pos != r.size)
 		ok = false;
+	if (ok && !apply && src_is_utf8_io)
+		*src_is_utf8_io = (r.utf8_str_ok > 0 && r.utf8_str_fail == 0);
 
 	if (ok && apply) {
 		/* Configure controller stack */
@@ -2179,16 +2511,24 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 		if (!parts_current->background) {
 			parts_motion_restore_state(is_motion, motion_time, motion_end_time);
 			npe_restore_sound_motions(&m_sound, version >= 3, is_motion, motion_time);
-			parts_activities_reconcile_legacy();
-			for (int32_t i = 0; i < nr_act_names; i++) {
-				if (act_names[i] && act_names[i]->size > 0)
-					parts_activity_recover_legacy_named(act_names[i]);
+			if (version >= 8) {
+				parts_activities_restore_native(native_acts, nr_native_acts);
+			} else {
+				parts_activities_reconcile_legacy();
+				for (int32_t i = 0; i < nr_act_names; i++) {
+					if (act_names[i] && act_names[i]->size > 0)
+						parts_activity_recover_legacy_named(act_names[i]);
+				}
 			}
-			parts_input_load_legacy_state();
+			if (version >= 10)
+				parts_input_load_native_depth(begin_input_refcount);
+			else
+				parts_input_load_legacy_state();
 		}
 		parts_engine_clean();
 	}
 
+	npe_free_native_activities(native_acts, nr_native_acts);
 	if (act_names) {
 		for (int32_t i = 0; i < nr_act_names; i++)
 			free_string(act_names[i]);
@@ -3443,20 +3783,21 @@ static bool load_native_parts_scene(struct page *buffer)
 
 	int matched_ver = -1;
 	bool matched_movie_21b = false;
+	bool matched_utf8 = false;
 
 	/* Two-pass load: validate the full native stream BEFORE mutating live parts state! */
 	int32_t ver = (int32_t)LittleEndian_getDW(raw, 0);
 	if (ver >= 1 && ver <= NATIVE_PE_MAX_VERSION) {
-		if (npe_parse_scene_pass(raw, raw_len, ver, false, false)) {
+		if (npe_parse_scene_pass(raw, raw_len, ver, false, false, &matched_utf8)) {
 			matched_ver = ver;
 			matched_movie_21b = false;
-		} else if (ver == 7 && npe_parse_scene_pass(raw, raw_len, ver, true, false)) {
+		} else if (ver == 7 && npe_parse_scene_pass(raw, raw_len, ver, true, false, &matched_utf8)) {
 			/* Evenicle v7 shares version=7 with Rance 03 but uses 21-byte CMovieSprite */
 			matched_ver = ver;
 			matched_movie_21b = true;
 		}
 	}
-	if (matched_ver < 0 && npe_parse_scene_pass(raw, raw_len, 0, true, false)) {
+	if (matched_ver < 0 && npe_parse_scene_pass(raw, raw_len, 0, true, false, &matched_utf8)) {
 		/* Rance 09 unversioned PartsEngine binary format */
 		matched_ver = 0;
 		matched_movie_21b = true;
@@ -3464,7 +3805,7 @@ static bool load_native_parts_scene(struct page *buffer)
 
 	bool valid = false;
 	if (matched_ver >= 0) {
-		valid = npe_parse_scene_pass(raw, raw_len, matched_ver, matched_movie_21b, true);
+		valid = npe_parse_scene_pass(raw, raw_len, matched_ver, matched_movie_21b, true, &matched_utf8);
 	} else if (npe_parse_r1_scene_pass(raw, raw_len, false)) {
 		/* Rance 01 unversioned GUIEngine binary format */
 		valid = npe_parse_r1_scene_pass(raw, raw_len, true);

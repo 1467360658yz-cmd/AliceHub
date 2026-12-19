@@ -386,10 +386,8 @@ static struct activity_intent *find_intent(struct activity *a, struct string *pa
 	return NULL;
 }
 
-void PE_SetActivityIntentData(struct string *name, struct string *part_name, struct string *dest, int type)
+static struct activity_intent *upsert_activity_intent(struct activity *a, struct string *part_name, int type)
 {
-	struct activity *a = find_activity(name);
-	if (!a) return;
 	struct activity_intent *it = find_intent(a, part_name);
 	if (!it) {
 		struct activity_intent **at = &a->intents;
@@ -404,6 +402,14 @@ void PE_SetActivityIntentData(struct string *name, struct string *part_name, str
 		it->nr_dests = 0;
 	}
 	it->type = type;
+	return it;
+}
+
+void PE_SetActivityIntentData(struct string *name, struct string *part_name, struct string *dest, int type)
+{
+	struct activity *a = find_activity(name);
+	if (!a) return;
+	struct activity_intent *it = upsert_activity_intent(a, part_name, type);
 	it->dests = xmalloc(sizeof(*it->dests));
 	it->dests[0] = string_dup(dest);
 	it->nr_dests = 1;
@@ -3607,6 +3613,57 @@ static void recover_legacy_cas_activity(struct string *handle, struct string *fi
 void parts_activity_recover_legacy_named(struct string *name)
 {
 	recover_legacy_cas_activity(name, NULL);
+}
+
+void parts_activities_restore_native(const struct parts_native_activity *acts, int nr_acts)
+{
+	clear_activities_metadata();
+	if (!acts || nr_acts <= 0)
+		return;
+	for (int i = 0; i < nr_acts; i++) {
+		const struct parts_native_activity *src = &acts[i];
+		if (!src->name || src->name->size <= 0)
+			continue;
+		if (!PE_CreateActivity(src->name))
+			continue;
+		if (src->file_name && src->file_name->size > 0) {
+			struct ex *ex = open_legacy_activity_ex(src->name, src->file_name);
+			if (ex) {
+				bool prev_sjis_under_gbk = current_pact_sjis_under_gbk;
+				current_pact_sjis_under_gbk = pact_ex_detect_sjis_under_gbk(ex);
+				struct ex_value *v = block2(ex, "扩大", "扩张");
+				PE_SetActivityEXText(src->name, v && v->type == EX_STRING ? v->s : &EMPTY_STRING);
+				v = block2(ex, "背景图片", "背景画像");
+				if (v && v->type == EX_STRING)
+					PE_SetActivityBG(src->name, v->s);
+				current_pact_sjis_under_gbk = prev_sjis_under_gbk;
+				ex_free(ex);
+			}
+		}
+		for (int j = 0; j < src->nr_parts; j++) {
+			if (src->parts[j].name && parts_try_get(src->parts[j].no))
+				PE_AddActivityParts(src->name, src->parts[j].name, src->parts[j].no);
+		}
+		for (int j = 0; j < src->nr_close_parts; j++) {
+			if (src->close_parts[j])
+				PE_AddActivityCloseParts(src->name, src->close_parts[j]);
+		}
+		struct activity *a = find_activity(src->name);
+		for (int j = 0; a && j < src->nr_intents; j++) {
+			const struct parts_native_activity_intent *it = &src->intents[j];
+			if (!it->src)
+				continue;
+			struct activity_intent *dst_it = upsert_activity_intent(a, it->src, it->type);
+			if (it->nr_dests > 0 && it->dests) {
+				dst_it->dests = xmalloc((size_t)it->nr_dests * sizeof(*dst_it->dests));
+				for (int k = 0; k < it->nr_dests; k++)
+					dst_it->dests[k] = string_dup(it->dests[k] ? it->dests[k] : &EMPTY_STRING);
+				dst_it->nr_dests = it->nr_dests;
+			}
+		}
+		for (int j = 0; j < src->nr_end_keys; j++)
+			PE_SetActivityEndKey(src->name, src->end_keys[j]);
+	}
 }
 
 void parts_activities_reconcile_legacy(void)

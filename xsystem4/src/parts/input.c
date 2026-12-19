@@ -553,6 +553,19 @@ void parts_input_load_legacy_state(void)
 	reset_transient_pointer_state();
 }
 
+void parts_input_load_native_depth(int depth)
+{
+	if (depth < 0)
+		depth = 0;
+	input_depth = parts_v2 ? depth : 0;
+	parts_began_click = depth > 0;
+	// Native PC foreground scenes do not store a separate global input-enable
+	// bit; restore enabled input if the caller disabled it for the load
+	// transition.
+	PE_SetEnableInput(true);
+	reset_transient_pointer_state();
+}
+
 static bool parts_is_descendant_of(struct parts *child, struct parts *ancestor)
 {
 	for (struct parts *p = child; p; p = p->parent) {

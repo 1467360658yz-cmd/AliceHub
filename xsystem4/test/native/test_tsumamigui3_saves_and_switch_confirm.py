@@ -807,6 +807,601 @@ int main(void)
         )
         self.assertIn("ACTIVITY_RECOVERY_OK", out)
 
+    def test_parts_native_v8_to_v11_activities_utf8_and_rollback(self):
+        """Verify native Windows PartsEngine v8-v11 scenes & single parts (Issue #385):
+        - v8 CActivityDataList + CActivityData (act_ver 2 without close_parts and act_ver 3 with close_parts)
+        - v9 CGUIMultiTextBoxView 4x int32 padding
+        - v10 CGUIControllerStack begin_input_refcount int32 before click_miss
+        - v11 CGUIModel uint8 swipe_type in both PE_Load and PE_LoadPartsNative
+        - CConstructionSprite ops 23 (AlphaBlendText) and 24 (OnlyAlphaText)
+        - UTF-8 CJK detection (including mixed 2-byte UTF-8 symbols like '×') & GBK/SJIS transcoding
+        - GBK preservation (no false UTF-8 transcoding on GBK strings like 0xC2 0xA9 '漏')
+        - PE_LoadBackScene does not disturb live foreground activities
+        - Two-pass rollback on truncated/corrupt v11 stream preserves live parts and activities
+        """
+        import re
+        import struct
+        import zlib
+
+        def pack_i32(v: int) -> bytes:
+            return struct.pack("<i", v)
+
+        def pack_f32(v: float) -> bytes:
+            return struct.pack("<f", v)
+
+        def pack_u8(v: int) -> bytes:
+            return struct.pack("<B", v)
+
+        def pack_cstr(b: bytes) -> bytes:
+            return b + b"\x00"
+
+        def pack_empty_ml() -> bytes:
+            return pack_i32(0) + pack_i32(0)
+
+        def pack_char_prop_bgr() -> bytes:
+            return (
+                pack_i32(0) + pack_i32(20) + pack_i32(255) + pack_i32(255) + pack_i32(255)
+                + pack_f32(0.0) + pack_f32(0.0)
+                + pack_i32(0) + pack_i32(0) + pack_i32(0)
+            )
+
+        def pack_single_part(ver: int, ctype: int, swipe_type: int = 0,
+                             mtb_text: bytes = b"", cproc_text: bytes = b"") -> bytes:
+            out = bytearray()
+            out += pack_i32(0) + pack_u8(1) + pack_u8(0)  # delegate, want_save, lock_input
+            out += pack_f32(10.0) + pack_f32(20.0) + pack_i32(5) + pack_i32(1)
+            out += pack_u8(1) + pack_u8(0)  # show, msg_win
+            out += pack_i32(255)
+            out += pack_i32(0) * 3 + pack_i32(255) * 3 + pack_i32(0)  # add, mul, draw_filter
+            out += pack_f32(1.0) * 2 + pack_f32(0.0) * 3  # mag, rot
+            out += pack_i32(0) * 4  # margin
+            out += pack_i32(0) + pack_i32(0) + pack_i32(0) * 3 + pack_i32(0) + pack_i32(1)  # links, tex_filter
+            out += pack_u8(0)  # mipmap
+            out += pack_i32(1) + pack_i32(0)  # speedup_rate, parent_no
+            out += pack_i32(0)  # nr_children
+            out += pack_i32(0) + pack_i32(0)  # motion_time, motion_end_time
+            out += pack_empty_ml() * 11
+            out += pack_i32(0) + pack_i32(0)  # vib_off
+            out += pack_empty_ml() * 11
+            out += pack_i32(0) + pack_i32(0)  # paused_stacks
+            out += pack_u8(1) + pack_u8(0) + pack_u8(0)  # clickable, pass_cursor, draggable
+            if ver >= 11:
+                out += pack_u8(swipe_type)
+            out += pack_u8(0)  # pixel_decide
+            if ver >= 4:
+                out += pack_u8(0)  # pos_for_rate
+            for _ in range(4):
+                out += pack_cstr(b"")  # sound_names (v3+)
+            out += pack_i32(1) * 4  # reset_timer
+            out += pack_i32(ctype)
+            if ctype == 7:  # CGUIMultiTextBoxView
+                out += pack_i32(200) + pack_i32(80)
+                out += pack_char_prop_bgr()
+                out += pack_u8(0)  # read_only
+                out += pack_cstr(mtb_text)
+                out += pack_i32(128)  # max_len
+                out += pack_i32(0) * 12  # colors
+                out += pack_i32(0) + pack_i32(0)  # scroll_pos_x, y
+                out += pack_cstr(b"")  # cg_name
+                out += pack_i32(0) + pack_i32(2)  # char_space, line_space
+                if ver >= 9:
+                    out += pack_i32(4) + pack_i32(5) + pack_i32(6) + pack_i32(7)  # padding t/b/l/r
+            elif ctype == 10:  # CLLParts
+                out += pack_u8(1) + pack_i32(4)  # fallback, 4 states
+                # state 0: empty CG
+                out += pack_i32(11) + pack_cstr(b"") + pack_i32(0) + pack_i32(0) * 4
+                # state 1: CConstructionSprite (18) with ops 23 & 24 if cproc_text given, else empty CG
+                if cproc_text:
+                    out += pack_i32(18) + pack_i32(3)
+                    out += pack_i32(0) + pack_i32(64) + pack_i32(32)  # Create
+                    for op_id in (23, 24):
+                        out += pack_i32(op_id) + pack_i32(1) + pack_i32(2) + pack_cstr(cproc_text)
+                        out += (
+                            pack_i32(0) + pack_i32(16) + pack_i32(255) + pack_i32(255) + pack_i32(255)
+                            + pack_f32(0.0) + pack_i32(0) + pack_i32(0) + pack_i32(0) + pack_f32(0.0)
+                            + pack_i32(0) + pack_i32(0)
+                        )
+                    out += pack_i32(0) * 4  # surface_area
+                else:
+                    out += pack_i32(11) + pack_cstr(b"") + pack_i32(0) + pack_i32(0) * 4
+                # states 2, 3: empty CG
+                for _ in range(2):
+                    out += pack_i32(11) + pack_cstr(b"") + pack_i32(0) + pack_i32(0) * 4
+            return bytes(out)
+
+        def pack_controller(ir: int, cid: int) -> bytes:
+            return pack_i32(ir) + pack_i32(cid) + pack_u8(1) + pack_u8(0) + pack_i32(0) + pack_i32(0)
+
+        def pack_scene(ver: int, parts_list, activities, click_miss: bytes = b"",
+                       begin_input_ref: int = 1) -> bytes:
+            out = bytearray()
+            out += pack_i32(ver)
+            out += pack_u8(0) + pack_i32(0) + pack_i32(0)  # is_motion, time, end
+            out += pack_empty_ml() * 3
+            out += pack_i32(0) * 3  # 3 paused stacks (v7+)
+            if ver >= 10:
+                out += pack_i32(begin_input_ref)
+            out += pack_cstr(click_miss)
+            out += pack_i32(0)  # clipper_cnt
+            out += pack_i32(len(parts_list))
+            for pno, pbytes in parts_list:
+                out += pack_i32(1) + pack_i32(pno) + pbytes
+            out += pack_i32(9001)  # active_ctrl_id
+            out += pack_controller(9000, 9001)  # overlay
+            out += pack_i32(1) + pack_controller(9002, 9003)  # 1 controller
+            out += pack_i32(0) + pack_i32(0)  # 2 message queues
+            out += pack_i32(len(activities))
+            for act in activities:
+                out += pack_cstr(act["name"])
+                if ver >= 8:
+                    out += pack_cstr(act.get("file", b""))
+                    act_ver = act.get("act_ver", 3)
+                    out += pack_i32(act_ver)
+                    id_map = act.get("parts", [])
+                    out += pack_i32(len(id_map))
+                    for k, v in id_map:
+                        out += pack_cstr(k) + pack_i32(v)
+                    if act_ver >= 3:
+                        cparts = act.get("close_parts", [])
+                        out += pack_i32(len(cparts))
+                        for cp in cparts:
+                            out += pack_cstr(cp)
+                    intents = act.get("intents", [])
+                    out += pack_i32(len(intents))
+                    for src_k, dests, itype in intents:
+                        out += pack_cstr(src_k) + pack_i32(len(dests))
+                        for d in dests:
+                            out += pack_cstr(d)
+                        out += pack_i32(itype)
+                    ekeys = act.get("end_keys", [])
+                    out += pack_i32(len(ekeys))
+                    for ek in ekeys:
+                        out += pack_i32(ek)
+            return bytes(out)
+
+        def to_c_iarray(cname: str, raw: bytes) -> str:
+            comp = zlib.compress(raw, level=1)
+            padded = comp + b"\x00" * ((4 - len(comp) % 4) % 4)
+            words = [len(raw)] + [struct.unpack_from("<i", padded, i)[0] for i in range(0, len(padded), 4)]
+            elems = ", ".join(str(w) for w in words)
+            return f"static const int32_t {cname}[] = {{ {elems} }};\nstatic const int {cname}_len = {len(words)};\n"
+
+        # 1. v8 scene (act_ver=2, no close_parts, 0-dest intent, 1-empty-dest intent, plus empty dynamic activity)
+        v8_scene = pack_scene(
+            8,
+            [(1001, pack_single_part(8, 7, mtb_text=b"v8_box")), (1002, pack_single_part(8, 10))],
+            [
+                {"name": b"ActV8", "file": b"ActV8File", "act_ver": 2,
+                 "parts": [(b"Root", 1001), (b"Btn", 1002)],
+                 "intents": [(b"Btn", [], 2), (b"Root", [b""], 3)], "end_keys": [27]},
+                {"name": b"EmptyV8", "file": b"", "act_ver": 2,
+                 "parts": [], "intents": [], "end_keys": []},
+            ],
+            click_miss=b"miss_v8",
+        )
+        # 2. v9 scene (MultiTextBox padding)
+        v9_scene = pack_scene(
+            9,
+            [(1001, pack_single_part(9, 7, mtb_text=b"v9_box"))],
+            [],
+            click_miss=b"miss_v9",
+        )
+        # 3. v10 scene (ControllerStack begin_input_refcount=2 before click_miss)
+        v10_scene = pack_scene(
+            10,
+            [(1001, pack_single_part(10, 10))],
+            [],
+            click_miss=b"miss_v10",
+            begin_input_ref=2,
+        )
+        # 4. v11 UTF-8 scene (swipe_type=3, MultiTextBox padding + UTF-8 '×' symbol, cproc ops 23/24, act_ver=3, refcount=0)
+        u8_save = "セーブ".encode("utf-8")
+        u8_root = "ルートパーツ".encode("utf-8")
+        u8_back = "戻る".encode("utf-8")
+        u8_mtb = "多行文本×测试".encode("utf-8")
+        u8_cproc = "合成文字".encode("utf-8")
+        v11_utf8_scene = pack_scene(
+            11,
+            [
+                (1001, pack_single_part(11, 7, swipe_type=3, mtb_text=u8_mtb)),
+                (1002, pack_single_part(11, 10, swipe_type=2, cproc_text=u8_cproc)),
+            ],
+            [{
+                "name": u8_save,
+                "file": u8_save,
+                "act_ver": 3,
+                "parts": [(u8_root, 1001), (u8_back, 1002)],
+                "close_parts": [u8_back],
+                "intents": [(u8_back, [b"destA", b"destB"], 1)],
+                "end_keys": [2, 27, 32],
+            }],
+            click_miss=b"miss_v11",
+            begin_input_ref=0,
+        )
+        # 5. v11 GBK scene (0xC2 0xA9 '漏' + GBK 'セーブ' must NOT be falsely detected as UTF-8)
+        gbk_lou_and_save = b"\xc2\xa9" + "セーブ".encode("gbk")
+        v11_gbk_scene = pack_scene(
+            11,
+            [(2001, pack_single_part(11, 7, swipe_type=1, mtb_text=gbk_lou_and_save))],
+            [{"name": "セーブ".encode("gbk"), "file": b"", "act_ver": 3,
+              "parts": [("戻る".encode("gbk"), 2001)], "close_parts": [], "intents": [], "end_keys": [27]}],
+            click_miss=b"",
+            begin_input_ref=1,
+        )
+        # 6. v11 BackScene (must not clobber foreground activities or input depth)
+        v11_backscene = pack_scene(
+            11,
+            [(3001, pack_single_part(11, 10, swipe_type=1))],
+            [{"name": b"BgOnlyAct", "file": b"", "act_ver": 3,
+              "parts": [(b"BgPart", 3001)], "close_parts": [], "intents": [], "end_keys": [27]}],
+            begin_input_ref=3,
+        )
+        # 7. v11 single-part UTF-8 payload for PE_LoadPartsNative
+        v11_single_utf8 = pack_i32(11) + pack_single_part(11, 7, swipe_type=4, mtb_text=u8_mtb)
+        # 8. Corrupt/truncated v11 payload (must fail Pass 1 and keep live state intact)
+        v11_truncated = v11_utf8_scene[:-7]
+
+        # Build clean harness combining real parts.c + texture.c + activity.c + save.c + iarray.c
+        r03_src = (ROOT / "test/native/test_rance03_pc_save_regressions.py").read_text(encoding="utf-8")
+        r03_pos = r03_src.index("def test_parts_native_scene_backscene_single_part_and_rollback")
+        m_hdr = re.search(
+            r'(#include <assert\.h>\n#include <stdbool\.h>\n.*?void parts_scrollbar_rebuild\(struct parts \*p\) \{ \(void\)p; \}\nbool parts_scrollbar_update\(struct parts \*p, int ms\) \{ \(void\)p;\(void\)ms; return false; \})',
+            r03_src[r03_pos:],
+            re.DOTALL,
+        )
+        assert m_hdr
+        stubs = m_hdr.group(1)
+        for pat in [
+            r"void PE_ReleaseActivities\(void\) \{\}\n",
+            r"bool parts_has_activities\(void\) \{ return false; \}\n",
+            r"void parts_activities_save\(struct iarray_writer \*w\) \{ \(void\)w; \}\n",
+            r"void parts_activities_load\(struct iarray_reader \*r\) \{ \(void\)r; \}\n",
+            r"void parts_activities_reconcile_legacy\(void\) \{\}\n",
+            r"struct parts_native_activity;\n",
+            r"void parts_activities_restore_native\(const struct parts_native_activity \*a, int n\) \{ \(void\)a;\(void\)n; \}\n",
+            r"void parts_activity_recover_legacy_named\(struct string \*name\) \{ \(void\)name; \}\n",
+            r"int PE_GetSpecialComponentType\(.*?\n",
+            r"void PE_SetSpecialComponentType\(.*?\n",
+            r"void parts_activity_end_session\(void\) \{\}\n",
+            r"void parts_activity_on_part_released\(int no\) \{ \(void\)no; \}\n",
+        ]:
+            stubs = re.sub(pat, "", stubs)
+
+        self_src = Path(__file__).read_text(encoding="utf-8")
+        m_t3 = re.search(r'#include "parts/activity\.c"\n(.*?)\nint main\(void\)', self_src, re.DOTALL)
+        assert m_t3
+        parts_c_txt = (ROOT / "src/parts/parts.c").read_text(encoding="utf-8")
+        pe_stubs = "\n".join(
+            line for line in m_t3.group(1).splitlines()
+            if not (
+                (mfn := re.match(r"^[a-zA-Z_][\w\s\*]*\b(PE_[A-Za-z0-9_]+)\s*\(", line))
+                and re.search(r"\b" + re.escape(mfn.group(1)) + r"\s*\(", parts_c_txt)
+            )
+        )
+
+        extra = r"""
+#include "system4/ex.h"
+#include "system4/utfsjis.h"
+int mainex_v12_register(struct ex *e) { ex_free(e); return 2; }
+int mainex_v12_register_at(int i, struct ex *e) { ex_free(e); return i; }
+void mainex_v12_unregister_activity(int i) { (void)i; }
+int ain_get_struct(struct ain *a, char *name) { (void)a;(void)name; return -1; }
+char *gamedir_path_icase(const char *p) { (void)p; return NULL; }
+const char *parts_utf8_to_cjk_literal_enc(const char *literal, bool gbk) { (void)gbk; return literal ? literal : ""; }
+const char *parts_utf8_to_cjk_literal(const char *literal) { return literal ? literal : ""; }
+int parts_scrollbar_range(struct parts_scrollbar *s) { (void)s; return 1; }
+void parts_widget_create_deferred(struct parts *p, int t) { (void)p;(void)t; }
+void parts_widget_end_batch(struct parts *p) { (void)p; }
+bool parts_cp_add_v14(int parts_no, const struct parts_cp_v14 *src, int state) { (void)parts_no;(void)src;(void)state; return true; }
+void parts_cp_set_last_fill_full_size(int parts_no, int state, bool full_size) { (void)parts_no;(void)state;(void)full_size; }
+void PE_Parts_SetSoundName(int a, struct string *b, int c) { (void)a;(void)b;(void)c; }
+struct flat_layer_state;
+struct flat_timeline;
+struct flat_emitter_birth;
+struct flat_emitter_birth *parts_flat_get_emitter_birth(
+    struct flat_layer_state *state, const struct flat_timeline *tl,
+    int idx, int frame, unsigned inst, bool create) {
+    (void)state;(void)tl;(void)idx;(void)frame;(void)inst;(void)create;
+    return NULL;
+}
+"""
+
+        arrays_c = (
+            to_c_iarray("arr_v8", v8_scene)
+            + to_c_iarray("arr_v9", v9_scene)
+            + to_c_iarray("arr_v10", v10_scene)
+            + to_c_iarray("arr_v11_utf8", v11_utf8_scene)
+            + to_c_iarray("arr_v11_gbk", v11_gbk_scene)
+            + to_c_iarray("arr_v11_back", v11_backscene)
+            + to_c_iarray("arr_v11_single", v11_single_utf8)
+            + to_c_iarray("arr_v11_trunc", v11_truncated)
+        )
+
+        body_c = (
+            stubs + "\n" + extra + "\n"
+            + '#include "hll/iarray.c"\n'
+            + '#include "parts/parts.c"\n'
+            + '#include "parts/texture.c"\n'
+            + '#include "parts/activity.c"\n'
+            + '#include "parts/save.c"\n'
+            + pe_stubs + "\n"
+            + arrays_c
+            + r"""
+static struct page *mk_iarr(const int32_t *w, int n) {
+    struct page *pg = alloc_page(ARRAY_PAGE, AIN_ARRAY_INT, n);
+    pg->a_type = AIN_ARRAY_INT;
+    pg->array.rank = 1;
+    for (int i = 0; i < n; i++) pg->values[i].i = w[i];
+    return pg;
+}
+
+static struct string *u8_vm(const char *u8) {
+    char *c = utf2cjk(u8, strlen(u8), sys4_text_is_gbk);
+    struct string *s = make_string(c, strlen(c));
+    free(c);
+    return s;
+}
+
+int main(void) {
+    sys4_text_is_gbk = true;
+    PE_Init();
+
+    /* 1. v8 scene (act_ver=2, no close_parts, 0-dest intent & 1-empty-dest intent, legacy input loader) */
+    captured_legacy_input_calls = 0;
+    captured_native_input_calls = 0;
+    captured_native_input_depth = -1;
+    struct page *pg = mk_iarr(arr_v8, arr_v8_len);
+    assert(PE_Load(&pg));
+    free_page(pg);
+    assert(captured_click_miss && strcmp(captured_click_miss->text, "miss_v8") == 0);
+    assert(captured_legacy_input_calls == 1 && captured_native_input_calls == 0);
+    struct string *s_v8 = cstr_to_string("ActV8");
+    struct string *s_v8_root = cstr_to_string("Root");
+    struct string *s_btn = cstr_to_string("Btn");
+    assert(PE_IsExistActivity(s_v8));
+    assert(PE_NumofActivityParts(s_v8) == 2);
+    assert(PE_GetActivityPartsNumber(s_v8, s_btn) == 1002);
+    assert(PE_IsExistActivityIntentData(s_v8, s_btn));
+    assert(PE_GetActivityIntentDataType(s_v8, s_btn) == 2);
+    assert(PE_NumofActivityIntentDataDestination(s_v8, s_btn) == 0);
+    assert(PE_IsExistActivityIntentData(s_v8, s_v8_root));
+    assert(PE_GetActivityIntentDataType(s_v8, s_v8_root) == 3);
+    assert(PE_NumofActivityIntentDataDestination(s_v8, s_v8_root) == 1);
+    struct string *d_empty = PE_GetActivityIntentDataDestination(0, s_v8, s_v8_root);
+    assert(strcmp(d_empty->text, "") == 0);
+    free_string(d_empty);
+    assert(PE_NumofActivityEndKey(s_v8) == 1 && PE_IsExistActivityEndKey(s_v8, 27));
+    struct string *s_empty_v8 = cstr_to_string("EmptyV8");
+    assert(PE_IsExistActivity(s_empty_v8) && PE_NumofActivityParts(s_empty_v8) == 0);
+    free_string(s_empty_v8);
+    free_string(s_v8); free_string(s_v8_root); free_string(s_btn);
+
+    /* 2. v9 scene (MultiTextBox padding, legacy input loader) */
+    pg = mk_iarr(arr_v9, arr_v9_len);
+    assert(PE_Load(&pg));
+    free_page(pg);
+    assert(captured_click_miss && strcmp(captured_click_miss->text, "miss_v9") == 0);
+    assert(captured_legacy_input_calls == 2 && captured_native_input_calls == 0);
+    assert(!parts_has_activities()); /* empty CActivityDataList clears prior activities */
+
+    /* 3. v10 scene (ControllerStack begin_input_refcount=2 restored via native depth loader) */
+    PE_SetEnableInput(false);
+    pg = mk_iarr(arr_v10, arr_v10_len);
+    assert(PE_Load(&pg));
+    free_page(pg);
+    assert(captured_click_miss && strcmp(captured_click_miss->text, "miss_v10") == 0);
+    assert(PE_IsEnableInput());
+    assert(captured_legacy_input_calls == 2 && captured_native_input_calls == 1 && captured_native_input_depth == 2);
+
+    /* 4. v11 UTF-8 scene in GBK VM mode (swipe_type, cproc 23/24, act_ver=3, refcount=0, mixed 2-byte UTF-8 '×') */
+    captured_op_count = 0;
+    pg = mk_iarr(arr_v11_utf8, arr_v11_utf8_len);
+    assert(PE_Load(&pg));
+    assert(captured_click_miss && strcmp(captured_click_miss->text, "miss_v11") == 0);
+    assert(captured_legacy_input_calls == 2 && captured_native_input_calls == 2 && captured_native_input_depth == 0);
+    struct parts *p1 = parts_try_get(1001);
+    struct parts *p2 = parts_try_get(1002);
+    assert(p1 && p1->swipe_type == 3);
+    assert(p2 && p2->swipe_type == 2);
+    struct string *exp_mtb = u8_vm("\xe5\xa4\x9a\xe8\xa1\x8c\xe6\x96\x87\xe6\x9c\xac\xc3\x97\xe6\xb5\x8b\xe8\xaf\x95");
+    assert(p1->text_box_text && strcmp(p1->text_box_text->text, exp_mtb->text) == 0);
+    free_string(exp_mtb);
+    /* Verify cproc ops 23 & 24 decoded into PARTS_CP_ALPHA_BLEND_TEXT / PARTS_CP_ONLY_ALPHA_TEXT */
+    assert(p2->states[0].type == PARTS_CONSTRUCTION_PROCESS);
+    struct string *exp_cp = u8_vm("\xe5\x90\x88\xe6\x88\x90\xe6\x96\x87\xe5\xad\x97");
+    int seen_ab = 0, seen_oa = 0;
+    for (int i = 0; i < captured_op_count; i++) {
+        struct parts_cp_op *op = &captured_ops[i];
+        if (op->type == PARTS_CP_ALPHA_BLEND_TEXT) {
+            assert(op->text.text && strcmp(op->text.text->text, exp_cp->text) == 0);
+            seen_ab++;
+        } else if (op->type == PARTS_CP_ONLY_ALPHA_TEXT) {
+            assert(op->text.text && strcmp(op->text.text->text, exp_cp->text) == 0);
+            seen_oa++;
+        }
+    }
+    assert(seen_ab == 1 && seen_oa == 1);
+    free_string(exp_cp);
+    /* Verify v11 act_ver=3 activity restoration */
+    struct string *s_save = u8_vm("\xe3\x82\xbb\xe3\x83\xbc\xe3\x83\x96");
+    struct string *s_root = u8_vm("\xe3\x83\xab\xe3\x83\xbc\xe3\x83\x88\xe3\x83\x91\xe3\x83\xbc\xe3\x83\x84");
+    struct string *s_back = u8_vm("\xe6\x88\xbb\xe3\x82\x8b");
+    assert(PE_IsExistActivity(s_save));
+    assert(PE_GetActivityPartsNumber(s_save, s_root) == 1001);
+    assert(PE_GetActivityPartsNumber(s_save, s_back) == 1002);
+    assert(PE_IsExistActivityCloseParts(s_save, s_back));
+    assert(PE_IsExistActivityIntentData(s_save, s_back));
+    assert(PE_GetActivityIntentDataType(s_save, s_back) == 1);
+    assert(PE_NumofActivityIntentDataDestination(s_save, s_back) == 2);
+    struct string *d0 = PE_GetActivityIntentDataDestination(0, s_save, s_back);
+    struct string *d1 = PE_GetActivityIntentDataDestination(1, s_save, s_back);
+    assert(strcmp(d0->text, "destA") == 0 && strcmp(d1->text, "destB") == 0);
+    free_string(d0); free_string(d1);
+    assert(PE_NumofActivityEndKey(s_save) == 3);
+    assert(PE_IsExistActivityEndKey(s_save, 2) && PE_IsExistActivityEndKey(s_save, 27) && PE_IsExistActivityEndKey(s_save, 32));
+
+    /* 5. BackScene v11 load must NOT clobber foreground activities or input depth */
+    struct page *pg_bg = mk_iarr(arr_v11_back, arr_v11_back_len);
+    assert(PE_LoadBackScene(&pg_bg));
+    free_page(pg_bg);
+    struct string *s_bg_act = cstr_to_string("BgOnlyAct");
+    assert(!PE_IsExistActivity(s_bg_act));
+    assert(PE_IsExistActivity(s_save) && PE_NumofActivityParts(s_save) == 2);
+    assert(captured_legacy_input_calls == 2 && captured_native_input_calls == 2 && captured_native_input_depth == 0);
+    free_string(s_bg_act);
+
+    /* 6. Corrupt/truncated v11 load must fail & preserve live parts, activities, and input depth */
+    struct page *pg_bad = mk_iarr(arr_v11_trunc, arr_v11_trunc_len);
+    assert(!PE_Load(&pg_bad));
+    free_page(pg_bad);
+    assert(parts_try_get(1001) != NULL && parts_try_get(1001)->swipe_type == 3);
+    assert(PE_IsExistActivity(s_save) && PE_NumofActivityParts(s_save) == 2);
+    assert(captured_legacy_input_calls == 2 && captured_native_input_calls == 2 && captured_native_input_depth == 0);
+    free_string(s_save); free_string(s_root); free_string(s_back);
+
+    /* 7. UTF-8 -> SJIS transcoding when sys4_text_is_gbk = false */
+    sys4_text_is_gbk = false;
+    assert(PE_Load(&pg));
+    free_page(pg);
+    s_save = u8_vm("\xe3\x82\xbb\xe3\x83\xbc\xe3\x83\x96");
+    s_back = u8_vm("\xe6\x88\xbb\xe3\x82\x8b");
+    assert(PE_IsExistActivity(s_save));
+    assert(PE_GetActivityPartsNumber(s_save, s_back) == 1002);
+    free_string(s_save); free_string(s_back);
+
+    /* 8. GBK v11 scene with 0xC2 0xA9 ('漏') must NOT be falsely transcoded as UTF-8 */
+    sys4_text_is_gbk = true;
+    pg = mk_iarr(arr_v11_gbk, arr_v11_gbk_len);
+    assert(PE_Load(&pg));
+    free_page(pg);
+    struct parts *p2001 = parts_try_get(2001);
+    assert(p2001 && p2001->swipe_type == 1 && p2001->text_box_text);
+    assert((uint8_t)p2001->text_box_text->text[0] == 0xc2 && (uint8_t)p2001->text_box_text->text[1] == 0xa9);
+    s_save = u8_vm("\xe3\x82\xbb\xe3\x83\xbc\xe3\x83\x96");
+    assert(PE_IsExistActivity(s_save));
+    free_string(s_save);
+
+    /* 9. Single-part PE_LoadPartsNative v11 UTF-8 + swipe_type */
+    struct page *pg_sp = mk_iarr(arr_v11_single, arr_v11_single_len);
+    assert(PE_LoadPartsNative(4001, &pg_sp));
+    free_page(pg_sp);
+    struct parts *p4001 = parts_try_get(4001);
+    assert(p4001 && p4001->swipe_type == 4);
+    exp_mtb = u8_vm("\xe5\xa4\x9a\xe8\xa1\x8c\xe6\x96\x87\xe6\x9c\xac\xc3\x97\xe6\xb5\x8b\xe8\xaf\x95");
+    assert(p4001->text_box_text && strcmp(p4001->text_box_text->text, exp_mtb->text) == 0);
+    free_string(exp_mtb);
+
+    PE_ClearBackScene();
+    PE_ReleaseActivities();
+    parts_release_all();
+    printf("NATIVE_PE_V8_V11_OK\n");
+    return 0;
+}
+"""
+        )
+
+        sdl_cflags = subprocess.run(
+            ["pkg-config", "--cflags", "sdl2"], capture_output=True, text=True
+        ).stdout.split()
+        if not sdl_cflags and Path("/usr/include/SDL2").is_dir():
+            sdl_cflags = ["-I/usr/include/SDL2"]
+        out = compile_and_run(
+            body_c,
+            extra_sources=[
+                LIBSYS4_SRC / "ex.c",
+                LIBSYS4_SRC / "buffer.c",
+                LIBSYS4_SRC / "hashtable.c",
+                LIBSYS4_SRC / "string.c",
+                LIBSYS4_SRC / "system.c",
+                LIBSYS4_SRC / "utfsjis.c",
+                LIBSYS4_SRC / "zlib.c",
+            ],
+            extra_flags=[
+                "-DUSE_GLES",
+                f"-I{LIBSYS4_INC}",
+                f"-I{ROOT / 'include'}",
+                f"-I{ROOT / 'src'}",
+                f"-I{ROOT / 'src/parts'}",
+                "-I/usr/include/cglm",
+                *sdl_cflags,
+            ],
+            extra_libs=["-lSDL2"],
+        )
+        self.assertIn("NATIVE_PE_V8_V11_OK", out)
+
+        # Also directly exercise real input.c parts_input_load_native_depth + PE_BeginInput/PE_EndInput
+        fn_native_depth = extract_function("src/parts/input.c", "void parts_input_load_native_depth(")
+        fn_begin_input = extract_function("src/parts/input.c", "void PE_BeginInput(")
+        fn_end_input = extract_function("src/parts/input.c", "void PE_EndInput(")
+        input_harness = (
+            """
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+static bool parts_v2 = true;
+bool parts_began_click = false;
+static bool parts_input_enabled = true;
+static int input_depth = 0;
+static bool prev_clicking = true, prev_rclicking = true, prev_mclicking = true;
+static bool whole_lclick_down = true, whole_rclick_down = true, whole_mclick_down = true;
+static int clicked_parts = 7, click_down_parts = 7;
+static uint64_t click_touch_press_id = 9;
+static int reset_transient_calls = 0;
+struct parts { int dummy; };
+static struct parts *text_box_focus = NULL;
+static void parts_clear_focus(int c) { (void)c; }
+static void parts_set_focus(struct parts *p, bool f) { (void)p; (void)f; }
+static void reset_whole_key_state(void) {}
+static void swipe_state_reset(void) {}
+static void drag_state_reset(void) {}
+static void reset_transient_pointer_state(void) {
+    reset_transient_calls++;
+    prev_clicking = prev_rclicking = prev_mclicking = false;
+    whole_lclick_down = whole_rclick_down = whole_mclick_down = false;
+    clicked_parts = click_down_parts = 0;
+    click_touch_press_id = 0;
+}
+static void PE_SetEnableInput(bool e) { parts_input_enabled = e; }
+"""
+            + fn_native_depth + "\n" + fn_begin_input + "\n" + fn_end_input + "\n"
+            + """
+int main(void) {
+    /* 1. Nested refcount=2 from runtime depth 0 restores began_click and survives one PE_EndInput */
+    parts_input_enabled = false;
+    parts_input_load_native_depth(2);
+    assert(parts_input_enabled);
+    assert(reset_transient_calls == 1 && !prev_clicking && clicked_parts == 0);
+    assert(input_depth == 2 && parts_began_click);
+    PE_EndInput();
+    assert(input_depth == 1 && parts_began_click);
+    PE_EndInput();
+    assert(input_depth == 0 && !parts_began_click);
+
+    /* 2. Zero refcount clears active input depth; negative refcount clamps to 0 */
+    PE_BeginInput();
+    assert(input_depth == 1 && parts_began_click);
+    parts_input_load_native_depth(0);
+    assert(input_depth == 0 && !parts_began_click);
+    PE_BeginInput();
+    parts_input_load_native_depth(-5);
+    assert(input_depth == 0 && !parts_began_click);
+
+    /* 3. Non-v2 mode preserves began_click boolean without leaking positive input_depth */
+    parts_v2 = false;
+    parts_input_load_native_depth(3);
+    assert(input_depth == 0 && parts_began_click);
+    parts_input_load_native_depth(0);
+    assert(input_depth == 0 && !parts_began_click);
+
+    printf("NATIVE_INPUT_DEPTH_OK\\n");
+    return 0;
+}
+"""
+        )
+        out_input = compile_and_run(input_harness)
+        self.assertIn("NATIVE_INPUT_DEPTH_OK", out_input)
+
 
 class TestSwitchConfirmDialog(unittest.TestCase):
     def test_switch_confirm_dialog_utf8_cjk_controller_and_touch(self):

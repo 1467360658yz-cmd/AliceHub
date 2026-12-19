@@ -469,6 +469,7 @@ bool parts_input_is_busy(void) { return false; }
 void parts_input_save_state(struct iarray_writer *w) { (void)w; }
 void parts_input_load_state(struct iarray_reader *r, int v) { (void)r;(void)v; }
 void parts_input_load_legacy_state(void) {}
+void parts_input_load_native_depth(int d) { (void)d; }
 void PE_UpdateInputState(int t) { (void)t; }
 void PE_ReleaseActivities(void) {}
 bool PE_IsEnableInput(void) { return true; }
@@ -476,6 +477,7 @@ bool parts_has_activities(void) { return false; }
 void parts_activities_save(struct iarray_writer *w) { (void)w; }
 void parts_activities_load(struct iarray_reader *r) { (void)r; }
 void parts_activities_reconcile_legacy(void) {}
+void parts_activities_restore_native(const struct parts_native_activity *a, int n) { (void)a;(void)n; }
 void parts_activity_recover_legacy_named(struct string *name) { (void)name; }
 void PE_ReleaseMessage(void) {}
 struct string *PE_GetClickMissSoundName(void) { return string_ref(&EMPTY_STRING); }
