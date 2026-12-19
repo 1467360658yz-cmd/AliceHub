@@ -2171,7 +2171,7 @@ bool game_rance7_mg = false;
 bool game_night_remaster, game_evenicle2, game_evenicle2_rance;
 bool game_evenicle, game_evenicle_rance, game_evenicle_gaiden;
 bool game_ixseal, game_oyakorankan, game_tsumamigui3, game_tsumamigui3_jun, game_tsumamigui3_ntr;
-bool game_haharanman, game_rance01, game_rance03, game_rance8, game_rance9;
+bool game_haharanman, game_rance01, game_rance03, game_rance03_mg, game_rance8, game_rance9;
 
 static int fnl_open_calls = 0;
 static int rendered_glyph_count = 0;

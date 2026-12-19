@@ -1529,6 +1529,7 @@ int main(void) {
 
 struct config config = {0};
 bool game_rance03 = false;
+bool game_rance03_mg = false;
 bool game_rance6 = false;
 bool game_rance6_mg = false;
 bool game_rance02_mg = false;

@@ -178,6 +178,7 @@ extern bool game_night_remaster;
 extern bool game_oyakorankan;
 extern bool game_toushin3;
 extern bool game_rance03;
+extern bool game_rance03_mg;
 extern bool game_dungeons_and_dolls;
 extern bool game_escalayer_reboot;
 extern bool game_galzoo;

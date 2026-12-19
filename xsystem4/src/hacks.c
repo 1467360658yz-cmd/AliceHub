@@ -67,6 +67,7 @@ bool game_night_remaster = false;
 bool game_oyakorankan = false;
 bool game_toushin3 = false;
 bool game_rance03 = false;
+bool game_rance03_mg = false;
 bool game_dungeons_and_dolls = false;
 bool game_escalayer_reboot = false;
 bool game_galzoo = false;
@@ -939,6 +940,36 @@ static enum ain_text_encoding ain_detect_text_encoding(struct ain *ain, bool *mi
 	return AIN_ENC_UNKNOWN;
 }
 
+static bool ain_messages_look_english(const struct ain *ain)
+{
+	if (!ain || !ain->messages || ain->nr_messages <= 0)
+		return false;
+	unsigned long gbk_score = 0, sjis_score = 0, gbk_low = 0, gbk_invalid = 0;
+	scan_string_array_encoding(ain->messages, ain->nr_messages,
+			&gbk_score, &sjis_score, &gbk_low, &gbk_invalid, NULL);
+	unsigned long ascii_letters = 0;
+	int step = ain->nr_messages > 8192 ? ain->nr_messages / 8192 : 1;
+	for (int i = 0; i < ain->nr_messages; i += step) {
+		if (!ain->messages[i])
+			continue;
+		const unsigned char *s = (const unsigned char *)ain->messages[i]->text;
+		for (size_t j = 0; s[j]; ) {
+			unsigned char c = s[j];
+			if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+				ascii_letters++;
+				j++;
+			} else if (c >= 0x81 && c <= 0xfe && s[j + 1] >= 0x40) {
+				// Skip 2-byte Shift-JIS/GBK pairs so trail bytes in 0x41-0x7A
+				// are never miscounted as English ASCII letters.
+				j += 2;
+			} else {
+				j++;
+			}
+		}
+	}
+	return ascii_letters >= 64 && ascii_letters > (gbk_score + sjis_score) * 8;
+}
+
 static bool config_game_name_has_gbk_marker(const char *name)
 {
 	if (!name)
@@ -997,11 +1028,36 @@ static void apply_rance03_message_layout(struct ain *ain)
 	free(out.buf);
 }
 
+static uint32_t hack_instruction_width(const struct ain *ain, enum opcode op)
+{
+	switch (op) {
+	case NEW:
+		return ain->version >= 11 ? 2u + 2u * 4u : 2u;
+	case CALLHLL:
+		return ain->version >= 11 ? 2u + 3u * 4u : 2u + 2u * 4u;
+	case S_MOD:
+	case OBJSWAP:
+	case DG_STR_TO_METHOD:
+		return ain->version >= 11 ? 2u + 1u * 4u : 2u;
+	default:
+		return 2u + (uint32_t)instructions[op].nr_args * 4u;
+	}
+}
+
+static bool is_rance03_parts_set_pos_func(const struct ain *ain, uint32_t fn_idx)
+{
+	if (!ain || !ain->functions || fn_idx >= (uint32_t)ain->nr_functions)
+		return false;
+	const char *name = ain->functions[fn_idx].name;
+	if (!name)
+		return false;
+	return !strcmp(name, "Parts@setPos") || !strncmp(name, "Parts@setPos#", 13);
+}
+
 static void apply_rance03_card_caption_layout(struct ain *ain)
 {
 	int fno = ain_get_function(ain, "AdvSelectionButton@setPartsPos");
-	int set_pos = ain_get_function(ain, "Parts@setPos");
-	if (fno < 0 || set_pos < 0)
+	if (fno < 0)
 		return;
 	uint32_t end = find_func_end_addr(ain, fno);
 	uint32_t found = 0;
@@ -1010,12 +1066,12 @@ static void apply_rance03_card_caption_layout(struct ain *ain)
 		enum opcode op = LittleEndian_getW(ain->code, address);
 		if (op >= NR_OPCODES)
 			return;
-		int size = instruction_width(op);
-		if (size <= 0 || address + size > end)
+		uint32_t size = hack_instruction_width(ain, op);
+		if (size == 0 || address + size > end)
 			return;
 		if (op == F_PUSH && LittleEndian_getDW(ain->code, address + 2) == old.i
 				&& address + size + 6 <= end && LittleEndian_getW(ain->code, address + size) == CALLMETHOD
-				&& LittleEndian_getDW(ain->code, address + size + 2) == (uint32_t)set_pos) {
+				&& is_rance03_parts_set_pos_func(ain, LittleEndian_getDW(ain->code, address + size + 2))) {
 			if (found)
 				return;
 			found = address + 2;
@@ -1055,8 +1111,8 @@ static void fix_rance03_effect_sound_prefix(struct ain *ain, const char *method,
 		enum opcode op = LittleEndian_getW(ain->code, p);
 		if (op >= NR_OPCODES)
 			return;
-		int size = instruction_width(op);
-		if (size <= 0 || p + size > end)
+		uint32_t size = hack_instruction_width(ain, op);
+		if (size == 0 || p + size > end)
 			return;
 		if (op == PUSH && LittleEndian_getDW(ain->code, p + 2) == (uint32_t)old_skip) {
 			if (count == 2)
@@ -1088,60 +1144,105 @@ static void apply_rance03_effect_sound_paths(struct ain *ain)
 	fix_rance03_effect_sound_prefix(ain, "SceneDungeon@openDungeonEffectFlat", "迷宫", 6, 1);
 }
 
-static void apply_rance03_skill_cooldown_layout(struct ain *ain)
+static bool match_rance03_const_coord(const struct ain *ain, uint32_t addr, uint32_t end,
+		int32_t expected_int, uint32_t *val_off_out, bool *is_float_out, uint32_t *next_out)
 {
-	int fno = ain_get_function(ain, "SkillSelector@setPartsPos");
-	int set_pos = ain_get_function(ain, "Parts@setPos");
-	if (fno < 0 || set_pos < 0 || ain->functions[fno].nr_args)
-		return;
+	if (addr + 6 > end)
+		return false;
+	enum opcode op = LittleEndian_getW(ain->code, addr);
+	if (op == F_PUSH) {
+		union { float f; uint32_t i; } exp = { .f = (float)expected_int };
+		if (LittleEndian_getDW(ain->code, addr + 2) != exp.i)
+			return false;
+		*val_off_out = addr + 2;
+		*is_float_out = true;
+		*next_out = addr + 6;
+		return true;
+	}
+	if (op == PUSH) {
+		if ((int32_t)LittleEndian_getDW(ain->code, addr + 2) != expected_int)
+			return false;
+		*val_off_out = addr + 2;
+		*is_float_out = false;
+		uint32_t next = addr + 6;
+		if (next + 2 <= end && LittleEndian_getW(ain->code, next) == ITOF)
+			next += 2;
+		*next_out = next;
+		return true;
+	}
+	return false;
+}
+
+struct rance03_cooldown_patch_site {
+	uint32_t x_off;
+	uint32_t y_off;
+	bool x_is_float;
+	bool y_is_float;
+};
+
+static bool scan_rance03_skill_cooldown_func(struct ain *ain, int fno,
+		struct rance03_cooldown_patch_site *site_out, int *match_count)
+{
+	if (fno < 0 || fno >= ain->nr_functions)
+		return true;
 	uint32_t begin = ain->functions[fno].address;
 	uint32_t end = find_func_end_addr(ain, fno);
-	uint32_t found = 0;
-	union { float f; uint32_t i; } old_x = { .f = -30.f }, old_y = { .f = 18.f };
 	for (uint32_t p = begin; p + 2 <= end;) {
 		enum opcode op = LittleEndian_getW(ain->code, p);
 		if (op >= NR_OPCODES)
-			return;
-		int size = instruction_width(op);
-		if (size <= 0 || p + size > end)
-			return;
-		if (op == F_PUSH && p >= begin + 8 && p + 18 <= end
-				&& LittleEndian_getW(ain->code, p - 8) == PUSH
-				&& LittleEndian_getDW(ain->code, p - 6) == 8
-				&& LittleEndian_getW(ain->code, p - 2) == REF
-				&& LittleEndian_getDW(ain->code, p + 2) == old_x.i
-				&& LittleEndian_getW(ain->code, p + 6) == F_PUSH
-				&& LittleEndian_getDW(ain->code, p + 8) == old_y.i
-				&& LittleEndian_getW(ain->code, p + 12) == CALLMETHOD
-				&& LittleEndian_getDW(ain->code, p + 14) == (uint32_t)set_pos) {
-			if (found)
-				return;
-			found = p;
+			return false;
+		uint32_t size = hack_instruction_width(ain, op);
+		if (size == 0 || p + size > end)
+			return false;
+		uint32_t x_off = 0, y_off = 0, after_x = 0, after_y = 0;
+		bool x_is_float = false, y_is_float = false;
+		if ((op == F_PUSH || op == PUSH)
+				&& match_rance03_const_coord(ain, p, end, -30, &x_off, &x_is_float, &after_x)
+				&& match_rance03_const_coord(ain, after_x, end, 18, &y_off, &y_is_float, &after_y)
+				&& after_y + 6 <= end
+				&& LittleEndian_getW(ain->code, after_y) == CALLMETHOD
+				&& is_rance03_parts_set_pos_func(ain, LittleEndian_getDW(ain->code, after_y + 2))) {
+			(*match_count)++;
+			if (*match_count > 1)
+				return false;
+			*site_out = (struct rance03_cooldown_patch_site){
+				.x_off = x_off,
+				.y_off = y_off,
+				.x_is_float = x_is_float,
+				.y_is_float = y_is_float,
+			};
 		}
 		p += size;
 	}
-	if (found) {
-		// parts[8] uses origin_mode=2 (top-center, origin_offset.x=-45, y=0) after R03 remapping;
-		// pos=(59, 16) places the 90x90 cooldown overlay at (14, 16), centered on (59, 61).
-		union { float f; uint32_t i; } x = { .f = 59.f }, y = { .f = 16.f };
-		LittleEndian_putDW(ain->code, found + 2, x.i);
-		LittleEndian_putDW(ain->code, found + 8, y.i);
-	}
+	return true;
 }
 
-static uint32_t hack_instruction_width(const struct ain *ain, enum opcode op)
+static void apply_rance03_skill_cooldown_layout(struct ain *ain)
 {
-	switch (op) {
-	case NEW:
-		return ain->version >= 11 ? 2u + 2u * 4u : 2u;
-	case CALLHLL:
-		return ain->version >= 11 ? 2u + 3u * 4u : 2u + 2u * 4u;
-	case S_MOD:
-	case OBJSWAP:
-	case DG_STR_TO_METHOD:
-		return ain->version >= 11 ? 2u + 1u * 4u : 2u;
-	default:
-		return 2u + (uint32_t)instructions[op].nr_args * 4u;
+	struct rance03_cooldown_patch_site site = {0};
+	int match_count = 0;
+	int fno = ain_get_function(ain, "SkillSelector@setPartsPos");
+	if (fno >= 0) {
+		if (!scan_rance03_skill_cooldown_func(ain, fno, &site, &match_count))
+			return;
+	}
+	if (match_count == 0) {
+		for (int i = 0; i < ain->nr_functions; i++) {
+			if (i == fno || !ain->functions[i].name)
+				continue;
+			if (strncmp(ain->functions[i].name, "SkillSelector@", 14) != 0)
+				continue;
+			if (!scan_rance03_skill_cooldown_func(ain, i, &site, &match_count) && match_count > 1)
+				return;
+		}
+	}
+	if (match_count == 1) {
+		// The cooldown prohibited-circle overlay uses origin_mode=2 (top-center,
+		// origin_offset.x=-45, y=0) after R03 remapping; pos=(59, 16) places the
+		// 90x90 overlay at (14, 16), centered on (59, 61) over the card cooldown digit.
+		union { float f; uint32_t i; } x_f = { .f = 59.f }, y_f = { .f = 16.f };
+		LittleEndian_putDW(ain->code, site.x_off, site.x_is_float ? x_f.i : 59u);
+		LittleEndian_putDW(ain->code, site.y_off, site.y_is_float ? y_f.i : 16u);
 	}
 }
 
@@ -1698,6 +1799,7 @@ void apply_game_specific_hacks(struct ain *ain)
 	game_oyakorankan = false;
 	game_toushin3 = false;
 	game_rance03 = false;
+	game_rance03_mg = false;
 	game_dungeons_and_dolls = false;
 	game_escalayer_reboot = false;
 	game_galzoo = false;
@@ -1777,10 +1879,12 @@ void apply_game_specific_hacks(struct ain *ain)
 			|| ain_get_global(ain, "\xca\xc0\xc9\xab\xb0\xa9") >= 0)
 		&& (ain_get_global(ain, "\xb6\xd9\xcf") >= 0
 			|| ain_get_global(ain, "\xa5\xab\xa5\xeb\xa5\xde") >= 0);
-	game_rance03 = ain->version == 6
+	game_rance03 = ain->version >= 6 && ain->version <= 11
 		&& ain_get_struct(ain, "CMessageTextView") >= 0
 		&& ain_get_global(ain, "g_playerCommonParam") >= 0
-		&& ain_get_function(ain, "SceneCamp@onClickSaveLion") >= 0;
+		&& (ain_get_function(ain, "SceneCamp@onClickSaveLion") >= 0
+			|| (ain_get_function(ain, "SceneDungeon@run") >= 0
+				&& ain_get_function(ain, "FullScreenFlat@init") >= 0));
 	game_escalayer_reboot = ain->version == 6
 		&& ain_get_function(ain, "C_BATTLE_PLAYER_RESULT_COMMAND@SetEscalayerPunch") >= 0;
 	game_ixseal = ain->version == 11
@@ -1941,6 +2045,7 @@ void apply_game_specific_hacks(struct ain *ain)
 	if (game_evenicle2)
 		fix_evenicle_reverse_erase_loop(ain, "CReservePolyMotion@EraseUnnecessaryInList");
 	if (game_rance03) {
+		game_rance03_mg = !sys4_text_is_gbk && ain_messages_look_english(ain);
 		apply_rance03_message_layout(ain);
 		apply_rance03_card_caption_layout(ain);
 		apply_rance03_effect_sound_paths(ain);

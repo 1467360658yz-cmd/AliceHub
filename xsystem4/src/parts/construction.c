@@ -1757,6 +1757,7 @@ bool parts_build_construction_process(struct parts *parts,
 	bool ok = false;
 	bool is_rgb_tex = false;
 	bool preserve_blur_target = false;
+	bool fresh_create_rgba = false;
 	struct parts_cp_op *first_op = TAILQ_FIRST(&cproc->ops);
 	if (first_op && (first_op->type == PARTS_CP_CREATE ||
 	                 first_op->type == PARTS_CP_CREATE_PIXEL_ONLY ||
@@ -1811,12 +1812,15 @@ bool parts_build_construction_process(struct parts *parts,
 		case PARTS_CP_CREATE:
 			is_rgb_tex = false;
 			preserve_blur_target = false;
+			fresh_create_rgba = false;
 			gfx_end_draw_target();
 			if (!build_create(parts, cproc, &op->create))
 				goto done;
+			fresh_create_rgba = true;
 			gfx_begin_draw_target(&cproc->common.texture);
 			break;
 		case PARTS_CP_CREATE_PIXEL_ONLY:
+			fresh_create_rgba = false;
 			gfx_end_draw_target();
 			if (!build_create_pixel_only(parts, cproc, &op->create))
 				goto done;
@@ -1827,44 +1831,54 @@ bool parts_build_construction_process(struct parts *parts,
 		case PARTS_CP_CG:
 			is_rgb_tex = false;
 			preserve_blur_target = false;
+			fresh_create_rgba = false;
 			gfx_end_draw_target();
 			if (!build_cg(parts, cproc, &op->cg))
 				goto done;
 			gfx_begin_draw_target(&cproc->common.texture);
 			break;
 		case PARTS_CP_FILL:
+			fresh_create_rgba = false;
 			if (!build_fill(cproc, &op->fill))
 				goto done;
 			break;
 		case PARTS_CP_FILL_ALPHA_COLOR:
+			fresh_create_rgba = false;
 			if (!build_fill_alpha_color(cproc, &op->fill))
 				goto done;
 			break;
 		case PARTS_CP_FILL_AMAP:
+			fresh_create_rgba = false;
 			if (!build_fill_amap(cproc, &op->fill))
 				goto done;
 			break;
 		case PARTS_CP_FILL_WITH_ALPHA:
+			fresh_create_rgba = false;
 			if (!build_fill_with_alpha(cproc, &op->fill))
 				goto done;
 			break;
 		case PARTS_CP_FILL_GRADATION_HORIZON:
+			fresh_create_rgba = false;
 			if (!build_fill_gradation_horizon(cproc, &op->fill))
 				goto done;
 			break;
 		case PARTS_CP_MUL_AMAP_GRADATION_HORIZON:
+			fresh_create_rgba = false;
 			if (!build_mul_amap_gradation(cproc, &op->fill, false))
 				goto done;
 			break;
 		case PARTS_CP_MUL_AMAP_GRADATION_VERTICAL:
+			fresh_create_rgba = false;
 			if (!build_mul_amap_gradation(cproc, &op->fill, true))
 				goto done;
 			break;
 		case PARTS_CP_DRAW_RECT:
+			fresh_create_rgba = false;
 			if (!build_draw_rect(cproc, &op->fill))
 				goto done;
 			break;
 		case PARTS_CP_DRAW_LINE:
+			fresh_create_rgba = false;
 			if (!cproc->common.texture.handle)
 				goto done;
 			gfx_draw_line(&cproc->common.texture, op->line.x0, op->line.y0,
@@ -1874,51 +1888,81 @@ bool parts_build_construction_process(struct parts *parts,
 			break;
 		case PARTS_CP_DRAW_CUT_CG:
 		case PARTS_CP_ALPHA_BLEND_CUT_CG:
+			fresh_create_rgba = false;
 			if (!build_draw_cut_cg(cproc, op) && !cproc->common.texture.handle)
 				goto done;
 			break;
 		case PARTS_CP_COPY_CUT_CG:
+			fresh_create_rgba = false;
 			if (!build_copy_cut_cg(cproc, &op->cut_cg) && !cproc->common.texture.handle)
 				goto done;
 			break;
 		case PARTS_CP_ONLY_ALPHA_CUT_CG:
+			fresh_create_rgba = false;
 			if (!build_only_alpha_cut_cg(cproc, &op->cut_cg) && !cproc->common.texture.handle)
 				goto done;
 			break;
 		case PARTS_CP_BLEND_CG:
+			fresh_create_rgba = false;
 			if (!build_blend_cg(cproc, &op->cg) && !cproc->common.texture.handle)
 				goto done;
 			break;
 		case PARTS_CP_DRAW_TEXT:
+			fresh_create_rgba = false;
 			if (!build_text_ex(cproc, &op->text, RENDER_BLENDED, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_COPY_TEXT:
+			// Clear an unpainted Create() canvas to transparent so margins past the
+			// rendered text width (e.g. fractional .fnl widths in Rance 01 EN) do not
+			// remain opaque black from build_create().
+			if (fresh_create_rgba && cproc->common.texture.handle) {
+				gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
+						cproc->common.texture.w, cproc->common.texture.h,
+						0, 0, 0, 0);
+			}
+			fresh_create_rgba = false;
 			if (!build_text_ex(cproc, &op->text, RENDER_COPY, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_ALPHA_BLEND_TEXT:
+			if (fresh_create_rgba && cproc->common.texture.handle) {
+				gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
+						cproc->common.texture.w, cproc->common.texture.h,
+						0, 0, 0, 0);
+			}
+			fresh_create_rgba = false;
 			if (!build_text_ex(cproc, &op->text, RENDER_BLEND_ALPHA, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_ONLY_ALPHA_TEXT:
+			if (fresh_create_rgba && cproc->common.texture.handle) {
+				gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
+						cproc->common.texture.w, cproc->common.texture.h,
+						0, 0, 0, 0);
+			}
+			fresh_create_rgba = false;
 			if (!build_text_ex(cproc, &op->text, RENDER_ALPHA_ONLY, text_boxes, nr_text_boxes))
 				goto done;
 			break;
 		case PARTS_CP_GRAY_FILTER:
+			fresh_create_rgba = false;
 			if (!build_gray_filter(cproc, &op->filter))
 				goto done;
 			break;
 		case PARTS_CP_ADD_FILTER:
+			fresh_create_rgba = false;
 			if (!build_add_filter(cproc, &op->filter))
 				goto done;
 			break;
 		case PARTS_CP_MUL_FILTER:
+			fresh_create_rgba = false;
 			if (!build_mul_filter(cproc, &op->filter))
 				goto done;
 			break;
 		case PARTS_CP_HBLUR_FILTER:
 		case PARTS_CP_VBLUR_FILTER: {
+			fresh_create_rgba = false;
 			bool vert1 = (op->type == PARTS_CP_VBLUR_FILTER);
 			struct parts_cp_op *next_op = TAILQ_NEXT(op, entry);
 			if (next_op && (next_op->type == PARTS_CP_HBLUR_FILTER || next_op->type == PARTS_CP_VBLUR_FILTER)
@@ -1940,6 +1984,7 @@ bool parts_build_construction_process(struct parts *parts,
 			break;
 		}
 		case PARTS_CP_V14:
+			fresh_create_rgba = false;
 			if (!build_v14(cproc, &op->v14))
 				goto done;
 			break;
