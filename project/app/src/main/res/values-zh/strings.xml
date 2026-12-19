@@ -262,6 +262,7 @@
     <string name="font_settings_reset">恢复默认设置</string>
     <string name="font_settings_applied">已将 %1$s 设为该游戏的字体</string>
     <string name="font_settings_reset_done">已将该字体的字体大小、字间距、行距和防溢出设置恢复默认</string>
+    <string name="game_restart_required_toast">游戏正在运行，重启游戏后生效</string>
     <string name="font_settings_restart_hint">游戏正在运行，请退出游戏并从启动器重新进入以应用新字体</string>
     <string name="font_settings_import_done">已导入字体：%1$s</string>
     <string name="font_settings_import_failed">导入失败：%1$s</string>

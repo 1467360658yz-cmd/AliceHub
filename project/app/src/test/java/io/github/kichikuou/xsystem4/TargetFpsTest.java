@@ -82,6 +82,26 @@ public class TargetFpsTest {
         }
     }
 
+    @Test public void changingTargetFpsWhileGameRunsShowsRestartToast() throws Exception {
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            android.app.ActivityManager manager = activity.getSystemService(android.app.ActivityManager.class);
+            Shadows.shadowOf(manager).setProcesses(java.util.Collections.singletonList(
+                    new android.app.ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", 9133,
+                            new String[]{activity.getPackageName()})));
+            org.robolectric.shadows.ShadowToast.reset();
+
+            activity.findViewById(R.id.row_settings_target_fps).performClick();
+            AlertDialog picker = ShadowAlertDialog.getLatestAlertDialog();
+            Shadows.shadowOf(picker).clickOnItem(3);
+
+            assertEquals(activity.getString(R.string.game_restart_required_toast),
+                    org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+        }
+    }
+
     @Test public void gameAndDeveloperSettingsNoLongerExposeRateControls() {
         Context context = RuntimeEnvironment.getApplication();
         String app = context.getResources().getResourcePackageName(R.id.row_settings_target_fps);

@@ -269,6 +269,7 @@
     <string name="font_settings_reset">Reset Settings</string>
     <string name="font_settings_applied">Now using %1$s for this game</string>
     <string name="font_settings_reset_done">Reset the size, letter spacing, line spacing and overflow guard of this font to defaults</string>
+    <string name="game_restart_required_toast">The game is running. Restart the game to apply this change.</string>
     <string name="font_settings_restart_hint">The game is running. Quit the game and relaunch it from the hub to apply the font.</string>
     <string name="font_settings_import_done">Imported font: %1$s</string>
     <string name="font_settings_import_failed">Import failed: %1$s</string>

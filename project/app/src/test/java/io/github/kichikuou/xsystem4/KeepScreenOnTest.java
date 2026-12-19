@@ -88,6 +88,19 @@ public class KeepScreenOnTest {
         );
     }
 
+    @Test public void gameKeepScreenOnDoesNotLeakToAnotherActivityWindow() {
+        int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        try (ActivityController<Activity> game = Robolectric.buildActivity(Activity.class).setup();
+             ActivityController<Activity> launcher = Robolectric.buildActivity(Activity.class).setup()) {
+            GameScreenOn.INSTANCE.apply(game.get().getWindow(), true);
+            assertNotEquals(0, game.get().getWindow().getAttributes().flags & flag);
+            assertTrue(game.get().getWindow().getDecorView().getKeepScreenOn());
+
+            assertEquals(0, launcher.get().getWindow().getAttributes().flags & flag);
+            assertFalse(launcher.get().getWindow().getDecorView().getKeepScreenOn());
+        }
+    }
+
     @Test public void renderEnvMapsKeepScreenOnToSdlScreensaverHint() {
         Context context = RuntimeEnvironment.getApplication();
         DeveloperConfig.Config enabledCfg = setKeepScreenOn(context, true);

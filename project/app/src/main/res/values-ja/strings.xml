@@ -262,6 +262,7 @@
     <string name="font_settings_reset">設定をリセット</string>
     <string name="font_settings_applied">%1$s をこのゲームのフォントに設定しました</string>
     <string name="font_settings_reset_done">このフォントの文字サイズ・文字間隔・行間・はみ出し防止を標準に戻しました</string>
+    <string name="game_restart_required_toast">ゲーム実行中です。再起動すると反映されます</string>
     <string name="font_settings_restart_hint">ゲーム起動中です。ゲームを終了し、ランチャーから起動し直すとフォントが反映されます</string>
     <string name="font_settings_import_done">フォントを追加しました：%1$s</string>
     <string name="font_settings_import_failed">追加に失敗しました：%1$s</string>

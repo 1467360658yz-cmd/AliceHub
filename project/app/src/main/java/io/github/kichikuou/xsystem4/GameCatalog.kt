@@ -12167,7 +12167,7 @@ object GameCatalog {
         val instanceKey = LinkedGameStorage.resolveSaveDirBaseName(activity, item.path)
         val upscaling = GameUpscaling.getConfig(activity, item.path)
         val targetRoot = item.path.path
-        val startGame = {
+        fun startGame(clearTask: Boolean) {
             startXSystem4Activity(
                 context = activity,
                 gameRoot = targetRoot,
@@ -12176,7 +12176,8 @@ object GameCatalog {
                 textEncoding = selectedEncoding,
                 gameFont = selectedFont,
                 instanceKey = instanceKey,
-                upscaling = upscaling
+                upscaling = upscaling,
+                clearTask = clearTask
             )
         }
         val runningState = getRunningGameState(activity)
@@ -12203,7 +12204,9 @@ object GameCatalog {
                     waitForGameProcessExit(
                         activity = activity,
                         onExited = {
-                            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir, startGame)
+                            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                                startGame(clearTask = true)
+                            }
                         }
                     )
                 }
@@ -12218,18 +12221,47 @@ object GameCatalog {
             waitForGameProcessExit(
                 activity = activity,
                 onExited = {
-                    WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir, startGame)
+                    WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                        startGame(clearTask = true)
+                    }
                 }
             )
             return
         }
 
         if (!running) {
-            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir, startGame)
+            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                startGame(clearTask = true)
+            }
             return
         }
 
-        startGame()
+        startGame(clearTask = false)
+    }
+
+    internal fun removeGameTasks(context: Context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        val gameClassName = XSystem4Activity::class.java.name
+        try {
+            for (task in am.appTasks.orEmpty()) {
+                val info = try {
+                    task.taskInfo
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                val matchesGameTask =
+                    info.baseIntent.component?.className == gameClassName ||
+                        info.baseActivity?.className == gameClassName ||
+                        info.topActivity?.className == gameClassName
+                if (matchesGameTask) {
+                    try {
+                        task.finishAndRemoveTask()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     fun killRunningGameProcess(context: Context) {
@@ -12242,6 +12274,7 @@ object GameCatalog {
         } catch (_: Throwable) {
         }
         clearRunningGameRoot(context)
+        removeGameTasks(context)
     }
 
     /** Shows the standard local-game import chooser for an archive/image, directory copy, or direct path link. */
@@ -12304,13 +12337,23 @@ object GameCatalog {
         textEncoding: String = GameTextEncoding.AUTO,
         gameFont: String? = null,
         instanceKey: String? = null,
-        upscaling: GameUpscalingConfig
+        upscaling: GameUpscalingConfig,
+        clearTask: Boolean = false
     ) {
         WebDavSaveSync.markGameSessionStarted(context, File(saveDir))
         val normalizedEncoding = GameTextEncoding.normalize(textEncoding)
         val i = Intent().apply {
             setClass(context.applicationContext, XSystem4Activity::class.java)
-            addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            // XSystem4Activity has its own taskAffinity, so NEW_TASK puts the running game in a
+            // separate task/window. On a fresh or restarted launch, CLEAR_TASK discards any stale
+            // dead-process ActivityRecord/icicle so Android creates a fresh instance with the new
+            // game and launch settings; resuming the active session uses SINGLE_TOP to reuse it.
+            val taskFlags = if (clearTask) {
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            } else {
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            addFlags(taskFlags)
             putExtra(XSystem4Activity.EXTRA_GAME_ROOT, gameRoot)
             putExtra(XSystem4Activity.EXTRA_SAVE_DIR, saveDir)
             if (!instanceKey.isNullOrBlank()) {

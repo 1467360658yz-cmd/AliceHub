@@ -1,5 +1,6 @@
 package io.github.kichikuou.xsystem4;
 
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
@@ -18,6 +19,7 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowEnvironment;
+import org.robolectric.shadows.ShadowToast;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -305,6 +307,14 @@ public class System4BootEntryTest {
             assertEquals("setting name stays on the left", activity.getString(R.string.hub_boot_entry), bootLabel.getText().toString());
             assertEquals("setting value is shown in the right pill", activity.getString(R.string.hub_boot_entry_default), bootValue.getText().toString());
 
+            ActivityManager manager = activity.getSystemService(ActivityManager.class);
+            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                    new ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", 9132,
+                            new String[]{activity.getPackageName()})));
+            GameCatalog.INSTANCE.writeRunningGameRoot(activity, gameDir.getPath());
+            ShadowToast.reset();
+
             activity.findViewById(R.id.btn_hub_switch_boot_entry).performClick();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(dialog);
@@ -313,7 +323,12 @@ public class System4BootEntryTest {
 
             assertEquals("ChineseLauncher.ini", System4BootEntry.getSelectedEntry(context, gameDir));
             assertEquals("ChineseLauncher.ini", bootValue.getText().toString());
+            assertEquals("editing the running game's launch entry must warn about a restart",
+                    activity.getString(R.string.game_restart_required_toast),
+                    ShadowToast.getTextOfLatestToast());
             assertFalse(dialog.isShowing());
+            GameCatalog.INSTANCE.clearRunningGameRoot(activity);
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
         } finally {
             System4BootEntry.clearSelectedEntry(context, gameDir);
             deleteRecursively(gameDir);

@@ -27,6 +27,9 @@ internal fun targetFpsPicker(
                 current.copy(targetFps = choices[which])
             }
             onSaved(saved)
+            if (saved.targetFps != config.targetFps) {
+                GameRestartHint.showIfGameRunning(context)
+            }
             dialog.dismiss()
         }
         .setNegativeButton(R.string.cancel, null)

@@ -213,6 +213,30 @@ public class DeveloperSettingsTest {
     }
 
     @Test
+    public void changingDeveloperSettingWhileGameRunsShowsRestartToast() {
+        Context context = RuntimeEnvironment.getApplication();
+        DeveloperConfig.INSTANCE.reset(context);
+        try (ActivityController<DeveloperSettingsActivity> controller =
+                     Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
+            DeveloperSettingsActivity activity = controller.get();
+            android.app.ActivityManager manager = activity.getSystemService(android.app.ActivityManager.class);
+            Shadows.shadowOf(manager).setProcesses(java.util.Collections.singletonList(
+                    new android.app.ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", 9134,
+                            new String[]{activity.getPackageName()})));
+            org.robolectric.shadows.ShadowToast.reset();
+
+            activity.findViewById(R.id.row_dev_full_log).performClick();
+
+            assertEquals(activity.getString(R.string.game_restart_required_toast),
+                    org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+        } finally {
+            DeveloperConfig.INSTANCE.reset(context);
+            DeveloperLogger.INSTANCE.clearDebugLogs(context);
+        }
+    }
+
+    @Test
     public void fullLogUsesPrivateFilesDirAndLogcatKeepsNewestLines() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         java.io.File logFile = DeveloperLogger.INSTANCE.fullLogFile(context);
