@@ -387,15 +387,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
 
     private fun startImportFonts() {
         if (importInProgress) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            startActivityForResult(intent, REQ_IMPORT_FONTS)
-        } catch (_: Throwable) {
+        if (!DocumentPickerLauncher.launch(this, REQ_IMPORT_FONTS, allowMultiple = true)) {
             Toast.makeText(
                 this, getString(R.string.font_settings_import_failed, getString(R.string.font_import_unsupported)),
                 Toast.LENGTH_LONG

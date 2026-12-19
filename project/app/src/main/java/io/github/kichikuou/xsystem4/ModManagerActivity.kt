@@ -829,30 +829,17 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 .setItems(options) { _, which ->
                     when (which) {
                         0 -> {
-                            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                                addCategory(Intent.CATEGORY_OPENABLE)
-                                type = "*/*"
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
                             val chooseTitle = getString(
                                 if (isCnPatch) R.string.cn_patch_choose_zip else R.string.mod_choose_zip
                             )
-                            try {
-                                startActivityForResult(
-                                    Intent.createChooser(i, chooseTitle),
-                                    REQ_MOD_LOCAL_ARCHIVE
-                                )
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(
+                            if (!DocumentPickerLauncher.launch(
                                     this,
-                                    GamepadBridge.tr(
-                                        this,
-                                        "未找到可用的文件选择器",
-                                        "ファイルピッカーが見つかりません",
-                                        "No file picker available"
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    REQ_MOD_LOCAL_ARCHIVE,
+                                    allowMultiple = false,
+                                    fallbackChooserTitle = chooseTitle
+                                )
+                            ) {
+                                DocumentPickerLauncher.showUnavailable(this)
                             }
                         }
                         1 -> {

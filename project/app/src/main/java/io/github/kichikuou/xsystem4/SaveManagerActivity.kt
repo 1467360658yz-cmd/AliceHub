@@ -2062,12 +2062,15 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun chooseImportFiles() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        if (!DocumentPickerLauncher.launch(
+                this,
+                REQ_IMPORT_FILES,
+                allowMultiple = true,
+                fallbackChooserTitle = getString(R.string.save_chooser_import_files)
+            )
+        ) {
+            DocumentPickerLauncher.showUnavailable(this)
         }
-        startActivityForResult(Intent.createChooser(intent, getString(R.string.save_chooser_import_files)), REQ_IMPORT_FILES)
     }
 
     private fun chooseExportZip(asPc: Boolean) {

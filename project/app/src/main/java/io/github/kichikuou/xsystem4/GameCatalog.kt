@@ -12270,15 +12270,15 @@ object GameCatalog {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
-                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (!DocumentPickerLauncher.launch(
+                                activity,
+                                archiveReqCode,
+                                allowMultiple = false,
+                                fallbackChooserTitle = activity.getString(R.string.choose_a_file)
+                            )
+                        ) {
+                            DocumentPickerLauncher.showUnavailable(activity)
                         }
-                        activity.startActivityForResult(
-                            Intent.createChooser(i, activity.getString(R.string.choose_a_file)),
-                            archiveReqCode
-                        )
                     }
                     1 -> {
                         activity.startActivityForResult(
