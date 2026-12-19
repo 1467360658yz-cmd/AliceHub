@@ -43,6 +43,7 @@ object AppSettings {
     private const val KEY_LEGACY_DOWNLOAD_ROUTE_CLEARED = "legacy_download_route_cleared_v1"
     private const val KEY_CHECK_FOR_UPDATES = "check_for_updates"
     private const val KEY_DOWNLOAD_CONCURRENCY = "download_concurrency"
+    private const val KEY_PUBLIC_STORAGE_DIRECTORY = "public_storage_directory"
     private const val KEY_BASE_SIZE_PREFIX = "base_size_"
     private const val LANG_FILE_NAME = ".app_lang"
     private const val THEME_FILE_NAME = ".app_theme"
@@ -608,6 +609,24 @@ object AppSettings {
 
     fun setPublicStorage(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("public_storage", enabled).apply()
+        AppStorage.invalidateStoragePreparationCache()
+    }
+
+    /** An optional absolute path overriding the default shared-storage directory. */
+    fun getPublicStorageDirectory(context: Context): String? =
+        prefs(context).getString(KEY_PUBLIC_STORAGE_DIRECTORY, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && File(it).isAbsolute }
+
+    /** Pass null (or the default path) to return to the default shared-storage directory. */
+    fun setPublicStorageDirectory(context: Context, path: String?) {
+        val clean = path?.trim()?.takeIf { it.isNotEmpty() && File(it).isAbsolute }
+        val normalized = clean?.let { File(it).toPath().normalize() }
+        val isDefault = normalized == AppStorage.defaultSharedStorageDirectory().toPath().normalize()
+        val editor = prefs(context).edit()
+        if (clean == null || isDefault) editor.remove(KEY_PUBLIC_STORAGE_DIRECTORY)
+        else editor.putString(KEY_PUBLIC_STORAGE_DIRECTORY, normalized.toString())
+        editor.apply()
         AppStorage.invalidateStoragePreparationCache()
     }
 

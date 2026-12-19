@@ -58,6 +58,7 @@ class SettingsActivity : ThemedActivity() {
         const val RECENT_SHARED_REPORT_PROTECT_MS = 3_600_000L
         const val SETTINGS_LINK_DIR_REQ = 41
         private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
+        private const val STATE_PENDING_PUBLIC_DIR_PERMISSION = "STATE_PENDING_PUBLIC_DIR_PERMISSION"
     }
 
     private data class CacheScanResult(
@@ -75,6 +76,7 @@ class SettingsActivity : ThemedActivity() {
     private var clearingCache: Boolean = false
     private var scanningCacheForClear: Boolean = false
     private var pendingLinkAfterStoragePermission: Boolean = false
+    private var pendingPublicStorageDirectoryAfterPermission: Boolean = false
     private val trackedDialogs = mutableListOf<Dialog>()
 
     private fun <T : Dialog> trackDialog(dlg: T, applyCustomTheme: Boolean = true): T {
@@ -102,6 +104,8 @@ class SettingsActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
+        pendingPublicStorageDirectoryAfterPermission =
+            savedInstanceState?.getBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION) == true
         setContentView(R.layout.activity_settings)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
@@ -235,6 +239,7 @@ class SettingsActivity : ThemedActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
+        outState.putBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION, pendingPublicStorageDirectoryAfterPermission)
     }
 
     override fun onResume() {
@@ -243,6 +248,12 @@ class SettingsActivity : ThemedActivity() {
             skipInitialResumeRefresh = false
         } else {
             refreshSettingsUi()
+        }
+        if (pendingPublicStorageDirectoryAfterPermission && AppStorage.hasPermission(this)) {
+            pendingPublicStorageDirectoryAfterPermission = false
+            refreshStorageLabel()
+            showPublicStorageDirectoryDialog()
+            return
         }
         if (!SharedStorageMigration.attach(this, ::refreshStorageLabel)) {
             SharedStorageMigration.showPendingFailureNotice(this)
@@ -259,6 +270,12 @@ class SettingsActivity : ThemedActivity() {
                 if (AppStorage.hasPermission(this)) {
                     startDirectPathLinkFlow()
                 }
+            } else if (pendingPublicStorageDirectoryAfterPermission) {
+                pendingPublicStorageDirectoryAfterPermission = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    showPublicStorageDirectoryDialog()
+                }
             } else {
                 applyStoragePermission()
             }
@@ -274,6 +291,12 @@ class SettingsActivity : ThemedActivity() {
                 if (AppStorage.hasPermission(this)) {
                     startDirectPathLinkFlow()
                 }
+            } else if (pendingPublicStorageDirectoryAfterPermission) {
+                pendingPublicStorageDirectoryAfterPermission = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    showPublicStorageDirectoryDialog()
+                }
             } else {
                 applyStoragePermission()
             }
@@ -286,6 +309,20 @@ class SettingsActivity : ThemedActivity() {
                 uri = uri,
                 onResolvedDir = { dir -> linkExternalDirectory(dir) },
                 onTrackDialog = { trackDialog(it) }
+            )
+            return
+        }
+        if (requestCode == PublicStorageDirectoryUi.REQUEST_CODE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            PublicStorageDirectoryUi.handlePickedTreeUri(
+                activity = this,
+                uri = uri,
+                onTrackDialog = { trackDialog(it) },
+                onApplied = {
+                    AppSettings.setPublicStorage(this, true)
+                    refreshStorageLabel()
+                    applyStoragePermission()
+                }
             )
         }
     }
@@ -418,14 +455,21 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun showStorageLocationDialog() {
-        val options = createStorageOptions(AppSettings.prefersPublicStorage(this))
+        var dialog: AlertDialog? = null
+        val options = createStorageOptions(
+            AppSettings.prefersPublicStorage(this),
+            onEditPublicDirectory = {
+                dialog?.dismiss()
+                showPublicStorageDirectoryDialog()
+            }
+        )
         options.findViewById<RadioGroup>(R.id.storage_options).apply {
             background = null
             setPadding(0, 0, 0, 0)
         }
         options.findViewById<TextView>(R.id.storage_option_public).setText(R.string.storage_option_shared_directory)
         options.findViewById<TextView>(R.id.storage_option_private).setText(R.string.storage_option_app_directory)
-        trackDialog(AlertDialog.Builder(this)
+        val shown = AlertDialog.Builder(this)
             .setTitle(R.string.storage_location)
             .setView(UiKit.dialogContent(this, options))
             .setNegativeButton(R.string.cancel, null)
@@ -440,7 +484,32 @@ class SettingsActivity : ThemedActivity() {
                     ErrorReportKit.markExistingCrashesSeen(this)
                 }
             }
-            .show())
+            .create()
+        dialog = shown
+        trackDialog(shown)
+        shown.show()
+    }
+
+    private fun showPublicStorageDirectoryDialog() {
+        if (isFinishing || isDestroyed) return
+        if (!AppStorage.hasPermission(this)) {
+            pendingPublicStorageDirectoryAfterPermission = true
+            if (!requestSharedStorageAccess()) {
+                pendingPublicStorageDirectoryAfterPermission = false
+            }
+            return
+        }
+        ensureGameNotRunning(this) {
+            PublicStorageDirectoryUi.showOptions(
+                activity = this,
+                onTrackDialog = { trackDialog(it) },
+                onApplied = {
+                    AppSettings.setPublicStorage(this, true)
+                    refreshStorageLabel()
+                    applyStoragePermission()
+                }
+            )
+        }
     }
 
     override fun onDestroy() {

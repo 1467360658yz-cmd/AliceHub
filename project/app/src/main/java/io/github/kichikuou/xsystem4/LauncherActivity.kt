@@ -854,6 +854,8 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             return true
         }
 
+        internal fun canRelocateStorage(): Boolean = savedGameList?.canRelocateStorage() != false
+
         @JvmOverloads
         fun obtainGameList(activity: Activity, refresh: Boolean = false, allowAsyncInit: Boolean = false): GameList {
             val existing = savedGameList

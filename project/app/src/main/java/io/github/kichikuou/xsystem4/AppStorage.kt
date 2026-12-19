@@ -19,6 +19,7 @@ import java.io.OutputStream
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
@@ -76,18 +77,57 @@ object AppStorage {
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager(Environment.getExternalStorageDirectory())
         else context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
-    fun publicRoot(context: Context): File? =
-        if (AppSettings.prefersPublicStorage(context) && hasPermission(context) &&
-            Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
-        ) {
-            sharedStorageDirectory()
-        } else {
-            null
+    fun publicRoot(context: Context): File? {
+        if (!AppSettings.prefersPublicStorage(context) || !hasPermission(context)) return null
+        val shared = sharedStorageDirectory(context)
+        return shared.takeIf { isSharedStorageMounted(shared) }
+    }
+
+    internal fun resolveCanonicalOrNormalizedPath(file: File): Path {
+        val normalized = file.toPath().toAbsolutePath().normalize()
+        val suffix = ArrayList<String>()
+        var cursor: Path? = normalized
+        while (cursor != null && !Files.exists(cursor)) {
+            val name = cursor.fileName?.toString() ?: break
+            suffix.add(name)
+            cursor = cursor.parent
         }
+        var base = if (cursor != null) {
+            runCatching { cursor.toRealPath() }.getOrElse { cursor }
+        } else {
+            normalized
+        }
+        for (i in suffix.indices.reversed()) {
+            base = base.resolve(suffix[i])
+        }
+        return base.normalize()
+    }
 
-    private fun sharedStorageDirectory(): File = File(Environment.getExternalStorageDirectory(), "AliceHub")
+    internal fun isSharedStorageMounted(root: File): Boolean {
+        val state = runCatching { Environment.getExternalStorageState(root) }.getOrNull()
+        if (state == Environment.MEDIA_MOUNTED) return true
+        if (state != null && state != Environment.MEDIA_UNKNOWN) return false
+        // Some providers/older test harnesses cannot resolve the state of a subdirectory under
+        // primary storage. Only fall back to primary volume state when root is under primary
+        // external storage, never for an ejected removable SD card / USB volume.
+        val rootPath = resolveCanonicalOrNormalizedPath(root)
+        val primaryPath = resolveCanonicalOrNormalizedPath(Environment.getExternalStorageDirectory())
+        val underPrimary = rootPath == primaryPath || rootPath.startsWith(primaryPath)
+        return underPrimary && Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
+    }
 
-    fun sharedStoragePath(): String = sharedStorageDirectory().absolutePath
+    fun defaultSharedStorageDirectory(): File =
+        File(Environment.getExternalStorageDirectory(), "AliceHub")
+
+    /** The configured public root, or the default AliceHub directory when no override is set. */
+    fun sharedStorageDirectory(context: Context): File =
+        AppSettings.getPublicStorageDirectory(context)?.let(::File) ?: defaultSharedStorageDirectory()
+
+    fun sharedStoragePath(context: Context): String = sharedStorageDirectory(context).absolutePath
+
+    fun isUsingDefaultSharedStorageDirectory(context: Context): Boolean =
+        sharedStorageDirectory(context).toPath().normalize() ==
+            defaultSharedStorageDirectory().toPath().normalize()
 
     fun privateGamesPath(context: Context): String {
         val external = mountedLegacyGameRoots(context).firstOrNull {
@@ -101,14 +141,21 @@ object AppStorage {
     fun activeDisplayPath(context: Context): String =
         publicRoot(context)?.absolutePath ?: privateGamesPath(context)
 
-    fun isSharedSaveDocument(uri: Uri, tree: Boolean = false): Boolean {
-        if (uri.authority != "com.android.externalstorage.documents") return false
-        val id = if (tree) DocumentsContract.getTreeDocumentId(uri) else DocumentsContract.getDocumentId(uri)
-        if (!id.startsWith("primary:")) return false
-        val relativePath = id.removePrefix("primary:")
-        if (relativePath.isEmpty()) return false
-        val destination = File(Environment.getExternalStorageDirectory(), relativePath).canonicalPath.lowercase(Locale.ROOT)
-        val saves = File(sharedStorageDirectory(), SAVES).canonicalPath.lowercase(Locale.ROOT)
+    fun isSharedSaveDocument(context: Context, uri: Uri, tree: Boolean = false): Boolean {
+        val resolved = if (uri.scheme.equals("file", ignoreCase = true)) {
+            uri.path?.takeIf { it.isNotBlank() }?.let(::File)
+        } else {
+            val authority = uri.authority ?: return false
+            val documentId = try {
+                if (tree) DocumentsContract.getTreeDocumentId(uri) else DocumentsContract.getDocumentId(uri)
+            } catch (_: Throwable) {
+                null
+            } ?: return false
+            LinkedGameStorage.resolveDocumentIdToFile(context, authority, documentId)
+        } ?: return false
+        val destination = resolveCanonicalOrNormalizedPath(resolved).toString().lowercase(Locale.ROOT)
+        val saves = resolveCanonicalOrNormalizedPath(File(sharedStorageDirectory(context), SAVES))
+            .toString().lowercase(Locale.ROOT)
         return destination == saves || destination.startsWith(saves + File.separator)
     }
 
@@ -297,13 +344,10 @@ object AppStorage {
             name == UncensoredPatchManager.CACHE_DIR_NAME
 
     private fun existingWritableSharedRoot(context: Context): File? {
-        if (!hasPermission(context) || Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) {
-            return null
-        }
-        val shared = sharedStorageDirectory()
+        if (!hasPermission(context)) return null
+        val shared = sharedStorageDirectory(context)
         if (!isRealDirectory(shared)) return null
-        val state = runCatching { Environment.getExternalStorageState(shared) }.getOrNull()
-        if (state == Environment.MEDIA_MOUNTED_READ_ONLY || !shared.canWrite()) return null
+        if (!isSharedStorageMounted(shared) || !shared.canWrite()) return null
         return shared
     }
 
@@ -453,14 +497,15 @@ object AppStorage {
     fun ensureNoMediaForPublicStorage(context: Context) {
         val shared = existingWritableSharedRoot(context) ?: return
         val (excludedPrefixes, exactExcluded) = collectNoMediaExclusions(context)
-        val targets = listOf(
-            shared,
-            File(shared, GAMES),
-            File(shared, SAVES),
-            File(shared, SAVE_BACKUPS),
-            File(shared, XSYSTEM4_HOME),
-            File(File(shared, GAMES), XSYSTEM4_HOME)
-        )
+        val targets = ArrayList<File>(6)
+        if (isUsingDefaultSharedStorageDirectory(context)) {
+            targets.add(shared)
+        }
+        targets.add(File(shared, GAMES))
+        targets.add(File(shared, SAVES))
+        targets.add(File(shared, SAVE_BACKUPS))
+        targets.add(File(shared, XSYSTEM4_HOME))
+        targets.add(File(File(shared, GAMES), XSYSTEM4_HOME))
         val createdDirs = ArrayList<File>(targets.size)
         for (dir in targets) {
             if (!isRealDirectory(dir) || !dir.canWrite()) continue
@@ -552,6 +597,49 @@ object AppStorage {
         return canonical in prefs.getStringSet(NOMEDIA_BACKFILL_ROOTS_KEY, emptySet()).orEmpty()
     }
 
+    private fun walkSharedNoMedia(
+        context: Context,
+        sharedRoot: File,
+        excludedPrefixes: List<String>,
+        exactExcluded: Set<String>,
+        touchExisting: Boolean,
+        rescanExisting: Boolean,
+        dirsToScan: MutableCollection<File>?
+    ): Boolean {
+        if (isUsingDefaultSharedStorageDirectory(context)) {
+            return ensureNoMediaTreeInternal(
+                rootDir = sharedRoot,
+                excludedPrefixes = excludedPrefixes,
+                exactExcluded = exactExcluded,
+                touchExisting = touchExisting,
+                rescanExisting = rescanExisting,
+                dirsToScan = dirsToScan
+            ).hadFailures
+        }
+        // For a custom public storage directory, only walk AliceHub's managed subdirectories so
+        // unrelated sibling user folders (e.g. Photos/Music) are never marked with .nomedia.
+        val managedDirs = listOf(
+            File(sharedRoot, GAMES),
+            File(sharedRoot, SAVES),
+            File(sharedRoot, SAVE_BACKUPS),
+            File(sharedRoot, XSYSTEM4_HOME)
+        )
+        var hadFailures = false
+        for (dir in managedDirs) {
+            if (!isRealDirectory(dir)) continue
+            val walk = ensureNoMediaTreeInternal(
+                rootDir = dir,
+                excludedPrefixes = excludedPrefixes,
+                exactExcluded = exactExcluded,
+                touchExisting = touchExisting,
+                rescanExisting = rescanExisting,
+                dirsToScan = dirsToScan
+            )
+            if (walk.hadFailures) hadFailures = true
+        }
+        return hadFailures
+    }
+
     @JvmOverloads
     fun backfillNoMediaIfNeeded(context: Context, force: Boolean = false): Boolean = synchronized(noMediaBackfillLock) {
         val appCtx = context.applicationContext ?: context
@@ -583,15 +671,16 @@ object AppStorage {
 
         if (needShared && sharedRoot != null && sharedCanonical != null) {
             if (sharedRoot.listFiles() != null) {
-                val walk = ensureNoMediaTreeInternal(
-                    rootDir = sharedRoot,
+                val hadFailures = walkSharedNoMedia(
+                    context = appCtx,
+                    sharedRoot = sharedRoot,
                     excludedPrefixes = excludedPrefixes,
                     exactExcluded = exactExcluded,
                     touchExisting = true,
                     rescanExisting = true,
                     dirsToScan = dirsToScan
                 )
-                if (!walk.hadFailures) {
+                if (!hadFailures) {
                     newlyCompleted.add(sharedCanonical)
                 }
             }
@@ -675,7 +764,7 @@ object AppStorage {
     fun resolveSavePath(context: Context, path: String, forLaunch: Boolean = false): String {
         val candidate = File(path).toPath().normalize()
         val privateSaves = File(context.filesDir, SAVES).toPath()
-        val sharedSaves = File(sharedStorageDirectory(), SAVES).toPath()
+        val sharedSaves = File(sharedStorageDirectory(context), SAVES).toPath()
         val from = when {
             candidate != privateSaves && candidate.startsWith(privateSaves) -> privateSaves
             forLaunch && candidate != sharedSaves && candidate.startsWith(sharedSaves) -> sharedSaves
@@ -881,7 +970,8 @@ object AppStorage {
         ) paths.getStringSet(MIGRATION_RETAINED_KEY, emptySet()).orEmpty() else emptySet()
         val preMarkedDirs = LinkedHashSet<File>()
         var complete = (games.isDirectory || games.mkdirs()) && games.canWrite()
-        if (shared.isDirectory && shared.canWrite() &&
+        if (isUsingDefaultSharedStorageDirectory(context) &&
+            shared.isDirectory && shared.canWrite() &&
             ensureNoMediaMarkerOnly(shared, touchExisting = false) == NoMediaMarkerStatus.CREATED
         ) {
             preMarkedDirs.add(shared)
@@ -976,8 +1066,9 @@ object AppStorage {
         backfillNoMediaIfNeeded(context)
         if (sharedBackfilledBefore) {
             val (excludedPrefixes, exactExcluded) = collectNoMediaExclusions(context)
-            ensureNoMediaTreeInternal(
-                rootDir = shared,
+            walkSharedNoMedia(
+                context = context,
+                sharedRoot = shared,
                 excludedPrefixes = excludedPrefixes,
                 exactExcluded = exactExcluded,
                 touchExisting = false,

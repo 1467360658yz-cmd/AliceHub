@@ -244,14 +244,15 @@ public class AppStorageTest {
 
     @Test
     public void sharedSaveDocumentCheckUsesProviderVolumeAndPathBoundaries() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
         ShadowEnvironment.setExternalStorageDirectory(tmp.newFolder().toPath());
         String provider = "content://com.android.externalstorage.documents/";
         AppStorage storage = AppStorage.INSTANCE;
-        assertTrue(storage.isSharedSaveDocument(Uri.parse(provider + "tree/primary%3AAliceHub%2Fsaves"), true));
-        assertTrue(storage.isSharedSaveDocument(Uri.parse(provider +
+        assertTrue(storage.isSharedSaveDocument(context, Uri.parse(provider + "tree/primary%3AAliceHub%2Fsaves"), true));
+        assertTrue(storage.isSharedSaveDocument(context, Uri.parse(provider +
                 "tree/primary%3AAliceHub/document/primary%3AAliceHub%2Fsaves%2FGame%2Fslot.asd"), false));
-        assertFalse(storage.isSharedSaveDocument(Uri.parse(provider + "tree/primary%3AAliceHub%2Fsaves-copy"), true));
-        assertFalse(storage.isSharedSaveDocument(Uri.parse(provider + "tree/AB12-3456%3AAliceHub%2Fsaves"), true));
+        assertFalse(storage.isSharedSaveDocument(context, Uri.parse(provider + "tree/primary%3AAliceHub%2Fsaves-copy"), true));
+        assertFalse(storage.isSharedSaveDocument(context, Uri.parse(provider + "tree/AB12-3456%3AAliceHub%2Fsaves"), true));
     }
 
     @Test

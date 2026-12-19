@@ -1133,7 +1133,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
 
         private fun requireSafeExportDestination(context: Context, uri: Uri, tree: Boolean = false) {
-            if (AppStorage.isSharedSaveDocument(uri, tree)) {
+            if (AppStorage.isSharedSaveDocument(context, uri, tree)) {
                 throw IOException(context.getString(R.string.save_export_live_directory_error))
             }
         }
