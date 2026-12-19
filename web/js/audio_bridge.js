@@ -1361,9 +1361,11 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
           const cleanTarget = target.replace(/\\/g, '/').replace(/^\/+/, '');
           const baseDir = playlistEntry.fullPath.slice(0, playlistEntry.fullPath.lastIndexOf('/')) || '/game';
           const directPath = `${baseDir}/${cleanTarget}`;
+          const rootPath = `/game/${cleanTarget}`;
           const lowerTarget = cleanTarget.toLowerCase();
           const matched =
             allFiles.find((f) => f.fullPath.toLowerCase() === directPath.toLowerCase()) ||
+            allFiles.find((f) => f.fullPath.toLowerCase() === rootPath.toLowerCase()) ||
             allFiles.find((f) => f.name.toLowerCase() === lowerTarget.split('/').pop());
           if (matched) {
             return await readGameFsFileBytes(FS, matched.fullPath);

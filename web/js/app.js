@@ -146,6 +146,8 @@ const state = {
   editingCatalogId: null,
   editingModalGen: 0,
   modBusyGameId: null,
+  officialModalGame: null,
+  officialModalGen: 0,
 };
 
 const els = {};
@@ -369,12 +371,27 @@ function renderLibrary() {
 
     head.appendChild(badges);
 
+    const headRight = document.createElement('div');
+    headRight.className = 'card-head-right';
+
     if (saveInfo && saveInfo.fileCount > 0) {
       const savePill = document.createElement('span');
       savePill.className = 'badge badge-saves';
       savePill.textContent = t('card.saveCount', { count: saveInfo.fileCount });
-      head.appendChild(savePill);
+      headRight.appendChild(savePill);
     }
+
+    const officialBtn = document.createElement('button');
+    officialBtn.type = 'button';
+    officialBtn.className = 'card-official-btn';
+    officialBtn.title = t('card.official');
+    officialBtn.setAttribute('aria-label', `${t('card.official')}: ${game.title}`);
+    officialBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>';
+    officialBtn.addEventListener('click', () => openOfficialModal(game));
+    headRight.appendChild(officialBtn);
+
+    head.appendChild(headRight);
 
     const titleEl = document.createElement('h3');
     titleEl.className = 'card-title';
@@ -1116,6 +1133,7 @@ async function startGame(game) {
       els.playerView.hidden = true;
       els.libraryView.hidden = false;
       state.activeGame = null;
+      document.title = t('app.title');
     };
 
     const chunkStore = getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb);
@@ -1367,6 +1385,7 @@ async function startGame(game) {
       els.playerView.hidden = true;
       els.libraryView.hidden = false;
       state.activeGame = null;
+      document.title = t('app.title');
       if (err?.code === 'ENGINE_MISSING') {
         showToast(
           t('toast.engineMissing', { engine: engineDisplayName(game.engine), url: err.url }),
@@ -2258,8 +2277,54 @@ function syncModalOpenClass() {
     (els.saveModal && !els.saveModal.hidden) ||
     (els.panelModal && !els.panelModal.hidden) ||
     (els.gameSettingsModal && !els.gameSettingsModal.hidden) ||
-    (els.onlineModal && !els.onlineModal.hidden);
+    (els.onlineModal && !els.onlineModal.hidden) ||
+    (els.officialModal && !els.officialModal.hidden);
   document.body.classList.toggle('has-open-modal', Boolean(anyOpen));
+}
+
+async function renderOfficialModalContent(game, modalGen) {
+  if (!els.officialGameSection || !els.officialGameHeading || !els.officialGameLinks) return;
+  els.officialGameLinks.innerHTML = '';
+  if (!game) {
+    els.officialGameSection.hidden = true;
+    return;
+  }
+  const catalog = await ensureCatalogLoaded();
+  if (state.officialModalGen !== modalGen) return;
+  const catalogId = matchCatalogGameId(game, [], catalog);
+  const lang = getLang();
+  const stores = catalogId ? getOfficialStoresForGame(catalogId, catalog, lang) : [];
+  if (stores.length === 0) {
+    els.officialGameSection.hidden = true;
+    return;
+  }
+  els.officialGameHeading.textContent = t('official.gameHeading', { title: game.title || game.gameId || catalogId });
+  for (const s of stores) {
+    const a = createSafeExternalLink(s.url, s.label);
+    if (a) els.officialGameLinks.appendChild(a);
+  }
+  els.officialGameSection.hidden = false;
+}
+
+function openOfficialModal(game = null) {
+  if (!els.officialModal) return;
+  const modalGen = ++state.officialModalGen;
+  state.officialModalGame = game || null;
+  if (els.officialGameSection) els.officialGameSection.hidden = true;
+  if (els.officialGameLinks) els.officialGameLinks.innerHTML = '';
+  els.officialModal.hidden = false;
+  syncModalOpenClass();
+  if (game) {
+    renderOfficialModalContent(game, modalGen);
+  }
+}
+
+function closeOfficialModal() {
+  if (!els.officialModal) return;
+  state.officialModalGen += 1;
+  state.officialModalGame = null;
+  els.officialModal.hidden = true;
+  syncModalOpenClass();
 }
 
 function syncOnlineNavUi() {
@@ -2952,6 +3017,13 @@ function initDomRefs() {
   els.gsOfflineRow = $('gs-offline-row');
   els.btnGsDownloadOffline = $('btn-gs-download-offline');
 
+  els.btnOfficialSupport = $('btn-official-support');
+  els.btnPanelOfficial = $('btn-panel-official');
+  els.officialModal = $('official-modal');
+  els.officialGameSection = $('official-game-section');
+  els.officialGameHeading = $('official-game-heading');
+  els.officialGameLinks = $('official-game-links');
+
   els.btnOnlineCenter = $('btn-online-center');
   els.navOnlineDot = $('nav-online-dot');
   els.onlineModal = $('online-modal');
@@ -2991,6 +3063,9 @@ function bindEvents() {
       if (!els.panelModal.hidden) selectPanelTab(state.panelActiveTab);
       if (els.onlineModal && !els.onlineModal.hidden) {
         selectOnlineTab(state.onlineActiveTab);
+      }
+      if (els.officialModal && !els.officialModal.hidden && state.officialModalGame) {
+        renderOfficialModalContent(state.officialModalGame, state.officialModalGen);
       }
       if (els.gameSettingsModal && !els.gameSettingsModal.hidden && state.editingGameId) {
         if (state.editingGameFontInfo && els.gsFontStatus) {
@@ -3631,6 +3706,13 @@ function bindEvents() {
     startOfflineDownload(catEntry);
   });
 
+  // Official Support Modal
+  els.btnOfficialSupport?.addEventListener('click', () => openOfficialModal(null));
+  els.btnPanelOfficial?.addEventListener('click', () => openOfficialModal(state.activeGame));
+  for (const closeEl of document.querySelectorAll('[data-close-official]')) {
+    closeEl.addEventListener('click', closeOfficialModal);
+  }
+
   // Online Resources Center Modal
   els.btnOnlineCenter?.addEventListener('click', () => openOnlineModal());
   for (const closeEl of document.querySelectorAll('[data-close-online]')) {
@@ -3832,7 +3914,9 @@ function bindEvents() {
       state.activeRuntime.unlockAudio?.();
     }
     if (e.key === 'Escape') {
-      if (!els.panelModal.hidden) {
+      if (els.officialModal && !els.officialModal.hidden) {
+        closeOfficialModal();
+      } else if (!els.panelModal.hidden) {
         closePanelModal();
       } else if (els.onlineModal && !els.onlineModal.hidden) {
         closeOnlineModal();

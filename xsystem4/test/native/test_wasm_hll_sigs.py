@@ -343,6 +343,15 @@ int main(void) {
         self.assertIn("ASYNCIFY_STACK_SIZE=131072", sys35_cmake_code)
 
         sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+        sys3_cmake_code = "\n".join(
+            line for line in sys3_cmake.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn(
+            "ASYNCIFY_IGNORE_INDIRECT",
+            sys3_cmake_code,
+            "ASYNCIFY_IGNORE_INDIRECT=1 breaks SDL_ttf/FreeType SDL_RWread and FILEIO::Fread indirect calls under LAZYFS",
+        )
+        self.assertIn("ASYNCIFY_STACK_SIZE=131072", sys3_cmake_code)
         self.assertIn(
             "globalThis.xsystem35.cdPlayer.play($0, $1); },\n\t\t\t   cd_track[page] + 1, next_loop ? 1 : 0);",
             sys3_cmake,

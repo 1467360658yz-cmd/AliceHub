@@ -814,14 +814,14 @@ describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
       return mod._ald_getdata(args[0], args[1]);
     };
 
-    // Mount playlist.txt + bgm/kichiku_02.mp3 via LAZYFS node
-    const playlistBytes = new TextEncoder().encode('\nbgm/kichiku_02.mp3\n');
+    // Mount bgm/playlist.txt with /game-relative path (real R2 rance41 format) + bgm/kichiku_02.mp3 via LAZYFS node
+    const playlistBytes = new TextEncoder().encode('# ignored\nbgm/kichiku_02.mp3\n');
     const mp3Bytes = new Uint8Array([33, 44, 55, 66]);
-    mod.FS.analyzePath = (p) => ({ exists: p === '/game/playlist.txt' });
-    mod.FS.readFile = (p) => (p === '/game/playlist.txt' ? playlistBytes : undefined);
+    mod.FS.analyzePath = (p) => ({ exists: p === '/game/bgm/playlist.txt' });
+    mod.FS.readFile = (p) => (p === '/game/bgm/playlist.txt' ? playlistBytes : undefined);
     mod.FS.readdir = (p) => {
-      if (p === '/game') return ['.', '..', 'playlist.txt', 'bgm'];
-      if (p === '/game/bgm') return ['.', '..', 'kichiku_02.mp3'];
+      if (p === '/game') return ['.', '..', 'bgm'];
+      if (p === '/game/bgm') return ['.', '..', 'playlist.txt', 'kichiku_02.mp3'];
       return [];
     };
     mod.FS.stat = (p) => ({ mode: p === '/game/bgm' ? 0o040777 : 0o100666 });

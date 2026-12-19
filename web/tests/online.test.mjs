@@ -612,15 +612,18 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     assert.equal(refreshed.activeIni, 'AliceStart.CHS');
     assert.equal(refreshed.codeFile, 'Rance10Mod.ain');
 
+    const fontBytes = new Uint8Array(4 * 1024 * 1024 + 1024).fill(0x54);
     const { fetchFn: audioFetch } = createRangeMockFetch({
       [`${DEFAULT_CDN_BASE_URL}/kichikuou/manifest.json`]: JSON.stringify({
         gameName: 'Kichikuou',
         files: [
           { path: 'kichiku_SA.ALD', key: 'kichiku_SA.ALD', size: 1024 },
+          { path: 'simhei.ttf', key: 'simhei.ttf', size: fontBytes.byteLength },
           { path: 'bgm/kichiku_01.mp3', key: 'bgm/kichiku_01.mp3', size: bigMp3Size },
         ],
       }),
       [`${DEFAULT_CDN_BASE_URL}/kichikuou/files/kichiku_SA.ALD`]: new Uint8Array(1024),
+      [`${DEFAULT_CDN_BASE_URL}/kichikuou/files/simhei.ttf`]: fontBytes,
     });
     const kichiEntry = catalog.games.find((g) => g.id === 'kichikuou');
     const kichiRec = createStreamingLibraryRecord(kichiEntry, 'zh');
@@ -630,6 +633,7 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
       fetchFn: audioFetch,
     });
     assert.equal(kichiRes.fileMap.get('bgm/kichiku_01.mp3').isRemoteRangeFile, true, 'Large loose MP3 BGM must stream on demand');
+    assert.equal(kichiRes.fileMap.get('simhei.ttf').isRemoteRangeFile, undefined, 'Bundled TTF game fonts (<=32 MiB) must preload in a single GET');
 
     // Verify `fileMap` mounts directly into existing `LAZYFS` with zero changes!
     const root = { contents: {} };
@@ -686,6 +690,12 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     const { MESSAGES } = await import('../js/i18n.js');
 
     for (const id of [
+      'id="btn-official-support"',
+      'id="btn-panel-official"',
+      'id="official-modal"',
+      'id="official-game-section"',
+      'https://www.alicesoft.com/',
+      'https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html',
       'id="btn-online-center"',
       'id="nav-online-dot"',
       'id="player-stream-indicator"',

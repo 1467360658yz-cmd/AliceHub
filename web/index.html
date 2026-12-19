@@ -51,6 +51,10 @@
           </div>
           <a href="../" class="nav-link nav-hide-sm" data-i18n="nav.home">官网</a>
           <a href="https://github.com/TomorrowX6/AliceHub" target="_blank" rel="noopener" class="nav-link nav-hide-sm" data-i18n="nav.github">GitHub</a>
+          <button type="button" id="btn-official-support" class="nav-btn nav-btn-official" data-i18n-title="nav.official" data-i18n-aria="nav.official">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            <span class="nav-official-label" data-i18n="nav.official">支持正版</span>
+          </button>
           <button type="button" id="btn-online-center" class="nav-btn nav-btn-online" data-i18n-title="nav.online" data-i18n-aria="nav.online">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
             <span class="nav-online-label" data-i18n="nav.online">在线资源</span>
@@ -311,6 +315,10 @@
           <h2 id="panel-modal-title" class="modal-title" data-i18n="panel.title">游戏控制面板</h2>
         </div>
         <div class="modal-head-actions">
+          <button type="button" id="btn-panel-official" class="btn btn-ghost btn-panel-official" data-i18n-title="nav.official" data-i18n-aria="nav.official">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            <span data-i18n="nav.official">支持正版</span>
+          </button>
           <button type="button" class="modal-close" data-close-panel data-i18n-aria="saves.close" aria-label="关闭">×</button>
         </div>
       </div>
@@ -672,6 +680,52 @@
         <div class="panel-footer-row">
           <span class="panel-hint" data-i18n="online.safariNote">提示：Safari 浏览器建议添加到主屏幕并定期导出重要存档备份。</span>
           <button type="button" id="btn-online-save-settings" class="btn btn-secondary" data-i18n="online.saveConfig">保存配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       OFFICIAL ALICESOFT SUPPORT MODAL
+       ==================================================================== -->
+  <div id="official-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="official-modal-title" hidden>
+    <div class="modal-backdrop" data-close-official></div>
+    <div class="modal-dialog official-dialog">
+      <div class="modal-head">
+        <div>
+          <div class="official-title-row">
+            <h2 id="official-modal-title" class="modal-title" data-i18n="official.title">支持正版</h2>
+            <code class="official-brand-code">ALICESOFT</code>
+          </div>
+          <p class="modal-sub official-desc" data-i18n="official.desc">AliceHub 仅为开源引擎启动器，不包含游戏本体。请通过 AliceSoft 官方渠道了解并购买正版作品。</p>
+        </div>
+        <div class="modal-head-actions">
+          <button type="button" class="modal-close" data-close-official data-i18n-aria="saves.close" aria-label="关闭">×</button>
+        </div>
+      </div>
+
+      <div id="official-game-section" class="setting-group" hidden>
+        <h3 id="official-game-heading" class="setting-heading"></h3>
+        <div id="official-game-links" class="gs-store-links"></div>
+      </div>
+
+      <div class="setting-group">
+        <h3 class="setting-heading" data-i18n="official.channelsHeading">AliceSoft 官方渠道</h3>
+        <div class="official-channel-list">
+          <div class="official-channel-row">
+            <div class="official-channel-info">
+              <strong data-i18n="official.siteName">AliceSoft 官方网站</strong>
+              <span class="panel-hint" data-i18n="official.siteDesc">官方主页、最新资讯与全作品目录</span>
+            </div>
+            <a class="gs-store-link official-channel-link" href="https://www.alicesoft.com/" target="_blank" rel="noopener noreferrer">alicesoft.com <span aria-hidden="true">↗</span></a>
+          </div>
+          <div class="official-channel-row">
+            <div class="official-channel-info">
+              <strong data-i18n="official.dlsiteName">DLsite 官方商店</strong>
+              <span class="panel-hint" data-i18n="official.dlsiteDesc">AliceSoft 官方数字版正版购买（含日文 / 官方中文作品）</span>
+            </div>
+            <a class="gs-store-link official-channel-link" href="https://www.dlsite.com/pro/circle/profile/=/maker_id/VG01540.html" target="_blank" rel="noopener noreferrer">DLsite <span aria-hidden="true">↗</span></a>
+          </div>
         </div>
       </div>
     </div>

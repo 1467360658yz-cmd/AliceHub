@@ -41,6 +41,7 @@ export const ONLINE_TERMS_VERSION = 1;
 const MAX_ALLCG_ZIP_BYTES = 64 * 1024 * 1024;
 const CORE_PRELOAD_MAX_BYTES = 4 * 1024 * 1024;
 const AIN_PRELOAD_MAX_BYTES = 24 * 1024 * 1024;
+const FONT_PRELOAD_MAX_BYTES = 32 * 1024 * 1024;
 const LOOSE_AUDIO_PRELOAD_FILE_MAX = 1 * 1024 * 1024;
 const LOOSE_AUDIO_PRELOAD_TOTAL_MAX = 16 * 1024 * 1024;
 const AUX_ZIP_MAX_EXTRACT_BYTES = 80 * 1024 * 1024;
@@ -50,6 +51,7 @@ const OPFS_BACKUPS_ROOT = 'alicehub-save-backups';
 
 const LOOSE_AUDIO_RE = /\.(?:ogg|wav|mp3|opus|flac|mid|midi|m4a)$/i;
 const AIN_PRELOAD_RE = /\.(?:ain|chs)$/i;
+const FONT_PRELOAD_RE = /\.(?:ttf|otf|ttc)$/i;
 const CORE_CONFIG_RE = /\.(?:ini|ex|tbl|inc|slk|txt|bgi|wai|fnl|dat|cfg|xml|json)$/i;
 const MOVIE_RE = /\.(?:apeg|mpg|mpeg|ogv|webm|mp4)$/i;
 const MANUAL_ZIP_RE = /^manual\.zip$/i;
@@ -1345,6 +1347,7 @@ export async function fetchGameManifest(
 function shouldPreloadCoreFile(entry, looseAudioBudget) {
   if (entry.extract) return false;
   if (AIN_PRELOAD_RE.test(entry.path) && entry.size <= AIN_PRELOAD_MAX_BYTES) return true;
+  if (FONT_PRELOAD_RE.test(entry.path) && entry.size <= FONT_PRELOAD_MAX_BYTES) return true;
   if (LOOSE_AUDIO_RE.test(entry.path)) {
     // Preload small SE/jingles (<=1 MiB, up to 16 MiB total); large MP3/OGG BGM tracks
     // stream on demand via audio_bridge.js's LAZYFS direct read instead of stalling boot.

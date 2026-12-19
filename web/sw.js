@@ -11,7 +11,7 @@
  */
 
 const CACHE_PREFIX = 'alicehub-web-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v4`;
+const CACHE_NAME = `${CACHE_PREFIX}v5`;
 
 const APP_SHELL_URLS = [
   './',
@@ -35,8 +35,8 @@ const APP_SHELL_URLS = [
   './js/asset_cache.js',
 ];
 
-const STATIC_ASSET_RE = /\.(?:css|js|mjs|svg|png|webp|ico|woff2?|ttf|otf|ttc|wasm|webmanifest)$/i;
-const NETWORK_FIRST_JSON_RE = /\.json$/i;
+const STATIC_ASSET_RE = /\.(?:svg|png|webp|ico|woff2?|ttf|otf|ttc|wasm)$/i;
+const NETWORK_FIRST_SHELL_RE = /\.(?:css|js|mjs|json|webmanifest)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -139,7 +139,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (NETWORK_FIRST_JSON_RE.test(url.pathname)) {
+  if (NETWORK_FIRST_SHELL_RE.test(url.pathname)) {
     event.respondWith(handleNetworkFirstJson(request));
     return;
   }

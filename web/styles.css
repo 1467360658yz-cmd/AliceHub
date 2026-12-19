@@ -533,6 +533,32 @@ button { cursor: pointer; touch-action: manipulation; }
   gap: 8px;
 }
 
+.card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.card-official-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(225, 75, 134, 0.28);
+  background: rgba(225, 75, 134, 0.08);
+  color: var(--rose);
+  display: inline-grid;
+  place-items: center;
+  transition: background 0.16s, border-color 0.16s, transform 0.16s var(--ease);
+}
+
+.card-official-btn:hover {
+  background: rgba(225, 75, 134, 0.2);
+  border-color: rgba(225, 75, 134, 0.56);
+  transform: translateY(-1px);
+}
+
 .card-badges {
   display: flex;
   align-items: center;
@@ -591,6 +617,15 @@ button { cursor: pointer; touch-action: manipulation; }
   color: #f9a8d4;
   background: rgba(225, 75, 134, 0.14);
   border: 1px solid rgba(225, 75, 134, 0.32);
+}
+
+.nav-btn-official svg {
+  color: var(--rose);
+}
+
+.nav-btn-official:hover {
+  border-color: rgba(225, 75, 134, 0.48);
+  background: rgba(225, 75, 134, 0.11);
 }
 
 .nav-btn-online {
@@ -1722,6 +1757,87 @@ button { cursor: pointer; touch-action: manipulation; }
   white-space: nowrap;
 }
 
+#official-modal {
+  z-index: 950;
+}
+
+.btn-panel-official svg {
+  color: var(--rose);
+}
+
+.btn-panel-official:hover {
+  border-color: rgba(225, 75, 134, 0.48);
+  background: rgba(225, 75, 134, 0.11);
+}
+
+.official-dialog {
+  width: min(580px, 100%);
+}
+
+.official-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.official-brand-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #ff85b5;
+  background: var(--rose-soft);
+  border: 1px solid rgba(225, 75, 134, 0.34);
+}
+
+.official-desc {
+  margin-top: 6px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.official-channel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.official-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.official-channel-row:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.official-channel-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.official-channel-info strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.official-channel-link {
+  flex: none;
+}
+
 .online-dialog {
   width: min(980px, 100%);
   display: flex;
@@ -1966,7 +2082,7 @@ button { cursor: pointer; touch-action: manipulation; }
 /* ==========================================================================
    RESPONSIVE — DESKTOP COMPACT, TABLET & MOBILE
    ========================================================================== */
-@media (max-width: 1080px) {
+@media (max-width: 1180px) {
   .nav-hide-sm { display: none; }
 }
 
@@ -2122,8 +2238,22 @@ button { cursor: pointer; touch-action: manipulation; }
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .nav-hide-xs { display: none; }
+}
+
+@media (max-width: 840px) {
+  .nav-official-label,
+  .nav-saves-label,
+  .nav-online-label {
+    display: none;
+  }
+
+  .nav-btn-official,
+  .nav-btn-saves,
+  .nav-btn-online {
+    padding: 6px 9px;
+  }
 }
 
 @media (max-width: 768px) {
@@ -2184,16 +2314,6 @@ button { cursor: pointer; touch-action: manipulation; }
 
   body.has-open-modal .toast.is-shown {
     transform: translate(-50%, 0);
-  }
-
-  .nav-saves-label,
-  .nav-online-label {
-    display: none;
-  }
-
-  .nav-btn-saves,
-  .nav-btn-online {
-    padding: 6px 9px;
   }
 
   /* Bottom-sheet Save Manager & Settings modals */

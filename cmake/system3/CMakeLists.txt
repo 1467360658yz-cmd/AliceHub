@@ -9055,14 +9055,18 @@ int system3_get_ctrl_skip(void) {
   add_executable(system3 "${CMAKE_CURRENT_BINARY_DIR}/nact_emscripten.cpp")
   target_compile_options(system3 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
   target_link_libraries(system3 PRIVATE idbfs.js)
+  # NOTE: Do NOT enable -sASYNCIFY_IGNORE_INDIRECT=1 for system3:
+  # LAZYFS unwinds inside wasi_snapshot_preview1.fd_read/fd_pread which are reached via
+  # indirect calls (musl fread -> __stdio_read, SDL_ttf/FreeType FT_Stream_ReadAt -> SDL_RWread,
+  # and virtual NACT::cmd_* dispatch). Leaving indirect calls uninstrumented crashes with
+  # `RuntimeError: unreachable` on streaming / >2 MiB System 3 games (e.g. Rance 4.1).
   target_link_options(system3 PRIVATE
     $<$<CONFIG:Debug>:-O1>
     -sASYNCIFY=1
+    -sASYNCIFY_STACK_SIZE=131072
     -sSUPPORT_LONGJMP=wasm
     -sASYNCIFY_IMPORTS=wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread
-    -sASYNCIFY_IGNORE_INDIRECT=1
     -sASYNCIFY_REMOVE=SDL_Delay
-    "-sASYNCIFY_ADD=NACT::execute()"
     -sENVIRONMENT=web
     -sMODULARIZE=1
     -sEXPORT_ES6=1
