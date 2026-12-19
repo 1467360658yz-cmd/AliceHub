@@ -654,9 +654,15 @@ internal class GameSelectAdapter(
     fun getGameEntry(position: Int): GameSelectEntry? =
         (displayItems.getOrNull(position) as? AdapterItem.GameRow)?.row?.entry
 
-    override fun getItemId(position: Int): Long = when (val item = displayItems[position]) {
-        is AdapterItem.GameRow -> item.row.stableId
-        is AdapterItem.SectionHeader -> if (item.isFavorites) HEADER_ID_FAVORITES else HEADER_ID_ALL_GAMES
+    override fun getItemId(position: Int): Long {
+        // ListView.setSelection(0) can query a stable ID even while the filtered list is empty
+        // (for example the Favorites tab with no favorites). Return the adapter's invalid ID
+        // rather than indexing into an empty list.
+        val item = displayItems.getOrNull(position) ?: return android.widget.AdapterView.INVALID_ROW_ID
+        return when (item) {
+            is AdapterItem.GameRow -> item.row.stableId
+            is AdapterItem.SectionHeader -> if (item.isFavorites) HEADER_ID_FAVORITES else HEADER_ID_ALL_GAMES
+        }
     }
 
     private fun bindHeaderViewHolder(holder: HeaderViewHolder, item: AdapterItem.SectionHeader) {
@@ -981,13 +987,18 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         renderFilterChips()
         if (::adapter.isInitialized) {
             adapter.setCategoryFilter(filter)
-            if (::listView.isInitialized) {
-                listView.setSelection(0)
-            }
+            scrollListToTopIfNotEmpty()
             updateSearchEmptyState()
         }
         if (scrollChip) {
             scrollSelectedFilterChipIntoView()
+        }
+    }
+
+    /** ListView.setSelection(0) is not safe when the current filtered adapter has no rows. */
+    private fun scrollListToTopIfNotEmpty() {
+        if (::listView.isInitialized && ::adapter.isInitialized && adapter.count > 0) {
+            listView.setSelection(0)
         }
     }
 
@@ -1506,7 +1517,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                     val sortChanged = curSort != lastRenderedSortMode
                     reloadEntries(runningRoot)
                     if (sortChanged) {
-                        if (::listView.isInitialized) listView.setSelection(0)
+                        scrollListToTopIfNotEmpty()
                         invalidateOptionsMenu()
                     }
                 }
@@ -1631,9 +1642,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         AppSettings.setGameSortMode(this, mode)
         if (::gameList.isInitialized) {
             reloadEntries()
-            if (::listView.isInitialized) {
-                listView.setSelection(0)
-            }
+            scrollListToTopIfNotEmpty()
         }
         invalidateOptionsMenu()
     }

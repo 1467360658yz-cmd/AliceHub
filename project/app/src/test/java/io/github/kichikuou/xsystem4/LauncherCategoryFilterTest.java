@@ -160,6 +160,9 @@ public class LauncherCategoryFilterTest {
             assertTrue(chipFav.isSelected());
             assertFalse(chipAll.isSelected());
             assertEquals(0, adapter.getCount());
+            // ListView.setSelection(0) can query getItemId(0) on an empty
+            // adapter; it must return the invalid id instead of indexing an empty list.
+            assertEquals(android.widget.AdapterView.INVALID_ROW_ID, adapter.getItemId(0));
             assertEquals(View.VISIBLE, emptyView.getVisibility());
             assertEquals(View.GONE, listView.getVisibility());
             assertEquals(launcher.getString(R.string.launcher_empty_favorites), emptyView.getText().toString());
