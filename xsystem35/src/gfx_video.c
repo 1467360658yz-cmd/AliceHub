@@ -697,6 +697,7 @@ static void window_init(const char *render_driver) {
 #endif
 #ifdef ALICEHUB_OHOS
 	SDL_SetMainReady();
+	SDL_SetHint("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "skip");
 #endif
 
 	if (SDL_Init(SDL_INIT_VIDEO) < 0) {

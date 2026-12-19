@@ -513,6 +513,7 @@ extern "C" __attribute__((visibility("default"))) const char *alicehub_s3_get_la
 extern "C" __attribute__((visibility("default"))) int system3_main(int argc, char **argv)
 {
     SDL_SetMainReady();
+    SDL_SetHint("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "skip");
     return system3_entry(argc, argv);
 }
 

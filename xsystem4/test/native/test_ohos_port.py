@@ -1171,6 +1171,36 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         self.assertIn("OHOS_COMPATIBLE_SDK_VERSION", build_native)
         self.assertIn("OHOS_COMPATIBLE_SDK_VERSION", ohos_cmake)
 
+    def test_egl_window_surface_creation_guards(self) -> None:
+        patch_src = (OHOS_DIR / "patch-sdl3-ohos.cmake").read_text(encoding="utf-8")
+        for token in (
+            "egl_surfacetype = EGL_WINDOW_BIT",
+            "EGL_COLOR_BUFFER_TYPE",
+            "EGL_RGB_BUFFER",
+            "rgba_config_idx",
+            "GET_FORMAT",
+            "GET_BUFFER_GEOMETRY",
+            "SET_BUFFER_GEOMETRY",
+            "framebuffer_srgb_capable > 0",
+            "first_err = _this->egl_data->eglGetError();",
+            "fb_rgba_primary",
+            "fb_rgba_es2",
+            "fb_any_es2",
+            "SDL_EGL_GetErrorName(first_err)",
+            "retry_locked",
+        ):
+            self.assertIn(token, patch_src, f"patch-sdl3-ohos.cmake missing EGL surface guard: {token}")
+
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
+        self.assertIn('SDL_SetHint("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "skip");', video_c)
+        self.assertIn("SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);", video_c)
+
+        sys35_gfx_c = (REPO_ROOT / "xsystem35/src/gfx_video.c").read_text(encoding="utf-8")
+        self.assertIn('SDL_SetHint("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "skip");', sys35_gfx_c)
+
+        sys3_plat = (REPO_ROOT / "cmake/system3/platform.cpp").read_text(encoding="utf-8")
+        self.assertIn('SDL_SetHint("SDL_OPENGL_FORCE_SRGB_FRAMEBUFFER", "skip");', sys3_plat)
+
     def test_bottom_whitespace_and_android_ui_parity(self) -> None:
         # 1. Bottom whitespace elimination: no clipping bottom: 92 on List, use contentEndOffset + expandSafeArea + window bg
         index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
