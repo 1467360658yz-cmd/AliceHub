@@ -158,9 +158,12 @@ static void free_instance(struct RE_instance *instance);
 static void unload_instance(struct RE_instance *instance)
 {
 	clear_instance_mesh_hidden(instance);
-	// A billboard's motion holds frame animation state that the game can set
-	// before loading the instance data, so it must survive unloads.
-	if (instance->motion && instance->type != RE_ITYPE_BILLBOARD) {
+	// Billboard and particle-effect motions hold frame animation state that
+	// games can set before loading the instance data (e.g. Evenicle's
+	// CCharaPolyData@InitEffectData), so they must survive unloads.
+	if (instance->motion &&
+	    instance->type != RE_ITYPE_BILLBOARD &&
+	    instance->type != RE_ITYPE_PARTICLE_EFFECT) {
 		motion_free(instance->motion);
 		instance->motion = NULL;
 	}
@@ -1038,6 +1041,8 @@ bool RE_build_model(struct RE_plugin *plugin, int elapsed_ms)
 		struct RE_instance *inst = plugin->instances[i];
 		if (!inst)
 			continue;
+		if (inst->type == RE_ITYPE_PARTICLE_EFFECT && !inst->s3de_effect && !inst->effect)
+			continue;
 
 		float delta_frame = inst->fps * elapsed_ms / 1000.0;
 		if (inst->use_mag_speed)
@@ -1139,6 +1144,7 @@ bool RE_instance_set_type(struct RE_instance *instance, int type)
 	case RE_ITYPE_SKINNED:
 		break;
 	case RE_ITYPE_BILLBOARD:
+	case RE_ITYPE_PARTICLE_EFFECT:
 		if (!instance->motion) {
 			instance->motion = xcalloc(1, sizeof(struct motion));
 			instance->motion->instance = instance;
@@ -1151,8 +1157,6 @@ bool RE_instance_set_type(struct RE_instance *instance, int type)
 		}
 		break;
 	case RE_ITYPE_SPECULAR_LIGHT:
-		break;
-	case RE_ITYPE_PARTICLE_EFFECT:
 		break;
 	case RE_ITYPE_PATH_LINE:
 		break;
@@ -1318,8 +1322,8 @@ bool RE_instance_load(struct RE_instance *instance, const char *name)
 			if (!instance->motion) {
 				instance->motion = xcalloc(1, sizeof(struct motion));
 				instance->motion->instance = instance;
-				s3de_calc_frame_range(instance->s3de_effect->s3de, instance->motion);
 			}
+			s3de_calc_frame_range(instance->s3de_effect->s3de, instance->motion);
 		} else {
 			struct pae *pae = ht_get(instance->plugin->effect_cache, name, NULL);
 			if (!pae) {
@@ -1332,8 +1336,8 @@ bool RE_instance_load(struct RE_instance *instance, const char *name)
 			if (!instance->motion) {
 				instance->motion = xcalloc(1, sizeof(struct motion));
 				instance->motion->instance = instance;
-				pae_calc_frame_range(instance->effect->pae, instance->motion);
 			}
+			pae_calc_frame_range(instance->effect->pae, instance->motion);
 		}
 		return true;
 	case RE_ITYPE_BILLBOARD:
@@ -2520,7 +2524,8 @@ static void load_re_motion(struct iarray_reader *r, struct RE_instance *inst, bo
 	if (!is_next) {
 		if (mot_name && mot_name[0] && inst->model)
 			RE_instance_load_motion(inst, mot_name);
-		if (!inst->motion && inst->type == RE_ITYPE_BILLBOARD) {
+		if (!inst->motion &&
+		    (inst->type == RE_ITYPE_BILLBOARD || inst->type == RE_ITYPE_PARTICLE_EFFECT)) {
 			inst->motion = xcalloc(1, sizeof(struct motion));
 			inst->motion->instance = inst;
 		}

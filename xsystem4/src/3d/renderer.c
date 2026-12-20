@@ -1250,7 +1250,7 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 
 		re_bind_vao(r, mesh->vao);
 		re_set_cull_face(r, !(mesh->flags & MESH_BOTH));
-		re_set_depth_mask(r, !(mesh->flags & MESH_NO_ZWRITE));
+		re_set_depth_mask(r, phase != DRAW_TRANSPARENT && !(mesh->flags & MESH_NO_ZWRITE));
 		re_set_depth_func(r, GL_LESS);
 
 		if (mesh->nr_indices)
@@ -1507,7 +1507,7 @@ static void render_billboard(struct RE_instance *inst, struct RE_renderer *r, ma
 	else if (inst->draw_type == RE_DRAW_TYPE_NORMAL)
 		re_set_blend_additive(r, false);
 
-	re_set_depth_mask(r, true);
+	re_set_depth_mask(r, phase != DRAW_TRANSPARENT);
 	re_set_cull_face(r, true);
 	re_set_depth_func(r, GL_LEQUAL);
 	re_bind_texture(r, COLOR_TEXTURE_UNIT, bt->texture);

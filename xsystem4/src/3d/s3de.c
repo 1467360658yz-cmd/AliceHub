@@ -15,7 +15,9 @@
  */
 
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1855,8 +1857,40 @@ void s3de_effect_update(struct RE_instance *inst)
 
 void s3de_calc_frame_range(struct s3de *s, struct motion *motion)
 {
-	int begin = s->loop_start_frame >= 0 ? s->loop_start_frame : 0;
-	int end = s->loop_end_frame >= 0 ? s->loop_end_frame : begin;
-	motion->frame_begin = motion->loop_frame_begin = begin;
-	motion->frame_end = motion->loop_frame_end = end;
+	if (!s || !motion)
+		return;
+	int64_t min_frame = INT64_MAX;
+	int64_t max_frame = INT64_MIN;
+	for (int i = 0; i < s->nr_objects; i++) {
+		struct s3de_object *obj = &s->objects[i];
+		int64_t first = obj->nr_position_entries > 0 ? obj->position_list[0].frame : 0;
+		int64_t last = obj->nr_position_entries > 0 ? obj->position_list[obj->nr_position_entries - 1].frame : 0;
+		int64_t obj_end;
+		if (obj->particle_count <= 0) {
+			obj_end = first > last ? first : last;
+		} else if (obj->particle_count == 1) {
+			int64_t child_end = first + (int64_t)obj->child_frame;
+			obj_end = child_end > last ? child_end : last;
+		} else {
+			obj_end = last + (int64_t)obj->child_frame;
+		}
+		if (first < min_frame)
+			min_frame = first;
+		if (obj_end > max_frame)
+			max_frame = obj_end;
+	}
+	if (min_frame == INT64_MAX)
+		min_frame = 0;
+	if (max_frame == INT64_MIN)
+		max_frame = 0;
+
+	motion->frame_begin = (float)min_frame;
+	motion->frame_end = (float)max_frame;
+	if (s->loop_start_frame >= 0 && s->loop_end_frame >= 0) {
+		motion->loop_frame_begin = (float)s->loop_start_frame;
+		motion->loop_frame_end = (float)s->loop_end_frame;
+	} else {
+		motion->loop_frame_begin = (float)min_frame;
+		motion->loop_frame_end = (float)max_frame;
+	}
 }
