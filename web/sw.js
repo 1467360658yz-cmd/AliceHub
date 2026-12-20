@@ -12,7 +12,7 @@
  */
 
 const CACHE_PREFIX = 'alicehub-web-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v7`;
+const CACHE_NAME = `${CACHE_PREFIX}v8`;
 
 const APP_SHELL_URLS = [
   './',
@@ -27,6 +27,8 @@ const APP_SHELL_URLS = [
   './js/audio_bridge.js',
   './js/lazyfs.js',
   './js/remote_fs.js',
+  './js/preload_pool.js',
+  './js/preload_worker.js',
   './js/online.js',
   './js/detect.js',
   './js/zip.js',

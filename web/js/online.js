@@ -22,6 +22,20 @@ import {
   inspectRemoteZipLayout,
 } from './remote_fs.js';
 import {
+  DEFAULT_PRELOAD_THREADS,
+  MAX_PRELOAD_THREADS,
+  normalizeStreamPreloadThreads,
+  getPreloadWorkerCount,
+  createPreloadWorkerPool,
+} from './preload_pool.js';
+export {
+  DEFAULT_PRELOAD_THREADS,
+  MAX_PRELOAD_THREADS,
+  normalizeStreamPreloadThreads,
+  getPreloadWorkerCount,
+  createPreloadWorkerPool,
+};
+import {
   deleteOpfsGame,
   exportSaveSlotZip,
   getOpfsGameDir,
@@ -265,6 +279,7 @@ export function loadOnlineSettings(storage = globalThis.localStorage) {
     cdnBaseUrl: DEFAULT_CDN_BASE_URL,
     cacheLimitMb: 512,
     streamPreloadMode: DEFAULT_STREAM_PRELOAD_MODE,
+    streamPreloadThreads: DEFAULT_PRELOAD_THREADS,
   };
   try {
     const raw = storage?.getItem?.(ONLINE_SETTINGS_KEY);
@@ -277,6 +292,7 @@ export function loadOnlineSettings(storage = globalThis.localStorage) {
       cdnBaseUrl: normalizeCdnBaseUrl(parsed.cdnBaseUrl),
       cacheLimitMb: Math.max(64, Math.min(4096, Math.round(Number(parsed.cacheLimitMb) || 512))),
       streamPreloadMode: normalizeStreamPreloadMode(parsed.streamPreloadMode),
+      streamPreloadThreads: normalizeStreamPreloadThreads(parsed.streamPreloadThreads),
     };
   } catch {
     return defaults;
@@ -291,6 +307,7 @@ export function saveOnlineSettings(next, storage = globalThis.localStorage) {
     cdnBaseUrl: normalizeCdnBaseUrl(next?.cdnBaseUrl),
     cacheLimitMb: Math.max(64, Math.min(4096, Math.round(Number(next?.cacheLimitMb) || 512))),
     streamPreloadMode: normalizeStreamPreloadMode(next?.streamPreloadMode),
+    streamPreloadThreads: normalizeStreamPreloadThreads(next?.streamPreloadThreads),
   };
   try {
     storage?.setItem?.(ONLINE_SETTINGS_KEY, JSON.stringify(clean));
@@ -2120,9 +2137,29 @@ function classifyRemotePreloadPriority(relPath, size) {
   return 2;
 }
 
+function assembleSubRangeChunk(parentInfo, parentOutcomes) {
+  const { parentStart, expectedLen, descriptors } = parentInfo;
+  if (expectedLen <= 0 || descriptors.length !== parentOutcomes.length) return null;
+  const out = new Uint8Array(expectedLen);
+  let dst = 0;
+  for (let i = 0; i < descriptors.length; i++) {
+    const d = descriptors[i];
+    const outcome = parentOutcomes[i];
+    if (!outcome || !outcome.ok || !(outcome.bytes instanceof Uint8Array)) return null;
+    const copyFrom = Math.max(0, parentStart - d.start);
+    const copyTo = Math.min(outcome.bytes.byteLength, parentStart + expectedLen - d.start);
+    if (copyTo > copyFrom) {
+      out.set(outcome.bytes.subarray(copyFrom, copyTo), dst);
+      dst += copyTo - copyFrom;
+    }
+  }
+  return dst === expectedLen ? out : null;
+}
+
 /**
  * Warm chunk 0 (and full `.afa` INFO index tables up to 2 MiB) of all mounted RemoteRangeFile
  * archives in parallel during engine boot so archive_open() hits local OPFS/RAM cache immediately.
+ * When `preloadPool` is provided, all header & TOC fetches execute off-thread on Web Workers.
  */
 export async function preloadStreamingArchiveHeaders(
   fileMap,
@@ -2131,6 +2168,8 @@ export async function preloadStreamingArchiveHeaders(
     signal = null,
     concurrency = 4,
     maxBytes = DEFAULT_HEADER_WARM_BUDGET_BYTES,
+    preloadPool = null,
+    promoteToRam = null,
     onProgress = null,
   } = {},
 ) {
@@ -2160,7 +2199,74 @@ export async function preloadStreamingArchiveHeaders(
   let chunksFromCache = 0;
   let cursor = 0;
 
-  const workerCount = Math.max(1, Math.min(Number(concurrency) || 4, candidates.length));
+  async function warmChunkViaPool(fileObj, chunkIdx, { needBytes = false } = {}) {
+    if (!preloadPool || signal?.aborted) return null;
+    if (fileObj.isRemoteSubRangeFile && typeof fileObj.getParentChunkDescriptors === 'function') {
+      const parentInfo = fileObj.getParentChunkDescriptors(chunkIdx, fileObj.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE);
+      if (!parentInfo) return null;
+      const outcomes = await Promise.all(
+        parentInfo.descriptors.map((d) =>
+          preloadPool.enqueueHot({
+            ...d,
+            transferBytes: needBytes || Boolean(promoteToRam),
+            checkOpfsFirst: true,
+            fallbackFn: ({ signal: s, bypassExternalPool }) =>
+              fileObj.parentRangeFile.prefetchChunk(d.chunkIdx, { signal: s, bypassExternalPool }),
+          }),
+        ),
+      );
+      if (signal?.aborted) return null;
+      let fetched = 0;
+      let fromCache = 0;
+      for (const o of outcomes) {
+        if (!o?.ok) continue;
+        if (o.fromCache) fromCache += 1;
+        else fetched += o.size || 0;
+      }
+      const assembled = needBytes || promoteToRam ? assembleSubRangeChunk(parentInfo, outcomes) : null;
+      if (assembled && promoteToRam) {
+        try {
+          promoteToRam(fileObj, chunkIdx, assembled);
+        } catch {
+          // ignore
+        }
+      }
+      return { ok: outcomes.every((o) => o?.ok), bytes: assembled, bytesFetched: fetched, chunksFromCache: fromCache };
+    }
+    if (typeof fileObj.getChunkDescriptor === 'function') {
+      const desc = fileObj.getChunkDescriptor(chunkIdx);
+      if (!desc) return null;
+      const outcome = await preloadPool.enqueueHot({
+        ...desc,
+        transferBytes: needBytes || Boolean(promoteToRam),
+        checkOpfsFirst: true,
+        fallbackFn: ({ signal: s, bypassExternalPool }) =>
+          fileObj.prefetchChunk(chunkIdx, { signal: s, bypassExternalPool }),
+      });
+      if (!outcome?.ok || signal?.aborted) {
+        return { ok: false, bytes: null, bytesFetched: 0, chunksFromCache: 0 };
+      }
+      if (outcome.bytes && promoteToRam) {
+        try {
+          promoteToRam(fileObj, chunkIdx, outcome.bytes);
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        ok: true,
+        bytes: outcome.bytes || null,
+        bytesFetched: outcome.fromCache ? 0 : outcome.size || 0,
+        chunksFromCache: outcome.fromCache ? 1 : 0,
+      };
+    }
+    return null;
+  }
+
+  const effectiveConcurrency = preloadPool
+    ? Math.max(Number(concurrency) || 4, preloadPool.getWorkerCount?.() || 4)
+    : Number(concurrency) || 4;
+  const workerCount = Math.max(1, Math.min(effectiveConcurrency, candidates.length));
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
       while (!signal?.aborted && cursor < candidates.length && bytesUsed < budget) {
@@ -2171,7 +2277,18 @@ export async function preloadStreamingArchiveHeaders(
         bytesUsed += firstEnd;
         try {
           let tocEnd = 0;
-          if (/\.afa$/i.test(relPath) && typeof fileObj.slice === 'function') {
+          const isAfa = /\.afa$/i.test(relPath);
+          const poolRes = preloadPool ? await warmChunkViaPool(fileObj, 0, { needBytes: isAfa }) : null;
+          if (poolRes) {
+            if (poolRes.ok) {
+              filesWarmed += 1;
+              bytesFetched += poolRes.bytesFetched;
+              chunksFromCache += poolRes.chunksFromCache;
+              if (isAfa && poolRes.bytes) {
+                tocEnd = Math.min(fileObj.size, MAX_AFA_TOC_WARM_BYTES, parseAfaTocEndOffset(poolRes.bytes));
+              }
+            }
+          } else if (isAfa && typeof fileObj.slice === 'function') {
             // Read 44-byte header at background priority: populates chunk 0 AND exposes INFO TOC size
             const beforePrefetched = fileObj.getPrefetchedBytes?.() || 0;
             const hdrBuf = await fileObj.slice(0, Math.min(44, fileObj.size), { background: true, signal }).arrayBuffer();
@@ -2189,13 +2306,28 @@ export async function preloadStreamingArchiveHeaders(
             bytesFetched += res.bytesFetched || 0;
             chunksFromCache += res.chunksFromCache || 0;
           }
-          if (tocEnd > firstEnd && typeof fileObj.prefetchRange === 'function' && !signal?.aborted) {
+          if (tocEnd > firstEnd && !signal?.aborted) {
             const extraCap = Math.min(tocEnd, firstEnd + Math.max(0, budget - bytesUsed));
             if (extraCap > firstEnd) {
               bytesUsed += extraCap - firstEnd;
-              const tocRes = await fileObj.prefetchRange(firstEnd, extraCap, { signal, concurrency: 2 });
-              bytesFetched += tocRes.bytesFetched || 0;
-              chunksFromCache += tocRes.chunksFromCache || 0;
+              if (preloadPool) {
+                const firstTocChunk = Math.floor(firstEnd / cSize);
+                const lastTocChunk = Math.floor((extraCap - 1) / cSize);
+                const tocPromises = [];
+                for (let idx = firstTocChunk; idx <= lastTocChunk; idx++) {
+                  tocPromises.push(warmChunkViaPool(fileObj, idx, { needBytes: false }));
+                }
+                const tocResults = await Promise.all(tocPromises);
+                for (const r of tocResults) {
+                  if (!r) continue;
+                  bytesFetched += r.bytesFetched || 0;
+                  chunksFromCache += r.chunksFromCache || 0;
+                }
+              } else if (typeof fileObj.prefetchRange === 'function') {
+                const tocRes = await fileObj.prefetchRange(firstEnd, extraCap, { signal, concurrency: 2 });
+                bytesFetched += tocRes.bytesFetched || 0;
+                chunksFromCache += tocRes.chunksFromCache || 0;
+              }
             }
           }
           onProgress?.({
@@ -2216,18 +2348,28 @@ export async function preloadStreamingArchiveHeaders(
 }
 
 /**
- * Idle background streaming preloader that gently warms high-priority remote game archives
- * and audio tracks into the persistent OPFS chunk store while playing.
- * Automatically yields to foreground demand reads, hidden tabs, and navigator.connection.saveData.
+ * Multi-threaded streaming preloader backed by Dedicated Web Workers (`preload_pool.js`):
+ *   - In-game predictive HOT lookahead (`notifyAccess`): warms sequential streams AND random
+ *     archive jump neighborhoods directly into LAZYFS RAM cache for 0-stall synchronous reads.
+ *   - Idle background archive warmup (`start`): writes prioritized archive chunks directly to
+ *     OPFS off the main thread while yielding instantaneously to foreground demand reads and
+ *     hidden tabs.
  */
 export function createStreamingPreloader(
   fileMap,
   {
     mode = DEFAULT_STREAM_PRELOAD_MODE,
+    threads = DEFAULT_PRELOAD_THREADS,
+    hardwareConcurrency = undefined,
     cacheLimitMb = 512,
+    chunkStore = null,
+    preloadPool = null,
+    workerFactory = undefined,
     signal = null,
     isPaused = null,
     saveData = undefined,
+    onHotChunk = null,
+    isChunkInRam = null,
     onProgress = null,
   } = {},
 ) {
@@ -2239,15 +2381,36 @@ export function createStreamingPreloader(
 
   const cacheBytes = Math.max(64, Number(cacheLimitMb) || 512) * 1024 * 1024;
   let budgetBytes = 0;
-  let concurrency = 2;
   if (normalizedMode === 'aggressive') {
     budgetBytes = effectiveSaveData ? Math.min(64 * 1024 * 1024, Math.floor(cacheBytes * 0.25)) : Math.floor(cacheBytes * 0.75);
-    concurrency = effectiveSaveData ? 1 : 3;
   } else if (normalizedMode === 'balanced') {
     budgetBytes = effectiveSaveData
       ? Math.min(32 * 1024 * 1024, Math.floor(cacheBytes * 0.15))
       : Math.min(192 * 1024 * 1024, Math.floor(cacheBytes * 0.4));
-    concurrency = effectiveSaveData ? 1 : 2;
+  }
+
+  const workerCount = getPreloadWorkerCount(normalizedMode, {
+    hardwareConcurrency,
+    saveData: effectiveSaveData,
+    explicitThreads: threads,
+  });
+
+  const ownsPool = !preloadPool && normalizedMode !== 'off' && workerCount > 0;
+  const pool =
+    normalizedMode === 'off'
+      ? null
+      : preloadPool ||
+        (workerCount > 0
+          ? createPreloadWorkerPool({
+              workerCount,
+              chunkStore,
+              useOpfs: chunkStore ? chunkStore.isOpfsEnabled?.() !== false : true,
+              ...(workerFactory !== undefined ? { workerFactory } : {}),
+            })
+          : null);
+
+  if (pool && chunkStore && typeof chunkStore.setExternalPool === 'function') {
+    chunkStore.setExternalPool(pool);
   }
 
   const controller = new AbortController();
@@ -2258,45 +2421,35 @@ export function createStreamingPreloader(
   let started = false;
   let stopped = false;
   let manualPaused = false;
+  let tabHidden = false;
+  let foregroundBusy = false;
   let activeWorkers = 0;
   let preloadedBytes = 0;
   let cachedBytes = 0;
   let chunksDone = 0;
+  let hotWarmedChunks = 0;
+  let ramPromotedChunks = 0;
   let doneFlag = normalizedMode === 'off' || budgetBytes <= 0;
   let wakeResolvers = [];
   let runPromise = Promise.resolve();
+  // Deduplicates pending RAM promotion handlers per (file, chunkIdx) while lookahead is in flight
+  const pendingHotPromotions = new WeakMap(); // file -> Set<chunkIdx>
 
-  const shouldYield = () => {
-    if (stopped || linked.signal.aborted) return false;
-    if (manualPaused) return true;
-    if (typeof isPaused === 'function' && isPaused()) return true;
-    for (const fileObj of remoteFiles) {
-      if (fileObj.isForegroundBusy?.()) return true;
+  function claimPendingHot(file, chunkIdx) {
+    let set = pendingHotPromotions.get(file);
+    if (!set) {
+      set = new Set();
+      pendingHotPromotions.set(file, set);
     }
-    return false;
-  };
+    if (set.has(chunkIdx)) return false;
+    set.add(chunkIdx);
+    return true;
+  }
 
-  const waitWhilePaused = async () => {
-    while (shouldYield() && !stopped && !linked.signal.aborted) {
-      await new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          wakeResolvers = wakeResolvers.filter((fn) => fn !== wake);
-          resolve();
-        }, 250);
-        const wake = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        wakeResolvers.push(wake);
-      });
-    }
-  };
-
-  const wakeAll = () => {
-    const list = wakeResolvers;
-    wakeResolvers = [];
-    for (const fn of list) fn();
-  };
+  function releasePendingHot(file, chunkIdx) {
+    const set = pendingHotPromotions.get(file);
+    if (set) set.delete(chunkIdx);
+  }
 
   // Build prioritized task plan:
   // Pass 1: warm the first 1 MiB (4 chunks) of every priority 0..2 remote file so every archive
@@ -2307,7 +2460,7 @@ export function createStreamingPreloader(
   if (fileMap && normalizedMode !== 'off' && budgetBytes > 0) {
     for (const [relPath, fileObj] of fileMap.entries()) {
       if (!fileObj?.isRemoteRangeFile || !(fileObj.size > 0)) continue;
-      if (typeof fileObj.prefetchRange !== 'function') continue;
+      if (typeof fileObj.prefetchRange !== 'function' && typeof fileObj.getChunkDescriptor !== 'function') continue;
       const priority = classifyRemotePreloadPriority(relPath, fileObj.size);
       if (priority === 3 && normalizedMode !== 'aggressive') continue;
       remoteFiles.push(fileObj);
@@ -2332,7 +2485,7 @@ export function createStreamingPreloader(
       const idx = item.nextChunk++;
       const start = idx * item.chunkSize;
       const end = Math.min(item.fileObj.size, start + item.chunkSize);
-      chunkQueue.push({ fileObj: item.fileObj, start, end });
+      chunkQueue.push({ fileObj: item.fileObj, chunkIdx: idx, start, end });
       queuedBytes += end - start;
     }
   }
@@ -2342,31 +2495,278 @@ export function createStreamingPreloader(
       const idx = item.nextChunk++;
       const start = idx * item.chunkSize;
       const end = Math.min(item.fileObj.size, start + item.chunkSize);
-      chunkQueue.push({ fileObj: item.fileObj, start, end });
+      chunkQueue.push({ fileObj: item.fileObj, chunkIdx: idx, start, end });
       queuedBytes += end - start;
     }
   }
   if (chunkQueue.length === 0) doneFlag = true;
 
-  const emit = () => {
-    onProgress?.({
+  const shouldYield = () => {
+    if (stopped || linked.signal.aborted) return false;
+    if (manualPaused || tabHidden || foregroundBusy) return true;
+    if (typeof isPaused === 'function' && isPaused()) return true;
+    for (const fileObj of remoteFiles) {
+      if (fileObj.isForegroundBusy?.()) return true;
+    }
+    return false;
+  };
+
+  const syncPoolPauseState = () => {
+    if (!pool) return;
+    pool.setHotPaused(tabHidden || stopped);
+    pool.setForegroundBusy(foregroundBusy);
+    pool.setIdlePaused(shouldYield());
+  };
+
+  const waitWhilePaused = async () => {
+    while (shouldYield() && !stopped && !linked.signal.aborted) {
+      syncPoolPauseState();
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          wakeResolvers = wakeResolvers.filter((fn) => fn !== wake);
+          resolve();
+        }, 120);
+        const wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        wakeResolvers.push(wake);
+      });
+    }
+    syncPoolPauseState();
+  };
+
+  const wakeAll = () => {
+    const list = wakeResolvers;
+    wakeResolvers = [];
+    for (const fn of list) fn();
+  };
+
+  const getStatsSnapshot = () => {
+    const poolStats = pool?.getStats?.();
+    return {
       mode: normalizedMode,
       preloadedBytes,
       cachedBytes,
       budgetBytes: Math.min(budgetBytes, queuedBytes),
       chunksDone,
       chunksTotal: chunkQueue.length,
-      active: activeWorkers > 0,
+      active: activeWorkers > 0 || Boolean(poolStats && poolStats.activeWorkers > 0),
       done: doneFlag,
-    });
+      workerCount: poolStats ? poolStats.workerCount : workerCount,
+      usingWorkers: Boolean(poolStats?.usingWorkers),
+      activeWorkers: poolStats ? poolStats.activeWorkers : activeWorkers,
+      hotWarmedChunks,
+      ramPromotedChunks,
+      coalescedHits: poolStats ? poolStats.coalescedHits : 0,
+    };
   };
+
+  const emit = () => {
+    onProgress?.(getStatsSnapshot());
+  };
+
+  /**
+   * Live in-game predictive lookahead invoked by LAZYFS on EVERY chunk hit or miss.
+   * Dispatches upcoming sequential chunks AND random archive jump neighborhoods onto the
+   * multi-threaded Web Worker pool and promotes finished bytes directly into LAZYFS RAM cache.
+   */
+  function notifyAccess({ file, firstChunk = 0, lastChunk = 0, chunkSize = DEFAULT_REMOTE_CHUNK_SIZE, fileSize = 0, seqStreak = 0, isMiss = false, isJump = false } = {}) {
+    if (stopped || linked.signal.aborted || normalizedMode === 'off' || !pool || !file?.isRemoteRangeFile) {
+      return false;
+    }
+    const size = fileSize || file.size || 0;
+    const cSize = chunkSize || file.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE;
+    if (size <= cSize) return true;
+
+    let aheadCount = 0;
+    const isMovie = MOVIE_RE.test(String(file.name || ''));
+    if (isMovie && normalizedMode === 'balanced') {
+      // Smooth active video playback without burning bandwidth on idle seeks
+      aheadCount = seqStreak >= 1 ? (effectiveSaveData ? 1 : 2) : isMiss ? 1 : 0;
+    } else if (seqStreak >= 2) {
+      aheadCount = normalizedMode === 'aggressive' ? (effectiveSaveData ? 3 : 6) : (effectiveSaveData ? 2 : 4);
+    } else if (seqStreak === 1) {
+      aheadCount = normalizedMode === 'aggressive' ? (effectiveSaveData ? 2 : 4) : (effectiveSaveData ? 1 : 2);
+    } else if (isMiss || isJump || firstChunk === 0) {
+      // Scene / CG / Voice jump neighborhood: warm next 2-3 chunks in parallel while WASM decodes current chunk
+      aheadCount = normalizedMode === 'aggressive' ? (effectiveSaveData ? 1 : 3) : (effectiveSaveData ? 1 : 2);
+    } else {
+      aheadCount = 1;
+    }
+
+    if (aheadCount <= 0) return true;
+
+    // Batch insertions in reverse order (farthest -> nearest) with deferPump:true, then flush ONCE
+    // so LIFO hotQueue dispatches `lastChunk + 1`, `+2`, ... to free workers FIRST!
+    let queuedAny = false;
+    for (let step = aheadCount; step >= 1; step--) {
+      const nextIdx = lastChunk + step;
+      if (nextIdx * cSize >= size) continue;
+      if (isChunkInRam?.(file, nextIdx)) continue;
+      if (!claimPendingHot(file, nextIdx)) continue;
+
+      if (file.isRemoteSubRangeFile && typeof file.getParentChunkDescriptors === 'function') {
+        const parentInfo = file.getParentChunkDescriptors(nextIdx, cSize);
+        if (!parentInfo) {
+          releasePendingHot(file, nextIdx);
+          continue;
+        }
+        // Push parent chunks in reverse order with deferPump:true so earlier parent chunk dispatches first
+        const parentPromises = new Array(parentInfo.descriptors.length);
+        for (let pi = parentInfo.descriptors.length - 1; pi >= 0; pi--) {
+          const d = parentInfo.descriptors[pi];
+          parentPromises[pi] = pool.enqueueHot(
+            {
+              ...d,
+              transferBytes: true,
+              checkOpfsFirst: true,
+              fallbackFn: ({ signal: s, bypassExternalPool }) =>
+                file.parentRangeFile.prefetchChunk(d.chunkIdx, { signal: s, bypassExternalPool }),
+            },
+            { deferPump: true },
+          );
+        }
+        queuedAny = true;
+        Promise.all(parentPromises)
+          .then((outcomes) => {
+            if (stopped || linked.signal.aborted) return;
+            const assembled = assembleSubRangeChunk(parentInfo, outcomes);
+            if (!assembled) return;
+            hotWarmedChunks += 1;
+            if (onHotChunk && onHotChunk(file, nextIdx, assembled) !== false) {
+              ramPromotedChunks += 1;
+            }
+            emit();
+          })
+          .catch(() => {})
+          .finally(() => {
+            releasePendingHot(file, nextIdx);
+          });
+        continue;
+      }
+
+      if (typeof file.getChunkDescriptor === 'function') {
+        const desc = file.getChunkDescriptor(nextIdx);
+        if (!desc) {
+          releasePendingHot(file, nextIdx);
+          continue;
+        }
+        queuedAny = true;
+        pool
+          .enqueueHot(
+            {
+              ...desc,
+              transferBytes: true,
+              checkOpfsFirst: true,
+              fallbackFn: ({ signal: s, bypassExternalPool }) =>
+                file.prefetchChunk(nextIdx, { signal: s, bypassExternalPool }),
+              onBytes: (bytes, outcome) => {
+                if (stopped || linked.signal.aborted) return;
+                hotWarmedChunks += 1;
+                if (outcome && !outcome.fromCache && outcome.size > 0) {
+                  preloadedBytes += outcome.size;
+                }
+                if (onHotChunk && onHotChunk(file, nextIdx, bytes) !== false) {
+                  ramPromotedChunks += 1;
+                }
+                emit();
+              },
+            },
+            { deferPump: true },
+          )
+          .catch(() => {})
+          .finally(() => {
+            releasePendingHot(file, nextIdx);
+          });
+      } else {
+        releasePendingHot(file, nextIdx);
+      }
+    }
+    if (queuedAny) {
+      pool.flush?.();
+    }
+    return true;
+  }
+
+  async function runIdleChunk(task) {
+    if (!pool) {
+      const res = await task.fileObj.prefetchRange(task.start, task.end, {
+        signal: linked.signal,
+        concurrency: 1,
+      });
+      return {
+        bytesFetched: res.bytesFetched || 0,
+        fromCache: res.chunksFromCache > 0 && !res.bytesFetched,
+      };
+    }
+
+    if (task.fileObj.isRemoteSubRangeFile && typeof task.fileObj.getParentChunkDescriptors === 'function') {
+      const parentInfo = task.fileObj.getParentChunkDescriptors(task.chunkIdx, task.fileObj.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE);
+      if (!parentInfo) return { bytesFetched: 0, fromCache: true };
+      const outcomes = await Promise.all(
+        parentInfo.descriptors.map((d) => {
+          if (chunkStore?.hasCached?.(d.cacheKey)) {
+            return Promise.resolve({ ok: true, fromCache: true, size: d.expectedLen });
+          }
+          return pool.enqueueIdle({
+            ...d,
+            transferBytes: false,
+            checkOpfsFirst: true,
+            fallbackFn: ({ signal: s, bypassExternalPool }) =>
+              task.fileObj.parentRangeFile.prefetchChunk(d.chunkIdx, { signal: s, bypassExternalPool }),
+          });
+        }),
+      );
+      let bytesFetched = 0;
+      let anyFromCache = false;
+      for (const o of outcomes) {
+        if (!o?.ok) continue;
+        if (o.fromCache) anyFromCache = true;
+        else bytesFetched += o.size || 0;
+      }
+      return { bytesFetched, fromCache: anyFromCache && bytesFetched === 0 };
+    }
+
+    if (typeof task.fileObj.getChunkDescriptor === 'function') {
+      const desc = task.fileObj.getChunkDescriptor(task.chunkIdx);
+      if (!desc) return { bytesFetched: 0, fromCache: true };
+      if (chunkStore?.hasCached?.(desc.cacheKey)) {
+        return { bytesFetched: 0, fromCache: true };
+      }
+      const outcome = await pool.enqueueIdle({
+        ...desc,
+        transferBytes: false,
+        checkOpfsFirst: true,
+        fallbackFn: ({ signal: s, bypassExternalPool }) =>
+          task.fileObj.prefetchChunk(task.chunkIdx, { signal: s, bypassExternalPool }),
+      });
+      if (!outcome?.ok) {
+        return { bytesFetched: 0, fromCache: false, aborted: Boolean(outcome?.aborted) };
+      }
+      return {
+        bytesFetched: outcome.fromCache ? 0 : outcome.size || 0,
+        fromCache: Boolean(outcome.fromCache),
+      };
+    }
+
+    const res = await task.fileObj.prefetchRange(task.start, task.end, {
+      signal: linked.signal,
+      concurrency: 1,
+    });
+    return {
+      bytesFetched: res.bytesFetched || 0,
+      fromCache: res.chunksFromCache > 0 && !res.bytesFetched,
+    };
+  }
 
   function start() {
     if (started || stopped || doneFlag) return runPromise;
     started = true;
     let cursor = 0;
+    const feederCount = Math.max(1, Math.min(workerCount || 2, chunkQueue.length));
 
-    const worker = async () => {
+    const feeder = async () => {
       activeWorkers += 1;
       try {
         while (!stopped && !linked.signal.aborted && cursor < chunkQueue.length) {
@@ -2374,13 +2774,10 @@ export function createStreamingPreloader(
           if (stopped || linked.signal.aborted || cursor >= chunkQueue.length) break;
           const task = chunkQueue[cursor++];
           try {
-            const res = await task.fileObj.prefetchRange(task.start, task.end, {
-              signal: linked.signal,
-              concurrency: 1,
-            });
+            const res = await runIdleChunk(task);
             if (stopped || linked.signal.aborted) break;
             preloadedBytes += res.bytesFetched || 0;
-            if (res.chunksFromCache > 0 && !res.bytesFetched) {
+            if (res.fromCache && !res.bytesFetched) {
               cachedBytes += task.end - task.start;
             }
             chunksDone += 1;
@@ -2395,8 +2792,7 @@ export function createStreamingPreloader(
       }
     };
 
-    const workerCount = Math.max(1, Math.min(concurrency, chunkQueue.length));
-    runPromise = Promise.all(Array.from({ length: workerCount }, () => worker())).finally(() => {
+    runPromise = Promise.all(Array.from({ length: feederCount }, () => feeder())).finally(() => {
       doneFlag = true;
       linked.cleanup();
       controller.signal.removeEventListener('abort', onInternalAbort);
@@ -2407,17 +2803,37 @@ export function createStreamingPreloader(
 
   function pause() {
     manualPaused = true;
+    syncPoolPauseState();
   }
 
   function resume() {
     manualPaused = false;
+    syncPoolPauseState();
     wakeAll();
+  }
+
+  function setForegroundBusy(busy) {
+    foregroundBusy = Boolean(busy);
+    syncPoolPauseState();
+    if (!foregroundBusy) wakeAll();
+  }
+
+  function setTabHidden(hidden) {
+    tabHidden = Boolean(hidden);
+    syncPoolPauseState();
+    if (!tabHidden) wakeAll();
   }
 
   function stop() {
     if (stopped) return;
     stopped = true;
     controller.abort();
+    if (chunkStore && pool && chunkStore.getExternalPool?.() === pool) {
+      chunkStore.setExternalPool(null);
+    }
+    if (ownsPool && pool) {
+      pool.stop();
+    }
     wakeAll();
   }
 
@@ -2425,21 +2841,14 @@ export function createStreamingPreloader(
     start,
     pause,
     resume,
+    setForegroundBusy,
+    setTabHidden,
+    notifyAccess,
+    getPool: () => pool,
     stop,
     get done() {
       return runPromise;
     },
-    getStats() {
-      return {
-        mode: normalizedMode,
-        preloadedBytes,
-        cachedBytes,
-        budgetBytes: Math.min(budgetBytes, queuedBytes),
-        chunksDone,
-        chunksTotal: chunkQueue.length,
-        active: activeWorkers > 0,
-        done: doneFlag,
-      };
-    },
+    getStats: getStatsSnapshot,
   };
 }

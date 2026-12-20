@@ -158,6 +158,7 @@
           <span id="player-title" class="hud-title">AliceHub</span>
           <span id="player-engine-badge" class="badge badge-engine badge-xsystem4">System 4</span>
           <span id="player-stream-indicator" class="hud-stream-pill" hidden data-i18n="player.streaming">流式加载中…</span>
+          <span id="player-preload-pill" class="hud-preload-pill" hidden></span>
         </div>
       </div>
 
@@ -693,6 +694,16 @@
               <option value="balanced" data-i18n="online.preloadBalanced">均衡预加载（推荐）</option>
               <option value="aggressive" data-i18n="online.preloadAggressive">积极预加载（更快切换）</option>
               <option value="off" data-i18n="online.preloadOff">关闭预加载（省流量）</option>
+            </select>
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="online-preload-threads" data-i18n="online.preloadThreadsLabel">预加载工作线程</label>
+            <select id="online-preload-threads" class="panel-select">
+              <option value="0" data-i18n="online.preloadThreadsAuto">自动（按核心数）</option>
+              <option value="1" data-i18n="online.preloadThreads1">1 线程</option>
+              <option value="2" data-i18n="online.preloadThreads2">2 线程</option>
+              <option value="4" data-i18n="online.preloadThreads4">4 线程</option>
+              <option value="6" data-i18n="online.preloadThreads6">6 线程</option>
             </select>
           </div>
         </div>

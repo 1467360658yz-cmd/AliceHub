@@ -60,6 +60,7 @@ export function createPersistentChunkStore({
   let clearEpoch = 0;
   let hits = 0;
   let misses = 0;
+  let externalPool = null;
 
   async function getCacheDir() {
     if (!opfsEnabled) return null;
@@ -165,7 +166,7 @@ export function createPersistentChunkStore({
     // Map iterates in insertion/MRU-refreshed order: oldest first
     for (const oldestKey of Array.from(index.keys())) {
       if (totalBytes <= effectiveLimit || index.size <= 1) break;
-      if (pendingWrites.has(oldestKey)) continue;
+      if (pendingWrites.has(oldestKey) || externalPool?.isInFlight?.(oldestKey)) continue;
       const meta = index.get(oldestKey);
       index.delete(oldestKey);
       totalBytes = Math.max(0, totalBytes - (meta?.size || 0));
@@ -183,7 +184,7 @@ export function createPersistentChunkStore({
     if (evicted > 0) scheduleIndexFlush();
   }
 
-  async function get(rawKey, expectedSize = 0) {
+  async function get(rawKey, expectedSize = 0, { bypassExternalPool = false } = {}) {
     const key = sanitizeCacheKey(rawKey);
 
     // Write-through fast path (checked synchronously before any await): return in-flight
@@ -193,6 +194,16 @@ export function createPersistentChunkStore({
       if (!expectedSize || pending.bytes.byteLength === expectedSize) {
         hits += 1;
         return pending.bytes;
+      }
+    }
+
+    // Worker-pool coalescing barrier: if a Dedicated Worker currently owns an OPFS
+    // createSyncAccessHandle() lock on `key`, wait for it and take its transferred bytes directly.
+    if (!bypassExternalPool && externalPool?.isInFlight?.(key)) {
+      const workerBytes = await externalPool.awaitInFlight(key);
+      if (workerBytes && workerBytes.byteLength > 0 && (!expectedSize || workerBytes.byteLength === expectedSize)) {
+        hits += 1;
+        return workerBytes;
       }
     }
 
@@ -345,11 +356,38 @@ export function createPersistentChunkStore({
     await run;
   }
 
+  function registerExternalPut(rawKey, byteLength, expectedEpoch = clearEpoch) {
+    const size = Math.floor(Number(byteLength) || 0);
+    if (size <= 0 || expectedEpoch !== clearEpoch) return false;
+    const key = sanitizeCacheKey(rawKey);
+    const prev = index.get(key);
+    if (prev) {
+      totalBytes = Math.max(0, totalBytes - prev.size);
+      index.delete(key);
+    }
+    index.set(key, { size, lastUsed: Date.now() });
+    totalBytes += size;
+    evictIfNeeded().catch(() => {});
+    scheduleIndexFlush();
+    return true;
+  }
+
+  function deleteExternalKey(rawKey) {
+    if (!opfsEnabled || !rawKey) return;
+    const key = sanitizeCacheKey(rawKey);
+    getCacheDir()
+      .then((dir) => dir?.removeEntry?.(key))
+      .catch(() => {});
+  }
+
   async function clear() {
     clearEpoch += 1;
     if (indexFlushTimer !== null) {
       clearTimeout(indexFlushTimer);
       indexFlushTimer = null;
+    }
+    if (externalPool && typeof externalPool.cancelAllAndDrain === 'function') {
+      await externalPool.cancelAllAndDrain().catch(() => {});
     }
     const inflight = Array.from(pendingWrites.values()).map((r) => r.chain);
     pendingWrites.clear();
@@ -370,6 +408,7 @@ export function createPersistentChunkStore({
         // ignore if absent
       }
       opfsDirPromise = null;
+      externalPool?.resetOpfs?.();
     }
   }
 
@@ -405,8 +444,16 @@ export function createPersistentChunkStore({
   return {
     get,
     put,
+    registerExternalPut,
+    deleteExternalKey,
     hasCached,
     hasCachedAsync,
+    getClearEpoch: () => clearEpoch,
+    isOpfsEnabled: () => opfsEnabled,
+    setExternalPool(pool) {
+      externalPool = pool || null;
+    },
+    getExternalPool: () => externalPool,
     clear,
     getStats,
     setMaxBytes,
@@ -464,6 +511,7 @@ export function createRemoteRangeFile({
   etag = '',
   chunkSize = DEFAULT_REMOTE_CHUNK_SIZE,
   chunkStore = null,
+  preloadPool = null,
   fetchFn = globalThis.fetch?.bind(globalThis),
   onNetworkActivity = null,
   onBytesFetched = null,
@@ -480,6 +528,32 @@ export function createRemoteRangeFile({
   let fetchedBytes = 0;
   let prefetchedBytes = 0;
   let activeForegroundCount = 0;
+
+  function getActivePool() {
+    return preloadPool || chunkStore?.getExternalPool?.() || null;
+  }
+
+  function getChunkDescriptor(chunkIdx) {
+    const idx = Math.floor(Number(chunkIdx));
+    if (!Number.isFinite(idx) || idx < 0) return null;
+    const start = idx * cSize;
+    const end = Math.min(fileSize, start + cSize);
+    const expectedLen = end - start;
+    if (expectedLen <= 0) return null;
+    return {
+      url,
+      start,
+      end,
+      expectedLen,
+      cacheKey: `${keyPrefix}_${cSize}_${idx}`,
+      etag: activeEtag,
+      sha256,
+      fileSize,
+      name: name || url,
+      chunkIdx: idx,
+      chunkSize: cSize,
+    };
+  }
 
   async function fetchRangeBytes(start, endExclusive, { background = false, signal = null } = {}) {
     if (typeof fetchFn !== 'function') {
@@ -508,6 +582,7 @@ export function createRemoteRangeFile({
           const fetchInit = {
             method: 'GET',
             mode: 'cors',
+            cache: 'no-store', // Avoid Chromium HTTP cache entry lock serializing concurrent Range requests on the same archive URL
             headers,
           };
           if (signal) fetchInit.signal = signal;
@@ -599,7 +674,7 @@ export function createRemoteRangeFile({
     }
   }
 
-  async function loadChunk(chunkIdx, { background = false, signal = null, meta = null } = {}) {
+  async function loadChunk(chunkIdx, { background = false, signal = null, meta = null, bypassExternalPool = false } = {}) {
     const start = chunkIdx * cSize;
     const end = Math.min(fileSize, start + cSize);
     const expectedLen = end - start;
@@ -609,8 +684,18 @@ export function createRemoteRangeFile({
     }
 
     const cacheKey = `${keyPrefix}_${cSize}_${chunkIdx}`;
+    const pool = getActivePool();
+    if (!background && !bypassExternalPool && pool && typeof pool.awaitInFlight === 'function') {
+      const coalesced = pool.awaitInFlight(cacheKey);
+      if (coalesced) {
+        const workerBytes = await coalesced;
+        if (workerBytes && workerBytes.byteLength === expectedLen) {
+          return workerBytes;
+        }
+      }
+    }
     if (chunkStore) {
-      const cached = await chunkStore.get(cacheKey, expectedLen);
+      const cached = await chunkStore.get(cacheKey, expectedLen, { bypassExternalPool });
       if (cached && cached.byteLength === expectedLen) {
         if (meta) meta.fromCache = true;
         return cached;
@@ -654,7 +739,7 @@ export function createRemoteRangeFile({
     return p;
   }
 
-  async function prefetchChunk(chunkIdx, { signal = null } = {}) {
+  async function prefetchChunk(chunkIdx, { signal = null, bypassExternalPool = false } = {}) {
     const start = chunkIdx * cSize;
     const end = Math.min(fileSize, start + cSize);
     const expectedLen = end - start;
@@ -674,7 +759,7 @@ export function createRemoteRangeFile({
       return { bytesFetched: 0, fromCache: true };
     }
     const meta = { fromCache: false };
-    const bytes = await loadChunk(chunkIdx, { background: true, signal, meta });
+    const bytes = await loadChunk(chunkIdx, { background: true, signal, meta, bypassExternalPool });
     return {
       bytesFetched: meta.fromCache ? 0 : bytes.byteLength,
       fromCache: meta.fromCache,
@@ -764,6 +849,7 @@ export function createRemoteRangeFile({
     getFetchedBytes: () => fetchedBytes,
     getPrefetchedBytes: () => prefetchedBytes,
     isForegroundBusy: () => activeForegroundCount > 0,
+    getChunkDescriptor,
     prefetchChunk,
     prefetchRange,
     slice(start = 0, end = fileSize, opts = undefined) {
@@ -789,7 +875,38 @@ export function createRemoteSubRangeFile(parentRangeFile, byteOffset, byteLength
     size: len,
     chunkSize: parentRangeFile.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE,
     isRemoteRangeFile: true,
+    isRemoteSubRangeFile: true,
+    parentRangeFile,
+    byteOffset: base,
     isForegroundBusy: () => Boolean(parentRangeFile.isForegroundBusy?.()),
+    getParentChunkDescriptors(subChunkIdx, subChunkSize = undefined) {
+      const cSize = Math.max(16 * 1024, Number(subChunkSize) || parentRangeFile.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE);
+      const idx = Math.floor(Number(subChunkIdx));
+      if (!Number.isFinite(idx) || idx < 0) return null;
+      const subStart = idx * cSize;
+      const subEnd = Math.min(len, subStart + cSize);
+      if (subEnd <= subStart || typeof parentRangeFile.getChunkDescriptor !== 'function') return null;
+      const parentChunkSize = parentRangeFile.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE;
+      const parentStart = base + subStart;
+      const parentEnd = base + subEnd;
+      const firstParentIdx = Math.floor(parentStart / parentChunkSize);
+      const lastParentIdx = Math.floor((parentEnd - 1) / parentChunkSize);
+      const descriptors = [];
+      for (let p = firstParentIdx; p <= lastParentIdx; p++) {
+        const d = parentRangeFile.getChunkDescriptor(p);
+        if (d) descriptors.push(d);
+      }
+      if (descriptors.length === 0) return null;
+      return {
+        subChunkIdx: idx,
+        subStart,
+        subEnd,
+        expectedLen: subEnd - subStart,
+        parentStart,
+        parentEnd,
+        descriptors,
+      };
+    },
     prefetchRange(start = 0, end = len, opts = undefined) {
       const s = Math.max(0, Math.min(len, Math.floor(Number(start) || 0)));
       const e = Math.max(s, Math.min(len, Math.floor(end === undefined ? len : Number(end) || 0)));

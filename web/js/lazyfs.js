@@ -28,7 +28,7 @@ export class ChunkLruCache {
     this.maxBytes = Math.max(1, maxBytes);
     this.currentBytes = 0;
     this.map = new Map(); // key -> Uint8Array
-    this.stats = { hits: 0, misses: 0, evictions: 0, prefetches: 0 };
+    this.stats = { hits: 0, misses: 0, evictions: 0, prefetches: 0, promoted: 0 };
   }
 
   get(key) {
@@ -104,6 +104,7 @@ export function createLazyFs(FS, options = {}) {
     cacheBytes = DEFAULT_CACHE_BYTES,
     lookaheadBytes = undefined,
     remotePrefetchWindow = DEFAULT_REMOTE_PREFETCH_WINDOW,
+    onChunkAccess = null,
   } = options;
 
   const cache = new ChunkLruCache(cacheBytes);
@@ -118,6 +119,7 @@ export function createLazyFs(FS, options = {}) {
       ? Math.max(0, Math.min(lookaheadBytes, chunkSize))
       : Math.min(IOVEC_LOOKAHEAD_BYTES, Math.floor(chunkSize / 8));
   const inFlight = new Map(); // key -> Promise<Uint8Array>
+  const fileToNodes = new WeakMap(); // file -> Array<node>
   let disposed = false;
   let nextNodeKey = 1;
 
@@ -160,14 +162,37 @@ export function createLazyFs(FS, options = {}) {
     return promise;
   }
 
-  function maybePrefetchNext(node, firstChunk, lastChunk) {
+  function maybePrefetchNext(node, firstChunk, lastChunk, { isMiss = false } = {}) {
     if (disposed) return;
     const prevLast = node._lazyLastChunk;
     const isSeq = prevLast !== undefined && firstChunk <= prevLast + 1 && lastChunk >= prevLast;
+    const isJump = prevLast !== undefined && !isSeq;
     node._lazyLastChunk = lastChunk;
     node._lazySeqStreak = isSeq ? (node._lazySeqStreak || 0) + 1 : 0;
 
     const isRemote = Boolean(node._lazyFile?.isRemoteRangeFile);
+    if (typeof onChunkAccess === 'function') {
+      try {
+        const handled = onChunkAccess({
+          nodeId: node._lazyId,
+          file: node._lazyFile,
+          firstChunk,
+          lastChunk,
+          chunkSize,
+          fileSize: node._lazySize,
+          seqStreak: node._lazySeqStreak,
+          isMiss,
+          isJump,
+          isRemote,
+        });
+        if (handled === true && isRemote) {
+          return;
+        }
+      } catch {
+        // Non-fatal observer/preloader callback error
+      }
+    }
+
     let aheadCount = 0;
     if (isRemote) {
       if (effectiveRemoteWindow <= 0) return;
@@ -179,6 +204,8 @@ export function createLazyFs(FS, options = {}) {
         // Warm chunk 1 immediately on opening medium streaming audio/CG files so playback starts stutter-free
         aheadCount = 1;
       }
+    } else if (node._lazySeqStreak >= 2) {
+      aheadCount = 2;
     } else if (node._lazySeqStreak >= 1) {
       aheadCount = 1;
     }
@@ -351,7 +378,7 @@ export function createLazyFs(FS, options = {}) {
         if (!hasPosition) {
           stream.position = readPos + copied;
         }
-        maybePrefetchNext(node, firstChunk, lastChunk);
+        maybePrefetchNext(node, firstChunk, lastChunk, { isMiss: false });
         return copied;
       }
 
@@ -366,7 +393,7 @@ export function createLazyFs(FS, options = {}) {
         Promise.all(missing.map((idx) => fetchChunkDedup(node, idx))).then(
           () => {
             if (disposed) return;
-            maybePrefetchNext(node, firstChunk, lastChunk);
+            maybePrefetchNext(node, firstChunk, lastChunk, { isMiss: true });
             wakeUp(0);
           },
           (err) => {
@@ -410,7 +437,56 @@ export function createLazyFs(FS, options = {}) {
     if (parent && parent.contents && typeof parent.contents === 'object') {
       parent.contents[fileName] = node;
     }
+    if (file && (typeof file === 'object' || typeof file === 'function')) {
+      let list = fileToNodes.get(file);
+      if (!list) {
+        list = [];
+        fileToNodes.set(file, list);
+      }
+      list.push(node);
+    }
     return node;
+  }
+
+  /**
+   * Promote a worker-prefetched chunk directly into LAZYFS's synchronous RAM LRU cache
+   * so upcoming WASM reads complete in 0 ms without Asyncify unwind/OPFS latency.
+   */
+  function promoteChunk(file, chunkIdx, bytes) {
+    if (disposed || !file || !(bytes instanceof Uint8Array) || bytes.byteLength <= 0) return false;
+    const idx = Math.floor(Number(chunkIdx));
+    if (!Number.isFinite(idx) || idx < 0) return false;
+    const nodes = fileToNodes.get(file);
+    if (!nodes || nodes.length === 0) return false;
+    let promotedAny = false;
+    for (const node of nodes) {
+      const start = idx * chunkSize;
+      if (start >= node._lazySize) continue;
+      const expectedLen = Math.min(chunkSize, node._lazySize - start);
+      if (bytes.byteLength !== expectedLen) continue;
+      const key = makeChunkKey(node._lazyId, idx);
+      if (cache.has(key)) {
+        promotedAny = true;
+        continue;
+      }
+      cache.set(key, bytes);
+      cache.stats.prefetches += 1;
+      cache.stats.promoted += 1;
+      promotedAny = true;
+    }
+    return promotedAny;
+  }
+
+  function hasCachedChunk(file, chunkIdx) {
+    if (disposed || !file) return false;
+    const idx = Math.floor(Number(chunkIdx));
+    if (!Number.isFinite(idx) || idx < 0) return false;
+    const nodes = fileToNodes.get(file);
+    if (!nodes || nodes.length === 0) return false;
+    for (const node of nodes) {
+      if (cache.has(makeChunkKey(node._lazyId, idx))) return true;
+    }
+    return false;
   }
 
   /**
@@ -516,6 +592,8 @@ export function createLazyFs(FS, options = {}) {
     chunkSize,
     mountLazyFile,
     mountGameFiles,
+    promoteChunk,
+    hasCachedChunk,
     dispose() {
       disposed = true;
       inFlight.clear();

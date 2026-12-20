@@ -661,6 +661,20 @@ button { cursor: pointer; touch-action: manipulation; }
   animation: streamPulse 1.4s ease-in-out infinite;
 }
 
+.hud-preload-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  white-space: nowrap;
+}
+
 @keyframes streamPulse {
   0%, 100% { opacity: 0.72; }
   50% { opacity: 1; }
@@ -2077,7 +2091,7 @@ button { cursor: pointer; touch-action: manipulation; }
 
 .online-advanced-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.85fr) minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -2402,6 +2416,10 @@ button { cursor: pointer; touch-action: manipulation; }
 
   .online-advanced-grid {
     grid-template-columns: 1fr;
+  }
+
+  .hud-preload-pill {
+    display: none;
   }
 
   .online-toolbar-right {

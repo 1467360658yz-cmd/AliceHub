@@ -153,6 +153,9 @@ const state = {
   launchAbortController: null,
   streamHeaderAbort: null,
   streamPreloader: null,
+  streamHeaderAbort: null,
+  preloadPillHideTimer: null,
+  lastPreloadPillUpdate: 0,
   streamIndicatorTimer: null,
   streamActiveCount: 0,
   editingCatalogId: null,
@@ -1191,11 +1194,56 @@ function updateSpeedUi(pct) {
   }
 }
 
+function updatePreloadHudPill(stats) {
+  const pill = els.playerPreloadPill;
+  if (!pill) return;
+  if (state.preloadPillHideTimer) {
+    clearTimeout(state.preloadPillHideTimer);
+    state.preloadPillHideTimer = null;
+  }
+  if (!stats || els.playerView?.hidden || !state.streamPreloader || stats.mode === 'off') {
+    pill.hidden = true;
+    return;
+  }
+  const now = Date.now();
+  const isFinal = Boolean(stats.done && !stats.active);
+  if (!isFinal && now - state.lastPreloadPillUpdate < 220) {
+    return;
+  }
+  state.lastPreloadPillUpdate = now;
+
+  const totalWarmed = (stats.preloadedBytes || 0) + (stats.cachedBytes || 0);
+  if (!stats.active && totalWarmed <= 0 && !(stats.ramPromotedChunks > 0)) {
+    pill.hidden = true;
+    return;
+  }
+  const threads = Math.max(1, Number(stats.workerCount) || 1);
+  pill.textContent = t('player.preloading', {
+    threads,
+    size: formatBytes(totalWarmed),
+  });
+  pill.hidden = false;
+  if (isFinal) {
+    state.preloadPillHideTimer = setTimeout(() => {
+      state.preloadPillHideTimer = null;
+      if (els.playerPreloadPill) els.playerPreloadPill.hidden = true;
+    }, 1500);
+  }
+}
+
 function stopStreamingPreload() {
   state.streamHeaderAbort?.abort();
   state.streamHeaderAbort = null;
   state.streamPreloader?.stop?.();
   state.streamPreloader = null;
+  if (state.preloadPillHideTimer) {
+    clearTimeout(state.preloadPillHideTimer);
+    state.preloadPillHideTimer = null;
+  }
+  state.lastPreloadPillUpdate = 0;
+  if (els.playerPreloadPill) {
+    els.playerPreloadPill.hidden = true;
+  }
 }
 
 function resetStreamIndicator() {
@@ -1207,14 +1255,17 @@ function resetStreamIndicator() {
   if (els.playerStreamIndicator) {
     els.playerStreamIndicator.hidden = true;
   }
+  if (els.playerPreloadPill) {
+    els.playerPreloadPill.hidden = true;
+  }
 }
 
 function handleStreamNetworkActivity(delta) {
-  if (!els.playerStreamIndicator) return;
   state.streamActiveCount = Math.max(0, state.streamActiveCount + Number(delta || 0));
   if (state.streamActiveCount > 0) {
-    state.streamPreloader?.pause?.();
-    if (!state.streamIndicatorTimer && els.playerStreamIndicator.hidden) {
+    // Pause IDLE archive warmup immediately while keeping up to 2 HOT workers alive for scene lookahead
+    state.streamPreloader?.setForegroundBusy?.(true);
+    if (els.playerStreamIndicator && !state.streamIndicatorTimer && els.playerStreamIndicator.hidden) {
       state.streamIndicatorTimer = setTimeout(() => {
         state.streamIndicatorTimer = null;
         if (state.streamActiveCount > 0 && els.playerStreamIndicator && !els.playerView.hidden) {
@@ -1223,6 +1274,7 @@ function handleStreamNetworkActivity(delta) {
       }, 250);
     }
   } else {
+    state.streamPreloader?.setForegroundBusy?.(false);
     if (!document.hidden) {
       state.streamPreloader?.resume?.();
     }
@@ -1230,7 +1282,9 @@ function handleStreamNetworkActivity(delta) {
       clearTimeout(state.streamIndicatorTimer);
       state.streamIndicatorTimer = null;
     }
-    els.playerStreamIndicator.hidden = true;
+    if (els.playerStreamIndicator) {
+      els.playerStreamIndicator.hidden = true;
+    }
   }
 }
 
@@ -1467,8 +1521,8 @@ async function startGame(game, options = {}) {
       };
     }
 
-    // Start warming remote archive headers & .afa TOC tables in parallel with WASM + font startup
-    // so archive_open() hits local OPFS/RAM cache immediately instead of serializing Range RTTs.
+    // Start multi-threaded Web Worker pool + boot archive header & .afa TOC warmup in parallel
+    // with WASM + font startup so archive_open() and early gameplay hit OPFS/RAM cache with 0 stall.
     stopStreamingPreload();
     const preloadMode = state.onlineSettings.streamPreloadMode || 'balanced';
     let hasRemoteFiles = false;
@@ -1478,12 +1532,36 @@ async function startGame(game, options = {}) {
         break;
       }
     }
+    let activePreloader = null;
+    let activeLazyFs = null;
     let headerWarmPromise = null;
+    const promoteChunkToRam = (fileObj, chunkIdx, bytes) =>
+      activeLazyFs?.promoteChunk?.(fileObj, chunkIdx, bytes) ??
+      state.activeRuntime?.promoteLazyChunk?.(fileObj, chunkIdx, bytes) ??
+      false;
+    const isChunkInRam = (fileObj, chunkIdx) =>
+      Boolean(
+        activeLazyFs?.hasCachedChunk?.(fileObj, chunkIdx) ||
+          state.activeRuntime?.hasLazyChunk?.(fileObj, chunkIdx),
+      );
     if (hasRemoteFiles && preloadMode !== 'off') {
+      activePreloader = createStreamingPreloader(fileMap, {
+        mode: preloadMode,
+        threads: state.onlineSettings.streamPreloadThreads,
+        cacheLimitMb: state.onlineSettings.cacheLimitMb,
+        chunkStore,
+        isPaused: () => Boolean(document.hidden || state.streamActiveCount > 0),
+        onHotChunk: promoteChunkToRam,
+        isChunkInRam,
+        onProgress: updatePreloadHudPill,
+      });
+      state.streamPreloader = activePreloader;
       state.streamHeaderAbort = new AbortController();
       headerWarmPromise = preloadStreamingArchiveHeaders(fileMap, {
         mode: preloadMode,
         signal: state.streamHeaderAbort.signal,
+        preloadPool: activePreloader.getPool(),
+        promoteToRam: promoteChunkToRam,
       }).catch(() => {});
     }
 
@@ -1508,6 +1586,10 @@ async function startGame(game, options = {}) {
           uiScale: state.prefs.uiScale,
           initialDisplaySize,
           remotePrefetchWindow: getRemotePrefetchWindowForMode(preloadMode),
+          onChunkAccess: (ev) => Boolean(state.streamPreloader?.notifyAccess?.(ev)),
+          onLazyFsReady: (lfs) => {
+            activeLazyFs = lfs;
+          },
         },
         onStatus: (stage, vars) => {
           if (isCancelled()) return;
@@ -1595,19 +1677,14 @@ async function startGame(game, options = {}) {
       els.canvas.focus();
       startGamepadPolling();
 
-      // After boot header warmup finishes, gently preload high-priority streaming chunks in idle background
-      if (hasRemoteFiles && preloadMode !== 'off') {
-        const preloader = createStreamingPreloader(fileMap, {
-          mode: preloadMode,
-          cacheLimitMb: state.onlineSettings.cacheLimitMb,
-          isPaused: () => Boolean(document.hidden || state.streamActiveCount > 0),
-        });
-        state.streamPreloader = preloader;
+      // After boot header warmup finishes, transition the shared Web Worker pool into
+      // idle background archive preloading while live HOT lookahead keeps serving gameplay.
+      if (activePreloader) {
         Promise.resolve(headerWarmPromise)
           .catch(() => {})
           .finally(() => {
-            if (!isCancelled() && state.streamPreloader === preloader) {
-              preloader.start().catch(() => {});
+            if (!isCancelled() && state.streamPreloader === activePreloader) {
+              activePreloader.start().catch(() => {});
             }
           });
       }
@@ -2652,6 +2729,9 @@ function renderOnlineSettingsPane() {
   if (els.onlinePreloadMode) {
     els.onlinePreloadMode.value = state.onlineSettings.streamPreloadMode || 'balanced';
   }
+  if (els.onlinePreloadThreads) {
+    els.onlinePreloadThreads.value = String(state.onlineSettings.streamPreloadThreads || 0);
+  }
   refreshOnlineCacheStats();
 }
 
@@ -3185,6 +3265,7 @@ function initDomRefs() {
   els.playerTitle = $('player-title');
   els.playerEngineBadge = $('player-engine-badge');
   els.playerStreamIndicator = $('player-stream-indicator');
+  els.playerPreloadPill = $('player-preload-pill');
   els.playerLoading = $('player-loading');
   els.playerLoadingText = $('player-loading-text');
   els.playerLoadingProgress = $('player-loading-progress');
@@ -3309,6 +3390,7 @@ function initDomRefs() {
   els.onlineCdnInput = $('online-cdn-input');
   els.onlineCacheLimit = $('online-cache-limit');
   els.onlinePreloadMode = $('online-preload-mode');
+  els.onlinePreloadThreads = $('online-preload-threads');
   els.btnOnlineSaveSettings = $('btn-online-save-settings');
 }
 
@@ -4044,11 +4126,13 @@ function bindEvents() {
     const cdnBaseUrl = els.onlineCdnInput?.value || DEFAULT_CDN_BASE_URL;
     const cacheLimitMb = Number(els.onlineCacheLimit?.value) || 512;
     const streamPreloadMode = els.onlinePreloadMode?.value || 'balanced';
+    const streamPreloadThreads = Number(els.onlinePreloadThreads?.value || 0);
     state.onlineSettings = saveOnlineSettings({
       ...state.onlineSettings,
       cdnBaseUrl,
       cacheLimitMb,
       streamPreloadMode,
+      streamPreloadThreads,
     });
     getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb);
     if (streamPreloadMode === 'off') {
@@ -4204,9 +4288,12 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       releaseAllVirtualInputs();
-      state.streamPreloader?.pause?.();
-    } else if (state.streamActiveCount === 0) {
-      state.streamPreloader?.resume?.();
+      state.streamPreloader?.setTabHidden?.(true);
+    } else {
+      state.streamPreloader?.setTabHidden?.(false);
+      if (state.streamActiveCount === 0) {
+        state.streamPreloader?.resume?.();
+      }
     }
   });
 

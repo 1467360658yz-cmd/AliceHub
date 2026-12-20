@@ -716,13 +716,21 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
       'id="btn-online-cancel"',
       'id="btn-online-accept"',
       'id="online-preload-mode"',
+      'id="online-preload-threads"',
+      'id="player-preload-pill"',
       'id="btn-orientation"',
       'id="toggle-auto-landscape"',
     ]) {
       assert.equal(html.includes(id), true, `Missing required online UI element: ${id}`);
     }
 
-    for (const asset of ['./assets/catalog.json', './js/remote_fs.js', './js/online.js']) {
+    for (const asset of [
+      './assets/catalog.json',
+      './js/remote_fs.js',
+      './js/preload_pool.js',
+      './js/preload_worker.js',
+      './js/online.js',
+    ]) {
       assert.equal(sw.includes(asset), true, `sw.js must precache ${asset}`);
     }
 

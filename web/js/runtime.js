@@ -937,9 +937,13 @@ export async function launchGameRuntime({
       ...(typeof launchOptions.remotePrefetchWindow === 'number'
         ? { remotePrefetchWindow: launchOptions.remotePrefetchWindow }
         : {}),
+      ...(typeof launchOptions.onChunkAccess === 'function'
+        ? { onChunkAccess: launchOptions.onChunkAccess }
+        : {}),
     });
     await lazyFs.mountGameFiles(fileMap, '/game');
     checkAborted();
+    launchOptions.onLazyFsReady?.(lazyFs);
 
     // Lifecycle listeners for save durability, AudioContext suspend/resume, & WebGL context recovery
     handleVisibility = () => {
@@ -1525,6 +1529,8 @@ export async function launchGameRuntime({
     applyModifierAction,
     isMoviePlaying,
     skipMovie,
+    promoteLazyChunk: (file, chunkIdx, bytes) => Boolean(lazyFs?.promoteChunk?.(file, chunkIdx, bytes)),
+    hasLazyChunk: (file, chunkIdx) => Boolean(lazyFs?.hasCachedChunk?.(file, chunkIdx)),
     getLazyFsStats: () => (lazyFs ? { ...lazyFs.cache.stats } : null),
     captureScreenshot,
     syncSaves,
