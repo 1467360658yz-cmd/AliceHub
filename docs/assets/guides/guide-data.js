@@ -1177,7 +1177,7 @@ hdc bm install -p AliceHub-signed.hap -r`,
           html: `
             <ul>
               <li>如果你仅游玩 System 1–3 或 System 3.5 作品（如《鬼畜王兰斯》《大恶司》《夜来了！》等），可跳过此步直接开玩。</li>
-              <li>如需运行 <strong>System 4.x</strong> 作品，请在 PS Vita 上运行 <strong>ShaRKBR33D</strong> 自动提取并安装 <code>ur0:data/libshacccg.suprx</code>（首次编译的 <code>.gxp</code> 着色器会自动缓存至 <code>ux0:data/AliceHub/shader_cache/</code> 以加速后续启动）。</li>
+              <li>如需运行 <strong>System 4.x</strong> 作品，请在 PS Vita 上运行 <strong>ShaRKBR33D</strong> 自动提取并安装 <code>ur0:data/libshacccg.suprx</code>（首次编译的 <code>.gxp</code> 着色器会自动缓存至 <code>ux0:data/shader_cache/</code> 以加速后续启动）。</li>
             </ul>
           `,
           callout: {
@@ -1248,7 +1248,7 @@ ux0:data/AliceHub/<引擎>/screenshots/          # 一键纯净截图输出目�
         {
           title: 'Install libshacccg.suprx (For System 4.x Games Only)',
           html: `
-            <p>Run <strong>ShaRKBR33D</strong> on your PS Vita to install <code>ur0:data/libshacccg.suprx</code>. Compiled <code>.gxp</code> shaders are automatically cached in <code>ux0:data/AliceHub/shader_cache/</code>.</p>
+            <p>Run <strong>ShaRKBR33D</strong> on your PS Vita to install <code>ur0:data/libshacccg.suprx</code>. Compiled <code>.gxp</code> shaders are automatically cached in <code>ux0:data/shader_cache/</code>.</p>
           `,
           callout: {
             tone: 'warn',

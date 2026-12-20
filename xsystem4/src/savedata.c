@@ -309,13 +309,25 @@ void atomic_save_abort(FILE *fp, char *tmp_path)
 #if defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 static int commit_switch_save(const char *tmp_path, const char *path)
 {
+	struct stat st;
+	bool dst_exists = (stat(path, &st) == 0);
+#if defined(__vita__) || defined(ALICEHUB_VITA)
+	/* VitaSDK newlib _rename_r() calls sceIoRemove(dst) before sceIoRename(src, dst),
+	 * which leaves a crash window with no savefile if called directly on an existing file.
+	 * Move the existing file aside to .switch-old first when present. */
+	if (!dst_exists)
+		return rename(tmp_path, path);
+	if (!S_ISREG(st.st_mode)) {
+		errno = EISDIR;
+		return -1;
+	}
+#else
 	int rc = rename(tmp_path, path);
 	if (rc == 0)
 		return 0;
 
 	int orig_err = errno;
-	struct stat st;
-	if (stat(path, &st) != 0) {
+	if (!dst_exists) {
 		errno = orig_err;
 		return -1;
 	}
@@ -323,6 +335,7 @@ static int commit_switch_save(const char *tmp_path, const char *path)
 		errno = EISDIR;
 		return -1;
 	}
+#endif
 
 	char *recovery = xmalloc(strlen(path) + sizeof(".switch-old"));
 	sprintf(recovery, "%s.switch-old", path);
@@ -333,16 +346,16 @@ static int commit_switch_save(const char *tmp_path, const char *path)
 		return -1;
 	}
 
-	rc = rename(tmp_path, path);
+	int rc2 = rename(tmp_path, path);
 	int error = errno;
-	if (rc == 0) {
+	if (rc2 == 0) {
 		unlink(recovery);
 	} else if (rename(recovery, path) != 0) {
 		WARNING("Previous save remains at %s: %s", display_utf0(recovery), strerror(errno));
 	}
 	free(recovery);
 	errno = error;
-	return rc;
+	return rc2;
 }
 #endif
 

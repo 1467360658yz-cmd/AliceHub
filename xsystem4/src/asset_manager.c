@@ -2404,7 +2404,9 @@ static bool is_valid_fnl_file(const char *path)
 }
 
 #define BASE_CG_CACHE_SLOTS 6
-#ifdef __SWITCH__
+#ifdef __vita__
+#define BASE_CG_CACHE_DEFAULT_MAX_BYTES (4u * 1024u * 1024u)
+#elif defined(__SWITCH__)
 #define BASE_CG_CACHE_DEFAULT_MAX_BYTES (8u * 1024u * 1024u)
 #else
 #define BASE_CG_CACHE_DEFAULT_MAX_BYTES (24u * 1024u * 1024u)

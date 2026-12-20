@@ -663,6 +663,9 @@ static int payload_progress(void *data, curl_off_t total, curl_off_t now,
     Payload *p = data;
     if (stop(p->transfer))
         return 1;
+#ifdef ALICEHUB_VITA
+    hub_vita_keep_awake();
+#endif
     if (p->output && p->stall_detector && p->present < p->entry->size) {
         if (online_stall_detector_sample(p->stall_detector, 0, monotonic_ms())) {
             p->low_speed_stalled = true;
@@ -765,9 +768,13 @@ static bool fetch_payload(Payload *p)
         curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
     }
     if (p->stall_detector) {
-        /* Let OnlineStallDetector handle adaptive low-speed stalls; keep 1 B/s / 20s for pure dead sockets. */
+        /* Let OnlineStallDetector handle adaptive low-speed stalls; keep 1 B/s timeout for pure dead sockets. */
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+#ifdef ALICEHUB_VITA
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+#else
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
+#endif
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, payload_progress);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, p);
     }

@@ -199,16 +199,24 @@ static void configure_https_curl(CURL *curl, long timeout_secs, bool follow_redi
     hub_curl_apply_ca(curl);
 }
 
-static bool fetch_json(CURL *curl, Response *body, const char *url)
+static bool fetch_json(CURL *curl, Response *body, const char *url, char errbuf[CURL_ERROR_SIZE])
 {
     if (atomic_load(&worker_stop))
         return false;
     body->length = 0;
     body->data[0] = 0;
+    if (errbuf)
+        errbuf[0] = '\0';
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     curl_easy_setopt(curl, CURLOPT_URL, url);
     long status = 0;
-    return curl_easy_perform(curl) == CURLE_OK &&
-           curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK &&
+    CURLcode rc = curl_easy_perform(curl);
+    if (rc != CURLE_OK) {
+        if (errbuf && !errbuf[0])
+            snprintf(errbuf, CURL_ERROR_SIZE, "%s", curl_easy_strerror(rc));
+        return false;
+    }
+    return curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK &&
            status == 200;
 }
 
@@ -259,19 +267,20 @@ static void run_check_worker(void)
 
     HubUpdateRelease gh_rel;
     char cmp_url[HUB_UPDATE_COMPARE_URL_SIZE];
-    if (fetch_json(curl, body, HUB_UPDATE_API "/releases/latest") &&
+    char errbuf[CURL_ERROR_SIZE] = {0};
+    if (fetch_json(curl, body, HUB_UPDATE_API "/releases/latest", errbuf) &&
 #if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA) && !defined(ALICEHUB_WINDOWS)
         hub_update_parse_steamdeck_release(body->data, &gh_rel) &&
 #else
         hub_update_parse_github_release(body->data, asset_suffix, &gh_rel) &&
 #endif
         hub_update_compare_url(ALICEHUB_GIT_COMMIT, gh_rel.tag, cmp_url) &&
-        fetch_json(curl, body, cmp_url)) {
+        fetch_json(curl, body, cmp_url, errbuf)) {
         worker_ok = true;
         if (hub_update_is_behind(body->data)) {
             pending_release = gh_rel;
             /* Enrich with store.000.moe fast mirror + SHA-256 when synced to the same tag. */
-            if (mirror_url && fetch_json(curl, body, mirror_url)) {
+            if (mirror_url && fetch_json(curl, body, mirror_url, NULL)) {
                 HubUpdateRelease mirror;
 #ifdef ALICEHUB_LINUX
                 bool parsed = hub_update_parse_linux_mirror(body->data, &mirror);
@@ -293,7 +302,7 @@ static void run_check_worker(void)
             }
             worker_found_update = true;
         }
-    } else if (!atomic_load(&worker_stop) && mirror_url && fetch_json(curl, body, mirror_url)) {
+    } else if (!atomic_load(&worker_stop) && mirror_url && fetch_json(curl, body, mirror_url, errbuf)) {
         /* Fallback to self-hosted mirror when GitHub API is unreachable. */
         HubUpdateRelease mirror;
 #ifdef ALICEHUB_LINUX
@@ -311,8 +320,11 @@ static void run_check_worker(void)
     }
 
     if (!worker_ok && !atomic_load(&worker_stop)) {
-        snprintf(worker_error, sizeof(worker_error), "%s",
-                 support_tr("无法连接更新服务器", "更新サーバーに接続できません", "Could not reach update server"));
+        const char *base_err = support_tr("无法连接更新服务器", "更新サーバーに接続できません", "Could not reach update server");
+        if (errbuf[0])
+            snprintf(worker_error, sizeof(worker_error), "%.96s (%.140s)", base_err, errbuf);
+        else
+            snprintf(worker_error, sizeof(worker_error), "%s", base_err);
     }
 
     curl_easy_cleanup(curl);

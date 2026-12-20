@@ -316,8 +316,13 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
         }
     }
     if (!screen.running) {
+#ifdef ALICEHUB_VITA
+        const char *dir_label = screen.dir[0] ? screen.dir
+            : hub_tr("存储设备（选择分区）", "ストレージ（ドライブを選択）", "Storage (Select Partition)");
+#else
         const char *dir_label = screen.dir[0] ? screen.dir
             : hub_tr("此电脑（选择磁盘）", "PC（ドライブを選択）", "This PC (Select Drive)");
+#endif
         hub_heading(app, hub_tr("导入本地游戏", "ローカルゲームをインポート", "Import local game"), dir_label);
         hub_list(app, screen.count ? screen.count : 1, *focus, file_item, NULL);
         hub_hints_extra(app,

@@ -21,6 +21,10 @@
 #endif
 #include <time.h>
 #include <unistd.h>
+#ifdef ALICEHUB_VITA
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 
 #define HEADROOM UINT64_C(67108864)
 #define EXPANSION_LIMIT (UINT64_C(8) * 1024 * 1024 * 1024)
@@ -347,6 +351,9 @@ static bool unpack_file(struct archive *arc, int fd, uint64_t bytes, unsigned ch
                 (now_ms >= prog->last_report_ms && now_ms - prog->last_report_ms >= ONLINE_PROGRESS_MS)) {
                 prog->last_report_bytes = prog->extracted_bytes;
                 prog->last_report_ms = now_ms;
+#ifdef ALICEHUB_VITA
+                hub_vita_keep_awake();
+#endif
                 char msg[160];
                 snprintf(msg, sizeof(msg), "Unpacking (%" PRIu64 " MB): %.80s",
                          prog->extracted_bytes / UINT64_C(1048576), name ? name : "");
@@ -355,6 +362,101 @@ static bool unpack_file(struct archive *arc, int fd, uint64_t bytes, unsigned ch
         }
     }
 }
+
+#ifdef ALICEHUB_VITA
+typedef struct {
+    SceUID fd;
+    unsigned char *buf;
+    size_t buf_size;
+} OnlineVitaArchiveReader;
+
+static la_ssize_t online_vita_arc_read(struct archive *a, void *client_data, const void **buffer)
+{
+    OnlineVitaArchiveReader *r = (OnlineVitaArchiveReader *)client_data;
+    *buffer = r->buf;
+    int n = sceIoRead(r->fd, r->buf, (SceSize)r->buf_size);
+    if (n < 0) {
+        archive_set_error(a, EIO, "sceIoRead failed (0x%08x)", (unsigned)n);
+        return -1;
+    }
+    return (la_ssize_t)n;
+}
+
+static la_int64_t online_vita_arc_seek(struct archive *a, void *client_data,
+                                       la_int64_t offset, int whence)
+{
+    OnlineVitaArchiveReader *r = (OnlineVitaArchiveReader *)client_data;
+    int sce_whence = SCE_SEEK_SET;
+    if (whence == SEEK_CUR)
+        sce_whence = SCE_SEEK_CUR;
+    else if (whence == SEEK_END)
+        sce_whence = SCE_SEEK_END;
+    SceOff pos = sceIoLseek(r->fd, (SceOff)offset, sce_whence);
+    if (pos < 0) {
+        archive_set_error(a, EIO, "sceIoLseek failed (0x%08x)", (unsigned)pos);
+        return ARCHIVE_FATAL;
+    }
+    return (la_int64_t)pos;
+}
+
+static la_int64_t online_vita_arc_skip(struct archive *a, void *client_data, la_int64_t request)
+{
+    OnlineVitaArchiveReader *r = (OnlineVitaArchiveReader *)client_data;
+    if (request <= 0)
+        return 0;
+    SceOff before = sceIoLseek(r->fd, 0, SCE_SEEK_CUR);
+    if (before < 0)
+        return 0;
+    SceOff after = sceIoLseek(r->fd, (SceOff)request, SCE_SEEK_CUR);
+    if (after < 0) {
+        archive_set_error(a, EIO, "sceIoLseek skip failed");
+        return 0;
+    }
+    return (la_int64_t)(after - before);
+}
+
+static int online_vita_arc_close(struct archive *a, void *client_data)
+{
+    (void)a;
+    OnlineVitaArchiveReader *r = (OnlineVitaArchiveReader *)client_data;
+    if (r) {
+        if (r->fd >= 0) {
+            sceIoClose(r->fd);
+            r->fd = -1;
+        }
+        free(r->buf);
+        free(r);
+    }
+    return ARCHIVE_OK;
+}
+
+static int online_open_archive_file(struct archive *arc, const char *path, size_t buf_size)
+{
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return ARCHIVE_FATAL;
+    OnlineVitaArchiveReader *r = (OnlineVitaArchiveReader *)calloc(1, sizeof(*r));
+    unsigned char *buf = r ? (unsigned char *)malloc(buf_size) : NULL;
+    if (!r || !buf) {
+        free(buf);
+        free(r);
+        sceIoClose(fd);
+        return ARCHIVE_FATAL;
+    }
+    r->fd = fd;
+    r->buf = buf;
+    r->buf_size = buf_size;
+    if (archive_read_set_read_callback(arc, online_vita_arc_read) != ARCHIVE_OK ||
+        archive_read_set_skip_callback(arc, online_vita_arc_skip) != ARCHIVE_OK ||
+        archive_read_set_seek_callback(arc, online_vita_arc_seek) != ARCHIVE_OK ||
+        archive_read_set_close_callback(arc, online_vita_arc_close) != ARCHIVE_OK ||
+        archive_read_set_callback_data(arc, r) != ARCHIVE_OK) {
+        online_vita_arc_close(arc, r);
+        return ARCHIVE_FATAL;
+    }
+    return archive_read_open1(arc);
+}
+#endif
 
 static bool unpack(const char *path, HubInstallTransaction *tx, OnlineTransfer *transfer,
                    uint64_t *expansion_budget, OnlineStep step,
@@ -371,7 +473,11 @@ static bool unpack(const char *path, HubInstallTransaction *tx, OnlineTransfer *
     }
     bool okay = archive_read_support_format_zip(arc) == ARCHIVE_OK &&
                 archive_read_support_format_7zip(arc) == ARCHIVE_OK &&
+#ifdef ALICEHUB_VITA
+                online_open_archive_file(arc, path, ONLINE_IO_BUFFER) == ARCHIVE_OK;
+#else
                 archive_read_open_filename(arc, path, ONLINE_IO_BUFFER) == ARCHIVE_OK;
+#endif
     size_t count = 0;
     struct archive_entry *entry;
     int result = ARCHIVE_FATAL;

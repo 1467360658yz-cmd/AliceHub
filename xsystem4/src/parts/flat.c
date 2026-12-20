@@ -150,7 +150,10 @@ void parts_flat_layer_state_free(struct flat_layer_state *s)
 	free(s);
 }
 
-#ifdef __SWITCH__
+#ifdef __vita__
+#define PARTS_FLAT_IDLE_CACHE_MAX 8
+#define PARTS_FLAT_IDLE_VRAM_DEFAULT (16u * 1024u * 1024u)
+#elif defined(__SWITCH__)
 #define PARTS_FLAT_IDLE_CACHE_MAX 16
 #define PARTS_FLAT_IDLE_VRAM_DEFAULT (32u * 1024u * 1024u)
 #elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(ALICEHUB_OHOS)
@@ -369,7 +372,7 @@ static void flat_asset_evict_idle(int max_idle, size_t max_vram_bytes)
 		}
 		a = prev;
 	}
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	if (evicted)
 		emitter_spawn_cache_free_all();
 #else

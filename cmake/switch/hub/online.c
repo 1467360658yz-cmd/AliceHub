@@ -186,7 +186,11 @@ static void collect(HubApp *app)
         preview.okay = job.okay;
         preview.plan = job.plan;
         snprintf(preview.error, sizeof(preview.error), "%s", atomic_load(&job.stop) == PAUSE
+#ifdef ALICEHUB_VITA
+                 ? hub_tr("清单请求已暂停，按确认键重试", "マニフェスト取得を一時停止しました。決定で再試行", "Manifest request paused; press Confirm to retry")
+#else
                  ? hub_tr("清单请求已暂停，按确认键重试", "マニフェスト取得を一時停止しました。決定で再試行", "Manifest request paused; press A to retry")
+#endif
                  : job.error);
         return;
     }
@@ -496,7 +500,11 @@ static void catalog_draw(HubApp *app, size_t *focus, const HubGame *unused)
         else
             hub_empty(app,
                       hub_tr("没有匹配的游戏", "一致するゲームがありません", "No matching games"),
+#ifdef ALICEHUB_VITA
+                      hub_tr("按 △ 修改搜索关键词。", "△ で検索語を変更します。", "Press △ to change the search."));
+#else
                       hub_tr("按 Y 修改搜索关键词。", "Y で検索語を変更します。", "Press Y to change the search."));
+#endif
         hub_hints_extra(app, view.count ? hub_tr("详情", "詳細", "Details") : NULL,
                         hub_tr("返回", "戻る", "Back"),
                         hub_tr("任务", "タスク", "Tasks"),

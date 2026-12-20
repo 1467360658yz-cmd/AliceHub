@@ -1184,6 +1184,7 @@ SceUID sceIoOpen(const char *file, int flags, SceMode mode);
 int sceIoClose(SceUID fd);
 int sceIoRead(SceUID fd, void *data, SceSize size);
 SceOff sceIoLseek(SceUID fd, SceOff offset, int whence);
+static inline int sceIoSync(const char *dev, unsigned int unk) { (void)dev; (void)unk; return 0; }
 """,
                 encoding="utf-8",
             )
@@ -1217,7 +1218,11 @@ static inline int sceAppUtilSystemParamGetInt(unsigned id, int *val) { (void)id;
             )
             (inc / "psp2/common_dialog.h").write_text(
                 r"""#pragma once
-#define SCE_COMMON_DIALOG_STATUS_FINISHED 3
+typedef enum {
+    SCE_COMMON_DIALOG_STATUS_NONE = 0,
+    SCE_COMMON_DIALOG_STATUS_RUNNING = 1,
+    SCE_COMMON_DIALOG_STATUS_FINISHED = 2
+} SceCommonDialogStatus;
 typedef struct { int dummy; } SceCommonDialogConfigParam;
 static inline void sceCommonDialogConfigParamInit(SceCommonDialogConfigParam *p) { p->dummy = 0; }
 static inline int sceCommonDialogSetConfigParam(const SceCommonDialogConfigParam *p) { (void)p; return 0; }
@@ -1227,6 +1232,7 @@ static inline int sceCommonDialogSetConfigParam(const SceCommonDialogConfigParam
             (inc / "psp2/ime_dialog.h").write_text(
                 r"""#pragma once
 #include <stdint.h>
+#include <psp2/common_dialog.h>
 #define SCE_FALSE 0
 #define SCE_IME_TYPE_NUMBER 1
 #define SCE_IME_TYPE_BASIC_LATIN 2
@@ -1239,8 +1245,9 @@ typedef struct {
 typedef struct { int button; } SceImeDialogResult;
 static inline void sceImeDialogParamInit(SceImeDialogParam *p) { p->type = 0; }
 static inline int sceImeDialogInit(const SceImeDialogParam *p) { (void)p; return -1; }
-static inline int sceImeDialogGetStatus(void) { return 3; }
+static inline SceCommonDialogStatus sceImeDialogGetStatus(void) { return SCE_COMMON_DIALOG_STATUS_FINISHED; }
 static inline int sceImeDialogGetResult(SceImeDialogResult *r) { r->button = 0; return 0; }
+static inline int sceImeDialogAbort(void) { return 0; }
 static inline int sceImeDialogTerm(void) { return 0; }
 """,
                 encoding="utf-8",
@@ -1249,8 +1256,13 @@ static inline int sceImeDialogTerm(void) { return 0; }
                 r"""#pragma once
 #include <stdint.h>
 struct _reent;
+typedef enum {
+    SCE_KERNEL_POWER_TICK_DEFAULT = 0,
+    SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND = 1
+} SceKernelPowerTickType;
 static inline uint64_t sceKernelGetProcessTimeWide(void) { return 1000; }
 static inline int sceKernelDelayThread(unsigned us) { (void)us; return 0; }
+static inline int sceKernelPowerTick(SceKernelPowerTickType t) { (void)t; return 0; }
 """,
                 encoding="utf-8",
             )
@@ -1391,6 +1403,7 @@ int __real__svfprintf_r(struct _reent *p, FILE *fp, const char *fmt, va_list ap)
 
 /* Hub app stubs */
 SDL_Renderer *hub_app_get_renderer(HubApp *app) { (void)app; return NULL; }
+void hub_app_present_current_frame(HubApp *app) { (void)app; }
 void hub_wait_for_release(HubApp *app) { (void)app; }
 
 static int g_quit_calls;
@@ -1517,6 +1530,389 @@ int main(void)
             )
             res = subprocess.run([str(exe)], cwd=work, capture_output=True, text=True, check=True)
             self.assertIn("VITA_LAUNCH_RECOVERY_AND_WORKERS_OK", res.stdout)
+
+    def test_vita_atomic_rwlock_wrapper_and_downloader_review_fixes(self) -> None:
+        """Stress-test the zero-kernel-semaphore pthread_rwlock_* wrapper, %hh rewrite, keep-awake, and Vita contracts."""
+        hub = REPO_ROOT / "cmake/switch/hub"
+        vita_cmake = (VITA_DIR / "CMakeLists.txt").read_text(encoding="utf-8")
+        for sym in (
+            "pthread_rwlock_init",
+            "pthread_rwlock_destroy",
+            "pthread_rwlock_rdlock",
+            "pthread_rwlock_tryrdlock",
+            "pthread_rwlock_wrlock",
+            "pthread_rwlock_trywrlock",
+            "pthread_rwlock_timedrdlock",
+            "pthread_rwlock_timedwrlock",
+            "pthread_rwlock_unlock",
+        ):
+            self.assertIn(f"-Wl,--wrap={sym}", vita_cmake)
+
+        platform_src = PLATFORM_VITA_C.read_text(encoding="utf-8")
+        self.assertIn("CURLOPT_SSL_CTX_FUNCTION", platform_src)
+        self.assertIn("X509_STORE_up_ref", platform_src)
+        self.assertIn("SSL_CTX_set_cert_store", platform_src)
+        self.assertIn("_pthread_stack_default_user = 256 * 1024", platform_src)
+        self.assertIn("SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND", platform_src)
+        self.assertIn("sceImeDialogAbort()", platform_src)
+
+        online_install_src = (hub / "online_install.c").read_text(encoding="utf-8")
+        mods_install_src = (hub / "mods_install.c").read_text(encoding="utf-8")
+        self.assertIn("online_open_archive_file", online_install_src)
+        self.assertIn("mods_open_archive_file", mods_install_src)
+        self.assertIn("mods_stat_reg", mods_install_src)
+
+        parts_src = (REPO_ROOT / "xsystem4/src/parts/parts.c").read_text(encoding="utf-8")
+        flat_src = (REPO_ROOT / "xsystem4/src/parts/flat.c").read_text(encoding="utf-8")
+        xs35_save_src = (REPO_ROOT / "xsystem35/src/savedata.c").read_text(encoding="utf-8")
+        self.assertIn("defined(__vita__)", parts_src)
+        self.assertIn("#ifdef __vita__", flat_src)
+        self.assertGreaterEqual(xs35_save_src.count("ALICEHUB_VITA"), 4)
+
+        with tempfile.TemporaryDirectory(prefix="alicehub_vita_rwlock_") as td:
+            work = Path(td)
+            inc = work / "mock_inc"
+            (inc / "psp2/io").mkdir(parents=True)
+            (inc / "psp2/kernel").mkdir(parents=True)
+            (inc / "psp2/net").mkdir(parents=True)
+            (inc / "curl").mkdir(parents=True)
+
+            (inc / "psp2/io/stat.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+typedef int32_t SceUID;
+typedef uint32_t SceMode;
+typedef uint32_t SceSize;
+typedef int64_t SceOff;
+#define SCE_S_IFMT  0xF000u
+#define SCE_S_IFDIR 0x1000u
+#define SCE_S_IFREG 0x2000u
+#define SCE_S_ISDIR(m) (((m) & SCE_S_IFMT) == SCE_S_IFDIR)
+#define SCE_S_ISREG(m) (((m) & SCE_S_IFMT) == SCE_S_IFREG)
+typedef struct { SceMode st_mode; unsigned int st_attr; SceOff st_size; } SceIoStat;
+static inline int sceIoGetstat(const char *f, SceIoStat *st) { (void)f; (void)st; return -1; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/io/fcntl.h").write_text(
+                r"""#pragma once
+#include <psp2/io/stat.h>
+#define SCE_O_RDONLY 0x0001
+#define SCE_SEEK_SET 0
+static inline SceUID sceIoOpen(const char *f, int fl, SceMode m) { (void)f; (void)fl; (void)m; return -1; }
+static inline int sceIoClose(SceUID fd) { (void)fd; return 0; }
+static inline int sceIoRead(SceUID fd, void *d, SceSize s) { (void)fd; (void)d; (void)s; return -1; }
+static inline SceOff sceIoLseek(SceUID fd, SceOff o, int w) { (void)fd; (void)o; (void)w; return -1; }
+static inline int sceIoSync(const char *dev, unsigned int unk) { (void)dev; (void)unk; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/io/devctl.h").write_text(
+                r"""#pragma once
+#include <psp2/io/stat.h>
+typedef struct { uint32_t cluster_size; int64_t max_size; int64_t free_size; } SceIoDevInfo;
+static inline int sceIoDevctl(const char *d, unsigned c, void *i, SceSize il, void *o, SceSize ol) {
+    (void)d; (void)c; (void)i; (void)il; (void)o; (void)ol; return -1;
+}
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/appmgr.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+static inline int sceAppMgrLoadExec(const char *p, char *const argv[], const void *o) { (void)p; (void)argv; (void)o; return -1; }
+static inline int sceAppMgrLaunchAppByUri(int fl, const char *u) { (void)fl; (void)u; return 0; }
+static inline int sceAppMgrGetDevInfo(const char *d, uint64_t *m, uint64_t *f) { (void)d; (void)m; (void)f; return -1; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/apputil.h").write_text(
+                r"""#pragma once
+typedef struct { int dummy; } SceAppUtilInitParam;
+typedef struct { int dummy; } SceAppUtilBootParam;
+static inline int sceAppUtilInit(SceAppUtilInitParam *a, SceAppUtilBootParam *b) { (void)a; (void)b; return 0; }
+static inline int sceAppUtilSystemParamGetInt(unsigned id, int *val) { (void)id; *val = 0; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/common_dialog.h").write_text(
+                r"""#pragma once
+typedef enum {
+    SCE_COMMON_DIALOG_STATUS_NONE = 0,
+    SCE_COMMON_DIALOG_STATUS_RUNNING = 1,
+    SCE_COMMON_DIALOG_STATUS_FINISHED = 2
+} SceCommonDialogStatus;
+typedef struct { int dummy; } SceCommonDialogConfigParam;
+static inline void sceCommonDialogConfigParamInit(SceCommonDialogConfigParam *p) { p->dummy = 0; }
+static inline int sceCommonDialogSetConfigParam(const SceCommonDialogConfigParam *p) { (void)p; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/ime_dialog.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+#include <psp2/common_dialog.h>
+#define SCE_FALSE 0
+#define SCE_IME_TYPE_NUMBER 1
+#define SCE_IME_TYPE_BASIC_LATIN 2
+#define SCE_IME_TYPE_DEFAULT 0
+#define SCE_IME_DIALOG_BUTTON_ENTER 1
+typedef struct {
+    uint32_t supportedLanguages; int languagesForced; int type; int option;
+    const uint16_t *title; uint32_t maxTextLength; const uint16_t *initialText; uint16_t *inputTextBuffer;
+} SceImeDialogParam;
+typedef struct { int button; } SceImeDialogResult;
+static inline void sceImeDialogParamInit(SceImeDialogParam *p) { p->type = 0; }
+static inline int sceImeDialogInit(const SceImeDialogParam *p) { (void)p; return -1; }
+static inline SceCommonDialogStatus sceImeDialogGetStatus(void) { return SCE_COMMON_DIALOG_STATUS_FINISHED; }
+static inline int sceImeDialogGetResult(SceImeDialogResult *r) { r->button = 0; return 0; }
+static inline int sceImeDialogAbort(void) { return 0; }
+static inline int sceImeDialogTerm(void) { return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/kernel/processmgr.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+#include <unistd.h>
+struct _reent;
+typedef enum {
+    SCE_KERNEL_POWER_TICK_DEFAULT = 0,
+    SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND = 1
+} SceKernelPowerTickType;
+uint64_t sceKernelGetProcessTimeWide(void);
+int sceKernelPowerTick(SceKernelPowerTickType t);
+static inline int sceKernelDelayThread(unsigned us) { usleep(us); return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/net/net.h").write_text(
+                r"""#pragma once
+#define SCE_NET_ERROR_ENOTINIT (-1)
+#define SCE_NET_ERROR_EBUSY (-2)
+typedef struct { void *memory; int size; int flags; } SceNetInitParam;
+static inline int sceNetShowNetstat(void) { return 0; }
+static inline int sceNetInit(SceNetInitParam *p) { (void)p; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/net/netctl.h").write_text("static inline int sceNetCtlInit(void) { return 0; }\n", encoding="utf-8")
+            (inc / "psp2/power.h").write_text(
+                r"""#pragma once
+static inline int scePowerSetArmClockFrequency(int f) { (void)f; return 0; }
+static inline int scePowerSetBusClockFrequency(int f) { (void)f; return 0; }
+static inline int scePowerSetGpuClockFrequency(int f) { (void)f; return 0; }
+static inline int scePowerSetGpuXbarClockFrequency(int f) { (void)f; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/system_param.h").write_text(
+                r"""#pragma once
+#define SCE_SYSTEM_PARAM_ID_ENTER_BUTTON 1
+#define SCE_SYSTEM_PARAM_ID_LANG 2
+#define SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS 1
+#define SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE 0
+#define SCE_SYSTEM_PARAM_LANG_ENGLISH_US 1
+#define SCE_SYSTEM_PARAM_LANG_JAPANESE 0
+#define SCE_SYSTEM_PARAM_LANG_CHINESE_S 11
+#define SCE_SYSTEM_PARAM_LANG_CHINESE_T 10
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/sysmodule.h").write_text(
+                r"""#pragma once
+#define SCE_SYSMODULE_NET 1
+#define SCE_SYSMODULE_LOADED 0
+static inline int sceSysmoduleIsLoaded(int m) { (void)m; return 0; }
+static inline int sceSysmoduleLoadModule(int m) { (void)m; return 0; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "SDL.h").write_text(
+                r"""#pragma once
+typedef struct SDL_Renderer SDL_Renderer;
+#define SDL_QUIT 0x100
+typedef struct { unsigned type; } SDL_Event;
+static inline int SDL_PollEvent(SDL_Event *e) { (void)e; return 0; }
+static inline void SDL_RenderPresent(SDL_Renderer *r) { (void)r; }
+""",
+                encoding="utf-8",
+            )
+            (inc / "curl/curl.h").write_text(
+                r"""#pragma once
+#include <stddef.h>
+typedef void CURL;
+#define LIBCURL_VERSION_NUM 0x081100
+#define CURLE_OK 0
+#define CURL_IPRESOLVE_V4 1
+#define CURL_BLOB_NOCOPY 0
+enum { CURLOPT_IPRESOLVE = 1, CURLOPT_CAINFO, CURLOPT_CAPATH, CURLOPT_CAINFO_BLOB };
+struct curl_blob { void *data; size_t len; unsigned flags; };
+static inline int curl_easy_setopt(CURL *c, int o, ...) { (void)c; (void)o; return 0; }
+""",
+                encoding="utf-8",
+            )
+
+            exe = work / "test_vita_rwlock"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_LINUX", "-DALICEHUB_VITA",
+                    "-I", str(inc), "-I", str(hub),
+                    str(hub / "fs_util.c"),
+                    "-x", "c", "-", "-lpthread", "-o", str(exe),
+                ],
+                input=r"""
+#include "platform_vita.c"
+#include "fs_util.h"
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static uint64_t g_fake_us = 1000000ULL;
+static int g_power_ticks = 0;
+
+uint64_t sceKernelGetProcessTimeWide(void) { return g_fake_us; }
+int sceKernelPowerTick(SceKernelPowerTickType t)
+{
+    assert(t == SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+    g_power_ticks++;
+    return 0;
+}
+
+DIR *__real_opendir(const char *p) { return opendir(p); }
+int __real_getaddrinfo(const char *n, const char *s, const struct addrinfo *h, struct addrinfo **r) {
+    (void)n; (void)s; (void)h; (void)r; return -1;
+}
+int __real_inet_pton(int af, const char *src, void *dst) { (void)af; (void)src; (void)dst; return 0; }
+int __real__vfprintf_r(struct _reent *p, FILE *fp, const char *fmt, va_list ap) { (void)p; (void)fp; (void)fmt; (void)ap; return 0; }
+int __real__svfprintf_r(struct _reent *p, FILE *fp, const char *fmt, va_list ap) { (void)p; (void)fp; (void)fmt; (void)ap; return 0; }
+
+static pthread_rwlock_t g_stress_lock;
+static volatile uint64_t g_shared_a = 0;
+static volatile uint64_t g_shared_b = 0;
+
+static void *reader_thread(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 2000; ++i) {
+        assert(__wrap_pthread_rwlock_rdlock(&g_stress_lock) == 0);
+        uint64_t a = g_shared_a;
+        uint64_t b = g_shared_b;
+        assert(a == b);
+        assert(__wrap_pthread_rwlock_unlock(&g_stress_lock) == 0);
+    }
+    return NULL;
+}
+
+static void *writer_thread(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 1000; ++i) {
+        assert(__wrap_pthread_rwlock_wrlock(&g_stress_lock) == 0);
+        uint64_t next = g_shared_a + 1;
+        g_shared_a = next;
+        g_shared_b = next;
+        assert(__wrap_pthread_rwlock_unlock(&g_stress_lock) == 0);
+    }
+    return NULL;
+}
+
+int main(void)
+{
+    /* 1. 256 concurrent rwlocks (>2x Mozilla 112-cert CA bundle) with zero kernel semaphores */
+    pthread_rwlock_t locks[256];
+    for (int i = 0; i < 256; ++i) {
+        assert(__wrap_pthread_rwlock_init(&locks[i], NULL) == 0);
+        assert(__wrap_pthread_rwlock_rdlock(&locks[i]) == 0);
+        assert(__wrap_pthread_rwlock_tryrdlock(&locks[i]) == 0);
+        assert(__wrap_pthread_rwlock_trywrlock(&locks[i]) == EBUSY);
+        assert(__wrap_pthread_rwlock_destroy(&locks[i]) == EBUSY);
+    }
+    for (int i = 0; i < 256; ++i) {
+        assert(__wrap_pthread_rwlock_unlock(&locks[i]) == 0);
+        assert(__wrap_pthread_rwlock_unlock(&locks[i]) == 0);
+        assert(__wrap_pthread_rwlock_destroy(&locks[i]) == 0);
+    }
+
+    /* 2. VitaSDK static initializer 0xFFFFFFFF lazy init & destroy */
+    _Atomic uint32_t static_rw = VITA_RW_UNINIT;
+    assert(vita_rwlock_destroy_u32(&static_rw) == 0);
+    static_rw = VITA_RW_UNINIT;
+    assert(vita_rwlock_tryrdlock_u32(&static_rw) == 0);
+    assert(vita_rwlock_trywrlock_u32(&static_rw) == EBUSY);
+    assert(vita_rwlock_unlock_u32(&static_rw) == 0);
+    static_rw = VITA_RW_UNINIT;
+    assert(vita_rwlock_trywrlock_u32(&static_rw) == 0);
+    assert(vita_rwlock_tryrdlock_u32(&static_rw) == EBUSY);
+    assert(vita_rwlock_unlock_u32(&static_rw) == 0);
+
+    /* 3. timedwrlock / timedrdlock timeout cleanly cleans up waiting-writer count */
+    pthread_rwlock_t tlock;
+    assert(__wrap_pthread_rwlock_init(&tlock, NULL) == 0);
+    assert(__wrap_pthread_rwlock_rdlock(&tlock) == 0);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 2000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+    assert(__wrap_pthread_rwlock_timedwrlock(&tlock, &ts) == ETIMEDOUT);
+    /* After timedwrlock times out, WWAIT must be 0 so new readers succeed */
+    assert(__wrap_pthread_rwlock_tryrdlock(&tlock) == 0);
+    assert(__wrap_pthread_rwlock_unlock(&tlock) == 0);
+    assert(__wrap_pthread_rwlock_unlock(&tlock) == 0);
+    assert(__wrap_pthread_rwlock_wrlock(&tlock) == 0);
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 2000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+    assert(__wrap_pthread_rwlock_timedrdlock(&tlock, &ts) == ETIMEDOUT);
+    assert(__wrap_pthread_rwlock_unlock(&tlock) == 0);
+    assert(__wrap_pthread_rwlock_destroy(&tlock) == 0);
+
+    /* 4. Multi-threaded reader/writer stress test (6 readers + 2 writers) */
+    assert(__wrap_pthread_rwlock_init(&g_stress_lock, NULL) == 0);
+    pthread_t th[8];
+    for (int i = 0; i < 6; ++i) assert(pthread_create(&th[i], NULL, reader_thread, NULL) == 0);
+    for (int i = 6; i < 8; ++i) assert(pthread_create(&th[i], NULL, writer_thread, NULL) == 0);
+    for (int i = 0; i < 8; ++i) assert(pthread_join(th[i], NULL) == 0);
+    assert(g_shared_a == 2000 && g_shared_b == 2000);
+    assert(__wrap_pthread_rwlock_destroy(&g_stress_lock) == 0);
+
+    /* 5. %hh C99 printf format rewrite */
+    char sbuf[128], *hbuf = NULL;
+    const char *rew = vita_rewrite_c99_printf_fmt("%02hhx:%hhu:%hhd:%zu", sbuf, sizeof(sbuf), &hbuf);
+    assert(!strcmp(rew, "%02x:%u:%d:%lu"));
+    free(hbuf);
+
+    /* 6. hub_vita_keep_awake() rate-limiting (10s interval) */
+    hub_vita_keep_awake();
+    assert(g_power_ticks == 1);
+    g_fake_us += 5000000ULL;
+    hub_vita_keep_awake();
+    assert(g_power_ticks == 1);
+    g_fake_us += 6000000ULL;
+    hub_vita_keep_awake();
+    assert(g_power_ticks == 2);
+
+    /* 7. hub_remove_tree() refuses Vita device roots */
+    const char *roots[] = {"ux0:", "ux0:/", "uma0:", "uma0:/", "imc0:", "imc0:/", "app0:/", "ur0:/"};
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+        errno = 0;
+        assert(!hub_remove_tree(roots[i]));
+        assert(errno == EINVAL);
+    }
+
+    puts("VITA_RWLOCK_AND_REVIEW_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+            self.assertIn("VITA_RWLOCK_AND_REVIEW_OK", res.stdout)
 
 
 if __name__ == "__main__":

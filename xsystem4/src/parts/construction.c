@@ -669,7 +669,10 @@ static struct cg *cproc_load_cg_with_fallback(const char *name)
 }
 
 #define PARTS_CPROC_CACHE_SIZE 128
-#if defined(__SWITCH__)
+#if defined(__vita__)
+#define PARTS_CPROC_DEFAULT_VRAM_BUDGET (8u * 1024u * 1024u)
+#define PARTS_CPROC_DEFAULT_MAX_COUNT 16
+#elif defined(__SWITCH__)
 #define PARTS_CPROC_DEFAULT_VRAM_BUDGET (16u * 1024u * 1024u)
 #define PARTS_CPROC_DEFAULT_MAX_COUNT 32
 #elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)

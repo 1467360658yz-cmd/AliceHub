@@ -30,10 +30,28 @@ get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 # wrap statvfs() to fix VitaSDK libc.a missing `return 0;` (which broke Online Install free-space checks),
 # wrap getaddrinfo() to serialize VitaSDK's non-reentrant gethostbyname() across threads,
 # wrap inet_pton() to return POSIX 0 (not -1) for hostnames so libcurl 8.17 sends TLS SNI,
-# and wrap newlib's printf cores to support C99 %z/%t/%j length modifiers.
+# wrap pthread_rwlock_* with a zero-kernel-object C11 atomic RWLock so OpenSSL CA bundle
+# parsing never exhausts PS Vita's per-process SceKernelSema cap (7 semaphores per rwlock in libpthread.a),
+# and wrap newlib's printf cores to support C99 %z/%t/%j/%hh length modifiers.
 add_compile_options(-ffunction-sections -fdata-sections)
 add_compile_definitions(PATH_MAX=4096)
-add_link_options(-Wl,--gc-sections -Wl,--wrap=opendir -Wl,--wrap=statvfs -Wl,--wrap=getaddrinfo -Wl,--wrap=inet_pton -Wl,--wrap=_vfprintf_r -Wl,--wrap=_svfprintf_r)
+add_link_options(
+  -Wl,--gc-sections
+  -Wl,--wrap=opendir
+  -Wl,--wrap=statvfs
+  -Wl,--wrap=getaddrinfo
+  -Wl,--wrap=inet_pton
+  -Wl,--wrap=pthread_rwlock_init
+  -Wl,--wrap=pthread_rwlock_destroy
+  -Wl,--wrap=pthread_rwlock_rdlock
+  -Wl,--wrap=pthread_rwlock_tryrdlock
+  -Wl,--wrap=pthread_rwlock_wrlock
+  -Wl,--wrap=pthread_rwlock_trywrlock
+  -Wl,--wrap=pthread_rwlock_timedrdlock
+  -Wl,--wrap=pthread_rwlock_timedwrlock
+  -Wl,--wrap=pthread_rwlock_unlock
+  -Wl,--wrap=_vfprintf_r
+  -Wl,--wrap=_svfprintf_r)
 set(THREADS_PREFER_PTHREAD_FLAG FALSE CACHE BOOL "" FORCE)
 
 # Shared flags consumed by hub, xsystem4, xsystem35, and system3 subprojects.

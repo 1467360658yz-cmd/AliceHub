@@ -277,6 +277,18 @@ SDL_Renderer *hub_app_get_renderer(HubApp *app)
 {
     return app ? app->picker.renderer : NULL;
 }
+
+void hub_app_present_current_frame(HubApp *app)
+{
+    if (!app || !app->picker.renderer)
+        return;
+    if (app->picker.texture) {
+        SDL_SetRenderDrawColor(app->picker.renderer, 0x0e, 0x10, 0x14, 0xff);
+        SDL_RenderClear(app->picker.renderer);
+        SDL_RenderCopy(app->picker.renderer, app->picker.texture, NULL, NULL);
+    }
+    SDL_RenderPresent(app->picker.renderer);
+}
 #endif
 
 static u64 poll_controllers_mask(const HubApp *app)
@@ -883,6 +895,73 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
         add_hit(app, 1094, 646, 152, 48, HIT_HINT, 0, HUB_BACK);
 }
 
+static size_t hub_utf8_char_len(const char *s)
+{
+    unsigned char c = (unsigned char)s[0];
+    if (c < 0x80u) return 1;
+    if ((c & 0xe0u) == 0xc0u && s[1]) return 2;
+    if ((c & 0xf0u) == 0xe0u && s[1] && s[2]) return 3;
+    if ((c & 0xf8u) == 0xf0u && s[1] && s[2] && s[3]) return 4;
+    return 1;
+}
+
+static size_t hub_wrap_lines(Picker *p, int size, int max_width, const char *text,
+                             char lines[][256], size_t max_lines)
+{
+    if (!text || !*text || max_lines == 0)
+        return 0;
+    size_t count = 0;
+    const char *cur = text;
+    while (*cur && count < max_lines) {
+        while (*cur == ' ')
+            ++cur;
+        if (!*cur)
+            break;
+        if (count + 1 == max_lines) {
+            snprintf(lines[count], 256, "%s", cur);
+            ++count;
+            break;
+        }
+        size_t fit = 0;
+        size_t last_space = 0;
+        size_t pos = 0;
+        char probe[256];
+        while (cur[pos]) {
+            if (cur[pos] == '\n') {
+                fit = pos;
+                break;
+            }
+            size_t clen = hub_utf8_char_len(cur + pos);
+            if (pos + clen >= sizeof(probe))
+                break;
+            memcpy(probe, cur, pos + clen);
+            probe[pos + clen] = '\0';
+            if (picker_text_width(p, size, probe) > max_width)
+                break;
+            pos += clen;
+            fit = pos;
+            if (clen == 1 && (cur[pos - 1] == ' ' || cur[pos - 1] == '/' || cur[pos - 1] == ':' || cur[pos - 1] == ','))
+                last_space = pos;
+        }
+        if (cur[pos] && cur[pos] != '\n' && last_space > 0)
+            fit = last_space;
+        if (fit == 0)
+            fit = hub_utf8_char_len(cur);
+        size_t copy_len = fit;
+        while (copy_len > 0 && cur[copy_len - 1] == ' ')
+            --copy_len;
+        if (copy_len >= 256)
+            copy_len = 255;
+        memcpy(lines[count], cur, copy_len);
+        lines[count][copy_len] = '\0';
+        ++count;
+        cur += fit;
+        if (*cur == '\n')
+            ++cur;
+    }
+    return count;
+}
+
 void hub_empty(HubApp *app, const char *title, const char *detail)
 {
     app->list_focus_init = false;
@@ -899,7 +978,14 @@ void hub_empty(HubApp *app, const char *title, const char *detail)
     picker_panel(p, 618, 314, 20, 10, 4, PRIMARY);
     picker_panel(p, 618, 321, 44, 26, 6, PRIMARY);
     picker_label_centered(p, 120, 386, 1040, 44, 32, INK, title);
-    picker_label_centered(p, 120, 434, 1040, 34, 21, MUTED, detail);
+    char lines[3][256];
+    size_t nlines = hub_wrap_lines(p, 21, 1040, detail, lines, 3);
+    if (nlines <= 1) {
+        picker_label_centered(p, 120, 434, 1040, 34, 21, MUTED, detail);
+    } else {
+        for (size_t i = 0; i < nlines; ++i)
+            picker_label_centered(p, 120, 434 + (int)i * 32, 1040, 30, 21, MUTED, lines[i]);
+    }
 }
 
 void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubArtworkKey artwork, const void *data)
@@ -1329,29 +1415,39 @@ static void draw_frame_contents(HubApp *app)
         float dt = (app->dialog_start_ms && now_ms >= app->dialog_start_ms && now_ms < app->dialog_start_ms + 190u)
             ? ui_ease_out_cubic((float)(now_ms - app->dialog_start_ms) / 190.0f)
             : 1.0f;
+        char dlines[4][256];
+        size_t dnlines = hub_wrap_lines(p, 22, 768, app->dialog_detail, dlines, 4);
+        int extra_h = dnlines > 1 ? (int)(dnlines - 1) * 28 : 0;
+        int card_h = 256 + extra_h;
         picker_dim_rect(p, 0, 0, PICKER_DESIGN_WIDTH, PICKER_DESIGN_HEIGHT, (unsigned)(165.0f * dt));
-        int dy = 232 + ui_lerp_i(18, 0, dt);
-        picker_shadow(p, 216, dy, 848, 256, 24, 16, 10, (unsigned)(170.0f * dt));
-        picker_gradient_panel(p, 216, dy, 848, 256, 24, 0x1E2538, 0x151A28, (unsigned)(255.0f * dt));
+        int dy = 232 - extra_h / 2 + ui_lerp_i(18, 0, dt);
+        picker_shadow(p, 216, dy, 848, card_h, 24, 16, 10, (unsigned)(170.0f * dt));
+        picker_gradient_panel(p, 216, dy, 848, card_h, 24, 0x1E2538, 0x151A28, (unsigned)(255.0f * dt));
         picker_gradient_h_bar(p, 240, dy + 1, 800, 2, accent, PRIMARY, ACCENT_CYAN);
-        picker_stroke_aa(p, 216, dy, 848, 256, 24, 1, OUTLINE, (unsigned)(225.0f * dt));
+        picker_stroke_aa(p, 216, dy, 848, card_h, 24, 1, OUTLINE, (unsigned)(225.0f * dt));
         picker_label(p, 256, dy + 68, 1024, 30, WARN, app->dialog_title);
-        picker_label(p, 256, dy + 124, 1024, 22, INK, app->dialog_detail);
-        picker_gradient_panel(p, 256, dy + 174, 178, 46, 23, 0xA8B8FF, 0x7D92F8, 255u);
-        picker_stroke_aa(p, 256, dy + 174, 178, 46, 23, 1, 0xD2DCFF, 160u);
+        if (dnlines <= 1) {
+            picker_label(p, 256, dy + 124, 1024, 22, INK, app->dialog_detail);
+        } else {
+            for (size_t i = 0; i < dnlines; ++i)
+                picker_label(p, 256, dy + 118 + (int)i * 28, 1024, 22, INK, dlines[i]);
+        }
+        int btn_y = dy + 174 + extra_h;
+        picker_gradient_panel(p, 256, btn_y, 178, 46, 23, 0xA8B8FF, 0x7D92F8, 255u);
+        picker_stroke_aa(p, 256, btn_y, 178, 46, 23, 1, 0xD2DCFF, 160u);
 #ifdef ALICEHUB_VITA
         {
             char dismiss_btn[48];
             snprintf(dismiss_btn, sizeof(dismiss_btn), "%s  %s",
                      hub_vita_confirm_is_circle() ? "○" : "×",
                      hub_tr("关闭", "閉じる", "Dismiss"));
-            picker_label_centered(p, 256, dy + 174, 178, 46, 20, ON_PRIMARY, dismiss_btn);
+            picker_label_centered(p, 256, btn_y, 178, 46, 20, ON_PRIMARY, dismiss_btn);
         }
 #else
-        picker_label_centered(p, 256, dy + 174, 178, 46, 20, ON_PRIMARY,
+        picker_label_centered(p, 256, btn_y, 178, 46, 20, ON_PRIMARY,
                               hub_tr("A  关闭", "A  閉じる", "A  Dismiss"));
 #endif
-        add_hit(app, 216, dy, 848, 256, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
+        add_hit(app, 216, dy, 848, card_h, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
     }
 }
 
@@ -2100,6 +2196,10 @@ int main(int argc, char **argv)
             }
         }
         if (app.running) {
+#ifdef ALICEHUB_VITA
+            if (has_active_bg_task() || hub_vita_exit_locked())
+                hub_vita_keep_awake();
+#endif
             sync_async_dirty_state(&app);
             if (app.dirty || app.artwork_pending) {
                 app.dirty = false;

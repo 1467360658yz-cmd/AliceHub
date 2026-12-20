@@ -11,6 +11,9 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
+#ifdef ALICEHUB_VITA
+#include <psp2/io/fcntl.h>
+#endif
 
 enum { TREE_PATH_SIZE = 1024, TREE_MAX_DEPTH = 64, REMOVE_BATCH_SIZE = 64 };
 
@@ -195,6 +198,22 @@ static bool remove_tree_rec(char *path, size_t len, unsigned depth)
     return false;
 }
 
+static bool is_device_root_path(const char *path, size_t len)
+{
+    if (len == 1 && path[0] == '/')
+        return true;
+    if (len == 6 && strncmp(path, "sdmc:/", 6) == 0)
+        return true;
+    if (len == 5 && strncmp(path, "sdmc:", 5) == 0)
+        return true;
+    /* Guard PS Vita / drive device roots (ux0:/, uma0:/, imc0:/, app0:/, ur0:/) without matching "/dir/foo:" */
+    if (len >= 2 && path[len - 1] == ':' && !memchr(path, '/', len - 1))
+        return true;
+    if (len >= 3 && path[len - 2] == ':' && path[len - 1] == '/' && !memchr(path, '/', len - 2))
+        return true;
+    return false;
+}
+
 bool hub_remove_tree(const char *path)
 {
     if (!path || !*path) {
@@ -202,9 +221,11 @@ bool hub_remove_tree(const char *path)
         return false;
     }
     size_t len = strlen(path);
-    while (len > 1 && path[len - 1] == '/' && !(len == 6 && strncmp(path, "sdmc:/", 6) == 0))
+    while (len > 1 && path[len - 1] == '/' &&
+           !(len == 6 && strncmp(path, "sdmc:/", 6) == 0) &&
+           !(len >= 3 && path[len - 2] == ':'))
         --len;
-    if ((len == 1 && path[0] == '/') || (len == 6 && strncmp(path, "sdmc:/", 6) == 0)) {
+    if (is_device_root_path(path, len)) {
         errno = EINVAL;
         return false;
     }
@@ -370,6 +391,8 @@ static bool save_flush(void)
         errno = EIO;
         return false;
     }
+#elif defined(ALICEHUB_VITA)
+    (void)sceIoSync("ux0:", 0);
 #endif
     return true;
 }

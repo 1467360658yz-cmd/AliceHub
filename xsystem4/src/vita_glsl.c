@@ -632,10 +632,10 @@ void vita_configure_vgl_before_context(void)
 {
 	sceIoMkdir("ux0:data", 0777);
 	sceIoMkdir("ux0:data/AliceHub", 0777);
-	sceIoMkdir("ux0:data/AliceHub/shader_cache", 0777);
+	sceIoMkdir("ux0:data/shader_cache", 0777);
 	vglUseCachedMem(GL_TRUE);
 	vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
-	vglSetShaderCachePath("ux0:data/AliceHub/shader_cache");
+	vglSetShaderCachePath("ux0:data/shader_cache");
 }
 
 #endif /* __vita__ */

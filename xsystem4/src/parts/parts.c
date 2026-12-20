@@ -353,7 +353,9 @@ void parts_common_set_alpha_from_cg(struct parts_common *common, const struct cg
 #define PARTS_CG_HASH_BUCKETS 2048
 
 #ifndef PARTS_CG_IDLE_VRAM_BUDGET
-#if defined(__SWITCH__)
+#if defined(__vita__)
+#define PARTS_CG_IDLE_VRAM_BUDGET (24u * 1024u * 1024u)
+#elif defined(__SWITCH__)
 #define PARTS_CG_IDLE_VRAM_BUDGET (48u * 1024u * 1024u)
 #elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #define PARTS_CG_IDLE_VRAM_BUDGET (96u * 1024u * 1024u)
@@ -363,7 +365,9 @@ void parts_common_set_alpha_from_cg(struct parts_common *common, const struct cg
 #endif
 
 #ifndef PARTS_CG_IDLE_MAX_COUNT
-#if defined(__SWITCH__)
+#if defined(__vita__)
+#define PARTS_CG_IDLE_MAX_COUNT 64
+#elif defined(__SWITCH__)
 #define PARTS_CG_IDLE_MAX_COUNT 128
 #elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 #define PARTS_CG_IDLE_MAX_COUNT 256
@@ -936,7 +940,10 @@ struct parts_cg_async_job {
 	struct parts_cg_async_job *hash_next;
 };
 
-#ifdef __SWITCH__
+#ifdef __vita__
+#define PARTS_CG_ASYNC_DEFAULT_READY_BYTES (8u * 1024u * 1024u)
+#define PARTS_CG_ASYNC_DEFAULT_READY_COUNT 8
+#elif defined(__SWITCH__)
 #define PARTS_CG_ASYNC_DEFAULT_READY_BYTES (16u * 1024u * 1024u)
 #define PARTS_CG_ASYNC_DEFAULT_READY_COUNT 16
 #elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
@@ -1111,10 +1118,10 @@ static bool parts_cg_async_ensure_started(void)
 	// WebAssembly build runs single-threaded; decode CG synchronously.
 	return false;
 #endif
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	// Dohna Dohna polls for completion during scene changes. Keep both
 	// SetPartsCGThread and loop-frame prefetch on the synchronous path
-	// so the polling VM cannot starve the single Switch decoder (#291).
+	// so the polling VM cannot starve the single handheld decoder (#291).
 	if (game_dohnadohna)
 		return false;
 #endif
@@ -1145,7 +1152,7 @@ static bool parts_cg_async_ensure_started(void)
 	if (!cg_async.max_ready_bytes)
 		cg_async.max_ready_bytes = PARTS_CG_ASYNC_DEFAULT_READY_BYTES;
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	int n = 1;
 #else
 	int cpus = SDL_GetCPUCount();
@@ -1158,7 +1165,7 @@ static bool parts_cg_async_ensure_started(void)
 
 	cg_async.nr_workers = 0;
 	for (int i = 0; i < n; i++) {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 		SDL_Thread *th = SDL_CreateThreadWithStackSize(
 			parts_cg_worker_main, "parts-cg", 512 * 1024, NULL);
 #elif defined(ALICEHUB_OHOS)
@@ -1180,7 +1187,7 @@ static bool parts_cg_async_ensure_started(void)
 		return false;
 	}
 	cg_async.initialized = true;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
 	static bool cg_async_atexit_registered = false;
 	if (!cg_async_atexit_registered) {
 		atexit(parts_cg_async_shutdown);

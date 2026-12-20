@@ -1531,10 +1531,17 @@ bool hub_settings_save(const char *root, const HubSettings *settings)
 
 bool hub_shader_cache_dir(const char *root, char path[HUB_PATH_SIZE])
 {
+#ifdef ALICEHUB_VITA
+    (void)root;
+    /* libvitaGL caches compiled .gxp shaders under ux0:data/shader_cache/v<N>/{v,f}/. */
+    int n = snprintf(path, HUB_PATH_SIZE, "ux0:data/shader_cache");
+    return n > 0 && n < HUB_PATH_SIZE;
+#else
     if (!root || !*root)
         return false;
     int n = snprintf(path, HUB_PATH_SIZE, "%s/cache/shader_cache", root);
     return n > 0 && n < HUB_PATH_SIZE;
+#endif
 }
 
 bool hub_handoff_parse(FILE *file, HubHandoff *handoff)

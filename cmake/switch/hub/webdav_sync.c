@@ -1471,6 +1471,8 @@ static bool webdav_request_ex(WebDavSession *sess,
 
         MemBuf body_buf = {.limit = out_body ? max_resp_bytes : 65536, .stop = stop};
         RespHeaders rh = {0};
+        char errbuf[CURL_ERROR_SIZE] = {0};
+        curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_membuf);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body_buf);
         curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
@@ -1497,7 +1499,11 @@ static bool webdav_request_ex(WebDavSession *sess,
                 set_error(error, "Sync cancelled");
             else if (body_buf.overflow)
                 set_error(error, "Remote file exceeds 64 MB limit");
-            else
+            else if (errbuf[0]) {
+                char msg[512];
+                snprintf(msg, sizeof(msg), "%.160s (%.320s)", curl_easy_strerror(rc), errbuf);
+                set_error(error, msg);
+            } else
                 set_error(error, curl_easy_strerror(rc));
             return false;
         }

@@ -101,13 +101,26 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
                  hub_tr("全部引擎  /  排序：%s", "全エンジン  /  並び順: %s", "ALL ENGINES  /  SORT: %s"),
                  sort);
     hub_library_heading(app, subtitle, *focus == ONLINE_DOWNLOAD);
-    if (*query && !view.count)
+    if (*query && !view.count) {
+#ifdef ALICEHUB_VITA
+        char empty_hint[128];
+        const char *back_btn = hub_vita_confirm_is_circle() ? "×" : "○";
+        snprintf(empty_hint, sizeof(empty_hint),
+                 hub_tr("按 □ 修改搜索关键词，或按 %s 清空搜索。",
+                        "□ で検索語を変更、または %s でクリアします。",
+                        "Press □ to edit your search or %s to clear it."),
+                 back_btn);
+        hub_empty(app,
+                  hub_tr("没有匹配的游戏", "一致するゲームがありません", "No matching games"),
+                  empty_hint);
+#else
         hub_empty(app,
                   hub_tr("没有匹配的游戏", "一致するゲームがありません", "No matching games"),
                   hub_tr("按 X 修改搜索关键词，或按 B 清空搜索。",
                          "X で検索語を変更、または B でクリアします。",
                          "Press X to edit your search or B to clear it."));
-    else
+#endif
+    } else
         hub_grid_art(app, view.count, *focus == ONLINE_DOWNLOAD ? SIZE_MAX : *focus - FIRST_GAME,
                      game_item, game_artwork, &view);
     hub_hints_extra(app,

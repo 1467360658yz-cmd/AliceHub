@@ -198,16 +198,24 @@ static bool clear_tree(const char *path)
     return ok;
 }
 
-static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t *files)
+static bool scan_shader_cache_dir_rec(const char *dir_path, uint64_t *bytes, size_t *files, unsigned depth)
 {
     struct stat st;
     if (lstat(dir_path, &st))
         return errno == ENOENT;
     if (!S_ISDIR(st.st_mode))
         return false;
+    if (depth >= 8)
+        return true;
     DIR *dir = opendir(dir_path);
     if (!dir)
         return false;
+#ifdef ALICEHUB_VITA
+    const char *ext = ".gxp";
+#else
+    const char *ext = ".bin";
+#endif
+    size_t ext_len = strlen(ext);
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -217,8 +225,7 @@ static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t 
                 ok = false;
             break;
         }
-        size_t len = strlen(entry->d_name);
-        if (len < 4 || strcmp(entry->d_name + len - 4, ".bin") != 0)
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
         char child[HUB_PATH_SIZE];
         if (!make_path(child, dir_path, entry->d_name)) {
@@ -233,6 +240,14 @@ static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t 
                 ok = false;
             continue;
         }
+        if (SCE_S_ISDIR(io_st.st_mode)) {
+            if (!scan_shader_cache_dir_rec(child, bytes, files, depth + 1))
+                ok = false;
+            continue;
+        }
+        size_t len = strlen(entry->d_name);
+        if (len < ext_len || strcmp(entry->d_name + len - ext_len, ext) != 0)
+            continue;
         if (SCE_S_ISREG(io_st.st_mode)) {
             if (bytes && io_st.st_size > 0)
                 *bytes += (uint64_t)io_st.st_size;
@@ -246,6 +261,14 @@ static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t 
                 ok = false;
             continue;
         }
+        if (S_ISDIR(cst.st_mode)) {
+            if (!scan_shader_cache_dir_rec(child, bytes, files, depth + 1))
+                ok = false;
+            continue;
+        }
+        size_t len = strlen(entry->d_name);
+        if (len < ext_len || strcmp(entry->d_name + len - ext_len, ext) != 0)
+            continue;
         if (S_ISREG(cst.st_mode)) {
             if (bytes && cst.st_size > 0)
                 *bytes += (uint64_t)cst.st_size;
@@ -257,6 +280,11 @@ static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t 
     if (closedir(dir))
         ok = false;
     return ok;
+}
+
+static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t *files)
+{
+    return scan_shader_cache_dir_rec(dir_path, bytes, files, 0);
 }
 
 HubStorage hub_support_storage(const char *root)

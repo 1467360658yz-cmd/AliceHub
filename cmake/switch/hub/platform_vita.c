@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <netdb.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -19,6 +20,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <psp2/appmgr.h>
@@ -42,6 +44,13 @@
 #include "update_screen.h"
 #include <SDL.h>
 #include <curl/curl.h>
+#if defined(__vita__) || defined(ALICEHUB_VITA_USE_OPENSSL_CA_STORE)
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+#endif
 #endif
 
 #ifndef ALICEHUB_GIT_COMMIT
@@ -50,8 +59,13 @@
 
 #define VITA_HUB_ROOT        "ux0:data/AliceHub"
 #define VITA_ASSET_ROOT      "app0:/assets"
-#define VITA_SHADER_CACHE    "ux0:data/AliceHub/shader_cache"
+#define VITA_SHADER_CACHE    "ux0:data/shader_cache"
 #define VITA_CACERT_PATH     "app0:/assets/cacert.pem"
+
+/* VitaSDK pthreads-embedded defaults new pthread stacks to only 32 KiB, which is
+ * dangerously small for libcurl/OpenSSL TLS handshakes, libarchive, and audio/CG workers.
+ * Override the weak symbol across Hub and all bundled engines to 256 KiB. */
+unsigned int _pthread_stack_default_user = 256 * 1024;
 
 #ifdef ALICEHUB_HUB_APP
 /* Hub uses native SDL2 VITA_GXM renderer (no vitaGL pool contention):
@@ -299,10 +313,272 @@ int __wrap_inet_pton(int af, const char *src, void *dst)
     return -1;
 }
 
-/* VitaSDK's newlib is built without _WANT_IO_C99_FORMATS (so %zu/%zd/%tu/%ju
- * print literal "zu" instead of formatting the integer), while _WANT_IO_LONG_LONG
+/* VitaSDK's pthreads-embedded creates 7 SceKernelSema objects per pthread_rwlock_init()
+ * (2 mutexes = 2 semas + 1 condvar = 5 semas). OpenSSL 1.1.1 calls CRYPTO_THREAD_lock_new()
+ * -> pthread_rwlock_init() for every parsed X509 CA certificate in the 112-cert Mozilla CA
+ * bundle (~784+ kernel semaphores per handshake, ~1,700+ if update check overlaps online CDN),
+ * exhausting real PS Vita SceThreadmgr's per-process semaphore limit and causing libcurl to fail
+ * with CURLE_SSL_CACERT_BADFILE ("error adding trust anchors from certificate blob: 77").
+ *
+ * Replace pthread_rwlock_* with a zero-kernel-object, zero-heap inline C11 atomic RWLock stored
+ * directly inside the 32-bit pthread_rwlock_t slot (sizeof == 4 on ARM Vita):
+ *   - VITA_RW_UNINIT (0xFFFFFFFF): matches VitaSDK _PTHREAD_RWLOCK_INITIALIZER ((void *)-1)
+ *   - bit 31     (0x80000000): exclusive writer holds lock
+ *   - bits 20..30 (0x7FF00000): waiting writer count (prevents writer starvation)
+ *   - bits  0..19 (0x000FFFFF): active reader count
+ */
+#define VITA_RW_UNINIT       0xFFFFFFFFu
+#define VITA_RW_WRITE_BIT    0x80000000u
+#define VITA_RW_WWAIT_UNIT   0x00100000u
+#define VITA_RW_WWAIT_MASK   0x7FF00000u
+#define VITA_RW_READERS_MASK 0x000FFFFFu
+
+#ifdef __vita__
+_Static_assert(sizeof(pthread_rwlock_t) == sizeof(_Atomic uint32_t),
+               "Vita pthread_rwlock_t must be 32-bit");
+_Static_assert(_Alignof(pthread_rwlock_t) >= _Alignof(_Atomic uint32_t),
+               "Vita pthread_rwlock_t must be 4-byte aligned");
+#else
+_Static_assert(sizeof(pthread_rwlock_t) >= sizeof(_Atomic uint32_t),
+               "pthread_rwlock_t must hold inline 32-bit atomic state");
+#endif
+
+static bool vita_rwlock_timespec_expired(const struct timespec *abstime)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0)
+        return false;
+    return now.tv_sec > abstime->tv_sec ||
+           (now.tv_sec == abstime->tv_sec && now.tv_nsec >= abstime->tv_nsec);
+}
+
+static int vita_rwlock_init_u32(_Atomic uint32_t *st)
+{
+    if (!st)
+        return EINVAL;
+    atomic_store_explicit(st, 0u, memory_order_release);
+    return 0;
+}
+
+static int vita_rwlock_destroy_u32(_Atomic uint32_t *st)
+{
+    if (!st)
+        return EINVAL;
+    uint32_t cur = atomic_load_explicit(st, memory_order_acquire);
+    if (cur != 0u && cur != VITA_RW_UNINIT)
+        return EBUSY;
+    atomic_store_explicit(st, 0u, memory_order_release);
+    return 0;
+}
+
+static int vita_rwlock_tryrdlock_u32(_Atomic uint32_t *st)
+{
+    if (!st)
+        return EINVAL;
+    for (;;) {
+        uint32_t cur = atomic_load_explicit(st, memory_order_relaxed);
+        if (cur == VITA_RW_UNINIT) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, 1u, memory_order_acquire, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        if ((cur & (VITA_RW_WRITE_BIT | VITA_RW_WWAIT_MASK)) != 0u)
+            return EBUSY;
+        if ((cur & VITA_RW_READERS_MASK) == VITA_RW_READERS_MASK)
+            return EAGAIN;
+        if (atomic_compare_exchange_weak_explicit(
+                st, &cur, cur + 1u, memory_order_acquire, memory_order_relaxed))
+            return 0;
+    }
+}
+
+static int vita_rwlock_rdlock_impl(_Atomic uint32_t *st, const struct timespec *abstime)
+{
+    if (!st)
+        return EINVAL;
+    if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L))
+        return EINVAL;
+    unsigned spins = 0;
+    for (;;) {
+        uint32_t cur = atomic_load_explicit(st, memory_order_relaxed);
+        if (cur == VITA_RW_UNINIT) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, 1u, memory_order_acquire, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        if ((cur & (VITA_RW_WRITE_BIT | VITA_RW_WWAIT_MASK)) == 0u &&
+            (cur & VITA_RW_READERS_MASK) < VITA_RW_READERS_MASK) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, cur + 1u, memory_order_acquire, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        if (abstime && vita_rwlock_timespec_expired(abstime))
+            return ETIMEDOUT;
+        if (++spins < 16u)
+            continue;
+        sceKernelDelayThread(100);
+    }
+}
+
+static int vita_rwlock_trywrlock_u32(_Atomic uint32_t *st)
+{
+    if (!st)
+        return EINVAL;
+    for (;;) {
+        uint32_t cur = atomic_load_explicit(st, memory_order_relaxed);
+        if (cur == VITA_RW_UNINIT) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, VITA_RW_WRITE_BIT,
+                    memory_order_acquire, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        if ((cur & (VITA_RW_WRITE_BIT | VITA_RW_READERS_MASK)) != 0u)
+            return EBUSY;
+        if (atomic_compare_exchange_weak_explicit(
+                st, &cur, cur | VITA_RW_WRITE_BIT,
+                memory_order_acquire, memory_order_relaxed))
+            return 0;
+    }
+}
+
+static int vita_rwlock_wrlock_impl(_Atomic uint32_t *st, const struct timespec *abstime)
+{
+    if (!st)
+        return EINVAL;
+    if (abstime && (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L))
+        return EINVAL;
+
+    uint32_t cur = atomic_load_explicit(st, memory_order_relaxed);
+    if (cur == 0u || cur == VITA_RW_UNINIT) {
+        if (atomic_compare_exchange_strong_explicit(
+                st, &cur, VITA_RW_WRITE_BIT,
+                memory_order_acquire, memory_order_relaxed))
+            return 0;
+    }
+
+    bool registered = false;
+    unsigned spins = 0;
+    for (;;) {
+        cur = atomic_load_explicit(st, memory_order_relaxed);
+        if (cur == VITA_RW_UNINIT) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, VITA_RW_WRITE_BIT,
+                    memory_order_acquire, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        if ((cur & (VITA_RW_WRITE_BIT | VITA_RW_READERS_MASK)) == 0u) {
+            uint32_t base = cur;
+            if (registered && (base & VITA_RW_WWAIT_MASK) != 0u)
+                base -= VITA_RW_WWAIT_UNIT;
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, base | VITA_RW_WRITE_BIT,
+                    memory_order_acquire, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        if (!registered && (cur & VITA_RW_WWAIT_MASK) != VITA_RW_WWAIT_MASK) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, cur + VITA_RW_WWAIT_UNIT,
+                    memory_order_relaxed, memory_order_relaxed))
+                registered = true;
+            continue;
+        }
+        if (abstime && vita_rwlock_timespec_expired(abstime)) {
+            if (registered)
+                atomic_fetch_sub_explicit(st, VITA_RW_WWAIT_UNIT, memory_order_relaxed);
+            return ETIMEDOUT;
+        }
+        if (++spins < 16u)
+            continue;
+        sceKernelDelayThread(100);
+    }
+}
+
+static int vita_rwlock_unlock_u32(_Atomic uint32_t *st)
+{
+    if (!st)
+        return EINVAL;
+    for (;;) {
+        uint32_t cur = atomic_load_explicit(st, memory_order_relaxed);
+        if (cur == VITA_RW_UNINIT || cur == 0u)
+            return EPERM;
+        if ((cur & VITA_RW_WRITE_BIT) != 0u) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, cur & ~VITA_RW_WRITE_BIT,
+                    memory_order_release, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        if ((cur & VITA_RW_READERS_MASK) > 0u) {
+            if (atomic_compare_exchange_weak_explicit(
+                    st, &cur, cur - 1u,
+                    memory_order_release, memory_order_relaxed))
+                return 0;
+            continue;
+        }
+        return EPERM;
+    }
+}
+
+int __wrap_pthread_rwlock_init(pthread_rwlock_t *lock, const pthread_rwlockattr_t *attr)
+{
+    (void)attr;
+    return vita_rwlock_init_u32((_Atomic uint32_t *)(void *)lock);
+}
+
+int __wrap_pthread_rwlock_destroy(pthread_rwlock_t *lock)
+{
+    return vita_rwlock_destroy_u32((_Atomic uint32_t *)(void *)lock);
+}
+
+int __wrap_pthread_rwlock_rdlock(pthread_rwlock_t *lock)
+{
+    return vita_rwlock_rdlock_impl((_Atomic uint32_t *)(void *)lock, NULL);
+}
+
+int __wrap_pthread_rwlock_tryrdlock(pthread_rwlock_t *lock)
+{
+    return vita_rwlock_tryrdlock_u32((_Atomic uint32_t *)(void *)lock);
+}
+
+int __wrap_pthread_rwlock_timedrdlock(pthread_rwlock_t *lock, const struct timespec *abstime)
+{
+    if (!abstime)
+        return EINVAL;
+    return vita_rwlock_rdlock_impl((_Atomic uint32_t *)(void *)lock, abstime);
+}
+
+int __wrap_pthread_rwlock_wrlock(pthread_rwlock_t *lock)
+{
+    return vita_rwlock_wrlock_impl((_Atomic uint32_t *)(void *)lock, NULL);
+}
+
+int __wrap_pthread_rwlock_trywrlock(pthread_rwlock_t *lock)
+{
+    return vita_rwlock_trywrlock_u32((_Atomic uint32_t *)(void *)lock);
+}
+
+int __wrap_pthread_rwlock_timedwrlock(pthread_rwlock_t *lock, const struct timespec *abstime)
+{
+    if (!abstime)
+        return EINVAL;
+    return vita_rwlock_wrlock_impl((_Atomic uint32_t *)(void *)lock, abstime);
+}
+
+int __wrap_pthread_rwlock_unlock(pthread_rwlock_t *lock)
+{
+    return vita_rwlock_unlock_u32((_Atomic uint32_t *)(void *)lock);
+}
+
+/* VitaSDK's newlib is built without _WANT_IO_C99_FORMATS (so %zu/%zd/%tu/%ju/%hhu
+ * print literal "zu"/"hhu" instead of formatting the integer), while _WANT_IO_LONG_LONG
  * IS enabled and sizeof(size_t)==sizeof(ptrdiff_t)==sizeof(long)==4 on ARM Vita.
- * Rewrite C99 z/t/j length modifiers in _vfprintf_r/_svfprintf_r so all Hub and
+ * Rewrite C99 z/t/j/hh length modifiers in _vfprintf_r/_svfprintf_r so all Hub and
  * engine printf/snprintf/fprintf calls format C99 specifiers accurately. */
 static bool vita_is_int_conv(char c)
 {
@@ -316,7 +592,7 @@ static const char *vita_rewrite_c99_printf_fmt(const char *fmt, char *stack_buf,
     if (!fmt || !strchr(fmt, '%'))
         return fmt;
 
-    /* Fast check: does fmt actually contain %...{z,t,j}{d,i,u,o,x,X}? */
+    /* Fast check: does fmt actually contain %...{z,t,j,hh}{d,i,u,o,x,X}? */
     bool needs_rewrite = false;
     size_t extra_bytes = 0;
     for (const char *p = fmt; *p; ++p) {
@@ -368,6 +644,9 @@ static const char *vita_rewrite_c99_printf_fmt(const char *fmt, char *stack_buf,
             if (*p == 'j')
                 extra_bytes++;
             ++p; /* skip conv char */
+        } else if (p[0] == 'h' && p[1] == 'h' && vita_is_int_conv(p[2])) {
+            needs_rewrite = true;
+            p += 2; /* skip second 'h' and conv char */
         } else if (!*p) {
             break;
         }
@@ -440,6 +719,10 @@ static const char *vita_rewrite_c99_printf_fmt(const char *fmt, char *stack_buf,
             *w++ = 'l';
             *w++ = p[1];
             p += 2;
+        } else if (p[0] == 'h' && p[1] == 'h' && vita_is_int_conv(p[2])) {
+            /* C variadic default promotion promotes char/unsigned char to int */
+            *w++ = p[2];
+            p += 3;
         } else if (*p) {
             *w++ = *p++;
         }
@@ -523,9 +806,31 @@ uint64_t hub_monotonic_ns(void)
     return (uint64_t)sceKernelGetProcessTimeWide() * 1000ULL;
 }
 
+static atomic_int vita_exit_lock_count = 0;
+static atomic_uint_fast64_t vita_last_power_tick_ns = 0;
+
+bool hub_vita_exit_locked(void)
+{
+    return atomic_load_explicit(&vita_exit_lock_count, memory_order_relaxed) > 0;
+}
+
+void hub_vita_keep_awake(void)
+{
+    uint64_t now = hub_monotonic_ns();
+    uint64_t prev = atomic_load_explicit(&vita_last_power_tick_ns, memory_order_relaxed);
+    if (prev != 0 && now >= prev && (now - prev) < 10000000000ULL)
+        return;
+    if (atomic_compare_exchange_strong_explicit(
+            &vita_last_power_tick_ns, &prev, now ? now : 1ULL,
+            memory_order_relaxed, memory_order_relaxed)) {
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+    }
+}
+
 #ifdef ALICEHUB_HUB_APP
 
 extern SDL_Renderer *hub_app_get_renderer(HubApp *app);
+extern void hub_app_present_current_frame(HubApp *app);
 
 static atomic_bool vita_quit_flag = false;
 
@@ -699,6 +1004,77 @@ static void vita_load_ca_bundle_once(void)
     }
 }
 
+#if defined(__vita__) || defined(ALICEHUB_VITA_USE_OPENSSL_CA_STORE)
+static X509_STORE *vita_ca_x509_store = NULL;
+static bool vita_ca_store_built = false;
+
+/* Parse the embedded Mozilla CA bundle ONCE into a shared process-wide X509_STORE
+ * and attach it to each TLS handshake via CURLOPT_SSL_CTX_FUNCTION (X509_STORE_up_ref).
+ * Eliminates repeated 112-cert PEM parsing on PS Vita's 444 MHz ARM CPU and keeps
+ * memory/lock usage constant regardless of concurrent curl handles. */
+static X509_STORE *vita_get_ca_store(void)
+{
+    pthread_mutex_lock(&vita_ca_lock);
+    if (!vita_ca_store_built) {
+        vita_ca_store_built = true;
+        const unsigned char *pem = NULL;
+        size_t pem_len = 0;
+#ifdef ALICEHUB_VITA_EMBEDDED_CACERT
+        if (hub_vita_cacert_pem_len > 0) {
+            pem = hub_vita_cacert_pem;
+            pem_len = hub_vita_cacert_pem_len;
+        }
+#endif
+        if (!pem || pem_len == 0) {
+            vita_load_ca_bundle_once();
+            pem = vita_ca_pem_buf;
+            pem_len = vita_ca_pem_len;
+        }
+        if (pem && pem_len > 0 && pem_len <= (size_t)INT_MAX) {
+            BIO *bio = BIO_new_mem_buf((const void *)pem, (int)pem_len);
+            if (bio) {
+                STACK_OF(X509_INFO) *inf = PEM_X509_INFO_read_bio(bio, NULL, NULL, NULL);
+                BIO_free(bio);
+                if (inf) {
+                    X509_STORE *store = X509_STORE_new();
+                    if (store) {
+                        int added = 0;
+                        int n = sk_X509_INFO_num(inf);
+                        for (int i = 0; i < n; ++i) {
+                            X509_INFO *it = sk_X509_INFO_value(inf, i);
+                            if (it && it->x509 && X509_STORE_add_cert(store, it->x509) == 1)
+                                added++;
+                        }
+                        if (added > 0) {
+                            X509_STORE_set_flags(store, X509_V_FLAG_TRUSTED_FIRST | X509_V_FLAG_PARTIAL_CHAIN);
+                            vita_ca_x509_store = store;
+                        } else {
+                            X509_STORE_free(store);
+                        }
+                    }
+                    sk_X509_INFO_pop_free(inf, X509_INFO_free);
+                }
+            }
+        }
+    }
+    X509_STORE *ret = vita_ca_x509_store;
+    pthread_mutex_unlock(&vita_ca_lock);
+    return ret;
+}
+
+static CURLcode vita_ssl_ctx_cb(CURL *curl, void *ssl_ctx, void *userptr)
+{
+    (void)curl;
+    X509_STORE *store = (X509_STORE *)userptr;
+    if (!ssl_ctx || !store)
+        return CURLE_SSL_CACERT_BADFILE;
+    if (!X509_STORE_up_ref(store))
+        return CURLE_OUT_OF_MEMORY;
+    SSL_CTX_set_cert_store((SSL_CTX *)ssl_ctx, store);
+    return CURLE_OK;
+}
+#endif
+
 void hub_curl_apply_ca(void *curl_handle)
 {
     if (!curl_handle)
@@ -706,6 +1082,22 @@ void hub_curl_apply_ca(void *curl_handle)
     CURL *curl = (CURL *)curl_handle;
     /* PS Vita SceNet is IPv4-only; avoid wasting time on IPv6 resolution attempts. */
     curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+#if defined(__vita__) || defined(ALICEHUB_VITA_USE_OPENSSL_CA_STORE)
+    X509_STORE *store = vita_get_ca_store();
+    if (store) {
+        curl_easy_setopt(curl, CURLOPT_CAINFO, NULL);
+        curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+#if LIBCURL_VERSION_NUM >= 0x074d00
+        curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, NULL);
+#endif
+#if LIBCURL_VERSION_NUM >= 0x075700
+        curl_easy_setopt(curl, CURLOPT_CA_CACHE_TIMEOUT, 0L);
+#endif
+        if (curl_easy_setopt(curl, CURLOPT_SSL_CTX_FUNCTION, vita_ssl_ctx_cb) == CURLE_OK &&
+            curl_easy_setopt(curl, CURLOPT_SSL_CTX_DATA, store) == CURLE_OK)
+            return;
+    }
+#endif
 #if LIBCURL_VERSION_NUM >= 0x074d00
     /* CURLOPT_CAINFO_BLOB is a C enum in curl/curl.h (never a preprocessor macro),
      * so guard by LIBCURL_VERSION_NUM >= 7.77.0. Passing the Mozilla CA bundle in memory
@@ -881,8 +1273,18 @@ bool hub_open_url(const char *url)
     return sceAppMgrLaunchAppByUri(0x20000, uri) >= 0;
 }
 
-void hub_exit_lock(void) {}
-void hub_exit_unlock(void) {}
+void hub_exit_lock(void)
+{
+    atomic_fetch_add_explicit(&vita_exit_lock_count, 1, memory_order_relaxed);
+    hub_vita_keep_awake();
+}
+
+void hub_exit_unlock(void)
+{
+    int prev = atomic_fetch_sub_explicit(&vita_exit_lock_count, 1, memory_order_relaxed);
+    if (prev <= 0)
+        atomic_store_explicit(&vita_exit_lock_count, 0, memory_order_relaxed);
+}
 
 static pthread_mutex_t vita_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 static HubLifecycleNode *vita_lifecycle_head = NULL;
@@ -1052,27 +1454,36 @@ bool hub_text_prompt(HubApp *app, const char *header, const char *guide,
         return false;
 
     SDL_Renderer *ren = app ? hub_app_get_renderer(app) : NULL;
-    while (sceImeDialogGetStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED) {
+    bool aborted = false;
+    for (;;) {
+        SceCommonDialogStatus st = sceImeDialogGetStatus();
+        if (st != SCE_COMMON_DIALOG_STATUS_RUNNING)
+            break;
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT)
                 atomic_store(&vita_quit_flag, true);
         }
-        if (ren)
-            SDL_RenderPresent(ren);
+        if (atomic_load(&vita_quit_flag) && !aborted) {
+            sceImeDialogAbort();
+            aborted = true;
+        }
+        if (app && ren)
+            hub_app_present_current_frame(app);
         else
             sceKernelDelayThread(16 * 1000);
     }
 
     SceImeDialogResult res;
     memset(&res, 0, sizeof(res));
-    sceImeDialogGetResult(&res);
+    if (sceImeDialogGetStatus() == SCE_COMMON_DIALOG_STATUS_FINISHED)
+        sceImeDialogGetResult(&res);
     sceImeDialogTerm();
 
     if (app)
         hub_wait_for_release(app);
 
-    if (res.button == SCE_IME_DIALOG_BUTTON_ENTER) {
+    if (!aborted && res.button == SCE_IME_DIALOG_BUTTON_ENTER) {
         utf16_to_utf8(result_u16, out, cap);
         return true;
     }

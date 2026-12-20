@@ -381,7 +381,11 @@ static struct {
 
 static void sprite_cg_cache_platform_defaults(size_t *hard_bytes, int *hard_count, size_t *default_bytes)
 {
-#if defined(__SWITCH__)
+#if defined(__vita__)
+	*hard_bytes = 8u * SPRITE_CG_CACHE_MIB;
+	*hard_count = 32;
+	*default_bytes = 8u * SPRITE_CG_CACHE_MIB;
+#elif defined(__SWITCH__)
 	*hard_bytes = 16u * SPRITE_CG_CACHE_MIB;
 	*hard_count = 64;
 	*default_bytes = 16u * SPRITE_CG_CACHE_MIB;

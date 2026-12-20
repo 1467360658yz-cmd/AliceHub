@@ -15,6 +15,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef ALICEHUB_VITA
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 
 #define LEDGER ".hub-mod-v1.json"
 #define BACKUP ".vanilla.bak"
@@ -407,12 +411,126 @@ static bool plan_push(OverlayPlan *plan, HubOverlayOpKind kind, const char *rela
     return true;
 }
 
+static bool mods_stat_reg(const char *path, uint64_t *out_size)
+{
+#ifdef ALICEHUB_VITA
+    SceIoStat io_st;
+    if (sceIoGetstat(path, &io_st) < 0 || !SCE_S_ISREG(io_st.st_mode) || io_st.st_size < 0)
+        return false;
+    if (out_size)
+        *out_size = (uint64_t)io_st.st_size;
+    return true;
+#else
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size < 0)
+        return false;
+    if (out_size)
+        *out_size = (uint64_t)st.st_size;
+    return true;
+#endif
+}
+
+#ifdef ALICEHUB_VITA
+typedef struct {
+    SceUID fd;
+    unsigned char *buf;
+    size_t buf_size;
+} ModsVitaArchiveReader;
+
+static la_ssize_t mods_vita_arc_read(struct archive *a, void *client_data, const void **buffer)
+{
+    ModsVitaArchiveReader *r = (ModsVitaArchiveReader *)client_data;
+    *buffer = r->buf;
+    int n = sceIoRead(r->fd, r->buf, (SceSize)r->buf_size);
+    if (n < 0) {
+        archive_set_error(a, EIO, "sceIoRead failed (0x%08x)", (unsigned)n);
+        return -1;
+    }
+    return (la_ssize_t)n;
+}
+
+static la_int64_t mods_vita_arc_seek(struct archive *a, void *client_data,
+                                     la_int64_t offset, int whence)
+{
+    ModsVitaArchiveReader *r = (ModsVitaArchiveReader *)client_data;
+    int sce_whence = SCE_SEEK_SET;
+    if (whence == SEEK_CUR)
+        sce_whence = SCE_SEEK_CUR;
+    else if (whence == SEEK_END)
+        sce_whence = SCE_SEEK_END;
+    SceOff pos = sceIoLseek(r->fd, (SceOff)offset, sce_whence);
+    if (pos < 0) {
+        archive_set_error(a, EIO, "sceIoLseek failed (0x%08x)", (unsigned)pos);
+        return ARCHIVE_FATAL;
+    }
+    return (la_int64_t)pos;
+}
+
+static la_int64_t mods_vita_arc_skip(struct archive *a, void *client_data, la_int64_t request)
+{
+    ModsVitaArchiveReader *r = (ModsVitaArchiveReader *)client_data;
+    if (request <= 0)
+        return 0;
+    SceOff before = sceIoLseek(r->fd, 0, SCE_SEEK_CUR);
+    if (before < 0)
+        return 0;
+    SceOff after = sceIoLseek(r->fd, (SceOff)request, SCE_SEEK_CUR);
+    if (after < 0) {
+        archive_set_error(a, EIO, "sceIoLseek skip failed");
+        return 0;
+    }
+    return (la_int64_t)(after - before);
+}
+
+static int mods_vita_arc_close(struct archive *a, void *client_data)
+{
+    (void)a;
+    ModsVitaArchiveReader *r = (ModsVitaArchiveReader *)client_data;
+    if (r) {
+        if (r->fd >= 0) {
+            sceIoClose(r->fd);
+            r->fd = -1;
+        }
+        free(r->buf);
+        free(r);
+    }
+    return ARCHIVE_OK;
+}
+
+static int mods_open_archive_file(struct archive *a, const char *path, size_t buf_size)
+{
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0)
+        return ARCHIVE_FATAL;
+    ModsVitaArchiveReader *r = (ModsVitaArchiveReader *)calloc(1, sizeof(*r));
+    unsigned char *buf = r ? (unsigned char *)malloc(buf_size) : NULL;
+    if (!r || !buf) {
+        free(buf);
+        free(r);
+        sceIoClose(fd);
+        return ARCHIVE_FATAL;
+    }
+    r->fd = fd;
+    r->buf = buf;
+    r->buf_size = buf_size;
+    if (archive_read_set_read_callback(a, mods_vita_arc_read) != ARCHIVE_OK ||
+        archive_read_set_skip_callback(a, mods_vita_arc_skip) != ARCHIVE_OK ||
+        archive_read_set_seek_callback(a, mods_vita_arc_seek) != ARCHIVE_OK ||
+        archive_read_set_close_callback(a, mods_vita_arc_close) != ARCHIVE_OK ||
+        archive_read_set_callback_data(a, r) != ARCHIVE_OK) {
+        mods_vita_arc_close(a, r);
+        return ARCHIVE_FATAL;
+    }
+    return archive_read_open1(a);
+}
+#endif
+
 static struct archive *open_archive(const char *path, uint64_t *out_size)
 {
-    struct stat st;
-    if (lstat(path, &st) || !S_ISREG(st.st_mode)) return NULL;
+    uint64_t fsize = 0;
+    if (!mods_stat_reg(path, &fsize)) return NULL;
     if (out_size)
-        *out_size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+        *out_size = fsize;
     struct archive *a = archive_read_new();
     if (!a) return NULL;
     if (archive_read_support_format_zip(a) != ARCHIVE_OK ||
@@ -425,7 +543,11 @@ static struct archive *open_archive(const char *path, uint64_t *out_size)
     }
     archive_read_support_filter_gzip(a);
     archive_read_support_filter_xz(a);
+#ifdef ALICEHUB_VITA
+    if (mods_open_archive_file(a, path, BUFFER) != ARCHIVE_OK) {
+#else
     if (archive_read_open_filename(a, path, BUFFER) != ARCHIVE_OK) {
+#endif
         archive_read_free(a);
         return NULL;
     }
@@ -899,7 +1021,7 @@ static bool is_xsystem35_boot_name(const char *name)
     return false;
 }
 
-static bool valid_system3_disk(const char *path, off_t size)
+static bool valid_system3_disk(const char *path, uint64_t size)
 {
     unsigned char h[4];
     FILE *f = fopen(path, "rb");
@@ -908,13 +1030,13 @@ static bool valid_system3_disk(const char *path, off_t size)
     fclose(f);
     if (!ok) return false;
     unsigned link = import_le16(h), data = import_le16(h + 2);
-    return link > 0 && data > link && (int64_t)(data - 1) * 256LL < (int64_t)size;
+    return link > 0 && data > link && (uint64_t)(data - 1) * UINT64_C(256) < size;
 }
 
 static bool virtual_rel_file(const char *target, const char *stage, const OverlayPlan *plan,
-                             const char *relative, char out_path[HUB_PATH_SIZE], off_t *out_size)
+                             const char *relative, char out_path[HUB_PATH_SIZE], uint64_t *out_size)
 {
-    struct stat st;
+    uint64_t fsize = 0;
     if (plan) {
         for (size_t i = 0; i < plan->count; ++i) {
             const HubOverlayOp *op = &plan->ops[i];
@@ -926,17 +1048,17 @@ static bool virtual_rel_file(const char *target, const char *stage, const Overla
             case HUB_OVERLAY_BACKUP_REPLACE:
             case HUB_OVERLAY_REPLACE:
                 if (mods_path(out_path, stage, op->relative) &&
-                    !lstat(out_path, &st) && S_ISREG(st.st_mode)) {
-                    if (out_size) *out_size = st.st_size;
+                    mods_stat_reg(out_path, &fsize)) {
+                    if (out_size) *out_size = fsize;
                     return true;
                 }
                 return false;
             case HUB_OVERLAY_RESTORE:
                 if (mods_path(out_path, target, op->relative) &&
                     backup_path(bak, out_path) &&
-                    !lstat(bak, &st) && S_ISREG(st.st_mode)) {
+                    mods_stat_reg(bak, &fsize)) {
                     strcpy(out_path, bak);
-                    if (out_size) *out_size = st.st_size;
+                    if (out_size) *out_size = fsize;
                     return true;
                 }
                 return false;
@@ -945,8 +1067,8 @@ static bool virtual_rel_file(const char *target, const char *stage, const Overla
             }
         }
     }
-    if (mods_path(out_path, target, relative) && !lstat(out_path, &st) && S_ISREG(st.st_mode)) {
-        if (out_size) *out_size = st.st_size;
+    if (mods_path(out_path, target, relative) && mods_stat_reg(out_path, &fsize)) {
+        if (out_size) *out_size = fsize;
         return true;
     }
     return false;
@@ -968,7 +1090,7 @@ static bool verify_engine_boot_virtual(const char *target, const char *stage,
                                        HubEngine engine, const OverlayPlan *plan)
 {
     char eff_path[HUB_PATH_SIZE];
-    off_t eff_size = 0;
+    uint64_t eff_size = 0;
     if (engine == HUB_XSYSTEM4) {
         char script[HUB_PATH_SIZE];
         size_t tlen = strlen(target);
@@ -1067,18 +1189,17 @@ static bool build_overrides(const char *target, const char *stage, const Overlay
             continue;
         bool is_present = false;
         char path[HUB_PATH_SIZE], bak[HUB_PATH_SIZE];
-        struct stat st;
+        uint64_t fsize = 0;
         switch (op->kind) {
         case HUB_OVERLAY_ADD:
         case HUB_OVERLAY_BACKUP_REPLACE:
         case HUB_OVERLAY_REPLACE:
-            if (mods_path(path, stage, op->relative) && !lstat(path, &st) &&
-                S_ISREG(st.st_mode) && st.st_size > 0)
+            if (mods_path(path, stage, op->relative) && mods_stat_reg(path, &fsize) && fsize > 0)
                 is_present = true;
             break;
         case HUB_OVERLAY_RESTORE:
             if (mods_path(path, target, op->relative) && backup_path(bak, path) &&
-                !lstat(bak, &st) && S_ISREG(st.st_mode) && st.st_size > 0)
+                mods_stat_reg(bak, &fsize) && fsize > 0)
                 is_present = true;
             break;
         case HUB_OVERLAY_DELETE:

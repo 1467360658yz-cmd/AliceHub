@@ -317,7 +317,7 @@ static char *save_resolve_slot_path(int no) {
 	if (no < 0 || no >= SAVE_MAXNUMBER || !nact->files.save_fname[no])
 		return NULL;
 	const char *canonical = nact->files.save_fname[no];
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 	if (access(canonical, F_OK) != 0) {
 		size_t n = strlen(canonical) + 5;
 		char *bak = malloc(n);
@@ -414,7 +414,46 @@ static bool save_commit_atomic_target(FILE *fp, const char *canonical, char *tmp
 		free(tmp);
 		return false;
 	}
-#elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
+#elif defined(__vita__) || defined(ALICEHUB_VITA)
+	/* VitaSDK newlib _rename_r() unlinks dst before renaming src -> dst;
+	 * move any existing save aside to .bak first so a power loss never leaves no save. */
+	struct stat st;
+	if (stat(canonical, &st) == 0) {
+		if (!S_ISREG(st.st_mode)) {
+			remove(tmp);
+			free(tmp);
+			return false;
+		}
+		size_t bn = strlen(canonical) + 5;
+		char *bak = malloc(bn);
+		if (!bak) {
+			remove(tmp);
+			free(tmp);
+			return false;
+		}
+		snprintf(bak, bn, "%s.bak", canonical);
+		remove(bak);
+		if (rename(canonical, bak) != 0) {
+			remove(tmp);
+			free(bak);
+			free(tmp);
+			return false;
+		}
+		if (rename(tmp, canonical) != 0) {
+			rename(bak, canonical);
+			remove(tmp);
+			free(bak);
+			free(tmp);
+			return false;
+		}
+		remove(bak);
+		free(bak);
+	} else if (rename(tmp, canonical) != 0) {
+		remove(tmp);
+		free(tmp);
+		return false;
+	}
+#elif defined(__SWITCH__)
 	if (rename(tmp, canonical) != 0) {
 		struct stat st;
 		if (stat(canonical, &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -466,7 +505,7 @@ static void save_finalize_write(int no, bool backed_up) {
 #ifndef __EMSCRIPTEN__
 	char *backup_path = NULL;
 	if (!backed_up) {
-#if defined(__SWITCH__) || defined(_WIN32)
+#if defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA) || defined(_WIN32)
 		backup_path = malloc(strlen(canonical) + 5);
 		if (backup_path) {
 			strcpy(backup_path, canonical);
@@ -617,7 +656,7 @@ int save_delete_file(int index) {
 		return 0;
 	const char *canonical = nact->files.save_fname[index];
 	fc_remove_case_variants(canonical, false, NULL);
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
 	size_t n = strlen(canonical) + 5;
 	char *bak = malloc(n);
 	if (bak) {

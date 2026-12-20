@@ -34,6 +34,8 @@ void alicehub_switch_set_launch_error(const char *message);
 #ifdef ALICEHUB_VITA
 void hub_vita_init_runtime(void);
 bool hub_vita_confirm_is_circle(void);
+bool hub_vita_exit_locked(void);
+void hub_vita_keep_awake(void);
 #endif
 
 /* =========================================================================
