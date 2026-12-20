@@ -306,6 +306,26 @@ bool commitFile(const QString &src, const QString &dst)
 }
 QByteArray slurp(const QString &p) { QFile f(p); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); }
 QString stagingRoot() { const QString d = Paths::dataRoot() + "/.staging"; QDir().mkpath(d); return d; }
+
+struct ScopedMutationLock {
+    EngineLauncher *launcher = nullptr;
+    QString path;
+    bool acquired = false;
+    ScopedMutationLock(EngineLauncher *l, const QString &p) : launcher(l), path(p)
+    {
+        if (launcher && !path.isEmpty())
+            acquired = launcher->acquireMutationLock(path);
+        else
+            acquired = true;
+    }
+    ~ScopedMutationLock()
+    {
+        if (launcher && acquired && !path.isEmpty())
+            launcher->releaseMutationLock(path);
+    }
+    ScopedMutationLock(const ScopedMutationLock &) = delete;
+    ScopedMutationLock &operator=(const ScopedMutationLock &) = delete;
+};
 }
 
 SaveEditor::SaveEditor(EngineLauncher *launcher, QObject *parent) : QObject(parent), m_launcher(launcher) {}
@@ -314,7 +334,8 @@ QString SaveEditor::guard(int engine, const QString &name, QString *saveDir, QSt
 {
     const CoreGame g = Core::describe(Paths::dataRoot(), engine, name);
     if (engine != 2) return tr("This save format or version is unsupported, or the file is damaged.");
-    if (m_launcher && m_launcher->isRunning(g.path)) return tr("Close the running game before editing its saves.");
+    if (m_launcher && (m_launcher->isRunning(g.path) || m_launcher->isSyncing(g.path) || m_launcher->isLocked(g.path)))
+        return tr("Close the running game before editing its saves.");
     if (saveDir) *saveDir = g.savePath;
     if (gameDir) *gameDir = g.path;
     return {};
@@ -445,7 +466,10 @@ QVariantMap SaveEditor::apply(int engine, const QString &name, const QVariantMap
     const QVariantMap info = inspect(engine, name, option);
     if (info.contains("error")) { out["error"] = info.value("error"); return out; }
     QString save, game;
-    guard(engine, name, &save, &game);
+    const QString guardErr = guard(engine, name, &save, &game);
+    if (!guardErr.isEmpty()) { out["error"] = guardErr; return out; }
+    ScopedMutationLock lock(m_launcher, game);
+    if (!lock.acquired) { out["error"] = tr("Close the running game before editing its saves."); return out; }
     const QString format = info.value("format").toString();
     QVariantList keys;
     for (const QVariant &f : info.value("fields").toList()) keys << f.toMap().value("key");
@@ -489,8 +513,11 @@ QVariantMap SaveEditor::apply(int engine, const QString &name, const QVariantMap
 
 QString SaveEditor::restoreBackup(int engine, const QString &name)
 {
-    const QString err = guard(engine, name, nullptr, nullptr);
+    QString game;
+    const QString err = guard(engine, name, nullptr, &game);
     if (!err.isEmpty()) return err;
+    ScopedMutationLock lock(m_launcher, game);
+    if (!lock.acquired) return tr("Close the running game before editing its saves.");
     const Core::SaveResult r = Core::runSave(Paths::dataRoot(), engine, name, Core::SaveRestore);
     return r.ok ? QString() : (r.error.isEmpty() ? tr("Restore failed") : r.error);
 }
@@ -828,7 +855,14 @@ void Maintenance::validateTargetAsync(const QString &target)
 void Maintenance::migrate(const QString &target)
 {
     if (m_busy) return;
-    if (m_launcher && !m_launcher->running().isEmpty()) { emit finished("migrate", false, tr("Close running games first.")); return; }
+    if (m_launcher && (!m_launcher->running().isEmpty() || !m_launcher->syncing().isEmpty() || !m_launcher->locked().isEmpty())) {
+        emit finished("migrate", false, tr("Close running games and wait for save operations to finish first."));
+        return;
+    }
+    if (m_downloads && m_downloads->activeCount() > 0) {
+        emit finished("migrate", false, tr("Pause or finish active downloads before moving the data folder."));
+        return;
+    }
     const QString rawTarget = QDir::cleanPath(target.startsWith("file:") ? QUrl(target).toLocalFile() : target);
     const bool existedBefore = QFileInfo::exists(rawTarget);
     QString t, src;
@@ -865,7 +899,22 @@ void Maintenance::migrate(const QString &target)
                    f.write(QJsonDocument(QJsonObject{{"DataRoot", t}, {"PreviousDataRoot", src}}).toJson()) > 0 && f.commit();
             if (!r.ok) r.error = QStringLiteral("Cannot write storage-location.json");
         }
-        if (!r.ok) QDir(t).removeRecursively();          // never leave a half copy behind
+        if (!r.ok) {
+            // Never leave a half copy behind, and never delete a pre-existing empty target directory.
+            if (existedBefore) {
+                QDir targetDir(t);
+                const QFileInfoList children = targetDir.entryInfoList(
+                    QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+                for (const QFileInfo &child : children) {
+                    if (child.isSymLink() || !child.isDir())
+                        QFile::remove(child.filePath());
+                    else
+                        QDir(child.filePath()).removeRecursively();
+                }
+            } else {
+                QDir(t).removeRecursively();
+            }
+        }
         return r;
     }, [this](const R &r) {
         m_busy = false;

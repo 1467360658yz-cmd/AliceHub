@@ -1544,7 +1544,7 @@ async function removeOpfsFileAtPath(dirHandle, relPath) {
   }
 }
 
-async function buildDetectEntries(fileMap) {
+export async function buildDetectEntries(fileMap) {
   const detectEntries = [];
   for (const [relPath, fileObj] of fileMap.entries()) {
     const entry = { path: relPath, size: fileObj.size || 0 };
@@ -1556,11 +1556,14 @@ async function buildDetectEntries(fileMap) {
           // ignore
         }
       } else if (entry.size <= 512 * 1024 || /\.ini$/i.test(relPath)) {
-        try {
-          entry.bytes = new Uint8Array(await fileObj.arrayBuffer());
-        } catch {
-          // ignore
-        }
+        entry.readBytes = async (maxBytes = 256 * 1024) => {
+          const buf =
+            typeof fileObj.slice === 'function'
+              ? await fileObj.slice(0, maxBytes).arrayBuffer()
+              : await fileObj.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          return bytes.byteLength > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
+        };
       }
     }
     detectEntries.push(entry);
@@ -2313,16 +2316,19 @@ export async function preloadStreamingArchiveHeaders(
               if (preloadPool) {
                 const firstTocChunk = Math.floor(firstEnd / cSize);
                 const lastTocChunk = Math.floor((extraCap - 1) / cSize);
-                const tocPromises = [];
-                for (let idx = firstTocChunk; idx <= lastTocChunk; idx++) {
-                  tocPromises.push(warmChunkViaPool(fileObj, idx, { needBytes: false }));
-                }
-                const tocResults = await Promise.all(tocPromises);
-                for (const r of tocResults) {
-                  if (!r) continue;
-                  bytesFetched += r.bytesFetched || 0;
-                  chunksFromCache += r.chunksFromCache || 0;
-                }
+                let nextTocChunk = firstTocChunk;
+                const tocConcurrency = Math.min(2, lastTocChunk - firstTocChunk + 1);
+                await Promise.all(
+                  Array.from({ length: tocConcurrency }, async () => {
+                    while (!signal?.aborted && nextTocChunk <= lastTocChunk) {
+                      const idx = nextTocChunk++;
+                      const r = await warmChunkViaPool(fileObj, idx, { needBytes: false });
+                      if (!r) continue;
+                      bytesFetched += r.bytesFetched || 0;
+                      chunksFromCache += r.chunksFromCache || 0;
+                    }
+                  }),
+                );
               } else if (typeof fileObj.prefetchRange === 'function') {
                 const tocRes = await fileObj.prefetchRange(firstEnd, extraCap, { signal, concurrency: 2 });
                 bytesFetched += tocRes.bytesFetched || 0;
@@ -2379,6 +2385,7 @@ export function createStreamingPreloader(
       ? Boolean(saveData)
       : Boolean(typeof navigator !== 'undefined' && navigator?.connection?.saveData);
 
+  const RAM_FALLBACK_PRELOAD_BUDGET = 32 * 1024 * 1024;
   const cacheBytes = Math.max(64, Number(cacheLimitMb) || 512) * 1024 * 1024;
   let budgetBytes = 0;
   if (normalizedMode === 'aggressive') {
@@ -2387,6 +2394,9 @@ export function createStreamingPreloader(
     budgetBytes = effectiveSaveData
       ? Math.min(32 * 1024 * 1024, Math.floor(cacheBytes * 0.15))
       : Math.min(192 * 1024 * 1024, Math.floor(cacheBytes * 0.4));
+  }
+  if (chunkStore?.isOpfsEnabled?.() === false) {
+    budgetBytes = Math.min(budgetBytes, RAM_FALLBACK_PRELOAD_BUDGET);
   }
 
   const workerCount = getPreloadWorkerCount(normalizedMode, {
@@ -2770,8 +2780,14 @@ export function createStreamingPreloader(
       activeWorkers += 1;
       try {
         while (!stopped && !linked.signal.aborted && cursor < chunkQueue.length) {
+          if (chunkStore?.isOpfsEnabled?.() === false && preloadedBytes + cachedBytes >= RAM_FALLBACK_PRELOAD_BUDGET) {
+            break;
+          }
           await waitWhilePaused();
           if (stopped || linked.signal.aborted || cursor >= chunkQueue.length) break;
+          if (chunkStore?.isOpfsEnabled?.() === false && preloadedBytes + cachedBytes >= RAM_FALLBACK_PRELOAD_BUDGET) {
+            break;
+          }
           const task = chunkQueue[cursor++];
           try {
             const res = await runIdleChunk(task);

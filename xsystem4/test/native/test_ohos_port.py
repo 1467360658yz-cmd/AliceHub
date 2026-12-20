@@ -1378,6 +1378,209 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         settings_svc_src = (ETS_DIR / "services/SettingsService.ets").read_text(encoding="utf-8")
         self.assertIn("try {\n      win.setWindowSystemBarProperties(props)", settings_svc_src)
 
+    def test_global_review_teardown_egl_resize_and_arkts_regressions(self) -> None:
+        patch_src = (OHOS_DIR / "patch-sdl3-ohos.cmake").read_text(encoding="utf-8")
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        napi_code = re.sub(r"/\*.*?\*/", "", napi_src, flags=re.S)
+        napi_code = re.sub(r"//.*", "", napi_code)
+
+        # Bug 1: SDL_OpenHarmonyIsVideoActive export + IME/Locale teardown guards + NAPI video-active gating
+        for token in (
+            "static bool ohos_video_active = false;",
+            "SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsVideoActive(void)",
+            "__atomic_store_n(&ohos_video_active, true, __ATOMIC_RELEASE);",
+            "__atomic_store_n(&ohos_video_active, false, __ATOMIC_RELEASE);",
+            "SDL_OpenHarmonyIsVideoActive;",
+            '#include "../../video/openharmony/SDL_openharmonywindow.h"',
+            "SDL_JS_IME_Controller_OnInsertText",
+            "SDL_JS_IME_Controller_OnDeleteLeft",
+            "if (SDL_OpenHarmonyIsVideoActive() && OPENHARMONY_Window)",
+        ):
+            self.assertIn(token, patch_src, f"patch-sdl3-ohos.cmake missing Bug 1 token: {token}")
+
+        self.assertIn('"SDL_OpenHarmonyIsVideoActive"', napi_code)
+        self.assertIn("RTLD_DEFAULT", napi_code)
+        for fn_name in (
+            "push_sdl_quit_event",
+            "push_sdl2_lifecycle_event",
+            "push_sdl2_key_event",
+            "push_sdl2_mouse_button_event",
+        ):
+            m = re.search(rf"\b{fn_name}\b(.*?)^\}}", napi_code, re.S | re.M)
+            self.assertIsNotNone(m, f"Missing {fn_name} in alicehub_ohos_napi.cpp")
+            self.assertIn(
+                "is_sdl3_video_active()",
+                m.group(1),
+                f"{fn_name} must check is_sdl3_video_active() before touching SDL events",
+            )
+        # NapiStopGame must preserve XSystem4's atomic quit request even before SDL video init
+        # (input_request_force_quit() gates SDL_PushEvent() internally on gfx_is_sdl_video_active()).
+        m_stop = re.search(r"\bNapiStopGame\b(.*?)^\}", napi_code, re.S | re.M)
+        self.assertIsNotNone(m_stop)
+        self.assertIn("quit_game_fn();", m_stop.group(1))
+        self.assertNotIn("if (is_sdl3_video_active()) {\n                        quit_game_fn();", m_stop.group(1))
+
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        m_disappear = re.search(r"aboutToDisappear\(\): void \{(.*?)^  \}", game_page_src, re.S | re.M)
+        self.assertIsNotNone(m_disappear)
+        self.assertLess(
+            m_disappear.group(1).index("alicehub.stopGame()"),
+            m_disappear.group(1).index("this.clearCtrlSkipOnExit()"),
+        )
+        self.assertLess(
+            m_disappear.group(1).index("alicehub.stopGame()"),
+            m_disappear.group(1).index("alicehub.clearVirtualInputs()"),
+        )
+        m_req_exit = re.search(r"private requestExitGame\(\): void \{(.*?)^  \}", game_page_src, re.S | re.M)
+        self.assertIsNotNone(m_req_exit)
+        self.assertLess(
+            m_req_exit.group(1).index("alicehub.stopGame()"),
+            m_req_exit.group(1).index("this.clearCtrlSkipOnExit()"),
+        )
+        self.assertLess(
+            m_req_exit.group(1).index("alicehub.stopGame()"),
+            m_req_exit.group(1).index("alicehub.clearVirtualInputs()"),
+        )
+        m_clear_ctrl = re.search(r"private clearCtrlSkipOnExit\(\): void \{(.*?)^  \}", game_page_src, re.S | re.M)
+        self.assertIsNotNone(m_clear_ctrl)
+        self.assertNotIn("sendKeyEvent", m_clear_ctrl.group(1))
+
+        # Bug 2: SDL3 TLS GL context sync on EGL detach / failed rebind + existing EGLConfig preservation
+        for token in (
+            "OPENHARMONY_GLES_UpdateCurrentGLState",
+            "_this->current_glwin = window;",
+            "_this->current_glctx = context;",
+            "SDL_SetTLS(&_this->current_glwin_tls, window, NULL);",
+            "SDL_SetTLS(&_this->current_glctx_tls, context, NULL);",
+            "rebind_ok = SDL_EGL_MakeCurrent(_this, new_surface, (SDL_GLContext) prev_ctx);",
+            "if (data->egl_surface != EGL_NO_SURFACE && rebind_ok)",
+            "ohos_had_existing_config = (_this->egl_data && _this->egl_data->egl_config != NULL);",
+            "if (!ohos_had_existing_config && !SDL_EGL_ChooseConfig(_this))",
+            "compat_pass",
+        ):
+            self.assertIn(token, patch_src, f"patch-sdl3-ohos.cmake missing Bug 2 token: {token}")
+
+        # Bug 3: Don't discard portrait-to-landscape pending resize in OPENHARMONY_CreateWindow
+        self.assertIn("SDL_OpenHarmonyConsumePendingResizeLocked(&pw, &ph)", patch_src)
+        self.assertIn("window->w = pw;\n            window->h = ph;", patch_src)
+
+        # Bug 4: PixelMap Use-After-Release fixes (epoch-checked wrapper + synchronous retain-before-resolve)
+        catalog_src = (ETS_DIR / "services/CatalogService.ets").read_text(encoding="utf-8")
+        self.assertIn("public loadAndRetainIconPixelMap(", catalog_src)
+        self.assertIn("private async decodeAndCacheIcon(", catalog_src)
+        self.assertIn("this.pendingRetainWaiters.clear();", catalog_src)
+        self.assertNotIn("const promise: Promise<image.PixelMap | null> = this.decodeIconFromRawfile(iconFile);", catalog_src)
+        m_decode_cat = re.search(r"private async decodeAndCacheIcon\b(.*?)^  \}", catalog_src, re.S | re.M)
+        self.assertIsNotNone(m_decode_cat)
+        self.assertLess(
+            m_decode_cat.group(1).index("this.retainIconPixelMap(pm)"),
+            m_decode_cat.group(1).index("this.iconCache.set(iconFile, pm)"),
+        )
+
+        icon_view_src = (ETS_DIR / "components/GameIconView.ets").read_text(encoding="utf-8")
+        self.assertIn("loadAndRetainIconPixelMap(", icon_view_src)
+        self.assertIn("adoptRetainedPixelMap(", icon_view_src)
+        self.assertIn("catalogSvc.releaseIconPixelMap(pm)", icon_view_src)
+
+        icon_cache_src = (ETS_DIR / "services/IconCacheService.ets").read_text(encoding="utf-8")
+        self.assertIn("public loadAndRetainThumbnail(", icon_cache_src)
+        self.assertIn("this.pendingRetainWaiters.clear();", icon_cache_src)
+        m_decode_thumb = re.search(r"private async decodeAndStoreThumbnail\b(.*?)^  \}", icon_cache_src, re.S | re.M)
+        self.assertIsNotNone(m_decode_thumb)
+        self.assertLess(
+            m_decode_thumb.group(1).index("this.retainPixelMap(pm)"),
+            m_decode_thumb.group(1).index("this.putLruEntry(key, pm, estimatedBytes)"),
+        )
+
+        index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        self.assertIn("loadAndRetainThumbnail(", index_src)
+        self.assertIn("adoptRetainedPixelMap(", index_src)
+        self.assertIn("cacheSvc.releasePixelMap(pm)", index_src)
+
+        # Bug 5: TYPE_CUTOUT bezel-to-cutout AvoidArea extents using windowRect
+        m_avoid = re.search(r"private refreshAvoidAreasFromWindow\b(.*?)^  \}", game_page_src, re.S | re.M)
+        self.assertIsNotNone(m_avoid)
+        avoid_body = m_avoid.group(1)
+        for token in (
+            "win.getWindowProperties().windowRect",
+            "topRect.top + topRect.height",
+            "leftRect.left + leftRect.width",
+            "winRect.width > 0",
+            "winRect.width - rightRect.left",
+            "winRect.height > 0",
+            "winRect.height - bottomRect.top",
+        ):
+            self.assertIn(token, avoid_body, f"refreshAvoidAreasFromWindow missing cutout token: {token}")
+
+        # Bug 6: ModifierPanel optimistic liveValues update + tracked delayed refresh timer
+        mod_src = (OVERLAY_DIR / "ModifierPanel.ets").read_text(encoding="utf-8")
+        m_apply = re.search(r"private applyNumericForm\b(.*?)^  \}", mod_src, re.S | re.M)
+        self.assertIsNotNone(m_apply)
+        self.assertLess(
+            m_apply.group(1).index("this.liveValues.set("),
+            m_apply.group(1).index("this.editedFields.clear()"),
+        )
+        m_run = re.search(r"private runAction\b(.*?)^  \}", mod_src, re.S | re.M)
+        self.assertIsNotNone(m_run)
+        self.assertIn("this.scheduleDelayedRefresh()", m_run.group(1))
+        self.assertNotIn("this.refreshState()", m_run.group(1))
+        m_mod_disappear = re.search(r"aboutToDisappear\(\): void \{(.*?)^  \}", mod_src, re.S | re.M)
+        self.assertIsNotNone(m_mod_disappear)
+        self.assertIn("actionRefreshTimerId", m_mod_disappear.group(1))
+        self.assertIn("clearTimeout(this.actionRefreshTimerId)", m_mod_disappear.group(1))
+
+        # Bug 7: VirtualGamepadOverlay.onTemporarilyHiddenChange exiting guard
+        vpad_src = (OVERLAY_DIR / "VirtualGamepadOverlay.ets").read_text(encoding="utf-8")
+        m_hidden = re.search(r"private onTemporarilyHiddenChange\b(.*?)^  \}", vpad_src, re.S | re.M)
+        self.assertIsNotNone(m_hidden)
+        self.assertIn("if (this.exiting)", m_hidden.group(1))
+        self.assertLess(
+            m_hidden.group(1).index("if (this.exiting)"),
+            m_hidden.group(1).index("this.releaseAll(false)"),
+        )
+
+        # Bug 8: GameDetailPage CancelToken tracking, onBackPress busy guard & pageDisappeared guards
+        mod_svc_src = (ETS_DIR / "services/ModAndPatchService.ets").read_text(encoding="utf-8")
+        m_local_mod = re.search(r"public async installLocalModArchive\b(.*?)^  \}", mod_svc_src, re.S | re.M)
+        self.assertIsNotNone(m_local_mod)
+        self.assertIn("cancelToken?: CancelToken", m_local_mod.group(1))
+        self.assertIn("cancelToken.onCancel(abortExtract)", m_local_mod.group(1))
+        self.assertIn("copyFileStreamAsync(pickedUri, archivePath, undefined, cancelToken)", m_local_mod.group(1))
+        # Live overlay publication must stay non-cancellable through metadata persistence.
+        self.assertIn("applyOverlayWithBackup(stagingDir, installed.dirPath)", m_local_mod.group(1))
+        self.assertNotIn("applyOverlayWithBackup(stagingDir, installed.dirPath, cancelToken)", mod_svc_src)
+
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        m_back = re.search(r"onBackPress\(\): boolean \{(.*?)^  \}", detail_src, re.S | re.M)
+        self.assertIsNotNone(m_back)
+        self.assertIn("if (this.busy)", m_back.group(1))
+        for fn_name in ("importLocalArchive", "importLocalFolder", "installLocalMod"):
+            m_fn = re.search(rf"private {fn_name}\b(.*?)^  \}}", detail_src, re.S | re.M)
+            self.assertIsNotNone(m_fn, f"Missing {fn_name} in GameDetailPage.ets")
+            body = m_fn.group(1)
+            self.assertIn("new CancelToken()", body, f"{fn_name} must create a tracked CancelToken")
+            self.assertIn("this.activeCancelToken = token;", body, f"{fn_name} must track activeCancelToken")
+            self.assertIn("this.hasCancelToken = true;", body, f"{fn_name} must enable hasCancelToken")
+            self.assertGreaterEqual(body.count("if (this.pageDisappeared)"), 2, f"{fn_name} must guard .then/.catch")
+
+        for fn_name in (
+            "runOnlineBaseInstall",
+            "fetchOnlineModList",
+            "installOnlineModRelease",
+            "installUncensoredPatch",
+            "installAllCgSave",
+            "importSaveFiles",
+            "exportSingleSave",
+            "importCustomFont",
+        ):
+            m_fn = re.search(rf"private {fn_name}\b(.*?)^  \}}", detail_src, re.S | re.M)
+            self.assertIsNotNone(m_fn, f"Missing {fn_name} in GameDetailPage.ets")
+            self.assertGreaterEqual(
+                m_fn.group(1).count("this.pageDisappeared"),
+                2,
+                f"{fn_name} must guard async .then/.catch with pageDisappeared",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

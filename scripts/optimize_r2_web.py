@@ -432,7 +432,7 @@ def cmd_unpack_zip_manifest(args: argparse.Namespace) -> int:
 def find_rar_extractor() -> list[str]:
     for tool, argv in (
         ("unrar", ["unrar", "x", "-o+", "-ol-", "-idq"]),
-        ("7z", ["7z", "x", "-y", "-bd", "-snl"]),
+        ("7z", ["7z", "x", "-y", "-bd"]),
         ("bsdtar", ["bsdtar", "-xf"]),
     ):
         if shutil.which(tool):
@@ -441,7 +441,7 @@ def find_rar_extractor() -> list[str]:
 
 
 def validate_rar_archive_members(tool: str, rar_path: Path) -> None:
-    """Reject traversal, absolute paths, and symlink entries before extracting a remote .rar."""
+    """Reject traversal, absolute paths, and symlink/hardlink entries before extracting a remote .rar."""
     if tool == "unrar":
         res = subprocess.run(["unrar", "lb", str(rar_path)], check=True, capture_output=True, text=True)
         for line in res.stdout.splitlines():
@@ -457,13 +457,21 @@ def validate_rar_archive_members(tool: str, rar_path: Path) -> None:
                     continue
                 if p and not sanitize_rel_path(p):
                     raise RuntimeError(f"Refusing unsafe RAR member path: {p!r}")
-            elif line.startswith("Attributes = ") and "L" in line:
-                raise RuntimeError(f"Refusing symlink entry inside RAR archive: {line}")
+            elif line.startswith("Symbolic Link =") and line.split("=", 1)[1].strip():
+                raise RuntimeError(f"Refusing symbolic link entry inside RAR archive: {line}")
+            elif line.startswith("Hard Link =") and line.split("=", 1)[1].strip():
+                raise RuntimeError(f"Refusing hard link entry inside RAR archive: {line}")
+            elif line.startswith("Attributes = "):
+                attr = line[len("Attributes = "):].strip()
+                if "L" in attr or any(tok.startswith("l") for tok in attr.split()):
+                    raise RuntimeError(f"Refusing link entry inside RAR archive: {line}")
     else:
         res = subprocess.run(["bsdtar", "-tvf", str(rar_path)], check=True, capture_output=True, text=True)
         for line in res.stdout.splitlines():
-            if line.startswith("l"):
-                raise RuntimeError(f"Refusing symlink entry inside RAR archive: {line}")
+            if not line.strip():
+                continue
+            if line.startswith(("l", "h")):
+                raise RuntimeError(f"Refusing link entry inside RAR archive: {line}")
             parts = line.split(None, 8)
             if len(parts) >= 9 and not sanitize_rel_path(parts[8].strip()):
                 raise RuntimeError(f"Refusing unsafe RAR member path: {parts[8]!r}")
@@ -538,6 +546,20 @@ def cmd_repack_rar_mods(args: argparse.Namespace) -> int:
 
             print(f"Downloading s3://{bucket}/{rar_key}…")
             client.download_file(bucket, rar_key, str(local_rar))
+            expected_size = row.get("size")
+            if expected_size is not None:
+                actual_size = local_rar.stat().st_size
+                if actual_size != int(expected_size):
+                    raise RuntimeError(
+                        f"Downloaded RAR size mismatch for {rar_key}: got {actual_size}, expected {int(expected_size)}"
+                    )
+            expected_sha = str(row.get("sha256") or "").strip().lower()
+            if expected_sha:
+                actual_sha = sha256_file(local_rar).lower()
+                if actual_sha != expected_sha:
+                    raise RuntimeError(
+                        f"Downloaded RAR sha256 mismatch for {rar_key}: got {actual_sha}, expected {expected_sha}"
+                    )
             validate_rar_archive_members(extractor[0], local_rar)
 
             if extractor[0] == "unrar":

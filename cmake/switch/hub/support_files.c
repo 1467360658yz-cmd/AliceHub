@@ -353,6 +353,26 @@ static bool publish_file(const char *root, const char *name, const char *text)
         return false;
     bool ok = fputs(text, out) >= 0;
     if (!fclose(out) && ok) {
+#if defined(__vita__) || defined(ALICEHUB_VITA)
+        /* VitaSDK newlib _rename_r() unlinks dst before renaming src -> dst;
+         * move any existing file aside to .bak first so a power loss never leaves no file. */
+        struct stat st;
+        if (!stat(path, &st)) {
+            if (S_ISREG(st.st_mode)) {
+                unlink(backup);
+                if (!rename(path, backup)) {
+                    if (!rename(temp, path)) {
+                        unlink(backup);
+                        return true;
+                    }
+                    rename(backup, path);
+                }
+            }
+        } else if (errno == ENOENT && !rename(temp, path)) {
+            unlink(backup);
+            return true;
+        }
+#else
         if (!rename(temp, path))
             return true;
         struct stat st;
@@ -366,6 +386,7 @@ static bool publish_file(const char *root, const char *name, const char *text)
                 rename(backup, path);
             }
         }
+#endif
     }
     unlink(temp);
     return false;

@@ -545,9 +545,38 @@ export function createPreloadWorkerPool({
       return Promise.resolve({ ok: false, aborted: true, fromCache: false, size: 0, bytes: null });
     }
     const cacheKey = sanitizeKey(desc.cacheKey);
+    const expectedLen = desc.expectedLen ?? Math.max(0, (desc.end || 0) - (desc.start || 0));
 
-    // 0. Private-Browsing RAM-fallback fast path: if OPFS is disabled and chunkStore already holds
-    //    this chunk in main-thread RAM, promote immediately without an unnecessary worker HTTP fetch!
+    // 0a. Write-through pending-write fast path (OPFS enabled OR disabled): if main-thread
+    //     chunkStore currently holds uncommitted bytes for this key, return them immediately
+    //     without spawning a worker fetch or racing against a 0-byte OPFS file handle.
+    if (desc.checkOpfsFirst !== false && chunkStore) {
+      const pendingBytes = chunkStore.getPendingWrite?.(cacheKey, expectedLen);
+      if (pendingBytes && pendingBytes.byteLength > 0 && (!expectedLen || pendingBytes.byteLength === expectedLen)) {
+        const outcome = {
+          ok: true,
+          aborted: false,
+          fromCache: true,
+          opfsWritten: false,
+          size: pendingBytes.byteLength,
+          bytes: pendingBytes,
+        };
+        stats.hotCompleted += 1;
+        stats.bytesFromCache += pendingBytes.byteLength;
+        if (typeof desc.onBytes === 'function') {
+          try {
+            desc.onBytes(pendingBytes, outcome);
+          } catch {
+            // ignore
+          }
+        }
+        syncQueueStats();
+        return Promise.resolve(outcome);
+      }
+    }
+
+    // 0b. Private-Browsing RAM-fallback fast path: if OPFS is disabled and chunkStore already holds
+    //     this chunk in main-thread RAM, promote immediately without an unnecessary worker HTTP fetch!
     if (
       desc.checkOpfsFirst !== false &&
       chunkStore &&
@@ -555,7 +584,6 @@ export function createPreloadWorkerPool({
       !chunkStore.isOpfsEnabled() &&
       chunkStore.hasCached?.(cacheKey)
     ) {
-      const expectedLen = desc.expectedLen ?? Math.max(0, (desc.end || 0) - (desc.start || 0));
       return chunkStore.get(cacheKey, expectedLen).then((cached) => {
         if (cached && cached.byteLength > 0 && (!expectedLen || cached.byteLength === expectedLen)) {
           const outcome = {

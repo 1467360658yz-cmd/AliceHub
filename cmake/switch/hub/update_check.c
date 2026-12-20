@@ -47,6 +47,16 @@ static bool is_sha256_hex(const char *value)
     return strlen(value) == 64 && strspn(value, "0123456789abcdefABCDEF") == 64;
 }
 
+static bool copy_sha256_lower(const char *hex, char out[HUB_UPDATE_SHA256_SIZE])
+{
+    if (!is_sha256_hex(hex))
+        return false;
+    for (size_t i = 0; i < 64; ++i)
+        out[i] = (char)tolower((unsigned char)hex[i]);
+    out[64] = '\0';
+    return true;
+}
+
 static bool is_https_url(const char *url)
 {
     return url && strncmp(url, "https://", 8) == 0 && strlen(url) < HUB_UPDATE_URL_SIZE;
@@ -196,12 +206,17 @@ bool hub_update_parse_github_release(const char *json, const char *asset_suffix,
             const cJSON *name_item = cJSON_GetObjectItemCaseSensitive(asset, "name");
             const cJSON *url_item = cJSON_GetObjectItemCaseSensitive(asset, "browser_download_url");
             const cJSON *size_item = cJSON_GetObjectItemCaseSensitive(asset, "size");
+            const cJSON *digest_item = cJSON_GetObjectItemCaseSensitive(asset, "digest");
             const char *name = cJSON_IsString(name_item) ? name_item->valuestring : "";
             const char *url = cJSON_IsString(url_item) ? url_item->valuestring : "";
             if (ends_with_ci(name, asset_suffix) && is_https_url(url)) {
                 snprintf(out->primary_url, sizeof(out->primary_url), "%s", url);
                 if (cJSON_IsNumber(size_item) && size_item->valuedouble > 0)
                     out->size = (uint64_t)size_item->valuedouble;
+                if (cJSON_IsString(digest_item) &&
+                    strncmp(digest_item->valuestring, "sha256:", 7) == 0) {
+                    (void)copy_sha256_lower(digest_item->valuestring + 7, out->sha256);
+                }
                 break;
             }
         }
@@ -243,8 +258,8 @@ bool hub_update_parse_linux_mirror(const char *json, HubUpdateRelease *out)
     snprintf(out->primary_url, sizeof(out->primary_url), "%s", dl_url);
     if (cJSON_IsString(gh) && is_https_url(gh->valuestring))
         snprintf(out->fallback_url, sizeof(out->fallback_url), "%s", gh->valuestring);
-    if (cJSON_IsString(sha) && is_sha256_hex(sha->valuestring))
-        strcpy(out->sha256, sha->valuestring);
+    if (cJSON_IsString(sha))
+        (void)copy_sha256_lower(sha->valuestring, out->sha256);
     if (cJSON_IsNumber(sz) && sz->valuedouble > 0)
         out->size = (uint64_t)sz->valuedouble;
     if (cJSON_IsString(pub))

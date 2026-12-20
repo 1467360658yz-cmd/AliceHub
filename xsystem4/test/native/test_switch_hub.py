@@ -2969,6 +2969,114 @@ int main(void)
             )
             subprocess.run([str(test)], cwd=tmp, check=True)
 
+    def test_update_check_github_release_digest_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp) / "test"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB), "-I", str(REPO / "xsystem4/include"),
+                 str(HUB / "update_check.c"), str(REPO / "xsystem4/src/cJSON.c"),
+                 "-x", "c", "-", "-o", str(test)],
+                input=r"""
+#include "update_check.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#define HEX_LOWER "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+#define HEX_UPPER "0123456789ABCDEF0123456789abcdef0123456789ABCDEF0123456789ABCDEF"
+
+int main(void)
+{
+    HubUpdateRelease rel;
+
+    /* 1. Valid lowercase sha256 digest on matching asset */
+    const char *j_lower =
+        "{\"tag_name\":\"abcdef0\",\"assets\":["
+        "{\"name\":\"AliceHub-abcdef0-psvita.vpk\","
+        "\"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/abcdef0/AliceHub-abcdef0-psvita.vpk\","
+        "\"size\":12345678,"
+        "\"digest\":\"sha256:" HEX_LOWER "\"}"
+        "]}";
+    assert(hub_update_parse_github_release(j_lower, "psvita.vpk", &rel));
+    assert(!strcmp(rel.tag, "abcdef0"));
+    assert(rel.size == 12345678u);
+    assert(!strcmp(rel.sha256, HEX_LOWER));
+
+    /* 2. Uppercase/mixed-case hex digest is accepted and lowercased */
+    const char *j_upper =
+        "{\"tag_name\":\"1234567\",\"assets\":["
+        "{\"name\":\"AliceHub-1234567-switch.zip\","
+        "\"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/1234567/AliceHub-1234567-switch.zip\","
+        "\"size\":999,"
+        "\"digest\":\"sha256:" HEX_UPPER "\"}"
+        "]}";
+    assert(hub_update_parse_github_release(j_upper, "switch.zip", &rel));
+    assert(!strcmp(rel.sha256, HEX_LOWER));
+
+    /* 3. Non-matching earlier asset's digest must not leak into a digest-less selected asset */
+    const char *j_noleak =
+        "{\"tag_name\":\"abcdef0\",\"assets\":["
+        "{\"name\":\"AliceHub-abcdef0-switch.zip\","
+        "\"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/abcdef0/AliceHub-abcdef0-switch.zip\","
+        "\"size\":100,\"digest\":\"sha256:" HEX_LOWER "\"},"
+        "{\"name\":\"AliceHub-abcdef0-psvita.vpk\","
+        "\"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/abcdef0/AliceHub-abcdef0-psvita.vpk\","
+        "\"size\":200,\"digest\":null}"
+        "]}";
+    assert(hub_update_parse_github_release(j_noleak, "psvita.vpk", &rel));
+    assert(rel.size == 200u);
+    assert(rel.sha256[0] == '\0');
+
+    /* 4. Invalid / unsupported digest formats leave out->sha256 empty without failing release parse */
+    const char *bad_digests[] = {
+        "\"sha512:" HEX_LOWER "\"",
+        "\"SHA256:" HEX_LOWER "\"",
+        "\"sha256:0123456789abcdef\"",
+        "\"sha256:" HEX_LOWER "0\"",
+        "\"sha256:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"",
+        "\"\"",
+        "12345",
+    };
+    for (size_t i = 0; i < sizeof(bad_digests) / sizeof(*bad_digests); ++i) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf),
+                 "{\"tag_name\":\"abcdef0\",\"assets\":[{"
+                 "\"name\":\"AliceHub-abcdef0-psvita.vpk\","
+                 "\"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/abcdef0/AliceHub-abcdef0-psvita.vpk\","
+                 "\"size\":42,\"digest\":%s}]}",
+                 bad_digests[i]);
+        assert(hub_update_parse_github_release(buf, "psvita.vpk", &rel));
+        assert(rel.primary_url[0] != '\0');
+        assert(rel.sha256[0] == '\0');
+    }
+
+    /* 5. Steam Deck wrapper preserves parsed GitHub digest (both primary and legacy fallback) */
+    const char *j_sd =
+        "{\"tag_name\":\"abcdef0\",\"assets\":["
+        "{\"name\":\"AliceHub-abcdef0-x86_64.AppImage\","
+        "\"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/abcdef0/AliceHub-abcdef0-x86_64.AppImage\","
+        "\"size\":555,\"digest\":\"sha256:" HEX_UPPER "\"}"
+        "]}";
+    assert(hub_update_parse_steamdeck_release(j_sd, &rel));
+    assert(!strcmp(rel.sha256, HEX_LOWER));
+
+    /* 6. Linux mirror parser also normalizes uppercase sha256 to lowercase */
+    const char *j_mirror =
+        "{\"version\":\"abcdef0\","
+        "\"downloadUrl\":\"https://store.000.moe/steamdeck/AliceHub.AppImage\","
+        "\"sha256\":\"" HEX_UPPER "\","
+        "\"size\":777}";
+    assert(hub_update_parse_linux_mirror(j_mirror, &rel));
+    assert(!strcmp(rel.sha256, HEX_LOWER));
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(test)], cwd=tmp, check=True)
+
     def test_install_transaction(self):
         hub = Path(__file__).resolve().parents[3] / "cmake/switch/hub"
         with tempfile.TemporaryDirectory() as tmp:

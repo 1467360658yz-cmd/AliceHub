@@ -344,11 +344,15 @@ class VitaLiveAreaAndContractTest(unittest.TestCase):
         self.assertIn("-Wl,--wrap=_vfprintf_r", cmake_src)
         self.assertIn("-Wl,--wrap=_svfprintf_r", cmake_src)
         self.assertIn("-Wl,--wrap=exit", cmake_src)
+        self.assertIn("-Wl,--wrap=_exit", cmake_src)
         self.assertIn("__wrap_opendir", platform_src)
         self.assertIn("__wrap_statvfs", platform_src)
         self.assertIn("__wrap_getaddrinfo", platform_src)
         self.assertIn("__wrap__svfprintf_r", platform_src)
         self.assertIn("__wrap_exit", entry_src)
+        self.assertIn("__wrap__exit", entry_src)
+        self.assertIn("ALICEHUB_SHADER_CACHE", entry_src)
+        self.assertIn("ALICEHUB_SHADER_CACHE_DIR", entry_src)
         for self_name in ("eboot.bin", "xsystem4.self", "xsystem35.self", "system3.self"):
             self.assertIn(self_name, cmake_src)
 
@@ -1913,6 +1917,732 @@ int main(void)
             )
             res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
             self.assertIn("VITA_RWLOCK_AND_REVIEW_OK", res.stdout)
+
+    def test_vita_engine_entry_atexit_and_shader_cache(self) -> None:
+        """Compile vita_engine_entry.c and verify atexit() execution order, _exit fallback, re-entrancy, and ALICEHUB_SHADER_CACHE."""
+        hub = REPO_ROOT / "cmake/switch/hub"
+        with tempfile.TemporaryDirectory(prefix="alicehub_vita_entry_") as td:
+            work = Path(td)
+            inc = work / "mock_inc"
+            (inc / "psp2/io").mkdir(parents=True)
+            (inc / "psp2/kernel").mkdir(parents=True)
+
+            (inc / "SDL.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+typedef struct SDL_Window SDL_Window;
+typedef struct SDL_Renderer SDL_Renderer;
+typedef struct SDL_GameController SDL_GameController;
+typedef struct { int x, y, w, h; } SDL_Rect;
+typedef struct { uint8_t r, g, b, a; } SDL_Color;
+typedef struct { int64_t touchId; int64_t fingerId; float x, y; } SDL_TouchFingerEvent;
+typedef union { uint32_t type; SDL_TouchFingerEvent tfinger; } SDL_Event;
+#define SDL_HINT_TOUCH_MOUSE_EVENTS "SDL_TOUCH_MOUSE_EVENTS"
+#define SDL_HINT_RENDER_DRIVER "SDL_RENDER_DRIVER"
+int SDL_setenv(const char *name, const char *value, int overwrite);
+int SDL_SetHint(const char *name, const char *value);
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/appmgr.h").write_text(
+                "int sceAppMgrLoadExec(const char *appPath, char *const argv[], const void *optParam);\n",
+                encoding="utf-8",
+            )
+            (inc / "psp2/io/stat.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+typedef uint32_t SceMode;
+typedef int64_t SceOff;
+typedef struct { SceMode st_mode; unsigned int st_attr; SceOff st_size; } SceIoStat;
+int sceIoGetstat(const char *file, SceIoStat *st);
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/kernel/processmgr.h").write_text(
+                "int sceKernelExitProcess(int res);\n",
+                encoding="utf-8",
+            )
+
+            # 1. Verify unmodified vita_engine_entry.c compiles cleanly standalone with -Wall -Wextra -Werror
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_VITA", "-DALICEHUB_VITA_XSYSTEM4",
+                    "-I", str(inc), "-I", str(hub),
+                    "-c", str(ENGINE_ENTRY_C),
+                    "-o", str(work / "vita_engine_entry.o"),
+                ],
+                check=True,
+            )
+
+            # 2. Build interactive harness simulating newlib exit() -> LIFO atexit() -> _exit()
+            exe = work / "test_vita_entry"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_VITA", "-DALICEHUB_VITA_XSYSTEM4",
+                    "-I", str(inc), "-I", str(hub), "-I", str(VITA_DIR),
+                    str(hub / "model.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                ],
+                input=r"""
+#include <assert.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int mock_atexit(void (*fn)(void));
+static void mock_real_exit(int status) __attribute__((noreturn));
+static void mock_real__exit(int status) __attribute__((noreturn));
+
+#define atexit mock_atexit
+#define __real_exit mock_real_exit
+#define __real__exit mock_real__exit
+#define main vita_entry_main
+#include "vita_engine_entry.c"
+#undef main
+#undef __real__exit
+#undef __real_exit
+#undef atexit
+
+static char g_root[HUB_PATH_SIZE];
+static char g_launch_err[160];
+static jmp_buf g_exit_jmp;
+static int g_exit_status;
+static bool g_atexit_full;
+static int g_mode;
+static int g_step;
+static int g_engine_atexit_step;
+static int g_load_exec_step;
+static int g_load_exec_calls;
+static int g_exit_proc_calls;
+static void (*g_atexit_fns[32])(void);
+static int g_atexit_count;
+
+const char *hub_root(void) { return g_root; }
+bool hub_asset_path(char out[HUB_PATH_SIZE], const char *rel) {
+    return (size_t)snprintf(out, HUB_PATH_SIZE, "%s/assets/%s", g_root, rel) < HUB_PATH_SIZE;
+}
+void hub_vita_init_runtime(void) {}
+const char *hub_vita_get_launch_error(void) { return g_launch_err; }
+void hub_vita_clear_launch_error(void) { g_launch_err[0] = '\0'; }
+void hub_report_launch_error(const char *msg) {
+    snprintf(g_launch_err, sizeof(g_launch_err), "%s", msg ? msg : "");
+}
+int SDL_setenv(const char *name, const char *value, int overwrite) { return setenv(name, value, overwrite); }
+int SDL_SetHint(const char *name, const char *value) { (void)name; (void)value; return 1; }
+int sceIoGetstat(const char *file, SceIoStat *st) { (void)file; (void)st; return -1; }
+
+int sceAppMgrLoadExec(const char *appPath, char *const argv[], const void *optParam)
+{
+    (void)optParam;
+    assert(!strcmp(appPath, "app0:/eboot.bin"));
+    assert(argv && argv[0] && !strcmp(argv[0], HUB_RETURN_ARG));
+    ++g_load_exec_calls;
+    g_load_exec_step = ++g_step;
+    return 0;
+}
+
+int sceKernelExitProcess(int res)
+{
+    (void)res;
+    ++g_exit_proc_calls;
+    return 0;
+}
+
+static int mock_atexit(void (*fn)(void))
+{
+    if (g_atexit_full || g_atexit_count >= 32)
+        return -1;
+    g_atexit_fns[g_atexit_count++] = fn;
+    return 0;
+}
+
+static void mock_real__exit(int status)
+{
+    g_exit_status = status;
+    longjmp(g_exit_jmp, 1);
+}
+
+static void mock_real_exit(int status)
+{
+    while (g_atexit_count > 0) {
+        void (*fn)(void) = g_atexit_fns[--g_atexit_count];
+        fn();
+    }
+    __wrap__exit(status);
+    mock_real__exit(status);
+}
+
+static void engine_atexit_handler(void)
+{
+    g_engine_atexit_step = ++g_step;
+    if (g_mode == 3) {
+        /* Re-entrant exit() from an atexit handler must not recurse into __real_exit */
+        __wrap_exit(2);
+    }
+}
+
+int alicehub_switch_engine_main(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (g_mode == 1) {
+        assert(getenv("ALICEHUB_SHADER_CACHE") && !strcmp(getenv("ALICEHUB_SHADER_CACHE"), "1"));
+        assert(getenv("ALICEHUB_SHADER_CACHE_DIR") && !strcmp(getenv("ALICEHUB_SHADER_CACHE_DIR"), "ux0:data/shader_cache"));
+        assert(mock_atexit(engine_atexit_handler) == 0);
+        return 0;
+    }
+    if (g_mode == 2) {
+        assert(getenv("ALICEHUB_SHADER_CACHE") && !strcmp(getenv("ALICEHUB_SHADER_CACHE"), "0"));
+        assert(getenv("ALICEHUB_SHADER_CACHE_DIR") == NULL);
+        assert(mock_atexit(engine_atexit_handler) == 0);
+        __wrap_exit(1);
+    }
+    if (g_mode == 3) {
+        assert(mock_atexit(engine_atexit_handler) == 0);
+        __wrap_exit(1);
+    }
+    if (g_mode == 4) {
+        /* atexit table was full when main() tried to register vita_return_to_hub */
+        return 0;
+    }
+    return 0;
+}
+
+static void reset_state(int mode, bool atexit_full, bool shader_cache_disabled)
+{
+    g_mode = mode;
+    g_atexit_full = atexit_full;
+    g_step = 0;
+    g_engine_atexit_step = 0;
+    g_load_exec_step = 0;
+    g_load_exec_calls = 0;
+    g_exit_proc_calls = 0;
+    g_atexit_count = 0;
+    g_vita_have_request = false;
+    g_vita_return_handoff = (HubHandoff){0};
+    atomic_store(&g_vita_in_main, false);
+    atomic_store(&g_vita_returning, false);
+    atomic_store(&g_vita_exit_entered, false);
+    hub_vita_clear_launch_error();
+
+    HubSettings cfg = {0};
+    cfg.shader_cache_disabled = shader_cache_disabled;
+    assert(hub_settings_save(g_root, &cfg));
+
+    HubHandoff req = {0};
+    assert(hub_game_init(&req.game, HUB_XSYSTEM4, "DemoGame"));
+    assert(hub_handoff_write(g_root, false, &req));
+}
+
+static void run_entry_with_crt_exit(void)
+{
+    if (setjmp(g_exit_jmp) == 0) {
+        char *av[] = {(char *)"xsystem4.self", NULL};
+        int rc = vita_entry_main(1, av);
+        /* Simulate CRT calling exit(rc) after main() returns */
+        __wrap_exit(rc);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    snprintf(g_root, sizeof(g_root), "%s", argv[1]);
+    char dir[HUB_PATH_SIZE + 64];
+    snprintf(dir, sizeof(dir), "%s/xsystem4", g_root);
+    assert(mkdir(dir, 0777) == 0);
+    snprintf(dir, sizeof(dir), "%s/xsystem4/games", g_root);
+    assert(mkdir(dir, 0777) == 0);
+    snprintf(dir, sizeof(dir), "%s/xsystem4/games/DemoGame", g_root);
+    assert(mkdir(dir, 0777) == 0);
+    snprintf(dir, sizeof(dir), "%s/xsystem4/saves", g_root);
+    assert(mkdir(dir, 0777) == 0);
+
+    /* Mode 0: Pre-main exit() must NOT call vita_return_to_hub */
+    atomic_store(&g_vita_in_main, false);
+    atomic_store(&g_vita_exit_entered, false);
+    atomic_store(&g_vita_returning, false);
+    g_load_exec_calls = 0;
+    if (setjmp(g_exit_jmp) == 0)
+        __wrap_exit(7);
+    assert(g_exit_status == 7 && g_load_exec_calls == 0);
+
+    /* Mode 1: Normal return from main() -> CRT exit(0) runs engine atexit BEFORE vita_return_to_hub (once!) */
+    reset_state(1, false, false);
+    run_entry_with_crt_exit();
+    assert(g_exit_status == 0);
+    assert(g_engine_atexit_step > 0 && g_load_exec_step > g_engine_atexit_step);
+    assert(g_load_exec_calls == 1);
+    HubHandoff ret = {0};
+    assert(hub_handoff_take(g_root, true, &ret) && !strcmp(ret.game.name, "DemoGame"));
+
+    /* Mode 2: Engine calls exit(1) directly with shader_cache_disabled=true -> engine atexit runs BEFORE hub return */
+    reset_state(2, false, true);
+    run_entry_with_crt_exit();
+    assert(g_exit_status == 1);
+    assert(g_engine_atexit_step > 0 && g_load_exec_step > g_engine_atexit_step);
+    assert(g_load_exec_calls == 1);
+
+    /* Mode 3: Re-entrant exit() inside atexit handler returns to Hub without infinite recursion */
+    reset_state(3, false, false);
+    run_entry_with_crt_exit();
+    assert(g_exit_status == 2);
+    assert(g_engine_atexit_step > 0 && g_load_exec_step > g_engine_atexit_step);
+    assert(g_load_exec_calls == 1);
+
+    /* Mode 4: Full 32-entry atexit table (system3.self C++ static ctors) -> __wrap__exit still returns to Hub once! */
+    reset_state(4, true, false);
+    run_entry_with_crt_exit();
+    assert(g_exit_status == 0);
+    assert(g_load_exec_calls == 1);
+    assert(hub_handoff_take(g_root, true, &ret) && !strcmp(ret.game.name, "DemoGame"));
+
+    puts("VITA_ENTRY_ATEXIT_AND_SHADER_CACHE_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe), str(work)], capture_output=True, text=True, check=True)
+            self.assertIn("VITA_ENTRY_ATEXIT_AND_SHADER_CACHE_OK", res.stdout)
+
+    def test_vita_atomic_replace_backup_before_overwrite(self) -> None:
+        """Verify all 5 Vita save/config replace paths move existing dst to backup before rename(tmp, dst)."""
+        hub = REPO_ROOT / "cmake/switch/hub"
+        with tempfile.TemporaryDirectory(prefix="alicehub_vita_atomic_replace_") as td:
+            work = Path(td)
+            inc = work / "mock_inc"
+            (inc / "psp2/io").mkdir(parents=True)
+            (inc / "psp2/io/stat.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+typedef uint32_t SceMode;
+typedef int64_t SceOff;
+#define SCE_S_IFMT  0xF000u
+#define SCE_S_IFDIR 0x1000u
+#define SCE_S_IFREG 0x2000u
+#define SCE_S_ISDIR(m) (((m) & SCE_S_IFMT) == SCE_S_IFDIR)
+#define SCE_S_ISREG(m) (((m) & SCE_S_IFMT) == SCE_S_IFREG)
+typedef struct { SceMode st_mode; unsigned int st_attr; SceOff st_size; } SceIoStat;
+static inline int sceIoGetstat(const char *f, SceIoStat *st) { (void)f; (void)st; return -1; }
+""",
+                encoding="utf-8",
+            )
+
+            # 1. Test model.c (publish), controller_profile.c (controller_profile_save), support_files.c (publish_file)
+            c_exe = work / "test_hub_atomic_replace"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_VITA",
+                    "-I", str(inc), "-I", str(hub),
+                    str(hub / "model.c"),
+                    str(hub / "controller_profile.c"),
+                    str(hub / "support_files.c"),
+                    "-x", "c", "-", "-Wl,--wrap=rename",
+                    "-o", str(c_exe),
+                ],
+                input=r"""
+#include "controller_profile.h"
+#include "model.h"
+#include "support_files.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int __real_rename(const char *src, const char *dst);
+
+static int g_rename_calls;
+static int g_fail_on_call;
+static int g_backup_renames;
+
+int __wrap_rename(const char *src, const char *dst)
+{
+    ++g_rename_calls;
+    /* VitaSDK _rename_r() unlinks dst before renaming src->dst; dst MUST NOT exist here! */
+    struct stat st;
+    assert(stat(dst, &st) != 0 && errno == ENOENT);
+    size_t dlen = strlen(dst);
+    if (dlen >= 4 && !strcmp(dst + dlen - 4, ".bak"))
+        ++g_backup_renames;
+    if (g_fail_on_call > 0 && g_rename_calls == g_fail_on_call) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_rename(src, dst);
+}
+
+static void read_file_str(const char *path, char *buf, size_t cap)
+{
+    FILE *fp = fopen(path, "rb");
+    assert(fp);
+    size_t n = fread(buf, 1, cap - 1, fp);
+    fclose(fp);
+    buf[n] = '\0';
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    const char *root = argv[1];
+
+    /* A. model.c publish() via hub_settings_save */
+    HubSettings s1 = {.target_fps = 30};
+    HubSettings s2 = {.target_fps = 60, .shader_cache_disabled = true};
+    HubSettings s3 = {.target_fps = 120};
+    HubSettings loaded = {0};
+
+    g_rename_calls = g_backup_renames = g_fail_on_call = 0;
+    assert(hub_settings_save(root, &s1));
+    assert(g_rename_calls == 1 && g_backup_renames == 0); /* first write: direct rename */
+
+    g_rename_calls = g_backup_renames = g_fail_on_call = 0;
+    assert(hub_settings_save(root, &s2));
+    assert(g_rename_calls == 2 && g_backup_renames == 1); /* overwrite: dst->.bak then tmp->dst */
+    assert(hub_settings_load(root, &loaded) && loaded.target_fps == 60 && loaded.shader_cache_disabled);
+
+    /* Inject failure on 2nd rename (tmp->dst): original s2 must be restored from .bak! */
+    g_rename_calls = g_backup_renames = 0;
+    g_fail_on_call = 2;
+    assert(!hub_settings_save(root, &s3));
+    assert(g_backup_renames == 1);
+    loaded = (HubSettings){0};
+    assert(hub_settings_load(root, &loaded) && loaded.target_fps == 60 && loaded.shader_cache_disabled);
+
+    /* B. controller_profile.c controller_profile_save() */
+    ControllerProfile cp1, cp2, cp3, cploaded;
+    controller_profile_defaults(&cp1);
+    controller_profile_defaults(&cp2);
+    controller_profile_defaults(&cp3);
+    cp1.deadzone_pct = 12;
+    cp2.deadzone_pct = 24;
+    cp3.deadzone_pct = 36;
+
+    g_rename_calls = g_backup_renames = g_fail_on_call = 0;
+    assert(controller_profile_save(root, NULL, &cp1));
+    assert(g_rename_calls == 1 && g_backup_renames == 0);
+
+    g_rename_calls = g_backup_renames = g_fail_on_call = 0;
+    assert(controller_profile_save(root, NULL, &cp2));
+    assert(g_rename_calls == 2 && g_backup_renames == 1);
+    assert(controller_profile_load(root, NULL, &cploaded) == CP_GLOBAL && cploaded.deadzone_pct == 24);
+
+    g_rename_calls = g_backup_renames = 0;
+    g_fail_on_call = 2;
+    assert(!controller_profile_save(root, NULL, &cp3));
+    assert(controller_profile_load(root, NULL, &cploaded) == CP_GLOBAL && cploaded.deadzone_pct == 24);
+
+    /* C. support_files.c publish_file() via hub_support_record_error() */
+    HubGame game;
+    assert(hub_game_init(&game, HUB_XSYSTEM4, "Demo"));
+    char log_path[HUB_PATH_SIZE], buf[512];
+    snprintf(log_path, sizeof(log_path), "%s/%s", root, HUB_SUPPORT_LOG);
+
+    g_rename_calls = g_backup_renames = g_fail_on_call = 0;
+    assert(hub_support_record_error(root, &game, "ERR_ONE"));
+    assert(g_rename_calls == 1 && g_backup_renames == 0);
+
+    g_rename_calls = g_backup_renames = g_fail_on_call = 0;
+    assert(hub_support_record_error(root, &game, "ERR_TWO"));
+    assert(g_rename_calls == 2 && g_backup_renames == 1);
+    read_file_str(log_path, buf, sizeof(buf));
+    assert(strstr(buf, "ERR_TWO") != NULL);
+
+    g_rename_calls = g_backup_renames = 0;
+    g_fail_on_call = 2;
+    assert(!hub_support_record_error(root, &game, "ERR_THREE"));
+    read_file_str(log_path, buf, sizeof(buf));
+    assert(strstr(buf, "ERR_TWO") != NULL && strstr(buf, "ERR_THREE") == NULL);
+
+    puts("VITA_HUB_ATOMIC_REPLACE_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(c_exe), str(work)], capture_output=True, text=True, check=True)
+            self.assertIn("VITA_HUB_ATOMIC_REPLACE_OK", res.stdout)
+
+            # 2. Extract and test allcg_saves.c atomic_replace_file() with -DALICEHUB_VITA -Wl,--wrap=rename
+            allcg_src = (hub / "allcg_saves.c").read_text(encoding="utf-8")
+            m_allcg = re.search(r"static bool atomic_replace_file\(const char \*tmp, const char \*dst\)\n\{.*?\n\}", allcg_src, re.S)
+            self.assertIsNotNone(m_allcg, "Could not locate atomic_replace_file in allcg_saves.c")
+            allcg_exe = work / "test_allcg_atomic_replace"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_VITA",
+                    "-x", "c", "-", "-Wl,--wrap=rename",
+                    "-o", str(allcg_exe),
+                ],
+                input=r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define HUB_PATH_SIZE 1024
+int __real_rename(const char *src, const char *dst);
+static int g_calls, g_fail_at, g_old_moves;
+int __wrap_rename(const char *src, const char *dst)
+{
+    ++g_calls;
+    struct stat st;
+    assert(stat(dst, &st) != 0 && errno == ENOENT);
+    size_t n = strlen(dst);
+    if (n >= 4 && !strcmp(dst + n - 4, ".old"))
+        ++g_old_moves;
+    if (g_fail_at > 0 && g_calls == g_fail_at) { errno = EIO; return -1; }
+    return __real_rename(src, dst);
+}
+""" + m_allcg.group(0) + r"""
+static void write_str(const char *p, const char *s) {
+    FILE *f = fopen(p, "wb"); assert(f && fputs(s, f) >= 0 && !fclose(f));
+}
+static void check_str(const char *p, const char *expected) {
+    FILE *f = fopen(p, "rb"); assert(f); char b[64] = {0};
+    size_t n = fread(b, 1, sizeof(b) - 1, f); fclose(f); b[n] = '\0';
+    assert(!strcmp(b, expected));
+}
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    char dst[512], tmp[512], dir[512];
+    snprintf(dst, sizeof(dst), "%s/manifest.json", argv[1]);
+    snprintf(tmp, sizeof(tmp), "%s/manifest.tmp", argv[1]);
+    snprintf(dir, sizeof(dir), "%s/not_a_file", argv[1]);
+    assert(mkdir(dir, 0777) == 0);
+
+    write_str(tmp, "v1");
+    g_calls = g_old_moves = g_fail_at = 0;
+    assert(atomic_replace_file(tmp, dst) && g_calls == 1 && g_old_moves == 0);
+    check_str(dst, "v1");
+
+    write_str(tmp, "v2");
+    g_calls = g_old_moves = g_fail_at = 0;
+    assert(atomic_replace_file(tmp, dst) && g_calls == 2 && g_old_moves == 1);
+    check_str(dst, "v2");
+
+    write_str(tmp, "v3");
+    g_calls = g_old_moves = 0; g_fail_at = 2;
+    assert(!atomic_replace_file(tmp, dst) && g_old_moves == 1);
+    check_str(dst, "v2");
+
+    /* Existing directory at dst must be rejected without calling rename */
+    g_calls = g_fail_at = 0;
+    assert(!atomic_replace_file(tmp, dir) && g_calls == 0);
+
+    puts("VITA_ALLCG_ATOMIC_REPLACE_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(allcg_exe), str(work)], capture_output=True, text=True, check=True)
+            self.assertIn("VITA_ALLCG_ATOMIC_REPLACE_OK", res.stdout)
+
+            # 3. Extract and test system3/CMakeLists.txt atomic_replace_save() with -DALICEHUB_VITA -Wl,--wrap=rename
+            sys3_src = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+            m_sys3 = re.search(
+                r"bool atomic_replace_save\(const std::string& tmp_path, const std::string& final_path\) \{.*?\n\}",
+                sys3_src,
+                re.S,
+            )
+            self.assertIsNotNone(m_sys3, "Could not locate atomic_replace_save in cmake/system3/CMakeLists.txt")
+            sys3_exe = work / "test_sys3_atomic_replace"
+            subprocess.run(
+                [
+                    "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_VITA",
+                    "-x", "c++", "-", "-Wl,--wrap=rename",
+                    "-o", str(sys3_exe),
+                ],
+                input=r"""
+#include <cassert>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <sys/stat.h>
+
+extern "C" int __real_rename(const char *src, const char *dst);
+static int g_calls, g_fail_at, g_bak_moves;
+extern "C" int __wrap_rename(const char *src, const char *dst)
+{
+    ++g_calls;
+    struct stat st;
+    assert(stat(dst, &st) != 0 && errno == ENOENT);
+    const char *suf = ".switch-old";
+    size_t n = strlen(dst), sl = strlen(suf);
+    if (n >= sl && !strcmp(dst + n - sl, suf))
+        ++g_bak_moves;
+    if (g_fail_at > 0 && g_calls == g_fail_at) { errno = EIO; return -1; }
+    return __real_rename(src, dst);
+}
+""" + m_sys3.group(0) + r"""
+static void write_str(const std::string& p, const char *s) {
+    FILE *f = fopen(p.c_str(), "wb"); assert(f && fputs(s, f) >= 0 && !fclose(f));
+}
+static void check_str(const std::string& p, const char *expected) {
+    FILE *f = fopen(p.c_str(), "rb"); assert(f); char b[64] = {0};
+    size_t n = fread(b, 1, sizeof(b) - 1, f); fclose(f); b[n] = '\0';
+    assert(!strcmp(b, expected));
+}
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    std::string dst = std::string(argv[1]) + "/save01.dat";
+    std::string tmp = std::string(argv[1]) + "/save01.dat.tmp";
+
+    write_str(tmp, "save1");
+    g_calls = g_bak_moves = g_fail_at = 0;
+    assert(atomic_replace_save(tmp, dst) && g_calls == 1 && g_bak_moves == 0);
+    check_str(dst, "save1");
+
+    write_str(tmp, "save2");
+    g_calls = g_bak_moves = g_fail_at = 0;
+    assert(atomic_replace_save(tmp, dst) && g_calls == 2 && g_bak_moves == 1);
+    check_str(dst, "save2");
+
+    write_str(tmp, "save3");
+    g_calls = g_bak_moves = 0; g_fail_at = 2;
+    assert(!atomic_replace_save(tmp, dst) && g_bak_moves == 1);
+    check_str(dst, "save2");
+
+    puts("VITA_SYS3_ATOMIC_REPLACE_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(sys3_exe), str(work)], capture_output=True, text=True, check=True)
+            self.assertIn("VITA_SYS3_ATOMIC_REPLACE_OK", res.stdout)
+
+    def test_vita_mods_catalog_64bit_stat_over_2gib(self) -> None:
+        """Compile mods_catalog.c with -DALICEHUB_VITA and verify >= 2 GiB .afa markers use 64-bit sceIoGetstat."""
+        hub = REPO_ROOT / "cmake/switch/hub"
+        with tempfile.TemporaryDirectory(prefix="alicehub_vita_mods_stat_") as td:
+            work = Path(td)
+            inc = work / "mock_inc"
+            (inc / "psp2/io").mkdir(parents=True)
+            (inc / "psp2/io/stat.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+typedef uint32_t SceMode;
+typedef int64_t SceOff;
+#define SCE_S_IFMT  0xF000u
+#define SCE_S_IFDIR 0x1000u
+#define SCE_S_IFREG 0x2000u
+#define SCE_S_ISDIR(m) (((m) & SCE_S_IFMT) == SCE_S_IFDIR)
+#define SCE_S_ISREG(m) (((m) & SCE_S_IFMT) == SCE_S_IFREG)
+typedef struct { SceMode st_mode; unsigned int st_attr; SceOff st_size; } SceIoStat;
+int sceIoGetstat(const char *file, SceIoStat *st);
+""",
+                encoding="utf-8",
+            )
+            (inc / "psp2/io/fcntl.h").write_text(
+                r"""#pragma once
+static inline int sceIoSync(const char *dev, unsigned int unk) { (void)dev; (void)unk; return 0; }
+""",
+                encoding="utf-8",
+            )
+            exe = work / "test_vita_mods_stat"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-DALICEHUB_VITA",
+                    "-I", str(inc), "-I", str(hub), "-I", str(REPO_ROOT / "xsystem4/include"),
+                    str(hub / "mods_catalog.c"),
+                    str(hub / "model.c"),
+                    str(hub / "install_transaction.c"),
+                    str(hub / "fs_util.c"),
+                    str(REPO_ROOT / "xsystem4/src/cJSON.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                ],
+                input=r"""
+#include "mods.h"
+#include <psp2/io/stat.h>
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static int g_stat_calls;
+
+int sceIoGetstat(const char *file, SceIoStat *st)
+{
+    memset(st, 0, sizeof(*st));
+    ++g_stat_calls;
+    if (strstr(file, "DohnaDohnaCG.afa") || strstr(file, "EvenicleCG.afa")) {
+        st->st_mode = SCE_S_IFREG;
+        st->st_size = (SceOff)UINT64_C(0xC0000000); /* 3 GiB (> 32-bit signed off_t INT32_MAX) */
+        return 0;
+    }
+    if (strstr(file, "EmptyMarker.ain") || strstr(file, "Rance10.ain")) {
+        st->st_mode = SCE_S_IFREG;
+        st->st_size = 0; /* 0-byte file must be ignored */
+        return 0;
+    }
+    if (strstr(file, "DirAsMarker.afa") || strstr(file, "Evenicle2.ain")) {
+        st->st_mode = SCE_S_IFDIR;
+        st->st_size = 4096;
+        return 0;
+    }
+    return -1;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    char d1[512], d2[512], d3[512], f[540];
+    snprintf(d1, sizeof(d1), "%s/dohna", argv[1]);
+    snprintf(d2, sizeof(d2), "%s/evenicle", argv[1]);
+    snprintf(d3, sizeof(d3), "%s/invalid", argv[1]);
+    assert(mkdir(d1, 0777) == 0 && mkdir(d2, 0777) == 0 && mkdir(d3, 0777) == 0);
+
+    /* 0-byte stub on host filesystem: lstat() would have seen st_size == 0 and skipped it! */
+    snprintf(f, sizeof(f), "%s/DohnaDohnaCG.afa", d1);
+    FILE *fp = fopen(f, "wb"); assert(fp && !fclose(fp));
+    g_stat_calls = 0;
+    const ModsGame *mg = mods_game(d1, HUB_XSYSTEM4);
+    assert(g_stat_calls > 0 && mg && !strcmp(mg->id, "dohnadohna"));
+
+    snprintf(f, sizeof(f), "%s/EvenicleCG.afa", d2);
+    fp = fopen(f, "wb"); assert(fp && !fclose(fp));
+    mg = mods_game(d2, HUB_XSYSTEM4);
+    assert(mg && !strcmp(mg->id, "evenicle"));
+
+    /* 0-byte regular file and directory marker must both be rejected */
+    snprintf(f, sizeof(f), "%s/Rance10.ain", d3);
+    fp = fopen(f, "wb"); assert(fp && !fclose(fp));
+    snprintf(f, sizeof(f), "%s/Evenicle2.ain", d3);
+    assert(mkdir(f, 0777) == 0);
+    assert(mods_game(d3, HUB_XSYSTEM4) == NULL);
+
+    puts("VITA_MODS_CATALOG_64BIT_STAT_OK");
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            res = subprocess.run([str(exe), str(work)], capture_output=True, text=True, check=True)
+            self.assertIn("VITA_MODS_CATALOG_64BIT_STAT_OK", res.stdout)
 
 
 if __name__ == "__main__":

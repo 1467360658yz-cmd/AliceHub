@@ -4,20 +4,54 @@
 #include <QAction>
 #include <QCoreApplication>
 #include <QPoint>
+#include <QSystemTrayIcon>
 #ifdef HAVE_KSNI
 #include <KStatusNotifierItem>
+#if __has_include(<QDBusConnection>) && __has_include(<QDBusConnectionInterface>) && __has_include(<QDBusServiceWatcher>)
+#define ALICEHUB_HAVE_TRAY_DBUS 1
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusServiceWatcher>
+#endif
 #endif
 #ifdef HAVE_KNOTIFICATIONS
 #include <KNotification>
 #endif
 
-Tray::Tray(QObject *parent) : QObject(parent) {}
+Tray::Tray(QObject *parent) : QObject(parent)
+{
+#ifdef ALICEHUB_HAVE_TRAY_DBUS
+    const QDBusConnection bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        auto *watcher = new QDBusServiceWatcher(
+            QStringLiteral("org.kde.StatusNotifierWatcher"),
+            bus,
+            QDBusServiceWatcher::WatchForOwnerChange,
+            this);
+        QObject::connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged,
+                         this, [this](const QString &, const QString &, const QString &) {
+            emit availableChanged();
+        });
+        m_watcher = watcher;
+    }
+#endif
+}
 Tray::~Tray() = default;
 
 bool Tray::available() const
 {
 #ifdef HAVE_KSNI
-    return m_item != nullptr;
+    if (!m_item)
+        return false;
+    bool sniWatcher = false;
+#ifdef ALICEHUB_HAVE_TRAY_DBUS
+    const QDBusConnection bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        if (QDBusConnectionInterface *iface = bus.interface())
+            sniWatcher = iface->isServiceRegistered(QStringLiteral("org.kde.StatusNotifierWatcher"));
+    }
+#endif
+    return sniWatcher || QSystemTrayIcon::isSystemTrayAvailable();
 #else
     return false;
 #endif
@@ -30,6 +64,7 @@ void Tray::setWindow(QWindow *w)
     if (m_item)
         return;
     auto *sni = new KStatusNotifierItem(QStringLiteral("org.alicehub.AliceHub"), this);
+    sni->setStandardActionsEnabled(false);
     sni->setIconByName(QStringLiteral("org.alicehub.AliceHub"));
     sni->setTitle(QStringLiteral("AliceHub"));
     sni->setCategory(KStatusNotifierItem::ApplicationStatus);

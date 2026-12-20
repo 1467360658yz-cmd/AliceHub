@@ -628,14 +628,32 @@ bool vita_has_runtime_shader_compiler(void)
 	       sceIoGetstat("ux0:/data/libshacccg.suprx", &st) >= 0;
 }
 
+static bool vita_shader_cache_disabled_by_env(void)
+{
+	const char *val = getenv("ALICEHUB_SHADER_CACHE");
+	if (!val || !*val)
+		return false;
+	char low[16];
+	size_t n = 0;
+	while (val[n] && n + 1 < sizeof(low)) {
+		low[n] = (char)tolower((unsigned char)val[n]);
+		n++;
+	}
+	low[n] = '\0';
+	return !strcmp(low, "0") || !strcmp(low, "off") || !strcmp(low, "false");
+}
+
 void vita_configure_vgl_before_context(void)
 {
+	bool shader_cache_disabled = vita_shader_cache_disabled_by_env();
 	sceIoMkdir("ux0:data", 0777);
 	sceIoMkdir("ux0:data/AliceHub", 0777);
-	sceIoMkdir("ux0:data/shader_cache", 0777);
+	if (!shader_cache_disabled)
+		sceIoMkdir("ux0:data/shader_cache", 0777);
 	vglUseCachedMem(GL_TRUE);
 	vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
-	vglSetShaderCachePath("ux0:data/shader_cache");
+	if (!shader_cache_disabled)
+		vglSetShaderCachePath("ux0:data/shader_cache");
 }
 
 #endif /* __vita__ */

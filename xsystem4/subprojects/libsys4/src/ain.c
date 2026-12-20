@@ -1468,6 +1468,17 @@ static void start_section(struct ain_reader *r, struct ain_section *section)
 	}
 }
 
+static void ain_free_undistributed_initvals(struct ain *ain)
+{
+	if (ain->global_initvals) {
+		for (int i = 0; i < ain->nr_initvals; i++) {
+			if (ain->global_initvals[i].data_type == AIN_STRING)
+				free(ain->global_initvals[i].string_value);
+		}
+	}
+	ain_free_initvals(ain);
+}
+
 static bool read_tag(struct ain_reader *r, struct ain *ain)
 {
 	if (r->error)
@@ -1523,7 +1534,7 @@ static bool read_tag(struct ain_reader *r, struct ain *ain)
 		ain->nr_globals = ain->globals ? count : 0;
 	} else if (TAG_EQ("GSET")) {
 		start_section(r, &ain->GSET);
-		ain_free_initvals(ain);
+		ain_free_undistributed_initvals(ain);
 		int32_t count = read_int32(r);
 		ain->global_initvals = read_initvals(r, count);
 		ain->nr_initvals = ain->global_initvals ? count : 0;
@@ -1650,8 +1661,15 @@ static void distribute_initvals(struct ain *ain)
 			ain->global_initvals[i].string_value = NULL;
 			continue;
 		}
-		if (g->has_initval && var_is_str)
+		if (g->has_initval && var_is_str) {
+			for (int j = 0; j < i; j++) {
+				if (ain->global_initvals[j].data_type == AIN_STRING &&
+				    ain->global_initvals[j].string_value == g->initval.s) {
+					ain->global_initvals[j].string_value = NULL;
+				}
+			}
 			free(g->initval.s);
+		}
 		g->has_initval = true;
 		if (var_is_str)
 			g->initval.s = ain->global_initvals[i].string_value;
@@ -1835,8 +1853,10 @@ struct ain *ain_open_conv(const char *path, char*(*conv)(const char*), int *erro
 	return ain;
 err:
 	free(buf);
-	if (ain)
+	if (ain) {
+		ain_free_undistributed_initvals(ain);
 		ain_free(ain);
+	}
 	return NULL;
 }
 

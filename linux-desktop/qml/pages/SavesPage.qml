@@ -14,7 +14,7 @@ Kirigami.ScrollablePage {
     property var files: current ? Saves.saveFiles(current.savePath) : []
     property var backups: current ? Saves.backupDirs(current.engine, current.name) : []
     property var conflicts: current ? WebDav.conflicts(current.engine, current.name) : []
-    property bool currentLocked: !!current && (Launcher.running.indexOf(current.path) >= 0 || Launcher.syncing.indexOf(current.path) >= 0 || Launcher.locked.indexOf(current.path) >= 0)
+    property bool currentLocked: !!current && (Launcher.syncing.indexOf("*") >= 0 || Launcher.running.indexOf(current.path) >= 0 || Launcher.syncing.indexOf(current.path) >= 0 || Launcher.locked.indexOf(current.path) >= 0)
     property bool lastOk: true
     property string pendingBackupName: ""
     property bool pendingBackupDelete: false

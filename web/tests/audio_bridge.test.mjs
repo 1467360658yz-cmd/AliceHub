@@ -880,5 +880,36 @@ describe('audio_bridge.js — PCM, FM audio hook, CD/BGM, and MIDI', () => {
     const bridge2 = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext, audioContext: unusedCtx });
     bridge2.dispose();
     assert.equal(unusedCtx.closed, true);
+
+    // 5. Superseded/cancelled bridge.dispose() must NOT clear globalThis.__alicehubTimers of a newer active bridge
+    const prevTimers = globalThis.__alicehubTimers;
+    try {
+      const oldBridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+      const newBridge = createXSystem35Bridge(mod, { AudioContextClass: MockAudioContext });
+      assert.equal(globalThis.xsystem35, newBridge);
+
+      let newGameTimerFired = false;
+      const newTimerId = setTimeout(() => { newGameTimerFired = true; }, 25);
+      globalThis.__alicehubTimers = [newTimerId];
+
+      // Disposing the superseded oldBridge must leave newBridge's timers intact
+      oldBridge.dispose();
+      assert.equal(globalThis.xsystem35, newBridge);
+      assert.deepEqual(globalThis.__alicehubTimers, [newTimerId]);
+
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(newGameTimerFired, true, 'New bridge timer must still fire after superseded bridge.dispose()');
+
+      // Disposing the active newBridge MUST clear globalThis.__alicehubTimers
+      let clearedTimerFired = false;
+      const cancelMeId = setTimeout(() => { clearedTimerFired = true; }, 30);
+      globalThis.__alicehubTimers = [cancelMeId];
+      newBridge.dispose();
+      assert.deepEqual(globalThis.__alicehubTimers, []);
+      await new Promise((r) => setTimeout(r, 45));
+      assert.equal(clearedTimerFired, false, 'Active bridge dispose() must clear globalThis.__alicehubTimers');
+    } finally {
+      globalThis.__alicehubTimers = prevTimers;
+    }
   });
 });

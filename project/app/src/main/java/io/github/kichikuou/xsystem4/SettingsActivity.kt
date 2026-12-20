@@ -522,6 +522,10 @@ class SettingsActivity : ThemedActivity() {
 
     private fun showPublicStorageDirectoryDialog() {
         if (isFinishing || isDestroyed) return
+        if (PublicStorageDirectoryUi.isStorageRelocationBusyIgnoringGameProcess()) {
+            Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!AppStorage.hasPermission(this)) {
             pendingPublicStorageDirectoryAfterPermission = true
             if (!requestSharedStorageAccess()) {
@@ -530,6 +534,11 @@ class SettingsActivity : ThemedActivity() {
             return
         }
         ensureGameNotRunning(this) {
+            if (isFinishing || isDestroyed) return@ensureGameNotRunning
+            if (PublicStorageDirectoryUi.isStorageRelocationBusy(this)) {
+                Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
+                return@ensureGameNotRunning
+            }
             PublicStorageDirectoryUi.showOptions(
                 activity = this,
                 onTrackDialog = { trackDialog(it) },

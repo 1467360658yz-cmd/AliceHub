@@ -133,6 +133,23 @@ struct CachedGameIcon {
     }
   }
 
+  private adoptRetainedPixelMap(pm: image.PixelMap | null): void {
+    const cacheSvc: IconCacheService = IconCacheService.getInstance();
+    if (pm === this.retainedPixelMap) {
+      if (pm !== null) {
+        cacheSvc.releasePixelMap(pm);
+      }
+      this.pixelMap = pm;
+      return;
+    }
+    const prev: image.PixelMap | null = this.retainedPixelMap;
+    this.retainedPixelMap = pm;
+    this.pixelMap = pm;
+    if (prev !== null) {
+      cacheSvc.releasePixelMap(prev);
+    }
+  }
+
   private unbindPixelMap(): void {
     const prev: image.PixelMap | null = this.retainedPixelMap;
     this.retainedPixelMap = null;
@@ -157,9 +174,12 @@ struct CachedGameIcon {
       return;
     }
     this.unbindPixelMap();
-    cacheSvc.loadThumbnail(key, targetPx).then((pm: image.PixelMap | null) => {
-      if (!this.disposed && this.activeIconKey === key) {
-        this.bindPixelMap(pm);
+    const requestEpoch: number = this.iconEpoch;
+    cacheSvc.loadAndRetainThumbnail(key, targetPx).then((pm: image.PixelMap | null) => {
+      if (!this.disposed && this.activeIconKey === key && this.iconEpoch === requestEpoch) {
+        this.adoptRetainedPixelMap(pm);
+      } else if (pm !== null) {
+        cacheSvc.releasePixelMap(pm);
       }
     }).catch((_err: Error) => {
       if (!this.disposed && this.activeIconKey === key) {

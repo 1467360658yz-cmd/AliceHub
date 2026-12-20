@@ -799,6 +799,7 @@ WebDavController::~WebDavController()
 {
     stop();
     releaseGameLock();
+    releaseGlobalSyncLock();
 }
 
 void WebDavController::releaseGameLock()
@@ -806,6 +807,13 @@ void WebDavController::releaseGameLock()
     if (m_launcher && !m_lockedGamePath.isEmpty())
         m_launcher->releaseMutationLock(m_lockedGamePath);
     m_lockedGamePath.clear();
+}
+
+void WebDavController::releaseGlobalSyncLock()
+{
+    if (m_launcher && m_globalSyncLocked)
+        m_launcher->releaseGlobalSyncLock();
+    m_globalSyncLocked = false;
 }
 
 bool WebDavController::keyringAvailable() const { return m_secrets && m_secrets->available(); }
@@ -876,12 +884,22 @@ void WebDavController::test()
 void WebDavController::syncNow(bool uploadOnly)
 {
     if (m_busy) return;
+    if (m_launcher) {
+        if (!m_launcher->acquireGlobalSyncLock()) {
+            m_status = tr("Close running games and wait for save operations to finish first.");
+            emit changed();
+            emit finished(false, m_status);
+            return;
+        }
+        m_globalSyncLocked = true;
+    }
     auto stopFlag = std::make_shared<std::atomic_bool>(false);
     m_stop = stopFlag;
     m_busy = true; m_status = tr("Syncing…"); emit changed();
     const QVariantMap cfg = m_cfg; const QString pw = password(); const QString root = Paths::dataRoot();
     runAsync(this, [cfg, pw, root, uploadOnly, stopFlag] { return Core::webdavSyncAll(root, cfg, pw, uploadOnly, stopFlag.get()); },
         [this](const Core::WebDavResult &r) {
+            releaseGlobalSyncLock();
             m_busy = false;
             m_status = r.ok ? tr("Synced: %1 pulled, %2 pushed, %3 conflicts, %4 skipped").arg(r.pulled).arg(r.pushed).arg(r.conflicts).arg(r.skipped)
                             : (r.error.isEmpty() ? tr("Sync failed") : r.error);
@@ -1002,7 +1020,10 @@ void WebDavController::syncGame(int engine, const QString &name, bool uploadOnly
 
 // ================================================================ UpdateChecker
 UpdateChecker::UpdateChecker(AppSettings *settings, QObject *parent)
-    : QObject(parent), m_settings(settings), m_api(Core::updateApi()) {}
+    : QObject(parent),
+      m_settings(settings),
+      m_api(Core::updateApi()),
+      m_mirrorUrl(QStringLiteral("https://store.000.moe/linux-flatpak/latest.json")) {}
 
 QString UpdateChecker::currentCommit() const { return QStringLiteral(ALICEHUB_GIT_COMMIT_STR); }
 
@@ -1019,26 +1040,41 @@ bool UpdateChecker::sandboxed()
     if (qEnvironmentVariableIsSet("ALICEHUB_ASSUME_UNSANDBOXED")) return false;
     return QFileInfo::exists(QStringLiteral("/.flatpak-info")) || qEnvironmentVariableIsSet("SNAP");
 }
-bool UpdateChecker::canDownload() const { return !sandboxed() && m_release.ok && !m_release.url.isEmpty(); }
+bool UpdateChecker::canDownload() const
+{
+    return !sandboxed() && m_release.ok && !m_release.url.isEmpty() && m_release.sha256.size() == 64;
+}
 
 void UpdateChecker::downloadUpdate(const QString &targetDir)
 {
     if (m_downloading) return;
-    if (!canDownload()) { m_status = sandboxed() ? tr("Download the new .flatpak bundle from the release page and install it with flatpak install --user.") : tr("No downloadable release"); emit changed(); return; }
-    if (m_release.sha256.size() != 64) { m_status = tr("The release has no SHA-256 checksum; download it manually."); emit changed(); return; }
+    if (!canDownload()) {
+        if (sandboxed())
+            m_status = tr("Download the new .flatpak bundle from the release page and install it with flatpak install --user.");
+        else if (m_release.ok && !m_release.url.isEmpty() && m_release.sha256.size() != 64)
+            m_status = tr("The release has no SHA-256 checksum; download it manually.");
+        else
+            m_status = tr("No downloadable release");
+        emit changed();
+        return;
+    }
     QString dir = targetDir;
     if (dir.isEmpty()) dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     if (dir.isEmpty()) dir = QDir::homePath();
     QDir().mkpath(dir);
+    const QString name = QStringLiteral("AliceHub-%1-").arg(m_release.tag.left(12)) + Core::linuxAssetSuffix();
+    auto file = std::make_shared<QSaveFile>(dir + '/' + name);
+    if (!file->open(QIODevice::WriteOnly)) {
+        m_status = file->errorString();
+        emit changed();
+        return;
+    }
     m_downloading = true; m_progress = 0; m_downloaded.clear(); m_status = tr("Downloading %1…").arg(m_release.tag.left(7)); emit changed();
     QNetworkRequest req{QUrl(m_release.url)};
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     QNetworkReply *rep = m_net.get(req);
-    const QString name = QStringLiteral("AliceHub-%1-").arg(m_release.tag.left(12)) + Core::linuxAssetSuffix();
-    auto file = std::make_shared<QSaveFile>(dir + '/' + name);
     auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
-    if (!file->open(QIODevice::WriteOnly)) { rep->abort(); m_downloading = false; m_status = file->errorString(); emit changed(); return; }
     auto head = std::make_shared<QByteArray>();
     connect(rep, &QNetworkReply::readyRead, this, [rep, file, hash, head] {
         const QByteArray d = rep->readAll();
@@ -1069,6 +1105,72 @@ void UpdateChecker::downloadUpdate(const QString &targetDir)
     });
 }
 
+void UpdateChecker::checkMirrorFallback(const QString &fallbackError)
+{
+    if (m_mirrorUrl.isEmpty()) {
+        finish(fallbackError);
+        return;
+    }
+    QNetworkRequest mreq{QUrl(m_mirrorUrl)};
+    mreq.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
+    mreq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *mrep = m_net.get(mreq);
+    connect(mrep, &QNetworkReply::finished, this, [this, mrep, fallbackError] {
+        mrep->deleteLater();
+        if (mrep->error() != QNetworkReply::NoError) { finish(fallbackError); return; }
+        const Core::Release mr = Core::parseLinuxMirror(mrep->readAll());
+        if (!mr.ok) { finish(fallbackError); return; }
+        m_tag = mr.tag;
+        m_release = mr;
+        m_url = QStringLiteral("https://github.com/TomorrowX6/AliceHub/releases/tag/") + mr.tag;
+        const QString commit = currentCommit();
+        if (!Core::validCommit(commit)) {
+            m_available = false;
+            finish(tr("Latest release: %1 (development build)").arg(mr.tag.left(7)));
+            return;
+        }
+        if (commit.startsWith(mr.tag) || mr.tag.startsWith(commit)) {
+            finish(tr("Up to date"));
+            return;
+        }
+        m_available = Core::mirrorIsNewer(mr, commit, qint64(ALICEHUB_GIT_EPOCH));
+        finish(m_available ? tr("Update available: %1").arg(m_tag.left(7)) : tr("Up to date"));
+    });
+}
+
+void UpdateChecker::compareWithCurrent()
+{
+    const QString commit = currentCommit();
+    if (!Core::validCommit(commit)) {
+        m_available = false;
+        finish(tr("Latest release: %1 (development build)").arg(m_release.tag.left(7)));
+        return;
+    }
+    if (commit.startsWith(m_release.tag) || m_release.tag.startsWith(commit)) {
+        finish(tr("Up to date"));
+        return;
+    }
+    const QString cmp = Core::compareUrl(commit, m_release.tag);
+    if (cmp.isEmpty()) { finish(tr("Up to date")); return; }
+    QNetworkRequest c{QUrl(cmp)};
+    c.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
+    QNetworkReply *r2 = m_net.get(c);
+    connect(r2, &QNetworkReply::finished, this, [this, r2, commit] {
+        r2->deleteLater();
+        if (r2->error() != QNetworkReply::NoError) {
+            if (m_release.published > 0) {
+                m_available = Core::mirrorIsNewer(m_release, commit, qint64(ALICEHUB_GIT_EPOCH));
+                finish(m_available ? tr("Update available: %1").arg(m_tag.left(7)) : tr("Up to date"));
+                return;
+            }
+            finish(r2->errorString());
+            return;
+        }
+        m_available = Core::isBehind(r2->readAll());
+        finish(m_available ? tr("Update available: %1").arg(m_tag.left(7)) : tr("Up to date"));
+    });
+}
+
 void UpdateChecker::check()
 {
     if (m_checking) return;
@@ -1080,25 +1182,40 @@ void UpdateChecker::check()
     QNetworkReply *rep = m_net.get(req);
     connect(rep, &QNetworkReply::finished, this, [this, rep] {
         rep->deleteLater();
-        if (rep->error() != QNetworkReply::NoError) { finish(rep->errorString()); return; }
+        if (rep->error() != QNetworkReply::NoError) { checkMirrorFallback(rep->errorString()); return; }
         const Core::Release rel = Core::parseGithubRelease(rep->readAll(), Core::linuxAssetSuffix());
-        if (!rel.ok) { finish(tr("Unexpected release format")); return; }
+        if (!rel.ok) { checkMirrorFallback(tr("Unexpected release format")); return; }
         m_tag = rel.tag;
         m_release = rel;
         m_url = QStringLiteral("https://github.com/TomorrowX6/AliceHub/releases/tag/") + rel.tag;
-        const QString commit = currentCommit();
-        if (!Core::validCommit(commit)) { m_available = false; finish(tr("Latest release: %1 (development build)").arg(rel.tag.left(7))); return; }
-        if (commit.startsWith(rel.tag) || rel.tag.startsWith(commit)) { finish(tr("Up to date")); return; }
-        const QString cmp = Core::compareUrl(commit, rel.tag);
-        if (cmp.isEmpty()) { finish(tr("Up to date")); return; }
-        QNetworkRequest c{QUrl(cmp)};
-        c.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
-        QNetworkReply *r2 = m_net.get(c);
-        connect(r2, &QNetworkReply::finished, this, [this, r2] {
-            r2->deleteLater();
-            if (r2->error() != QNetworkReply::NoError) { finish(r2->errorString()); return; }
-            m_available = Core::isBehind(r2->readAll());
-            finish(m_available ? tr("Update available: %1").arg(m_tag.left(7)) : tr("Up to date"));
-        });
+        if (m_release.sha256.size() != 64 && !m_mirrorUrl.isEmpty()) {
+            QNetworkRequest mreq{QUrl(m_mirrorUrl)};
+            mreq.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
+            mreq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+            QNetworkReply *mrep = m_net.get(mreq);
+            connect(mrep, &QNetworkReply::finished, this, [this, mrep] {
+                mrep->deleteLater();
+                if (mrep->error() == QNetworkReply::NoError) {
+                    const Core::Release mr = Core::parseLinuxMirror(mrep->readAll());
+                    if (mr.ok && (mr.tag == m_release.tag || mr.tag.startsWith(m_release.tag) || m_release.tag.startsWith(mr.tag))) {
+                        if (m_release.url.isEmpty() && !mr.url.isEmpty()) {
+                            m_release.url = mr.url;
+                            if (mr.size > 0) m_release.size = mr.size;
+                            if (mr.sha256.size() == 64) m_release.sha256 = mr.sha256;
+                        } else if (mr.sha256.size() == 64 && (m_release.size == 0 || mr.size == 0 || mr.size == m_release.size)) {
+                            m_release.sha256 = mr.sha256;
+                            if (m_release.size == 0 && mr.size > 0) m_release.size = mr.size;
+                        }
+                        if (m_release.fallbackUrl.isEmpty() && !mr.fallbackUrl.isEmpty())
+                            m_release.fallbackUrl = mr.fallbackUrl;
+                        if (m_release.published == 0 && mr.published > 0)
+                            m_release.published = mr.published;
+                    }
+                }
+                compareWithCurrent();
+            });
+            return;
+        }
+        compareWithCurrent();
     });
 }

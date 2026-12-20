@@ -93,7 +93,7 @@ Kirigami.ScrollablePage {
         QQC2.Label { Kirigami.FormData.label: I18n.tr("待生效位置", "Pending location", "変更予定"); visible: Maintenance.pendingRoot.length > 0 && Maintenance.pendingRoot !== Prefs.dataRoot
             text: Maintenance.pendingRoot + I18n.tr("（重启后生效）", " (after restart)", "（再起動後に反映）"); elide: Text.ElideMiddle; Layout.maximumWidth: Kirigami.Units.gridUnit * 26 }
         RowLayout {
-            QQC2.Button { text: I18n.tr("迁移数据目录…", "Move data folder…", "データフォルダーを移動…"); icon.name: "folder-move"; enabled: !Maintenance.busy && Launcher.running.length === 0; onClicked: page.openDialog("migrate") }
+            QQC2.Button { text: I18n.tr("迁移数据目录…", "Move data folder…", "データフォルダーを移動…"); icon.name: "folder-move"; enabled: !Maintenance.busy && Launcher.running.length === 0 && Launcher.syncing.length === 0 && Launcher.locked.length === 0 && Downloads.activeCount === 0; onClicked: page.openDialog("migrate") }
             QQC2.Button { text: I18n.tr("恢复默认位置", "Use default location", "既定の場所に戻す"); enabled: Maintenance.pendingRoot.length > 0; onClicked: applicationWindow().showMessage(Maintenance.resetStorageLocation() || I18n.tr("重启后生效", "Takes effect after restart", "再起動後に反映")) }
         }
         RowLayout {
@@ -147,7 +147,7 @@ Kirigami.ScrollablePage {
                 }
             }
             QQC2.Button { text: I18n.tr("测试连接", "Test connection", "接続テスト"); icon.name: "network-connect"; enabled: !WebDav.busy && davUrl.text.length > 0; onClicked: WebDav.test() }
-            QQC2.Button { text: I18n.tr("立即同步", "Sync now", "今すぐ同期"); icon.name: "folder-sync"; enabled: !WebDav.busy && !!WebDav.config.serverUrl; onClicked: WebDav.syncNow(false) }
+            QQC2.Button { text: I18n.tr("立即同步", "Sync now", "今すぐ同期"); icon.name: "folder-sync"; enabled: !WebDav.busy && !!WebDav.config.serverUrl && Launcher.running.length === 0 && Launcher.syncing.length === 0 && Launcher.locked.length === 0; onClicked: WebDav.syncNow(false) }
             QQC2.BusyIndicator { running: WebDav.busy; visible: running; implicitHeight: Kirigami.Units.iconSizes.medium }
         }
         QQC2.Label { visible: WebDav.status.length > 0; text: WebDav.status; wrapMode: Text.Wrap; Layout.maximumWidth: Kirigami.Units.gridUnit * 24 }

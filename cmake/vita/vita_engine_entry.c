@@ -14,6 +14,7 @@
 #include <SDL.h>
 #include <dirent.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,8 +48,9 @@ int _newlib_heap_size_user = 192 * 1024 * 1024;
 
 static HubHandoff g_vita_return_handoff;
 static bool g_vita_have_request = false;
-static bool g_vita_in_main = false;
-static bool g_vita_returning = false;
+static atomic_bool g_vita_in_main = false;
+static atomic_bool g_vita_returning = false;
+static atomic_bool g_vita_exit_entered = false;
 
 static void vita_set_env_if(const char *key, const char *val)
 {
@@ -135,9 +137,8 @@ static bool vita_find_xsystem35_descriptor(const char *dir, char out[256])
 
 static void vita_return_to_hub(void)
 {
-    if (g_vita_returning)
+    if (atomic_exchange(&g_vita_returning, true))
         return;
-    g_vita_returning = true;
 
     if (g_vita_have_request) {
         const char *err = hub_vita_get_launch_error();
@@ -153,12 +154,24 @@ static void vita_return_to_hub(void)
 }
 
 void __real_exit(int status) __attribute__((noreturn));
+void __real__exit(int status) __attribute__((noreturn));
 
 void __wrap_exit(int status)
 {
-    if (g_vita_in_main)
+    if (atomic_load(&g_vita_in_main)) {
+        if (!atomic_exchange(&g_vita_exit_entered, true))
+            __real_exit(status);
         vita_return_to_hub();
+        __real__exit(status);
+    }
     __real_exit(status);
+}
+
+void __wrap__exit(int status)
+{
+    if (atomic_load(&g_vita_exit_entered))
+        vita_return_to_hub();
+    __real__exit(status);
 }
 
 int main(int argc, char **argv)
@@ -166,7 +179,7 @@ int main(int argc, char **argv)
     (void)argc;
     (void)argv;
 
-    g_vita_in_main = true;
+    atomic_store(&g_vita_in_main, true);
     hub_vita_init_runtime();
     hub_vita_clear_launch_error();
     atexit(vita_return_to_hub);
@@ -209,6 +222,9 @@ int main(int argc, char **argv)
         snprintf(target_fps_str, sizeof(target_fps_str), "%d", settings.target_fps);
     const char *force_vsync = settings.vsync_mode == HUB_VSYNC_ON ? "on"
                             : settings.vsync_mode == HUB_VSYNC_OFF ? "off" : NULL;
+    char shader_cache_dir[HUB_PATH_SIZE] = {0};
+    bool shader_cache_on = !settings.shader_cache_disabled &&
+                           hub_shader_cache_dir(hub_root(), shader_cache_dir);
 
     HubUpscalingConfig upscaler = hub_game_upscaler_config_get(game_dir);
     char up_strength[16] = {0}, up_deblur[16] = {0}, up_edge[16] = {0}, up_soft[16] = {0};
@@ -291,6 +307,8 @@ int main(int argc, char **argv)
     vita_set_env_if("ALICEHUB_SYSTEM3_DATA_DIR", "app0:/assets");
     vita_set_env_if("ALICEHUB_TARGET_FPS", target_fps_str[0] ? target_fps_str : NULL);
     vita_set_env_if("ALICEHUB_FORCE_VSYNC", force_vsync);
+    vita_set_env_if("ALICEHUB_SHADER_CACHE", settings.shader_cache_disabled ? "0" : "1");
+    vita_set_env_if("ALICEHUB_SHADER_CACHE_DIR", shader_cache_on ? shader_cache_dir : NULL);
 
     /* Disable rear touchpad (port 1 / touchId 2) before SDL_Init so fingers resting on the back
      * never emit phantom multi-touch events, and route ONLY the front touchscreen ("0") to mouse. */
@@ -351,6 +369,5 @@ int main(int argc, char **argv)
     if (rc != 0 && !hub_vita_get_launch_error()[0])
         hub_report_launch_error("Engine exited unexpectedly");
 
-    vita_return_to_hub();
     return rc;
 }

@@ -196,6 +196,7 @@ using sdl_push_event_fn = int (*)(SDL_Event *);
 using sdl_peep_events_fn = int (*)(SDL_Event *, int, int, Uint32, Uint32);
 using sdl3_push_event_fn = bool (*)(void *);
 using sdl3_get_pointer_pos_fn = void (*)(int *, int *);
+using sdl3_is_video_active_fn = bool (*)(void);
 
 /* Ref-counted engine session referencing a resident dlopen handle so concurrent
  * NAPI / async-worker callers finish cleanly before session teardown completes. */
@@ -634,6 +635,7 @@ struct CachedSdlSymbols {
     void *sdl3_handle = nullptr;
     sdl3_push_event_fn sdl3_push_event = nullptr;
     sdl3_get_pointer_pos_fn sdl3_get_pointer_pos = nullptr;
+    sdl3_is_video_active_fn sdl3_is_video_active = nullptr;
 };
 
 std::mutex g_sdl_sym_mutex;
@@ -681,8 +683,24 @@ bool ensure_sdl3_push_symbol()
     g_sdl_syms.sdl3_push_event = reinterpret_cast<sdl3_push_event_fn>(dlsym(h, "SDL_PushEvent"));
     g_sdl_syms.sdl3_get_pointer_pos =
         reinterpret_cast<sdl3_get_pointer_pos_fn>(dlsym(h, "SDL_OpenHarmonyGetLastPointerPosition"));
+    g_sdl_syms.sdl3_is_video_active =
+        reinterpret_cast<sdl3_is_video_active_fn>(dlsym(h, "SDL_OpenHarmonyIsVideoActive"));
+    if (!g_sdl_syms.sdl3_is_video_active) {
+        g_sdl_syms.sdl3_is_video_active =
+            reinterpret_cast<sdl3_is_video_active_fn>(dlsym(RTLD_DEFAULT, "SDL_OpenHarmonyIsVideoActive"));
+    }
     g_sdl3_syms_ready.store(true, std::memory_order_release);
     return g_sdl_syms.sdl3_push_event != nullptr;
+}
+
+bool is_sdl3_video_active()
+{
+    ensure_sdl3_push_symbol();
+    if (g_sdl3_syms_ready.load(std::memory_order_acquire)) {
+        return g_sdl_syms.sdl3_is_video_active ? g_sdl_syms.sdl3_is_video_active() : false;
+    }
+    auto fn = reinterpret_cast<sdl3_is_video_active_fn>(dlsym(RTLD_DEFAULT, "SDL_OpenHarmonyIsVideoActive"));
+    return fn ? fn() : false;
 }
 
 /* Thread-safe US-QWERTY scancode -> SDL2 keycode mapping (avoids querying
@@ -707,6 +725,9 @@ SDL_Keycode scancode_to_sdl2_keycode(int scancode)
 
 void push_sdl_quit_event()
 {
+    if (!is_sdl3_video_active())
+        return;
+
     if (ensure_sdl2_symbols(false) && g_sdl_syms.push_event) {
         SDL_Event ev;
         std::memset(&ev, 0, sizeof(ev));
@@ -728,7 +749,8 @@ void push_sdl_quit_event()
 void push_sdl2_lifecycle_event(bool in_background)
 {
     if (!g_game_running.load(std::memory_order_acquire) ||
-        g_stop_requested.load(std::memory_order_acquire))
+        g_stop_requested.load(std::memory_order_acquire) ||
+        !is_sdl3_video_active())
         return;
 
     if (!ensure_sdl2_symbols(false) || !g_sdl_syms.push_event)
@@ -755,7 +777,8 @@ void push_sdl2_lifecycle_event(bool in_background)
 void push_sdl2_key_event(int scancode, bool pressed)
 {
     if (!g_game_running.load(std::memory_order_acquire) ||
-        g_stop_requested.load(std::memory_order_acquire))
+        g_stop_requested.load(std::memory_order_acquire) ||
+        !is_sdl3_video_active())
         return;
 
     if (!ensure_sdl2_symbols(false) || !g_sdl_syms.push_event)
@@ -776,7 +799,8 @@ void push_sdl2_key_event(int scancode, bool pressed)
 void push_sdl2_mouse_button_event(int button, bool pressed)
 {
     if (!g_game_running.load(std::memory_order_acquire) ||
-        g_stop_requested.load(std::memory_order_acquire))
+        g_stop_requested.load(std::memory_order_acquire) ||
+        !is_sdl3_video_active())
         return;
 
     if (!ensure_sdl2_symbols(false) || !g_sdl_syms.push_event)
@@ -1763,6 +1787,9 @@ napi_value NapiStopGame(napi_env env, napi_callback_info /*info*/)
                 void_fn clear_vinputs_fn = session->clear_virtual_inputs;
                 set_str_void_fn apply_action_fn = session->modifier_apply_action;
                 if (kind == EngineKind::XSystem4 && quit_game_fn) {
+                    /* Always record the atomic engine quit request even before SDL
+                     * video init (e.g. during AIN load); input_request_force_quit()
+                     * guards SDL_PushEvent() with gfx_is_sdl_video_active() internally. */
                     quit_game_fn();
                     quit_pushed_by_engine = true;
                 } else if (kind == EngineKind::XSystem35 && apply_action_fn) {

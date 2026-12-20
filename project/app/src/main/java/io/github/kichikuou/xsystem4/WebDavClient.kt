@@ -568,8 +568,9 @@ class WebDavClient(
         var currentPath = encodedPath
         var authHeader = basicAuthHeader()
         var digestTried = false
+        var redirects = 0
 
-        for (hop in 0..MAX_REDIRECTS) {
+        while (true) {
             val resp = executeOnce(currentUri, method, currentPath, headers, authHeader, body, maxResponseBytes)
             if (resp.statusCode == 401 && !digestTried && (username.isNotEmpty() || password.isNotEmpty())) {
                 val wwwAuth = resp.headers["www-authenticate"]?.firstOrNull {
@@ -586,7 +587,7 @@ class WebDavClient(
             }
             if (resp.statusCode in listOf(301, 302, 307, 308)) {
                 val location = resp.firstHeader("location")?.trim()
-                if (!location.isNullOrEmpty() && hop < MAX_REDIRECTS) {
+                if (!location.isNullOrEmpty() && redirects < MAX_REDIRECTS) {
                     val target = try {
                         currentUri.resolve(location)
                     } catch (_: Throwable) {
@@ -598,13 +599,15 @@ class WebDavClient(
                         if (!target.rawQuery.isNullOrEmpty()) {
                             currentPath = "$currentPath?${target.rawQuery}"
                         }
+                        redirects++
+                        digestTried = false
+                        authHeader = basicAuthHeader()
                         continue
                     }
                 }
             }
             return resp
         }
-        throw IOException("Too many WebDAV redirects")
     }
 
     private fun isSameOrigin(a: URI, b: URI): Boolean {
@@ -799,7 +802,7 @@ class WebDavClient(
                 }
                 break
             }
-            if (out.size() + chunkSize > maxBytes) {
+            if (chunkSize > maxBytes - out.size()) {
                 throw IOException("Chunked response exceeds size limit ($maxBytes)")
             }
             var remaining = chunkSize

@@ -85,6 +85,23 @@ export struct GameIconView {
     }
   }
 
+  private adoptRetainedPixelMap(pm: image.PixelMap | null): void {
+    const catalogSvc: CatalogService = CatalogService.getInstance();
+    if (pm === this.retainedPixelMap) {
+      if (pm !== null) {
+        catalogSvc.releaseIconPixelMap(pm);
+      }
+      this.pixelMap = pm;
+      return;
+    }
+    const prev: image.PixelMap | null = this.retainedPixelMap;
+    this.retainedPixelMap = pm;
+    this.pixelMap = pm;
+    if (prev !== null) {
+      catalogSvc.releaseIconPixelMap(prev);
+    }
+  }
+
   private unbindPixelMap(): void {
     const prev: image.PixelMap | null = this.retainedPixelMap;
     this.retainedPixelMap = null;
@@ -101,15 +118,19 @@ export struct GameIconView {
       this.unbindPixelMap();
       return;
     }
-    const cached: image.PixelMap | null | undefined = CatalogService.getInstance().getCachedIcon(key);
+    const catalogSvc: CatalogService = CatalogService.getInstance();
+    const cached: image.PixelMap | null | undefined = catalogSvc.getCachedIcon(key);
     if (cached !== undefined) {
       this.bindPixelMap(cached);
       return;
     }
     this.unbindPixelMap();
-    CatalogService.getInstance().loadIconPixelMap(key).then((pm: image.PixelMap | null) => {
-      if (!this.disposed && this.activeIconKey === key) {
-        this.bindPixelMap(pm);
+    const requestEpoch: number = this.iconEpoch;
+    catalogSvc.loadAndRetainIconPixelMap(key).then((pm: image.PixelMap | null) => {
+      if (!this.disposed && this.activeIconKey === key && this.iconEpoch === requestEpoch) {
+        this.adoptRetainedPixelMap(pm);
+      } else if (pm !== null) {
+        catalogSvc.releaseIconPixelMap(pm);
       }
     }).catch((_e: Error) => {
       if (!this.disposed && this.activeIconKey === key) {

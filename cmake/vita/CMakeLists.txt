@@ -155,10 +155,11 @@ foreach(_vita_bin AliceHub xsystem4 xsystem35 system3)
   target_link_options(${_vita_bin} PRIVATE "-Wl,-T,${VITA_SCE_GAP_LD}")
 endforeach()
 
-# Intercept exit() in bundled engines so fatal exits always chain-load back to app0:/eboot.bin
-# even when C++ static constructors fill newlib's 32-entry static atexit() table (e.g. system3).
+# Intercept exit() and _exit() in bundled engines so exit() still runs all atexit() /
+# __cxa_atexit handlers before chain-loading back to app0:/eboot.bin, even when C++
+# static constructors fill newlib's 32-entry static atexit() table (e.g. system3).
 foreach(_vita_eng xsystem4 xsystem35 system3)
-  target_link_options(${_vita_eng} PRIVATE -Wl,--wrap=exit)
+  target_link_options(${_vita_eng} PRIVATE -Wl,--wrap=exit -Wl,--wrap=_exit)
 endforeach()
 
 # Convert all 4 ARM ELF executables into compressed UNSAFE Sony SELF binaries

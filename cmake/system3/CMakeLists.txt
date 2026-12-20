@@ -2498,7 +2498,28 @@ bool atomic_replace_save(const std::string& tmp_path, const std::string& final_p
 		Sleep(static_cast<DWORD>(10u * static_cast<unsigned>(attempt + 1)));
 	}
 	return false;
-#elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
+#elif defined(__vita__) || defined(ALICEHUB_VITA)
+	/* VitaSDK newlib _rename_r() unlinks dst before renaming src -> dst;
+	 * move any existing save aside to .switch-old first so a power loss never leaves no save. */
+	struct stat st;
+	if (stat(final_path.c_str(), &st) == 0) {
+		if (!S_ISREG(st.st_mode))
+			return false;
+		std::string bak = final_path + ".switch-old";
+		remove(bak.c_str());
+		if (rename(final_path.c_str(), bak.c_str()) != 0)
+			return false;
+		if (rename(tmp_path.c_str(), final_path.c_str()) == 0) {
+			remove(bak.c_str());
+			return true;
+		}
+		rename(bak.c_str(), final_path.c_str());
+		return false;
+	}
+	if (errno != ENOENT)
+		return false;
+	return rename(tmp_path.c_str(), final_path.c_str()) == 0;
+#elif defined(__SWITCH__)
 	if (rename(tmp_path.c_str(), final_path.c_str()) == 0)
 		return true;
 	struct stat st;

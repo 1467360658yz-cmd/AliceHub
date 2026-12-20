@@ -152,6 +152,56 @@ static int saveStack(enum save_format format, FILE *fp) {
 	return sizeof(head) + size;
 }
 
+#define SAVE_MAX_STACK_SIZE (16 * 1024 * 1024)
+
+static bool validateStackData(enum save_format format, const uint8_t *data, int size) {
+	if (size < 0 || size > SAVE_MAX_STACK_SIZE)
+		return false;
+	if (format != SAVEFMT_XSYS35)
+		return true;
+	if ((size_t)size % sizeof(int) != 0)
+		return false;
+	size_t count = (size_t)size / sizeof(int);
+	while (count > 0) {
+		if (count < 2u)
+			return false;
+		int raw_len, tag;
+		memcpy(&raw_len, data + (count - 2u) * sizeof(int), sizeof(int));
+		memcpy(&tag, data + (count - 1u) * sizeof(int), sizeof(int));
+		if (raw_len < 0 || (size_t)raw_len > count - 2u)
+			return false;
+		size_t len = (size_t)raw_len + 2u;
+		size_t frame_start = count - len;
+		switch (tag) {
+		case 1: /* SAVE_NEARJMP */
+			if (len != 3u)
+				return false;
+			break;
+		case 2: /* SAVE_FARJMP */
+			if (len != 4u)
+				return false;
+			break;
+		case 3: /* SAVE_VARIABLE */
+			if (len < 5u)
+				return false;
+			break;
+		case 4: { /* SAVE_TXXSTATE */
+			if (len != 5u)
+				return false;
+			int txx_type;
+			memcpy(&txx_type, data + (frame_start + 2u) * sizeof(int), sizeof(int));
+			if (txx_type < 1 || txx_type > 3)
+				return false;
+			break;
+		}
+		default:
+			return false;
+		}
+		count = frame_start;
+	}
+	return true;
+}
+
 static void loadStack(enum save_format format, const char *buf) {
 	asd_stackHdr head;
 	memcpy(&head, buf, sizeof(head));
@@ -983,6 +1033,12 @@ int save_loadAll(int no) {
 	if (stack_hdr.size < 0 ||
 	    (size_t)stack_hdr.size > (size_t)filesize - (size_t)save_base->stackinfo - sizeof(asd_stackHdr)) {
 		WARNING("Invalid stack section size in savedata: %d", stack_hdr.size);
+		goto errexit;
+	}
+	if (!validateStackData(format,
+	                       (const uint8_t *)(saveTop + save_base->stackinfo + sizeof(asd_stackHdr)),
+	                       stack_hdr.size)) {
+		WARNING("Invalid stack section frames in savedata");
 		goto errexit;
 	}
 

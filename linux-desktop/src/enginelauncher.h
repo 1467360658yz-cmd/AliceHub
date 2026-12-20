@@ -39,9 +39,12 @@ public:
     bool privacyActive() const { return m_privacy; }
     QObject *settingsObject() const;
     Q_INVOKABLE bool isRunning(const QString &gamePath) const { return m_runs.contains(gamePath); }
-    Q_INVOKABLE bool isLocked(const QString &gamePath) const { return m_locked.contains(gamePath); }
+    Q_INVOKABLE bool isSyncing(const QString &gamePath) const { return m_globalSyncLock || m_syncing.contains(gamePath); }
+    Q_INVOKABLE bool isLocked(const QString &gamePath) const { return m_globalSyncLock || m_locked.contains(gamePath); }
     bool acquireMutationLock(const QString &gamePath);
     void releaseMutationLock(const QString &gamePath);
+    bool acquireGlobalSyncLock();
+    void releaseGlobalSyncLock();
     Q_INVOKABLE QObject *session(const QString &gamePath) const;
     Q_INVOKABLE bool engineAvailable(int engine) const;
     Q_INVOKABLE QString enginePath(int engine) const;
@@ -74,4 +77,5 @@ private:
     QStringList m_locked;
     QString m_lastEngineLogPath;
     bool m_privacy = false;
+    bool m_globalSyncLock = false;
 };

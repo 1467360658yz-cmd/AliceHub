@@ -337,14 +337,29 @@ public sealed class OverlayManager
             {
                 ct.ThrowIfCancellationRequested();
                 ZipArchiveEntry entry = entries[i];
-                string path = names[i].Replace('\\', '/');
-                string dest = CheckedPath(extract, path.TrimEnd('/'));
+                string rawPath = names[i].Replace('\\', '/');
                 if ((entry.ExternalAttributes >> 16 & 0xf000) == 0xa000)
-                    throw new InvalidDataException($"Archive links are not supported: '{path}'.");
-                if (path.EndsWith('/'))
+                    throw new InvalidDataException($"Archive links are not supported: '{rawPath}'.");
+                bool isDir = rawPath.EndsWith('/');
+                if (rawPath.StartsWith('/'))
+                    throw new InvalidDataException($"Unsafe overlay path: '{rawPath}'.");
+                string trimmed = isDir ? rawPath[..^1] : rawPath;
+                string[] rawParts = trimmed.Split('/');
+                if (rawParts.Any(part => part.Length == 0 || part == ".."))
+                    throw new InvalidDataException($"Unsafe overlay path: '{rawPath}'.");
+                string[] parts = rawParts.Where(part => part != ".").ToArray();
+                if (parts.Length == 0)
+                {
+                    if (isDir)
+                        continue;
+                    throw new InvalidDataException($"Unsafe overlay path: '{rawPath}'.");
+                }
+                string path = string.Join('/', parts);
+                string dest = CheckedPath(extract, path);
+                if (isDir)
                     continue;
                 if (!seen.Add(path))
-                    throw new InvalidDataException($"Duplicate archive entry: '{path}'.");
+                    throw new InvalidDataException($"Duplicate archive entry: '{rawPath}'.");
                 await using var source = entry.Open();
                 await BinaryInstaller.StageAndVerifyFileAsync(source, dest, entry.Length, ct: ct).ConfigureAwait(false);
             }

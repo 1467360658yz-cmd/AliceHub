@@ -305,10 +305,10 @@ struct TranslationManager::CacheWorker {
     int maxDiskEntries = kDefaultMaxDiskCacheEntries;
     int compactThreshold = kDefaultMaxDiskCacheEntries * 2;
     std::vector<PendingEntry> pending;
+    std::vector<std::shared_ptr<std::atomic<qint64>>> clearTargets;
     QHash<QString, qint64> diskIndex;
 
     std::atomic<qint64> cacheBytes{0};
-    std::atomic<qint64> lastClearedBytes{0};
 
     CacheWorker(QString root, TranslationManager *mgr)
         : cacheRoot(std::move(root)), owner(mgr)
@@ -342,7 +342,7 @@ struct TranslationManager::CacheWorker {
         cv.notify_one();
     }
 
-    void requestClear(quint64 newGen)
+    void requestClear(quint64 newGen, std::shared_ptr<std::atomic<qint64>> clearedOut = {})
     {
         {
             std::lock_guard<std::mutex> lock(mu);
@@ -350,6 +350,8 @@ struct TranslationManager::CacheWorker {
             pending.clear();
             clearRequested = true;
             scanRequested = false;
+            if (clearedOut)
+                clearTargets.push_back(std::move(clearedOut));
             cacheBytes.store(0, std::memory_order_relaxed);
         }
         {
@@ -408,6 +410,7 @@ private:
             int diskCap = kDefaultMaxDiskCacheEntries;
             int compactCap = kDefaultMaxDiskCacheEntries * 2;
             std::vector<PendingEntry> batch;
+            std::vector<std::shared_ptr<std::atomic<qint64>>> clearedReceivers;
 
             {
                 std::unique_lock<std::mutex> lock(mu);
@@ -424,6 +427,8 @@ private:
 
                 doClear = clearRequested;
                 clearRequested = false;
+                if (doClear)
+                    clearedReceivers.swap(clearTargets);
                 doScan = !stop && scanRequested;
                 scanRequested = false;
                 flushRequested = false;
@@ -443,7 +448,8 @@ private:
                     diskIndex.clear();
                     QDir(cacheRoot).removeRecursively();
                 }
-                lastClearedBytes.fetch_add(clearedBytes, std::memory_order_relaxed);
+                for (const auto &target : clearedReceivers)
+                    target->fetch_add(clearedBytes, std::memory_order_relaxed);
                 journalExists = false;
                 checkedTrailingNewline = false;
                 journalLineCount = 0;
@@ -1694,12 +1700,18 @@ void TranslationManager::flushCache()
 
 std::function<qint64()> TranslationManager::beginClearCache()
 {
-    clearCache();
+    auto clearedOut = std::make_shared<std::atomic<qint64>>(0);
+    ++m_cacheGen;
+    m_cacheReady = true;
+    m_memCache.clear();
+    if (m_cacheWorker) m_cacheWorker->requestClear(m_cacheGen, clearedOut);
+    for (const auto &s : m_sessions) if (s) s->clearMemoryCache();
+    emit changed();
     std::shared_ptr<CacheWorker> worker = m_cacheWorker;
-    return [worker]() -> qint64 {
+    return [worker, clearedOut]() -> qint64 {
         if (!worker) return 0;
         worker->flush();
-        return worker->lastClearedBytes.exchange(0, std::memory_order_relaxed);
+        return clearedOut->load(std::memory_order_relaxed);
     };
 }
 

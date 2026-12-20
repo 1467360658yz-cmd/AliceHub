@@ -521,6 +521,7 @@
 "正在复制游戏文件夹…" = "Copying the game folder…";
 "正在解压：%lld MB" = "Extracting: %lld MB";
 "正在解压：%lld MB\n%@" = "Extracting: %lld MB\n%@";
+"正在安装文件 (%lld/%lld)\n%@" = "Installing files (%lld/%lld)\n%@";
 "%lld 张 CG" = "CG images: %lld";
 "重新安装 · %@" = "Reinstall · %@";
 "下载并安装 · %@" = "Download and install · %@";

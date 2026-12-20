@@ -519,7 +519,30 @@ static bool ensure_dir_exists(const char *path)
 
 static bool atomic_replace_file(const char *tmp, const char *dst)
 {
-#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
+#if defined(__vita__) || defined(ALICEHUB_VITA)
+    /* VitaSDK newlib _rename_r() unlinks dst before renaming src -> dst;
+     * move any existing file aside to .old first so a power loss never leaves no file. */
+    struct stat st;
+    if (stat(dst, &st) == 0) {
+        if (!S_ISREG(st.st_mode))
+            return false;
+        char old[HUB_PATH_SIZE * 2];
+        if ((size_t)snprintf(old, sizeof(old), "%s.old", dst) >= sizeof(old))
+            return false;
+        (void)unlink(old);
+        if (rename(dst, old) != 0)
+            return false;
+        if (rename(tmp, dst) == 0) {
+            (void)unlink(old);
+            return true;
+        }
+        (void)rename(old, dst);
+        return false;
+    }
+    if (errno != ENOENT)
+        return false;
+    return rename(tmp, dst) == 0;
+#elif defined(__SWITCH__)
     if (rename(tmp, dst) == 0)
         return true;
     char old[HUB_PATH_SIZE * 2];

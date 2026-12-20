@@ -807,9 +807,13 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			if (replace_hard_link(source->path, pending_path) != 0) {
 				int link_error = errno;
 				char msg[512];
-				snprintf(msg, sizeof(msg), "Cannot create archive hard link: %s%s",
-					(link_error == ENOSPC || link_error == EDQUOT) ? "ENOSPC: " : "",
-					strerror(link_error));
+				if (link_error == ENOSPC || link_error == EDQUOT) {
+					snprintf(msg, sizeof(msg), "ENOSPC: Cannot create archive hard link: %s",
+						strerror(link_error));
+				} else {
+					snprintf(msg, sizeof(msg), "Cannot create archive hard link: %s",
+						strerror(link_error));
+				}
 				throw_io_exception(env, msg);
 				goto cleanup;
 			}

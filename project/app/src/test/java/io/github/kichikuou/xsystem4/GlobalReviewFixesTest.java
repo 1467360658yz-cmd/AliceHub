@@ -18,17 +18,31 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowStatFs;
 import org.robolectric.shadows.ShadowToast;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collections;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import kotlinx.coroutines.CompletableJob;
 import kotlinx.coroutines.JobKt;
@@ -279,5 +293,189 @@ public class GlobalReviewFixesTest {
         updaterCtrl.pause().stop().destroy();
         assertFalse("AppUpdater checking dialog must be dismissed when host activity is destroyed",
                 checkingDlg.isShowing());
+    }
+
+    private static byte[] buildMinimalIso(String fileName, byte[] payload) {
+        byte[] bytes = new byte[22 * 2048];
+        ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        // Sector 16: Primary Volume Descriptor
+        int pvd = 16 * 2048;
+        bytes[pvd] = 1;
+        System.arraycopy("CD001".getBytes(StandardCharsets.US_ASCII), 0, bytes, pvd + 1, 5);
+        bytes[pvd + 6] = 1;
+        bytes[pvd + 156] = 34;
+        buf.putInt(pvd + 158, 20);
+        buf.putInt(pvd + 166, 2048);
+        bytes[pvd + 181] = 2;
+        // Sector 17: Volume Descriptor Set Terminator
+        int term = 17 * 2048;
+        bytes[term] = (byte) 0xFF;
+        System.arraycopy("CD001".getBytes(StandardCharsets.US_ASCII), 0, bytes, term + 1, 5);
+        bytes[term + 6] = 1;
+        // Sector 20: Root directory entry for fileName;1
+        int dir = 20 * 2048;
+        byte[] ident = (fileName + ";1").getBytes(StandardCharsets.US_ASCII);
+        int recLen = 33 + ident.length;
+        if ((recLen & 1) != 0) recLen++;
+        bytes[dir] = (byte) recLen;
+        buf.putInt(dir + 2, 21);
+        buf.putInt(dir + 10, payload.length);
+        bytes[dir + 25] = 0;
+        bytes[dir + 32] = (byte) ident.length;
+        System.arraycopy(ident, 0, bytes, dir + 33, ident.length);
+        // Sector 21: file payload
+        System.arraycopy(payload, 0, bytes, 21 * 2048, payload.length);
+        return bytes;
+    }
+
+    @Test
+    @ConscryptMode(ConscryptMode.Mode.OFF)
+    public void installOnlineModPlanTransitionsNonCancellableBeforeMutatingTargetDir() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File gamesRoot = tmp.newFolder("OnlineGamesRoot").getCanonicalFile();
+        ShadowStatFs.registerStats(gamesRoot.getPath(), 1024 * 1024, 1024 * 1024, 1024 * 1024);
+        ShadowStatFs.registerStats(new File(gamesRoot, ".online_mod_cache").getPath(),
+                1024 * 1024, 1024 * 1024, 1024 * 1024);
+
+        File gameDir = new File(gamesRoot, "OnlineModGuardGame");
+        File ainFile = new File(gameDir, "Online.ain");
+        writeFile(new File(gameDir, "System40.ini"),
+                "GameName = \"Online Mod Guard\"\nCodeName = \"Online.ain\"\n");
+        writeFile(ainFile, "VANILLA");
+        Item item = Item.Companion.fromDirectory(gameDir, gamesRoot, context);
+
+        byte[] isoBytes = buildMinimalIso("Online.ain", "ONLINE_MOD_V2".getBytes(StandardCharsets.UTF_8));
+        AtomicBoolean stopServer = new AtomicBoolean(false);
+        try (ServerSocket server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))) {
+            Thread serverThread = new Thread(() -> {
+                while (!stopServer.get()) {
+                    try (Socket s = server.accept()) {
+                        BufferedReader reader = new BufferedReader(
+                                new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+                        String reqLine = reader.readLine();
+                        if (reqLine == null) continue;
+                        while (true) {
+                            String h = reader.readLine();
+                            if (h == null || h.isEmpty()) break;
+                        }
+                        boolean isHead = reqLine.startsWith("HEAD ");
+                        OutputStream out = s.getOutputStream();
+                        String resp = "HTTP/1.1 200 OK\r\n"
+                                + "Content-Length: " + isoBytes.length + "\r\n"
+                                + "Accept-Ranges: none\r\n"
+                                + "Connection: close\r\n\r\n";
+                        out.write(resp.getBytes(StandardCharsets.US_ASCII));
+                        if (!isHead) out.write(isoBytes);
+                        out.flush();
+                    } catch (Throwable ignored) {
+                        if (stopServer.get()) break;
+                    }
+                }
+            });
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            ModReleaseEntry release = new ModReleaseEntry(
+                    101,
+                    "v2.0",
+                    "mod_v2.iso",
+                    "",
+                    "",
+                    "2026-12-20",
+                    "http://127.0.0.1:" + server.getLocalPort() + "/mod_v2.iso",
+                    false,
+                    null,
+                    null,
+                    isoBytes.length,
+                    null,
+                    ""
+            );
+
+            try (ActivityController<ThemedActivity> controller =
+                         Robolectric.buildActivity(ThemedActivity.class).setup()) {
+                GameList gameList = LauncherActivity.Companion.obtainGameList(controller.get(), true);
+                Field genField = GameList.class.getDeclaredField("activeSessionGen");
+                genField.setAccessible(true);
+                long nextGen = genField.getLong(gameList) + 1L;
+                ShadowStatFs.registerStats(
+                        new File(gamesRoot, ".mod_online_extract_temp_" + nextGen).getPath(),
+                        1024 * 1024, 1024 * 1024, 1024 * 1024);
+                AtomicBoolean sawNonCancellable = new AtomicBoolean(false);
+                AtomicBoolean revertedToCancellable = new AtomicBoolean(false);
+                AtomicReference<String> ainAtFirstNonCancellable = new AtomicReference<>(null);
+                AtomicBoolean succeeded = new AtomicBoolean(false);
+                AtomicBoolean cancelled = new AtomicBoolean(false);
+                AtomicInteger failedMsg = new AtomicInteger(0);
+
+                gameList.setObserver(new GameListObserver() {
+                    @Override
+                    public void onInstallProgress(String progress) {
+                        InstallState st = gameList.getInstallState();
+                        if (st instanceof InstallState.Installing) {
+                            InstallState.Installing ins = (InstallState.Installing) st;
+                            if (!ins.getCancellable()) {
+                                assertFalse("resumable must be false during apply phase", ins.getResumable());
+                                if (sawNonCancellable.compareAndSet(false, true)) {
+                                    try {
+                                        ainAtFirstNonCancellable.set(new String(
+                                                Files.readAllBytes(ainFile.toPath()), StandardCharsets.UTF_8));
+                                    } catch (Exception ignored) {
+                                    }
+                                    // Attempting cancel/pause once non-cancellable must be ignored!
+                                    gameList.cancelInstall();
+                                    gameList.pauseInstall();
+                                }
+                            } else if (sawNonCancellable.get()) {
+                                revertedToCancellable.set(true);
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onInstallSuccess() {
+                        succeeded.set(true);
+                    }
+
+                    @Override
+                    public void onInstallCancelled() {
+                        cancelled.set(true);
+                    }
+
+                    @Override
+                    public void onInstallFailure(int msgId) {
+                        failedMsg.set(msgId);
+                    }
+                });
+
+                try {
+                    gameList.installOnlineModPlan(item, Collections.singletonList(release), true);
+                    long deadline = System.currentTimeMillis() + 10_000L;
+                    while (!succeeded.get() && !cancelled.get() && failedMsg.get() == 0
+                            && System.currentTimeMillis() < deadline) {
+                        Shadows.shadowOf(Looper.getMainLooper()).idle();
+                        Thread.sleep(10L);
+                    }
+                    Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+                    assertEquals("Install failed with msgId=" + failedMsg.get(), 0, failedMsg.get());
+                    assertFalse("Install must not be cancelled after entering non-cancellable apply phase",
+                            cancelled.get());
+                    assertTrue("Install should succeed", succeeded.get());
+                    assertTrue("Must transition to cancellable=false before applying mod",
+                            sawNonCancellable.get());
+                    assertFalse("Queued extraction progress must not revert cancellable back to true",
+                            revertedToCancellable.get());
+                    assertEquals("Target file must still be vanilla when transitioning to cancellable=false",
+                            "VANILLA", ainAtFirstNonCancellable.get());
+                    assertEquals("ONLINE_MOD_V2", new String(
+                            Files.readAllBytes(ainFile.toPath()), StandardCharsets.UTF_8));
+                } finally {
+                    gameList.setObserver(null);
+                    gameList.consumeInstallResult();
+                }
+            } finally {
+                stopServer.set(true);
+            }
+        }
     }
 }

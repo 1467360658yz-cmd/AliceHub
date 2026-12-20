@@ -579,6 +579,43 @@ public class PublicStorageDirectoryUiTest {
     }
 
     @Test
+    public void publicStorageDirectoryDialogChecksBusyBeforePromptingRunningGame() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        enableSharedStorage(context);
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        java.lang.reflect.Field field = AppUpdater.class.getDeclaredField("downloadActive");
+        field.setAccessible(true);
+        java.util.concurrent.atomic.AtomicBoolean downloadActive =
+                (java.util.concurrent.atomic.AtomicBoolean) field.get(AppUpdater.INSTANCE);
+        downloadActive.set(true);
+        Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                new ActivityManager.RunningAppProcessInfo(
+                        context.getPackageName() + ":game", 9912,
+                        new String[]{context.getPackageName()})));
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            ShadowToast.reset();
+            activity.findViewById(R.id.row_settings_storage).performClick();
+            AlertDialog storage = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(storage);
+            View change = storage.findViewById(R.id.storage_public_path);
+            assertNotNull(change);
+            change.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(activity.getString(R.string.public_storage_directory_busy),
+                    ShadowToast.getTextOfLatestToast());
+            assertSame("Must not open ensureGameNotRunning dialog while relocation is busy",
+                    storage, ShadowAlertDialog.getLatestAlertDialog());
+            assertFalse(storage.isShowing());
+        } finally {
+            downloadActive.set(false);
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
+        }
+    }
+
+    @Test
     public void obtainGameListDoesNotRelocateWhileGameProcessIsRunning() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         File volume = enableSharedStorage(context);

@@ -178,7 +178,7 @@ QVariantMap EngineLauncher::preview(int engine, const QString &name)
 
 bool EngineLauncher::acquireMutationLock(const QString &gamePath)
 {
-    if (gamePath.isEmpty() || m_runs.contains(gamePath) || m_syncing.contains(gamePath) || m_locked.contains(gamePath))
+    if (m_globalSyncLock || gamePath.isEmpty() || m_runs.contains(gamePath) || m_syncing.contains(gamePath) || m_locked.contains(gamePath))
         return false;
     m_locked << gamePath;
     emit runningChanged();
@@ -191,9 +191,29 @@ void EngineLauncher::releaseMutationLock(const QString &gamePath)
         emit runningChanged();
 }
 
+bool EngineLauncher::acquireGlobalSyncLock()
+{
+    if (m_globalSyncLock || !m_runs.isEmpty() || !m_syncing.isEmpty() || !m_locked.isEmpty())
+        return false;
+    m_globalSyncLock = true;
+    m_syncing << QStringLiteral("*");
+    emit runningChanged();
+    return true;
+}
+
+void EngineLauncher::releaseGlobalSyncLock()
+{
+    if (!m_globalSyncLock)
+        return;
+    m_globalSyncLock = false;
+    m_syncing.removeAll(QStringLiteral("*"));
+    emit runningChanged();
+}
+
 QString EngineLauncher::launch(int engine, const QString &name)
 {
     const CoreGame g = Core::describe(Paths::dataRoot(), engine, name);
+    if (m_globalSyncLock) return tr("Save sync in progress");
     if (m_runs.contains(g.path) || m_syncing.contains(g.path)) return tr("Already running");
     if (m_locked.contains(g.path)) return tr("Save operation in progress");
     // Same order as the hub: pull remote saves first (two-way sync) when automatic WebDAV sync is on.
@@ -227,9 +247,10 @@ QString EngineLauncher::start(int engine, const QString &name)
     if (ts) { req.translationSocket = ts->socketPath(); req.translationMode = ts->modeName(); req.translationTimeout = m_translation->timeoutSeconds(); }
     const LaunchPlan plan = Launch::plan(req);
     if (!plan.ok()) { if (ts) m_translation->endSession(ts); if (!req.ipcDir.isEmpty()) QDir(req.ipcDir).removeRecursively(); return plan.error; }
-    if (m_runs.contains(plan.gameDir) || m_locked.contains(plan.gameDir)) {
+    if (m_globalSyncLock || m_runs.contains(plan.gameDir) || m_locked.contains(plan.gameDir)) {
         if (ts) m_translation->endSession(ts);
         if (!req.ipcDir.isEmpty()) QDir(req.ipcDir).removeRecursively();
+        if (m_globalSyncLock) return tr("Save sync in progress");
         return m_locked.contains(plan.gameDir) ? tr("Save operation in progress") : tr("Already running");
     }
     if (engine == 2) Runtime::syncSystem4UiScale(req.root, !req.instanceId.isEmpty() ? req.instanceId : name, req.fontScale, req.scrollbarScale);

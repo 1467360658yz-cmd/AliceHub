@@ -322,6 +322,15 @@ void input_request_force_quit(void)
 {
 	atomic_store(&force_quit_requested, true);
 	atomic_store(&touch_ctrl_skip, false);
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+	extern bool gfx_is_sdl_video_active(void) __attribute__((weak));
+	if (gfx_is_sdl_video_active && !gfx_is_sdl_video_active())
+		return;
+#else
+	extern bool gfx_is_sdl_video_active(void);
+	if (!gfx_is_sdl_video_active())
+		return;
+#endif
 	SDL_Event ev;
 	memset(&ev, 0, sizeof(ev));
 	ev.type = SDL_QUIT;
@@ -3078,7 +3087,15 @@ void input_end_session(void)
 	reset_gamepad_transient_state(false);
 	input_reset_close_hook();
 	atomic_store(&force_quit_requested, false);
-	SDL_FlushEvent(SDL_QUIT);
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+	extern bool gfx_is_sdl_video_active(void) __attribute__((weak));
+	if (!gfx_is_sdl_video_active || gfx_is_sdl_video_active())
+		SDL_FlushEvent(SDL_QUIT);
+#else
+	extern bool gfx_is_sdl_video_active(void);
+	if (gfx_is_sdl_video_active())
+		SDL_FlushEvent(SDL_QUIT);
+#endif
 
 	memset(key_state, 0, sizeof(key_state));
 	memset(kbd_key_state, 0, sizeof(kbd_key_state));

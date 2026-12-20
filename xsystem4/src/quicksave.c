@@ -372,13 +372,28 @@ static bool qs_rename_replace(const char *src, const char *dst)
 		file_note_fs_mutation();
 	return ok;
 #elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
+	struct stat st;
+	bool dst_exists = (stat(dst, &st) == 0);
+#if defined(__vita__) || defined(ALICEHUB_VITA)
+	/* VitaSDK newlib _rename_r() unlinks dst before renaming src -> dst;
+	 * move any existing file aside to .switch-old first so a failure never leaves no file. */
+	if (!dst_exists) {
+		if (rename(src, dst) == 0) {
+			file_note_fs_mutation();
+			return true;
+		}
+		return false;
+	}
+	if (!S_ISREG(st.st_mode))
+		return false;
+#else
 	if (rename(src, dst) == 0) {
 		file_note_fs_mutation();
 		return true;
 	}
-	struct stat st;
-	if (stat(dst, &st) != 0 || !S_ISREG(st.st_mode))
+	if (!dst_exists || !S_ISREG(st.st_mode))
 		return false;
+#endif
 	size_t rcap = strlen(dst) + sizeof(".switch-old");
 	char *recovery = malloc(rcap);
 	if (!recovery)

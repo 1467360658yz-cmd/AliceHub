@@ -233,9 +233,11 @@ signals:
 private:
     QString password() const;
     void releaseGameLock();
+    void releaseGlobalSyncLock();
     SecretStore *m_secrets;
     EngineLauncher *m_launcher = nullptr;
     QString m_lockedGamePath;
+    bool m_globalSyncLocked = false;
     QVariantMap m_cfg;
     bool m_busy = false;
     QString m_status;
@@ -276,13 +278,16 @@ public:
     QString currentCommit() const;
     Q_INVOKABLE void check();
     void setApiBase(const QString &base) { m_api = base; }   // tests
+    void setMirrorUrl(const QString &url) { m_mirrorUrl = url; }   // tests
 signals:
     void changed();
 private:
     void finish(const QString &status);
+    void checkMirrorFallback(const QString &fallbackError);
+    void compareWithCurrent();
     AppSettings *m_settings;
     QNetworkAccessManager m_net;
-    QString m_api, m_tag, m_url, m_status, m_downloaded;
+    QString m_api, m_mirrorUrl, m_tag, m_url, m_status, m_downloaded;
     bool m_checking = false, m_available = false, m_downloading = false;
     double m_progress = 0;
     Core::Release m_release;

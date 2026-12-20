@@ -110,6 +110,9 @@ void parts_set_mixed_display_text(bool enable);
 void parts_set_allow_mixed_display_text(bool allow);
 void parts_configure_switch_memory_budgets(bool applet_mode);
 void sprite_cg_cache_configure_switch_budget(bool applet_mode);
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
+void parts_cg_async_shutdown(void);
+#endif
 
 #ifdef __ANDROID__
 static pthread_t android_sdl_main_thread;
@@ -2224,9 +2227,11 @@ int main(int argc, char *argv[])
 	}
 	free(ainfile);
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_VITA)
 	sys_error_handler = error_handler;
 	sys_exit_handler = NULL;
+#endif
+#ifdef __SWITCH__
 	parts_configure_switch_memory_budgets(switch_is_applet_mode());
 	sprite_cg_cache_configure_switch_budget(switch_is_applet_mode());
 #endif
@@ -2291,6 +2296,7 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 	switch_exit_code = 0;
 	if (!setjmp(switch_startup)) {
 		int result = run_xsystem4(argc, argv);
+		parts_cg_async_shutdown();
 		mixer_flush_state(true);
 		clear_preloaded_ain();
 		savedir_cleanup_memory_saves();
@@ -2300,6 +2306,7 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 		set_utf8_release(false);
 		return result;
 	}
+	parts_cg_async_shutdown();
 	mixer_flush_state(true);
 	clear_preloaded_ain();
 	savedir_cleanup_memory_saves();
@@ -2331,6 +2338,7 @@ int xsystem4_main(int argc, char **argv)
 #endif
 	reset_config();
 	set_utf8_release(false);
+	input_clear_force_quit_request();
 	if (setjmp(target) == 0)
 		ios_exit_code = run_xsystem4(argc, argv);
 #ifdef ALICEHUB_OHOS

@@ -170,6 +170,9 @@ export struct VirtualGamepadOverlay {
   }
 
   private onTemporarilyHiddenChange(): void {
+    if (this.exiting) {
+      return;
+    }
     if (this.temporarilyHidden) {
       this.releaseAll(false);
     }

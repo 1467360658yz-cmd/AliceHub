@@ -373,6 +373,15 @@ struct GameDetailPage {
       this.reloadState();
       return true;
     }
+    if (this.busy) {
+      if (this.activeCancelToken !== null) {
+        this.cancelCurrentTransfer();
+        promptAction.showToast({ message: '正在取消当前任务，请稍候…' });
+      } else {
+        promptAction.showToast({ message: '正在执行文件操作，请等待完成' });
+      }
+      return true;
+    }
     return false;
   }
 
@@ -489,6 +498,9 @@ struct GameDetailPage {
       url: 'pages/GamePage',
       params: params
     }).catch((err: Error) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: '启动游戏页面失败: ' + err.message });
     });
   }
@@ -501,6 +513,9 @@ struct GameDetailPage {
   }
 
   private updateTransferProgress(p: TransferProgress): void {
+    if (this.pageDisappeared) {
+      return;
+    }
     this.busyMessage = p.message;
     this.busyPercent = p.percent;
     if (p.totalBytes > 0) {
@@ -559,6 +574,9 @@ struct GameDetailPage {
 
     OnlineInstallerService.getInstance().fetchManifest(targetGame, token)
       .then((manifest: OnlineGameManifest) => {
+        if (this.pageDisappeared || token.isCancelled()) {
+          throw new Error('操作已取消');
+        }
         this.busyMessage = '清单校验通过，共 ' + manifest.files.length.toString() + ' 个文件 (' +
           formatBytes(manifest.totalBytes) + ')';
         return OnlineInstallerService.getInstance().installGame(
@@ -572,16 +590,26 @@ struct GameDetailPage {
       })
       .then((info: InstalledGameInfo) => {
         this.busy = false;
-        this.activeCancelToken = null;
-        this.hasCancelToken = false;
+        if (this.activeCancelToken === token) {
+          this.activeCancelToken = null;
+          this.hasCancelToken = false;
+        }
+        if (this.pageDisappeared) {
+          return;
+        }
         this.requestedDirName = info.dirName;
         this.reloadState();
         promptAction.showToast({ message: '在线安装完成: ' + info.displayName });
       })
       .catch((err: Error) => {
         this.busy = false;
-        this.activeCancelToken = null;
-        this.hasCancelToken = false;
+        if (this.activeCancelToken === token) {
+          this.activeCancelToken = null;
+          this.hasCancelToken = false;
+        }
+        if (this.pageDisappeared) {
+          return;
+        }
         promptAction.showToast({ message: err.message });
       });
   }
@@ -593,17 +621,30 @@ struct GameDetailPage {
     this.showLocalInstallDialog = false;
     this.showInstanceDialog = false;
     const preferred: string | undefined = this.catalog !== null ? this.catalog.defaultDirName : undefined;
+    const token: CancelToken = new CancelToken();
+    this.activeCancelToken = token;
+    this.hasCancelToken = true;
     this.busy = true;
-    this.hasCancelToken = false;
     this.busyTitle = '导入本地压缩包';
     this.busyMessage = '等待选择文件…';
     this.busyPercent = 5;
     this.busyBytesInfo = '';
 
-    GameStorageService.getInstance().importLocalArchive(preferred, (p: TransferProgress) => {
-      this.updateTransferProgress(p);
-    }).then((info: InstalledGameInfo | null) => {
+    GameStorageService.getInstance().importLocalArchive(
+      preferred,
+      (p: TransferProgress) => {
+        this.updateTransferProgress(p);
+      },
+      token
+    ).then((info: InstalledGameInfo | null) => {
       this.busy = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       if (info !== null) {
         this.requestedDirName = info.dirName;
         this.reloadState();
@@ -611,6 +652,13 @@ struct GameDetailPage {
       }
     }).catch((err: Error) => {
       this.busy = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: '导入失败: ' + err.message });
     });
   }
@@ -622,17 +670,30 @@ struct GameDetailPage {
     this.showLocalInstallDialog = false;
     this.showInstanceDialog = false;
     const preferred: string | undefined = this.catalog !== null ? this.catalog.defaultDirName : undefined;
+    const token: CancelToken = new CancelToken();
+    this.activeCancelToken = token;
+    this.hasCancelToken = true;
     this.busy = true;
-    this.hasCancelToken = false;
     this.busyTitle = '导入本地文件夹';
     this.busyMessage = '等待选择目录…';
     this.busyPercent = 5;
     this.busyBytesInfo = '';
 
-    GameStorageService.getInstance().importLocalFolder(preferred, (p: TransferProgress) => {
-      this.updateTransferProgress(p);
-    }).then((info: InstalledGameInfo | null) => {
+    GameStorageService.getInstance().importLocalFolder(
+      preferred,
+      (p: TransferProgress) => {
+        this.updateTransferProgress(p);
+      },
+      token
+    ).then((info: InstalledGameInfo | null) => {
       this.busy = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       if (info !== null) {
         this.requestedDirName = info.dirName;
         this.reloadState();
@@ -640,6 +701,13 @@ struct GameDetailPage {
       }
     }).catch((err: Error) => {
       this.busy = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: '导入失败: ' + err.message });
     });
   }
@@ -670,6 +738,9 @@ struct GameDetailPage {
     ModAndPatchService.getInstance().fetchModReleases(this.catalog)
       .then((list: ModReleaseEntry[]) => {
         this.loadingMods = false;
+        if (this.pageDisappeared) {
+          return;
+        }
         this.modReleases = list;
         if (list.length === 0) {
           promptAction.showToast({ message: '暂无可用的在线补丁或 MOD' });
@@ -677,6 +748,9 @@ struct GameDetailPage {
       })
       .catch((err: Error) => {
         this.loadingMods = false;
+        if (this.pageDisappeared) {
+          return;
+        }
         promptAction.showToast({ message: err.message });
       });
   }
@@ -705,14 +779,24 @@ struct GameDetailPage {
       this.modReleases
     ).then((meta: InstalledModInfo) => {
       this.busy = false;
-      this.activeCancelToken = null;
-      this.hasCancelToken = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       this.reloadState();
       promptAction.showToast({ message: '已安装: ' + meta.version });
     }).catch((err: Error) => {
       this.busy = false;
-      this.activeCancelToken = null;
-      this.hasCancelToken = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: err.message });
     });
   }
@@ -721,8 +805,10 @@ struct GameDetailPage {
     if (this.installed === null || this.busy) {
       return;
     }
+    const token: CancelToken = new CancelToken();
+    this.activeCancelToken = token;
+    this.hasCancelToken = true;
     this.busy = true;
-    this.hasCancelToken = false;
     this.busyTitle = '应用本地补丁 / MOD';
     this.busyMessage = '请选择补丁压缩包…';
     this.busyPercent = 5;
@@ -733,15 +819,30 @@ struct GameDetailPage {
       this.installed,
       (p: TransferProgress) => {
         this.updateTransferProgress(p);
-      }
+      },
+      token
     ).then((meta: InstalledModInfo | null) => {
       this.busy = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       if (meta !== null) {
         this.reloadState();
         promptAction.showToast({ message: '本地补丁已应用: ' + meta.version });
       }
     }).catch((err: Error) => {
       this.busy = false;
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: err.message });
     });
   }
@@ -759,6 +860,9 @@ struct GameDetailPage {
         { text: '确认还原', color: this.tunedGameAccent() }
       ]
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       if (res.index === 1) {
         if (this.busy) {
           return;
@@ -771,15 +875,17 @@ struct GameDetailPage {
         this.hasCancelToken = false;
         ModAndPatchService.getInstance().restoreVanillaAsync(dirPath).then(() => {
           this.busy = false;
-          if (!this.pageDisappeared) {
-            this.reloadState();
-            promptAction.showToast({ message: '已还原原版文件' });
+          if (this.pageDisappeared) {
+            return;
           }
+          this.reloadState();
+          promptAction.showToast({ message: '已还原原版文件' });
         }).catch((err: Error) => {
           this.busy = false;
-          if (!this.pageDisappeared) {
-            promptAction.showToast({ message: '还原失败: ' + err.message });
+          if (this.pageDisappeared) {
+            return;
           }
+          promptAction.showToast({ message: '还原失败: ' + err.message });
         });
       }
     }).catch((_e: Error) => {
@@ -823,6 +929,9 @@ struct GameDetailPage {
 
     ModAndPatchService.getInstance().fetchUncensoredManifest(cat, token)
       .then((manifest: UncensoredPatchManifest) => {
+        if (this.pageDisappeared || token.isCancelled()) {
+          throw new Error('操作已取消');
+        }
         return ModAndPatchService.getInstance().installUncensoredPatch(
           inst,
           manifest,
@@ -834,15 +943,25 @@ struct GameDetailPage {
       })
       .then((_meta: InstalledUncensoredInfo) => {
         this.busy = false;
-        this.activeCancelToken = null;
-        this.hasCancelToken = false;
+        if (this.activeCancelToken === token) {
+          this.activeCancelToken = null;
+          this.hasCancelToken = false;
+        }
+        if (this.pageDisappeared) {
+          return;
+        }
         this.reloadState();
         promptAction.showToast({ message: '无码补丁安装完成' });
       })
       .catch((err: Error) => {
         this.busy = false;
-        this.activeCancelToken = null;
-        this.hasCancelToken = false;
+        if (this.activeCancelToken === token) {
+          this.activeCancelToken = null;
+          this.hasCancelToken = false;
+        }
+        if (this.pageDisappeared) {
+          return;
+        }
         promptAction.showToast({ message: err.message });
       });
   }
@@ -878,6 +997,9 @@ struct GameDetailPage {
 
     AllCgSaveService.getInstance().fetchManifest(false, token)
       .then((manifest: AllCgSaveManifest) => {
+        if (this.pageDisappeared || token.isCancelled()) {
+          throw new Error('操作已取消');
+        }
         const pack: AllCgSavePack | null = AllCgSaveService.getInstance().findPack(manifest, targetId);
         if (pack === null) {
           throw new Error('当前游戏暂无在线全 CG 存档');
@@ -893,15 +1015,25 @@ struct GameDetailPage {
       })
       .then((count: number) => {
         this.busy = false;
-        this.activeCancelToken = null;
-        this.hasCancelToken = false;
+        if (this.activeCancelToken === token) {
+          this.activeCancelToken = null;
+          this.hasCancelToken = false;
+        }
+        if (this.pageDisappeared) {
+          return;
+        }
         this.reloadState();
         promptAction.showToast({ message: '已安装全 CG 存档（' + count.toString() + ' 个文件，旧存档已自动备份）' });
       })
       .catch((err: Error) => {
         this.busy = false;
-        this.activeCancelToken = null;
-        this.hasCancelToken = false;
+        if (this.activeCancelToken === token) {
+          this.activeCancelToken = null;
+          this.hasCancelToken = false;
+        }
+        if (this.pageDisappeared) {
+          return;
+        }
         promptAction.showToast({ message: err.message });
       });
   }
@@ -909,21 +1041,33 @@ struct GameDetailPage {
   private importSaveFiles(): void {
     const saveDir: string = this.effectiveSaveDir();
     SaveManagerService.getInstance().importSaves(saveDir).then((count: number) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       if (count > 0) {
         this.reloadState();
         promptAction.showToast({ message: '已导入 ' + count.toString() + ' 个存档文件' });
       }
     }).catch((err: Error) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: '导入存档失败: ' + err.message });
     });
   }
 
   private exportSingleSave(entry: SaveFileEntry): void {
     SaveManagerService.getInstance().exportSave(entry).then((ok: boolean) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       if (ok) {
         promptAction.showToast({ message: '已导出: ' + entry.name });
       }
     }).catch((err: Error) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: '导出失败: ' + err.message });
     });
   }
@@ -937,6 +1081,9 @@ struct GameDetailPage {
         { text: '删除', color: '#C62828' }
       ]
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       if (res.index === 1) {
         SaveManagerService.getInstance().deleteSave(entry);
         this.reloadState();
@@ -949,6 +1096,9 @@ struct GameDetailPage {
 
   private importCustomFont(): void {
     SettingsService.getInstance().importCustomFont().then((entry: FontFileEntry | null) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       if (entry !== null) {
         this.customFonts = SettingsService.getInstance().listCustomFonts();
         const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
@@ -958,6 +1108,9 @@ struct GameDetailPage {
         promptAction.showToast({ message: '已导入并选用字体: ' + entry.name });
       }
     }).catch((err: Error) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       promptAction.showToast({ message: '导入字体失败: ' + err.message });
     });
   }
@@ -1006,6 +1159,9 @@ struct GameDetailPage {
         { text: '确认删除', color: '#C62828' }
       ]
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
+      if (this.pageDisappeared) {
+        return;
+      }
       if (res.index === 1) {
         if (this.busy) {
           return;
@@ -1116,7 +1272,9 @@ struct GameDetailPage {
           .height(40)
           .borderRadius(20)
           .onClick(() => {
-            router.back();
+            if (!this.onBackPress()) {
+              router.back();
+            }
           })
 
           Text(this.displayTitle())

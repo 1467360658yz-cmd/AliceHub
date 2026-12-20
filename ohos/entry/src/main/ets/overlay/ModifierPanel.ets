@@ -675,24 +675,47 @@ export struct ModifierPanel {
   @State lastActionResult: string = '';
 
   private refreshTimerId: number = -1;
+  private actionRefreshTimerId: number = -1;
+  private disposed: boolean = false;
   private lastFormGameId: string = '';
   private liveValues: Map<string, number> = new Map<string, number>();
   private draftValues: Map<string, string> = new Map<string, string>();
   private editedFields: Set<string> = new Set<string>();
 
   aboutToAppear(): void {
+    this.disposed = false;
     this.detectedGame = this.gameId;
     this.refreshState();
     this.refreshTimerId = setInterval(() => {
-      this.refreshState();
+      if (!this.disposed) {
+        this.refreshState();
+      }
     }, 1500);
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     if (this.refreshTimerId !== -1) {
       clearInterval(this.refreshTimerId);
       this.refreshTimerId = -1;
     }
+    if (this.actionRefreshTimerId !== -1) {
+      clearTimeout(this.actionRefreshTimerId);
+      this.actionRefreshTimerId = -1;
+    }
+  }
+
+  private scheduleDelayedRefresh(): void {
+    if (this.actionRefreshTimerId !== -1) {
+      clearTimeout(this.actionRefreshTimerId);
+      this.actionRefreshTimerId = -1;
+    }
+    this.actionRefreshTimerId = setTimeout(() => {
+      this.actionRefreshTimerId = -1;
+      if (!this.disposed) {
+        this.refreshState();
+      }
+    }, 200);
   }
 
   private readableAccent(): string {
@@ -877,6 +900,13 @@ export struct ModifierPanel {
       return;
     }
 
+    const appliedKeys: string[] = Object.keys(payload);
+    for (let i = 0; i < appliedKeys.length; i++) {
+      const k: string = appliedKeys[i];
+      const nextVal: number = payload[k];
+      this.liveValues.set(k, nextVal);
+      this.draftValues.set(k, nextVal.toString());
+    }
     this.editedFields.clear();
     this.runAction(JSON.stringify(payload), this.numericSectionTitle);
     this.numericFormRevision += 1;
@@ -1088,7 +1118,7 @@ export struct ModifierPanel {
       } else {
         this.showToast(`已执行：${label}`);
       }
-      this.refreshState();
+      this.scheduleDelayedRefresh();
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'applyModifierAction failed: %{public}s', msg);

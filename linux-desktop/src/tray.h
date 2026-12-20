@@ -21,4 +21,5 @@ signals:
 private:
     QPointer<QWindow> m_window;
     QObject *m_item = nullptr;
+    QObject *m_watcher = nullptr;
 };

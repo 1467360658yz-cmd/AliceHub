@@ -4198,6 +4198,8 @@ static bool npe_part_is_native_supported(const struct parts *p, int max_cproc_op
 		return false;
 	if (!p->enable_input)
 		return false;
+	if (p->swipe_type != 0)
+		return false;
 	if (p->panel || p->message_box)
 		return false;
 	if (p->scrollbar && p->scrollbar->is_slider)

@@ -966,8 +966,9 @@ object AppStorage {
         val backup = File(shared, SAVE_BACKUPS)
         val saves = File(shared, SAVES)
         val paths = context.getSharedPreferences(PATH_PREFS, Context.MODE_PRIVATE)
+        val previousRoot = paths.getString(MIGRATION_ROOT_KEY, null)
         val previousLayout = publicDirectories.zip(paths.getString(MIGRATION_LAYOUT_KEY, null)?.split(',').orEmpty()).toMap()
-        val previousRetained = if (!retry && paths.getString(MIGRATION_ROOT_KEY, null) == shared.absolutePath &&
+        val previousRetained = if (!retry && previousRoot == shared.absolutePath &&
             paths.getString(MIGRATION_ATTEMPTED_STAGING_KEY, null) == paths.getString(MIGRATION_STAGING_KEY, null)
         ) paths.getStringSet(MIGRATION_RETAINED_KEY, emptySet()).orEmpty() else emptySet()
         val preMarkedDirs = LinkedHashSet<File>()
@@ -985,12 +986,15 @@ object AppStorage {
         }
         val retained = mutableSetOf<String>()
         fun recordAttempt(): Boolean {
-            val saved = paths.edit().putString(MIGRATION_ROOT_KEY, shared.absolutePath)
+            val editor = paths.edit().putString(MIGRATION_ROOT_KEY, shared.absolutePath)
                 .putString(MIGRATION_LAYOUT_KEY, publicLayout(shared))
                 .putBoolean(MIGRATION_INCOMPLETE_KEY, !complete)
                 .putStringSet(MIGRATION_RETAINED_KEY, retained)
                 .putString(MIGRATION_ATTEMPTED_STAGING_KEY, paths.getString(MIGRATION_STAGING_KEY, null))
-                .commit()
+            if (complete || retry || previousRoot != shared.absolutePath) {
+                editor.putBoolean(MIGRATION_NOTICE_KEY, false)
+            }
+            val saved = editor.commit()
             return complete && saved
         }
         var stagingReady = true

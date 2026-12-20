@@ -244,6 +244,37 @@ private slots:
 
         QCOMPARE(ed.restoreBackup(2, "Rance10"), QString());
         QVERIFY(ed.inspect(2, "Rance10", global).value("summary").toMap().value("totalClearPoint").toInt() != 999);
+
+        // SaveEditor respects EngineLauncher mutation & global sync locks
+        AppSettings lockSettings;
+        EngineLauncher lockLauncher(&lockSettings);
+        SaveEditor guarded(&lockLauncher);
+        const QString gamePath = Core::describe(Paths::dataRoot(), 2, "Rance10").path;
+        QVERIFY(lockLauncher.acquireMutationLock(gamePath));
+        QVERIFY(!guarded.targets(2, "Rance10").value("error").toString().isEmpty());
+        QVERIFY(!guarded.apply(2, "Rance10", global, {{"totalClearPoint", QString("555")}}, {}).value("error").toString().isEmpty());
+        QVERIFY(!guarded.restoreBackup(2, "Rance10").isEmpty());
+        lockLauncher.releaseMutationLock(gamePath);
+        QVERIFY(lockLauncher.acquireGlobalSyncLock());
+        QVERIFY(!guarded.targets(2, "Rance10").value("error").toString().isEmpty());
+        QVERIFY(!lockLauncher.launch(2, "Rance10").isEmpty());
+        lockLauncher.releaseGlobalSyncLock();
+        QVERIFY(guarded.targets(2, "Rance10").value("error").toString().isEmpty());
+        const QVariantMap guardedRes = guarded.apply(2, "Rance10", global, {{"totalClearPoint", QString("555")}}, {});
+        QVERIFY2(guardedRes.value("error").toString().isEmpty(), qPrintable(guardedRes.value("error").toString()));
+        QVERIFY(!lockLauncher.isLocked(gamePath));
+        QCOMPARE(guarded.restoreBackup(2, "Rance10"), QString());
+        QVERIFY(!lockLauncher.isLocked(gamePath));
+
+        // WebDavController::syncNow() refuses to run while a game mutation lock is held
+        SecretStore davSecrets;
+        WebDavController dav(&davSecrets, &lockLauncher);
+        QVERIFY(lockLauncher.acquireMutationLock(gamePath));
+        QSignalSpy davDone(&dav, &WebDavController::finished);
+        dav.syncNow(false);
+        QCOMPARE(davDone.count(), 1);
+        QCOMPARE(davDone.at(0).at(0).toBool(), false);
+        lockLauncher.releaseMutationLock(gamePath);
     }
 
     void saveEditorChangeRules()
@@ -611,6 +642,13 @@ private slots:
         QCOMPARE(cacheDone.last().at(1).toBool(), true);
         QCOMPARE(mWithTr.scanCache().value("translationBytes").toLongLong(), 0);
         QCOMPARE(trMgr.cacheBytes(), qint64(0));
+
+        // Standalone TranslationManager::clearCache() must not accumulate stale bytes into Maintenance::clearCache()
+        QVERIFY(TestUtil::put(root + "/translation-cache/standalone-entry", QByteArray(512, 'q')));
+        trMgr.clearCache();
+        trMgr.flushCache();
+        const QVariantMap afterStandalone = mWithTr.clearCache();
+        QCOMPARE(afterStandalone.value("freedBytes").toLongLong(), qint64(0));
     }
 
     void diagnosticsBundleIsRedacted()
@@ -675,6 +713,19 @@ private slots:
         QVERIFY(QFileInfo(TestUtil::gameDir(2, "Rance10") + "/Rance10.ain").exists());       // source kept
         QCOMPARE(m.resetStorageLocation(), QString());
         QVERIFY(m.pendingRoot().isEmpty());
+
+        // Guarded against active launcher mutation/sync locks
+        AppSettings migSettings;
+        EngineLauncher migLauncher(&migSettings);
+        Maintenance guardedMig(nullptr, &migLauncher, nullptr);
+        const QString r10Path = Core::describe(Paths::dataRoot(), 2, "Rance10").path;
+        QVERIFY(migLauncher.acquireMutationLock(r10Path));
+        QSignalSpy migBlocked(&guardedMig, &Maintenance::finished);
+        QTemporaryDir blockedTarget;
+        guardedMig.migrate(blockedTarget.path() + "/BlockedData");
+        QCOMPARE(migBlocked.count(), 1);
+        QCOMPARE(migBlocked.at(0).at(1).toBool(), false);
+        migLauncher.releaseMutationLock(r10Path);
     }
 
     void customFonts()
@@ -738,6 +789,8 @@ private slots:
         UpdateChecker u(&s);
         Core::Release rel;
         rel.ok = true; rel.tag = "0123456789abcdef"; rel.url = server.url(); rel.size = quint64(body.size());
+        u.setRelease(rel);
+        QVERIFY(!u.canDownload());                                                            // missing SHA-256 -> cannot download
         rel.sha256 = QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex());
         u.setRelease(rel);
         QVERIFY(u.canDownload());

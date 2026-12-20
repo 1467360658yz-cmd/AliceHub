@@ -387,7 +387,9 @@ export class ModAndPatchService {
 
       cancelToken.throwIfCancelled();
       onProgress({ message: '正在应用补丁文件…', completedBytes: 0, totalBytes: 0, percent: 92 });
-      await this.applyOverlayWithBackup(stagingDir, installed.dirPath, cancelToken);
+      // Once live game-directory mutation starts, run non-cancellably through metadata
+      // persistence so neither vanilla backups nor game assets can be left half-written.
+      await this.applyOverlayWithBackup(stagingDir, installed.dirPath);
       storage.invalidateDirSizeCache(installed.dirPath);
 
       const meta: InstalledModInfo = {
@@ -413,8 +415,12 @@ export class ModAndPatchService {
   public async installLocalModArchive(
     game: CatalogGame | null,
     installed: InstalledGameInfo,
-    onProgress: TransferProgressCallback
+    onProgress: TransferProgressCallback,
+    cancelToken?: CancelToken
   ): Promise<InstalledModInfo | null> {
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
+    }
     const ctx: common.UIAbilityContext | undefined =
       AppStorage.get<common.UIAbilityContext>('alicehub_context');
     if (ctx === undefined) {
@@ -429,6 +435,9 @@ export class ModAndPatchService {
     if (uris.length === 0) {
       return null;
     }
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
+    }
 
     const pickedUri: string = uris[0];
     const pickedName: string = baseName(uriToLocalPath(pickedUri));
@@ -438,10 +447,24 @@ export class ModAndPatchService {
     const stagingDir: string = joinPath(tempDir, 'staging');
     ensureDirSync(stagingDir);
 
+    const abortExtract = (): void => {
+      try {
+        alicehub.cancelArchiveExtraction();
+      } catch (_e) {
+        // Ignore
+      }
+    };
+    if (cancelToken !== undefined) {
+      cancelToken.onCancel(abortExtract);
+    }
+
     try {
       onProgress({ message: '正在读取补丁压缩包…', completedBytes: 0, totalBytes: 0, percent: 15 });
-      await copyFileStreamAsync(pickedUri, archivePath);
+      await copyFileStreamAsync(pickedUri, archivePath, undefined, cancelToken);
 
+      if (cancelToken !== undefined) {
+        cancelToken.throwIfCancelled();
+      }
       onProgress({ message: '正在解压补丁文件…', completedBytes: 0, totalBytes: 0, percent: 40 });
       const res: ExtractResult = await alicehub.extractArchive(
         archivePath,
@@ -455,11 +478,16 @@ export class ModAndPatchService {
           });
         }
       );
+      if (cancelToken !== undefined) {
+        cancelToken.throwIfCancelled();
+      }
       if (!res.ok) {
         throw new Error(res.error !== undefined && res.error.length > 0 ? res.error : '本地补丁解压失败');
       }
 
       onProgress({ message: '正在备份原版文件并写入补丁…', completedBytes: 0, totalBytes: 0, percent: 90 });
+      // Live overlay publication is non-cancellable through metadata persistence so
+      // backups, game files, added-files list, and MOD metadata stay consistent.
       await this.applyOverlayWithBackup(stagingDir, installed.dirPath);
       storage.invalidateDirSizeCache(installed.dirPath);
 
@@ -480,6 +508,9 @@ export class ModAndPatchService {
       onProgress({ message: '本地补丁安装完成', completedBytes: 1, totalBytes: 1, percent: 100 });
       return meta;
     } finally {
+      if (cancelToken !== undefined) {
+        cancelToken.removeOnCancel(abortExtract);
+      }
       await removeRecursiveAsync(tempDir);
     }
   }
@@ -549,8 +580,7 @@ export class ModAndPatchService {
 
   private async applyOverlayWithBackup(
     stagingDir: string,
-    gameDir: string,
-    cancelToken?: CancelToken
+    gameDir: string
   ): Promise<void> {
     const overlayRoot: string = this.unwrapOverlayRoot(stagingDir, gameDir);
     const backupDir: string = joinPath(gameDir, VANILLA_BACKUP_DIR);
@@ -563,14 +593,8 @@ export class ModAndPatchService {
     }
 
     const walk = async (srcCur: string, relPrefix: string): Promise<void> => {
-      if (cancelToken !== undefined) {
-        cancelToken.throwIfCancelled();
-      }
       const entries: string[] = await fs.listFile(srcCur);
       for (let i = 0; i < entries.length; i++) {
-        if (cancelToken !== undefined) {
-          cancelToken.throwIfCancelled();
-        }
         const name: string = entries[i];
         if (shouldSkipImportedEntry(name)) {
           continue;
@@ -586,12 +610,12 @@ export class ModAndPatchService {
           const backupPath: string = joinPath(backupDir, rel);
           if (isFilePath(dstPath)) {
             if (!isFilePath(backupPath) && !addedSet.has(rel)) {
-              await copyFileStreamAsync(dstPath, backupPath, undefined, cancelToken);
+              await copyFileStreamAsync(dstPath, backupPath);
             }
           } else {
             addedSet.add(rel);
           }
-          await copyFileStreamAsync(srcPath, dstPath, undefined, cancelToken);
+          await copyFileStreamAsync(srcPath, dstPath);
         }
       }
     };

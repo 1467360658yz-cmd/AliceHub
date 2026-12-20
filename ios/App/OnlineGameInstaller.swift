@@ -237,7 +237,7 @@ final class OnlineGameInstaller {
                     checkCancelled: self.checkCancelled,
                     onProgress: { bytes, relativePath in
                         let label = relativePath.isEmpty ? entry.path : relativePath
-                        progress(hubText("正在解压 %lld MB\n%@", bytes / 1048576, label), total, total)
+                        progress(hubText("正在解压：%lld MB\n%@", bytes / 1048576, label), total, total)
                     }
                 )
             } else {

@@ -262,6 +262,35 @@ bool controller_profile_save(const char *root, const HubGame *game, const Contro
         remove(temp);
         return false;
     }
+#if defined(__vita__) || defined(ALICEHUB_VITA)
+    /* VitaSDK newlib _rename_r() unlinks dst before renaming src -> dst;
+     * move any existing profile aside to .bak first so a power loss never loses it. */
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            remove(temp);
+            return false;
+        }
+        remove(backup);
+        if (rename(path, backup)) {
+            remove(temp);
+            return false;
+        }
+        if (rename(temp, path)) {
+            rename(backup, path);
+            remove(temp);
+            return false;
+        }
+        remove(backup);
+        return true;
+    }
+    if (errno != ENOENT || rename(temp, path)) {
+        remove(temp);
+        return false;
+    }
+    remove(backup);
+    return true;
+#else
     if (!rename(temp, path)) {
         remove(backup);
         return true;
@@ -278,6 +307,7 @@ bool controller_profile_save(const char *root, const HubGame *game, const Contro
     }
     remove(backup);
     return true;
+#endif
 }
 
 bool controller_profile_reset(const char *root, const HubGame *game)

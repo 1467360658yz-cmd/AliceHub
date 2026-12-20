@@ -493,15 +493,48 @@ internal static class OverlayChecks
         {
             using (var e1 = archive.CreateEntry("MyCustomS4.ain").Open()) e1.Write("gbk-ain"u8);
             using (var e2 = archive.CreateEntry("与.afa").Open()) e2.Write("gbk-afa"u8);
+            using (var e3 = archive.CreateEntry("兰斯10.ain").Open()) e3.Write("gbk-rance10"u8);
+            using (var e4 = archive.CreateEntry("中文.afa").Open()) e4.Write("gbk-zh"u8);
         }
         await customS4Manager.InstallLocalAsync(gbkModZip, default);
         check(File.ReadAllText(customS4Ain) == "gbk-ain" &&
-            File.ReadAllText(Path.Combine(customS4Dir, "与.afa")) == "gbk-afa",
-            "MOD ZIP decodes CP936 (GBK) filenames cleanly via ZipEntryNames");
+            File.ReadAllText(Path.Combine(customS4Dir, "与.afa")) == "gbk-afa" &&
+            File.ReadAllText(Path.Combine(customS4Dir, "兰斯10.ain")) == "gbk-rance10" &&
+            File.ReadAllText(Path.Combine(customS4Dir, "中文.afa")) == "gbk-zh",
+            "MOD ZIP decodes CP936 (GBK) filenames cleanly including CP932 halfwidth-katakana collisions (兰斯10.ain / 中文.afa)");
         await customS4Manager.RestoreVanillaAsync(default);
         check(File.ReadAllText(customS4Ain) == "custom-vanilla-ain" &&
-            !File.Exists(Path.Combine(customS4Dir, "与.afa")),
-            "Restoring GBK MOD ZIP removes added GBK-named file cleanly");
+            !File.Exists(Path.Combine(customS4Dir, "与.afa")) &&
+            !File.Exists(Path.Combine(customS4Dir, "兰斯10.ain")) &&
+            !File.Exists(Path.Combine(customS4Dir, "中文.afa")),
+            "Restoring GBK MOD ZIP removes all added GBK-named files cleanly");
+
+        // 6. ZIP entry dot-segment normalization: strips '.' while still rejecting '..', leading '/', empty segments, and empty normalized paths
+        string dotSegZip = Path.Combine(parent, "dot-segments.zip");
+        using (var output = File.Create(dotSegZip))
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: false))
+        {
+            archive.CreateEntry("./");
+            archive.CreateEntry("./Data/");
+            using (var e1 = archive.CreateEntry("./MyCustomS4.ain").Open()) e1.Write("dot-ain"u8);
+            using (var e2 = archive.CreateEntry("./Data/./dot.afa").Open()) e2.Write("dot-afa"u8);
+        }
+        await customS4Manager.InstallLocalAsync(dotSegZip, default);
+        check(File.ReadAllText(customS4Ain) == "dot-ain" &&
+            File.ReadAllText(Path.Combine(customS4Dir, "Data", "dot.afa")) == "dot-afa",
+            "MOD ZIP strips '.' path segments cleanly before CheckedPath");
+        await customS4Manager.RestoreVanillaAsync(default);
+        check(File.ReadAllText(customS4Ain) == "custom-vanilla-ain" &&
+            !File.Exists(Path.Combine(customS4Dir, "Data", "dot.afa")),
+            "Restoring dot-segment MOD ZIP removes added files cleanly");
+
+        foreach (string badEntry in new[] { "./../escape.afa", "/leading.afa", "Data//empty.afa", "." })
+        {
+            string badZip = Path.Combine(parent, "bad-dot-" + Guid.NewGuid().ToString("N") + ".zip");
+            File.WriteAllBytes(badZip, ZipBytes((badEntry, "bad")));
+            check(await ThrowsAsync<InvalidDataException>(() => customS4Manager.InstallLocalAsync(badZip, default)),
+                $"MOD ZIP still rejects unsafe path '{badEntry}' after dot-segment normalization");
+        }
 
         string unicodeExtraModZip = Path.Combine(parent, "unicode-extra-mod.zip");
         // Stored fallback.ain with a version-1 0x7075 path 資料/日本語.ain and matching filename CRC.

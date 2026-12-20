@@ -2476,6 +2476,992 @@ int main() {{
         self.assertIsNotNone(m_rp)
         self.assertGreaterEqual(m_rp.group(0).count("free(relpath);"), 2)
 
+    def test_10_xsystem35_bmp_bounds_and_cg_static_link(self):
+        """Item 1: xsystem35 BMP 8/24-bit sized bounds/overflow hardening + cg.c wiring & static lib override."""
+        harness = r"""
+#include <assert.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "portab.h"
+#include "LittleEndian.h"
+#include "nact.h"
+#include "cg.h"
+#include "bmp.h"
+#include "pms.h"
+#include "qnt.h"
+#include "vsp.h"
+#include "ald_manager.h"
+
+NACTINFO nact_storage;
+NACTINFO *nact = &nact_storage;
+
+static uint8_t *g_ald_data = NULL;
+static size_t g_ald_size = 0;
+dridata *ald_getdata(DRIFILETYPE type, int no) {
+    (void)type; (void)no;
+    if (!g_ald_data) return NULL;
+    dridata *d = calloc(1, sizeof(dridata));
+    d->data = (char *)g_ald_data;
+    d->size = (int)g_ald_size;
+    return d;
+}
+void ald_freedata(dridata *d) { free(d); }
+bool jpeg_checkfmt(uint8_t *d) { (void)d; return false; }
+cgdata *jpeg_extract(uint8_t *d, size_t s) { (void)d; (void)s; return NULL; }
+void ags_drawCg(cgdata *cg, int x, int y, int br, int sc, bool ab) { (void)cg;(void)x;(void)y;(void)br;(void)sc;(void)ab; }
+void ags_updateArea(int x, int y, int w, int h) { (void)x;(void)y;(void)w;(void)h; }
+void ags_setPalettes(SDL_Color *p, int s, int c) { (void)p;(void)s;(void)c; }
+void ags_setPaletteToSystem(int s, int c) { (void)s;(void)c; }
+void ags_alpha_setPixel(int x, int y, int w, int h, uint8_t *b) { (void)x;(void)y;(void)w;(void)h;(void)b; }
+void ags_drawCgAlphaMap(cgdata *cg, int x, int y) { (void)cg;(void)x;(void)y; }
+FILE *fc_open(const char *f, char m) { (void)f;(void)m; return NULL; }
+void sys_exit(int c) { (void)c; abort(); }
+void sys_error(char *fmt, ...) { (void)fmt; abort(); }
+void sys_message(int lv, char *fmt, ...) { (void)lv; (void)fmt; }
+
+static void put_le32(uint8_t *b, size_t off, uint32_t v) {
+    b[off+0] = (uint8_t)(v & 0xff);
+    b[off+1] = (uint8_t)((v >> 8) & 0xff);
+    b[off+2] = (uint8_t)((v >> 16) & 0xff);
+    b[off+3] = (uint8_t)((v >> 24) & 0xff);
+}
+static void put_le16(uint8_t *b, size_t off, uint16_t v) {
+    b[off+0] = (uint8_t)(v & 0xff);
+    b[off+1] = (uint8_t)((v >> 8) & 0xff);
+}
+
+int main(void) {
+    nact->ags.world_depth = 24;
+    cg_init();
+
+    // 1. Short buffers (< 54 bytes) and NULL rejected
+    uint8_t tiny[16] = { 'B', 'M' };
+    assert(!bmp256_checkfmt_sized(NULL, 100));
+    assert(!bmp16m_checkfmt_sized(NULL, 100));
+    assert(!bmp256_checkfmt_sized(tiny, sizeof(tiny)));
+    assert(!bmp16m_checkfmt_sized(tiny, sizeof(tiny)));
+    assert(bmp256_extract_sized(tiny, sizeof(tiny)) == NULL);
+    assert(bmp16m_extract_sized(tiny, sizeof(tiny)) == NULL);
+
+    // 2. Zero, negative, and oversized dimensions rejected
+    uint8_t hdr[64] = {0};
+    hdr[0] = 'B'; hdr[1] = 'M';
+    put_le32(hdr, 14, 40);
+    put_le16(hdr, 28, 8);
+    put_le32(hdr, 18, 0); put_le32(hdr, 22, 4);
+    assert(!bmp256_checkfmt_sized(hdr, sizeof(hdr)));
+    put_le32(hdr, 18, 4); put_le32(hdr, 22, 0);
+    assert(!bmp256_checkfmt_sized(hdr, sizeof(hdr)));
+    put_le32(hdr, 18, (uint32_t)-4); put_le32(hdr, 22, 4);
+    assert(!bmp256_checkfmt_sized(hdr, sizeof(hdr)));
+    put_le32(hdr, 18, 32769); put_le32(hdr, 22, 4);
+    assert(!bmp256_checkfmt_sized(hdr, sizeof(hdr)));
+    put_le32(hdr, 18, 16384); put_le32(hdr, 22, 16384); // > 64M pixels
+    assert(!bmp256_checkfmt_sized(hdr, sizeof(hdr)));
+
+    put_le16(hdr, 28, 24);
+    put_le32(hdr, 18, 0); put_le32(hdr, 22, 2);
+    assert(!bmp16m_checkfmt_sized(hdr, sizeof(hdr)));
+    put_le32(hdr, 18, 32769); put_le32(hdr, 22, 2);
+    assert(!bmp16m_checkfmt_sized(hdr, sizeof(hdr)));
+
+    // 3. 8-bit BMP: valid 5x2 (row_stride = 8, pixel_bytes = 16) + malformed variants
+    {
+        size_t pal_off = 54;
+        size_t pix_off = 54 + 1024;
+        size_t total = pix_off + 8 * 2;
+        uint8_t *buf = calloc(total, 1);
+        buf[0] = 'B'; buf[1] = 'M';
+        put_le32(buf, 2, (uint32_t)total);
+        put_le32(buf, 10, (uint32_t)pix_off);
+        put_le32(buf, 14, 40);
+        put_le32(buf, 18, 5); // w=5 -> row_stride=8
+        put_le32(buf, 22, 2); // h=2
+        put_le16(buf, 28, 8);
+        // Palette entry 7: B=0x11, G=0x22, R=0x33
+        buf[pal_off + 7 * 4 + 0] = 0x11;
+        buf[pal_off + 7 * 4 + 1] = 0x22;
+        buf[pal_off + 7 * 4 + 2] = 0x33;
+        // Bottom row (y=1 in output) at pix_off + 0: [1,2,3,4,5, pad, pad, pad]
+        for (int j = 0; j < 5; j++) buf[pix_off + j] = (uint8_t)(1 + j);
+        // Top row (y=0 in output) at pix_off + 8: [7,8,9,10,11, pad, pad, pad]
+        for (int j = 0; j < 5; j++) buf[pix_off + 8 + j] = (uint8_t)(7 + j);
+
+        cgdata *cg = bmp256_extract_sized(buf, total);
+        assert(cg != NULL && cg->type == ALCG_BMP8 && cg->width == 5 && cg->height == 2 && cg->depth == 8);
+        assert(cg->pal[7].b == 0x11 && cg->pal[7].g == 0x22 && cg->pal[7].r == 0x33 && cg->pal[7].a == 255);
+        assert(cg->pic[0] == 7 && cg->pic[4] == 11);
+        assert(cg->pic[5] == 1 && cg->pic[9] == 5);
+        cgdata_free(cg);
+
+        // Truncated by 1 byte -> rejected!
+        assert(bmp256_extract_sized(buf, total - 1) == NULL);
+
+        // Via cg_get_info -> proves strong bmp256_extract_sized from libsrc_lib.a overrode cg.c weak fallback!
+        g_ald_data = buf;
+        g_ald_size = total - 1;
+        SDL_Rect info = {1, 1, 1, 1};
+        cg_get_info(1, &info);
+        assert(info.w == 0 && info.h == 0);
+
+        g_ald_size = total;
+        cg_get_info(2, &info);
+        assert(info.w == 5 && info.h == 2);
+
+        // Signed overflow in info_size (14 + INT_MAX) rejected
+        put_le32(buf, 14, (uint32_t)INT_MAX);
+        assert(bmp256_extract_sized(buf, total) == NULL);
+        // Palette OOB (pp + 1024 > size) rejected
+        put_le32(buf, 14, 100);
+        assert(bmp256_extract_sized(buf, total) == NULL);
+        // Negative/high-bit bmpDp rejected
+        put_le32(buf, 14, 40);
+        put_le32(buf, 10, 0x80000000u);
+        assert(bmp256_extract_sized(buf, total) == NULL);
+
+        free(buf);
+    }
+
+    // 4. 24-bit BMP: valid 3x2 (row_stride = 12, pixel_bytes = 24) + truncated + cg_load_as_sdlsurface_from_data
+    {
+        size_t pix_off = 54;
+        size_t total = pix_off + 12 * 2;
+        uint8_t *buf = calloc(total, 1);
+        buf[0] = 'B'; buf[1] = 'M';
+        put_le32(buf, 2, (uint32_t)total);
+        put_le32(buf, 10, (uint32_t)pix_off);
+        put_le32(buf, 14, 40);
+        put_le32(buf, 18, 3); // w=3 -> 3*3=9 -> padded row_stride=12
+        put_le32(buf, 22, 2); // h=2
+        put_le16(buf, 28, 24);
+        // Top row (y=0 in output) is at pix_off + 12: pixel (0,0) = pure red (B=0, G=0, R=0xFF)
+        buf[pix_off + 12 + 0] = 0x00;
+        buf[pix_off + 12 + 1] = 0x00;
+        buf[pix_off + 12 + 2] = 0xff;
+        // Bottom row (y=1 in output) is at pix_off + 0: pixel (0,1) = pure blue (B=0xFF, G=0, R=0)
+        buf[pix_off + 0] = 0xff;
+        buf[pix_off + 1] = 0x00;
+        buf[pix_off + 2] = 0x00;
+
+        cgdata *cg = bmp16m_extract_sized(buf, total);
+        assert(cg != NULL && cg->type == ALCG_BMP24 && cg->width == 3 && cg->height == 2 && cg->depth == 16);
+        uint16_t *px = (uint16_t *)cg->pic;
+        assert(px[0] == (uint16_t)(31u << 11)); // red in RGB565
+        assert(px[3] == (uint16_t)31u);         // blue in RGB565
+        cgdata_free(cg);
+
+        // Truncated by 1 byte -> rejected by both bmp16m_extract_sized and cg_load_as_sdlsurface_from_data!
+        assert(bmp16m_extract_sized(buf, total - 1) == NULL);
+        assert(cg_load_as_sdlsurface_from_data(buf, total - 1, false, false) == NULL);
+
+        SDL_Surface *sf = cg_load_as_sdlsurface_from_data(buf, total, false, false);
+        assert(sf != NULL && sf->w == 3 && sf->h == 2);
+        SDL_FreeSurface(sf);
+
+        // Negative/OOB bmpDp rejected
+        put_le32(buf, 10, 0x80000000u);
+        assert(bmp16m_extract_sized(buf, total) == NULL);
+
+        free(buf);
+    }
+
+    puts("OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="global_review_bmp_static_") as tmp:
+            td = Path(tmp)
+            (td / "config.h").write_text('#define VERSION "test"\n#define ENABLE_SDL2 1\n', encoding="utf-8")
+            (td / "harness.c").write_text(harness, encoding="utf-8")
+            sdl_cflags = pkg_flags("sdl2", mode="--cflags")
+            sdl_libs = pkg_flags("sdl2", mode="--libs")
+            base_cflags = [
+                "-std=gnu11", "-O2", "-ffunction-sections", "-fdata-sections",
+                "-D_DEFAULT_SOURCE", "-DXSYSTEM35_SDL_VERSION=2", "-Wno-pointer-sign",
+                "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                f"-I{td}", f"-I{XS35_SRC}", *sdl_cflags,
+            ]
+            objs = []
+            for src in (XS35_SRC / "bmp.c", XS35_SRC / "pms.c", XS35_SRC / "qnt.c", XS35_SRC / "vsp.c"):
+                obj = td / (src.stem + ".o")
+                res = subprocess.run(["gcc", *base_cflags, "-c", str(src), "-o", str(obj)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                objs.append(str(obj))
+            lib_a = td / "libsrc_lib.a"
+            res = subprocess.run(["ar", "rcs", str(lib_a), *objs], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            bin_path = td / "bmp_test"
+            cmd = [
+                "gcc", *base_cflags, "-Wl,--gc-sections",
+                str(td / "harness.c"),
+                str(XS35_SRC / "cg.c"),
+                str(XS35_SRC / "cache.c"),
+                str(XS35_SRC / "variable.c"),
+                str(XS35_SRC / "utfsjis.c"),
+                str(lib_a),
+                "-o", str(bin_path),
+                *sdl_libs, "-lz", "-lm",
+            ]
+            comp = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(comp.returncode, 0, msg=comp.stderr)
+            run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, msg=f"STDERR:\n{run.stderr}\nSTDOUT:\n{run.stdout}")
+            self.assertEqual(run.stdout.strip(), "OK")
+
+    def test_11_xsystem35_sl_loadstack_bounds_and_save_loadall_prevalidation(self):
+        """Item 2: xsystem35 sl_loadStack() bounds/infinite-loop hardening & save_loadAll() pre-validation."""
+        harness = r"""
+#include <assert.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "portab.h"
+#include "LittleEndian.h"
+#include "ald_manager.h"
+#include "filecheck.h"
+#include "message.h"
+#include "savedata.h"
+#include "scenario.h"
+#include "variable.h"
+#include "xsystem35.h"
+
+NACTINFO nact_storage;
+NACTINFO *nact = &nact_storage;
+
+static uint8_t g_fake_sco[64] = { 'S', '3', '8', '0', 8, 0, 0, 0 };
+dridata *ald_getdata(DRIFILETYPE type, int no) {
+    (void)type;
+    if (no < 0 || no > 10) return NULL;
+    dridata *d = calloc(1, sizeof(dridata));
+    d->data = (char *)g_fake_sco;
+    d->size = (int)sizeof(g_fake_sco);
+    return d;
+}
+void ald_freedata(dridata *d) { free(d); }
+void sl_restoreTextColor(uint8_t type, uint8_t color) { (void)type; (void)color; }
+void sl_restoreTextSize(uint8_t type, int size) { (void)type; (void)size; }
+void msg_setMessageLocation(int x, int y) { (void)x; (void)y; }
+FILE *fc_open(const char *f, char m) { (void)f; (void)m; return NULL; }
+char *fc_resolve_existing_path(const char *path) {
+    return (path && access(path, F_OK) == 0) ? strdup(path) : NULL;
+}
+int fc_remove_case_variants(const char *p, bool keep, const char *bak) { (void)p;(void)keep;(void)bak; return 0; }
+void sys_exit(int c) { (void)c; abort(); }
+void sys_error(char *fmt, ...) { (void)fmt; abort(); }
+void sys_message(int lv, char *fmt, ...) { (void)lv; (void)fmt; }
+
+int main(void) {
+    char tmpdir[] = "/tmp/xs35_stack_reg_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+    char slot0[256];
+    snprintf(slot0, sizeof(slot0), "%s/save0.asd", tmpdir);
+    nact->files.save_fname[0] = slot0;
+
+    v_init();
+    svar_init(4);
+    svar_set(1, "hello");
+    assert(sl_init());
+
+    // Push a valid stack (nearcall + farcall + textstate) and snapshot it in SAVEFMT_XSYS35
+    sl_callNear(0x1234);
+    sl_pushTextColor(1, 7);
+    sl_pushTextSize(2, 24);
+    sl_pushTextLoc(10, 20);
+    int saved_size = 0;
+    uint8_t *saved_stack = sl_saveStack(SAVEFMT_XSYS35, &saved_size);
+    assert(saved_stack != NULL && saved_size > 0 && (size_t)saved_size % sizeof(int) == 0);
+
+    // 1. Round-trip valid SAVEFMT_XSYS35 stack
+    sl_clearStack(false);
+    sl_loadStack(SAVEFMT_XSYS35, saved_stack, saved_size);
+    struct stack_info info;
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    // 2. Malicious sl_loadStack payloads must NOT hang, crash, leak, or mutate live stack!
+    // (a) negative size & unaligned size & oversized
+    sl_loadStack(SAVEFMT_XSYS35, saved_stack, -4);
+    sl_loadStack(SAVEFMT_XSYS35, saved_stack, 5);
+    sl_loadStack(SAVEFMT_XSYS35, saved_stack, 32 * 1024 * 1024);
+    sl_loadStack(SAVEFMT_SYS38, saved_stack, -1);
+    sl_loadStack(SAVEFMT_SYS38, saved_stack, 32 * 1024 * 1024);
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    // (b) raw_len == -2 (previously infinite loop: len = -2 + 2 = 0, p -= 0)
+    int loop_payload[2] = { -2, 1 };
+    sl_loadStack(SAVEFMT_XSYS35, (uint8_t *)loop_payload, (int)sizeof(loop_payload));
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    // (c) raw_len == -10 (previously advances p past end of buffer -> heap OOB read)
+    int neg_payload[2] = { -10, 1 };
+    sl_loadStack(SAVEFMT_XSYS35, (uint8_t *)neg_payload, (int)sizeof(neg_payload));
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    // (d) raw_len == INT_MAX (previously signed overflow in p[-2] + 2)
+    int ovf_payload[2] = { INT_MAX, 1 };
+    sl_loadStack(SAVEFMT_XSYS35, (uint8_t *)ovf_payload, (int)sizeof(ovf_payload));
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    // (e) raw_len larger than remaining ints (underflow past data start)
+    int under_payload[3] = { 0, 50, 1 };
+    sl_loadStack(SAVEFMT_XSYS35, (uint8_t *)under_payload, (int)sizeof(under_payload));
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    // (f) 1 valid trailing frame preceded by 1 stray int (tests partial linked-list cleanup under ASan/LSan!)
+    int partial_payload[4] = { 99, 0x1234, 1, 1 }; // trailing SAVE_NEARJMP (len=3), leaving 1 int (<2)!
+    sl_loadStack(SAVEFMT_XSYS35, (uint8_t *)partial_payload, (int)sizeof(partial_payload));
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    // (g) unknown frame tag preceded by valid frame (tests cleanup & no SYSERROR abort!)
+    int badtag_payload[6] = { 0, 1, 99, 0x1234, 1, 1 };
+    sl_loadStack(SAVEFMT_XSYS35, (uint8_t *)badtag_payload, (int)sizeof(badtag_payload));
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    free(saved_stack);
+
+    // 3. Full save_loadAll() pre-validation: corrupted SAVEFMT_XSYS35 stack must return SAVE_LOADERR
+    //    BEFORE mutating live nact / scenario page / stack!
+    assert(save_setFormat("xsystem35"));
+    nact->sel.MsgFontSize = 18;
+    assert(save_saveAll(0) == SAVE_SAVEOK1);
+
+    // Read save file and corrupt its stack section with raw_len = -2
+    FILE *fp = fopen(slot0, "r+b");
+    assert(fp != NULL);
+    fseek(fp, 0, SEEK_END);
+    long fsz = ftell(fp);
+    assert(fsz > 0);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t *fbuf = malloc((size_t)fsz);
+    assert(fread(fbuf, 1, (size_t)fsz, fp) == (size_t)fsz);
+    // asd_baseHdr has 96 bytes before selWinInfo[SELWINMAX] + msgWinInfo[MSGWINMAX] (8 bytes each).
+    size_t stackinfo_field_off = 96u + (size_t)(SELWINMAX + MSGWINMAX) * 8u;
+    int stack_off = 0;
+    memcpy(&stack_off, fbuf + stackinfo_field_off, sizeof(int));
+    assert(stack_off > 0 && (size_t)stack_off + 16 < (size_t)fsz);
+    int stack_len = 0;
+    memcpy(&stack_len, fbuf + stack_off, sizeof(int));
+    assert(stack_len >= 8 && (size_t)stack_off + 16 + (size_t)stack_len <= (size_t)fsz);
+    // Corrupt raw_len of the last frame (at end - 8) to -2
+    int bad_raw_len = -2;
+    memcpy(fbuf + stack_off + 16 + stack_len - 8, &bad_raw_len, sizeof(int));
+    fseek(fp, 0, SEEK_SET);
+    assert(fwrite(fbuf, 1, (size_t)fsz, fp) == (size_t)fsz);
+    fclose(fp);
+    free(fbuf);
+
+    // Mutate live state to sentinel values and attempt load -> must fail and preserve live state!
+    nact->sel.MsgFontSize = 77;
+    assert(save_loadAll(0) == SAVE_LOADERR);
+    assert(nact->sel.MsgFontSize == 77);
+    sl_getStackInfo(&info);
+    assert(info.label_calls == 1);
+
+    unlink(slot0);
+    rmdir(tmpdir);
+    puts("OK");
+    return 0;
+}
+"""
+        out = compile_and_run_c(
+            harness,
+            sources=[
+                XS35_SRC / "scenario.c",
+                XS35_SRC / "savedata.c",
+                XS35_SRC / "variable.c",
+                XS35_SRC / "utfsjis.c",
+            ],
+            include_dirs=[XS35_SRC],
+            cflags=["-DXSYSTEM35_SDL_VERSION=2", "-Wno-pointer-sign", *pkg_flags("sdl2", mode="--cflags")],
+            ldflags=[*pkg_flags("sdl2", mode="--libs"), "-lm"],
+            extra_files={"config.h": '#define VERSION "test"\n#define ENABLE_SDL2 1\n'},
+        )
+        self.assertEqual(out, "OK")
+
+    def test_12_ain_string_initvals_leak_and_duplicate_index_uaf(self):
+        """Item 9: ain.c undistributed AIN_STRING initvals leak (dup GSET + err:) & duplicate-index UAF."""
+        harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "system4.h"
+#include "system4/ain.h"
+#include "system4/little_endian.h"
+
+struct buf { uint8_t *data; size_t len, cap; };
+static void buf_bytes(struct buf *b, const void *p, size_t n) {
+    if (b->len + n > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 256;
+        while (nc < b->len + n) nc *= 2;
+        b->data = realloc(b->data, nc);
+        assert(b->data != NULL);
+        b->cap = nc;
+    }
+    memcpy(b->data + b->len, p, n);
+    b->len += n;
+}
+static void buf_tag(struct buf *b, const char tag[4]) { buf_bytes(b, tag, 4); }
+static void buf_i32(struct buf *b, int32_t v) {
+    uint8_t tmp[4]; LittleEndian_putDW(tmp, 0, (uint32_t)v); buf_bytes(b, tmp, 4);
+}
+static void buf_cstr(struct buf *b, const char *s) { buf_bytes(b, s, strlen(s) + 1); }
+
+static void write_encrypted_ain(const char *path, const struct buf *b) {
+    uint8_t *enc = malloc(b->len);
+    assert(enc != NULL);
+    memcpy(enc, b->data, b->len);
+    ain_decrypt(enc, b->len);
+    FILE *fp = fopen(path, "wb");
+    assert(fp != NULL && fwrite(enc, 1, b->len, fp) == b->len && fclose(fp) == 0);
+    free(enc);
+}
+static char *dup_conv(const char *s) { return strdup(s); }
+
+static void append_one_string_global(struct buf *b) {
+    // v6 GLOB entry: name, data_type (AIN_STRING=12), struct_type (-1), rank (0), group_index (0)
+    buf_tag(b, "GLOB");
+    buf_i32(b, 1);
+    buf_cstr(b, "g_str");
+    buf_i32(b, AIN_STRING);
+    buf_i32(b, -1);
+    buf_i32(b, 0);
+    buf_i32(b, 0);
+}
+
+int main(void) {
+    char tmpdir[] = "/tmp/ain_gset_reg_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+    char path[256];
+    snprintf(path, sizeof(path), "%s/gset.ain", tmpdir);
+    int err = 0;
+
+    // 1. Duplicate GSET sections with AIN_STRING initvals -> first GSET strings freed (zero leak under ASan/LSan!)
+    {
+        struct buf b = {0};
+        buf_tag(&b, "VERS"); buf_i32(&b, 6);
+        append_one_string_global(&b);
+        buf_tag(&b, "GSET"); buf_i32(&b, 1);
+        buf_i32(&b, 0); buf_i32(&b, AIN_STRING); buf_cstr(&b, "leaked_if_not_freed");
+        buf_tag(&b, "GSET"); buf_i32(&b, 1);
+        buf_i32(&b, 0); buf_i32(&b, AIN_STRING); buf_cstr(&b, "final_value");
+        write_encrypted_ain(path, &b);
+        free(b.data);
+
+        struct ain *a = ain_open_conv(path, dup_conv, &err);
+        assert(a != NULL && err == AIN_SUCCESS);
+        assert(a->globals[0].has_initval && strcmp(a->globals[0].initval.s, "final_value") == 0);
+        ain_free(a);
+    }
+
+    // 2. Parse error AFTER GSET with AIN_STRING initvals -> err: frees undistributed strings (zero leak!)
+    {
+        struct buf b = {0};
+        buf_tag(&b, "VERS"); buf_i32(&b, 6);
+        append_one_string_global(&b);
+        buf_tag(&b, "GSET"); buf_i32(&b, 2);
+        buf_i32(&b, 0); buf_i32(&b, AIN_STRING); buf_cstr(&b, "undistributed_one");
+        buf_i32(&b, 0); buf_i32(&b, AIN_STRING); buf_cstr(&b, "undistributed_two");
+        buf_tag(&b, "CODE"); buf_i32(&b, 999999); // truncated -> triggers r.error & goto err!
+        buf_i32(&b, 0);
+        write_encrypted_ain(path, &b);
+        free(b.data);
+
+        struct ain *a = ain_open_conv(path, dup_conv, &err);
+        assert(a == NULL && err == AIN_INVALID);
+    }
+
+    // 3. Duplicate global_index for AIN_STRING within same GSET -> earlier string_value NULLed (zero UAF!)
+    {
+        struct buf b = {0};
+        buf_tag(&b, "VERS"); buf_i32(&b, 6);
+        append_one_string_global(&b);
+        buf_tag(&b, "GSET"); buf_i32(&b, 3);
+        buf_i32(&b, 0); buf_i32(&b, AIN_STRING); buf_cstr(&b, "first_value");
+        buf_i32(&b, 0); buf_i32(&b, AIN_STRING); buf_cstr(&b, "second_value");
+        buf_i32(&b, 0); buf_i32(&b, AIN_STRING); buf_cstr(&b, "third_value");
+        write_encrypted_ain(path, &b);
+        free(b.data);
+
+        struct ain *a = ain_open_conv(path, dup_conv, &err);
+        assert(a != NULL && err == AIN_SUCCESS);
+        assert(a->nr_initvals == 3);
+        assert(a->global_initvals[0].string_value == NULL);
+        assert(a->global_initvals[1].string_value == NULL);
+        assert(a->global_initvals[2].string_value == a->globals[0].initval.s);
+        assert(strcmp(a->globals[0].initval.s, "third_value") == 0);
+        // Simulate vm.c iterating all global_initvals and reading non-NULL string_value
+        for (int i = 0; i < a->nr_initvals; i++) {
+            if (a->global_initvals[i].data_type == AIN_STRING && a->global_initvals[i].string_value) {
+                assert(strlen(a->global_initvals[i].string_value) == strlen("third_value"));
+            }
+        }
+        ain_free(a);
+    }
+
+    unlink(path);
+    rmdir(tmpdir);
+    puts("OK");
+    return 0;
+}
+"""
+        out = compile_and_run_c(
+            harness,
+            sources=[LIBSYS4_SRC / "ain.c", LIBSYS4_SRC / "instructions.c", *LIBSYS4_CORE],
+            include_dirs=[LIBSYS4_INC, LIBSYS4_SRC],
+            ldflags=["-lz", "-lm"],
+        )
+        self.assertEqual(out, "OK")
+
+    def test_13_vita_atomic_replace_and_shader_cache_disable_env(self):
+        """Items 6 & 7: Vita mixer_rename_replace / qs_rename_replace safe ordering & ALICEHUB_SHADER_CACHE."""
+        # 13A. Vita rename ordering in audio_mixer.c & quicksave.c
+        mixer_src = (XS4_ROOT / "src" / "audio_mixer.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        qs_src = (XS4_ROOT / "src" / "quicksave.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        m_mix = re.search(r"static bool mixer_rename_replace\(const char \*tmp_path, const char \*dst_path\)\n\{.*?\n\}", mixer_src, re.DOTALL)
+        m_qs = re.search(r"static bool qs_rename_replace\(const char \*src, const char \*dst\)\n\{.*?\n\}", qs_src, re.DOTALL)
+        self.assertIsNotNone(m_mix)
+        self.assertIsNotNone(m_qs)
+
+        vita_rename_harness = f"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int g_mutations = 0;
+static void file_note_fs_mutation(void) {{ g_mutations++; }}
+static int g_fail_promote = 0;
+static int g_direct_overwrite_violations = 0;
+
+int __real_rename(const char *o, const char *n);
+int __wrap_rename(const char *o, const char *n) {{
+    /* On Vita, newlib _rename_r() unlinks dst before renaming src -> dst!
+     * A safe Vita replace MUST NEVER call rename(src, dst) while dst exists. */
+    if (access(n, F_OK) == 0) {{
+        g_direct_overwrite_violations++;
+        errno = EEXIST;
+        return -1;
+    }}
+    if (g_fail_promote && strstr(o, ".tmp") != NULL) {{
+        errno = EIO;
+        return -1;
+    }}
+    return __real_rename(o, n);
+}}
+
+{m_mix.group(0)}
+
+{m_qs.group(0)}
+
+static void write_str(const char *p, const char *s) {{
+    FILE *fp = fopen(p, "wb");
+    assert(fp && fwrite(s, 1, strlen(s), fp) == strlen(s) && fclose(fp) == 0);
+}}
+static void assert_content(const char *p, const char *expected) {{
+    char buf[64] = {{0}};
+    FILE *fp = fopen(p, "rb");
+    assert(fp != NULL);
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    assert(n == strlen(expected) && strcmp(buf, expected) == 0);
+}}
+
+int main(void) {{
+    char tmpdir[] = "/tmp/vita_ren_reg_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+    char m_dst[256], m_tmp[272], m_bak[280];
+    char q_dst[256], q_tmp[272], q_bak[280];
+    snprintf(m_dst, sizeof(m_dst), "%s/mixer.cfg", tmpdir);
+    snprintf(m_tmp, sizeof(m_tmp), "%s/mixer.cfg.tmp", tmpdir);
+    snprintf(m_bak, sizeof(m_bak), "%s/mixer.cfg.switch-old", tmpdir);
+    snprintf(q_dst, sizeof(q_dst), "%s/qs.dat", tmpdir);
+    snprintf(q_tmp, sizeof(q_tmp), "%s/qs.dat.tmp", tmpdir);
+    snprintf(q_bak, sizeof(q_bak), "%s/qs.dat.switch-old", tmpdir);
+
+    // 1. Fresh create (dst missing) -> direct rename succeeds
+    write_str(m_tmp, "MIX_V1");
+    assert(mixer_rename_replace(m_tmp, m_dst));
+    assert_content(m_dst, "MIX_V1");
+
+    // 2. Replace existing dst -> moves dst to .switch-old FIRST (zero direct-overwrite calls!)
+    write_str(m_tmp, "MIX_V2");
+    assert(mixer_rename_replace(m_tmp, m_dst));
+    assert_content(m_dst, "MIX_V2");
+    assert(access(m_bak, F_OK) != 0);
+
+    // 3. Rollback on promote failure preserves previous dst!
+    write_str(m_tmp, "MIX_V3");
+    g_fail_promote = 1;
+    assert(!mixer_rename_replace(m_tmp, m_dst));
+    g_fail_promote = 0;
+    assert_content(m_dst, "MIX_V2");
+    assert(access(m_bak, F_OK) != 0);
+    unlink(m_tmp);
+
+    // 4. Same 3 tests for qs_rename_replace
+    write_str(q_tmp, "QS_V1");
+    assert(qs_rename_replace(q_tmp, q_dst));
+    assert_content(q_dst, "QS_V1");
+
+    write_str(q_tmp, "QS_V2");
+    assert(qs_rename_replace(q_tmp, q_dst));
+    assert_content(q_dst, "QS_V2");
+    assert(access(q_bak, F_OK) != 0);
+
+    write_str(q_tmp, "QS_V3");
+    g_fail_promote = 1;
+    assert(!qs_rename_replace(q_tmp, q_dst));
+    g_fail_promote = 0;
+    assert_content(q_dst, "QS_V2");
+    assert(access(q_bak, F_OK) != 0);
+    unlink(q_tmp);
+
+    assert(g_direct_overwrite_violations == 0);
+
+    unlink(m_dst);
+    unlink(q_dst);
+    rmdir(tmpdir);
+    puts("OK");
+    return 0;
+}}
+"""
+        out_ren = compile_and_run_c(
+            vita_rename_harness,
+            sources=[],
+            include_dirs=[],
+            cflags=["-DALICEHUB_VITA"],
+            ldflags=["-Wl,--wrap=rename"],
+        )
+        self.assertEqual(out_ren, "OK")
+
+        # 13B. vita_glsl.c ALICEHUB_SHADER_CACHE disable flag
+        vita_src = (XS4_ROOT / "src" / "vita_glsl.c").read_text(encoding="utf-8")
+        m_dis = re.search(r"static bool vita_shader_cache_disabled_by_env\(void\)\n\{.*?\n\}", vita_src, re.DOTALL)
+        m_cfg = re.search(r"void vita_configure_vgl_before_context\(void\)\n\{.*?\n\}", vita_src, re.DOTALL)
+        self.assertIsNotNone(m_dis)
+        self.assertIsNotNone(m_cfg)
+
+        vita_cache_harness = f"""
+#include <assert.h>
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define GL_TRUE 1
+#define VGL_MODE_POSTPONED 1
+
+static int g_mkdir_cache = 0;
+static int g_mkdir_other = 0;
+static int g_set_cache_path = 0;
+static int g_use_cached_mem = 0;
+static int g_set_semantic = 0;
+
+static void sceIoMkdir(const char *path, int mode) {{
+    (void)mode;
+    if (!strcmp(path, "ux0:data/shader_cache")) g_mkdir_cache++;
+    else g_mkdir_other++;
+}}
+static void vglUseCachedMem(int enable) {{ (void)enable; g_use_cached_mem++; }}
+static void vglSetSemanticBindingMode(int mode) {{ (void)mode; g_set_semantic++; }}
+static void vglSetShaderCachePath(const char *path) {{
+    assert(!strcmp(path, "ux0:data/shader_cache"));
+    g_set_cache_path++;
+}}
+
+{m_dis.group(0)}
+
+{m_cfg.group(0)}
+
+static void reset_counters(void) {{
+    g_mkdir_cache = g_mkdir_other = g_set_cache_path = g_use_cached_mem = g_set_semantic = 0;
+}}
+
+int main(void) {{
+    const char *enabled_vals[] = {{ NULL, "", "1", "on", "true", "yes" }};
+    for (size_t i = 0; i < sizeof(enabled_vals) / sizeof(*enabled_vals); i++) {{
+        if (enabled_vals[i]) setenv("ALICEHUB_SHADER_CACHE", enabled_vals[i], 1);
+        else unsetenv("ALICEHUB_SHADER_CACHE");
+        reset_counters();
+        vita_configure_vgl_before_context();
+        assert(g_mkdir_other == 2 && g_use_cached_mem == 1 && g_set_semantic == 1);
+        assert(g_mkdir_cache == 1 && g_set_cache_path == 1);
+    }}
+
+    const char *disabled_vals[] = {{ "0", "off", "OFF", "Off", "false", "FALSE", "False" }};
+    for (size_t i = 0; i < sizeof(disabled_vals) / sizeof(*disabled_vals); i++) {{
+        setenv("ALICEHUB_SHADER_CACHE", disabled_vals[i], 1);
+        reset_counters();
+        vita_configure_vgl_before_context();
+        assert(g_mkdir_other == 2 && g_use_cached_mem == 1 && g_set_semantic == 1);
+        assert(g_mkdir_cache == 0 && g_set_cache_path == 0);
+    }}
+
+    puts("OK");
+    return 0;
+}}
+"""
+        out_cache = compile_and_run_c(vita_cache_harness, sources=[], include_dirs=[])
+        self.assertEqual(out_cache, "OK")
+
+    def test_14_vita_startup_async_shutdown_ohos_quit_and_swipe_native(self):
+        """Items 3, 4, 5, 8: Vita handlers, parts-cg async self-join, OHOS force-quit guard, v7 swipe_type."""
+        # 14A. Item 3 & 4 source invariants in system4.c and video.c
+        sys4_src = (XS4_ROOT / "src" / "system4.c").read_text(encoding="utf-8")
+        self.assertIn(
+            "#if defined(__SWITCH__) || defined(ALICEHUB_VITA)\n"
+            "\tsys_error_handler = error_handler;\n"
+            "\tsys_exit_handler = NULL;\n"
+            "#endif",
+            sys4_src,
+        )
+        self.assertIn(
+            "#if defined(__SWITCH__) || defined(ALICEHUB_VITA)\n"
+            "void parts_cg_async_shutdown(void);\n"
+            "#endif",
+            sys4_src,
+        )
+        sw_start = sys4_src.index("int alicehub_switch_engine_main")
+        sw_main = sys4_src[sw_start:sys4_src.index("#elif defined(ALICEHUB_IOS)", sw_start)]
+        self.assertEqual(sw_main.count("parts_cg_async_shutdown();"), 2)
+        first_cg = sw_main.index("parts_cg_async_shutdown();")
+        first_mix = sw_main.index("mixer_flush_state(true);")
+        second_cg = sw_main.index("parts_cg_async_shutdown();", first_mix)
+        second_mix = sw_main.index("mixer_flush_state(true);", first_mix + 1)
+        self.assertLess(first_cg, first_mix)
+        self.assertLess(second_cg, second_mix)
+
+        video_src = (XS4_ROOT / "src" / "video.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertRegex(video_src, r"#if defined\(__SWITCH__\) \|\| defined\(__vita__\).*\nvoid parts_cg_async_shutdown\(void\);")
+        gfx_fini_src = video_src[video_src.index("void gfx_fini(void)"):video_src.index("Texture *gfx_main_surface")]
+        self.assertRegex(gfx_fini_src, r"#if defined\(__SWITCH__\) \|\| defined\(__vita__\)\s*\n\tparts_cg_async_shutdown\(\);")
+        self.assertLess(
+            gfx_fini_src.index("atomic_store_explicit(&gfx_sdl_video_active, false"),
+            gfx_fini_src.index("SDL_Quit();"),
+        )
+        gfx_init_src = video_src[video_src.index("int gfx_init(void)"):video_src.index("void gfx_android_fini")]
+        self.assertLess(
+            gfx_init_src.index("if (SDL_Init(flags) < 0)"),
+            gfx_init_src.index("atomic_store_explicit(&gfx_sdl_video_active, true"),
+        )
+
+        # 14B. Item 4 runtime test: parts_cg_async_shutdown() skips self-join when called from a worker thread
+        parts_src = (XS4_ROOT / "src" / "parts" / "parts.c").read_text(encoding="utf-8")
+        m_shut = re.search(r"void parts_cg_async_shutdown\(void\)\n\{.*?\n\}", parts_src, re.DOTALL)
+        self.assertIsNotNone(m_shut)
+
+        async_harness = f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "queue.h"
+
+typedef unsigned long SDL_threadID;
+typedef struct {{ SDL_threadID id; }} SDL_Thread;
+typedef int SDL_mutex;
+typedef int SDL_cond;
+
+static SDL_threadID g_self_id = 100;
+static int g_wait_calls = 0;
+static SDL_threadID g_waited_ids[4];
+static int g_freed_jobs = 0;
+
+static SDL_threadID SDL_ThreadID(void) {{ return g_self_id; }}
+static SDL_threadID SDL_GetThreadID(SDL_Thread *t) {{ return t ? t->id : 0; }}
+static void SDL_WaitThread(SDL_Thread *t, int *st) {{
+    (void)st;
+    assert(t && t->id != g_self_id && "must never self-join worker thread!");
+    g_waited_ids[g_wait_calls++] = t->id;
+}}
+static void SDL_LockMutex(SDL_mutex *m) {{ (void)m; }}
+static void SDL_UnlockMutex(SDL_mutex *m) {{ (void)m; }}
+static void SDL_CondBroadcast(SDL_cond *c) {{ (void)c; }}
+static void SDL_DestroyCond(SDL_cond *c) {{ (void)c; }}
+static void SDL_DestroyMutex(SDL_mutex *m) {{ (void)m; }}
+
+struct parts_cg_async_job {{
+    TAILQ_ENTRY(parts_cg_async_job) queue_entry;
+}};
+static void parts_cg_async_free_job(struct parts_cg_async_job *j) {{ g_freed_jobs++; free(j); }}
+
+static struct {{
+    bool initialized;
+    bool shutdown;
+    SDL_mutex *mutex;
+    SDL_cond *work_cond;
+    SDL_cond *done_cond;
+    SDL_Thread *workers[4];
+    int nr_workers;
+    TAILQ_HEAD(, parts_cg_async_job) pending_q;
+    TAILQ_HEAD(, parts_cg_async_job) ready_q;
+    void *active_buckets[4];
+    int nr_queued, nr_decoding, nr_ready;
+    size_t ready_bytes;
+}} cg_async;
+
+{m_shut.group(0)}
+
+int main(void) {{
+    static SDL_mutex m; static SDL_cond wc, dc;
+    static SDL_Thread w0 = {{ 201 }}, w1 = {{ 202 }};
+
+    // Case 1: Main thread (id 100) joins both workers (201, 202)
+    TAILQ_INIT(&cg_async.pending_q);
+    TAILQ_INIT(&cg_async.ready_q);
+    cg_async.initialized = true;
+    cg_async.mutex = &m; cg_async.work_cond = &wc; cg_async.done_cond = &dc;
+    cg_async.workers[0] = &w0; cg_async.workers[1] = &w1; cg_async.nr_workers = 2;
+    g_self_id = 100;
+    g_wait_calls = 0;
+    parts_cg_async_shutdown();
+    assert(!cg_async.initialized && cg_async.nr_workers == 0);
+    assert(g_wait_calls == 2 && g_waited_ids[0] == 201 && g_waited_ids[1] == 202);
+
+    // Case 2: Worker 201 calls parts_cg_async_shutdown() (e.g., fatal exit atexit) -> skips self-join!
+    TAILQ_INIT(&cg_async.pending_q);
+    TAILQ_INIT(&cg_async.ready_q);
+    struct parts_cg_async_job *j = calloc(1, sizeof(*j));
+    TAILQ_INSERT_TAIL(&cg_async.pending_q, j, queue_entry);
+    cg_async.initialized = true;
+    cg_async.mutex = &m; cg_async.work_cond = &wc; cg_async.done_cond = &dc;
+    cg_async.workers[0] = &w0; cg_async.workers[1] = &w1; cg_async.nr_workers = 2;
+    g_self_id = 201;
+    g_wait_calls = 0;
+    parts_cg_async_shutdown();
+    assert(!cg_async.initialized && cg_async.nr_workers == 0);
+    assert(g_wait_calls == 1 && g_waited_ids[0] == 202);
+    assert(g_freed_jobs == 1);
+
+    puts("OK");
+    return 0;
+}}
+"""
+        out_async = compile_and_run_c(async_harness, sources=[], include_dirs=[XS4_ROOT / "include"])
+        self.assertEqual(out_async, "OK")
+
+        # 14C. Item 5 runtime test: input_request_force_quit() guards SDL_PushEvent via gfx_is_sdl_video_active()
+        input_src = (XS4_ROOT / "src" / "input.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        m_fq = re.search(r"void input_request_force_quit\(void\)\n\{.*?\n\}", input_src, re.DOTALL)
+        self.assertIsNotNone(m_fq)
+
+        fq_harness = f"""
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+enum {{ SDL_QUIT = 0x100 }};
+typedef struct {{ uint32_t type; }} SDL_Event;
+static atomic_bool force_quit_requested = false;
+static atomic_bool touch_ctrl_skip = false;
+static atomic_bool g_video_active = false;
+static int g_pushed = 0;
+
+bool gfx_is_sdl_video_active(void) {{ return atomic_load(&g_video_active); }}
+static int SDL_PushEvent(SDL_Event *ev) {{ if (ev && ev->type == SDL_QUIT) g_pushed++; return 1; }}
+
+{m_fq.group(0)}
+
+int main(void) {{
+    // Before gfx_init() / after gfx_fini() starts: flag IS set, touch skip cleared, NO SDL_PushEvent!
+    atomic_store(&g_video_active, false);
+    atomic_store(&force_quit_requested, false);
+    atomic_store(&touch_ctrl_skip, true);
+    input_request_force_quit();
+    assert(atomic_load(&force_quit_requested) == true);
+    assert(atomic_load(&touch_ctrl_skip) == false);
+    assert(g_pushed == 0);
+
+    // While SDL video is active: flag IS set AND SDL_QUIT IS pushed!
+    atomic_store(&g_video_active, true);
+    atomic_store(&force_quit_requested, false);
+    atomic_store(&touch_ctrl_skip, true);
+    input_request_force_quit();
+    assert(atomic_load(&force_quit_requested) == true);
+    assert(atomic_load(&touch_ctrl_skip) == false);
+    assert(g_pushed == 1);
+
+    // After gfx_fini() clears flag: no further SDL_PushEvent!
+    atomic_store(&g_video_active, false);
+    input_request_force_quit();
+    assert(g_pushed == 1);
+
+    puts("OK");
+    return 0;
+}}
+"""
+        out_fq = compile_and_run_c(fq_harness, sources=[], include_dirs=[])
+        self.assertEqual(out_fq, "OK")
+
+        # 14D. Item 8 runtime test: npe_part_is_native_supported() rejects non-zero swipe_type
+        sn_src = (XS4_ROOT / "src" / "parts" / "save_native.inc").read_text(encoding="utf-8")
+        m_sup = re.search(r"static bool npe_part_is_native_supported\(const struct parts \*p, int max_cproc_op\)\n\{.*?\n\}", sn_src, re.DOTALL)
+        self.assertIsNotNone(m_sup)
+
+        swipe_harness = f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include "system4/string.h"
+#include "parts/parts_internal.h"
+
+static bool npe_state_is_native_supported(const struct parts_state *s, int m) {{ (void)s;(void)m; return true; }}
+
+{m_sup.group(0)}
+
+int main(void) {{
+    struct parts p = {{0}};
+    p.enable_input = true;
+    p.swipe_type = 0;
+    assert(npe_part_is_native_supported(&p, 22) == true);
+
+    for (int st = 1; st <= 4; st++) {{
+        p.swipe_type = st;
+        assert(npe_part_is_native_supported(&p, 22) == false);
+    }}
+    p.swipe_type = -1;
+    assert(npe_part_is_native_supported(&p, 22) == false);
+
+    puts("OK");
+    return 0;
+}}
+"""
+        out_swipe = compile_and_run_c(
+            swipe_harness,
+            sources=[],
+            include_dirs=[XS4_ROOT / "include", XS4_ROOT / "src", LIBSYS4_INC],
+            cflags=[*pkg_flags("sdl2", "cglm", mode="--cflags")],
+        )
+        self.assertEqual(out_swipe, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

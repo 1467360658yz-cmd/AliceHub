@@ -53,6 +53,8 @@ function normalizeEngine(raw: string | undefined): GameEngine {
   return 'xsystem4';
 }
 
+type IconResolveCallback = (pm: image.PixelMap | null) => void;
+
 export class CatalogService {
   private static instance: CatalogService | null = null;
   private games: CatalogGame[] = [];
@@ -61,6 +63,7 @@ export class CatalogService {
   private loaded: boolean = false;
   private iconCache: Map<string, image.PixelMap | null> = new Map<string, image.PixelMap | null>();
   private pendingIcons: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
+  private pendingRetainWaiters: Map<string, IconResolveCallback[]> = new Map<string, IconResolveCallback[]>();
   private iconRefCounts: Map<image.PixelMap, number> = new Map<image.PixelMap, number>();
   private deferredIconRelease: Set<image.PixelMap> = new Set<image.PixelMap>();
   private iconCacheEpoch: number = 0;
@@ -540,6 +543,7 @@ export class CatalogService {
     this.iconCache.clear();
     this.deferredIconRelease = nextDeferred;
     this.pendingIcons.clear();
+    this.pendingRetainWaiters.clear();
 
     const staleRefKeys: image.PixelMap[] = [];
     this.iconRefCounts.forEach((count: number, pm: image.PixelMap) => {
@@ -580,6 +584,19 @@ export class CatalogService {
     return this.iconCache.get(iconFile);
   }
 
+  private startIconDecodeTask(iconFile: string): Promise<image.PixelMap | null> {
+    const inflight: Promise<image.PixelMap | null> | undefined = this.pendingIcons.get(iconFile);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+    const startEpoch: number = this.iconCacheEpoch;
+    const waiters: IconResolveCallback[] = [];
+    this.pendingRetainWaiters.set(iconFile, waiters);
+    const taskPromise: Promise<image.PixelMap | null> = this.decodeAndCacheIcon(iconFile, startEpoch, waiters);
+    this.pendingIcons.set(iconFile, taskPromise);
+    return taskPromise;
+  }
+
   public async loadIconPixelMap(iconFile: string): Promise<image.PixelMap | null> {
     if (iconFile.length === 0) {
       return null;
@@ -588,31 +605,70 @@ export class CatalogService {
       const existing: image.PixelMap | null | undefined = this.iconCache.get(iconFile);
       return existing !== undefined ? existing : null;
     }
-    const inflight: Promise<image.PixelMap | null> | undefined = this.pendingIcons.get(iconFile);
-    if (inflight !== undefined) {
-      return inflight;
-    }
+    return await this.startIconDecodeTask(iconFile);
+  }
 
-    const startEpoch: number = this.iconCacheEpoch;
-    const promise: Promise<image.PixelMap | null> = this.decodeIconFromRawfile(iconFile);
-    this.pendingIcons.set(iconFile, promise);
-    try {
-      const pm: image.PixelMap | null = await promise;
-      if (this.iconCacheEpoch !== startEpoch) {
-        if (pm !== null) {
-          pm.release().catch((_e: Error) => {
-            // Ignore
-          });
-        }
-        return null;
+  public loadAndRetainIconPixelMap(iconFile: string): Promise<image.PixelMap | null> {
+    if (iconFile.length === 0) {
+      return Promise.resolve(null);
+    }
+    if (this.iconCache.has(iconFile)) {
+      const existing: image.PixelMap | null | undefined = this.iconCache.get(iconFile);
+      const pm: image.PixelMap | null = existing !== undefined ? existing : null;
+      if (pm !== null) {
+        this.retainIconPixelMap(pm);
       }
-      this.iconCache.set(iconFile, pm);
-      return pm;
-    } finally {
-      if (this.pendingIcons.get(iconFile) === promise) {
-        this.pendingIcons.delete(iconFile);
+      return Promise.resolve(pm);
+    }
+    return new Promise<image.PixelMap | null>((resolve: IconResolveCallback) => {
+      this.startIconDecodeTask(iconFile);
+      const waiters: IconResolveCallback[] | undefined = this.pendingRetainWaiters.get(iconFile);
+      if (waiters !== undefined) {
+        waiters.push(resolve);
+      } else {
+        resolve(null);
+      }
+    });
+  }
+
+  private async decodeAndCacheIcon(
+    iconFile: string,
+    startEpoch: number,
+    waiters: IconResolveCallback[]
+  ): Promise<image.PixelMap | null> {
+    let pm: image.PixelMap | null = null;
+    try {
+      pm = await this.decodeIconFromRawfile(iconFile);
+    } catch (_err) {
+      pm = null;
+    }
+    if (this.pendingRetainWaiters.get(iconFile) === waiters) {
+      this.pendingRetainWaiters.delete(iconFile);
+      this.pendingIcons.delete(iconFile);
+    }
+    if (this.iconCacheEpoch !== startEpoch) {
+      if (pm !== null) {
+        pm.release().catch((_e: Error) => {
+          // Ignore
+        });
+      }
+      for (let i = 0; i < waiters.length; i++) {
+        waiters[i](null);
+      }
+      return null;
+    }
+    // Retain synchronously for every waiting caller BEFORE publishing to cache
+    // or resolving promises so releaseIconCache() cannot free pm across a microtask.
+    if (pm !== null) {
+      for (let i = 0; i < waiters.length; i++) {
+        this.retainIconPixelMap(pm);
       }
     }
+    this.iconCache.set(iconFile, pm);
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i](pm);
+    }
+    return pm;
   }
 
   private async decodeIconFromRawfile(iconFile: string): Promise<image.PixelMap | null> {

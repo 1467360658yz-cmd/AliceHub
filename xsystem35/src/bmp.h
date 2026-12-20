@@ -26,6 +26,7 @@
 #ifndef __BMP__
 #define __BMP__
 
+#include <stddef.h>
 #include "portab.h"
 #include "cg.h"
 
@@ -47,8 +48,12 @@ typedef struct {
 } bmp_header;
 
 extern bool bmp256_checkfmt(uint8_t *data);
+extern bool bmp256_checkfmt_sized(uint8_t *data, size_t size);
 extern cgdata *bmp256_extract(uint8_t *data);
+extern cgdata *bmp256_extract_sized(uint8_t *data, size_t size);
 extern bool bmp16m_checkfmt(uint8_t *data);
+extern bool bmp16m_checkfmt_sized(uint8_t *data, size_t size);
 extern cgdata *bmp16m_extract(uint8_t *data);
+extern cgdata *bmp16m_extract_sized(uint8_t *data, size_t size);
 
 #endif /* !__BMP__ */

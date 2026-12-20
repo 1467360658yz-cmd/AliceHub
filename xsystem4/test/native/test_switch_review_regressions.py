@@ -3,8 +3,13 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 from test_vm_reign_regressions import extract_function
 
@@ -85,7 +90,8 @@ int main(void)
 
     def test_picker_draws_unicode_codepoints_and_respects_stride(self):
         renderer = "\n".join(extract_function("../cmake/switch/picker_renderer.h", name)
-                             for name in ("picker_rgb", "picker_mix", "picker_text"))
+                             for name in ("picker_sx", "picker_sy", "picker_sdim_x",
+                                          "picker_rgb", "picker_mix", "picker_text"))
         self.run_c(r"""
 #include <assert.h>
 #include <locale.h>
@@ -109,6 +115,18 @@ typedef struct {
     struct { int x; } advance;
 } Glyph, *FT_GlyphSlot;
 typedef struct {
+    u32 codepoint;
+    uint16_t size;
+    int16_t advance_x;
+    int16_t bitmap_left;
+    int16_t bitmap_top;
+    uint16_t width;
+    uint16_t rows;
+    u8 *bitmap;
+    uint32_t cap;
+    bool valid;
+} PickerCachedGlyph;
+typedef struct {
     u16 *pixels;
     u32 stride;
 } Picker;
@@ -126,8 +144,15 @@ static int count;
 static FT_GlyphSlot picker_glyph(Picker *picker, u32 cp)
 {
     (void)picker;
-    static const u8 bitmap[] = { 255 };
-    static Glyph glyph = { 1, 0, { 1, 1, 1, FT_PIXEL_MODE_GRAY, bitmap }, { 2 * 64 } };
+    (void)cp;
+    return NULL;
+}
+static const PickerCachedGlyph *picker_glyph_cached(Picker *picker, u32 cp)
+{
+    (void)picker;
+    static u8 bitmap[] = { 255 };
+    static PickerCachedGlyph glyph = { 0, 24, 2, 0, 1, 1, 1, bitmap, 1, true };
+    glyph.codepoint = cp;
     drawn[count++] = cp;
     return &glyph;
 }
@@ -152,7 +177,9 @@ int main(void)
 
     def test_picker_uses_bundled_and_shared_fonts_per_glyph(self):
         fonts = "\n".join(extract_function("../cmake/switch/picker_renderer.h", name)
-                          for name in ("picker_load_fonts", "picker_glyph"))
+                          for name in ("picker_sdim_y", "picker_load_shared_fonts",
+                                       "picker_load_bundled_fonts", "picker_load_fonts",
+                                       "picker_ensure_face_size", "picker_glyph"))
         self.run_c(r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -164,25 +191,35 @@ int main(void)
 #define ALICEHUB_PICKER_COMPRESSED_FONT_SIZE 4
 #define FT_LOAD_RENDER 1
 #define R_SUCCEEDED(r) ((r) == 0)
-enum { PlServiceType_User, PlSharedFontType_Total = 6 };
+enum { PlServiceType_User, PlSharedFontType_Total = 6, PICKER_GLYPH_CACHE_SIZE = 16 };
 typedef uint32_t u32;
+typedef unsigned int FT_UInt;
 typedef int FT_Library;
 typedef struct { u32 codepoint; } Glyph, *FT_GlyphSlot;
 typedef struct { FT_GlyphSlot glyph; u32 first, last; } Face, *FT_Face;
 typedef struct { const unsigned char *address; int size; } PlFontData;
+typedef struct { bool valid; } PickerCachedGlyph;
 typedef struct {
     FT_Library library;
     FT_Face bundled[2], shared[PlSharedFontType_Total];
+    int bundled_sizes[2], shared_sizes[PlSharedFontType_Total];
     unsigned char *fallback_data;
-    bool shared_attempted, shared_open;
+    bool shared_attempted, shared_open, bundled_attempted, prefer_jp;
     int text_size;
+    PickerCachedGlyph *glyph_cache;
 } Picker;
+static void ui_font_switch_shared_order(bool prefer_jp, bool is_ascii, int order[PlSharedFontType_Total])
+{
+    (void)prefer_jp; (void)is_ascii;
+    for (int i = 0; i < PlSharedFontType_Total; ++i)
+        order[i] = i;
+}
 static Glyph glyph;
-static Face primary = { &glyph, 1, 0 };
+static Face secondary = { &glyph, 1, 0 };
 static Face bundled = { &glyph, 0x4e00, 0x9fff };
 static Face shared[PlSharedFontType_Total];
 static int FT_Init_FreeType(FT_Library *library) { *library = 1; return 0; }
-static int FT_Set_Pixel_Sizes(FT_Face face, int width, int height)
+static int FT_Set_Pixel_Sizes(FT_Face face, int width, FT_UInt height)
 {
     assert(face && !width && height == 24);
     return 0;
@@ -190,9 +227,11 @@ static int FT_Set_Pixel_Sizes(FT_Face face, int width, int height)
 static int FT_New_Face(FT_Library library, const char *path, int index, FT_Face *face)
 {
     assert(library == 1 && index == 0);
-    assert(!strcmp(path, "romfs:/fonts/MTLc3m.ttf"));
-    *face = &primary;
-    return 0;
+    if (!strcmp(path, "romfs:/fonts/MTLc3m.ttf")) {
+        *face = &secondary;
+        return 0;
+    }
+    return 1;
 }
 static int FT_New_Memory_Face(FT_Library library, const unsigned char *data, int size,
                               int index, FT_Face *face)
@@ -241,10 +280,10 @@ int main(void)
     assert(file && gzwrite(file, "Hana", 4) == 4 && gzclose(file) == Z_OK);
     Picker keyless = {0};
     assert(picker_load_fonts(&keyless));
+    assert(shared_attempts == 1 && shared_loaded == 0);
     const u32 title[] = { 0x7231, 0x4e3d, 0x4e1d, 0x5b66, 0x56ed };
     for (size_t i = 0; i < sizeof(title) / sizeof(*title); ++i)
         assert(picker_glyph(&keyless, title[i])->codepoint == title[i]);
-    assert(shared_attempts == 0);
     assert(picker_glyph(&keyless, 0xd55c)->codepoint == '?');
     assert(picker_glyph(&keyless, 0xae00)->codepoint == '?');
     assert(shared_attempts == 1 && shared_loaded == 0);
@@ -256,7 +295,9 @@ int main(void)
         assert(picker_glyph(&console, 0x10000 + i)->codepoint == 0x10000 + i);
     assert(shared_attempts == 2 && shared_loaded == PlSharedFontType_Total);
     free(keyless.fallback_data);
+    free(keyless.glyph_cache);
     free(console.fallback_data);
+    free(console.glyph_cache);
 }
 """, "-lz")
 
@@ -285,7 +326,7 @@ typedef struct { int fb; u16 *pixels; u32 stride; } Picker;
 #define GAMES "games"
 #define ALICEHUB_ENGINE "xsystem4"
 #define ALICEHUB_SWITCH_XSYSTEM4
-enum { PICKER_HEIGHT = 1, CARD_COUNT = 4, ART_WIDTH = 250, ART_HEIGHT = 194 };
+enum { PICKER_WIDTH = 4, PICKER_HEIGHT = 1, CARD_COUNT = 4, ART_WIDTH = 250, ART_HEIGHT = 194 };
 enum { HidNpadStyleSet_NpadStandard, HidNpadButton_A = 1, HidNpadButton_B = 2,
        HidNpadButton_Plus = 4, HidNpadButton_Up = 8, HidNpadButton_Down = 16,
        HidNpadButton_Left = 32, HidNpadButton_Right = 64 };
@@ -294,6 +335,17 @@ static int ticks, draws, submitted;
 static const u64 *keys;
 static bool saw_name, saw_invalid, saw_startup_error;
 static bool check_error_dismissal;
+static unsigned launcher_engine_accent(void) { return 0x8EA4FFu; }
+static void picker_ambient_bg(u16 *buf, int w, int h, unsigned accent)
+{ (void)accent; memset(buf, 0, (size_t)w * (size_t)h * sizeof(u16)); }
+static bool ui_step_exp_f(float *cur, float target, unsigned dt_ms, float tau_ms, float eps)
+{
+    (void)dt_ms; (void)tau_ms; (void)eps;
+    if (*cur == target)
+        return false;
+    *cur = target;
+    return true;
+}
 static bool appletMainLoop(void) { return ticks < 4; }
 static void padConfigureInput(int count, int style) { (void)count; (void)style; }
 static void padInitializeDefault(PadState *pad) { *pad = 0; }
@@ -327,9 +379,12 @@ static u16 *picker_art_cover(const char *path, int w, int h)
     return picker_art_load(path, w, h);
 }
 static void picker_draw(Picker *picker, char **names, size_t count, size_t selected,
-                        const u16 *logo, u16 *const *covers, const char *game, const char *error)
+                        const u16 *logo, u16 *const *covers, const float *card_lift,
+                        const u16 *bg_cache, unsigned base_accent,
+                        const char *game, const char *error)
 {
     (void)names; (void)count; (void)selected; (void)logo; (void)covers;
+    (void)card_lift; (void)bg_cache; (void)base_accent;
     *picker->pixels = ++draws;
     saw_name |= error && !strcmp(game, "bad");
     saw_invalid |= error && strstr(error, "System 4 launcher or script");
@@ -341,7 +396,7 @@ static void framebufferEnd(int *fb)
 {
     (void)fb;
     if (!keys)
-        assert(pixel == 1);
+        assert(pixel <= 2);
     ++submitted;
 }
 """ + loop + r"""
@@ -351,7 +406,7 @@ int main(void)
     char game[HUB_PATH_SIZE], target[HUB_PATH_SIZE];
     bool uses_dsr;
     assert(!choose_game(&picker, game, target, &uses_dsr, NULL));
-    assert(draws == 1 && submitted == 3);
+    assert(draws == 2 && submitted == 2);
 
     assert(!mkdir("games", 0700) && !mkdir("games/bad", 0700) && !mkdir("games/good", 0700));
     assert(!mkdir("games/bad/System40.ini", 0700));
@@ -378,7 +433,7 @@ int main(void)
     int prior_draws = draws;
     strcpy(game, "games/bad");
     assert(!choose_game(&picker, game, target, &uses_dsr, "Broken AIN"));
-    assert(draws == prior_draws + 2);
+    assert(draws == prior_draws + 3);
 }
 """, str(hub / "model.c"), "-I" + str(hub))
 
@@ -721,13 +776,16 @@ int main(void)
                          r"\*redraw \|= held != held_touch_buttons\(\);")
         self.assertRegex(gameplay, r"\}\s*#(?:ifdef __SWITCH__|if defined\(ALICEHUB_CONTROLS\) \|\| defined\(__SWITCH__\))\s*"
                          r"if \(redraw_switch_controls\) \{\s*gfx_swap\(\);\s*"
-                         r"did_swap = true;\s*\}\s*#endif\s*finish_event_drain")
+                         r"did_swap = true;\s*\}\s*#endif\s*"
+                         r"(?:#ifdef ALICEHUB_OHOS[\s\S]*?#endif\s*)?"
+                         r"finish_event_drain")
 
     def test_save_replace_and_rollback(self):
         helper = extract_function("src/savedata.c", "commit_switch_save")
         self.run_c(r"""
 #include <assert.h>
 #include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -856,7 +914,9 @@ int main(void)
 
     def test_picker_falls_back_to_sd_and_shared_fonts_when_romfs_empty(self):
         fonts = "\n".join(extract_function("../cmake/switch/picker_renderer.h", name)
-                          for name in ("picker_load_fonts", "picker_glyph"))
+                          for name in ("picker_sdim_y", "picker_load_shared_fonts",
+                                       "picker_load_bundled_fonts", "picker_load_fonts",
+                                       "picker_ensure_face_size", "picker_glyph"))
         self.run_c(r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -865,19 +925,29 @@ int main(void)
 #include <string.h>
 #define FT_LOAD_RENDER 1
 #define R_SUCCEEDED(r) ((r) == 0)
-enum { PlServiceType_User, PlSharedFontType_Total = 6 };
+enum { PlServiceType_User, PlSharedFontType_Total = 6, PICKER_GLYPH_CACHE_SIZE = 16 };
 typedef uint32_t u32;
+typedef unsigned int FT_UInt;
 typedef int FT_Library;
 typedef struct { u32 codepoint; } Glyph, *FT_GlyphSlot;
 typedef struct { FT_GlyphSlot glyph; u32 first, last; } Face, *FT_Face;
 typedef struct { const unsigned char *address; int size; } PlFontData;
+typedef struct { bool valid; } PickerCachedGlyph;
 typedef struct {
     FT_Library library;
     FT_Face bundled[2], shared[PlSharedFontType_Total];
+    int bundled_sizes[2], shared_sizes[PlSharedFontType_Total];
     unsigned char *fallback_data;
-    bool shared_attempted, shared_open;
+    bool shared_attempted, shared_open, bundled_attempted, prefer_jp;
     int text_size;
+    PickerCachedGlyph *glyph_cache;
 } Picker;
+static void ui_font_switch_shared_order(bool prefer_jp, bool is_ascii, int order[PlSharedFontType_Total])
+{
+    (void)prefer_jp; (void)is_ascii;
+    for (int i = 0; i < PlSharedFontType_Total; ++i)
+        order[i] = i;
+}
 static Glyph glyph;
 static Face sd_primary = { &glyph, 'A', 'Z' };
 static Face sd_hana = { &glyph, 0x4e00, 0x9fff };
@@ -885,7 +955,7 @@ static Face shared[PlSharedFontType_Total];
 static bool allow_sd;
 static bool allow_shared;
 static int FT_Init_FreeType(FT_Library *library) { *library = 1; return 0; }
-static int FT_Set_Pixel_Sizes(FT_Face face, int width, int height)
+static int FT_Set_Pixel_Sizes(FT_Face face, int width, FT_UInt height)
 {
     assert(face && !width && height == 24);
     return 0;
@@ -942,9 +1012,10 @@ int main(void)
     allow_shared = false;
     Picker sd_picker = {0};
     assert(picker_load_fonts(&sd_picker));
-    assert(sd_picker.bundled[0] == &sd_primary && sd_picker.bundled[1] == &sd_hana);
+    assert(sd_picker.bundled[0] == &sd_hana && sd_picker.bundled[1] == &sd_primary);
     assert(picker_glyph(&sd_picker, 'A')->codepoint == 'A');
     assert(picker_glyph(&sd_picker, 0x7231)->codepoint == 0x7231);
+    free(sd_picker.glyph_cache);
 
     /* Tier 3: standalone engine NRO without romfs or SD fonts falls back to Switch shared fonts */
     allow_sd = false;
@@ -955,11 +1026,13 @@ int main(void)
     assert(picker_glyph(&standalone, 0x10000)->codepoint == 0x10000);
     /* Missing codepoint '?' fallback must not dereference NULL bundled[0] */
     assert(picker_glyph(&standalone, 0x22222)->codepoint == '?');
+    free(standalone.glyph_cache);
 
     /* All tiers absent => clean failure */
     allow_shared = false;
     Picker none = {0};
     assert(!picker_load_fonts(&none));
+    free(none.glyph_cache);
     return 0;
 }
 """)

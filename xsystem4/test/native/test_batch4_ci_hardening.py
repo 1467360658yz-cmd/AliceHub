@@ -179,7 +179,7 @@ class WorkflowHardeningAndSpeedTests(unittest.TestCase):
     def test_android_short_sha_and_safe_restore_keys_across_caches(self) -> None:
         android = self.build_doc["jobs"]["build"]
         apk_step = next(s for s in android["steps"] if s.get("id") == "build_apk")
-        self.assertIn("git rev-parse --short=7 HEAD", apk_step["run"])
+        self.assertIn('SHORT_SHA="${GITHUB_SHA:0:7}"', apk_step["run"])
         self.assertNotIn("git rev-parse --short HEAD", apk_step["run"])
 
         # Android native cache
@@ -810,30 +810,27 @@ class StoreAndSiteScriptTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 vs.verify_guides(docs, site_sfx)
 
-        # 7. --live-url checks BOTH live site.js and live assets/guides/guide.js
+        # 7. --live-url checks live site.js, live assets/guides/guide.js, AND live latest-release.json
         with tempfile.TemporaryDirectory(prefix="alicehub-live-verify-") as td:
             rel_json = Path(td) / "rel.json"
-            rel_json.write_text(
-                json.dumps(
-                    {
-                        "tag_name": "abc1234",
-                        "assets": [
-                            {"name": "AliceHub-abc1234.apk"},
-                            {"name": "AliceHub-abc1234.ipa"},
-                            {"name": "AliceHub-abc1234-ohos-unsigned.hap"},
-                            {"name": "AliceHub-abc1234-macos-arm64.zip"},
-                            {"name": "AliceHub-abc1234-macos-x86_64.zip"},
-                            {"name": "AliceHub-abc1234-windows-x86_64-setup.exe"},
-                            {"name": "AliceHub-abc1234-switch.zip"},
-                            {"name": "AliceHub-abc1234-psvita.vpk"},
-                            {"name": "AliceHub-abc1234-linux-x86_64.flatpak"},
-                            {"name": "AliceHub-abc1234-steamdeck-x86_64.AppImage"},
-                            {"name": "AliceHub-abc1234-web-wasm.zip"},
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
+            rel_payload = {
+                "tag_name": "abc1234",
+                "assets": [
+                    {"name": "AliceHub-abc1234.apk"},
+                    {"name": "AliceHub-abc1234.ipa"},
+                    {"name": "AliceHub-abc1234-ohos-unsigned.hap"},
+                    {"name": "AliceHub-abc1234-macos-arm64.zip"},
+                    {"name": "AliceHub-abc1234-macos-x86_64.zip"},
+                    {"name": "AliceHub-abc1234-windows-x86_64-setup.exe"},
+                    {"name": "AliceHub-abc1234-switch.zip"},
+                    {"name": "AliceHub-abc1234-psvita.vpk"},
+                    {"name": "AliceHub-abc1234-linux-x86_64.flatpak"},
+                    {"name": "AliceHub-abc1234-steamdeck-x86_64.AppImage"},
+                    {"name": "AliceHub-abc1234-web-wasm.zip"},
+                ],
+            }
+            rel_bytes = json.dumps(rel_payload).encode("utf-8")
+            rel_json.write_bytes(rel_bytes)
             site_bytes = (REPO_ROOT / "docs/site.js").read_bytes()
             guide_bytes = (REPO_ROOT / "docs/assets/guides/guide.js").read_bytes()
             fetched_urls: list[str] = []
@@ -842,6 +839,8 @@ class StoreAndSiteScriptTests(unittest.TestCase):
                 fetched_urls.append(url)
                 if "assets/guides/guide.js" in url:
                     return guide_bytes
+                if "latest-release.json" in url:
+                    return rel_bytes
                 return site_bytes
 
             with (
@@ -853,13 +852,16 @@ class StoreAndSiteScriptTests(unittest.TestCase):
                 ),
             ):
                 self.assertEqual(vs.main(), 0)
-            self.assertEqual(len(fetched_urls), 2)
+            self.assertEqual(len(fetched_urls), 3)
             self.assertTrue(fetched_urls[0].startswith("https://alice.000.moe/site.js?cb=abc1234"))
             self.assertTrue(fetched_urls[1].startswith("https://alice.000.moe/assets/guides/guide.js?cb=abc1234"))
+            self.assertTrue(fetched_urls[2].startswith("https://alice.000.moe/latest-release.json?cb=abc1234"))
 
             def fake_fetch_stale_guide(url: str) -> bytes:
                 if "assets/guides/guide.js" in url:
                     return guide_bytes.replace(b"'-psvita.vpk'", b"'-stale.vpk'")
+                if "latest-release.json" in url:
+                    return rel_bytes
                 return site_bytes
 
             with (
@@ -872,6 +874,85 @@ class StoreAndSiteScriptTests(unittest.TestCase):
                 self.assertRaises(SystemExit),
             ):
                 vs.main()
+
+            def fake_fetch_stale_live_release(url: str) -> bytes:
+                if "assets/guides/guide.js" in url:
+                    return guide_bytes
+                if "latest-release.json" in url:
+                    stale = dict(rel_payload, tag_name="0000000")
+                    return json.dumps(stale).encode("utf-8")
+                return site_bytes
+
+            with (
+                mock.patch.object(vs, "fetch", side_effect=fake_fetch_stale_live_release),
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    ["verify_site.py", "--tag", "abc1234", "--release-json", str(rel_json), "--live-url", "https://alice.000.moe/site.js"],
+                ),
+                self.assertRaises(SystemExit),
+            ):
+                vs.main()
+
+            def fake_fetch_missing_live_asset(url: str) -> bytes:
+                if "assets/guides/guide.js" in url:
+                    return guide_bytes
+                if "latest-release.json" in url:
+                    partial = dict(rel_payload, assets=[a for a in rel_payload["assets"] if not a["name"].endswith(".vpk")])
+                    return json.dumps(partial).encode("utf-8")
+                return site_bytes
+
+            with (
+                mock.patch.object(vs, "fetch", side_effect=fake_fetch_missing_live_asset),
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    ["verify_site.py", "--tag", "abc1234", "--release-json", str(rel_json), "--live-url", "https://alice.000.moe/site.js"],
+                ),
+                self.assertRaises(SystemExit),
+            ):
+                vs.main()
+
+    def test_optimize_r2_web_rar_link_rejection_and_integrity_checks(self) -> None:
+        opt = _load_module("optimize_r2_web_test", REPO_ROOT / "scripts/optimize_r2_web.py")
+        # 1. 7z extractor must NOT pass -snl
+        with mock.patch.object(opt.shutil, "which", side_effect=lambda t: "/usr/bin/7z" if t == "7z" else None):
+            argv = opt.find_rar_extractor()
+            self.assertEqual(argv[0], "7z")
+            self.assertNotIn("-snl", argv)
+
+        # 2. validate_rar_archive_members rejects 7z Symbolic Link / Hard Link / Unix l-prefixed attributes
+        for bad_out in (
+            "Path = ok.afa\nSymbolic Link = /etc/passwd\n",
+            "Path = ok.afa\nHard Link = other.afa\n",
+            "Path = ok.afa\nAttributes = lrwxrwxrwx\n",
+            "Path = ok.afa\nAttributes = _ lrwxrwxrwx\n",
+        ):
+            with mock.patch.object(opt.subprocess, "run", return_value=subprocess.CompletedProcess(["7z"], 0, stdout=bad_out)):
+                with self.assertRaises(RuntimeError):
+                    opt.validate_rar_archive_members("7z", Path("/tmp/a.rar"))
+
+        # Clean 7z output passes
+        with mock.patch.object(
+            opt.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["7z"], 0, stdout="Path = /tmp/a.rar\nPath = Data/ok.afa\nAttributes = A -rw-r--r--\n"),
+        ):
+            opt.validate_rar_archive_members("7z", Path("/tmp/a.rar"))
+
+        # 3. bsdtar rejects both 'l' (symlink) and 'h' (hardlink) entries
+        for bad_tar in (
+            "lrwxrwxrwx  0 root root 0 Jan  1 00:00 link -> /etc/passwd\n",
+            "hrw-r--r--  0 root root 0 Jan  1 00:00 hard link to other\n",
+        ):
+            with mock.patch.object(opt.subprocess, "run", return_value=subprocess.CompletedProcess(["bsdtar"], 0, stdout=bad_tar)):
+                with self.assertRaises(RuntimeError):
+                    opt.validate_rar_archive_members("bsdtar", Path("/tmp/a.rar"))
+
+        # 4. cmd_repack_rar_mods verifies downloaded .rar size & sha256 against row metadata
+        src = (REPO_ROOT / "scripts/optimize_r2_web.py").read_text(encoding="utf-8")
+        self.assertIn("Downloaded RAR size mismatch", src)
+        self.assertIn("Downloaded RAR sha256 mismatch", src)
 
 
 if __name__ == "__main__":

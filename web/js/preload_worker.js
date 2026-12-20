@@ -96,20 +96,20 @@ async function writeOpfsChunk(dir, cacheKey, bytes) {
     if (typeof fh.createSyncAccessHandle === 'function') {
       const syncHandle = await fh.createSyncAccessHandle();
       try {
-        syncHandle.truncate(0);
+        await syncHandle.truncate(0);
         let written = 0;
         while (written < bytes.byteLength) {
           const view = written === 0 ? bytes : bytes.subarray(written);
-          const n = syncHandle.write(view, { at: written });
+          const n = await syncHandle.write(view, { at: written });
           if (!(n > 0)) {
             throw new Error('Short OPFS sync write');
           }
           written += n;
         }
-        syncHandle.flush();
+        await syncHandle.flush();
       } finally {
         try {
-          syncHandle.close();
+          await syncHandle.close();
         } catch {
           // ignore close error
         }

@@ -725,6 +725,187 @@ public class WebDavSaveSyncTest {
         }
     }
 
+    @Test
+    public void chunkedBodyRejectsIntOverflowChunkSize() throws Exception {
+        try (ServerSocket rawServer = new ServerSocket(0)) {
+            Thread responder = new Thread(() -> {
+                try (Socket sock = rawServer.accept()) {
+                    BufferedInputStream in = new BufferedInputStream(sock.getInputStream());
+                    while (true) {
+                        String line = MiniWebDavServer.readLine(in);
+                        if (line == null || line.isEmpty()) break;
+                    }
+                    BufferedOutputStream out = new BufferedOutputStream(sock.getOutputStream());
+                    String resp = "HTTP/1.1 200 OK\r\n"
+                            + "Transfer-Encoding: chunked\r\n"
+                            + "Connection: close\r\n"
+                            + "\r\n"
+                            + "1\r\na\r\n"
+                            + "7fffffff\r\n";
+                    out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                } catch (Throwable ignored) {
+                }
+            });
+            responder.setDaemon(true);
+            responder.start();
+
+            WebDavClient client = new WebDavClient(
+                    "http://127.0.0.1:" + rawServer.getLocalPort(),
+                    "alice", "s3cr3t", 5_000, 5_000);
+            IOException err = assertThrows(IOException.class, () -> client.download("overflow.bin"));
+            assertTrue("Expected size-limit error instead of int overflow, got: " + err.getMessage(),
+                    err.getMessage() != null && err.getMessage().contains("Chunked response exceeds size limit"));
+            responder.join(2_000);
+        }
+    }
+
+    @Test
+    public void digestAuthReauthenticatesAcrossSameOriginRedirectsAndMaxRedirectHops() throws Exception {
+        final String realm = "AliceDigest";
+        final String user = "alice";
+        final String pass = "s3cr3t";
+        final Map<String, String> redirects = new LinkedHashMap<>();
+        redirects.put("/r0/file.bin", "/r1/file.bin");
+        redirects.put("/r1/file.bin", "/r2/file.bin");
+        redirects.put("/r2/file.bin", "/final/file.bin?v=1");
+        final Map<String, Integer> redirectCodes = new LinkedHashMap<>();
+        redirectCodes.put("/r0/file.bin", 307);
+        redirectCodes.put("/r1/file.bin", 302);
+        redirectCodes.put("/r2/file.bin", 301);
+        final byte[] expectedPayload = "digest-after-3-redirects".getBytes(StandardCharsets.UTF_8);
+        final List<String> seenInitialAuth = Collections.synchronizedList(new ArrayList<>());
+        final List<String> authenticatedTargets = Collections.synchronizedList(new ArrayList<>());
+        final AtomicBoolean stop = new AtomicBoolean(false);
+
+        try (ServerSocket rawServer = new ServerSocket(0)) {
+            Thread responder = new Thread(() -> {
+                while (!stop.get()) {
+                    try (Socket sock = rawServer.accept()) {
+                        BufferedInputStream in = new BufferedInputStream(sock.getInputStream());
+                        String reqLine = MiniWebDavServer.readLine(in);
+                        if (reqLine == null) continue;
+                        String[] parts = reqLine.split(" ");
+                        String method = parts[0];
+                        String target = parts[1];
+                        Map<String, String> reqHeaders = new LinkedHashMap<>();
+                        while (true) {
+                            String line = MiniWebDavServer.readLine(in);
+                            if (line == null || line.isEmpty()) break;
+                            int colon = line.indexOf(':');
+                            if (colon > 0) {
+                                reqHeaders.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
+                                        line.substring(colon + 1).trim());
+                            }
+                        }
+                        String expectedNonce = "nonce-" + target.replace('/', '_');
+                        String auth = reqHeaders.get("authorization");
+                        boolean ok = false;
+                        if (auth != null && auth.startsWith("Digest ")) {
+                            Map<String, String> params = parseTestDigestParams(auth.substring(7));
+                            String uriParam = params.get("uri");
+                            String nonceParam = params.get("nonce");
+                            String ncParam = params.get("nc");
+                            String cnonceParam = params.get("cnonce");
+                            String respParam = params.get("response");
+                            if (user.equals(params.get("username"))
+                                    && realm.equals(params.get("realm"))
+                                    && expectedNonce.equals(nonceParam)
+                                    && target.equals(uriParam)
+                                    && ncParam != null && cnonceParam != null && respParam != null) {
+                                String ha1 = md5Hex(user + ":" + realm + ":" + pass);
+                                String ha2 = md5Hex(method + ":" + target);
+                                String expectedResp = md5Hex(ha1 + ":" + expectedNonce + ":" + ncParam + ":" + cnonceParam + ":auth:" + ha2);
+                                ok = expectedResp.equalsIgnoreCase(respParam);
+                            }
+                        } else {
+                            seenInitialAuth.add(target + ":" + (auth != null && auth.startsWith("Basic ") ? "Basic" : String.valueOf(auth)));
+                        }
+                        BufferedOutputStream out = new BufferedOutputStream(sock.getOutputStream());
+                        if (!ok) {
+                            Map<String, String> h = new LinkedHashMap<>();
+                            h.put("WWW-Authenticate", "Digest realm=\"" + realm + "\", qop=\"auth\", nonce=\"" + expectedNonce + "\"");
+                            MiniWebDavServer.send(out, 401, "Unauthorized", h, new byte[0]);
+                            continue;
+                        }
+                        authenticatedTargets.add(target);
+                        if (redirects.containsKey(target)) {
+                            Map<String, String> h = new LinkedHashMap<>();
+                            h.put("Location", redirects.get(target));
+                            MiniWebDavServer.send(out, redirectCodes.get(target), "Redirect", h, new byte[0]);
+                        } else if ("/final/file.bin?v=1".equals(target)) {
+                            MiniWebDavServer.send(out, 200, "OK", new LinkedHashMap<>(), expectedPayload);
+                        } else {
+                            MiniWebDavServer.send(out, 404, "Not Found", new LinkedHashMap<>(), new byte[0]);
+                        }
+                    } catch (Throwable ignored) {
+                        if (stop.get()) break;
+                    }
+                }
+            });
+            responder.setDaemon(true);
+            responder.start();
+
+            WebDavClient client = new WebDavClient(
+                    "http://127.0.0.1:" + rawServer.getLocalPort() + "/r0",
+                    user, pass, 5_000, 5_000);
+            byte[] got = client.download("file.bin");
+            assertArrayEquals(expectedPayload, got);
+            assertEquals(
+                    Arrays.asList("/r0/file.bin", "/r1/file.bin", "/r2/file.bin", "/final/file.bin?v=1"),
+                    authenticatedTargets);
+            assertEquals(
+                    Arrays.asList(
+                            "/r0/file.bin:Basic",
+                            "/r1/file.bin:Basic",
+                            "/r2/file.bin:Basic",
+                            "/final/file.bin?v=1:Basic"),
+                    seenInitialAuth);
+            stop.set(true);
+        } finally {
+            stop.set(true);
+        }
+    }
+
+    private static String md5Hex(String s) throws Exception {
+        byte[] digest = java.security.MessageDigest.getInstance("MD5")
+                .digest(s.getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) sb.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+        return sb.toString();
+    }
+
+    private static Map<String, String> parseTestDigestParams(String raw) {
+        Map<String, String> out = new LinkedHashMap<>();
+        int i = 0, n = raw.length();
+        while (i < n) {
+            while (i < n && (raw.charAt(i) == ',' || raw.charAt(i) == ' ')) i++;
+            int ks = i;
+            while (i < n && raw.charAt(i) != '=' && raw.charAt(i) != ',') i++;
+            String k = raw.substring(ks, i).trim().toLowerCase(Locale.ROOT);
+            if (i >= n || raw.charAt(i) != '=') { while (i < n && raw.charAt(i) != ',') i++; continue; }
+            i++;
+            while (i < n && raw.charAt(i) == ' ') i++;
+            String v;
+            if (i < n && raw.charAt(i) == '"') {
+                i++;
+                StringBuilder sb = new StringBuilder();
+                while (i < n && raw.charAt(i) != '"') {
+                    if (raw.charAt(i) == '\\' && i + 1 < n) i++;
+                    sb.append(raw.charAt(i++));
+                }
+                if (i < n && raw.charAt(i) == '"') i++;
+                v = sb.toString();
+            } else {
+                int vs = i;
+                while (i < n && raw.charAt(i) != ',') i++;
+                v = raw.substring(vs, i).trim();
+            }
+            if (!k.isEmpty()) out.put(k, v);
+        }
+        return out;
+    }
+
     private static void awaitCondition(BooleanSupplier condition) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {

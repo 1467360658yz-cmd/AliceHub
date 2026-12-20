@@ -1206,9 +1206,11 @@ void parts_cg_async_shutdown(void)
 	SDL_CondBroadcast(cg_async.work_cond);
 	SDL_UnlockMutex(cg_async.mutex);
 
+	SDL_threadID self_id = SDL_ThreadID();
 	for (int i = 0; i < cg_async.nr_workers; i++) {
 		if (cg_async.workers[i]) {
-			SDL_WaitThread(cg_async.workers[i], NULL);
+			if (SDL_GetThreadID(cg_async.workers[i]) != self_id)
+				SDL_WaitThread(cg_async.workers[i], NULL);
 			cg_async.workers[i] = NULL;
 		}
 	}

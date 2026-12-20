@@ -84,6 +84,23 @@ static void display_cg(cgdata *cg, int x, int y, int sprite_color, bool alpha_bl
 static cgdata *loader(int no);
 static void release_cg(cgdata *cg);
 
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((weak)) bool bmp256_checkfmt_sized(uint8_t *data, size_t size) {
+	return size >= 54 && bmp256_checkfmt(data);
+}
+__attribute__((weak)) bool bmp16m_checkfmt_sized(uint8_t *data, size_t size) {
+	return size >= 54 && bmp16m_checkfmt(data);
+}
+__attribute__((weak)) cgdata *bmp256_extract_sized(uint8_t *data, size_t size) {
+	(void)size;
+	return bmp256_extract(data);
+}
+__attribute__((weak)) cgdata *bmp16m_extract_sized(uint8_t *data, size_t size) {
+	(void)size;
+	return bmp16m_extract(data);
+}
+#endif
+
 static uint32_t int_hash(const void *key) {
 	return (uint32_t)*(const int *)key;
 }
@@ -155,9 +172,9 @@ static CG_TYPE check_cgformat(uint8_t *data, size_t size) {
 		return ALCG_PMS8;
 	} else if (pms64k_checkfmt_sized(data, size) && nact->ags.world_depth >= 15) {
 		return ALCG_PMS16;
-	} else if (size >= 54 && bmp16m_checkfmt(data) && nact->ags.world_depth >= 15) {
+	} else if (bmp16m_checkfmt_sized(data, size) && nact->ags.world_depth >= 15) {
 		return ALCG_BMP24;
-	} else if (size >= 54 && bmp256_checkfmt(data)) {
+	} else if (bmp256_checkfmt_sized(data, size)) {
 		return ALCG_BMP8;
 	} else if (vsp_checkfmt_sized(data, size)) {
 		return ALCG_VSP;
@@ -303,10 +320,10 @@ static cgdata *loader(int no) {
 		cg = pms64k_extract_sized(dfile->data, (size_t)dfile->size);
 		break;
 	case ALCG_BMP8:
-		cg = bmp256_extract(dfile->data);
+		cg = bmp256_extract_sized(dfile->data, (size_t)dfile->size);
 		break;
 	case ALCG_BMP24:
-		cg = bmp16m_extract(dfile->data);
+		cg = bmp16m_extract_sized(dfile->data, (size_t)dfile->size);
 		break;
 	case ALCG_QNT:
 		cg = qnt_extract_sized(dfile->data, (size_t)dfile->size);
@@ -585,13 +602,14 @@ int cg_load_with_filename(char *fname_utf8, int x, int y) {
 	
 	cg_set_display_location(x, y, OFFSET_ABSOLUTE_GC);
 	
-	type = check_cgformat(data, filesize > 0 ? (size_t)filesize : 0);
+	size_t fsize = filesize > 0 ? (size_t)filesize : 0;
+	type = check_cgformat(data, fsize);
 	switch(type) {
 	case ALCG_BMP8:
-		cg = bmp256_extract(data);
+		cg = bmp256_extract_sized(data, fsize);
 		break;
 	case ALCG_BMP24:
-		cg = bmp16m_extract(data);
+		cg = bmp16m_extract_sized(data, fsize);
 		break;
 	case ALCG_JPEG:
 		cg = jpeg_extract(data, filesize);
@@ -674,7 +692,7 @@ SDL_Surface *cg_load_as_sdlsurface_from_data(uint8_t *data, size_t size, bool mo
 		cg = qnt_extract_sized(data, size);
 		break;
 	case ALCG_BMP24:
-		cg = bmp16m_extract(data);
+		cg = bmp16m_extract_sized(data, size);
 		break;
 	default:
 		WARNING("Invalid CG type");

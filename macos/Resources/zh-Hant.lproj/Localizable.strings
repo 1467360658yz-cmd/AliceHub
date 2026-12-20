@@ -1606,6 +1606,10 @@
 	<string>正在處理，請稍候…</string>
 	<key>正在复制游戏文件夹…</key>
 	<string>正在複製遊戲文件夾…</string>
+	<key>正在安装文件 (%lld/%lld)
+%@</key>
+	<string>正在安裝文件 (%lld/%lld)
+%@</string>
 	<key>正在导入游戏</key>
 	<string>正在導入遊戲</string>
 	<key>正在校验 / 下载 %lld / %lld

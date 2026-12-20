@@ -172,6 +172,18 @@ def main() -> int:
             raise SystemExit(
                 f"deployed assets/guides/guide.js differs from docs/site.js: {live_guide} vs {local}"
             )
+        live_rel_url = urllib.parse.urljoin(args.live_url, "latest-release.json")
+        live_rel = json.loads(
+            fetch(live_rel_url + ("&" if "?" in live_rel_url else "?") + "cb=" + args.tag).decode("utf-8")
+        )
+        if live_rel.get("tag_name") != args.tag:
+            raise SystemExit(
+                f"deployed latest-release.json has tag_name={live_rel.get('tag_name')!r}, expected {args.tag!r}"
+            )
+        live_names = [a["name"].lower() for a in live_rel.get("assets", [])]
+        for platform, sfx in local.items():
+            if not any(n.endswith(s.lower()) for s in sfx for n in live_names):
+                raise SystemExit(f"deployed latest-release.json: no release asset matches {platform} {sfx}")
     for platform, sfx in local.items():
         hit = next((n for s in sfx for n in names if n.endswith(s.lower())), None)
         if not hit:

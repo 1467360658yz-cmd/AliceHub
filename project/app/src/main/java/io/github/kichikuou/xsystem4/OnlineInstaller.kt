@@ -2667,7 +2667,7 @@ object OnlineInstaller {
         return copyInner(src, dst)
     }
 
-    fun downloadAndExtractMod(
+    suspend fun downloadAndExtractMod(
         context: Context,
         req: ModDownloadRequest,
         storagePath: File,
@@ -2677,7 +2677,7 @@ object OnlineInstaller {
         abortHandle: InstallAbortHandle? = null,
         checkCancelled: () -> Unit,
         onProgress: (OnlineProgressUpdate) -> Unit,
-        applyStaging: (File) -> Unit
+        applyStaging: suspend (File) -> Unit
     ) {
         val cacheDir = File(storagePath, ".online_mod_cache")
         cacheDir.mkdirs()

@@ -11,7 +11,7 @@ Kirigami.ScrollablePage {
     property var game: ({})
     title: game.title || ""
     readonly property bool running: !!game.path && Launcher.running.indexOf(game.path) >= 0
-    readonly property bool gameBusy: running || (!!game.path && (Launcher.syncing.indexOf(game.path) >= 0 || Launcher.locked.indexOf(game.path) >= 0))
+    readonly property bool gameBusy: running || Launcher.syncing.indexOf("*") >= 0 || (!!game.path && (Launcher.syncing.indexOf(game.path) >= 0 || Launcher.locked.indexOf(game.path) >= 0))
     property var plan: ({})
     property var mods: ({})
     property var boots: []

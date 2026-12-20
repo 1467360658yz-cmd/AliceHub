@@ -463,13 +463,28 @@ static bool mixer_rename_replace(const char *tmp_path, const char *dst_path)
 		file_note_fs_mutation();
 	return ok;
 #elif defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_VITA)
+	struct stat st;
+	bool dst_exists = (stat(dst_path, &st) == 0);
+#if defined(__vita__) || defined(ALICEHUB_VITA)
+	/* VitaSDK newlib _rename_r() unlinks dst before renaming src -> dst;
+	 * move any existing file aside to .switch-old first so a failure never leaves no file. */
+	if (!dst_exists) {
+		if (rename(tmp_path, dst_path) == 0) {
+			file_note_fs_mutation();
+			return true;
+		}
+		return false;
+	}
+	if (!S_ISREG(st.st_mode))
+		return false;
+#else
 	if (rename(tmp_path, dst_path) == 0) {
 		file_note_fs_mutation();
 		return true;
 	}
-	struct stat st;
-	if (stat(dst_path, &st) != 0 || !S_ISREG(st.st_mode))
+	if (!dst_exists || !S_ISREG(st.st_mode))
 		return false;
+#endif
 	size_t rcap = strlen(dst_path) + sizeof(".switch-old");
 	char *recovery = malloc(rcap);
 	if (!recovery)

@@ -444,9 +444,15 @@ static size_t remap_count = 0;
 static struct reset_cb_entry *reset_callbacks = NULL;
 static size_t nr_reset_callbacks = 0;
 static bool gfx_initialized = false;
+static atomic_bool gfx_sdl_video_active = false;
 static bool gfx_recovering = false;
 static bool gfx_force_gl_reset = false;
 static bool gfx_probe_gl_reset = false;
+
+bool gfx_is_sdl_video_active(void)
+{
+	return atomic_load_explicit(&gfx_sdl_video_active, memory_order_acquire);
+}
 
 static uint32_t hash_u32(uint32_t x)
 {
@@ -2510,6 +2516,7 @@ int gfx_init(void)
 #endif
 	if (SDL_Init(flags) < 0)
 		ERROR("SDL_Init failed: %s", SDL_GetError());
+	atomic_store_explicit(&gfx_sdl_video_active, true, memory_order_release);
 
 #ifdef ALICEHUB_WINDOWS
 	windows_gl_attributes();
@@ -2809,7 +2816,7 @@ void xsystem4_notify_background(bool in_background)
 }
 #endif
 
-#if defined(__SWITCH__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS)
+#if defined(__SWITCH__) || defined(__vita__) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS)
 void parts_cg_async_shutdown(void);
 #endif
 
@@ -2824,6 +2831,7 @@ static atomic_bool display_resize_requested = false;
 
 void gfx_fini(void)
 {
+	atomic_store_explicit(&gfx_sdl_video_active, false, memory_order_release);
 	SDL_AtomicLock(&upscaler_cfg_lock);
 	memset(&upscaler_override, 0, sizeof(upscaler_override));
 	SDL_AtomicUnlock(&upscaler_cfg_lock);
@@ -2867,7 +2875,11 @@ void gfx_fini(void)
 	bool has_ctx = (sdl.gl.context != NULL && SDL_GL_GetCurrentContext() == sdl.gl.context);
 #ifdef __SWITCH__
 	mixer_switch_fini();
+#endif
+#if defined(__SWITCH__) || defined(__vita__)
 	parts_cg_async_shutdown();
+#endif
+#ifdef __SWITCH__
 	switch_release_frame_fences(has_ctx);
 #endif
 	if (has_ctx) {

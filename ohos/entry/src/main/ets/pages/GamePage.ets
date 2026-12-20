@@ -213,27 +213,27 @@ struct GamePage {
     this.unbindAvoidAreaListener();
     const alreadyRequestedExit: boolean = this.exitInProgress || this.userRequestedExit;
     if (!alreadyRequestedExit) {
+      this.userRequestedExit = true;
+      this.exitInProgress = true;
       this.persistRuntimeSettings();
       try {
         AiTranslateService.getInstance().detachFromNativeBridge();
       } catch (_err) {
         // Ignore
       }
-      this.clearCtrlSkipOnExit();
-      try {
-        alicehub.clearVirtualInputs();
-      } catch (_err) {
-        // Ignore
-      }
       try {
         if (this.gameRunning || alicehub.isGameRunning()) {
-          this.userRequestedExit = true;
-          this.exitInProgress = true;
           alicehub.stopGame();
         }
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'stopGame on disappear warning: %{public}s', msg);
+      }
+      this.clearCtrlSkipOnExit();
+      try {
+        alicehub.clearVirtualInputs();
+      } catch (_err) {
+        // Ignore
       }
     }
     this.gameRunning = false;
@@ -323,26 +323,45 @@ struct GamePage {
       return;
     }
     try {
+      const winRect: window.Rect = win.getWindowProperties().windowRect;
       const sysArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
       const cutoutArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       const navArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
 
+      const topRect: window.Rect = cutoutArea.topRect;
+      const leftRect: window.Rect = cutoutArea.leftRect;
+      const rightRect: window.Rect = cutoutArea.rightRect;
+      const bottomRect: window.Rect = cutoutArea.bottomRect;
+
+      const cutoutTopPx: number = topRect.height > 0
+        ? Math.max(topRect.height, topRect.top + topRect.height)
+        : 0;
+      const cutoutLeftPx: number = leftRect.width > 0
+        ? Math.max(leftRect.width, leftRect.left + leftRect.width)
+        : 0;
+      const cutoutRightPx: number = rightRect.width > 0
+        ? (winRect.width > 0 ? Math.max(rightRect.width, winRect.width - rightRect.left) : rightRect.width)
+        : 0;
+      const cutoutBottomPx: number = bottomRect.height > 0
+        ? (winRect.height > 0 ? Math.max(bottomRect.height, winRect.height - bottomRect.top) : bottomRect.height)
+        : 0;
+
       const topPx: number = Math.max(
         sysArea.visible ? sysArea.topRect.height : 0,
-        cutoutArea.topRect.height
+        cutoutTopPx
       );
       const rightPx: number = Math.max(
         sysArea.visible ? sysArea.rightRect.width : 0,
-        cutoutArea.rightRect.width
+        cutoutRightPx
       );
       const leftPx: number = Math.max(
         sysArea.visible ? sysArea.leftRect.width : 0,
-        cutoutArea.leftRect.width
+        cutoutLeftPx
       );
       const bottomPx: number = Math.max(
         sysArea.visible ? sysArea.bottomRect.height : 0,
         navArea.visible ? navArea.bottomRect.height : 0,
-        cutoutArea.bottomRect.height
+        cutoutBottomPx
       );
 
       this.safeTopVp = topPx > 0 ? Math.ceil(px2vp(topPx)) : 0;
@@ -861,12 +880,8 @@ struct GamePage {
   }
 
   private clearCtrlSkipOnExit(): void {
-    const wasCtrl: boolean = this.ctrlSkipActive;
     this.ctrlSkipActive = false;
     try {
-      if (wasCtrl) {
-        alicehub.sendKeyEvent(224, false);
-      }
       alicehub.setCtrlSkip(false);
     } catch (_err) {
       // Ignore during teardown
@@ -887,10 +902,8 @@ struct GamePage {
     } catch (_err) {
       // Ignore
     }
-    this.clearCtrlSkipOnExit();
     let wasRunning: boolean = false;
     try {
-      alicehub.clearVirtualInputs();
       if (this.gameRunning || alicehub.isGameRunning()) {
         wasRunning = true;
         alicehub.stopGame();
@@ -898,6 +911,12 @@ struct GamePage {
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'requestExitGame stopGame warning: %{public}s', msg);
+    }
+    this.clearCtrlSkipOnExit();
+    try {
+      alicehub.clearVirtualInputs();
+    } catch (_err) {
+      // Ignore
     }
     this.gameRunning = false;
     if (!wasRunning) {

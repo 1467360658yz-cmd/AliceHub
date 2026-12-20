@@ -3380,6 +3380,7 @@ static int motion_update_calls = 0;
 static int motion_fini_calls = 0;
 static int global_pos_resets = 0;
 
+static void parts_motion_register_hooks(void) {{}}
 static void parts_init_all_motion(void) {{ motion_init_calls++; }}
 static void parts_update_all_motion(void) {{ motion_update_calls++; }}
 static void parts_fini_all_motion(void) {{ motion_fini_calls++; }}

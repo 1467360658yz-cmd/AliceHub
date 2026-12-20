@@ -3548,6 +3548,11 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         throw InstallFailureException(R.string.linked_path_read_only_error)
                     }
                     val myJob = kotlin.coroutines.coroutineContext[Job]
+                    val checkCancelled = {
+                        if (abortHandle.isAborted || myJob?.isActive == false) {
+                            throw CancellationException()
+                        }
+                    }
                     for ((idx, release) in steps.withIndex()) {
                         val stepPrefix = if (steps.size > 1) "[${idx + 1}/${steps.size}] " else ""
                         val req = ModDownloadRequest(
@@ -3564,11 +3569,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                             stepPrefix = stepPrefix,
                             releaseLabel = release.version,
                             abortHandle = abortHandle,
-                            checkCancelled = {
-                                if (abortHandle.isAborted || myJob?.isActive == false) {
-                                    throw CancellationException()
-                                }
-                            },
+                            checkCancelled = checkCancelled,
                             onProgress = { update ->
                                 mainHandler.post {
                                     if (!abortHandle.isAborted && myJob?.isActive == true) {
@@ -3583,6 +3584,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                                 }
                             },
                             applyStaging = { staging ->
+                                checkCancelled()
                                 val prevInfo = InstalledModInfo.readOrInfer(targetItem.path)
                                 if (!isCnPatch && Item.detectInstalledMod(targetItem.path) &&
                                     !Item.canRestoreVanillaDir(targetItem.path)
@@ -3593,16 +3595,27 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                                         throw InstallFailureException(R.string.uninstall_mod_no_backup_msg)
                                     }
                                 }
+                                val applyTitle = stepPrefix + context.getString(
+                                    if (isCnPatch) R.string.notif_title_cn_patch_online else R.string.notif_title_mod_online,
+                                    release.version
+                                )
+                                withContext(Dispatchers.Main) {
+                                    mainHandler.removeCallbacksAndMessages(null)
+                                    checkCancelled()
+                                    setInstallProgress(
+                                        sessionGen,
+                                        applyTitle,
+                                        permille = null,
+                                        cancellable = false,
+                                        resumable = false
+                                    )
+                                }
                                 val wasFull = applyModStagingToGameDir(
                                     stagingDir = staging,
                                     targetDir = targetItem.path,
                                     cleanReplaceIfStandalone = !release.isPatch,
                                     isCnPatch = isCnPatch,
-                                    checkCancelled = {
-                                        if (abortHandle.isAborted || myJob?.isActive == false) {
-                                            throw CancellationException()
-                                        }
-                                    },
+                                    checkCancelled = checkCancelled,
                                     onProgress = { doneFiles, totalFiles, currentName ->
                                         val pct = if (totalFiles > 0) ((doneFiles * 1000L) / totalFiles).toInt().coerceIn(0, 1000) else null
                                         val msg = stepPrefix + "${doneFiles}/${totalFiles} · $currentName"

@@ -1918,7 +1918,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     for (const id of Array.from(ownedTimers)) {
       clearTrackedTimer(id);
     }
-    if (Array.isArray(globalThis.__alicehubTimers)) {
+    if (globalThis.xsystem35 === bridge && Array.isArray(globalThis.__alicehubTimers)) {
       for (const id of globalThis.__alicehubTimers) {
         clearInterval(id);
         clearTimeout(id);

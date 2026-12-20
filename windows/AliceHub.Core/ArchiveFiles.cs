@@ -30,16 +30,63 @@ internal static class ArchiveFiles
 
     internal static string DecodeLegacyName(ReadOnlySpan<byte> name)
     {
-        foreach (int codePage in new[] { 65001, 932, 936 })
+        try
         {
-            try
-            {
-                return Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)
-                    .GetString(name);
-            }
-            catch (DecoderFallbackException) { }
+            return Encoding.GetEncoding(65001, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)
+                .GetString(name);
         }
+        catch (DecoderFallbackException) { }
+
+        string? sjis = null;
+        try
+        {
+            sjis = Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)
+                .GetString(name);
+        }
+        catch (DecoderFallbackException) { }
+
+        string? gbk = null;
+        try
+        {
+            gbk = Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)
+                .GetString(name);
+        }
+        catch (DecoderFallbackException) { }
+
+        if (sjis is not null)
+        {
+            if (gbk is not null &&
+                CountHalfwidthKatakana(sjis) >= 2 &&
+                CountHalfwidthKatakana(gbk) == 0 &&
+                CountCjkIdeographs(gbk) >= 1)
+                return gbk;
+            return sjis;
+        }
+        if (gbk is not null)
+            return gbk;
         return Encoding.GetEncoding(932).GetString(name);
+    }
+
+    private static int CountHalfwidthKatakana(string text)
+    {
+        int count = 0;
+        foreach (char c in text)
+        {
+            if (c is >= '\uFF61' and <= '\uFF9F')
+                count++;
+        }
+        return count;
+    }
+
+    private static int CountCjkIdeographs(string text)
+    {
+        int count = 0;
+        foreach (char c in text)
+        {
+            if (c is >= '\u4E00' and <= '\u9FFF')
+                count++;
+        }
+        return count;
     }
 
     internal static void Extract(string source, string root, IProgress<ImportProgress>? progress, CancellationToken ct)

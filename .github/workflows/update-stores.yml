@@ -240,7 +240,7 @@ jobs:
           python3 scripts/build_stores.py \
             --tag "${TAG}" \
             --published "${PUBLISHED}" \
-            --release-notes "${NOTES}" \
+            --release-notes="${NOTES}" \
             --apk "${APK_PATH}" \
             --ipa "${IPA_PATH}" \
             --switch-zip "${SWITCH_ZIP_PATH}" \

@@ -28,6 +28,8 @@ function clampThumbnailPx(rawPx: number): number {
   return rounded;
 }
 
+type ThumbnailResolveCallback = (pm: image.PixelMap | null) => void;
+
 export class IconCacheService {
   private static instance: IconCacheService | null = null;
 
@@ -35,6 +37,7 @@ export class IconCacheService {
   private readonly maxBytes: number;
   private cache: Map<string, IconCacheEntry> = new Map<string, IconCacheEntry>();
   private pendingLoads: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
+  private pendingRetainWaiters: Map<string, ThumbnailResolveCallback[]> = new Map<string, ThumbnailResolveCallback[]>();
   private missingKeys: Set<string> = new Set<string>();
   private refCounts: Map<image.PixelMap, number> = new Map<image.PixelMap, number>();
   private deferredRelease: Set<image.PixelMap> = new Set<image.PixelMap>();
@@ -107,6 +110,30 @@ export class IconCacheService {
     }
   }
 
+  private startThumbnailDecodeTask(
+    cleanIconFile: string,
+    targetPx: number,
+    key: string
+  ): Promise<image.PixelMap | null> {
+    const inflight: Promise<image.PixelMap | null> | undefined = this.pendingLoads.get(key);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+
+    const startEpoch: number = this.epoch;
+    const waiters: ThumbnailResolveCallback[] = [];
+    this.pendingRetainWaiters.set(key, waiters);
+    const taskPromise: Promise<image.PixelMap | null> = this.decodeAndStoreThumbnail(
+      cleanIconFile,
+      targetPx,
+      key,
+      startEpoch,
+      waiters
+    );
+    this.pendingLoads.set(key, taskPromise);
+    return taskPromise;
+  }
+
   public async loadThumbnail(iconFile: string, desiredPx: number = 192): Promise<image.PixelMap | null> {
     const clean: string = iconFile.trim();
     if (clean.length === 0) {
@@ -120,48 +147,80 @@ export class IconCacheService {
       return cached;
     }
 
-    const inflight: Promise<image.PixelMap | null> | undefined = this.pendingLoads.get(key);
-    if (inflight !== undefined) {
-      return inflight;
+    return await this.startThumbnailDecodeTask(clean, targetPx, key);
+  }
+
+  public loadAndRetainThumbnail(iconFile: string, desiredPx: number = 192): Promise<image.PixelMap | null> {
+    const clean: string = iconFile.trim();
+    if (clean.length === 0) {
+      return Promise.resolve(null);
     }
+    const targetPx: number = clampThumbnailPx(desiredPx);
+    const key: string = clean + '@' + targetPx.toString();
 
-    const startEpoch: number = this.epoch;
-    const taskPromise: Promise<image.PixelMap | null> = this.decodeAndStoreThumbnail(
-      clean,
-      targetPx,
-      key,
-      startEpoch
-    );
-    this.pendingLoads.set(key, taskPromise);
-
-    try {
-      return await taskPromise;
-    } finally {
-      if (this.pendingLoads.get(key) === taskPromise) {
-        this.pendingLoads.delete(key);
+    const cached: image.PixelMap | null | undefined = this.getCached(clean, targetPx);
+    if (cached !== undefined) {
+      if (cached !== null) {
+        this.retainPixelMap(cached);
       }
+      return Promise.resolve(cached);
     }
+
+    return new Promise<image.PixelMap | null>((resolve: ThumbnailResolveCallback) => {
+      this.startThumbnailDecodeTask(clean, targetPx, key);
+      const waiters: ThumbnailResolveCallback[] | undefined = this.pendingRetainWaiters.get(key);
+      if (waiters !== undefined) {
+        waiters.push(resolve);
+      } else {
+        resolve(null);
+      }
+    });
   }
 
   private async decodeAndStoreThumbnail(
     iconFile: string,
     targetPx: number,
     key: string,
-    startEpoch: number
+    startEpoch: number,
+    waiters: ThumbnailResolveCallback[]
   ): Promise<image.PixelMap | null> {
-    const pm: image.PixelMap | null = await this.decodeThumbnailAsync(iconFile, targetPx);
+    let pm: image.PixelMap | null = null;
+    try {
+      pm = await this.decodeThumbnailAsync(iconFile, targetPx);
+    } catch (_err) {
+      pm = null;
+    }
+    if (this.pendingRetainWaiters.get(key) === waiters) {
+      this.pendingRetainWaiters.delete(key);
+      this.pendingLoads.delete(key);
+    }
     if (this.epoch !== startEpoch) {
       if (pm !== null) {
         this.safeReleaseNativePixelMap(pm);
+      }
+      for (let i = 0; i < waiters.length; i++) {
+        waiters[i](null);
       }
       return null;
     }
     if (pm === null) {
       this.recordMissingKey(key);
+      for (let i = 0; i < waiters.length; i++) {
+        waiters[i](null);
+      }
       return null;
+    }
+    // Retain synchronously for all waiting callers BEFORE putLruEntry/evictIfNeeded
+    // and BEFORE resolving promises so neither LRU eviction nor releaseAll() can
+    // free pm across a microtask boundary.
+    for (let i = 0; i < waiters.length; i++) {
+      this.retainPixelMap(pm);
     }
     const estimatedBytes: number = targetPx * targetPx * 4;
     this.putLruEntry(key, pm, estimatedBytes);
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i](pm);
+    }
     return pm;
   }
 
@@ -186,6 +245,7 @@ export class IconCacheService {
     this.cache.clear();
     this.deferredRelease = nextDeferred;
     this.pendingLoads.clear();
+    this.pendingRetainWaiters.clear();
     this.missingKeys.clear();
     this.totalEstimatedBytes = 0;
 

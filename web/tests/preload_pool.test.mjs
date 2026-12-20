@@ -20,9 +20,11 @@ import {
   DEFAULT_CDN_BASE_URL,
   loadOnlineSettings,
   saveOnlineSettings,
+  buildDetectEntries,
   preloadStreamingArchiveHeaders,
   createStreamingPreloader,
 } from '../js/online.js';
+import { detectGameFromFiles } from '../js/detect.js';
 
 const WORKER_SCRIPT_SRC = fs.readFileSync(new URL('../js/preload_worker.js', import.meta.url), 'utf8');
 
@@ -931,5 +933,382 @@ describe('In-game predictive LAZYFS RAM promotion + multi-threaded headers + STO
     assert.equal(promotedCounts.get('Sub.afa:1'), 1, 'STORE .zip sub-chunk +1 must assemble & promote exactly once despite 200 accesses');
     assert.equal(promotedCounts.get('Sub.afa:2'), 1, 'STORE .zip sub-chunk +2 must assemble & promote exactly once despite 200 accesses');
     preloader.stop();
+  });
+
+  it('preserves MRU order for in-session external puts, protects in-flight 0-byte OPFS files during scan, and guards flushIndexNow with clearEpoch', async () => {
+    const opfs = createMockOpfsRoot();
+    const cacheDir = await opfs.root.getDirectoryHandle('alicehub-remote-cache', { create: true });
+
+    // Seed historical _lru.json + chunk files
+    const historicalEntries = [
+      { k: 'hist_old', s: 4 * 1024 * 1024, t: 100 },
+      { k: 'hist_mid', s: 4 * 1024 * 1024, t: 200 },
+      { k: 'in_session_overlap', s: 1 * 1024 * 1024, t: 150 },
+    ];
+    cacheDir._files.set('_lru.json', new TextEncoder().encode(JSON.stringify({ v: 1, entries: historicalEntries })));
+    cacheDir._files.set('hist_old', new Uint8Array(4 * 1024 * 1024));
+    cacheDir._files.set('hist_mid', new Uint8Array(4 * 1024 * 1024));
+    cacheDir._files.set('in_session_overlap', new Uint8Array(2 * 1024 * 1024));
+    cacheDir._files.set('in_session_new', new Uint8Array(2 * 1024 * 1024));
+
+    const prevStorage = navigator.storage;
+    Object.defineProperty(navigator, 'storage', {
+      configurable: true,
+      value: { getDirectory: async () => opfs.root },
+    });
+    try {
+      // 1. In-session registerExternalPut BEFORE index loads must stay at MRU end and never double-count totalBytes
+      const store = createPersistentChunkStore({ useOpfs: true, maxBytes: 8 * 1024 * 1024 });
+      store.registerExternalPut('in_session_overlap', 2 * 1024 * 1024);
+      store.registerExternalPut('in_session_new', 2 * 1024 * 1024);
+      // Let background evictIfNeeded() triggered by registerExternalPut settle
+      await new Promise((r) => setTimeout(r, 15));
+
+      const stats = await store.getStats();
+      // Total before eviction would be 4 + 4 + 2 + 2 = 12 MiB > 8 MiB limit -> hist_old (4 MiB) must be evicted FIRST,
+      // NOT in_session_overlap or in_session_new!
+      assert.equal(stats.totalBytes, 8 * 1024 * 1024, 'totalBytes must be exact without double-counting');
+      assert.equal(store.hasCached('hist_old'), false, 'Oldest historical entry must be evicted first');
+      assert.equal(store.hasCached('in_session_overlap'), true, 'In-session entry must stay at MRU end');
+      assert.equal(store.hasCached('in_session_new'), true, 'New in-session entry must stay at MRU end');
+      assert.equal(cacheDir._files.has('hist_old'), false);
+      await store.clear();
+
+      // 2. OPFS fallback scan (no _lru.json) must skip deleting 0-byte files in pendingWrites or externalPool.isInFlight
+      const opfs2 = createMockOpfsRoot();
+      const cacheDir2 = await opfs2.root.getDirectoryHandle('alicehub-remote-cache', { create: true });
+      cacheDir2._files.set('orphan_zero', new Uint8Array(0));
+      cacheDir2._files.set('worker_zero', new Uint8Array(0));
+      cacheDir2._files.set('pending_zero', new Uint8Array(0));
+      cacheDir2._files.set('valid_old', new Uint8Array(1024));
+
+      // Gate createWritable so pending_zero stays in pendingWrites while ensureIndexLoaded scans
+      let releaseWritable;
+      const writableGate = new Promise((r) => { releaseWritable = r; });
+      const origGetFileHandle = cacheDir2.getFileHandle.bind(cacheDir2);
+      cacheDir2.getFileHandle = async (name, opts) => {
+        const fh = await origGetFileHandle(name, opts);
+        if (name === 'pending_zero') {
+          const origCW = fh.createWritable.bind(fh);
+          fh.createWritable = async () => {
+            await writableGate;
+            return origCW();
+          };
+        }
+        return fh;
+      };
+
+      Object.defineProperty(navigator, 'storage', {
+        configurable: true,
+        value: { getDirectory: async () => opfs2.root },
+      });
+
+      const store2 = createPersistentChunkStore({ useOpfs: true, maxBytes: 8 * 1024 * 1024 });
+      store2.setExternalPool({ isInFlight: (k) => k === 'worker_zero' });
+
+      const pendingBytes = new Uint8Array([9, 8, 7, 6]);
+      const putP = store2.put('pending_zero', pendingBytes);
+
+      // Synchronous getPendingWrite check
+      assert.equal(store2.getPendingWrite('pending_zero', 4), pendingBytes);
+      assert.equal(store2.getPendingWrite('pending_zero', 99), null);
+      assert.equal(store2.getPendingWrite('missing_key'), null);
+
+      // Wait for scan (inside put -> ensureIndexLoaded) to finish while pending_zero write is still gated
+      await store2.getStats();
+      assert.equal(cacheDir2._files.has('orphan_zero'), false, 'Orphaned 0-byte file must be deleted');
+      assert.equal(cacheDir2._files.has('worker_zero'), true, 'In-flight worker 0-byte file must NOT be deleted');
+      assert.equal(cacheDir2._files.has('pending_zero'), true, 'Pending main-thread 0-byte file must NOT be deleted');
+
+      releaseWritable?.();
+      await putP;
+      assert.deepEqual(cacheDir2._files.get('pending_zero'), pendingBytes);
+
+      // 3. flushIndexNow() awaits ensureIndexLoaded() and aborts without writing stale _lru.json if clear() bumps clearEpoch
+      const opfs3 = createMockOpfsRoot();
+      const cacheDir3 = await opfs3.root.getDirectoryHandle('alicehub-remote-cache', { create: true });
+      cacheDir3._files.set('old_chunk', new Uint8Array(1024));
+      let releaseScan;
+      const scanGate = new Promise((r) => { releaseScan = r; });
+      const origEntries3 = cacheDir3.entries.bind(cacheDir3);
+      cacheDir3.entries = async function* () {
+        await scanGate;
+        yield* origEntries3();
+      };
+      Object.defineProperty(navigator, 'storage', {
+        configurable: true,
+        value: { getDirectory: async () => opfs3.root },
+      });
+      const prevSetTimeout = globalThis.setTimeout;
+      const store3 = createPersistentChunkStore({ useOpfs: true, maxBytes: 8 * 1024 * 1024 });
+      try {
+        // Trigger scheduleIndexFlush immediately via mocked 2000ms timer
+        globalThis.setTimeout = (fn, ms, ...rest) =>
+          prevSetTimeout(fn, ms === 2000 ? 0 : ms, ...rest);
+        store3.registerExternalPut('fresh_chunk', 2048);
+      } finally {
+        globalThis.setTimeout = prevSetTimeout;
+      }
+      // Let flushIndexNow() enter ensureIndexLoaded() and pause on scanGate
+      await new Promise((r) => setTimeout(r, 10));
+      const clearP = store3.clear();
+      releaseScan();
+      await clearP;
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(cacheDir3._files.has('_lru.json'), false, 'flushIndexNow must not write stale _lru.json after clear()');
+      assert.equal(await store2.hasCachedAsync('valid_old'), true);
+      await store2.clear();
+    } finally {
+      Object.defineProperty(navigator, 'storage', { configurable: true, value: prevStorage });
+    }
+  });
+
+  it('awaits Safari 15.2-16.3 async FileSystemSyncAccessHandle methods in preload_worker.js and short-circuits enqueueHot on pendingWrites even when OPFS is enabled', async () => {
+    // 1. Async SyncAccessHandle mock (returns Promises from truncate/write/flush/close)
+    const asyncOpfs = createMockOpfsRoot();
+    const cacheDir = await asyncOpfs.root.getDirectoryHandle('alicehub-remote-cache', { create: true });
+    const origGetFH = cacheDir.getFileHandle.bind(cacheDir);
+    let asyncMethodCalls = 0;
+    cacheDir.getFileHandle = async (name, opts) => {
+      const fh = await origGetFH(name, opts);
+      const origCreateSync = fh.createSyncAccessHandle.bind(fh);
+      fh.createSyncAccessHandle = async () => {
+        const h = await origCreateSync();
+        return {
+          truncate: async (sz) => {
+            asyncMethodCalls += 1;
+            await new Promise((r) => setTimeout(r, 2));
+            return h.truncate(sz);
+          },
+          write: async (view, o) => {
+            asyncMethodCalls += 1;
+            await new Promise((r) => setTimeout(r, 2));
+            return h.write(view, o);
+          },
+          flush: async () => {
+            asyncMethodCalls += 1;
+            await new Promise((r) => setTimeout(r, 2));
+            return h.flush();
+          },
+          close: async () => {
+            asyncMethodCalls += 1;
+            await new Promise((r) => setTimeout(r, 2));
+            return h.close();
+          },
+        };
+      };
+      return fh;
+    };
+
+    const chunkSize = 16 * 1024;
+    const payload = new Uint8Array(chunkSize * 2);
+    for (let i = 0; i < payload.byteLength; i++) payload[i] = (i * 41 + 7) & 0xff;
+    const url = `${DEFAULT_CDN_BASE_URL}/safari/Data.afa`;
+    const server = createMockRangeServer({ [url]: payload });
+    const { factory } = createVmWorkerFactory({ fetchFn: server.fetchFn, opfsRoot: asyncOpfs.root });
+
+    const prevStorage = navigator.storage;
+    Object.defineProperty(navigator, 'storage', {
+      configurable: true,
+      value: { getDirectory: async () => asyncOpfs.root },
+    });
+    try {
+      const store = createPersistentChunkStore({ useOpfs: true, maxBytes: 8 * 1024 * 1024 });
+      const pool = createPreloadWorkerPool({
+        workerCount: 1,
+        chunkStore: store,
+        useOpfs: true,
+        workerFactory: factory,
+      });
+      const rf = createRemoteRangeFile({ url, size: payload.byteLength, name: 'Data.afa', chunkSize, chunkStore: store, fetchFn: server.fetchFn });
+
+      // Worker writes chunk 0 via async SyncAccessHandle
+      const res0 = await pool.enqueueIdle(rf.getChunkDescriptor(0));
+      assert.equal(res0.ok, true);
+      assert.equal(res0.opfsWritten, true, 'Async SyncAccessHandle write must succeed');
+      assert.ok(asyncMethodCalls >= 4, 'truncate, write, flush, close must all be awaited');
+      const written0 = cacheDir._files.get(rf.getChunkDescriptor(0).cacheKey);
+      assert.deepEqual(written0, payload.subarray(0, chunkSize));
+      assert.equal(asyncOpfs.getLockCollisions(), 0);
+
+      // 2. enqueueHot must short-circuit on chunkStore.getPendingWrite() EVEN WHEN isOpfsEnabled() === true!
+      const desc1 = rf.getChunkDescriptor(1);
+      const pendingChunk1 = payload.subarray(chunkSize, chunkSize * 2);
+      let releasePut1;
+      const put1Gate = new Promise((r) => { releasePut1 = r; });
+      const origGetFH2 = cacheDir.getFileHandle.bind(cacheDir);
+      cacheDir.getFileHandle = async (name, opts) => {
+        const fh = await origGetFH2(name, opts);
+        if (name === desc1.cacheKey) {
+          const origCW = fh.createWritable.bind(fh);
+          fh.createWritable = async () => {
+            await put1Gate;
+            return origCW();
+          };
+        }
+        return fh;
+      };
+
+      const reqBefore = server.requests.length;
+      const put1 = store.put(desc1.cacheKey, pendingChunk1);
+      let hotCbBytes = null;
+      const hotRes = await pool.enqueueHot({
+        ...desc1,
+        onBytes: (b) => { hotCbBytes = b; },
+      });
+      assert.equal(hotRes.ok, true);
+      assert.equal(hotRes.fromCache, true);
+      assert.deepEqual(hotRes.bytes, pendingChunk1);
+      assert.deepEqual(hotCbBytes, pendingChunk1);
+      assert.equal(server.requests.length, reqBefore, 'enqueueHot must not issue HTTP fetch when pendingWrite hits');
+
+      releasePut1();
+      await put1;
+      await store.clear();
+      pool.stop();
+    } finally {
+      Object.defineProperty(navigator, 'storage', { configurable: true, value: prevStorage });
+    }
+  });
+
+  it('caps preloader RAM fallback budget to 32 MiB (initial and mid-session), uses lazy readBytes in buildDetectEntries, and bounds .afa TOC warmup concurrency to 2', async () => {
+    // 1a. Initial OPFS disabled caps budgetBytes to 32 MiB even in aggressive mode with 512 MiB cacheLimitMb
+    const chunkSize = 256 * 1024;
+    const bigSize = 64 * 1024 * 1024; // 64 MiB
+    const ramStore = createPersistentChunkStore({ useOpfs: false, maxBytes: 512 * 1024 * 1024 });
+    const fakeBigRf = {
+      isRemoteRangeFile: true,
+      name: 'Big.afa',
+      size: bigSize,
+      chunkSize,
+      getChunkDescriptor: (idx) => ({
+        url: 'https://cdn.example/Big.afa',
+        start: idx * chunkSize,
+        end: Math.min(bigSize, (idx + 1) * chunkSize),
+        expectedLen: chunkSize,
+        cacheKey: `big_${idx}`,
+      }),
+      prefetchRange: async (start, end) => ({ bytesFetched: end - start, chunksFromCache: 0 }),
+    };
+    const ramPreloader = createStreamingPreloader(new Map([['Big.afa', fakeBigRf]]), {
+      mode: 'aggressive',
+      cacheLimitMb: 512,
+      chunkStore: ramStore,
+      workerFactory: () => null,
+      saveData: false,
+    });
+    assert.equal(ramPreloader.getStats().budgetBytes, 32 * 1024 * 1024, 'RAM fallback preloader budget must cap at 32 MiB');
+    ramPreloader.stop();
+
+    // 1b. Mid-session OPFS degradation stops feeder at 32 MiB
+    let opfsFlag = true;
+    let fetchedChunks = 0;
+    const degradingStore = {
+      isOpfsEnabled: () => opfsFlag,
+      setExternalPool: () => {},
+      getExternalPool: () => null,
+    };
+    const degradingRf = {
+      isRemoteRangeFile: true,
+      name: 'Degrade.afa',
+      size: bigSize,
+      chunkSize,
+      prefetchRange: async (start, end) => {
+        fetchedChunks += 1;
+        if (fetchedChunks >= 128) opfsFlag = false; // Degrade right at 32 MiB
+        return { bytesFetched: end - start, chunksFromCache: 0 };
+      },
+    };
+    const degradingPreloader = createStreamingPreloader(new Map([['Degrade.afa', degradingRf]]), {
+      mode: 'aggressive',
+      threads: 1,
+      cacheLimitMb: 512,
+      chunkStore: degradingStore,
+      workerFactory: () => null,
+      saveData: false,
+    });
+    await degradingPreloader.start();
+    assert.equal(degradingPreloader.getStats().preloadedBytes, 32 * 1024 * 1024, 'Mid-session OPFS degradation must halt preloading at 32 MiB');
+    degradingPreloader.stop();
+
+    // 2. buildDetectEntries uses lazy readBytes instead of eager arrayBuffer() on <= 512 KiB non-remote files
+    let eagerReads = 0;
+    const makeLazyBlob = (text) => {
+      const bytes = new TextEncoder().encode(text);
+      return {
+        size: bytes.byteLength,
+        slice(start = 0, end = bytes.byteLength) {
+          return {
+            async arrayBuffer() {
+              eagerReads += 1;
+              return bytes.slice(start, end).buffer;
+            },
+          };
+        },
+        async arrayBuffer() {
+          eagerReads += 1;
+          return bytes.buffer.slice(0);
+        },
+      };
+    };
+    const fileMap = new Map([
+      ['AliceStart.ini', makeLazyBlob('GameName = "TestGame"\nCodeName = "TestGame.ain"\n')],
+      ['TestGame.ain', makeLazyBlob('VERS\x00\x00\x00\x04')],
+      ['SmallAsset.png', makeLazyBlob('PNG_NOT_NEEDED_BY_DETECT')],
+    ]);
+    const detectEntries = await buildDetectEntries(fileMap);
+    assert.equal(eagerReads, 0, 'buildDetectEntries must not eagerly read non-remote <= 512 KiB files');
+    assert.equal(typeof detectEntries.find((e) => e.path === 'AliceStart.ini').readBytes, 'function');
+    const detected = await detectGameFromFiles(detectEntries, { sourceName: 'testgame' });
+    assert.equal(detected.engine, 'xsystem4');
+    assert.equal(detected.title, 'TestGame');
+    assert.equal(eagerReads, 1, 'Only AliceStart.ini should be lazily read during detection (not SmallAsset.png)');
+
+    // 3. preloadStreamingArchiveHeaders bounds per-archive .afa TOC chunk enqueues to <= 2 concurrent
+    const afaChunkSize = 256 * 1024;
+    const afaSize = 8 * 1024 * 1024;
+    const hdrBytes = new Uint8Array(afaChunkSize);
+    hdrBytes.set(new TextEncoder().encode('AFAH'), 0);
+    const dv = new DataView(hdrBytes.buffer);
+    dv.setUint32(4, 0x1c, true);
+    hdrBytes.set(new TextEncoder().encode('AlicArch'), 8);
+    hdrBytes.set(new TextEncoder().encode('INFO'), 28);
+    dv.setUint32(32, 3 * 1024 * 1024, true); // infoSize = 3 MiB -> tocEnd = 28 + 3 MiB (12+ chunks)
+
+    let activeHot = 0;
+    let maxActiveHot = 0;
+    let totalTocCalls = 0;
+    const mockPool = {
+      enqueueHot: async (desc) => {
+        activeHot += 1;
+        maxActiveHot = Math.max(maxActiveHot, activeHot);
+        totalTocCalls += 1;
+        await new Promise((r) => setTimeout(r, 8));
+        activeHot -= 1;
+        const isFirst = desc.start === 0;
+        const out = isFirst ? hdrBytes : new Uint8Array(desc.expectedLen);
+        return { ok: true, fromCache: false, size: out.byteLength, bytes: out };
+      },
+    };
+    const mockAfa = {
+      isRemoteRangeFile: true,
+      name: 'LargeCG.afa',
+      size: afaSize,
+      chunkSize: afaChunkSize,
+      getChunkDescriptor: (idx) => ({
+        url: 'https://cdn.example/LargeCG.afa',
+        start: idx * afaChunkSize,
+        end: Math.min(afaSize, (idx + 1) * afaChunkSize),
+        expectedLen: afaChunkSize,
+        cacheKey: `afa_${idx}`,
+      }),
+    };
+    await preloadStreamingArchiveHeaders(new Map([['LargeCG.afa', mockAfa]]), {
+      preloadPool: mockPool,
+      maxTotalBytes: 8 * 1024 * 1024,
+      concurrency: 1,
+    });
+    assert.equal(totalTocCalls, 8, `Expected 8 TOC chunks warmed (2 MiB cap), got ${totalTocCalls}`);
+    assert.equal(maxActiveHot, 2, `Per-archive .afa TOC warmup must bound concurrency to 2, got ${maxActiveHot}`);
   });
 });

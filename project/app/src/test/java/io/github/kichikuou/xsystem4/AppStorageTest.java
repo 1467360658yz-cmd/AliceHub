@@ -504,6 +504,62 @@ public class AppStorageTest {
         assertEquals("save", read(new File(blocked, "Game/slot.asd")));
     }
 
+    @Test
+    public void failureNoticeResetsAcrossCustomPublicDirectorySwitchAndRetry() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = enableSharedStorage(context);
+        AppSettings.INSTANCE.setPublicStorageDirectory(context, null);
+        File blockedDefault = new File(volume, "AliceHub/saves");
+        write(blockedDefault, "occupied-default");
+        File privateSave = new File(context.getFilesDir(), "saves/Game/slot.asd");
+        write(privateSave, "save");
+        AppStorage storage = AppStorage.INSTANCE;
+
+        // 1. Initial failure arms notice once.
+        assertFalse(storage.preparePublicStorage(context));
+        assertTrue(storage.hasPendingPublicStorageFailureNotice(context));
+        assertTrue(storage.consumePublicStorageFailureNotice(context));
+        assertFalse(storage.hasPendingPublicStorageFailureNotice(context));
+        assertFalse(storage.consumePublicStorageFailureNotice(context));
+
+        // 2. Non-retry re-attempt on the same root keeps notice suppressed.
+        assertFalse(storage.preparePublicStorage(context, false, progress -> kotlin.Unit.INSTANCE));
+        assertFalse(storage.hasPendingPublicStorageFailureNotice(context));
+        assertFalse(storage.consumePublicStorageFailureNotice(context));
+
+        // 3. Explicit retry on the same root resets notice so the user sees the failure again.
+        assertFalse(storage.preparePublicStorage(context, true, progress -> kotlin.Unit.INSTANCE));
+        assertTrue(storage.hasPendingPublicStorageFailureNotice(context));
+        assertTrue(storage.consumePublicStorageFailureNotice(context));
+        assertFalse(storage.consumePublicStorageFailureNotice(context));
+
+        // 4. Switching to a different custom public storage directory resets notice on failure.
+        File customRoot = new File(volume, "CustomDir/AliceHub");
+        File blockedCustom = new File(customRoot, "saves");
+        write(blockedCustom, "occupied-custom");
+        AppSettings.INSTANCE.setPublicStorageDirectory(context, customRoot.getAbsolutePath());
+        try {
+            assertFalse(storage.preparePublicStorage(context));
+            assertTrue(storage.hasPendingPublicStorageFailureNotice(context));
+            assertTrue(storage.consumePublicStorageFailureNotice(context));
+            assertFalse(storage.consumePublicStorageFailureNotice(context));
+
+            // 5. Completing migration resets notice state so a future failure on the same root notifies again.
+            assertTrue(blockedCustom.delete());
+            assertTrue(storage.preparePublicStorage(context));
+            assertFalse(storage.hasPendingPublicStorageFailureNotice(context));
+
+            File secondPrivateSave = new File(context.getFilesDir(), "saves/Game2/slot.asd");
+            write(secondPrivateSave, "save2");
+            write(new File(customRoot, "saves/Game2"), "occupied-game2");
+            assertFalse(storage.preparePublicStorage(context));
+            assertTrue(storage.hasPendingPublicStorageFailureNotice(context));
+            assertTrue(storage.consumePublicStorageFailureNotice(context));
+        } finally {
+            AppSettings.INSTANCE.setPublicStorageDirectory(context, null);
+        }
+    }
+
     private File enableSharedStorage(Context context) throws IOException {
         File volume = tmp.newFolder();
         ShadowEnvironment.setExternalStorageDirectory(volume.toPath());

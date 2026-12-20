@@ -9,6 +9,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifdef ALICEHUB_VITA
+#include <psp2/io/stat.h>
+#endif
 
 static const ModsGame games[] = {
     {"rance10", MODS_ARCHIVE, {"Rance10.ain"}},
@@ -85,10 +88,18 @@ const ModsGame *mods_game_virtual(const char *directory, HubEngine engine,
         if (overridden)
             continue;
         char path[HUB_PATH_SIZE];
-        struct stat st;
-        if (!mods_path(path, directory, entry->d_name) || lstat(path, &st) || !S_ISREG(st.st_mode) ||
-            st.st_size <= 0)
+        if (!mods_path(path, directory, entry->d_name))
             continue;
+#ifdef ALICEHUB_VITA
+        /* VitaSDK newlib struct stat.st_size is 32-bit signed off_t (overflows >= 2 GiB .afa files). */
+        SceIoStat io_st;
+        if (sceIoGetstat(path, &io_st) < 0 || !SCE_S_ISREG(io_st.st_mode) || io_st.st_size <= 0)
+            continue;
+#else
+        struct stat st;
+        if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0)
+            continue;
+#endif
         if (!consider_top_level_name(entry->d_name, engine, &match)) {
             excluded = true;
             break;

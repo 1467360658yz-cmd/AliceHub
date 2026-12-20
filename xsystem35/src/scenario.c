@@ -21,6 +21,7 @@
 */
 /* $Id: scenario.c,v 1.30 2003/04/25 17:23:55 chikama Exp $ */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,8 @@ int sl_index;
 bool sl_is_s380;
 
 static void pop_state(uint8_t tag);
+
+#define SL_MAX_STACK_SIZE (16 * 1024 * 1024)
 
 static uint8_t *stack_buf;
 static uint8_t *stack_top;
@@ -64,14 +67,27 @@ static dridata *dfile;   // dri object for current page
 static dridata *datatbl; // dri object for data table
 
 static void stack_reserve(int size) {
-	if (size <= 0 || stack_top + size <= stack_buf + stack_size)
+	if (size <= 0)
 		return;
-	int n = stack_top - stack_buf;
-	while (n + size > stack_size)
-		stack_size *= 2;
-	stack_buf = realloc(stack_buf, stack_size);
-	if (!stack_buf)
+	int n = (int)(stack_top - stack_buf);
+	if (size <= stack_size - n)
+		return;
+	if (n > INT_MAX - size)
+		SYSERROR("stack overflow");
+	int need = n + size;
+	int new_size = stack_size > 0 ? stack_size : 1024;
+	while (need > new_size) {
+		if (new_size > INT_MAX / 2) {
+			new_size = need;
+			break;
+		}
+		new_size *= 2;
+	}
+	uint8_t *next = realloc(stack_buf, (size_t)new_size);
+	if (!next)
 		NOMEMERR();
+	stack_buf = next;
+	stack_size = new_size;
 	stack_top = stack_buf + n;
 }
 
@@ -413,10 +429,20 @@ struct save_stack_frame {
 
 struct save_stack_frame *push_save_stack_frame(int size, struct save_stack_frame *next) {
 	struct save_stack_frame *f =
-		malloc(sizeof(struct save_stack_frame) + sizeof(int) * size);
+		malloc(sizeof(struct save_stack_frame) + sizeof(int) * (size_t)size);
+	if (!f)
+		NOMEMERR();
 	f->next = next;
 	f->len = size;
 	return f;
+}
+
+static void free_save_stack_frames(struct save_stack_frame *frame) {
+	while (frame) {
+		struct save_stack_frame *next = frame->next;
+		free(frame);
+		frame = next;
+	}
 }
 
 uint8_t *sl_saveStack(enum save_format format, int *size_out) {
@@ -549,32 +575,92 @@ uint8_t *sl_saveStack(enum save_format format, int *size_out) {
 }
 
 void sl_loadStack(enum save_format format, uint8_t *unaligned_data, int size) {
+	if (size < 0 || size > SL_MAX_STACK_SIZE || (size > 0 && !unaligned_data)) {
+		WARNING("Invalid stack size in savedata: %d", size);
+		return;
+	}
 	if (format != SAVEFMT_XSYS35) {
 		if (size > stack_size) {
-			while (size > stack_size)
-				stack_size *= 2;
-			free(stack_buf);
-			stack_buf = malloc(stack_size);
-			if (!stack_buf)
+			int new_size = stack_size > 0 ? stack_size : 1024;
+			while (size > new_size) {
+				if (new_size > INT_MAX / 2) {
+					new_size = size;
+					break;
+				}
+				new_size *= 2;
+			}
+			uint8_t *next = malloc((size_t)new_size);
+			if (!next)
 				NOMEMERR();
+			free(stack_buf);
+			stack_buf = next;
+			stack_size = new_size;
 		}
-		memcpy(stack_buf, unaligned_data, size);
+		if (size > 0)
+			memcpy(stack_buf, unaligned_data, (size_t)size);
 		stack_top = stack_buf + size;
 		return;
 	}
 
 	// Deserialize from the stack format used in old versions of xsystem35.
-	int *data = malloc(size);
-	memcpy(data, unaligned_data, size);
-	struct save_stack_frame *frame = NULL;
+	if ((size_t)size % sizeof(int) != 0) {
+		WARNING("Unaligned xsystem35 stack size: %d", size);
+		return;
+	}
+	if (size == 0) {
+		stack_top = stack_buf;
+		return;
+	}
 
-	for (int *p = data + size / sizeof(int); p > data;) {
-		int len = p[-2] + 2;
+	int *data = malloc((size_t)size);
+	if (!data)
+		NOMEMERR();
+	memcpy(data, unaligned_data, (size_t)size);
+	struct save_stack_frame *frame = NULL;
+	bool valid = true;
+
+	for (int *p = data + (size_t)size / sizeof(int); p > data;) {
+		if (p - data < 2) {
+			valid = false;
+			break;
+		}
+		int raw_len = p[-2];
+		if (raw_len < 0 || (size_t)raw_len > (size_t)(p - data) - 2u) {
+			valid = false;
+			break;
+		}
+		int len = raw_len + 2;
 		p -= len;
+		switch (p[len - 1]) {
+		case SAVE_NEARJMP:
+			valid = (len == 3);
+			break;
+		case SAVE_FARJMP:
+			valid = (len == 4);
+			break;
+		case SAVE_VARIABLE:
+			valid = (len >= 5);
+			break;
+		case SAVE_TXXSTATE:
+			valid = (len == 5 &&
+			         (p[2] == TxxTEXTCOLOR || p[2] == TxxTEXTSIZE || p[2] == TxxTEXTLOC));
+			break;
+		default:
+			valid = false;
+			break;
+		}
+		if (!valid)
+			break;
 		frame = push_save_stack_frame(len, frame);
-		memcpy(frame->buf, p, len * sizeof(int));
+		memcpy(frame->buf, p, (size_t)len * sizeof(int));
 	}
 	free(data);
+
+	if (!valid) {
+		WARNING("Invalid xsystem35 stack frame data");
+		free_save_stack_frames(frame);
+		return;
+	}
 
 	stack_top = stack_buf;
 	for (struct save_stack_frame *f = frame; f;) {

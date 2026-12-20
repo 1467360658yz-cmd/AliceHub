@@ -78,6 +78,34 @@ export function createPersistentChunkStore({
     return opfsDirPromise;
   }
 
+  function mergeHistoricalEntries(historical) {
+    // Snapshot all in-session entries (inserted before or during async load via put/registerExternalPut)
+    // so historical entries load FIRST and in-session entries are re-inserted at the MRU end cleanly.
+    const sessionSnapshot = Array.from(index.entries());
+    index.clear();
+    totalBytes = 0;
+    for (const item of historical) {
+      if (!item || typeof item.k !== 'string' || !(item.s > 0)) continue;
+      const prev = index.get(item.k);
+      if (prev) {
+        totalBytes = Math.max(0, totalBytes - prev.size);
+        index.delete(item.k);
+      }
+      index.set(item.k, { size: item.s, lastUsed: Number(item.t) || 0 });
+      totalBytes += item.s;
+    }
+    for (const [k, meta] of sessionSnapshot) {
+      if (!meta || !(meta.size > 0)) continue;
+      const prev = index.get(k);
+      if (prev) {
+        totalBytes = Math.max(0, totalBytes - prev.size);
+        index.delete(k);
+      }
+      index.set(k, meta);
+      totalBytes += meta.size;
+    }
+  }
+
   async function ensureIndexLoaded() {
     if (indexLoadPromise) return indexLoadPromise;
     const epoch = clearEpoch;
@@ -90,14 +118,13 @@ export function createPersistentChunkStore({
         const parsed = JSON.parse(await file.text());
         if (epoch !== clearEpoch) return;
         if (parsed && Array.isArray(parsed.entries)) {
+          const historical = [];
           for (const item of parsed.entries) {
             if (item && typeof item.k === 'string' && typeof item.s === 'number' && item.s > 0) {
-              if (!index.has(item.k)) {
-                index.set(item.k, { size: item.s, lastUsed: Number(item.t) || 0 });
-                totalBytes += item.s;
-              }
+              historical.push({ k: item.k, s: item.s, t: Number(item.t) || 0 });
             }
           }
+          mergeHistoricalEntries(historical);
           return;
         }
       } catch {
@@ -111,8 +138,8 @@ export function createPersistentChunkStore({
           try {
             const f = await handle.getFile();
             if (f.size > 0) {
-              scanned.push({ name, size: f.size, lastUsed: f.lastModified || 0 });
-            } else {
+              scanned.push({ k: name, s: f.size, t: f.lastModified || 0 });
+            } else if (!pendingWrites.has(name) && !externalPool?.isInFlight?.(name)) {
               // Remove orphaned 0-byte chunk files left by interrupted writes
               dir.removeEntry(name).catch(() => {});
             }
@@ -120,13 +147,9 @@ export function createPersistentChunkStore({
             // ignore unreadable chunk
           }
         }
-        scanned.sort((a, b) => a.lastUsed - b.lastUsed);
-        for (const item of scanned) {
-          if (!index.has(item.name)) {
-            index.set(item.name, { size: item.size, lastUsed: item.lastUsed });
-            totalBytes += item.size;
-          }
-        }
+        if (epoch !== clearEpoch) return;
+        scanned.sort((a, b) => a.t - b.t);
+        mergeHistoricalEntries(scanned);
       } catch {
         // ignore
       }
@@ -143,8 +166,11 @@ export function createPersistentChunkStore({
   }
 
   async function flushIndexNow() {
+    const epoch = clearEpoch;
+    await ensureIndexLoaded();
+    if (epoch !== clearEpoch) return;
     const dir = await getCacheDir();
-    if (!dir) return;
+    if (!dir || epoch !== clearEpoch) return;
     const entries = [];
     for (const [k, v] of index.entries()) {
       entries.push({ k, s: v.size, t: v.lastUsed });
@@ -441,9 +467,19 @@ export function createPersistentChunkStore({
     return pendingWrites.has(key) || index.has(key);
   }
 
+  function getPendingWrite(rawKey, expectedSize = 0) {
+    const key = sanitizeCacheKey(rawKey);
+    const pending = pendingWrites.get(key);
+    const bytes = pending?.bytes;
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength <= 0) return null;
+    if (expectedSize > 0 && bytes.byteLength !== expectedSize) return null;
+    return bytes;
+  }
+
   return {
     get,
     put,
+    getPendingWrite,
     registerExternalPut,
     deleteExternalKey,
     hasCached,

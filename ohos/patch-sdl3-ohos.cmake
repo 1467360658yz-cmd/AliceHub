@@ -194,6 +194,97 @@ bool SDL_OpenHarmonyToggleSystemBars(bool status_bar, bool navigation_bar);]=])
 # ---------------------------------------------------------------------------
 set(ohos_core_c "${SOURCE_DIR}/src/core/openharmony/SDL_openharmony.c")
 
+# Fix 9: Include SDL_openharmonywindow.h in SDL_openharmony.c for OPENHARMONY_Window teardown guards
+sdl3_patch_exact("${ohos_core_c}" "Fix 9: Include SDL_openharmonywindow.h in SDL_openharmony.c"
+[=[#include "../../video/openharmony/SDL_openharmonyvideo.h"
+#include "../../video/openharmony/SDL_openharmonyevents.h"]=]
+[=[#include "../../video/openharmony/SDL_openharmonyvideo.h"
+#include "../../video/openharmony/SDL_openharmonyevents.h"
+#include "../../video/openharmony/SDL_openharmonywindow.h"]=])
+
+# Fix 9: Guard IME callbacks under ohos_activity_mutex + SDL_OpenHarmonyIsVideoActive() && OPENHARMONY_Window
+sdl3_patch_exact("${ohos_core_c}" "Fix 9: Guard IME insert/delete/show/hide callbacks against SDL_Quit teardown race"
+[=[// Called by the IME controller for insertText events.
+static napi_value SDL_JS_IME_Controller_OnInsertText(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    napi_value text = argv[0];
+    char *utf8 = CreateSDLStringFromNAPIValue(env, text);
+    if (utf8) {
+        SDL_SendKeyboardText(utf8);
+        SDL_free(utf8);
+    }
+    return GetNapiUndefined(env);
+}
+
+// Called by the IME controller for deleteLeft events.
+static napi_value SDL_JS_IME_Controller_OnDeleteLeft(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    napi_value number = argv[0];
+    const int total = GetNapiInt(env, number, 0);
+    for (int i = 0; i < total; i++) {
+        SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, true);
+        SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, false);
+    }
+    return GetNapiUndefined(env);
+}]=]
+[=[// Called by the IME controller for insertText events.
+static napi_value SDL_JS_IME_Controller_OnInsertText(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    napi_value text = argv[0];
+    char *utf8 = CreateSDLStringFromNAPIValue(env, text);
+    if (utf8) {
+        SDL_OpenHarmonyLockActivityMutex();
+        if (SDL_OpenHarmonyIsVideoActive() && OPENHARMONY_Window) {
+            SDL_SendKeyboardText(utf8);
+        }
+        SDL_OpenHarmonyUnlockActivityMutex();
+        SDL_free(utf8);
+    }
+    return GetNapiUndefined(env);
+}
+
+// Called by the IME controller for deleteLeft events.
+static napi_value SDL_JS_IME_Controller_OnDeleteLeft(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    napi_value number = argv[0];
+    const int total = GetNapiInt(env, number, 0);
+    if (total > 0) {
+        SDL_OpenHarmonyLockActivityMutex();
+        if (SDL_OpenHarmonyIsVideoActive() && OPENHARMONY_Window) {
+            for (int i = 0; i < total; i++) {
+                SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, true);
+                SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, false);
+            }
+        }
+        SDL_OpenHarmonyUnlockActivityMutex();
+    }
+    return GetNapiUndefined(env);
+}]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 9: Guard SDL_SendScreenKeyboardShown against SDL_Quit teardown race"
+[=[    SDL_SendScreenKeyboardShown();
+    SDL_free(userdata);]=]
+[=[    SDL_OpenHarmonyLockActivityMutex();
+    if (SDL_OpenHarmonyIsVideoActive() && OPENHARMONY_Window) {
+        SDL_SendScreenKeyboardShown();
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+    SDL_free(userdata);]=])
+
+sdl3_patch_exact("${ohos_core_c}" "Fix 9: Guard SDL_SendScreenKeyboardHidden against SDL_Quit teardown race"
+[=[    SDL_SendScreenKeyboardHidden();
+    return GetNapiUndefined(env);]=]
+[=[    SDL_OpenHarmonyLockActivityMutex();
+    if (SDL_OpenHarmonyIsVideoActive() && OPENHARMONY_Window) {
+        SDL_SendScreenKeyboardHidden();
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+    return GetNapiUndefined(env);]=])
+
 # Fix 1 (NAPI safety): Harden CallNapiMethod against null/non-function targets & pending JS exceptions
 sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallNapiMethod function check and exception clearing"
 [=[static napi_value CallNapiMethod(napi_env env, napi_value obj, const char *method, int num_args, napi_value *args)
@@ -778,7 +869,7 @@ static void CallJSChangeMousePointer(napi_env env, napi_value js_callback, void 
     napi_close_handle_scope(env, scope);
 }]=])
 
-sdl3_patch_exact("${ohos_core_c}" "Fix 1: CallJSSystemLocaleChanged handle scope"
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 1+9: CallJSSystemLocaleChanged handle scope and teardown guard"
 [=[// this function is called from the main Javascript thread when it's convenient to fire it.
 static void CallJSSystemLocaleChanged(napi_env env, napi_value js_callback, void *context, void *userdata)
 {
@@ -798,6 +889,25 @@ static void CallJSSystemLocaleChanged(napi_env env, napi_value js_callback, void
     }
     if (UpdateSystemLocale(env)) {
         SDL_SendLocaleChangedEvent();
+    }
+    napi_close_handle_scope(env, scope);
+}]=]
+[=[// this function is called from the main Javascript thread when it's convenient to fire it.
+static void CallJSSystemLocaleChanged(napi_env env, napi_value js_callback, void *context, void *userdata)
+{
+    if (!env) {
+        return;
+    }
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(env, &scope) != napi_ok || !scope) {
+        return;
+    }
+    if (UpdateSystemLocale(env)) {
+        SDL_OpenHarmonyLockActivityMutex();
+        if (SDL_OpenHarmonyIsVideoActive() && OPENHARMONY_Window) {
+            SDL_SendLocaleChangedEvent();
+        }
+        SDL_OpenHarmonyUnlockActivityMutex();
     }
     napi_close_handle_scope(env, scope);
 }]=])
@@ -1663,7 +1773,7 @@ sdl3_patch_exact("${sdl_root_cmake}" "Fix 6: Link native_window for OH_NativeWin
 # 2. include/SDL3/SDL_system.h & src/dynapi/SDL_dynapi.sym (Fix 2 public export)
 # ---------------------------------------------------------------------------
 set(sdl_system_h "${SOURCE_DIR}/include/SDL3/SDL_system.h")
-sdl3_patch_exact_or_upgrade("${sdl_system_h}" "Fix 2+8: Declare OpenHarmony surface/lifecycle/pointer helpers in SDL_system.h"
+sdl3_patch_exact_or_upgrade2("${sdl_system_h}" "Fix 2+8+9: Declare OpenHarmony surface/lifecycle/pointer/video-active helpers in SDL_system.h"
 [=[extern SDL_DECLSPEC bool SDLCALL SDL_RequestOpenHarmonyPermission(const char *permission, SDL_RequestOpenHarmonyPermissionCallback cb, void *userdata);
 
 #endif /* SDL_PLATFORM_OPENHARMONY */]=]
@@ -1677,10 +1787,18 @@ extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void);
 extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyHasValidSurface(void);
 extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);
 
+#endif /* SDL_PLATFORM_OPENHARMONY */]=]
+[=[extern SDL_DECLSPEC bool SDLCALL SDL_RequestOpenHarmonyPermission(const char *permission, SDL_RequestOpenHarmonyPermissionCallback cb, void *userdata);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonySetSurfaceCallbacks(void (*on_created)(void), void (*on_destroyed)(void));
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyHasValidSurface(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsVideoActive(void);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);
+
 #endif /* SDL_PLATFORM_OPENHARMONY */]=])
 
 set(sdl_dynapi_sym "${SOURCE_DIR}/src/dynapi/SDL_dynapi.sym")
-sdl3_patch_exact_or_upgrade("${sdl_dynapi_sym}" "Fix 2+8: Export OpenHarmony surface/lifecycle/pointer helpers in SDL_dynapi.sym"
+sdl3_patch_exact_or_upgrade2("${sdl_dynapi_sym}" "Fix 2+8+9: Export OpenHarmony surface/lifecycle/pointer/video-active helpers in SDL_dynapi.sym"
 [=[    # extra symbols go here (don't modify this line)]=]
 [=[    SDL_OpenHarmonySetSurfaceCallbacks;
     # extra symbols go here (don't modify this line)]=]
@@ -1688,13 +1806,19 @@ sdl3_patch_exact_or_upgrade("${sdl_dynapi_sym}" "Fix 2+8: Export OpenHarmony sur
     SDL_OpenHarmonyIsInBackground;
     SDL_OpenHarmonyHasValidSurface;
     SDL_OpenHarmonyGetLastPointerPosition;
+    # extra symbols go here (don't modify this line)]=]
+[=[    SDL_OpenHarmonySetSurfaceCallbacks;
+    SDL_OpenHarmonyIsInBackground;
+    SDL_OpenHarmonyHasValidSurface;
+    SDL_OpenHarmonyIsVideoActive;
+    SDL_OpenHarmonyGetLastPointerPosition;
     # extra symbols go here (don't modify this line)]=])
 
 # ---------------------------------------------------------------------------
 # 3. src/video/openharmony/SDL_openharmonyvideo.h & .c (Fix 4 + Fix 5)
 # ---------------------------------------------------------------------------
 set(ohos_video_h "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.h")
-sdl3_patch_exact_or_upgrade2("${ohos_video_h}" "Fix 5+8: Declare OpenHarmony activity mutex & surface state helpers"
+sdl3_patch_exact_or_upgrade3("${ohos_video_h}" "Fix 5+6+8+9: Declare OpenHarmony activity mutex, surface state, deferred resize/theme & video-active helpers"
 [=[// Get the app's current native window.
 extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);]=]
 [=[// Get the app's current native window.
@@ -1726,15 +1850,27 @@ extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void);
 extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyHasValidSurface(void);
 extern bool SDL_OpenHarmonyConsumeSurfaceChanged(void);
 extern bool SDL_OpenHarmonyVideoSurfaceDestroyedMatched(void *component, void *window);
-extern void SDL_OpenHarmonySetLastPointerPosition(int x, int y);
-extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);]=])
-
-sdl3_patch_exact("${ohos_video_h}" "Fix 6: Declare OpenHarmony deferred resize & theme helpers"
-[=[extern bool SDL_OpenHarmonyVideoSurfaceDestroyedMatched(void *component, void *window);]=]
-[=[extern bool SDL_OpenHarmonyVideoSurfaceDestroyedMatched(void *component, void *window);
 extern void SDL_OpenHarmonyQueueSystemTheme(SDL_SystemTheme theme);
 extern bool SDL_OpenHarmonyConsumePendingResizeLocked(int *w, int *h);
-extern bool SDL_OpenHarmonyConsumePendingThemeLocked(SDL_SystemTheme *theme);]=])
+extern bool SDL_OpenHarmonyConsumePendingThemeLocked(SDL_SystemTheme *theme);
+extern void SDL_OpenHarmonySetLastPointerPosition(int x, int y);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);]=]
+[=[// Get the app's current native window.
+extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyGetNativeWindowPointersLocked(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyLockActivityMutex(void);
+extern void SDL_OpenHarmonyUnlockActivityMutex(void);
+extern void SDL_OpenHarmonySetBackgroundState(bool in_background);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyHasValidSurface(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsVideoActive(void);
+extern bool SDL_OpenHarmonyConsumeSurfaceChanged(void);
+extern bool SDL_OpenHarmonyVideoSurfaceDestroyedMatched(void *component, void *window);
+extern void SDL_OpenHarmonyQueueSystemTheme(SDL_SystemTheme theme);
+extern bool SDL_OpenHarmonyConsumePendingResizeLocked(int *w, int *h);
+extern bool SDL_OpenHarmonyConsumePendingThemeLocked(SDL_SystemTheme *theme);
+extern void SDL_OpenHarmonySetLastPointerPosition(int x, int y);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);]=])
 
 set(ohos_video_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.c")
 sdl3_patch_exact_or_upgrade("${ohos_video_c}" "Fix 5+6: Include pthread.h and external_window.h in SDL_openharmonyvideo.c"
@@ -2579,7 +2715,32 @@ sdl3_patch_exact("${ohos_video_c}" "Fix 8: Fix OPENHARMONY_SuspendScreenSaver po
     return SDL_OpenHarmonyChangeScreenSaver(_this->suspend_screensaver);
 }]=])
 
-sdl3_patch_exact_or_upgrade2("${ohos_video_c}" "Fix 5+6+8: Add OPENHARMONY_VideoPreQuit barrier and clean OPENHARMONY_VideoQuit"
+sdl3_patch_exact("${ohos_video_c}" "Fix 9: Add atomic ohos_video_active and export SDL_OpenHarmonyIsVideoActive"
+[=[#define OPENHARMONY_GLES_DestroyContext   SDL_EGL_DestroyContext]=]
+[=[#define OPENHARMONY_GLES_DestroyContext   SDL_EGL_DestroyContext
+
+static bool ohos_video_active = false;
+
+SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsVideoActive(void)
+{
+    return __atomic_load_n(&ohos_video_active, __ATOMIC_ACQUIRE);
+}]=])
+
+sdl3_patch_exact("${ohos_video_c}" "Fix 9: Mark ohos_video_active true in OPENHARMONY_VideoInit"
+[=[    OPENHARMONY_InitClipboard(_this);
+
+    // We're done!
+    return true;]=]
+[=[    OPENHARMONY_InitClipboard(_this);
+
+    SDL_OpenHarmonyLockActivityMutex();
+    __atomic_store_n(&ohos_video_active, true, __ATOMIC_RELEASE);
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    // We're done!
+    return true;]=])
+
+sdl3_patch_exact_or_upgrade3("${ohos_video_c}" "Fix 5+6+8+9: Add OPENHARMONY_VideoPreQuit barrier with ohos_video_active reset and clean OPENHARMONY_VideoQuit"
 [=[void OPENHARMONY_VideoQuit(SDL_VideoDevice *_this)
 {
     OPENHARMONY_QuitClipboard(_this);]=]
@@ -2604,6 +2765,21 @@ sdl3_patch_exact_or_upgrade2("${ohos_video_c}" "Fix 5+6+8: Add OPENHARMONY_Video
 {
     (void) _this;
     SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_Window = NULL;
+    ohos_surface_changed = false;
+    ohos_pending_resize = false;
+    SDL_OpenHarmonyUnlockActivityMutex();
+}
+
+void OPENHARMONY_VideoQuit(SDL_VideoDevice *_this)
+{
+    OPENHARMONY_VideoPreQuit(_this);
+    OPENHARMONY_QuitClipboard(_this);]=]
+[=[static void OPENHARMONY_VideoPreQuit(SDL_VideoDevice *_this)
+{
+    (void) _this;
+    SDL_OpenHarmonyLockActivityMutex();
+    __atomic_store_n(&ohos_video_active, false, __ATOMIC_RELEASE);
     OPENHARMONY_Window = NULL;
     ohos_surface_changed = false;
     ohos_pending_resize = false;
@@ -3016,7 +3192,7 @@ sdl3_patch_exact_or_upgrade2("${ohos_window_c}" "Fix 6+7+8: Reference OHNativeWi
         }
     }]=])
 
-sdl3_patch_exact_or_upgrade("${ohos_window_c}" "Fix 5+6: Consume surface_changed/pending resize & unlock mutex in OPENHARMONY_CreateWindow"
+sdl3_patch_exact_or_upgrade2("${ohos_window_c}" "Fix 5+6+9: Apply pending resize if dimensions changed during OPENHARMONY_CreateWindow & unlock mutex"
 [=[    window->internal = data;
     OPENHARMONY_Window = window;
 
@@ -3039,6 +3215,24 @@ endfunction:
     OPENHARMONY_Window = window;
     (void) SDL_OpenHarmonyConsumeSurfaceChanged();
     (void) SDL_OpenHarmonyConsumePendingResizeLocked(NULL, NULL);
+
+endfunction:
+
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    return result;]=]
+[=[    window->internal = data;
+    OPENHARMONY_Window = window;
+    (void) SDL_OpenHarmonyConsumeSurfaceChanged();
+    {
+        int pw = 0;
+        int ph = 0;
+        if (SDL_OpenHarmonyConsumePendingResizeLocked(&pw, &ph) &&
+            pw > 0 && ph > 0 && (pw != window->w || ph != window->h)) {
+            window->w = pw;
+            window->h = ph;
+        }
+    }
 
 endfunction:
 
@@ -3218,7 +3412,7 @@ sdl3_patch_exact("${ohos_opengl_c}" "Fix 6: Include external_window.h in SDL_ope
 [=[#include <native_window/external_window.h>
 #include "../SDL_egl_c.h"]=])
 
-sdl3_patch_exact_or_upgrade2("${ohos_opengl_c}" "Fix 5+6+8: Unlock activity mutex across all EGL IPC calls in SyncSurfaceLocked, MakeCurrent, CreateContext & SwapWindow"
+sdl3_patch_exact_or_upgrade3("${ohos_opengl_c}" "Fix 5+6+8+9: Unlock activity mutex across EGL IPC & sync SDL3 TLS GL context on detach/rebind"
 [=[bool OPENHARMONY_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
 {
     if (window && context) {
@@ -3783,6 +3977,308 @@ bool OPENHARMONY_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
     }
 
     return result;
+}]=]
+[=[static void OPENHARMONY_GLES_UpdateCurrentGLState(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+{
+    if (!_this) {
+        return;
+    }
+    _this->current_glwin = window;
+    _this->current_glctx = context;
+    SDL_SetTLS(&_this->current_glwin_tls, window, NULL);
+    SDL_SetTLS(&_this->current_glctx_tls, context, NULL);
+}
+
+void OPENHARMONY_GLES_SyncSurfaceLocked(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    if (!window || !window->internal || !(window->flags & SDL_WINDOW_OPENGL)) {
+        return;
+    }
+
+    SDL_WindowData *data = window->internal;
+    for (int pass = 0; pass < 2; pass++) {
+        if (!SDL_OpenHarmonyHasValidSurface()) {
+            EGLSurface old_surface = data->egl_surface;
+            void *old_window = data->native_window;
+            if (old_surface != EGL_NO_SURFACE) {
+                data->egl_surface = EGL_NO_SURFACE;
+                data->backup_done = true;
+            }
+            data->native_window = NULL;
+            data->native_xcomponent = NULL;
+            if (old_surface != EGL_NO_SURFACE || old_window != NULL) {
+                SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_SURFACE_POINTER, EGL_NO_SURFACE);
+                SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_XCOMPONENT_POINTER, NULL);
+                SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_WINDOW_POINTER, NULL);
+                SDL_OpenHarmonyUnlockActivityMutex();
+                SDL_GLContext cur_ctx = NULL;
+                int interval = 0;
+                bool got_interval = false;
+                if (old_surface != EGL_NO_SURFACE) {
+                    cur_ctx = SDL_GL_GetCurrentContext();
+                    got_interval = SDL_EGL_GetSwapInterval(_this, &interval);
+                    SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+                    OPENHARMONY_GLES_UpdateCurrentGLState(_this, NULL, NULL);
+                    SDL_EGL_DestroySurface(_this, old_surface);
+                }
+                if (old_window) {
+                    OH_NativeWindow_NativeObjectUnreference(old_window);
+                }
+                SDL_OpenHarmonyLockActivityMutex();
+                if (cur_ctx) {
+                    data->egl_context = (EGLContext) cur_ctx;
+                }
+                if (got_interval) {
+                    data->has_swap_interval = 1;
+                    data->swap_interval = interval;
+                }
+            }
+            if (!SDL_OpenHarmonyHasValidSurface()) {
+                return;
+            }
+            continue;
+        }
+
+        if (SDL_OpenHarmonyIsInBackground()) {
+            return;
+        }
+
+        void *cur_xcomp = NULL;
+        void *cur_window = NULL;
+        SDL_OpenHarmonyGetNativeWindowPointersLocked(&cur_xcomp, &cur_window);
+        const bool surface_changed = SDL_OpenHarmonyConsumeSurfaceChanged();
+        if (!cur_window || (data->egl_surface != EGL_NO_SURFACE && !surface_changed && data->native_window == cur_window)) {
+            return;
+        }
+
+        EGLSurface old_surface = data->egl_surface;
+        void *old_window = NULL;
+        void *target_window = cur_window;
+        void *target_xcomp = cur_xcomp;
+
+        data->egl_surface = EGL_NO_SURFACE;
+        if (data->native_window != target_window) {
+            old_window = data->native_window;
+            data->native_window = target_window;
+            OH_NativeWindow_NativeObjectReference(target_window);
+            data->native_xcomponent = target_xcomp;
+        }
+        SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_XCOMPONENT_POINTER, data->native_xcomponent);
+        SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_WINDOW_POINTER, data->native_window);
+        SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_SURFACE_POINTER, EGL_NO_SURFACE);
+
+        const bool was_backup = data->backup_done;
+        EGLContext saved_ctx = data->egl_context;
+        const int has_swap_interval = data->has_swap_interval;
+        const int swap_interval = data->swap_interval;
+
+        SDL_OpenHarmonyUnlockActivityMutex();
+
+        EGLContext prev_ctx = was_backup ? saved_ctx : (EGLContext) SDL_GL_GetCurrentContext();
+        if (old_surface != EGL_NO_SURFACE) {
+            SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+            OPENHARMONY_GLES_UpdateCurrentGLState(_this, NULL, NULL);
+            SDL_EGL_DestroySurface(_this, old_surface);
+        }
+        if (old_window) {
+            OH_NativeWindow_NativeObjectUnreference(old_window);
+        }
+
+        EGLSurface new_surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType) target_window);
+        bool rebind_ok = true;
+        if (new_surface != EGL_NO_SURFACE) {
+            if (prev_ctx) {
+                rebind_ok = SDL_EGL_MakeCurrent(_this, new_surface, (SDL_GLContext) prev_ctx);
+                if (rebind_ok) {
+                    OPENHARMONY_GLES_UpdateCurrentGLState(_this, window, (SDL_GLContext) prev_ctx);
+                } else {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                                "OpenHarmony: failed to rebind GL context on resumed surface: %s",
+                                SDL_GetError());
+                    SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+                    OPENHARMONY_GLES_UpdateCurrentGLState(_this, NULL, NULL);
+                }
+            }
+            if (rebind_ok && has_swap_interval) {
+                SDL_EGL_SetSwapInterval(_this, swap_interval);
+            }
+        }
+
+        SDL_OpenHarmonyLockActivityMutex();
+
+        void *post_xcomp = NULL;
+        void *post_window = NULL;
+        SDL_OpenHarmonyGetNativeWindowPointersLocked(&post_xcomp, &post_window);
+        if (!SDL_OpenHarmonyHasValidSurface() || post_window != target_window) {
+            if (new_surface != EGL_NO_SURFACE) {
+                SDL_OpenHarmonyUnlockActivityMutex();
+                if (prev_ctx) {
+                    SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+                    OPENHARMONY_GLES_UpdateCurrentGLState(_this, NULL, NULL);
+                }
+                SDL_EGL_DestroySurface(_this, new_surface);
+                SDL_OpenHarmonyLockActivityMutex();
+            }
+            data->egl_surface = EGL_NO_SURFACE;
+            if (prev_ctx) {
+                data->egl_context = prev_ctx;
+            }
+            data->backup_done = true;
+            SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_SURFACE_POINTER, EGL_NO_SURFACE);
+            if (!SDL_OpenHarmonyHasValidSurface()) {
+                void *stale_win = data->native_window;
+                data->native_window = NULL;
+                data->native_xcomponent = NULL;
+                SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_XCOMPONENT_POINTER, NULL);
+                SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_WINDOW_POINTER, NULL);
+                if (stale_win) {
+                    SDL_OpenHarmonyUnlockActivityMutex();
+                    OH_NativeWindow_NativeObjectUnreference(stale_win);
+                    SDL_OpenHarmonyLockActivityMutex();
+                }
+                return;
+            }
+            continue;
+        }
+
+        data->egl_surface = new_surface;
+        SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_OPENHARMONY_SURFACE_POINTER, data->egl_surface);
+        if (data->egl_surface != EGL_NO_SURFACE && rebind_ok) {
+            data->backup_done = false;
+        } else {
+            if (prev_ctx) {
+                data->egl_context = prev_ctx;
+            }
+            data->backup_done = true;
+        }
+        return;
+    }
+}
+
+bool OPENHARMONY_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+{
+    if (!window || !context) {
+        return SDL_EGL_MakeCurrent(_this, NULL, NULL);
+    }
+
+    EGLSurface surf = EGL_NO_SURFACE;
+    void *pinned_win = NULL;
+    SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_GLES_SyncSurfaceLocked(_this, window);
+    SDL_WindowData *data = window->internal;
+    if (!data || !SDL_OpenHarmonyHasValidSurface() || data->egl_surface == EGL_NO_SURFACE) {
+        if (data && data->backup_done) {
+            data->egl_context = (EGLContext) context;
+            SDL_OpenHarmonyUnlockActivityMutex();
+            return true;
+        }
+        SDL_OpenHarmonyUnlockActivityMutex();
+        return SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL);
+    }
+    surf = data->egl_surface;
+    pinned_win = data->native_window;
+    if (pinned_win) {
+        OH_NativeWindow_NativeObjectReference(pinned_win);
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    bool result = SDL_EGL_MakeCurrent(_this, surf, context);
+
+    if (result) {
+        SDL_OpenHarmonyLockActivityMutex();
+        if (window->internal && window->internal->egl_surface == surf) {
+            window->internal->backup_done = false;
+        }
+        SDL_OpenHarmonyUnlockActivityMutex();
+    }
+
+    if (pinned_win) {
+        OH_NativeWindow_NativeObjectUnreference(pinned_win);
+    }
+    return result;
+}
+
+SDL_GLContext OPENHARMONY_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_GLContext result = NULL;
+    if (!window || !window->internal) {
+        SDL_SetError("Invalid OpenHarmony window");
+        return NULL;
+    }
+
+    EGLSurface surf = EGL_NO_SURFACE;
+    void *pinned_win = NULL;
+    SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_GLES_SyncSurfaceLocked(_this, window);
+    if (window->internal && SDL_OpenHarmonyHasValidSurface() &&
+        window->internal->egl_surface != EGL_NO_SURFACE) {
+        surf = window->internal->egl_surface;
+        pinned_win = window->internal->native_window;
+        if (pinned_win) {
+            OH_NativeWindow_NativeObjectReference(pinned_win);
+        }
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    if (surf != EGL_NO_SURFACE) {
+        result = SDL_EGL_CreateContext(_this, surf);
+    } else {
+        SDL_SetError("OpenHarmony EGL surface is not available");
+    }
+
+    if (pinned_win) {
+        OH_NativeWindow_NativeObjectUnreference(pinned_win);
+    }
+    return result;
+}
+
+bool OPENHARMONY_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    bool result = true;
+    if (!window || !window->internal) {
+        return false;
+    }
+
+    EGLSurface surf = EGL_NO_SURFACE;
+    void *pinned_win = NULL;
+    bool skip_swap = false;
+
+    SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_GLES_SyncSurfaceLocked(_this, window);
+
+    if (SDL_OpenHarmonyIsInBackground() || !SDL_OpenHarmonyHasValidSurface()) {
+        skip_swap = true;
+    } else if (window->internal && window->internal->egl_surface != EGL_NO_SURFACE) {
+        surf = window->internal->egl_surface;
+        pinned_win = window->internal->native_window;
+        if (pinned_win) {
+            OH_NativeWindow_NativeObjectReference(pinned_win);
+        }
+    }
+    SDL_OpenHarmonyUnlockActivityMutex();
+
+    if (skip_swap) {
+        SDL_Delay(16);
+        return true;
+    }
+
+    if (surf != EGL_NO_SURFACE) {
+        result = SDL_EGL_SwapBuffers(_this, surf);
+        if (!result) {
+            SDL_OpenHarmonyLockActivityMutex();
+            if (!SDL_OpenHarmonyHasValidSurface() && window->internal) {
+                OPENHARMONY_GLES_SyncSurfaceLocked(_this, window);
+                result = true;
+            }
+            SDL_OpenHarmonyUnlockActivityMutex();
+        }
+    }
+
+    if (pinned_win) {
+        OH_NativeWindow_NativeObjectUnreference(pinned_win);
+    }
+
+    return result;
 }]=])
 
 sdl3_patch_exact("${ohos_opengl_c}" "Fix 7: Request EGL_WINDOW_BIT surface type in OPENHARMONY_GLES_LoadLibrary"
@@ -4029,7 +4525,7 @@ sdl3_patch_exact("${sdl_egl_c}" "Fix 7: Prefer RGBA8888 truecolor config over RG
     }
 #endif]=])
 
-sdl3_patch_exact("${sdl_egl_c}" "Fix 7: HarmonyOS EGL window surface creation, colorspace guard, fallback configs & real error reporting"
+sdl3_patch_exact_or_upgrade("${sdl_egl_c}" "Fix 7+9: HarmonyOS EGL window surface creation, preserve existing EGLConfig compatibility, colorspace guard & fallback configs"
 [=[    EGLSurface surface;
 
     if (!SDL_EGL_ChooseConfig(_this)) {
@@ -4342,6 +4838,310 @@ sdl3_patch_exact("${sdl_egl_c}" "Fix 7: HarmonyOS EGL window surface creation, c
                 }
             }
             if (surface == EGL_NO_SURFACE) {
+                EGLint cfg_visual = 0;
+                _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_NATIVE_VISUAL_ID, &cfg_visual);
+                if (cfg_visual > 0 && cfg_visual != ohos_nw_format) {
+                    if (OH_NativeWindow_NativeWindowHandleOpt((OHNativeWindow *)nw, SET_FORMAT, (int32_t)cfg_visual) == 0) {
+                        surface = _this->egl_data->eglCreateWindowSurface(_this->egl_data->egl_display, _this->egl_data->egl_config, nw, NULL);
+                        if (surface == EGL_NO_SURFACE) {
+                            last_err = _this->egl_data->eglGetError();
+                            if (ohos_nw_format > 0) {
+                                (void)OH_NativeWindow_NativeWindowHandleOpt((OHNativeWindow *)nw, SET_FORMAT, ohos_nw_format);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+#endif
+    }
+
+    if (surface == EGL_NO_SURFACE) {
+#ifdef SDL_VIDEO_DRIVER_OPENHARMONY
+        EGLint c_id = 0, c_r = 0, c_g = 0, c_b = 0, c_a = 0, c_d = 0, c_st = 0, c_rt = 0, c_vid = 0;
+        if (_this->egl_data && _this->egl_data->egl_config) {
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_CONFIG_ID, &c_id);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_RED_SIZE, &c_r);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_GREEN_SIZE, &c_g);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_BLUE_SIZE, &c_b);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_ALPHA_SIZE, &c_a);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_DEPTH_SIZE, &c_d);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_SURFACE_TYPE, &c_st);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_RENDERABLE_TYPE, &c_rt);
+            _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_NATIVE_VISUAL_ID, &c_vid);
+        }
+        const char *first_name = SDL_EGL_GetErrorName(first_err);
+        const char *last_name = SDL_EGL_GetErrorName(last_err);
+        SDL_SetError(
+            "unable to create an EGL window surface (eglCreateWindowSurface failed: first=%s(0x%x) last=%s(0x%x) nw=%s fmt=%d geo=%dx%d cfg=%d rgba=%d/%d/%d/%d d=%d st=0x%x rt=0x%x vid=%d)",
+            first_name[0] ? first_name : "UNKNOWN", (unsigned int)first_err,
+            last_name[0] ? last_name : "UNKNOWN", (unsigned int)last_err,
+            nw ? "valid" : "null", (int)ohos_nw_format, (int)ohos_geo_w, (int)ohos_geo_h,
+            (int)c_id, (int)c_r, (int)c_g, (int)c_b, (int)c_a, (int)c_d,
+            (unsigned int)c_st, (unsigned int)c_rt, (int)c_vid);
+#else
+        SDL_EGL_SetErrorEx("unable to create an EGL window surface", "eglCreateWindowSurface", last_err);
+#endif
+    }]=]
+[=[    EGLSurface surface;
+
+#ifdef SDL_VIDEO_DRIVER_OPENHARMONY
+    const bool ohos_had_existing_config = (_this->egl_data && _this->egl_data->egl_config != NULL);
+    int32_t ohos_nw_format = 0;
+    int32_t ohos_geo_h = 0;
+    int32_t ohos_geo_w = 0;
+    bool ohos_set_req_visual = false;
+    if (nw) {
+        int32_t fmt = 0;
+        if (OH_NativeWindow_NativeWindowHandleOpt((OHNativeWindow *)nw, GET_FORMAT, &fmt) == 0 && fmt > 0) {
+            ohos_nw_format = fmt;
+            if (!ohos_had_existing_config && _this->egl_data && _this->egl_data->egl_required_visual_id == 0) {
+                _this->egl_data->egl_required_visual_id = fmt;
+                ohos_set_req_visual = true;
+            }
+        }
+        (void)OH_NativeWindow_NativeWindowHandleOpt((OHNativeWindow *)nw, GET_BUFFER_GEOMETRY, &ohos_geo_h, &ohos_geo_w);
+        if ((ohos_geo_w <= 0 || ohos_geo_h <= 0) && window && window->w > 0 && window->h > 0) {
+            if (OH_NativeWindow_NativeWindowHandleOpt((OHNativeWindow *)nw, SET_BUFFER_GEOMETRY, (int32_t)window->w, (int32_t)window->h) == 0) {
+                ohos_geo_w = (int32_t)window->w;
+                ohos_geo_h = (int32_t)window->h;
+            }
+        }
+    }
+    if (!ohos_had_existing_config && !SDL_EGL_ChooseConfig(_this)) {
+        if (ohos_set_req_visual && _this->egl_data) {
+            _this->egl_data->egl_required_visual_id = 0;
+        }
+        return EGL_NO_SURFACE;
+    }
+    if (ohos_set_req_visual && _this->egl_data) {
+        _this->egl_data->egl_required_visual_id = 0;
+    }
+#else
+    if (!SDL_EGL_ChooseConfig(_this)) {
+        return EGL_NO_SURFACE;
+    }
+#endif
+
+#ifdef SDL_VIDEO_DRIVER_ANDROID
+    /* On Android, EGL_NATIVE_VISUAL_ID is an attribute of the EGLConfig that is
+     * guaranteed to be accepted by ANativeWindow_setBuffersGeometry(). */
+    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display,
+                                        _this->egl_data->egl_config,
+                                        EGL_NATIVE_VISUAL_ID, &format_wanted);
+
+    // Format based on selected egl config.
+    ANativeWindow_setBuffersGeometry(nw, 0, 0, format_wanted);
+#endif
+
+#ifdef SDL_VIDEO_DRIVER_QNX
+    // Wayland is also a supported platform on QNX, so we need to be specific.
+    if (SDL_strcmp(_this->name, "qnx") == 0) {
+        int format = QNX_ChooseFormat(_this, _this->egl_data->egl_config);
+
+        if (screen_set_window_property_iv(nw, SCREEN_PROPERTY_FORMAT, &format) < 0) {
+            return EGL_NO_SURFACE;
+        }
+    }
+#endif
+
+#ifdef EGL_KHR_gl_colorspace
+    if (SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_KHR_gl_colorspace")) {
+        const char *srgbhint = SDL_GetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER);
+        if (srgbhint && *srgbhint) {
+            if (SDL_strcmp(srgbhint, "skip") == 0) {
+                // don't set an attribute at all.
+            } else {
+                attribs[attr++] = EGL_GL_COLORSPACE_KHR;
+                attribs[attr++] = SDL_GetStringBoolean(srgbhint, false) ? EGL_GL_COLORSPACE_SRGB_KHR : EGL_GL_COLORSPACE_LINEAR_KHR;
+            }
+#ifdef SDL_VIDEO_DRIVER_OPENHARMONY
+        } else if (_this->gl_config.framebuffer_srgb_capable > 0) {
+            // OpenHarmony's EglWrapperDisplay hardcodes EGL_KHR_gl_colorspace while forwarding
+            // EGL_GL_COLORSPACE_LINEAR_KHR directly to vendor GPU drivers that may reject it.
+            // Omit the attribute for default linear surfaces (matching HarmonyOS NDK practice).
+            attribs[attr++] = EGL_GL_COLORSPACE_KHR;
+            attribs[attr++] = EGL_GL_COLORSPACE_SRGB_KHR;
+        }
+#else
+        } else if (_this->gl_config.framebuffer_srgb_capable >= 0) {  // default behavior without the hint.
+            attribs[attr++] = EGL_GL_COLORSPACE_KHR;
+            attribs[attr++] = _this->gl_config.framebuffer_srgb_capable ? EGL_GL_COLORSPACE_SRGB_KHR : EGL_GL_COLORSPACE_LINEAR_KHR;
+        }
+#endif
+    }
+#endif
+
+    int opaque_ext_idx = -1;
+
+#ifdef EGL_EXT_present_opaque
+    if (SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_EXT_present_opaque")) {
+        opaque_ext_idx = attr;
+        bool allow_transparent = false;
+        if (window && (window->flags & SDL_WINDOW_TRANSPARENT)) {
+            allow_transparent = true;
+        }
+        attribs[attr++] = EGL_PRESENT_OPAQUE_EXT;
+        attribs[attr++] = allow_transparent ? EGL_FALSE : EGL_TRUE;
+    }
+#endif
+
+    if (_this->egl_surfaceattrib_callback) {
+        const int maxAttribs = SDL_arraysize(attribs);
+        EGLint *userAttribs, *userAttribP;
+        userAttribs = _this->egl_surfaceattrib_callback(_this->egl_attrib_callback_userdata, _this->egl_data->egl_display, _this->egl_data->egl_config);
+        if (!userAttribs) {
+            _this->gl_config.driver_loaded = 0;
+            *_this->gl_config.driver_path = '\0';
+            SDL_SetError("EGL surface attribute callback returned NULL pointer");
+            return EGL_NO_SURFACE;
+        }
+
+        for (userAttribP = userAttribs; *userAttribP != EGL_NONE;) {
+            if (attr + 3 >= maxAttribs) {
+                _this->gl_config.driver_loaded = 0;
+                *_this->gl_config.driver_path = '\0';
+                SDL_SetError("EGL surface attribute callback returned too many attributes");
+                return EGL_NO_SURFACE;
+            }
+            attribs[attr++] = *userAttribP++;
+            attribs[attr++] = *userAttribP++;
+        }
+        SDL_free(userAttribs);
+    }
+
+    attribs[attr++] = EGL_NONE;
+
+    EGLint first_err = EGL_SUCCESS;
+    EGLint last_err = EGL_SUCCESS;
+    const EGLint *initial_attribs = (attr > 1) ? &attribs[0] : NULL;
+
+    surface = _this->egl_data->eglCreateWindowSurface(_this->egl_data->egl_display, _this->egl_data->egl_config, nw, initial_attribs);
+    if (surface == EGL_NO_SURFACE) {
+        first_err = _this->egl_data->eglGetError();
+        last_err = first_err;
+        // we had a report of Nvidia drivers that report EGL_BAD_ATTRIBUTE if you try to
+        //  use EGL_PRESENT_OPAQUE_EXT, even when EGL_EXT_present_opaque is reported as available.
+        //  If we used it, try a second time without this attribute.
+        if ((first_err == EGL_BAD_ATTRIBUTE) && (opaque_ext_idx >= 0)) {
+            SDL_memmove(&attribs[opaque_ext_idx], &attribs[opaque_ext_idx + 2], sizeof (attribs[0]) * ((attr - opaque_ext_idx) - 2));
+            attr -= 2;
+            surface = _this->egl_data->eglCreateWindowSurface(_this->egl_data->egl_display, _this->egl_data->egl_config, nw, (attr > 1) ? &attribs[0] : NULL);
+            if (surface == EGL_NO_SURFACE) {
+                last_err = _this->egl_data->eglGetError();
+            }
+        }
+        // Retry with NULL (no optional window surface attributes) if any optional attributes were supplied.
+        if (surface == EGL_NO_SURFACE && attr > 1) {
+            surface = _this->egl_data->eglCreateWindowSurface(_this->egl_data->egl_display, _this->egl_data->egl_config, nw, NULL);
+            if (surface == EGL_NO_SURFACE) {
+                last_err = _this->egl_data->eglGetError();
+            }
+        }
+#ifdef SDL_VIDEO_DRIVER_OPENHARMONY
+        if (surface == EGL_NO_SURFACE && nw) {
+            // When recreating a surface for an already-selected EGLConfig (existing GL context),
+            // try matching OHNativeWindow's buffer format to that config first before sweeping
+            // alternate configs that might be incompatible with the live EGLContext.
+            if (ohos_had_existing_config) {
+                EGLint cfg_visual = 0;
+                _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_NATIVE_VISUAL_ID, &cfg_visual);
+                if (cfg_visual > 0 && cfg_visual != ohos_nw_format) {
+                    if (OH_NativeWindow_NativeWindowHandleOpt((OHNativeWindow *)nw, SET_FORMAT, (int32_t)cfg_visual) == 0) {
+                        surface = _this->egl_data->eglCreateWindowSurface(_this->egl_data->egl_display, _this->egl_data->egl_config, nw, NULL);
+                        if (surface == EGL_NO_SURFACE) {
+                            last_err = _this->egl_data->eglGetError();
+                            if (ohos_nw_format > 0) {
+                                (void)OH_NativeWindow_NativeWindowHandleOpt((OHNativeWindow *)nw, SET_FORMAT, ohos_nw_format);
+                            }
+                        }
+                    }
+                }
+            }
+            if (surface == EGL_NO_SURFACE) {
+                EGLint orig_r = 0, orig_g = 0, orig_b = 0, orig_a = 0, orig_d = 0, orig_s = 0;
+                if (ohos_had_existing_config) {
+                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_RED_SIZE, &orig_r);
+                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_GREEN_SIZE, &orig_g);
+                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_BLUE_SIZE, &orig_b);
+                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_ALPHA_SIZE, &orig_a);
+                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_DEPTH_SIZE, &orig_d);
+                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_STENCIL_SIZE, &orig_s);
+                }
+#ifdef EGL_KHR_create_context
+                const EGLint want_renderable =
+                    (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES &&
+                     _this->gl_config.major_version >= 3 &&
+                     SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_KHR_create_context"))
+                        ? EGL_OPENGL_ES3_BIT_KHR
+                        : EGL_OPENGL_ES2_BIT;
+#else
+                const EGLint want_renderable = EGL_OPENGL_ES2_BIT;
+#endif
+                const EGLint fb_rgba_primary[] = {
+                    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                    EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER,
+                    EGL_RED_SIZE, 8,
+                    EGL_GREEN_SIZE, 8,
+                    EGL_BLUE_SIZE, 8,
+                    EGL_ALPHA_SIZE, 8,
+                    EGL_RENDERABLE_TYPE, want_renderable,
+                    EGL_NONE
+                };
+                const EGLint fb_rgba_es2[] = {
+                    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                    EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER,
+                    EGL_RED_SIZE, 8,
+                    EGL_GREEN_SIZE, 8,
+                    EGL_BLUE_SIZE, 8,
+                    EGL_ALPHA_SIZE, 8,
+                    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                    EGL_NONE
+                };
+                const EGLint fb_any_es2[] = {
+                    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                    EGL_NONE
+                };
+                const EGLint *const queries[] = { fb_rgba_primary, fb_rgba_es2, fb_any_es2 };
+                // Pass 0 (when ohos_had_existing_config): prefer configs matching original RGBA/depth/stencil.
+                // Pass 1: accept any working window config (checked MakeCurrent will trigger GL context recovery if incompatible).
+                const int start_pass = ohos_had_existing_config ? 0 : 1;
+                for (int compat_pass = start_pass; compat_pass < 2 && surface == EGL_NO_SURFACE; compat_pass++) {
+                    for (size_t q = 0; q < SDL_arraysize(queries) && surface == EGL_NO_SURFACE; q++) {
+                        EGLConfig fb_configs[64];
+                        EGLint fb_count = 0;
+                        if (_this->egl_data->eglChooseConfig(_this->egl_data->egl_display, queries[q],
+                                                             fb_configs, (EGLint)SDL_arraysize(fb_configs), &fb_count) == EGL_TRUE &&
+                            fb_count > 0) {
+                            for (EGLint ci = 0; ci < fb_count && surface == EGL_NO_SURFACE; ci++) {
+                                if (fb_configs[ci] == _this->egl_data->egl_config) {
+                                    continue;
+                                }
+                                if (compat_pass == 0) {
+                                    EGLint cr = 0, cg = 0, cb = 0, ca = 0, cd = 0, cs = 0;
+                                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, fb_configs[ci], EGL_RED_SIZE, &cr);
+                                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, fb_configs[ci], EGL_GREEN_SIZE, &cg);
+                                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, fb_configs[ci], EGL_BLUE_SIZE, &cb);
+                                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, fb_configs[ci], EGL_ALPHA_SIZE, &ca);
+                                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, fb_configs[ci], EGL_DEPTH_SIZE, &cd);
+                                    _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, fb_configs[ci], EGL_STENCIL_SIZE, &cs);
+                                    if (cr != orig_r || cg != orig_g || cb != orig_b || ca != orig_a || cd != orig_d || cs != orig_s) {
+                                        continue;
+                                    }
+                                }
+                                surface = _this->egl_data->eglCreateWindowSurface(_this->egl_data->egl_display, fb_configs[ci], nw, NULL);
+                                if (surface != EGL_NO_SURFACE) {
+                                    _this->egl_data->egl_config = fb_configs[ci];
+                                } else {
+                                    last_err = _this->egl_data->eglGetError();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (surface == EGL_NO_SURFACE && !ohos_had_existing_config) {
                 EGLint cfg_visual = 0;
                 _this->egl_data->eglGetConfigAttrib(_this->egl_data->egl_display, _this->egl_data->egl_config, EGL_NATIVE_VISUAL_ID, &cfg_visual);
                 if (cfg_visual > 0 && cfg_visual != ohos_nw_format) {

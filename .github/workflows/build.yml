@@ -174,7 +174,7 @@ jobs:
             echo "::error::Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required in CI; debug signing fallback is forbidden."
             exit 1
           fi
-          SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           # Version = plain short commit hash (no "main-" / ref prefix): it is what the updaters,
           # F-Droid versionName and the release tag all use.
           APP_VER="${SHORT_SHA}"
@@ -394,7 +394,7 @@ jobs:
       - name: Build unsigned IPA
         run: |
           ios/build-app.sh ipa
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           cp ios/build/AliceHub.ipa "ios/build/AliceHub-${SHORT_SHA}-ios-unsigned.ipa"
 
       - name: Upload unsigned IPA
@@ -585,7 +585,7 @@ jobs:
           set -euo pipefail
           export ALICEHUB_MAC_ARCH=arm64
           export PYTHON="$PWD/build-macos-tools/bin/python"
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           bash cmake/macos/build.sh
           xcodebuild -project macos/AliceHub.xcodeproj \
             -scheme AliceHub \
@@ -638,7 +638,7 @@ jobs:
       - name: Package macOS ZIP
         run: |
           set -euo pipefail
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           APP="build-macos-native.noindex/Build/Products/Release/AliceHub.app"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "AliceHub-${SHORT_SHA}-macos-arm64.zip"
 
@@ -700,7 +700,7 @@ jobs:
         run: |
           set -euo pipefail
           export PYTHON="$PWD/build-macos-tools/bin/python"
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           bash cmake/macos/build.sh
           xcodebuild -project macos/AliceHub.xcodeproj \
             -scheme AliceHub \
@@ -753,7 +753,7 @@ jobs:
       - name: Package macOS Intel ZIP
         run: |
           set -euo pipefail
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           APP="build-macos-native.noindex/Build/Products/Release/AliceHub.app"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "AliceHub-${SHORT_SHA}-macos-x86_64.zip"
 
@@ -1090,7 +1090,7 @@ jobs:
 
       - name: Bundle
         run: |
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
             /tmp/fb-repo "AliceHub-${SHORT_SHA}-linux-x86_64.flatpak" org.alicehub.AliceHub
           ls -la AliceHub-*-linux-x86_64.flatpak
@@ -1160,7 +1160,7 @@ jobs:
         run: |
           source "${GITHUB_WORKSPACE}/.cache/emsdk/emsdk_env.sh"
           emcc --version
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           ALICEHUB_SHORT_SHA="${SHORT_SHA}" \
             WASM_DEPS_DIR="${GITHUB_WORKSPACE}/build-wasm-deps" \
             WASM_BUILD_DIR="${GITHUB_WORKSPACE}/build-wasm" \
@@ -1302,7 +1302,7 @@ jobs:
       - name: Sync HarmonyOS catalog and run unit tests
         run: |
           set -euo pipefail
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           python3 scripts/generate_ohos_catalog.py --sync --commit "${SHORT_SHA}"
           python3 scripts/generate_ohos_catalog.py --check
           python3 -B -m unittest xsystem4/test/native/test_ohos_port.py -v
@@ -1319,7 +1319,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
           python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -1400,7 +1400,7 @@ jobs:
         id: tag
         run: |
           set -euo pipefail
-          TAG=$(git rev-parse --short=7 "$GITHUB_SHA")
+          TAG="${GITHUB_SHA:0:7}"
           if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match the commit's 7-character SHA ($TAG)"
             exit 1
@@ -1442,7 +1442,7 @@ jobs:
           done
           echo "Previous release: ${PREV:-none}"
           python3 scripts/release_notes.py --tag "$TAG" --prev-tag "$PREV" --head "$GITHUB_SHA" \
-            --assets-dir release-assets --changes "$NOTES_OVERRIDE" --out release-notes.md
+            --assets-dir release-assets --changes="$NOTES_OVERRIDE" --out release-notes.md
 
       - name: Create or update the GitHub Release (draft until all assets are uploaded)
         env:
@@ -1561,7 +1561,7 @@ jobs:
       - name: Verify the website resolves the new release
         run: |
           for attempt in 1 2 3 4 5; do
-            if python3 scripts/verify_site.py --tag "$TAG" --live-url https://alice.000.moe/site.js; then exit 0; fi
+            if python3 scripts/verify_site.py --tag "$TAG" --repo "$GH_REPO" --live-url https://alice.000.moe/site.js; then exit 0; fi
             sleep 20
           done
           exit 1
