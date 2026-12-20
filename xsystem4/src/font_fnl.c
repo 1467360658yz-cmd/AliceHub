@@ -15,6 +15,8 @@
  */
 
 #include <math.h>
+#include <stdbool.h>
+#include <stdlib.h>
 
 #include "system4.h"
 #include "system4/fnl.h"
@@ -26,22 +28,16 @@
 #include "gfx/font.h"
 #include "xsystem4.h"
 
-struct fnl_bitmap_glyph {
-	unsigned width;
-	unsigned height;
-	unsigned advance;
-	uint8_t *pixels;
-};
-
 struct fnl_bitmap_size {
 	struct fnl_font_face *face;
 	unsigned nr_glyphs;
-	struct fnl_bitmap_glyph **glyphs;
 };
 
 struct fnl_font_size {
 	struct font_size super;
 	struct fnl_bitmap_size *bitmap_size;
+	// Integer downscale factor (1..12), or 0 for fractional area-box downscaling
+	// from a clean high-resolution face when corrupted smaller faces are skipped.
 	unsigned denominator;
 };
 
@@ -54,17 +50,28 @@ struct font_fnl {
 	struct fnl_font_size *sizes;
 };
 
+static bool fnl_size_is_better(float diff, unsigned denom, float best_diff, unsigned best_denom)
+{
+	if (diff < best_diff - 1e-4f)
+		return true;
+	// On an exact size tie (e.g. 96/2 == 192/4 == 48), prefer the higher
+	// integer downscale factor for cleaner anti-aliasing from the 1-bit source.
+	if (fabsf(diff - best_diff) <= 1e-4f && denom > best_denom)
+		return true;
+	return false;
+}
+
 static struct font_size *fnl_font_get_size(struct font *_font, float size)
 {
 	struct font_fnl *font = (struct font_fnl*)_font;
 	if (!font->nr_sizes)
 		return NULL;
 
-	float min_diff = 9999;
 	struct fnl_font_size *closest = &font->sizes[0];
-	for (unsigned i = 0; i < font->nr_sizes; i++) {
+	float min_diff = fabsf(closest->super.size - size);
+	for (unsigned i = 1; i < font->nr_sizes; i++) {
 		float diff = fabsf(font->sizes[i].super.size - size);
-		if (diff < min_diff) {
+		if (fnl_size_is_better(diff, font->sizes[i].denominator, min_diff, closest->denominator)) {
 			min_diff = diff;
 			closest = &font->sizes[i];
 		}
@@ -78,18 +85,18 @@ static struct font_size *fnl_font_get_size_round_down(struct font *_font, float 
 	if (!font->nr_sizes)
 		return NULL;
 
-	float min_diff = 9999;
-	struct fnl_font_size *closest = &font->sizes[0];
+	float min_diff = INFINITY;
+	struct fnl_font_size *closest = NULL;
 	for (unsigned i = 0; i < font->nr_sizes; i++) {
-		if (font->sizes[i].super.size > size)
+		if (font->sizes[i].super.size > size + 1e-4f)
 			continue;
 		float diff = fabsf(font->sizes[i].super.size - size);
-		if (diff < min_diff) {
+		if (!closest || fnl_size_is_better(diff, font->sizes[i].denominator, min_diff, closest->denominator)) {
 			min_diff = diff;
 			closest = &font->sizes[i];
 		}
 	}
-	return &closest->super;
+	return closest ? &closest->super : fnl_font_get_size(_font, size);
 }
 
 static float fnl_font_get_actual_size(struct font *font, float size)
@@ -104,40 +111,54 @@ static float fnl_font_get_actual_size_round_down(struct font *font, float size)
 	return fs ? fs->size : size;
 }
 
-static struct fnl_bitmap_glyph *fnl_get_bitmap_glyph(struct fnl_bitmap_size *bitmap, unsigned index)
+// Fan-translated .fnl packs (e.g. Tsuma3SO_JunaiFont.fnl / Tsuma3SO_NetorareFont.fnl)
+// sometimes patch smaller bitmap faces with oversized CJK replacement glyphs (up to
+// 1.8x the normal full-width kanji width) while leaving the highest-resolution face
+// properly proportioned. Detect faces with many oversized JIS kanji so fnl_font_load()
+// can serve all sizes from the clean high-resolution face(s) instead.
+static bool fnl_face_has_corrupted_kanji_widths(const struct fnl_font_face *face)
 {
-	if (index >= bitmap->nr_glyphs)
-		return NULL;
-	if (bitmap->glyphs[index])
-		return bitmap->glyphs[index];
+	if (!face || !face->height || !face->nr_glyphs)
+		return false;
 
-	struct fnl_glyph *glyph = &bitmap->face->glyphs[index];
-	uint8_t *data = fnl_glyph_data(bitmap->face->font->fnl, glyph);
-	if (!data)
-		return NULL;
-
-	const int glyph_w = fnl_glyph_stride(glyph) * 8;
-	const int glyph_h = bitmap->face->height;
-
-	struct fnl_bitmap_glyph *out = xmalloc(sizeof(struct fnl_bitmap_glyph));
-	out->width = glyph_w;
-	out->height = glyph_h;
-	out->advance = glyph->width;
-	out->pixels = xcalloc(glyph_w, glyph_h);
-
-	// expand 1-bit bitmap to 8-bit
-	for (unsigned row = 0; row < (unsigned)glyph_h; row++) {
-		uint8_t *dst = out->pixels + ((glyph_h - 1) - row) * glyph_w;
-		for (unsigned col = 0; col < glyph->width && col < (unsigned)glyph_w; col++) {
-			unsigned i = row * glyph_w + col;
-			bool on = data[i/8] & (1 << (7 - i % 8));
-			dst[col] = on ? 255 : 0;
+	static const uint16_t ref_codes[] = {
+		0x906c, // U+4EBA (JIS L1 kanji)
+		0x9349, // U+7684 (JIS L1 kanji)
+		0x88ea, // U+4E00 (JIS L1 kanji)
+		0x8a6d, // U+78BA (JIS L1 kanji)
+		0x889f, // U+4E9C (first JIS L1 kanji)
+	};
+	unsigned refs[5];
+	unsigned n_ref = 0;
+	for (unsigned i = 0; i < sizeof(ref_codes) / sizeof(ref_codes[0]); i++) {
+		unsigned idx = fnl_char_to_index(ref_codes[i]);
+		if (idx < face->nr_glyphs && face->glyphs[idx].data_pos && face->glyphs[idx].width > 0)
+			refs[n_ref++] = face->glyphs[idx].width;
+	}
+	if (!n_ref)
+		return false;
+	// Insertion sort to pick median reference full-width kanji advance.
+	for (unsigned i = 1; i < n_ref; i++) {
+		unsigned v = refs[i];
+		unsigned j = i;
+		while (j > 0 && refs[j - 1] > v) {
+			refs[j] = refs[j - 1];
+			j--;
+		}
+		refs[j] = v;
+	}
+	unsigned ref_w = refs[n_ref / 2];
+	unsigned tol = max(4u, ref_w / 16u);
+	unsigned max_ok_w = ref_w + tol;
+	unsigned kanji_start = fnl_char_to_index(0x889f); // start of JIS Level-1 kanji
+	unsigned oversized = 0;
+	for (unsigned g = kanji_start; g < face->nr_glyphs; g++) {
+		if (face->glyphs[g].data_pos && face->glyphs[g].width > max_ok_w) {
+			if (++oversized > 20)
+				return true;
 		}
 	}
-
-	free(data);
-	bitmap->glyphs[index] = out;
-	return out;
+	return false;
 }
 
 #define GLYPH_BORDER_SIZE 4
@@ -145,50 +166,128 @@ static struct fnl_bitmap_glyph *fnl_get_bitmap_glyph(struct fnl_bitmap_size *bit
 static bool fnl_font_get_glyph(struct font_size *_size, struct glyph *glyph, uint32_t code, enum font_weight weight)
 {
 	struct fnl_font_size *size = (struct fnl_font_size*)_size;
-	if (!size || !size->bitmap_size || size->denominator == 0)
+	if (!size || !size->bitmap_size || !size->bitmap_size->face)
+		return false;
+	struct fnl_font_face *face = size->bitmap_size->face;
+	if (!face->height || (size->denominator == 0 && size->super.size <= 0.0f))
 		return false;
 	unsigned index = fnl_char_to_index(code);
 	if (index >= size->bitmap_size->nr_glyphs)
 		return false;
-	if (!size->bitmap_size->face->glyphs[index].data_pos)
+	struct fnl_glyph *fnl_g = &face->glyphs[index];
+	if (!fnl_g->data_pos)
 		return false;
 
-	struct fnl_bitmap_glyph *fullsize = fnl_get_bitmap_glyph(size->bitmap_size, index);
-	if (!fullsize)
+	uint8_t *data = fnl_glyph_data(face->font->fnl, fnl_g);
+	if (!data)
 		return false;
-	const unsigned block_width = fullsize->width / size->denominator;
-	const unsigned block_height = fullsize->height / size->denominator;
-	const unsigned width = block_width + GLYPH_BORDER_SIZE*2;
-	const unsigned height = block_height + GLYPH_BORDER_SIZE*2;
+
+	const unsigned stride_bytes = fnl_glyph_stride(fnl_g);
+	const unsigned src_w = stride_bytes * 8;
+	const unsigned src_h = face->height;
+	const unsigned adv_px = fnl_g->width;
 	const unsigned off_x = GLYPH_BORDER_SIZE;
 	const unsigned off_y = GLYPH_BORDER_SIZE;
 
-	// Sample each pixel in size->denominator`-sized blocks and compute the average.
-	// TODO: no need to sample every pixel; 4 should be fine?
-	uint8_t *pixels = xcalloc(1, width * height);
-	const unsigned denom = size->denominator;
-	const unsigned denom_sq = denom * denom;
-	for (unsigned dst_row = 0; dst_row < block_height; dst_row++) {
-		unsigned src_y0 = dst_row * denom;
-		uint8_t *dst_ptr = &pixels[(dst_row + off_y) * width + off_x];
-		for (unsigned dst_col = 0; dst_col < block_width; dst_col++) {
-			unsigned sum = 0;
-			unsigned src_x0 = dst_col * denom;
-			for (unsigned r = 0; r < denom; r++) {
-				const uint8_t *src_row = &fullsize->pixels[(src_y0 + r) * fullsize->width + src_x0];
-				for (unsigned c = 0; c < denom; c++)
-					sum += src_row[c];
+	unsigned block_width;
+	unsigned block_height;
+	uint8_t *pixels;
+	unsigned width;
+	unsigned height;
+
+	if (size->denominator > 0) {
+		const unsigned denom = size->denominator;
+		const unsigned denom_sq = denom * denom;
+		block_width = src_w / denom;
+		block_height = src_h / denom;
+		width = block_width + GLYPH_BORDER_SIZE * 2;
+		height = block_height + GLYPH_BORDER_SIZE * 2;
+		pixels = xcalloc(1, (size_t)width * height);
+
+		// Sample each pixel in denom x denom blocks directly from the 1-bit bitmap
+		// (rows are stored bottom-to-top in .fnl files).
+		for (unsigned dst_row = 0; dst_row < block_height; dst_row++) {
+			unsigned src_y0 = dst_row * denom;
+			uint8_t *dst_ptr = &pixels[(dst_row + off_y) * width + off_x];
+			for (unsigned dst_col = 0; dst_col < block_width; dst_col++) {
+				unsigned sum = 0;
+				unsigned src_x0 = dst_col * denom;
+				for (unsigned r = 0; r < denom; r++) {
+					unsigned raw_row = (src_h - 1) - (src_y0 + r);
+					const uint8_t *row_bits = data + (size_t)raw_row * stride_bytes;
+					for (unsigned c = 0; c < denom; c++) {
+						unsigned sx = src_x0 + c;
+						if (sx < adv_px && sx < src_w
+								&& (row_bits[sx >> 3] & (1u << (7u - (sx & 7u)))))
+							sum += 255;
+					}
+				}
+				dst_ptr[dst_col] = (uint8_t)(sum / denom_sq);
 			}
-			dst_ptr[dst_col] = (uint8_t)(sum / denom_sq);
 		}
+		glyph->advance = (float)adv_px / (float)denom;
+	} else {
+		// Exact area-box downscaling from a clean high-resolution face.
+		const float scale = size->super.size / (float)src_h;
+		const float inv_scale = (float)src_h / size->super.size;
+		const float cell_area = inv_scale * inv_scale;
+		const unsigned eff_w = min(adv_px, src_w);
+		block_width = eff_w ? max(1u, (unsigned)ceilf((float)eff_w * scale)) : 0;
+		block_height = max(1u, (unsigned)lroundf(size->super.size));
+		width = block_width + GLYPH_BORDER_SIZE * 2;
+		height = block_height + GLYPH_BORDER_SIZE * 2;
+		pixels = xcalloc(1, (size_t)width * height);
+
+		for (unsigned dst_row = 0; dst_row < block_height; dst_row++) {
+			float sy0 = (float)dst_row * inv_scale;
+			float sy1 = (float)(dst_row + 1) * inv_scale;
+			unsigned iy0 = (unsigned)floorf(sy0);
+			unsigned iy1 = (unsigned)ceilf(sy1);
+			if (iy1 > src_h)
+				iy1 = src_h;
+			uint8_t *dst_ptr = &pixels[(dst_row + off_y) * width + off_x];
+			for (unsigned dst_col = 0; dst_col < block_width; dst_col++) {
+				float sx0 = (float)dst_col * inv_scale;
+				float sx1 = (float)(dst_col + 1) * inv_scale;
+				unsigned ix0 = (unsigned)floorf(sx0);
+				unsigned ix1 = (unsigned)ceilf(sx1);
+				if (ix1 > src_w)
+					ix1 = src_w;
+				float sum = 0.0f;
+				for (unsigned sy = iy0; sy < iy1; sy++) {
+					float wy = fminf(sy1, (float)(sy + 1)) - fmaxf(sy0, (float)sy);
+					if (wy <= 0.0f)
+						continue;
+					unsigned raw_row = (src_h - 1) - sy;
+					const uint8_t *row_bits = data + (size_t)raw_row * stride_bytes;
+					for (unsigned sx = ix0; sx < ix1; sx++) {
+						if (sx >= adv_px)
+							break;
+						if (!(row_bits[sx >> 3] & (1u << (7u - (sx & 7u)))))
+							continue;
+						float wx = fminf(sx1, (float)(sx + 1)) - fmaxf(sx0, (float)sx);
+						if (wx > 0.0f)
+							sum += 255.0f * (wx * wy);
+					}
+				}
+				int v = (int)lroundf(sum / cell_area);
+				if (v < 0)
+					v = 0;
+				else if (v > 255)
+					v = 255;
+				dst_ptr[dst_col] = (uint8_t)v;
+			}
+		}
+		glyph->advance = (float)adv_px * scale;
 	}
+
+	free(data);
 
 	gfx_init_texture_rmap(&glyph->t[weight], width, height, pixels);
 	glyph->rect[weight].x = off_x;
 	glyph->rect[weight].y = off_y;
 	glyph->rect[weight].w = block_width;
 	glyph->rect[weight].h = block_height;
-	glyph->advance = fullsize->advance / (float)size->denominator;
 
 	free(pixels);
 	return true;
@@ -197,23 +296,38 @@ static bool fnl_font_get_glyph(struct font_size *_size, struct glyph *glyph, uin
 static float fnl_font_size_char(struct font_size *_size, uint32_t code)
 {
 	struct fnl_font_size *size = (struct fnl_font_size*)_size;
-	if (!size || !size->bitmap_size || size->denominator == 0)
+	if (!size || !size->bitmap_size || !size->bitmap_size->face)
+		return 0.0f;
+	struct fnl_font_face *face = size->bitmap_size->face;
+	if (!face->height || (size->denominator == 0 && size->super.size <= 0.0f))
 		return 0.0f;
 	unsigned index = fnl_char_to_index(code);
 	if (index >= size->bitmap_size->nr_glyphs)
-		return 0.0;
-	if (!size->bitmap_size->face->glyphs[index].data_pos)
-		return 0.0;
-	float r = (float)size->bitmap_size->face->glyphs[index].width / (float)size->denominator;
+		return 0.0f;
+	if (!face->glyphs[index].data_pos)
+		return 0.0f;
+	float r = size->denominator > 0
+		? (float)face->glyphs[index].width / (float)size->denominator
+		: (float)face->glyphs[index].width * (size->super.size / (float)face->height);
 	if (code == '\t')
-		r *= 2.88;
+		r *= 2.88f;
 	return r;
 }
 
 static float fnl_font_size_char_kerning(struct font_size *size, uint32_t code,
 		uint32_t code_next)
 {
+	(void)code_next;
 	return fnl_font_size_char(size, code);
+}
+
+static bool fnl_has_size(const struct font_fnl *font, float target)
+{
+	for (unsigned i = 0; i < font->nr_sizes; i++) {
+		if (fabsf(font->sizes[i].super.size - target) < 0.01f)
+			return true;
+	}
+	return false;
 }
 
 struct font *fnl_font_load(struct fnl *lib, unsigned index)
@@ -223,30 +337,81 @@ struct font *fnl_font_load(struct fnl *lib, unsigned index)
 
 	struct fnl_font *lib_font = &lib->fonts[index];
 	struct font_fnl *font = xcalloc(1, sizeof(struct font_fnl));
+	font->font = lib_font;
 
-	// initialize bitmap sizes
-	font->nr_bitmap_sizes = lib_font->nr_faces;
-	font->bitmap_sizes = xcalloc(font->nr_bitmap_sizes, sizeof(struct fnl_bitmap_size));
-	for (unsigned i = 0; i < font->nr_bitmap_sizes; i++) {
-		struct fnl_bitmap_size *bitsize = &font->bitmap_sizes[i];
-		bitsize->face = &lib_font->faces[i];
-		bitsize->nr_glyphs = bitsize->face->nr_glyphs;
-		bitsize->glyphs = xcalloc(bitsize->nr_glyphs, sizeof(struct fnl_bitmap_glyph*));
-	}
-
-	// initialize render sizes (downscaled)
-	font->nr_sizes = font->nr_bitmap_sizes * 12;
-	font->sizes = xcalloc(font->nr_sizes, sizeof(struct fnl_font_size));
-	for (unsigned i = 0; i < font->nr_bitmap_sizes; i++) {
-		struct fnl_bitmap_size *bitsize = &font->bitmap_sizes[i];
-		struct fnl_font_size *sizes = &font->sizes[i*12];
-		for (unsigned i = 0; i < 12; i++) {
-			sizes[i].bitmap_size = bitsize;
-			sizes[i].super.size = bitsize->face->height / (float)(i+1);
-			sizes[i].super.font = &font->super;
-			sizes[i].denominator = i + 1;
+	bool *corrupted = NULL;
+	unsigned clean_count = lib_font->nr_faces;
+	if (lib_font->nr_faces > 1) {
+		corrupted = xcalloc(lib_font->nr_faces, sizeof(bool));
+		clean_count = 0;
+		for (unsigned i = 0; i < lib_font->nr_faces; i++) {
+			corrupted[i] = fnl_face_has_corrupted_kanji_widths(&lib_font->faces[i]);
+			if (!corrupted[i])
+				clean_count++;
+		}
+		// Only filter corrupted faces when at least one clean face remains.
+		if (clean_count == 0 || clean_count == lib_font->nr_faces) {
+			free(corrupted);
+			corrupted = NULL;
+			clean_count = lib_font->nr_faces;
+		} else {
+			WARNING("FNL font %u has %u/%u face(s) with oversized kanji widths; using clean face(s)",
+				index, lib_font->nr_faces - clean_count, lib_font->nr_faces);
 		}
 	}
+
+	// initialize clean bitmap sizes
+	font->nr_bitmap_sizes = clean_count;
+	font->bitmap_sizes = xcalloc(font->nr_bitmap_sizes, sizeof(struct fnl_bitmap_size));
+	struct fnl_bitmap_size *largest_clean = NULL;
+	unsigned dst_i = 0;
+	for (unsigned i = 0; i < lib_font->nr_faces; i++) {
+		if (corrupted && corrupted[i])
+			continue;
+		struct fnl_bitmap_size *bitsize = &font->bitmap_sizes[dst_i++];
+		bitsize->face = &lib_font->faces[i];
+		bitsize->nr_glyphs = bitsize->face->nr_glyphs;
+		if (!largest_clean || bitsize->face->height > largest_clean->face->height)
+			largest_clean = bitsize;
+	}
+
+	// initialize render sizes (downscaled); pre-allocate worst-case capacity so
+	// struct font_size* pointers stored in text_style remain stable.
+	size_t max_sizes = (size_t)lib_font->nr_faces * 12;
+	font->sizes = xcalloc(max_sizes, sizeof(struct fnl_font_size));
+	font->nr_sizes = 0;
+	for (unsigned i = 0; i < font->nr_bitmap_sizes; i++) {
+		struct fnl_bitmap_size *bitsize = &font->bitmap_sizes[i];
+		for (unsigned d = 1; d <= 12; d++) {
+			struct fnl_font_size *s = &font->sizes[font->nr_sizes++];
+			s->bitmap_size = bitsize;
+			s->super.size = bitsize->face->height / (float)d;
+			s->super.font = &font->super;
+			s->denominator = d;
+		}
+	}
+
+	// Preserve sizes previously supplied by skipped corrupted faces via exact
+	// fractional area-box downscaling from the largest clean face.
+	if (corrupted && largest_clean && largest_clean->face->height > 0) {
+		for (unsigned i = 0; i < lib_font->nr_faces; i++) {
+			if (!corrupted[i] || !lib_font->faces[i].height)
+				continue;
+			for (unsigned d = 1; d <= 12; d++) {
+				float target = lib_font->faces[i].height / (float)d;
+				if (target <= 0.0f || target > (float)largest_clean->face->height)
+					continue;
+				if (fnl_has_size(font, target) || font->nr_sizes >= max_sizes)
+					continue;
+				struct fnl_font_size *s = &font->sizes[font->nr_sizes++];
+				s->bitmap_size = largest_clean;
+				s->super.size = target;
+				s->super.font = &font->super;
+				s->denominator = 0;
+			}
+		}
+	}
+	free(corrupted);
 
 	font->super.charmap = CHARMAP_SJIS;
 	font->super.get_size = fnl_font_get_size;
@@ -270,16 +435,6 @@ void fnl_font_free(struct font *base)
 	struct font_fnl *font = (struct font_fnl*)base;
 	for (unsigned i = 0; i < font->nr_sizes; i++)
 		gfx_font_size_fini(&font->sizes[i].super);
-	for (unsigned i = 0; i < font->nr_bitmap_sizes; i++) {
-		struct fnl_bitmap_size *bitmap = &font->bitmap_sizes[i];
-		for (unsigned j = 0; j < bitmap->nr_glyphs; j++) {
-			if (bitmap->glyphs[j]) {
-				free(bitmap->glyphs[j]->pixels);
-				free(bitmap->glyphs[j]);
-			}
-		}
-		free(bitmap->glyphs);
-	}
 	free(font->sizes);
 	free(font->bitmap_sizes);
 	free(font);
