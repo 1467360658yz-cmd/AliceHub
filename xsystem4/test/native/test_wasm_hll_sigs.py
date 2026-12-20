@@ -398,6 +398,391 @@ int main(void) {
         for origin in origins:
             self.assertNotIn(":*", origin)
 
+    def test_wasm_audio_poll_cooperative_yield(self):
+        """Tight audio status polling loops (e.g. Haruka's `while (SACTDX.Sound_IsPlay(2)) {}`)
+        must yield to the browser event loop under __EMSCRIPTEN__ while keeping normal
+        60 FPS per-frame queries and idle channel queries zero-overhead.
+        """
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        self.assertIsNotNone(cc, "A host C compiler is required to compile-check audio poll yield")
+
+        def extract_block(rel_path: str, start_marker: str, preprocessor_block: bool = False) -> str:
+            text = (REPO_ROOT / rel_path).read_text(encoding="utf-8").replace("\r\n", "\n")
+            idx = text.index(start_marker)
+            if preprocessor_block:
+                depth = 0
+                out = []
+                for line in text[idx:].splitlines():
+                    stripped = line.lstrip()
+                    if stripped.startswith("#if"):
+                        depth += 1
+                    elif stripped.startswith("#endif"):
+                        depth -= 1
+                    out.append(line)
+                    if depth == 0:
+                        break
+                return "\n".join(out)
+            brace = text.index("{", idx)
+            depth = 1
+            pos = brace + 1
+            while depth > 0:
+                ch = text[pos]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                pos += 1
+            return text[idx:pos]
+
+        # 1. Source wiring checks across Emscripten yield points
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8")
+        self.assertIn('#include <emscripten.h>\n#include "mixer.h"', video_c.replace("\r\n", "\n"))
+        self.assertIn("alicehub_wasm_wait_vsync();\n\tmixer_note_main_thread_yield();", video_c.replace("\r\n", "\n"))
+        self.assertIn("emscripten_sleep(ms);\n\tmixer_note_main_thread_yield();", video_c.replace("\r\n", "\n"))
+
+        input_c = (REPO_ROOT / "xsystem4/src/input.c").read_text(encoding="utf-8")
+        self.assertIn("emscripten_sleep(0);\n\t\tmixer_note_main_thread_yield();", input_c.replace("\r\n", "\n"))
+
+        audio_mixer_c = (REPO_ROOT / "xsystem4/src/audio_mixer.c").read_text(encoding="utf-8")
+        self.assertGreaterEqual(audio_mixer_c.count("Module.__alicehubPumpWorklet()"), 2)
+        self.assertIn("emscripten_sleep(EMSCRIPTEN_AUDIO_POLL_SLEEP_MS);", audio_mixer_c)
+        sleep_pos = audio_mixer_c.index("emscripten_sleep(EMSCRIPTEN_AUDIO_POLL_SLEEP_MS);")
+        self.assertIn("Module.__alicehubPumpWorklet()", audio_mixer_c[sleep_pos:])
+        self.assertIn("emscripten_audio_yield_in_progress", audio_mixer_c)
+
+        # 2. Extract and compile the actual C implementations from audio_mixer.c, audio.c, KiwiSoundEngine_v12.c
+        mixer_block = extract_block(
+            "xsystem4/src/audio_mixer.c",
+            "#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)",
+            preprocessor_block=True,
+        )
+        audio_fns = "\n\n".join([
+            extract_block("xsystem4/src/audio.c", "static int audio_is_playing("),
+            "bool wav_is_playing(int id) { return audio_is_playing(&wav, id); }",
+            "bool bgm_is_playing(int id) { return audio_is_playing(&bgm, id); }",
+            extract_block("xsystem4/src/audio.c", "static bool audio_is_fading("),
+            "bool wav_is_fading(int id) { return audio_is_fading(&wav, id); }",
+            "bool bgm_is_fading(int id) { return audio_is_fading(&bgm, id); }",
+            extract_block("xsystem4/src/audio.c", "static int audio_get_pos("),
+            "int wav_get_pos(int id) { return audio_get_pos(&wav, id); }",
+            "int bgm_get_pos(int id) { return audio_get_pos(&bgm, id); }",
+            extract_block("xsystem4/src/audio.c", "static int audio_get_sample_pos("),
+            "int wav_get_sample_pos(int id) { return audio_get_sample_pos(&wav, id); }",
+            "int bgm_get_sample_pos(int id) { return audio_get_sample_pos(&bgm, id); }",
+            extract_block("xsystem4/src/audio.c", "static int audio_get_volume("),
+            "int wav_get_volume(int id) { return audio_get_volume(&wav, id); }",
+            "int bgm_get_volume(int id) { return audio_get_volume(&bgm, id); }",
+        ])
+        kiwi_fns = "\n\n".join([
+            extract_block("xsystem4/src/hll/KiwiSoundEngine_v12.c", "static bool kiwi_playing("),
+            extract_block("xsystem4/src/hll/KiwiSoundEngine_v12.c", "static bool kiwi_fading("),
+            extract_block("xsystem4/src/hll/KiwiSoundEngine_v12.c", "static int kiwi_position("),
+            extract_block("xsystem4/src/hll/KiwiSoundEngine_v12.c", "static bool kiwi_playing_se("),
+        ])
+
+        harness = (
+            r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+struct channel {
+    int playing;
+    int fading;
+    int pos_ms;
+    int sample_pos;
+    int volume;
+    int remaining_pumps;
+    int remaining_fade_pumps;
+};
+
+struct effect_voice {
+    struct channel *channel;
+    struct effect_voice *next;
+};
+
+struct effect {
+    struct effect_voice *voices;
+};
+
+struct id_pool {
+    void *slots[16];
+};
+
+static struct id_pool wav, bgm, sounds, effects;
+
+static void *id_pool_get(struct id_pool *pool, int id) {
+    if (id < 0 || id >= 16) return NULL;
+    return pool->slots[id];
+}
+
+static int channel_is_playing(struct channel *ch) { return ch->playing; }
+static int channel_is_fading(struct channel *ch) { return ch->fading; }
+static int channel_get_pos(struct channel *ch) { return ch->pos_ms; }
+static int channel_get_sample_pos(struct channel *ch) { return ch->sample_pos; }
+static int channel_get_volume(struct channel *ch) { return ch->volume; }
+
+static uint64_t g_now_ms = 0;
+static unsigned g_sleep_calls = 0;
+static unsigned g_last_sleep_ms = 0;
+static struct channel *g_pumped_channel = NULL;
+static bool g_evict_slot_on_pump = false;
+static struct id_pool *g_evict_pool = NULL;
+static int g_evict_id = -1;
+static bool g_reenter_poll_on_pump = false;
+static unsigned g_reenter_calls = 0;
+bool wav_is_playing(int id);
+
+uint64_t alicehub_test_get_ticks64(void) { return g_now_ms; }
+
+void alicehub_test_pump_and_sleep(unsigned ms) {
+    g_sleep_calls++;
+    g_last_sleep_ms = ms;
+    g_now_ms += ms;
+    if (g_reenter_poll_on_pump) {
+        g_reenter_poll_on_pump = false;
+        g_reenter_calls++;
+        // Must not recursively unwind/sleep even when burst/interval thresholds are met.
+        assert(wav_is_playing(2) == true);
+    }
+    if (g_evict_slot_on_pump && g_evict_pool && g_evict_id >= 0) {
+        g_evict_pool->slots[g_evict_id] = NULL;
+        g_evict_slot_on_pump = false;
+    }
+    if (g_pumped_channel) {
+        if (g_pumped_channel->playing) {
+            g_pumped_channel->pos_ms += (int)ms;
+            g_pumped_channel->sample_pos += (int)(ms * 44);
+            if (g_pumped_channel->remaining_pumps > 0) {
+                g_pumped_channel->remaining_pumps--;
+                if (g_pumped_channel->remaining_pumps == 0)
+                    g_pumped_channel->playing = 0;
+            }
+        }
+        if (g_pumped_channel->fading && g_pumped_channel->remaining_fade_pumps > 0) {
+            g_pumped_channel->remaining_fade_pumps--;
+            g_pumped_channel->volume = g_pumped_channel->remaining_fade_pumps * 20;
+            if (g_pumped_channel->remaining_fade_pumps == 0)
+                g_pumped_channel->fading = 0;
+        }
+    }
+}
+"""
+            + "\n"
+            + mixer_block
+            + "\n"
+            + audio_fns
+            + "\n"
+            + kiwi_fns
+            + r"""
+int main(void) {
+    struct channel ch2 = { .playing = 1, .remaining_pumps = 4 };
+    wav.slots[2] = &ch2;
+    g_pumped_channel = &ch2;
+
+    // 1. Haruka title-screen tight loop: `while (SACTDX.Sound_IsPlay(2)) {}`
+    //    must yield cooperatively and exit once playback finishes.
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    unsigned iters = 0;
+    while (wav_is_playing(2)) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 4);
+    assert(g_last_sleep_ms == EMSCRIPTEN_AUDIO_POLL_SLEEP_MS);
+    assert(ch2.playing == 0);
+
+    // 2. Normal 60 FPS gameplay: up to 10 polls per 15ms frame with vsync yield
+    //    must NEVER trigger extra audio poll sleeps.
+    ch2.playing = 1;
+    ch2.remaining_pumps = 999;
+    g_sleep_calls = 0;
+    for (int frame = 0; frame < 20; frame++) {
+        mixer_note_main_thread_yield();
+        for (int p = 0; p < 10; p++) {
+            assert(wav_is_playing(2) == true);
+        }
+        g_now_ms += 15;
+    }
+    assert(g_sleep_calls == 0);
+
+    // 3. Idle / unprepared channels must NEVER trigger sleeps even in tight loops.
+    ch2.playing = 0;
+    g_sleep_calls = 0;
+    for (int i = 0; i < 1000; i++) {
+        assert(wav_is_playing(2) == false);
+        assert(wav_is_playing(9) == false);
+        assert(bgm_is_fading(0) == false);
+        assert(kiwi_playing(2) == false);
+        assert(kiwi_playing_se(2) == false);
+    }
+    assert(g_sleep_calls == 0);
+
+    // 4. Slow busy-wait loop (>= 16ms elapsed with < 64 polls) must yield via time interval.
+    ch2.playing = 1;
+    ch2.remaining_pumps = 1;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    assert(wav_is_playing(2) == true);
+    assert(g_sleep_calls == 0);
+    g_now_ms += 16;
+    assert(wav_is_playing(2) == false);
+    assert(g_sleep_calls == 1);
+
+    // 5. BGM fade & volume polling loops (`while (Music_IsFade)` / `while (Sound_GetVolume > 0)`).
+    struct channel ch0 = { .playing = 1, .fading = 1, .volume = 60, .remaining_pumps = 100, .remaining_fade_pumps = 3 };
+    bgm.slots[0] = &ch0;
+    g_pumped_channel = &ch0;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (bgm_is_fading(0)) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 3 && ch0.fading == 0 && ch0.volume == 0);
+
+    ch0.fading = 1;
+    ch0.volume = 60;
+    ch0.remaining_fade_pumps = 3;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (bgm_get_volume(0) > 0) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 3);
+
+    // 6. Position & sample-position polling loops (`while (Sound_GetPos < target)`).
+    ch0.pos_ms = 0;
+    ch0.sample_pos = 0;
+    ch0.remaining_pumps = 100;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (bgm_get_pos(0) < 24) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 3);
+
+    ch0.sample_pos = 0;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (bgm_get_sample_pos(0) < 1000) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 3);
+
+    // 7. KiwiSoundEngine_v12 polling APIs (IsPlay, IsFade, GetPos, IsPlaySe).
+    struct channel kch = { .playing = 1, .fading = 1, .pos_ms = 0, .remaining_pumps = 2, .remaining_fade_pumps = 2 };
+    sounds.slots[1] = &kch;
+    g_pumped_channel = &kch;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (kiwi_playing(1)) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 2 && kch.playing == 0);
+
+    kch.playing = 1;
+    kch.fading = 1;
+    kch.remaining_pumps = 100;
+    kch.remaining_fade_pumps = 2;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (kiwi_fading(1)) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 2);
+
+    kch.pos_ms = 0;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (kiwi_position(1) < 16) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 2);
+
+    struct channel sech = { .playing = 1, .remaining_pumps = 2 };
+    struct effect_voice ev = { .channel = &sech, .next = NULL };
+    struct effect eff = { .voices = &ev };
+    effects.slots[3] = &eff;
+    g_pumped_channel = &sech;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    iters = 0;
+    while (kiwi_playing_se(3)) {
+        iters++;
+        assert(iters < 1000);
+    }
+    assert(g_sleep_calls == 2 && sech.playing == 0);
+
+    // 8. Re-fetch safety: if a channel slot is removed while yielded, return false cleanly (no UAF).
+    kch.playing = 1;
+    kch.remaining_pumps = 100;
+    sounds.slots[1] = &kch;
+    g_pumped_channel = &kch;
+    g_evict_slot_on_pump = true;
+    g_evict_pool = &sounds;
+    g_evict_id = 1;
+    mixer_note_main_thread_yield();
+    g_now_ms += 16;
+    assert(kiwi_playing(1) == false);
+
+    // 9. Re-entrancy guard: polling inside an active yield must never recurse into a nested sleep.
+    ch2.playing = 1;
+    ch2.remaining_pumps = 1;
+    wav.slots[2] = &ch2;
+    g_pumped_channel = &ch2;
+    g_reenter_poll_on_pump = true;
+    g_reenter_calls = 0;
+    mixer_note_main_thread_yield();
+    g_sleep_calls = 0;
+    g_now_ms += 16;
+    assert(wav_is_playing(2) == false);
+    assert(g_reenter_calls == 1);
+    assert(g_sleep_calls == 1);
+
+    puts("OK");
+    return 0;
+}
+"""
+        )
+
+        with tempfile.TemporaryDirectory(prefix="wasm_audio_yield_test_") as td:
+            c_path = Path(td) / "harness.c"
+            exe_path = Path(td) / "harness"
+            c_path.write_text(harness, encoding="utf-8")
+            subprocess.run(
+                [
+                    cc,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-DALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD",
+                    str(c_path),
+                    "-o",
+                    str(exe_path),
+                ],
+                check=True,
+            )
+            res = subprocess.run([str(exe_path)], check=True, capture_output=True, text=True)
+            self.assertEqual(res.stdout.strip(), "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

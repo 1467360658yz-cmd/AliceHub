@@ -4233,6 +4233,7 @@ void handle_events(void)
 		last_yield_ms = now;
 		EM_ASM({ if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function') Module.__alicehubPumpWorklet(); });
 		emscripten_sleep(0);
+		mixer_note_main_thread_yield();
 	}
 #endif
 	mixer_flush_state(false);

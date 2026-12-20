@@ -785,6 +785,83 @@ int alicehub_xsystem4_render_audio(float *out_interleaved, int frames)
 }
 #endif
 
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+#ifdef ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD
+extern uint64_t alicehub_test_get_ticks64(void);
+extern void alicehub_test_pump_and_sleep(unsigned ms);
+#endif
+
+/*
+ * Single-threaded Emscripten/WASM audio-poll cooperative yield:
+ * Games such as Beat Blades Haruka exit the title screen with a tight
+ * `while (SACTDX.Sound_IsPlay(2)) {}` loop without calling Update/Sleep.
+ * Because WebAudio worklet MessagePort callbacks and ScriptProcessorNode
+ * onaudioprocess only run on the browser main thread, polling audio state
+ * without yielding starves alicehub_xsystem4_render_audio() forever.
+ */
+#define EMSCRIPTEN_AUDIO_POLL_BURST_LIMIT 64u
+#define EMSCRIPTEN_AUDIO_POLL_INTERVAL_MS 16ULL
+#define EMSCRIPTEN_AUDIO_POLL_SLEEP_MS    8u
+
+static bool emscripten_audio_yield_initialized = false;
+static bool emscripten_audio_yield_in_progress = false;
+static uint64_t emscripten_audio_last_yield_ms = 0;
+static unsigned emscripten_audio_poll_burst = 0;
+
+void mixer_note_main_thread_yield(void)
+{
+#ifdef ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD
+	emscripten_audio_last_yield_ms = alicehub_test_get_ticks64();
+#else
+	emscripten_audio_last_yield_ms = SDL_GetTicks64();
+#endif
+	emscripten_audio_yield_initialized = true;
+	emscripten_audio_poll_burst = 0;
+}
+
+bool mixer_yield_on_audio_poll(void)
+{
+	if (emscripten_audio_yield_in_progress)
+		return false;
+#ifdef ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD
+	uint64_t now = alicehub_test_get_ticks64();
+#else
+	uint64_t now = SDL_GetTicks64();
+#endif
+	if (!emscripten_audio_yield_initialized) {
+		emscripten_audio_yield_initialized = true;
+		emscripten_audio_last_yield_ms = now;
+	}
+	emscripten_audio_poll_burst++;
+	bool interval_due = now >= emscripten_audio_last_yield_ms &&
+		(now - emscripten_audio_last_yield_ms) >= EMSCRIPTEN_AUDIO_POLL_INTERVAL_MS;
+	if (emscripten_audio_poll_burst < EMSCRIPTEN_AUDIO_POLL_BURST_LIMIT && !interval_due)
+		return false;
+	emscripten_audio_yield_in_progress = true;
+#ifdef ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD
+	alicehub_test_pump_and_sleep(EMSCRIPTEN_AUDIO_POLL_SLEEP_MS);
+	emscripten_audio_last_yield_ms = alicehub_test_get_ticks64();
+#else
+	EM_ASM({
+		if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function')
+			Module.__alicehubPumpWorklet();
+	});
+	emscripten_sleep(EMSCRIPTEN_AUDIO_POLL_SLEEP_MS);
+	/* AudioWorklet onmessage requests arriving while Asyncify is suspended are
+	 * queued in JS; pump them immediately upon resume so callers observe fresh
+	 * playback/fade state without an extra burst + sleep cycle. */
+	EM_ASM({
+		if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function')
+			Module.__alicehubPumpWorklet();
+	});
+	emscripten_audio_last_yield_ms = SDL_GetTicks64();
+#endif
+	emscripten_audio_poll_burst = 0;
+	emscripten_audio_yield_in_progress = false;
+	return true;
+}
+#endif
+
 #ifdef ALICEHUB_IOS
 static void advance_audio_clock_locked(Uint64 now)
 {

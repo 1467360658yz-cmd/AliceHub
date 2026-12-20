@@ -222,7 +222,15 @@ int bgm_stop(int id) { return audio_stop(&bgm, id); }
 static int audio_is_playing(struct id_pool *pool, int id)
 {
 	struct channel *ch = id_pool_get(pool, id);
-	return ch && channel_is_playing(ch);
+	if (!ch || !channel_is_playing(ch))
+		return 0;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (mixer_yield_on_audio_poll()) {
+		ch = id_pool_get(pool, id);
+		return ch && channel_is_playing(ch);
+	}
+#endif
+	return 1;
 }
 bool wav_is_playing(int id) { return audio_is_playing(&wav, id); }
 bool bgm_is_playing(int id) { return audio_is_playing(&bgm, id); }
@@ -290,9 +298,15 @@ int bgm_stop_fade(int id) { return audio_stop_fade(&bgm, id); }
 static bool audio_is_fading(struct id_pool *pool, int id)
 {
 	struct channel *ch = id_pool_get(pool, id);
-	if (!ch)
-		return 0;
-	return channel_is_fading(ch);
+	if (!ch || !channel_is_fading(ch))
+		return false;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (mixer_yield_on_audio_poll()) {
+		ch = id_pool_get(pool, id);
+		return ch && channel_is_fading(ch);
+	}
+#endif
+	return true;
 }
 bool wav_is_fading(int id) { return audio_is_fading(&wav, id); }
 bool bgm_is_fading(int id) { return audio_is_fading(&bgm, id); }
@@ -332,6 +346,13 @@ static int audio_get_pos(struct id_pool *pool, int id)
 	struct channel *ch = id_pool_get(pool, id);
 	if (!ch)
 		return 0;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (channel_is_playing(ch) && mixer_yield_on_audio_poll()) {
+		ch = id_pool_get(pool, id);
+		if (!ch)
+			return 0;
+	}
+#endif
 	return channel_get_pos(ch);
 }
 int wav_get_pos(int id) { return audio_get_pos(&wav, id); }
@@ -352,6 +373,13 @@ static int audio_get_sample_pos(struct id_pool *pool, int id)
 	struct channel *ch = id_pool_get(pool, id);
 	if (!ch)
 		return 0;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (channel_is_playing(ch) && mixer_yield_on_audio_poll()) {
+		ch = id_pool_get(pool, id);
+		if (!ch)
+			return 0;
+	}
+#endif
 	return channel_get_sample_pos(ch);
 }
 int wav_get_sample_pos(int id) { return audio_get_sample_pos(&wav, id); }
@@ -395,6 +423,13 @@ static int audio_get_volume(struct id_pool *pool, int id)
 	struct channel *ch = id_pool_get(pool, id);
 	if (!ch)
 		return 0;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (channel_is_fading(ch) && mixer_yield_on_audio_poll()) {
+		ch = id_pool_get(pool, id);
+		if (!ch)
+			return 0;
+	}
+#endif
 	return channel_get_volume(ch);
 }
 int wav_get_volume(int id) { return audio_get_volume(&wav, id); }

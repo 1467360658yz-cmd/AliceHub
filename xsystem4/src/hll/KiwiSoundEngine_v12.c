@@ -773,17 +773,57 @@ static bool kiwi_unprepare(int id)
 	}
 CHANNEL_CALL(kiwi_play, bool, channel_play)
 CHANNEL_CALL(kiwi_stop, bool, channel_stop)
-CHANNEL_CALL(kiwi_playing, bool, channel_is_playing)
 CHANNEL_CALL(kiwi_get_loop, int, channel_get_loop_count)
 CHANNEL_CALL(kiwi_pause, bool, channel_pause)
 CHANNEL_CALL(kiwi_restart, bool, channel_restart)
 CHANNEL_CALL(kiwi_paused, bool, channel_is_paused)
 CHANNEL_CALL(kiwi_stop_fade, bool, channel_stop_fade)
-CHANNEL_CALL(kiwi_fading, bool, channel_is_fading)
-CHANNEL_CALL(kiwi_position, int, channel_get_pos)
 CHANNEL_CALL(kiwi_length, int, channel_get_length)
 CHANNEL_CALL(kiwi_group, int, channel_get_group)
 #undef CHANNEL_CALL
+
+static bool kiwi_playing(int id)
+{
+	struct channel *channel = id_pool_get(&sounds, id);
+	if (!channel || !channel_is_playing(channel))
+		return false;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (mixer_yield_on_audio_poll()) {
+		channel = id_pool_get(&sounds, id);
+		return channel && channel_is_playing(channel);
+	}
+#endif
+	return true;
+}
+
+static bool kiwi_fading(int id)
+{
+	struct channel *channel = id_pool_get(&sounds, id);
+	if (!channel || !channel_is_fading(channel))
+		return false;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (mixer_yield_on_audio_poll()) {
+		channel = id_pool_get(&sounds, id);
+		return channel && channel_is_fading(channel);
+	}
+#endif
+	return true;
+}
+
+static int kiwi_position(int id)
+{
+	struct channel *channel = id_pool_get(&sounds, id);
+	if (!channel)
+		return 0;
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (channel_is_playing(channel) && mixer_yield_on_audio_poll()) {
+		channel = id_pool_get(&sounds, id);
+		if (!channel)
+			return 0;
+	}
+#endif
+	return channel_get_pos(channel);
+}
 
 static bool kiwi_loop(int id, int count)
 {
@@ -933,9 +973,25 @@ static bool kiwi_playing_se(int id)
 {
 	struct effect *effect = id_pool_get(&effects, id);
 	if (!effect) return false;
-	for (struct effect_voice *v = effect->voices; v; v = v->next)
-		if (channel_is_playing(v->channel)) return true;
-	return false;
+	bool playing = false;
+	for (struct effect_voice *v = effect->voices; v; v = v->next) {
+		if (channel_is_playing(v->channel)) {
+			playing = true;
+			break;
+		}
+	}
+#if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
+	if (playing && mixer_yield_on_audio_poll()) {
+		effect = id_pool_get(&effects, id);
+		if (!effect) return false;
+		for (struct effect_voice *v = effect->voices; v; v = v->next) {
+			if (channel_is_playing(v->channel))
+				return true;
+		}
+		return false;
+	}
+#endif
+	return playing;
 }
 
 static bool kiwi_file_exists(struct string *name)

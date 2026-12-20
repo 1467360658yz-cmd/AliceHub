@@ -18,6 +18,7 @@
 #include <SDL.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "mixer.h"
 #endif
 #include "gfx/gl.h"
 #if defined(USE_GLES) && defined(__linux__)
@@ -3441,6 +3442,7 @@ void gfx_android_delay(Uint32 ms)
 #ifdef __EMSCRIPTEN__
 	EM_ASM({ if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function') Module.__alicehubPumpWorklet(); });
 	emscripten_sleep(ms);
+	mixer_note_main_thread_yield();
 	return;
 #endif
 #ifdef __ANDROID__
@@ -4047,6 +4049,7 @@ void gfx_swap(void)
 	SDL_GL_SwapWindow(sdl.window);
 #ifdef __EMSCRIPTEN__
 	alicehub_wasm_wait_vsync();
+	mixer_note_main_thread_yield();
 #endif
 #ifdef ALICEHUB_LINUX
 	if (s_perf_telemetry_enabled < 0) {
