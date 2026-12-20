@@ -2447,17 +2447,17 @@ class XSystem4Activity : SDLActivity() {
         buttonTexts: Array<String?>,
         colors: IntArray?
     ): Int {
-        synchronized(messageboxSelection) {
-            messageboxSelection[0] = -1
-            messageboxDone = false
-        }
         if ((buttonFlags.size != buttonIds.size) && (buttonIds.size != buttonTexts.size)) {
             finishMessageBoxWait()
             return -1
         }
-        if (isFinishing || isDestroyed) {
-            finishMessageBoxWait()
-            return -1
+        synchronized(messageboxSelection) {
+            if (isDestroying || isFinishing || isDestroyed) {
+                messageboxDone = true
+                return -1
+            }
+            messageboxSelection[0] = -1
+            messageboxDone = false
         }
         val args = Bundle().apply {
             putInt("flags", flags)
@@ -2478,7 +2478,7 @@ class XSystem4Activity : SDLActivity() {
             }
         }
         synchronized(messageboxSelection) {
-            while (!messageboxDone) {
+            while (!messageboxDone && !isDestroying && !isFinishing && !isDestroyed) {
                 try {
                     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
                     (messageboxSelection as Object).wait()
@@ -2487,12 +2487,12 @@ class XSystem4Activity : SDLActivity() {
                     return -1
                 }
             }
-            return messageboxSelection[0]
+            return if (isDestroying || isFinishing || isDestroyed) -1 else messageboxSelection[0]
         }
     }
 
     override fun messageboxCreateAndShow(args: Bundle) {
-        if (isFinishing || isDestroyed) {
+        if (isDestroying || isFinishing || isDestroyed) {
             finishMessageBoxWait()
             return
         }
@@ -3132,9 +3132,10 @@ class XSystem4Activity : SDLActivity() {
         val sdlThread = mSDLThread
         if (sdlThread != null && sdlThread.isAlive) {
             // Dismissing the dedicated game task from Recents destroys an already-paused
-            // Activity. SDL's native thread can be blocked on Android_ResumeSem, so sending
-            // quit alone leaves SDLActivity.onDestroy() stuck in join() and the :game process
-            // never reaches the kill below. Wake SDL first; a watchdog also bounds that join.
+            // Activity. Request a direct native quit first so games with close hooks or
+            // quit confirmation dialogs exit cleanly without waiting for the watchdog,
+            // then wake SDL before SDLActivity joins the native thread.
+            GameModifierBridge.quitGame()
             resumeNativeForCleanQuit()
             armSdlDestroyWatchdog(sdlThread)
         }

@@ -16,14 +16,27 @@ class AndroidGameTaskDismissalRegressionTests(unittest.TestCase):
         destroy = activity[destroy_start:destroy_end]
 
         self.assertIn("val sdlThread = mSDLThread", destroy)
+        quit_game = destroy.index("GameModifierBridge.quitGame()")
         wake = destroy.index("resumeNativeForCleanQuit()")
         super_destroy = destroy.index("super.onDestroy()")
+        self.assertLess(quit_game, wake)
         self.assertLess(wake, super_destroy)
         self.assertIn("armSdlDestroyWatchdog(sdlThread)", destroy[wake:super_destroy])
         self.assertGreater(
             destroy.index("Process.killProcess(Process.myPid())", super_destroy),
             super_destroy,
         )
+
+    def test_messagebox_short_circuits_while_destroying_to_avoid_join_deadlock(self):
+        activity = (ANDROID_SRC / "XSystem4Activity.kt").read_text(encoding="utf-8")
+        show_start = activity.index("    override fun messageboxShowMessageBox(")
+        create_start = activity.index("    override fun messageboxCreateAndShow(", show_start)
+        show_body = activity[show_start:create_start]
+        create_body = activity[create_start : create_start + 300]
+
+        self.assertIn("if (isDestroying || isFinishing || isDestroyed)", show_body)
+        self.assertIn("while (!messageboxDone && !isDestroying && !isFinishing && !isDestroyed)", show_body)
+        self.assertIn("if (isDestroying || isFinishing || isDestroyed)", create_body)
 
     def test_destroy_watchdog_waits_then_kills_only_a_stuck_sdl_thread(self):
         activity = (ANDROID_SRC / "XSystem4Activity.kt").read_text(encoding="utf-8")
