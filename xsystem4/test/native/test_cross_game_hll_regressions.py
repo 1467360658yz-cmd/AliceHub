@@ -1339,6 +1339,7 @@ const char *SDL_GetError(void) { return ""; }
 const char *display_utf0(const char *s) { return s ? s : ""; }
 bool asset_exists(enum asset_type t, int no) { (void)t; (void)no; return false; }
 bool asset_exists_by_name(enum asset_type t, const char *n, int *id) { (void)t; (void)n; (void)id; return false; }
+bool asset_supports_name(enum asset_type t) { (void)t; return false; }
 struct archive_data *asset_get(enum asset_type t, int no) { (void)t; (void)no; return NULL; }
 struct archive_data *asset_get_by_name(enum asset_type t, const char *n, int *id) { (void)t; (void)n; (void)id; return NULL; }
 void static_library_replace(struct static_library *l, const char *n, void *f) { (void)l; (void)n; (void)f; }

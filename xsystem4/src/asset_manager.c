@@ -446,12 +446,19 @@ struct cg *asset_cg_load(int id)
 	return cg;
 }
 
+bool asset_supports_name(enum asset_type type)
+{
+	if (type < 0 || type >= ASSET_TYPE_MAX)
+		return false;
+	asset_cg_archive_lock(type);
+	bool supported = assets[type] && assets[type]->get_by_name != NULL;
+	asset_cg_archive_unlock(type);
+	return supported;
+}
+
 bool asset_cg_supports_name(void)
 {
-	asset_cg_archive_lock(ASSET_CG);
-	bool supported = assets[ASSET_CG] && assets[ASSET_CG]->get_by_name != NULL;
-	asset_cg_archive_unlock(ASSET_CG);
-	return supported;
+	return asset_supports_name(ASSET_CG);
 }
 
 struct cg *asset_cg_load_by_name(const char *name, int *id_out)

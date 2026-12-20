@@ -125,9 +125,21 @@ int channel_get_sample_length(struct channel *ch);
 int channel_seek(struct channel *ch, int pos);
 int channel_seek_sample(struct channel *ch, int sample_pos);
 int channel_reverse_LR(struct channel *ch);
+bool channel_is_reversed_LR(struct channel *ch);
 int channel_get_volume(struct channel *ch);
 int channel_get_time_length(struct channel *ch);
+enum channel_source {
+	CHANNEL_SOURCE_NONE = 0,
+	CHANNEL_SOURCE_ARCHIVE_ID = 1,
+	CHANNEL_SOURCE_FILE = 2,
+	CHANNEL_SOURCE_ARCHIVE_NAME = 3,
+};
+
 int channel_get_data_no(struct channel *ch);
+enum channel_source channel_get_source(struct channel *ch);
+const char *channel_get_file_path(struct channel *ch);
+const char *channel_get_asset_name(struct channel *ch);
+void channel_set_archive_name(struct channel *ch, const char *name);
 int channel_get_group(struct channel *ch);
 bool channel_set_group(struct channel *ch, int group);
 

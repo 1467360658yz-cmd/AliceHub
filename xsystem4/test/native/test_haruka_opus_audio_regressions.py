@@ -195,6 +195,16 @@ struct archive_data *asset_get(enum asset_type t, int no) {
     return d;
 }
 
+bool asset_supports_name(enum asset_type t) {
+    (void)t;
+    return false;
+}
+
+struct archive_data *asset_get_by_name(enum asset_type t, const char *name, int *id) {
+    (void)t; (void)name; (void)id;
+    return NULL;
+}
+
 #include "audio_mixer.c"
 #include "audio.c"
 
@@ -319,6 +329,7 @@ int main(int argc, char **argv) {
                     *LIBSYS4_AUDIO_META,
                     ROOT / "src/id_pool.c",
                     ROOT / "subprojects/libsys4/src/archive.c",
+                    ROOT / "subprojects/libsys4/src/buffer.c",
                 ],
                 [*sndfile_flags, "-lm"],
                 [str(tmp / "sfx.ogg"), str(tmp / "voice.opus"), str(wai_path)],

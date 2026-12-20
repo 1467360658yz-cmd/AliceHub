@@ -49,6 +49,7 @@ struct archive_data *asset_get_by_name(enum asset_type type, const char *name, i
 
 struct cg *asset_cg_load(int no);
 struct cg *asset_cg_load_by_name(const char *name, int *id_out);
+bool asset_supports_name(enum asset_type type);
 bool asset_cg_supports_name(void);
 uint64_t asset_cg_archive_gen(void);
 void asset_cg_set_base_cache_budget(size_t max_bytes);

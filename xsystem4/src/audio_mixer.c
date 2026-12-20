@@ -81,6 +81,9 @@ struct channel {
 	struct archive_data *dfile;
 	uint8_t *file_buf;
 	size_t file_buf_size;
+	enum channel_source source;
+	char *file_path;
+	char *asset_name;
 	int no;
 	int mixer_no;
 
@@ -1425,6 +1428,11 @@ int channel_reverse_LR(struct channel *ch)
 	return 1;
 }
 
+bool channel_is_reversed_LR(struct channel *ch)
+{
+	return ch ? atomic_load(&ch->swapped) : false;
+}
+
 int channel_get_volume(struct channel *ch)
 {
 	return ch->volume;
@@ -1439,7 +1447,41 @@ int channel_get_time_length(struct channel *ch)
 
 int channel_get_data_no(struct channel *ch)
 {
+	if (!ch)
+		return -1;
+	if (ch->no >= 0)
+		return ch->no;
 	return ch->dfile ? ch->dfile->no : -1;
+}
+
+enum channel_source channel_get_source(struct channel *ch)
+{
+	return ch ? ch->source : CHANNEL_SOURCE_NONE;
+}
+
+const char *channel_get_file_path(struct channel *ch)
+{
+	return ch ? ch->file_path : NULL;
+}
+
+const char *channel_get_asset_name(struct channel *ch)
+{
+	return ch ? ch->asset_name : NULL;
+}
+
+void channel_set_archive_name(struct channel *ch, const char *name)
+{
+	if (!ch)
+		return;
+	free(ch->asset_name);
+	if (name && name[0]) {
+		ch->asset_name = xstrdup(name);
+		ch->source = CHANNEL_SOURCE_ARCHIVE_NAME;
+	} else {
+		ch->asset_name = NULL;
+		if (ch->source == CHANNEL_SOURCE_ARCHIVE_NAME)
+			ch->source = CHANNEL_SOURCE_NONE;
+	}
 }
 
 static inline const uint8_t *channel_vio_data(const struct channel *ch)
@@ -1523,6 +1565,7 @@ struct channel *channel_open(enum asset_type type, int no)
 		WARNING("Failed to open %s %d", type == ASSET_SOUND ? "WAV" : "BGM", no);
 		return NULL;
 	}
+	ch->source = CHANNEL_SOURCE_ARCHIVE_ID;
 
 	return ch;
 }
@@ -1598,7 +1641,11 @@ struct channel *channel_open_archive_data(struct archive_data *dfile,
 
 struct channel *channel_open_file(const char *path)
 {
+	if (!path || !path[0])
+		return NULL;
 	struct channel *ch = xcalloc(1, sizeof(struct channel));
+	ch->source = CHANNEL_SOURCE_FILE;
+	ch->file_path = xstrdup(path);
 #ifdef _WIN32
 	wchar_t *wpath = utf8_to_wchar(path);
 	ch->file = sf_wchar_open(wpath, SFM_READ, &ch->info);
@@ -1617,6 +1664,7 @@ struct channel *channel_open_file(const char *path)
 		if (ch->file)
 			sf_close(ch->file);
 		free(ch->file_buf);
+		free(ch->file_path);
 		free(ch);
 		return NULL;
 	}
@@ -1630,6 +1678,8 @@ void channel_close(struct channel *ch)
 	if (ch->dfile)
 		archive_free_data(ch->dfile);
 	free(ch->file_buf);
+	free(ch->file_path);
+	free(ch->asset_name);
 	free(ch);
 }
 

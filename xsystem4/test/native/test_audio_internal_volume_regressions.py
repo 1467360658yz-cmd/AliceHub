@@ -82,6 +82,7 @@ Uint32 SDL_GetTicks(void) { return 0; }
 
 bool asset_exists(enum asset_type t, int no) { (void)t; (void)no; return false; }
 bool asset_exists_by_name(enum asset_type t, const char *name, int *id) { (void)t; (void)name; (void)id; return false; }
+bool asset_supports_name(enum asset_type t) { (void)t; return false; }
 struct archive_data *asset_get(enum asset_type t, int no) { (void)t; (void)no; return NULL; }
 struct archive_data *asset_get_by_name(enum asset_type t, const char *name, int *id) { (void)t; (void)name; (void)id; return NULL; }
 void asset_foreach_file(enum asset_type t, void (*cb)(struct archive_data*, void*), void *u) { (void)t; (void)cb; (void)u; }

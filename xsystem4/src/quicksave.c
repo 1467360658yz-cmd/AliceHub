@@ -85,6 +85,7 @@
 #define AHQS_FLAG_BGM       (1u << 5)
 #define AHQS_FLAG_KIWI      (1u << 6)
 #define AHQS_FLAG_WP        (1u << 7)
+#define AHQS_FLAG_WAV       (1u << 8)
 
 enum quicksave_op {
 	QS_OP_NONE = 0,
@@ -667,7 +668,7 @@ bool quicksave_write_slot_now(int slot, uint64_t *timestamp_out, char *err_buf, 
 		}
 	}
 
-	// 7. BGM & KiwiSoundEngine v12 channels
+	// 7. BGM, WAV & KiwiSoundEngine v12 channels
 	{
 		size_t bgm_len = 0;
 		uint8_t *bgm_buf = audio_quicksave_bgm(&bgm_len);
@@ -679,6 +680,19 @@ bool quicksave_write_slot_now(int slot, uint64_t *timestamp_out, char *err_buf, 
 			flags |= AHQS_FLAG_BGM;
 		} else {
 			free(bgm_buf);
+		}
+	}
+	{
+		size_t wav_len = 0;
+		uint8_t *wav_buf = audio_quicksave_wav(&wav_len);
+		if (wav_buf && wav_len > 0) {
+			if (!qs_add_chunk(chunks, &nr_chunks, "WAV ", wav_buf, wav_len)) {
+				qs_set_err(err_buf, err_size, "wav_compress_failed");
+				goto fail;
+			}
+			flags |= AHQS_FLAG_WAV;
+		} else {
+			free(wav_buf);
 		}
 	}
 	{
@@ -781,6 +795,7 @@ struct qs_parsed_state {
 	uint8_t *sact;  size_t sact_len;
 	uint8_t *wp;    size_t wp_len;
 	uint8_t *bgm;   size_t bgm_len;
+	uint8_t *wav;   size_t wav_len;
 	uint8_t *kiwi;  size_t kiwi_len;
 };
 
@@ -794,6 +809,7 @@ static void qs_parsed_free(struct qs_parsed_state *st)
 	free(st->sact);
 	free(st->wp);
 	free(st->bgm);
+	free(st->wav);
 	free(st->kiwi);
 	memset(st, 0, sizeof(*st));
 }
@@ -908,6 +924,7 @@ bool quicksave_load_slot_now(int slot, char *err_buf, size_t err_size)
 		else if (!memcmp(tag, "SACT", 4)) assigned = qs_assign_chunk(&parsed.sact, &parsed.sact_len, raw, raw_size);
 		else if (!memcmp(tag, "WP  ", 4)) assigned = qs_assign_chunk(&parsed.wp, &parsed.wp_len, raw, raw_size);
 		else if (!memcmp(tag, "BGM ", 4)) assigned = qs_assign_chunk(&parsed.bgm, &parsed.bgm_len, raw, raw_size);
+		else if (!memcmp(tag, "WAV ", 4)) assigned = qs_assign_chunk(&parsed.wav, &parsed.wav_len, raw, raw_size);
 		else if (!memcmp(tag, "KIWI", 4)) assigned = qs_assign_chunk(&parsed.kiwi, &parsed.kiwi_len, raw, raw_size);
 		else free(raw); // forward-compatible skip of unknown optional chunks
 
@@ -1000,6 +1017,8 @@ bool quicksave_load_slot_now(int slot, char *err_buf, size_t err_size)
 		WARNING("quicksave: scene_quickload_wp failed");
 	if (!audio_quickload_bgm(parsed.bgm, parsed.bgm_len))
 		WARNING("quicksave: audio_quickload_bgm failed");
+	if (!audio_quickload_wav(parsed.wav, parsed.wav_len))
+		WARNING("quicksave: audio_quickload_wav failed");
 	if (!kiwi_v12_quickload_sounds(parsed.kiwi, parsed.kiwi_len))
 		WARNING("quicksave: kiwi_v12_quickload_sounds failed");
 

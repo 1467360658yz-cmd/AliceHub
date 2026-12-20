@@ -70,6 +70,7 @@ void SDL_UnlockAudioDevice(SDL_AudioDeviceID dev) {}
 const char *SDL_GetError(void) { return ""; }
 Uint32 SDL_GetTicks(void) { return ticks; }
 bool asset_exists_by_name(enum asset_type t, const char *name, int *id) { return false; }
+bool asset_supports_name(enum asset_type t) { (void)t; return false; }
 bool asset_exists(enum asset_type t, int no) {
     return game_escalayer_reboot && t == ASSET_SOUND && (no == 30690 || no == 11773);
 }
