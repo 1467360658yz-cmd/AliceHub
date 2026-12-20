@@ -114,6 +114,7 @@ export struct VirtualGamepadOverlay {
   @Prop gamepadScale: number = 100;
   @Prop @Watch('onLayoutJsonChange') layoutJson: string = '';
   @Prop @Watch('onTemporarilyHiddenChange') temporarilyHidden: boolean = false;
+  @Prop exiting: boolean = false;
   onOpenMenu: () => void = () => {};
   onAbxySwapChanged: (swapped: boolean) => void = (_swapped: boolean) => {};
 
@@ -158,6 +159,9 @@ export struct VirtualGamepadOverlay {
   }
 
   aboutToDisappear(): void {
+    if (this.exiting) {
+      return;
+    }
     this.releaseAll();
   }
 

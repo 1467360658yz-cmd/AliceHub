@@ -628,8 +628,14 @@ void gfx_Remove(void) {
 #ifdef ALICEHUB_VITA
 	gfx_vita_invalidateCursor();
 #endif
-	if (gfx_renderer)
+	if (gfx_renderer) {
 		SDL_DestroyRenderer(gfx_renderer);
+		gfx_renderer = NULL;
+	}
+	if (gfx_window) {
+		SDL_DestroyWindow(gfx_window);
+		gfx_window = NULL;
+	}
 	SDL_Quit();
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	gfx_texture = NULL;

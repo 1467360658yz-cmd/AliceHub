@@ -197,11 +197,11 @@ using sdl_peep_events_fn = int (*)(SDL_Event *, int, int, Uint32, Uint32);
 using sdl3_push_event_fn = bool (*)(void *);
 using sdl3_get_pointer_pos_fn = void (*)(int *, int *);
 
-/* Ref-counted engine session keeping the dlopen handle alive until the last
- * concurrent NAPI / async-worker caller finishes and drops its shared_ptr. */
+/* Ref-counted engine session referencing a resident dlopen handle so concurrent
+ * NAPI / async-worker callers finish cleanly before session teardown completes. */
 struct EngineSession {
     EngineKind kind = EngineKind::None;
-    void *handle = nullptr;
+    void *handle = nullptr; /* Non-owning: cached permanently in g_engine_lib_handles */
     std::atomic<bool> active{ true };
     mutable std::shared_mutex call_mutex;
 
@@ -270,10 +270,12 @@ struct EngineSession {
 
     ~EngineSession()
     {
-        if (handle) {
-            dlclose(handle);
-            handle = nullptr;
-        }
+        /* Do NOT dlclose(handle) on HarmonyOS NEXT: OpenHarmony's musl dynamic
+         * linker unmaps DSO .text segments on dlclose(), causing SIGSEGV when
+         * game_thread_main() exits and runs pthread TSD / thread_local destructors
+         * registered by engine libraries (e.g. libsys4 zlib/ajp TLS keys). All
+         * three engines support clean multi-session reuse while resident. */
+        handle = nullptr;
     }
 };
 
@@ -390,9 +392,41 @@ std::condition_variable g_exit_wait_cv;
 uint64_t g_launch_generation = 0;
 uint64_t g_stop_generation = 0;
 uint64_t g_active_session_gen = 0;
+uint64_t g_quit_dispatched_gen = 0;
 std::atomic<bool> g_game_running{ false };
 std::atomic<bool> g_launch_pending{ false };
 std::atomic<bool> g_stop_requested{ false };
+
+/* Permanent per-engine dlopen cache (never dlclose'd on HarmonyOS NEXT musl). */
+std::mutex g_engine_lib_mutex;
+void *g_engine_lib_handles[4] = { nullptr, nullptr, nullptr, nullptr };
+
+void *open_or_get_engine_library(EngineKind kind, const char *lib_name, std::string *err_out)
+{
+    const size_t idx = static_cast<size_t>(kind);
+    if (idx >= 4 || !lib_name)
+        return nullptr;
+
+    std::lock_guard<std::mutex> lock(g_engine_lib_mutex);
+    if (g_engine_lib_handles[idx])
+        return g_engine_lib_handles[idx];
+
+    int flags = RTLD_NOW | RTLD_LOCAL;
+#ifdef RTLD_NODELETE
+    void *h = dlopen(lib_name, flags | RTLD_NODELETE);
+    if (!h) {
+        h = dlopen(lib_name, flags);
+    }
+#else
+    void *h = dlopen(lib_name, flags);
+#endif
+    if (!h && err_out) {
+        const char *dle = dlerror();
+        *err_out = std::string("dlopen(") + lib_name + ") failed: " + (dle ? dle : "unknown");
+    }
+    g_engine_lib_handles[idx] = h;
+    return h;
+}
 
 std::mutex g_extract_mutex;
 std::vector<ExtractWorkData *> g_active_extracts;
@@ -693,7 +727,8 @@ void push_sdl_quit_event()
 
 void push_sdl2_lifecycle_event(bool in_background)
 {
-    if (!g_game_running.load(std::memory_order_acquire))
+    if (!g_game_running.load(std::memory_order_acquire) ||
+        g_stop_requested.load(std::memory_order_acquire))
         return;
 
     if (!ensure_sdl2_symbols(false) || !g_sdl_syms.push_event)
@@ -719,7 +754,11 @@ void push_sdl2_lifecycle_event(bool in_background)
 
 void push_sdl2_key_event(int scancode, bool pressed)
 {
-    if (!ensure_sdl2_symbols(true) || !g_sdl_syms.push_event)
+    if (!g_game_running.load(std::memory_order_acquire) ||
+        g_stop_requested.load(std::memory_order_acquire))
+        return;
+
+    if (!ensure_sdl2_symbols(false) || !g_sdl_syms.push_event)
         return;
 
     SDL_Event ev;
@@ -736,7 +775,11 @@ void push_sdl2_key_event(int scancode, bool pressed)
 
 void push_sdl2_mouse_button_event(int button, bool pressed)
 {
-    if (!ensure_sdl2_symbols(true) || !g_sdl_syms.push_event)
+    if (!g_game_running.load(std::memory_order_acquire) ||
+        g_stop_requested.load(std::memory_order_acquire))
+        return;
+
+    if (!ensure_sdl2_symbols(false) || !g_sdl_syms.push_event)
         return;
 
     int pointer_x = 0;
@@ -1160,10 +1203,8 @@ void *game_thread_main(void *arg)
         }
 
         OHOS_LOGI("Loading engine library %{public}s (entry=%{public}s)", lib_name, entry_sym);
-        void *handle = dlopen(lib_name, RTLD_NOW | RTLD_LOCAL);
+        void *handle = open_or_get_engine_library(session->kind, lib_name, &err_msg);
         if (!handle) {
-            const char *dle = dlerror();
-            err_msg = std::string("dlopen(") + lib_name + ") failed: " + (dle ? dle : "unknown");
             OHOS_LOGE("%{public}s", err_msg.c_str());
             exit_code = 1;
             goto finish;
@@ -1268,7 +1309,7 @@ void *game_thread_main(void *arg)
         }
 
         /* Drain all concurrent NAPI / async-worker calls using this session before
-         * dropping eng_session (whose destructor executes dlclose(handle)). */
+         * dropping eng_session. The underlying engine library handle remains cached. */
         {
             std::unique_lock<std::shared_mutex> drain_lock(eng_session->call_mutex);
         }
@@ -1695,34 +1736,48 @@ napi_value NapiLaunchGameAsync(napi_env env, napi_callback_info info)
 
 napi_value NapiStopGame(napi_env env, napi_callback_info /*info*/)
 {
+    bool should_dispatch_quit = false;
     {
         std::lock_guard<std::mutex> wlock(g_exit_wait_mutex);
         g_stop_generation = g_launch_generation;
         g_stop_requested.store(true, std::memory_order_release);
+        if (g_active_session_gen > 0 &&
+            g_active_session_gen == g_launch_generation &&
+            g_quit_dispatched_gen < g_active_session_gen) {
+            g_quit_dispatched_gen = g_active_session_gen;
+            should_dispatch_quit = true;
+        }
     }
     g_exit_wait_cv.notify_all();
 
-    auto session = acquire_active_session();
-    if (session) {
-        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
-        if (session->active.load(std::memory_order_acquire)) {
-            EngineKind kind = session->kind;
-            void_fn quit_game_fn = session->modifier_quit_game;
-            void_fn clear_vinputs_fn = session->clear_virtual_inputs;
-            set_str_void_fn apply_action_fn = session->modifier_apply_action;
-            if (kind == EngineKind::XSystem4 && quit_game_fn) {
-                quit_game_fn();
-            } else if (kind == EngineKind::XSystem35 && apply_action_fn) {
-                if (clear_vinputs_fn)
-                    clear_vinputs_fn();
-                apply_action_fn("sys35_quit_game");
-            } else if (kind == EngineKind::System3 && apply_action_fn) {
-                apply_action_fn("sys3_quit_game");
+    /* Idempotent per session: a duplicate stopGame() during teardown must not
+     * call SDL_PushEvent() concurrently with SDL_Quit() or poison next launch. */
+    bool quit_pushed_by_engine = false;
+    if (should_dispatch_quit) {
+        auto session = acquire_active_session();
+        if (session) {
+            std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+            if (session->active.load(std::memory_order_acquire)) {
+                EngineKind kind = session->kind;
+                void_fn quit_game_fn = session->modifier_quit_game;
+                void_fn clear_vinputs_fn = session->clear_virtual_inputs;
+                set_str_void_fn apply_action_fn = session->modifier_apply_action;
+                if (kind == EngineKind::XSystem4 && quit_game_fn) {
+                    quit_game_fn();
+                    quit_pushed_by_engine = true;
+                } else if (kind == EngineKind::XSystem35 && apply_action_fn) {
+                    if (clear_vinputs_fn)
+                        clear_vinputs_fn();
+                    apply_action_fn("sys35_quit_game");
+                } else if (kind == EngineKind::System3 && apply_action_fn) {
+                    apply_action_fn("sys3_quit_game");
+                }
             }
         }
     }
     ohos_platform_request_stop();
-    if (g_game_running.load(std::memory_order_acquire)) {
+    if (should_dispatch_quit && !quit_pushed_by_engine &&
+        g_game_running.load(std::memory_order_acquire)) {
         push_sdl_quit_event();
     }
     return make_undefined(env);
@@ -1745,6 +1800,11 @@ napi_value NapiNotifyBackground(napi_env env, napi_callback_info info)
     bool in_bg = false;
     if (argc >= 1 && argv[0])
         napi_get_value_bool(env, argv[0], &in_bg);
+
+    if (!g_game_running.load(std::memory_order_acquire) ||
+        g_stop_requested.load(std::memory_order_acquire)) {
+        return make_undefined(env);
+    }
 
     /* Never invoke VM-heap or renderer teardown hooks directly on the ArkTS UI
      * thread while game_thread_main() owns the engine. For xsystem4, update only

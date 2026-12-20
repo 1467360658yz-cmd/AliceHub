@@ -106,6 +106,10 @@ export struct InGameOverlay {
   @Prop showModifierEntry: boolean = true;
   @Prop showFloatingOrb: boolean = true;
   @Prop keepScreenOn: boolean = true;
+  @Prop @Watch('onSafeAreaChanged') safeTopVp: number = 0;
+  @Prop @Watch('onSafeAreaChanged') safeRightVp: number = 0;
+  @Prop @Watch('onSafeAreaChanged') safeBottomVp: number = 0;
+  @Prop @Watch('onSafeAreaChanged') safeLeftVp: number = 0;
 
   @Link panelExpanded: boolean;
   @Link showGamepad: boolean;
@@ -155,17 +159,31 @@ export struct InGameOverlay {
     return contrastOnColor(this.accentColor);
   }
 
+  private onSafeAreaChanged(): void {
+    this.clampOrbPosition();
+  }
+
+  private minOrbX(): number {
+    return Math.max(ORB_MARGIN, this.safeLeftVp + 8);
+  }
+
   private maxOrbX(): number {
-    return Math.max(ORB_MARGIN, this.viewportW - ORB_WRAPPER_W - ORB_MARGIN);
+    const rightMargin: number = Math.max(ORB_MARGIN, this.safeRightVp + 8);
+    return Math.max(this.minOrbX(), this.viewportW - ORB_WRAPPER_W - rightMargin);
+  }
+
+  private minOrbY(): number {
+    return Math.max(ORB_MARGIN, this.safeTopVp + 8);
   }
 
   private maxOrbY(): number {
-    return Math.max(ORB_MARGIN, this.viewportH - ORB_WRAPPER_H - ORB_MARGIN);
+    const bottomMargin: number = Math.max(ORB_MARGIN, this.safeBottomVp + 8);
+    return Math.max(this.minOrbY(), this.viewportH - ORB_WRAPPER_H - bottomMargin);
   }
 
   private clampOrbPosition(): void {
-    this.orbX = Math.max(ORB_MARGIN, Math.min(this.maxOrbX(), this.orbX));
-    this.orbY = Math.max(ORB_MARGIN, Math.min(this.maxOrbY(), this.orbY));
+    this.orbX = Math.max(this.minOrbX(), Math.min(this.maxOrbX(), this.orbX));
+    this.orbY = Math.max(this.minOrbY(), Math.min(this.maxOrbY(), this.orbY));
   }
 
   private showToast(message: string): void {
@@ -699,7 +717,12 @@ export struct InGameOverlay {
       .width(390)
       .constraintSize({ maxWidth: '90%' })
       .height('100%')
-      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .padding({
+        left: 16,
+        right: Math.max(16, this.safeRightVp + 12),
+        top: Math.max(14, this.safeTopVp + 8),
+        bottom: Math.max(14, this.safeBottomVp + 10)
+      })
       .backgroundColor('#F2141720')
       .borderRadius({ topLeft: 24, bottomLeft: 24 })
       .border({ width: { left: 1 }, color: '#29FFFFFF' })
@@ -816,8 +839,8 @@ export struct InGameOverlay {
               this.dragStartY = this.orbY;
             })
             .onActionUpdate((event: GestureEvent) => {
-              this.orbX = Math.max(ORB_MARGIN, Math.min(this.maxOrbX(), this.dragStartX + event.offsetX));
-              this.orbY = Math.max(ORB_MARGIN, Math.min(this.maxOrbY(), this.dragStartY + event.offsetY));
+              this.orbX = Math.max(this.minOrbX(), Math.min(this.maxOrbX(), this.dragStartX + event.offsetX));
+              this.orbY = Math.max(this.minOrbY(), Math.min(this.maxOrbY(), this.dragStartY + event.offsetY));
             })
             .onActionEnd(() => {
               this.clampOrbPosition();

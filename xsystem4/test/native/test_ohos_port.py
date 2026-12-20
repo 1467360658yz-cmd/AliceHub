@@ -1266,6 +1266,118 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
         self.assertIn("'开源许可证'", settings_src)
         self.assertIn("System 1-3", settings_src)
 
+    def test_exit_crash_and_safe_area_regressions_guarded(self) -> None:
+        # 1. NAPI bridge: never dlclose engine .so on OHOS musl (prevents TLS destructor SIGSEGV),
+        #    idempotent NapiStopGame per session, and stop-gated SDL2 event pushes.
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        napi_code = re.sub(r"/\*.*?\*/", "", napi_src, flags=re.S)
+        napi_code = re.sub(r"//.*", "", napi_code)
+        self.assertNotIn("dlclose(", napi_code, "alicehub_ohos_napi.cpp must not dlclose resident engine handles")
+        self.assertIn("open_or_get_engine_library", napi_code)
+        self.assertIn("RTLD_NODELETE", napi_code)
+        self.assertIn("g_quit_dispatched_gen", napi_code)
+
+        for fn_name in (
+            "push_sdl2_lifecycle_event",
+            "push_sdl2_key_event",
+            "push_sdl2_mouse_button_event",
+            "NapiNotifyBackground",
+        ):
+            m = re.search(rf"\b{fn_name}\b(.*?)^\}}", napi_code, re.S | re.M)
+            self.assertIsNotNone(m, f"Missing {fn_name} in alicehub_ohos_napi.cpp")
+            self.assertIn(
+                "g_stop_requested.load(",
+                m.group(1),
+                f"{fn_name} must bail out once stopGame() has been requested",
+            )
+
+        # 2. SDL3 OHOS patch: teardown barriers, guarded UIAbility hooks, fixed screensaver polarity,
+        #    and OHAudio UnblockWaitDevice.
+        patch_src = (OHOS_DIR / "patch-sdl3-ohos.cmake").read_text(encoding="utf-8")
+        for token in (
+            "OPENHARMONY_VideoPreQuit",
+            "device->VideoPreQuit = OPENHARMONY_VideoPreQuit;",
+            "OHAUDIO_UnblockWaitDevice",
+            "impl->UnblockWaitDevice = OHAUDIO_UnblockWaitDevice;",
+            "return SDL_OpenHarmonyChangeScreenSaver(_this->suspend_screensaver);",
+            "if (sdl_take_over_ability && GetNapiInt(env, argv[0], 0) == 2",
+        ):
+            self.assertIn(token, patch_src, f"patch-sdl3-ohos.cmake missing exit-safety patch: {token}")
+
+        # 3. Engines: worker teardown under sys_exit_handler, hacks reset, GL context guard in
+        #    gfx_delete_texture, SDL_DestroyWindow before SDL_Quit in xsystem35, POD TLS in system3.
+        sys4_c = (REPO_ROOT / "xsystem4/src/system4.c").read_text(encoding="utf-8")
+        self.assertIn("jmp_buf teardown_target;", sys4_c)
+        self.assertIn("mixer_fini();\n\t\tparts_cg_async_shutdown();", sys4_c)
+
+        hacks_c = (REPO_ROOT / "xsystem4/src/hacks.c").read_text(encoding="utf-8")
+        m_hacks = re.search(r"void apply_game_specific_hacks\b(.*?)^\}", hacks_c, re.S | re.M)
+        self.assertIsNotNone(m_hacks)
+        self.assertIn("game_has_mixed_gbk_sjis_text = false;", m_hacks.group(1))
+
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        m_del_tex = re.search(r"void gfx_delete_texture\b(.*?)^\}", video_c, re.S | re.M)
+        self.assertIsNotNone(m_del_tex)
+        self.assertIn("SDL_GL_GetCurrentContext() == sdl.gl.context", m_del_tex.group(1))
+
+        sys35_gfx_c = (REPO_ROOT / "xsystem35/src/gfx_video.c").read_text(encoding="utf-8")
+        m_rem = re.search(r"void gfx_Remove\b(.*?)^\}", sys35_gfx_c, re.S | re.M)
+        self.assertIsNotNone(m_rem)
+        self.assertIn("SDL_DestroyWindow(gfx_window);", m_rem.group(1))
+        self.assertLess(
+            m_rem.group(1).index("SDL_DestroyWindow(gfx_window);"),
+            m_rem.group(1).index("SDL_Quit();"),
+        )
+
+        sys3_plat = (REPO_ROOT / "cmake/system3/platform.cpp").read_text(encoding="utf-8")
+        self.assertIn("static thread_local char tls_copy[1024];", sys3_plat)
+        self.assertNotIn("static thread_local std::string tls_copy;", sys3_plat)
+
+        # 4. ArkTS lifecycle, window restoration, and transient status-bar safe-area padding.
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        for token in (
+            "attempt >= 100",
+            "windowStateRestored",
+            "AUTO_ROTATION_UNSPECIFIED",
+            "avoidAreaChange",
+            "getWindowAvoidArea",
+            "AvoidAreaType.TYPE_SYSTEM",
+            "AvoidAreaType.TYPE_CUTOUT",
+            "AvoidAreaType.TYPE_NAVIGATION_INDICATOR",
+            "正在退出游戏...",
+            "safeTopVp: this.safeTopVp",
+            "exiting: this.isExiting",
+        ):
+            self.assertIn(token, game_page_src, f"GamePage.ets missing exit/safe-area token: {token}")
+
+        m_exited = re.search(r"private handleGameExited\b(.*?)^  \}", game_page_src, re.S | re.M)
+        self.assertIsNotNone(m_exited)
+        self.assertLess(
+            m_exited.group(1).index("if (this.pageDisappeared)"),
+            m_exited.group(1).index("this.persistRuntimeSettings()"),
+        )
+
+        overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        for token in (
+            "safeTopVp: number = 0",
+            "safeRightVp: number = 0",
+            "safeBottomVp: number = 0",
+            "safeLeftVp: number = 0",
+            "Math.max(14, this.safeTopVp + 8)",
+            "Math.max(16, this.safeRightVp + 12)",
+            "Math.max(14, this.safeBottomVp + 10)",
+        ):
+            self.assertIn(token, overlay_src, f"InGameOverlay.ets missing safe-area token: {token}")
+
+        vpad_src = (OVERLAY_DIR / "VirtualGamepadOverlay.ets").read_text(encoding="utf-8")
+        self.assertIn("@Prop exiting: boolean = false;", vpad_src)
+        self.assertIn("if (this.exiting) {", vpad_src)
+
+        ability_src = (ETS_DIR / "entryability/EntryAbility.ets").read_text(encoding="utf-8")
+        self.assertIn("try {\n      win.setWindowSystemBarProperties(props)", ability_src)
+        settings_svc_src = (ETS_DIR / "services/SettingsService.ets").read_text(encoding="utf-8")
+        self.assertIn("try {\n      win.setWindowSystemBarProperties(props)", settings_svc_src)
+
 
 if __name__ == "__main__":
     unittest.main()

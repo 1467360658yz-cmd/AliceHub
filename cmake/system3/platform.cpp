@@ -601,10 +601,10 @@ extern "C" __attribute__((visibility("default"))) void alicehub_s3_set_last_erro
 
 extern "C" __attribute__((visibility("default"))) const char *alicehub_s3_get_last_error(void)
 {
-    static thread_local std::string tls_copy;
+    static thread_local char tls_copy[1024];
     std::lock_guard<std::mutex> lock(g_s3_ohos_err_mutex);
-    tls_copy = g_s3_ohos_last_error;
-    return tls_copy.c_str();
+    std::snprintf(tls_copy, sizeof(tls_copy), "%s", g_s3_ohos_last_error.c_str());
+    return tls_copy;
 }
 
 extern "C" __attribute__((visibility("default"))) int system3_main(int argc, char **argv)

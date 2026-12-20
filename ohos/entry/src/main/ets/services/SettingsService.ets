@@ -316,9 +316,13 @@ export class SettingsService {
       navigationBarColor: palette.background,
       navigationBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21'
     };
-    win.setWindowSystemBarProperties(props).catch((_err: Error) => {
-      // Ignore transient system bar update warnings
-    });
+    try {
+      win.setWindowSystemBarProperties(props).catch((_err: Error) => {
+        // Ignore transient system bar update warnings
+      });
+    } catch (_syncErr) {
+      // Ignore transient synchronous window state errors during orientation changes
+    }
   }
 
   private loadGlobalFromPrefs(): void {

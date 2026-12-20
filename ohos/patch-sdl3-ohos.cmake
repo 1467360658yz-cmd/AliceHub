@@ -43,6 +43,16 @@ cmake_minimum_required(VERSION 3.16)
 #      add a window-capable EGLConfig fallback sweep + detailed EGL error telemetry.
 #    - Guard OPENHARMONY_CreateWindow against transient portrait->landscape surface replacement
 #      races and handle window pointer updates in SDL_OpenHarmonyVideoSurfaceChanged.
+# 8. Fix HarmonyOS NEXT game-exit teardown races and shutdown latency:
+#    - When !sdl_take_over_ability, keep SDL_JS_UIAbility_OnBackground/OnForeground/OnMemoryLevel/
+#      OnDestroy from calling unsynchronized SDL_OnApplication*/SDL_FlushEvents/SDL_SendQuit on the
+#      ArkTS UI thread while game_thread_main() runs SDL_QuitVideo().
+#    - Implement OPENHARMONY_VideoPreQuit to clear OPENHARMONY_Window under ohos_activity_mutex
+#      before SDL_QuitTouch/Mouse/Keyboard/Events run in SDL_QuitVideo().
+#    - Fix inverted OPENHARMONY_SuspendScreenSaver polarity and skip it when !takeOverAbility so
+#      SDL_QuitVideo() never races GamePage.restoreWindowState()'s setWindowKeepScreenOn(false).
+#    - Implement OHAUDIO_UnblockWaitDevice so SDL_CloseAudioDevice() wakes immediately instead of
+#      stalling up to 100 ms in SDL_WaitSemaphoreTimeout().
 
 if(NOT DEFINED SOURCE_DIR OR NOT EXISTS "${SOURCE_DIR}")
   message(FATAL_ERROR "SOURCE_DIR must point to the extracted SDL3 source tree")
@@ -933,8 +943,8 @@ static void SDL_XComponent_OnSurfaceDestroyedCallback(OH_NativeXComponent* compo
     }
 }]=])
 
-# Fix 5 (background state tracking) + Fix 1 (setMainWindow)
-sdl3_patch_exact("${ohos_core_c}" "Fix 5: UIAbility lifecycle background state tracking"
+# Fix 5 (background state tracking) + Fix 1 (setMainWindow) + Fix 8 (skip unsynchronized ArkTS SDL_OnApplication* when !sdl_take_over_ability)
+sdl3_patch_exact_or_upgrade("${ohos_core_c}" "Fix 5+8: UIAbility lifecycle background state tracking and teardown race guard"
 [=[// Our native version of UIAbility.onDestroy().
 static napi_value SDL_JS_UIAbility_OnDestroy(napi_env env, napi_callback_info info)
 {
@@ -1134,6 +1144,156 @@ static napi_value SDL_JS_UIAbility_OnWindowStageCreate(napi_env env, napi_callba
     napi_value args[] = { CreateNapiString(env, "pages/Index"), CreateNapiFunction(env, NULL, SDL_JS_LoadContentResult, NULL) };
     CallNapiMethod(env, windowStage, "loadContent", SDL_arraysize(args), args);
 
+    return GetNapiUndefined(env);
+}]=]
+[=[// Our native version of UIAbility.onDestroy().
+static napi_value SDL_JS_UIAbility_OnDestroy(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    if (sdl_take_over_ability) {
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        SDL_SendQuit();
+        SDL_OnApplicationWillTerminate();
+    }
+
+    // !!! FIXME: clean this stuff up elsewhere (and maybe clean up more of it).
+    // !!! FIXME: alternately: Clean up _none_ of it because the process is about to go away anyhow.
+    if (commonevent_subscriber) {
+        OH_CommonEvent_UnSubscribe(commonevent_subscriber);
+        OH_CommonEvent_DestroySubscriber(commonevent_subscriber);
+        commonevent_subscriber = NULL;
+    }
+
+    SDL_free(system_locale);
+    system_locale = NULL;
+
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onForeground().
+// This is for older devices; on newer ones we use OnWillForeground and OnDidForeground instead.
+static napi_value SDL_JS_UIAbility_OnForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    if (sdl_take_over_ability) {
+        SDL_OnApplicationWillEnterForeground();
+        SDL_OnApplicationDidEnterForeground();
+    }
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWillForeground().
+// This is for newer devices; on older ones we use OnForeground instead.
+static napi_value SDL_JS_UIAbility_OnWillForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    if (sdl_take_over_ability) {
+        SDL_OnApplicationWillEnterForeground();
+    }
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onDidForeground().
+// This is for newer devices; on older ones we use OnForeground instead.
+static napi_value SDL_JS_UIAbility_OnDidForeground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(false);
+    if (sdl_take_over_ability) {
+        SDL_OnApplicationDidEnterForeground();
+    }
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onBackground().
+// This is for older devices; on newer ones we use OnWillBackground and OnDidBackground instead.
+static napi_value SDL_JS_UIAbility_OnBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(true);
+    if (sdl_take_over_ability) {
+        SDL_OnApplicationWillEnterBackground();
+        SDL_OnApplicationDidEnterBackground();
+    }
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWillBackground().
+// This is for newer devices; on older ones we use OnBackground instead.
+static napi_value SDL_JS_UIAbility_OnWillBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(true);
+    if (sdl_take_over_ability) {
+        SDL_OnApplicationWillEnterBackground();
+    }
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onDidBackground().
+// This is for newer devices; on older ones we use OnBackground instead.
+static napi_value SDL_JS_UIAbility_OnDidBackground(napi_env env, napi_callback_info info)
+{
+    SDL_OpenHarmonySetBackgroundState(true);
+    if (sdl_take_over_ability) {
+        SDL_OnApplicationDidEnterBackground();
+    }
+    return GetNapiUndefined(env);
+}
+
+// Explicit ArkTS main window registration (used when takeOverAbility is false).
+static napi_value SDL_JS_SetMainWindow(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    if (window_ref) {
+        napi_delete_reference(env, window_ref);
+        window_ref = NULL;
+    }
+    if (argc >= 1 && argv[0]) {
+        napi_valuetype valtype = napi_undefined;
+        if (napi_typeof(env, argv[0], &valtype) == napi_ok &&
+            valtype != napi_null && valtype != napi_undefined) {
+            napi_create_reference(env, argv[0], 1, &window_ref);
+        }
+    }
+    return GetNapiUndefined(env);
+}
+
+// Our native version of UIAbility.onWindowStageCreate().
+static napi_value SDL_JS_UIAbility_OnWindowStageCreate(napi_env env, napi_callback_info info)
+{
+    // grab the window object, load "pages/Index" to continue startup.
+    //OH_LOG_Print(LOG_APP, LOG_FATAL, LOG_DOMAIN, "SDL/STARTUP", "%{public}s", SDL_FUNCTION);
+    SDL_JS_ENTRY(1);
+    napi_value windowStage = argv[0];
+    napi_value window = CallNapiMethod(env, windowStage, "getMainWindowSync", 0, NULL);
+    if (window_ref) {
+        napi_delete_reference(env, window_ref);
+        window_ref = NULL;
+    }
+    napi_create_reference(env, window, 1, &window_ref);
+
+    napi_value args[] = { CreateNapiString(env, "pages/Index"), CreateNapiFunction(env, NULL, SDL_JS_LoadContentResult, NULL) };
+    CallNapiMethod(env, windowStage, "loadContent", SDL_arraysize(args), args);
+
+    return GetNapiUndefined(env);
+}]=])
+
+# Fix 8: Guard SDL_JS_UIAbility_OnMemoryLevel against racing SDL_QuitVideo when !sdl_take_over_ability
+sdl3_patch_exact("${ohos_core_c}" "Fix 8: Guard SDL_JS_UIAbility_OnMemoryLevel when !sdl_take_over_ability"
+[=[// Our native version of UIAbility.onMemoryLevel().
+static napi_value SDL_JS_UIAbility_OnMemoryLevel(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    if (GetNapiInt(env, argv[0], 0) == 2 /*MEMORY_LEVEL_CRITICAL*/) {
+        SDL_OnApplicationDidReceiveMemoryWarning();
+    }
+    return GetNapiUndefined(env);
+}]=]
+[=[// Our native version of UIAbility.onMemoryLevel().
+static napi_value SDL_JS_UIAbility_OnMemoryLevel(napi_env env, napi_callback_info info)
+{
+    SDL_JS_ENTRY(1);
+    if (sdl_take_over_ability && GetNapiInt(env, argv[0], 0) == 2 /*MEMORY_LEVEL_CRITICAL*/) {
+        SDL_OnApplicationDidReceiveMemoryWarning();
+    }
     return GetNapiUndefined(env);
 }]=])
 
@@ -2406,7 +2566,20 @@ void SDL_OpenHarmonyVideoSurfaceCreated(void *component, void *window)
     }
 }]=])
 
-sdl3_patch_exact_or_upgrade("${ohos_video_c}" "Fix 5+6: Clear OPENHARMONY_Window and pending resize cleanly in OPENHARMONY_VideoQuit"
+sdl3_patch_exact("${ohos_video_c}" "Fix 8: Fix OPENHARMONY_SuspendScreenSaver polarity and skip when !SDL_OpenHarmonyTakesOverAbility"
+[=[static bool OPENHARMONY_SuspendScreenSaver(SDL_VideoDevice *_this)
+{
+    return SDL_OpenHarmonyChangeScreenSaver(!_this->suspend_screensaver);
+}]=]
+[=[static bool OPENHARMONY_SuspendScreenSaver(SDL_VideoDevice *_this)
+{
+    if (!SDL_OpenHarmonyTakesOverAbility()) {
+        return true;
+    }
+    return SDL_OpenHarmonyChangeScreenSaver(_this->suspend_screensaver);
+}]=])
+
+sdl3_patch_exact_or_upgrade2("${ohos_video_c}" "Fix 5+6+8: Add OPENHARMONY_VideoPreQuit barrier and clean OPENHARMONY_VideoQuit"
 [=[void OPENHARMONY_VideoQuit(SDL_VideoDevice *_this)
 {
     OPENHARMONY_QuitClipboard(_this);]=]
@@ -2426,7 +2599,30 @@ sdl3_patch_exact_or_upgrade("${ohos_video_c}" "Fix 5+6: Clear OPENHARMONY_Window
     ohos_pending_resize = false;
     SDL_OpenHarmonyUnlockActivityMutex();
 
+    OPENHARMONY_QuitClipboard(_this);]=]
+[=[static void OPENHARMONY_VideoPreQuit(SDL_VideoDevice *_this)
+{
+    (void) _this;
+    SDL_OpenHarmonyLockActivityMutex();
+    OPENHARMONY_Window = NULL;
+    ohos_surface_changed = false;
+    ohos_pending_resize = false;
+    SDL_OpenHarmonyUnlockActivityMutex();
+}
+
+void OPENHARMONY_VideoQuit(SDL_VideoDevice *_this)
+{
+    OPENHARMONY_VideoPreQuit(_this);
     OPENHARMONY_QuitClipboard(_this);]=])
+
+sdl3_patch_exact("${ohos_video_c}" "Fix 8: Wire OPENHARMONY_VideoPreQuit on OpenHarmony video device"
+[=[    // Set the function pointers
+    device->VideoInit = OPENHARMONY_VideoInit;
+    device->VideoQuit = OPENHARMONY_VideoQuit;]=]
+[=[    // Set the function pointers
+    device->VideoInit = OPENHARMONY_VideoInit;
+    device->VideoPreQuit = OPENHARMONY_VideoPreQuit;
+    device->VideoQuit = OPENHARMONY_VideoQuit;]=])
 
 # ---------------------------------------------------------------------------
 # 4. src/video/openharmony/SDL_openharmonywindow.c (Fix 5)
@@ -4838,6 +5034,44 @@ sdl3_patch_exact("${ohos_audio_c}" "Fix 6: Check OH_AudioRenderer/Capturer_Start
         LOGI("SDL Failed OH_Audio%s_Start %d %s", device->recording ? "Capturer" : "Renderer", res, AudioStreamResultToString(res));
         SDL_SetAtomicInt(&device->hidden->error_callback_triggered, (int) res);
     }]=])
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 8: Add OHAUDIO_UnblockWaitDevice to avoid 100ms stall on audio close"
+[=[static bool OHAUDIO_WaitDevice(SDL_AudioDevice *device)
+{
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
+        // this semaphore won't fire when the app is in the background (OHAUDIO_PauseDevices was called).
+        if (SDL_WaitSemaphoreTimeout(device->hidden->semaphore, 100)) {
+            return true;  // semaphore was signaled, let's go!
+        }
+        // Still waiting on the semaphore (or the system), check other things then wait again.
+    }
+    return true;
+}]=]
+[=[static bool OHAUDIO_WaitDevice(SDL_AudioDevice *device)
+{
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
+        // this semaphore won't fire when the app is in the background (OHAUDIO_PauseDevices was called).
+        if (SDL_WaitSemaphoreTimeout(device->hidden->semaphore, 100)) {
+            return true;  // semaphore was signaled, let's go!
+        }
+        // Still waiting on the semaphore (or the system), check other things then wait again.
+    }
+    return true;
+}
+
+static void OHAUDIO_UnblockWaitDevice(SDL_AudioDevice *device)
+{
+    if (device && device->hidden && device->hidden->semaphore) {
+        SDL_SignalSemaphore(device->hidden->semaphore);
+    }
+}]=])
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 8: Register OHAUDIO_UnblockWaitDevice in OHAUDIO_Init"
+[=[    impl->WaitDevice = OHAUDIO_WaitDevice;
+    impl->PlayDevice = OHAUDIO_PlayDevice;]=]
+[=[    impl->WaitDevice = OHAUDIO_WaitDevice;
+    impl->UnblockWaitDevice = OHAUDIO_UnblockWaitDevice;
+    impl->PlayDevice = OHAUDIO_PlayDevice;]=])
 
 # ---------------------------------------------------------------------------
 # 8. src/video/openharmony/SDL_openharmonyclipboard.c (Fix 5: teardown race guard)

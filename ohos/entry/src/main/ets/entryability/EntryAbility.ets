@@ -218,8 +218,13 @@ export default class EntryAbility extends UIAbility {
       navigationBarColor: palette.background,
       navigationBarContentColor: palette.isDark ? '#ECEEF4' : '#171A21'
     };
-    win.setWindowSystemBarProperties(props).catch((err: Error) => {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties warning: %{public}s', err.message);
-    });
+    try {
+      win.setWindowSystemBarProperties(props).catch((err: Error) => {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties warning: %{public}s', err.message);
+      });
+    } catch (syncErr) {
+      const msg: string = syncErr instanceof Error ? syncErr.message : String(syncErr);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties sync warning: %{public}s', msg);
+    }
   }
 }

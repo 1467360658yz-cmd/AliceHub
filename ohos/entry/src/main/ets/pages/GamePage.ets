@@ -122,8 +122,14 @@ struct GamePage {
   @State mixerMuteMask: number = 0;
 
   @State showExitConfirm: boolean = false;
+  @State isExiting: boolean = false;
   @State errorDialogVisible: boolean = false;
   @State errorDialogMessage: string = '';
+
+  @State safeTopVp: number = 0;
+  @State safeRightVp: number = 0;
+  @State safeBottomVp: number = 0;
+  @State safeLeftVp: number = 0;
 
   private parsedArgs: string[] = [];
   private parsedEnv: Record<string, string> = {};
@@ -134,9 +140,14 @@ struct GamePage {
   private exitInProgress: boolean = false;
   private hasNavigatedBack: boolean = false;
   private pageDisappeared: boolean = false;
+  private windowStateRestored: boolean = false;
   private launchRetryTimerId: number = -1;
   private exitWaitTimerId: number = -1;
   private immersiveLandscapeInFlight: boolean = false;
+  private boundAvoidAreaWindow: window.Window | null = null;
+  private avoidAreaChangeHandler: (data: window.AvoidAreaOptions) => void = (_data: window.AvoidAreaOptions) => {
+    this.refreshAvoidAreasFromWindow(this.boundAvoidAreaWindow);
+  };
 
   private clearLifecycleTimers(): void {
     if (this.launchRetryTimerId !== -1) {
@@ -154,6 +165,8 @@ struct GamePage {
     this.hasNavigatedBack = false;
     this.userRequestedExit = false;
     this.exitInProgress = false;
+    this.isExiting = false;
+    this.windowStateRestored = false;
 
     const ctx: common.UIAbilityContext | undefined = this.resolveAbilityContext();
     if (ctx !== undefined) {
@@ -197,32 +210,40 @@ struct GamePage {
   aboutToDisappear(): void {
     this.pageDisappeared = true;
     this.clearLifecycleTimers();
-    this.persistRuntimeSettings();
-    try {
-      AiTranslateService.getInstance().detachFromNativeBridge();
-    } catch (_err) {
-      // Ignore
-    }
-    this.clearCtrlSkipOnExit();
-    try {
-      alicehub.clearVirtualInputs();
-    } catch (_err) {
-      // Ignore
-    }
-    try {
-      if (this.gameRunning || alicehub.isGameRunning()) {
-        this.userRequestedExit = true;
-        alicehub.stopGame();
+    this.unbindAvoidAreaListener();
+    const alreadyRequestedExit: boolean = this.exitInProgress || this.userRequestedExit;
+    if (!alreadyRequestedExit) {
+      this.persistRuntimeSettings();
+      try {
+        AiTranslateService.getInstance().detachFromNativeBridge();
+      } catch (_err) {
+        // Ignore
       }
-    } catch (err) {
-      const msg: string = err instanceof Error ? err.message : String(err);
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'stopGame on disappear warning: %{public}s', msg);
+      this.clearCtrlSkipOnExit();
+      try {
+        alicehub.clearVirtualInputs();
+      } catch (_err) {
+        // Ignore
+      }
+      try {
+        if (this.gameRunning || alicehub.isGameRunning()) {
+          this.userRequestedExit = true;
+          this.exitInProgress = true;
+          alicehub.stopGame();
+        }
+      } catch (err) {
+        const msg: string = err instanceof Error ? err.message : String(err);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'stopGame on disappear warning: %{public}s', msg);
+      }
     }
     this.gameRunning = false;
     this.restoreWindowState();
   }
 
   onPageShow(): void {
+    if (this.exitInProgress || this.userRequestedExit || this.hasNavigatedBack) {
+      return;
+    }
     try {
       alicehub.notifyBackground(false);
     } catch (_err) {
@@ -233,6 +254,9 @@ struct GamePage {
   }
 
   onPageHide(): void {
+    if (this.exitInProgress || this.userRequestedExit || this.hasNavigatedBack) {
+      return;
+    }
     this.persistRuntimeSettings();
     try {
       alicehub.notifyBackground(true);
@@ -242,6 +266,9 @@ struct GamePage {
   }
 
   onBackPress(): boolean {
+    if (this.isExiting) {
+      return true;
+    }
     if (this.errorDialogVisible) {
       this.errorDialogVisible = false;
       this.navigateBackSafely();
@@ -291,20 +318,97 @@ struct GamePage {
     }
   }
 
+  private refreshAvoidAreasFromWindow(win: window.Window | null): void {
+    if (win === null || this.pageDisappeared) {
+      return;
+    }
+    try {
+      const sysArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const cutoutArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      const navArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+
+      const topPx: number = Math.max(
+        sysArea.visible ? sysArea.topRect.height : 0,
+        cutoutArea.topRect.height
+      );
+      const rightPx: number = Math.max(
+        sysArea.visible ? sysArea.rightRect.width : 0,
+        cutoutArea.rightRect.width
+      );
+      const leftPx: number = Math.max(
+        sysArea.visible ? sysArea.leftRect.width : 0,
+        cutoutArea.leftRect.width
+      );
+      const bottomPx: number = Math.max(
+        sysArea.visible ? sysArea.bottomRect.height : 0,
+        navArea.visible ? navArea.bottomRect.height : 0,
+        cutoutArea.bottomRect.height
+      );
+
+      this.safeTopVp = topPx > 0 ? Math.ceil(px2vp(topPx)) : 0;
+      this.safeRightVp = rightPx > 0 ? Math.ceil(px2vp(rightPx)) : 0;
+      this.safeLeftVp = leftPx > 0 ? Math.ceil(px2vp(leftPx)) : 0;
+      this.safeBottomVp = bottomPx > 0 ? Math.ceil(px2vp(bottomPx)) : 0;
+    } catch (_err) {
+      // Ignore transient window avoid area query errors during orientation transitions
+    }
+  }
+
+  private bindAvoidAreaListener(win: window.Window): void {
+    if (this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+      return;
+    }
+    if (this.boundAvoidAreaWindow === win) {
+      this.refreshAvoidAreasFromWindow(win);
+      return;
+    }
+    this.unbindAvoidAreaListener();
+    this.boundAvoidAreaWindow = win;
+    this.refreshAvoidAreasFromWindow(win);
+    try {
+      win.on('avoidAreaChange', this.avoidAreaChangeHandler);
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'avoidAreaChange subscribe warning: %{public}s', msg);
+    }
+  }
+
+  private unbindAvoidAreaListener(): void {
+    if (this.boundAvoidAreaWindow !== null) {
+      try {
+        this.boundAvoidAreaWindow.off('avoidAreaChange', this.avoidAreaChangeHandler);
+      } catch (_err) {
+        // Ignore
+      }
+      this.boundAvoidAreaWindow = null;
+    }
+  }
+
   private enterImmersiveLandscape(): void {
-    if (this.immersiveLandscapeInFlight || this.pageDisappeared) {
+    if (this.immersiveLandscapeInFlight || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
       return;
     }
     this.immersiveLandscapeInFlight = true;
     this.resolveMainWindow().then(async (win: window.Window | null) => {
-      if (win === null || this.pageDisappeared) {
+      if (win === null || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
         return;
       }
+      this.bindAvoidAreaListener(win);
       try {
         await win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_LANDSCAPE);
+        if (this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+          return;
+        }
         await win.setWindowLayoutFullScreen(true);
+        if (this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+          return;
+        }
         await win.setWindowSystemBarEnable([]);
+        if (this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+          return;
+        }
         await win.setWindowKeepScreenOn(this.keepScreenOn);
+        this.refreshAvoidAreasFromWindow(win);
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'enterImmersiveLandscape warning: %{public}s', msg);
@@ -317,6 +421,10 @@ struct GamePage {
   }
 
   private restoreWindowState(): void {
+    if (this.windowStateRestored) {
+      return;
+    }
+    this.windowStateRestored = true;
     this.resolveMainWindow().then(async (win: window.Window | null) => {
       if (win === null) {
         return;
@@ -325,7 +433,7 @@ struct GamePage {
         await win.setWindowKeepScreenOn(false);
         await win.setWindowSystemBarEnable(['status', 'navigation']);
         await win.setWindowLayoutFullScreen(false);
-        await win.setPreferredOrientation(window.Orientation.UNSPECIFIED);
+        await win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_UNSPECIFIED);
         SettingsService.getInstance().refreshWindowSystemBars();
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);
@@ -729,11 +837,14 @@ struct GamePage {
 
   private handleGameExited(exitCode: number, errorMessage: string): void {
     this.gameRunning = false;
-    this.persistRuntimeSettings();
     if (this.pageDisappeared) {
       return;
     }
+    if (!this.userRequestedExit) {
+      this.persistRuntimeSettings();
+    }
     if (!this.userRequestedExit && exitCode !== 0) {
+      this.isExiting = false;
       const detail: string = errorMessage.trim().length > 0
         ? errorMessage.trim()
         : `游戏进程异常退出（退出码 ${exitCode}）`;
@@ -768,6 +879,7 @@ struct GamePage {
     }
     this.exitInProgress = true;
     this.userRequestedExit = true;
+    this.isExiting = true;
     this.clearLifecycleTimers();
     this.persistRuntimeSettings();
     try {
@@ -805,14 +917,16 @@ struct GamePage {
     } catch (_err) {
       stillRunning = false;
     }
-    if (!stillRunning || attempt >= 10) {
+    // Wait up to 5 seconds (100 * 50ms) so heavy System 4 teardown completes
+    // cleanly before unmounting XComponent and popping back to GameDetailPage.
+    if (!stillRunning || attempt >= 100) {
       this.navigateBackSafely();
       return;
     }
     this.exitWaitTimerId = setTimeout(() => {
       this.exitWaitTimerId = -1;
       this.waitExitBeforeNavigateBack(attempt + 1);
-    }, 40);
+    }, 50);
   }
 
   private navigateBackSafely(): void {
@@ -853,7 +967,8 @@ struct GamePage {
           gamepadOpacity: this.gamepadOpacity,
           gamepadScale: this.gamepadScale,
           layoutJson: this.gamepadConfigJson,
-          temporarilyHidden: this.panelExpanded || this.showExitConfirm || this.errorDialogVisible,
+          temporarilyHidden: this.panelExpanded || this.showExitConfirm || this.errorDialogVisible || this.isExiting,
+          exiting: this.isExiting,
           onOpenMenu: () => {
             this.panelExpanded = true;
           },
@@ -871,8 +986,12 @@ struct GamePage {
         filesDir: this.filesDir,
         accentColor: this.accentColor,
         showModifierEntry: this.showModifier,
-        showFloatingOrb: this.floatingOverlayEnabled,
+        showFloatingOrb: this.floatingOverlayEnabled && !this.isExiting,
         keepScreenOn: this.keepScreenOn,
+        safeTopVp: this.safeTopVp,
+        safeRightVp: this.safeRightVp,
+        safeBottomVp: this.safeBottomVp,
+        safeLeftVp: this.safeLeftVp,
         panelExpanded: $panelExpanded,
         showGamepad: $showGamepad,
         ctrlSkipActive: $ctrlSkipActive,
@@ -898,6 +1017,25 @@ struct GamePage {
           this.requestExitGame();
         }
       })
+
+      // Clean dark scrim while native engine finishes teardown
+      if (this.isExiting && !this.errorDialogVisible) {
+        Column({ space: 12 }) {
+          LoadingProgress()
+            .width(34)
+            .height(34)
+            .color('#E4E8F5')
+
+          Text('正在退出游戏...')
+            .fontSize(13)
+            .fontColor('#D6DCF0')
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('#D9000000')
+      }
 
       // Non-zero exit / launch error alert dialog
       if (this.errorDialogVisible) {

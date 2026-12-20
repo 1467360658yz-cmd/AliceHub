@@ -1788,6 +1788,7 @@ void apply_game_specific_hacks(struct ain *ain)
 	game_evenicle = false;
 	game_evenicle_rance = false;
 	game_evenicle_rance_cn = false;
+	game_has_mixed_gbk_sjis_text = false;
 	game_evenicle_gaiden = false;
 	game_bladebriders = false;
 	game_evenicle2 = false;

@@ -4787,16 +4787,26 @@ void gfx_delete_texture(struct texture *t)
 	if (t->handle) {
 		if (t->ctx_gen != 0 && t->ctx_gen != gfx_ctx_gen && !gfx_remap_texture(t))
 			return;
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
+		bool has_ctx = (sdl.gl.context != NULL && SDL_GL_GetCurrentContext() == sdl.gl.context);
+#else
+		bool has_ctx = true;
+#endif
 		for (int i = 0; i < pinned_draw_depth; i++) {
 			if (pinned_draw_stack[i] == t->handle)
 				pinned_draw_stack[i] = 0;
 		}
 		if (pinned_draw_tex == t->handle) {
 			pinned_draw_depth = 0;
-			gfx_end_draw_target();
+			if (has_ctx) {
+				gfx_end_draw_target();
+			} else {
+				pinned_draw_tex = 0;
+				pinned_draw_bound = false;
+			}
 		}
 		if (offscreen_draw_tex == t->handle) {
-			if (offscreen_draw_fbo) {
+			if (has_ctx && offscreen_draw_fbo) {
 				GLint prev_fb = 0;
 				glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_fb);
 				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, offscreen_draw_fbo);
@@ -4806,7 +4816,7 @@ void gfx_delete_texture(struct texture *t)
 			offscreen_draw_tex = 0;
 		}
 		if (offscreen_read_tex == t->handle) {
-			if (offscreen_read_fbo) {
+			if (has_ctx && offscreen_read_fbo) {
 				GLint prev_fb = 0;
 				glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_fb);
 				glBindFramebuffer(GL_READ_FRAMEBUFFER, offscreen_read_fbo);
@@ -4817,7 +4827,8 @@ void gfx_delete_texture(struct texture *t)
 		}
 		invalidate_remap_target(t->handle);
 		untrack_live_texture(t->handle);
-		glDeleteTextures(1, &t->handle);
+		if (has_ctx)
+			glDeleteTextures(1, &t->handle);
 #ifdef __SWITCH__
 		if (t->w > 0 && t->h > 0) {
 			switch_deleted_vram_bytes += (size_t)t->w * (size_t)t->h * 4u;

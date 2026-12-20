@@ -90,6 +90,7 @@ extern int optreset;
 #endif
 void asset_manager_fini(void);
 void audio_end_session(void);
+void parts_cg_async_shutdown(void);
 void vm_end_session(void);
 #endif
 #include "asset_manager.h"
@@ -2335,7 +2336,34 @@ int xsystem4_main(int argc, char **argv)
 #ifdef ALICEHUB_OHOS
 	if (ios_exit_code == 0 && ohos_has_last_error())
 		ios_exit_code = 1;
-#endif
+	/* Stop OHAudio & async CG worker threads first while sys_exit_handler still
+	 * intercepts worker errors via pthread_exit() and protects teardown from
+	 * falling through to process-wide exit() inside the single-process OHOS app. */
+	jmp_buf teardown_target;
+	ios_exit_target = &teardown_target;
+	if (setjmp(teardown_target) == 0) {
+		mixer_fini();
+		parts_cg_async_shutdown();
+		ini_abort_parse();
+		audio_end_session();
+		vm_end_session();
+		savedir_cleanup_memory_saves();
+		input_end_session();
+		gfx_fini();
+		asset_manager_fini();
+		clear_preloaded_ain();
+		if (ios_program) {
+			ain_free(ios_program);
+			ios_program = NULL;
+		}
+		free(resolved_ain_path);
+		resolved_ain_path = NULL;
+		reset_config();
+		set_utf8_release(false);
+	}
+	sys_exit_handler = NULL;
+	ios_exit_target = NULL;
+#else
 	sys_exit_handler = NULL;
 	ios_exit_target = NULL;
 	ini_abort_parse();
@@ -2354,6 +2382,7 @@ int xsystem4_main(int argc, char **argv)
 	resolved_ain_path = NULL;
 	reset_config();
 	set_utf8_release(false);
+#endif
 #ifdef HAVE_POSIX_CRASH_HANDLER
 	if (crash_handlers_installed) {
 		for (size_t i = 0; i < NR_CRASH_SIGNALS; i++)
