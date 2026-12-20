@@ -169,6 +169,7 @@ struct parts_glyph_key {
 	float space_scale_x;
 	float font_spacing;
 	bool advance_edges;
+	bool outer_only_edges;
 	int letter_spacing_pct;
 };
 
@@ -772,6 +773,7 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	key.space_scale_x = canon_zero(eff_ts.space_scale_x);
 	key.font_spacing = canon_zero(eff_ts.font_spacing);
 	key.advance_edges = gfx_text_advance_edges;
+	key.outer_only_edges = game_rance03_mg && gfx_text_advance_edges;
 	key.letter_spacing_pct = gfx_get_letter_spacing_pct();
 
 	uint32_t hash = glyph_key_hash(&key);
@@ -1021,13 +1023,33 @@ void parts_text_update_dims(struct parts *parts, struct parts_text *t)
 		return;
 	}
 	// calculate dimensions of the text
+	float outer_pad_x = 0.0f;
+	float orig_outer_pad_x = 0.0f;
+	if (game_rance03_mg && gfx_text_advance_edges) {
+		float tx_scale = config.text_x_scale > 0.0f ? config.text_x_scale : 1.0f;
+		struct text_style eff_ts = parts_get_effective_text_style(&t->ts);
+		float extra_edge = text_style_outer_extra_side_pad(eff_ts.edge_left, eff_ts.bold_width, true)
+			+ text_style_outer_extra_side_pad(eff_ts.edge_right, eff_ts.bold_width, true);
+		outer_pad_x = extra_edge * eff_ts.scale_x * tx_scale
+			+ (eff_ts.font_spacing < 0.0f ? -eff_ts.font_spacing : 0.0f);
+		float orig_extra_edge = text_style_outer_extra_side_pad(t->ts.edge_left, t->ts.bold_width, true)
+			+ text_style_outer_extra_side_pad(t->ts.edge_right, t->ts.bold_width, true);
+		orig_outer_pad_x = orig_extra_edge * t->ts.scale_x * tx_scale
+			+ (t->ts.font_spacing < 0.0f ? -t->ts.font_spacing : 0.0f);
+	}
 	float f_width = 0;
 	float f_height = 0.0f;
 	float f_orig_width = 0;
 	int orig_height = 0;
 	for (int i = 0; i < t->nr_lines; i++) {
-		f_width = max(f_width, t->lines[i].width);
-		f_orig_width = max(f_orig_width, t->lines[i].orig_width);
+		float line_w = t->lines[i].width;
+		float orig_line_w = t->lines[i].orig_width;
+		if (t->lines[i].nr_chars > 0) {
+			line_w += outer_pad_x;
+			orig_line_w += orig_outer_pad_x;
+		}
+		f_width = max(f_width, line_w);
+		f_orig_width = max(f_orig_width, orig_line_w);
 		if (i + 1 < t->nr_lines) {
 			// Vertical pitch between this line and the next, scaled by the line-spacing setting.
 			f_height += gfx_scale_line_pitch((float)t->lines[i].height + t->lines[i].line_space);

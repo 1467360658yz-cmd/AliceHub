@@ -46,6 +46,7 @@ struct config config = {
 };
 struct ain *ain = NULL;
 bool game_evenicle_rance_cn = false;
+bool game_rance03_mg = false;
 bool game_okusama = false;
 bool parts_v2 = true;
 bool parts_hierarchical_matrix = true;

@@ -159,6 +159,7 @@ int main(void) {
 
 struct config config;
 bool game_evenicle_rance_cn = true;
+bool game_rance03_mg = false;
 bool game_maman = false;
 bool game_haharanman = false;
 #include "parts/text.c"

@@ -502,6 +502,7 @@ int main(void)
 #include "parts/construction.c"
 
 bool game_evenicle_rance_cn;
+bool game_rance03_mg;
 bool gfx_text_advance_edges;
 static struct string *drawn;
 static const char *expected_construction;

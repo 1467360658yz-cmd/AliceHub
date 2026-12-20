@@ -903,7 +903,9 @@ int main(void) {
 #include "parts/text.c"
 #include "parts/construction.c"
 
+struct config config = {{ .text_x_scale = 1.0f }};
 bool game_evenicle_rance_cn = false;
+bool game_rance03_mg = false;
 bool gfx_text_advance_edges = false;
 static struct string *drawn = NULL;
 static char last_built_text[512];

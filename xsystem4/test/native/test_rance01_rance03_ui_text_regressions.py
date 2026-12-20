@@ -865,7 +865,7 @@ int main(void) {
     assert(fabsf(core_adv - 9.0f) < 0.01f);
     assert(fabsf(edge_adv - 9.0f) < 0.01f);
 
-    /* Un-outlined text (edge == 0) is completely unchanged */
+    /* Un-outlined text without bold (edge == 0, bold == 0) is completely unchanged */
     struct text_style no_edge = ts;
     no_edge.edge_left = no_edge.edge_right = no_edge.edge_up = no_edge.edge_down = 0.0f;
     assert(fabsf(gfx_size_text(&no_edge, memo) - 234.0f) < 0.01f);
@@ -875,12 +875,351 @@ int main(void) {
     assert(fabsf(g_draws[0].x - 0.0f) < 0.01f && g_draws[0].y == 0);
     assert(fabsf(g_draws[1].x - 9.0f) < 0.01f && g_draws[1].y == 0);
 
+    /* Issue #387: Parts@initAsText sets bold_width = size/120 + 0.16 (ceil=1) and font_spacing = -2.
+     * Keeping bold_width per character cancels font_spacing = -2 (+2 - 2 = 0) while keeping extra
+     * outline padding (ceil(edge) - ceil(bold)) outer-only so text is neither clipped nor squished. */
+    struct text_style r03_unoutlined = {
+        .face = 0,
+        .size = 16.0f,
+        .bold_width = 0.31f,
+        .scale_x = 1.0f,
+        .space_scale_x = 1.0f,
+        .font_spacing = -2.0f,
+        .color = { 32, 5, 5, 255 },
+        .edge_color = { 0, 0, 0, 255 },
+        .font_size = &mock_fs,
+    };
+    /* "A B": advs = 9, 6, 9 -> per-char bold pad (1+1) cancels font_spacing (-2). */
+    g_nr_draws = 0;
+    float adv_plain = gfx_render_text_mode(&dst, 0.0f, 0, "A B", &r03_unoutlined, RENDER_BLEND_ALPHA);
+    assert(g_nr_draws == 3);
+    assert(fabsf(g_draws[0].x - 1.0f) < 0.01f && g_draws[0].y == 1);
+    assert(fabsf(g_draws[1].x - 10.0f) < 0.01f && g_draws[1].y == 1);
+    assert(fabsf(g_draws[2].x - 16.0f) < 0.01f && g_draws[2].y == 1);
+    assert(fabsf(adv_plain - 24.0f) < 0.01f);
+    assert(fabsf((gfx_size_text(&r03_unoutlined, "A B") + 2.0f * (-2.0f)) - 26.0f) < 0.01f);
+
+    /* Outlined Parts@initAsText (bold=0.33 ceil=1, edge=1.58 ceil=2, font_spacing=-2):
+     * first glyph draws at x=2 (full 2px left outline intact), subsequent glyphs advance by
+     * exact glyph width (9, 6 -> x=11, 17), and total cproc width = 2 + 24 + 2 = 28px. */
+    struct text_style r03_outlined = r03_unoutlined;
+    r03_outlined.size = 18.0f;
+    r03_outlined.bold_width = 0.33f;
+    text_style_set_edge_width(&r03_outlined, 1.58f);
+    g_nr_draws = 0;
+    float adv_outlined = gfx_render_text_mode(&dst, 0.0f, 0, "A B", &r03_outlined, RENDER_BLEND_ALPHA);
+    assert(g_nr_draws == 6);
+    assert(fabsf(g_draws[0].x - 2.0f) < 0.01f && g_draws[0].y == 2);
+    assert(fabsf(g_draws[1].x - 11.0f) < 0.01f && g_draws[1].y == 2);
+    assert(fabsf(g_draws[2].x - 17.0f) < 0.01f && g_draws[2].y == 2);
+    assert(fabsf(g_draws[3].x - 2.0f) < 0.01f && g_draws[3].y == 2);
+    assert(fabsf(g_draws[4].x - 11.0f) < 0.01f && g_draws[4].y == 2);
+    assert(fabsf(g_draws[5].x - 17.0f) < 0.01f && g_draws[5].y == 2);
+    assert(fabsf(adv_outlined - 24.0f) < 0.01f);
+    assert(fabsf((gfx_size_text(&r03_outlined, "A B") + 2.0f * (-2.0f)) - 28.0f) < 0.01f);
+    /* core_only / edge_only advance for Parts_SetText also preserves natural glyph advance */
+    assert(fabsf(gfx_render_text_core_only(&dst, 4.0f, 4, "A", &r03_outlined) - 9.0f) < 0.01f);
+    assert(fabsf(gfx_render_text_edge_only(&dst, 4.0f, 4, "A", &r03_outlined) - 9.0f) < 0.01f);
+    assert(fabsf(gfx_render_text_core_only(&dst, 4.0f, 4, " ", &r03_outlined) - 6.0f) < 0.01f);
+
+    /* Non-MG (JP Rance 03) still adds full per-character edge advance (2*2 - 2 = +2px/char). */
+    game_rance03_mg = false;
+    assert(fabsf(gfx_render_text_core_only(&dst, 4.0f, 4, "A", &r03_outlined) - 11.0f) < 0.01f);
+
     puts("TEXT_OK");
     return 0;
 }
 """
         out = compile_and_run(harness, LIBSYS4_CORE, ["-lz", "-lm"])
         self.assertEqual(out.strip(), "TEXT_OK")
+
+    def test_issue387_rance03_mg_parts_initastext_end_to_end(self) -> None:
+        """Issue #387 + #377 end-to-end (src/text.c + src/parts/text.c):
+        Simulates Rance 03's Parts@initAsText flow (getRenderedTextSize via PE_SetFont +
+        PE_SetTextCharSpace(-2) + PE_SetText -> PE_GetPartsWidth, then gfx_render_text_mode)
+        and verifies natural proportional spacing (no -2px/char squishing) AND full outer
+        outline fit (no right-edge clipping) for long and short outlined/un-outlined strings."""
+        harness = r"""
+#include <assert.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "system4.h"
+#include "system4/ain.h"
+#include "system4/hashtable.h"
+#include "system4/string.h"
+#include "system4/utfsjis.h"
+#include "gfx/gfx.h"
+#include "gfx/font.h"
+#include "parts.h"
+#include "parts_internal.h"
+#include "xsystem4.h"
+
+struct ain *ain = NULL;
+struct config config = { .text_x_scale = 1.0f };
+bool game_rance02_mg = false;
+bool game_rance6_mg = false;
+bool game_rance7_mg = false;
+bool game_evenicle_rance_cn = false;
+bool game_night_remaster, game_evenicle2, game_evenicle2_rance;
+bool game_evenicle, game_evenicle_rance, game_evenicle_gaiden;
+bool game_ixseal, game_oyakorankan, game_tsumamigui3, game_tsumamigui3_jun, game_tsumamigui3_ntr;
+bool game_haharanman, game_rance01, game_rance03, game_rance03_mg, game_rance8, game_rance9;
+struct text_style text_sprite_ts;
+
+struct fnl *fnl_open(const char *path) { (void)path; return NULL; }
+struct font *fnl_font_load(struct fnl *lib, unsigned index) { (void)lib; (void)index; return NULL; }
+void fnl_font_free(struct font *font) { (void)font; }
+void fnl_free(struct fnl *lib) { (void)lib; }
+unsigned fnl_char_to_index(uint16_t code) { (void)code; return 0; }
+void ft_font_init(void) {}
+void ft_font_fini(void) {}
+struct font *ft_font_load(const char *path) { (void)path; return NULL; }
+void ft_font_free(struct font *font) { (void)font; }
+void ft_font_set_fallback(struct font *a, struct font *b) { (void)a; (void)b; }
+const char *display_sjis0(const char *s) { return s ? s : ""; }
+const char *display_utf0(const char *s) { return s ? s : ""; }
+char *gamedir_path(const char *p) { return xstrdup(p ? p : ""); }
+char *xsystem4_data_path(const char *p) { return xstrdup(p ? p : ""); }
+Texture *gfx_main_surface(void) { return NULL; }
+void gfx_begin_draw_target(Texture *dst) { (void)dst; }
+void gfx_end_draw_target(void) {}
+void gfx_register_reset_callback(void (*cb)(void *), void *user) { (void)cb; (void)user; }
+void gfx_unregister_reset_callback(void (*cb)(void *), void *user) { (void)cb; (void)user; }
+void gfx_set_draw_clip(const Rectangle *clip) { (void)clip; }
+
+static GLuint g_next_tex = 10;
+void gfx_delete_texture(Texture *t) { if (t) memset(t, 0, sizeof(*t)); }
+bool gfx_remap_texture(Texture *t) { return t && t->handle != 0; }
+void gfx_init_texture_rgba(Texture *t, int w, int h, SDL_Color c) {
+    (void)c;
+    memset(t, 0, sizeof(*t));
+    t->handle = g_next_tex++;
+    t->w = w;
+    t->h = h;
+}
+void gfx_fill(Texture *dst, int x, int y, int w, int h, int r, int g, int b) {
+    (void)dst; (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b;
+}
+void gfx_fill_with_alpha(Texture *dst, int x, int y, int w, int h, int r, int g, int b, int a) {
+    (void)dst; (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; (void)a;
+}
+void gfx_copy_with_alpha_map(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h) {
+    (void)dst; (void)dx; (void)dy; (void)src; (void)sx; (void)sy; (void)w; (void)h;
+}
+
+struct draw_call {
+    float x;
+    int y;
+    float edge_width;
+};
+static struct draw_call g_draws[256];
+static int g_nr_draws = 0;
+
+void gfx_draw_glyph(Texture *dst, float x, int y, Texture *glyph, SDL_Color color, float scale_x, float edge_width, bool blend) {
+    (void)dst; (void)glyph; (void)color; (void)scale_x; (void)blend;
+    if (g_nr_draws < 256)
+        g_draws[g_nr_draws++] = (struct draw_call){ x, y, edge_width };
+}
+void gfx_draw_glyph_to_pmap(Texture *dst, float x, int y, Texture *glyph, Rectangle r, SDL_Color color, float scale_x) {
+    (void)dst; (void)x; (void)y; (void)glyph; (void)r; (void)color; (void)scale_x;
+}
+void gfx_draw_glyph_to_amap(Texture *dst, float x, int y, Texture *glyph, Rectangle r, float scale_x) {
+    (void)dst; (void)x; (void)y; (void)glyph; (void)r; (void)scale_x;
+}
+void gfx_draw_glyph_mode(Texture *dst, float x, int y, Texture *glyph, SDL_Color color, float scale_x, float edge_width, enum glyph_blend_mode mode) {
+    (void)dst; (void)glyph; (void)color; (void)scale_x; (void)mode;
+    if (g_nr_draws < 256)
+        g_draws[g_nr_draws++] = (struct draw_call){ x, y, edge_width };
+}
+static float g_batch_edge = 0.0f;
+bool gfx_glyph_batch_begin(Texture *dst, SDL_Color color, float bold_width, int render_mode) {
+    (void)dst; (void)color; (void)render_mode;
+    g_batch_edge = bold_width;
+    return true;
+}
+void gfx_glyph_batch_push(Texture *tex, Rectangle src_rect, Rectangle tile_rect, int dx, int dy, int dw, int dh) {
+    (void)tex; (void)src_rect; (void)tile_rect; (void)dw; (void)dh;
+    if (g_nr_draws < 256)
+        g_draws[g_nr_draws++] = (struct draw_call){ (float)dx, dy, g_batch_edge };
+}
+void gfx_glyph_batch_end(void) {}
+void gfx_glyph_atlas_clear_last_alloc(void) {}
+bool gfx_glyph_atlas_take_last_alloc(int *page, uint32_t *gen, Rectangle *rect) {
+    (void)page; (void)gen; (void)rect; return false;
+}
+bool gfx_glyph_atlas_is_valid(int page, uint32_t gen, Texture *tex) {
+    (void)page; (void)gen; (void)tex; return false;
+}
+
+static struct parts g_part;
+void parts_set_dims(struct parts *p, struct parts_common *c, int w, int h) { (void)p; c->w = w; c->h = h; }
+void parts_set_surface_area(struct parts *p, struct parts_common *c, int x, int y, int w, int h) {
+    (void)p; (void)c; (void)x; (void)y; (void)w; (void)h;
+}
+void parts_dirty(struct parts *p) { (void)p; }
+void parts_component_dirty(struct parts *p) { (void)p; }
+struct parts *parts_get(int no) { (void)no; return &g_part; }
+struct parts *parts_try_get(int no) { (void)no; return &g_part; }
+struct parts_text *parts_get_text(struct parts *p, int state) {
+    if (p->states[state].type != PARTS_TEXT) {
+        memset(&p->states[state], 0, sizeof(p->states[state]));
+        p->states[state].type = PARTS_TEXT;
+        p->states[state].text.ts.scale_x = 1.0f;
+        p->states[state].text.ts.space_scale_x = 1.0f;
+    }
+    return &p->states[state].text;
+}
+
+#include "text.c"
+
+static struct font mock_font;
+static struct font_size mock_fs_pool[8];
+static unsigned mock_nr_fs = 0;
+
+static float proportional_adv(uint32_t code, float sz) {
+    float scale = sz / 18.0f;
+    if (code == ' ') return 4.5f * scale;
+    if (code == 'i' || code == 'l' || code == 'I' || code == '!') return 3.5f * scale;
+    if (code == 'm' || code == 'M' || code == 'W') return 12.0f * scale;
+    return 7.5f * scale;
+}
+static struct font_size *mock_get_size(struct font *f, float sz) {
+    (void)f;
+    for (unsigned i = 0; i < mock_nr_fs; i++) {
+        if (fabsf(mock_fs_pool[i].size - sz) < 0.01f)
+            return &mock_fs_pool[i];
+    }
+    assert(mock_nr_fs < 8);
+    struct font_size *fs = &mock_fs_pool[mock_nr_fs++];
+    fs->size = sz;
+    fs->font = &mock_font;
+    return fs;
+}
+static float mock_size_char(struct font_size *s, uint32_t code) {
+    return proportional_adv(code, s->size);
+}
+static bool mock_get_glyph(struct font_size *s, struct glyph *g, uint32_t code, enum font_weight w) {
+    float adv = proportional_adv(code, s->size);
+    g->advance = adv;
+    g->t[w].handle = 1;
+    g->t[w].w = (int)ceilf(adv) + 8;
+    g->t[w].h = (int)ceilf(s->size) + 8;
+    g->rect[w] = (Rectangle){ 4, 4, (int)ceilf(adv), (int)ceilf(s->size) };
+    return true;
+}
+
+static void reset_measure_part(void) {
+    if (g_part.states[0].type == PARTS_TEXT)
+        parts_text_free(&g_part.states[0].text);
+    memset(&g_part, 0, sizeof(g_part));
+}
+
+static int measure_initastext(const char *s, int sz, float bold, float edge, int char_space) {
+    reset_measure_part();
+    assert(PE_SetFont(5000, 0, sz, 0, 0, 0, bold, 0, 0, 0, edge, 1));
+    assert(PE_SetTextCharSpace(5000, char_space, 1));
+    struct string *str = make_string(s, strlen(s));
+    assert(PE_SetText(5000, str, 1));
+    free_string(str);
+    assert(g_part.states[0].text.orig_w == g_part.states[0].common.w);
+    return g_part.states[0].common.w;
+}
+
+int main(void) {
+    mock_font.charmap = CHARMAP_SJIS;
+    mock_font.get_size = mock_get_size;
+    mock_font.size_char = mock_size_char;
+    mock_font.get_glyph = mock_get_glyph;
+    font_ttf[0] = &mock_font;
+    font_ttf[1] = &mock_font;
+
+    gfx_text_advance_edges = true;
+    game_rance03_mg = true;
+
+    /* 1. Un-outlined item description (bold=0.31, edge=0, char_space=-2):
+     * Must NOT squish characters by -2px/char, and full text must fit inside measured width. */
+    const char *item = "Starter medicine that restores 200 HP.";
+    int item_w = measure_initastext(item, 16, 0.31f, 0.0f, -2);
+    struct text_style item_ts = {
+        .face = 0, .size = 16.0f, .bold_width = 0.31f,
+        .scale_x = 1.0f, .space_scale_x = 1.0f, .font_spacing = -2.0f,
+        .color = { 32, 5, 5, 255 }, .edge_color = { 0, 0, 0, 255 },
+    };
+    float raw_item = 0.0f;
+    for (const char *p = item; *p; p++)
+        raw_item += proportional_adv((unsigned char)*p, 16.0f);
+    Texture dst = { .handle = 1, .w = item_w, .h = 24 };
+    g_nr_draws = 0;
+    float item_adv = gfx_render_text_mode(&dst, 0.0f, 0, (char *)item, &item_ts, RENDER_BLEND_ALPHA);
+    assert(fabsf(item_adv - raw_item) < 0.05f);
+    assert((float)item_w >= raw_item + 2.0f);
+
+    /* 2. Outlined battle log (bold=0.33, edge=1.58, char_space=-2):
+     * Exact natural advance (no -2px squishing, no +2px clipping), and outer outline fits! */
+    const char *log = "Sill used Flame Arrow! Squidman took 60 damage!";
+    int log_w = measure_initastext(log, 18, 0.293f, 1.293f, -2);
+    struct text_style log_ts = {
+        .face = 0, .size = 18.0f, .bold_width = 0.327f,
+        .scale_x = 1.0f, .space_scale_x = 1.0f, .font_spacing = -2.0f,
+        .color = { 255, 255, 255, 255 }, .edge_color = { 0, 0, 0, 255 },
+    };
+    text_style_set_edge_width(&log_ts, 1.577f);
+    float raw_log = 0.0f;
+    for (const char *p = log; *p; p++)
+        raw_log += proportional_adv((unsigned char)*p, 18.0f);
+    dst.w = log_w;
+    g_nr_draws = 0;
+    float log_adv = gfx_render_text_mode(&dst, 0.0f, 0, (char *)log, &log_ts, RENDER_BLEND_ALPHA);
+    assert(fabsf(log_adv - raw_log) < 0.05f);
+    assert(g_nr_draws == (int)strlen(log) * 2);
+    /* First glyph left outline starts at x=0 (glyph x = 2 - rect.x(4) = -2) */
+    assert(fabsf(g_draws[0].x - (2.0f - 4.0f)) < 0.05f);
+    /* Last glyph right outline (2 + raw_log + 2) must fit inside canvas log_w! */
+    assert((float)log_w >= 2.0f + raw_log + 2.0f);
+
+    /* 3. Short large outlined text ("Ibeprofun", sz=30, measure edge=1.86 ceil=2, draw edge=2.28 ceil=3):
+     * Must fit all 9 chars including right outline without clipping. */
+    const char *short_s = "Ibeprofun";
+    int short_w = measure_initastext(short_s, 30, 0.36f, 1.86f, -2);
+    struct text_style short_ts = log_ts;
+    short_ts.size = 30.0f;
+    short_ts.bold_width = 0.41f;
+    short_ts.font_size = NULL;
+    text_style_set_edge_width(&short_ts, 2.285f);
+    float raw_short = 0.0f;
+    for (const char *p = short_s; *p; p++)
+        raw_short += proportional_adv((unsigned char)*p, 30.0f);
+    dst.w = short_w;
+    float short_adv = gfx_render_text_mode(&dst, 0.0f, 0, (char *)short_s, &short_ts, RENDER_BLEND_ALPHA);
+    assert(fabsf(short_adv - raw_short) < 0.05f);
+    assert((float)short_w >= 3.0f + raw_short + 3.0f - 0.01f);
+
+    /* 4. Single-character outlined Parts_SetText (e.g. "A", font_spacing=-2): fits full outline! */
+    int one_w = measure_initastext("A", 18, 0.33f, 1.58f, -2);
+    assert(one_w == (int)ceilf(proportional_adv('A', 18.0f)) + 4);
+
+    /* 5. Glyph cache isolation when toggling game_rance03_mg: JP Rance 03 gets +2px/char back! */
+    game_rance03_mg = false;
+    int jp_one_w = measure_initastext("A", 18, 0.33f, 1.58f, -2);
+    assert(jp_one_w == (int)ceilf(proportional_adv('A', 18.0f) + 2.0f));
+
+    reset_measure_part();
+    parts_text_end_session();
+    puts("ISSUE387_E2E_OK");
+    return 0;
+}
+"""
+        out = compile_and_run(
+            harness,
+            [ROOT / "src" / "parts" / "text.c"] + LIBSYS4_CORE,
+            ["-lz", "-lm"],
+        )
+        self.assertEqual(out.strip(), "ISSUE387_E2E_OK")
 
 
 if __name__ == "__main__":

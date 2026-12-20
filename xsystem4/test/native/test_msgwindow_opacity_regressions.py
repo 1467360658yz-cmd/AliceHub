@@ -1107,7 +1107,9 @@ int main(void) {
 #include "vm.h"
 #include "parts/text.c"
 
+struct config config = { .text_x_scale = 1.0f };
 bool game_evenicle_rance_cn = false;
+bool game_rance03_mg = false;
 bool gfx_text_advance_edges = false;
 static int reset_cb_registrations = 0;
 static int deleted_textures = 0;

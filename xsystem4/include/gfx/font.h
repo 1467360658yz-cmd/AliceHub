@@ -132,6 +132,20 @@ static inline float text_style_side_pad(float edge, float bold_width)
 	return max(e, b);
 }
 
+static inline float text_style_per_char_side_pad(float edge, float bold_width, bool outer_only)
+{
+	return text_style_side_pad(outer_only ? 0.0f : edge, bold_width);
+}
+
+static inline float text_style_outer_extra_side_pad(float edge, float bold_width, bool outer_only)
+{
+	if (!outer_only)
+		return 0.0f;
+	float full = text_style_side_pad(edge, bold_width);
+	float bold = text_style_side_pad(0.0f, bold_width);
+	return full > bold ? full - bold : 0.0f;
+}
+
 static inline float text_style_edge_pad(struct text_style *ts)
 {
 	return text_style_side_pad(text_style_edge_width(ts), ts->bold_width);

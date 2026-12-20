@@ -91,6 +91,7 @@ struct config config = {
 };
 struct ain *ain = NULL;
 bool game_evenicle_rance_cn = false;
+bool game_rance03_mg = false;
 bool game_okusama = false;
 bool parts_v2 = false;
 bool parts_multi_controller = false;
@@ -761,6 +762,7 @@ struct config config = {
 };
 struct ain *ain = NULL;
 bool game_evenicle_rance_cn = false;
+bool game_rance03_mg = false;
 bool game_okusama = false;
 bool parts_v2 = false;
 bool parts_frame_did_heavy_load = false;
