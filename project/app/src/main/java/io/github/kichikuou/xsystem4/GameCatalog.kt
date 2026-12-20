@@ -12230,7 +12230,10 @@ object GameCatalog {
         }
 
         if (running && runningRoot == null) {
-            // Previous :game process is in final teardown; wait until it fully exits before launching.
+            // A marker-less :game process is either in final teardown or is a stale process
+            // left behind after its task was dismissed. Never just wait on such a process:
+            // actively terminate it so it cannot block every relaunch with a timeout toast.
+            killRunningGameProcess(activity)
             waitForGameProcessExit(
                 activity = activity,
                 onExited = {

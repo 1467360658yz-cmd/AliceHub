@@ -20,16 +20,20 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowProcess;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collections;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -230,6 +234,109 @@ public class AndroidGameWindowTest {
             GameCatalog.INSTANCE.clearRunningGameRoot(context);
             Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
         }
+    }
+
+    @Test
+    public void startingGameAgainAfterDismissedTaskKillsStaleProcessBeforeRelaunch() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File gameDir = tmp.newFolder("DismissedWindowGame");
+        write(new File(gameDir, "System40.ini"),
+                "GameName = \"Dismissed Window Test\"\nCodeName = \"Test.ain\"\n");
+        write(new File(gameDir, "Test.ain"), "x");
+        Item item = Item.Companion.fromDirectory(gameDir, tmp.getRoot(), context);
+        GameHubActivity activity = Robolectric.buildActivity(GameHubActivity.class).create().get();
+        ActivityManager manager = activity.getSystemService(ActivityManager.class);
+        int pid = 9242;
+        try {
+            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                    new ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", pid,
+                            new String[]{activity.getPackageName()})));
+            // XSystem4Activity.onDestroy() has already cleared its markers and notified the hub,
+            // so the button says Start while the :game process itself is still alive.
+            GameCatalog.INSTANCE.clearRunningGameRoot(activity);
+
+            GameCatalog.INSTANCE.launchGameItem(activity, item);
+
+            assertTrue("Relaunch must actively kill a live :game process without a running marker",
+                    ShadowProcess.wasKilled(pid));
+            assertNull("The replacement task must wait for the stale process to exit",
+                    Shadows.shadowOf(activity).getNextStartedActivity());
+
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS);
+            Intent relaunched = Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull("The replacement game should start once the stale process exits", relaunched);
+            assertEquals(gameDir.getPath(), relaunched.getStringExtra(XSystem4Activity.EXTRA_GAME_ROOT));
+            assertTrue((relaunched.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0);
+        } finally {
+            GameCatalog.INSTANCE.clearRunningGameRoot(activity);
+            Shadows.shadowOf(manager).setProcesses(Collections.emptyList());
+        }
+    }
+
+    @Test
+    public void sdlDestroyWatchdogKillsGameProcessWhenNativeThreadStaysAlive() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        Thread stuckSdlThread = new Thread(() -> {
+            started.countDown();
+            try {
+                Thread.sleep(60_000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        stuckSdlThread.setDaemon(true);
+        stuckSdlThread.start();
+        assertTrue(started.await(1, TimeUnit.SECONDS));
+        try {
+            int pid = android.os.Process.myPid();
+            Thread watchdog = XSystem4Activity.armSdlDestroyWatchdog(stuckSdlThread, 40L);
+            assertNotNull(watchdog);
+            watchdog.join(2_000L);
+            assertFalse(watchdog.isAlive());
+            assertTrue("The watchdog must force-kill the :game process after the join times out",
+                    ShadowProcess.wasKilled(pid));
+        } finally {
+            stuckSdlThread.interrupt();
+            stuckSdlThread.join(1_000L);
+        }
+    }
+
+    @Test
+    public void sdlDestroyWatchdogDoesNotKillAfterNativeThreadExits() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread sdlThread = new Thread(() -> {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        sdlThread.start();
+        assertTrue(started.await(1, TimeUnit.SECONDS));
+        int pid = android.os.Process.myPid();
+        Thread watchdog = XSystem4Activity.armSdlDestroyWatchdog(sdlThread, 5_000L);
+        assertNotNull(watchdog);
+        release.countDown();
+        sdlThread.join(1_000L);
+        watchdog.join(1_000L);
+        assertFalse(watchdog.isAlive());
+        assertFalse("A native thread which exits in time must not trigger a force-kill",
+                ShadowProcess.wasKilled(pid));
+    }
+
+    @Test
+    public void sdlDestroyWatchdogIgnoresMissingOrDeadThread() throws Exception {
+        int pid = android.os.Process.myPid();
+        assertNull(XSystem4Activity.armSdlDestroyWatchdog(null, 10L));
+        Thread finished = new Thread(() -> {});
+        finished.start();
+        finished.join(1_000L);
+        assertNull(XSystem4Activity.armSdlDestroyWatchdog(finished, 10L));
+        assertFalse(ShadowProcess.wasKilled(pid));
     }
 
     private static void write(File file, String text) throws Exception {

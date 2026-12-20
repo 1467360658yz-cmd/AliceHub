@@ -167,6 +167,7 @@ class XSystem4Activity : SDLActivity() {
         private const val SDL_MESSAGEBOX_ERROR = 0x00000010
         private const val SDL_BUTTON_RETURNKEY_DEFAULT = 0x00000001
         private const val SDL_BUTTON_ESCAPEKEY_DEFAULT = 0x00000002
+        private const val SDL_DESTROY_WATCHDOG_MS = 1500L
         private const val SENTINEL_ALICEHUB_QUIT = "__ALICEHUB_QUIT__"
         private const val SENTINEL_ALICEHUB_RESET = "__ALICEHUB_RESET__"
         const val QUICK_SAVE_DEFAULT_SLOT = 1
@@ -177,6 +178,36 @@ class XSystem4Activity : SDLActivity() {
 
         private val quickSaveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "XSystem4QuickSave").apply { isDaemon = true }
+        }
+
+        /**
+         * Guard the blocking SDLActivity.onDestroy() join. A paused SDL thread can fail to
+         * process the quit request, which would otherwise leave the whole :game process alive
+         * after its task is dismissed. The watchdog waits for a graceful exit first and kills
+         * only this process if the native thread is still stuck after [timeoutMs].
+         */
+        @JvmStatic
+        @JvmOverloads
+        @JvmName("armSdlDestroyWatchdog")
+        internal fun armSdlDestroyWatchdog(
+            sdlThread: Thread?,
+            timeoutMs: Long = SDL_DESTROY_WATCHDOG_MS
+        ): Thread? {
+            if (sdlThread == null || !sdlThread.isAlive) return null
+            val watchdog = Thread({
+                try {
+                    sdlThread.join(timeoutMs.coerceAtLeast(1L))
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                if (sdlThread.isAlive) {
+                    Log.w("XSystem4Activity", "SDL thread did not exit during destroy; killing game process")
+                    Process.killProcess(Process.myPid())
+                }
+            }, "GameDestroyWatchdog")
+            watchdog.isDaemon = true
+            watchdog.start()
+            return watchdog
         }
 
         @JvmStatic
@@ -3098,6 +3129,15 @@ class XSystem4Activity : SDLActivity() {
         screenshotOverlayBtn = null
         screenshotOverlayContainer = null
         modifierOverlay?.detach()
+        val sdlThread = mSDLThread
+        if (sdlThread != null && sdlThread.isAlive) {
+            // Dismissing the dedicated game task from Recents destroys an already-paused
+            // Activity. SDL's native thread can be blocked on Android_ResumeSem, so sending
+            // quit alone leaves SDLActivity.onDestroy() stuck in join() and the :game process
+            // never reaches the kill below. Wake SDL first; a watchdog also bounds that join.
+            resumeNativeForCleanQuit()
+            armSdlDestroyWatchdog(sdlThread)
+        }
         try {
             // Let SDL stop and join its native thread before terminating the game process.
             super.onDestroy()
