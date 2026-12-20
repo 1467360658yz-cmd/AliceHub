@@ -1754,7 +1754,8 @@ int movie_get_position(struct movie_context *mc) { (void)mc; return 0; }
     def test_video_ios_movie_end_session_wiring_and_syntax_compile(self):
         video_src = (ROOT / "src/video.c").read_text(encoding="utf-8", errors="ignore")
         self.assertIn("void movie_end_session(void);", video_src)
-        self.assertGreaterEqual(video_src.count("movie_end_session();"), 2)
+        self.assertGreaterEqual(video_src.count("movie_end_session();"), 1)
+        self.assertNotIn("goto close_sdl;", video_src)
 
         movie_h = (ROOT / "include/movie.h").read_text(encoding="utf-8", errors="ignore")
         self.assertIn("void movie_end_session(void);", movie_h)

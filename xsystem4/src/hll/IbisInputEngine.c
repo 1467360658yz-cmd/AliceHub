@@ -59,7 +59,13 @@ static float IbisInputEngine_Joystick_GetAxis(int DeviceNumber, int AxisType)
 	return joy_get_axis_value(DeviceNumber, AxisType);
 }
 
+static void IbisInputEngine_ModuleFini(void)
+{
+	hide_cursor_by_game = false;
+}
+
 HLL_LIBRARY(IbisInputEngine,
+	    HLL_EXPORT(_ModuleFini, IbisInputEngine_ModuleFini),
 	    HLL_EXPORT(Mouse_GetPos, sact_Mouse_GetPos),
 	    HLL_EXPORT(Mouse_MovePosImmediately, IbisInputEngine_Mouse_MovePosImmediately),
 	    HLL_EXPORT(Mouse_HideCursorByGame, IbisInputEngine_Mouse_HideCursorByGame),

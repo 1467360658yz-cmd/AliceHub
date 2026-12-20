@@ -3101,10 +3101,14 @@ void input_end_session(void)
 	memset(kbd_key_state, 0, sizeof(kbd_key_state));
 	memset(injected_vk_down, 0, sizeof(injected_vk_down));
 	memset(sdl_mouse_down, 0, sizeof(sdl_mouse_down));
+	memset(joybutton_state, 0, sizeof(joybutton_state));
+	memset(joyaxis_state, 0, sizeof(joyaxis_state));
+	wheel_dir = 0;
 	kbd_ctrl_down = false;
 	atomic_store(&touch_ctrl_skip, false);
 	atomic_store(&long_press_ctrl_enabled, false);
 	long_touch_armed = false;
+	long_touch_start_tick = 0;
 	long_touch_ctrl_down = false;
 	touch_press_id = 0;
 	long_touch_click_cancel = 0;
@@ -3112,12 +3116,20 @@ void input_end_session(void)
 
 	movie_mode_active = false;
 	movie_mode_seq = 0;
+	atomic_store_explicit(&movie_active_cached, false, memory_order_release);
+	atomic_store_explicit(&movie_seq_cached, 0, memory_order_release);
+	atomic_store_explicit(&movie_skip_requested, false, memory_order_release);
 	single_touch_down = false;
+	single_touch_down_tick = 0;
 	movie_touch_hold_eligible = false;
 	suppress_touch_until_release = false;
 	movie_mouse_holding = false;
+	movie_mouse_hold_start_tick = 0;
 	suppress_mouse_until_release = false;
 	movie_key_holding = false;
+	movie_key_hold_start_tick = 0;
+	movie_pad_holding = false;
+	movie_pad_hold_start_tick = 0;
 	memset(suppressed_movie_keys, 0, sizeof(suppressed_movie_keys));
 	movie_early_release_hint = false;
 
@@ -3125,25 +3137,46 @@ void input_end_session(void)
 	multi_touch_active = false;
 	two_finger_tap_candidate = false;
 	two_finger_scrolled = false;
+	two_finger_tap_start_tick = 0;
+	scroll_gesture_y = -1.0f;
 
 	nr_deferred_synthetic_mouse_events = 0;
 	memset(deferred_synthetic_mouse_events, 0, sizeof(deferred_synthetic_mouse_events));
 	synthetic_mouse_hover_observed = false;
+	synthetic_mouse_hover_tick = 0;
 	synthetic_mouse_down_observed = false;
+	synthetic_mouse_down_observed_tick = 0;
 	synthetic_mouse_up_observed = true;
 	synthetic_mouse_release_pos_observed = false;
 	synthetic_mouse_release_pos_obs_count = 0;
 	synthetic_mouse_release_queued_before_down_obs = false;
+	synthetic_mouse_release_pos_tick = 0;
 	has_synthetic_mouse_pos = false;
 	synthetic_mouse_warped = false;
 	has_last_touch_down_pos = false;
 #ifdef __ANDROID__
 	black_edge_touch_active = false;
 	black_edge_tap_pending = false;
+	black_edge_tap_down_tick = 0;
+	last_keyevent_timestamp = 0;
+	while (!STAILQ_EMPTY(&deferred_keyevent_queue)) {
+		struct deferred_keyevent *ev = STAILQ_FIRST(&deferred_keyevent_queue);
+		STAILQ_REMOVE_HEAD(&deferred_keyevent_queue, entry);
+		free(ev);
+	}
 #endif
+	last_parts_poll_timestamp = 0;
 	in_parts_poll = false;
 	memset(mouse_down_unobserved, 0, sizeof(mouse_down_unobserved));
+	memset(mouse_down_timestamp, 0, sizeof(mouse_down_timestamp));
 	memset(deferred_mouse_release, 0, sizeof(deferred_mouse_release));
+	memset(phys_slot_wheel_tick, 0, sizeof(phys_slot_wheel_tick));
+	stick_wheel_tick = 0;
+	stick_wheel_prev_dir = 0;
+	prev_raw_joyaxis_suppressed = false;
+	phys_pad_had_any_down = false;
+	live_status_buttons_mask = 0;
+	memset(live_status_axes, 0, sizeof(live_status_axes));
 #ifdef ALICEHUB_IOS
 	s_ios_frame_valid = false;
 #endif
@@ -3152,6 +3185,12 @@ void input_end_session(void)
 
 	gamepad_cursor_active = false;
 	gamepad_cursor_visible = false;
+	gamepad_cursor_norm_x = 0.5f;
+	gamepad_cursor_norm_y = 0.5f;
+	last_cursor_step_tick = 0;
+	last_cursor_move_tick = 0;
+	pending_cursor_reset = false;
+	pending_cursor_reset_visible = false;
 #if defined(__SWITCH__) || defined(__vita__)
 	prev_switch_cursor_visible = false;
 	prev_switch_cursor_x = -1;
@@ -3167,6 +3206,7 @@ void input_end_session(void)
 	direct_quicksave_pending = false;
 #if !defined(__SWITCH__) && !defined(__vita__)
 	title_flash_active = false;
+	title_flash_expire_tick = 0;
 	title_flash_saved[0] = '\0';
 	title_flash_shown[0] = '\0';
 #endif
@@ -3174,6 +3214,7 @@ void input_end_session(void)
 
 	legacy_text_handlers = NULL;
 	parts_text_handlers = NULL;
+	text_handlers = NULL;
 	if (SDL_WasInit(SDL_INIT_VIDEO))
 		update_text_handlers();
 }

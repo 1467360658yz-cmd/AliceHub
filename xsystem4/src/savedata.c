@@ -265,6 +265,8 @@ static void untrack_global_save(const char *filename)
 	}
 }
 
+static void (*background_flush_hook)(void) = NULL;
+
 void savedata_reset(void)
 {
 	for (int i = 0; i < nr_tracked_global_saves; i++) {
@@ -276,6 +278,8 @@ void savedata_reset(void)
 		tracked_global_saves[i].group_name = NULL;
 	}
 	nr_tracked_global_saves = 0;
+	flushing_background_saves = false;
+	background_flush_hook = NULL;
 }
 
 FILE *atomic_save_open(const char *path, const char *mode, char **tmp_path_out)
@@ -2895,8 +2899,6 @@ int delete_save_file(const char *filename)
 	return 1;
 }
 
-static void (*background_flush_hook)(void) = NULL;
-
 void savedata_set_background_flush_hook(void (*hook)(void))
 {
 	background_flush_hook = hook;
@@ -3088,6 +3090,15 @@ static struct ain_type *x4ss_intern_ain_type(const struct ain_type *src)
 	node->next = x4ss_intern_pool;
 	x4ss_intern_pool = node;
 	return &node->type;
+}
+
+void savedata_end_session(void)
+{
+	while (x4ss_intern_pool) {
+		struct x4ss_intern_type *next = x4ss_intern_pool->next;
+		free(x4ss_intern_pool);
+		x4ss_intern_pool = next;
+	}
 }
 
 static const char *x4ss_type_symbol_name(enum ain_data_type data, int id)

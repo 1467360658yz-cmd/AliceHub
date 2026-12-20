@@ -444,6 +444,8 @@ void parts_render_update(void) {}
 float parts_message_window_mul_color_rate = 1.0f;
 float parts_message_window_alpha_rate = 1.0f;
 void parts_text_end_session(void) {}
+void parts_message_window_end_session(void) {}
+void parts_render_end_session(void) {}
 void parts_activity_end_session(void) {}
 void parts_activity_on_part_released(int no) { (void)no; }
 void parts_motion_end_session(void) {}

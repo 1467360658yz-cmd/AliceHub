@@ -1328,7 +1328,22 @@ alicehub_patch_replace(patched_mako_cpp
 		SDL_CloseAudioDevice(g_device);
 		g_device = 0;
 	}
+	fm.reset();
+	music.reset();
+	if (pcm_stream) {
+		SDL_FreeAudioStream(pcm_stream);
+		pcm_stream = nullptr;
+	}
+	pcm_src.clear();
+	pcm_loops = 0;
+	pcm_input_finished = false;
 	g_audio_paused = false;
+	g_fm_active.store(false, std::memory_order_release);
+	g_music_active.store(false, std::memory_order_release);
+	g_music_playing.store(false, std::memory_order_relaxed);
+	g_pcm_playing.store(false, std::memory_order_release);
+	g_fm_mark.store(0, std::memory_order_relaxed);
+	g_fm_loop.store(0, std::memory_order_relaxed);
 #ifndef __EMSCRIPTEN__
 	for (const char* p : playlist)
 		free(const_cast<char*>(p));
@@ -9614,6 +9629,7 @@ elseif(ALICEHUB_OHOS)
 	}
 	alicehub_sys3_remove_idle_event_watch();
 	SDL_Quit();
+	dri_clear_open_cache();
 	FILEIO::set_savedir(".");
 	system3_reset_input_state();
 	const char *ohos_err = alicehub_s3_get_last_error();
@@ -9633,6 +9649,7 @@ elseif(ALICEHUB_OHOS)
 		}
 		alicehub_sys3_remove_idle_event_watch();
 		SDL_Quit();
+		dri_clear_open_cache();
 		FILEIO::set_savedir(".");
 		system3_reset_input_state();
 		return 1;
@@ -9652,7 +9669,7 @@ elseif(ALICEHUB_OHOS)
 	pthread_exit(nullptr);]=]
     "System 3 OHOS sys_error exception throw")
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
-  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <pthread.h>\nnamespace { struct System3OhosError {}; thread_local bool g_sys3_ohos_engine_thread = false; }\nvoid system3_reset_input_state();\nextern \"C\" void alicehub_s3_set_last_error(const char *msg);\nextern \"C\" const char *alicehub_s3_get_last_error(void);\nextern \"C\" void alicehub_sys3_remove_idle_event_watch(void);\n${ohos_main}" @ONLY)
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <pthread.h>\nnamespace { struct System3OhosError {}; thread_local bool g_sys3_ohos_engine_thread = false; }\nvoid dri_clear_open_cache();\nvoid system3_reset_input_state();\nextern \"C\" void alicehub_s3_set_last_error(const char *msg);\nextern \"C\" const char *alicehub_s3_get_last_error(void);\nextern \"C\" void alicehub_sys3_remove_idle_event_watch(void);\n${ohos_main}" @ONLY)
   set_source_files_properties("${sdlmain_source}" PROPERTIES COMPILE_DEFINITIONS "main=system3_entry")
   target_link_libraries(system3 PRIVATE hilog_ndk.z m)
 else()

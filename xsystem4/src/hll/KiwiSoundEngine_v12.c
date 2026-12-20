@@ -604,6 +604,7 @@ static void stop_effect(struct effect *effect)
 static void kiwi_fini(void)
 {
 	stop_effect(&system_effect);
+	system_effect = (struct effect){ .multi = true };
 	for (int i = id_pool_get_first(&sounds); i >= 0; i = id_pool_get_next(&sounds, i))
 		channel_close(id_pool_get(&sounds, i));
 	for (int i = id_pool_get_first(&sound_names); i >= 0; i = id_pool_get_next(&sound_names, i))

@@ -3090,6 +3090,7 @@ void parts_context_free(struct parts_context *context)
 }
 
 static bool parts_engine_initialized = false;
+static int parts_legacy_first_free = 1000001000;
 
 void PE_enable_multi_controller(void)
 {
@@ -3133,6 +3134,7 @@ bool parts_has_back_scene(void)
 static void parts_clear(void)
 {
 	parts_cg_async_shutdown();
+	parts_current = &live_context;
 	PE_ClearBackScene();
 	parts_input_reset();
 	PE_ReleaseActivities();
@@ -3176,6 +3178,7 @@ void PE_Reset(void)
 void parts_end_session(void)
 {
 	parts_cg_async_shutdown();
+	parts_current = &live_context;
 	if (parts_engine_initialized) {
 		parts_clear();
 		ht_free_int(parts_table);
@@ -3184,6 +3187,13 @@ void parts_end_session(void)
 		parts_engine_initialized = false;
 	}
 	parts_reset_v2_sync_cache();
+	parts_legacy_first_free = 1000001000;
+	parts_frame_did_heavy_load = false;
+	live_context.z_dirty = false;
+	live_context.full_tree_dirty = false;
+	live_context.next_z_seq = 0;
+	live_context.text_layout_gen = 0;
+	live_context.activity_unlinked_binds = 0;
 	parts_multi_controller = false;
 	parts_v2 = false;
 	parts_hierarchical_matrix = true;
@@ -3194,6 +3204,8 @@ void parts_end_session(void)
 	parts_motion_end_session();
 	parts_scrollbar_end_session();
 	parts_text_end_session();
+	parts_message_window_end_session();
+	parts_render_end_session();
 }
 
 static bool parts_has_dirty_parent(struct parts *parts)
@@ -5237,12 +5249,11 @@ int PE_GetFreeNumber(void)
 		return no;
 	}
 	// NOTE: per GUIEngine.dll (Rance 01)
-	static int first_free = 1000001000;
-	while (PE_IsExist(first_free)) {
-		first_free++;
+	while (PE_IsExist(parts_legacy_first_free)) {
+		parts_legacy_first_free++;
 	}
 	// XXX: the ID is incremented even if the parts is not created
-	return first_free++;
+	return parts_legacy_first_free++;
 }
 
 bool PE_IsExist(int parts_no)

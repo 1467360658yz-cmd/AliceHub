@@ -349,9 +349,15 @@ static uint8_t clamp_color_channel(int value)
 	return (uint8_t)value;
 }
 
+static bool querying_read_color = false;
+
+void parts_message_window_end_session(void)
+{
+	querying_read_color = false;
+}
+
 static bool message_window_resolve_read_color(struct parts_message_window *w, SDL_Color *out_color)
 {
-	static bool querying_read_color = false;
 	if (querying_read_color || !ain)
 		return false;
 	bool is_read = (w->message >= 0 && msgskip_get_flag(w->message))

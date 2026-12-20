@@ -2810,6 +2810,22 @@ void parts_sprite_render(struct sprite *sp)
 
 static bool pe_dirty = false;
 
+void parts_render_end_session(void)
+{
+	pe_dirty = false;
+	free(fs_scratch_items);
+	fs_scratch_items = NULL;
+	fs_scratch_items_cap = 0;
+	free(fs_scratch_runs);
+	fs_scratch_runs = NULL;
+	fs_scratch_runs_cap = 0;
+	free(fs_scratch_out_x);
+	fs_scratch_out_x = NULL;
+	free(fs_scratch_out_y);
+	fs_scratch_out_y = NULL;
+	fs_scratch_out_cap = 0;
+}
+
 bool parts_is_dirty(void)
 {
 	return pe_dirty;

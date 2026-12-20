@@ -2346,7 +2346,10 @@ int xsystem4_main(int argc, char **argv)
 		ios_exit_code = 1;
 	/* Stop OHAudio & async CG worker threads first while sys_exit_handler still
 	 * intercepts worker errors via pthread_exit() and protects teardown from
-	 * falling through to process-wide exit() inside the single-process OHOS app. */
+	 * falling through to process-wide exit() inside the single-process OHOS app.
+	 * Guard each major teardown stage independently so an error in an earlier
+	 * step (e.g. background save flush during vm_end_session) never skips
+	 * input_end_session(), gfx_fini()/SDL_Quit(), vm_clock_reset(), or ain_free(). */
 	jmp_buf teardown_target;
 	ios_exit_target = &teardown_target;
 	if (setjmp(teardown_target) == 0) {
@@ -2354,10 +2357,21 @@ int xsystem4_main(int argc, char **argv)
 		parts_cg_async_shutdown();
 		ini_abort_parse();
 		audio_end_session();
+	}
+	if (setjmp(teardown_target) == 0) {
 		vm_end_session();
+	}
+	if (setjmp(teardown_target) == 0) {
 		savedir_cleanup_memory_saves();
 		input_end_session();
+	}
+	if (setjmp(teardown_target) == 0) {
 		gfx_fini();
+	}
+	if (setjmp(teardown_target) == 0) {
+		/* Re-reset VM clock after gfx_fini() / SDL_Quit() so a concurrent
+		 * speed update during teardown cannot leave stale Session 1 ticks. */
+		vm_clock_reset(true);
 		asset_manager_fini();
 		clear_preloaded_ain();
 		if (ios_program) {
@@ -2374,12 +2388,14 @@ int xsystem4_main(int argc, char **argv)
 #else
 	sys_exit_handler = NULL;
 	ios_exit_target = NULL;
+	parts_cg_async_shutdown();
 	ini_abort_parse();
 	audio_end_session();
 	vm_end_session();
 	savedir_cleanup_memory_saves();
 	input_end_session();
 	gfx_fini();
+	vm_clock_reset(true);
 	asset_manager_fini();
 	clear_preloaded_ain();
 	if (ios_program) {

@@ -901,6 +901,8 @@ static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal
 
 static SDL_Color clear_color = { 0, 0, 0, 255 };
 static float frame_rate;
+static uint64_t fps_timestamp = 0;
+static int fps_frame_count = 0;
 static bool in_gfx_swap = false;
 static bool last_swap_succeeded = false;
 static bool frame_presented_for_update_view = false;
@@ -2852,14 +2854,6 @@ void gfx_fini(void)
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	bool quit_sdl = mixer_fini();
 	parts_cg_async_shutdown();
-	if (!sdl.gl.context) {
-		memset(&upscaler, 0, sizeof(upscaler));
-		movie_end_session();
-		sengoku_rance_font_end_session();
-		system_service_end_session();
-		gfx_font_fini();
-		goto close_sdl;
-	}
 	effect_end_session();
 	parts_end_session();
 	sact_end_session();
@@ -2909,6 +2903,7 @@ void gfx_fini(void)
 	offscreen_read_tex = 0;
 	pinned_draw_tex = 0;
 	pinned_draw_bound = false;
+	pinned_draw_depth = 0;
 	rgb_fbo_supported = true;
 	if (has_ctx) {
 		gfx_delete_texture(&main_surface);
@@ -2955,9 +2950,6 @@ void gfx_fini(void)
 		sdl.gl.context = NULL;
 	}
 #endif
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
-close_sdl:
-#endif
 	gfx_shader_cache_fini();
 	icon_fini();
 	if (sdl.window) {
@@ -2980,13 +2972,21 @@ close_sdl:
 	viewport_last_logical_h = 0;
 	gfx_set_view_offset(0, 0);
 	gfx_initialized = false;
+	gfx_recovering = false;
 	gfx_force_gl_reset = false;
 	gfx_probe_gl_reset = false;
 	gfx_ctx_gen++;
+	frame_rate = 0.0f;
+	fps_timestamp = 0;
+	fps_frame_count = 0;
 	frame_presented_for_update_view = false;
 	last_swap_succeeded = false;
 	in_gfx_swap = false;
 	wait_vsync = true;
+#ifndef __ANDROID__
+	s_desktop_pacer_active = false;
+	memset(&s_desktop_pacer, 0, sizeof(s_desktop_pacer));
+#endif
 #ifdef ALICEHUB_OHOS
 	atomic_store_explicit(&s_ohos_in_background, false, memory_order_release);
 #endif
@@ -3566,15 +3566,15 @@ float gfx_get_frame_rate(void)
 
 static void gfx_update_frame_rate_counter(void)
 {
-	static uint64_t timestamp;
-	static int frame_count;
-
-	frame_count++;
+	fps_frame_count++;
 	uint64_t current_time = SDL_GetTicks64();
-	if (current_time > timestamp + 1000) {
-		frame_rate = frame_count * 1000.f / (current_time - timestamp);
-		timestamp = current_time;
-		frame_count = 0;
+	if (current_time < fps_timestamp) {
+		fps_timestamp = current_time;
+		fps_frame_count = 0;
+	} else if (current_time > fps_timestamp + 1000) {
+		frame_rate = fps_frame_count * 1000.f / (current_time - fps_timestamp);
+		fps_timestamp = current_time;
+		fps_frame_count = 0;
 	}
 }
 

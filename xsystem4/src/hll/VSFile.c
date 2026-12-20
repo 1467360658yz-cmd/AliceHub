@@ -192,6 +192,7 @@ static void VSFile_ModuleFini(void)
 		fclose(vs_file);
 		vs_file = NULL;
 	}
+	vs_read = false;
 	vs_from_gamedir = false;
 	vs_file_is_utf8 = false;
 }

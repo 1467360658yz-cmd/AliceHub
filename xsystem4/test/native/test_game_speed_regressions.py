@@ -50,11 +50,16 @@ typedef uint32_t Uint32;
 #define VM_GAME_SPEED_DEFAULT_PCT 100
 
 static uint64_t g_fake_ticks = 0;
+static int g_ticks_calls = 0;
 static Uint32 g_last_delay = 0;
 static int g_delay_calls = 0;
 
-static uint64_t SDL_GetTicks64(void) { return g_fake_ticks; }
+static uint64_t SDL_GetTicks64(void) { g_ticks_calls++; return g_fake_ticks; }
 static void gfx_android_delay(Uint32 ms) { g_last_delay = ms; g_delay_calls++; }
+static bool vm_reset_requested(void) { return false; }
+static bool input_is_force_quit_requested(void) { return false; }
+static bool quicksave_has_pending_request(void) { return false; }
+static bool screenshot_has_pending_request(void) { return false; }
 
 static pthread_mutex_t vm_clock_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool vm_clock_initialized = false;
@@ -121,6 +126,42 @@ int main(void)
 	g_fake_ticks += 40;
 	assert(vm_time64() == 2105);
 
+	/* 6. Multi-session relaunch after SDL_Quit() resets SDL_GetTicks64() to 0:
+	 * Session 1 ran for 26s; Session 2 must advance immediately with ZERO stall. */
+	g_fake_ticks = 26000;
+	assert(vm_time64() > 25000);
+	vm_clock_reset(true);
+	assert(vm_get_game_speed_percent() == 100);
+
+	/* Pre-SDL_Init speed configuration (e.g. OHOS apply_cached_options_to_engine)
+	 * must NOT call SDL_GetTicks64() or anchor vm_clock_initialized early. */
+	g_ticks_calls = 0;
+	g_fake_ticks = 99999;
+	assert(vm_set_game_speed_percent(200) == 200);
+	assert(g_ticks_calls == 0);
+	assert(!vm_clock_initialized);
+
+	/* Session 2 entry resets origin while preserving pre-configured speed */
+	vm_clock_reset(false);
+	assert(vm_get_game_speed_percent() == 200);
+	g_fake_ticks = 0;
+	assert(vm_time64() == 0);
+	g_fake_ticks = 16;
+	assert(vm_time64() == 32);
+	g_fake_ticks = 100;
+	assert(vm_time64() == 200);
+
+	/* 7. Defensive backwards-tick guard (even without vm_clock_reset):
+	 * If SDL_GetTicks64() drops from 30000 to 0, vm_time64() stays monotonic
+	 * and advances immediately on the next tick instead of freezing for 30s. */
+	assert(vm_set_game_speed_percent(100) == 100);
+	g_fake_ticks = 30000;
+	uint64_t t_before_drop = vm_time64();
+	g_fake_ticks = 0;
+	assert(vm_time64() == t_before_drop);
+	g_fake_ticks = 16;
+	assert(vm_time64() == t_before_drop + 16);
+
 	puts("xsystem4 virtual clock tests PASSED");
 	return 0;
 }
@@ -139,8 +180,11 @@ SYS35_HARNESS = r"""
 #define SYS_GAME_SPEED_MAX_PCT     500
 #define SYS_GAME_SPEED_DEFAULT_PCT 100
 
+typedef uint32_t Uint32;
+
 static uint32_t g_fake_ticks32 = 0;
-static uint32_t SDL_GetTicks(void) { return g_fake_ticks32; }
+static int g_ticks32_calls = 0;
+static uint32_t SDL_GetTicks(void) { g_ticks32_calls++; return g_fake_ticks32; }
 
 static pthread_mutex_t sys_clock_mutex = PTHREAD_MUTEX_INITIALIZER;
 #define SYS_CLOCK_LOCK() pthread_mutex_lock(&sys_clock_mutex)
@@ -150,6 +194,7 @@ static bool sys_clock_initialized = false;
 static uint32_t sys_clock_last_real_ms = 0;
 static uint64_t sys_clock_virtual_100 = 0;
 static int sys_game_speed_pct = SYS_GAME_SPEED_DEFAULT_PCT;
+static Uint32 s_last_vsync_tick = 0;
 
 __FUNCTIONS__
 
@@ -182,6 +227,36 @@ int main(void)
 	assert(sys_set_game_speed_percent(900) == 500);
 	assert(sys_scale_sleep_ms(100) == 20);
 
+	/* Multi-session reset + pre-SDL_Init speed set + backwards tick guard */
+	s_last_vsync_tick = 12345;
+	sys_clock_reset();
+	assert(sys_get_game_speed_percent() == 100);
+	assert(s_last_vsync_tick == 0);
+
+	g_ticks32_calls = 0;
+	g_fake_ticks32 = 50000;
+	assert(sys_set_game_speed_percent(150) == 150);
+	assert(g_ticks32_calls == 0);
+	assert(!sys_clock_initialized);
+
+	s_last_vsync_tick = 999;
+	sys_clock_reset_origin();
+	assert(sys_get_game_speed_percent() == 150);
+	assert(s_last_vsync_tick == 0);
+	g_fake_ticks32 = 0;
+	assert(sys_get_ticks() == 0);
+	g_fake_ticks32 = 100;
+	assert(sys_get_ticks() == 150);
+
+	/* Backwards SDL_GetTicks() reset (30000 -> 0) must re-anchor, NOT wrap +49.7 days */
+	assert(sys_set_game_speed_percent(100) == 100);
+	g_fake_ticks32 = 30000;
+	uint32_t t35_before = sys_get_ticks();
+	g_fake_ticks32 = 0;
+	assert(sys_get_ticks() == t35_before);
+	g_fake_ticks32 = 16;
+	assert(sys_get_ticks() == t35_before + 16);
+
 	puts("xsystem35 virtual clock tests PASSED");
 	return 0;
 }
@@ -206,6 +281,7 @@ class GameSpeedRegressionsTest(unittest.TestCase):
             for name in (
                 "clamp_game_speed_pct",
                 "vm_clock_advance_locked",
+                "vm_clock_reset",
                 "vm_set_game_speed_percent",
                 "vm_get_game_speed_percent",
                 "vm_time64",
@@ -222,6 +298,8 @@ class GameSpeedRegressionsTest(unittest.TestCase):
             for name in (
                 "clamp_sys_game_speed_pct",
                 "sys_clock_advance_locked",
+                "sys_clock_reset_origin",
+                "sys_clock_reset",
                 "sys_set_game_speed_percent",
                 "sys_get_game_speed_percent",
                 "sys_scale_sleep_ms",

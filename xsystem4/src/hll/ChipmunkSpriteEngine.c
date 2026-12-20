@@ -37,12 +37,15 @@ static void ChipmunkSpriteEngine_PreLink(void);
 static bool keep_previous_view = true;
 static bool frame_skip_all_while_msg_skip = false;
 
+static int chipmunk_sleep_prev_time = 0;
+
 static void ChipmunkSpriteEngine_ModuleFini(void)
 {
 	sact_ModuleFini();
 	CharSpriteManager_Clear();
 	keep_previous_view = true;
 	frame_skip_all_while_msg_skip = false;
+	chipmunk_sleep_prev_time = 0;
 }
 
 static int ChipmunkSpriteEngine_Init(possibly_unused void *imain_system)
@@ -123,10 +126,9 @@ HLL_QUIET_UNIMPLEMENTED(false, bool, ChipmunkSpriteEngine, KeepPreviousView);
 
 static void ChipmunkSpriteEngine_Sleep(void)
 {
-	static int prev_time = 0;
 	int this_time = vm_time();
-	int delta = this_time - prev_time;
-	prev_time = this_time;
+	int delta = this_time - chipmunk_sleep_prev_time;
+	chipmunk_sleep_prev_time = this_time;
 
 #ifdef __ANDROID__
 	// UpdateView has already paced the frame. A second 12 ms budget

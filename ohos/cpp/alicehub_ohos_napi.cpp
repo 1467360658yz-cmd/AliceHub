@@ -2124,7 +2124,8 @@ napi_value NapiSetGameSpeed(napi_env env, napi_callback_info info)
         std::lock_guard<std::mutex> lock(g_engine_mutex);
         g_cached.speed_set = true;
         g_cached.game_speed = pct;
-        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+        if (!g_stop_requested.load(std::memory_order_acquire) &&
+            g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
             session = g_engine_session;
     }
     if (session) {

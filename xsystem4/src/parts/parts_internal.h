@@ -1053,6 +1053,7 @@ bool PE_DeletePartsTopTextLine(int parts_no, int state);
 
 // render.c
 void parts_render_init(void);
+void parts_render_end_session(void);
 void parts_render_update(void);
 bool parts_is_dirty(void);
 void parts_engine_dirty(void);
@@ -1080,6 +1081,7 @@ void parts_motion_end_session(void);
 void parts_motion_restore_state(bool active, int t, int end_t);
 void parts_activity_end_session(void);
 void parts_scrollbar_end_session(void);
+void parts_message_window_end_session(void);
 void parts_add_motion(struct parts *parts, struct parts_motion *motion);
 
 // input.c

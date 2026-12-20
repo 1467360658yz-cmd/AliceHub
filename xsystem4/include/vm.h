@@ -129,6 +129,7 @@ void vm_sleep(int ms);
 int vm_scale_sleep_ms(int ms);
 int vm_set_game_speed_percent(int pct);
 int vm_get_game_speed_percent(void);
+void vm_clock_reset(bool reset_speed);
 
 void hll_call(int libno, int fno);
 bool library_exists(int libno);

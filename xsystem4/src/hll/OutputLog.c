@@ -49,7 +49,17 @@ HLL_WARN_UNIMPLEMENTED(0, bool, OutputLog, DisableAutoSave, int handle);
 static void OutputLog_BackupTab(void) {}
 static void OutputLog_RestoreTab(void) {}
 
+static void OutputLog_ModuleFini(void)
+{
+	for (int i = 0; i < nr_logs; i++)
+		free_string(logs[i]);
+	free(logs);
+	logs = NULL;
+	nr_logs = 0;
+}
+
 HLL_LIBRARY(OutputLog,
+	    HLL_EXPORT(_ModuleFini, OutputLog_ModuleFini),
 	    HLL_EXPORT(Create, OutputLog_Create),
 	    HLL_EXPORT(Output, OutputLog_Output),
 	    HLL_EXPORT(Clear, OutputLog_Clear),

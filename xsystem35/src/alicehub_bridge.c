@@ -937,6 +937,7 @@ void alicehub_bridge_reset(void) {
 	xsystem35_clear_virtual_inputs();
 	pthread_mutex_lock(&bridge_lock);
 	memset(&android_pad, 0, sizeof(android_pad));
+	gp_cfg.initialized = false;
 	cursor_x = -1.0f;
 	cursor_y = -1.0f;
 	cursor_visible = false;

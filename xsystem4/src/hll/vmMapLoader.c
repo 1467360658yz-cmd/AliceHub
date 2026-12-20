@@ -219,6 +219,7 @@ static int vmMapLoader_GetID(void)
 }
 
 HLL_LIBRARY(vmMapLoader,
+	    HLL_EXPORT(_ModuleFini, vmMapLoader_Release),
 	    HLL_EXPORT(Init, vmMapLoader_Init),
 	    HLL_EXPORT(Exist, vmMapLoader_Exist),
 	    HLL_EXPORT(New, vmMapLoader_New),

@@ -6167,6 +6167,11 @@ void vm_end_session(void)
 		session_active = false;
 		savedata_flush_on_background();
 		vm_free();
+	} else {
+		quicksave_cancel_pending();
+		screenshot_cancel_pending();
+		exit_libraries();
+		savedata_reset();
 	}
 	unlink_libraries();
 	modifier_end_session();
@@ -6174,6 +6179,8 @@ void vm_end_session(void)
 	vm_reset_switch_cache();
 	ain = NULL;
 	page_end_session();
+	savedata_end_session();
+	resume_end_session();
 	free(dg_call_stack);
 	dg_call_stack = NULL;
 	dg_call_stack_ptr = 0;
@@ -6188,6 +6195,7 @@ void vm_end_session(void)
 	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
 	vm_irq_clear(VM_IRQ_RESET | VM_IRQ_QUICKSAVE | VM_IRQ_SCREENSHOT);
 	vm_reset_once = false;
+	vm_clock_reset(true);
 }
 #endif
 
@@ -6200,6 +6208,7 @@ _Noreturn void vm_reset(void)
 int vm_execute_ain(struct ain *program)
 {
 	ain = program;
+	vm_clock_reset(false);
 	v12_reset_caches();
 	vm_reset_switch_cache();
 	init_lambda_parents();
@@ -6517,15 +6526,33 @@ static void vm_clock_advance_locked(uint64_t real_now)
 		uint64_t delta = real_now - vm_clock_last_real_ms;
 		vm_clock_virtual_100 += delta * (uint64_t)vm_game_speed_pct;
 		vm_clock_last_real_ms = real_now;
+	} else if (real_now < vm_clock_last_real_ms) {
+		/* SDL_GetTicks64() reset backwards (e.g. after SDL_Quit()/SDL_Init()
+		 * across sessions in a resident library): re-anchor so vm_time() never
+		 * stalls waiting for the new tick counter to catch up to the old one. */
+		vm_clock_last_real_ms = real_now;
 	}
+}
+
+void vm_clock_reset(bool reset_speed)
+{
+	pthread_mutex_lock(&vm_clock_mutex);
+	vm_clock_initialized = false;
+	vm_clock_last_real_ms = 0;
+	vm_clock_virtual_100 = 0;
+	if (reset_speed)
+		vm_game_speed_pct = VM_GAME_SPEED_DEFAULT_PCT;
+	pthread_mutex_unlock(&vm_clock_mutex);
 }
 
 int vm_set_game_speed_percent(int pct)
 {
 	int clamped = clamp_game_speed_pct(pct);
-	uint64_t real_now = SDL_GetTicks64();
 	pthread_mutex_lock(&vm_clock_mutex);
-	vm_clock_advance_locked(real_now);
+	if (vm_clock_initialized) {
+		uint64_t real_now = SDL_GetTicks64();
+		vm_clock_advance_locked(real_now);
+	}
 	vm_game_speed_pct = clamped;
 	pthread_mutex_unlock(&vm_clock_mutex);
 	return clamped;

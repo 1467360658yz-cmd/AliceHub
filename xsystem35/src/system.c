@@ -315,6 +315,9 @@ static bool sys_clock_initialized = false;
 static uint32_t sys_clock_last_real_ms = 0;
 static uint64_t sys_clock_virtual_100 = 0;
 static int sys_game_speed_pct = SYS_GAME_SPEED_DEFAULT_PCT;
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+static Uint32 s_last_vsync_tick = 0;
+#endif
 
 static int clamp_sys_game_speed_pct(int pct) {
 	if (pct < SYS_GAME_SPEED_MIN_PCT)
@@ -332,6 +335,12 @@ static void sys_clock_advance_locked(uint32_t real_now) {
 		return;
 	}
 	uint32_t delta = (uint32_t)(real_now - sys_clock_last_real_ms);
+	if (delta > 0x80000000u) {
+		/* SDL_GetTicks() stepped backwards (e.g. after SDL_Quit()/SDL_Init()
+		 * in a resident shared library): re-anchor instead of wrapping 49.7 days. */
+		sys_clock_last_real_ms = real_now;
+		return;
+	}
 	if (delta > 0) {
 		sys_clock_virtual_100 += (uint64_t)delta * (uint64_t)sys_game_speed_pct;
 		sys_clock_last_real_ms = real_now;
@@ -340,9 +349,11 @@ static void sys_clock_advance_locked(uint32_t real_now) {
 
 int sys_set_game_speed_percent(int pct) {
 	int clamped = clamp_sys_game_speed_pct(pct);
-	uint32_t real_now = SDL_GetTicks();
 	SYS_CLOCK_LOCK();
-	sys_clock_advance_locked(real_now);
+	if (sys_clock_initialized) {
+		uint32_t real_now = SDL_GetTicks();
+		sys_clock_advance_locked(real_now);
+	}
 	sys_game_speed_pct = clamped;
 	SYS_CLOCK_UNLOCK();
 	return clamped;
@@ -369,12 +380,26 @@ int sys_scale_sleep_ms(int msec) {
 	return (int)scaled;
 }
 
+void sys_clock_reset_origin(void) {
+	SYS_CLOCK_LOCK();
+	sys_clock_initialized = false;
+	sys_clock_last_real_ms = 0;
+	sys_clock_virtual_100 = 0;
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+	s_last_vsync_tick = 0;
+#endif
+	SYS_CLOCK_UNLOCK();
+}
+
 void sys_clock_reset(void) {
 	SYS_CLOCK_LOCK();
 	sys_clock_initialized = false;
 	sys_clock_last_real_ms = 0;
 	sys_clock_virtual_100 = 0;
 	sys_game_speed_pct = SYS_GAME_SPEED_DEFAULT_PCT;
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+	s_last_vsync_tick = 0;
+#endif
 	SYS_CLOCK_UNLOCK();
 }
 
@@ -439,7 +464,6 @@ void sys_wait_vsync(void) {
 	if (gfx_android_get_rendered_frame_count() == before)
 		gfx_android_wait_idle();
 #else
-	static Uint32 s_last_vsync_tick = 0;
 	gfx_updateScreen();
 	dbg_onsleep();
 #ifdef __EMSCRIPTEN__

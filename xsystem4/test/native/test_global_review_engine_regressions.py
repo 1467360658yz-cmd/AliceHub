@@ -1461,6 +1461,8 @@ void parts_msg_push(struct parts *p, int t, const char *fmt, ...) { (void)p;(voi
 void parts_text_free(struct parts_text *t) { (void)t; }
 void parts_text_init(struct parts_text *t) { (void)t; }
 void parts_text_end_session(void) {}
+void parts_message_window_end_session(void) {}
+void parts_render_end_session(void) {}
 void parts_text_append(struct parts *p, struct parts_text *t, struct string *txt) { (void)p;(void)t;(void)txt; }
 struct string *parts_text_line_get(struct parts_text_line *l) { (void)l; return string_ref(&EMPTY_STRING); }
 void parts_add_cp_op(struct parts_construction_process *c, struct parts_cp_op *op) { (void)c; free(op); }

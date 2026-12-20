@@ -21,6 +21,7 @@ import { VirtualGamepadOverlay } from '../overlay/VirtualGamepadOverlay';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubGamePage';
+let activeWindowSessionEpoch: number = 0;
 
 export interface GameLaunchParams {
   gameId?: string;
@@ -144,6 +145,7 @@ struct GamePage {
   private launchRetryTimerId: number = -1;
   private exitWaitTimerId: number = -1;
   private immersiveLandscapeInFlight: boolean = false;
+  private windowSessionEpoch: number = 0;
   private boundAvoidAreaWindow: window.Window | null = null;
   private avoidAreaChangeHandler: (data: window.AvoidAreaOptions) => void = (_data: window.AvoidAreaOptions) => {
     this.refreshAvoidAreasFromWindow(this.boundAvoidAreaWindow);
@@ -161,6 +163,8 @@ struct GamePage {
   }
 
   aboutToAppear(): void {
+    activeWindowSessionEpoch += 1;
+    this.windowSessionEpoch = activeWindowSessionEpoch;
     this.pageDisappeared = false;
     this.hasNavigatedBack = false;
     this.userRequestedExit = false;
@@ -407,26 +411,30 @@ struct GamePage {
     if (this.immersiveLandscapeInFlight || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
       return;
     }
+    const epoch: number = this.windowSessionEpoch;
     this.immersiveLandscapeInFlight = true;
     this.resolveMainWindow().then(async (win: window.Window | null) => {
-      if (win === null || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+      if (win === null || epoch !== activeWindowSessionEpoch || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
         return;
       }
       this.bindAvoidAreaListener(win);
       try {
         await win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_LANDSCAPE);
-        if (this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+        if (epoch !== activeWindowSessionEpoch || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
           return;
         }
         await win.setWindowLayoutFullScreen(true);
-        if (this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+        if (epoch !== activeWindowSessionEpoch || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
           return;
         }
         await win.setWindowSystemBarEnable([]);
-        if (this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+        if (epoch !== activeWindowSessionEpoch || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
           return;
         }
         await win.setWindowKeepScreenOn(this.keepScreenOn);
+        if (epoch !== activeWindowSessionEpoch || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
+          return;
+        }
         this.refreshAvoidAreasFromWindow(win);
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);
@@ -444,15 +452,28 @@ struct GamePage {
       return;
     }
     this.windowStateRestored = true;
+    const epoch: number = this.windowSessionEpoch;
     this.resolveMainWindow().then(async (win: window.Window | null) => {
-      if (win === null) {
+      if (win === null || epoch !== activeWindowSessionEpoch) {
         return;
       }
       try {
         await win.setWindowKeepScreenOn(false);
+        if (epoch !== activeWindowSessionEpoch) {
+          return;
+        }
         await win.setWindowSystemBarEnable(['status', 'navigation']);
+        if (epoch !== activeWindowSessionEpoch) {
+          return;
+        }
         await win.setWindowLayoutFullScreen(false);
+        if (epoch !== activeWindowSessionEpoch) {
+          return;
+        }
         await win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_UNSPECIFIED);
+        if (epoch !== activeWindowSessionEpoch) {
+          return;
+        }
         SettingsService.getInstance().refreshWindowSystemBars();
       } catch (err) {
         const msg: string = err instanceof Error ? err.message : String(err);

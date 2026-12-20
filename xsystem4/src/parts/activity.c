@@ -1840,6 +1840,7 @@ void parts_activity_end_session(void)
 	nr_pact_misses = 0;
 	has_asra_dir = -1;
 	has_config_dir = -1;
+	current_pact_sjis_under_gbk = false;
 }
 
 static bool pact_lookup_asset(const char *orig, struct archive_data **data_out, char **fs_path_out)

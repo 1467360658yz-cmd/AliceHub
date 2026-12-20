@@ -80,8 +80,15 @@ static bool GetFontWidth_v11(struct string *text, int *width)
 
 static void TextSurfaceManager_PreLink(void);
 
+static void TextSurfaceManager_ModuleFini(void)
+{
+	memset(&tsm_state, 0, sizeof(tsm_state));
+	tsm_state.size = 16;
+}
+
 HLL_LIBRARY(TextSurfaceManager,
 	    HLL_EXPORT(_PreLink, TextSurfaceManager_PreLink),
+	    HLL_EXPORT(_ModuleFini, TextSurfaceManager_ModuleFini),
 	    HLL_EXPORT(SetFontType, TextSurfaceManager_SetFontType),
 	    HLL_EXPORT(SetFontSize, TextSurfaceManager_SetFontSize),
 	    HLL_EXPORT(SetFontColor, TextSurfaceManager_SetFontColor),

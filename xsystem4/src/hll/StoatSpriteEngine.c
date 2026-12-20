@@ -378,6 +378,27 @@ static void StoatSpriteEngine_ModuleFini(void)
 	sact_ModuleFini();
 	multisprite_clear();
 	CharSpriteManager_Clear();
+	fps_show = false;
+	keep_previous_view = true;
+	text_sprite_ts = (struct text_style) {
+		.face = FONT_GOTHIC,
+		.size = 16.0f,
+		.bold_width = 0.0f,
+		.weight = FW_NORMAL,
+		.edge_left = 0.0f,
+		.edge_up = 0.0f,
+		.edge_right = 0.0f,
+		.edge_down = 0.0f,
+		.color = { .r = 255, .g = 255, .b = 255, .a = 255 },
+		.edge_color = { .r = 0, .g = 0, .b = 0, .a = 255 },
+		.scale_x = 1.0,
+		.space_scale_x = 1.0,
+		.font_spacing = 0.0,
+		.font_size = NULL,
+	};
+	StoatSpriteEngine_SYSTEM_SetConfigSleepByInactiveWindow(false);
+	StoatSpriteEngine_SYSTEM_SetConfigFrameSkipWhileMessageSkip(true);
+	StoatSpriteEngine_SYSTEM_SetInvalidateFrameSkipWhileMessageSkip(false);
 }
 
 static void multisprite_update_pos(struct multisprite *ms)

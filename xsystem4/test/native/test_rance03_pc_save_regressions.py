@@ -772,6 +772,8 @@ void parts_motion_restore_state(bool active, int t, int end_t) {
     captured_motion_restore_calls++;
 }
 void parts_text_end_session(void) {}
+void parts_message_window_end_session(void) {}
+void parts_render_end_session(void) {}
 void parts_clear_motion(struct parts *p) { (void)p; }
 void parts_add_motion(struct parts *p, struct parts_motion *m) { (void)p; free(m); }
 void PE_AddMotionSound(int no, int bt) { (void)no;(void)bt; }

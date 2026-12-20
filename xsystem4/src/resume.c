@@ -310,6 +310,21 @@ static bool decode_x4_type(const char *s, struct ain_type *out)
 	return true;
 }
 
+void resume_end_session(void)
+{
+	while (interned_x4_types) {
+		struct interned_x4_type *next = interned_x4_types->next;
+		free(interned_x4_types->spec);
+		free(interned_x4_types);
+		interned_x4_types = next;
+	}
+	while (interned_types) {
+		struct interned_ain_type *next = interned_types->next;
+		free(interned_types);
+		interned_types = next;
+	}
+}
+
 static int resolve_array_leaf_symbol(enum ain_data_type leaf_data, struct rsave_symbol *sym)
 {
 	if (!sym->name)

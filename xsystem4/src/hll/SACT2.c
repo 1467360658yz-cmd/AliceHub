@@ -41,6 +41,7 @@
 #include "xsystem4.h"
 #include "modifier.h"
 #include "vm.h"
+#include "CharSpriteManager.h"
 
 static enum sprite_engine_type engine_type = UNINITIALIZED_SPRITE_ENGINE;
 static struct sact_sprite **sprites = NULL;
@@ -52,6 +53,7 @@ static const struct ain *s_update_view_ain = NULL;
 static bool s_update_view_present = false;
 static uint32_t s_last_update_ms = 0;
 static bool s_has_last_update = false;
+static uint32_t s_last_idle_mod_ms = 0;
 
 static struct sact_sprite *sact_alloc_sprite(int sp)
 {
@@ -194,8 +196,10 @@ void sact_ModuleFini(void)
 	audio_reset();
 	s_update_view_ain = NULL;
 	s_update_view_present = false;
+	next_z2 = 0;
 	s_last_update_ms = 0;
 	s_has_last_update = false;
+	s_last_idle_mod_ms = 0;
 	StoatSpriteEngine_SYSTEM_SetConfigOverFrameRateSleep(true);
 	StoatSpriteEngine_SYSTEM_SetReadMessageSkipping(false);
 }
@@ -219,10 +223,13 @@ void sact_end_session(void)
 	engine_type = UNINITIALIZED_SPRITE_ENGINE;
 	view_mode = 0;
 	use_power2_texture = false;
+	next_z2 = 0;
 	s_update_view_ain = NULL;
 	s_update_view_present = false;
 	s_last_update_ms = 0;
 	s_has_last_update = false;
+	s_last_idle_mod_ms = 0;
+	CharSpriteManager_Clear();
 	StoatSpriteEngine_SYSTEM_SetConfigOverFrameRateSleep(true);
 	StoatSpriteEngine_SYSTEM_SetReadMessageSkipping(false);
 }
@@ -271,7 +278,6 @@ static bool sact_ain_has_update_view(void)
 
 int sact_Update(void)
 {
-	static uint32_t s_last_idle_mod_ms = 0;
 	handle_events();
 	sprite_call_plugins();
 	if (scene_is_dirty) {

@@ -272,6 +272,8 @@ static int vmSprite_Release(void)
 static void vmSprite_ModuleFini(void)
 {
 	vmSprite_Release();
+	default_layer = 200000;
+	dirty_rect = (SDL_Rect){0};
 }
 
 static int vmSprite_SetLayer(int sprite, int layer)

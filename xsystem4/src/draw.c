@@ -740,6 +740,8 @@ static void draw_on_gl_reset(possibly_unused void *user)
 
 void gfx_draw_init(void)
 {
+	draw_clip_active = false;
+	draw_clip_rect = (Rectangle){0};
 	draw_load_shaders();
 	gfx_register_reset_callback(draw_on_gl_reset, NULL);
 }

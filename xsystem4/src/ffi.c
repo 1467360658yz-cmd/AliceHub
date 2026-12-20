@@ -2361,6 +2361,7 @@ static void link_libraries(void)
 }
 
 bool libraries_initialized = false;
+static int libraries_init_count = 0;
 
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 struct hll_replacement {
@@ -2373,12 +2374,14 @@ static struct hll_replacement *replacements;
 void unlink_libraries(void)
 {
 	if (libraries) {
-		for (int i = 0; i < ain->nr_libraries; i++) {
-			if (!libraries[i])
-				continue;
-			for (int j = 0; j < ain->libraries[i].nr_functions; j++)
-				free(libraries[i][j].args);
-			free(libraries[i]);
+		if (ain) {
+			for (int i = 0; i < ain->nr_libraries; i++) {
+				if (!libraries[i])
+					continue;
+				for (int j = 0; j < ain->libraries[i].nr_functions; j++)
+					free(libraries[i][j].args);
+				free(libraries[i]);
+			}
 		}
 		free(libraries);
 		libraries = NULL;
@@ -2389,6 +2392,12 @@ void unlink_libraries(void)
 		*replacement->entry = replacement->original;
 		free(replacement);
 	}
+	libraries_initialized = false;
+	libraries_init_count = 0;
+	current_hll_libno = -1;
+	current_hll_fno = -1;
+	last_hll_libno = -1;
+	last_hll_fno = -1;
 }
 #endif
 
@@ -2402,16 +2411,36 @@ void init_libraries(void)
 {
 	library_run_all("_PreLink");
 	link_libraries();
-	library_run_all("_ModuleInit");
+	libraries_init_count = 0;
 	libraries_initialized = true;
+	for (int i = 0; i < ain->nr_libraries; i++) {
+		if (v12_builtin_library(ain->libraries[i].name))
+			continue;
+		struct static_library *library = find_static_library(ain->libraries[i].name);
+		if (library) {
+			libraries_init_count = i + 1;
+			library_run(library, "_ModuleInit");
+		}
+	}
 }
 
 void exit_libraries(void)
 {
-	if (libraries_initialized)
-		library_run_all("_ModuleFini");
+	if (libraries_initialized && ain) {
+		int limit = libraries_init_count > 0 ? libraries_init_count : ain->nr_libraries;
+		if (limit > ain->nr_libraries)
+			limit = ain->nr_libraries;
+		for (int i = 0; i < limit; i++) {
+			if (v12_builtin_library(ain->libraries[i].name))
+				continue;
+			struct static_library *library = find_static_library(ain->libraries[i].name);
+			if (library)
+				library_run(library, "_ModuleFini");
+		}
+	}
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
 	libraries_initialized = false;
+	libraries_init_count = 0;
 #endif
 }
 

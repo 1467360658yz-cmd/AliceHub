@@ -108,6 +108,7 @@ void MapLoader_Release(void)
 		free(map_data);
 		map_data = NULL;
 	}
+	map_size = 0;
 }
 
 static bool MapLoader_IsExist(int map_no)

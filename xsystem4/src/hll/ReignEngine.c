@@ -2055,6 +2055,7 @@ static void ReignEngine_ModuleFini(void)
 			plugins[i] = NULL;
 		}
 	}
+	memset(&RE_options, 0, sizeof(RE_options));
 }
 
 #define REIGN_EXPORTS \

@@ -8099,9 +8099,12 @@ static void r02_on_rand_encount(void)
 		frg->values[1].i = 1;
 }
 
+static uint32_t s_frame_tick = 0;
+
 void modifier_on_ain_init(void)
 {
 	s_in_modifier_frame = false;
+	s_frame_tick = 0;
 	atomic_store(&g_quit_requested, false);
 	input_clear_force_quit_request();
 	pthread_mutex_lock(&g_mod_mutex);
@@ -8168,6 +8171,7 @@ void modifier_on_ain_init(void)
 
 void modifier_end_session(void)
 {
+	s_frame_tick = 0;
 	atomic_store(&g_quit_requested, false);
 	input_clear_force_quit_request();
 	pthread_mutex_lock(&g_mod_mutex);
@@ -10208,7 +10212,6 @@ void modifier_on_frame(void)
 		modifier_perform_clean_quit();
 	s_in_modifier_frame = true;
 
-	static uint32_t s_frame_tick = 0;
 	s_frame_tick++;
 
 #ifndef __ANDROID__

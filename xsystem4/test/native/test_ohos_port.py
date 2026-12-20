@@ -1581,6 +1581,148 @@ class OhosCiReleaseWebsiteTests(unittest.TestCase):
                 f"{fn_name} must guard async .then/.catch with pageDisappeared",
             )
 
+    def test_multi_session_resident_clock_and_teardown_guards(self) -> None:
+        # 1. xsystem4 VM clock reset across resident sessions (prevents 2nd-launch freeze
+        #    for the exact duration of Session 1 after SDL_Quit() resets SDL_GetTicks64() to 0).
+        vm_c = (REPO_ROOT / "xsystem4/src/vm.c").read_text(encoding="utf-8")
+        self.assertIn("void vm_clock_reset(bool reset_speed)", vm_c)
+        self.assertIn("else if (real_now < vm_clock_last_real_ms)", vm_c)
+        self.assertIn("vm_clock_reset(false);", vm_c)
+        self.assertIn("vm_clock_reset(true);", vm_c)
+        self.assertIn("resume_end_session();", vm_c)
+        self.assertIn("savedata_end_session();", vm_c)
+
+        m_set_spd = re.search(r"int vm_set_game_speed_percent\b(.*?)^\}", vm_c, re.S | re.M)
+        self.assertIsNotNone(m_set_spd)
+        self.assertIn("if (vm_clock_initialized)", m_set_spd.group(1))
+        self.assertLess(
+            m_set_spd.group(1).index("if (vm_clock_initialized)"),
+            m_set_spd.group(1).index("SDL_GetTicks64()"),
+            "vm_set_game_speed_percent must not call SDL_GetTicks64() before clock init",
+        )
+
+        # 2. xsystem4_main teardown isolates stages on OHOS and resets VM clock AFTER gfx_fini()/SDL_Quit()
+        sys4_c = (REPO_ROOT / "xsystem4/src/system4.c").read_text(encoding="utf-8")
+        m_main = re.search(r"int xsystem4_main\b(.*?)^\}", sys4_c, re.S | re.M)
+        self.assertIsNotNone(m_main)
+        main_body = m_main.group(1)
+        self.assertGreaterEqual(main_body.count("setjmp(teardown_target)"), 4)
+        self.assertGreaterEqual(main_body.count("vm_clock_reset(true);"), 2)
+        self.assertLess(main_body.index("gfx_fini();"), main_body.index("vm_clock_reset(true);"))
+
+        # 3. xsystem4 video.c: no early goto skipping *_end_session(), FPS ticks reset & backwards-safe
+        video_c = (REPO_ROOT / "xsystem4/src/video.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertNotIn("goto close_sdl;", video_c)
+        self.assertIn("fps_timestamp = 0;", video_c)
+        self.assertIn("fps_frame_count = 0;", video_c)
+        self.assertIn("if (current_time < fps_timestamp)", video_c)
+        self.assertIn("gfx_recovering = false;", video_c)
+        self.assertIn("pinned_draw_depth = 0;", video_c)
+
+        # Real-C compile & run check for gfx_update_frame_rate_counter() after SDL_Quit() tick reset
+        m_fps = re.search(r"static void gfx_update_frame_rate_counter\(void\)\s*\{.*?\n\}", video_c, re.S)
+        self.assertIsNotNone(m_fps)
+        fps_harness = f"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+static uint64_t g_now = 0;
+static uint64_t SDL_GetTicks64(void) {{ return g_now; }}
+static float frame_rate = 0.0f;
+static uint64_t fps_timestamp = 0;
+static int fps_frame_count = 0;
+{m_fps.group(0)}
+int main(void) {{
+    /* Session 1 runs to 25s */
+    g_now = 25000;
+    gfx_update_frame_rate_counter();
+    assert(fps_timestamp == 25000);
+    /* SDL_Quit resets SDL_GetTicks64() to 0 without explicit reset -> must re-anchor */
+    g_now = 100;
+    gfx_update_frame_rate_counter();
+    assert(fps_timestamp == 100);
+    assert(fps_frame_count == 0);
+    for (int i = 0; i < 60; i++) {{
+        g_now = 100 + (uint64_t)(i + 1) * 17;
+        gfx_update_frame_rate_counter();
+    }}
+    assert(frame_rate > 40.0f && frame_rate < 80.0f);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "test_fps.c"
+            exe = Path(tmp) / "test_fps"
+            src.write_text(fps_harness, encoding="utf-8")
+            subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
+        # 4. xsystem4 input, resume, savedata, draw, ffi, modifier, parts & HLL multi-session resets
+        input_c = (REPO_ROOT / "xsystem4/src/input.c").read_text(encoding="utf-8")
+        m_in_end = re.search(r"void input_end_session\(void\)(.*?)^\}", input_c, re.S | re.M)
+        self.assertIsNotNone(m_in_end)
+        for tok in (
+            "last_parts_poll_timestamp = 0;",
+            "memset(joybutton_state, 0, sizeof(joybutton_state));",
+            "memset(joyaxis_state, 0, sizeof(joyaxis_state));",
+            "atomic_store_explicit(&movie_active_cached, false",
+            "atomic_store_explicit(&movie_skip_requested, false",
+            "last_cursor_step_tick = 0;",
+            "last_cursor_move_tick = 0;",
+            "wheel_dir = 0;",
+            "text_handlers = NULL;",
+        ):
+            self.assertIn(tok, m_in_end.group(1), f"input_end_session missing {tok}")
+
+        resume_c = (REPO_ROOT / "xsystem4/src/resume.c").read_text(encoding="utf-8")
+        self.assertIn("void resume_end_session(void)", resume_c)
+        self.assertIn("interned_x4_types = next;", resume_c)
+        self.assertIn("interned_types = next;", resume_c)
+
+        parts_c = (REPO_ROOT / "xsystem4/src/parts/parts.c").read_text(encoding="utf-8")
+        m_pe_end = re.search(r"void parts_end_session\(void\)(.*?)^\}", parts_c, re.S | re.M)
+        self.assertIsNotNone(m_pe_end)
+        self.assertIn("parts_current = &live_context;", m_pe_end.group(1))
+        self.assertIn("parts_message_window_end_session();", m_pe_end.group(1))
+        self.assertIn("parts_render_end_session();", m_pe_end.group(1))
+
+        mod_c = (REPO_ROOT / "xsystem4/src/modifier.c").read_text(encoding="utf-8")
+        self.assertNotIn("\tstatic uint32_t s_frame_tick = 0;", mod_c)
+        self.assertIn("s_frame_tick = 0;", mod_c)
+
+        # 5. xsystem35 clock wraparound/pre-init guard + scheduler & gamepad config reset
+        sys35_sys = (REPO_ROOT / "xsystem35/src/system.c").read_text(encoding="utf-8")
+        self.assertIn("if (delta > 0x80000000u)", sys35_sys)
+        self.assertIn("void sys_clock_reset_origin(void)", sys35_sys)
+        self.assertIn("s_last_vsync_tick = 0;", sys35_sys)
+        sys35_main = (REPO_ROOT / "xsystem35/src/xsystem35.c").read_text(encoding="utf-8")
+        self.assertIn("sys_clock_reset_origin();", sys35_main)
+        self.assertIn("scheduler_on_event(SCHEDULER_EVENT_SLEEP);", sys35_main)
+        sys35_bridge = (REPO_ROOT / "xsystem35/src/alicehub_bridge.c").read_text(encoding="utf-8")
+        self.assertIn("gp_cfg.initialized = false;", sys35_bridge)
+
+        # 6. system3 MAKO audio state cleanup & DRI cache cleanup on OHOS exception path
+        sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+        for tok in (
+            "fm.reset();",
+            "music.reset();",
+            "SDL_FreeAudioStream(pcm_stream);",
+            "g_fm_active.store(false",
+            "g_pcm_playing.store(false",
+        ):
+            self.assertIn(tok, sys3_cmake, f"system3 MAKO::~MAKO missing {tok}")
+        self.assertGreaterEqual(sys3_cmake.count("dri_clear_open_cache();"), 4)
+
+        # 7. OHOS NapiSetGameSpeed stop guard & GamePage windowSessionEpoch race guard
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        m_napi_spd = re.search(r"napi_value NapiSetGameSpeed\b(.*?)^\}", napi_src, re.S | re.M)
+        self.assertIsNotNone(m_napi_spd)
+        self.assertIn("!g_stop_requested.load(std::memory_order_acquire)", m_napi_spd.group(1))
+
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("let activeWindowSessionEpoch: number = 0;", game_page_src)
+        self.assertIn("epoch !== activeWindowSessionEpoch", game_page_src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -401,7 +401,14 @@ static struct string *DataFile_GetString(int label, int vartical, int horizontal
 	return string_ref(current_gdat->strings[col->index]);
 }
 
+static void DataFile_ModuleFini(void)
+{
+	gdat_free(current_gdat);
+	current_gdat = NULL;
+}
+
 HLL_LIBRARY(DataFile,
+			HLL_EXPORT(_ModuleFini, DataFile_ModuleFini),
 			HLL_EXPORT(Open, DataFile_Open),
 			HLL_EXPORT(SarchLabel, DataFile_SarchLabel),
 			HLL_EXPORT(GetNumofVertical, DataFile_GetNumofVertical),

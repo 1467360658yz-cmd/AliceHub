@@ -80,6 +80,7 @@
 #include "hacks.h"
 #include "savedata.h"
 #include "scenario.h"
+#include "scheduler.h"
 #include "variable.h"
 #include "ald_manager.h"
 #include "gameresource.h"
@@ -1118,6 +1119,7 @@ int xsystem35_main(int argc, char **argv) {
 	optind = 0;
 	xsystem35_clear_last_error();
 #endif
+	sys_clock_reset_origin();
 	escalayer_modifier_reset(true);
 	jmp_buf target;
 	exit_target = &target;
@@ -1154,6 +1156,7 @@ int xsystem35_main(int argc, char **argv) {
 	cmd2F_reset();
 	input_reset();
 	event_reset_input_state();
+	scheduler_on_event(SCHEDULER_EVENT_SLEEP);
 	sys_clock_reset();
 	freeGameResource(&nact->files);
 	ald_fini();
