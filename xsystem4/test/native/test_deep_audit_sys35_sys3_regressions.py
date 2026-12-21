@@ -984,6 +984,7 @@ bool gfx_isFullscreen(void) { return false; }
 void gfx_setWindowSize(int w, int h) { (void)w; (void)h; }
 void gfx_toggle_fullscreen(void) {}
 void gfx_convertEventCoordinates(SDL_Event *e) { (void)e; }
+void gfx_servicePendingScreenshot(void) {}
 void gfx_handleRenderReset(void) {}
 void gfx_requestRedraw(void) {}
 void menu_open(void) {}

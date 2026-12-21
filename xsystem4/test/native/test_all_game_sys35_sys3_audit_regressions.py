@@ -2074,6 +2074,7 @@ int main(void) {
 extern jlong Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(JNIEnv *, jclass);
 
 extern void Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetGamepadConfigJson(JNIEnv *, jclass, jstring);
+extern void Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetAndroidControllerKey(JNIEnv *, jclass, jint, jint, jboolean);
 extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeApplyLiveAction(JNIEnv *, jclass, jstring);
 extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetCtrlSkip(JNIEnv *, jclass, jboolean);
 extern jboolean Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetCtrlSkip(JNIEnv *, jclass);
@@ -2097,7 +2098,13 @@ static int stub_game_speed = 100;
 int sys_set_game_speed_percent(int pct) { stub_game_speed = pct; return pct; }
 int sys_get_game_speed_percent(void) { return stub_game_speed; }
 void event_inject_mouse_motion(int x, int y) { (void)x; (void)y; }
-void event_inject_mouse_button(int b, bool p, int x, int y) { (void)b; (void)p; (void)x; (void)y; }
+static int left_edges;
+void event_inject_mouse_button(int b, bool p, int x, int y) {
+    (void)x; (void)y;
+    assert(b == SDL_BUTTON_LEFT);
+    assert(p == (left_edges == 0));
+    left_edges++;
+}
 void event_inject_mouse_wheel(int d) { (void)d; }
 void event_inject_rawkey(int k, bool p) { (void)k; (void)p; }
 void event_inject_joy_mask(int m, bool p) { (void)m; (void)p; }
@@ -2226,6 +2233,17 @@ int main(void) {
     // The HUD's JNI return type must preserve frame counts beyond 32 bits.
     assert(Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(
                &g_env, NULL) == INT64_C(0x100000005));
+
+    // A quick Android confirm tap must wake the game and inject one left click.
+    Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetGamepadConfigJson(
+        &g_env, NULL, (jstring)"{\"physical\":{\"enabled\":true,\"bindings\":{\"0\":{\"type\":2,\"code\":1}}}}");
+    Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetAndroidControllerKey(&g_env, NULL, 7, 96, JNI_TRUE);
+    Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetAndroidControllerKey(&g_env, NULL, 7, 96, JNI_FALSE);
+    assert(alicehub_has_active_continuous_input());
+    alicehub_pump_events();
+    assert(left_edges == 1 && alicehub_has_active_continuous_input());
+    alicehub_pump_events();
+    assert(left_edges == 2 && !alicehub_has_active_continuous_input());
     return 0;
 }
 """

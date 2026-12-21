@@ -140,6 +140,7 @@ static struct {
 	bool active;
 	int device_id;
 	bool btn_down[NR_PAD_SLOTS];
+	uint32_t pending_presses;
 	bool prev_down[NR_PAD_SLOTS];
 	bool latched[NR_PAD_SLOTS];
 	float axes[6]; // lx, ly, rx, ry, lt, rt
@@ -530,6 +531,7 @@ bool alicehub_has_active_continuous_input(void) {
 		}
 	}
 	if (!active && android_pad.active && (!gp_cfg.initialized || gp_cfg.phys_enabled)) {
+		active = android_pad.pending_presses != 0;
 		float dz = gp_cfg.initialized ? gp_cfg.deadzone : 0.18f;
 		for (int s = 0; s < NR_PAD_SLOTS; s++) {
 			if (android_pad.btn_down[s] || android_pad.prev_down[s] || android_pad.latched[s]) {
@@ -639,7 +641,7 @@ void alicehub_pump_events(void) {
 				else if (s == PAD_X) mapped_slot = PAD_Y;
 				else if (s == PAD_Y) mapped_slot = PAD_X;
 			}
-			bool down = android_pad.btn_down[s];
+			bool down = android_pad.btn_down[s] || (android_pad.pending_presses & (1u << s));
 			if (s == PAD_LT && android_pad.axes[4] > 0.45f) down = true;
 			if (s == PAD_RT && android_pad.axes[5] > 0.45f) down = true;
 			bool edge = down && !android_pad.prev_down[s];
@@ -658,6 +660,7 @@ void alicehub_pump_events(void) {
 					&moved_cursor, &force_cursor_ui, &pending_emu_cmds);
 			}
 		}
+		android_pad.pending_presses = 0;
 
 		float lx = apply_deadzone(android_pad.axes[0], gp_cfg.deadzone);
 		float ly = apply_deadzone(android_pad.axes[1], gp_cfg.deadzone);
@@ -837,8 +840,10 @@ void xsystem35_set_gamepad_config_json(const char *json) {
 	bool vpad_mapping_changed = prev_cfg.vpad_left_stick_mode != gp_cfg.vpad_left_stick_mode
 		|| prev_cfg.vpad_right_stick_mode != gp_cfg.vpad_right_stick_mode;
 
-	if (phys_mapping_changed)
+	if (phys_mapping_changed) {
+		android_pad.pending_presses = 0;
 		memset(android_pad.latched, 0, sizeof(android_pad.latched));
+	}
 	if (vpad_mapping_changed) {
 		for (int i = 0; i < MAX_VPAD_SLOTS; i++)
 			vpad_slots[i].latched = false;
@@ -1031,6 +1036,9 @@ Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetAndroidControllerKey(
 	pthread_mutex_lock(&bridge_lock);
 	android_pad.active = true;
 	android_pad.device_id = deviceId;
+	// Keep a tap that starts and ends between two engine polls.
+	if (pressed && !android_pad.btn_down[slot])
+		android_pad.pending_presses |= 1u << slot;
 	android_pad.btn_down[slot] = (pressed != JNI_FALSE);
 	pthread_mutex_unlock(&bridge_lock);
 	gfx_android_wake_idle();

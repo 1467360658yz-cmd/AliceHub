@@ -2080,13 +2080,14 @@ struct pad_device_slot {{
     char name[128];
     uint16_t vendor_id, product_id;
     bool btn_down[NR_PAD_SLOTS];
+    uint32_t pending_presses;
     bool face_swapped_at_press[2];
     bool hat_dir[4];
     float axes[6];
     bool trigger_latched[2];
 }};
 struct android_fallback_pad {{
-    bool active; int device_id; bool btn_down[NR_PAD_SLOTS]; float axes[6];
+    bool active; int device_id; bool btn_down[NR_PAD_SLOTS]; uint32_t pending_presses; float axes[6];
     bool trigger_latched[2]; float hat_x, hat_y;
 }};
 struct gamepad_config {{

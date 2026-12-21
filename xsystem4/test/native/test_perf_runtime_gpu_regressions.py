@@ -103,6 +103,7 @@ def compile_and_run(
 MOCK_VIDEO_GL_H = r"""
 #ifndef MOCK_VIDEO_GL_H
 #define MOCK_VIDEO_GL_H
+#define GFX_UNIFORM_VALID(loc) ((loc) >= 0)
 #include <stddef.h>
 #include <stdint.h>
 

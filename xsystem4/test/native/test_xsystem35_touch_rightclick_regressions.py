@@ -55,6 +55,9 @@ typedef int SDL_Keycode;
 typedef int SDL_Scancode;
 
 #define SDL_MAJOR_VERSION 2
+#define SDL_VERSION_ATLEAST(major, minor, patch) 0
+#define SDL_HINT_RENDER_VSYNC "SDL_RENDER_VSYNC"
+static inline const char *SDL_GetHint(const char *name) { (void)name; return NULL; }
 #define SDL_INIT_JOYSTICK 0x200
 #define SDL_ENABLE 1
 #define SDL_DISABLE 0
@@ -365,6 +368,7 @@ static int g_audio_removed_count = 0;
 static int g_audio_retry_count = 0;
 void gfx_getViewSize(int *w, int *h) { *w = 640; *h = 480; }
 void gfx_requestRedraw(void) { g_redraw_count++; }
+void gfx_servicePendingScreenshot(void) {}
 void gfx_handleRenderReset(void) { g_render_reset_count++; }
 void gfx_convertEventCoordinates(SDL_Event *e) { (void)e; }
 bool gfx_isFullscreen(void) { return false; }

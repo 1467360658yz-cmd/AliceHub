@@ -603,6 +603,7 @@ struct pad_device_slot {
 	uint16_t vendor_id;
 	uint16_t product_id;
 	bool btn_down[NR_PAD_SLOTS];
+	uint32_t pending_presses;
 #ifdef __SWITCH__
 	bool face_swapped_at_press[2];
 #endif
@@ -615,6 +616,7 @@ struct android_fallback_pad {
 	bool active;
 	int device_id;
 	bool btn_down[NR_PAD_SLOTS];
+	uint32_t pending_presses;
 	float axes[6];
 	bool trigger_latched[2];
 	float hat_x;
@@ -1962,8 +1964,11 @@ static void controller_button_event(SDL_ControllerButtonEvent *e)
 		}
 #endif
 		joybutton_state[button] = pressed;
-		if (s)
+		if (s) {
+			if (pressed && !s->btn_down[button])
+				s->pending_presses |= 1u << button;
 			s->btn_down[button] = pressed;
+		}
 		pthread_mutex_unlock(&gp_mutex);
 		gp_mark_dirty();
 	}
@@ -2062,6 +2067,8 @@ static void generic_joy_button_event(SDL_JoyButtonEvent *e)
 	pthread_mutex_lock(&gp_mutex);
 	struct pad_device_slot *s = find_pad_by_instance_locked(e->which);
 	if (s && !s->is_game_controller) {
+		if (pressed && !s->btn_down[slot])
+			s->pending_presses |= 1u << slot;
 		s->btn_down[slot] = pressed;
 		valid_generic = true;
 	}
@@ -2453,6 +2460,14 @@ static void rebuild_effective_keys(uint32_t now)
 		|| pad_vk_down[VK_LBUTTON] || pad_vk_down[VK_RBUTTON];
 }
 
+static void reset_physical_latches_locked(void)
+{
+	phys_latch_reset_gen++;
+	android_pad.pending_presses = 0;
+	for (int i = 0; i < MAX_CONTROLLERS; i++)
+		pad_slots[i].pending_presses = 0;
+}
+
 static void reset_gamepad_transient_state(bool focus_lost)
 {
 	pthread_mutex_lock(&gp_mutex);
@@ -2464,7 +2479,7 @@ static void reset_gamepad_transient_state(bool focus_lost)
 	vpad_stick_x[1] = vpad_stick_y[1] = 0.0f;
 	memset(vpad_dpad_dir, 0, sizeof(vpad_dpad_dir));
 	vpad_latch_reset_gen++;
-	phys_latch_reset_gen++;
+	reset_physical_latches_locked();
 	seen_vpad_latch_reset_gen = vpad_latch_reset_gen;
 	seen_phys_latch_reset_gen = phys_latch_reset_gen;
 	memset(phys_slot_movie_suppressed, 0, sizeof(phys_slot_movie_suppressed));
@@ -2479,7 +2494,8 @@ static void reset_gamepad_transient_state(bool focus_lost)
 					act->code == VK_RBUTTON || act->code == VK_MBUTTON);
 			if (act->type != INPUT_ACTION_MOUSE_BTN && !mouse_key)
 				continue;
-			bool held = fallback && raw_android_pad_btn_locked(b);
+			bool held = fallback ? raw_android_pad_btn_locked(b)
+				: android_pad.active && android_pad.btn_down[b];
 			if (fallback && (b == PAD_SLOT_LT || b == PAD_SLOT_RT))
 				held |= android_pad.trigger_latched[b - PAD_SLOT_LT];
 			for (int i = 0; i < MAX_CONTROLLERS && !held; i++)
@@ -2542,6 +2558,7 @@ static void process_gamepad_frame(void)
 
 	bool raw_phys[NR_PAD_SLOTS];
 	memset(raw_phys, 0, sizeof(raw_phys));
+	uint32_t pending_presses = 0;
 	float phys_lx = 0.0f, phys_ly = 0.0f, phys_rx = 0.0f, phys_ry = 0.0f;
 	float phys_lt = 0.0f, phys_rt = 0.0f;
 	bool has_sdl_pad = false;
@@ -2567,6 +2584,10 @@ static void process_gamepad_frame(void)
 		if (!pad_slots[i].active)
 			continue;
 		has_sdl_pad = true;
+		// A down/up pair can arrive during one SDL event drain. Keep the
+		// press for this poll without changing the physical held state.
+		pending_presses |= pad_slots[i].pending_presses;
+		pad_slots[i].pending_presses = 0;
 		for (int b = 0; b < NR_PAD_SLOTS; b++) {
 			if (pad_slots[i].btn_down[b])
 				raw_phys[b] = true;
@@ -2600,11 +2621,16 @@ static void process_gamepad_frame(void)
 		if (pad_slots[i].axes[5] > phys_rt) phys_rt = pad_slots[i].axes[5];
 	}
 
+	// Android consumes mapped key events before SDL can see them, but
+	// forwards motion to SDL. Merge buttons and use just one axis source.
+	if (android_pad.active && (gp_cfg.phys_enabled || !has_sdl_pad)) {
+		pending_presses |= android_pad.pending_presses;
+		for (int b = 0; b < NR_PAD_SLOTS; b++)
+			raw_phys[b] |= android_pad.btn_down[b];
+	}
+	android_pad.pending_presses = 0;
 	if (!has_sdl_pad && android_pad.active) {
 		has_android_pad = true;
-		for (int b = 0; b < NR_PAD_SLOTS; b++) {
-			if (android_pad.btn_down[b]) raw_phys[b] = true;
-		}
 		if (android_pad.hat_y < -0.5f) raw_phys[PAD_SLOT_DPAD_UP] = true;
 		if (android_pad.hat_y > 0.5f)  raw_phys[PAD_SLOT_DPAD_DOWN] = true;
 		if (android_pad.hat_x < -0.5f) raw_phys[PAD_SLOT_DPAD_LEFT] = true;
@@ -2625,6 +2651,7 @@ static void process_gamepad_frame(void)
 	uint32_t bmask = 0;
 	for (int b = 0; b < NR_PAD_SLOTS; b++) {
 		if (raw_phys[b]) bmask |= (1u << b);
+		if (pending_presses & (1u << b)) raw_phys[b] = true;
 	}
 	live_status_buttons_mask = bmask;
 	live_status_axes[0] = phys_lx;
@@ -2669,6 +2696,11 @@ static void process_gamepad_frame(void)
 		cfg.cursor_speed *= switch_controls_sensitivity();
 	}
 	if (use_switch_profile) {
+		if (pending_presses) {
+			for (unsigned b = 0; b < CP_BUTTONS; ++b)
+				if (pending_presses & (1u << switch_slots[b]))
+					switch_physical |= 1u << b;
+		}
 		uint32_t mapped = switch_controls_buttons(switch_physical);
 		has_sdl_pad |= mapped != 0;
 		for (unsigned b = 0; b < CP_BUTTONS; ++b) {
@@ -4740,7 +4772,7 @@ void input_set_gamepad_config_json(const char *json)
 		|| prev_cfg.vpad_right_stick_mode != gp_cfg.vpad_right_stick_mode;
 
 	if (phys_mapping_changed)
-		phys_latch_reset_gen++;
+		reset_physical_latches_locked();
 	if (vpad_mapping_changed)
 		vpad_latch_reset_gen++;
 
@@ -4870,6 +4902,8 @@ void input_set_android_pad_key(int device_id, int android_keycode, bool pressed)
 	pthread_mutex_lock(&gp_mutex);
 	android_pad.active = true;
 	android_pad.device_id = device_id;
+	if (pressed && !android_pad.btn_down[slot])
+		android_pad.pending_presses |= 1u << slot;
 	android_pad.btn_down[slot] = pressed;
 	pthread_mutex_unlock(&gp_mutex);
 	gp_mark_dirty();
@@ -4941,6 +4975,10 @@ char *input_get_controller_status_json(void)
 		if (pad_slots[i].axes[4] > ax[4]) ax[4] = pad_slots[i].axes[4];
 		if (pad_slots[i].axes[5] > ax[5]) ax[5] = pad_slots[i].axes[5];
 	}
+	if (android_pad.active && (gp_cfg.phys_enabled || count == 0)) {
+		for (int b = 0; b < NR_PAD_SLOTS; b++)
+			raw_phys[b] |= android_pad.btn_down[b];
+	}
 	if (count == 0 && android_pad.active) {
 		sanitize_utf8_copy("Android Gamepad", snap_pads[0].name, sizeof(snap_pads[0].name));
 		snap_pads[0].vendor_id = 0;
@@ -4948,10 +4986,6 @@ char *input_get_controller_status_json(void)
 		snap_pads[0].is_game_controller = true;
 		count = 1;
 
-		for (int b = 0; b < NR_PAD_SLOTS; b++) {
-			if (android_pad.btn_down[b])
-				raw_phys[b] = true;
-		}
 		if (android_pad.hat_y < -0.5f) raw_phys[PAD_SLOT_DPAD_UP] = true;
 		if (android_pad.hat_y > 0.5f)  raw_phys[PAD_SLOT_DPAD_DOWN] = true;
 		if (android_pad.hat_x < -0.5f) raw_phys[PAD_SLOT_DPAD_LEFT] = true;
