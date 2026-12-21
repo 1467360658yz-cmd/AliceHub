@@ -418,13 +418,17 @@ void sys_sleep(int msec) {
 		return;
 	}
 	msec = sys_scale_sleep_ms(msec);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
 	Uint32 start = SDL_GetTicks();
 #endif
 	gfx_updateScreen();
 	dbg_onsleep();
 #ifdef __EMSCRIPTEN__
-	emscripten_sleep(msec);
+	Uint32 elapsed = SDL_GetTicks() - start;
+	if (msec > 0 && elapsed < (Uint32)msec)
+		emscripten_sleep((Uint32)msec - elapsed);
+	else
+		emscripten_sleep(0);
 #elif defined(__ANDROID__)
 	// Drawing may have already consumed the requested sleep budget.
 	Uint32 elapsed = SDL_GetTicks() - start;
@@ -445,9 +449,24 @@ void sys_sleep(int msec) {
 EM_JS(void, wait_vsync, (void), {
 	// We need a `return` here for JSPI support (ASYNCIFY=2).
 	return Asyncify.handleSleep(function(wakeUp) {
-		window.requestAnimationFrame(function() {
-			wakeUp();
-		});
+		if (typeof document !== 'undefined' && document.hidden) {
+			setTimeout(wakeUp, 50);
+			return;
+		}
+		if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+			var done = false;
+			var timerId = 0;
+			var finish = function() {
+				if (done) return;
+				done = true;
+				if (timerId) clearTimeout(timerId);
+				wakeUp();
+			};
+			timerId = setTimeout(finish, 100);
+			window.requestAnimationFrame(finish);
+		} else {
+			setTimeout(wakeUp, 16);
+		}
 	});
 });
 #endif

@@ -78,9 +78,18 @@ static char *normalize_to_nfc(const char *str)
 #elif defined(__EMSCRIPTEN__)
 
 // Normalization is needed, for macOS and iOS Safari.
-EM_JS(char*, normalize_to_nfc, (const char *str), {
+EM_JS(char*, normalize_to_nfc_js, (const char *str), {
 	return stringToNewUTF8(UTF8ToString(str).normalize('NFC'));
 });
+
+static char *normalize_to_nfc(const char *str)
+{
+	for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
+		if (*p >= 0x80)
+			return normalize_to_nfc_js(str);
+	}
+	return xstrdup(str);
+}
 
 #else
 

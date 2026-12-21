@@ -353,13 +353,13 @@ elseif(EMSCRIPTEN)
     -sASYNCIFY=1
     -sASYNCIFY_STACK_SIZE=131072
     -sSUPPORT_LONGJMP=wasm
-    -sASYNCIFY_REMOVE=SDL_Delay
+    -sASYNCIFY_REMOVE=SDL_Delay,ajp_extract,qnt_extract,pms_extract
     -sASYNCIFY_IMPORTS=wasi_snapshot_preview1.fd_read,wasi_snapshot_preview1.fd_pread,alicehub_wasm_wait_vsync
     -sENVIRONMENT=web
     -sMODULARIZE=1
     -sEXPORT_ES6=1
     -sALLOW_MEMORY_GROWTH=1
-    -sINITIAL_MEMORY=67108864
+    -sINITIAL_MEMORY=134217728
     -sSTACK_SIZE=4194304
     -sNO_EXIT_RUNTIME=1
     "SHELL:--embed-file ${CMAKE_CURRENT_SOURCE_DIR}/shaders@/share/xsystem4/shaders"

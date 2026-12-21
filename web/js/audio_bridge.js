@@ -13,8 +13,8 @@ const DRIFILE_BGM = 6;
 const CD_FPS = 75;
 const FM_BUFFER_FRAMES = 2048;
 const FM_FALLBACK_BUFFER_FRAMES = 4096;
-const AUDIO_DECODE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
-const AUDIO_DECODE_CACHE_MAX_INPUT = 2 * 1024 * 1024;
+const AUDIO_DECODE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const AUDIO_DECODE_CACHE_MAX_INPUT = 8 * 1024 * 1024;
 
 export function createPlaybackAudioContext(
   AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext || null,
@@ -575,7 +575,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
     }
   }
 
-  async function decodeAudioBytes(bytes) {
+  async function decodeAudioBytes(bytes, { owned = false } = {}) {
     if (!bytes || bytes.byteLength === 0) return null;
     const ctx = ensureAudioContext();
     if (!ctx || typeof ctx.decodeAudioData !== 'function') return null;
@@ -586,7 +586,9 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       if (cached) return cached;
     }
     try {
-      const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const copy = (owned && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       const decoded = await ctx.decodeAudioData(copy);
       if (decoded && cacheKey) {
         putCachedDecodedAudio(cacheKey, decoded);
@@ -962,11 +964,21 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       return storeDecodedSlot(slot, buf, ch);
     },
 
+    pcm_load_data_cached(slot, ptr, len, ch = 1) {
+      const mod = getModule();
+      if (!mod?.HEAPU8 || !ptr || len <= 0 || (len >>> 0) > AUDIO_DECODE_CACHE_MAX_INPUT) return false;
+      const start = ptr >>> 0;
+      const view = mod.HEAPU8.subarray(start, start + (len >>> 0));
+      const cached = getCachedDecodedAudio(hashAudioBytes(view));
+      if (!cached) return false;
+      return storeDecodedSlot(slot, cached, ch);
+    },
+
     async pcm_load_data(slot, ptr, len, ch = 1) {
       const mod = getModule();
       if (!mod?.HEAPU8 || !ptr || len <= 0) return false;
       const bytes = mod.HEAPU8.slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
-      const buf = await decodeAudioBytes(bytes);
+      const buf = await decodeAudioBytes(bytes, { owned: true });
       return storeDecodedSlot(slot, buf, ch);
     },
 
@@ -976,7 +988,7 @@ export function createXSystem35Bridge(moduleRef, options = {}) {
       if (!mod?.HEAPU8 || !ctx || !ptrL || lenL <= 0 || !ptrR || lenR <= 0) return false;
       const bytesL = mod.HEAPU8.slice(ptrL >>> 0, (ptrL >>> 0) + (lenL >>> 0));
       const bytesR = mod.HEAPU8.slice(ptrR >>> 0, (ptrR >>> 0) + (lenR >>> 0));
-      const [bufL, bufR] = await Promise.all([decodeAudioBytes(bytesL), decodeAudioBytes(bytesR)]);
+      const [bufL, bufR] = await Promise.all([decodeAudioBytes(bytesL, { owned: true }), decodeAudioBytes(bytesR, { owned: true })]);
       if (!bufL || !bufR) return false;
 
       const length = Math.max(bufL.length, bufR.length);

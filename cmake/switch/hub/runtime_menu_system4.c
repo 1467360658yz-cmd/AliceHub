@@ -389,7 +389,7 @@ static const int scrollbar_steps[] = {75, 100, 125, 150, 200, 250, 300};
 static const int speed_steps[] = {50, 75, 100, 125, 150, 200, 300, 400, 500};
 static char display_path[1024];
 
-#define SR_MENU_MAX_ITEMS 256
+#define SR_MENU_MAX_ITEMS 512
 #define SR_MENU_CAT_COUNT 6
 
 typedef struct {
@@ -534,7 +534,7 @@ static size_t sr_menu_find_selected(size_t *filtered_pos_out, size_t *filtered_t
 
 static void sr_menu_step_selection(int direction)
 {
-    size_t indices[SR_MENU_MAX_ITEMS];
+    uint16_t indices[SR_MENU_MAX_ITEMS];
     size_t n = 0;
     size_t cur_pos = 0;
     for (size_t i = 0; i < s_sr_item_count; ++i) {
@@ -633,7 +633,7 @@ static size_t sr_menu_append_item_rows(SwitchMenuLang lang, SwitchMenuRow *rows,
 
         rows[count] = (SwitchMenuRow){
             .label = it->stackable
-                ? switch_menu_tr_lang(lang, "物品数量 (左右±1 / 确认99)", "アイテム個数 (左右±1 / 決定99)", "Item Count (-/+ or A=99)")
+                ? switch_menu_tr_lang(lang, "物品数量 (左右±1 / 确认99)", "アイテム個数 (左右±1 / 決定99)", "Item Count (-/+ or OK=99)")
                 : switch_menu_tr_lang(lang, "持有状态 (切换获得/移除)", "所持状態 (入手/削除切替)", "Item Status (Give/Remove)"),
             .action = SR_ITEM_EDIT,
             .adjustable = true,
@@ -720,7 +720,7 @@ void switch_menu4_load_display(const char *save_dir)
 
 static int next_scale(int current, int direction, const int *steps, size_t count)
 {
-    if (direction > 0) {
+    if (direction >= 0) {
         for (size_t i = 0; i < count; ++i)
             if (steps[i] > current)
                 return steps[i];

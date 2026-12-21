@@ -4268,10 +4268,9 @@ void handle_events(void)
 	if (atomic_load(&force_quit_requested))
 		handle_quit_event();
 #ifdef __EMSCRIPTEN__
-	static uint64_t last_yield_ms = 0;
 	uint64_t now = SDL_GetTicks64();
-	if (now - last_yield_ms >= 16) {
-		last_yield_ms = now;
+	uint64_t last_yield_ms = mixer_last_main_thread_yield_ms();
+	if (now >= last_yield_ms && (now - last_yield_ms) >= 16) {
 		EM_ASM({ if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function') Module.__alicehubPumpWorklet(); });
 		emscripten_sleep(0);
 		mixer_note_main_thread_yield();

@@ -2111,12 +2111,14 @@ static bool glyph_atlas_init_or_clear_page(struct glyph_atlas_page *p, bool clea
 {
 	uint8_t *zeros = xcalloc(1, (size_t)GLYPH_ATLAS_SIZE * GLYPH_ATLAS_SIZE);
 	if (clear_existing && p->tex.handle && gfx_remap_texture(&p->tex)) {
+#ifndef __EMSCRIPTEN__
 		GLint prev_align = 4;
 		GLint prev_row_len = 0;
 		glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
 		glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_row_len);
 		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#endif
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, p->tex.handle);
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE,
@@ -2125,8 +2127,10 @@ static bool glyph_atlas_init_or_clear_page(struct glyph_atlas_page *p, bool clea
 #else
 				GL_RED, GL_UNSIGNED_BYTE, zeros);
 #endif
+#ifndef __EMSCRIPTEN__
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_len);
 		glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
+#endif
 	} else {
 		p->tex = (Texture){0};
 		gfx_init_texture_rmap(&p->tex, GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE, zeros);
@@ -2206,12 +2210,14 @@ bool gfx_glyph_atlas_upload(Texture *tex_out, int w, int h, const uint8_t *bitma
 	}
 
 	struct glyph_atlas_page *p = &glyph_atlas_pages[chosen];
+#ifndef __EMSCRIPTEN__
 	GLint prev_align = 4;
 	GLint prev_row_len = 0;
 	glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
 	glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_row_len);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#endif
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, p->tex.handle);
 #ifdef __vita__
@@ -2219,8 +2225,10 @@ bool gfx_glyph_atlas_upload(Texture *tex_out, int w, int h, const uint8_t *bitma
 #else
 	glTexSubImage2D(GL_TEXTURE_2D, 0, ax, ay, w, h, GL_RED, GL_UNSIGNED_BYTE, bitmap);
 #endif
+#ifndef __EMSCRIPTEN__
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_len);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
+#endif
 
 	p->last_used = ++glyph_atlas_lru_clock;
 	*tex_out = p->tex;

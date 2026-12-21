@@ -251,7 +251,7 @@ static const char *sys35_tr_mod(SwitchMenuLang lang, const char *en)
 
 static int next_step(int current, int direction, const int *steps, size_t count)
 {
-    if (direction > 0) {
+    if (direction >= 0) {
         for (size_t i = 0; i < count; ++i)
             if (steps[i] > current)
                 return steps[i];

@@ -822,6 +822,11 @@ void mixer_note_main_thread_yield(void)
 	emscripten_audio_poll_burst = 0;
 }
 
+uint64_t mixer_last_main_thread_yield_ms(void)
+{
+	return emscripten_audio_yield_initialized ? emscripten_audio_last_yield_ms : 0;
+}
+
 bool mixer_yield_on_audio_poll(void)
 {
 	if (emscripten_audio_yield_in_progress)

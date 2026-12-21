@@ -542,10 +542,11 @@ void send_agsevent(enum agsevent_type type, int code) {
 	nact->ags.eventcb(&agse);  // Async in emscripten
 
 #ifdef __EMSCRIPTEN__
-	// HACK: this ensures that callers of this function are instrumented.
-	// This is necessary because ASYNCIFY_PROPAGATE_ADD does not work:
-	// https://github.com/emscripten-core/emscripten/issues/23015
-	emscripten_sleep(0);
+	// Keep callers instrumented for Asyncify without stalling every mouse/key event
+	// with a 4 ms setTimeout(0) clamp.
+	static volatile int asyncify_guard = 0;
+	if (asyncify_guard)
+		emscripten_sleep(0);
 #endif
 }
 

@@ -101,7 +101,7 @@ void msgskip_init(const char *msgskip_file) {
 	}
 
 #ifdef __EMSCRIPTEN__
-	EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => _msgskip_syncFile(), 30000)); });
+	EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => { if (typeof Asyncify === 'undefined' || Asyncify.state === 0) _msgskip_syncFile(); }, 30000)); });
 #endif
 }
 

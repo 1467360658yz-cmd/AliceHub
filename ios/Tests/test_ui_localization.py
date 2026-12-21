@@ -93,6 +93,34 @@ class UILocalizationChecks(unittest.TestCase):
         self.assertTrue(list(unlocalized_literals(path, 'Text(verbatim: "已安装")', {"已安装"})))
         self.assertFalse(list(unlocalized_literals(path, 'message = hubText("已安装")', {"已安装"})))
 
+    def test_no_duplicate_keys_and_format_specifier_parity(self):
+        spec_re = re.compile(r"%(?:\d+\$)?[-+ #0]*\d*(?:\.\d+)?(?:ll|hh|[lhjzt])?[@diuoxXfFeEgGcCsSp]")
+        tables = {}
+        for language in LANGUAGES:
+            path = APP / f"{language}.lproj" / "Localizable.strings"
+            seen = {}
+            dups = []
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                m = re.match(r'^\s*"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;', line)
+                if not m:
+                    continue
+                k, v = m.group(1), m.group(2)
+                if k in seen:
+                    dups.append(f"{language}:{lineno}: duplicate key {k!r} (first at line {seen[k]})")
+                seen[k] = lineno
+                if language == "en":
+                    val_no_esc = v.replace("%%", "")
+                    key_no_esc = k.replace("%%", "")
+                    ks = spec_re.findall(key_no_esc)
+                    if ks:
+                        vs = spec_re.findall(val_no_esc)
+                        self.assertEqual(
+                            len(ks), len(vs),
+                            f"{language}:{lineno}: format specifier count mismatch for {k!r}: key={ks} val={vs}",
+                        )
+            self.assertFalse(dups, "\n".join(dups))
+            tables[language] = seen
+
     def test_import_filenames_are_not_ui_copy(self):
         path = Path("LocalImportCleanup.swift")
         self.assertFalse(list(unlocalized_literals(path, 'return inPaths(["备份文件"])', set())))

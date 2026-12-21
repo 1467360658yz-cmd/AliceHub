@@ -9475,7 +9475,7 @@ void system3_set_ctrl_key_held(bool held)
 	g_ctrl_skip_applied = false;
 	if (custom_event_type == static_cast<Uint32>(-1)) {
 		custom_event_type = SDL_RegisterEvents(1);
-		EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => _msgskip_syncFile(), 30000)); });
+		EM_ASM({ (globalThis.__alicehubTimers = globalThis.__alicehubTimers || []).push(setInterval(() => { if (typeof Asyncify === 'undefined' || Asyncify.state === 0) _msgskip_syncFile(); }, 30000)); });
 	}
 }]=]
     "nact_emscripten.cpp track setInterval timer handle and reset ctrl skip")
@@ -9541,6 +9541,7 @@ int system3_get_ctrl_skip(void) {
   # and virtual NACT::cmd_* dispatch). Leaving indirect calls uninstrumented crashes with
   # `RuntimeError: unreachable` on streaming / >2 MiB System 3 games (e.g. Rance 4.1).
   target_link_options(system3 PRIVATE
+    $<$<CONFIG:Release>:-O3>
     $<$<CONFIG:Debug>:-O1>
     -sASYNCIFY=1
     -sASYNCIFY_STACK_SIZE=131072
@@ -9551,6 +9552,7 @@ int system3_get_ctrl_skip(void) {
     -sMODULARIZE=1
     -sEXPORT_ES6=1
     -sALLOW_MEMORY_GROWTH=1
+    -sINITIAL_MEMORY=33554432
     -sNO_EXIT_RUNTIME=1
     -sEXPORTED_FUNCTIONS=_main,_malloc,_free
     -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap

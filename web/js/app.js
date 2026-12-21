@@ -2611,13 +2611,43 @@ function srItemTypeText(type) {
   return t('mod.srCatOther');
 }
 
+const UNIFIED_PICKER_GAMES = new Set([
+  'sengokurance',
+  'dohnadohna',
+  'evenicle',
+  'eveniclerance',
+  'eveniclegaiden',
+  'rance03',
+  'rance10',
+]);
+
+function unifiedCategoryLabel(cat, type, isSr) {
+  if (isSr) return srItemTypeText(type);
+  if (cat === 'consumable') return t('mod.srCatConsumable');
+  if (cat === 'equip') return t('mod.srCatEquip');
+  if (cat === 'badge') return t('mod.catBadge');
+  if (cat === 'card') return t('mod.catCard');
+  if (cat === 'key') return t('mod.srCatEvent');
+  return t('mod.catItem');
+}
+
 function renderSrItemsPicker(detectedIdOverride = null) {
   if (!els.modSrItemsSection) return;
   const rt = state.activeRuntime;
   const detectedId = detectedIdOverride ?? (rt?.getModifierGame?.() || '');
-  if (!rt || detectedId !== 'sengokurance') {
+  const live = rt?.getModifierState?.();
+  const hasModItems = Boolean(live && live.inGame && Array.isArray(live.modItems));
+  if (!rt || (!UNIFIED_PICKER_GAMES.has(detectedId) && !hasModItems)) {
     els.modSrItemsSection.hidden = true;
     return;
+  }
+
+  const isCardMode = live?.modItemKind === 'card' || detectedId === 'rance10';
+  const isSr = detectedId === 'sengokurance';
+  const headingEl = els.modSrItemsSection.querySelector('.setting-heading');
+  if (headingEl) headingEl.textContent = t(isCardMode ? 'mod.cardsTitle' : 'mod.srItemsTitle');
+  if (els.modSrItemsSearch) {
+    els.modSrItemsSearch.placeholder = t(isCardMode ? 'mod.cardsSearch' : 'mod.srItemsSearch');
   }
 
   els.modSrItemsSection.hidden = false;
@@ -2625,8 +2655,16 @@ function renderSrItemsPicker(detectedIdOverride = null) {
     els.modSrItemsSearch.value = state.srItemSearch;
   }
 
-  const live = rt.getModifierState?.();
-  const rawItems = live && live.inGame && Array.isArray(live.srItems) ? live.srItems : [];
+  const rawItems =
+    live && live.inGame
+      ? Array.isArray(live.modItems)
+        ? live.modItems
+        : Array.isArray(live.srItems)
+          ? live.srItems
+          : []
+      : [];
+  const useUnified = Boolean(live && live.inGame && Array.isArray(live.modItems));
+
   if (rawItems.length === 0) {
     if (els.modSrItemsSummary) els.modSrItemsSummary.textContent = '';
     if (els.modSrItemsCats) els.modSrItemsCats.innerHTML = '';
@@ -2634,42 +2672,64 @@ function renderSrItemsPicker(detectedIdOverride = null) {
       els.modSrItemsList.innerHTML = '';
       const empty = document.createElement('div');
       empty.className = 'save-empty';
-      empty.textContent = t('mod.srItemsNotInGame');
+      empty.textContent = t(isCardMode ? 'mod.cardsNotInGame' : 'mod.srItemsNotInGame');
       els.modSrItemsList.appendChild(empty);
     }
     return;
   }
 
   const items = rawItems
-    .filter((it) => it && Number(it.itemId) >= 1 && String(it.name || '').trim().length > 0)
+    .filter((it) => it && String(it.name || '').trim().length > 0 && (useUnified ? String(it.id || '').length > 0 : Number(it.itemId) >= 1))
     .map((it) => {
-      const id = Number(it.itemId) | 0;
+      const key = useUnified ? String(it.id) : String(Number(it.itemId) | 0);
+      const itemId = Number(it.itemId ?? 0) | 0;
       const liveCnt = Number(it.count) | 0;
-      const opt = state.srItemOptimistic[id];
+      const opt = state.srItemOptimistic[key];
       const count = typeof opt === 'number' ? opt : liveCnt;
+      const maxCount = Math.max(1, Number(it.maxCount ?? (it.stackable ? 99 : 1)) | 0);
+      const category = String(it.category || (isSr ? (it.type === 1 ? 'consumable' : it.type === 2 ? 'equip' : 'key') : 'item'));
       return {
-        itemId: id,
+        key,
+        itemId,
         name: String(it.name || '').trim(),
         desc: String(it.desc || '').trim(),
         type: Number(it.type) | 0,
+        category,
         count,
+        maxCount,
         stackable: Boolean(it.stackable),
         owner: count === 0 ? '' : String(it.owner || '').trim(),
+        atk: it.atk != null ? Number(it.atk) | 0 : null,
+        hp: it.hp != null ? Number(it.hp) | 0 : null,
       };
     });
 
+  const cats = isSr
+    ? SR_ITEM_CATS.map((c) => ({ id: String(c.id), label: t(c.key) }))
+    : [
+        { id: 'all', label: t('mod.srCatAll') },
+        ...Array.from(new Set(items.map((it) => it.category))).map((cat) => ({
+          id: `cat:${cat}`,
+          label: unifiedCategoryLabel(cat, 0, false),
+        })),
+        { id: 'owned', label: t('mod.srCatOwned') },
+      ];
+  const curCat = String(state.srItemCategory ?? (isSr ? '0' : 'all'));
+  const validCat = cats.some((c) => c.id === curCat) ? curCat : cats[0].id;
+  if (validCat !== curCat) state.srItemCategory = isSr ? 0 : 'all';
+
   if (els.modSrItemsCats) {
     els.modSrItemsCats.innerHTML = '';
-    for (const cat of SR_ITEM_CATS) {
+    for (const cat of cats) {
       const pill = document.createElement('button');
       pill.type = 'button';
-      const active = state.srItemCategory === cat.id;
+      const active = validCat === cat.id;
       pill.className = active ? 'filter-pill is-active' : 'filter-pill';
       pill.setAttribute('aria-pressed', active ? 'true' : 'false');
-      pill.textContent = t(cat.key);
+      pill.textContent = cat.label;
       pill.addEventListener('click', () => {
-        state.srItemCategory = cat.id;
-        renderSrItemsPicker('sengokurance');
+        state.srItemCategory = isSr ? Number(cat.id) : cat.id;
+        renderSrItemsPicker(detectedId);
       });
       els.modSrItemsCats.appendChild(pill);
     }
@@ -2678,20 +2738,23 @@ function renderSrItemsPicker(detectedIdOverride = null) {
   const q = state.srItemSearch.trim().toLowerCase();
   const ownedCount = items.filter((it) => it.count > 0).length;
   const filtered = items.filter((it) => {
-    const catOk =
-      state.srItemCategory === 0
-        ? true
-        : state.srItemCategory === -1
-          ? it.count > 0
-          : it.type === state.srItemCategory;
+    let catOk = true;
+    if (isSr) {
+      const cid = Number(validCat);
+      catOk = cid === 0 ? true : cid === -1 ? it.count > 0 : it.type === cid;
+    } else if (validCat === 'owned') {
+      catOk = it.count > 0;
+    } else if (validCat.startsWith('cat:')) {
+      catOk = it.category === validCat.slice(4);
+    }
     if (!catOk) return false;
     if (!q) return true;
-    const idStr = String(it.itemId);
+    const idStr = String(it.itemId || '');
     return (
       it.name.toLowerCase().includes(q) ||
       it.desc.toLowerCase().includes(q) ||
-      idStr === q ||
-      `#${idStr}` === q
+      it.key.toLowerCase().includes(q) ||
+      (idStr && (idStr === q || `#${idStr}` === q))
     );
   });
 
@@ -2708,16 +2771,18 @@ function renderSrItemsPicker(detectedIdOverride = null) {
   if (filtered.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'save-empty';
-    empty.textContent = t('mod.srItemsEmpty');
+    empty.textContent = t(isCardMode ? 'mod.cardsEmpty' : 'mod.srItemsEmpty');
     els.modSrItemsList.appendChild(empty);
     return;
   }
 
   const sendItemCount = (item, nextCount) => {
-    const maxCnt = item.stackable ? 99 : 1;
-    const clamped = Math.max(0, Math.min(maxCnt, nextCount | 0));
-    state.srItemOptimistic[item.itemId] = clamped;
-    rt.applyModifierAction?.(JSON.stringify({ srItemEdit: { itemId: item.itemId, count: clamped } }));
+    const clamped = Math.max(0, Math.min(item.maxCount, nextCount | 0));
+    state.srItemOptimistic[item.key] = clamped;
+    const payload = useUnified
+      ? { modItemEdit: { id: item.key, count: clamped } }
+      : { srItemEdit: { itemId: item.itemId, count: clamped } };
+    rt.applyModifierAction?.(JSON.stringify(payload));
     showToast(
       clamped === 0
         ? `${t('mod.srRemove')}: ${item.name}`
@@ -2725,25 +2790,25 @@ function renderSrItemsPicker(detectedIdOverride = null) {
           ? `${item.name} → ×${clamped}`
           : `${t('mod.srGive')}: ${item.name}`
     );
-    renderSrItemsPicker('sengokurance');
+    renderSrItemsPicker(detectedId);
     setTimeout(() => {
-      if (state.srItemOptimistic[item.itemId] === clamped) {
-        delete state.srItemOptimistic[item.itemId];
+      if (state.srItemOptimistic[item.key] === clamped) {
+        delete state.srItemOptimistic[item.key];
       }
       if (!els.panelModal.hidden && state.panelActiveTab === 'modifier') {
-        renderSrItemsPicker('sengokurance');
+        renderSrItemsPicker(detectedId);
       }
     }, 350);
   };
 
-  for (const item of filtered) {
+  for (const item of filtered.slice(0, 200)) {
     const card = document.createElement('div');
     card.className = item.count > 0 ? 'mod-sr-item-card is-owned' : 'mod-sr-item-card';
 
     const top = document.createElement('div');
     top.className = 'mod-sr-item-top';
     const title = document.createElement('span');
-    title.textContent = `#${item.itemId} ${item.name}`;
+    title.textContent = item.itemId > 0 && isSr ? `#${item.itemId} ${item.name}` : item.name;
     const status = document.createElement('span');
     status.className = 'mod-sr-item-status';
     status.textContent =
@@ -2751,7 +2816,8 @@ function renderSrItemsPicker(detectedIdOverride = null) {
     top.append(title, status);
     card.appendChild(top);
 
-    const metaParts = [srItemTypeText(item.type)];
+    const metaParts = [unifiedCategoryLabel(item.category, item.type, isSr)];
+    if (item.atk != null && item.hp != null) metaParts.push(`ATK ${item.atk} · HP ${item.hp}`);
     if (item.owner) metaParts.push(t('mod.srEquippedBy', { owner: item.owner }));
     if (item.desc) metaParts.push(item.desc);
     const meta = document.createElement('div');
@@ -2770,11 +2836,12 @@ function renderSrItemsPicker(detectedIdOverride = null) {
       b.addEventListener('click', onClick);
       return b;
     };
+    const cap99 = Math.min(99, item.maxCount);
     if (item.stackable) {
       actRow.append(
-        mkBtn('+1', 'btn-primary', item.count >= 99, () => sendItemCount(item, item.count + 1)),
-        mkBtn('+10', 'btn-secondary', item.count >= 99, () => sendItemCount(item, item.count + 10)),
-        mkBtn('99', 'btn-secondary', item.count >= 99, () => sendItemCount(item, 99)),
+        mkBtn('+1', 'btn-primary', item.count >= item.maxCount, () => sendItemCount(item, item.count + 1)),
+        mkBtn('+10', 'btn-secondary', item.count >= item.maxCount, () => sendItemCount(item, item.count + 10)),
+        mkBtn(String(cap99), 'btn-secondary', item.count >= cap99, () => sendItemCount(item, cap99)),
         mkBtn(t('mod.srClear'), 'btn-ghost btn-remove', item.count <= 0, () => sendItemCount(item, 0))
       );
     } else if (item.count > 0) {

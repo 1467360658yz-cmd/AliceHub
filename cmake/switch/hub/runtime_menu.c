@@ -2911,7 +2911,7 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     bool close_after = row->close_after;
                     clear_confirm(&page);
                     page.status[0] = 0;
-                    menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
+                    menu->activate(context, action, (edge & LEFT) ? -1 : ((edge & RIGHT) ? 1 : 0), page.status);
                     if (close_after)
                         closing = true;
                     data_dirty = true;
@@ -2961,7 +2961,7 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
 #endif
                     }
                 } else {
-                    menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
+                    menu->activate(context, action, (edge & LEFT) ? -1 : ((edge & RIGHT) ? 1 : 0), page.status);
                     if (close_after)
                         closing = true;
                     data_dirty = true;

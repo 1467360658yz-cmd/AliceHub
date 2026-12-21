@@ -97,12 +97,16 @@ jobs:
             command -v "$bin" >/dev/null 2>&1 || MISSING="$MISSING $pkg"
           done
           if [ -n "$MISSING" ]; then
+            sudo find /etc/apt/sources.list.d -type f ! -name 'ubuntu.sources' -delete 2>/dev/null || true
             if [ -f /etc/apt/apt-mirrors.txt ]; then
               sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
             fi
             sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
-            sudo apt-get update
-            sudo apt-get install -y $MISSING
+            for attempt in 1 2 3; do
+              sudo apt-get update && sudo apt-get install -y $MISSING && break
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep $((attempt * 5))
+            done
           fi
 
       - name: Identify Android native toolchain
@@ -1119,8 +1123,16 @@ jobs:
 
       - name: Install build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build flex bison fonts-noto-cjk
+          sudo find /etc/apt/sources.list.d -type f ! -name 'ubuntu.sources' -delete 2>/dev/null || true
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+          fi
+          sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y ninja-build flex bison fonts-noto-cjk && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
 
       - name: Cache Emscripten SDK
         id: emsdk-cache
@@ -1217,13 +1229,17 @@ jobs:
 
       - name: Install host build dependencies
         run: |
+          sudo find /etc/apt/sources.list.d -type f ! -name 'ubuntu.sources' -delete 2>/dev/null || true
           if [ -f /etc/apt/apt-mirrors.txt ]; then
             sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
           fi
           sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgl1 ninja-build bison flex autoconf automake libtool pkg-config unzip
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+              libgl1 ninja-build bison flex autoconf automake libtool pkg-config unzip && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
 
       - name: Cache HarmonyOS Command Line Tools
         uses: actions/cache@v5
@@ -1438,8 +1454,19 @@ jobs:
           NOTES_OVERRIDE: ${{ inputs.notes }}
         run: |
           set -euo pipefail
+          retry() {
+            local attempt=1 max=4 delay=3
+            while true; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -ge "$max" ]; then return 1; fi
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
           PREV=""
-          for t in $(gh release list --exclude-drafts --limit 10 --json tagName --jq '.[].tagName'); do
+          TAGS=$(retry gh release list --exclude-drafts --limit 10 --json tagName --jq '.[].tagName')
+          for t in $TAGS; do
             if [ "$t" != "$TAG" ] && git rev-parse -q --verify "refs/tags/$t^{commit}" >/dev/null; then PREV="$t"; break; fi
           done
           echo "Previous release: ${PREV:-none}"
@@ -1451,15 +1478,39 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          retry() {
+            local attempt=1 max=4 delay=3
+            while true; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -ge "$max" ]; then return 1; fi
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+          VIEW_ERR=$(mktemp)
+          EXISTS=0
+          if retry gh release view "$TAG" --json tagName >/dev/null 2>"$VIEW_ERR"; then
+            EXISTS=1
+          elif ! grep -qi "release not found" "$VIEW_ERR"; then
+            cat "$VIEW_ERR" >&2
+            rm -f "$VIEW_ERR"
+            exit 1
+          fi
+          rm -f "$VIEW_ERR"
+          if [ "$EXISTS" -eq 1 ]; then
             echo "Release $TAG exists: updating assets and notes"
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "AliceHub $TAG" --notes-file release-notes.md
+            retry gh release edit "$TAG" --title "AliceHub $TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" release-assets/* --draft --target "$GITHUB_SHA" \
+            retry gh release create "$TAG" --draft --target "$GITHUB_SHA" \
               --title "AliceHub $TAG" --notes-file release-notes.md
           fi
-          gh release edit "$TAG" --draft=false --latest
+          for asset in release-assets/*; do
+            [ -f "$asset" ] || continue
+            echo "Uploading $asset..."
+            retry gh release upload "$TAG" "$asset" --clobber
+          done
+          retry gh release edit "$TAG" --draft=false --latest
 
       - name: Verify the published release
         env:

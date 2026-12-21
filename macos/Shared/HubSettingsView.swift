@@ -673,7 +673,7 @@ private struct WebDavSettingsView: View {
                             SecureField("", text: $password)
                                 .disableAutocorrection(true)
                         }
-                        Button(localized(showPassword ? "隐藏" : "显示")) {
+                        Button(localized(showPassword ? "隐藏密码" : "显示密码")) {
                             showPassword.toggle()
                         }.font(.caption.weight(.medium)).foregroundColor(HubTheme.primary)
                     }

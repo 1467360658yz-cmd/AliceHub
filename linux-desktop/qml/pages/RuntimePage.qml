@@ -743,6 +743,10 @@ Kirigami.ScrollablePage {
                 Kirigami.FormData.label: I18n.tr("分类", "Category", "分類")
                 visible: page.srItems.length > 0
                 implicitWidth: Kirigami.Units.gridUnit * 14
+                currentIndex: {
+                    const idx = page.srItemCategoryValues.indexOf(page.srItemCategory)
+                    return idx >= 0 ? idx : 0
+                }
                 model: [
                     I18n.tr("全部", "All", "すべて"),
                     I18n.tr("消耗品", "Consumables", "消費アイテム"),
@@ -803,28 +807,37 @@ Kirigami.ScrollablePage {
                     icon.name: "dialog-ok-apply"
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) page.session.applySrItemEdit(it.itemId, srItemSpin.value)
+                        if (page.session && it) {
+                            const parsed = parseInt(srItemSpin.contentItem ? srItemSpin.contentItem.text : srItemSpin.value, 10)
+                            const nextVal = Math.max(0, Math.min(99, Number.isNaN(parsed) ? srItemSpin.value : parsed))
+                            srItemSpin.value = nextVal
+                            page.session.applySrItemEdit(it.itemId, nextVal)
+                        }
                     }
                 }
                 QQC2.Button {
                     text: "+1"
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) page.session.applySrItemEdit(it.itemId, Math.min(99, it.count + 1))
+                        if (page.session && it) {
+                            const nextVal = Math.min(99, it.count + 1)
+                            srItemSpin.value = nextVal
+                            page.session.applySrItemEdit(it.itemId, nextVal)
+                        }
                     }
                 }
                 QQC2.Button {
                     text: "99"
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 99)
+                        if (page.session && it) { srItemSpin.value = 99; page.session.applySrItemEdit(it.itemId, 99) }
                     }
                 }
                 QQC2.Button {
                     text: I18n.tr("清0", "Clear", "0にする")
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 0)
+                        if (page.session && it) { srItemSpin.value = 0; page.session.applySrItemEdit(it.itemId, 0) }
                     }
                 }
             }

@@ -755,7 +755,8 @@
                         <ComboBox
                             x:Name="SrItemSelectorCombo"
                             HorizontalAlignment="Stretch"
-                            SelectionChanged="SrItemSelectorCombo_SelectionChanged" />
+                            SelectionChanged="SrItemSelectorCombo_SelectionChanged"
+                            DropDownClosed="SrItemSelectorCombo_DropDownClosed" />
                         <TextBlock
                             x:Name="SrItemDetailText"
                             FontSize="11"

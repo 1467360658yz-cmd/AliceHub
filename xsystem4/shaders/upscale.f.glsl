@@ -164,7 +164,7 @@ void main()
     if (u_softness > 0.001) {
         rgb = mix(rgb, texture(tex, tex_coord).rgb, clamp(u_softness * 0.65, 0.0, 0.85));
     }
-    frag_color = vec4(apply_tone(rgb), clamp(color.a, 0.0, 1.0));
+    frag_color = vec4(apply_tone(rgb), 1.0);
 #elif defined(CATMULL_ROM)
     vec2 pos = tex_coord * vec2(size) - 0.5;
     ivec2 origin = ivec2(floor(pos)) - 1;

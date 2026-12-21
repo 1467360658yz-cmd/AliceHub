@@ -784,5 +784,157 @@ int main(void) {
             self.assertEqual(res.stdout.strip(), "OK")
 
 
+    def test_vm_method_call_invalid_receiver_recovery(self):
+        """method_call() must reject invalid/non-struct/GLOBAL_PAGE receivers while preserving
+        exact return-slot widths (including 2-slot AIN_IFACE / ref-primitive and multi-slot
+        AIN_OPTION), and must STILL execute valid destructing objects (exiting=true)."""
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        self.assertIsNotNone(cc, "A host C compiler is required")
+
+        vm_c = (REPO_ROOT / "xsystem4/src/vm.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        start = vm_c.index("static void method_call(int fno, int return_address)")
+        brace = vm_c.index("{", start)
+        depth, pos = 1, brace + 1
+        while depth > 0:
+            if vm_c[pos] == "{":
+                depth += 1
+            elif vm_c[pos] == "}":
+                depth -= 1
+            pos += 1
+        method_call_src = vm_c[start:pos]
+
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define unlikely(x) (x)
+#define INVALID_VAR_WARN_LIMIT 10
+#define WARNING(...) ((void)0)
+
+enum ain_data_type { AIN_VOID = 0, AIN_INT = 10, AIN_STRING = 12, AIN_OPTION = 100, AIN_IFACE = 101, AIN_REF_INT = 102 };
+enum page_type { GLOBAL_PAGE = 0, LOCAL_PAGE = 1, STRUCT_PAGE = 2 };
+enum vm_heap_type { VM_PAGE = 1 };
+
+struct ain_type { enum ain_data_type data; const struct ain_type *array_type; };
+struct ain_function { const char *name; struct ain_type return_type; int nr_args; };
+struct ain { int nr_functions; struct ain_function *functions; };
+struct page { enum page_type type; struct { int struct_ptr; } local; };
+struct heap_slot { enum vm_heap_type type; struct page *page; bool exiting; };
+union vm_value { int32_t i; };
+struct call_frame { int fno; int page_slot; int return_address; };
+
+static struct ain *ain;
+static struct heap_slot heap[8];
+static struct page pages[8];
+static union vm_value stack[32];
+static int stack_ptr = 0;
+static struct call_frame call_stack[8];
+static int call_stack_ptr = 0;
+static int instr_ptr = 0;
+static int invalid_var_warn_count = 0;
+static int g_unref_calls = 0;
+static int g_set_struct_page = -1;
+static int EMPTY_STRING = 0;
+static bool game_rance01, game_rance02, game_rance03, game_rance8, game_rance9;
+
+static int string_ref(int *s) { (void)s; return 1; }
+static int heap_alloc_string(int r) { (void)r; return 777; }
+static void stack_push(int32_t v) { stack[stack_ptr++].i = v; }
+static union vm_value stack_pop(void) { return stack[--stack_ptr]; }
+static bool page_index_valid(int slot) { return slot >= 0 && slot < 8 && heap[slot].page != NULL; }
+static void set_struct_page(int slot) { g_set_struct_page = slot; }
+static void modifier_before_method(void) {}
+static void unref_call_frame(struct call_frame *f) { (void)f; g_unref_calls++; }
+
+static int ain_type_slot_width(const struct ain_type *t) {
+    if (!t) return 1;
+    if (t->data == AIN_IFACE || t->data == AIN_REF_INT) return 2;
+    if (t->data == AIN_OPTION) return (t->array_type ? ain_type_slot_width(t->array_type) : 1) + 1;
+    return 1;
+}
+static int ain_return_type_width(const struct ain_type *t) {
+    return (!t || t->data == AIN_VOID) ? 0 : ain_type_slot_width(t);
+}
+static bool ain_type_is_null_handle(enum ain_data_type dt) {
+    return dt == AIN_IFACE || dt == AIN_REF_INT;
+}
+static void function_call(int fno, int return_address) {
+    // Simulate popping args & opening local frame on slot 1
+    int nargs = ain->functions[fno].nr_args;
+    int recv = stack[stack_ptr - 1].i;
+    stack_ptr -= (1 + nargs);
+    stack_push(recv);
+    call_stack[call_stack_ptr++] = (struct call_frame){ fno, 1, return_address };
+}
+
+""" + method_call_src + r"""
+
+int main(void) {
+    struct ain_type opt_inner = { AIN_INT, NULL };
+    struct ain_function fns[] = {
+        { "VoidWithArg", { AIN_VOID, NULL }, 1 },
+        { "IntWithArg", { AIN_INT, NULL }, 1 },
+        { "StrWithArg", { AIN_STRING, NULL }, 1 },
+        { "OptInt", { AIN_OPTION, &opt_inner }, 0 },
+        { "IfaceRet", { AIN_IFACE, NULL }, 1 },
+        { "RefIntRet", { AIN_REF_INT, NULL }, 0 },
+    };
+    struct ain program = { 6, fns };
+    ain = &program;
+
+    pages[0].type = GLOBAL_PAGE; heap[0] = (struct heap_slot){ VM_PAGE, &pages[0], false };
+    pages[1].type = LOCAL_PAGE;  heap[1] = (struct heap_slot){ VM_PAGE, &pages[1], false };
+    pages[2].type = STRUCT_PAGE; heap[2] = (struct heap_slot){ VM_PAGE, &pages[2], true }; // destructing!
+
+    // 1. GLOBAL_PAGE (0) with arg + int return -> skipped, frame unreffed, pushes 0
+    stack_ptr = 0; call_stack_ptr = 0; g_unref_calls = 0; instr_ptr = 0;
+    stack_push(123); stack_push(0);
+    method_call(1, 99);
+    assert(call_stack_ptr == 0 && g_unref_calls == 1 && instr_ptr == 99);
+    assert(stack_ptr == 1 && stack[0].i == 0);
+
+    // 2. Out-of-range receiver with string return -> pushes empty string handle
+    stack_ptr = 0; g_unref_calls = 0;
+    stack_push(456); stack_push(999);
+    method_call(2, 100);
+    assert(call_stack_ptr == 0 && g_unref_calls == 1 && stack_ptr == 1 && stack[0].i == 777);
+
+    // 3. Invalid receiver with AIN_OPTION<int> -> pushes 2 slots (-1, 1)
+    stack_ptr = 0; g_unref_calls = 0;
+    stack_push(0);
+    method_call(3, 101);
+    assert(call_stack_ptr == 0 && stack_ptr == 2 && stack[0].i == -1 && stack[1].i == 1);
+
+    // 4. Invalid receiver with AIN_IFACE -> pushes 2 null-handle slots (-1, -1)
+    stack_ptr = 0; g_unref_calls = 0;
+    stack_push(789); stack_push(1); // LOCAL_PAGE is also rejected
+    method_call(4, 102);
+    assert(call_stack_ptr == 0 && stack_ptr == 2 && stack[0].i == -1 && stack[1].i == -1);
+
+    // 5. Invalid receiver with AIN_REF_INT -> pushes 2 null-handle slots (-1, -1)
+    stack_ptr = 0; g_unref_calls = 0;
+    stack_push(0);
+    method_call(5, 103);
+    assert(call_stack_ptr == 0 && stack_ptr == 2 && stack[0].i == -1 && stack[1].i == -1);
+
+    // 6. Valid STRUCT_PAGE with exiting=true (destructor helper call) MUST execute normally!
+    stack_ptr = 0; call_stack_ptr = 0; g_unref_calls = 0; g_set_struct_page = -1;
+    stack_push(42); stack_push(2);
+    method_call(0, 104);
+    assert(call_stack_ptr == 1 && g_unref_calls == 0 && g_set_struct_page == 2);
+    assert(pages[1].local.struct_ptr == 2);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="vm_method_guard_test_") as td:
+            src_path = Path(td) / "harness.c"
+            exe_path = Path(td) / "harness"
+            src_path.write_text(harness, encoding="utf-8")
+            subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(src_path), "-o", str(exe_path)], check=True)
+            subprocess.run([str(exe_path)], check=True)
+
+
 if __name__ == "__main__":
     unittest.main()

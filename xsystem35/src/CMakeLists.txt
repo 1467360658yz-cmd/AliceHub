@@ -171,7 +171,7 @@ if (EMSCRIPTEN)
   target_link_libraries(xsystem35 PRIVATE idbfs.js)
 
   # Without optimizations, Asyncify generates very large code.
-  target_link_options(xsystem35 PRIVATE $<$<CONFIG:Debug>:-O1>)
+  target_link_options(xsystem35 PRIVATE $<$<CONFIG:Release>:-O3> $<$<CONFIG:Debug>:-O1>)
 
   if (JSPI)
     target_link_options(xsystem35 PRIVATE
@@ -196,6 +196,7 @@ if (EMSCRIPTEN)
     -sMODULARIZE=1
     -sEXPORT_ES6=1
     -sALLOW_MEMORY_GROWTH=1
+    -sINITIAL_MEMORY=33554432
     -sNO_EXIT_RUNTIME=1
     -sEXPORTED_FUNCTIONS=_main,_malloc,_free
     -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,Asyncify,callMain,HEAPU8,HEAP16,HEAP32,UTF8ToString,stringToUTF8,stringToUTF8OnStack,getValue,addRunDependency,removeRunDependency,ccall,cwrap

@@ -51,6 +51,11 @@ EM_JS(void, muspcm_reset, (void), {
 	xsystem35.audio.pcm_reset();
 });
 
+EM_JS(int, pcm_load_data_cached_js, (int slot, const uint8_t *buf, uint32_t len, int ch), {
+	const fn = globalThis.xsystem35?.audio?.pcm_load_data_cached;
+	return fn ? (fn(slot, buf, len, ch) ? 1 : 0) : 0;
+});
+
 EM_ASYNC_JS(bool, pcm_load_data_js, (int slot, const uint8_t *buf, uint32_t len, int ch), {
 	return await xsystem35.audio.pcm_load_data(slot, buf, len, ch);
 });
@@ -64,7 +69,7 @@ bool muspcm_load_no(int slot, int no) {
 	dridata *dfile = ald_getdata(DRIFILE_WAVE, no - 1);
 	if (!dfile)
 		return false;
-	bool ok = pcm_load_data_js(slot, dfile->data, dfile->size, pcm_channel(no));
+	bool ok = pcm_load_data_cached_js(slot, dfile->data, dfile->size, pcm_channel(no)) || pcm_load_data_js(slot, dfile->data, dfile->size, pcm_channel(no));
 	ald_freedata(dfile);
 	return ok;
 }
@@ -73,13 +78,13 @@ bool muspcm_load_bgm(int slot, int no) {
 	dridata *dfile = ald_getdata(DRIFILE_BGM, no - 1);
 	if (!dfile)
 		return false;
-	bool ok = pcm_load_data_js(slot, dfile->data, dfile->size, BGM_VOLVAL_CH);
+	bool ok = pcm_load_data_cached_js(slot, dfile->data, dfile->size, BGM_VOLVAL_CH) || pcm_load_data_js(slot, dfile->data, dfile->size, BGM_VOLVAL_CH);
 	ald_freedata(dfile);
 	return ok;
 }
 
 bool muspcm_load_data(int slot, uint8_t *buf, uint32_t len) {
-	return pcm_load_data_js(slot, buf, len, SE_VOLVAL_CH);
+	return pcm_load_data_cached_js(slot, buf, len, SE_VOLVAL_CH) || pcm_load_data_js(slot, buf, len, SE_VOLVAL_CH);
 }
 
 bool muspcm_load_mixlr(int slot, int noL, int noR) {

@@ -891,6 +891,12 @@ struct ModifierView: View {
                 editorLink(panel.resourceTitle, fields: panel.resources, summary: resourceSummary(panel.game.id),
                            quickAction: panel.resourceAction)
             }
+            if ModifierGamePanel.unifiedItemPickerGames.contains(panel.game.id) {
+                let isCard = panel.game.id == "rance10" || (live["modItemKind"] as? String) == "card"
+                NavigationLink(localized(isCard ? "自选卡牌（已拥有）" : "自选物品")) {
+                    UnifiedModItemPickerView(live: $live, isCardMode: isCard) { refreshID += 1 }
+                }.disabled(live["inGame"] as? Bool != true)
+            }
             if let characters = panel.characters {
                 NavigationLink(localized(characters.title)) {
                     characterPanel(characters)
@@ -1135,6 +1141,144 @@ struct ModifierView: View {
     }
 }
 
+private struct UnifiedModItemPickerView: View {
+    @Binding var live: [String: Any]
+    let isCardMode: Bool
+    let onRefresh: () -> Void
+    @HubLocalizedText private var localized
+    @State private var searchText = ""
+    @State private var categoryFilter = "all"
+    @State private var optimisticCounts: [String: Int] = [:]
+    @State private var syncTasks: [String: Task<Void, Never>] = [:]
+
+    private func effectiveCount(for item: UnifiedModItem) -> Int {
+        optimisticCounts[item.id] ?? item.count
+    }
+
+    @MainActor
+    private func applyCount(_ count: Int, to item: UnifiedModItem) {
+        let clamped = max(0, min(item.maxCount, count))
+        optimisticCounts[item.id] = clamped
+        ModifierBridge.send(ModifierGamePanel.modItemEditAction(id: item.id, count: clamped, maxCount: item.maxCount))
+        let targetId = item.id
+        syncTasks[targetId]?.cancel()
+        syncTasks[targetId] = Task { @MainActor in
+            defer { syncTasks.removeValue(forKey: targetId) }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            onRefresh()
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            if optimisticCounts[targetId] == clamped {
+                optimisticCounts.removeValue(forKey: targetId)
+            }
+        }
+    }
+
+    var body: some View {
+        let allItems = ModifierGamePanel.modItems(in: live)
+        let categories = Array(Set(allItems.map(\.category))).sorted()
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ownedTotal = allItems.reduce(0) { $0 + (effectiveCount(for: $1) > 0 ? 1 : 0) }
+        let shown = allItems.filter { item in
+            let cnt = effectiveCount(for: item)
+            let catOk = categoryFilter == "all" || (categoryFilter == "owned" ? cnt > 0 : item.category == categoryFilter)
+            guard catOk else { return false }
+            if q.isEmpty { return true }
+            return item.name.lowercased().contains(q)
+                || item.desc.lowercased().contains(q)
+                || item.id.lowercased().contains(q)
+        }
+        Form {
+            Section {
+                TextField(localized(isCardMode ? "搜索卡牌名称或编号" : "搜索名称、说明或编号"), text: $searchText)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                if categories.count > 1 || !isCardMode {
+                    Picker(localized("分类"), selection: $categoryFilter) {
+                        Text("全部").tag("all")
+                        ForEach(categories, id: \.self) { cat in
+                            Text(localized(UnifiedModItem(id: "", itemId: 0, name: "", desc: "", category: cat,
+                                                          type: 0, count: 0, maxCount: 1, stackable: false,
+                                                          owner: "", atk: nil, hp: nil).categoryLabelKey))
+                                .tag(cat)
+                        }
+                        Text("已持有").tag("owned")
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+            Section {
+                if allItems.isEmpty {
+                    Text(localized(isCardMode ? "暂无卡牌数据" : "暂无物品数据")).foregroundColor(.secondary)
+                } else if shown.isEmpty {
+                    Text(localized(isCardMode ? "没有匹配的卡牌" : "没有匹配的物品")).foregroundColor(.secondary)
+                } else {
+                    ForEach(shown.prefix(200)) { item in
+                        let cnt = effectiveCount(for: item)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Spacer()
+                                Text(cnt <= 0 ? localized("未持有") : (item.stackable ? "×\(cnt)" : localized("已持有")))
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(cnt > 0 ? .accentColor : .secondary)
+                                    .monospacedDigit()
+                            }
+                            let stats = (item.atk != nil && item.hp != nil) ? "ATK \(item.atk!) · HP \(item.hp!)" : ""
+                            let subtitle = [localized(item.categoryLabelKey), stats, item.desc]
+                                .filter { !$0.isEmpty }.joined(separator: " · ")
+                            if !subtitle.isEmpty {
+                                Text(subtitle).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                            }
+                            HStack(spacing: 8) {
+                                Spacer()
+                                let cap99 = min(99, item.maxCount)
+                                if item.stackable {
+                                    Button("+1") { applyCount(cnt + 1, to: item) }
+                                        .buttonStyle(.borderedProminent).controlSize(.small).disabled(cnt >= item.maxCount)
+                                    Button("+10") { applyCount(cnt + 10, to: item) }
+                                        .buttonStyle(.bordered).controlSize(.small).disabled(cnt >= item.maxCount)
+                                    Button("\(cap99)") { applyCount(cap99, to: item) }
+                                        .buttonStyle(.bordered).controlSize(.small).disabled(cnt >= cap99)
+                                    Button("清0", role: .destructive) { applyCount(0, to: item) }
+                                        .buttonStyle(.bordered).controlSize(.small).disabled(cnt <= 0)
+                                } else if cnt > 0 {
+                                    Button("移除", role: .destructive) { applyCount(0, to: item) }
+                                        .buttonStyle(.bordered).controlSize(.small)
+                                } else {
+                                    Button("获得") { applyCount(1, to: item) }
+                                        .buttonStyle(.borderedProminent).controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } header: {
+                Text(localized("已持有 %lld / %lld · 显示 %lld 项", ownedTotal, allItems.count, shown.count))
+            }
+        }
+        .modifier(HubListStyle())
+        .navigationTitle(localized(isCardMode ? "自选卡牌（已拥有）" : "自选物品"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            syncTasks.values.forEach { $0.cancel() }
+            syncTasks.removeAll()
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("刷新") {
+                    syncTasks.values.forEach { $0.cancel() }
+                    syncTasks.removeAll()
+                    optimisticCounts.removeAll()
+                    onRefresh()
+                }
+            }
+        }
+    }
+}
+
 private struct SengokuItemPickerView: View {
     @Binding var live: [String: Any]
     let onRefresh: () -> Void
@@ -1142,6 +1286,7 @@ private struct SengokuItemPickerView: View {
     @State private var searchText = ""
     @State private var category = 0
     @State private var optimisticCounts: [Int: Int] = [:]
+    @State private var syncTasks: [Int: Task<Void, Never>] = [:]
     @State private var pendingBatch: ModifierCheat?
 
     private var rawItems: [SengokuItem] {
@@ -1175,15 +1320,20 @@ private struct SengokuItemPickerView: View {
         }
     }
 
+    @MainActor
     private func applyCount(_ count: Int, to item: SengokuItem) {
         let clamped = max(0, min(item.stackable ? 99 : 1, count))
         optimisticCounts[item.itemId] = clamped
         ModifierBridge.send(ModifierGamePanel.srItemEditAction(itemId: item.itemId, count: clamped, stackable: item.stackable))
         let targetId = item.itemId
-        Task {
+        syncTasks[targetId]?.cancel()
+        syncTasks[targetId] = Task { @MainActor in
+            defer { syncTasks.removeValue(forKey: targetId) }
             try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
             onRefresh()
             try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
             if optimisticCounts[targetId] == clamped {
                 optimisticCounts.removeValue(forKey: targetId)
             }
@@ -1192,6 +1342,7 @@ private struct SengokuItemPickerView: View {
 
     var body: some View {
         let allItems = rawItems
+        let totalOwned = allItems.reduce(0) { $0 + (effectiveCount(for: $1) > 0 ? 1 : 0) }
         let shown = filteredItems
         Form {
             Section {
@@ -1214,6 +1365,7 @@ private struct SengokuItemPickerView: View {
                     Button(batch.label(in: localized.language)) {
                         pendingBatch = batch
                     }
+                    .disabled(allItems.isEmpty || (live["inGame"] as? Bool != true))
                 }
             } header: { Text("批量获取") }
 
@@ -1280,15 +1432,21 @@ private struct SengokuItemPickerView: View {
                     }
                 }
             } header: {
-                Text(localized("已持有 %lld / %lld · 显示 %lld 项", ownedCount, allItems.count, shown.count))
+                Text(localized("已持有 %lld / %lld · 显示 %lld 项", totalOwned, allItems.count, shown.count))
             }
         }
         .modifier(HubListStyle())
         .navigationTitle("自选物品")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            syncTasks.values.forEach { $0.cancel() }
+            syncTasks.removeAll()
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("刷新") {
+                    syncTasks.values.forEach { $0.cancel() }
+                    syncTasks.removeAll()
                     optimisticCounts.removeAll()
                     onRefresh()
                 }

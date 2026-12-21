@@ -22,6 +22,32 @@ struct SengokuItem: Identifiable, Equatable {
     }
 }
 
+struct UnifiedModItem: Identifiable, Equatable {
+    let id: String
+    let itemId: Int
+    let name: String
+    let desc: String
+    let category: String
+    let type: Int
+    let count: Int
+    let maxCount: Int
+    let stackable: Bool
+    let owner: String
+    let atk: Int?
+    let hp: Int?
+
+    var categoryLabelKey: String {
+        switch category {
+        case "consumable": return "消耗品"
+        case "equip": return "可装备"
+        case "badge": return "徽章"
+        case "card": return "卡牌"
+        case "key": return "事件物品"
+        default: return "道具"
+        }
+    }
+}
+
 struct ModifierCharacter: Identifiable {
     let target: [String: Int]
     let name: String
@@ -635,6 +661,34 @@ struct ModifierGamePanel {
     static func srItemEditAction(itemId: Int, count: Int, stackable: Bool) -> [String: Any] {
         let clamped = max(0, min(stackable ? 99 : 1, count))
         return ["srItemEdit": ["itemId": itemId, "count": clamped]]
+    }
+
+    static let unifiedItemPickerGames: Set<String> = [
+        "dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden", "rance03", "rance10",
+    ]
+
+    static func modItems(in state: [String: Any]) -> [UnifiedModItem] {
+        (state["modItems"] as? [[String: Any]] ?? []).compactMap { row in
+            guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+            let name = (row["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let itemId = ModifierBridge.integer(row["itemId"]) ?? 0
+            let desc = (row["desc"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let category = (row["category"] as? String ?? "item")
+            let type = ModifierBridge.integer(row["type"]) ?? 0
+            let count = ModifierBridge.integer(row["count"]) ?? 0
+            let stackable = (row["stackable"] as? Bool) ?? true
+            let maxCount = max(1, ModifierBridge.integer(row["maxCount"]) ?? (stackable ? 99 : 1))
+            let owner = (row["owner"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return UnifiedModItem(id: id, itemId: itemId, name: name, desc: desc, category: category,
+                                  type: type, count: count, maxCount: maxCount, stackable: stackable,
+                                  owner: owner, atk: ModifierBridge.integer(row["atk"]),
+                                  hp: ModifierBridge.integer(row["hp"]))
+        }
+    }
+
+    static func modItemEditAction(id: String, count: Int, maxCount: Int) -> [String: Any] {
+        ["modItemEdit": ["id": id, "count": max(0, min(maxCount, count))]]
     }
     static let dohnaBattleActions = [
         cheat("敌方 HP 设为 1", ["ddBattle1HpEnemies": true]),

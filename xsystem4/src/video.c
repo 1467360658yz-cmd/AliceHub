@@ -2528,7 +2528,16 @@ int gfx_init(void)
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #elif defined(USE_GLES)
-#ifdef ALICEHUB_OHOS
+#ifdef __EMSCRIPTEN__
+	SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+	SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+	SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+	SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+	SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+	SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+	SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+#elif defined(ALICEHUB_OHOS)
 	SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
 	SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
 	SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
@@ -3410,6 +3419,8 @@ void gfx_android_pump_lifecycle(void)
 }
 
 #ifdef __EMSCRIPTEN__
+static uint64_t wasm_vsync_swap_gen = 0;
+
 EM_JS(void, alicehub_wasm_wait_vsync, (void), {
 	if (typeof Module !== 'undefined' && typeof Module.__alicehubPumpWorklet === 'function') {
 		Module.__alicehubPumpWorklet();
@@ -3519,6 +3530,22 @@ bool gfx_consume_high_fps_swap(void)
 	bool presented = current != previous;
 	previous = current;
 	return presented && last_swap_succeeded && s_pacer.last_end_ns > 0 && s_pacer.fps > 60;
+}
+#endif
+#ifdef __EMSCRIPTEN__
+bool gfx_consume_wasm_vsync_swap(void)
+{
+	static uint64_t previous;
+	uint64_t current = wasm_vsync_swap_gen;
+	bool presented = current != previous;
+	previous = current;
+	return presented && last_swap_succeeded;
+}
+
+void gfx_wasm_wait_vsync(void)
+{
+	alicehub_wasm_wait_vsync();
+	mixer_note_main_thread_yield();
 }
 #endif
 
@@ -4049,6 +4076,7 @@ void gfx_swap(void)
 	SDL_GL_SwapWindow(sdl.window);
 #ifdef __EMSCRIPTEN__
 	alicehub_wasm_wait_vsync();
+	wasm_vsync_swap_gen++;
 	mixer_note_main_thread_yield();
 #endif
 #ifdef ALICEHUB_LINUX

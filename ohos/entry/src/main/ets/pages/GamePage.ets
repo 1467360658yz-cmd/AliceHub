@@ -493,8 +493,9 @@ struct GamePage {
   }
 
   private applyKeepScreenOn(enabled: boolean): void {
+    const epoch: number = this.windowSessionEpoch;
     this.resolveMainWindow().then(async (win: window.Window | null) => {
-      if (win === null || this.pageDisappeared) {
+      if (win === null || epoch !== activeWindowSessionEpoch || this.pageDisappeared || this.exitInProgress || this.hasNavigatedBack) {
         return;
       }
       try {
@@ -1075,6 +1076,8 @@ struct GamePage {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
         .backgroundColor('#D9000000')
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => {})
       }
 
       // Non-zero exit / launch error alert dialog
@@ -1116,6 +1119,8 @@ struct GamePage {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
         .backgroundColor('#B3000000')
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => {})
       }
     }
     .width('100%')

@@ -1046,7 +1046,7 @@
 "确认保存" = "Save Anyway";
 "即将执行「%@」。此操作会大幅修改当前游戏进度或批量角色/资源数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？" = "Run “%@”? This makes major changes to live game progress or batch character/resource values that are hard to undo. Save or back up your game first. Continue?";
 "即将执行「%@」。此操作会写入全局解锁或鉴赏存档，影响范围较大且通常无法直接撤销，建议先备份存档。确定继续吗？" = "Run “%@”? This writes to the global unlock or gallery save and is usually irreversible. Back up your saves first. Continue?";
-"即将执行「%@」。此操作会同时开启宝箱掉落锁定并修改本局持续生效的宝箱掉落与幸运参数，生效后难以还原。确定继续吗？" = "Run “%@”? This enables the 100% chest drop lock and modifies persistent chest drop and luck parameters for this playthrough, which is hard to undo. Continue?";
+"即将执行「%@」。此操作会同时开启宝箱掉落锁定并修改本局持续生效的宝箱掉落与幸运参数，生效后难以还原。确定继续吗？" = "Run “%@”? This enables the 100%% chest drop lock and modifies persistent chest drop and luck parameters for this playthrough, which is hard to undo. Continue?";
 "即将对「%@」执行「%@」。此操作会大幅修改当前游戏数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？" = "Run “%2$@” on “%1$@”? This significantly modifies live game values and is hard to undo. Save or back up your game first. Continue?";
 "即将对「%@」批量应用 %lld 项修改，生效后难以还原，建议先手动保存或备份存档。确定继续吗？" = "Apply %2$lld batch changes to “%1$@”? These changes are hard to undo once applied. Save or back up your game first. Continue?";
 "本次保存包含全卡牌或全角色批量修改字段（%@），将直接改写 %@。写入前会自动备份为 .mod.bak，确定继续保存吗？" = "This save includes batch card/character fields (%1$@) and will overwrite %2$@. A .mod.bak backup will be created automatically first. Continue saving?";
@@ -1171,8 +1171,8 @@
 "服务器地址" = "Server URL";
 "用户名" = "Username";
 "密码" = "Password";
-"显示" = "Show";
-"隐藏" = "Hide";
+"显示密码" = "Show";
+"隐藏密码" = "Hide";
 "远程路径" = "Remote Path";
 "保存配置" = "Save Settings";
 "测试连接" = "Test Connection";
@@ -1479,3 +1479,11 @@
 "清0" = "Clear";
 "获得" = "Give";
 "移除" = "Remove";
+"自选卡牌（已拥有）" = "Card Picker (Owned)";
+"搜索名称、说明或编号" = "Search name, description, or ID";
+"搜索卡牌名称或编号" = "Search card name or ID";
+"暂无卡牌数据" = "No card data yet";
+"没有匹配的卡牌" = "No matching cards";
+"道具" = "Items";
+"徽章" = "Badges";
+"卡牌" = "Cards";

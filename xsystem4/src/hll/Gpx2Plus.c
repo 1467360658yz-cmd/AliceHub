@@ -827,7 +827,12 @@ static int fullscreen_effect(int effect, int dst_surf, int src_surf, int ms)
 			Gpx2Plus_Update(0, 0, config.view_width, config.view_height);
 			uint32_t t2 = (uint32_t)vm_time() - start;
 			if (t2 < t + 16) {
+#ifdef __EMSCRIPTEN__
+				if (vm_get_game_speed_percent() < 100)
+					vm_sleep((int)(t + 16 - t2));
+#else
 				vm_sleep((int)(t + 16 - t2));
+#endif
 				t = (uint32_t)vm_time() - start;
 			} else {
 				t = t2;
@@ -884,7 +889,12 @@ static int Gpx2Plus_EffectCopy(int effect, int wx, int wy,
 			Gpx2Plus_Update(wx, wy, width, height);
 			uint32_t t2 = (uint32_t)vm_time() - start;
 			if (t2 < t + 16) {
+#ifdef __EMSCRIPTEN__
+				if (vm_get_game_speed_percent() < 100)
+					vm_sleep((int)(t + 16 - t2));
+#else
 				vm_sleep((int)(t + 16 - t2));
+#endif
 				t = (uint32_t)vm_time() - start;
 			} else {
 				t = t2;

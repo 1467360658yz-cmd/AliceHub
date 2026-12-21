@@ -4208,6 +4208,195 @@ static void vm_boost_card_array(struct page *arr, int set_count, int add_count, 
 	}
 }
 
+struct r10_card_meta_entry {
+	char *raw_id;
+	char *id_u;
+	char *name_u;
+	int org_id;
+	int type;
+};
+static struct ain *s_r10_card_meta_ain = NULL;
+static struct r10_card_meta_entry *s_r10_card_meta = NULL;
+static int s_r10_card_meta_count = 0;
+static int s_r10_card_meta_cap = 0;
+static int s_r10_fno_card_view_name = -1;
+static int s_r10_fno_card_org_id = -1;
+static int s_r10_fno_card_type = -1;
+
+static void vm_r10_free_card_meta(void)
+{
+	for (int i = 0; i < s_r10_card_meta_count; i++) {
+		free(s_r10_card_meta[i].raw_id);
+		free(s_r10_card_meta[i].id_u);
+		free(s_r10_card_meta[i].name_u);
+	}
+	free(s_r10_card_meta);
+	s_r10_card_meta = NULL;
+	s_r10_card_meta_count = 0;
+	s_r10_card_meta_cap = 0;
+	s_r10_card_meta_ain = NULL;
+	s_r10_fno_card_view_name = -1;
+	s_r10_fno_card_org_id = -1;
+	s_r10_fno_card_type = -1;
+}
+
+static void vm_r10_ensure_card_fns(void)
+{
+	if (!ain || s_r10_card_meta_ain == ain)
+		return;
+	vm_r10_free_card_meta();
+	s_r10_card_meta_ain = ain;
+	for (int i = 0; i < ain->nr_functions; i++) {
+		const char *fn = ain->functions[i].name;
+		if (!fn || ain->functions[i].nr_args != 0) continue;
+		if (!strcmp(fn, "PlayerCard@ViewName::get") && s_r10_fno_card_view_name < 0)
+			s_r10_fno_card_view_name = i;
+		else if (!strcmp(fn, "PlayerCard@OrganizationId::get") && s_r10_fno_card_org_id < 0)
+			s_r10_fno_card_org_id = i;
+		else if (!strcmp(fn, "PlayerCard@Type::get") && s_r10_fno_card_type < 0)
+			s_r10_fno_card_type = i;
+	}
+}
+
+static inline int vm_dd_clamp(int val, int lo, int hi);
+static int32_t vm_dd_call_int_0(int fno, int struct_slot, int32_t def_val);
+static char *vm_dd_call_str_0_utf8(int fno, int struct_slot);
+
+static const struct r10_card_meta_entry *vm_r10_get_card_meta(int card_slot, const char *raw_id)
+{
+	if (!raw_id || !raw_id[0])
+		return NULL;
+	vm_r10_ensure_card_fns();
+	for (int i = 0; i < s_r10_card_meta_count; i++) {
+		if (!strcmp(s_r10_card_meta[i].raw_id, raw_id))
+			return &s_r10_card_meta[i];
+	}
+	if (s_r10_card_meta_count >= s_r10_card_meta_cap) {
+		int next_cap = s_r10_card_meta_cap ? s_r10_card_meta_cap * 2 : 128;
+		struct r10_card_meta_entry *nm = realloc(s_r10_card_meta, (size_t)next_cap * sizeof(*nm));
+		if (!nm) return NULL;
+		s_r10_card_meta = nm;
+		s_r10_card_meta_cap = next_cap;
+	}
+	char *name_u = (s_r10_fno_card_view_name >= 0) ? vm_dd_call_str_0_utf8(s_r10_fno_card_view_name, card_slot) : NULL;
+	int org_id = (s_r10_fno_card_org_id >= 0) ? vm_dd_call_int_0(s_r10_fno_card_org_id, card_slot, 0) : 0;
+	int ctype = (s_r10_fno_card_type >= 0) ? vm_dd_call_int_0(s_r10_fno_card_type, card_slot, 0) : 0;
+	char *id_u = mod_sjis2utf_safe(raw_id, strlen(raw_id));
+	if (!id_u) { free(name_u); return NULL; }
+	struct r10_card_meta_entry *e = &s_r10_card_meta[s_r10_card_meta_count++];
+	e->raw_id = strdup(raw_id);
+	e->id_u = id_u;
+	e->name_u = (name_u && name_u[0]) ? name_u : strdup(id_u);
+	e->org_id = org_id;
+	e->type = ctype;
+	return e;
+}
+
+static void vm_r10_collect_card_array(struct page *arr, cJSON *j_out, int *out_added)
+{
+	if (!arr || arr->type != ARRAY_PAGE || *out_added >= 1024)
+		return;
+	for (int i = 0; i < arr->nr_vars && *out_added < 1024; i++) {
+		int cslot = arr->values[i].i;
+		struct page *cp = vm_safe_get_page(cslot);
+		if (!cp || cp->type != STRUCT_PAGE || cp->nr_vars < 13)
+			continue;
+		if (!string_index_valid(cp->values[9].i))
+			continue;
+		struct string *ids = heap_get_string(cp->values[9].i);
+		if (!ids || !ids->size || !ids->text[0])
+			continue;
+		char *raw_copy = strdup(ids->text);
+		if (!raw_copy) continue;
+		const struct r10_card_meta_entry *meta = vm_r10_get_card_meta(cslot, raw_copy);
+		free(raw_copy);
+		cp = vm_safe_get_page(cslot);
+		if (!meta || !cp || cp->nr_vars < 13)
+			continue;
+		char key_buf[256];
+		snprintf(key_buf, sizeof(key_buf), "%d:%s", cp->values[12].i, meta->id_u);
+		cJSON *jc = cJSON_CreateObject();
+		cJSON_AddStringToObject(jc, "id", key_buf);
+		cJSON_AddNumberToObject(jc, "itemId", cp->values[12].i);
+		cJSON_AddStringToObject(jc, "name", meta->name_u);
+		cJSON_AddStringToObject(jc, "desc", meta->id_u);
+		cJSON_AddStringToObject(jc, "category", "card");
+		cJSON_AddNumberToObject(jc, "type", meta->org_id);
+		cJSON_AddNumberToObject(jc, "count", cp->values[6].i);
+		cJSON_AddNumberToObject(jc, "maxCount", 999);
+		cJSON_AddNumberToObject(jc, "atk", cp->values[0].i);
+		cJSON_AddNumberToObject(jc, "hp", cp->values[1].i);
+		cJSON_AddBoolToObject(jc, "stackable", true);
+		cJSON_AddItemToArray(j_out, jc);
+		(*out_added)++;
+	}
+}
+
+static void vm_r10_edit_card_array(struct page *arr, const char *key, cJSON *ie)
+{
+	if (!arr || arr->type != ARRAY_PAGE || !key || !ie)
+		return;
+	for (int i = 0; i < arr->nr_vars; i++) {
+		struct page *cp = vm_safe_get_page(arr->values[i].i);
+		if (!cp || cp->type != STRUCT_PAGE || cp->nr_vars < 13 || !string_index_valid(cp->values[9].i))
+			continue;
+		struct string *ids = heap_get_string(cp->values[9].i);
+		if (!ids || !ids->size || !ids->text[0]) continue;
+		char *id_u = mod_sjis2utf_safe(ids->text, (size_t)ids->size);
+		if (!id_u) continue;
+		char key_buf[256];
+		snprintf(key_buf, sizeof(key_buf), "%d:%s", cp->values[12].i, id_u);
+		bool match = !strcmp(key_buf, key) || !strcmp(id_u, key);
+		free(id_u);
+		if (!match) continue;
+		cJSON *jc = cJSON_GetObjectItem(ie, "count");
+		cJSON *ja = cJSON_GetObjectItem(ie, "add");
+		if (jc && cJSON_IsNumber(jc)) {
+			int32_t next = vm_dd_clamp(jc->valueint, 0, 999);
+			cp->values[6].i = next;
+			cp->values[3].i = next;
+		} else if (ja && cJSON_IsNumber(ja)) {
+			int32_t next = vm_dd_clamp(cp->values[6].i + ja->valueint, 0, 999);
+			cp->values[6].i = next;
+			cp->values[3].i = next;
+		}
+		cJSON *jatk = cJSON_GetObjectItem(ie, "atk");
+		if (jatk && cJSON_IsNumber(jatk))
+			cp->values[0].i = vm_dd_clamp(jatk->valueint, 0, 9999999);
+		cJSON *jhp = cJSON_GetObjectItem(ie, "hp");
+		if (jhp && cJSON_IsNumber(jhp))
+			cp->values[1].i = vm_dd_clamp(jhp->valueint, 0, 9999999);
+	}
+}
+
+static void vm_r10_apply_mod_item_edits(cJSON *act)
+{
+	struct page *pc = vm_get_global_page("g_playerCard", NULL);
+	if (!pc) return;
+	for (int pass = 0; pass < 2; pass++) {
+		cJSON *node = cJSON_GetObjectItem(act, pass == 0 ? "modItemEdit" : "modItemEdits");
+		if (!node) continue;
+		int cnt = pass == 0 ? (cJSON_IsObject(node) ? 1 : 0) : (cJSON_IsArray(node) ? cJSON_GetArraySize(node) : 0);
+		for (int k = 0; k < cnt; k++) {
+			cJSON *ie = pass == 0 ? node : cJSON_GetArrayItem(node, k);
+			if (!ie || !cJSON_IsObject(ie)) continue;
+			cJSON *jid = cJSON_GetObjectItem(ie, "id");
+			if (!jid || !cJSON_IsString(jid) || !jid->valuestring || !jid->valuestring[0]) continue;
+			const char *key = jid->valuestring;
+			struct page *org_arr = vm_get_field_page(pc, "m_org", NULL);
+			if (org_arr && org_arr->type == ARRAY_PAGE) {
+				for (int i = 0; i < org_arr->nr_vars; i++) {
+					struct page *org_page = vm_safe_get_page(org_arr->values[i].i);
+					vm_r10_edit_card_array(vm_get_field_page(org_page, "m_card", NULL), key, ie);
+				}
+			}
+			vm_r10_edit_card_array(vm_get_field_page(pc, "m_stock", NULL), key, ie);
+			vm_r10_edit_card_array(vm_get_field_page(pc, "m_extraCard", NULL), key, ie);
+			vm_r10_edit_card_array(vm_get_field_page(pc, "m_oldCard", "m_card"), key, ie);
+		}
+	}
+}
+
 static int vm_process_all_cards(int set_count, int add_count, int atk_bonus, int hp_bonus)
 {
 	int total = 0;
@@ -4485,6 +4674,7 @@ static void vm_execute_pending_action(const char *json_str)
 	if (set_card_count > 0 || add_card_count > 0 || card_atk_bonus > 0 || card_hp_bonus > 0) {
 		vm_process_all_cards(set_card_count, add_card_count, card_atk_bonus, card_hp_bonus);
 	}
+	vm_r10_apply_mod_item_edits(act);
 	int set_char_star = (it = cJSON_GetObjectItem(act, "setCharStar")) && cJSON_IsNumber(it) ? it->valueint : 0;
 	int set_char_exp  = (it = cJSON_GetObjectItem(act, "setCharExp")) && cJSON_IsNumber(it) ? it->valueint : 0;
 	if (set_char_star > 0 || set_char_exp > 0) {
@@ -4691,6 +4881,38 @@ static int s_dd_fno_buff_clear      = -1;
 static int s_dd_fno_buff_add        = -1;
 static int s_dd_fno_dt_restart      = -1;
 static int s_dd_fno_item_type_get   = -1;
+static int s_dd_fno_item_name_get   = -1;
+static int s_dd_fno_item_desc_get   = -1;
+static int s_dd_fno_badge_name_get  = -1;
+static int s_dd_fno_badge_desc_get  = -1;
+static int s_dd_fno_badge_type_get  = -1;
+static int s_dd_fno_stock_sub       = -1;
+
+struct dd_item_catalog_entry {
+	char *raw_id;
+	char *id_u;
+	char *name_u;
+	char *desc_u;
+	int type;
+	bool is_badge;
+};
+static struct ain *s_dd_catalog_ain = NULL;
+static struct dd_item_catalog_entry *s_dd_catalog = NULL;
+static int s_dd_catalog_count = 0;
+
+static void vm_dd_free_item_catalog(void)
+{
+	for (int i = 0; i < s_dd_catalog_count; i++) {
+		free(s_dd_catalog[i].raw_id);
+		free(s_dd_catalog[i].id_u);
+		free(s_dd_catalog[i].name_u);
+		free(s_dd_catalog[i].desc_u);
+	}
+	free(s_dd_catalog);
+	s_dd_catalog = NULL;
+	s_dd_catalog_count = 0;
+	s_dd_catalog_ain = NULL;
+}
 
 static void vm_inspect_dohna_ain(void)
 {
@@ -4729,6 +4951,13 @@ static void vm_inspect_dohna_ain(void)
 	s_dd_fno_buff_add        = -1;
 	s_dd_fno_dt_restart      = -1;
 	s_dd_fno_item_type_get   = -1;
+	s_dd_fno_item_name_get   = -1;
+	s_dd_fno_item_desc_get   = -1;
+	s_dd_fno_badge_name_get  = -1;
+	s_dd_fno_badge_desc_get  = -1;
+	s_dd_fno_badge_type_get  = -1;
+	s_dd_fno_stock_sub       = -1;
+	vm_dd_free_item_catalog();
 
 	if (ain->globals) {
 		for (int i = 0; i < ain->nr_globals; i++) {
@@ -4794,6 +5023,8 @@ static void vm_inspect_dohna_ain(void)
 			} else if (nargs == 2 && rt == AIN_VOID) {
 				if (!strcmp(fn, "Stock@Add") && s_dd_fno_stock_add < 0)
 					s_dd_fno_stock_add = i;
+				else if (!strcmp(fn, "Stock@Sub") && s_dd_fno_stock_sub < 0)
+					s_dd_fno_stock_sub = i;
 			} else if (nargs == 0 && rt == AIN_VOID) {
 				if (!strcmp(fn, "BuffEffectCollection@Clear") && s_dd_fno_buff_clear < 0)
 					s_dd_fno_buff_clear = i;
@@ -4810,6 +5041,16 @@ static void vm_inspect_dohna_ain(void)
 					s_dd_fno_pl_spd_get = i;
 				else if (!strcmp(fn, "Item@Type::get") && s_dd_fno_item_type_get < 0)
 					s_dd_fno_item_type_get = i;
+				else if (!strcmp(fn, "Item@Name::get") && s_dd_fno_item_name_get < 0)
+					s_dd_fno_item_name_get = i;
+				else if (!strcmp(fn, "Item@Desc::get") && s_dd_fno_item_desc_get < 0)
+					s_dd_fno_item_desc_get = i;
+				else if (!strcmp(fn, "Badge@Name::get") && s_dd_fno_badge_name_get < 0)
+					s_dd_fno_badge_name_get = i;
+				else if (!strcmp(fn, "Badge@Desc::get") && s_dd_fno_badge_desc_get < 0)
+					s_dd_fno_badge_desc_get = i;
+				else if (!strcmp(fn, "Badge@Type::get") && s_dd_fno_badge_type_get < 0)
+					s_dd_fno_badge_type_get = i;
 			}
 		}
 	}
@@ -5224,6 +5465,195 @@ static void vm_dd_stock_ensure_count(int stock_slot, const char *id_gbk, int32_t
 	if (s_dd_fno_stock_add >= 0) {
 		vm_dd_call_void_si_gbk(s_dd_fno_stock_add, stock_slot, id_gbk, min_count);
 	}
+}
+
+static int32_t vm_dd_stock_get_count(struct page *stock, const char *raw_id)
+{
+	if (!stock || !raw_id || !raw_id[0])
+		return 0;
+	struct page *id_arr = vm_get_field_page(stock, "m_count", NULL);
+	struct page *list = vm_get_field_page(id_arr, "m_list", NULL);
+	int n = vm_dd_array_len(list);
+	for (int i = 0; i < n; i++) {
+		struct page *sc = vm_safe_get_page(vm_dd_array_elem_slot(list, i));
+		if (!sc) continue;
+		union vm_value *id_v = vm_get_struct_member(sc, "Id", NULL);
+		if (!id_v || !string_index_valid(id_v->i)) continue;
+		struct string *s = heap_get_string(id_v->i);
+		if (s && !strcmp(s->text, raw_id))
+			return vm_get_field_int(sc, "Count", NULL, 0);
+	}
+	return 0;
+}
+
+static void vm_dd_stock_set_count(int stock_slot, const char *raw_id, int32_t target)
+{
+	struct page *stock = vm_safe_get_page(stock_slot);
+	if (!stock || !raw_id || !raw_id[0])
+		return;
+	int32_t max_val = vm_get_field_int(stock, "m_max", NULL, 999);
+	if (max_val <= 0) max_val = 999;
+	if (target < 0) target = 0;
+	if (target > max_val) target = max_val;
+	struct page *id_arr = vm_get_field_page(stock, "m_count", NULL);
+	struct page *list = vm_get_field_page(id_arr, "m_list", NULL);
+	int n = vm_dd_array_len(list);
+	for (int i = 0; i < n; i++) {
+		struct page *sc = vm_safe_get_page(vm_dd_array_elem_slot(list, i));
+		if (!sc) continue;
+		union vm_value *id_v = vm_get_struct_member(sc, "Id", NULL);
+		if (!id_v || !string_index_valid(id_v->i)) continue;
+		struct string *s = heap_get_string(id_v->i);
+		if (s && !strcmp(s->text, raw_id)) {
+			int32_t cur = vm_get_field_int(sc, "Count", NULL, 0);
+			if (target == 0 && cur > 0 && s_dd_fno_stock_sub >= 0)
+				vm_dd_call_void_si_gbk(s_dd_fno_stock_sub, stock_slot, raw_id, cur);
+			else
+				vm_set_field_int(sc, "Count", NULL, target);
+			return;
+		}
+	}
+	if (target > 0 && s_dd_fno_stock_add >= 0)
+		vm_dd_call_void_si_gbk(s_dd_fno_stock_add, stock_slot, raw_id, target);
+}
+
+static void vm_dd_ensure_item_catalog(struct page *res)
+{
+	if (!ain || !res || s_dd_catalog_ain == ain)
+		return;
+	vm_dd_free_item_catalog();
+	s_dd_catalog_ain = ain;
+	struct page *ic = vm_get_field_page(res, "m_items", NULL);
+	struct page *iarr = vm_get_field_page(ic, "m_items", NULL);
+	int ni = vm_dd_array_len(iarr);
+	struct page *bc = vm_get_field_page(res, "m_badges", NULL);
+	struct page *barr = vm_get_field_page(bc, "m_badge", NULL);
+	int nb = vm_dd_array_len(barr);
+	if (ni <= 0 && nb <= 0)
+		return;
+	struct dd_item_catalog_entry *cat = calloc((size_t)(ni + nb), sizeof(*cat));
+	if (!cat)
+		return;
+	int cnt = 0;
+	for (int i = 0; i < ni; i++) {
+		int item_slot = vm_dd_array_elem_slot(iarr, i);
+		struct page *item = vm_safe_get_page(item_slot);
+		if (!item) continue;
+		union vm_value *id_v = vm_get_struct_member(item, "<Id>", NULL);
+		if (!id_v || !string_index_valid(id_v->i)) continue;
+		struct string *id_s = heap_get_string(id_v->i);
+		if (!id_s || !id_s->text[0]) continue;
+		char *raw_id = strdup(id_s->text);
+		char *id_u = vm_dd_read_utf8(id_v->i);
+		if (!raw_id || !id_u || vm_dd_is_forbidden_item_utf8(id_u)) {
+			free(raw_id);
+			free(id_u);
+			continue;
+		}
+		int itype = (s_dd_fno_item_type_get >= 0) ? vm_dd_call_int_0(s_dd_fno_item_type_get, item_slot, 0) : 0;
+		char *name_u = (s_dd_fno_item_name_get >= 0) ? vm_dd_call_str_0_utf8(s_dd_fno_item_name_get, item_slot) : strdup(id_u);
+		char *desc_u = (s_dd_fno_item_desc_get >= 0) ? vm_dd_call_str_0_utf8(s_dd_fno_item_desc_get, item_slot) : strdup("");
+		cat[cnt].raw_id = raw_id;
+		cat[cnt].id_u = id_u;
+		cat[cnt].name_u = (name_u && name_u[0]) ? name_u : strdup(id_u);
+		cat[cnt].desc_u = desc_u ? desc_u : strdup("");
+		cat[cnt].type = itype;
+		cat[cnt].is_badge = false;
+		cnt++;
+		res = vm_dd_get_option_global_page(s_dd_glob_static_res);
+		ic = vm_get_field_page(res, "m_items", NULL);
+		iarr = vm_get_field_page(ic, "m_items", NULL);
+	}
+	res = vm_dd_get_option_global_page(s_dd_glob_static_res);
+	bc = vm_get_field_page(res, "m_badges", NULL);
+	barr = vm_get_field_page(bc, "m_badge", NULL);
+	nb = vm_dd_array_len(barr);
+	for (int i = 0; i < nb; i++) {
+		int badge_slot = vm_dd_array_elem_slot(barr, i);
+		struct page *badge = vm_safe_get_page(badge_slot);
+		if (!badge) continue;
+		union vm_value *id_v = vm_get_struct_member(badge, "m_id", NULL);
+		if (!id_v || !string_index_valid(id_v->i)) continue;
+		struct string *id_s = heap_get_string(id_v->i);
+		if (!id_s || !id_s->text[0] || !strcmp(id_s->text, "HP6")) continue;
+		char *raw_id = strdup(id_s->text);
+		char *id_u = vm_dd_read_utf8(id_v->i);
+		if (!raw_id || !id_u) {
+			free(raw_id);
+			free(id_u);
+			continue;
+		}
+		int btype = (s_dd_fno_badge_type_get >= 0) ? vm_dd_call_int_0(s_dd_fno_badge_type_get, badge_slot, 0) : 0;
+		char *name_u = (s_dd_fno_badge_name_get >= 0) ? vm_dd_call_str_0_utf8(s_dd_fno_badge_name_get, badge_slot) : strdup(id_u);
+		char *desc_u = (s_dd_fno_badge_desc_get >= 0) ? vm_dd_call_str_0_utf8(s_dd_fno_badge_desc_get, badge_slot) : strdup("");
+		cat[cnt].raw_id = raw_id;
+		cat[cnt].id_u = id_u;
+		cat[cnt].name_u = (name_u && name_u[0]) ? name_u : strdup(id_u);
+		cat[cnt].desc_u = desc_u ? desc_u : strdup("");
+		cat[cnt].type = btype;
+		cat[cnt].is_badge = true;
+		cnt++;
+		res = vm_dd_get_option_global_page(s_dd_glob_static_res);
+		bc = vm_get_field_page(res, "m_badges", NULL);
+		barr = vm_get_field_page(bc, "m_badge", NULL);
+	}
+	s_dd_catalog = cat;
+	s_dd_catalog_count = cnt;
+}
+
+static void vm_dd_apply_single_mod_item_edit(struct page *lg, struct page *res, cJSON *ie)
+{
+	if (!lg || !ie || !cJSON_IsObject(ie))
+		return;
+	cJSON *jid = cJSON_GetObjectItem(ie, "id");
+	if (!jid || !cJSON_IsString(jid) || !jid->valuestring || !jid->valuestring[0])
+		return;
+	const char *key = jid->valuestring;
+	bool is_badge = false;
+	const char *id_u = NULL;
+	if (!strncmp(key, "item:", 5)) {
+		is_badge = false;
+		id_u = key + 5;
+	} else if (!strncmp(key, "badge:", 6)) {
+		is_badge = true;
+		id_u = key + 6;
+	} else {
+		return;
+	}
+	if (!is_badge && vm_dd_is_forbidden_item_utf8(id_u))
+		return;
+	vm_dd_ensure_item_catalog(res);
+	const char *raw_id = NULL;
+	for (int i = 0; i < s_dd_catalog_count; i++) {
+		if (s_dd_catalog[i].is_badge == is_badge && !strcmp(s_dd_catalog[i].id_u, id_u)) {
+			raw_id = s_dd_catalog[i].raw_id;
+			break;
+		}
+	}
+	if (!raw_id || (is_badge && !strcmp(raw_id, "HP6")))
+		return;
+	lg = vm_dd_get_option_global_page(s_dd_glob_static_game);
+	if (!lg) return;
+	struct page *sp = is_badge ? vm_get_field_page(lg, "m_badgeStock", NULL) : vm_get_field_page(lg, "m_itemStock", NULL);
+	int stock_slot = vm_dd_get_field_slot(sp, is_badge ? "m_badge" : "m_list", NULL);
+	if (stock_slot <= 0) return;
+	int32_t cur = vm_dd_stock_get_count(vm_safe_get_page(stock_slot), raw_id);
+	int32_t next = cur;
+	bool has_val = false;
+	cJSON *jc = cJSON_GetObjectItem(ie, "count");
+	cJSON *ja = cJSON_GetObjectItem(ie, "add");
+	if (jc && cJSON_IsNumber(jc)) {
+		next = vm_dd_clamp(jc->valueint, 0, 999);
+		has_val = true;
+	} else if (ja && cJSON_IsNumber(ja)) {
+		int64_t sum = (int64_t)cur + (int64_t)ja->valueint;
+		if (sum < 0) sum = 0;
+		if (sum > 999) sum = 999;
+		next = (int32_t)sum;
+		has_val = true;
+	}
+	if (!has_val) return;
+	vm_dd_stock_set_count(stock_slot, raw_id, next);
 }
 
 static void vm_dd_add_buff_effect(int bec_slot, const char *tag, int buff_type, float param, int turn)
@@ -6017,6 +6447,19 @@ static void vm_execute_dohna_action(const char *json_str)
 		}
 	}
 
+	/* 4b. Unified searchable item/badge picker edits */
+	cJSON *mie = cJSON_GetObjectItem(act, "modItemEdit");
+	if (mie && cJSON_IsObject(mie))
+		vm_dd_apply_single_mod_item_edit(lg, res, mie);
+	cJSON *mies = cJSON_GetObjectItem(act, "modItemEdits");
+	if (mies && cJSON_IsArray(mies)) {
+		cJSON *entry = NULL;
+		cJSON_ArrayForEach(entry, mies) {
+			vm_dd_apply_single_mod_item_edit(lg, res, entry);
+		}
+	}
+	lg = vm_dd_get_option_global_page(s_dd_glob_static_game);
+
 	/* 5. Granular brothel worker edits */
 	cJSON *we = cJSON_GetObjectItem(act, "ddWorkerEdit");
 	if (we && cJSON_IsObject(we)) {
@@ -6082,6 +6525,35 @@ static void vm_dd_populate_live_state_json(cJSON *root)
 	struct page *bs_list = vm_get_field_page(vm_get_field_page(vm_get_field_page(lg, "m_badgeStock", NULL), "m_badge", NULL), "m_count", NULL);
 	cJSON_AddNumberToObject(root, "heldItemKinds", vm_dd_array_len(vm_get_field_page(is_list, "m_list", NULL)));
 	cJSON_AddNumberToObject(root, "heldBadgeKinds", vm_dd_array_len(vm_get_field_page(bs_list, "m_list", NULL)));
+	{
+		struct page *res_p = vm_dd_get_option_global_page(s_dd_glob_static_res);
+		vm_dd_ensure_item_catalog(res_p);
+		lg = vm_dd_get_option_global_page(s_dd_glob_static_game);
+		struct page *istock = lg ? vm_get_field_page(vm_get_field_page(lg, "m_itemStock", NULL), "m_list", NULL) : NULL;
+		struct page *bstock = lg ? vm_get_field_page(vm_get_field_page(lg, "m_badgeStock", NULL), "m_badge", NULL) : NULL;
+		cJSON_AddStringToObject(root, "modItemKind", "item");
+		cJSON *j_mod_items = cJSON_CreateArray();
+		for (int i = 0; i < s_dd_catalog_count; i++) {
+			struct dd_item_catalog_entry *e = &s_dd_catalog[i];
+			struct page *st = e->is_badge ? bstock : istock;
+			int32_t cnt = vm_dd_stock_get_count(st, e->raw_id);
+			int32_t mx = st ? vm_get_field_int(st, "m_max", NULL, 99) : 99;
+			if (mx <= 0 || mx > 999) mx = 99;
+			char key_buf[512];
+			snprintf(key_buf, sizeof(key_buf), "%s:%s", e->is_badge ? "badge" : "item", e->id_u);
+			cJSON *ji = cJSON_CreateObject();
+			cJSON_AddStringToObject(ji, "id", key_buf);
+			cJSON_AddStringToObject(ji, "name", e->name_u);
+			cJSON_AddStringToObject(ji, "desc", e->desc_u);
+			cJSON_AddStringToObject(ji, "category", e->is_badge ? "badge" : "item");
+			cJSON_AddNumberToObject(ji, "type", e->type);
+			cJSON_AddNumberToObject(ji, "count", cnt);
+			cJSON_AddNumberToObject(ji, "maxCount", mx);
+			cJSON_AddBoolToObject(ji, "stackable", true);
+			cJSON_AddItemToArray(j_mod_items, ji);
+		}
+		cJSON_AddItemToObject(root, "modItems", j_mod_items);
+	}
 
 	if (bc) {
 		cJSON_AddNumberToObject(root, "battleTurn", vm_get_field_int(bc, "<Turn>", NULL, 1));
@@ -6214,6 +6686,7 @@ static int s_ev_glob_chara = -1;
 static int s_ev_glob_game = -1;
 static int s_ev_glob_battle = -1;
 static int s_ev_glob_party_menu = -1;
+static int s_ev_glob_items = -1;
 static int s_ev_fno_set_money = -1;
 
 static void vm_inspect_evenicle_ain(void)
@@ -6227,6 +6700,7 @@ static void vm_inspect_evenicle_ain(void)
 	s_ev_glob_game       = vm_find_global_idx("g_pfGame", NULL);
 	s_ev_glob_battle     = vm_find_global_idx("g_ptBattle", NULL);
 	s_ev_glob_party_menu = vm_find_global_idx("g_ptPartyMenu", NULL);
+	s_ev_glob_items      = vm_find_global_idx("g_ItemData", NULL);
 	s_ev_fno_set_money   = ain_get_function(ain, EV_FN_SET_MONEY);
 	if (s_ev_fno_set_money < 0)
 		s_ev_fno_set_money = ain_get_function(ain, EV_FN_SET_MONEY_CN);
@@ -6622,6 +7096,38 @@ static void vm_execute_evenicle_action(const char *json_str)
 		}
 	}
 
+	{
+		struct page *item_arr = s_ev_glob_items >= 0 ? vm_get_global_page_idx(s_ev_glob_items) : NULL;
+		int in_len = vm_dd_array_len(item_arr);
+		if (in_len > 0) {
+			for (int pass = 0; pass < 2; pass++) {
+				cJSON *node = cJSON_GetObjectItem(act, pass == 0 ? "modItemEdit" : "modItemEdits");
+				if (!node) continue;
+				int cnt = pass == 0 ? (cJSON_IsObject(node) ? 1 : 0) : (cJSON_IsArray(node) ? cJSON_GetArraySize(node) : 0);
+				for (int k = 0; k < cnt; k++) {
+					cJSON *ie = pass == 0 ? node : cJSON_GetArrayItem(node, k);
+					if (!ie || !cJSON_IsObject(ie)) continue;
+					int idx = -1;
+					cJSON *jid = cJSON_GetObjectItem(ie, "id");
+					cJSON *jiid = cJSON_GetObjectItem(ie, "itemId");
+					if (jiid && cJSON_IsNumber(jiid)) idx = jiid->valueint;
+					else if (jid && cJSON_IsString(jid) && jid->valuestring) idx = atoi(jid->valuestring);
+					if (idx < 0 || idx >= in_len) continue;
+					struct page *itp = vm_safe_get_page(vm_dd_array_elem_slot(item_arr, idx));
+					if (!itp || itp->type != STRUCT_PAGE || itp->nr_vars < 12) continue;
+					int32_t cur = itp->values[8].i;
+					int32_t next = cur;
+					cJSON *jc = cJSON_GetObjectItem(ie, "count");
+					cJSON *ja = cJSON_GetObjectItem(ie, "add");
+					if (jc && cJSON_IsNumber(jc)) next = vm_dd_clamp(jc->valueint, 0, 99);
+					else if (ja && cJSON_IsNumber(ja)) next = vm_dd_clamp(cur + ja->valueint, 0, 99);
+					else continue;
+					itp->values[8].i = next;
+				}
+			}
+		}
+	}
+
 	cJSON *ce = cJSON_GetObjectItem(act, "evCharEdit");
 	if (ce && cJSON_IsObject(ce)) {
 		cJSON *jt = cJSON_GetObjectItem(ce, "target");
@@ -6689,6 +7195,51 @@ static void vm_ev_populate_live_state_json(cJSON *root)
 		}
 		cJSON_AddNumberToObject(root, "enemyCount", alive_cnt);
 		cJSON_AddNumberToObject(root, "enemyTotalHp", (double)hp_sum);
+	}
+
+	{
+		struct page *item_arr = s_ev_glob_items >= 0 ? vm_get_global_page_idx(s_ev_glob_items) : NULL;
+		int in_len = vm_dd_array_len(item_arr);
+		if (in_len > 0) {
+			cJSON_AddStringToObject(root, "modItemKind", "item");
+			cJSON *j_mod_items = cJSON_CreateArray();
+			int limit = in_len < 1024 ? in_len : 1024;
+			for (int i = 0; i < limit; i++) {
+				struct page *itp = vm_safe_get_page(vm_dd_array_elem_slot(item_arr, i));
+				if (!itp || itp->type != STRUCT_PAGE || itp->nr_vars < 12) continue;
+				int name_slot = string_index_valid(itp->values[2].i) && heap_get_string(itp->values[2].i)->size > 0
+					? itp->values[2].i : itp->values[1].i;
+				if (!string_index_valid(name_slot)) continue;
+				struct string *ns = heap_get_string(name_slot);
+				if (!ns || ns->size <= 0 || !ns->text[0]) continue;
+				char *name_u = mod_sjis2utf_safe(ns->text, (size_t)ns->size);
+				if (!name_u || !name_u[0]) { free(name_u); continue; }
+				char *desc_u = NULL;
+				if (string_index_valid(itp->values[11].i)) {
+					struct string *ds = heap_get_string(itp->values[11].i);
+					if (ds && ds->size > 0 && ds->text[0])
+						desc_u = mod_sjis2utf_safe(ds->text, (size_t)ds->size);
+				}
+				int item_type = itp->values[3].i;
+				int cnt = itp->values[8].i;
+				char id_buf[32];
+				snprintf(id_buf, sizeof(id_buf), "%d", i);
+				cJSON *ji = cJSON_CreateObject();
+				cJSON_AddStringToObject(ji, "id", id_buf);
+				cJSON_AddNumberToObject(ji, "itemId", i);
+				cJSON_AddStringToObject(ji, "name", name_u);
+				cJSON_AddStringToObject(ji, "desc", desc_u ? desc_u : "");
+				cJSON_AddStringToObject(ji, "category", item_type == 0 ? "consumable" : "equip");
+				cJSON_AddNumberToObject(ji, "type", item_type);
+				cJSON_AddNumberToObject(ji, "count", cnt);
+				cJSON_AddNumberToObject(ji, "maxCount", 99);
+				cJSON_AddBoolToObject(ji, "stackable", true);
+				cJSON_AddItemToArray(j_mod_items, ji);
+				free(name_u);
+				free(desc_u);
+			}
+			cJSON_AddItemToObject(root, "modItems", j_mod_items);
+		}
 	}
 
 	struct page *cdata_arr = s_ev_glob_chara >= 0 ? vm_get_global_page_idx(s_ev_glob_chara) : NULL;
@@ -7444,10 +7995,15 @@ static bool sr_apply_single_item_edit(int pf, cJSON *ie)
 {
 	if (!ie || !cJSON_IsObject(ie))
 		return false;
+	int item_id = -1;
 	cJSON *jid = cJSON_GetObjectItem(ie, "itemId");
-	if (!jid || !cJSON_IsNumber(jid))
+	cJSON *jsid = cJSON_GetObjectItem(ie, "id");
+	if (jid && cJSON_IsNumber(jid))
+		item_id = jid->valueint;
+	else if (jsid && cJSON_IsString(jsid) && jsid->valuestring)
+		item_id = atoi(jsid->valuestring);
+	if (item_id < 1)
 		return false;
-	int item_id = jid->valueint;
 	struct page *it = sr_get_item_page(item_id);
 	if (!it)
 		return false;
@@ -7675,6 +8231,16 @@ static void vm_execute_sr_action(const char *json_str)
 				sr_apply_single_item_edit(pf, entry);
 			}
 		}
+		cJSON *mie = cJSON_GetObjectItem(act, "modItemEdit");
+		if (mie && cJSON_IsObject(mie))
+			sr_apply_single_item_edit(pf, mie);
+		cJSON *mies = cJSON_GetObjectItem(act, "modItemEdits");
+		if (mies && cJSON_IsArray(mies)) {
+			cJSON *entry = NULL;
+			cJSON_ArrayForEach(entry, mies) {
+				sr_apply_single_item_edit(pf, entry);
+			}
+		}
 	}
 
 	cJSON_Delete(act);
@@ -7774,7 +8340,9 @@ static void vm_sr_populate_live_state_json(cJSON *root)
 			}
 		}
 
+		cJSON_AddStringToObject(root, "modItemKind", "item");
 		cJSON *j_items = cJSON_CreateArray();
+		cJSON *j_mod_items = cJSON_CreateArray();
 		for (int id = 1; id < cap; id++) {
 			struct page *ip = sr_get_item_page(id);
 			if (!ip)
@@ -7808,6 +8376,22 @@ static void vm_sr_populate_live_state_json(cJSON *root)
 				cJSON_AddStringToObject(ji, "owner", owners[id]);
 			cJSON_AddItemToArray(j_items, ji);
 
+			char id_buf[32];
+			snprintf(id_buf, sizeof(id_buf), "%d", id);
+			cJSON *mi = cJSON_CreateObject();
+			cJSON_AddStringToObject(mi, "id", id_buf);
+			cJSON_AddNumberToObject(mi, "itemId", id);
+			cJSON_AddStringToObject(mi, "name", name_u);
+			cJSON_AddStringToObject(mi, "desc", desc_u ? desc_u : "");
+			cJSON_AddStringToObject(mi, "category", item_type == 1 ? "consumable" : (item_type == 2 ? "equip" : "key"));
+			cJSON_AddNumberToObject(mi, "type", item_type);
+			cJSON_AddNumberToObject(mi, "count", count);
+			cJSON_AddNumberToObject(mi, "maxCount", stackable ? 99 : 1);
+			cJSON_AddBoolToObject(mi, "stackable", stackable);
+			if (owners && owners[id])
+				cJSON_AddStringToObject(mi, "owner", owners[id]);
+			cJSON_AddItemToArray(j_mod_items, mi);
+
 			free(name_u);
 			free(desc_u);
 		}
@@ -7817,6 +8401,7 @@ static void vm_sr_populate_live_state_json(cJSON *root)
 			free(owners);
 		}
 		cJSON_AddItemToObject(root, "srItems", j_items);
+		cJSON_AddItemToObject(root, "modItems", j_mod_items);
 	}
 }
 
@@ -7858,6 +8443,7 @@ static int s_r03_player_type = -1, s_r03_common_type = -1, s_r03_result_type = -
 static int s_r03_item_type = -1, s_r03_count_type = -1, s_r03_mon_type = -1;
 static int s_r03_players_glob = -1, s_r03_common_glob = -1, s_r03_items_glob = -1;
 static int s_r03_funcs[R03_HOOK_COUNT];
+static int s_r03_fn_add_item = -1, s_r03_fn_erase_item = -1;
 
 static struct page *r03_checked_page(int slot, enum page_type kind, int type, int min_vars)
 {
@@ -8446,8 +9032,6 @@ void modifier_on_ain_init(void)
 {
 	s_in_modifier_frame = false;
 	s_frame_tick = 0;
-	atomic_store(&g_quit_requested, false);
-	input_clear_force_quit_request();
 	pthread_mutex_lock(&g_mod_mutex);
 	g_vm_ready_cached = false;
 #ifndef __EMSCRIPTEN__
@@ -8509,6 +9093,18 @@ void modifier_on_ain_init(void)
 		if (f < 0 || ain->functions[f].nr_args != s_r03_sigs[i].args || ain->functions[f].crc != s_r03_sigs[i].crc)
 			return;
 		s_r03_funcs[i] = f;
+	}
+	s_r03_fn_add_item = -1;
+	s_r03_fn_erase_item = -1;
+	for (int i = 0; i < ain->nr_functions; i++) {
+		const char *fn = ain->functions[i].name;
+		if (!fn) continue;
+		if (ain->functions[i].nr_args == 1 && ain->functions[i].return_type.data == AIN_VOID) {
+			if (!strcmp(fn, "PlayerCommonParam@addItem") && s_r03_fn_add_item < 0)
+				s_r03_fn_add_item = i;
+			else if (!strcmp(fn, "PlayerCommonParam@eraseItem") && s_r03_fn_erase_item < 0)
+				s_r03_fn_erase_item = i;
+		}
 	}
 	s_r03_compatible = true;
 }
@@ -8589,6 +9185,8 @@ void modifier_end_session(void)
 	vm_idx_cache_invalidate();
 	s_inspected_ain = NULL;
 	s_dd_inspected_ain = NULL;
+	vm_dd_free_item_catalog();
+	vm_r10_free_card_meta();
 	s_ev_inspected_ain = NULL;
 	s_sr_inspected_ain = NULL;
 	s_sr_compatible = false;
@@ -9062,6 +9660,84 @@ static void vm_execute_r03_action(const char *json_str)
 			if (target >= 0) break;
 		}
 	}
+	{
+		struct page *items_arr = (s_r03_items_glob >= 0 && vm_globals_ready())
+			? r03_checked_page(heap[0].page->values[s_r03_items_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
+		if (items_arr && items_arr->array.rank == 1) {
+			for (int pass = 0; pass < 2; pass++) {
+				cJSON *node = cJSON_GetObjectItem(act, pass == 0 ? "modItemEdit" : "modItemEdits");
+				if (!node) continue;
+				int cnt = pass == 0 ? (cJSON_IsObject(node) ? 1 : 0) : (cJSON_IsArray(node) ? cJSON_GetArraySize(node) : 0);
+				for (int k = 0; k < cnt; k++) {
+					cJSON *ie = pass == 0 ? node : cJSON_GetArrayItem(node, k);
+					if (!ie || !cJSON_IsObject(ie)) continue;
+					cJSON *jid = cJSON_GetObjectItem(ie, "id");
+					if (!jid || !cJSON_IsString(jid) || !jid->valuestring || !jid->valuestring[0]) continue;
+					items_arr = r03_checked_page(heap[0].page->values[s_r03_items_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
+					if (!items_arr) break;
+					const char *raw_id = NULL;
+					int32_t max_cnt = 99;
+					char *raw_copy = NULL;
+					for (int i = 0; i < items_arr->nr_vars; i++) {
+						struct page *itp = r03_checked_page(items_arr->values[i].i, STRUCT_PAGE, s_r03_item_type, 12);
+						if (!itp || !string_index_valid(itp->values[0].i)) continue;
+						struct string *ids = heap_get_string(itp->values[0].i);
+						char *iu = ids ? mod_sjis2utf_safe(ids->text, (size_t)ids->size) : NULL;
+						bool match = iu && !strcmp(iu, jid->valuestring);
+						free(iu);
+						if (match) {
+							raw_copy = strdup(ids->text);
+							max_cnt = itp->values[11].i > 0 ? itp->values[11].i : 99;
+							break;
+						}
+					}
+					raw_id = raw_copy;
+					if (!raw_id) continue;
+					common = r03_get_common(&common_slot);
+					if (!common || common_slot < 0) { free(raw_copy); break; }
+					struct page *ic = r03_checked_page(common->values[2].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
+					int found_idx = -1;
+					int32_t cur = 0;
+					if (ic) {
+						for (int j = 0; j < ic->nr_vars; j++) {
+							struct page *ce2 = r03_checked_page(ic->values[j].i, STRUCT_PAGE, s_r03_count_type, 2);
+							if (ce2 && string_index_valid(ce2->values[0].i) && !strcmp(heap_get_string(ce2->values[0].i)->text, raw_id)) {
+								found_idx = j;
+								cur = ce2->values[1].i;
+								break;
+							}
+						}
+					}
+					int32_t next = cur;
+					cJSON *jc = cJSON_GetObjectItem(ie, "count");
+					cJSON *ja = cJSON_GetObjectItem(ie, "add");
+					if (jc && cJSON_IsNumber(jc)) next = vm_dd_clamp(jc->valueint, 0, max_cnt);
+					else if (ja && cJSON_IsNumber(ja)) next = vm_dd_clamp(cur + ja->valueint, 0, max_cnt);
+					else { free(raw_copy); continue; }
+					if (next == 0 && found_idx >= 0 && s_r03_fn_erase_item >= 0) {
+						vm_dd_call_void_1s_gbk(s_r03_fn_erase_item, common_slot, raw_id);
+					} else if (next > 0 && found_idx >= 0) {
+						struct page *ce2 = r03_checked_page(ic->values[found_idx].i, STRUCT_PAGE, s_r03_count_type, 2);
+						if (ce2) ce2->values[1].i = next;
+					} else if (next > 0 && found_idx < 0 && s_r03_fn_add_item >= 0) {
+						vm_dd_call_void_1s_gbk(s_r03_fn_add_item, common_slot, raw_id);
+						common = r03_get_common(&common_slot);
+						ic = common ? r03_checked_page(common->values[2].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
+						if (ic) {
+							for (int j = 0; j < ic->nr_vars; j++) {
+								struct page *ce2 = r03_checked_page(ic->values[j].i, STRUCT_PAGE, s_r03_count_type, 2);
+								if (ce2 && string_index_valid(ce2->values[0].i) && !strcmp(heap_get_string(ce2->values[0].i)->text, raw_id)) {
+									ce2->values[1].i = next;
+									break;
+								}
+							}
+						}
+					}
+					free(raw_copy);
+				}
+			}
+		}
+	}
 	s_r03_applying = false;
 	cJSON_Delete(act);
 }
@@ -9112,6 +9788,57 @@ static void vm_r03_populate_live_state_json(cJSON *root)
 	}
 	cJSON_AddNumberToObject(root, "r03JoinedCount", joined_cnt);
 	cJSON_AddItemToObject(root, "r03Characters", j_chars);
+	struct page *items_arr = (s_r03_items_glob >= 0 && vm_globals_ready())
+		? r03_checked_page(heap[0].page->values[s_r03_items_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
+	struct page *ic = r03_checked_page(common->values[2].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
+	if (items_arr && items_arr->array.rank == 1) {
+		cJSON_AddStringToObject(root, "modItemKind", "item");
+		cJSON *j_mod_items = cJSON_CreateArray();
+		for (int i = 0; i < items_arr->nr_vars && i < 1024; i++) {
+			struct page *itp = r03_checked_page(items_arr->values[i].i, STRUCT_PAGE, s_r03_item_type, 12);
+			if (!itp || !string_index_valid(itp->values[0].i) || !string_index_valid(itp->values[1].i))
+				continue;
+			struct string *ids = heap_get_string(itp->values[0].i);
+			struct string *ns = heap_get_string(itp->values[1].i);
+			if (!ids || !ids->size || !ns || !ns->size)
+				continue;
+			char *id_u = mod_sjis2utf_safe(ids->text, (size_t)ids->size);
+			char *name_u = mod_sjis2utf_safe(ns->text, (size_t)ns->size);
+			if (!id_u || !id_u[0] || !name_u || !name_u[0]) { free(id_u); free(name_u); continue; }
+			char *desc_u = NULL;
+			if (string_index_valid(itp->values[2].i)) {
+				struct string *ds = heap_get_string(itp->values[2].i);
+				if (ds && ds->size > 0 && ds->text[0])
+					desc_u = mod_sjis2utf_safe(ds->text, (size_t)ds->size);
+			}
+			int32_t cnt = 0;
+			if (ic) {
+				for (int j = 0; j < ic->nr_vars; j++) {
+					struct page *ce2 = r03_checked_page(ic->values[j].i, STRUCT_PAGE, s_r03_count_type, 2);
+					if (ce2 && string_index_valid(ce2->values[0].i) && !strcmp(heap_get_string(ce2->values[0].i)->text, ids->text)) {
+						cnt = ce2->values[1].i;
+						break;
+					}
+				}
+			}
+			int32_t itype = itp->values[3].i;
+			int32_t max_cnt = itp->values[11].i > 0 ? itp->values[11].i : 99;
+			cJSON *ji = cJSON_CreateObject();
+			cJSON_AddStringToObject(ji, "id", id_u);
+			cJSON_AddStringToObject(ji, "name", name_u);
+			cJSON_AddStringToObject(ji, "desc", desc_u ? desc_u : "");
+			cJSON_AddStringToObject(ji, "category", itype == 0 ? "consumable" : (itype == 1 ? "equip" : "item"));
+			cJSON_AddNumberToObject(ji, "type", itype);
+			cJSON_AddNumberToObject(ji, "count", cnt);
+			cJSON_AddNumberToObject(ji, "maxCount", max_cnt);
+			cJSON_AddBoolToObject(ji, "stackable", max_cnt > 1);
+			cJSON_AddItemToArray(j_mod_items, ji);
+			free(id_u);
+			free(name_u);
+			free(desc_u);
+		}
+		cJSON_AddItemToObject(root, "modItems", j_mod_items);
+	}
 }
 
 /* =========================================================================
@@ -10468,6 +11195,26 @@ static char *vm_build_live_state_json(int lock_mask)
 	cJSON_AddItemToObject(root, "countryPlayerArmy", c_parmy);
 	cJSON_AddItemToObject(root, "countryEnemyArmy", c_earmy);
 	cJSON_AddItemToObject(root, "subArmy", c_sub);
+
+	{
+		struct page *pc = vm_get_global_page("g_playerCard", NULL);
+		if (pc) {
+			cJSON_AddStringToObject(root, "modItemKind", "card");
+			cJSON *j_cards = cJSON_CreateArray();
+			int added = 0;
+			struct page *org_arr = vm_get_field_page(pc, "m_org", NULL);
+			if (org_arr && org_arr->type == ARRAY_PAGE) {
+				for (int i = 0; i < org_arr->nr_vars && added < 1024; i++) {
+					struct page *org_page = vm_safe_get_page(org_arr->values[i].i);
+					vm_r10_collect_card_array(vm_get_field_page(org_page, "m_card", NULL), j_cards, &added);
+				}
+			}
+			vm_r10_collect_card_array(vm_get_field_page(pc, "m_stock", NULL), j_cards, &added);
+			vm_r10_collect_card_array(vm_get_field_page(pc, "m_extraCard", NULL), j_cards, &added);
+			vm_r10_collect_card_array(vm_get_field_page(pc, "m_oldCard", "m_card"), j_cards, &added);
+			cJSON_AddItemToObject(root, "modItems", j_cards);
+		}
+	}
 
 	char *out = cJSON_PrintUnformatted(root);
 	cJSON_Delete(root);

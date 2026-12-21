@@ -305,7 +305,14 @@ int sact_Update(void)
 			if (s_has_last_update) {
 				uint32_t elapsed = now - s_last_update_ms;
 				if (elapsed < 16) {
+#ifdef __EMSCRIPTEN__
+					if (vm_get_game_speed_percent() == 100)
+						gfx_wasm_wait_vsync();
+					else
+						gfx_idle_frame_sleep(16 - elapsed);
+#else
 					gfx_idle_frame_sleep(16 - elapsed);
+#endif
 					now = SDL_GetTicks();
 				}
 			}
@@ -339,7 +346,12 @@ int sact_Effect(int type, int time, possibly_unused int key)
 		effect_update((float)t / (float)time);
 		uint32_t t2 = (uint32_t)vm_time() - start;
 		if (t2 < t + 16) {
+#ifdef __EMSCRIPTEN__
+			if (vm_get_game_speed_percent() < 100)
+				vm_sleep((int)(t + 16 - t2));
+#else
 			vm_sleep((int)(t + 16 - t2));
+#endif
 			t = (uint32_t)vm_time() - start;
 		} else {
 			t = t2;
@@ -384,7 +396,12 @@ void sact_QuakeScreen(int amp_x, int amp_y, int time, int key)
 		gfx_swap();
 		uint32_t t2 = (uint32_t)vm_time() - start;
 		if (t2 < t + 16) {
+#ifdef __EMSCRIPTEN__
+			if (vm_get_game_speed_percent() < 100)
+				vm_sleep((int)(t + 16 - t2));
+#else
 			vm_sleep((int)(t + 16 - t2));
+#endif
 			t = (uint32_t)vm_time() - start;
 		} else {
 			t = t2;

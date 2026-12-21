@@ -202,7 +202,12 @@ static int vmGraph_EffectCopy(int dx, int dy, int src_surface, int sx, int sy, i
 		effect_update((float)t / (float)total_time);
 		uint32_t t2 = (uint32_t)vm_time() - start;
 		if (t2 < t + 16) {
+#ifdef __EMSCRIPTEN__
+			if (vm_get_game_speed_percent() < 100)
+				vm_sleep((int)(t + 16 - t2));
+#else
 			vm_sleep((int)(t + 16 - t2));
+#endif
 			t = (uint32_t)vm_time() - start;
 		} else {
 			t = t2;

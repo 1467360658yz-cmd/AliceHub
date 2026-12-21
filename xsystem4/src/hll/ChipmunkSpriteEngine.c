@@ -135,6 +135,9 @@ static void ChipmunkSpriteEngine_Sleep(void)
 	// leaves too little time to render the next frame at 90 or 120 FPS.
 	if (gfx_consume_high_fps_swap())
 		return;
+#elif defined(__EMSCRIPTEN__)
+	if (gfx_consume_wasm_vsync_swap() && vm_get_game_speed_percent() >= 100)
+		return;
 #endif
 	if (delta < 0 || delta >= 12)
 		return;

@@ -8,7 +8,7 @@
 
   ### 附件
 
-  - ~~AliceHub-<tag>-arm64-v8a.apk~~：Android
+  - `AliceHub-<tag>-arm64-v8a.apk`：Android
   ...
 
 The change list is built from the first-parent history between the previous release tag and the
@@ -72,10 +72,10 @@ def build(tag: str, assets: list[str], change_lines: list[str]) -> str:
     for suffix, desc in ATTACHMENTS:
         name = f"AliceHub-{tag}{suffix}"
         if name in assets:
-            out.append(f"- ~~{name}~~：{desc}")
+            out.append(f"- `{name}`：{desc}")
     if "SHA256SUMS.txt" in assets:
-        out.append("- ~~SHA256SUMS.txt~~：SHA-256 校验和（sha256sum -c SHA256SUMS.txt）")
-    return "\n".join(out).replace("~~", chr(96)) + "\n"
+        out.append("- `SHA256SUMS.txt`：SHA-256 校验和（sha256sum -c SHA256SUMS.txt）")
+    return "\n".join(out) + "\n"
 
 
 def main() -> int:

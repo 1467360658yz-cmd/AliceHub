@@ -738,6 +738,10 @@ button { cursor: pointer; touch-action: manipulation; }
   -webkit-touch-callout: none;
 }
 
+body.is-playing .ambient-glow {
+  display: none;
+}
+
 .player-hud {
   position: relative;
   z-index: 30;
@@ -748,9 +752,8 @@ button { cursor: pointer; touch-action: manipulation; }
   justify-content: space-between;
   flex-wrap: nowrap;
   gap: 8px;
-  background: rgba(10, 10, 15, 0.92);
+  background: #0a0a0f;
   border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(16px);
   transition: transform 0.25s var(--ease), opacity 0.22s;
 }
 
@@ -931,6 +934,7 @@ button { cursor: pointer; touch-action: manipulation; }
   justify-content: center;
   background: #000000;
   overflow: hidden;
+  contain: layout style paint;
 }
 
 .game-canvas {

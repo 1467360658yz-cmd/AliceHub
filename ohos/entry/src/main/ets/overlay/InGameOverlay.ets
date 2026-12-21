@@ -785,6 +785,8 @@ export struct InGameOverlay {
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .backgroundColor('#99000000')
+    .hitTestBehavior(HitTestMode.Block)
+    .onClick(() => {})
   }
 
   build() {

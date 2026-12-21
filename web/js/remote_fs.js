@@ -162,7 +162,7 @@ export function createPersistentChunkStore({
     indexFlushTimer = setTimeout(() => {
       indexFlushTimer = null;
       flushIndexNow().catch(() => {});
-    }, 2000);
+    }, 15000);
   }
 
   async function flushIndexNow() {
@@ -189,13 +189,16 @@ export function createPersistentChunkStore({
     if (totalBytes <= effectiveLimit) return;
     const dir = opfsEnabled ? await getCacheDir() : null;
     let evicted = 0;
-    // Map iterates in insertion/MRU-refreshed order: oldest first
-    for (const oldestKey of Array.from(index.keys())) {
-      if (totalBytes <= effectiveLimit || index.size <= 1) break;
+    // Map iterates in insertion/MRU-refreshed order: collect keys to delete without copying the whole map
+    const toDelete = [];
+    for (const [oldestKey, meta] of index.entries()) {
+      if (totalBytes <= effectiveLimit || index.size - toDelete.length <= 1) break;
       if (pendingWrites.has(oldestKey) || externalPool?.isInFlight?.(oldestKey)) continue;
-      const meta = index.get(oldestKey);
-      index.delete(oldestKey);
       totalBytes = Math.max(0, totalBytes - (meta?.size || 0));
+      toDelete.push(oldestKey);
+    }
+    for (const oldestKey of toDelete) {
+      index.delete(oldestKey);
       evicted += 1;
       if (!opfsEnabled) {
         memFallback.delete(oldestKey);

@@ -126,6 +126,10 @@ uint32_t gfx_switch_last_scene_swap_tick(void);
 #ifdef __ANDROID__
 bool gfx_consume_high_fps_swap(void);
 #endif
+#ifdef __EMSCRIPTEN__
+bool gfx_consume_wasm_vsync_swap(void);
+void gfx_wasm_wait_vsync(void);
+#endif
 void gfx_mark_frame_presented(void);
 void gfx_clear_frame_presented(void);
 bool gfx_consume_frame_presented(void);

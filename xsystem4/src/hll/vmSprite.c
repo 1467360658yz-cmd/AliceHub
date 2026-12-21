@@ -506,7 +506,12 @@ static void vmSprite_DrawEffect(int effect, int time)
 
 		uint64_t t2 = vm_time64() - start;
 		if (t2 < t + 16) {
+#ifdef __EMSCRIPTEN__
+			if (vm_get_game_speed_percent() < 100)
+				vm_sleep((int)(t + 16 - t2));
+#else
 			vm_sleep((int)(t + 16 - t2));
+#endif
 			t = vm_time64() - start;
 		} else {
 			t = t2;
