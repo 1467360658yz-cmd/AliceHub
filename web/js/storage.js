@@ -754,38 +754,53 @@ function idbfsHasTimestampIndex(db) {
   return store.indexNames.contains(IDBFS_TIMESTAMP_INDEX);
 }
 
-function readAllIdbfsRecords(db) {
+// Keep the writer for the whole lifetime of the mounted snapshot, including its
+// final flush. Save Manager mutations use the same non-blocking per-slot lock.
+const localWriters = new Set();
+
+export async function acquireSaveWriter(saveKey, locks = globalThis.navigator?.locks) {
+  const key = sanitizeZipPath(saveKey);
+  if (!key) throw new Error('Invalid save key');
+  const busy = () => Object.assign(new Error('This save is in use by another session'), { code: 'SAVE_BUSY' });
+  if (!locks?.request) {
+    // HTTP origins without Web Locks still get per-game IDBFS isolation.
+    if (localWriters.has(key)) throw busy();
+    localWriters.add(key);
+    return () => localWriters.delete(key);
+  }
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDBFS_STORE_NAME, 'readonly');
-    const store = tx.objectStore(IDBFS_STORE_NAME);
-    const records = [];
-    const req = store.openCursor();
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (!cursor) {
-        resolve(records);
-        return;
-      }
-      records.push([cursor.key, cursor.value]);
-      cursor.continue();
-    };
-    req.onerror = () => reject(req.error || new Error('Failed to back up IDBFS records'));
+    const finished = locks.request(`alicehub:/save/${key}`, { ifAvailable: true }, (lock) => {
+      if (!lock) throw busy();
+      return new Promise((release) => resolve(() => {
+        release();
+        return finished;
+      }));
+    }).catch(reject);
   });
 }
 
-function deleteIdbDatabase(idb, name) {
-  return new Promise((resolve, reject) => {
-    const req = idb.deleteDatabase(name);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error || new Error(`Failed to reset ${name} database`));
-    req.onblocked = () => reject(new Error(`IndexedDB ${name} reset blocked by another open tab`));
-  });
+async function withSaveWriter(saveKey, operation) {
+  const release = await acquireSaveWriter(saveKey);
+  try {
+    return await operation();
+  } finally {
+    await release();
+  }
 }
 
 function openOrCreateIdbfsVersion(idb, version) {
   return new Promise((resolve, reject) => {
     const req = idb.open(IDBFS_DB_NAME, version);
+    let blocked = false;
+    req.onblocked = () => {
+      blocked = true;
+      reject(new Error('Close other AliceHub tabs and retry the save database upgrade'));
+    };
     req.onupgradeneeded = () => {
+      if (blocked) {
+        req.transaction.abort();
+        return;
+      }
       const db = req.result;
       const store = db.objectStoreNames.contains(IDBFS_STORE_NAME)
         ? req.transaction.objectStore(IDBFS_STORE_NAME)
@@ -796,6 +811,7 @@ function openOrCreateIdbfsVersion(idb, version) {
     };
     req.onsuccess = () => {
       const db = req.result;
+      if (blocked) return db.close();
       db.onversionchange = () => db.close();
       resolve(db);
     };
@@ -817,40 +833,105 @@ export async function openIdbfsDb(idb = globalThis.indexedDB) {
     req.onerror = () => reject(req.error || new Error('Failed to open IDBFS database'));
   });
 
-  if (existing.objectStoreNames.contains(IDBFS_STORE_NAME)) {
-    if (idbfsHasTimestampIndex(existing)) {
-      return existing;
-    }
-
-    // Repair path: a DB initialized without Emscripten's required `timestamp` index would cause
-    // `FS.syncfs(true)` to fail. Back up existing records and rebuild at the same version (>= 21)
-    // so Emscripten's `indexedDB.open('/save', 21)` never hits a VersionError.
-    const targetVersion = Math.max(existing.version, IDBFS_DB_VERSION);
-    const backup = await readAllIdbfsRecords(existing);
-    existing.close();
-    await deleteIdbDatabase(idb, IDBFS_DB_NAME);
-    const rebuilt = await openOrCreateIdbfsVersion(idb, targetVersion);
-    if (backup.length > 0) {
-      try {
-        const tx = rebuilt.transaction(IDBFS_STORE_NAME, 'readwrite');
-        const store = tx.objectStore(IDBFS_STORE_NAME);
-        for (const [key, value] of backup) {
-          store.put(value, key);
-        }
-        await idbTxDone(tx);
-      } catch (err) {
-        rebuilt.close();
-        throw err;
-      }
-    }
-    return rebuilt;
+  if (existing.objectStoreNames.contains(IDBFS_STORE_NAME) && idbfsHasTimestampIndex(existing)) {
+    return existing;
   }
 
-  // Newly created empty DB (version 1) without FILE_DATA — upgrade to Emscripten's v21 schema
-  // including the required `timestamp` index.
+  // IndexedDB version changes are atomic, even if the tab closes or index creation
+  // fails. Never delete /save. The runtime shares this connection with Emscripten
+  // so a repaired v21 database can safely advance beyond its hard-coded version.
   const nextVersion = Math.max(existing.version + 1, IDBFS_DB_VERSION);
   existing.close();
   return openOrCreateIdbfsVersion(idb, nextVersion);
+}
+
+// Emscripten 7.0.5 reconciles whole directory snapshots, deleting everything
+// absent locally. Restrict both snapshots to this game and its parent directories.
+// Keep the native /save schema and IDBFS serialization for existing saves.
+export function mountGameSaves(FS, idbfs, db, saveKey) {
+  const key = sanitizeZipPath(saveKey);
+  if (!key || key !== saveKey) throw new Error('Invalid save key');
+  const root = `/save/${key}`;
+  function scope(set) {
+    for (const path of set.entries.keys()) {
+      if (path !== root && !path.startsWith(root + '/') && !root.startsWith(path + '/')) {
+        set.entries.delete(path);
+      }
+    }
+    return set;
+  }
+
+  // Seed IDBFS's per-module connection cache to bypass its fixed open('/save', 21).
+  idbfs.dbs.set(IDBFS_DB_NAME, db);
+  FS.mount({
+    mount: idbfs.mount,
+    syncfs(mount, populate, done) {
+      idbfs.getLocalSet(mount, (err, local) => {
+        if (err) return done(err);
+        idbfs.getRemoteSet(mount, (err, remote) => {
+          if (err) return done(err);
+          scope(remote);
+          scope(local);
+          if (populate) {
+            // Legacy stores can contain files without their directory records.
+            // Reconstruct only absent parents, then persist them on the next flush.
+            try {
+              for (const path of remote.entries.keys()) {
+                const parent = path.slice(0, path.lastIndexOf('/'));
+                if (parent !== IDBFS_DB_NAME && !remote.entries.has(parent)) FS.mkdirTree(parent);
+              }
+            } catch (err) {
+              return done(err);
+            }
+          }
+          if (populate) idbfs.reconcile(remote, local, done);
+          else idbfs.reconcile(local, remote, done);
+        });
+      });
+    },
+  }, {}, IDBFS_DB_NAME);
+}
+
+// Keep backups outside IDBFS, which removes entries that are absent in MEMFS.
+// Publishing one record is atomic: quota errors leave the last backup intact.
+export async function accessSaveBackup(idb, saveKey, bytes = null) {
+  const req = idb.open('alicehub-web-save-backups', 1);
+  req.onupgradeneeded = () => req.result.createObjectStore('backups');
+  const db = await idbReq(req);
+  try {
+    if (bytes) {
+      const tx = db.transaction('backups', 'readwrite');
+      tx.objectStore('backups').put(bytes, saveKey);
+      await idbTxDone(tx);
+    }
+    const tx = db.transaction('backups', 'readonly');
+    const saved = await idbReq(tx.objectStore('backups').get(saveKey));
+    if (bytes && (saved?.length !== bytes.length || !bytes.every((b, i) => b === saved[i]))) {
+      throw new Error('Save backup verification failed');
+    }
+    return saved || null;
+  } finally {
+    db.close();
+  }
+}
+
+// The running engine may be ahead of IndexedDB, especially after a failed flush.
+export function exportLiveSaveZip(FS, saveKey) {
+  const entries = [];
+  const root = `/save/${saveKey}`;
+  function walk(dir) {
+    for (const name of FS.readdir(dir)) {
+      if (name === '.' || name === '..') continue;
+      const path = `${dir}/${name}`;
+      const stat = FS.lstat(path);
+      if (FS.isDir(stat.mode)) walk(path);
+      else if (FS.isFile(stat.mode)) {
+        entries.push({ name: path.slice(root.length + 1), data: FS.readFile(path), mtime: stat.mtime });
+      }
+    }
+  }
+  walk(root);
+  return entries.length ? createZip(entries) : null;
 }
 
 export function parseSaveRecordPath(fullKey) {
@@ -1027,13 +1108,23 @@ export async function importSaveZipToSlot(
   saveKey,
   zipBlobOrBytes,
   idb = globalThis.indexedDB,
-  { stripSaveDataWrapper = true, clearExisting = false } = {},
+  options = {},
 ) {
+  return withSaveWriter(saveKey, () => writeSaveZip(saveKey, zipBlobOrBytes, idb, options));
+}
+
+async function writeSaveZip(saveKey, zipBlobOrBytes, idb, {
+  stripSaveDataWrapper = true, clearExisting = false, beforeWrite, afterWrite,
+}) {
   const cleanKey = sanitizeZipPath(saveKey);
   if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
 
-  const { entries } = await openZip(zipBlobOrBytes);
-  const filtered = entries.filter((e) => !e.path.startsWith('__MACOSX/') && !e.path.split('/').some((s) => s.startsWith('.')));
+  const { entries } = await openZip(zipBlobOrBytes, { strictPaths: clearExisting });
+  // Internal backups must round-trip every file, including hidden engine state.
+  const filtered = clearExisting ? entries : entries.filter(({ path }) => {
+    if (/^\.alicehub_quicksave\/slot_\d+\.(?:ahqs|meta\.json|png)$/.test(path)) return true;
+    return !path.startsWith('__MACOSX/') && !path.split('/').some((s) => s.startsWith('.'));
+  });
   if (filtered.length === 0) {
     throw new Error('ZIP archive contains no save files');
   }
@@ -1057,7 +1148,7 @@ export async function importSaveZipToSlot(
       ? entry.path.slice(stripPrefix.length)
       : entry.path;
     const safeRel = sanitizeZipPath(relPath);
-    if (!safeRel) continue;
+    if (!safeRel) throw new Error('Invalid save file path');
     const contents = await entry.extract();
     totalBytes += contents.byteLength;
     extracted.push({ relPath: safeRel, contents });
@@ -1067,6 +1158,8 @@ export async function importSaveZipToSlot(
     throw new Error('ZIP archive contains no valid save paths');
   }
 
+  // Validate the entire archive before replacing the backup or changing the slot.
+  await beforeWrite?.();
   const db = await openIdbfsDb(idb);
   try {
     const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
@@ -1151,6 +1244,7 @@ export async function importSaveZipToSlot(
     }
 
     await txDone;
+    await afterWrite?.();
     return { count: extracted.length, totalBytes };
   } finally {
     db.close();
@@ -1162,6 +1256,10 @@ export async function importSaveZipToSlot(
  * Returns count of removed records.
  */
 export async function deleteSaveSlot(saveKey, idb = globalThis.indexedDB) {
+  return withSaveWriter(saveKey, () => removeSaveRecords(saveKey, idb));
+}
+
+async function removeSaveRecords(saveKey, idb) {
   const cleanKey = sanitizeZipPath(saveKey);
   if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
   const exact = `/save/${cleanKey}`;

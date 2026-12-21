@@ -2,11 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  acquireSaveWriter,
   closeOpfsWorker,
   deleteSaveSlot,
   exportSaveSlotZip,
   hasMainThreadOpfsWritable,
+  importSaveZipToSlot,
   isOpfsSupported,
+  mountGameSaves,
   listAllSaveSlots,
   listOpfsGameFiles,
   openIdbfsDb,
@@ -15,7 +18,7 @@ import {
   resolveGameFiles,
   writeFileToOpfs,
 } from '../js/storage.js';
-import { openZip } from '../js/zip.js';
+import { createZip, openZip } from '../js/zip.js';
 
 function createFakeIndexedDB() {
   const dbs = new Map();
@@ -194,7 +197,7 @@ describe('storage.js — Emscripten IDBFS schema & repair', () => {
     db.close();
   });
 
-  it('repairs an existing v21 FILE_DATA store missing the timestamp index while preserving all saves and keeping version 21', async () => {
+  it('upgrades a broken v21 timestamp index in place and reuses the repaired connection in IDBFS', async () => {
     const idb = createFakeIndexedDB();
     // Simulate a legacy v21 database created without the `timestamp` index
     const legacyPayload = new Uint8Array([1, 2, 3, 4]);
@@ -214,20 +217,100 @@ describe('storage.js — Emscripten IDBFS schema & repair', () => {
       ]),
     });
 
+    idb.deleteDatabase = () => assert.fail('Never delete the legacy database');
     const slots = await listAllSaveSlots(idb);
     assert.equal(slots.length, 1);
     assert.equal(slots[0].saveKey, 'xsystem4/rance10');
     assert.equal(slots[0].fileCount, 1);
     assert.equal(slots[0].totalBytes, 4);
 
-    // Must remain at version 21 (so Emscripten IDBFS.open('/save', 21) never throws VersionError)
-    // and now have the `timestamp` index + preserved record.
     const repaired = idb._dbs.get('/save');
-    assert.equal(repaired.version, 21);
+    assert.equal(repaired.version, 22);
+    const db = await openIdbfsDb(idb);
+    const idbfs = { dbs: new Map() };
+    mountGameSaves({ mount() {} }, idbfs, db, 'xsystem4/rance10');
+    assert.equal(idbfs.dbs.get('/save'), db);
+    db.close();
     const fileStore = repaired.stores.get('FILE_DATA');
     assert.deepEqual(fileStore.indexes.get('timestamp'), { keyPath: 'timestamp', unique: false });
     const preserved = fileStore.records.get('/save/xsystem4/rance10/slot1.asd');
     assert.deepEqual(preserved.contents, legacyPayload);
+  });
+
+  it('scopes both IDBFS snapshots to one slot, preserving parents and missing directory records', () => {
+    const root = '/save/xsystem4/.launch-entries/demo/hash';
+    const key = root.slice('/save/'.length);
+    const other = [root + '2/foo.sav', '/save/system3/other/slot.sav', '/save/xsystem4/demo/slot.sav'];
+    const paths = ['/save/xsystem4', root, root + '/saves/file.sav'];
+    let driver;
+    const dirs = [];
+    const fs = {
+      mount(type) { driver = type; },
+      mkdirTree(dir) { dirs.push(dir); },
+    };
+    const snapshot = (type) => ({ type, entries: new Map([...paths, ...other].map(p => [p, {}])) });
+    const idbfs = {
+      dbs: new Map(),
+      getLocalSet: (_, cb) => cb(null, snapshot('local')),
+      getRemoteSet: (_, cb) => cb(null, snapshot('remote')),
+      reconcile(src, dst, cb) {
+        assert.deepEqual([...src.entries.keys()], paths);
+        assert.deepEqual([...dst.entries.keys()], paths);
+        cb(null, src.type);
+      },
+    };
+    mountGameSaves(fs, idbfs, {}, key);
+    for (const populate of [true, false]) {
+      let result;
+      driver.syncfs({}, populate, (err, source) => {
+        assert.ifError(err);
+        result = source;
+      });
+      assert.equal(result, populate ? 'remote' : 'local');
+    }
+    assert.deepEqual(dirs, [root.slice(0, root.lastIndexOf('/')), root + '/saves']);
+  });
+
+  it('prevents imports and deletes while the same slot has a writer and releases after errors', async () => {
+    const idb = createFakeIndexedDB();
+    const slot = 'xsystem4/game';
+    const release = await acquireSaveWriter(slot);
+    const zip = createZip([{ name: 'state.sav', data: 'original' }]);
+    try {
+      await assert.rejects(importSaveZipToSlot(slot, zip, idb), { code: 'SAVE_BUSY' });
+      await assert.rejects(deleteSaveSlot(slot, idb), { code: 'SAVE_BUSY' });
+      await importSaveZipToSlot(slot + '2', zip, idb);
+    } finally {
+      await release();
+    }
+    await assert.rejects(importSaveZipToSlot(slot, new Uint8Array(), idb), /Invalid ZIP/);
+    assert.equal((await importSaveZipToSlot(slot, zip, idb)).count, 1);
+  });
+
+  it('round-trips Quick Save state, metadata and thumbnails and rejects a corrupt batch before writes', async () => {
+    const idb = createFakeIndexedDB();
+    const key = 'xsystem4/test';
+    const quick = ['ahqs', 'meta.json', 'png'].map(ext => ({
+      name: `.alicehub_quicksave/slot_1.${ext}`, data: ext,
+    }));
+    const only = await importSaveZipToSlot(key, createZip(quick), idb);
+    assert.equal(only.count, 3);
+    const mixed = createZip([...quick, { name: 'slot.sav', data: 'old' }, { name: '.DS_Store', data: 'ignored' }]);
+    assert.equal((await importSaveZipToSlot(key, mixed, idb)).count, 4);
+    const backup = await exportSaveSlotZip(key, idb);
+    await deleteSaveSlot(key, idb);
+    const restored = await importSaveZipToSlot(key, backup, idb, { clearExisting: true });
+    assert.equal(restored.count, 4);
+    const records = idb._dbs.get('/save').stores.get('FILE_DATA').records;
+    for (const { name, data } of quick) {
+      assert.equal(new TextDecoder().decode(records.get(`/save/${key}/${name}`).contents), data);
+    }
+    const broken = createZip([{ name: 'slot.sav', data: 'new' }, { name: 'bad.sav', data: 'oops' }]);
+    const second = (await openZip(broken)).entries[1];
+    broken[second.localHeaderOffset + 30 + second.path.length] ^= 1;
+    await assert.rejects(importSaveZipToSlot(key, broken, idb, { clearExisting: true }), /CRC32/);
+    assert.equal(new TextDecoder().decode(records.get('/save/xsystem4/test/slot.sav').contents), 'old');
+    assert.equal(records.has('/save/xsystem4/test/bad.sav'), false);
   });
 
   it('scopes exportSaveSlotZip() and deleteSaveSlot() via IDBKeyRange without scanning other games', async () => {

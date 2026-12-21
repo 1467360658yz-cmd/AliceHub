@@ -35,6 +35,7 @@ import {
   normalizeStreamPreloadMode,
   parseAfaTocEndOffset,
   preloadStreamingArchiveHeaders,
+  readSaveBackupZip,
   removeOnlineModOverlayFiles,
   resolveLaunchTargetAfterOverlays,
   resolveOnlineStreamingFiles,
@@ -450,6 +451,7 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     });
     assert.equal(res.count, 2);
     assert.equal(res.backedUp, true);
+    assert.ok((await readSaveBackupZip('s4_rance10', fakeIdb))?.length);
     assert.ok(seedStore.has('/save/s4_rance10/CommonSystemData.sav'));
     assert.ok(seedStore.has('/save/s4_rance10/SaveData/CommonSystemData.sav'), 'Rance 10 unlock file should mirror into SaveData/');
     assert.deepEqual(
@@ -464,6 +466,38 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     assert.deepEqual(seedStore.get('/save/s4_rance10/SaveData/slot01.asd').contents, new Uint8Array([42, 43]));
     assert.deepEqual(seedStore.get('/save/s4_rance10/SaveData/AFCGMode.asd').contents, new Uint8Array([0, 0, 0, 0]));
     assert.equal(seedStore.has('/save/s4_rance10/CommonSystemData.sav'), false, 'Restore backup must remove injected All-CG files');
+  });
+
+  it('leaves existing progress untouched when durable backup fails', async () => {
+    const idb = createFakeIdb();
+    const old = { timestamp: new Date(), mode: 0o100666, contents: new Uint8Array([1]) };
+    const path = '/save/xsystem4/game/slot.sav';
+    idb.stores.set('FILE_DATA', new Map([[path, old]]));
+    const open = idb.open;
+    idb.open = (name, ...args) => {
+      if (name !== '/save') throw new DOMException('Backup storage full', 'QuotaExceededError');
+      return open(name, ...args);
+    };
+    const bytes = createZip([{ name: 'slot.sav', data: 'replacement' }]);
+    const pack = { gameId: 'game', key: 'save.zip', size: bytes.length, sha256: await sha256Hex(bytes) };
+    const fetchFn = async url => url.endsWith('manifest.json')
+      ? Response.json({ packs: [pack] }) : new Response(bytes);
+    await assert.rejects(installAllCgSave({
+      saveKey: 'xsystem4/game', catalogGameId: 'game', cdnBaseUrl: 'https://backup.test', idb, fetchFn,
+    }), /Backup storage full/);
+    assert.equal(idb.stores.get('FILE_DATA').get(path), old);
+  });
+
+  it('passes the launch abort signal to the manifest request', async () => {
+    const controller = new AbortController();
+    const fetchFn = (_, { signal }) => {
+      assert.equal(signal, controller.signal);
+      controller.abort();
+      throw signal.reason;
+    };
+    await assert.rejects(resolveOnlineStreamingFiles({ catalogSlug: 'demo' }, {
+      fetchFn, signal: controller.signal,
+    }), { name: 'AbortError' });
   });
 
   it('validates Uncensored CG & Mod manifests, tags .rar unsupported, mounts zero-extract STORE mod + uncensored overlay', async () => {
@@ -909,6 +943,22 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
       const resolvedFiles = await resolveGameFiles(offlineRec);
       assert.equal(resolvedFiles.has('AliceStart.ini'), true);
       assert.equal(resolvedFiles.has('Rance10.ain'), true);
+
+      // Same URL and size, different digest. Both OPFS paths must refresh once.
+      const game = { id: 'cache-test', engine: 'xsystem4' };
+      for (const [value, expected] of [['old', 2], ['new', 2], ['new', 0]]) {
+        const data = new TextEncoder().encode(value);
+        const item = { path: 'Test.ain', key: 'Test.ain', size: data.length, sha256: await sha256Hex(data) };
+        const mock = createRangeMockFetch({
+          [`${DEFAULT_CDN_BASE_URL}/cache-test/manifest.json`]: JSON.stringify({ files: [item] }),
+          [`${DEFAULT_CDN_BASE_URL}/cache-test/files/Test.ain`]: data,
+        });
+        const streamed = await resolveOnlineStreamingFiles(createStreamingLibraryRecord(game), mock);
+        const downloaded = await resolveGameFiles(await downloadOnlineGameOffline(game, mock));
+        assert.equal(await streamed.fileMap.get(item.path).text(), value);
+        assert.equal(await downloaded.get(item.path).text(), value);
+        assert.equal(mock.requests.filter(r => r.url.endsWith(item.key)).length, expected);
+      }
 
       const zlib = await import('node:zlib');
       function buildDeflateZip(items) {

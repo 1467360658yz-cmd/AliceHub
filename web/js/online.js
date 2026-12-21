@@ -36,6 +36,7 @@ export {
   createPreloadWorkerPool,
 };
 import {
+  accessSaveBackup,
   deleteOpfsGame,
   exportSaveSlotZip,
   getOpfsGameDir,
@@ -327,7 +328,6 @@ export function isOnlineConsentGranted(settings) {
 
 let sharedChunkStore = null;
 let catalogPromise = null;
-const memoryBackups = new Map(); // saveKey -> Uint8Array fallback when OPFS unavailable
 
 export function getSharedRemoteChunkStore(cacheLimitMb = 512) {
   const bytes = Math.max(64, Number(cacheLimitMb) || 512) * 1024 * 1024;
@@ -721,22 +721,10 @@ export async function fetchAllCgManifest(cdnBaseUrl = DEFAULT_CDN_BASE_URL, fetc
   return parsed;
 }
 
-async function saveBackupZip(saveKey, zipBytes) {
-  const safeName = `${makeSafeOpfsKey(saveKey)}.zip`;
-  memoryBackups.set(saveKey, zipBytes);
-  if (isOpfsSupported()) {
-    try {
-      const root = await navigator.storage.getDirectory();
-      const dir = await root.getDirectoryHandle(OPFS_BACKUPS_ROOT, { create: true });
-      await writeFileToOpfs(dir, safeName, zipBytes);
-    } catch {
-      // memory fallback already saved
-    }
-  }
-}
-
-export async function readSaveBackupZip(saveKey) {
-  if (memoryBackups.has(saveKey)) return memoryBackups.get(saveKey);
+export async function readSaveBackupZip(saveKey, idb = globalThis.indexedDB) {
+  const backup = await accessSaveBackup(idb, saveKey);
+  if (backup) return backup;
+  // Retain access to OPFS backups created by previous releases.
   if (isOpfsSupported()) {
     try {
       const safeName = `${makeSafeOpfsKey(saveKey)}.zip`;
@@ -868,28 +856,27 @@ export async function installAllCgSave({
     }
   }
 
-  // Backup any existing save slot before overwriting
+  // The slot writer covers the original snapshot, durable backup and replacement.
   let backedUp = false;
-  try {
-    const existingZip = await exportSaveSlotZip(saveKey, idb);
-    if (existingZip && existingZip.byteLength > 0) {
-      await saveBackupZip(saveKey, existingZip);
+  const imported = await importSaveZipToSlot(saveKey, bytes, idb, {
+    async beforeWrite() {
+      const existing = await exportSaveSlotZip(saveKey, idb);
+      if (!existing) return;
+      await accessSaveBackup(idb, saveKey, existing);
       backedUp = true;
-    }
-  } catch {
-    // non-fatal if slot was empty
-  }
-
-  const imported = await importSaveZipToSlot(saveKey, bytes, idb);
-  if (gid === 'rance10') {
-    await mirrorRance10UnlockFilesInIdbfs(saveKey, idb, zipSaveDataNames).catch(() => {});
-  }
+    },
+    async afterWrite() {
+      if (gid === 'rance10') {
+        await mirrorRance10UnlockFilesInIdbfs(saveKey, idb, zipSaveDataNames);
+      }
+    },
+  });
   requestPersistentStorage().catch(() => {});
   return { ...imported, backedUp, pack };
 }
 
 export async function restoreSaveBackup(saveKey, idb = globalThis.indexedDB) {
-  const backup = await readSaveBackupZip(saveKey);
+  const backup = await readSaveBackupZip(saveKey, idb);
   if (!backup) {
     throw new Error('No saved backup found for this slot');
   }
@@ -1427,10 +1414,11 @@ export async function fetchGameManifest(
   slug,
   cdnBaseUrl = DEFAULT_CDN_BASE_URL,
   fetchFn = globalThis.fetch?.bind(globalThis),
+  signal = null,
 ) {
   const base = normalizeCdnBaseUrl(cdnBaseUrl);
   const url = `${base}/${encodeURIComponent(slug)}/manifest.json`;
-  const res = await fetchFn(url, { mode: 'cors' });
+  const res = await fetchFn(url, { mode: 'cors', signal });
   if (!res || !res.ok) {
     throw new Error(`Game manifest HTTP ${res?.status || 'ERR'} (${slug})`);
   }
@@ -1591,7 +1579,7 @@ export async function resolveOnlineStreamingFiles(
   if (!slug) throw new Error('Missing catalog slug for online streaming game');
 
   onProgress?.({ phase: 'manifest', done: 0, total: 1 });
-  const manifest = await fetchGameManifest(slug, cdnBaseUrl, fetchFn);
+  const manifest = await fetchGameManifest(slug, cdnBaseUrl, fetchFn, signal);
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
   const store = chunkStore || getSharedRemoteChunkStore();
@@ -1657,10 +1645,11 @@ export async function resolveOnlineStreamingFiles(
         if (coreDir) {
           try {
             const existing = await getOpfsFileAtPath(coreDir, item.path);
-            if (existing && existing.size === item.size) {
+            if (await matchesManifest(existing, item, linked.signal)) {
               fileObj = existing;
             }
           } catch {
+            if (linked.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             // cache miss
           }
         }
@@ -1813,6 +1802,22 @@ export async function resolveOnlineStreamingFiles(
   return { fileMap, manifest, detected };
 }
 
+// File size alone cannot distinguish two releases. Use the browser's native
+// digest for small files and bounded reads when resuming large offline archives.
+async function matchesManifest(file, item, signal) {
+  if (!file || file.size !== item.size || !item.sha256) return false;
+  if (file.size <= 32 * 1024 * 1024) {
+    return (await sha256Hex(await file.arrayBuffer())) === item.sha256;
+  }
+  const hash = createSha256Hasher();
+  const chunk = 4 * 1024 * 1024;
+  for (let offset = 0; offset < file.size; offset += chunk) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    hash.update(new Uint8Array(await file.slice(offset, offset + chunk).arrayBuffer()));
+  }
+  return hash.digestHex() === item.sha256;
+}
+
 async function getOpfsFileAtPath(dirHandle, relPath) {
   const segs = sanitizeZipPath(relPath).split('/').filter(Boolean);
   if (segs.length === 0) return null;
@@ -1843,7 +1848,7 @@ export async function downloadOnlineGameOffline(
   }
 
   const slug = catalogEntry.slug || catalogEntry.id;
-  const manifest = await fetchGameManifest(slug, cdnBaseUrl, fetchFn);
+  const manifest = await fetchGameManifest(slug, cdnBaseUrl, fetchFn, signal);
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
   const downloadFiles = manifest.files.filter(
@@ -1862,13 +1867,14 @@ export async function downloadOnlineGameOffline(
   for (const item of looseFiles) {
     try {
       const existing = await getOpfsFileAtPath(gameDir, item.path);
-      if (existing && existing.size === item.size) {
+      if (await matchesManifest(existing, item, signal)) {
         alreadyHavePaths.add(item.path);
         alreadyHaveBytes += item.size;
       }
     } catch {
       // not downloaded yet
     }
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   }
 
   const remainingBytes = Math.max(0, totalBytes - alreadyHaveBytes);

@@ -103,6 +103,7 @@ const state = {
   activeRuntime: null,
   activeGame: null,
   launching: false,
+  exiting: false,
   launchToken: 0,
   prefs: loadPlayerPrefs(),
   prefsSaveTimer: null,
@@ -1375,6 +1376,7 @@ async function startGame(game, options = {}) {
     setPlayerLoading(true, t(game.sourceType === 'online-stream' ? 'player.loadingManifest' : 'player.loading'));
 
     const abortBackToLibrary = () => {
+      if (isCancelled()) return;
       stopStreamingPreload();
       stopCanvasFitObservers();
       resetPlayerOrientation();
@@ -1386,17 +1388,21 @@ async function startGame(game, options = {}) {
       document.title = t('app.title');
     };
 
+    const onNetworkActivity = (event) => {
+      if (!isCancelled()) handleStreamNetworkActivity(event);
+    };
     const chunkStore = getSharedRemoteChunkStore(state.onlineSettings.cacheLimitMb);
 
     if (game.sourceType === 'online-stream') {
       state.launchAbortController?.abort();
-      state.launchAbortController = new AbortController();
+      const controller = new AbortController();
+      state.launchAbortController = controller;
       try {
         const resolved = await resolveOnlineStreamingFiles(game, {
           cdnBaseUrl: state.onlineSettings.cdnBaseUrl,
           chunkStore,
-          signal: state.launchAbortController.signal,
-          onNetworkActivity: handleStreamNetworkActivity,
+          signal: controller.signal,
+          onNetworkActivity,
           onProgress: (info) => {
             if (isCancelled()) return;
             if (info?.phase === 'manifest') {
@@ -1414,6 +1420,7 @@ async function startGame(game, options = {}) {
             }
           },
         });
+        if (isCancelled()) return;
         fileMap = resolved.fileMap;
         const det = resolved.detected;
         launchGame = {
@@ -1446,11 +1453,7 @@ async function startGame(game, options = {}) {
         showToast(t('toast.launchFailed', { reason: err?.message || String(err) }), { duration: 5000 });
         return;
       } finally {
-        state.launchAbortController = null;
-      }
-      if (isCancelled()) {
-        abortBackToLibrary();
-        return;
+        if (state.launchAbortController === controller) state.launchAbortController = null;
       }
     } else {
       // Update lastPlayedAt asynchronously for local games
@@ -1477,9 +1480,10 @@ async function startGame(game, options = {}) {
           fileMap = await applyVirtualOverlays(
             { ...launchGame, onlineOverlays: safeOverlays },
             fileMap,
-            { chunkStore, onNetworkActivity: handleStreamNetworkActivity },
+            { chunkStore, onNetworkActivity },
           );
           launchGame = await resolveLaunchTargetAfterOverlays(launchGame, fileMap);
+          if (isCancelled()) return;
           state.activeGame = launchGame;
         } catch (err) {
           if (isCancelled()) {
@@ -1644,7 +1648,11 @@ async function startGame(game, options = {}) {
           if (isCancelled()) return;
           updateCtrlSkipUi(activated);
         },
+        onSyncError: (err) => {
+          if (!isCancelled()) showSaveError(err);
+        },
         onSyncComplete: () => {
+          if (isCancelled()) return;
           // Subtle indicator via button pulse without noisy toast on auto-sync
           els.btnSaveSync.classList.add('is-synced');
           setTimeout(() => els.btnSaveSync.classList.remove('is-synced'), 900);
@@ -1692,10 +1700,8 @@ async function startGame(game, options = {}) {
           });
       }
     } catch (err) {
+      if (err?.code === 'LAUNCH_ABORTED' || isCancelled()) return;
       stopStreamingPreload();
-      if (err?.code === 'LAUNCH_ABORTED' || isCancelled()) {
-        return;
-      }
       stopCanvasFitObservers();
       resetPlayerOrientation();
       setPlayerLoading(false);
@@ -1703,7 +1709,9 @@ async function startGame(game, options = {}) {
       els.libraryView.hidden = false;
       state.activeGame = null;
       document.title = t('app.title');
-      if (err?.code === 'ENGINE_MISSING') {
+      if (err?.code === 'SAVE_BUSY') {
+        showSaveError(err);
+      } else if (err?.code === 'ENGINE_MISSING') {
         showToast(
           t('toast.engineMissing', { engine: engineDisplayName(game.engine), url: err.url }),
           { duration: 6000 },
@@ -1717,7 +1725,7 @@ async function startGame(game, options = {}) {
       prewarmedAudioCtx.close?.().catch(() => {});
     }
     prewarmedAudioCtx = null;
-    if (!state.activeRuntime && els.playerView?.hidden) {
+    if (!isCancelled() && !state.activeRuntime && els.playerView?.hidden) {
       resetPlayerOrientation();
     }
     if (myToken === state.launchToken) {
@@ -1726,7 +1734,28 @@ async function startGame(game, options = {}) {
   }
 }
 
+function showSaveError(err) {
+  const message = err?.code === 'SAVE_BUSY'
+    ? t('toast.saveBusy')
+    : t('toast.saveFailed', { reason: err?.message || String(err) });
+  showToast(message, { duration: 6500 });
+}
+
 async function exitToLibrary() {
+  if (state.exiting) return;
+  if (state.activeRuntime) {
+    // Keep the player, its controls and launch token intact until the flush commits.
+    state.exiting = true;
+    flushPersistPrefs();
+    showToast(t('player.backConfirm'), { persist: true });
+    try {
+      await state.activeRuntime.stop({ reload: true });
+    } catch (err) {
+      state.exiting = false;
+      showSaveError(err);
+    }
+    return;
+  }
   state.launchToken += 1;
   state.launching = false;
   state.launchAbortController?.abort();
@@ -1743,16 +1772,9 @@ async function exitToLibrary() {
   state.lastDisplayBackingH = 0;
   releaseAllVirtualInputs();
   updateHudDrawerOpen(false);
-  if (!state.activeRuntime) {
-    els.playerView.hidden = true;
-    els.libraryView.hidden = false;
-    state.activeGame = null;
-    return;
-  }
-  showToast(t('player.backConfirm'), { persist: true });
-  const rt = state.activeRuntime;
-  state.activeRuntime = null;
-  await rt.stop({ reload: true });
+  els.playerView.hidden = true;
+  els.libraryView.hidden = false;
+  state.activeGame = null;
 }
 
 /* ==========================================================================
@@ -2108,9 +2130,13 @@ function renderSaveModal() {
         return;
       }
       state.confirmDeleteSaveKey = null;
-      await deleteSaveSlot(slot.saveKey);
-      showToast(t('toast.saveDeleted', { key: slot.saveKey }));
-      await refreshSaves();
+      try {
+        await deleteSaveSlot(slot.saveKey);
+        showToast(t('toast.saveDeleted', { key: slot.saveKey }));
+        await refreshSaves();
+      } catch (err) {
+        showSaveError(err);
+      }
     });
 
     actions.append(exportBtn, importBtn, delBtn);
@@ -2120,17 +2146,28 @@ function renderSaveModal() {
 }
 
 async function handleExportSave(saveKey, gameId) {
-  if (state.activeRuntime && state.activeGame?.saveKey === saveKey) {
-    await state.activeRuntime.syncSaves().catch(() => {});
+  try {
+    const runtime = state.activeGame?.saveKey === saveKey ? state.activeRuntime : null;
+    let syncFailed = false;
+    if (runtime) {
+      try {
+        await runtime.syncSaves();
+      } catch {
+        syncFailed = true;
+      }
+    }
+    // Even after a failed write, allow an emergency download of the live files.
+    const zipBytes = runtime ? runtime.exportSaves() : await exportSaveSlotZip(saveKey);
+    if (!zipBytes) {
+      showToast(t('toast.saveNoFiles'));
+      return;
+    }
+    const fileName = `${gameId || 'game'}-saves.zip`;
+    triggerDownload(zipBytes, fileName, 'application/zip');
+    showToast(t(syncFailed ? 'toast.saveExportedUnsynced' : 'toast.saveExported', { name: fileName }));
+  } catch (err) {
+    showSaveError(err);
   }
-  const zipBytes = await exportSaveSlotZip(saveKey);
-  if (!zipBytes) {
-    showToast(t('toast.saveNoFiles'));
-    return;
-  }
-  const fileName = `${gameId || 'game'}-saves.zip`;
-  triggerDownload(zipBytes, fileName, 'application/zip');
-  showToast(t('toast.saveExported', { name: fileName }));
 }
 
 /* ==========================================================================
@@ -2412,6 +2449,8 @@ async function handleQuickSaveDelete(slot) {
     } else {
       showToast(t('qs.failed', { reason: res?.error || 'delete_failed' }));
     }
+  } catch (err) {
+    showSaveError(err);
   } finally {
     state.qsBusy = false;
     if (!els.panelModal.hidden && state.panelActiveTab === 'quicksave') {
@@ -3763,6 +3802,7 @@ function bindEvents() {
         showToast(t('toast.zipEncrypted'), { duration: 5000 });
         return;
       }
+      if (err?.code === 'SAVE_BUSY') return showSaveError(err);
       showToast(t('toast.saveImportFailed', { reason: err?.message || String(err) }), { duration: 4500 });
     }
   });
@@ -4112,6 +4152,7 @@ function bindEvents() {
         if (latest) await renderGameSettingsOnlineSection(latest, catalogId, modalGen);
       }
     } catch (err) {
+      if (err?.code === 'SAVE_BUSY') return showSaveError(err);
       showToast(t('online.failed', { reason: err?.message || String(err) }), { duration: 4500 });
       if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
         els.btnGsAllCg.disabled = false;
@@ -4127,6 +4168,7 @@ function bindEvents() {
       await refreshSaves();
       showToast(t('online.backupRestored', { count: res.count }), { duration: 4000 });
     } catch (err) {
+      if (err?.code === 'SAVE_BUSY') return showSaveError(err);
       showToast(t('online.failed', { reason: err?.message || String(err) }), { duration: 4200 });
     }
   });
@@ -4458,7 +4500,7 @@ function bindEvents() {
       await state.activeRuntime.syncSaves();
       showToast(t('toast.saveSynced'));
     } catch (err) {
-      showToast(t('toast.launchFailed', { reason: err?.message || String(err) }));
+      showSaveError(err);
     }
   });
 

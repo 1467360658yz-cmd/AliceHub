@@ -165,7 +165,7 @@ function readUint64LE(dv, offset) {
  * Returns { entries, totalUncompressedBytes }.
  * Each entry exposes: { path, rawName, method, compressedSize, size, crc32, readBytes(maxBytes?), openStream(), extract() }.
  */
-export async function openZip(blobOrBytes) {
+export async function openZip(blobOrBytes, { strictPaths = false } = {}) {
   const source = wrapSource(blobOrBytes);
   if (source.size < 22) {
     throw new Error('Invalid ZIP archive: file too small');
@@ -227,7 +227,8 @@ export async function openZip(blobOrBytes) {
   let totalUncompressedBytes = 0;
   let ptr = 0;
 
-  for (let i = 0; i < entryCount && ptr + 46 <= cdBytes.byteLength; i++) {
+  for (let i = 0; i < entryCount; i++) {
+    if (ptr + 46 > cdBytes.byteLength) throw new Error('Truncated ZIP Central Directory');
     if (cdView.getUint32(ptr, true) !== SIG_CDH) {
       throw new Error(`Invalid ZIP Central Directory header at offset ${ptr}`);
     }
@@ -291,6 +292,7 @@ export async function openZip(blobOrBytes) {
       throw err;
     }
     const safePath = sanitizeZipPath(rawName);
+    if (!safePath && strictPaths) throw new Error('Invalid ZIP entry path');
     if (!safePath) continue; // Guard against Zip Slip
 
     totalUncompressedBytes += uncompSize;
@@ -352,9 +354,9 @@ function createZipEntry(source, meta) {
     throw new Error(`Unsupported ZIP compression method ${meta.method} for ${meta.path}`);
   }
 
-  async function readBytes(maxBytes = undefined) {
+  async function readBytes(maxBytes = undefined, full = false) {
     const limit = typeof maxBytes === 'number' && maxBytes >= 0 ? Math.min(maxBytes, meta.size) : meta.size;
-    if (limit === 0) return new Uint8Array(0);
+    if (!full && limit === 0) return new Uint8Array(0);
     const dataOffset = await resolveDataOffset();
 
     if (meta.method === 0) {
@@ -367,7 +369,7 @@ function createZipEntry(source, meta) {
     let collected = 0;
     let finished = false;
     try {
-      while (collected < limit) {
+      while (full || collected < limit) {
         const { value, done } = await reader.read();
         if (done) {
           finished = true;
@@ -376,6 +378,7 @@ function createZipEntry(source, meta) {
         if (!value || value.byteLength === 0) continue;
         const needed = limit - collected;
         if (value.byteLength > needed) {
+          if (full) throw new Error(`ZIP size mismatch for ${meta.path}`);
           chunks.push(value.subarray(0, needed));
           collected += needed;
           break;
@@ -409,7 +412,16 @@ function createZipEntry(source, meta) {
     localHeaderOffset: meta.localHeaderOffset,
     openStream,
     readBytes,
-    extract: () => readBytes(),
+    async extract() {
+      if (meta.method === 0 && meta.compressedSize !== meta.size) {
+        throw new Error(`ZIP size mismatch for ${meta.path}`);
+      }
+      const bytes = await readBytes(undefined, true);
+      if (bytes.byteLength !== meta.size || crc32(bytes) !== meta.crc32) {
+        throw new Error(`ZIP size or CRC32 mismatch for ${meta.path}`);
+      }
+      return bytes;
+    },
   };
 }
 

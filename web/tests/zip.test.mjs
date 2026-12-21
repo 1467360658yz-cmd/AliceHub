@@ -122,6 +122,18 @@ describe('zip.js — Stored ZIP writer & streaming reader round-trip', () => {
     assert.equal(empty.byteLength, 0);
   });
 
+  it('validates full deflate length and CRC even when partial reads succeed', async () => {
+    for (const [offset, value] of [[24, 2], [24, 9], [16, 0]]) {
+      const zip = buildRawZip([{ name: 'slot.sav', data: 'save', method: 8 }]);
+      const view = new DataView(zip.buffer);
+      const central = view.getUint32(zip.length - 6, true);
+      view.setUint32(central + offset, value, true);
+      const entry = (await openZip(zip)).entries[0];
+      assert.equal((await entry.readBytes(1)).length, 1);
+      await assert.rejects(entry.extract(), /size|CRC32/);
+    }
+  });
+
   it('decompresses Deflate (method 8) entries via DecompressionStream and supports partial header reads', async () => {
     const bigText = 'AliceSoft System 4 Save Payload\n'.repeat(500);
     const bigBytes = new TextEncoder().encode(bigText);

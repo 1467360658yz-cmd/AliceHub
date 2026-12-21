@@ -9,7 +9,7 @@ import {
   createXSystem35Bridge,
   PCM_WORKLET_PROCESSOR_CODE,
 } from './audio_bridge.js';
-import { openIdbfsDb } from './storage.js';
+import { acquireSaveWriter, exportLiveSaveZip, mountGameSaves, openIdbfsDb } from './storage.js';
 import { fetchAssetWithCache } from './asset_cache.js';
 
 const ENGINE_SCRIPTS = Object.freeze({
@@ -397,6 +397,16 @@ export async function launchGameRuntime({
   let handleContextLost = null;
   let handleContextRestored = null;
   let syncHookRef = null;
+  let releaseWriter = null;
+  let saveDb = null;
+  let syncFailed = false;
+
+  function closeSaveSession() {
+    saveDb?.close();
+    saveDb = null;
+    releaseWriter?.();
+    releaseWriter = null;
+  }
 
   // xsystem4 dedicated AudioWorklet ring-buffer & pre-warmed playback AudioContext
   let xsystem4AudioCtx = null;
@@ -525,6 +535,7 @@ export async function launchGameRuntime({
   const cleanupOnLaunchFailure = () => {
     stopped = true;
     stopping = true;
+    closeSaveSession();
     if (listenersAttached) {
       if (handleVisibility) document.removeEventListener('visibilitychange', handleVisibility);
       if (handlePageHide) window.removeEventListener('pagehide', handlePageHide);
@@ -560,8 +571,14 @@ export async function launchGameRuntime({
       onTitleChange,
       onWindowSizeChanged,
       onSkipStateChange,
-      onSyncComplete,
-      onSyncError,
+      onSyncComplete: () => {
+        syncFailed = false;
+        onSyncComplete?.();
+      },
+      onSyncError: (err) => {
+        syncFailed = true;
+        onSyncError?.(err);
+      },
       onExit: (code) => {
         onExit?.(code);
         return -1;
@@ -625,14 +642,15 @@ export async function launchGameRuntime({
       return resolvedAssets;
     });
 
-    // Preflight `/save` IndexedDB schema (timestamp index) in parallel with WASM load
-    const idbfsPreflightPromise = openIdbfsDb()
-      .then((db) => {
-        db.close();
-      })
-      .catch(() => {
-        // Fall back to IDBFS's own DB initialization if IndexedDB preflight fails.
-      });
+    // Hold the lock before taking a snapshot and through the final successful flush.
+    const idbfsPreflightPromise = (async () => {
+      const release = await acquireSaveWriter(game.saveKey);
+      if (stopped) return release();
+      releaseWriter = release;
+      const db = await openIdbfsDb();
+      if (stopped) return db.close();
+      saveDb = db;
+    })();
 
     const applyInitialEnv = (mod, assets) => {
       if (!mod?.ENV || envApplied) return;
@@ -921,12 +939,11 @@ export async function launchGameRuntime({
     onStatus?.('syncingSaves');
     ensureFsDir(FS, '/save');
     const idbfs = FS.filesystems?.IDBFS || wasmModule.IDBFS;
-    if (idbfs) {
-      FS.mount(idbfs, {}, '/save');
-      await new Promise((resolve, reject) => {
-        FS.syncfs(true, (err) => (err ? reject(err) : resolve()));
-      });
-    }
+    if (!idbfs) throw new Error('Emscripten module does not expose IDBFS');
+    mountGameSaves(FS, idbfs, saveDb, game.saveKey);
+    await new Promise((resolve, reject) => {
+      FS.syncfs(true, (err) => (err ? reject(err) : resolve()));
+    });
     checkAborted();
     ensureFsDir(FS, `/save/${game.saveKey}`);
 
@@ -970,7 +987,7 @@ export async function launchGameRuntime({
     };
     handleBeforeUnload = (e) => {
       if (stopped || stopping) return;
-      if (bridge?.hasPendingSync?.()) {
+      if (syncFailed || bridge?.hasPendingSync?.()) {
         bridge.flushSyncFs().catch(() => {});
         e.preventDefault();
         e.returnValue = '';
@@ -1292,7 +1309,7 @@ export async function launchGameRuntime({
     }
     if (typeof wasmModule._alicehub_xsystem4_quicksave_poll_json !== 'function') {
       if (!isLoad) {
-        await bridge.flushSyncFs().catch(() => {});
+        await bridge.flushSyncFs();
       }
       return { ok: true, slot };
     }
@@ -1304,7 +1321,7 @@ export async function launchGameRuntime({
       const resObj = safeParseJson(pollText, { ready: false });
       if (resObj?.ready) {
         if (!isLoad && resObj.ok) {
-          await bridge.flushSyncFs().catch(() => {});
+          await bridge.flushSyncFs();
         }
         return resObj;
       }
@@ -1319,7 +1336,7 @@ export async function launchGameRuntime({
     const text = readOwnedWasmString(wasmModule, wasmModule._alicehub_xsystem4_quicksave_delete_json(slot | 0));
     const parsed = safeParseJson(text, { ok: false, error: 'delete_failed' });
     if (parsed?.ok) {
-      await bridge.flushSyncFs().catch(() => {});
+      await bridge.flushSyncFs();
     }
     return parsed;
   }
@@ -1430,8 +1447,9 @@ export async function launchGameRuntime({
     stopping = true;
     try {
       await syncSaves();
-    } catch {
-      // ensure teardown proceeds even if sync fails
+    } catch (err) {
+      stopping = false;
+      throw err;
     }
     stopped = true;
     if (listenersAttached) {
@@ -1454,6 +1472,7 @@ export async function launchGameRuntime({
     }
     lazyFs?.dispose();
     bridge.dispose({ keepStub: Boolean(reload) });
+    closeSaveSession();
     disposeXSystem4Audio();
 
     // Cleanly reset WASM/WebGL/Asyncify state when returning to Library
@@ -1534,6 +1553,7 @@ export async function launchGameRuntime({
     getLazyFsStats: () => (lazyFs ? { ...lazyFs.cache.stats } : null),
     captureScreenshot,
     syncSaves,
+    exportSaves: () => exportLiveSaveZip(FS, game.saveKey),
     unlockAudio,
     sendKey: (code, key, keyCode, down) => dispatchSyntheticKey(canvas, code, key, keyCode, down),
     stop,
