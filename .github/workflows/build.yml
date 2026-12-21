@@ -12,6 +12,7 @@ on:
     # Tag pushes ignore path filters, so pushing a release tag still builds and publishes.
     paths-ignore:
       - '**/*.md'
+      - '.github/FUNDING.yml'
       - 'docs/.nojekyll'
       - 'docs/CNAME'
       - 'docs/index.html'
@@ -23,6 +24,7 @@ on:
   pull_request:
     paths-ignore:
       - '**/*.md'
+      - '.github/FUNDING.yml'
       - 'docs/.nojekyll'
       - 'docs/CNAME'
       - 'docs/index.html'
