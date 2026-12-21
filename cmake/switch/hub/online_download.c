@@ -186,7 +186,9 @@ static CURL *acquire_curl(const char *url, OnlineTransfer *transfer)
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "identity");
     curl_easy_setopt(curl, CURLOPT_HTTP_CONTENT_DECODING, 0L);
 #ifdef ALICEHUB_VITA
-    /* 2.4 GHz Wi-Fi + 444 MHz ARM TLS 1.3 handshake + CA parsing need more headroom than desktop. */
+    /* 2.4 GHz Wi-Fi + 444 MHz ARM TLS handshake + CA parsing need more headroom than desktop.
+     * Pin HTTP/1.1 to avoid HTTP/2 multiplexing drops on embedded sceNet buffers. */
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
@@ -258,30 +260,69 @@ static void http_error(OnlineTransfer *transfer, const char *subject, long statu
     }
 }
 
+static bool wait_ms_cancellable(OnlineTransfer *transfer, unsigned wait);
+
+static bool transient_code(CURLcode result, long status)
+{
+    if (status >= 300)
+        return status == 408 || status == 425 || status == 429 || status >= 500;
+    switch (result) {
+    case CURLE_COULDNT_RESOLVE_HOST:
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_PARTIAL_FILE:
+    case CURLE_OPERATION_TIMEDOUT:
+    case CURLE_GOT_NOTHING:
+    case CURLE_SEND_ERROR:
+    case CURLE_RECV_ERROR:
+    case CURLE_SSL_CONNECT_ERROR:
+#if LIBCURL_VERSION_NUM >= 0x072600
+    case CURLE_HTTP2:
+#endif
+#if LIBCURL_VERSION_NUM >= 0x073100
+    case CURLE_HTTP2_STREAM:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool online_fetch_json(const char *id, const char *key, size_t limit, char **json, OnlineTransfer *transfer)
 {
     char url[ONLINE_URL_SIZE];
     if (!limit || limit > ONLINE_MANIFEST_LIMIT || !online_payload_url(id, key, url))
         return false;
-    CURL *curl = acquire_curl(url, transfer);
-    if (!curl)
-        return false;
-    char errbuf[CURL_ERROR_SIZE] = {0};
-    ManifestBody body = {.limit = limit};
-    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, manifest_body);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
-    CURLcode result = curl_easy_perform(curl);
-    long status = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    release_curl(transfer, curl, result != CURLE_OK);
-    if (result != CURLE_OK || status != 200) {
-        http_error(transfer, "Manifest", status, result, errbuf);
+    for (unsigned attempt = 1; attempt <= 3; ++attempt) {
+        if (stop(transfer))
+            return false;
+        CURL *curl = acquire_curl(url, transfer);
+        if (!curl)
+            return false;
+        if (attempt > 1) {
+            curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+            curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
+        }
+        char errbuf[CURL_ERROR_SIZE] = {0};
+        ManifestBody body = {.limit = limit};
+        curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, manifest_body);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+        CURLcode result = curl_easy_perform(curl);
+        long status = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+        release_curl(transfer, curl, result != CURLE_OK);
+        if (result == CURLE_OK && status == 200) {
+            *json = body.text;
+            return true;
+        }
         free(body.text);
-        return false;
+        http_error(transfer, "Manifest", status, result, errbuf);
+        if (stop(transfer) || attempt >= 3 || !transient_code(result, status))
+            return false;
+        if (!wait_ms_cancellable(transfer, 500u << (attempt - 1)))
+            return false;
     }
-    *json = body.text;
-    return true;
+    return false;
 }
 
 bool online_fetch_manifest(const char *id, OnlineManifest *manifest, OnlineTransfer *transfer)
@@ -712,28 +753,10 @@ static bool transient_failure(const Payload *p)
     if (p->storage_error)
         return false;
     if (p->status >= 300)
-        return p->status == 408 || p->status == 425 || p->status == 429 || p->status >= 500;
+        return transient_code(p->result, p->status);
     if (p->rejected || p->result == CURLE_OK)
         return false;
-    switch (p->result) {
-    case CURLE_COULDNT_RESOLVE_HOST:
-    case CURLE_COULDNT_CONNECT:
-    case CURLE_PARTIAL_FILE:
-    case CURLE_OPERATION_TIMEDOUT:
-    case CURLE_GOT_NOTHING:
-    case CURLE_SEND_ERROR:
-    case CURLE_RECV_ERROR:
-    case CURLE_SSL_CONNECT_ERROR:
-#if LIBCURL_VERSION_NUM >= 0x072600
-    case CURLE_HTTP2:
-#endif
-#if LIBCURL_VERSION_NUM >= 0x073100
-    case CURLE_HTTP2_STREAM:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    return transient_code(p->result, p->status);
 }
 
 static bool wait_ms_cancellable(OnlineTransfer *transfer, unsigned wait)

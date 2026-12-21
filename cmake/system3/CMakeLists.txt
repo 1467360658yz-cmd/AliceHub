@@ -8568,7 +8568,11 @@ alicehub_patch_replace(patched_nact_input
   [=[	TouchState active_touch = touch_state;
 	if (!ignore_pending_touch_tap) {
 		if (active_touch == TOUCH_NONE && pending_touch_tap != TOUCH_NONE &&
+#ifdef ALICEHUB_VITA
+		    static_cast<Uint32>(SDL_GetTicks() - pending_touch_tap_tick) <= 600u) {
+#else
 		    static_cast<Uint32>(SDL_GetTicks() - pending_touch_tap_tick) <= 250u) {
+#endif
 			active_touch = pending_touch_tap;
 		}
 		pending_touch_tap = TOUCH_NONE;

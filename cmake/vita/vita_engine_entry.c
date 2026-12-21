@@ -313,7 +313,9 @@ int main(int argc, char **argv)
     /* Disable rear touchpad (port 1 / touchId 2) before SDL_Init so fingers resting on the back
      * never emit phantom multi-touch events, and route ONLY the front touchscreen ("0") to mouse. */
     SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
-    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+    /* System 3 handles SDL_FINGER* directly (including 2-finger right-click and tap latching);
+     * synthetic touch->mouse events collide with wait_key_release() and stall right-clicks. */
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, game->engine == HUB_SYSTEM3 ? "0" : "1");
     SDL_SetHint("SDL_VITA_TOUCH_MOUSE_DEVICE", "0");
 #ifndef ALICEHUB_VITA_XSYSTEM4
     /* Use native SceGxm 2D renderer for xsystem35 and system3 (zero vitaGL / libshacccg dependency). */

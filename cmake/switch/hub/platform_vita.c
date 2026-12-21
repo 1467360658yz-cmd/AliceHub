@@ -909,7 +909,7 @@ bool hub_socket_acquire(void)
         bool net_ok = (sceNetShowNetstat() != (int)SCE_NET_ERROR_ENOTINIT);
         if (!net_ok) {
             SceNetInitParam param;
-            param.size = 1 * 1024 * 1024;
+            param.size = 2 * 1024 * 1024;
             vita_net_mem = malloc((size_t)param.size);
             if (vita_net_mem) {
                 param.memory = vita_net_mem;
