@@ -1001,6 +1001,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showGenericSelectCharDialog(genericSpec) }
                 )
             }
+            if (genericSpec.id == "evenicle2" || genericSpec.id == "evenicle2rance" || j.optJSONArray("modItems") != null) {
+                menuEntries.add(
+                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
+                )
+            }
         }
         if (!isLegacySystem3) {
             menuEntries.add(

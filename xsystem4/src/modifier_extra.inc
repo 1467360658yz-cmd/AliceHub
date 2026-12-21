@@ -605,6 +605,112 @@ static struct page *ex_ev2_status_at(struct page *sarr, int idx)
 	return ref ? vm_get_field_page(ref, "rf", NULL) : NULL;
 }
 
+static struct page *ex_ev2_item_array(void)
+{
+	struct page *imgr = vm_get_global_page("g_clItemManager", NULL);
+	struct page *ilist = vm_get_field_page(imgr, "m_clItemInfoList", NULL);
+	return vm_get_field_page(ilist, "m_ItemData", NULL);
+}
+
+static char *ex_ev2_item_name_utf8(struct page *it)
+{
+	if (vm_get_field_int(it, "m_Rank", NULL, 0) > 0) {
+		char *ranked = vm_dd_get_field_utf8(it, "m_NameWithRank", NULL);
+		if (ranked && ranked[0]) return ranked;
+		free(ranked);
+	}
+	char *disp = vm_dd_get_field_utf8(it, "m_DispName", NULL);
+	if (disp && disp[0]) return disp;
+	free(disp);
+	char *name = vm_dd_get_field_utf8(it, "m_Name", NULL);
+	if (name && name[0]) return name;
+	free(name);
+	return NULL;
+}
+
+static void ex_ev2_populate_items(cJSON *root)
+{
+	struct page *arr = ex_ev2_item_array();
+	int in_len = vm_dd_array_len(arr);
+	if (in_len <= 0) return;
+
+	cJSON *j_mod_items = cJSON_CreateArray();
+	int limit = in_len < 2048 ? in_len : 2048;
+	for (int i = 0; i < limit; i++) {
+		struct page *it = vm_safe_get_page(vm_dd_array_elem_slot(arr, i));
+		if (!it || it->type != STRUCT_PAGE || it->nr_vars < 12) continue;
+		if (vm_get_field_int(it, "m_Id", NULL, 0) == -2147483647) continue;
+		char *name_u = ex_ev2_item_name_utf8(it);
+		if (!name_u) continue;
+		char *desc_u = vm_dd_get_field_utf8(it, "m_Comment", NULL);
+		int item_type = vm_get_field_int(it, "m_Type", NULL, 0);
+		int cnt = vm_get_field_int(it, "m_HaveCount", NULL, 0);
+		char id_buf[32];
+		snprintf(id_buf, sizeof(id_buf), "%d", i);
+		cJSON *ji = cJSON_CreateObject();
+		cJSON_AddStringToObject(ji, "id", id_buf);
+		cJSON_AddNumberToObject(ji, "itemId", i);
+		cJSON_AddStringToObject(ji, "name", name_u);
+		cJSON_AddStringToObject(ji, "desc", desc_u ? desc_u : "");
+		cJSON_AddStringToObject(ji, "category", item_type == 0 ? "consumable" : "equip");
+		cJSON_AddNumberToObject(ji, "type", item_type);
+		cJSON_AddNumberToObject(ji, "count", cnt);
+		cJSON_AddNumberToObject(ji, "maxCount", 99);
+		cJSON_AddBoolToObject(ji, "stackable", true);
+		cJSON_AddItemToArray(j_mod_items, ji);
+		free(name_u);
+		free(desc_u);
+	}
+	if (cJSON_GetArraySize(j_mod_items) > 0) {
+		cJSON_AddStringToObject(root, "modItemKind", "item");
+		cJSON_AddItemToObject(root, "modItems", j_mod_items);
+	} else {
+		cJSON_Delete(j_mod_items);
+	}
+}
+
+static void ex_ev2_apply_item_edits(cJSON *act)
+{
+	struct page *arr = ex_ev2_item_array();
+	int in_len = vm_dd_array_len(arr);
+	if (in_len <= 0) return;
+
+	for (int pass = 0; pass < 2; pass++) {
+		cJSON *node = cJSON_GetObjectItem(act, pass == 0 ? "modItemEdit" : "modItemEdits");
+		if (!node) continue;
+		int cnt = pass == 0 ? (cJSON_IsObject(node) ? 1 : 0) : (cJSON_IsArray(node) ? cJSON_GetArraySize(node) : 0);
+		for (int k = 0; k < cnt; k++) {
+			cJSON *ie = pass == 0 ? node : cJSON_GetArrayItem(node, k);
+			if (!ie || !cJSON_IsObject(ie)) continue;
+			int idx = -1;
+			cJSON *jid = cJSON_GetObjectItem(ie, "id");
+			cJSON *jiid = cJSON_GetObjectItem(ie, "itemId");
+			if (jiid && cJSON_IsNumber(jiid)) idx = jiid->valueint;
+			else if (jid && cJSON_IsString(jid) && jid->valuestring) idx = atoi(jid->valuestring);
+			if (idx < 0 || idx >= in_len) continue;
+			struct page *it = vm_safe_get_page(vm_dd_array_elem_slot(arr, idx));
+			if (!it || it->type != STRUCT_PAGE || it->nr_vars < 12) continue;
+			if (vm_get_field_int(it, "m_Id", NULL, 0) == -2147483647) continue;
+			char *name_u = ex_ev2_item_name_utf8(it);
+			if (!name_u) continue;
+			free(name_u);
+			int32_t cur = vm_get_field_int(it, "m_HaveCount", NULL, 0);
+			int32_t next = cur;
+			cJSON *jc = cJSON_GetObjectItem(ie, "count");
+			cJSON *ja = cJSON_GetObjectItem(ie, "add");
+			if (jc && cJSON_IsNumber(jc)) {
+				next = vm_dd_clamp(jc->valueint, 0, 99);
+			} else if (ja && cJSON_IsNumber(ja)) {
+				int64_t sum = (int64_t)cur + ja->valueint;
+				next = (int32_t)(sum < 0 ? 0 : (sum > 99 ? 99 : sum));
+			} else {
+				continue;
+			}
+			vm_set_field_int(it, "m_HaveCount", NULL, next);
+		}
+	}
+}
+
 static bool ex_ev2_get_money(int32_t *out)
 {
 	struct page *fref = vm_get_global_page("g_FlagReference", NULL);
@@ -675,6 +781,8 @@ static void ex_ev2_populate(cJSON *root)
 		added++;
 	}
 	cJSON_AddItemToObject(root, "exCharacters", chars);
+	if (sn > 0 && has_money)
+		ex_ev2_populate_items(root);
 }
 
 static void ex_ev2_locks(int mask)
@@ -766,15 +874,14 @@ static void ex_ev2_action(cJSON *act)
 	if (ex_json_cheat_is(act, "fullHeal")) ex_ev2_locks((1 << 1) | (1 << 3));
 	if (ex_json_cheat_is(act, "enemy1Hp")) ex_ev2_locks(1 << 4);
 	if (ex_json_cheat_is(act, "maxItems")) {
-		struct page *imgr = vm_get_global_page("g_clItemManager", NULL);
-		struct page *ilist = vm_get_field_page(imgr, "m_clItemInfoList", NULL);
-		struct page *arr = vm_get_field_page(ilist, "m_ItemData", NULL);
+		struct page *arr = ex_ev2_item_array();
 		for (int i = 0; i < vm_dd_array_len(arr); i++) {
 			struct page *it = vm_safe_get_page(vm_dd_array_elem_slot(arr, i));
 			if (it && vm_get_field_int(it, "m_HaveCount", NULL, 0) > 0)
 				vm_set_field_int(it, "m_HaveCount", NULL, 99);
 		}
 	}
+	ex_ev2_apply_item_edits(act);
 	cJSON *ce = cJSON_GetObjectItemCaseSensitive(act, "exCharEdit");
 	if (ce && cJSON_IsObject(ce)) {
 		struct page *sarr = vm_get_global_page("g_arfStatus", NULL);

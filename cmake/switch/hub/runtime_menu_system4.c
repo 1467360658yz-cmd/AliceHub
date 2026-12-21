@@ -919,6 +919,8 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         !strcmp(locks->game, "evenicle") ||
         !strcmp(locks->game, "eveniclerance") ||
         !strcmp(locks->game, "eveniclegaiden") ||
+        !strcmp(locks->game, "evenicle2") ||
+        !strcmp(locks->game, "evenicle2rance") ||
         !strcmp(locks->game, "rance01") ||
         !strcmp(locks->game, "rance03") ||
         !strcmp(locks->game, "rance10"))

@@ -396,3 +396,113 @@ int main(void)
     return 0;
 }
 """, [ROOT / "src/cJSON.c"], ["-lm"])
+
+    def test_evenicle2_item_modifier(self):
+        source = "src/modifier_extra.inc"
+        functions = "\n".join(extract_function(source, fn) for fn in (
+            "ex_ev2_item_array",
+            "ex_ev2_item_name_utf8",
+            "ex_ev2_populate_items",
+            "ex_ev2_apply_item_edits",
+        ))
+        compile_and_run(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cJSON.h"
+
+#define STRUCT_PAGE 1
+struct page {
+    int type, nr_vars;
+    int id, item_type, rank, count;
+    const char *name, *disp, *ranked, *comment;
+};
+static struct page g_mgr, g_list, g_arr;
+static struct page g_items[4];
+
+static struct page *vm_get_global_page(const char *key, const char *alt)
+{
+    (void)alt;
+    return strcmp(key, "g_clItemManager") == 0 ? &g_mgr : NULL;
+}
+static struct page *vm_get_field_page(struct page *p, const char *key, const char *alt)
+{
+    (void)alt;
+    if (p == &g_mgr && strcmp(key, "m_clItemInfoList") == 0) return &g_list;
+    if (p == &g_list && strcmp(key, "m_ItemData") == 0) return &g_arr;
+    return NULL;
+}
+static int vm_dd_array_len(struct page *p) { return p == &g_arr ? 4 : 0; }
+static int vm_dd_array_elem_slot(struct page *p, int i) { (void)p; return i; }
+static struct page *vm_safe_get_page(int slot) { return (slot >= 0 && slot < 4) ? &g_items[slot] : NULL; }
+static int vm_get_field_int(struct page *p, const char *key, const char *alt, int def)
+{
+    (void)alt;
+    if (!strcmp(key, "m_Id")) return p->id;
+    if (!strcmp(key, "m_Type")) return p->item_type;
+    if (!strcmp(key, "m_Rank")) return p->rank;
+    if (!strcmp(key, "m_HaveCount")) return p->count;
+    return def;
+}
+static void vm_set_field_int(struct page *p, const char *key, const char *alt, int val)
+{
+    (void)alt;
+    if (!strcmp(key, "m_HaveCount")) p->count = val;
+}
+static char *vm_dd_get_field_utf8(struct page *p, const char *key, const char *alt)
+{
+    (void)alt;
+    const char *s = NULL;
+    if (!strcmp(key, "m_Name")) s = p->name;
+    else if (!strcmp(key, "m_DispName")) s = p->disp;
+    else if (!strcmp(key, "m_NameWithRank")) s = p->ranked;
+    else if (!strcmp(key, "m_Comment")) s = p->comment;
+    return s ? strdup(s) : NULL;
+}
+static int vm_dd_clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
+""" + functions + r"""
+int main(void)
+{
+    /* [0] dummy sentinel, [1] consumable, [2] ranked weapon, [3] dropped empty slot */
+    g_items[0] = (struct page){ STRUCT_PAGE, 17, -2147483647, 0, 0, 0, "DUMMY", "DUMMY", "", "" };
+    g_items[1] = (struct page){ STRUCT_PAGE, 17, 10, 0, 0, 3, "Potion", "HP Potion", "", "Heals HP" };
+    g_items[2] = (struct page){ STRUCT_PAGE, 17, 20, 1, 2, 1, "Sword", "Iron Sword", "Iron Sword +2", "ATK+12" };
+    g_items[3] = (struct page){ STRUCT_PAGE, 17, -2147483648, 0, 0, 0, "", "", "", "" };
+
+    cJSON *root = cJSON_CreateObject();
+    ex_ev2_populate_items(root);
+    assert(strcmp(cJSON_GetObjectItem(root, "modItemKind")->valuestring, "item") == 0);
+    cJSON *arr = cJSON_GetObjectItem(root, "modItems");
+    assert(cJSON_GetArraySize(arr) == 2);
+    cJSON *it1 = cJSON_GetArrayItem(arr, 0);
+    assert(cJSON_GetObjectItem(it1, "itemId")->valueint == 1);
+    assert(strcmp(cJSON_GetObjectItem(it1, "name")->valuestring, "HP Potion") == 0);
+    assert(strcmp(cJSON_GetObjectItem(it1, "category")->valuestring, "consumable") == 0);
+    assert(cJSON_GetObjectItem(it1, "count")->valueint == 3);
+    assert(cJSON_GetObjectItem(it1, "maxCount")->valueint == 99);
+    cJSON *it2 = cJSON_GetArrayItem(arr, 1);
+    assert(cJSON_GetObjectItem(it2, "itemId")->valueint == 2);
+    assert(strcmp(cJSON_GetObjectItem(it2, "name")->valuestring, "Iron Sword +2") == 0);
+    assert(strcmp(cJSON_GetObjectItem(it2, "category")->valuestring, "equip") == 0);
+    cJSON_Delete(root);
+
+    /* Single modItemEdit sets count (clamped to [0, 99]). */
+    cJSON *a1 = cJSON_Parse("{\"modItemEdit\":{\"id\":\"1\",\"count\":50}}");
+    ex_ev2_apply_item_edits(a1);
+    assert(g_items[1].count == 50);
+    cJSON_Delete(a1);
+
+    /* Batch modItemEdits supports relative add with overflow clamping and ignores dummy/empty slots. */
+    cJSON *a2 = cJSON_Parse("{\"modItemEdits\":[{\"itemId\":1,\"add\":2147483647},{\"id\":\"2\",\"count\":0},{\"itemId\":0,\"count\":99},{\"itemId\":3,\"count\":5}]}");
+    ex_ev2_apply_item_edits(a2);
+    assert(g_items[1].count == 99);
+    assert(g_items[2].count == 0);
+    assert(g_items[0].count == 0);
+    assert(g_items[3].count == 0);
+    cJSON_Delete(a2);
+    return 0;
+}
+""", [ROOT / "src/cJSON.c"], ["-lm"])

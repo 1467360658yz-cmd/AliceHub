@@ -1177,7 +1177,7 @@ public sealed partial class RuntimeControlWindow : Window
 
     private static readonly HashSet<string> UnifiedItemPickerGames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "sengokurance", "dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden", "rance01", "rance03", "rance10",
+        "sengokurance", "dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden", "evenicle2", "evenicle2rance", "rance01", "rance03", "rance10",
     };
 
     private void RefreshSrItemsFromState(ModifierGameDefinition def, string rawStateJson)
