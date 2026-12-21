@@ -5,16 +5,16 @@ import {
 } from '../model/Types';
 import {
   accentCardWashStart,
-  accentOnDarkSurface,
   accentOnSurface,
-  contrastOnColor,
   createDefaultLightPalette,
   ThemePalette,
   tonalButtonBg,
   withAlphaHex
 } from '../model/Theme';
+import { GamepadDpad, gamepadButtonFill, gamepadButtonStroke } from './GamepadControls';
 import { SettingsService } from '../services/SettingsService';
 import {
+  AndroidTopBar,
   CardDivider,
   SectionHeader,
   StatusChip,
@@ -44,6 +44,7 @@ function saveGamepadLayout(gameKey: string, cfg: GamepadLayoutConfig): void {
 
 @Component
 export struct GamepadSettingsSheet {
+  @State private screenInset: number = 16;
   @Prop gameKey: string = '';
   @Prop gameTitle: string = '';
   @Prop accentHex: string = '#3F51B5';
@@ -103,10 +104,6 @@ export struct GamepadSettingsSheet {
 
   private tunedAccent(): string {
     return accentOnSurface(this.resolvedAccent(), this.palette);
-  }
-
-  private darkCanvasAccent(): string {
-    return accentOnDarkSurface(this.resolvedAccent(), '#141824');
   }
 
   private scaleFactor(): number {
@@ -275,34 +272,14 @@ export struct GamepadSettingsSheet {
   build() {
     Column() {
       // Flat Android Top App Bar
-      Row({ space: 6 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          Image($r('app.media.ic_arrow_back'))
-            .width(22)
-            .height(22)
-            .objectFit(ImageFit.Contain)
-            .fillColor(this.palette.textPrimary)
-        }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
-        .onClick(() => {
+      AndroidTopBar({
+        titleText: '手柄设置',
+        palette: this.palette,
+        screenInset: $screenInset,
+        onBack: () => {
           this.onClose();
-        })
-
-        Text('手柄设置')
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: 8, right: 16 })
-      .backgroundColor(this.palette.background)
-      .alignItems(VerticalAlign.Center)
+        }
+      })
 
       Scroll() {
         Column({ space: 12 }) {
@@ -489,36 +466,9 @@ export struct GamepadSettingsSheet {
                 .hitTestBehavior(HitTestMode.None)
 
               // 1. Draggable D-Pad
-              Stack({ alignContent: Alignment.Center }) {
-                Text('▲')
-                  .fontSize(9)
-                  .fontColor('#DCE3F2')
-                  .position({ x: this.dpadDiameter() * 0.5 - 5, y: 4 })
-                Text('▼')
-                  .fontSize(9)
-                  .fontColor('#DCE3F2')
-                  .position({ x: this.dpadDiameter() * 0.5 - 5, y: this.dpadDiameter() - 15 })
-                Text('◀')
-                  .fontSize(9)
-                  .fontColor('#DCE3F2')
-                  .position({ x: 5, y: this.dpadDiameter() * 0.5 - 6 })
-                Text('▶')
-                  .fontSize(9)
-                  .fontColor('#DCE3F2')
-                  .position({ x: this.dpadDiameter() - 15, y: this.dpadDiameter() * 0.5 - 6 })
-                Column()
-                  .width(12)
-                  .height(12)
-                  .borderRadius(6)
-                  .backgroundColor('#4DFFFFFF')
-              }
-              .width(this.dpadDiameter())
-              .height(this.dpadDiameter())
-              .borderRadius(this.dpadDiameter() / 2)
-              .backgroundColor(this.draggingId === 'dpad' ? withAlphaHex(this.darkCanvasAccent(), 0x80) : '#66181F2E')
-              .border({
-                width: this.draggingId === 'dpad' ? 2 : 1.5,
-                color: this.draggingId === 'dpad' ? this.darkCanvasAccent() : '#66FFFFFF'
+              GamepadDpad({
+                diameter: this.dpadDiameter(),
+                dragging: this.draggingId === 'dpad'
               })
               .opacity(this.alphaFactor())
               .position({
@@ -532,15 +482,15 @@ export struct GamepadSettingsSheet {
                 Text(this.abxySwap ? 'B' : 'A')
                   .fontSize(13)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(contrastOnColor(this.darkCanvasAccent()))
+                  .fontColor('#FFFFFF')
               }
               .width(this.actionDiameter())
               .height(this.actionDiameter())
               .borderRadius(this.actionDiameter() / 2)
-              .backgroundColor(this.darkCanvasAccent())
+              .backgroundColor(gamepadButtonFill(this.draggingId === 'btnA'))
               .border({
-                width: this.draggingId === 'btnA' ? 2.5 : 1.5,
-                color: '#CCFFFFFF'
+                width: this.draggingId === 'btnA' ? 2 : 1.3,
+                color: gamepadButtonStroke(this.draggingId === 'btnA')
               })
               .opacity(this.alphaFactor())
               .position({
@@ -559,10 +509,10 @@ export struct GamepadSettingsSheet {
               .width(this.actionDiameter())
               .height(this.actionDiameter())
               .borderRadius(this.actionDiameter() / 2)
-              .backgroundColor(this.draggingId === 'btnB' ? '#CCBF2B23' : '#80232B3D')
+              .backgroundColor(gamepadButtonFill(this.draggingId === 'btnB'))
               .border({
-                width: this.draggingId === 'btnB' ? 2 : 1.5,
-                color: this.draggingId === 'btnB' ? '#FFFFFF' : '#7AFFFFFF'
+                width: this.draggingId === 'btnB' ? 2 : 1.3,
+                color: gamepadButtonStroke(this.draggingId === 'btnB')
               })
               .opacity(this.alphaFactor())
               .position({
@@ -581,10 +531,10 @@ export struct GamepadSettingsSheet {
               .width(this.menuDiameter())
               .height(this.menuDiameter())
               .borderRadius(this.menuDiameter() / 2)
-              .backgroundColor(this.draggingId === 'btnMenu' ? withAlphaHex(this.darkCanvasAccent(), 0xB0) : '#801F2738')
+              .backgroundColor(gamepadButtonFill(this.draggingId === 'btnMenu'))
               .border({
-                width: this.draggingId === 'btnMenu' ? 2 : 1.2,
-                color: this.draggingId === 'btnMenu' ? '#FFFFFF' : '#66FFFFFF'
+                width: this.draggingId === 'btnMenu' ? 2 : 1.3,
+                color: gamepadButtonStroke(this.draggingId === 'btnMenu')
               })
               .opacity(this.alphaFactor())
               .position({
@@ -603,10 +553,10 @@ export struct GamepadSettingsSheet {
               .width(this.ctrlWidth())
               .height(this.ctrlHeight())
               .borderRadius(this.ctrlHeight() / 2)
-              .backgroundColor(this.draggingId === 'btnCtrl' ? this.darkCanvasAccent() : '#801F2738')
+              .backgroundColor(gamepadButtonFill(this.draggingId === 'btnCtrl'))
               .border({
-                width: this.draggingId === 'btnCtrl' ? 2 : 1.2,
-                color: this.draggingId === 'btnCtrl' ? '#FFFFFF' : '#66FFFFFF'
+                width: this.draggingId === 'btnCtrl' ? 2 : 1.3,
+                color: gamepadButtonStroke(this.draggingId === 'btnCtrl')
               })
               .opacity(this.alphaFactor())
               .position({
@@ -651,7 +601,7 @@ export struct GamepadSettingsSheet {
           .backgroundColor(this.palette.surface)
           .border({ width: 1, color: this.palette.cardBorder })
         }
-        .padding({ left: 16, right: 16, top: 6, bottom: 28 })
+        .padding({ left: this.screenInset, right: this.screenInset, top: 8, bottom: 28 })
         .width('100%')
       }
       .align(Alignment.Top)

@@ -4,15 +4,16 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
 import {
   accentCardWashStart,
-  accentOnDarkSurface,
+  accentOnSurface,
   contrastOnColor,
+  createDefaultLightPalette,
+  ThemePalette,
   withAlphaHex
 } from '../model/Theme';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubQuickSave';
 const DEFAULT_MAX_SLOTS: number = 10;
-const CARD_SURFACE_DARK: string = '#1C202B';
 
 interface RawQuickSaveSlot {
   slot?: number;
@@ -59,6 +60,7 @@ export struct QuickSavePanel {
   @Prop gameId: string = '';
   @Prop engine: string = 'xsystem4';
   @Prop filesDir: string = '';
+  @Prop palette: ThemePalette = createDefaultLightPalette();
   @Prop accentColor: string = '#E14B86';
   onLoaded: () => void = () => {};
 
@@ -89,7 +91,7 @@ export struct QuickSavePanel {
   }
 
   private readableAccent(): string {
-    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+    return accentOnSurface(this.accentColor, this.palette);
   }
 
   private accentButtonInk(): string {
@@ -368,14 +370,14 @@ export struct QuickSavePanel {
           } else {
             Text('空槽位')
               .fontSize(10.5)
-              .fontColor('#6E778B')
+              .fontColor(this.palette.textMuted)
           }
         }
         .width(76)
         .height(44)
-        .backgroundColor(this.getSlot(slotNum).exists ? '#141720' : '#151822')
+        .backgroundColor(this.getSlot(slotNum).exists ? this.palette.background : this.palette.surfaceVariant)
         .borderRadius(8)
-        .border({ width: 1, color: this.getSlot(slotNum).exists ? '#33FFFFFF' : '#18FFFFFF' })
+        .border({ width: 1, color: this.getSlot(slotNum).exists ? this.palette.divider : this.palette.cardBorder })
         .clip(true)
         .flexShrink(0)
 
@@ -385,7 +387,7 @@ export struct QuickSavePanel {
             Text(`槽位 #${slotNum}`)
               .fontSize(13.5)
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.getSlot(slotNum).exists ? '#F2F4F8' : '#C2CADC')
+              .fontColor(this.getSlot(slotNum).exists ? this.palette.textPrimary : this.palette.textSecondary)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
 
@@ -393,14 +395,14 @@ export struct QuickSavePanel {
               Text('版本不兼容')
                 .fontSize(10)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#FF9C92')
-                .backgroundColor('#45201D')
+                .fontColor(this.palette.danger)
+                .backgroundColor(this.palette.dangerBg)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(100)
             } else if (this.getSlot(slotNum).exists && this.getSlot(slotNum).sizeBytes > 0) {
               Text(this.formatSize(this.getSlot(slotNum).sizeBytes))
                 .fontSize(10.5)
-                .fontColor('#8F9AB0')
+                .fontColor(this.palette.textMuted)
             }
           }
           .width('100%')
@@ -410,7 +412,7 @@ export struct QuickSavePanel {
             ? (this.getSlot(slotNum).compatible ? this.formatTime(this.getSlot(slotNum).timestampMs) : '版本不匹配（不可读取）')
             : '空槽位')
             .fontSize(11)
-            .fontColor(this.getSlot(slotNum).exists ? (this.getSlot(slotNum).compatible ? '#A4AAB8' : '#FF9C92') : '#6E778B')
+            .fontColor(this.getSlot(slotNum).exists ? (this.getSlot(slotNum).compatible ? this.palette.textSecondary : this.palette.danger) : this.palette.textMuted)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -423,8 +425,8 @@ export struct QuickSavePanel {
                 .height(28)
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.getSlot(slotNum).compatible ? this.accentButtonInk() : '#6D7484')
-                .backgroundColor(this.getSlot(slotNum).compatible ? this.accentColor : '#242834')
+                .fontColor(this.getSlot(slotNum).compatible ? this.accentButtonInk() : this.palette.textDisabled)
+                .backgroundColor(this.getSlot(slotNum).compatible ? this.accentColor : this.palette.btnDisabled)
                 .enabled(this.supported && this.busySlot === 0 && this.getSlot(slotNum).compatible)
                 .onClick(() => {
                   this.handleLoad(slotNum);
@@ -448,13 +450,13 @@ export struct QuickSavePanel {
                   .width(16)
                   .height(16)
                   .objectFit(ImageFit.Contain)
-                  .fillColor('#FF9C92')
+                  .fillColor(this.palette.danger)
               }
               .width(30)
               .height(30)
               .borderRadius(15)
-              .backgroundColor('#45201D')
-              .border({ width: 1, color: '#4DFF9C92' })
+              .backgroundColor(this.palette.dangerBg)
+              .border({ width: 1, color: withAlphaHex(this.palette.danger, 0x4D) })
               .opacity(this.supported && this.busySlot === 0 ? 1.0 : 0.45)
               .flexShrink(0)
               .onClick(() => {
@@ -492,16 +494,16 @@ export struct QuickSavePanel {
       .linearGradient({
         direction: GradientDirection.Right,
         colors: this.getSlot(slotNum).exists
-          ? [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.62], ['#00000000', 1.0]]
+          ? [[accentCardWashStart(this.accentColor, this.palette.isDark), 0.0], ['#00000000', 0.62], ['#00000000', 1.0]]
           : [['#00000000', 0.0], ['#00000000', 1.0]]
       })
     }
     .width('100%')
-    .backgroundColor(CARD_SURFACE_DARK)
+    .backgroundColor(this.palette.surface)
     .borderRadius(16)
     .border({
       width: 1,
-      color: this.getSlot(slotNum).exists ? withAlphaHex(this.readableAccent(), 0x3A) : '#1EFFFFFF'
+      color: this.getSlot(slotNum).exists ? withAlphaHex(this.readableAccent(), 0x3A) : this.palette.cardBorder
     })
     .clip(true)
   }
@@ -512,7 +514,7 @@ export struct QuickSavePanel {
         Row({ space: 8 }) {
           Text('即时保存或恢复当前进度、画面与背景音乐（10 个独立槽位，不影响游戏自带存档）')
             .fontSize(11.5)
-            .fontColor('#9AA4B8')
+            .fontColor(this.palette.textMuted)
             .lineHeight(17)
             .layoutWeight(1)
 
@@ -521,12 +523,12 @@ export struct QuickSavePanel {
               .width(16)
               .height(16)
               .objectFit(ImageFit.Contain)
-              .fillColor('#D6DCF0')
+              .fillColor(this.palette.textSecondary)
           }
           .width(30)
           .height(30)
           .borderRadius(15)
-          .backgroundColor('#252B3B')
+          .backgroundColor(this.palette.surfaceVariant)
           .flexShrink(0)
           .onClick(() => {
             this.refreshSlots();
@@ -540,17 +542,17 @@ export struct QuickSavePanel {
             Text('当前引擎暂不支持即时存档')
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFCB6B')
+              .fontColor(this.palette.warning)
             Text('即时存档目前支持 System 4 引擎作品；System 3.5 / System 3 请使用游戏内存档功能。')
               .fontSize(12)
-              .fontColor('#A4AAB8')
+              .fontColor(this.palette.textSecondary)
               .lineHeight(18)
           }
           .width('100%')
           .padding(14)
-          .backgroundColor('#3A2A0A')
+          .backgroundColor(this.palette.warningBg)
           .borderRadius(16)
-          .border({ width: 1, color: '#4DFFCB6B' })
+          .border({ width: 1, color: withAlphaHex(this.palette.warning, 0x4D) })
         } else {
           Scroll() {
             Column({ space: 8 }) {
@@ -583,17 +585,17 @@ export struct QuickSavePanel {
                   .width(18)
                   .height(18)
                   .objectFit(ImageFit.Contain)
-                  .fillColor('#FF9C92')
+                  .fillColor(this.palette.danger)
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor('#45201D')
+              .backgroundColor(this.palette.dangerBg)
 
               Text(`确定删除槽位 #${this.pendingDeleteSlot}？`)
                 .fontSize(15)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#F2F4F8')
+                .fontColor(this.palette.textPrimary)
                 .layoutWeight(1)
             }
             .width('100%')
@@ -601,7 +603,7 @@ export struct QuickSavePanel {
 
             Text(`确定要删除槽位 #${this.pendingDeleteSlot} 的即时存档吗？此操作无法撤销。`)
               .fontSize(12.5)
-              .fontColor('#B8C0D0')
+              .fontColor(this.palette.textSecondary)
               .lineHeight(19)
               .width('100%')
 
@@ -611,8 +613,8 @@ export struct QuickSavePanel {
                 .layoutWeight(1)
                 .height(36)
                 .fontSize(13)
-                .fontColor('#D6DCF0')
-                .backgroundColor('#2A3040')
+                .fontColor(this.palette.textSecondary)
+                .backgroundColor(this.palette.surfaceVariant)
                 .onClick(() => {
                   this.pendingDeleteSlot = 0;
                 })
@@ -633,9 +635,9 @@ export struct QuickSavePanel {
           }
           .width('92%')
           .padding(18)
-          .backgroundColor('#1E222E')
+          .backgroundColor(this.palette.surfaceDialog)
           .borderRadius(20)
-          .border({ width: 1, color: '#55FF9C92' })
+          .border({ width: 1, color: withAlphaHex(this.palette.danger, 0x55) })
         }
         .width('100%')
         .height('100%')

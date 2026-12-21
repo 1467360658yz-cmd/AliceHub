@@ -11,6 +11,7 @@ import {
 } from '../model/Theme';
 import { SaveFileEntry } from '../model/Types';
 import {
+  AndroidTopBar,
   CardDivider,
   SectionHeader,
   StatusChip,
@@ -19,6 +20,7 @@ import {
 
 @Component
 export struct SaveManagerSheet {
+  @State private screenInset: number = 16;
   @Prop gameTitle: string = '';
   @Prop accentHex: string = '#3F51B5';
   @Prop saveDir: string = '';
@@ -67,48 +69,30 @@ export struct SaveManagerSheet {
   build() {
     Column() {
       // Flat Android Top App Bar
-      Row({ space: 6 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          Image($r('app.media.ic_arrow_back'))
-            .width(22)
-            .height(22)
-            .objectFit(ImageFit.Contain)
-            .fillColor(this.palette.textPrimary)
-        }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
-        .onClick(() => {
+      AndroidTopBar({
+        titleText: '存档管理',
+        palette: this.palette,
+        screenInset: $screenInset,
+        onBack: () => {
           this.onClose();
-        })
-
-        Text('存档管理')
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-
-        Stack({ alignContent: Alignment.Center }) {
+        }
+      }) {
+        Button({ type: ButtonType.Circle }) {
           Image($r('app.media.ic_refresh'))
-            .width(22)
-            .height(22)
+            .width(24)
+            .height(24)
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette.textPrimary)
         }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
+        .width(48)
+        .height(48)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('刷新存档')
         .onClick(() => {
           this.onRefreshSaves();
         })
       }
-      .width('100%')
-      .height(56)
-      .padding({ left: 8, right: 8 })
-      .backgroundColor(this.palette.background)
-      .alignItems(VerticalAlign.Center)
 
       Scroll() {
         Column({ space: 12 }) {
@@ -408,7 +392,7 @@ export struct SaveManagerSheet {
             .clip(true)
           }
         }
-        .padding({ left: 16, right: 16, top: 6, bottom: 28 })
+        .padding({ left: this.screenInset, right: this.screenInset, top: 8, bottom: 24 })
         .width('100%')
       }
       .align(Alignment.Top)

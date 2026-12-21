@@ -19,6 +19,65 @@ import {
 } from '../model/Theme';
 import { DEFAULT_CUSTOM_PALETTE_COLOR, GameEngine } from '../model/Types';
 
+// Android values, values-w700dp and values-w1100dp use the current window width.
+export function androidScreenInset(widthVp: number): number {
+  return widthVp >= 1100 ? 240 : widthVp >= 700 ? 88 : 16;
+}
+
+@Component
+export struct AndroidTopBar {
+  @Prop titleText: string = '';
+  @Prop palette: ThemePalette = createDefaultLightPalette();
+  @Prop showBack: boolean = true;
+  @Link screenInset: number;
+  onBack: () => void = () => {};
+  @BuilderParam actions: () => void = this.noActions;
+
+  @Builder
+  private noActions() {
+  }
+
+  build() {
+    Row() {
+      if (this.showBack) {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.ic_arrow_back'))
+            .width(24)
+            .height(24)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.palette.textPrimary)
+        }
+        .width(48)
+        .height(48)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('返回')
+        .onClick(() => this.onBack())
+      }
+      Text(this.titleText)
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette.textPrimary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .margin({ right: 8 })
+      this.actions()
+    }
+    .width('100%')
+    .height(56)
+    .padding({ left: this.showBack ? 8 : 16, right: 4 })
+    .backgroundColor(this.palette.background)
+    .alignItems(VerticalAlign.Center)
+    .onAreaChange((_oldArea: Area, area: Area) => {
+      const inset: number = androidScreenInset(Number(area.width));
+      if (this.screenInset !== inset) {
+        this.screenInset = inset;
+      }
+    })
+  }
+}
+
 const QUICK_PALETTE_SEEDS: string[] = [
   '#D84374', // Rose
   '#C62828', // Crimson

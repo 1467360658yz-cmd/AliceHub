@@ -27,6 +27,7 @@ import {
   ThemePalette,
   withAlphaHex
 } from '../model/Theme';
+import { gameIconPadding } from '../components/GameIconView';
 import { CatalogService } from '../services/CatalogService';
 import { GameDataSource } from '../services/GameDataSource';
 import { GameStorageService } from '../services/GameStorageService';
@@ -35,32 +36,16 @@ import { OfficialStoreService } from '../services/OfficialStoreService';
 import { SettingsService } from '../services/SettingsService';
 import { UpdateCheckService } from '../services/UpdateCheckService';
 import {
+  AndroidTopBar,
   CardDivider,
   StatusChip,
   TonalIconBox
 } from '../components/AndroidUiKit';
 
-interface FilterOption {
-  key: CatalogFilter;
-  label: string;
-}
-
 interface SortOption {
   key: CatalogSort;
   label: string;
 }
-
-const PRIMARY_FILTER_OPTIONS: FilterOption[] = [
-  { key: 'all', label: '全部' },
-  { key: 'favorite', label: '收藏' },
-  { key: 'installed', label: '已安装' }
-];
-
-const ENGINE_FILTER_OPTIONS: FilterOption[] = [
-  { key: 'xsystem4', label: 'System 4' },
-  { key: 'xsystem35', label: 'System 3.5' },
-  { key: 'system3', label: 'System 1-3' }
-];
 
 const SORT_OPTIONS: SortOption[] = [
   { key: 'default', label: '默认（目录顺序）' },
@@ -74,7 +59,7 @@ struct CachedGameIcon {
   @Prop @Watch('onIconFileChange') iconFile: string = '';
   @Prop title: string = '';
   @Prop accentColor: string = '#3F51B5';
-  @Prop frameBorderColor: string = '';
+  @Prop innerPadding: number = 0;
   @Prop frameColor: string = '';
   @Prop iconSize: number = 64;
   @Prop cornerRadius: number = 16;
@@ -207,21 +192,13 @@ struct CachedGameIcon {
     return computeSoftTintBg(this.accentColor, this.isDark);
   }
 
-  private getOutlineColor(): string {
-    if (this.frameBorderColor.trim().length > 0) {
-      return withAlphaHex(this.frameBorderColor, this.isDark ? 0x38 : 0x22);
-    }
-    return this.isDark ? '#1AFFFFFF' : '#14101828';
-  }
-
   build() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.pixelMap !== null) {
         Image(this.pixelMap)
-          .width(this.iconSize)
-          .height(this.iconSize)
-          .objectFit(ImageFit.Cover)
-          .borderRadius(this.cornerRadius)
+          .width(this.iconSize - this.innerPadding * 2)
+          .height(this.iconSize - this.innerPadding * 2)
+          .objectFit(ImageFit.Contain)
       } else {
         Column() {
           Text(this.getInitialChar())
@@ -241,10 +218,6 @@ struct CachedGameIcon {
     .height(this.iconSize)
     .borderRadius(this.cornerRadius)
     .backgroundColor(this.getFrameBackdrop())
-    .border({
-      width: 1,
-      color: this.getOutlineColor()
-    })
     .clip(true)
   }
 }
@@ -252,6 +225,7 @@ struct CachedGameIcon {
 @Entry
 @Component
 struct Index {
+  @State private screenInset: number = 16;
   @StorageProp('alicehub_color_mode') colorMode: number = 0;
   @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
@@ -274,6 +248,8 @@ struct Index {
 
   private dataSource: GameDataSource = new GameDataSource();
   private listScroller: Scroller = new Scroller();
+  private searchTimerId: number = -1;
+  private searchController: TextInputController = new TextInputController();
   private installedCache: InstalledGameInfo[] = [];
   private importCancelToken: CancelToken | null = null;
   private lastDefaultFilter: CatalogFilter = 'all';
@@ -318,6 +294,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageVisible = false;
+    this.cancelSearchTimer();
     if (this.iconReloadTimerId !== -1) {
       clearTimeout(this.iconReloadTimerId);
       this.iconReloadTimerId = -1;
@@ -338,6 +315,7 @@ struct Index {
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.cancelSearchTimer();
   }
 
   onBackPress(): boolean {
@@ -350,11 +328,7 @@ struct Index {
       return true;
     }
     if (this.showSearch) {
-      this.showSearch = false;
-      if (this.searchQuery.length > 0) {
-        this.searchQuery = '';
-        this.rebuildVisibleList();
-      }
+      this.closeSearch();
       return true;
     }
     return false;
@@ -432,6 +406,57 @@ struct Index {
     return this.enginesExpanded ? baseLabel + '  ▴' : baseLabel + '  ▾';
   }
 
+  private cancelSearchTimer(): void {
+    if (this.searchTimerId !== -1) {
+      clearTimeout(this.searchTimerId);
+      this.searchTimerId = -1;
+    }
+  }
+
+  private updateResults(): void {
+    this.cancelSearchTimer();
+    this.rebuildVisibleList();
+    if (this.itemCount > 0) {
+      try {
+        this.listScroller.scrollToIndex(0);
+      } catch (_err) {
+        // When leaving the empty state the list mounts at the first row.
+      }
+    }
+  }
+
+  private changeSearch(query: string): void {
+    this.searchQuery = query;
+    this.cancelSearchTimer();
+    if (query.length === 0) {
+      this.updateResults();
+      return;
+    }
+    this.searchTimerId = setTimeout(() => {
+      this.searchTimerId = -1;
+      this.updateResults();
+    }, 100);
+  }
+
+  private closeSearch(): void {
+    this.searchController.stopEditing();
+    this.showSearch = false;
+    this.changeSearch('');
+  }
+
+  private emptyStateIcon(): Resource {
+    if (this.searchQuery.trim().length > 0) {
+      return $r('app.media.ic_search');
+    }
+    if (this.activeFilter === 'favorite') {
+      return $r('app.media.ic_star_outline');
+    }
+    if (this.activeFilter === 'installed') {
+      return $r('app.media.ic_folder_open');
+    }
+    return $r('app.media.ic_extension');
+  }
+
   private emptyStateTitle(): string {
     if (this.searchQuery.trim().length > 0) {
       return '未找到匹配的游戏';
@@ -454,12 +479,7 @@ struct Index {
     const next: GlobalSettings = cloneGlobalSettings(SettingsService.getInstance().getGlobalSettings());
     next.defaultSort = mode;
     SettingsService.getInstance().saveGlobalSettings(next);
-    this.rebuildVisibleList();
-    try {
-      this.listScroller.scrollToIndex(0);
-    } catch (_err) {
-      // Ignore if list is currently empty
-    }
+    this.updateResults();
   }
 
   private engineChipTone(engine: GameEngine): ChipTone {
@@ -622,6 +642,36 @@ struct Index {
     .backgroundColor(this.palette().surfaceDialog)
   }
 
+  private chipSelected(filter: CatalogFilter | 'engine'): boolean {
+    return filter === 'engine' ? this.engineToggleChipSelected() : this.activeFilter === filter;
+  }
+
+  @Builder
+  private filterChip(filter: CatalogFilter | 'engine') {
+    Button(filter === 'engine' ? this.engineToggleChipLabel() : catalogFilterLabel(filter),
+      { type: ButtonType.Capsule })
+      .height(38)
+      .constraintSize({ minWidth: 56 })
+      .fontSize(13)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.chipSelected(filter) ? this.palette().onAccent : this.palette().textSecondary)
+      .backgroundColor(this.chipSelected(filter) ? this.palette().accent : this.palette().surface)
+      .border({ width: 1, color: this.chipSelected(filter) ? this.palette().accent : this.palette().cardBorder })
+      .padding({ left: 11, right: 11 })
+      .accessibilitySelected(this.chipSelected(filter))
+      .onClick(() => {
+        if (filter === 'engine') {
+          this.enginesExpanded = !this.enginesExpanded;
+          return;
+        }
+        this.activeFilter = filter;
+        if (!this.isEngineFilter(filter)) {
+          this.enginesExpanded = false;
+        }
+        this.updateResults();
+      })
+  }
+
   @Builder
   private buildSectionHeader(item: GameListItem) {
     Row({ space: 6 }) {
@@ -634,20 +684,18 @@ struct Index {
       }
 
       Text(item.sectionHeader !== undefined ? item.sectionHeader : '')
-        .fontSize(13.5)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette().textSecondary)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .letterSpacing(0.39)
+        .fontColor(this.palette().accent)
+        .layoutWeight(1)
 
       Text((item.sectionCount !== undefined ? item.sectionCount : 0).toString())
         .fontSize(12)
-        .fontWeight(FontWeight.Medium)
         .fontColor(this.palette().textMuted)
-        .backgroundColor(this.palette().chipBg)
-        .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-        .borderRadius(100)
     }
     .width('100%')
-    .padding({ left: 4, right: 4, top: item.sectionIconStar === true ? 2 : 8, bottom: 2 })
+    .padding({ left: 4, right: 4, top: item.sectionIconStar === true ? 4 : 12, bottom: 0 })
     .alignItems(VerticalAlign.Center)
   }
 
@@ -658,7 +706,7 @@ struct Index {
         iconFile: item.iconFile,
         title: item.title,
         accentColor: item.accentColor,
-        frameBorderColor: item.borderColor,
+        innerPadding: gameIconPadding(item.catalogId, 64),
         frameColor: this.itemFrameColor(item),
         iconSize: 64,
         cornerRadius: 16,
@@ -666,7 +714,7 @@ struct Index {
       })
 
       Column() {
-        Row({ space: 6 }) {
+        Row({ space: 4 }) {
           Text(item.title)
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
@@ -681,11 +729,12 @@ struct Index {
               .height(20)
               .objectFit(ImageFit.Contain)
               .fillColor(this.palette().favoriteStar)
+              .margin({ top: 2 })
               .flexShrink(0)
           }
         }
         .width('100%')
-        .alignItems(VerticalAlign.Center)
+        .alignItems(VerticalAlign.Top)
 
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           Column() {
@@ -742,7 +791,7 @@ struct Index {
       direction: GradientDirection.Right,
       colors: [
         [accentCardWashStart(item.accentColor, this.palette().isDark), 0.0],
-        [withAlphaHex(item.accentColor, 0), 0.55],
+        [withAlphaHex(item.accentColor, 0), 0.5],
         [withAlphaHex(item.accentColor, 0), 1.0]
       ]
     })
@@ -757,66 +806,65 @@ struct Index {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
         // Flat Top App Bar (matches Android LauncherActivity)
-        Row() {
-          Text('AliceHub')
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().textPrimary)
-            .layoutWeight(1)
-
+        AndroidTopBar({
+          titleText: 'AliceHub',
+          palette: this.palette(),
+          screenInset: $screenInset,
+          showBack: false
+        }) {
           // Search icon button
-          Stack({ alignContent: Alignment.Center }) {
+          Button({ type: ButtonType.Circle }) {
             Image($r('app.media.ic_search'))
-              .width(22)
-              .height(22)
+              .width(24)
+              .height(24)
               .objectFit(ImageFit.Contain)
               .fillColor(this.showSearch ? this.palette().accent : this.palette().textPrimary)
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor(this.showSearch ? this.palette().chipBg : Color.Transparent)
+          .width(48)
+          .height(48)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText(this.showSearch ? '关闭搜索' : '搜索游戏')
           .onClick(() => {
-            this.showSearch = !this.showSearch;
-            if (!this.showSearch && this.searchQuery.length > 0) {
-              this.searchQuery = '';
-              this.rebuildVisibleList();
+            if (this.showSearch) {
+              this.closeSearch();
+            } else {
+              this.showSearch = true;
             }
           })
 
           // Sort icon button (toolbar popup dropdown matching Android)
-          Stack({ alignContent: Alignment.Center }) {
+          Button({ type: ButtonType.Circle }) {
             Image($r('app.media.ic_sort'))
-              .width(22)
-              .height(22)
+              .width(24)
+              .height(24)
               .objectFit(ImageFit.Contain)
               .fillColor(this.activeSort !== 'default' ? this.palette().accent : this.palette().textPrimary)
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
+          .width(48)
+          .height(48)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText('游戏排序')
           .bindMenu(this.buildSortMenu())
 
           // Settings icon button
-          Stack({ alignContent: Alignment.Center }) {
+          Button({ type: ButtonType.Circle }) {
             Image($r('app.media.ic_settings'))
-              .width(22)
-              .height(22)
+              .width(24)
+              .height(24)
               .objectFit(ImageFit.Contain)
               .fillColor(this.palette().textPrimary)
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
+          .width(48)
+          .height(48)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText('设置')
           .onClick(() => {
             this.openSettings();
           })
         }
-        .width('100%')
-        .height(56)
-        .padding({ left: 16, right: 8 })
-        .backgroundColor(this.palette().background)
-        .alignItems(VerticalAlign.Center)
 
         // Optional Update Banner (matches launcher.xml update_banner)
         if (this.availableUpdate !== null) {
@@ -843,7 +891,7 @@ struct Index {
                 .fillColor(this.palette().infoFg)
             }
             .width('100%')
-            .constraintSize({ minHeight: 46 })
+            .constraintSize({ minHeight: 48 })
             .padding({ left: 14, right: 10, top: 10, bottom: 10 })
             .borderRadius(16)
             .backgroundColor(this.palette().infoBg)
@@ -853,7 +901,7 @@ struct Index {
             })
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 2, bottom: 6 })
+          .padding({ left: this.screenInset, right: this.screenInset, top: 4, bottom: 4 })
         }
 
         // Collapsible Search Bar (matches launcher.xml search_bar_container)
@@ -866,7 +914,17 @@ struct Index {
                 .objectFit(ImageFit.Contain)
                 .fillColor(this.palette().textMuted)
 
-              TextInput({ placeholder: '搜索游戏名称或目录', text: this.searchQuery })
+              TextInput({ placeholder: '搜索游戏名称或目录', text: this.searchQuery, controller: this.searchController })
+                .id('launcherSearch')
+                .defaultFocus(true)
+                .enterKeyType(EnterKeyType.Search)
+                .onAppear(() => {
+                  this.getUIContext().getFocusController().requestFocus('launcherSearch');
+                })
+                .onSubmit(() => {
+                  this.updateResults();
+                  this.searchController.stopEditing();
+                })
                 .layoutWeight(1)
                 .height('100%')
                 .margin({ left: 8 })
@@ -876,11 +934,10 @@ struct Index {
                 .backgroundColor(Color.Transparent)
                 .padding({ left: 2, right: 4 })
                 .onChange((val: string) => {
-                  this.searchQuery = val;
-                  this.rebuildVisibleList();
+                  this.changeSearch(val);
                 })
 
-              Stack({ alignContent: Alignment.Center }) {
+              Button({ type: ButtonType.Circle }) {
                 Image($r('app.media.ic_close'))
                   .width(19)
                   .height(19)
@@ -889,13 +946,14 @@ struct Index {
               }
               .width(38)
               .height(38)
-              .borderRadius(19)
+              .padding(0)
+              .backgroundColor(Color.Transparent)
+              .accessibilityText(this.searchQuery.length > 0 ? '清空搜索' : '关闭搜索')
               .onClick(() => {
                 if (this.searchQuery.length > 0) {
-                  this.searchQuery = '';
-                  this.rebuildVisibleList();
+                  this.changeSearch('');
                 } else {
-                  this.showSearch = false;
+                  this.closeSearch();
                 }
               })
             }
@@ -908,53 +966,18 @@ struct Index {
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 2, bottom: 6 })
+          .padding({ left: this.screenInset, right: this.screenInset, top: 4, bottom: 4 })
         }
 
         // Row 1: Primary Filter Chip Strip + Collapsible Engine Toggle (matches Android PR #359)
         Scroll() {
           Row({ space: 8 }) {
-            ForEach(PRIMARY_FILTER_OPTIONS, (opt: FilterOption) => {
-              Text(opt.label)
-                .height(38)
-                .constraintSize({ minWidth: 56 })
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .textAlign(TextAlign.Center)
-                .fontColor(this.activeFilter === opt.key ? this.palette().onAccent : this.palette().textSecondary)
-                .backgroundColor(this.activeFilter === opt.key ? this.palette().accent : this.palette().surface)
-                .border({
-                  width: 1,
-                  color: this.activeFilter === opt.key ? this.palette().accent : this.palette().cardBorder
-                })
-                .padding({ left: 14, right: 14 })
-                .borderRadius(100)
-                .onClick(() => {
-                  this.activeFilter = opt.key;
-                  this.enginesExpanded = false;
-                  this.rebuildVisibleList();
-                })
-            }, (opt: FilterOption) => opt.key)
-
-            Text(this.engineToggleChipLabel())
-              .height(38)
-              .constraintSize({ minWidth: 64 })
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .textAlign(TextAlign.Center)
-              .fontColor(this.engineToggleChipSelected() ? this.palette().onAccent : this.palette().textSecondary)
-              .backgroundColor(this.engineToggleChipSelected() ? this.palette().accent : this.palette().surface)
-              .border({
-                width: 1,
-                color: this.engineToggleChipSelected() ? this.palette().accent : this.palette().cardBorder
-              })
-              .padding({ left: 14, right: 14 })
-              .borderRadius(100)
-              .onClick(() => {
-                this.enginesExpanded = !this.enginesExpanded;
-              })
+            this.filterChip('all')
+            this.filterChip('favorite')
+            this.filterChip('installed')
+            this.filterChip('engine')
           }
-          .padding({ left: 16, right: 16, top: 4, bottom: this.enginesExpanded ? 4 : 8 })
+          .padding({ left: this.screenInset, right: this.screenInset, top: 6, bottom: 4 })
           .alignItems(VerticalAlign.Center)
         }
         .scrollable(ScrollDirection.Horizontal)
@@ -965,28 +988,11 @@ struct Index {
         if (this.enginesExpanded) {
           Scroll() {
             Row({ space: 8 }) {
-              ForEach(ENGINE_FILTER_OPTIONS, (opt: FilterOption) => {
-                Text(opt.label)
-                  .height(36)
-                  .constraintSize({ minWidth: 64 })
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .textAlign(TextAlign.Center)
-                  .fontColor(this.activeFilter === opt.key ? this.palette().onAccent : this.palette().textSecondary)
-                  .backgroundColor(this.activeFilter === opt.key ? this.palette().accent : this.palette().surface)
-                  .border({
-                    width: 1,
-                    color: this.activeFilter === opt.key ? this.palette().accent : this.palette().cardBorder
-                  })
-                  .padding({ left: 14, right: 14 })
-                  .borderRadius(100)
-                  .onClick(() => {
-                    this.activeFilter = opt.key;
-                    this.rebuildVisibleList();
-                  })
-              }, (opt: FilterOption) => opt.key)
+              this.filterChip('xsystem4')
+              this.filterChip('xsystem35')
+              this.filterChip('system3')
             }
-            .padding({ left: 16, right: 16, top: 2, bottom: 8 })
+            .padding({ left: this.screenInset, right: this.screenInset, top: 4, bottom: 4 })
             .alignItems(VerticalAlign.Center)
           }
           .scrollable(ScrollDirection.Horizontal)
@@ -996,39 +1002,21 @@ struct Index {
 
         // Single-Column Horizontal Game Card List (virtualized via LazyForEach)
         if (this.itemCount === 0) {
-          Column({ space: 12 }) {
+          Column({ space: 10 }) {
+            Image(this.emptyStateIcon())
+              .width(36)
+              .height(36)
+              .objectFit(ImageFit.Contain)
+              .fillColor(this.palette().textMuted)
             Text(this.emptyStateTitle())
-              .fontSize(16)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette().textPrimary)
-
-            Text('可切换筛选条件，或点击右下角「+」导入本地游戏压缩包或文件夹。')
-              .fontSize(13)
-              .lineHeight(19)
-              .fontColor(this.palette().textMuted)
+              .fontSize(14)
+              .fontColor(this.palette().textSecondary)
               .textAlign(TextAlign.Center)
-              .padding({ left: 32, right: 32 })
-
-            if (this.activeFilter !== 'all' || this.searchQuery.length > 0) {
-              Button('重置筛选')
-                .height(40)
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette().onAccent)
-                .backgroundColor(this.palette().accent)
-                .borderRadius(20)
-                .padding({ left: 22, right: 22 })
-                .onClick(() => {
-                  this.activeFilter = 'all';
-                  this.enginesExpanded = false;
-                  this.searchQuery = '';
-                  this.rebuildVisibleList();
-                })
-            }
           }
           .layoutWeight(1)
           .width('100%')
-          .justifyContent(FlexAlign.Center)
+          .padding({ top: 48, left: 24, right: 24, bottom: 32 })
+          .justifyContent(FlexAlign.Start)
           .alignItems(HorizontalAlign.Center)
         } else {
           List({ space: 12, scroller: this.listScroller }) {
@@ -1045,8 +1033,8 @@ struct Index {
           .cachedCount(6)
           .width('100%')
           .layoutWeight(1)
-          .padding({ left: 16, right: 16 })
-          .contentStartOffset(4)
+          .padding({ left: this.screenInset, right: this.screenInset })
+          .contentStartOffset(8)
           .contentEndOffset(88)
           .scrollBar(BarState.Off)
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
@@ -1058,7 +1046,7 @@ struct Index {
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
 
       // Floating Action Button (+)
-      Stack({ alignContent: Alignment.Center }) {
+      Button({ type: ButtonType.Circle }) {
         Image($r('app.media.ic_add'))
           .width(24)
           .height(24)
@@ -1067,10 +1055,11 @@ struct Index {
       }
       .width(56)
       .height(56)
-      .borderRadius(28)
+      .padding(0)
       .backgroundColor(this.palette().accent)
       .shadow({ radius: 14, color: '#40000000', offsetX: 0, offsetY: 5 })
       .margin({ right: 20, bottom: 20 })
+      .accessibilityText('导入其他游戏')
       .onClick(() => {
         this.showImportDialog = true;
       })

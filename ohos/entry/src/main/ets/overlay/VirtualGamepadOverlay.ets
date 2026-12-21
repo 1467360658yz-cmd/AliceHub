@@ -1,5 +1,5 @@
+import { GamepadDpad, gamepadButtonFill, gamepadButtonStroke } from '../components/GamepadControls';
 import alicehub from 'libalicehub_ohos.so';
-import { accentOnDarkSurface, contrastOnColor } from '../model/Theme';
 
 // Standard SDL3 / USB HID scancodes
 const SDL_SCANCODE_A: number = 4;
@@ -105,11 +105,23 @@ function extractPointY(pt: RawPointPos | undefined): number | null {
   return null;
 }
 
+// VirtualGamepadView uses the same colors for all buttons, independent of the game theme.
+@Extend(Button)
+function gamepadButton(pressed: boolean, latched: boolean, fontSize: number) {
+  .fontSize(fontSize)
+  .fontWeight(FontWeight.Bold)
+  .fontColor('#FFFFFF')
+  .backgroundColor(gamepadButtonFill(pressed, latched))
+  .border({
+    width: pressed || latched ? 2 : 1.3,
+    color: gamepadButtonStroke(pressed, latched)
+  })
+}
+
 @Component
 export struct VirtualGamepadOverlay {
   @Link ctrlSkipActive: boolean;
   @Link abxySwap: boolean;
-  @Prop accentColor: string = '#E14B86';
   @Prop gamepadOpacity: number = 72;
   @Prop gamepadScale: number = 100;
   @Prop @Watch('onLayoutJsonChange') layoutJson: string = '';
@@ -381,12 +393,8 @@ export struct VirtualGamepadOverlay {
     return Math.max(24, Math.round(31 * this.resolvedScaleFactor()));
   }
 
-  private readableAccent(): string {
-    return accentOnDarkSurface(this.accentColor, '#141824');
-  }
-
-  private accentInk(): string {
-    return contrastOnColor(this.accentColor);
+  private pillFontSize(): number {
+    return clampFloat(this.pillHeight() * 0.38, 7, 15);
   }
 
   private clampCenterX(xNorm: number, itemW: number): number {
@@ -669,42 +677,13 @@ export struct VirtualGamepadOverlay {
 
   @Builder
   private buildDpad(): void {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(this.dpadDiameter())
-        .height(this.dpadDiameter())
-        .borderRadius(this.dpadDiameter() * 0.5)
-        .backgroundColor('#5910131C')
-        .border({ width: 1.5, color: '#45FFFFFF' })
-
-      Text('▲')
-        .fontSize(Math.round(17 * this.resolvedScaleFactor()))
-        .fontColor(this.dpadUp ? this.readableAccent() : '#CCE8ECF5')
-        .position({ x: this.dpadDiameter() * 0.5 - 10, y: Math.round(10 * this.resolvedScaleFactor()) })
-
-      Text('▼')
-        .fontSize(Math.round(17 * this.resolvedScaleFactor()))
-        .fontColor(this.dpadDown ? this.readableAccent() : '#CCE8ECF5')
-        .position({ x: this.dpadDiameter() * 0.5 - 10, y: this.dpadDiameter() - Math.round(32 * this.resolvedScaleFactor()) })
-
-      Text('◀')
-        .fontSize(Math.round(17 * this.resolvedScaleFactor()))
-        .fontColor(this.dpadLeft ? this.readableAccent() : '#CCE8ECF5')
-        .position({ x: Math.round(12 * this.resolvedScaleFactor()), y: this.dpadDiameter() * 0.5 - 11 })
-
-      Text('▶')
-        .fontSize(Math.round(17 * this.resolvedScaleFactor()))
-        .fontColor(this.dpadRight ? this.readableAccent() : '#CCE8ECF5')
-        .position({ x: this.dpadDiameter() - Math.round(32 * this.resolvedScaleFactor()), y: this.dpadDiameter() * 0.5 - 11 })
-
-      Column()
-        .width(Math.round(24 * this.resolvedScaleFactor()))
-        .height(Math.round(24 * this.resolvedScaleFactor()))
-        .borderRadius(Math.round(12 * this.resolvedScaleFactor()))
-        .backgroundColor('#33FFFFFF')
-    }
-    .width(this.dpadDiameter())
-    .height(this.dpadDiameter())
+    GamepadDpad({
+      diameter: this.dpadDiameter(),
+      up: this.dpadUp,
+      down: this.dpadDown,
+      left: this.dpadLeft,
+      right: this.dpadRight
+    })
     .onTouch((event: TouchEvent) => {
       this.handleDpadTouch(event);
     })
@@ -716,11 +695,7 @@ export struct VirtualGamepadOverlay {
       Button(this.ctrlSkipActive ? 'CTRL ✓' : 'CTRL')
         .type(ButtonType.Capsule)
         .height(this.pillHeight())
-        .fontSize(11)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.ctrlSkipActive ? this.accentInk() : '#FFFFFF')
-        .backgroundColor(this.ctrlSkipActive ? this.accentColor : '#73141824')
-        .border({ width: 1, color: this.ctrlSkipActive ? '#AAFFFFFF' : '#45FFFFFF' })
+        .gamepadButton(false, this.ctrlSkipActive, this.pillFontSize())
         .padding({ left: 11, right: 11 })
         .onClick(() => {
           this.toggleCtrlSkip();
@@ -729,11 +704,7 @@ export struct VirtualGamepadOverlay {
       Button('AUTO')
         .type(ButtonType.Capsule)
         .height(this.pillHeight())
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.pressedAuto ? this.accentInk() : '#FFFFFF')
-        .backgroundColor(this.pressedAuto ? this.accentColor : '#73141824')
-        .border({ width: 1, color: '#45FFFFFF' })
+        .gamepadButton(this.pressedAuto, false, this.pillFontSize())
         .padding({ left: 11, right: 11 })
         .onTouch((event: TouchEvent) => {
           if (event.type === TouchType.Down) {
@@ -748,11 +719,7 @@ export struct VirtualGamepadOverlay {
       Button('隐框')
         .type(ButtonType.Capsule)
         .height(this.pillHeight())
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.pressedHide ? this.accentInk() : '#FFFFFF')
-        .backgroundColor(this.pressedHide ? this.accentColor : '#73141824')
-        .border({ width: 1, color: '#45FFFFFF' })
+        .gamepadButton(this.pressedHide, false, this.pillFontSize())
         .padding({ left: 11, right: 11 })
         .onTouch((event: TouchEvent) => {
           if (event.type === TouchType.Down) {
@@ -767,11 +734,7 @@ export struct VirtualGamepadOverlay {
       Button(this.abxySwap ? 'B/A' : 'A/B')
         .type(ButtonType.Capsule)
         .height(this.pillHeight())
-        .fontSize(11)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.abxySwap ? this.accentInk() : '#FFFFFF')
-        .backgroundColor(this.abxySwap ? this.accentColor : '#73141824')
-        .border({ width: 1, color: this.abxySwap ? '#AAFFFFFF' : '#45FFFFFF' })
+        .gamepadButton(false, this.abxySwap, this.pillFontSize())
         .padding({ left: 10, right: 10 })
         .onClick(() => {
           this.toggleAbxySwap();
@@ -785,11 +748,8 @@ export struct VirtualGamepadOverlay {
       .type(ButtonType.Circle)
       .width(this.btnSizeMenu())
       .height(this.btnSizeMenu())
-      .fontSize(Math.max(9.5, Math.round(11 * this.resolvedScaleFactor())))
-      .fontWeight(FontWeight.Bold)
-      .fontColor('#FFFFFF')
-      .backgroundColor(this.pressedMenu ? '#5538BDF8' : '#73141824')
-      .border({ width: 1.5, color: '#4DFFFFFF' })
+      .gamepadButton(this.pressedMenu, false, clampFloat(this.btnSizeMenu() * 0.27, 7, 18))
+      .padding(0)
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down) {
           this.pressedMenu = true;
@@ -809,11 +769,8 @@ export struct VirtualGamepadOverlay {
       .type(ButtonType.Circle)
       .width(this.btnSizeB())
       .height(this.btnSizeB())
-      .fontSize(Math.max(14, Math.round(17 * this.resolvedScaleFactor())))
-      .fontWeight(FontWeight.Bold)
-      .fontColor('#FFFFFF')
-      .backgroundColor(this.pressedB ? '#B3D84315' : '#73141824')
-      .border({ width: 1.5, color: '#66FFFFFF' })
+      .gamepadButton(this.pressedB, false, clampFloat(this.btnSizeB() * 0.39, 7, 18))
+      .padding(0)
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down) {
           this.pressedB = true;
@@ -839,11 +796,8 @@ export struct VirtualGamepadOverlay {
       .type(ButtonType.Circle)
       .width(this.btnSizeA())
       .height(this.btnSizeA())
-      .fontSize(Math.max(15, Math.round(19 * this.resolvedScaleFactor())))
-      .fontWeight(FontWeight.Bold)
-      .fontColor(this.pressedA ? this.accentInk() : '#FFFFFF')
-      .backgroundColor(this.pressedA ? this.accentColor : '#8C1D2434')
-      .border({ width: 1.5, color: '#80FFFFFF' })
+      .gamepadButton(this.pressedA, false, clampFloat(this.btnSizeA() * 0.39, 7, 18))
+      .padding(0)
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down) {
           this.pressedA = true;
@@ -871,11 +825,7 @@ export struct VirtualGamepadOverlay {
           Button('左键')
             .type(ButtonType.Capsule)
             .height(this.pillHeight())
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pressedLClick ? this.accentInk() : '#FFFFFF')
-            .backgroundColor(this.pressedLClick ? this.accentColor : '#73141824')
-            .border({ width: 1, color: '#45FFFFFF' })
+            .gamepadButton(this.pressedLClick, false, this.pillFontSize())
             .padding({ left: 12, right: 12 })
             .onTouch((event: TouchEvent) => {
               if (event.type === TouchType.Down) {
@@ -890,11 +840,7 @@ export struct VirtualGamepadOverlay {
           Button('右键')
             .type(ButtonType.Capsule)
             .height(this.pillHeight())
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pressedRClick ? this.accentInk() : '#FFFFFF')
-            .backgroundColor(this.pressedRClick ? this.accentColor : '#73141824')
-            .border({ width: 1, color: '#45FFFFFF' })
+            .gamepadButton(this.pressedRClick, false, this.pillFontSize())
             .padding({ left: 12, right: 12 })
             .onTouch((event: TouchEvent) => {
               if (event.type === TouchType.Down) {

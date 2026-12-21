@@ -32,6 +32,7 @@ import { UpdateCheckService } from '../services/UpdateCheckService';
 import { OfficialStoreService } from '../services/OfficialStoreService';
 import { DisclaimerDialog } from '../components/DisclaimerDialog';
 import {
+  AndroidTopBar,
   ActionRowItem,
   CardDivider,
   CustomPaletteDialog,
@@ -115,6 +116,7 @@ const HARMONYOS_INSTALL_GUIDE_TEXT: string =
 @Entry
 @Component
 struct SettingsPage {
+  @State private screenInset: number = 16;
   @StorageProp('alicehub_color_mode') colorMode: number = 0;
   @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
@@ -426,39 +428,21 @@ struct SettingsPage {
     Stack() {
       Column() {
         // Flat Top App Bar
-        Row({ space: 6 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            Image($r('app.media.ic_arrow_back'))
-              .width(22)
-              .height(22)
-              .objectFit(ImageFit.Contain)
-              .fillColor(this.palette().textPrimary)
-          }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .onClick(() => {
+        AndroidTopBar({
+          titleText: '设置',
+          palette: this.palette(),
+          screenInset: $screenInset,
+          onBack: () => {
             router.back();
-          })
-
-          Text('设置')
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().textPrimary)
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .height(56)
-        .padding({ left: 8, right: 16 })
-        .backgroundColor(this.palette().background)
-        .alignItems(VerticalAlign.Center)
+          }
+        })
 
         Scroll() {
           Column() {
             // Section 1: 外观与显示
             SectionHeader({
               headerTitle: '外观与显示',
-              topSpacing: 6,
+              topSpacing: 8,
               palette: this.palette()
             })
 
@@ -721,7 +705,7 @@ struct SettingsPage {
             .border({ width: 1, color: this.palette().cardBorder })
             .clip(true)
           }
-          .padding({ left: 16, right: 16, top: 2, bottom: 32 })
+          .padding({ left: this.screenInset, right: this.screenInset, top: 4, bottom: 28 })
           .width('100%')
         }
         .align(Alignment.Top)

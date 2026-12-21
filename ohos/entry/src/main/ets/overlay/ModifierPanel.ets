@@ -3,14 +3,15 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
 import {
   accentCardWashStart,
-  accentOnDarkSurface,
+  accentOnSurface,
   contrastOnColor,
+  createDefaultLightPalette,
+  ThemePalette,
   withAlphaHex
 } from '../model/Theme';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubModifier';
-const CARD_SURFACE_DARK: string = '#1C202B';
 
 interface DynamicLockEntry {
   bit?: number;
@@ -765,6 +766,7 @@ function statLabelForKey(key: string): string {
 export struct ModifierPanel {
   @Prop gameId: string = '';
   @Prop engine: string = 'xsystem4';
+  @Prop palette: ThemePalette = createDefaultLightPalette();
   @Prop accentColor: string = '#E14B86';
 
   @State detectedGame: string = '';
@@ -835,7 +837,7 @@ export struct ModifierPanel {
   }
 
   private readableAccent(): string {
-    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+    return accentOnSurface(this.accentColor, this.palette);
   }
 
   private accentInk(): string {
@@ -1390,20 +1392,20 @@ export struct ModifierPanel {
                   Text(this.resolveTargetGameId().length > 0 ? this.resolveTargetGameId() : '实时修改器')
                     .fontSize(13.5)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor('#F2F4F8')
+                    .fontColor(this.palette.textPrimary)
 
                   Text(this.inGame ? '运行中' : '等待进入游戏')
                     .fontSize(10.5)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(this.inGame ? '#7FD79A' : '#FFCB6B')
-                    .backgroundColor(this.inGame ? '#12301D' : '#3A2A0A')
+                    .fontColor(this.inGame ? this.palette.success : this.palette.warning)
+                    .backgroundColor(this.inGame ? this.palette.successBg : this.palette.warningBg)
                     .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                     .borderRadius(100)
                 }
 
                 Text(`引擎：${this.engine} · 锁定掩码 0x${(this.lockMask >>> 0).toString(16).toUpperCase()}`)
                   .fontSize(11)
-                  .fontColor('#9AA4B8')
+                  .fontColor(this.palette.textMuted)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
@@ -1413,12 +1415,12 @@ export struct ModifierPanel {
                   .width(16)
                   .height(16)
                   .objectFit(ImageFit.Contain)
-                  .fillColor('#D6DCF0')
+                  .fillColor(this.palette.textSecondary)
               }
               .width(30)
               .height(30)
               .borderRadius(15)
-              .backgroundColor('#252B3B')
+              .backgroundColor(this.palette.surfaceVariant)
               .onClick(() => {
                 this.refreshState();
               })
@@ -1427,13 +1429,13 @@ export struct ModifierPanel {
             .padding(12)
             .linearGradient({
               direction: GradientDirection.Right,
-              colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+              colors: [[accentCardWashStart(this.accentColor, this.palette.isDark), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
             })
           }
           .width('100%')
-          .backgroundColor(CARD_SURFACE_DARK)
+          .backgroundColor(this.palette.surface)
           .borderRadius(16)
-          .border({ width: 1, color: '#22FFFFFF' })
+          .border({ width: 1, color: this.palette.cardBorder })
           .clip(true)
 
           // Live stats chips
@@ -1452,14 +1454,14 @@ export struct ModifierPanel {
                     Row({ space: 4 }) {
                       Text(st.label)
                         .fontSize(11)
-                        .fontColor('#8F9AB0')
+                        .fontColor(this.palette.textMuted)
                       Text(this.getStatValue(st.key, st.value))
                         .fontSize(11)
                         .fontWeight(FontWeight.Bold)
-                        .fontColor('#F2F4F8')
+                        .fontColor(this.palette.textPrimary)
                     }
                     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                    .backgroundColor('#252B3B')
+                    .backgroundColor(this.palette.surfaceVariant)
                     .borderRadius(8)
                     .margin({ right: 6, bottom: 6 })
                   },
@@ -1470,9 +1472,9 @@ export struct ModifierPanel {
             }
             .width('100%')
             .padding(12)
-            .backgroundColor(CARD_SURFACE_DARK)
+            .backgroundColor(this.palette.surface)
             .borderRadius(16)
-            .border({ width: 1, color: '#22FFFFFF' })
+            .border({ width: 1, color: this.palette.cardBorder })
           }
 
           // Categorized Numeric Value Editor Section (Android FloatingModifierOverlay parity)
@@ -1488,7 +1490,7 @@ export struct ModifierPanel {
 
                   Text('仅提交修改项')
                     .fontSize(10.5)
-                    .fontColor('#8F9AB0')
+                    .fontColor(this.palette.textMuted)
                 }
                 .width('100%')
 
@@ -1501,13 +1503,13 @@ export struct ModifierPanel {
                           Text(field.label)
                             .fontSize(13)
                             .fontWeight(FontWeight.Medium)
-                            .fontColor('#F2F4F8')
+                            .fontColor(this.palette.textPrimary)
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
 
                           Text(field.rangeHint)
                             .fontSize(10.5)
-                            .fontColor('#8F9AB0')
+                            .fontColor(this.palette.textMuted)
                         }
                         .layoutWeight(1)
                         .alignItems(HorizontalAlign.Start)
@@ -1520,11 +1522,11 @@ export struct ModifierPanel {
                           .width(118)
                           .height(36)
                           .fontSize(13)
-                          .fontColor('#F2F4F8')
-                          .placeholderColor('#6E778B')
-                          .backgroundColor('#12151E')
+                          .fontColor(this.palette.textPrimary)
+                          .placeholderColor(this.palette.textMuted)
+                          .backgroundColor(this.palette.background)
                           .borderRadius(10)
-                          .border({ width: 1, color: '#2EFFFFFF' })
+                          .border({ width: 1, color: this.palette.cardBorder })
                           .padding({ left: 10, right: 10 })
                           .onChange((val: string) => {
                             this.draftValues.set(field.actionKey, val);
@@ -1546,8 +1548,8 @@ export struct ModifierPanel {
                     .height(34)
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#D6DCF0')
-                    .backgroundColor('#252B3B')
+                    .fontColor(this.palette.textSecondary)
+                    .backgroundColor(this.palette.surfaceVariant)
                     .onClick(() => {
                       this.resetNumericForm();
                     })
@@ -1571,11 +1573,11 @@ export struct ModifierPanel {
               .padding(14)
               .linearGradient({
                 direction: GradientDirection.Right,
-                colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+                colors: [[accentCardWashStart(this.accentColor, this.palette.isDark), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
               })
             }
             .width('100%')
-            .backgroundColor(CARD_SURFACE_DARK)
+            .backgroundColor(this.palette.surface)
             .borderRadius(16)
             .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
             .clip(true)
@@ -1593,7 +1595,7 @@ export struct ModifierPanel {
 
                 Text(`已持有 ${this.srOwnedCount()} / ${this.srItems.length}`)
                   .fontSize(11)
-                  .fontColor('#9AA4B8')
+                  .fontColor(this.palette.textMuted)
               }
               .width('100%')
 
@@ -1604,11 +1606,11 @@ export struct ModifierPanel {
                 .width('100%')
                 .height(34)
                 .fontSize(12.5)
-                .fontColor('#F2F4F8')
-                .placeholderColor('#6E778B')
-                .backgroundColor('#12151E')
+                .fontColor(this.palette.textPrimary)
+                .placeholderColor(this.palette.textMuted)
+                .backgroundColor(this.palette.background)
                 .borderRadius(10)
-                .border({ width: 1, color: '#2EFFFFFF' })
+                .border({ width: 1, color: this.palette.cardBorder })
                 .padding({ left: 10, right: 10 })
                 .onChange((val: string) => {
                   this.srItemSearch = val;
@@ -1621,8 +1623,8 @@ export struct ModifierPanel {
                     Text(cat.label)
                       .fontSize(11)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(this.srItemCategory === cat.id ? this.accentInk() : '#D6DCF0')
-                      .backgroundColor(this.srItemCategory === cat.id ? this.accentColor : '#252B3B')
+                      .fontColor(this.srItemCategory === cat.id ? this.accentInk() : this.palette.textSecondary)
+                      .backgroundColor(this.srItemCategory === cat.id ? this.accentColor : this.palette.surfaceVariant)
                       .padding({ left: 9, right: 9, top: 4, bottom: 4 })
                       .borderRadius(12)
                       .margin({ right: 6, bottom: 6 })
@@ -1643,8 +1645,8 @@ export struct ModifierPanel {
                   .height(30)
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#F2F4F8')
-                  .backgroundColor('#252B3B')
+                  .fontColor(this.palette.textPrimary)
+                  .backgroundColor(this.palette.surfaceVariant)
                   .onClick(() => {
                     this.pendingHighRiskLabel = '全部消耗品 ×99';
                     this.pendingHighRiskPayload = '{"srGiveAllConsumables":true}';
@@ -1656,8 +1658,8 @@ export struct ModifierPanel {
                   .height(30)
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#F2F4F8')
-                  .backgroundColor('#252B3B')
+                  .fontColor(this.palette.textPrimary)
+                  .backgroundColor(this.palette.surfaceVariant)
                   .onClick(() => {
                     this.pendingHighRiskLabel = '全部普通装备';
                     this.pendingHighRiskPayload = '{"srGiveAllEquips":true}';
@@ -1675,7 +1677,7 @@ export struct ModifierPanel {
                         Text(`#${item.itemId} ${item.name}`)
                           .fontSize(12.5)
                           .fontWeight(FontWeight.Bold)
-                          .fontColor('#F2F4F8')
+                          .fontColor(this.palette.textPrimary)
                           .layoutWeight(1)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1683,7 +1685,7 @@ export struct ModifierPanel {
                         Text(item.count <= 0 ? '未持有' : (item.stackable ? `×${item.count}` : '已持有'))
                           .fontSize(11)
                           .fontWeight(FontWeight.Bold)
-                          .fontColor(item.count > 0 ? '#7FD79A' : '#8F9AB0')
+                          .fontColor(item.count > 0 ? this.palette.success : this.palette.textMuted)
                       }
                       .width('100%')
 
@@ -1693,7 +1695,7 @@ export struct ModifierPanel {
                         (item.desc.length > 0 ? ` · ${item.desc}` : '')
                       )
                         .fontSize(10.5)
-                        .fontColor('#9AA4B8')
+                        .fontColor(this.palette.textMuted)
                         .maxLines(2)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .width('100%')
@@ -1716,8 +1718,8 @@ export struct ModifierPanel {
                             .type(ButtonType.Capsule)
                             .height(26)
                             .fontSize(11)
-                            .fontColor('#F2F4F8')
-                            .backgroundColor('#252B3B')
+                            .fontColor(this.palette.textPrimary)
+                            .backgroundColor(this.palette.surfaceVariant)
                             .enabled(item.count < item.maxCount)
                             .onClick(() => {
                               this.applySrItemCount(item, item.count + 10);
@@ -1727,8 +1729,8 @@ export struct ModifierPanel {
                             .type(ButtonType.Capsule)
                             .height(26)
                             .fontSize(11)
-                            .fontColor('#F2F4F8')
-                            .backgroundColor('#252B3B')
+                            .fontColor(this.palette.textPrimary)
+                            .backgroundColor(this.palette.surfaceVariant)
                             .enabled(item.count < item.maxCount)
                             .onClick(() => {
                               this.applySrItemCount(item, item.maxCount);
@@ -1738,8 +1740,8 @@ export struct ModifierPanel {
                             .type(ButtonType.Capsule)
                             .height(26)
                             .fontSize(11)
-                            .fontColor('#D6DCF0')
-                            .backgroundColor('#252B3B')
+                            .fontColor(this.palette.textSecondary)
+                            .backgroundColor(this.palette.surfaceVariant)
                             .onClick(() => {
                               this.editingSrItem = item;
                               this.editingSrItemName = item.name;
@@ -1751,8 +1753,8 @@ export struct ModifierPanel {
                             .type(ButtonType.Capsule)
                             .height(26)
                             .fontSize(11)
-                            .fontColor('#FF9B9B')
-                            .backgroundColor('#3A1F25')
+                            .fontColor(this.palette.danger)
+                            .backgroundColor(this.palette.dangerBg)
                             .enabled(item.count > 0)
                             .onClick(() => {
                               this.applySrItemCount(item, 0);
@@ -1762,8 +1764,8 @@ export struct ModifierPanel {
                             .type(ButtonType.Capsule)
                             .height(26)
                             .fontSize(11)
-                            .fontColor('#FF9B9B')
-                            .backgroundColor('#3A1F25')
+                            .fontColor(this.palette.danger)
+                            .backgroundColor(this.palette.dangerBg)
                             .onClick(() => {
                               this.applySrItemCount(item, 0);
                             })
@@ -1783,9 +1785,9 @@ export struct ModifierPanel {
                     }
                     .width('100%')
                     .padding(10)
-                    .backgroundColor(item.count > 0 ? '#182824' : '#161923')
+                    .backgroundColor(item.count > 0 ? this.palette.successBg : this.palette.surfaceVariant)
                     .borderRadius(12)
-                    .border({ width: 1, color: item.count > 0 ? '#337FD79A' : '#1AFFFFFF' })
+                    .border({ width: 1, color: item.count > 0 ? withAlphaHex(this.palette.success, 0x33) : this.palette.cardBorder })
                   },
                   (item: SrItemEntry) => `${item.modId.length > 0 ? item.modId : item.itemId.toString()}_${item.count}_${item.owner}_${item.maxCount}`
                 )
@@ -1794,7 +1796,7 @@ export struct ModifierPanel {
             }
             .width('100%')
             .padding(12)
-            .backgroundColor(CARD_SURFACE_DARK)
+            .backgroundColor(this.palette.surface)
             .borderRadius(16)
             .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
           }
@@ -1814,7 +1816,7 @@ export struct ModifierPanel {
                   Row() {
                     Text(item.label)
                       .fontSize(13)
-                      .fontColor('#F2F4F8')
+                      .fontColor(this.palette.textPrimary)
                       .layoutWeight(1)
 
                     Toggle({ type: ToggleType.Switch, isOn: (this.lockMask & item.bit) !== 0 })
@@ -1832,9 +1834,9 @@ export struct ModifierPanel {
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(CARD_SURFACE_DARK)
+            .backgroundColor(this.palette.surface)
             .borderRadius(16)
-            .border({ width: 1, color: '#22FFFFFF' })
+            .border({ width: 1, color: this.palette.cardBorder })
           }
 
           // Quick actions (with high-risk confirmation guard)
@@ -1855,11 +1857,11 @@ export struct ModifierPanel {
                       .height(32)
                       .fontSize(12)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(act.highRisk ? '#FF9C92' : this.readableAccent())
-                      .backgroundColor(act.highRisk ? '#45201D' : withAlphaHex(this.readableAccent(), 0x28))
+                      .fontColor(act.highRisk ? this.palette.danger : this.readableAccent())
+                      .backgroundColor(act.highRisk ? this.palette.dangerBg : withAlphaHex(this.readableAccent(), 0x28))
                       .border({
                         width: 1,
-                        color: act.highRisk ? '#55FF9C92' : withAlphaHex(this.readableAccent(), 0x45)
+                        color: act.highRisk ? withAlphaHex(this.palette.danger, 0x55) : withAlphaHex(this.readableAccent(), 0x45)
                       })
                       .padding({ left: 12, right: 12 })
                       .margin({ right: 6, bottom: 6 })
@@ -1874,9 +1876,9 @@ export struct ModifierPanel {
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(CARD_SURFACE_DARK)
+            .backgroundColor(this.palette.surface)
             .borderRadius(16)
-            .border({ width: 1, color: '#22FFFFFF' })
+            .border({ width: 1, color: this.palette.cardBorder })
           }
 
           // Collapsible Advanced JSON Console
@@ -1884,15 +1886,15 @@ export struct ModifierPanel {
             Row() {
               Text('高级 JSON 指令 / 状态')
                 .fontSize(12)
-                .fontColor('#9AA4B8')
+                .fontColor(this.palette.textMuted)
                 .layoutWeight(1)
 
               Button(this.showAdvanced ? '收起' : '展开')
                 .type(ButtonType.Capsule)
                 .height(24)
                 .fontSize(11)
-                .fontColor('#D6DCF0')
-                .backgroundColor('#252B3B')
+                .fontColor(this.palette.textSecondary)
+                .backgroundColor(this.palette.surfaceVariant)
                 .padding({ left: 10, right: 10 })
                 .onClick(() => {
                   this.showAdvanced = !this.showAdvanced;
@@ -1903,9 +1905,9 @@ export struct ModifierPanel {
             if (this.showAdvanced) {
               TextInput({ text: this.customActionInput, placeholder: '{"refillPartyHp":true}' })
                 .fontSize(12)
-                .fontColor('#F2F4F8')
-                .placeholderColor('#6E778B')
-                .backgroundColor('#11141C')
+                .fontColor(this.palette.textPrimary)
+                .placeholderColor(this.palette.textMuted)
+                .backgroundColor(this.palette.background)
                 .borderRadius(10)
                 .height(36)
                 .width('100%')
@@ -1928,26 +1930,26 @@ export struct ModifierPanel {
               if (this.lastActionResult.length > 0) {
                 Text(`返回：${this.lastActionResult}`)
                   .fontSize(11)
-                  .fontColor('#7FD79A')
+                  .fontColor(this.palette.success)
                   .width('100%')
               }
 
               if (this.rawStatePreview.length > 0) {
                 Text(this.rawStatePreview)
                   .fontSize(10)
-                  .fontColor('#8892A6')
+                  .fontColor(this.palette.textMuted)
                   .width('100%')
                   .padding(8)
-                  .backgroundColor('#11141C')
+                  .backgroundColor(this.palette.background)
                   .borderRadius(8)
               }
             }
           }
           .width('100%')
           .padding(12)
-          .backgroundColor(CARD_SURFACE_DARK)
+          .backgroundColor(this.palette.surface)
           .borderRadius(16)
-          .border({ width: 1, color: '#22FFFFFF' })
+          .border({ width: 1, color: this.palette.cardBorder })
         }
         .width('100%')
         .padding({ bottom: 14 })
@@ -1966,17 +1968,17 @@ export struct ModifierPanel {
                   .width(18)
                   .height(18)
                   .objectFit(ImageFit.Contain)
-                  .fillColor('#FF9C92')
+                  .fillColor(this.palette.danger)
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor('#45201D')
+              .backgroundColor(this.palette.dangerBg)
 
               Text('确认高危修改')
                 .fontSize(15.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#FF9C92')
+                .fontColor(this.palette.danger)
                 .layoutWeight(1)
             }
             .width('100%')
@@ -1985,12 +1987,12 @@ export struct ModifierPanel {
             Text(this.pendingHighRiskLabel)
               .fontSize(13.5)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#F2F4F8')
+              .fontColor(this.palette.textPrimary)
               .width('100%')
 
             Text('此高危批量 / 拉满修改会直接改写当前游戏进度状态，执行后无法直接撤销（仅能通过读档恢复）。')
               .fontSize(12)
-              .fontColor('#B8C0D0')
+              .fontColor(this.palette.textSecondary)
               .lineHeight(18)
               .width('100%')
 
@@ -2000,8 +2002,8 @@ export struct ModifierPanel {
                 .layoutWeight(1)
                 .height(36)
                 .fontSize(13)
-                .fontColor('#D6DCF0')
-                .backgroundColor('#2A3040')
+                .fontColor(this.palette.textSecondary)
+                .backgroundColor(this.palette.surfaceVariant)
                 .onClick(() => {
                   this.pendingHighRiskPayload = '';
                   this.pendingHighRiskLabel = '';
@@ -2023,9 +2025,9 @@ export struct ModifierPanel {
           }
           .width('92%')
           .padding(18)
-          .backgroundColor('#1E222E')
+          .backgroundColor(this.palette.surfaceDialog)
           .borderRadius(20)
-          .border({ width: 1, color: '#55FF9C92' })
+          .border({ width: 1, color: withAlphaHex(this.palette.danger, 0x55) })
         }
         .width('100%')
         .height('100%')
@@ -2043,7 +2045,7 @@ export struct ModifierPanel {
             Text(`${this.editingSrItemName} (0-${this.editingSrItemMax})`)
               .fontSize(14)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#F2F4F8')
+              .fontColor(this.palette.textPrimary)
               .width('100%')
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2056,11 +2058,11 @@ export struct ModifierPanel {
               .width('100%')
               .height(38)
               .fontSize(14)
-              .fontColor('#F2F4F8')
-              .placeholderColor('#6E778B')
-              .backgroundColor('#12151E')
+              .fontColor(this.palette.textPrimary)
+              .placeholderColor(this.palette.textMuted)
+              .backgroundColor(this.palette.background)
               .borderRadius(10)
-              .border({ width: 1, color: '#2EFFFFFF' })
+              .border({ width: 1, color: this.palette.cardBorder })
               .padding({ left: 10, right: 10 })
               .onChange((val: string) => {
                 this.editingSrItemCountText = val;
@@ -2072,8 +2074,8 @@ export struct ModifierPanel {
                 .layoutWeight(1)
                 .height(34)
                 .fontSize(12.5)
-                .fontColor('#D6DCF0')
-                .backgroundColor('#2A3040')
+                .fontColor(this.palette.textSecondary)
+                .backgroundColor(this.palette.surfaceVariant)
                 .onClick(() => {
                   this.editingSrItem = null;
                   this.editingSrItemName = '';
@@ -2105,7 +2107,7 @@ export struct ModifierPanel {
           }
           .width('88%')
           .padding(16)
-          .backgroundColor('#1E222E')
+          .backgroundColor(this.palette.surfaceDialog)
           .borderRadius(18)
           .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x44) })
         }

@@ -2,13 +2,14 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
 import {
   accentCardWashStart,
-  accentOnDarkSurface,
+  accentOnSurface,
+  createDefaultLightPalette,
+  ThemePalette,
   withAlphaHex
 } from '../model/Theme';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubAudioMixer';
-const CARD_SURFACE_DARK: string = '#1C202B';
 const MIXER_MAX_PCT: number = 200;
 
 export const MUTE_MASTER: number = 1;
@@ -42,6 +43,7 @@ export struct AudioMixerPanel {
   @Prop initialSe: number = 100;
   @Prop initialVoice: number = 100;
   @Prop initialMuteMask: number = 0;
+  @Prop palette: ThemePalette = createDefaultLightPalette();
   @Prop accentColor: string = '#E14B86';
   onMixerChanged: (state: AudioMixerSnapshot) => void = (_state: AudioMixerSnapshot) => {};
 
@@ -63,7 +65,7 @@ export struct AudioMixerPanel {
   }
 
   private readableAccent(): string {
-    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+    return accentOnSurface(this.accentColor, this.palette);
   }
 
   private clamp(val: number, min: number, max: number): number {
@@ -159,7 +161,7 @@ export struct AudioMixerPanel {
           Text(title)
             .fontSize(13.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#F2F4F8')
+            .fontColor(this.palette.textPrimary)
             .layoutWeight(1)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -167,9 +169,9 @@ export struct AudioMixerPanel {
           Text(this.isMuted(muteFlag) ? '已静音' : `${value}%`)
             .fontSize(11.5)
             .fontWeight(FontWeight.Bold)
-            .fontColor(this.isMuted(muteFlag) ? '#FF9C92' : this.readableAccent())
+            .fontColor(this.isMuted(muteFlag) ? this.palette.danger : this.readableAccent())
             .backgroundColor(this.isMuted(muteFlag)
-              ? '#45201D'
+              ? this.palette.dangerBg
               : withAlphaHex(this.readableAccent(), 0x26))
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
             .borderRadius(100)
@@ -181,17 +183,17 @@ export struct AudioMixerPanel {
               .width(18)
               .height(18)
               .objectFit(ImageFit.Contain)
-              .fillColor(this.isMuted(muteFlag) ? '#FF9C92' : this.readableAccent())
+              .fillColor(this.isMuted(muteFlag) ? this.palette.danger : this.readableAccent())
           }
           .width(32)
           .height(32)
           .borderRadius(16)
           .backgroundColor(this.isMuted(muteFlag)
-            ? '#45201D'
+            ? this.palette.dangerBg
             : withAlphaHex(this.readableAccent(), 0x2B))
           .border({
             width: 1,
-            color: this.isMuted(muteFlag) ? '#55FF9C92' : withAlphaHex(this.readableAccent(), 0x45)
+            color: this.isMuted(muteFlag) ? withAlphaHex(this.palette.danger, 0x55) : withAlphaHex(this.readableAccent(), 0x45)
           })
           .flexShrink(0)
           .onClick(() => {
@@ -208,9 +210,9 @@ export struct AudioMixerPanel {
           step: 5,
           style: SliderStyle.OutSet
         })
-          .blockColor('#FFFFFF')
-          .trackColor('#32394D')
-          .selectedColor(this.isMuted(muteFlag) ? '#6B7285' : this.readableAccent())
+          .blockColor(this.readableAccent())
+          .trackColor(withAlphaHex(this.readableAccent(), 0x36))
+          .selectedColor(this.isMuted(muteFlag) ? this.palette.textDisabled : this.readableAccent())
           .width('100%')
           .opacity(this.isMuted(muteFlag) ? 0.45 : 1.0)
           .onChange((nextVal: number, _mode: SliderChangeMode) => {
@@ -222,13 +224,13 @@ export struct AudioMixerPanel {
       .padding({ left: 14, right: 14, top: 12, bottom: 8 })
       .linearGradient({
         direction: GradientDirection.Right,
-        colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+        colors: [[accentCardWashStart(this.accentColor, this.palette.isDark), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
       })
     }
     .width('100%')
-    .backgroundColor(CARD_SURFACE_DARK)
+    .backgroundColor(this.palette.surface)
     .borderRadius(16)
-    .border({ width: 1, color: '#22FFFFFF' })
+    .border({ width: 1, color: this.palette.cardBorder })
     .clip(true)
   }
 
@@ -237,7 +239,7 @@ export struct AudioMixerPanel {
       Column({ space: 10 }) {
         Text('仅对当前游戏生效 · 拖动滑块或切换静音实时生效，不修改游戏自带音量设置')
           .fontSize(11.5)
-          .fontColor('#9AA4B8')
+          .fontColor(this.palette.textMuted)
           .lineHeight(17)
           .width('100%')
 

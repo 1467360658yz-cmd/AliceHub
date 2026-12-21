@@ -3,17 +3,23 @@ import {
   computeReadableAccent,
   computeSoftTintBg,
   contrastOnColor,
-  sanitizeHexColor,
-  withAlphaHex
+  sanitizeHexColor
 } from '../model/Theme';
 import { CatalogService } from '../services/CatalogService';
+
+// Mirrors UiKit.bindGameIcon for built-in artwork and local games.
+export function gameIconPadding(catalogId: string, size: number): number {
+  if (catalogId === 'dohnadohna') {
+    return 2;
+  }
+  return catalogId.length > 0 ? 0 : Math.floor(size / 10);
+}
 
 @Component
 export struct GameIconView {
   @Prop @Watch('onIconFileChange') iconFile: string = '';
   @Prop title: string = '';
   @Prop accentColor: string = '#3F51B5';
-  @Prop frameBorderColor: string = '';
   @Prop frameColor: string = '';
   @Prop iconSize: number = 56;
   @Prop cornerRadius: number = 14;
@@ -158,13 +164,6 @@ export struct GameIconView {
     return computeSoftTintBg(this.accentColor, this.isDark);
   }
 
-  private getOutlineColor(): string {
-    if (this.frameBorderColor.trim().length > 0) {
-      return withAlphaHex(this.frameBorderColor, this.isDark ? 0x38 : 0x22);
-    }
-    return this.isDark ? '#1AFFFFFF' : '#14101828';
-  }
-
   private innerImageSize(): number {
     const pad: number = Math.max(0, this.innerPadding);
     return Math.max(16, this.iconSize - pad * 2);
@@ -176,8 +175,7 @@ export struct GameIconView {
         Image(this.pixelMap)
           .width(this.innerImageSize())
           .height(this.innerImageSize())
-          .objectFit(ImageFit.Cover)
-          .borderRadius(Math.max(0, this.cornerRadius - this.innerPadding))
+          .objectFit(ImageFit.Contain)
       } else {
         Column() {
           Text(this.getInitialChar())
@@ -197,10 +195,6 @@ export struct GameIconView {
     .height(this.iconSize)
     .borderRadius(this.cornerRadius)
     .backgroundColor(this.getFrameBackdrop())
-    .border({
-      width: 1,
-      color: this.getOutlineColor()
-    })
     .clip(true)
   }
 }

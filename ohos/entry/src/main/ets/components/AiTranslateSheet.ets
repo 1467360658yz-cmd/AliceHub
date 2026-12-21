@@ -16,6 +16,7 @@ import {
 import { AiTranslateService } from '../services/AiTranslateService';
 import { SettingsService } from '../services/SettingsService';
 import {
+  AndroidTopBar,
   CardDivider,
   SectionHeader,
   StatusChip,
@@ -112,6 +113,7 @@ const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
 
 @Component
 export struct AiTranslateSheet {
+  @State private screenInset: number = 16;
   @Prop gameTitle: string = '';
   @Prop accentHex: string = '';
   @Prop showGameToggle: boolean = false;
@@ -212,34 +214,14 @@ export struct AiTranslateSheet {
   build() {
     Column() {
       // Flat Android Top App Bar
-      Row({ space: 6 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          Image($r('app.media.ic_arrow_back'))
-            .width(22)
-            .height(22)
-            .objectFit(ImageFit.Contain)
-            .fillColor(this.palette.textPrimary)
-        }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
-        .onClick(() => {
+      AndroidTopBar({
+        titleText: 'AI 机器翻译',
+        palette: this.palette,
+        screenInset: $screenInset,
+        onBack: () => {
           this.onClose();
-        })
-
-        Text('AI 机器翻译')
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: 8, right: 16 })
-      .backgroundColor(this.palette.background)
-      .alignItems(VerticalAlign.Center)
+        }
+      })
 
       Scroll() {
         Column({ space: 12 }) {
@@ -594,7 +576,7 @@ export struct AiTranslateSheet {
           .backgroundColor(this.palette.surface)
           .border({ width: 1, color: this.palette.cardBorder })
         }
-        .padding({ left: 16, right: 16, top: 6, bottom: 28 })
+        .padding({ left: this.screenInset, right: this.screenInset, top: 8, bottom: 28 })
         .width('100%')
       }
       .align(Alignment.Top)

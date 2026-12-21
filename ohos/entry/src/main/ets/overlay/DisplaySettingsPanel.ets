@@ -3,14 +3,15 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
 import {
   accentCardWashStart,
-  accentOnDarkSurface,
+  accentOnSurface,
   contrastOnColor,
+  createDefaultLightPalette,
+  ThemePalette,
   withAlphaHex
 } from '../model/Theme';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubDisplay';
-const CARD_SURFACE_DARK: string = '#1C202B';
 const FONT_SCALE_MIN: number = 75;
 const FONT_SCALE_MAX: number = 160;
 
@@ -55,6 +56,7 @@ export struct DisplaySettingsPanel {
   @Prop initialVibrance: number = 0;
   @Prop initialGamma: number = 100;
   @Prop initialFontScale: number = 100;
+  @Prop palette: ThemePalette = createDefaultLightPalette();
   @Prop accentColor: string = '#E14B86';
   onDisplayChanged: (state: DisplaySettingsSnapshot) => void = (_state: DisplaySettingsSnapshot) => {};
 
@@ -81,7 +83,7 @@ export struct DisplaySettingsPanel {
   }
 
   private readableAccent(): string {
-    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+    return accentOnSurface(this.accentColor, this.palette);
   }
 
   private accentInk(): string {
@@ -177,7 +179,7 @@ export struct DisplaySettingsPanel {
           Text('画面超分热切换')
             .fontSize(13.5)
             .fontWeight(FontWeight.Bold)
-            .fontColor('#F2F4F8')
+            .fontColor(this.palette.textPrimary)
             .layoutWeight(1)
 
           Button('重置全部')
@@ -206,8 +208,8 @@ export struct DisplaySettingsPanel {
                     .height(30)
                     .fontSize(11.5)
                     .fontWeight(this.mode === opt.key ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.mode === opt.key ? this.accentInk() : '#C2CADC')
-                    .backgroundColor(this.mode === opt.key ? this.accentColor : '#252B3B')
+                    .fontColor(this.mode === opt.key ? this.accentInk() : this.palette.textSecondary)
+                    .backgroundColor(this.mode === opt.key ? this.accentColor : this.palette.surfaceVariant)
                     .padding({ left: 12, right: 12 })
                     .margin({ right: 6, bottom: 6 })
                     .onClick(() => {
@@ -223,7 +225,7 @@ export struct DisplaySettingsPanel {
             if (this.currentModeDesc().length > 0) {
               Text(this.currentModeDesc())
                 .fontSize(11.5)
-                .fontColor('#A4AAB8')
+                .fontColor(this.palette.textSecondary)
                 .width('100%')
             }
           }
@@ -231,13 +233,13 @@ export struct DisplaySettingsPanel {
           .padding(12)
           .linearGradient({
             direction: GradientDirection.Right,
-            colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+            colors: [[accentCardWashStart(this.accentColor, this.palette.isDark), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
           })
         }
         .width('100%')
-        .backgroundColor(CARD_SURFACE_DARK)
+        .backgroundColor(this.palette.surface)
         .borderRadius(16)
-        .border({ width: 1, color: '#22FFFFFF' })
+        .border({ width: 1, color: this.palette.cardBorder })
         .clip(true)
 
         // Upscaler fine-tuning sliders (Strength / Vibrance / Gamma)
@@ -247,7 +249,7 @@ export struct DisplaySettingsPanel {
               Text('超分 / 锐化强度')
                 .fontSize(12.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#E4E8F2')
+                .fontColor(this.palette.textPrimary)
                 .layoutWeight(1)
               Text(`${this.strength}%`)
                 .fontSize(12)
@@ -257,8 +259,8 @@ export struct DisplaySettingsPanel {
             .width('100%')
 
             Slider({ value: this.strength, min: 0, max: 200, step: 5, style: SliderStyle.OutSet })
-              .blockColor('#FFFFFF')
-              .trackColor('#32394D')
+              .blockColor(this.readableAccent())
+              .trackColor(withAlphaHex(this.readableAccent(), 0x36))
               .selectedColor(this.readableAccent())
               .width('100%')
               .onChange((val: number, _m: SliderChangeMode) => {
@@ -273,7 +275,7 @@ export struct DisplaySettingsPanel {
               Text('色彩鲜艳度 (Vibrance)')
                 .fontSize(12.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#E4E8F2')
+                .fontColor(this.palette.textPrimary)
                 .layoutWeight(1)
               Text(this.vibrance > 0 ? `+${this.vibrance}` : `${this.vibrance}`)
                 .fontSize(12)
@@ -283,8 +285,8 @@ export struct DisplaySettingsPanel {
             .width('100%')
 
             Slider({ value: this.vibrance, min: -50, max: 50, step: 5, style: SliderStyle.OutSet })
-              .blockColor('#FFFFFF')
-              .trackColor('#32394D')
+              .blockColor(this.readableAccent())
+              .trackColor(withAlphaHex(this.readableAccent(), 0x36))
               .selectedColor(this.readableAccent())
               .width('100%')
               .onChange((val: number, _m: SliderChangeMode) => {
@@ -299,7 +301,7 @@ export struct DisplaySettingsPanel {
               Text('伽马亮度 (Gamma)')
                 .fontSize(12.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#E4E8F2')
+                .fontColor(this.palette.textPrimary)
                 .layoutWeight(1)
               Text((this.gamma / 100.0).toFixed(2))
                 .fontSize(12)
@@ -309,8 +311,8 @@ export struct DisplaySettingsPanel {
             .width('100%')
 
             Slider({ value: this.gamma, min: 70, max: 130, step: 5, style: SliderStyle.OutSet })
-              .blockColor('#FFFFFF')
-              .trackColor('#32394D')
+              .blockColor(this.readableAccent())
+              .trackColor(withAlphaHex(this.readableAccent(), 0x36))
               .selectedColor(this.readableAccent())
               .width('100%')
               .onChange((val: number, _m: SliderChangeMode) => {
@@ -322,9 +324,9 @@ export struct DisplaySettingsPanel {
         }
         .width('100%')
         .padding(14)
-        .backgroundColor(CARD_SURFACE_DARK)
+        .backgroundColor(this.palette.surface)
         .borderRadius(16)
-        .border({ width: 1, color: '#22FFFFFF' })
+        .border({ width: 1, color: this.palette.cardBorder })
 
         // Font scale card (75%~160%) with Reset button
         Column() {
@@ -339,7 +341,7 @@ export struct DisplaySettingsPanel {
               Text('游戏字体缩放')
                 .fontSize(13.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#F2F4F8')
+                .fontColor(this.palette.textPrimary)
                 .layoutWeight(1)
 
               Text(`${this.fontScale}%`)
@@ -351,8 +353,8 @@ export struct DisplaySettingsPanel {
                 .type(ButtonType.Capsule)
                 .height(24)
                 .fontSize(11)
-                .fontColor('#D6DCF0')
-                .backgroundColor('#252B3B')
+                .fontColor(this.palette.textSecondary)
+                .backgroundColor(this.palette.surfaceVariant)
                 .padding({ left: 10, right: 10 })
                 .onClick(() => {
                   this.resetFontScale();
@@ -363,7 +365,7 @@ export struct DisplaySettingsPanel {
 
             Text('范围 75%~160%，默认 100%（实时作用于当前游戏文本渲染）')
               .fontSize(11)
-              .fontColor('#8F9AB0')
+              .fontColor(this.palette.textMuted)
               .width('100%')
 
             Slider({
@@ -373,8 +375,8 @@ export struct DisplaySettingsPanel {
               step: 5,
               style: SliderStyle.OutSet
             })
-              .blockColor('#FFFFFF')
-              .trackColor('#32394D')
+              .blockColor(this.readableAccent())
+              .trackColor(withAlphaHex(this.readableAccent(), 0x36))
               .selectedColor(this.readableAccent())
               .width('100%')
               .onChange((val: number, _m: SliderChangeMode) => {
@@ -391,8 +393,8 @@ export struct DisplaySettingsPanel {
                     .height(26)
                     .fontSize(10.5)
                     .fontWeight(this.fontScale === pct ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.fontScale === pct ? this.accentInk() : '#B8C0D0')
-                    .backgroundColor(this.fontScale === pct ? this.accentColor : '#252B3B')
+                    .fontColor(this.fontScale === pct ? this.accentInk() : this.palette.textSecondary)
+                    .backgroundColor(this.fontScale === pct ? this.accentColor : this.palette.surfaceVariant)
                     .padding({ left: 2, right: 2 })
                     .onClick(() => {
                       this.applyFontScale(pct);
@@ -407,13 +409,13 @@ export struct DisplaySettingsPanel {
           .padding(14)
           .linearGradient({
             direction: GradientDirection.Right,
-            colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+            colors: [[accentCardWashStart(this.accentColor, this.palette.isDark), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
           })
         }
         .width('100%')
-        .backgroundColor(CARD_SURFACE_DARK)
+        .backgroundColor(this.palette.surface)
         .borderRadius(16)
-        .border({ width: 1, color: '#22FFFFFF' })
+        .border({ width: 1, color: this.palette.cardBorder })
         .clip(true)
       }
       .width('100%')

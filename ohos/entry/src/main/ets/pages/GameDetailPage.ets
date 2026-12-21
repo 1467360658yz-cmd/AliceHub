@@ -27,7 +27,6 @@ import {
 } from '../model/Types';
 import {
   accentCardWashStart,
-  accentOnDarkSurface,
   accentOnSurface,
   blendRgb,
   ChipTone,
@@ -48,10 +47,11 @@ import { ModAndPatchService } from '../services/ModAndPatchService';
 import { AllCgSaveService } from '../services/AllCgSaveService';
 import { SaveManagerService } from '../services/SaveManagerService';
 import { OfficialStoreService } from '../services/OfficialStoreService';
-import { GameIconView } from '../components/GameIconView';
+import { gameIconPadding, GameIconView } from '../components/GameIconView';
 import { DisclaimerDialog } from '../components/DisclaimerDialog';
 import { OfficialStoreDialog } from '../components/OfficialStoreSheet';
 import {
+  AndroidTopBar,
   ActionRowItem,
   CardDivider,
   StatusChip,
@@ -85,6 +85,7 @@ const SPEED_QUICK_PRESETS: number[] = [100, 150, 200, 300];
 @Entry
 @Component
 struct GameDetailPage {
+  @State private screenInset: number = 16;
   @StorageProp('alicehub_color_mode') colorMode: number = 0;
   @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
@@ -106,7 +107,7 @@ struct GameDetailPage {
   @State private modReleases: ModReleaseEntry[] = [];
   @State private loadingMods: boolean = false;
 
-  @State private busy: boolean = false;
+  @State private operation: 'idle' | 'install' | 'other' = 'idle';
   @State private busyTitle: string = '';
   @State private busyMessage: string = '';
   @State private busyPercent: number = 0;
@@ -321,6 +322,10 @@ struct GameDetailPage {
       this.gameSettings.audioMixer.voice.toString() + '%';
   }
 
+  private get busy(): boolean {
+    return this.operation !== 'idle';
+  }
+
   aboutToAppear(): void {
     this.pageDisappeared = false;
     const rawParams: Object | undefined = router.getParams();
@@ -492,7 +497,7 @@ struct GameDetailPage {
       gameTitle: this.displayTitle(),
       engine: this.installed.engine,
       saveDir: this.installed.saveDir,
-      accentColor: accentOnDarkSurface(this.rawGameAccent())
+      accentColor: this.rawGameAccent()
     };
     router.pushUrl({
       url: 'pages/GamePage',
@@ -566,7 +571,7 @@ struct GameDetailPage {
     const token: CancelToken = new CancelToken();
     this.activeCancelToken = token;
     this.hasCancelToken = true;
-    this.busy = true;
+    this.operation = 'install';
     this.busyTitle = '在线安装: ' + this.displayTitle();
     this.busyMessage = '正在获取远程游戏清单…';
     this.busyPercent = 2;
@@ -589,7 +594,7 @@ struct GameDetailPage {
         );
       })
       .then((info: InstalledGameInfo) => {
-        this.busy = false;
+        this.operation = 'idle';
         if (this.activeCancelToken === token) {
           this.activeCancelToken = null;
           this.hasCancelToken = false;
@@ -602,7 +607,7 @@ struct GameDetailPage {
         promptAction.showToast({ message: '在线安装完成: ' + info.displayName });
       })
       .catch((err: Error) => {
-        this.busy = false;
+        this.operation = 'idle';
         if (this.activeCancelToken === token) {
           this.activeCancelToken = null;
           this.hasCancelToken = false;
@@ -624,7 +629,7 @@ struct GameDetailPage {
     const token: CancelToken = new CancelToken();
     this.activeCancelToken = token;
     this.hasCancelToken = true;
-    this.busy = true;
+    this.operation = 'install';
     this.busyTitle = '导入本地压缩包';
     this.busyMessage = '等待选择文件…';
     this.busyPercent = 5;
@@ -637,7 +642,7 @@ struct GameDetailPage {
       },
       token
     ).then((info: InstalledGameInfo | null) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -651,7 +656,7 @@ struct GameDetailPage {
         promptAction.showToast({ message: '导入成功: ' + info.dirName });
       }
     }).catch((err: Error) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -673,7 +678,7 @@ struct GameDetailPage {
     const token: CancelToken = new CancelToken();
     this.activeCancelToken = token;
     this.hasCancelToken = true;
-    this.busy = true;
+    this.operation = 'install';
     this.busyTitle = '导入本地文件夹';
     this.busyMessage = '等待选择目录…';
     this.busyPercent = 5;
@@ -686,7 +691,7 @@ struct GameDetailPage {
       },
       token
     ).then((info: InstalledGameInfo | null) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -700,7 +705,7 @@ struct GameDetailPage {
         promptAction.showToast({ message: '文件夹导入成功: ' + info.dirName });
       }
     }).catch((err: Error) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -762,7 +767,7 @@ struct GameDetailPage {
     const token: CancelToken = new CancelToken();
     this.activeCancelToken = token;
     this.hasCancelToken = true;
-    this.busy = true;
+    this.operation = 'other';
     this.busyTitle = (this.catalog.isCnPatch ? '安装汉化补丁: ' : '安装 MOD: ') + release.version;
     this.busyMessage = '准备下载…';
     this.busyPercent = 2;
@@ -778,7 +783,7 @@ struct GameDetailPage {
       },
       this.modReleases
     ).then((meta: InstalledModInfo) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -789,7 +794,7 @@ struct GameDetailPage {
       this.reloadState();
       promptAction.showToast({ message: '已安装: ' + meta.version });
     }).catch((err: Error) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -808,7 +813,7 @@ struct GameDetailPage {
     const token: CancelToken = new CancelToken();
     this.activeCancelToken = token;
     this.hasCancelToken = true;
-    this.busy = true;
+    this.operation = 'other';
     this.busyTitle = '应用本地补丁 / MOD';
     this.busyMessage = '请选择补丁压缩包…';
     this.busyPercent = 5;
@@ -822,7 +827,7 @@ struct GameDetailPage {
       },
       token
     ).then((meta: InstalledModInfo | null) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -835,7 +840,7 @@ struct GameDetailPage {
         promptAction.showToast({ message: '本地补丁已应用: ' + meta.version });
       }
     }).catch((err: Error) => {
-      this.busy = false;
+      this.operation = 'idle';
       if (this.activeCancelToken === token) {
         this.activeCancelToken = null;
         this.hasCancelToken = false;
@@ -867,21 +872,21 @@ struct GameDetailPage {
         if (this.busy) {
           return;
         }
-        this.busy = true;
+        this.operation = 'other';
         this.busyTitle = '正在还原原版文件';
         this.busyMessage = '正在恢复备份文件…';
         this.busyPercent = 50;
         this.busyBytesInfo = '';
         this.hasCancelToken = false;
         ModAndPatchService.getInstance().restoreVanillaAsync(dirPath).then(() => {
-          this.busy = false;
+          this.operation = 'idle';
           if (this.pageDisappeared) {
             return;
           }
           this.reloadState();
           promptAction.showToast({ message: '已还原原版文件' });
         }).catch((err: Error) => {
-          this.busy = false;
+          this.operation = 'idle';
           if (this.pageDisappeared) {
             return;
           }
@@ -921,7 +926,7 @@ struct GameDetailPage {
     const token: CancelToken = new CancelToken();
     this.activeCancelToken = token;
     this.hasCancelToken = true;
-    this.busy = true;
+    this.operation = 'other';
     this.busyTitle = '安装无码补丁';
     this.busyMessage = '正在获取补丁清单…';
     this.busyPercent = 5;
@@ -942,7 +947,7 @@ struct GameDetailPage {
         );
       })
       .then((_meta: InstalledUncensoredInfo) => {
-        this.busy = false;
+        this.operation = 'idle';
         if (this.activeCancelToken === token) {
           this.activeCancelToken = null;
           this.hasCancelToken = false;
@@ -954,7 +959,7 @@ struct GameDetailPage {
         promptAction.showToast({ message: '无码补丁安装完成' });
       })
       .catch((err: Error) => {
-        this.busy = false;
+        this.operation = 'idle';
         if (this.activeCancelToken === token) {
           this.activeCancelToken = null;
           this.hasCancelToken = false;
@@ -989,7 +994,7 @@ struct GameDetailPage {
     const token: CancelToken = new CancelToken();
     this.activeCancelToken = token;
     this.hasCancelToken = true;
-    this.busy = true;
+    this.operation = 'other';
     this.busyTitle = '安装全 CG 存档';
     this.busyMessage = '正在查询在线全 CG 存档目录…';
     this.busyPercent = 5;
@@ -1014,7 +1019,7 @@ struct GameDetailPage {
         );
       })
       .then((count: number) => {
-        this.busy = false;
+        this.operation = 'idle';
         if (this.activeCancelToken === token) {
           this.activeCancelToken = null;
           this.hasCancelToken = false;
@@ -1026,7 +1031,7 @@ struct GameDetailPage {
         promptAction.showToast({ message: '已安装全 CG 存档（' + count.toString() + ' 个文件，旧存档已自动备份）' });
       })
       .catch((err: Error) => {
-        this.busy = false;
+        this.operation = 'idle';
         if (this.activeCancelToken === token) {
           this.activeCancelToken = null;
           this.hasCancelToken = false;
@@ -1166,14 +1171,14 @@ struct GameDetailPage {
         if (this.busy) {
           return;
         }
-        this.busy = true;
+        this.operation = 'other';
         this.busyTitle = deleteSaves ? '正在删除游戏与存档' : '正在删除游戏本体';
         this.busyMessage = '正在移除本地文件: ' + target.dirName;
         this.busyPercent = 50;
         this.busyBytesInfo = '';
         this.hasCancelToken = false;
         GameStorageService.getInstance().deleteInstalledGameAsync(target, deleteSaves).then(() => {
-          this.busy = false;
+          this.operation = 'idle';
           if (this.pageDisappeared) {
             return;
           }
@@ -1185,7 +1190,7 @@ struct GameDetailPage {
             this.reloadState();
           }
         }).catch((err: Error) => {
-          this.busy = false;
+          this.operation = 'idle';
           if (!this.pageDisappeared) {
             promptAction.showToast({ message: '删除失败: ' + err.message });
           }
@@ -1260,43 +1265,29 @@ struct GameDetailPage {
     Stack() {
       Column() {
         // Top App Bar (matches Android GameHubActivity)
-        Row({ space: 4 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            Image($r('app.media.ic_arrow_back'))
-              .width(22)
-              .height(22)
-              .objectFit(ImageFit.Contain)
-              .fillColor(this.palette().textPrimary)
-          }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .onClick(() => {
+        AndroidTopBar({
+          titleText: this.displayTitle(),
+          palette: this.palette(),
+          screenInset: $screenInset,
+          onBack: () => {
             if (!this.onBackPress()) {
               router.back();
             }
-          })
-
-          Text(this.displayTitle())
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().textPrimary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-            .margin({ left: 4, right: 4 })
-
+          }
+        }) {
           // Favorite Star Icon Button
-          Stack({ alignContent: Alignment.Center }) {
+          Button({ type: ButtonType.Circle }) {
             Image(this.gameSettings.favorite ? $r('app.media.ic_star_filled') : $r('app.media.ic_star_outline'))
-              .width(22)
-              .height(22)
+              .width(24)
+              .height(24)
               .objectFit(ImageFit.Contain)
               .fillColor(this.gameSettings.favorite ? this.palette().favoriteStar : this.palette().textPrimary)
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
+          .width(48)
+          .height(48)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText(this.gameSettings.favorite ? '取消收藏' : '添加收藏')
           .onClick(() => {
             const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
             next.favorite = !next.favorite;
@@ -1306,26 +1297,23 @@ struct GameDetailPage {
 
           // Delete Action Icon Button (only when installed; toolbar popup menu matching Android)
           if (this.installed !== null) {
-            Stack({ alignContent: Alignment.Center }) {
+            Button({ type: ButtonType.Circle }) {
               Image($r('app.media.ic_action_delete'))
-                .width(22)
-                .height(22)
+                .width(24)
+                .height(24)
                 .objectFit(ImageFit.Contain)
                 .fillColor(this.palette().textPrimary)
             }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
+            .width(48)
+            .height(48)
+            .padding(0)
+            .backgroundColor(Color.Transparent)
+            .accessibilityText('删除')
             .enabled(!this.busy)
             .opacity(this.busy ? 0.45 : 1.0)
             .bindMenu(this.buildDeleteMenu())
           }
         }
-        .width('100%')
-        .height(56)
-        .padding({ left: 8, right: 8 })
-        .backgroundColor(this.palette().background)
-        .alignItems(VerticalAlign.Center)
 
         Scroll() {
           Column() {
@@ -1336,7 +1324,7 @@ struct GameDetailPage {
                   iconFile: this.catalog !== null ? this.catalog.iconFile : '',
                   title: this.displayTitle(),
                   accentColor: this.rawGameAccent(),
-                  frameBorderColor: this.catalog !== null ? this.catalog.borderColor : this.rawGameAccent(),
+                  innerPadding: gameIconPadding(this.catalog !== null ? this.catalog.id : '', 80),
                   frameColor: this.catalog !== null ? this.catalog.frameColor : '',
                   iconSize: 80,
                   cornerRadius: 20,
@@ -1355,8 +1343,8 @@ struct GameDetailPage {
                   Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
                     Column() {
                       StatusChip({
-                        label: this.installed !== null ? '已安装' : '未安装',
-                        tone: this.installed !== null ? 'success' : 'neutral',
+                        label: this.operation === 'install' ? '安装中…' : (this.installed !== null ? '已安装' : '未安装'),
+                        tone: this.operation === 'install' ? 'info' : (this.installed !== null ? 'success' : 'neutral'),
                         showDot: true,
                         palette: this.palette(),
                         chipFontSize: 11
@@ -1476,7 +1464,7 @@ struct GameDetailPage {
               direction: GradientDirection.Right,
               colors: [
                 [accentCardWashStart(this.rawGameAccent(), this.palette().isDark), 0.0],
-                [withAlphaHex(this.rawGameAccent(), 0), 0.58],
+                [withAlphaHex(this.rawGameAccent(), 0), 0.5],
                 [withAlphaHex(this.rawGameAccent(), 0), 1.0]
               ]
             })
@@ -1766,7 +1754,7 @@ struct GameDetailPage {
             .border({ width: 1, color: this.palette().cardBorder })
             .clip(true)
           }
-          .padding({ left: 16, right: 16, top: 8, bottom: 28 })
+          .padding({ left: this.screenInset, right: this.screenInset, top: 8, bottom: 24 })
           .width('100%')
         }
         .align(Alignment.Top)

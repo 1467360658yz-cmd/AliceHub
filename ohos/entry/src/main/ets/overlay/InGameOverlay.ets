@@ -1,66 +1,36 @@
-import { ConfigurationConstant } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub from 'libalicehub_ohos.so';
 import { StatusChip } from '../components/AndroidUiKit';
 import {
-  accentCardWashStart,
-  accentOnDarkSurface,
+  accentOnSurface,
   ChipTone,
   contrastOnColor,
   resolveActivePalette,
   ThemePalette,
-  withAlphaHex
+  tonalButtonBg
 } from '../model/Theme';
+import { upscalerLabel, UpscalerMode } from '../model/Types';
 import { QuickSavePanel } from './QuickSavePanel';
-import { AudioMixerPanel, AudioMixerSnapshot } from './AudioMixerPanel';
+import { AudioMixerPanel, AudioMixerSnapshot, MUTE_MASTER, MUTE_BGM, MUTE_SE, MUTE_VOICE } from './AudioMixerPanel';
 import { DisplaySettingsPanel, DisplaySettingsSnapshot } from './DisplaySettingsPanel';
 import { ModifierPanel } from './ModifierPanel';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubInGameOverlay';
 
-const ORB_SIZE: number = 44;
-const ORB_WRAPPER_W: number = 56;
-const ORB_WRAPPER_H: number = 52;
-const ORB_MARGIN: number = 10;
-const CARD_SURFACE_DARK: string = '#1C202B';
+const ORB_SIZE: number = 40;
+const ORB_WRAPPER_W: number = 48;
+const ORB_WRAPPER_H: number = 48;
+const ORB_MARGIN: number = 8;
 const SPEED_MIN_PCT: number = 50;
 const SPEED_MAX_PCT: number = 500;
 const SDL_SCANCODE_LCTRL: number = 224;
 
-type OverlayTab = 'quick' | 'quicksave' | 'audio' | 'display' | 'modifier';
+export type OverlayPage = 'menu' | 'speed' | 'quicksave' | 'audio' | 'display' | 'modifier';
 
-class SpeedPreset {
-  pct: number;
-  label: string;
-
-  constructor(pct: number, label: string) {
-    this.pct = pct;
-    this.label = label;
-  }
-}
-
-class TabItem {
-  id: OverlayTab;
-  label: string;
-  iconRes: Resource;
-
-  constructor(id: OverlayTab, label: string, iconRes: Resource) {
-    this.id = id;
-    this.label = label;
-    this.iconRes = iconRes;
-  }
-}
-
-const SPEED_PRESETS: SpeedPreset[] = [
-  new SpeedPreset(50, '0.5x'),
-  new SpeedPreset(100, '1.0x'),
-  new SpeedPreset(150, '1.5x'),
-  new SpeedPreset(200, '2.0x'),
-  new SpeedPreset(300, '3.0x')
-];
+const SPEED_PRESETS: number[][] = [[100, 150, 200], [300, 400, 500]];
 
 function formatCompactSpeed(pct: number): string {
   const clamped: number = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct)));
@@ -83,21 +53,10 @@ function formatFullSpeed(pct: number): string {
 
 @Component
 export struct InGameOverlay {
-  private cachedOverlayTabs: TabItem[] = [];
-
-  private getOverlayTabs(): TabItem[] {
-    if (this.cachedOverlayTabs.length === 0) {
-      this.cachedOverlayTabs = [
-        new TabItem('quick', '快捷', $r('app.media.ic_menu')),
-        new TabItem('quicksave', '存档', $r('app.media.ic_save')),
-        new TabItem('audio', '混音', $r('app.media.ic_volume_up')),
-        new TabItem('display', '画面', $r('app.media.ic_upscale')),
-        new TabItem('modifier', '修改器', $r('app.media.ic_tune'))
-      ];
-    }
-    return this.cachedOverlayTabs;
-  }
-
+  @StorageProp('alicehub_color_mode') colorMode: number = 0;
+  @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
+  @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
+  @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
   @Prop gameId: string = '';
   @Prop gameTitle: string = 'AliceHub';
   @Prop engine: string = 'xsystem4';
@@ -131,15 +90,17 @@ export struct InGameOverlay {
   onRequestExit: () => void = () => {};
   onKeepScreenOnChanged: (enabled: boolean) => void = (_enabled: boolean) => {};
 
-  @State activeTab: OverlayTab = 'quick';
-  @State orbX: number = 14;
-  @State orbY: number = 20;
+  @Link @Watch('onOverlayPageChanged') overlayPage: OverlayPage;
+  @State private previewSpeedPct: number = 100;
+  private previewActive: boolean = false;
+  @State orbX: number = 8;
+  @State orbY: number = 12;
   @State viewportW: number = 800;
   @State viewportH: number = 400;
   @State isDraggingOrb: boolean = false;
 
-  private dragStartX: number = 14;
-  private dragStartY: number = 20;
+  private dragStartX: number = 8;
+  private dragStartY: number = 12;
   private isTakingScreenshot: boolean = false;
   private isDisposed: boolean = false;
 
@@ -147,12 +108,16 @@ export struct InGameOverlay {
     this.isDisposed = true;
   }
 
-  private darkPalette(): ThemePalette {
-    return resolveActivePalette(ConfigurationConstant.ColorMode.COLOR_MODE_DARK, 'dark');
+  private isToolPage(): boolean {
+    return this.overlayPage !== 'menu' && this.overlayPage !== 'speed';
   }
 
-  private readableAccent(): string {
-    return accentOnDarkSurface(this.accentColor, CARD_SURFACE_DARK);
+  private palette(): ThemePalette {
+    return resolveActivePalette(this.colorMode, this.themeMode, this.colorPalette, this.customPaletteColor);
+  }
+
+  private dialogAccent(): string {
+    return accentOnSurface(this.accentColor, this.palette());
   }
 
   private accentInk(): string {
@@ -214,15 +179,70 @@ export struct InGameOverlay {
     return 'info';
   }
 
-  private applySpeed(pct: number): void {
-    const clamped: number = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct)));
-    this.gameSpeedPct = clamped;
+  private onOverlayPageChanged(): void {
+    if (this.overlayPage === 'speed') {
+      this.previewSpeedPct = this.gameSpeedPct;
+    } else if (this.previewActive) {
+      // Cancel, tapping the scrim and system back all leave the committed speed intact.
+      this.previewActive = false;
+      this.setEngineSpeed(this.gameSpeedPct);
+    }
+  }
+
+  private closeMenu(): void {
+    this.overlayPage = 'menu';
+    this.panelExpanded = false;
+  }
+
+  private previewSpeed(pct: number): void {
+    this.previewSpeedPct = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct / 5) * 5));
+    this.previewActive = true;
+    this.setEngineSpeed(this.previewSpeedPct);
+  }
+
+  private commitSpeed(pct: number): void {
+    this.previewActive = false;
+    this.gameSpeedPct = pct;
+    this.setEngineSpeed(pct);
+    this.closeMenu();
+    this.showToast('游戏倍速已设为 ' + formatFullSpeed(pct));
+  }
+
+  private setEngineSpeed(pct: number): void {
     try {
-      alicehub.setGameSpeed(clamped);
+      alicehub.setGameSpeed(pct);
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'setGameSpeed failed: %{public}s', msg);
     }
+  }
+
+  private mixerBadge(): string {
+    if ((this.mixerMuteMask & MUTE_MASTER) !== 0 || this.mixerMaster === 0) {
+      return '已静音';
+    }
+    const changes: string[] = [];
+    if (this.mixerMaster !== 100) {
+      changes.push(`主${this.mixerMaster}%`);
+    }
+    if ((this.mixerMuteMask & MUTE_BGM) !== 0) {
+      changes.push('BGM静音');
+    } else if (this.mixerBgm !== 100) {
+      changes.push(`BGM ${this.mixerBgm}%`);
+    }
+    if ((this.mixerMuteMask & MUTE_SE) !== 0) {
+      changes.push('SE静音');
+    } else if (this.mixerSe !== 100) {
+      changes.push(`SE ${this.mixerSe}%`);
+    }
+    if (this.engine === 'xsystem4') {
+      if ((this.mixerMuteMask & MUTE_VOICE) !== 0) {
+        changes.push('语音静音');
+      } else if (this.mixerVoice !== 100) {
+        changes.push(`语音${this.mixerVoice}%`);
+      }
+    }
+    return changes.length === 0 ? '默认' : (changes.length === 1 ? changes[0] : '已调音');
   }
 
   private applyCtrlSkip(enabled: boolean): void {
@@ -304,374 +324,245 @@ export struct InGameOverlay {
   }
 
   @Builder
-  private buildQuickTab(): void {
+  private menuItem(label: string, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label)
+        .fontSize(16)
+        .fontColor(this.palette().textPrimary)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 24, right: 24 })
+    .backgroundColor(Color.Transparent)
+    .onClick(action)
+  }
+
+  @Builder
+  private buildMainMenu() {
     Scroll() {
-      Column({ space: 12 }) {
-        // Game Speed card (0.5x/1.0x/1.5x/2.0x/3.0x presets + 50%~500% fine slider)
-        Column() {
-          Column({ space: 8 }) {
-            Row({ space: 8 }) {
-              Text('游戏倍速')
-                .fontSize(13.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#F2F4F8')
-                .layoutWeight(1)
-
-              Text(formatFullSpeed(this.gameSpeedPct))
-                .fontSize(12.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.readableAccent())
-                .backgroundColor(withAlphaHex(this.readableAccent(), 0x26))
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .borderRadius(100)
-
-              if (this.gameSpeedPct !== 100) {
-                Button('恢复')
-                  .type(ButtonType.Capsule)
-                  .height(24)
-                  .fontSize(10.5)
-                  .fontColor('#D6DCF0')
-                  .backgroundColor('#252B3B')
-                  .padding({ left: 8, right: 8 })
-                  .onClick(() => {
-                    this.applySpeed(100);
-                  })
-              }
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            Row({ space: 5 }) {
-              ForEach(
-                SPEED_PRESETS,
-                (preset: SpeedPreset) => {
-                  Button(preset.label)
-                    .type(ButtonType.Capsule)
-                    .layoutWeight(1)
-                    .height(30)
-                    .fontSize(11.5)
-                    .fontWeight(this.gameSpeedPct === preset.pct ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.gameSpeedPct === preset.pct ? this.accentInk() : '#C2CADC')
-                    .backgroundColor(this.gameSpeedPct === preset.pct ? this.accentColor : '#252B3B')
-                    .padding({ left: 2, right: 2 })
-                    .onClick(() => {
-                      this.applySpeed(preset.pct);
-                    })
-                },
-                (preset: SpeedPreset) => preset.pct.toString()
-              )
-            }
-            .width('100%')
-
-            Slider({
-              value: Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, this.gameSpeedPct)),
-              min: SPEED_MIN_PCT,
-              max: SPEED_MAX_PCT,
-              step: 5,
-              style: SliderStyle.OutSet
-            })
-              .blockColor('#FFFFFF')
-              .trackColor('#32394D')
-              .selectedColor(this.readableAccent())
-              .width('100%')
-              .onChange((val: number, _mode: SliderChangeMode) => {
-                const rounded: number = Math.round(val / 5) * 5;
-                this.applySpeed(rounded);
-              })
-
-            Row() {
-              Text('0.5x')
-                .fontSize(10.5)
-                .fontColor('#8F9AB0')
-              Blank()
-              Text('微调 50%~500%（不影响音频）')
-                .fontSize(10.5)
-                .fontColor('#8F9AB0')
-              Blank()
-              Text('5.0x')
-                .fontSize(10.5)
-                .fontColor('#8F9AB0')
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding(14)
-          .linearGradient({
-            direction: GradientDirection.Right,
-            colors: [[accentCardWashStart(this.accentColor, true), 0.0], ['#00000000', 0.6], ['#00000000', 1.0]]
+      Column() {
+        if (this.engine !== 'system3') {
+          this.menuItem('游戏倍速 · ' + formatFullSpeed(this.gameSpeedPct) + '…', () => {
+            this.overlayPage = 'speed';
           })
+          if (this.engine === 'xsystem4') {
+            this.menuItem('即时存档…', () => { this.overlayPage = 'quicksave'; })
+          }
+          this.menuItem('独立混音器 · ' + this.mixerBadge() + '…', () => { this.overlayPage = 'audio'; })
         }
-        .width('100%')
-        .backgroundColor(CARD_SURFACE_DARK)
-        .borderRadius(16)
-        .border({ width: 1, color: '#22FFFFFF' })
-        .clip(true)
-
-        // Ctrl Skip + Virtual Gamepad + Floating Orb switches
-        Column({ space: 10 }) {
-          Row() {
-            Column({ space: 2 }) {
-              Text('Ctrl 剧情快进')
-                .fontSize(13.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#F2F4F8')
-              Text('持续按住 Ctrl 键加速跳过已读 / 对话文本')
-                .fontSize(11)
-                .fontColor('#8F9AB0')
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Toggle({ type: ToggleType.Switch, isOn: this.ctrlSkipActive })
-              .selectedColor(this.readableAccent())
-              .onChange((isOn: boolean) => {
-                this.applyCtrlSkip(isOn);
-              })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Divider().color('#1AFFFFFF')
-
-          Row() {
-            Column({ space: 2 }) {
-              Text('虚拟手柄与快捷键层')
-                .fontSize(13.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#F2F4F8')
-              Text('显示方向盘、A/B/Menu 及快捷控制按钮')
-                .fontSize(11)
-                .fontColor('#8F9AB0')
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Toggle({ type: ToggleType.Switch, isOn: this.showGamepad })
-              .selectedColor(this.readableAccent())
-              .onChange((isOn: boolean) => {
-                this.showGamepad = isOn;
-                if (!isOn) {
-                  try {
-                    alicehub.clearVirtualInputs();
-                  } catch (_e) {
-                    // Ignore
-                  }
-                }
-              })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Divider().color('#1AFFFFFF')
-
-          Row() {
-            Column({ space: 2 }) {
-              Text('悬浮控制球')
-                .fontSize(13.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#F2F4F8')
-              Text('关闭后仍可通过系统返回手势呼出此菜单')
-                .fontSize(11)
-                .fontColor('#8F9AB0')
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Toggle({ type: ToggleType.Switch, isOn: this.showFloatingOrb })
-              .selectedColor(this.readableAccent())
-              .onChange((isOn: boolean) => {
-                this.onFloatingOrbChanged(isOn);
-              })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-          Divider().color('#1AFFFFFF')
-
-          Row() {
-            Column({ space: 2 }) {
-              Text('屏幕常亮')
-                .fontSize(13.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#F2F4F8')
-              Text('游戏运行时保持屏幕点亮，不自动熄屏')
-                .fontSize(11)
-                .fontColor('#8F9AB0')
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Toggle({ type: ToggleType.Switch, isOn: this.keepScreenOn })
-              .selectedColor(this.readableAccent())
-              .onChange((isOn: boolean) => {
-                if (isOn !== this.keepScreenOn) {
-                  this.onKeepScreenOnChanged(isOn);
-                }
-              })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
+        if (this.showModifierEntry) {
+          this.menuItem('修改器…', () => { this.overlayPage = 'modifier'; })
         }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(CARD_SURFACE_DARK)
-        .borderRadius(16)
-        .border({ width: 1, color: '#22FFFFFF' })
-
-        // Pure Screenshot button with ic_camera icon
-        Row({ space: 8 }) {
-          Image($r('app.media.ic_camera'))
-            .width(18)
-            .height(18)
-            .objectFit(ImageFit.Contain)
-            .fillColor('#F2F4F8')
-
-          Text('一键纯净截图（不含悬浮 UI）')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#F2F4F8')
-        }
-        .width('100%')
-        .height(42)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .backgroundColor('#252E44')
-        .borderRadius(21)
-        .border({ width: 1, color: '#33FFFFFF' })
-        .onClick(() => {
+        this.menuItem('画面超分 · ' + upscalerLabel(this.upscalerMode as UpscalerMode) + '…', () => {
+          this.overlayPage = 'display';
+        })
+        this.menuItem('屏幕常亮 · ' + (this.keepScreenOn ? '开' : '关'), () => {
+          this.onKeepScreenOnChanged(!this.keepScreenOn);
+          this.closeMenu();
+        })
+        this.menuItem('一键纯净截图', () => {
+          this.closeMenu();
           this.takeCleanScreenshot();
         })
-
-        // Exit game danger button (Android #3A1D22 / #FF9C92 styling)
-        Button('退出当前游戏')
-          .type(ButtonType.Capsule)
-          .width('100%')
-          .height(42)
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#FF9C92')
-          .backgroundColor('#3A1D22')
-          .border({ width: 1, color: '#55FF9C92' })
-          .onClick(() => {
-            this.showExitConfirm = true;
-          })
+        this.menuItem('Ctrl 剧情快进 · ' + (this.ctrlSkipActive ? '开' : '关'), () => {
+          this.applyCtrlSkip(!this.ctrlSkipActive);
+          this.closeMenu();
+        })
+        this.menuItem('虚拟手柄 · ' + (this.showGamepad ? '开' : '关'), () => {
+          this.showGamepad = !this.showGamepad;
+          if (!this.showGamepad) {
+            try {
+              alicehub.clearVirtualInputs();
+            } catch (_e) {
+              // The engine may have exited while the menu was open.
+            }
+          }
+          this.closeMenu();
+        })
+        this.menuItem('快速关闭游戏…', () => { this.showExitConfirm = true; })
+        this.menuItem(this.showFloatingOrb ? '隐藏悬浮图标' : '显示悬浮图标', () => {
+          if (this.showFloatingOrb) {
+            this.showToast('已隐藏悬浮图标，可用系统返回手势打开菜单');
+          }
+          this.onFloatingOrbChanged(!this.showFloatingOrb);
+          this.closeMenu();
+        })
       }
       .width('100%')
-      .padding({ bottom: 14 })
     }
+    .align(Alignment.Top)
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
   }
 
   @Builder
-  private buildSideSheet(): void {
-    Stack({ alignContent: Alignment.End }) {
-      // Translucent dim backdrop
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#73000000')
-        .onClick(() => {
-          this.panelExpanded = false;
-        })
-
-      // Android-aligned rounded side drawer
-      Column({ space: 12 }) {
-        // Drawer header: title + StatusChip engine badge + circular ic_close button
-        Row({ space: 10 }) {
-          Column({ space: 4 }) {
-            Text(this.gameTitle.length > 0 ? this.gameTitle : 'AliceHub')
-              .fontSize(15.5)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#F2F4F8')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-            StatusChip({
-              label: this.engineBadgeLabel(),
-              tone: this.engineBadgeTone(),
-              palette: this.darkPalette(),
-              showDot: true,
-              chipFontSize: 10.5
-            })
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-
-          Stack({ alignContent: Alignment.Center }) {
-            Image($r('app.media.ic_close'))
-              .width(18)
-              .height(18)
-              .objectFit(ImageFit.Contain)
-              .fillColor('#D6DCF0')
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#252B3B')
-          .border({ width: 1, color: '#24FFFFFF' })
-          .onClick(() => {
-            this.panelExpanded = false;
+  private buildSpeedDialog() {
+    Scroll() {
+      Column({ space: 8 }) {
+        Text('仅对当前游戏生效 · 范围 0.5x~5.0x，默认 1.0x（不影响音频与触控）')
+          .fontSize(13)
+          .fontColor(this.palette().textSecondary)
+          .width('100%')
+        Row({ space: 8 }) {
+          Text('当前倍速：' + formatFullSpeed(this.previewSpeedPct))
+            .layoutWeight(1)
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().textPrimary)
+          ForEach([-25, 25], (delta: number) => {
+            Button(delta < 0 ? '-0.25x' : '+0.25x')
+              .height(36)
+              .constraintSize({ minWidth: 60 })
+              .padding({ left: 8, right: 8 })
+              .fontSize(13)
+              .fontColor(this.dialogAccent())
+              .backgroundColor(tonalButtonBg(this.accentColor, this.palette()))
+              .onClick(() => this.previewSpeed(this.previewSpeedPct + delta))
           })
         }
         .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        // 5-tab segmented bar with Material SVG icons + readable contrast
-        Row({ space: 3 }) {
-          ForEach(
-            this.getOverlayTabs(),
-            (tab: TabItem) => {
-              if (tab.id !== 'modifier' || this.showModifierEntry) {
-                Column({ space: 2 }) {
-                  Image(tab.iconRes)
-                    .width(15)
-                    .height(15)
-                    .objectFit(ImageFit.Contain)
-                    .fillColor(this.activeTab === tab.id ? this.accentInk() : '#A4AAB8')
-
-                  Text(tab.label)
-                    .fontSize(10.5)
-                    .fontWeight(this.activeTab === tab.id ? FontWeight.Bold : FontWeight.Medium)
-                    .fontColor(this.activeTab === tab.id ? this.accentInk() : '#A4AAB8')
-                    .maxLines(1)
-                }
+        Slider({ value: this.previewSpeedPct, min: SPEED_MIN_PCT, max: SPEED_MAX_PCT, step: 5 })
+          .blockColor(this.dialogAccent())
+          .selectedColor(this.dialogAccent())
+          .width('100%')
+          .onChange((value: number) => this.previewSpeed(value))
+        ForEach(SPEED_PRESETS, (row: number[]) => {
+          Row({ space: 8 }) {
+            ForEach(row, (pct: number) => {
+              Button(formatFullSpeed(pct))
                 .layoutWeight(1)
-                .height(44)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-                .borderRadius(11)
-                .backgroundColor(this.activeTab === tab.id ? this.accentColor : '#00000000')
-                .onClick(() => {
-                  this.activeTab = tab.id;
-                })
-              }
-            },
-            (tab: TabItem) => tab.id
-          )
+                .height(40)
+                .fontSize(14)
+                .fontColor(this.dialogAccent())
+                .backgroundColor(tonalButtonBg(this.accentColor, this.palette()))
+                .onClick(() => this.previewSpeed(pct))
+            })
+          }
+          .width('100%')
+        })
+      }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: 4, bottom: 8 })
+    }
+    .width('100%')
+    .height('100%')
+    .scrollBar(BarState.Auto)
+  }
+
+  private dialogTitle(): string {
+    switch (this.overlayPage) {
+      case 'speed': return '游戏倍速';
+      case 'quicksave': return '即时存档';
+      case 'audio': return '独立混音器';
+      case 'display': return '画面超分与字体';
+      case 'modifier': return '修改器';
+      default: return this.gameTitle.length > 0 ? this.gameTitle : 'AliceHub';
+    }
+  }
+
+  @Builder
+  private dialogAction(label: string, action: () => void) {
+    Button(label, { type: ButtonType.Capsule })
+      .height(44)
+      .constraintSize({ minWidth: 64 })
+      .backgroundColor(Color.Transparent)
+      .fontColor(this.dialogAccent())
+      .fontSize(14)
+      .padding({ left: 10, right: 10 })
+      .onClick(action)
+  }
+
+  private dialogMargins(): Margin {
+    return {
+      left: Math.max(16, this.safeLeftVp + 12),
+      right: Math.max(16, this.safeRightVp + 12),
+      top: Math.max(14, this.safeTopVp + 8),
+      bottom: Math.max(14, this.safeBottomVp + 10)
+    };
+  }
+
+  @Builder
+  private buildMenuDialog() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#80000000')
+        .onClick(() => this.closeMenu())
+
+      Column() {
+        Row({ space: 8 }) {
+          if (this.isToolPage()) {
+            Button({ type: ButtonType.Circle }) {
+              Image($r('app.media.ic_arrow_back'))
+                .width(24)
+                .height(24)
+                .fillColor(this.palette().textPrimary)
+            }
+            .width(48)
+            .height(48)
+            .padding(0)
+            .accessibilityText('返回游戏菜单')
+            .backgroundColor(Color.Transparent)
+            .onClick(() => { this.overlayPage = 'menu'; })
+          }
+          Text(this.dialogTitle())
+            .fontSize(20)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (this.overlayPage === 'menu') {
+            StatusChip({
+              label: this.engineBadgeLabel(),
+              tone: this.engineBadgeTone(),
+              palette: this.palette(),
+              showDot: true,
+              chipFontSize: 11
+            })
+          } else if (this.overlayPage !== 'speed') {
+            Button({ type: ButtonType.Circle }) {
+              Image($r('app.media.ic_close'))
+                .width(24)
+                .height(24)
+                .fillColor(this.palette().textSecondary)
+            }
+            .width(48)
+            .height(48)
+            .padding(0)
+            .accessibilityText('关闭菜单')
+            .backgroundColor(Color.Transparent)
+            .onClick(() => this.closeMenu())
+          }
         }
         .width('100%')
-        .padding(3)
-        .backgroundColor(CARD_SURFACE_DARK)
-        .borderRadius(14)
-        .border({ width: 1, color: '#1EFFFFFF' })
+        .height(60)
+        .padding({ left: this.isToolPage() ? 8 : 24, right: 16 })
 
-        // Tab content body
         Column() {
-          if (this.activeTab === 'quick') {
-            this.buildQuickTab();
-          } else if (this.activeTab === 'quicksave') {
+          if (this.overlayPage === 'menu') {
+            this.buildMainMenu()
+          } else if (this.overlayPage === 'speed') {
+            this.buildSpeedDialog()
+          } else if (this.overlayPage === 'quicksave') {
             QuickSavePanel({
+              palette: this.palette(),
               gameId: this.gameId,
               engine: this.engine,
               filesDir: this.filesDir,
               accentColor: this.accentColor,
               onLoaded: () => {
-                this.panelExpanded = false;
+                this.closeMenu();
               }
             })
-          } else if (this.activeTab === 'audio') {
+          } else if (this.overlayPage === 'audio') {
             AudioMixerPanel({
+              palette: this.palette(),
               engine: this.engine,
               initialMaster: this.mixerMaster,
               initialBgm: this.mixerBgm,
@@ -687,8 +578,9 @@ export struct InGameOverlay {
                 this.mixerMuteMask = snap.muteMask;
               }
             })
-          } else if (this.activeTab === 'display') {
+          } else if (this.overlayPage === 'display') {
             DisplaySettingsPanel({
+              palette: this.palette(),
               initialMode: this.upscalerMode,
               initialStrength: this.upscalerStrength,
               initialVibrance: this.upscalerVibrance,
@@ -705,6 +597,7 @@ export struct InGameOverlay {
             })
           } else {
             ModifierPanel({
+              palette: this.palette(),
               gameId: this.gameId,
               engine: this.engine,
               accentColor: this.accentColor
@@ -713,106 +606,106 @@ export struct InGameOverlay {
         }
         .width('100%')
         .layoutWeight(1)
+        .padding({ left: this.isToolPage() ? 16 : 0, right: this.isToolPage() ? 16 : 0 })
+
+        if (!this.isToolPage()) {
+          Row() {
+            if (this.overlayPage === 'speed') {
+              this.dialogAction('恢复默认 1.0x', () => this.commitSpeed(100))
+            }
+            Blank()
+            this.dialogAction('取消', () => this.closeMenu())
+            if (this.overlayPage === 'speed') {
+              this.dialogAction('确定', () => this.commitSpeed(this.previewSpeedPct))
+            }
+          }
+          .width('100%')
+          .height(56)
+          .padding({ left: 8, right: 8 })
+        }
       }
-      .width(390)
-      .constraintSize({ maxWidth: '90%' })
-      .height('100%')
-      .padding({
-        left: 16,
-        right: Math.max(16, this.safeRightVp + 12),
-        top: Math.max(14, this.safeTopVp + 8),
-        bottom: Math.max(14, this.safeBottomVp + 10)
+      .width(this.overlayPage === 'menu' ? 400 : 480)
+      .height(this.dialogHeight())
+      .constraintSize({
+        maxWidth: Math.max(1, this.viewportW - Number(this.dialogMargins().left) - Number(this.dialogMargins().right)),
+        maxHeight: Math.max(1, this.viewportH - Number(this.dialogMargins().top) - Number(this.dialogMargins().bottom))
       })
-      .backgroundColor('#F2141720')
-      .borderRadius({ topLeft: 24, bottomLeft: 24 })
-      .border({ width: { left: 1 }, color: '#29FFFFFF' })
+      .backgroundColor(this.palette().surfaceDialog)
+      .borderRadius(24)
+      .clip(true)
+      .margin(this.dialogMargins())
     }
     .width('100%')
     .height('100%')
   }
 
+  private dialogHeight(): number {
+    if (this.overlayPage === 'menu') {
+      const engineRows: number = this.engine === 'system3' ? 0 : (this.engine === 'xsystem4' ? 3 : 2);
+      const rows: number = 7 + engineRows + (this.showModifierEntry ? 1 : 0);
+      return 60 + rows * 48 + 56;
+    }
+    return this.overlayPage === 'speed' ? 384 : 640;
+  }
+
   @Builder
   private buildExitConfirmModal(): void {
-    Column() {
-      Column({ space: 14 }) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#80000000')
+        .onClick(() => { this.showExitConfirm = false; })
+      Column({ space: 16 }) {
         Text('关闭游戏')
-          .fontSize(16)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#F2F4F8')
-
+          .fontSize(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textPrimary)
         Text('要关闭当前游戏吗？\n※未保存的数据将丢失')
-          .fontSize(13)
-          .fontColor('#B8C0D0')
-          .lineHeight(20)
-
-        Row({ space: 10 }) {
-          Button('继续游戏')
-            .type(ButtonType.Capsule)
-            .layoutWeight(1)
-            .height(36)
-            .fontSize(13)
-            .fontColor('#D6DCF0')
-            .backgroundColor('#2A3040')
-            .onClick(() => {
-              this.showExitConfirm = false;
-            })
-
-          Button('确认退出')
-            .type(ButtonType.Capsule)
-            .layoutWeight(1)
-            .height(36)
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#C62828')
-            .onClick(() => {
-              this.showExitConfirm = false;
-              this.panelExpanded = false;
-              this.onRequestExit();
-            })
+          .fontSize(16)
+          .fontColor(this.palette().textSecondary)
+          .lineHeight(24)
+        Row() {
+          Blank()
+          this.dialogAction('取消', () => { this.showExitConfirm = false; })
+          this.dialogAction('确定', () => {
+            this.showExitConfirm = false;
+            this.closeMenu();
+            this.onRequestExit();
+          })
         }
         .width('100%')
       }
-      .width(320)
-      .constraintSize({ maxWidth: '86%' })
-      .padding(20)
-      .backgroundColor('#F21A1E29')
-      .borderRadius(20)
-      .border({ width: 1, color: '#40FFFFFF' })
+      .width(360)
+      .constraintSize({ maxWidth: '90%' })
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 24, right: 16, top: 24, bottom: 8 })
+      .backgroundColor(this.palette().surfaceDialog)
+      .borderRadius(24)
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
-    .backgroundColor('#99000000')
-    .hitTestBehavior(HitTestMode.Default)
-    .onClick(() => {})
   }
 
   build() {
     Stack() {
       // Android FloatingModifierOverlay-aligned draggable orb + speed pill badge
       if (!this.panelExpanded && this.showFloatingOrb) {
-        Stack({ alignContent: Alignment.TopStart }) {
-          // 44vp x 44vp translucent dark circular orb with ic_tune
+        Stack({ alignContent: Alignment.Top }) {
           Stack({ alignContent: Alignment.Center }) {
-            Image($r('app.media.ic_tune'))
-              .width(20)
-              .height(20)
+            Image($r('app.media.ic_launcher'))
+              .width(28)
+              .height(28)
               .objectFit(ImageFit.Contain)
-              .fillColor('#FFFFFF')
           }
           .width(ORB_SIZE)
           .height(ORB_SIZE)
           .borderRadius(ORB_SIZE * 0.5)
-          .backgroundColor(this.isDraggingOrb ? '#CC0E1014' : '#990E1014')
-          .border({
-            width: 1.2,
-            color: this.ctrlSkipActive ? this.readableAccent() : '#55FFFFFF'
-          })
+          .backgroundColor('#88000000')
+          .border({ width: 1, color: '#55FFFFFF' })
 
           // Compact game-accent speed pill badge when gameSpeedPct !== 100
-          if (this.gameSpeedPct !== 100) {
+          if (this.engine !== 'system3' && this.gameSpeedPct !== 100) {
             Text(formatCompactSpeed(this.gameSpeedPct))
               .fontSize(9.5)
               .fontWeight(FontWeight.Bold)
@@ -821,12 +714,13 @@ export struct InGameOverlay {
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
               .borderRadius(8)
               .border({ width: 1, color: '#AA000000' })
-              .position({ x: 24, y: 32 })
+              .margin({ top: 30 })
           }
         }
         .width(ORB_WRAPPER_W)
         .height(ORB_WRAPPER_H)
-        .opacity(this.isDraggingOrb ? 1.0 : 0.85)
+        .opacity(this.isDraggingOrb ? 1.0 : 0.8)
+        .accessibilityText('悬浮窗修改器')
         .position({ x: this.orbX, y: this.orbY })
         .onClick(() => {
           if (!this.isDraggingOrb) {
@@ -855,8 +749,8 @@ export struct InGameOverlay {
         )
       }
 
-      if (this.panelExpanded) {
-        this.buildSideSheet();
+      if (this.panelExpanded && !this.showExitConfirm) {
+        this.buildMenuDialog();
       }
 
       if (this.showExitConfirm) {

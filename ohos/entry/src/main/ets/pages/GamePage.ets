@@ -16,7 +16,7 @@ import {
 import { AiTranslateService } from '../services/AiTranslateService';
 import { GameStorageService } from '../services/GameStorageService';
 import { SettingsService } from '../services/SettingsService';
-import { InGameOverlay } from '../overlay/InGameOverlay';
+import { InGameOverlay, OverlayPage } from '../overlay/InGameOverlay';
 import { VirtualGamepadOverlay } from '../overlay/VirtualGamepadOverlay';
 
 const LOG_DOMAIN: number = 0xA11C;
@@ -97,6 +97,7 @@ struct GamePage {
   @State filesDir: string = '';
 
   @State panelExpanded: boolean = false;
+  @State overlayPage: OverlayPage = 'menu';
   @State showGamepad: boolean = false;
   @State floatingOverlayEnabled: boolean = true;
   @State gamepadOpacity: number = 72;
@@ -283,6 +284,10 @@ struct GamePage {
       return true;
     }
     if (this.panelExpanded) {
+      if (this.overlayPage !== 'menu') {
+        this.overlayPage = 'menu';
+        return true;
+      }
       this.panelExpanded = false;
       return true;
     }
@@ -1004,7 +1009,6 @@ struct GamePage {
         VirtualGamepadOverlay({
           ctrlSkipActive: $ctrlSkipActive,
           abxySwap: $gamepadAbxySwap,
-          accentColor: this.accentColor,
           gamepadOpacity: this.gamepadOpacity,
           gamepadScale: this.gamepadScale,
           layoutJson: this.gamepadConfigJson,
@@ -1019,7 +1023,7 @@ struct GamePage {
         })
       }
 
-      // Draggable floating orb (honoring floatingOverlayEnabled) & Android-aligned side sheet
+      // Draggable floating orb (honoring floatingOverlayEnabled) and in-game dialogs
       InGameOverlay({
         gameId: this.gameId,
         gameTitle: this.gameTitle,
@@ -1034,6 +1038,7 @@ struct GamePage {
         safeBottomVp: this.safeBottomVp,
         safeLeftVp: this.safeLeftVp,
         panelExpanded: $panelExpanded,
+        overlayPage: $overlayPage,
         showGamepad: $showGamepad,
         ctrlSkipActive: $ctrlSkipActive,
         gameSpeedPct: $gameSpeedPct,

@@ -82,6 +82,7 @@ ANDROID_VECTOR_ICONS: tuple[str, ...] = (
     "ic_hub_official_store",
     "ic_info",
     "ic_language",
+    "ic_launcher",
     "ic_licenses",
     "ic_open_in_new",
     "ic_palette",
@@ -539,7 +540,7 @@ def _format_svg_number(raw: str | None, default: str = "24") -> str:
     return f"{val:g}"
 
 
-def _normalize_vector_color(raw: str | None) -> str | None:
+def _normalize_vector_color(raw: str | None, preserve_colors: bool) -> str | None:
     if raw is None:
         return None
     val = raw.strip()
@@ -548,6 +549,8 @@ def _normalize_vector_color(raw: str | None) -> str | None:
     lower = val.lower()
     if lower in ("@android:color/transparent", "none", "#00000000", "#0000"):
         return "none"
+    if preserve_colors and re.fullmatch(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?", val):
+        return val
     # HarmonyOS ArkUI Image($r('app.media.ic_*')).fillColor(color) tints solid
     # monochrome SVG paths cleanly when paths use #000000.
     return "#000000"
@@ -576,13 +579,13 @@ def _android_group_transform(elem: ET.Element) -> str:
     return " ".join(parts)
 
 
-def _render_vector_node_lines(elem: ET.Element, indent: str = "  ") -> list[str]:
+def _render_vector_node_lines(elem: ET.Element, preserve_colors: bool, indent: str = "  ") -> list[str]:
     lines: list[str] = []
     for child in elem:
         tag = child.tag.split("}")[-1]
         if tag == "group":
             transform = _android_group_transform(child)
-            inner = _render_vector_node_lines(child, indent + "  ")
+            inner = _render_vector_node_lines(child, preserve_colors, indent + "  ")
             if not inner:
                 continue
             if transform:
@@ -595,8 +598,8 @@ def _render_vector_node_lines(elem: ET.Element, indent: str = "  ") -> list[str]
             path_data = child.attrib.get(f"{ANDROID_NS}pathData", "").strip()
             if not path_data:
                 continue
-            fill_color = _normalize_vector_color(child.attrib.get(f"{ANDROID_NS}fillColor"))
-            stroke_color = _normalize_vector_color(child.attrib.get(f"{ANDROID_NS}strokeColor"))
+            fill_color = _normalize_vector_color(child.attrib.get(f"{ANDROID_NS}fillColor"), preserve_colors)
+            stroke_color = _normalize_vector_color(child.attrib.get(f"{ANDROID_NS}strokeColor"), preserve_colors)
             fill_alpha = child.attrib.get(f"{ANDROID_NS}fillAlpha")
             fill_type = child.attrib.get(f"{ANDROID_NS}fillType")
             stroke_width = child.attrib.get(f"{ANDROID_NS}strokeWidth")
@@ -650,7 +653,8 @@ def convert_android_vector_to_svg(xml_path: Path) -> str:
     vh = _format_svg_number(root.attrib.get(f"{ANDROID_NS}viewportHeight"), "24")
     width = _format_svg_number(root.attrib.get(f"{ANDROID_NS}width"), vw)
     height = _format_svg_number(root.attrib.get(f"{ANDROID_NS}height"), vh)
-    body_lines = _render_vector_node_lines(root)
+    # The floating menu uses the original launcher artwork without a theme tint.
+    body_lines = _render_vector_node_lines(root, preserve_colors=xml_path.stem == "ic_launcher")
     if not body_lines:
         raise ValueError(f"{xml_path}: vector drawable contains no <path> elements")
     return (

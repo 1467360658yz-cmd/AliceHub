@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -528,14 +529,15 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
     def test_in_game_overlay_and_panels_android_alignment(self) -> None:
         overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
         for token in (
-            "app.media.ic_tune",
-            "app.media.ic_camera",
+            "app.media.ic_launcher",
+            "this.takeCleanScreenshot()",
+            "ModifierPanel({",
             "app.media.ic_close",
             "StatusChip",
             "gameSpeedPct !== 100",
             "SPEED_MAX_PCT: number = 500",
             "contrastOnColor",
-            "accentOnDarkSurface",
+            "accentOnSurface",
             "showFloatingOrb",
         ):
             self.assertIn(token, overlay_src)
@@ -573,7 +575,7 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
             "nearest",
             "FONT_SCALE_MIN: number = 75",
             "FONT_SCALE_MAX: number = 160",
-            "accentOnDarkSurface",
+            "accentOnSurface",
             "重置",
         ):
             self.assertIn(token, disp_src)
@@ -660,6 +662,98 @@ class OhosArkTsOverlayContractTests(unittest.TestCase):
             "SectionHeader",
         ):
             self.assertIn(token, settings_src, f"SettingsPage.ets missing Android UI alignment token: {token}")
+
+    def test_android_window_insets_and_launcher_controls(self) -> None:
+        res = REPO_ROOT / "project/app/src/main/res"
+        kit = (ETS_DIR / "components/AndroidUiKit.ets").read_text(encoding="utf-8")
+        insets = kit.split("function androidScreenInset(", 1)[1].split("}", 1)[0]
+        for width in (0, 700, 1100):
+            folder = f"values-w{width}dp" if width else "values"
+            dimen = ET.parse(res / folder / "dimens.xml").findtext("dimen[@name='ui_screen_padding_h']")
+            inset = int(dimen.removesuffix("dp"))
+            self.assertIn(f"widthVp >= {width} ? {inset}" if width else f": {inset};", insets)
+        for name in ("pages/Index", "pages/GameDetailPage", "pages/SettingsPage",
+                     "components/AiTranslateSheet", "components/FontSettingsSheet",
+                     "components/GamepadSettingsSheet", "components/ModManagerSheet",
+                     "components/SaveManagerSheet", "components/UpscalingSheet"):
+            page = (ETS_DIR / f"{name}.ets").read_text(encoding="utf-8")
+            self.assertIn("AndroidTopBar({", page, name)
+            self.assertIn("left: this.screenInset, right: this.screenInset", page, name)
+        index = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        android = "{http://schemas.android.com/apk/res/android}"
+        launcher = ET.parse(res / "layout/launcher.xml")
+        for view_id in ("filter_chip_all", "filter_chip_system4"):
+            chip = launcher.find(f".//*[@{android}id='@+id/{view_id}']")
+            self.assertEqual(chip.get(android + "layout_height"), "38dp")
+            self.assertEqual(chip.get(android + "paddingStart"), "11dp")
+        chip_builder = index.split("private filterChip(", 1)[1].split("@Builder", 1)[0]
+        self.assertIn(".padding({ left: 11, right: 11 })", chip_builder)
+        self.assertIn(".height(38)", chip_builder)
+        self.assertIn("EnterKeyType.Search", index)
+        self.assertIn("requestFocus(", index)
+        self.assertIn(".contentStartOffset(8)", index)
+        self.assertIn("this.emptyStateIcon()", index)
+        for src in (index, (ETS_DIR / "components/GameIconView.ets").read_text(encoding="utf-8")):
+            self.assertIn(".objectFit(ImageFit.Contain)", src.split("Image(this.pixelMap)", 1)[1].split("}", 1)[0])
+
+    def test_android_floating_menu_and_launcher_artwork(self) -> None:
+        android = REPO_ROOT / "project/app/src/main"
+        drawable = ET.parse(android / "res/drawable/ic_launcher.xml")
+        svg = ET.parse(OHOS_DIR / "entry/src/main/resources/base/media/ic_launcher.svg")
+        paths = svg.findall("{http://www.w3.org/2000/svg}path")
+        self.assertEqual(len(paths), len(drawable.findall("path")))
+        ns = "{http://schemas.android.com/apk/res/android}"
+        for src, dst in zip(drawable.findall("path"), paths):
+            for key, attr in (("pathData", "d"), ("fillColor", "fill"), ("strokeColor", "stroke")):
+                self.assertEqual(src.get(ns + key), dst.get(attr))
+
+        overlay = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        android_menu = (android / "java/io/github/kichikuou/xsystem4/FloatingModifierOverlay.kt").read_text(encoding="utf-8")
+        size = re.search(r"val sizePx = dp\((\d+)\)", android_menu).group(1)
+        self.assertIn(f"const ORB_SIZE: number = {size};", overlay)
+        self.assertIn("Image($r('app.media.ic_launcher'))", overlay)
+        orb = overlay.split("Image($r('app.media.ic_launcher'))", 1)[1].split(".width(ORB_SIZE)", 1)[0]
+        self.assertNotIn(".fillColor(", orb)
+        self.assertIn(".width(28)", orb)
+        self.assertIn(".height(28)", orb)
+        for label in ("游戏倍速 · ", "即时存档…", "独立混音器 · ", "一键纯净截图", "快速关闭游戏…", "隐藏悬浮图标"):
+            self.assertIn(label, android_menu)
+            self.assertIn(label, overlay)
+        self.assertIn("presets = listOf(100, 150, 200, 300, 400, 500)", android_menu)
+        self.assertIn("[[100, 150, 200], [300, 400, 500]]", overlay)
+        self.assertIn("this.setEngineSpeed(this.gameSpeedPct)", overlay)
+        self.assertIn("this.commitSpeed(this.previewSpeedPct)", overlay)
+        self.assertIn("this.commitSpeed(100)", overlay)
+        game = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        back = game.split("onBackPress(): boolean", 1)[1].split("\n  }", 1)[0]
+        self.assertLess(back.index("this.overlayPage = 'menu'"), back.index("this.panelExpanded = false"))
+
+    def test_game_tools_inherit_the_same_theme_as_the_menu(self) -> None:
+        overlay = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        self.assertIn("resolveActivePalette(this.colorMode, this.themeMode", overlay)
+        for name in ("QuickSavePanel", "AudioMixerPanel", "DisplaySettingsPanel", "ModifierPanel"):
+            invocation = overlay.split(f"{name}({{", 1)[1].split("})", 1)[0]
+            self.assertIn("palette: this.palette()", invocation, name)
+            panel = (OVERLAY_DIR / f"{name}.ets").read_text(encoding="utf-8")
+            self.assertIn("accentOnSurface(this.accentColor, this.palette)", panel, name)
+            self.assertIn(".backgroundColor(this.palette.surface)", panel, name)
+            self.assertIn(".fontColor(this.palette.textPrimary)", panel, name)
+            self.assertNotIn("CARD_SURFACE_DARK", panel, name)
+
+    def test_virtual_gamepad_matches_android_dpad_and_button_colors(self) -> None:
+        src = (OVERLAY_DIR / "VirtualGamepadOverlay.ets").read_text(encoding="utf-8")
+        editor = (ETS_DIR / "components/GamepadSettingsSheet.ets").read_text(encoding="utf-8")
+        artwork = (ETS_DIR / "components/GamepadControls.ets").read_text(encoding="utf-8")
+        android = (REPO_ROOT / "project/app/src/main/java/io/github/kichikuou/xsystem4/VirtualGamepadView.kt")
+        view = android.read_text(encoding="utf-8")
+        for rgb in ((24, 28, 38), (210, 224, 248), (66, 165, 245), (53, 122, 214), (31, 122, 69)):
+            self.assertIn(", ".join(map(str, rgb)) + ")", view)
+            self.assertIn(bytes(rgb).hex().upper(), artwork)
+        for page in (src, editor):
+            self.assertIn("GamepadDpad({", page)
+            self.assertIn("gamepadButtonFill(", page)
+        self.assertIn("Polygon()", artwork)
+        self.assertIn("this.handleDpadTouch(event)", src)
 
     def test_game_detail_page_three_card_action_grouping(self) -> None:
         detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
