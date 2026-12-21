@@ -227,8 +227,27 @@ int SDL_PushEvent(SDL_Event *e);
 Uint32 SDL_RegisterEvents(int numevents);
 int SDL_GetNumTouchFingers(SDL_TouchID touchID);
 
+#ifdef ALICEHUB_VITA
+#define SDL_INIT_GAMECONTROLLER 0x2000
+#define SDL_JOYDEVICEREMOVED 0x606
+typedef struct SDL_GameController SDL_GameController;
+enum { SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, SDL_CONTROLLER_AXIS_RIGHTY };
+extern int attached, probes, init_calls;
+static inline int SDL_Init(Uint32 flags) { (void)flags; init_calls++; return 0; }
+static inline Uint32 SDL_WasInit(Uint32 flags) { return init_calls ? flags : 0; }
+static inline int SDL_NumJoysticks(void) { probes++; return attached; }
+static inline int SDL_IsGameController(int i) { return i == 0; }
+static inline SDL_GameController *SDL_GameControllerOpen(int i) { (void)i; return (SDL_GameController *)1; }
+static inline void SDL_GameControllerClose(SDL_GameController *gc) { (void)gc; }
+static inline SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *gc) { return (SDL_Joystick *)gc; }
+static inline SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick *js) { (void)js; return 1; }
+static inline int SDL_GameControllerGetAttached(SDL_GameController *gc) { return gc && attached; }
+static inline void SDL_GameControllerUpdate(void) {}
+int SDL_GameControllerGetAxis(SDL_GameController *gc, int axis);
+#else
 static inline int SDL_Init(Uint32 flags) { (void)flags; return 0; }
 static inline int SDL_NumJoysticks(void) { return 0; }
+#endif
 static inline SDL_Joystick *SDL_JoystickOpen(int idx) { (void)idx; return NULL; }
 static inline void SDL_JoystickClose(SDL_Joystick *j) { (void)j; }
 static inline const char *SDL_JoystickName(SDL_Joystick *j) { (void)j; return ""; }
@@ -309,6 +328,29 @@ static int g_live_fingers = 0;
 static int g_menu_open_count = 0;
 static int g_quitmenu_open_count = 0;
 static int g_on_menu_open_clear_queue = 0;
+
+#ifdef ALICEHUB_VITA
+#include "hub/controller_runtime.h"
+int attached = 1, probes, init_calls;
+static int stick_x, stick_y, presents;
+static uint32_t buttons;
+int SDL_GameControllerGetAxis(SDL_GameController *gc, int axis) {
+    assert(gc);
+    return axis == SDL_CONTROLLER_AXIS_LEFTX ? stick_x : axis == SDL_CONTROLLER_AXIS_LEFTY ? stick_y : 0;
+}
+float switch_controls_deadzone(void) { return 0.2f; }
+float switch_controls_sensitivity(void) { return 1.0f; }
+bool switch_controls_remapping(void) { return false; }
+uint32_t switch_controls_buttons(uint32_t raw) { return raw; }
+uint32_t switch_controls_gamecontroller(SDL_GameController *gc) { assert(gc); return buttons; }
+uint32_t switch_controls_joystick_button(unsigned i) { return 1u << i; }
+bool switch_controls_touch(const SDL_Event *e) { (void)e; return false; }
+int switch_controls_game_fingers(const SDL_TouchFingerEvent *e) { (void)e; return g_live_fingers; }
+bool hub_vita_confirm_is_circle(void) { return false; }
+void gfx_updateScreen(void) { presents++; }
+void msgskip_syncFile(void) {}
+void sys_message(int level, char *format, ...) { (void)level; (void)format; }
+#endif
 
 #define MAX_EQ 128
 static SDL_Event g_eq[MAX_EQ];
@@ -846,6 +888,82 @@ static void test_14_translation_wait_drains_taps_only(void) {
     assert(!SDL_PollEvent(&e));
 }
 
+#ifdef ALICEHUB_VITA
+static void test_vita_stick_precision(void) {
+    reset_env();
+    SDL_Point p;
+    event_get_mouse(&p);
+    stick_x = stick_y = 32767;
+    // Each 1 ms step moves less than one pixel on both axes.
+    for (int i = 0; i < 100; i++) {
+        g_ticks++;
+        event_get_mouse(&p);
+    }
+    assert(p.x == 349 && p.y == 269);
+    assert(count_ags(AGSEVENT_MOUSE_MOTION, 0) == 29);
+    for (int i = 0; i < 10; i++)
+        event_get_mouse(&p);
+    assert(count_ags(AGSEVENT_MOUSE_MOTION, 0) == 29);
+    stick_x = stick_y = -32767;
+    for (int i = 0; i < 100; i++) {
+        g_ticks++;
+        event_get_mouse(&p);
+    }
+    assert(abs(p.x - 320) <= 1 && abs(p.y - 240) <= 1);
+    stick_x = stick_y = 0;
+
+    // A release inside the 16 ms frame interval needs a final presentation.
+    g_ticks += 20;
+    buttons = 1u << CP_A;
+    assert(event_get_mouse(&p) == SYS35KEY_RET);
+    int before = presents;
+    g_ticks++;
+    buttons = 0;
+    assert(event_get_mouse(&p) == 0 && presents == before);
+    g_ticks += 15;
+    event_get_mouse(&p);
+    assert(presents == before + 1);
+    g_ticks += 16;
+    event_get_mouse(&p);
+    assert(presents == before + 1);
+}
+
+static void check_vita_click_after_touch(int x, int y) {
+    SDL_Point p;
+    g_ticks += 20;
+    assert(event_get_mouse(&p) == 0);
+    assert(p.x == x && p.y == y);
+    buttons = 1u << CP_A;
+    assert(event_get_mouse(&p) == SYS35KEY_RET);
+    assert(p.x == x && p.y == y);
+    int cx, cy;
+    bool clicking;
+    assert(event_get_vita_cursor(&cx, &cy, &clicking) && clicking && cx == x && cy == y);
+    buttons = 0;
+    assert(event_get_mouse(&p) == 0);
+}
+
+static void test_vita_controller_disconnect(void) {
+    reset_env();
+    buttons = (1u << CP_A) | (1u << CP_MINUS);
+    assert(event_get_mouse(NULL) == SYS35KEY_RET && event_rawkey_down(KEY_CTRL));
+    attached = 0;
+    probes = 0;
+    for (int i = 0; i < 100; ++i) {
+        g_ticks++;
+        assert(event_get_mouse(NULL) == 0 && !event_rawkey_down(KEY_CTRL));
+    }
+    assert(count_ags(AGSEVENT_BUTTON_RELEASE, AGSEVENT_BUTTON_LEFT) == 1);
+    assert(probes <= 1 && init_calls == 1);
+    attached = 1;
+    buttons = 1u << CP_B;
+    eq_push((SDL_Event){ .type = SDL_JOYDEVICEADDED });
+    assert(event_get_mouse(NULL) == SYS35KEY_SPC);
+    buttons = 0;
+    assert(event_get_mouse(NULL) == 0);
+}
+#endif
+
 int main(void) {
     event_init();
     test_1_fast_two_finger_tap_when_os_count_is_zero();
@@ -862,6 +980,14 @@ int main(void) {
     test_12_quick_single_batch_drag_drops_at_end_position();
     test_13_two_finger_right_click_preserves_cursor_position();
     test_14_translation_wait_drains_taps_only();
+#ifdef ALICEHUB_VITA
+    test_vita_stick_precision();
+    test_12_quick_single_batch_drag_drops_at_end_position();
+    check_vita_click_after_touch(256, 120);
+    test_13_two_finger_right_click_preserves_cursor_position();
+    check_vita_click_after_touch(320, 240);
+    test_vita_controller_disconnect();
+#endif
     event_remove();
     printf("ALL 14 xsystem35 touch right-click ASan/UBSan tests PASSED!\n");
     return 0;
@@ -871,6 +997,13 @@ int main(void) {
 
 class XSystem35TouchRightClickRegressions(unittest.TestCase):
     def test_real_event_c_touch_state_machine_under_asan_ubsan(self):
+        self._run_harness([])
+
+    def test_vita_stick_and_touch_handoff(self):
+        self._run_harness(["-DALICEHUB_VITA", "-DALICEHUB_LINUX", "-DALICEHUB_CONTROLS",
+                           f"-I{REPO_ROOT / 'cmake/switch'}"])
+
+    def _run_harness(self, flags):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             (tmp / "config.h").write_text(MOCK_CONFIG_H.format(sdl_ver=2), encoding="utf-8")
@@ -888,15 +1021,17 @@ class XSystem35TouchRightClickRegressions(unittest.TestCase):
                 "-fno-omit-frame-pointer",
                 "-Wall",
                 "-Wextra",
+                *flags,
                 f"-I{tmp}",
                 f"-I{XSYS35_SRC}",
                 str(XSYS35_SRC / "event.c"),
                 str(harness),
+                "-lm",
                 "-o",
                 str(exe),
             ]
             subprocess.run(cmd, check=True)
-            res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            res = subprocess.run([str(exe)], check=True, stdout=subprocess.PIPE, text=True)
             self.assertIn("ALL 14 xsystem35 touch right-click ASan/UBSan tests PASSED!", res.stdout)
 
 

@@ -63,6 +63,7 @@
 #endif
 
 static void get_event(void);
+static void publish_mouse_position(int x, int y);
 static void keyEventProsess(SDL_KeyboardEvent *e, bool pressed);
 static void reset_touch_input_state(bool emit_release);
 
@@ -253,7 +254,11 @@ static bool joy_init(void) {
 	/* HarmonyOS NEXT SDL3 is built with -DSDL_JOYSTICK=OFF; avoid leaving a stale SDL error. */
 	return false;
 #endif
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_VITA
+	// Reopening a gamepad must not increase SDL's subsystem reference count.
+	if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+		SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER);
+#elif defined(ALICEHUB_LINUX)
 	SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER);
 #else
 	SDL_Init(SDL_INIT_JOYSTICK);
@@ -358,16 +363,6 @@ static void vita_release_injected_inputs(void) {
 	vita_cursor_last_step_tick = 0;
 }
 
-static void vita_on_front_touch(int x, int y) {
-	vita_cursor_x = (float)x;
-	vita_cursor_y = (float)y;
-	vita_cursor_initialized = true;
-	if (vita_cursor_visible) {
-		vita_cursor_visible = false;
-		gfx_requestRedraw();
-	}
-}
-
 bool event_get_vita_cursor(int *x, int *y, bool *clicking) {
 	if (!vita_cursor_visible)
 		return false;
@@ -377,17 +372,7 @@ bool event_get_vita_cursor(int *x, int *y, bool *clicking) {
 	return true;
 }
 
-static void vita_poll_gamepad(void) {
-	if (gc && !SDL_GameControllerGetAttached(gc))
-		joy_close();
-	if (!gc)
-		joy_init();
-	if (!gc)
-		return;
-
-	SDL_GameControllerUpdate();
-	uint32_t now = (uint32_t)SDL_GetTicks();
-
+static void vita_poll_sticks(uint32_t now) {
 	int vw = 640, vh = 480;
 	gfx_getViewSize(&vw, &vh);
 	if (vw <= 0) vw = 640;
@@ -420,7 +405,11 @@ static void vita_poll_gamepad(void) {
 		if (vita_cursor_x > (float)(vw - 1)) vita_cursor_x = (float)(vw - 1);
 		if (vita_cursor_y < 0.0f) vita_cursor_y = 0.0f;
 		if (vita_cursor_y > (float)(vh - 1)) vita_cursor_y = (float)(vh - 1);
-		event_inject_mouse_motion((int)vita_cursor_x, (int)vita_cursor_y);
+		// Keep fractional stick movement across polls. Feeding the rounded
+		// position back through event_set_mouse_internal_location loses it.
+		int x = (int)vita_cursor_x, y = (int)vita_cursor_y;
+		if (x != mouse_pos.x || y != mouse_pos.y)
+			publish_mouse_position(x, y);
 		vita_cursor_visible = true;
 		vita_cursor_last_move_tick = now;
 	}
@@ -431,7 +420,27 @@ static void vita_poll_gamepad(void) {
 		event_inject_mouse_wheel(ry < 0.0f ? 1 : -1);
 		vita_last_wheel_tick = now;
 	}
+}
 
+static void vita_poll_gamepad(void) {
+	static uint32_t last_probe = 0;
+	uint32_t now = (uint32_t)SDL_GetTicks();
+	if (gc && !SDL_GameControllerGetAttached(gc))
+		joy_close();
+	// SDL_JOYDEVICEADDED handles normal hotplug. Only rescan as a fallback.
+	if (!js && now - last_probe >= 1000u) {
+		last_probe = now;
+		joy_init();
+	}
+	if (gc) {
+		SDL_GameControllerUpdate();
+		vita_poll_sticks(now);
+	} else {
+		vita_cursor_last_step_tick = 0;
+	}
+
+	// A missing controller yields an empty mask, releasing held buttons/keys
+	// without resetting a simultaneous touchscreen gesture.
 	uint32_t mask = vita_effective_gc_mask(gc);
 	bool lmb = (mask & (1u << CP_A)) != 0;
 	bool rmb = (mask & (1u << CP_B)) != 0;
@@ -476,16 +485,16 @@ static void vita_poll_gamepad(void) {
 	bool changed = (vita_cursor_visible != vita_prev_cursor_visible) ||
 		(vita_cursor_visible && (cx != vita_prev_cursor_x || cy != vita_prev_cursor_y ||
 		                         clicking != vita_prev_cursor_clicking));
-	if (changed) {
+	// Only acknowledge a change when presented, so the last movement or
+	// button release within a frame is still shown after the stick stops.
+	if (changed && (!vita_cursor_last_present_tick || (now - vita_cursor_last_present_tick) >= 16u)) {
 		vita_prev_cursor_visible = vita_cursor_visible;
 		vita_prev_cursor_x = cx;
 		vita_prev_cursor_y = cy;
 		vita_prev_cursor_clicking = clicking;
 		gfx_requestRedraw();
-		if (!vita_cursor_last_present_tick || (now - vita_cursor_last_present_tick) >= 16u) {
-			gfx_updateScreen();
-			vita_cursor_last_present_tick = now;
-		}
+		vita_cursor_last_present_tick = now;
+		gfx_updateScreen();
 	}
 }
 #endif
@@ -555,15 +564,19 @@ static void set_raw_key(int code, bool pressed) {
 	send_agsevent(pressed ? AGSEVENT_KEY_PRESS : AGSEVENT_KEY_RELEASE, code);
 }
 
-void event_set_mouse_internal_location(int x, int y) {
+static void publish_mouse_position(int x, int y) {
 	mouse_pos.x = x;
 	mouse_pos.y = y;
+	send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+}
+
+void event_set_mouse_internal_location(int x, int y) {
 #ifdef ALICEHUB_VITA
 	vita_cursor_x = (float)x;
 	vita_cursor_y = (float)y;
 	vita_cursor_initialized = true;
 #endif
-	send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+	publish_mouse_position(x, y);
 }
 
 SDL_Point event_get_touch_position(const SDL_TouchFingerEvent *e) {
@@ -670,8 +683,7 @@ static int track_touch_finger_up(SDL_TouchID touch_id, SDL_FingerID finger_id) {
 
 static void apply_touch_button_event(const struct queued_touch_btn *ev, uint32_t now) {
 	if (ev->has_pos) {
-		mouse_pos = ev->pos;
-		send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+		event_set_mouse_internal_location(ev->pos.x, ev->pos.y);
 	}
 	if (ev->pressed) {
 		if (touch_applied_button && touch_applied_button != ev->button) {
@@ -752,8 +764,7 @@ static bool has_queued_touch_left_press(void) {
 static void publish_pending_left_hover_pos(void) {
 	if (touch_pending_left && !touch_pending_left_pos_published) {
 		touch_pending_left_pos_published = true;
-		mouse_pos = touch_pending_left_pos;
-		send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+		event_set_mouse_internal_location(touch_pending_left_pos.x, touch_pending_left_pos.y);
 	}
 }
 
@@ -778,8 +789,7 @@ static void cancel_touch_left_click(void) {
 		}
 	}
 	if (!touch_left_dragged && touch_pending_left_pos_published) {
-		mouse_pos = touch_pending_left_prev_pos;
-		send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+		event_set_mouse_internal_location(touch_pending_left_prev_pos.x, touch_pending_left_prev_pos.y);
 	}
 	touch_pending_left = false;
 	touch_pending_left_pos_published = false;
@@ -860,8 +870,7 @@ static void advance_touch_events(void) {
 			pop_touch_btn_queue(now);
 			if (was_left_press && touch_drag_has_pending_pos && touch_gesture_left_down) {
 				touch_drag_has_pending_pos = false;
-				mouse_pos = touch_drag_pending_pos;
-				send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+				event_set_mouse_internal_location(touch_drag_pending_pos.x, touch_drag_pending_pos.y);
 			}
 		}
 	}
@@ -1196,9 +1205,12 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #ifdef ALICEHUB_VITA
 		if (tid == 2)
 			break;
-		{
-			SDL_Point tp = event_get_touch_position(&e->tfinger);
-			vita_on_front_touch(tp.x, tp.y);
+		// Let the gesture state machine commit the position. Edge taps and
+		// two-finger clicks must not move the next gamepad click.
+		if (vita_cursor_visible) {
+			vita_cursor_visible = false;
+			vita_prev_cursor_visible = false;
+			gfx_requestRedraw();
 		}
 #endif
 		SDL_FingerID fid = sdl_TouchFingerID(&e->tfinger);
@@ -1287,8 +1299,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 					enqueue_touch_btn(SDL_BUTTON_LEFT, false, has_drop_pos, drop_pos, 0);
 				} else {
 					if (has_drop_pos) {
-						mouse_pos = drop_pos;
-						send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+						event_set_mouse_internal_location(drop_pos.x, drop_pos.y);
 					}
 					enqueue_touch_btn(SDL_BUTTON_LEFT, false, has_drop_pos, drop_pos, 0);
 				}
@@ -1327,8 +1338,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 							touch_drag_has_pending_pos = true;
 							touch_drag_pending_pos = cur_pos;
 						} else {
-							mouse_pos = cur_pos;
-							send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+							event_set_mouse_internal_location(cur_pos.x, cur_pos.y);
 						}
 					}
 				}
@@ -1341,8 +1351,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 				touch_drag_has_pending_pos = true;
 				touch_drag_pending_pos = cur_pos;
 			} else {
-				mouse_pos = cur_pos;
-				send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+				event_set_mouse_internal_location(cur_pos.x, cur_pos.y);
 			}
 		}
 		break;

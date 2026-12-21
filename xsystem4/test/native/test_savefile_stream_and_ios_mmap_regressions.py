@@ -56,6 +56,119 @@ def build_test_afa(path: Path, entries: list[tuple[bytes, bytes]]) -> None:
 
 
 class TestSavefileStreamAndIosMmapRegressions(unittest.TestCase):
+    def test_vita_afa_large_offsets_and_short_reads(self):
+        """Exercise real AFA parsing with sparse files and Vita's 32-bit stdio limit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            io = root / "psp2/io"
+            io.mkdir(parents=True)
+            (io / "stat.h").write_text(r"""
+#pragma once
+#include <sys/stat.h>
+#include <stdint.h>
+typedef int64_t SceOff;
+typedef struct stat SceIoStat;
+#define SCE_S_ISREG S_ISREG
+#define sceIoGetstat stat
+""")
+            (io / "fcntl.h").write_text(r"""
+#pragma once
+#include <psp2/io/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+typedef int SceUID;
+typedef uint32_t SceSize;
+#define SCE_O_RDONLY O_RDONLY
+extern int live_fds;
+static inline int sceIoOpen(const char *path, int flags, int mode) {
+    int fd = open(path, flags, mode);
+    if (fd >= 0) ++live_fds;
+    return fd;
+}
+static inline int sceIoClose(int fd) { --live_fds; return close(fd); }
+static inline int sceIoPread(int fd, void *buf, SceSize n, SceOff at) {
+    return pread(fd, buf, n > 3 ? 3 : n, at);
+}
+""")
+            (root / "main.c").write_text(r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include "system4/afa.h"
+
+int live_fds;
+#ifdef __linux__
+off_t __wrap_ftello(FILE *f) { return (int32_t)ftell(f); }
+#endif
+int main(void) {
+    const char *paths[] = {"payload.afa", "header.afa", "v3.afa", "boundary.afa", "small.afa"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        int err = ARCHIVE_SUCCESS;
+        struct afa_archive *ar = afa_open(paths[i], i == 0 ? 0 : ARCHIVE_MMAP, &err);
+        assert(ar && !ar->ar.mmapped && err == ARCHIVE_SUCCESS);
+        assert(live_fds == (ar->file_size > INT32_MAX));
+        bool v3 = !strcmp(paths[i], "v3.afa");
+        assert(ar->version == (v3 ? 3 : 2));
+        struct archive_data *d = archive_get(&ar->ar, 0);
+        assert(d && d->size == 7 && !memcmp(d->data, "payload", 7));
+        archive_free_data(d);
+        assert(truncate(paths[i], ar->file_size - 1) == 0);
+        assert(!archive_get(&ar->ar, 0));
+        archive_free(&ar->ar);
+        assert(live_fds == 0);
+        if (v3) {
+            // AFA3 has no DATA chunk. Its index must still fit the file.
+            assert(truncate(paths[i], 64) == 0);
+        }
+        assert(!afa_open(paths[i], 0, &err) && err != ARCHIVE_SUCCESS);
+        assert(live_fds == 0);
+    }
+}
+""")
+            for name, start, offset in (
+                ("payload", 128, 3 << 30),
+                ("header", (1 << 31) + 32, 8),
+                ("boundary", 128, (1 << 31) - 128 - 7),
+                ("small", 128, 8),
+            ):
+                table = struct.pack("<II4sIIII", 4, 4, b"file", 0, 0, offset, 7)
+                packed = zlib.compress(table)
+                # Fan-patched archives sometimes omit the 16-byte INFO header from its size.
+                info_size = len(packed) if name == "boundary" else len(packed) + 16
+                with (root / f"{name}.afa").open("wb") as f:
+                    f.write(struct.pack("<4sI8sIII4sIII", b"AFAH", 28, b"AlicArch", 2, 1, start,
+                                        b"INFO", info_size, len(table), 1))
+                    f.write(packed)
+                    f.seek(start)
+                    f.write(struct.pack("<4sI", b"DATA", offset + 7))
+                    f.seek(start + offset)
+                    f.write(b"payload")
+
+            def prepend_zero_bits(data, bits):
+                return (int.from_bytes(data, "big") << (8 - bits)).to_bytes(len(data) + 1, "big")
+
+            # AFA3 with one unnamed entry, an empty dictionary and a high offset.
+            entry = struct.pack("<5I", 0, 0, 0, 3 << 30, 7)
+            table = prepend_zero_bits(struct.pack("<I", 1) + prepend_zero_bits(entry, 2), 1)
+            packed = zlib.compress(table)
+            with (root / "v3.afa").open("wb") as f:
+                f.write(struct.pack("<4sII", b"AFAH", 120, 3))
+                f.write(prepend_zero_bits(struct.pack("<III", 0, len(packed), len(table)) + packed, 1))
+                f.seek(128 + (3 << 30))
+                f.write(b"payload")
+            subprocess.run([
+                "cc", "-std=gnu11", "-D__vita__", "-Werror=implicit-function-declaration",
+                "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                "-I.", f"-I{LIBSYS4_SRC.parent / 'include'}", f"-I{LIBSYS4_SRC}",
+                "main.c", *LIBSYS4_UNITS,
+                *(["-framework", "CoreFoundation"] if sys.platform == "darwin" else []),
+                *(["-Wl,--wrap=ftello"] if sys.platform.startswith("linux") else []),
+                "-o", "test_afa", "-pthread", "-lm", "-lz",
+            ], cwd=root, check=True)
+            subprocess.run(["./test_afa"], cwd=root, check=True)
+
     def test_streaming_savefile_write_and_concurrent_non_mmap_afa_pread(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

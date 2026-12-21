@@ -396,6 +396,10 @@ bool afa3_read_metadata(char *hdr, FILE *f, struct afa_archive *ar, int *error, 
 	struct afa3_rnd_cache *rnd_cache = NULL;
 	struct afa3_dict dict = {0};
 	uint32_t index_size = LittleEndian_getDW((uint8_t*)hdr, 4);
+	if (index_size > UINT32_MAX - 8 || (uint64_t)index_size + 8 > ar->file_size) {
+		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
+		return false;
+	}
 
 	struct bitstream bs;
 	bs_init_file(&bs, f, 12);
@@ -411,7 +415,11 @@ bool afa3_read_metadata(char *hdr, FILE *f, struct afa_archive *ar, int *error, 
 	}
 
 	// read zlib compressed data
-	packed = xmalloc(packed_size ? packed_size : 1);
+	packed = malloc(packed_size ? packed_size : 1);
+	if (!packed) {
+		*error = ARCHIVE_FILE_ERROR;
+		goto err;
+	}
 	for (uint32_t i = 0; i < packed_size; i++) {
 		int b = bs_read_bits(&bs, 8);
 		if (b < 0) {
@@ -422,12 +430,20 @@ bool afa3_read_metadata(char *hdr, FILE *f, struct afa_archive *ar, int *error, 
 	}
 
 	// decompress
-	unpacked = xmalloc(unpacked_size ? unpacked_size : 1);
+	unpacked = malloc(unpacked_size ? unpacked_size : 1);
+	if (!unpacked) {
+		*error = ARCHIVE_FILE_ERROR;
+		goto err;
+	}
 	if (!zlib_decompress_exact(unpacked, unpacked_size, packed, packed_size)) {
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
 		goto err;
 	}
 
+	// The index is fully decompressed. Avoid keeping both copies while
+	// allocating the entry table, names and PRNG cache.
+	free(packed);
+	packed = NULL;
 	bs_init_buffer(&bs, unpacked, unpacked_size);
 	if (bs_read_bits(&bs, 1) == -1) {
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
@@ -465,7 +481,6 @@ bool afa3_read_metadata(char *hdr, FILE *f, struct afa_archive *ar, int *error, 
 
 	free(rnd_cache);
 	free_dict(&dict);
-	free(packed);
 	free(unpacked);
 	return true;
 err:

@@ -117,6 +117,7 @@ char *gamedir_path_icase(const char *s) { return gamedir_path(s); }
 char *savedir_path(const char *s) { abort(); }
 struct cg *cg_load_data(struct archive_data *d) { (void)d; return NULL; }
 struct cg *cg_load_file(const char *f) { (void)f; return NULL; }
+void cg_free(struct cg *cg) { assert(!cg); }
 void cg_set_base_loader_by_name(cg_base_loader_by_name_fn fn) { (void)fn; }
 void cg_set_base_loader_by_id(cg_base_loader_by_id_fn fn) { (void)fn; }
 

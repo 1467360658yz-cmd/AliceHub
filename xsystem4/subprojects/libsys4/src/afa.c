@@ -21,6 +21,10 @@
 #include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
@@ -149,6 +153,40 @@ static unsigned afa_nr_files(struct archive *_ar)
 	return ar->nr_files;
 }
 
+#ifdef __vita__
+// newlib's ftello and pread both use signed 32-bit offsets. Keep stdio for the
+// index at the front, then retain just one reader for the archive's lifetime.
+static bool afa_vita_open(struct afa_archive *ar, const char *file)
+{
+	char *resolved = strchr(file, ':') ? NULL : realpath_utf8(file);
+	const char *path = resolved ? resolved : file;
+	SceIoStat st;
+	bool ok = sceIoGetstat(path, &st) >= 0 && SCE_S_ISREG(st.st_mode) && st.st_size >= 44;
+	if (ok) {
+		ar->file_size = (uint64_t)st.st_size;
+		if (ar->file_size > INT32_MAX) {
+			ar->vita_fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+			ok = ar->vita_fd >= 0;
+		}
+	}
+	free(resolved);
+	return ok;
+}
+
+static bool afa_vita_read_at(int fd, uint64_t offset, void *dst, size_t size)
+{
+	size_t done = 0;
+	while (done < size) {
+		SceSize count = min(size - done, (size_t)INT32_MAX);
+		int n = sceIoPread(fd, (uint8_t *)dst + done, count, (SceOff)(offset + done));
+		if (n <= 0)
+			return false;
+		done += (size_t)n;
+	}
+	return true;
+}
+#endif
+
 static bool afa_load_file(struct archive_data *data)
 {
 	if (data->data)
@@ -179,6 +217,18 @@ static bool afa_load_file(struct archive_data *data)
 		return true;
 	}
 
+#ifdef __vita__
+	if (ar->vita_fd >= 0) {
+		data->data = malloc(e->size);
+		if (!data->data || !afa_vita_read_at(ar->vita_fd, start + off, data->data, e->size)) {
+			WARNING("Failed to load AFA entry %d in '%s'", data->no, ar->filename);
+			free(data->data);
+			data->data = NULL;
+			return false;
+		}
+		return true;
+	}
+#endif
 #if !defined(_WIN32) && !defined(__SWITCH__)
 	if (!ar->f) {
 		WARNING("Failed to read '%s': archive file is closed", ar->filename ? ar->filename : "<afa>");
@@ -311,6 +361,10 @@ static void afa_free(struct archive *_ar)
 	if (ar->ar.mmapped && ar->mmap_ptr && ar->mmap_ptr != MAP_FAILED)
 		munmap(ar->mmap_ptr, (size_t)ar->file_size);
 #endif
+#ifdef __vita__
+	if (ar->vita_fd >= 0)
+		sceIoClose(ar->vita_fd);
+#endif
 	if (ar->f)
 		fclose(ar->f);
 	if (ar->name_index)
@@ -396,13 +450,18 @@ static bool afa_determine_has_number(struct afa_archive *ar, struct buffer *in)
 static bool afa_read_file_table(FILE *f, struct afa_archive *ar, int *error, string_conv_fun conv)
 {
 	uint32_t csize = ar->compressed_size;
-	if (csize > ar->file_size || ar->uncompressed_size > 256u * 1024u * 1024u ||
+	if (ar->data_start < 44 || csize > ar->data_start - 44 ||
+	    ar->uncompressed_size > 256u * 1024u * 1024u ||
 	    ar->nr_files > ar->uncompressed_size / 24 + 1) {
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
 		return false;
 	}
-	uint8_t *buf = xmalloc((size_t)csize + 16);
-	uint8_t *table = xmalloc(ar->uncompressed_size ? ar->uncompressed_size : 1);
+	uint8_t *buf = malloc((size_t)csize + 16);
+	uint8_t *table = malloc(ar->uncompressed_size ? ar->uncompressed_size : 1);
+	if (!buf || !table) {
+		*error = ARCHIVE_FILE_ERROR;
+		goto exit_err;
+	}
 	if (fseek(f, 44, SEEK_SET) != 0 || (csize > 0 && fread(buf, csize, 1, f) != 1)) {
 		*error = ARCHIVE_FILE_ERROR;
 		goto exit_err;
@@ -410,7 +469,7 @@ static bool afa_read_file_table(FILE *f, struct afa_archive *ar, int *error, str
 
 	if (!zlib_decompress_exact(table, ar->uncompressed_size, buf, csize)) {
 		// Some fan-patched archives write exact compressed_size at offset 32 without +16.
-		uint64_t avail = ar->data_start > 44 ? (uint64_t)ar->data_start - 44 : 0;
+		uint64_t avail = ar->data_start - 44;
 		if ((uint64_t)csize + 16 <= avail && fread(buf + csize, 16, 1, f) == 1
 				&& zlib_decompress_exact(table, ar->uncompressed_size, buf, csize + 16)) {
 			ar->compressed_size = csize + 16;
@@ -420,6 +479,9 @@ static bool afa_read_file_table(FILE *f, struct afa_archive *ar, int *error, str
 		}
 	}
 
+	// Release the compressed index before allocating entries and filenames.
+	free(buf);
+	buf = NULL;
 	struct buffer r;
 	buffer_init(&r, table, ar->uncompressed_size);
 	ar->has_number = afa_determine_has_number(ar, &r);
@@ -452,7 +514,6 @@ static bool afa_read_file_table(FILE *f, struct afa_archive *ar, int *error, str
 		}
 	}
 
-	free(buf);
 	free(table);
 	return true;
 exit_err:
@@ -463,6 +524,21 @@ exit_err:
 
 bool afa3_read_metadata(char *hdr, FILE *f, struct afa_archive *ar, int *error, string_conv_fun conv);
 
+static bool afa_read_data_header(FILE *f, const struct afa_archive *ar, char *buf)
+{
+#ifdef __vita__
+	if (ar->vita_fd >= 0)
+		return afa_vita_read_at(ar->vita_fd, ar->data_start, buf, 8);
+#endif
+#ifdef _WIN32
+	if (_fseeki64(f, (__int64)ar->data_start, SEEK_SET) != 0)
+#else
+	if (fseeko(f, (off_t)ar->data_start, SEEK_SET) != 0)
+#endif
+		return false;
+	return fread(buf, 8, 1, f) == 1;
+}
+
 static bool afa_read_metadata(FILE *f, struct afa_archive *ar, int *error, string_conv_fun conv)
 {
 	char buf[44];
@@ -471,6 +547,7 @@ static bool afa_read_metadata(FILE *f, struct afa_archive *ar, int *error, strin
 		return false;
 	}
 
+#ifndef __vita__ // afa_vita_open already queried the 64-bit size.
 #ifdef _WIN32
 	if (_fseeki64(f, 0, SEEK_END) != 0) {
 		*error = ARCHIVE_FILE_ERROR;
@@ -493,6 +570,7 @@ static bool afa_read_metadata(FILE *f, struct afa_archive *ar, int *error, strin
 	}
 #endif
 	ar->file_size = (uint64_t)fsize;
+#endif
 
 	if (strncmp(buf, "AFAH", 4)) {
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
@@ -526,24 +604,10 @@ static bool afa_read_metadata(FILE *f, struct afa_archive *ar, int *error, strin
 	ar->uncompressed_size = LittleEndian_getDW((uint8_t*)buf, 36);
 	ar->nr_files = LittleEndian_getDW((uint8_t*)buf, 40);
 
-	if ((uint64_t)ar->data_start + 8 > ar->file_size) {
+	if ((uint64_t)ar->data_start + 8 > ar->file_size || !afa_read_data_header(f, ar, buf)) {
 		*error = ARCHIVE_FILE_ERROR;
 		return false;
 	}
-
-#ifdef _WIN32
-	if (_fseeki64(f, (__int64)ar->data_start, SEEK_SET) != 0 || fread(buf, 8, 1, f) != 1) {
-		*error = ARCHIVE_FILE_ERROR;
-		return false;
-	}
-	_fseeki64(f, 0, SEEK_SET);
-#else
-	if (fseeko(f, (off_t)ar->data_start, SEEK_SET) != 0 || fread(buf, 8, 1, f) != 1) {
-		*error = ARCHIVE_FILE_ERROR;
-		return false;
-	}
-	fseeko(f, 0, SEEK_SET);
-#endif
 
 	if (strncmp(buf, "DATA", 4)) {
 		*error = ARCHIVE_BAD_ARCHIVE_ERROR;
@@ -562,11 +626,18 @@ static bool afa_read_metadata(FILE *f, struct afa_archive *ar, int *error, strin
 struct afa_archive *afa_open_conv(const char *file, int flags, int *error,
 				  struct string *(*conv)(const char*,size_t))
 {
-#if defined(_WIN32) || defined(__SWITCH__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(__vita__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	flags &= ~ARCHIVE_MMAP;
 #endif
 	FILE *fp;
 	struct afa_archive *ar = xcalloc(1, sizeof(struct afa_archive));
+#ifdef __vita__
+	ar->vita_fd = -1;
+	if (!afa_vita_open(ar, file)) {
+		*error = ARCHIVE_FILE_ERROR;
+		goto exit_err;
+	}
+#endif
 
 	if (!(fp = file_open_utf8(file, "rb"))) {
 		WARNING("fopen failed: %s", strerror(errno));
@@ -578,6 +649,12 @@ struct afa_archive *afa_open_conv(const char *file, int flags, int *error,
 		fclose(fp);
 		goto exit_err;
 	}
+#ifdef __vita__
+	if (ar->vita_fd >= 0) {
+		fclose(fp);
+		fp = NULL;
+	}
+#endif
 	if (flags & ARCHIVE_MMAP) {
 		if (fclose(fp)) {
 			WARNING("fclose failed: %s", strerror(errno));

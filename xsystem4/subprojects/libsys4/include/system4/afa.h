@@ -50,6 +50,9 @@ struct afa_archive {
 	uint32_t data_size;
 	void *mmap_ptr;
 	FILE *f;
+#ifdef __vita__
+	int vita_fd; // Native handle for archives beyond newlib's signed off_t range.
+#endif
 	uint8_t *data;
 	struct hash_table *name_index;
 	struct hash_table *basename_index;
