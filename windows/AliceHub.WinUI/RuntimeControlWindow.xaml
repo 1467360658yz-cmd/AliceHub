@@ -849,7 +849,7 @@
                                 FontSize="12"
                                 Click="SrItemRemoveButton_Click" />
                         </Grid>
-                        <Grid ColumnSpacing="6">
+                        <Grid x:Name="SrBatchRow" ColumnSpacing="6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />

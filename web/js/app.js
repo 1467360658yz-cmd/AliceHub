@@ -2617,6 +2617,7 @@ const UNIFIED_PICKER_GAMES = new Set([
   'evenicle',
   'eveniclerance',
   'eveniclegaiden',
+  'rance01',
   'rance03',
   'rance10',
 ]);

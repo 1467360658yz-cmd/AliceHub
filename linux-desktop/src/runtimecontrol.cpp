@@ -652,6 +652,15 @@ void RuntimeSession::applySrItemEdit(int itemId, int count)
            "物品已更新", "Item updated", "アイテムを更新しました");
 }
 
+void RuntimeSession::applyModItemEdit(const QString &id, int count, int maxCount)
+{
+    if (id.trimmed().isEmpty()) return;
+    const int hi = maxCount > 0 ? maxCount : 99;
+    const int clamped = qBound(0, count, hi);
+    action({{"modItemEdit", QJsonObject{{"id", id.trimmed()}, {"count", clamped}}}},
+           "已更新", "Updated", "更新しました");
+}
+
 void RuntimeSession::applySrItemBatch(bool allConsumables, bool allEquips)
 {
     QJsonObject payload;

@@ -881,8 +881,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
             )
         }
         if (isRance10) {
-            menuEntries.add(
-                tr("实时锁定 · $lockCount 项…", "リアルタイムロック · $lockCount 項目…", "Live Locks · $lockCount…") to { showLocksDialog() }
+            menuEntries.addAll(
+                listOf(
+                    tr("实时锁定 · $lockCount 项…", "リアルタイムロック · $lockCount 項目…", "Live Locks · $lockCount…") to { showLocksDialog() },
+                    tr("自选卡牌（已拥有）…", "カード選択（所持済）…", "Card Picker (Owned)…") to { showSrItemsDialog() }
+                )
             )
         } else if (isDohnaDohna) {
             menuEntries.addAll(
@@ -892,7 +895,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showDohnaBattleQuickDialog() },
                     tr("经营与资源…", "経営・資金…", "Economy & Resources…") to { showDohnaEditEconomyDialog() },
                     tr("战斗成员…", "戦闘メンバー…", "Party Members…") to { showDohnaSelectPlayerDialog() },
-                    tr("春销人材…", "ハルウリ人材…", "Brothel Workers…") to { showDohnaSelectWorkerDialog() }
+                    tr("春销人材…", "ハルウリ人材…", "Brothel Workers…") to { showDohnaSelectWorkerDialog() },
+                    tr("自选物品与徽章…", "アイテム・バッジ選択…", "Item & Badge Picker…") to { showSrItemsDialog() }
                 )
             )
         } else if (isEvenicle) {
@@ -902,7 +906,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     tr("常用作弊…", "定番チート…", "Common Cheats…") to { showEvenicleCommonCheatsDialog() },
                     tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showEvenicleBattleQuickDialog() },
                     tr("修改所持金…", "所持金変更…", "Edit Gold…") to { showEvenicleEditMoneyDialog() },
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showEvenicleSelectCharDialog() }
+                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showEvenicleSelectCharDialog() },
+                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
                 )
             )
         } else if (isSengokuRance) {
@@ -921,7 +926,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 listOf(
                     tr("实时锁定 · $r01LockCount 项…", "リアルタイムロック · $r01LockCount 項目…", "Live Locks · $r01LockCount…") to { showR01LocksDialog() },
                     tr("常用作弊与全CG解锁…", "定番チート・CG解放…", "Common Cheats & CG…") to { showR01CommonCheatsDialog() },
-                    tr("数值与芯片编辑…", "能力・チップ編集…", "Edit Stats & Chips…") to { showR01EditStatsDialog() }
+                    tr("数值与芯片编辑…", "能力・チップ編集…", "Edit Stats & Chips…") to { showR01EditStatsDialog() },
+                    tr("自选芯片…", "チップ選択…", "Chip Picker…") to { showSrItemsDialog() }
                 )
             )
         } else if (isRance02) {
@@ -943,7 +949,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     tr("实时锁定 · $r03LockCount 项…", "リアルタイムロック · $r03LockCount 項目…", "Live Locks · $r03LockCount…") to { showR03LocksDialog() },
                     tr("常用作弊…", "定番チート…", "Common Cheats…") to { showR03CommonCheatsDialog() },
                     tr("修改所持金…", "所持金変更…", "Edit Gold…") to { showR03EditGoldDialog() },
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showR03SelectCharDialog() }
+                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showR03SelectCharDialog() },
+                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
                 )
             )
         } else if (isRance08) {
@@ -2350,12 +2357,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
             return
         }
 
+        val useModItems = initial.optJSONArray("modItems") != null && initial.optJSONArray("srItems") == null
+        val isCardMode = initial.optString("modItemKind", "") == "card"
+
         data class SrItemRow(
             val id: Int,
+            val modId: String,
+            val category: String,
             val name: String,
             val desc: String,
             val type: Int,
             var count: Int,
+            val maxCount: Int,
             var found: Boolean,
             val stackable: Boolean,
             var owner: String
@@ -2363,21 +2376,30 @@ class FloatingModifierOverlay(private val activity: Activity) {
 
         fun parseItems(src: JSONObject): MutableList<SrItemRow> {
             val out = mutableListOf<SrItemRow>()
-            val arr = src.optJSONArray("srItems") ?: return out
+            val modArr = src.optJSONArray("modItems")
+            val srArr = src.optJSONArray("srItems")
+            val arr = (if (useModItems || srArr == null) modArr else srArr) ?: return out
+            val readingMod = arr === modArr
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val id = o.optInt("itemId", -1)
+                val modId = if (readingMod) o.optString("id", "").trim() else ""
+                val id = o.optInt("itemId", if (readingMod) i + 1 else -1)
                 val name = o.optString("name", "").trim()
-                if (id < 1 || name.isEmpty()) continue
+                if (name.isEmpty() || (readingMod && modId.isEmpty()) || (!readingMod && id < 1)) continue
+                val stackable = o.optBoolean("stackable", readingMod)
+                val maxCnt = o.optInt("maxCount", if (stackable) 99 else 1).coerceAtLeast(1)
                 out.add(
                     SrItemRow(
                         id = id,
+                        modId = modId,
+                        category = o.optString("category", ""),
                         name = name,
                         desc = o.optString("desc", "").trim(),
                         type = o.optInt("type", 0),
                         count = o.optInt("count", 0),
-                        found = o.optBoolean("found", false),
-                        stackable = o.optBoolean("stackable", false),
+                        maxCount = maxCnt,
+                        found = o.optBoolean("found", o.optInt("count", 0) > 0),
+                        stackable = stackable,
                         owner = o.optString("owner", "").trim()
                     )
                 )
@@ -2469,12 +2491,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
         }
 
         fun applyItemCount(item: SrItemRow, nextCount: Int) {
-            val maxCnt = if (item.stackable) 99 else 1
-            val clamped = nextCount.coerceIn(0, maxCnt)
-            val payload = JSONObject().put(
-                "srItemEdit",
-                JSONObject().put("itemId", item.id).put("count", clamped)
-            )
+            val clamped = nextCount.coerceIn(0, item.maxCount)
+            val payload = if (item.modId.isNotEmpty()) {
+                JSONObject().put("modItemEdit", JSONObject().put("id", item.modId).put("count", clamped))
+            } else {
+                JSONObject().put("srItemEdit", JSONObject().put("itemId", item.id).put("count", clamped))
+            }
             val toastText = if (clamped == 0) {
                 tr("已移除：${item.name}", "削除しました：${item.name}", "Removed: ${item.name}")
             } else if (item.stackable) {
@@ -2483,7 +2505,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 tr("已获得：${item.name}", "入手しました：${item.name}", "Obtained: ${item.name}")
             }
             if (!sendDohnaInGameAction(payload, toastText)) return
-            val target = items.firstOrNull { it.id == item.id } ?: item
+            val target = items.firstOrNull { if (item.modId.isNotEmpty()) it.modId == item.modId else it.id == item.id } ?: item
             target.count = clamped
             if (clamped > 0) target.found = true
             if (clamped == 0) target.owner = ""
@@ -2503,7 +2525,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 addView(input)
             }
             dialogBuilder()
-                .setTitle("${item.name} (0-99)")
+                .setTitle("${item.name} (0-${item.maxCount})")
                 .setView(wrap)
                 .setPositiveButton(R.string.ok) { _, _ ->
                     val parsed = input.text?.toString()?.trim()?.toIntOrNull()
@@ -2595,15 +2617,17 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 scheduleVmSync()
             }
         }
-        batchRow.addView(allConsBtn, LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        ).apply { rightMargin = dp(6) })
-        batchRow.addView(allEqBtn, LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        ))
-        root.addView(batchRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
+        if (!useModItems) {
+            batchRow.addView(allConsBtn, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { rightMargin = dp(6) })
+            batchRow.addView(allEqBtn, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ))
+            root.addView(batchRow, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) })
+        }
 
         root.addView(listScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListH))
 
@@ -2612,10 +2636,22 @@ class FloatingModifierOverlay(private val activity: Activity) {
             val q = query.trim().lowercase()
             val ownedCount = items.count { it.count > 0 }
             val filtered = items.filter { it ->
-                val catOk = when (selectedCat) {
-                    0 -> true
-                    -1 -> it.count > 0
-                    else -> it.type == selectedCat
+                val catOk = if (it.modId.isNotEmpty()) {
+                    when (selectedCat) {
+                        0 -> true
+                        -1 -> it.count > 0
+                        1 -> it.category == "consumable"
+                        2 -> it.category == "equip"
+                        3 -> it.category == "badge" || it.category == "card"
+                        9 -> it.category == "key" || it.category == "item"
+                        else -> false
+                    }
+                } else {
+                    when (selectedCat) {
+                        0 -> true
+                        -1 -> it.count > 0
+                        else -> it.type == selectedCat
+                    }
                 }
                 val qOk = q.isEmpty() ||
                     it.name.lowercase().contains(q) ||
@@ -2700,14 +2736,14 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         ).apply { leftMargin = dp(6) }
                     }
                     if (item.stackable) {
-                        btnRow.addView(makeActionChip("+1", highlighted = true, enabled = item.count < 99) {
+                        btnRow.addView(makeActionChip("+1", highlighted = true, enabled = item.count < item.maxCount) {
                             applyItemCount(item, item.count + 1)
                         }, btnLp())
-                        btnRow.addView(makeActionChip("+10", enabled = item.count < 99) {
+                        btnRow.addView(makeActionChip("+10", enabled = item.count < item.maxCount) {
                             applyItemCount(item, item.count + 10)
                         }, btnLp())
-                        btnRow.addView(makeActionChip("99", enabled = item.count < 99) {
-                            applyItemCount(item, 99)
+                        btnRow.addView(makeActionChip("${item.maxCount}", enabled = item.count < item.maxCount) {
+                            applyItemCount(item, item.maxCount)
                         }, btnLp())
                         btnRow.addView(makeActionChip(tr("数量", "個数", "Set")) {
                             promptExactCount(item)
@@ -2746,7 +2782,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
 
         rebuildRows()
         val dlg = dialogBuilder()
-            .setTitle(tr("战国兰斯 · 自选物品", "戦国ランス · アイテム選択", "Sengoku Rance · Item Picker"))
+            .setTitle(
+                if (isCardMode) tr("自选卡牌（已拥有）", "カード選択（所持済）", "Card Picker (Owned)")
+                else if (useModItems) tr("自选物品", "アイテム選択", "Item Picker")
+                else tr("战国兰斯 · 自选物品", "戦国ランス · アイテム選択", "Sengoku Rance · Item Picker")
+            )
             .setView(root)
             .setNeutralButton(tr("刷新", "更新", "Refresh"), null)
             .setNegativeButton(tr("关闭", "閉じる", "Close"), null)

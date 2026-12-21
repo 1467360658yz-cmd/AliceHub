@@ -8735,14 +8735,15 @@ static char *r09_lookup_chara_name(int chara_id)
 static bool s_r01_compatible = false;
 static bool s_r01_applying = false;
 static int s_r01_player_type = -1, s_r01_mon_type = -1, s_r01_sb_type = -1, s_r01_dmg_type = -1;
-static int s_r01_chipdep_type = -1, s_r01_cgmgr_type = -1, s_r01_cg_type = -1;
+static int s_r01_chipdep_type = -1, s_r01_chip_type = -1, s_r01_chipinst_type = -1, s_r01_cgmgr_type = -1, s_r01_cg_type = -1;
 static int s_r01_repmgr_type = -1, s_r01_rep_type = -1, s_r01_time_type = -1;
-static int s_r01_player_glob = -1, s_r01_chipdep_glob = -1, s_r01_time_glob = -1;
+static int s_r01_player_glob = -1, s_r01_chip_glob = -1, s_r01_chipdep_glob = -1, s_r01_time_glob = -1;
 static int s_r01_cgmgr_glob = -1, s_r01_repmgr_glob = -1, s_r01_repfunc_glob = -1;
 static int s_r01_fn_dec_hp = -1, s_r01_fn_calc_drop = -1;
 static int s_r01_fn_set_level = -1, s_r01_fn_set_max_level = -1, s_r01_fn_set_exp = -1;
 static int s_r01_fn_set_hp = -1, s_r01_fn_set_max_hp = -1, s_r01_fn_set_luck = -1;
 static int s_r01_fn_set_gold = -1, s_r01_fn_set_max_chip = -1, s_r01_fn_set_max_dep = -1;
+static int s_r01_fn_chip_add = -1, s_r01_fn_chip_erase = -1;
 static int s_r01_fn_clear_bad = -1, s_r01_fn_reg_cg = -1, s_r01_fn_add_replay = -1;
 static int s_r01_fn_gameflow_run = -1;
 
@@ -8756,13 +8757,16 @@ static void r01_on_ain_init(void)
 	s_r01_mon_type     = ain_get_struct(ain, "Monster");
 	s_r01_sb_type      = ain_get_struct(ain, "SceneBattle");
 	s_r01_dmg_type     = ain_get_struct(ain, "DamageInfomation");
-	s_r01_chipdep_type = ain_get_struct(ain, "ChipDepository");
+	s_r01_chipdep_type  = ain_get_struct(ain, "ChipDepository");
+	s_r01_chip_type     = ain_get_struct(ain, "Chip");
+	s_r01_chipinst_type = ain_get_struct(ain, "ChipInstance");
 	s_r01_cgmgr_type   = ain_get_struct(ain, "CgListManager");
 	s_r01_cg_type      = ain_get_struct(ain, "CgList");
 	s_r01_repmgr_type  = ain_get_struct(ain, "ReplayListManager");
 	s_r01_rep_type     = ain_get_struct(ain, "ReplayList");
 	s_r01_time_type    = ain_get_struct(ain, "GameTime");
 	s_r01_player_glob  = ain_get_global(ain, "g_player");
+	s_r01_chip_glob    = ain_get_global(ain, "g_chip");
 	s_r01_chipdep_glob = ain_get_global(ain, "g_chipDepository");
 	s_r01_time_glob    = ain_get_global(ain, "g_gameTime");
 	s_r01_cgmgr_glob   = ain_get_global(ain, "g_cgListManager");
@@ -8779,6 +8783,12 @@ static void r01_on_ain_init(void)
 	s_r01_fn_set_gold      = ain_get_function(ain, "Player@setGold");
 	s_r01_fn_set_max_chip  = ain_get_function(ain, "Player@setMaxChipCount");
 	s_r01_fn_set_max_dep   = ain_get_function(ain, "Player@setMaxChipCountDepository");
+	s_r01_fn_chip_add      = ain_get_function(ain, "ChipDepository@add");
+	if (s_r01_fn_chip_add >= 0 && ain->functions[s_r01_fn_chip_add].nr_args != 2)
+		s_r01_fn_chip_add = -1;
+	s_r01_fn_chip_erase    = ain_get_function(ain, "ChipDepository@erase");
+	if (s_r01_fn_chip_erase >= 0 && ain->functions[s_r01_fn_chip_erase].nr_args != 1)
+		s_r01_fn_chip_erase = -1;
 	s_r01_fn_clear_bad     = ain_get_function(ain, "Player@clearBadCondition");
 	s_r01_fn_reg_cg        = ain_get_function(ain, "\x82\x62\x82\x66\x83\x82\x81[\x83\x68\x93\x6f\x98\x5e");
 	s_r01_fn_add_replay    = ain_get_function(ain, "addReplayModeFuncList");
@@ -10566,6 +10576,84 @@ static void vm_execute_r01_action(const char *json_str)
 			if (s_r01_fn_set_luck >= 0) vm_call_method_1(s_r01_fn_set_luck, p_slot, luck);
 			else p->values[9].i = luck;
 		}
+		if (s_r01_chip_glob >= 0 && s_r01_chipdep_glob >= 0 && s_r01_chip_type >= 0 &&
+		    s_r01_chipinst_type >= 0 && s_r01_fn_chip_add >= 0 && s_r01_fn_chip_erase >= 0) {
+			for (int pass = 0; pass < 2; pass++) {
+				cJSON *node = cJSON_GetObjectItem(act, pass == 0 ? "modItemEdit" : "modItemEdits");
+				if (!node) continue;
+				int ecnt = pass == 0 ? (cJSON_IsObject(node) ? 1 : 0) : (cJSON_IsArray(node) ? cJSON_GetArraySize(node) : 0);
+				for (int k = 0; k < ecnt; k++) {
+					cJSON *ie = pass == 0 ? node : cJSON_GetArrayItem(node, k);
+					if (!ie || !cJSON_IsObject(ie)) continue;
+					cJSON *jid = cJSON_GetObjectItem(ie, "id");
+					if (!jid || !cJSON_IsString(jid) || !jid->valuestring || !jid->valuestring[0]) continue;
+					struct page *chips = vm_globals_ready()
+						? r03_checked_page(heap[0].page->values[s_r01_chip_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
+					if (!chips) break;
+					char *raw_copy = NULL;
+					for (int i = 0; i < chips->nr_vars; i++) {
+						struct page *cp = r03_checked_page(chips->values[i].i, STRUCT_PAGE, s_r01_chip_type, 5);
+						if (!cp || !string_index_valid(cp->values[0].i)) continue;
+						struct string *ids = heap_get_string(cp->values[0].i);
+						char *iu = ids ? mod_sjis2utf_safe(ids->text, (size_t)ids->size) : NULL;
+						bool match = iu && !strcmp(iu, jid->valuestring);
+						free(iu);
+						if (match) { raw_copy = strdup(ids->text); break; }
+					}
+					if (!raw_copy) continue;
+					struct page *deps = r03_checked_page(heap[0].page->values[s_r01_chipdep_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
+					int d0_slot = (deps && deps->nr_vars >= 1) ? deps->values[0].i : -1;
+					struct page *d0 = r03_checked_page(d0_slot, STRUCT_PAGE, s_r01_chipdep_type, 3);
+					if (!d0) { free(raw_copy); break; }
+					struct page *a0 = r03_checked_page(d0->values[1].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
+					int cur = 0;
+					if (a0) {
+						for (int j = 0; j < a0->nr_vars; j++) {
+							struct page *ci = r03_checked_page(a0->values[j].i, STRUCT_PAGE, s_r01_chipinst_type, 2);
+							if (ci && string_index_valid(ci->values[1].i) && !strcmp(heap_get_string(ci->values[1].i)->text, raw_copy))
+								cur++;
+						}
+					}
+					int target = cur;
+					cJSON *jc = cJSON_GetObjectItem(ie, "count");
+					cJSON *ja = cJSON_GetObjectItem(ie, "add");
+					if (jc && cJSON_IsNumber(jc)) target = vm_dd_clamp(jc->valueint, 0, 99);
+					else if (ja && cJSON_IsNumber(ja)) target = vm_dd_clamp(cur + ja->valueint, 0, 99);
+					else { free(raw_copy); continue; }
+					if (target > cur) {
+						int need = (a0 ? a0->nr_vars : 0) + (target - cur);
+						if (d0->values[2].i < need)
+							d0->values[2].i = need < 99 ? need : 99;
+						for (int add_i = 0; add_i < target - cur; add_i++) {
+							int32_t saved_sp = stack_ptr;
+							bool saved_dg = dg_callbegin_pending;
+							dg_callbegin_pending = false;
+							int ss = heap_alloc_string(make_string(raw_copy, strlen(raw_copy)));
+							stack_push(ss);
+							stack_push(0); /* isSave = false */
+							vm_call(s_r01_fn_chip_add, d0_slot);
+							vm_mod_discard_return(s_r01_fn_chip_add, saved_sp);
+							dg_callbegin_pending = saved_dg;
+						}
+					} else if (target < cur && a0) {
+						int to_rem = cur - target;
+						for (int j = a0->nr_vars - 1; j >= 0 && to_rem > 0; j--) {
+							deps = r03_checked_page(heap[0].page->values[s_r01_chipdep_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
+							d0_slot = (deps && deps->nr_vars >= 1) ? deps->values[0].i : -1;
+							d0 = r03_checked_page(d0_slot, STRUCT_PAGE, s_r01_chipdep_type, 3);
+							a0 = d0 ? r03_checked_page(d0->values[1].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
+							if (!a0 || j >= a0->nr_vars) break;
+							struct page *ci = r03_checked_page(a0->values[j].i, STRUCT_PAGE, s_r01_chipinst_type, 2);
+							if (ci && string_index_valid(ci->values[1].i) && !strcmp(heap_get_string(ci->values[1].i)->text, raw_copy)) {
+								vm_call_method_1(s_r01_fn_chip_erase, d0_slot, j);
+								to_rem--;
+							}
+						}
+					}
+					free(raw_copy);
+				}
+			}
+		}
 	}
 	s_r01_applying = false;
 	cJSON_Delete(act);
@@ -10612,6 +10700,56 @@ static void vm_r01_populate_live_state_json(cJSON *root)
 	cJSON_AddNumberToObject(root, "handChipCap", hand_cap);
 	cJSON_AddNumberToObject(root, "storageChips", store_cnt);
 	cJSON_AddNumberToObject(root, "storageChipCap", store_cap);
+	struct page *chips = (s_r01_chip_glob >= 0 && s_r01_chip_type >= 0 && vm_globals_ready())
+		? r03_checked_page(heap[0].page->values[s_r01_chip_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
+	struct page *d0_mod = (deps && deps->nr_vars >= 1)
+		? r03_checked_page(deps->values[0].i, STRUCT_PAGE, s_r01_chipdep_type, 3) : NULL;
+	struct page *a0 = d0_mod ? r03_checked_page(d0_mod->values[1].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
+	if (chips && chips->array.rank == 1) {
+		cJSON_AddStringToObject(root, "modItemKind", "item");
+		cJSON *j_mod_items = cJSON_CreateArray();
+		for (int i = 0; i < chips->nr_vars && i < 1024; i++) {
+			struct page *cp = r03_checked_page(chips->values[i].i, STRUCT_PAGE, s_r01_chip_type, 5);
+			if (!cp || !string_index_valid(cp->values[0].i) || !string_index_valid(cp->values[1].i))
+				continue;
+			struct string *ids = heap_get_string(cp->values[0].i);
+			struct string *ns = heap_get_string(cp->values[1].i);
+			if (!ids || !ids->size || !ns || !ns->size)
+				continue;
+			char *id_u = mod_sjis2utf_safe(ids->text, (size_t)ids->size);
+			char *name_u = mod_sjis2utf_safe(ns->text, (size_t)ns->size);
+			if (!id_u || !id_u[0] || !name_u || !name_u[0]) { free(id_u); free(name_u); continue; }
+			char *desc_u = NULL;
+			if (string_index_valid(cp->values[3].i)) {
+				struct string *ds = heap_get_string(cp->values[3].i);
+				if (ds && ds->size > 0 && ds->text[0])
+					desc_u = mod_sjis2utf_safe(ds->text, (size_t)ds->size);
+			}
+			int cnt = 0;
+			if (a0 && s_r01_chipinst_type >= 0) {
+				for (int j = 0; j < a0->nr_vars; j++) {
+					struct page *ci = r03_checked_page(a0->values[j].i, STRUCT_PAGE, s_r01_chipinst_type, 2);
+					if (ci && string_index_valid(ci->values[1].i) && !strcmp(heap_get_string(ci->values[1].i)->text, ids->text))
+						cnt++;
+				}
+			}
+			int utype = cp->values[4].i;
+			cJSON *ji = cJSON_CreateObject();
+			cJSON_AddStringToObject(ji, "id", id_u);
+			cJSON_AddStringToObject(ji, "name", name_u);
+			cJSON_AddStringToObject(ji, "desc", desc_u ? desc_u : "");
+			cJSON_AddStringToObject(ji, "category", utype == 0 ? "consumable" : (utype == 1 ? "equip" : "item"));
+			cJSON_AddNumberToObject(ji, "type", utype);
+			cJSON_AddNumberToObject(ji, "count", cnt);
+			cJSON_AddNumberToObject(ji, "maxCount", 99);
+			cJSON_AddBoolToObject(ji, "stackable", true);
+			cJSON_AddItemToArray(j_mod_items, ji);
+			free(id_u);
+			free(name_u);
+			free(desc_u);
+		}
+		cJSON_AddItemToObject(root, "modItems", j_mod_items);
+	}
 }
 
 /* =========================================================================

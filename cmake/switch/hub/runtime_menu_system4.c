@@ -396,8 +396,11 @@ typedef struct {
     int item_id;
     int type;
     int count;
+    int max_count;
     bool stackable;
+    bool is_mod_item;
     bool dirty;
+    char mod_id[128];
     char name[80];
     char owner[48];
 } SrMenuItem;
@@ -415,6 +418,8 @@ static bool sr_menu_item_matches_cat(const SrMenuItem *it, int cat)
 {
     if (!it)
         return false;
+    if (it->is_mod_item)
+        return cat == 5 ? (it->count > 0) : true;
     switch (cat) {
     case 1: return it->type == 1;
     case 2: return it->type == 2;
@@ -461,8 +466,12 @@ static bool sr_menu_ensure_items_loaded(void)
         cJSON_Delete(root);
         return false;
     }
-    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "srItems");
+    const cJSON *sr_arr = cJSON_GetObjectItemCaseSensitive(root, "srItems");
+    const cJSON *mod_arr = cJSON_GetObjectItemCaseSensitive(root, "modItems");
+    bool reading_mod = !cJSON_IsArray(sr_arr) && cJSON_IsArray(mod_arr);
+    const cJSON *arr = reading_mod ? mod_arr : sr_arr;
     if (cJSON_IsArray(arr)) {
+        int seq_id = 1;
         const cJSON *el = NULL;
         cJSON_ArrayForEach(el, arr) {
             if (s_sr_item_count >= SR_MENU_MAX_ITEMS)
@@ -470,22 +479,31 @@ static bool sr_menu_ensure_items_loaded(void)
             if (!cJSON_IsObject(el))
                 continue;
             const cJSON *jid = cJSON_GetObjectItemCaseSensitive(el, "itemId");
+            const cJSON *jmod_id = cJSON_GetObjectItemCaseSensitive(el, "id");
             const cJSON *jname = cJSON_GetObjectItemCaseSensitive(el, "name");
-            if (!cJSON_IsNumber(jid) || jid->valueint < 1 ||
-                !cJSON_IsString(jname) || !jname->valuestring || !jname->valuestring[0])
+            if (!cJSON_IsString(jname) || !jname->valuestring || !jname->valuestring[0])
+                continue;
+            if (reading_mod && (!cJSON_IsString(jmod_id) || !jmod_id->valuestring || !jmod_id->valuestring[0]))
+                continue;
+            if (!reading_mod && (!cJSON_IsNumber(jid) || jid->valueint < 1))
                 continue;
             const cJSON *jtype = cJSON_GetObjectItemCaseSensitive(el, "type");
             const cJSON *jcnt = cJSON_GetObjectItemCaseSensitive(el, "count");
+            const cJSON *jmax = cJSON_GetObjectItemCaseSensitive(el, "maxCount");
             const cJSON *jstack = cJSON_GetObjectItemCaseSensitive(el, "stackable");
             const cJSON *jowner = cJSON_GetObjectItemCaseSensitive(el, "owner");
             SrMenuItem *dst = &s_sr_items[s_sr_item_count++];
             memset(dst, 0, sizeof(*dst));
-            dst->item_id = jid->valueint;
+            dst->is_mod_item = reading_mod;
+            dst->item_id = reading_mod ? seq_id++ : jid->valueint;
+            if (reading_mod)
+                SDL_strlcpy(dst->mod_id, jmod_id->valuestring, sizeof(dst->mod_id));
             dst->type = cJSON_IsNumber(jtype) ? jtype->valueint : 0;
             dst->count = cJSON_IsNumber(jcnt) ? jcnt->valueint : 0;
             dst->stackable = cJSON_IsBool(jstack)
                 ? cJSON_IsTrue(jstack)
-                : (dst->type == 1 || (dst->item_id == 5 && dst->type == 9));
+                : (reading_mod || dst->type == 1 || (dst->item_id == 5 && dst->type == 9));
+            dst->max_count = (cJSON_IsNumber(jmax) && jmax->valueint > 0) ? jmax->valueint : (dst->stackable ? 99 : 1);
             SDL_strlcpy(dst->name, jname->valuestring, sizeof(dst->name));
             if (cJSON_IsString(jowner) && jowner->valuestring)
                 SDL_strlcpy(dst->owner, jowner->valuestring, sizeof(dst->owner));
@@ -562,10 +580,27 @@ static void sr_menu_dispatch_dirty_edits(const SrMenuItem *last_edited)
     }
     bool has_batch = s_sr_pending_give_consumables || s_sr_pending_give_equips;
     if (!has_batch && dirty_cnt <= 1 && last_edited) {
-        char buf[96];
-        snprintf(buf, sizeof(buf), "{\"srItemEdit\":{\"itemId\":%d,\"count\":%d}}",
-                 last_edited->item_id, last_edited->count);
-        modifier_api_apply_live_action(buf);
+        cJSON *single = cJSON_CreateObject();
+        cJSON *inner = cJSON_CreateObject();
+        if (single && inner) {
+            if (last_edited->is_mod_item) {
+                cJSON_AddStringToObject(inner, "id", last_edited->mod_id);
+                cJSON_AddNumberToObject(inner, "count", last_edited->count);
+                cJSON_AddItemToObject(single, "modItemEdit", inner);
+            } else {
+                cJSON_AddNumberToObject(inner, "itemId", last_edited->item_id);
+                cJSON_AddNumberToObject(inner, "count", last_edited->count);
+                cJSON_AddItemToObject(single, "srItemEdit", inner);
+            }
+            char *printed = cJSON_PrintUnformatted(single);
+            if (printed) {
+                modifier_api_apply_live_action(printed);
+                free(printed);
+            }
+        } else {
+            cJSON_Delete(inner);
+        }
+        cJSON_Delete(single);
         return;
     }
     cJSON *root = cJSON_CreateObject();
@@ -584,11 +619,14 @@ static void sr_menu_dispatch_dirty_edits(const SrMenuItem *last_edited)
                 cJSON *e = cJSON_CreateObject();
                 if (!e)
                     continue;
-                cJSON_AddNumberToObject(e, "itemId", s_sr_items[i].item_id);
+                if (s_sr_items[i].is_mod_item)
+                    cJSON_AddStringToObject(e, "id", s_sr_items[i].mod_id);
+                else
+                    cJSON_AddNumberToObject(e, "itemId", s_sr_items[i].item_id);
                 cJSON_AddNumberToObject(e, "count", s_sr_items[i].count);
                 cJSON_AddItemToArray(arr, e);
             }
-            cJSON_AddItemToObject(root, "srItemEdits", arr);
+            cJSON_AddItemToObject(root, (s_sr_item_count > 0 && s_sr_items[0].is_mod_item) ? "modItemEdits" : "srItemEdits", arr);
         }
     }
     char *printed = cJSON_PrintUnformatted(root);
@@ -876,7 +914,14 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         ++count;
     }
 #ifdef cJSON__h
-    if (!strcmp(locks->game, "sengokurance"))
+    if (!strcmp(locks->game, "sengokurance") ||
+        !strcmp(locks->game, "dohnadohna") ||
+        !strcmp(locks->game, "evenicle") ||
+        !strcmp(locks->game, "eveniclerance") ||
+        !strcmp(locks->game, "eveniclegaiden") ||
+        !strcmp(locks->game, "rance01") ||
+        !strcmp(locks->game, "rance03") ||
+        !strcmp(locks->game, "rance10"))
         count = sr_menu_append_item_rows(lang, rows, count);
 #endif
     return count;
@@ -1327,12 +1372,13 @@ static void activate(void *context, int action, int direction, char *status)
                 SrMenuItem *it = &s_sr_items[sel];
                 int next = it->count;
                 if (it->stackable) {
+                    int hi = it->max_count > 0 ? it->max_count : 99;
                     if (direction == 0)
-                        next = (it->count >= 99) ? 0 : 99;
+                        next = (it->count >= hi) ? 0 : hi;
                     else
                         next = it->count + (direction < 0 ? -1 : 1);
                     if (next < 0) next = 0;
-                    if (next > 99) next = 99;
+                    if (next > hi) next = hi;
                 } else {
                     if (direction < 0) next = 0;
                     else if (direction > 0) next = 1;

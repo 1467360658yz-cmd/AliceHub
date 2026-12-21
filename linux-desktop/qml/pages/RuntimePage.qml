@@ -49,8 +49,13 @@ Kirigami.ScrollablePage {
     property int selectedSrItemId: -1
     property string pendingSrBatchKind: ""
     readonly property var srItemCategoryValues: [0, 1, 2, 3, 9, -1]
-    readonly property var srItems: (page.session && page.session.liveState && Array.isArray(page.session.liveState.srItems))
-        ? page.session.liveState.srItems : []
+    readonly property bool usingModItems: !!(page.session && page.session.liveState && !Array.isArray(page.session.liveState.srItems) && Array.isArray(page.session.liveState.modItems))
+    readonly property var srItems: {
+        if (!page.session || !page.session.liveState) return []
+        if (Array.isArray(page.session.liveState.srItems)) return page.session.liveState.srItems
+        if (Array.isArray(page.session.liveState.modItems)) return page.session.liveState.modItems
+        return []
+    }
     property int syncedMaster: 100
     property int syncedBgm: 100
     property int syncedSe: 100
@@ -76,28 +81,37 @@ Kirigami.ScrollablePage {
         const out = []
         for (let i = 0; i < page.srItems.length; ++i) {
             const it = page.srItems[i]
-            if (!it || Number(it.itemId || 0) < 1) continue
+            if (!it) continue
+            const modId = page.usingModItems ? String(it.id || "") : ""
+            const numId = it.itemId !== undefined ? Number(it.itemId) : (page.usingModItems ? (i + 1) : -1)
+            if (page.usingModItems ? !modId.length : numId < 1) continue
             const cnt = Number(it.count || 0)
             const cat = page.srItemCategory
-            const catOk = (cat === 0) ? true : (cat === -1 ? cnt > 0 : Number(it.type || 0) === cat)
+            const catOk = page.usingModItems
+                ? (cat === -1 ? cnt > 0 : true)
+                : ((cat === 0) ? true : (cat === -1 ? cnt > 0 : Number(it.type || 0) === cat))
             if (!catOk) continue
             const name = String(it.name || "")
             const desc = String(it.desc || "")
-            const idStr = String(it.itemId)
-            if (q.length > 0 && name.toLowerCase().indexOf(q) < 0 && desc.toLowerCase().indexOf(q) < 0 && idStr !== q && ("#" + idStr) !== q)
+            const idStr = page.usingModItems ? modId : String(numId)
+            if (q.length > 0 && name.toLowerCase().indexOf(q) < 0 && desc.toLowerCase().indexOf(q) < 0 && idStr.toLowerCase().indexOf(q) < 0 && ("#" + idStr) !== q)
                 continue
+            const stackable = page.usingModItems ? (it.stackable !== false) : !!it.stackable
+            const maxCount = Math.max(1, Number(it.maxCount || (stackable ? 99 : 1)))
             const status = cnt <= 0
                 ? I18n.tr("未持有", "None", "未所持")
-                : (it.stackable ? ("×" + cnt) : I18n.tr("已持有", "Owned", "所持中"))
+                : (stackable ? ("×" + cnt) : I18n.tr("已持有", "Owned", "所持中"))
             out.push({
-                itemId: Number(it.itemId),
+                itemId: page.usingModItems ? (i + 1) : numId,
+                modId: modId,
                 name: name,
                 desc: desc,
                 type: Number(it.type || 0),
                 count: cnt,
-                stackable: !!it.stackable,
+                maxCount: maxCount,
+                stackable: stackable,
                 owner: String(it.owner || ""),
-                label: "#" + idStr + " " + name + " · " + status
+                label: (page.usingModItems ? name : ("#" + idStr + " " + name)) + " · " + status
             })
         }
         return out
@@ -798,7 +812,7 @@ Kirigami.ScrollablePage {
                 QQC2.SpinBox {
                     id: srItemSpin
                     from: 0
-                    to: 99
+                    to: (page.selectedSrItem() && page.selectedSrItem().maxCount) ? page.selectedSrItem().maxCount : 99
                     editable: true
                     value: 0
                 }
@@ -808,10 +822,11 @@ Kirigami.ScrollablePage {
                     onClicked: {
                         const it = page.selectedSrItem()
                         if (page.session && it) {
+                            const hi = it.maxCount ? it.maxCount : 99
                             const parsed = parseInt(srItemSpin.contentItem ? srItemSpin.contentItem.text : srItemSpin.value, 10)
-                            const nextVal = Math.max(0, Math.min(99, Number.isNaN(parsed) ? srItemSpin.value : parsed))
+                            const nextVal = Math.max(0, Math.min(hi, Number.isNaN(parsed) ? srItemSpin.value : parsed))
                             srItemSpin.value = nextVal
-                            page.session.applySrItemEdit(it.itemId, nextVal)
+                            it.modId ? page.session.applyModItemEdit(it.modId, nextVal, hi) : page.session.applySrItemEdit(it.itemId, nextVal)
                         }
                     }
                 }
@@ -820,24 +835,32 @@ Kirigami.ScrollablePage {
                     onClicked: {
                         const it = page.selectedSrItem()
                         if (page.session && it) {
-                            const nextVal = Math.min(99, it.count + 1)
+                            const hi = it.maxCount ? it.maxCount : 99
+                            const nextVal = Math.min(hi, it.count + 1)
                             srItemSpin.value = nextVal
-                            page.session.applySrItemEdit(it.itemId, nextVal)
+                            it.modId ? page.session.applyModItemEdit(it.modId, nextVal, hi) : page.session.applySrItemEdit(it.itemId, nextVal)
                         }
                     }
                 }
                 QQC2.Button {
-                    text: "99"
+                    text: {
+                        const it = page.selectedSrItem()
+                        return String((it && it.maxCount) ? it.maxCount : 99)
+                    }
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) { srItemSpin.value = 99; page.session.applySrItemEdit(it.itemId, 99) }
+                        if (page.session && it) {
+                            const hi = it.maxCount ? it.maxCount : 99
+                            srItemSpin.value = hi
+                            it.modId ? page.session.applyModItemEdit(it.modId, hi, hi) : page.session.applySrItemEdit(it.itemId, hi)
+                        }
                     }
                 }
                 QQC2.Button {
                     text: I18n.tr("清0", "Clear", "0にする")
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) { srItemSpin.value = 0; page.session.applySrItemEdit(it.itemId, 0) }
+                        if (page.session && it) { srItemSpin.value = 0; it.modId ? page.session.applyModItemEdit(it.modId, 0, it.maxCount) : page.session.applySrItemEdit(it.itemId, 0) }
                     }
                 }
             }
@@ -852,7 +875,7 @@ Kirigami.ScrollablePage {
                     }
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 1)
+                        if (page.session && it) it.modId ? page.session.applyModItemEdit(it.modId, 1, it.maxCount) : page.session.applySrItemEdit(it.itemId, 1)
                     }
                 }
                 QQC2.Button {
@@ -864,12 +887,12 @@ Kirigami.ScrollablePage {
                     }
                     onClicked: {
                         const it = page.selectedSrItem()
-                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 0)
+                        if (page.session && it) it.modId ? page.session.applyModItemEdit(it.modId, 0, it.maxCount) : page.session.applySrItemEdit(it.itemId, 0)
                     }
                 }
             }
             RowLayout {
-                visible: page.srItems.length > 0
+                visible: page.srItems.length > 0 && !page.usingModItems
                 QQC2.Button {
                     text: I18n.tr("全部消耗品 ×99", "All Consumables ×99", "全消費アイテム ×99")
                     onClicked: {

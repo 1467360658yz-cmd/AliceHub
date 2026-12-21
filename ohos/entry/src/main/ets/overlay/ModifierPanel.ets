@@ -64,11 +64,14 @@ interface ActionResponsePayload {
 }
 
 interface RawSrItemEntry {
+  id?: string;
   itemId?: number;
   name?: string;
   desc?: string;
+  category?: string;
   type?: number;
   count?: number;
+  maxCount?: number;
   found?: boolean;
   stackable?: boolean;
   owner?: string;
@@ -83,6 +86,15 @@ interface SrItemEditPayload {
   srItemEdit: SrItemEditInner;
 }
 
+interface ModItemEditInner {
+  id: string;
+  count: number;
+}
+
+interface ModItemEditPayload {
+  modItemEdit: ModItemEditInner;
+}
+
 class SrItemCategoryTab {
   id: number;
   label: string;
@@ -95,10 +107,13 @@ class SrItemCategoryTab {
 
 class SrItemEntry {
   itemId: number;
+  modId: string;
+  category: string;
   name: string;
   desc: string;
   type: number;
   count: number;
+  maxCount: number;
   found: boolean;
   stackable: boolean;
   owner: string;
@@ -111,13 +126,19 @@ class SrItemEntry {
     count: number,
     found: boolean,
     stackable: boolean,
-    owner: string
+    owner: string,
+    modId: string = '',
+    maxCount: number = 99,
+    category: string = ''
   ) {
     this.itemId = itemId;
+    this.modId = modId;
+    this.category = category;
     this.name = name;
     this.desc = desc;
     this.type = type;
     this.count = count;
+    this.maxCount = maxCount > 0 ? maxCount : (stackable ? 99 : 1);
     this.found = found;
     this.stackable = stackable;
     this.owner = owner;
@@ -758,6 +779,10 @@ export struct ModifierPanel {
   @State srItems: SrItemEntry[] = [];
   @State srItemSearch: string = '';
   @State srItemCategory: number = 0;
+  @State editingSrItem: SrItemEntry | null = null;
+  @State editingSrItemName: string = '';
+  @State editingSrItemMax: number = 99;
+  @State editingSrItemCountText: string = '';
   @State pendingHighRiskLabel: string = '';
   @State pendingHighRiskPayload: string = '';
   @State rawStatePreview: string = '';
@@ -1134,27 +1159,44 @@ export struct ModifierPanel {
   private syncSrItemsFromState(stateRec: Record<string, Object> | null): void {
     const parsed: SrItemEntry[] = [];
     if (stateRec !== null) {
-      const rawItems: Object | undefined = stateRec['srItems'];
+      const srRaw: Object | undefined = stateRec['srItems'];
+      const modRaw: Object | undefined = stateRec['modItems'];
+      const useMod: boolean = (srRaw === undefined || !Array.isArray(srRaw)) && modRaw !== undefined && Array.isArray(modRaw);
+      const rawItems: Object | undefined = useMod ? modRaw : srRaw;
       if (rawItems !== undefined && Array.isArray(rawItems)) {
         const list: RawSrItemEntry[] = rawItems as RawSrItemEntry[];
         for (let i = 0; i < list.length; i++) {
           const entry: RawSrItemEntry = list[i];
-          if (entry.itemId === undefined || entry.name === undefined) {
+          if (entry.name === undefined) {
             continue;
           }
           const name: string = entry.name.trim();
-          if (entry.itemId < 1 || name.length === 0) {
+          if (name.length === 0) {
             continue;
           }
+          const modId: string = useMod && entry.id !== undefined ? entry.id.trim() : '';
+          const numericId: number = entry.itemId !== undefined ? Math.floor(entry.itemId) : (useMod ? i + 1 : -1);
+          if (useMod && modId.length === 0) {
+            continue;
+          }
+          if (!useMod && numericId < 1) {
+            continue;
+          }
+          const stackable: boolean = useMod ? (entry.stackable !== false) : (entry.stackable === true);
+          const maxCnt: number = entry.maxCount !== undefined ? Math.max(1, Math.floor(entry.maxCount)) : (stackable ? 99 : 1);
+          const count: number = entry.count !== undefined ? Math.floor(entry.count) : 0;
           parsed.push(new SrItemEntry(
-            Math.floor(entry.itemId),
+            numericId,
             name,
             entry.desc !== undefined ? entry.desc.trim() : '',
             entry.type !== undefined ? Math.floor(entry.type) : 0,
-            entry.count !== undefined ? Math.floor(entry.count) : 0,
-            entry.found === true,
-            entry.stackable === true,
-            entry.owner !== undefined ? entry.owner.trim() : ''
+            count,
+            entry.found === true || count > 0,
+            stackable,
+            entry.owner !== undefined ? entry.owner.trim() : '',
+            modId,
+            maxCnt,
+            entry.category !== undefined ? entry.category.trim() : ''
           ));
         }
       }
@@ -1167,9 +1209,26 @@ export struct ModifierPanel {
     const out: SrItemEntry[] = [];
     for (let i = 0; i < this.srItems.length; i++) {
       const it: SrItemEntry = this.srItems[i];
-      const catOk: boolean = this.srItemCategory === 0
-        ? true
-        : (this.srItemCategory === -1 ? it.count > 0 : it.type === this.srItemCategory);
+      let catOk: boolean = false;
+      if (it.modId.length > 0) {
+        if (this.srItemCategory === 0) {
+          catOk = true;
+        } else if (this.srItemCategory === -1) {
+          catOk = it.count > 0;
+        } else if (this.srItemCategory === 1) {
+          catOk = it.category === 'consumable';
+        } else if (this.srItemCategory === 2) {
+          catOk = it.category === 'equip';
+        } else if (this.srItemCategory === 3) {
+          catOk = it.category === 'badge' || it.category === 'card';
+        } else if (this.srItemCategory === 9) {
+          catOk = it.category === 'key' || it.category === 'item';
+        }
+      } else {
+        catOk = this.srItemCategory === 0
+          ? true
+          : (this.srItemCategory === -1 ? it.count > 0 : it.type === this.srItemCategory);
+      }
       if (!catOk) {
         continue;
       }
@@ -1199,18 +1258,15 @@ export struct ModifierPanel {
   }
 
   private applySrItemCount(item: SrItemEntry, nextCount: number): void {
-    const maxCnt: number = item.stackable ? 99 : 1;
-    const clamped: number = Math.max(0, Math.min(maxCnt, Math.floor(nextCount)));
-    const payload: SrItemEditPayload = {
-      srItemEdit: {
-        itemId: item.itemId,
-        count: clamped
-      }
-    };
+    const clamped: number = Math.max(0, Math.min(item.maxCount, Math.floor(nextCount)));
+    const payloadJson: string = item.modId.length > 0
+      ? JSON.stringify({ modItemEdit: { id: item.modId, count: clamped } } as ModItemEditPayload)
+      : JSON.stringify({ srItemEdit: { itemId: item.itemId, count: clamped } } as SrItemEditPayload);
     const updated: SrItemEntry[] = [];
     for (let i = 0; i < this.srItems.length; i++) {
       const cur: SrItemEntry = this.srItems[i];
-      if (cur.itemId === item.itemId) {
+      const match: boolean = item.modId.length > 0 ? (cur.modId === item.modId) : (cur.itemId === item.itemId);
+      if (match) {
         updated.push(new SrItemEntry(
           cur.itemId,
           cur.name,
@@ -1219,7 +1275,10 @@ export struct ModifierPanel {
           clamped,
           clamped > 0 ? true : cur.found,
           cur.stackable,
-          clamped === 0 ? '' : cur.owner
+          clamped === 0 ? '' : cur.owner,
+          cur.modId,
+          cur.maxCount,
+          cur.category
         ));
       } else {
         updated.push(cur);
@@ -1229,7 +1288,7 @@ export struct ModifierPanel {
     const actionLabel: string = clamped === 0
       ? `移除 ${item.name}`
       : (item.stackable ? `${item.name} ×${clamped}` : `获得 ${item.name}`);
-    this.runAction(JSON.stringify(payload), actionLabel);
+    this.runAction(payloadJson, actionLabel);
   }
 
   private toggleLockBit(bit: number, enabled: boolean): void {
@@ -1576,6 +1635,7 @@ export struct ModifierPanel {
               }
               .width('100%')
 
+              if (this.srItems.length > 0 && this.srItems[0].modId.length === 0) {
               Row({ space: 8 }) {
                 Button('全部消耗品 ×99')
                   .type(ButtonType.Capsule)
@@ -1604,6 +1664,7 @@ export struct ModifierPanel {
                   })
               }
               .width('100%')
+              }
 
               Column({ space: 6 }) {
                 ForEach(
@@ -1646,7 +1707,7 @@ export struct ModifierPanel {
                             .fontSize(11)
                             .fontColor(this.accentInk())
                             .backgroundColor(this.accentColor)
-                            .enabled(item.count < 99)
+                            .enabled(item.count < item.maxCount)
                             .onClick(() => {
                               this.applySrItemCount(item, item.count + 1);
                             })
@@ -1657,20 +1718,33 @@ export struct ModifierPanel {
                             .fontSize(11)
                             .fontColor('#F2F4F8')
                             .backgroundColor('#252B3B')
-                            .enabled(item.count < 99)
+                            .enabled(item.count < item.maxCount)
                             .onClick(() => {
                               this.applySrItemCount(item, item.count + 10);
                             })
 
-                          Button('99')
+                          Button(item.maxCount.toString())
                             .type(ButtonType.Capsule)
                             .height(26)
                             .fontSize(11)
                             .fontColor('#F2F4F8')
                             .backgroundColor('#252B3B')
-                            .enabled(item.count < 99)
+                            .enabled(item.count < item.maxCount)
                             .onClick(() => {
-                              this.applySrItemCount(item, 99);
+                              this.applySrItemCount(item, item.maxCount);
+                            })
+
+                          Button('数量')
+                            .type(ButtonType.Capsule)
+                            .height(26)
+                            .fontSize(11)
+                            .fontColor('#D6DCF0')
+                            .backgroundColor('#252B3B')
+                            .onClick(() => {
+                              this.editingSrItem = item;
+                              this.editingSrItemName = item.name;
+                              this.editingSrItemMax = item.maxCount;
+                              this.editingSrItemCountText = item.count.toString();
                             })
 
                           Button('清0')
@@ -1713,7 +1787,7 @@ export struct ModifierPanel {
                     .borderRadius(12)
                     .border({ width: 1, color: item.count > 0 ? '#337FD79A' : '#1AFFFFFF' })
                   },
-                  (item: SrItemEntry) => `${item.itemId}_${item.count}_${item.owner}`
+                  (item: SrItemEntry) => `${item.modId.length > 0 ? item.modId : item.itemId.toString()}_${item.count}_${item.owner}_${item.maxCount}`
                 )
               }
               .width('100%')
@@ -1952,6 +2026,88 @@ export struct ModifierPanel {
           .backgroundColor('#1E222E')
           .borderRadius(20)
           .border({ width: 1, color: '#55FF9C92' })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('#B3000000')
+        .borderRadius(16)
+        .hitTestBehavior(HitTestMode.Default)
+        .onClick(() => {})
+      }
+
+      if (this.editingSrItem !== null) {
+        Column() {
+          Column({ space: 12 }) {
+            Text(`${this.editingSrItemName} (0-${this.editingSrItemMax})`)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#F2F4F8')
+              .width('100%')
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+            TextInput({
+              text: this.editingSrItemCountText,
+              placeholder: `0 - ${this.editingSrItemMax}`
+            })
+              .type(InputType.Number)
+              .width('100%')
+              .height(38)
+              .fontSize(14)
+              .fontColor('#F2F4F8')
+              .placeholderColor('#6E778B')
+              .backgroundColor('#12151E')
+              .borderRadius(10)
+              .border({ width: 1, color: '#2EFFFFFF' })
+              .padding({ left: 10, right: 10 })
+              .onChange((val: string) => {
+                this.editingSrItemCountText = val;
+              })
+
+            Row({ space: 10 }) {
+              Button('取消')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(12.5)
+                .fontColor('#D6DCF0')
+                .backgroundColor('#2A3040')
+                .onClick(() => {
+                  this.editingSrItem = null;
+                  this.editingSrItemName = '';
+                  this.editingSrItemMax = 99;
+                  this.editingSrItemCountText = '';
+                })
+
+              Button('应用')
+                .type(ButtonType.Capsule)
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.accentInk())
+                .backgroundColor(this.accentColor)
+                .onClick(() => {
+                  const target: SrItemEntry | null = this.editingSrItem;
+                  const parsed: number = parseInt(this.editingSrItemCountText.trim(), 10);
+                  this.editingSrItem = null;
+                  this.editingSrItemName = '';
+                  this.editingSrItemMax = 99;
+                  this.editingSrItemCountText = '';
+                  if (target !== null && !Number.isNaN(parsed)) {
+                    this.applySrItemCount(target, parsed);
+                  }
+                })
+            }
+            .width('100%')
+          }
+          .width('88%')
+          .padding(16)
+          .backgroundColor('#1E222E')
+          .borderRadius(18)
+          .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x44) })
         }
         .width('100%')
         .height('100%')

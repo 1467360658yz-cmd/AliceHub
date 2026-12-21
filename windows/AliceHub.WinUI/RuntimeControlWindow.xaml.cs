@@ -82,7 +82,10 @@ public sealed partial class RuntimeControlWindow : Window
         int Count,
         bool Found,
         bool Stackable,
-        string Owner);
+        string Owner,
+        string ModId = "",
+        int MaxCount = 99,
+        string Category = "");
 
     private static readonly int[] SrItemCategoryValues = { 0, 1, 2, 3, 9, -1 };
 
@@ -1172,9 +1175,14 @@ public sealed partial class RuntimeControlWindow : Window
         }
     }
 
+    private static readonly HashSet<string> UnifiedItemPickerGames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sengokurance", "dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden", "rance01", "rance03", "rance10",
+    };
+
     private void RefreshSrItemsFromState(ModifierGameDefinition def, string rawStateJson)
     {
-        if (!string.Equals(def.GameId, "sengokurance", StringComparison.OrdinalIgnoreCase))
+        if (!UnifiedItemPickerGames.Contains(def.GameId))
         {
             SrItemsCard.Visibility = Visibility.Collapsed;
             return;
@@ -1183,20 +1191,44 @@ public sealed partial class RuntimeControlWindow : Window
         try
         {
             using var doc = JsonDocument.Parse(rawStateJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
-                !doc.RootElement.TryGetProperty("srItems", out var arr) ||
-                arr.ValueKind != JsonValueKind.Array)
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                SrItemsCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            bool readingMod = false;
+            JsonElement arr;
+            if (doc.RootElement.TryGetProperty("srItems", out var srArr) && srArr.ValueKind == JsonValueKind.Array)
+            {
+                arr = srArr;
+            }
+            else if (doc.RootElement.TryGetProperty("modItems", out var modArr) && modArr.ValueKind == JsonValueKind.Array)
+            {
+                arr = modArr;
+                readingMod = true;
+            }
+            else
             {
                 SrItemsCard.Visibility = Visibility.Collapsed;
                 return;
             }
 
             var updated = new List<SrItemEntry>();
+            int seqId = 1;
             foreach (var el in arr.EnumerateArray())
             {
-                if (el.ValueKind != JsonValueKind.Object ||
-                    !el.TryGetProperty("itemId", out var idProp) ||
-                    !idProp.TryGetInt32(out int id) || id < 1)
+                if (el.ValueKind != JsonValueKind.Object)
+                    continue;
+                string modId = readingMod && el.TryGetProperty("id", out var midProp) && midProp.ValueKind == JsonValueKind.String
+                    ? (midProp.GetString() ?? string.Empty).Trim()
+                    : string.Empty;
+                int id = el.TryGetProperty("itemId", out var idProp) && idProp.TryGetInt32(out int parsedId)
+                    ? parsedId
+                    : (readingMod ? seqId : -1);
+                seqId++;
+                if (readingMod && string.IsNullOrEmpty(modId))
+                    continue;
+                if (!readingMod && id < 1)
                     continue;
                 string name = el.TryGetProperty("name", out var nProp) && nProp.ValueKind == JsonValueKind.String
                     ? (nProp.GetString() ?? string.Empty).Trim()
@@ -1208,14 +1240,20 @@ public sealed partial class RuntimeControlWindow : Window
                     : string.Empty;
                 int type = el.TryGetProperty("type", out var tProp) && tProp.TryGetInt32(out int tv) ? tv : 0;
                 int count = el.TryGetProperty("count", out var cProp) && cProp.TryGetInt32(out int cv) ? cv : 0;
-                bool found = el.TryGetProperty("found", out var fProp) && fProp.ValueKind == JsonValueKind.True;
+                bool found = (el.TryGetProperty("found", out var fProp) && fProp.ValueKind == JsonValueKind.True) || count > 0;
                 bool stackable = el.TryGetProperty("stackable", out var sProp)
                     ? sProp.ValueKind == JsonValueKind.True
-                    : (type == 1 || (id == 5 && type == 9));
+                    : (readingMod || type == 1 || (id == 5 && type == 9));
+                int maxCnt = el.TryGetProperty("maxCount", out var mProp) && mProp.TryGetInt32(out int mv) && mv > 0
+                    ? mv
+                    : (stackable ? 99 : 1);
                 string owner = el.TryGetProperty("owner", out var oProp) && oProp.ValueKind == JsonValueKind.String
                     ? (oProp.GetString() ?? string.Empty).Trim()
                     : string.Empty;
-                updated.Add(new SrItemEntry(id, name, desc, type, count, found, stackable, owner));
+                string category = el.TryGetProperty("category", out var catProp) && catProp.ValueKind == JsonValueKind.String
+                    ? (catProp.GetString() ?? string.Empty).Trim()
+                    : string.Empty;
+                updated.Add(new SrItemEntry(id, name, desc, type, count, found, stackable, owner, modId, maxCnt, category));
             }
 
             if (updated.Count == 0)
@@ -1223,6 +1261,7 @@ public sealed partial class RuntimeControlWindow : Window
                 SrItemsCard.Visibility = Visibility.Collapsed;
                 return;
             }
+            SrBatchRow.Visibility = readingMod ? Visibility.Collapsed : Visibility.Visible;
 
             bool changed = updated.Count != _liveSrItems.Count ||
                 updated.Where((item, idx) => !_liveSrItems[idx].Equals(item)).Any();
@@ -1259,12 +1298,23 @@ public sealed partial class RuntimeControlWindow : Window
         foreach (var item in _liveSrItems)
         {
             if (item.Count > 0) ownedCount++;
-            bool catOk = _srItemCategory switch
-            {
-                0 => true,
-                -1 => item.Count > 0,
-                _ => item.Type == _srItemCategory,
-            };
+            bool catOk = !string.IsNullOrEmpty(item.ModId)
+                ? _srItemCategory switch
+                {
+                    0 => true,
+                    -1 => item.Count > 0,
+                    1 => item.Category == "consumable",
+                    2 => item.Category == "equip",
+                    3 => item.Category == "badge" || item.Category == "card",
+                    9 => item.Category == "key" || item.Category == "item",
+                    _ => false,
+                }
+                : _srItemCategory switch
+                {
+                    0 => true,
+                    -1 => item.Count > 0,
+                    _ => item.Type == _srItemCategory,
+                };
             if (!catOk) continue;
             if (!string.IsNullOrEmpty(q))
             {
@@ -1356,9 +1406,10 @@ public sealed partial class RuntimeControlWindow : Window
             if (!preserveFocusedCount || SrItemCountBox.FocusState == FocusState.Unfocused)
                 SrItemCountBox.Text = item.Count.ToString();
             SrItemClearButton.IsEnabled = item.Count > 0;
-            SrItemAdd1Button.IsEnabled = item.Count < 99;
-            SrItemAdd10Button.IsEnabled = item.Count < 99;
-            SrItemMax99Button.IsEnabled = item.Count < 99;
+            SrItemAdd1Button.IsEnabled = item.Count < item.MaxCount;
+            SrItemAdd10Button.IsEnabled = item.Count < item.MaxCount;
+            SrItemMax99Button.Content = item.MaxCount.ToString();
+            SrItemMax99Button.IsEnabled = item.Count < item.MaxCount;
         }
         else
         {
@@ -1379,16 +1430,25 @@ public sealed partial class RuntimeControlWindow : Window
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        int clamped = Math.Clamp(nextCount, 0, item.Stackable ? 99 : 1);
-        bool ok = await _session.Client.ApplySystem4ActionAsync(
-            new Dictionary<string, object?>
+        int clamped = Math.Clamp(nextCount, 0, item.MaxCount);
+        Dictionary<string, object?> payload = !string.IsNullOrEmpty(item.ModId)
+            ? new Dictionary<string, object?>
+            {
+                ["modItemEdit"] = new Dictionary<string, object?>
+                {
+                    ["id"] = item.ModId,
+                    ["count"] = clamped,
+                },
+            }
+            : new Dictionary<string, object?>
             {
                 ["srItemEdit"] = new Dictionary<string, object?>
                 {
                     ["itemId"] = item.ItemId,
                     ["count"] = clamped,
                 },
-            });
+            };
+        bool ok = await _session.Client.ApplySystem4ActionAsync(payload);
         if (_isClosed)
             return;
 
@@ -1545,7 +1605,12 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void SrItemMax99Button_Click(object sender, RoutedEventArgs e)
     {
-        try { await ApplySelectedSrItemCountAsync(99); } catch { }
+        try
+        {
+            var item = GetSelectedSrItem();
+            if (item is not null) await ApplySelectedSrItemCountAsync(item.MaxCount);
+        }
+        catch { }
     }
 
     private async void SrItemGiveButton_Click(object sender, RoutedEventArgs e)

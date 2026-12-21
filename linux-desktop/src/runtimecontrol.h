@@ -174,6 +174,7 @@ public:
     Q_INVOKABLE void applyCharacter(int target, const QVariantMap &values);   // target -1 = all
     Q_INVOKABLE void boostCharacter(int target);
     Q_INVOKABLE void applySrItemEdit(int itemId, int count);
+    Q_INVOKABLE void applyModItemEdit(const QString &id, int count, int maxCount);
     Q_INVOKABLE void applySrItemBatch(bool allConsumables, bool allEquips);
     Q_INVOKABLE void setUiScale(int fontPercent, int scrollbarPercent);
     Q_INVOKABLE void setUpscaler(const QVariantMap &cfg);

@@ -664,7 +664,7 @@ struct ModifierGamePanel {
     }
 
     static let unifiedItemPickerGames: Set<String> = [
-        "dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden", "rance03", "rance10",
+        "dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden", "rance01", "rance03", "rance10",
     ]
 
     static func modItems(in state: [String: Any]) -> [UnifiedModItem] {
