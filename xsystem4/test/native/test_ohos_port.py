@@ -1723,6 +1723,22 @@ int main(void) {{
         self.assertIn("let activeWindowSessionEpoch: number = 0;", game_page_src)
         self.assertIn("epoch !== activeWindowSessionEpoch", game_page_src)
 
+    def test_modal_backdrops_do_not_block_child_buttons(self):
+        """ArkUI HitTestMode.Block on a parent modal Column swallows taps on its own child Buttons
+        (making exit/cancel/confirm buttons unclickable). Use HitTestMode.Default + onClick(() => {})."""
+        for rel in (
+            "entry/src/main/ets/overlay/InGameOverlay.ets",
+            "entry/src/main/ets/overlay/ModifierPanel.ets",
+            "entry/src/main/ets/pages/GamePage.ets",
+        ):
+            src = (OHOS_DIR / rel).read_text(encoding="utf-8")
+            self.assertNotIn(
+                "HitTestMode.Block",
+                src,
+                f"{rel} must not use HitTestMode.Block on modal wrapper Containers",
+            )
+            self.assertIn("HitTestMode.Default", src, f"{rel} should keep HitTestMode.Default")
+
 
 if __name__ == "__main__":
     unittest.main()

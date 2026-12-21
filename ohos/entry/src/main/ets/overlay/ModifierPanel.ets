@@ -1959,7 +1959,7 @@ export struct ModifierPanel {
         .alignItems(HorizontalAlign.Center)
         .backgroundColor('#B3000000')
         .borderRadius(16)
-        .hitTestBehavior(HitTestMode.Block)
+        .hitTestBehavior(HitTestMode.Default)
         .onClick(() => {})
       }
     }

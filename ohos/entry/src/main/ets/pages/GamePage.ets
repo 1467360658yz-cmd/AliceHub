@@ -1076,7 +1076,7 @@ struct GamePage {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
         .backgroundColor('#D9000000')
-        .hitTestBehavior(HitTestMode.Block)
+        .hitTestBehavior(HitTestMode.Default)
         .onClick(() => {})
       }
 
@@ -1119,7 +1119,7 @@ struct GamePage {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
         .backgroundColor('#B3000000')
-        .hitTestBehavior(HitTestMode.Block)
+        .hitTestBehavior(HitTestMode.Default)
         .onClick(() => {})
       }
     }
