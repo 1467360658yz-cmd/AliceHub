@@ -1489,7 +1489,7 @@ void PE_SetClickMissSoundName(struct string *n) { (void)n; }
 struct string *PE_GetClickMissSoundName(void) { return string_ref(&EMPTY_STRING); }
 bool parts_has_activities(void) { return false; }
 void parts_activities_save(struct iarray_writer *w) { (void)w; }
-void parts_activities_load(struct iarray_reader *r) { (void)r; }
+void parts_activities_load(struct iarray_reader *r, int v) { (void)r; (void)v; }
 void parts_activities_reconcile_legacy(void) {}
 struct parts_native_activity;
 void parts_activities_restore_native(const struct parts_native_activity *a, int n) { (void)a;(void)n; }

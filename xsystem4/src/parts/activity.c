@@ -63,8 +63,10 @@ static void free_activity_intents_and_funcs(struct activity *a)
 		struct activity_intent *it = a->intents;
 		a->intents = it->next;
 		free_string(it->src);
-		for (int i = 0; i < it->nr_dests; i++)
-			free_string(it->dests[i]);
+		for (int i = 0; i < it->nr_dests; i++) {
+			if (it->dests[i])
+				free_string(it->dests[i]);
+		}
 		free(it->dests);
 		free(it);
 	}
@@ -3242,17 +3244,41 @@ void parts_activities_save(struct iarray_writer *w)
 			iarray_write(w, p->closed);
 			iarray_write(w, p->locked);
 		}
+		int nr_intents = 0;
+		for (struct activity_intent *it = a->intents; it; it = it->next)
+			nr_intents++;
+		iarray_write(w, nr_intents);
+		for (struct activity_intent *it = a->intents; it; it = it->next) {
+			iarray_write_string(w, it->src);
+			iarray_write(w, it->type);
+			iarray_write(w, it->nr_dests);
+			for (int k = 0; k < it->nr_dests; k++)
+				iarray_write_string(w, it->dests[k]);
+		}
+		int nr_funcs = 0;
+		for (struct activity_func *fn = a->funcs; fn; fn = fn->next)
+			nr_funcs++;
+		iarray_write(w, nr_funcs);
+		for (struct activity_func *fn = a->funcs; fn; fn = fn->next) {
+			iarray_write_string(w, fn->part_name);
+			iarray_write(w, fn->state);
+			iarray_write_string(w, fn->id);
+			iarray_write_string(w, fn->func);
+		}
 	}
 }
 
-void parts_activities_load(struct iarray_reader *r)
+void parts_activities_load(struct iarray_reader *r, int version)
 {
 	clear_activities_metadata();
 	int nr_activities = iarray_read(r);
-	if (nr_activities < 0)
+	if (r->error || nr_activities < 0 || (unsigned)nr_activities > r->size - r->pos) {
+		if (nr_activities > 0)
+			r->error = 1;
 		return;
+	}
 	struct activity **tail = &activities;
-	for (int i = 0; i < nr_activities; i++) {
+	for (int i = 0; i < nr_activities && !r->error; i++) {
 		struct activity *a = xcalloc(1, sizeof(*a));
 		a->name = iarray_read_string(r);
 		a->background = iarray_read_string(r);
@@ -3261,13 +3287,24 @@ void parts_activities_load(struct iarray_reader *r)
 		a->ex_id = saved_ex_id >= 2
 			? mainex_v12_register_at(saved_ex_id, xcalloc(1, sizeof(struct ex)))
 			: -1;
-		a->nr_keys = iarray_read(r);
-		a->keys = a->nr_keys > 0 ? xmalloc(a->nr_keys * sizeof(int)) : NULL;
+		int nr_keys = iarray_read(r);
+		if (r->error || nr_keys < 0 || (unsigned)nr_keys > r->size - r->pos) {
+			r->error = 1;
+			free_activity_metadata(a);
+			return;
+		}
+		a->nr_keys = nr_keys;
+		a->keys = a->nr_keys > 0 ? xmalloc((size_t)a->nr_keys * sizeof(int)) : NULL;
 		for (int k = 0; k < a->nr_keys; k++)
 			a->keys[k] = iarray_read(r);
 		int nr_parts = iarray_read(r);
+		if (r->error || nr_parts < 0 || (unsigned)nr_parts > r->size - r->pos) {
+			r->error = 1;
+			free_activity_metadata(a);
+			return;
+		}
 		struct activity_part **ptail = &a->parts;
-		for (int j = 0; j < nr_parts; j++) {
+		for (int j = 0; j < nr_parts && !r->error; j++) {
 			struct string *pname = iarray_read_string(r);
 			int no = iarray_read(r);
 			bool closed = iarray_read(r);
@@ -3284,6 +3321,54 @@ void parts_activities_load(struct iarray_reader *r)
 				parts_activity_bind_part(loaded_part, a);
 			} else {
 				free_string(pname);
+			}
+		}
+		if (version >= 39 && !r->error) {
+			int nr_intents = iarray_read(r);
+			if (r->error || nr_intents < 0 || (unsigned)nr_intents > r->size - r->pos) {
+				r->error = 1;
+				free_activity_metadata(a);
+				return;
+			}
+			struct activity_intent **itail = &a->intents;
+			for (int j = 0; j < nr_intents && !r->error; j++) {
+				struct string *src = iarray_read_string(r);
+				int type = iarray_read(r);
+				int nr_dests = iarray_read(r);
+				if (r->error || nr_dests < 0 || (unsigned)nr_dests > r->size - r->pos) {
+					free_string(src);
+					r->error = 1;
+					free_activity_metadata(a);
+					return;
+				}
+				struct activity_intent *it = xcalloc(1, sizeof(*it));
+				it->src = src;
+				it->type = type;
+				it->nr_dests = 0;
+				it->dests = nr_dests > 0
+					? xcalloc((size_t)nr_dests, sizeof(*it->dests)) : NULL;
+				for (int k = 0; k < nr_dests && !r->error; k++) {
+					it->dests[k] = iarray_read_string(r);
+					it->nr_dests = k + 1;
+				}
+				*itail = it;
+				itail = &it->next;
+			}
+			int nr_funcs = iarray_read(r);
+			if (r->error || nr_funcs < 0 || (unsigned)nr_funcs > r->size - r->pos) {
+				r->error = 1;
+				free_activity_metadata(a);
+				return;
+			}
+			struct activity_func **ftail = &a->funcs;
+			for (int j = 0; j < nr_funcs && !r->error; j++) {
+				struct activity_func *fn = xcalloc(1, sizeof(*fn));
+				fn->part_name = iarray_read_string(r);
+				fn->state = iarray_read(r);
+				fn->id = iarray_read_string(r);
+				fn->func = iarray_read_string(r);
+				*ftail = fn;
+				ftail = &fn->next;
 			}
 		}
 		*tail = a;

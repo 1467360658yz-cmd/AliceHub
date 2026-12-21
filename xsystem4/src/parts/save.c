@@ -31,7 +31,7 @@
 #include "sprite.h"
 #include "../hll/iarray.h"
 
-#define CURRENT_SAVE_VERSION 38
+#define CURRENT_SAVE_VERSION 39
 #define MIN_SINGLE_PART_SAVE_VERSION 32
 
 static struct parts_context *back_scene;
@@ -2120,7 +2120,7 @@ bool PE_Load(struct page **buffer)
 	if (!parts_current->background) {
 		if (version >= 27) {
 			if (iarray_read(&r)) {
-				parts_activities_load(&r);
+				parts_activities_load(&r, version);
 				parts_input_load_state(&r, version);
 				if (version >= 38) {
 					bool is_motion = iarray_read(&r) != 0;

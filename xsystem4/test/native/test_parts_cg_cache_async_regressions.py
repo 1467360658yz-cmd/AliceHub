@@ -477,7 +477,7 @@ void PE_ReleaseActivities(void) {}
 bool PE_IsEnableInput(void) { return true; }
 bool parts_has_activities(void) { return false; }
 void parts_activities_save(struct iarray_writer *w) { (void)w; }
-void parts_activities_load(struct iarray_reader *r) { (void)r; }
+void parts_activities_load(struct iarray_reader *r, int v) { (void)r; (void)v; }
 void parts_activities_reconcile_legacy(void) {}
 void parts_activities_restore_native(const struct parts_native_activity *a, int n) { (void)a;(void)n; }
 void parts_activity_recover_legacy_named(struct string *name) { (void)name; }

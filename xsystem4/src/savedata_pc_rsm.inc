@@ -1805,7 +1805,7 @@ static bool rsm_convert_xpe_array(struct rsave *rs, int32_t heap_idx,
 
 	struct rsm_ir r = { .slots = a->slots, .n = a->nr_slots, .pos = 4, .err = false };
 	int32_t version = rsm_ir_i32(&r);
-	if (r.err || version < 12 || version > 38)
+	if (r.err || version < 12 || version > 39)
 		return false;
 
 	/* Numeral fonts */
@@ -2145,7 +2145,7 @@ static bool rsm_convert_xpp2_array(struct rsave *rs, int32_t heap_idx,
 	struct rsm_ir r = { .slots = a->slots, .n = a->nr_slots, .pos = 5, .err = false };
 	int32_t version = rsm_ir_i32(&r);
 	int32_t total_size = rsm_ir_i32(&r);
-	if (r.err || version < 32 || version > 38 || total_size != a->nr_slots)
+	if (r.err || version < 32 || version > 39 || total_size != a->nr_slots)
 		return false;
 
 	int32_t nfonts = rsm_ir_i32(&r);

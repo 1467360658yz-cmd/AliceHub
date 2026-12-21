@@ -62,7 +62,7 @@ HARNESS = r"""
 #include "parts/parts_internal.h"
 #include "iarray.h"
 
-#define CURRENT_SAVE_VERSION 38
+#define CURRENT_SAVE_VERSION 39
 
 static struct parts_context bg_ctx = {
     .list = TAILQ_HEAD_INITIALIZER(bg_ctx.list),
@@ -132,7 +132,7 @@ void parts_numeral_font_init(struct parts_numeral_font *f) { (void)f; g_font_ini
 static bool load_native_parts_scene(struct page *b) { (void)b; return false; }
 void PE_ReleaseMessage(void) {}
 void PE_SetClickMissSoundName(struct string *s) { (void)s; }
-void parts_activities_load(struct iarray_reader *r) { (void)r; }
+void parts_activities_load(struct iarray_reader *r, int v) { (void)r; (void)v; }
 void parts_input_load_state(struct iarray_reader *r, int v) { (void)r; (void)v; }
 void parts_motion_restore_state(bool m, int t, int e) { (void)m; (void)t; (void)e; }
 static struct parts_motion *load_parts_motion(struct iarray_reader *r, int v) { (void)r; (void)v; return calloc(1, sizeof(struct parts_motion)); }

@@ -83,7 +83,7 @@ struct parts_native_activity {
 };
 bool parts_has_activities(void);
 void parts_activities_save(struct iarray_writer *w);
-void parts_activities_load(struct iarray_reader *r);
+void parts_activities_load(struct iarray_reader *r, int version);
 void parts_activities_restore_native(const struct parts_native_activity *acts, int nr_acts);
 void parts_activities_reconcile_legacy(void);
 void parts_activity_recover_legacy_named(struct string *name);

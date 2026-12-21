@@ -754,7 +754,7 @@ void parts_input_load_legacy_state(void) { captured_legacy_input_calls++; PE_Set
 void parts_input_load_native_depth(int d) { captured_native_input_depth = d; captured_native_input_calls++; PE_SetEnableInput(true); }
 bool parts_has_activities(void) { return false; }
 void parts_activities_save(struct iarray_writer *w) { (void)w; }
-void parts_activities_load(struct iarray_reader *r) { (void)r; }
+void parts_activities_load(struct iarray_reader *r, int v) { (void)r; (void)v; }
 void parts_activities_reconcile_legacy(void) {}
 struct parts_native_activity;
 void parts_activities_restore_native(const struct parts_native_activity *a, int n) { (void)a;(void)n; }
