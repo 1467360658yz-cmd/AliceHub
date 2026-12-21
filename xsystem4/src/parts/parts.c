@@ -2929,7 +2929,8 @@ static void parts_release_internal(int parts_no, bool detach_activity)
 	struct parts *root = parts;
 	while (root->parent) root = root->parent;
 	if (root->active_part == parts_no) root->active_part = 0;
-	parts_input_reset_part(parts);
+	if (!parts_current->background)
+		parts_input_reset_part(parts);
 	if (parts->text_box_label) {
 		parts_state_reset(parts->text_box_label, PARTS_UNINITIALIZED);
 		free(parts->text_box_label);
@@ -3023,21 +3024,19 @@ void parts_release_all(void)
 	parts_current->next_z_seq = 0;
 	parts_current->next_free_no = 1000010000;
 
-	if (!parts_current->background) {
-		for (int i = 0; i < parts_nr_numeral_fonts; i++) {
-			struct parts_numeral_font *font = &parts_numeral_fonts[i];
-			for (int j = 0; j < 12; j++) {
-				if (font->cg[j].handle)
-					gfx_delete_texture(&font->cg[j]);
-			}
-			if (font->cg_name)
-				free_string(font->cg_name);
+	for (int i = 0; i < parts_nr_numeral_fonts; i++) {
+		struct parts_numeral_font *font = &parts_numeral_fonts[i];
+		for (int j = 0; j < 12; j++) {
+			if (font->cg[j].handle)
+				gfx_delete_texture(&font->cg[j]);
 		}
-
-		free(parts_numeral_fonts);
-		parts_numeral_fonts = NULL;
-		parts_nr_numeral_fonts = 0;
+		if (font->cg_name)
+			free_string(font->cg_name);
 	}
+
+	free(parts_numeral_fonts);
+	parts_numeral_fonts = NULL;
+	parts_nr_numeral_fonts = 0;
 }
 
 struct parts_context *parts_context_select(struct parts_context *context)
