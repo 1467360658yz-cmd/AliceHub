@@ -6,6 +6,7 @@
 typedef struct {
     HubGame game;
     uint64_t download_bytes, stage_bytes, available_bytes;
+    unsigned cached_permille;
     bool installed, conflict, archives;
 } OnlinePlan;
 

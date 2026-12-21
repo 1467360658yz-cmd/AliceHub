@@ -1,3 +1,6 @@
+#if defined(ALICEHUB_VITA) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "online_download.h"
 #include "platform.h"
 
@@ -11,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef ALICEHUB_VITA
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #endif
 
@@ -372,6 +376,27 @@ static bool read_resume(const char *meta, const char *url, const OnlineEntry *en
     return okay;
 }
 
+static bool can_resume_by_hash(const OnlineEntry *entry)
+{
+#ifdef ALICEHUB_VITA
+    /* After an interrupted write the .part can outlive its .resume file.
+     * Only game payloads keyed by the manifest SHA-256 can use a bare Range.
+     * The combined file still has to match that digest before staging. */
+    return strlen(entry->sha256) == ONLINE_SHA_SIZE - 1 &&
+           strspn(entry->sha256, "0123456789abcdef") == ONLINE_SHA_SIZE - 1;
+#else
+    (void)entry;
+    return false;
+#endif
+}
+
+static bool resume_candidate(const char *meta, const char *url, const OnlineEntry *entry,
+                             char tag[ONLINE_ETAG_SIZE])
+{
+    tag[0] = 0;
+    return read_resume(meta, url, entry, tag) || can_resume_by_hash(entry);
+}
+
 static bool write_resume(const char *meta, const char *url, const OnlineEntry *entry, const char *tag)
 {
     bool removed = !unlink(meta) || errno == ENOENT;
@@ -418,7 +443,7 @@ uint64_t online_cached_bytes(const char *id, const OnlineEntry *entry, const cha
     if (!cache_paths(cache, entry, path, meta) || !online_payload_url(id, entry->key, url))
         return 0;
     uint64_t size = present_bytes(path, entry->size);
-    return size == entry->size || (size && read_resume(meta, url, entry, tag)) ? size : 0;
+    return size == entry->size || (size && resume_candidate(meta, url, entry, tag)) ? size : 0;
 }
 
 bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTransfer *transfer)
@@ -439,6 +464,9 @@ bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTran
     }
     uint64_t read = 0;
     for (size_t n; !stop(transfer) && (n = fread(block, 1, ONLINE_IO_BUFFER, file));) {
+#ifdef ALICEHUB_VITA
+        hub_vita_keep_awake();
+#endif
         hub_sha256_update(&sha, block, n);
         read += n;
     }
@@ -479,6 +507,9 @@ static bool hash_file_prefix(const char *path, uint64_t prefix_len, StreamSha *s
     uint64_t remaining = prefix_len;
     bool ok = true;
     while (remaining > 0) {
+#ifdef ALICEHUB_VITA
+        hub_vita_keep_awake();
+#endif
         if (stop(transfer)) {
             ok = false;
             break;
@@ -530,6 +561,9 @@ typedef struct {
     OnlineStallDetector *stall_detector;
     StreamSha *stream_sha;
     FILE *output;
+#ifdef ALICEHUB_VITA
+    SceUID resume_fd;
+#endif
     char *output_buf;
     uint64_t offset, present, received;
     long status;
@@ -600,10 +634,56 @@ static bool header_value(const char *line, const char *name, char *out, size_t c
     return false;
 }
 
+#ifdef ALICEHUB_VITA
+static ssize_t vita_resume_write(void *cookie, const char *buf, size_t len)
+{
+    SceUID fd = *(SceUID *)cookie;
+    size_t done = 0;
+    while (done < len) {
+        int n = sceIoWrite(fd, buf + done, (SceSize)(len - done));
+        if (n <= 0) {
+            errno = EIO;
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    return (ssize_t)done;
+}
+
+static int vita_resume_close(void *cookie)
+{
+    return sceIoClose(*(SceUID *)cookie) < 0 ? EOF : 0;
+}
+
+static FILE *vita_resume_output(Payload *p)
+{
+    /* VitaSDK newlib uses sceIoLseek32 for stdio append. Seek once with
+     * SceOff, checking that the cached prefix still ends at the requested byte. */
+    p->resume_fd = sceIoOpen(p->path, SCE_O_WRONLY, 0);
+    if (p->resume_fd < 0)
+        return NULL;
+    FILE *file = NULL;
+    if (sceIoLseek(p->resume_fd, 0, SCE_SEEK_END) == (SceOff)p->offset) {
+        cookie_io_functions_t ops = {.write = vita_resume_write, .close = vita_resume_close};
+        file = fopencookie(&p->resume_fd, "w", ops);
+    }
+    if (!file)
+        sceIoClose(p->resume_fd);
+    return file;
+}
+#endif
+
 static bool prepare_payload(Payload *p)
 {
     bool append = p->status == 206 &&
                   online_resume_matches(p->range, p->tag, p->previous_tag, p->offset, p->entry->size);
+#ifdef ALICEHUB_VITA
+    /* A 206 to If-Range can omit the original ETag. Never accept a
+     * conflicting validator or a partial response at a different offset. */
+    if (p->status == 206 && p->meta && p->offset && can_resume_by_hash(p->entry) &&
+        (!*p->previous_tag || !*p->tag))
+        append = online_content_range(p->range, p->offset, p->entry->size);
+#endif
     p->present = append ? p->offset : 0;
     char length[32];
     snprintf(length, sizeof(length), "%" PRIu64, p->entry->size - p->present);
@@ -612,7 +692,11 @@ static bool prepare_payload(Payload *p)
         p->rejected = true;
         return false;
     }
+#ifdef ALICEHUB_VITA
+    p->output = append ? vita_resume_output(p) : fopen(p->path, "wb");
+#else
     p->output = fopen(p->path, append ? "ab" : "wb");
+#endif
     if (p->output) {
         char *buf = malloc(ONLINE_IO_BUFFER);
         if (buf) {
@@ -653,7 +737,7 @@ static bool prepare_payload(Payload *p)
                        !p->initial_range_unsupported &&
                        !accept_ranges_none &&
                        !p->range_ignored &&
-                       online_strong_etag(p->tag);
+                       (online_strong_etag(p->tag) || can_resume_by_hash(p->entry));
     }
     if (p->stall_detector) {
         bool enable = p->allow_stall_abort && p->resumable && p->present < p->entry->size;
@@ -805,13 +889,15 @@ static bool fetch_payload(Payload *p)
     if (p->offset) {
         char range[32], if_range[ONLINE_ETAG_SIZE + 16];
         snprintf(range, sizeof(range), "%" PRIu64 "-", p->offset);
-        snprintf(if_range, sizeof(if_range), "If-Range: %s", p->previous_tag);
-        headers = curl_slist_append(NULL, if_range);
-        if (!headers) {
-            release_curl(p->transfer, curl, false);
-            return false;
+        if (*p->previous_tag) {
+            snprintf(if_range, sizeof(if_range), "If-Range: %s", p->previous_tag);
+            headers = curl_slist_append(NULL, if_range);
+            if (!headers) {
+                release_curl(p->transfer, curl, false);
+                return false;
+            }
+            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         }
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         curl_easy_setopt(curl, CURLOPT_RANGE, range);
     }
     char errbuf[CURL_ERROR_SIZE] = {0};
@@ -884,8 +970,13 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
     unsigned stall_reconnects = 0;
     bool force_fresh = false;
     bool range_unsupported = false;
+    bool retry_full = false;
     for (;;) {
-        uint64_t offset = present_bytes(path, entry->size);
+        uint64_t offset = retry_full ? 0 : present_bytes(path, entry->size);
+#ifdef ALICEHUB_VITA
+        if (offset && !received && transfer->report)
+            transfer->report(transfer->context, offset, 0);
+#endif
         if (offset == entry->size && online_verified_file(path, entry, transfer)) {
             transfer->error[0] = 0;
             return true;
@@ -900,7 +991,7 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
             .allow_stall_abort = stall_reconnects < ONLINE_MAX_STALL_RECONNECTS,
             .initial_range_unsupported = range_unsupported
         };
-        if (offset && offset < entry->size && read_resume(meta, url, entry, p.previous_tag))
+        if (offset && offset < entry->size && resume_candidate(meta, url, entry, p.previous_tag))
             p.offset = offset;
         if (p.offset > 0 && (!stream_sha.active || stream_sha.hashed_bytes != p.offset)) {
             hash_file_prefix(path, p.offset, &stream_sha, transfer);
@@ -912,6 +1003,8 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
         received = p.received;
         if (stop(transfer))
             return false;
+        if (p.present)
+            retry_full = false;
         if (p.validated_partial && !p.rejected && p.present > p.offset)
             range_unsupported = false;
         else if (p.range_ignored)
@@ -939,9 +1032,9 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
         if (resume_rejected) {
             if (attempt >= ONLINE_FETCH_ATTEMPTS)
                 return false;
-            /* Server rejected the resume point; drop it and fetch the file again. */
-            unlink(path);
-            unlink(meta);
+            /* Leave the prefix intact if the full retry also fails to connect.
+             * A validated 200 response will truncate it in prepare_payload. */
+            retry_full = true;
             stream_sha.active = false;
             ++attempt;
             force_fresh = false;
@@ -953,7 +1046,7 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
                                p.resumable &&
                                new_offset > offset &&
                                new_offset < entry->size &&
-                               read_resume(meta, url, entry, tag_check);
+                               resume_candidate(meta, url, entry, tag_check);
         uint64_t advanced = can_resume_next ? (new_offset - offset) : 0;
         if (advanced >= ONLINE_PROGRESS_RESET_BYTES) {
             attempt = 1;

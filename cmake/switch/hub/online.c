@@ -75,6 +75,7 @@ typedef struct {
     OnlineTransfer transfer;
     char step[128];
     uint64_t base, total, start, last;
+    unsigned cached_permille;
 } InstallRun;
 
 static bool stopping(void *unused)
@@ -105,15 +106,26 @@ static void stage(void *arg, const char *name, uint64_t done, uint64_t total)
     run->total = total;
     run->start = run->last = hub_monotonic_ns();
     snprintf(run->step, sizeof(run->step), "%s", name);
-    publish(run->step, HUB_PROGRESS_ACTIVE, position(done, total));
+    unsigned current = position(done, total);
+    if (current >= run->cached_permille)
+        run->cached_permille = 0;
+    publish(run->step, HUB_PROGRESS_ACTIVE, run->cached_permille ? run->cached_permille : current);
 }
 
 static void report(void *arg, uint64_t present, uint64_t received)
 {
     InstallRun *run = arg;
     uint64_t now = hub_monotonic_ns();
+    if (!received && present) {
+        unsigned current = position(run->base + present, run->total);
+        publish(hub_tr("正在校验已下载的数据", "ダウンロード済みデータを確認中", "Checking cached download"),
+                HUB_PROGRESS_ACTIVE, current > run->cached_permille ? current : run->cached_permille);
+        run->start = now;
+        return;
+    }
     if (now - run->last < UINT64_C(200000000))
         return;
+    run->cached_permille = 0;
     run->last = now;
     double elapsed = (now - run->start) / 1e9;
     if (elapsed <= 0.0)
@@ -128,11 +140,13 @@ static void *work(void *unused)
     (void)unused;
     InstallRun run = {.transfer = {.stopping = stopping, .report = report, .reuse_connection = true}};
     run.transfer.context = &run;
+    if (job.kind == INSTALL)
+        run.cached_permille = job.plan.cached_permille;
     if (job.kind != INSPECT)
         publish(job.kind == CLEAR
                     ? hub_tr("正在清理下载缓存", "キャッシュを削除中", "Removing cached downloads")
                     : hub_tr("正在获取下载清单", "マニフェストを取得中", "Fetching manifest"),
-                HUB_PROGRESS_ACTIVE, 0);
+                HUB_PROGRESS_ACTIVE, run.cached_permille);
     if (job.kind == CLEAR) {
         job.okay = online_clear_cache(job.game->id);
     } else if (!hub_socket_acquire()) {
@@ -201,6 +215,8 @@ static void collect(HubApp *app)
     for (size_t i = 0; i < count; ++i)
         if (!strcmp(items[i].id, TASK_ID))
             permille = items[i].permille;
+    if (job.kind == INSTALL && !job.okay)
+        task.plan.cached_permille = permille;
     if (job.rollback_failed) {
         recovery_ok = false;
         task.state = FAILED;
@@ -747,7 +763,9 @@ static void tasks_draw(HubApp *app, size_t *focus, const HubGame *unused)
             confirm = hub_tr("暂停", "一時停止", "Pause");
             action = hub_tr("取消", "キャンセル", "Cancel");
         } else if (task.state == PAUSED || task.state == FAILED) {
-            confirm = consent && recovery_ok ? hub_tr("重试", "再試行", "Retry") : NULL;
+            if (consent && recovery_ok)
+                confirm = task.state == PAUSED ? hub_tr("继续下载", "再開", "Resume")
+                                               : hub_tr("重试", "再試行", "Retry");
             action = hub_tr("清除缓存", "キャッシュ削除", "Clear cache");
         } else if (task.state != ACTIVE)
             action = hub_tr("关闭", "閉じる", "Dismiss");

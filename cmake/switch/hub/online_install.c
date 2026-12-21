@@ -204,9 +204,12 @@ bool online_inspect(const char *id, OnlinePlan *plan, OnlineTransfer *transfer)
     if (!cache_path(id, cache) || !online_fetch_manifest(id, &manifest, transfer))
         return false;
     bool okay = plan_target(id, &manifest, plan, transfer);
-    if (okay)
+    if (okay) {
         for (size_t i = 0; i < manifest.count; ++i)
             plan->download_bytes += manifest.files[i].size - online_cached_bytes(id, &manifest.files[i], cache);
+        if (manifest.total)
+            plan->cached_permille = (unsigned)((manifest.total - plan->download_bytes) * 1000 / manifest.total);
+    }
     online_manifest_free(&manifest);
     return okay;
 }

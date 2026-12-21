@@ -395,6 +395,12 @@ int main(void)
         self.assertNotIn(".suspend(", timer_cls)
 
     def test_streaming_sha256_and_persistent_curl_reuse(self):
+        self._run_streaming_test(vita=False)
+
+    def test_vita_resume_after_pause_or_disconnect(self):
+        self._run_streaming_test(vita=True)
+
+    def _run_streaming_test(self, vita):
         import hashlib
         import http.server
         import ssl
@@ -408,10 +414,15 @@ int main(void)
         )
         c_flags = shlex.split(pkg.stdout)
 
-        plat_src = (HUB / "platform_linux.c").read_text(encoding="utf-8")
-        sha_impl = plat_src.split("/* --- Self-contained FIPS 180-4 SHA-256 --- */", 1)[1].split(
-            "\nbool hub_open_url(", 1
-        )[0]
+        if vita:
+            plat_src = (HUB / "platform_vita.c").read_text(encoding="utf-8")
+            sha_impl = plat_src[plat_src.index("static const uint32_t vita_sha256_k"):
+                                plat_src.index("\nbool hub_open_url(")]
+        else:
+            plat_src = (HUB / "platform_linux.c").read_text(encoding="utf-8")
+            sha_impl = plat_src.split("/* --- Self-contained FIPS 180-4 SHA-256 --- */", 1)[1].split(
+                "\nbool hub_open_url(", 1
+            )[0]
 
         file1_data = bytes((i * 73 + 19) & 0xFF for i in range(300 * 1024))
         empty_data = b""
@@ -427,8 +438,10 @@ int main(void)
             "/testgame/files/resume.bin": (resume_data, '"etag-resume"'),
             "/testgame/files/drop.bin": (drop_data, '"etag-drop"'),
             "/testgame/files/corrupt.bin": (corrupt_wire, '"etag-corrupt"'),
+            "/testgame/files/bad-hash.bin": (b"X" * len(corrupt_real), '"etag-bad-hash"'),
             "/testgame/files/mod.zip": (verified_to_data, '"etag-mod"'),
         }
+        requests = []
 
         stats = {"connections": 0, "requests": 0, "drop_attempts": 0}
         stats_lock = threading.Lock()
@@ -450,6 +463,17 @@ int main(void)
                 data, etag = payloads[self.path]
                 rng = self.headers.get("Range")
                 if_range = self.headers.get("If-Range")
+                with stats_lock:
+                    requests.append((self.path, rng, if_range))
+                if vita and self.path.endswith("/corrupt.bin"):
+                    # Wrong range followed by a failed full retry must not erase the prefix.
+                    self.send_response(206 if rng else 404)
+                    if rng:
+                        self.send_header("Content-Range", "bytes 7-31/33")
+                    self.send_header("Content-Length", "25" if rng else "0")
+                    self.end_headers()
+                    self.close_connection = True
+                    return
                 if self.path == "/testgame/files/drop.bin":
                     with stats_lock:
                         stats["drop_attempts"] += 1
@@ -457,7 +481,8 @@ int main(void)
                     if attempt == 1:
                         # Send first 100 KiB claiming full length, then abruptly drop socket
                         self.send_response(200)
-                        self.send_header("ETag", etag)
+                        if not vita:
+                            self.send_header("ETag", etag)
                         self.send_header("Accept-Ranges", "bytes")
                         self.send_header("Content-Length", str(len(data)))
                         self.end_headers()
@@ -471,7 +496,9 @@ int main(void)
                     if 0 <= start < len(data):
                         chunk = data[start:]
                         self.send_response(206)
-                        self.send_header("ETag", etag)
+                        # An If-Range response can omit the previously supplied validator.
+                        if not vita or not if_range:
+                            self.send_header("ETag", etag)
                         self.send_header("Accept-Ranges", "bytes")
                         self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
                         self.send_header("Content-Length", str(len(chunk)))
@@ -544,6 +571,29 @@ int main(void)
 #include <time.h>
 #include <unistd.h>
 
+#ifdef ALICEHUB_VITA
+void hub_vita_keep_awake(void) {}
+static bool paused;
+static uint64_t first_present, saved;
+static bool stopping(void *ctx) { (void)ctx; return paused; }
+static void pause_download(void *ctx, uint64_t present, uint64_t received)
+{
+    (void)ctx;
+    if (received >= 65536) {
+        saved = present;
+        paused = true;
+    }
+}
+static void report_resume(void *ctx, uint64_t present, uint64_t received)
+{
+    (void)ctx;
+    if (!first_present) {
+        assert(!received);
+        first_present = present;
+    }
+}
+#endif
+
 static const char *g_ca_path;
 static int g_port;
 static int g_rb_opens;
@@ -605,8 +655,27 @@ int main(int argc, char **argv)
     snprintf(watch, sizeof(watch), "%s.part", sha_file1);
     g_rb_opens = 0;
     g_rb_watch = watch;
+#ifdef ALICEHUB_VITA
+    tx.stopping = stopping;
+    tx.report = pause_download;
+    assert(!online_fetch_file("testgame", &e1, cache, out_path, &tx));
+    assert(paused && saved > 0 && saved < e1.size);
+    online_transfer_cleanup(&tx);
+    assert(online_cached_bytes("testgame", &e1, cache) == saved);
+    // An interrupted session can leave the SHA-addressed .part without its sidecar.
+    char meta[HUB_PATH_SIZE];
+    snprintf(meta, sizeof(meta), "%s/%s.resume", cache, sha_file1);
+    assert(!unlink(meta));
+    assert(online_cached_bytes("testgame", &e1, cache) == saved);
+    tx = (OnlineTransfer){.stopping = never_stop, .report = report_resume, .reuse_connection = true};
+    assert(online_fetch_file("testgame", &e1, cache, out_path, &tx));
+    assert(first_present == saved);
+    tx.report = noop_report;
+    printf("RESUMED %llu\n", (unsigned long long)saved);
+#else
     assert(online_fetch_file("testgame", &e1, cache, out_path, &tx));
     assert(g_rb_opens == 0);
+#endif
     void *h1 = tx.curl_handle;
     assert(h1 != NULL);
 
@@ -659,8 +728,18 @@ int main(int argc, char **argv)
     snprintf(watch, sizeof(watch), "%s.part", sha_corrupt);
     g_rb_opens = 0;
     g_rb_watch = watch;
+#ifdef ALICEHUB_VITA
+    snprintf(out_path, sizeof(out_path), "%s/%s", cache, watch);
+    FILE *prefix = fopen(out_path, "wb");
+    assert(prefix && fputs("expected", prefix) >= 0 && !fclose(prefix));
     assert(!online_fetch_file("testgame", &e_bad, cache, out_path, &tx));
+    assert(online_cached_bytes("testgame", &e_bad, cache) == 8);
+    e_bad.key = "bad-hash.bin";
+#endif
+    assert(!online_fetch_file("testgame", &e_bad, cache, out_path, &tx));
+#ifndef ALICEHUB_VITA
     assert(g_rb_opens == 0);
+#endif
     assert(strstr(tx.error, "SHA-256 mismatch") != NULL);
     assert(access(out_path, F_OK) != 0);
 
@@ -673,14 +752,40 @@ int main(int argc, char **argv)
 """
                 )
                 exe = tmp / "test_streaming_sha"
+                sources = [HUB / "model.c", HUB / "fs_util.c", HUB / "install_transaction.c",
+                           REPO / "xsystem4/src/cJSON.c"]
+                flags = []
+                if vita:
+                    sources = []
+                    flags = ["-DALICEHUB_VITA", "-ffunction-sections", "-Wl,--gc-sections", "-I", str(tmp)]
+                    io = tmp / "psp2/io"
+                    io.mkdir(parents=True)
+                    (io / "stat.h").write_text(r"""
+#include <sys/stat.h>
+typedef struct stat SceIoStat;
+#define SCE_S_ISREG S_ISREG
+#define sceIoGetstat stat
+""")
+                    (io / "fcntl.h").write_text(r"""
+#include <fcntl.h>
+#include <unistd.h>
+typedef int SceUID;
+typedef off_t SceOff;
+typedef unsigned SceSize;
+#define SCE_O_WRONLY O_WRONLY
+#define SCE_SEEK_END SEEK_END
+#define sceIoOpen open
+#define sceIoLseek lseek
+#define sceIoWrite write
+#define sceIoClose close
+""")
                 subprocess.run(
                     [
                         "cc", "-std=gnu11", "-DALICEHUB_LINUX",
                         "-Wall", "-Wextra", "-Werror",
                         "-I", str(HUB), "-I", str(REPO / "xsystem4/include"),
-                        str(HUB / "model.c"), str(HUB / "fs_util.c"),
-                        str(HUB / "install_transaction.c"), str(HUB / "online_manifest.c"),
-                        str(HUB / "online_download.c"), str(REPO / "xsystem4/src/cJSON.c"),
+                        *flags, *map(str, sources), str(HUB / "online_manifest.c"),
+                        str(HUB / "online_download.c"),
                         "-x", "c", "-", "-o", str(exe),
                         "-Wl,--wrap=fopen", "-Wl,--wrap=online_payload_url",
                         *c_flags,
@@ -702,11 +807,24 @@ int main(int argc, char **argv)
                         hashlib.sha256(corrupt_real).hexdigest(),
                         hashlib.sha256(verified_to_data).hexdigest(),
                     ],
-                    check=True,
                     capture_output=True,
                     text=True,
                 )
+                self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn("STREAMING_SHA_AND_CURL_REUSE_OK", res.stdout)
+                if vita:
+                    saved = int(res.stdout.split("RESUMED ")[1].splitlines()[0])
+                    for name, offset, validator in [
+                        ("file1", saved, None),
+                        ("drop", 100 * 1024, None),
+                        ("resume", 128 * 1024, '"etag-resume"'),
+                        ("bad-hash", 8, None),
+                    ]:
+                        actual = [(rng, tag) for path, rng, tag in requests if path.endswith(f"/{name}.bin")]
+                        expected = [(None, None)] if name in ("file1", "drop") else []
+                        self.assertEqual(actual, expected + [(f"bytes={offset}-", validator)])
+                    self.assertEqual([rng for path, rng, _ in requests if path.endswith("/corrupt.bin")],
+                                     ["bytes=8-", None])
                 self.assertEqual((cache / f"{hashlib.sha256(file1_data).hexdigest()}.part").read_bytes(), file1_data)
                 self.assertEqual((cache / f"{resume_sha}.part").read_bytes(), resume_data)
                 self.assertEqual((cache / f"{hashlib.sha256(drop_data).hexdigest()}.part").read_bytes(), drop_data)
