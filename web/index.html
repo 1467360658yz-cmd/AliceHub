@@ -460,6 +460,16 @@
             <h3 class="setting-heading" data-i18n="mod.actionsTitle">快捷操作</h3>
             <div id="mod-actions-list" class="mod-actions-grid"></div>
           </div>
+          <div id="mod-sr-items-section" class="setting-group" hidden>
+            <div class="mod-sr-items-header">
+              <h3 class="setting-heading" data-i18n="mod.srItemsTitle">自选物品</h3>
+              <span id="mod-sr-items-summary" class="mod-sr-items-summary"></span>
+              <button type="button" id="btn-mod-sr-items-refresh" class="btn btn-ghost btn-sm" data-i18n="mod.srItemsRefresh">刷新</button>
+            </div>
+            <input id="mod-sr-items-search" type="search" class="search-input mod-sr-items-search" data-i18n-placeholder="mod.srItemsSearch" placeholder="搜索物品名称 / 说明 / 编号…" autocomplete="off" />
+            <div id="mod-sr-items-cats" class="mod-sr-items-cats" role="group"></div>
+            <div id="mod-sr-items-list" class="mod-sr-items-list"></div>
+          </div>
         </div>
       </div>
 

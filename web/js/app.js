@@ -122,6 +122,9 @@ const state = {
   modConfirmRestartTimer: null,
   modConfirmClose: false,
   modConfirmCloseTimer: null,
+  srItemSearch: '',
+  srItemCategory: 0,
+  srItemOptimistic: {},
   editingGameId: null,
   editingGameFontInfo: null,
   confirmDeleteGameId: null,
@@ -2163,6 +2166,7 @@ function openPanelModal(tab = 'audio') {
   state.modConfirmActionKey = null;
   state.modConfirmRestart = false;
   state.modConfirmClose = false;
+  state.srItemOptimistic = {};
   els.panelModal.hidden = false;
   syncModalOpenClass();
   selectPanelTab(tab);
@@ -2585,6 +2589,201 @@ function renderModifierTab() {
       renderModifierTab();
     });
     els.modActionsList.appendChild(btn);
+  }
+
+  renderSrItemsPicker(detectedId);
+}
+
+const SR_ITEM_CATS = [
+  { id: 0, key: 'mod.srCatAll' },
+  { id: 1, key: 'mod.srCatConsumable' },
+  { id: 2, key: 'mod.srCatEquip' },
+  { id: 3, key: 'mod.srCatFixed' },
+  { id: 9, key: 'mod.srCatEvent' },
+  { id: -1, key: 'mod.srCatOwned' },
+];
+
+function srItemTypeText(type) {
+  if (type === 1) return t('mod.srCatConsumable');
+  if (type === 2) return t('mod.srCatEquip');
+  if (type === 3) return t('mod.srCatFixed');
+  if (type === 9) return t('mod.srCatEvent');
+  return t('mod.srCatOther');
+}
+
+function renderSrItemsPicker(detectedIdOverride = null) {
+  if (!els.modSrItemsSection) return;
+  const rt = state.activeRuntime;
+  const detectedId = detectedIdOverride ?? (rt?.getModifierGame?.() || '');
+  if (!rt || detectedId !== 'sengokurance') {
+    els.modSrItemsSection.hidden = true;
+    return;
+  }
+
+  els.modSrItemsSection.hidden = false;
+  if (els.modSrItemsSearch && document.activeElement !== els.modSrItemsSearch) {
+    els.modSrItemsSearch.value = state.srItemSearch;
+  }
+
+  const live = rt.getModifierState?.();
+  const rawItems = live && live.inGame && Array.isArray(live.srItems) ? live.srItems : [];
+  if (rawItems.length === 0) {
+    if (els.modSrItemsSummary) els.modSrItemsSummary.textContent = '';
+    if (els.modSrItemsCats) els.modSrItemsCats.innerHTML = '';
+    if (els.modSrItemsList) {
+      els.modSrItemsList.innerHTML = '';
+      const empty = document.createElement('div');
+      empty.className = 'save-empty';
+      empty.textContent = t('mod.srItemsNotInGame');
+      els.modSrItemsList.appendChild(empty);
+    }
+    return;
+  }
+
+  const items = rawItems
+    .filter((it) => it && Number(it.itemId) >= 1 && String(it.name || '').trim().length > 0)
+    .map((it) => {
+      const id = Number(it.itemId) | 0;
+      const liveCnt = Number(it.count) | 0;
+      const opt = state.srItemOptimistic[id];
+      const count = typeof opt === 'number' ? opt : liveCnt;
+      return {
+        itemId: id,
+        name: String(it.name || '').trim(),
+        desc: String(it.desc || '').trim(),
+        type: Number(it.type) | 0,
+        count,
+        stackable: Boolean(it.stackable),
+        owner: count === 0 ? '' : String(it.owner || '').trim(),
+      };
+    });
+
+  if (els.modSrItemsCats) {
+    els.modSrItemsCats.innerHTML = '';
+    for (const cat of SR_ITEM_CATS) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      const active = state.srItemCategory === cat.id;
+      pill.className = active ? 'filter-pill is-active' : 'filter-pill';
+      pill.setAttribute('aria-pressed', active ? 'true' : 'false');
+      pill.textContent = t(cat.key);
+      pill.addEventListener('click', () => {
+        state.srItemCategory = cat.id;
+        renderSrItemsPicker('sengokurance');
+      });
+      els.modSrItemsCats.appendChild(pill);
+    }
+  }
+
+  const q = state.srItemSearch.trim().toLowerCase();
+  const ownedCount = items.filter((it) => it.count > 0).length;
+  const filtered = items.filter((it) => {
+    const catOk =
+      state.srItemCategory === 0
+        ? true
+        : state.srItemCategory === -1
+          ? it.count > 0
+          : it.type === state.srItemCategory;
+    if (!catOk) return false;
+    if (!q) return true;
+    const idStr = String(it.itemId);
+    return (
+      it.name.toLowerCase().includes(q) ||
+      it.desc.toLowerCase().includes(q) ||
+      idStr === q ||
+      `#${idStr}` === q
+    );
+  });
+
+  if (els.modSrItemsSummary) {
+    els.modSrItemsSummary.textContent = t('mod.srItemsSummary', {
+      owned: ownedCount,
+      total: items.length,
+      shown: filtered.length,
+    });
+  }
+
+  if (!els.modSrItemsList) return;
+  els.modSrItemsList.innerHTML = '';
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'save-empty';
+    empty.textContent = t('mod.srItemsEmpty');
+    els.modSrItemsList.appendChild(empty);
+    return;
+  }
+
+  const sendItemCount = (item, nextCount) => {
+    const maxCnt = item.stackable ? 99 : 1;
+    const clamped = Math.max(0, Math.min(maxCnt, nextCount | 0));
+    state.srItemOptimistic[item.itemId] = clamped;
+    rt.applyModifierAction?.(JSON.stringify({ srItemEdit: { itemId: item.itemId, count: clamped } }));
+    showToast(
+      clamped === 0
+        ? `${t('mod.srRemove')}: ${item.name}`
+        : item.stackable
+          ? `${item.name} → ×${clamped}`
+          : `${t('mod.srGive')}: ${item.name}`
+    );
+    renderSrItemsPicker('sengokurance');
+    setTimeout(() => {
+      if (state.srItemOptimistic[item.itemId] === clamped) {
+        delete state.srItemOptimistic[item.itemId];
+      }
+      if (!els.panelModal.hidden && state.panelActiveTab === 'modifier') {
+        renderSrItemsPicker('sengokurance');
+      }
+    }, 350);
+  };
+
+  for (const item of filtered) {
+    const card = document.createElement('div');
+    card.className = item.count > 0 ? 'mod-sr-item-card is-owned' : 'mod-sr-item-card';
+
+    const top = document.createElement('div');
+    top.className = 'mod-sr-item-top';
+    const title = document.createElement('span');
+    title.textContent = `#${item.itemId} ${item.name}`;
+    const status = document.createElement('span');
+    status.className = 'mod-sr-item-status';
+    status.textContent =
+      item.count <= 0 ? t('mod.srNotOwned') : item.stackable ? `×${item.count}` : t('mod.srOwned');
+    top.append(title, status);
+    card.appendChild(top);
+
+    const metaParts = [srItemTypeText(item.type)];
+    if (item.owner) metaParts.push(t('mod.srEquippedBy', { owner: item.owner }));
+    if (item.desc) metaParts.push(item.desc);
+    const meta = document.createElement('div');
+    meta.className = 'mod-sr-item-meta';
+    meta.textContent = metaParts.join(' · ');
+    card.appendChild(meta);
+
+    const actRow = document.createElement('div');
+    actRow.className = 'mod-sr-item-actions';
+    const mkBtn = (label, cls, disabled, onClick) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn ${cls} mod-sr-item-btn`;
+      b.textContent = label;
+      b.disabled = disabled;
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    if (item.stackable) {
+      actRow.append(
+        mkBtn('+1', 'btn-primary', item.count >= 99, () => sendItemCount(item, item.count + 1)),
+        mkBtn('+10', 'btn-secondary', item.count >= 99, () => sendItemCount(item, item.count + 10)),
+        mkBtn('99', 'btn-secondary', item.count >= 99, () => sendItemCount(item, 99)),
+        mkBtn(t('mod.srClear'), 'btn-ghost btn-remove', item.count <= 0, () => sendItemCount(item, 0))
+      );
+    } else if (item.count > 0) {
+      actRow.append(mkBtn(t('mod.srRemove'), 'btn-ghost btn-remove', false, () => sendItemCount(item, 0)));
+    } else {
+      actRow.append(mkBtn(t('mod.srGive'), 'btn-primary', false, () => sendItemCount(item, 1)));
+    }
+    card.appendChild(actRow);
+    els.modSrItemsList.appendChild(card);
   }
 }
 
@@ -3327,6 +3526,12 @@ function initDomRefs() {
   els.modLocksList = $('mod-locks-list');
   els.modActionsSection = $('mod-actions-section');
   els.modActionsList = $('mod-actions-list');
+  els.modSrItemsSection = $('mod-sr-items-section');
+  els.modSrItemsSummary = $('mod-sr-items-summary');
+  els.btnModSrItemsRefresh = $('btn-mod-sr-items-refresh');
+  els.modSrItemsSearch = $('mod-sr-items-search');
+  els.modSrItemsCats = $('mod-sr-items-cats');
+  els.modSrItemsList = $('mod-sr-items-list');
 
   els.gameSettingsModal = $('game-settings-modal');
   els.gameSettingsSub = $('game-settings-sub');
@@ -3679,6 +3884,14 @@ function bindEvents() {
     const ok = state.activeRuntime?.skipMovie?.();
     showToast(t(ok ? 'mod.movieSkipped' : 'mod.noMovie'));
     if (ok) closePanelModal();
+  });
+  els.modSrItemsSearch?.addEventListener('input', () => {
+    state.srItemSearch = els.modSrItemsSearch.value || '';
+    renderSrItemsPicker();
+  });
+  els.btnModSrItemsRefresh?.addEventListener('click', () => {
+    state.srItemOptimistic = {};
+    renderSrItemsPicker();
   });
   els.btnModRestart?.addEventListener('click', () => {
     if (!state.activeRuntime) return;

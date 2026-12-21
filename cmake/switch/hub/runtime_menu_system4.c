@@ -27,6 +27,9 @@ enum {
     MIXER_VOICE = 406,
     MIXER_MUTE_VOICE = 407,
     MIXER_RESET = 408,
+    SR_ITEM_FILTER = 450,
+    SR_ITEM_SELECT = 451,
+    SR_ITEM_EDIT = 452,
 };
 
 typedef struct {
@@ -204,8 +207,10 @@ static const LiveGameActions supported_actions[] = {
        "Queued: resume game to save NG+ & clear bonuses.", true},
       {"Unlock All CG & BGM", "{\"srUnlockGallery\":true}",
        "Queued: resume game to save all CG & BGM.", true},
-      {NULL, NULL, NULL, false},
-      {NULL, NULL, NULL, false}}},
+      {"All Consumables x99", "{\"srGiveAllConsumables\":true}",
+       "Queued: resume game to grant all consumables x99.", true},
+      {"All Equippable Items", "{\"srGiveAllEquips\":true}",
+       "Queued: resume game to grant all equippable items.", true}}},
     {"rance02",
      {{"Unlock All CG & Clear Flags", "{\"r02UnlockGallery\":true}",
        "Queued: resume game to save unlocked gallery.", true},
@@ -336,6 +341,8 @@ static const Sys4ModTr sys4_mod_tr_table[] = {
     {"Add Money +1,000,000", "金钱 +1,000,000", "所持金 +1,000,000"},
     {"Unlock NG+ & Clear Bonuses", "解锁多周目与通关奖励", "周回・クリア特典を解放"},
     {"Unlock All CG & BGM", "解锁全 CG 与 BGM", "全 CG・BGM を解放"},
+    {"All Consumables x99", "全部消耗品 ×99", "全消費アイテム ×99"},
+    {"All Equippable Items", "全部普通装备", "全通常装備を入手"},
     {"Unlock All CG & Clear Flags", "解锁全 CG 与通关标记", "全 CG・クリアフラグ解放"},
     {"Queued: resume game to heal allies.",
      "已加入队列：返回游戏后恢复我方。",
@@ -355,6 +362,12 @@ static const Sys4ModTr sys4_mod_tr_table[] = {
     {"Queued: resume game to save all CG & BGM.",
      "已加入队列：返回游戏后保存全 CG 与 BGM。",
      "予約済み：ゲーム再開時に全 CG・BGM を保存します。"},
+    {"Queued: resume game to grant all consumables x99.",
+     "已加入队列：返回游戏后补满全部消耗品 ×99。",
+     "予約済み：ゲーム再開時に全消費アイテムを99個にします。"},
+    {"Queued: resume game to grant all equippable items.",
+     "已加入队列：返回游戏后获得全部普通装备。",
+     "予約済み：ゲーム再開時に全通常装備を入手します。"},
     {"Queued: resume game to save unlocked gallery.",
      "已加入队列：返回游戏后保存已解锁画廊。",
      "予約済み：ゲーム再開時にギャラリー解放を保存します。"},
@@ -375,6 +388,274 @@ static const int font_steps[] = {75, 90, 100, 110, 125, 150, 160};
 static const int scrollbar_steps[] = {75, 100, 125, 150, 200, 250, 300};
 static const int speed_steps[] = {50, 75, 100, 125, 150, 200, 300, 400, 500};
 static char display_path[1024];
+
+#define SR_MENU_MAX_ITEMS 256
+#define SR_MENU_CAT_COUNT 6
+
+typedef struct {
+    int item_id;
+    int type;
+    int count;
+    bool stackable;
+    bool dirty;
+    char name[80];
+    char owner[48];
+} SrMenuItem;
+
+static SrMenuItem s_sr_items[SR_MENU_MAX_ITEMS];
+static size_t s_sr_item_count = 0;
+static bool s_sr_items_loaded = false;
+static bool s_sr_pending_give_consumables = false;
+static bool s_sr_pending_give_equips = false;
+static int s_sr_item_cat = 0; /* 0=All, 1=Consumable, 2=Equip, 3=Fixed, 4=Event(9), 5=Owned */
+static int s_sr_selected_id = -1;
+static char s_sr_item_select_label[160];
+
+static bool sr_menu_item_matches_cat(const SrMenuItem *it, int cat)
+{
+    if (!it)
+        return false;
+    switch (cat) {
+    case 1: return it->type == 1;
+    case 2: return it->type == 2;
+    case 3: return it->type == 3;
+    case 4: return it->type == 9;
+    case 5: return it->count > 0;
+    default: return true;
+    }
+}
+
+static const char *sr_menu_cat_label(SwitchMenuLang lang, int cat)
+{
+    switch (cat) {
+    case 1: return switch_menu_tr_lang(lang, "消耗品", "消費", "Consumables");
+    case 2: return switch_menu_tr_lang(lang, "可装备", "装備", "Equippable");
+    case 3: return switch_menu_tr_lang(lang, "固定装备", "固定装備", "Fixed");
+    case 4: return switch_menu_tr_lang(lang, "事件物品", "イベント", "Event");
+    case 5: return switch_menu_tr_lang(lang, "已持有", "所持中", "Owned");
+    default: return switch_menu_tr_lang(lang, "全部", "すべて", "All");
+    }
+}
+
+static void sr_menu_reset_cache(void)
+{
+    s_sr_items_loaded = false;
+    s_sr_item_count = 0;
+    s_sr_pending_give_consumables = false;
+    s_sr_pending_give_equips = false;
+}
+
+static bool sr_menu_ensure_items_loaded(void)
+{
+    if (s_sr_items_loaded)
+        return s_sr_item_count > 0;
+    s_sr_item_count = 0;
+    char *json = modifier_api_get_live_state_json();
+    if (!json)
+        return false;
+    cJSON *root = cJSON_Parse(json);
+    free(json);
+    if (!root)
+        return false;
+    if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "inGame"))) {
+        cJSON_Delete(root);
+        return false;
+    }
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "srItems");
+    if (cJSON_IsArray(arr)) {
+        const cJSON *el = NULL;
+        cJSON_ArrayForEach(el, arr) {
+            if (s_sr_item_count >= SR_MENU_MAX_ITEMS)
+                break;
+            if (!cJSON_IsObject(el))
+                continue;
+            const cJSON *jid = cJSON_GetObjectItemCaseSensitive(el, "itemId");
+            const cJSON *jname = cJSON_GetObjectItemCaseSensitive(el, "name");
+            if (!cJSON_IsNumber(jid) || jid->valueint < 1 ||
+                !cJSON_IsString(jname) || !jname->valuestring || !jname->valuestring[0])
+                continue;
+            const cJSON *jtype = cJSON_GetObjectItemCaseSensitive(el, "type");
+            const cJSON *jcnt = cJSON_GetObjectItemCaseSensitive(el, "count");
+            const cJSON *jstack = cJSON_GetObjectItemCaseSensitive(el, "stackable");
+            const cJSON *jowner = cJSON_GetObjectItemCaseSensitive(el, "owner");
+            SrMenuItem *dst = &s_sr_items[s_sr_item_count++];
+            memset(dst, 0, sizeof(*dst));
+            dst->item_id = jid->valueint;
+            dst->type = cJSON_IsNumber(jtype) ? jtype->valueint : 0;
+            dst->count = cJSON_IsNumber(jcnt) ? jcnt->valueint : 0;
+            dst->stackable = cJSON_IsBool(jstack)
+                ? cJSON_IsTrue(jstack)
+                : (dst->type == 1 || (dst->item_id == 5 && dst->type == 9));
+            SDL_strlcpy(dst->name, jname->valuestring, sizeof(dst->name));
+            if (cJSON_IsString(jowner) && jowner->valuestring)
+                SDL_strlcpy(dst->owner, jowner->valuestring, sizeof(dst->owner));
+        }
+    }
+    cJSON_Delete(root);
+    s_sr_items_loaded = s_sr_item_count > 0;
+    return s_sr_item_count > 0;
+}
+
+static size_t sr_menu_find_selected(size_t *filtered_pos_out, size_t *filtered_total_out)
+{
+    size_t total = 0;
+    size_t first_idx = s_sr_item_count;
+    size_t match_idx = s_sr_item_count;
+    size_t match_pos = 0;
+    for (size_t i = 0; i < s_sr_item_count; ++i) {
+        if (!sr_menu_item_matches_cat(&s_sr_items[i], s_sr_item_cat))
+            continue;
+        if (first_idx == s_sr_item_count)
+            first_idx = i;
+        if (s_sr_items[i].item_id == s_sr_selected_id) {
+            match_idx = i;
+            match_pos = total;
+        }
+        ++total;
+    }
+    if (filtered_total_out)
+        *filtered_total_out = total;
+    if (match_idx < s_sr_item_count) {
+        if (filtered_pos_out)
+            *filtered_pos_out = match_pos;
+        return match_idx;
+    }
+    if (first_idx < s_sr_item_count) {
+        s_sr_selected_id = s_sr_items[first_idx].item_id;
+        if (filtered_pos_out)
+            *filtered_pos_out = 0;
+        return first_idx;
+    }
+    s_sr_selected_id = -1;
+    if (filtered_pos_out)
+        *filtered_pos_out = 0;
+    return s_sr_item_count;
+}
+
+static void sr_menu_step_selection(int direction)
+{
+    size_t indices[SR_MENU_MAX_ITEMS];
+    size_t n = 0;
+    size_t cur_pos = 0;
+    for (size_t i = 0; i < s_sr_item_count; ++i) {
+        if (!sr_menu_item_matches_cat(&s_sr_items[i], s_sr_item_cat))
+            continue;
+        if (s_sr_items[i].item_id == s_sr_selected_id)
+            cur_pos = n;
+        indices[n++] = i;
+    }
+    if (n == 0) {
+        s_sr_selected_id = -1;
+        return;
+    }
+    int delta = (direction < 0) ? -1 : 1;
+    size_t next_pos = (size_t)(((int)cur_pos + delta + (int)n) % (int)n);
+    s_sr_selected_id = s_sr_items[indices[next_pos]].item_id;
+}
+
+static void sr_menu_dispatch_dirty_edits(const SrMenuItem *last_edited)
+{
+    size_t dirty_cnt = 0;
+    for (size_t i = 0; i < s_sr_item_count; ++i) {
+        if (s_sr_items[i].dirty)
+            ++dirty_cnt;
+    }
+    bool has_batch = s_sr_pending_give_consumables || s_sr_pending_give_equips;
+    if (!has_batch && dirty_cnt <= 1 && last_edited) {
+        char buf[96];
+        snprintf(buf, sizeof(buf), "{\"srItemEdit\":{\"itemId\":%d,\"count\":%d}}",
+                 last_edited->item_id, last_edited->count);
+        modifier_api_apply_live_action(buf);
+        return;
+    }
+    cJSON *root = cJSON_CreateObject();
+    if (!root)
+        return;
+    if (s_sr_pending_give_consumables)
+        cJSON_AddBoolToObject(root, "srGiveAllConsumables", true);
+    if (s_sr_pending_give_equips)
+        cJSON_AddBoolToObject(root, "srGiveAllEquips", true);
+    if (dirty_cnt > 0) {
+        cJSON *arr = cJSON_CreateArray();
+        if (arr) {
+            for (size_t i = 0; i < s_sr_item_count; ++i) {
+                if (!s_sr_items[i].dirty)
+                    continue;
+                cJSON *e = cJSON_CreateObject();
+                if (!e)
+                    continue;
+                cJSON_AddNumberToObject(e, "itemId", s_sr_items[i].item_id);
+                cJSON_AddNumberToObject(e, "count", s_sr_items[i].count);
+                cJSON_AddItemToArray(arr, e);
+            }
+            cJSON_AddItemToObject(root, "srItemEdits", arr);
+        }
+    }
+    char *printed = cJSON_PrintUnformatted(root);
+    if (printed) {
+        modifier_api_apply_live_action(printed);
+        free(printed);
+    }
+    cJSON_Delete(root);
+}
+
+static size_t sr_menu_append_item_rows(SwitchMenuLang lang, SwitchMenuRow *rows, size_t count)
+{
+    if (count + 3 > SWITCH_MENU_ROWS || !sr_menu_ensure_items_loaded())
+        return count;
+
+    rows[count] = (SwitchMenuRow){
+        .label = switch_menu_tr_lang(lang, "自选物品 · 分类", "アイテム選択 · 分類", "Item Picker: Category"),
+        .action = SR_ITEM_FILTER,
+        .adjustable = true,
+    };
+    SDL_strlcpy(rows[count].value, sr_menu_cat_label(lang, s_sr_item_cat), sizeof(rows[count].value));
+    ++count;
+
+    size_t pos = 0, total = 0;
+    size_t sel = sr_menu_find_selected(&pos, &total);
+    if (sel < s_sr_item_count && total > 0) {
+        const SrMenuItem *it = &s_sr_items[sel];
+        if (it->count > 0 && it->owner[0]) {
+            snprintf(s_sr_item_select_label, sizeof(s_sr_item_select_label), "#%d %s (%s)",
+                     it->item_id, it->name, it->owner);
+        } else {
+            snprintf(s_sr_item_select_label, sizeof(s_sr_item_select_label), "#%d %s",
+                     it->item_id, it->name);
+        }
+        rows[count] = (SwitchMenuRow){
+            .label = s_sr_item_select_label,
+            .action = SR_ITEM_SELECT,
+            .adjustable = true,
+        };
+        snprintf(rows[count].value, sizeof(rows[count].value), "%zu/%zu", pos + 1, total);
+        ++count;
+
+        rows[count] = (SwitchMenuRow){
+            .label = it->stackable
+                ? switch_menu_tr_lang(lang, "物品数量 (左右±1 / 确认99)", "アイテム個数 (左右±1 / 決定99)", "Item Count (-/+ or A=99)")
+                : switch_menu_tr_lang(lang, "持有状态 (切换获得/移除)", "所持状態 (入手/削除切替)", "Item Status (Give/Remove)"),
+            .action = SR_ITEM_EDIT,
+            .adjustable = true,
+        };
+        if (it->count <= 0)
+            SDL_strlcpy(rows[count].value, switch_menu_tr_lang(lang, "未持有", "未所持", "None"), sizeof(rows[count].value));
+        else if (it->stackable)
+            snprintf(rows[count].value, sizeof(rows[count].value), "x%d", it->count);
+        else
+            SDL_strlcpy(rows[count].value, switch_menu_tr_lang(lang, "已持有", "所持中", "Owned"), sizeof(rows[count].value));
+        ++count;
+    } else {
+        rows[count] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "当前分类无物品", "該当アイテムなし", "No items in category"),
+            .action = SR_ITEM_FILTER,
+            .adjustable = true,
+        };
+        SDL_strlcpy(rows[count].value, "0/0", sizeof(rows[count].value));
+        ++count;
+    }
+    return count;
+}
 
 static const LiveLocks *current_locks(void)
 {
@@ -594,6 +875,10 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         SDL_strlcpy(rows[count].value, run_str, sizeof(rows[count].value));
         ++count;
     }
+#ifdef cJSON__h
+    if (!strcmp(locks->game, "sengokurance"))
+        count = sr_menu_append_item_rows(lang, rows, count);
+#endif
     return count;
 }
 
@@ -1028,6 +1313,57 @@ static void activate(void *context, int action, int direction, char *status)
                                          "今回のみ適用しました（SD への保存に失敗）。",
                                          "Applied for this session; couldn't save to SD."));
 #endif
+    } else if (action == SR_ITEM_FILTER) {
+        int delta = direction < 0 ? -1 : 1;
+        s_sr_item_cat = (s_sr_item_cat + delta + SR_MENU_CAT_COUNT) % SR_MENU_CAT_COUNT;
+        sr_menu_find_selected(NULL, NULL);
+    } else if (action == SR_ITEM_SELECT) {
+        if (sr_menu_ensure_items_loaded())
+            sr_menu_step_selection(direction);
+    } else if (action == SR_ITEM_EDIT) {
+        if (sr_menu_ensure_items_loaded()) {
+            size_t sel = sr_menu_find_selected(NULL, NULL);
+            if (sel < s_sr_item_count) {
+                SrMenuItem *it = &s_sr_items[sel];
+                int next = it->count;
+                if (it->stackable) {
+                    if (direction == 0)
+                        next = (it->count >= 99) ? 0 : 99;
+                    else
+                        next = it->count + (direction < 0 ? -1 : 1);
+                    if (next < 0) next = 0;
+                    if (next > 99) next = 99;
+                } else {
+                    if (direction < 0) next = 0;
+                    else if (direction > 0) next = 1;
+                    else next = (it->count > 0) ? 0 : 1;
+                }
+                if (next != it->count) {
+                    it->count = next;
+                    it->dirty = true;
+                    if (next == 0)
+                        it->owner[0] = '\0';
+                    sr_menu_dispatch_dirty_edits(it);
+                    if (next == 0) {
+                        if (lang == SWITCH_MENU_LANG_ZH)
+                            snprintf(status, SWITCH_MENU_STATUS, "已队列移除：%s", it->name);
+                        else if (lang == SWITCH_MENU_LANG_JA)
+                            snprintf(status, SWITCH_MENU_STATUS, "削除予約：%s", it->name);
+                        else
+                            snprintf(status, SWITCH_MENU_STATUS, "Queued remove: %s", it->name);
+                    } else if (it->stackable) {
+                        snprintf(status, SWITCH_MENU_STATUS, "%s -> x%d", it->name, next);
+                    } else {
+                        if (lang == SWITCH_MENU_LANG_ZH)
+                            snprintf(status, SWITCH_MENU_STATUS, "已队列获得：%s", it->name);
+                        else if (lang == SWITCH_MENU_LANG_JA)
+                            snprintf(status, SWITCH_MENU_STATUS, "入手予約：%s", it->name);
+                        else
+                            snprintf(status, SWITCH_MENU_STATUS, "Queued give: %s", it->name);
+                    }
+                }
+            }
+        }
     } else if (action >= MIXER_MASTER && action <= MIXER_RESET) {
         struct mixer_user_state st;
         memset(&st, 0, sizeof(st));
@@ -1083,7 +1419,32 @@ static void activate(void *context, int action, int direction, char *status)
         const LiveGameActions *acts = locks ? find_actions(locks->game) : NULL;
         size_t idx = (size_t)(action - ACTION_BASE);
         if (acts && idx < SDL_arraysize(acts->actions) && acts->actions[idx].json) {
-            modifier_api_apply_live_action(acts->actions[idx].json);
+            bool is_sr_batch = false;
+            if (locks && !strcmp(locks->game, "sengokurance") && s_sr_items_loaded) {
+                if (strstr(acts->actions[idx].json, "srGiveAllConsumables")) {
+                    is_sr_batch = true;
+                    s_sr_pending_give_consumables = true;
+                    for (size_t i = 0; i < s_sr_item_count; ++i) {
+                        if (s_sr_items[i].type == 1) {
+                            if (s_sr_items[i].count < 99) s_sr_items[i].count = 99;
+                            s_sr_items[i].dirty = false;
+                        }
+                    }
+                } else if (strstr(acts->actions[idx].json, "srGiveAllEquips")) {
+                    is_sr_batch = true;
+                    s_sr_pending_give_equips = true;
+                    for (size_t i = 0; i < s_sr_item_count; ++i) {
+                        if (s_sr_items[i].type == 2) {
+                            if (s_sr_items[i].count < 1) s_sr_items[i].count = 1;
+                            s_sr_items[i].dirty = false;
+                        }
+                    }
+                }
+            }
+            if (is_sr_batch)
+                sr_menu_dispatch_dirty_edits(NULL);
+            else
+                modifier_api_apply_live_action(acts->actions[idx].json);
             if (acts->actions[idx].status)
                 snprintf(status, SWITCH_MENU_STATUS, "%s",
                          sys4_tr_mod(lang, acts->actions[idx].status));
@@ -1110,6 +1471,7 @@ static const SwitchMenu menu = {
 
 bool switch_menu4_poll(void)
 {
+    sr_menu_reset_cache();
     return switch_menu_poll(&menu, NULL);
 }
 

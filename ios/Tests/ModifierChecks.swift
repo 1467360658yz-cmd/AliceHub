@@ -298,6 +298,25 @@ struct ModifierChecks {
             precondition(!cheat("sengokurance", key: key).highRisk, key)
         }
         precondition(ModifierGamePanel.srBattleActions.allSatisfy { !$0.highRisk })
+        precondition(ModifierGamePanel.srItemBatchCheats.count == 2)
+        precondition(ModifierGamePanel.srItemBatchCheats.allSatisfy { $0.highRisk && !$0.isGlobalSave })
+        let parsedSrItems = ModifierGamePanel.sengokuItems(in: ["srItems": [
+            ["itemId": 11, "name": "让人有干劲的信", "desc": "干劲上升", "type": 1, "count": 2, "found": true, "stackable": true],
+            ["itemId": 5, "name": "鬼之骨", "desc": "事件", "type": 9, "count": 0, "found": false, "stackable": true],
+            ["itemId": 31, "name": "太刀", "desc": "攻+1", "type": 2, "count": 1, "found": true, "stackable": false, "owner": "兰斯"],
+            ["itemId": 0, "name": "Ignored"],
+            ["itemId": 99, "name": "   "],
+        ]])
+        precondition(parsedSrItems.count == 3)
+        precondition(parsedSrItems[0].itemId == 11 && parsedSrItems[0].stackable && parsedSrItems[0].typeLabelKey == "消耗品")
+        precondition(parsedSrItems[1].itemId == 5 && parsedSrItems[1].stackable && parsedSrItems[1].typeLabelKey == "事件物品")
+        precondition(parsedSrItems[2].itemId == 31 && !parsedSrItems[2].stackable && parsedSrItems[2].owner == "兰斯")
+        precondition(ModifierGamePanel.srItemEditAction(itemId: 11, count: 250, stackable: true)["srItemEdit"] as? [String: Int]
+                     == ["itemId": 11, "count": 99])
+        precondition(ModifierGamePanel.srItemEditAction(itemId: 31, count: 5, stackable: false)["srItemEdit"] as? [String: Int]
+                     == ["itemId": 31, "count": 1])
+        precondition(ModifierGamePanel.srItemEditAction(itemId: 31, count: -3, stackable: false)["srItemEdit"] as? [String: Int]
+                     == ["itemId": 31, "count": 0])
 
         for key in ["r01Gold", "r01MaxChipCap", "r01MaxLevelCap"] {
             let item = cheat("rance01", key: key)

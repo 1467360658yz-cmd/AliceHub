@@ -5,7 +5,9 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -14,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -909,7 +912,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     tr("常用作弊与二周目解锁…", "定番チート・2周目解放…", "Common Cheats & NG+…") to { showSrCommonCheatsDialog() },
                     tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showSrBattleQuickDialog() },
                     tr("资源与合战数值…", "資源・行動設定…", "Resources & AP…") to { showSrEditResourcesDialog() },
-                    tr("武将属性…", "武将編集…", "Edit Generals…") to { showSrSelectCharDialog() }
+                    tr("武将属性…", "武将編集…", "Edit Generals…") to { showSrSelectCharDialog() },
+                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
                 )
             )
         } else if (isRance01) {
@@ -2326,6 +2330,430 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 confirmHighRiskAction(title, onConfirm = apply)
             } else {
                 apply()
+            }
+        }
+    }
+
+    private fun srItemTypeLabel(type: Int): String = when (type) {
+        1 -> tr("消耗品", "消費", "Consumable")
+        2 -> tr("可装备", "装備", "Equip")
+        3 -> tr("固定装备", "固定装備", "Fixed")
+        9 -> tr("事件物品", "イベント", "Event")
+        else -> tr("其他", "その他", "Other")
+    }
+
+    private fun showSrItemsDialog() {
+        val initial = readLiveJson()
+        if (!initial.optBoolean("inGame", false)) {
+            Toast.makeText(activity, tr("请先进入游戏", "先にゲームを開始してください", "Start game first"), Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        data class SrItemRow(
+            val id: Int,
+            val name: String,
+            val desc: String,
+            val type: Int,
+            var count: Int,
+            var found: Boolean,
+            val stackable: Boolean,
+            var owner: String
+        )
+
+        fun parseItems(src: JSONObject): MutableList<SrItemRow> {
+            val out = mutableListOf<SrItemRow>()
+            val arr = src.optJSONArray("srItems") ?: return out
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optInt("itemId", -1)
+                val name = o.optString("name", "").trim()
+                if (id < 1 || name.isEmpty()) continue
+                out.add(
+                    SrItemRow(
+                        id = id,
+                        name = name,
+                        desc = o.optString("desc", "").trim(),
+                        type = o.optInt("type", 0),
+                        count = o.optInt("count", 0),
+                        found = o.optBoolean("found", false),
+                        stackable = o.optBoolean("stackable", false),
+                        owner = o.optString("owner", "").trim()
+                    )
+                )
+            }
+            return out
+        }
+
+        var items = parseItems(initial)
+        if (items.isEmpty()) {
+            Toast.makeText(activity, tr("暂无物品数据", "アイテムデータなし", "No items available"), Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val uiCtx = AppSettings.wrapDialogContext(activity)
+        val accent = currentGameAccentColor()
+        val onAccent = UiKit.contrastOn(accent)
+        val textPrimary = UiKit.themeColor(uiCtx, android.R.attr.textColorPrimary, android.R.color.primary_text_dark)
+        var query = ""
+        var selectedCat = 0 // 0=all, 1=consumable, 2=equip, 3=fixed, 9=event, -1=owned
+
+        val root = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(6))
+        }
+
+        val searchBox = EditText(uiCtx).apply {
+            hint = tr("搜索物品名称 / 说明 / 编号…", "アイテム名・説明・IDで検索…", "Search name, description, or ID…")
+            isSingleLine = true
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        root.addView(searchBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+
+        val categories = listOf(
+            0 to tr("全部", "すべて", "All"),
+            1 to tr("消耗品", "消費", "Consumable"),
+            2 to tr("可装备", "装備", "Equip"),
+            3 to tr("固定装备", "固定装備", "Fixed"),
+            9 to tr("事件物品", "イベント", "Event"),
+            -1 to tr("已持有", "所持中", "Owned")
+        )
+        val catRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL }
+        val catButtons = mutableMapOf<Int, TextView>()
+
+        val catScroll = HorizontalScrollView(uiCtx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(catRow)
+        }
+        root.addView(catScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+
+        val summaryTv = TextView(uiCtx).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            alpha = 0.78f
+        }
+        root.addView(summaryTv, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        val batchRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL }
+        val listContainer = LinearLayout(uiCtx).apply { orientation = LinearLayout.VERTICAL }
+        val listScroll = ScrollView(uiCtx).apply { addView(listContainer) }
+        val maxListH = (activity.resources.displayMetrics.heightPixels * 0.44f).toInt().coerceIn(dp(200), dp(380))
+
+        var dialogRef: AlertDialog? = null
+        var rebuildRows: () -> Unit = {}
+
+        fun scheduleVmSync() {
+            mainHandler.postDelayed({
+                val dlg = dialogRef
+                if (activity.isDestroyed || dlg == null || !dlg.isShowing) return@postDelayed
+                val fresh = readLiveJson()
+                if (fresh.optBoolean("inGame", false)) {
+                    val parsed = parseItems(fresh)
+                    if (parsed.isNotEmpty()) {
+                        items = parsed
+                        rebuildRows()
+                    }
+                }
+            }, 260L)
+        }
+
+        fun applyItemCount(item: SrItemRow, nextCount: Int) {
+            val maxCnt = if (item.stackable) 99 else 1
+            val clamped = nextCount.coerceIn(0, maxCnt)
+            val payload = JSONObject().put(
+                "srItemEdit",
+                JSONObject().put("itemId", item.id).put("count", clamped)
+            )
+            val toastText = if (clamped == 0) {
+                tr("已移除：${item.name}", "削除しました：${item.name}", "Removed: ${item.name}")
+            } else if (item.stackable) {
+                tr("${item.name} → ×$clamped", "${item.name} → ×$clamped", "${item.name} → ×$clamped")
+            } else {
+                tr("已获得：${item.name}", "入手しました：${item.name}", "Obtained: ${item.name}")
+            }
+            sendDohnaInGameAction(payload, toastText)
+            item.count = clamped
+            if (clamped > 0) item.found = true
+            if (clamped == 0) item.owner = ""
+            rebuildRows()
+            scheduleVmSync()
+        }
+
+        fun promptExactCount(item: SrItemRow) {
+            val input = EditText(uiCtx).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(item.count.toString())
+                setSelection(text.length)
+            }
+            val wrap = LinearLayout(uiCtx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(10), dp(20), dp(4))
+                addView(input)
+            }
+            dialogBuilder()
+                .setTitle("${item.name} (0-99)")
+                .setView(wrap)
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    val parsed = input.text?.toString()?.trim()?.toIntOrNull()
+                    if (parsed != null) {
+                        applyItemCount(item, parsed)
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+
+        fun makeActionChip(label: String, highlighted: Boolean = false, enabled: Boolean = true, onClick: () -> Unit): TextView {
+            return TextView(uiCtx).apply {
+                text = label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                isEnabled = enabled
+                alpha = if (enabled) 1f else 0.38f
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(if (highlighted) accent else 0x26888888)
+                }
+                setTextColor(if (highlighted) onAccent else textPrimary)
+                if (enabled) setOnClickListener { onClick() }
+            }
+        }
+
+        fun updateCatChipStyles() {
+            for ((catId, tv) in catButtons) {
+                val active = catId == selectedCat
+                tv.background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(if (active) accent else 0x22888888)
+                }
+                tv.setTextColor(if (active) onAccent else textPrimary)
+            }
+        }
+
+        for ((catId, catLabel) in categories) {
+            val chip = TextView(uiCtx).apply {
+                text = catLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(dp(11), dp(5), dp(11), dp(5))
+                setOnClickListener {
+                    selectedCat = catId
+                    updateCatChipStyles()
+                    rebuildRows()
+                }
+            }
+            catButtons[catId] = chip
+            catRow.addView(chip, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(6) })
+        }
+        updateCatChipStyles()
+
+        val allConsBtn = makeActionChip(tr("全部消耗品 ×99", "全消費 ×99", "All Consumables ×99")) {
+            confirmHighRiskAction(tr("获得全部消耗品 ×99", "全消費アイテム ×99", "Give All Consumables ×99")) {
+                sendDohnaInGameAction(
+                    JSONObject().put("srGiveAllConsumables", true),
+                    tr("全部消耗品已补满 ×99", "全消費アイテムを99個にしました", "All consumables set to ×99")
+                )
+                for (it in items) {
+                    if (it.type == 1) {
+                        it.count = maxOf(it.count, 99)
+                        it.found = true
+                    }
+                }
+                rebuildRows()
+                scheduleVmSync()
+            }
+        }
+        val allEqBtn = makeActionChip(tr("全部普通装备", "全通常装備", "All Equippable")) {
+            confirmHighRiskAction(tr("获得全部普通装备", "全通常装備を入手", "Give All Equippable Items")) {
+                sendDohnaInGameAction(
+                    JSONObject().put("srGiveAllEquips", true),
+                    tr("已获得全部普通装备", "全通常装備を入手しました", "Obtained all equippable items")
+                )
+                for (it in items) {
+                    if (it.type == 2) {
+                        it.count = maxOf(it.count, 1)
+                        it.found = true
+                    }
+                }
+                rebuildRows()
+                scheduleVmSync()
+            }
+        }
+        batchRow.addView(allConsBtn, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { rightMargin = dp(6) })
+        batchRow.addView(allEqBtn, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        root.addView(batchRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+
+        root.addView(listScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListH))
+
+        rebuildRows = {
+            listContainer.removeAllViews()
+            val q = query.trim().lowercase()
+            val ownedCount = items.count { it.count > 0 }
+            val filtered = items.filter { it ->
+                val catOk = when (selectedCat) {
+                    0 -> true
+                    -1 -> it.count > 0
+                    else -> it.type == selectedCat
+                }
+                val qOk = q.isEmpty() ||
+                    it.name.lowercase().contains(q) ||
+                    it.desc.lowercase().contains(q) ||
+                    it.id.toString() == q ||
+                    "#${it.id}" == q
+                catOk && qOk
+            }
+            summaryTv.text = tr(
+                "已持有 $ownedCount / ${items.size} · 当前显示 ${filtered.size} 项",
+                "所持 $ownedCount / ${items.size} · 表示 ${filtered.size} 件",
+                "Owned $ownedCount / ${items.size} · Showing ${filtered.size}"
+            )
+
+            if (filtered.isEmpty()) {
+                listContainer.addView(TextView(uiCtx).apply {
+                    text = tr("没有匹配的物品", "一致するアイテムがありません", "No matching items")
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    alpha = 0.65f
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(24), dp(8), dp(24))
+                })
+            } else {
+                for (item in filtered) {
+                    val card = LinearLayout(uiCtx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(10).toFloat()
+                            setColor(if (item.count > 0) 0x1E4CAF50 else 0x14888888)
+                        }
+                    }
+
+                    val topRow = LinearLayout(uiCtx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val titleTv = TextView(uiCtx).apply {
+                        text = "#${item.id}  ${item.name}"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                        setTypeface(typeface, Typeface.BOLD)
+                    }
+                    val statusText = when {
+                        item.count <= 0 -> tr("未持有", "未所持", "None")
+                        item.stackable -> "×${item.count}"
+                        else -> tr("已持有", "所持中", "Owned")
+                    }
+                    val statusTv = TextView(uiCtx).apply {
+                        text = statusText
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(if (item.count > 0) accent else 0xFF888888.toInt())
+                    }
+                    topRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    topRow.addView(statusTv)
+                    card.addView(topRow)
+
+                    val metaParts = mutableListOf(srItemTypeLabel(item.type))
+                    if (item.owner.isNotEmpty()) {
+                        metaParts.add(tr("装备中：${item.owner}", "装備中：${item.owner}", "Equipped: ${item.owner}"))
+                    }
+                    if (item.desc.isNotEmpty()) {
+                        metaParts.add(item.desc)
+                    }
+                    val metaTv = TextView(uiCtx).apply {
+                        text = metaParts.joinToString(" · ")
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        alpha = 0.76f
+                        maxLines = 2
+                    }
+                    card.addView(metaTv, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(2) })
+
+                    val btnRow = LinearLayout(uiCtx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    val btnLp = {
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { leftMargin = dp(6) }
+                    }
+                    if (item.stackable) {
+                        btnRow.addView(makeActionChip("+1", highlighted = true, enabled = item.count < 99) {
+                            applyItemCount(item, item.count + 1)
+                        }, btnLp())
+                        btnRow.addView(makeActionChip("+10", enabled = item.count < 99) {
+                            applyItemCount(item, item.count + 10)
+                        }, btnLp())
+                        btnRow.addView(makeActionChip("99", enabled = item.count < 99) {
+                            applyItemCount(item, 99)
+                        }, btnLp())
+                        btnRow.addView(makeActionChip(tr("数量", "個数", "Set")) {
+                            promptExactCount(item)
+                        }, btnLp())
+                        btnRow.addView(makeActionChip(tr("清0", "0にする", "Clear"), enabled = item.count > 0) {
+                            applyItemCount(item, 0)
+                        }, btnLp())
+                    } else if (item.count > 0) {
+                        btnRow.addView(makeActionChip(tr("移除", "削除", "Remove")) {
+                            applyItemCount(item, 0)
+                        }, btnLp())
+                    } else {
+                        btnRow.addView(makeActionChip(tr("获得", "入手", "Give"), highlighted = true) {
+                            applyItemCount(item, 1)
+                        }, btnLp())
+                    }
+                    card.addView(btnRow, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) })
+
+                    listContainer.addView(card, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) })
+                }
+            }
+        }
+
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                query = s?.toString() ?: ""
+                rebuildRows()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        rebuildRows()
+        val dlg = dialogBuilder()
+            .setTitle(tr("战国兰斯 · 自选物品", "戦国ランス · アイテム選択", "Sengoku Rance · Item Picker"))
+            .setView(root)
+            .setNeutralButton(tr("刷新", "更新", "Refresh"), null)
+            .setNegativeButton(tr("关闭", "閉じる", "Close"), null)
+            .show()
+        dialogRef = dlg
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            val fresh = readLiveJson()
+            if (fresh.optBoolean("inGame", false)) {
+                val parsed = parseItems(fresh)
+                if (parsed.isNotEmpty()) {
+                    items = parsed
+                    rebuildRows()
+                    Toast.makeText(activity, tr("已刷新物品列表", "アイテム一覧を更新しました", "Item list refreshed"), Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

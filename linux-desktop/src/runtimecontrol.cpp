@@ -644,6 +644,29 @@ void RuntimeSession::boostCharacter(int target)
     action({{"exCharEdit", edit}}, "已强化角色属性", "Character boosted", "キャラ属性を強化しました");
 }
 
+void RuntimeSession::applySrItemEdit(int itemId, int count)
+{
+    if (itemId < 1) return;
+    const int clamped = qBound(0, count, 99);
+    action({{"srItemEdit", QJsonObject{{"itemId", itemId}, {"count", clamped}}}},
+           "物品已更新", "Item updated", "アイテムを更新しました");
+}
+
+void RuntimeSession::applySrItemBatch(bool allConsumables, bool allEquips)
+{
+    QJsonObject payload;
+    if (allConsumables) payload[QStringLiteral("srGiveAllConsumables")] = true;
+    if (allEquips) payload[QStringLiteral("srGiveAllEquips")] = true;
+    if (payload.isEmpty()) return;
+    if (allConsumables && !allEquips) {
+        action(payload, "全部消耗品已补满 ×99", "All consumables set to ×99", "全消費アイテムを99個にしました");
+    } else if (allEquips && !allConsumables) {
+        action(payload, "已获得全部普通装备", "Obtained all equippable items", "全通常装備を入手しました");
+    } else {
+        action(payload, "物品批量获取已完成", "Batch items granted", "アイテムを一括入手しました");
+    }
+}
+
 void RuntimeSession::setUiScale(int fontPercent, int scrollbarPercent)
 {
     if (m_engine != 2 && m_engine != 1) return;

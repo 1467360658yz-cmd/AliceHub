@@ -289,6 +289,8 @@ const MODIFIER_TR = Object.freeze({
   'Add Money +1,000,000': { zh: '金钱 +1,000,000', ja: '所持金 +1,000,000' },
   'Unlock NG+ & Clear Bonuses': { zh: '解锁多周目与通关奖励', ja: '周回・クリア特典を解放' },
   'Unlock All CG & BGM': { zh: '解锁全 CG 与 BGM', ja: '全 CG・BGM を解放' },
+  'All Consumables ×99': { zh: '全部消耗品 ×99', ja: '全消費アイテム ×99' },
+  'All Equippable Items': { zh: '全部普通装备', ja: '全通常装備を入手' },
   'Unlock All CG & Clear Flags': { zh: '解锁全 CG 与通关标记', ja: '全 CG・クリアフラグ解放' },
   'Boost party stats': { zh: '强化队伍属性', ja: 'パーティ能力強化' },
   'Boost stats': { zh: '强化属性', ja: '能力強化' },
@@ -349,6 +351,8 @@ export const SYS4_MODIFIER_SPECS = Object.freeze({
     actions: [
       { label: 'Unlock NG+ & Clear Bonuses', payload: '{"srUnlockNgPlus":true}', confirm: true },
       { label: 'Unlock All CG & BGM', payload: '{"srUnlockGallery":true}', confirm: true },
+      { label: 'All Consumables ×99', payload: '{"srGiveAllConsumables":true}', confirm: true },
+      { label: 'All Equippable Items', payload: '{"srGiveAllEquips":true}', confirm: true },
     ],
   },
   rance01: { locks: ['Lock HP', 'One-hit defeats', 'Infinite gold', 'Guaranteed drops', 'Block debuffs'] },

@@ -727,6 +727,152 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Sengoku Rance Custom Item Picker Card -->
+                <Border x:Name="SrItemsCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="SrItemsSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
+                            <TextBlock
+                                x:Name="SrItemsSummaryText"
+                                Grid.Column="1"
+                                FontSize="11"
+                                Opacity="0.72"
+                                VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBox
+                            x:Name="SrItemSearchBox"
+                            CornerRadius="10"
+                            FontSize="12"
+                            TextChanged="SrItemSearchBox_TextChanged" />
+                        <ComboBox
+                            x:Name="SrItemCategoryCombo"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="SrItemCategoryCombo_SelectionChanged" />
+                        <ComboBox
+                            x:Name="SrItemSelectorCombo"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="SrItemSelectorCombo_SelectionChanged" />
+                        <TextBlock
+                            x:Name="SrItemDetailText"
+                            FontSize="11"
+                            Opacity="0.78"
+                            TextWrapping="Wrap" />
+                        <StackPanel x:Name="SrItemStackablePanel" Spacing="6" Visibility="Collapsed">
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox
+                                    x:Name="SrItemCountBox"
+                                    Grid.Column="0"
+                                    CornerRadius="10"
+                                    FontSize="12"
+                                    MinHeight="30" />
+                                <Button
+                                    x:Name="SrItemSetCountButton"
+                                    Grid.Column="1"
+                                    Style="{StaticResource HubPrimaryButton}"
+                                    MinHeight="30"
+                                    Padding="10,2"
+                                    FontSize="11"
+                                    Click="SrItemSetCountButton_Click" />
+                                <Button
+                                    x:Name="SrItemClearButton"
+                                    Grid.Column="2"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    MinHeight="30"
+                                    Padding="10,2"
+                                    FontSize="11"
+                                    Click="SrItemClearButton_Click" />
+                            </Grid>
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button
+                                    x:Name="SrItemAdd1Button"
+                                    Grid.Column="0"
+                                    Content="+1"
+                                    HorizontalAlignment="Stretch"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    MinHeight="28"
+                                    FontSize="11"
+                                    Click="SrItemAdd1Button_Click" />
+                                <Button
+                                    x:Name="SrItemAdd10Button"
+                                    Grid.Column="1"
+                                    Content="+10"
+                                    HorizontalAlignment="Stretch"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    MinHeight="28"
+                                    FontSize="11"
+                                    Click="SrItemAdd10Button_Click" />
+                                <Button
+                                    x:Name="SrItemMax99Button"
+                                    Grid.Column="2"
+                                    Content="99"
+                                    HorizontalAlignment="Stretch"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    MinHeight="28"
+                                    FontSize="11"
+                                    Click="SrItemMax99Button_Click" />
+                            </Grid>
+                        </StackPanel>
+                        <Grid x:Name="SrItemUniquePanel" ColumnSpacing="6" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button
+                                x:Name="SrItemGiveButton"
+                                Grid.Column="0"
+                                HorizontalAlignment="Stretch"
+                                Style="{StaticResource HubPrimaryButton}"
+                                MinHeight="30"
+                                FontSize="12"
+                                Click="SrItemGiveButton_Click" />
+                            <Button
+                                x:Name="SrItemRemoveButton"
+                                Grid.Column="1"
+                                HorizontalAlignment="Stretch"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="30"
+                                FontSize="12"
+                                Click="SrItemRemoveButton_Click" />
+                        </Grid>
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button
+                                x:Name="SrAllConsumablesButton"
+                                Grid.Column="0"
+                                HorizontalAlignment="Stretch"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="28"
+                                FontSize="11"
+                                Click="SrAllConsumablesButton_Click" />
+                            <Button
+                                x:Name="SrAllEquipsButton"
+                                Grid.Column="1"
+                                HorizontalAlignment="Stretch"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="28"
+                                FontSize="11"
+                                Click="SrAllEquipsButton_Click" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
                 <!-- Quick Actions & Cheat Codes Card -->
                 <Border x:Name="ActionsCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
                     <StackPanel Spacing="10">

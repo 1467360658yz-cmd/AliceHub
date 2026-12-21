@@ -74,6 +74,18 @@ public sealed partial class RuntimeControlWindow : Window
         public int ThumbnailLoadSeq { get; set; }
     }
 
+    private sealed record SrItemEntry(
+        int ItemId,
+        string Name,
+        string Desc,
+        int Type,
+        int Count,
+        bool Found,
+        bool Stackable,
+        string Owner);
+
+    private static readonly int[] SrItemCategoryValues = { 0, 1, 2, 3, 9, -1 };
+
     private readonly RuntimeGameSession _session;
     private readonly DispatcherTimer _pollTimer;
     private readonly DispatcherTimer _compactStatusTimer;
@@ -83,6 +95,10 @@ public sealed partial class RuntimeControlWindow : Window
     private readonly Dictionary<string, TextBox> _resourceInputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBox> _charInputs = new(StringComparer.Ordinal);
     private readonly List<(int Index, string Label, Dictionary<string, int> Values)> _liveCharacters = new();
+    private readonly List<SrItemEntry> _liveSrItems = new();
+    private readonly List<SrItemEntry> _filteredSrItems = new();
+    private int _selectedSrItemId = -1;
+    private int _srItemCategory;
 
     private bool _isCollapsed;
     private bool _suppressEvents = true;
@@ -476,6 +492,16 @@ public sealed partial class RuntimeControlWindow : Window
         BoostCharacterButton.Content = Strings.T(lang, "一键强化", "Boost", "一括強化");
         ApplyCharacterButton.Content = Strings.T(lang, "应用角色修改", "Apply Character Changes", "キャラ変更を適用");
 
+        SrItemsSectionTitle.Text = Strings.T(lang, "自选物品", "Item Picker", "アイテム選択");
+        SrItemSearchBox.PlaceholderText = Strings.T(lang, "搜索物品名称 / 说明 / 编号…", "Search name, description, or ID...", "アイテム名・説明・ID で検索...");
+        SrItemSetCountButton.Content = Strings.T(lang, "应用", "Apply", "適用");
+        SrItemClearButton.Content = Strings.T(lang, "清0", "Clear", "0にする");
+        SrItemGiveButton.Content = Strings.T(lang, "获得", "Give", "入手");
+        SrItemRemoveButton.Content = Strings.T(lang, "移除", "Remove", "削除");
+        SrAllConsumablesButton.Content = Strings.T(lang, "全部消耗品 ×99", "All Consumables ×99", "全消費 ×99");
+        SrAllEquipsButton.Content = Strings.T(lang, "全部普通装备", "All Equippable", "全通常装備");
+        RebuildSrItemCategoryCombo(lang);
+
         ActionsSectionTitle.Text = Strings.T(lang, "快捷修改与作弊码", "Quick Actions & Cheat Codes", "クイック操作とチートコード");
         CheatCodeBox.PlaceholderText = Strings.T(lang, "输入作弊码（如 whosyourdaddy）", "Enter cheat code...", "チートコードを入力...");
         ApplyCheatCodeButton.Content = Strings.T(lang, "执行", "Apply", "実行");
@@ -705,7 +731,10 @@ public sealed partial class RuntimeControlWindow : Window
         }
 
         if (!string.IsNullOrWhiteSpace(rawStateJson))
+        {
             RefreshLiveFieldsFromState(def, rawStateJson);
+            RefreshSrItemsFromState(def, rawStateJson);
+        }
     }
 
     private void RebuildGameSpecificControls(ModifierGameDefinition? def)
@@ -715,11 +744,16 @@ public sealed partial class RuntimeControlWindow : Window
         _resourceInputs.Clear();
         _charInputs.Clear();
         _liveCharacters.Clear();
+        _liveSrItems.Clear();
+        _filteredSrItems.Clear();
         _selectedCharTarget = -1;
+        _selectedSrItemId = -1;
         LocksListPanel.Children.Clear();
         ResourcesFieldsPanel.Children.Clear();
         CharacterFieldsPanel.Children.Clear();
         CharacterSelectorCombo.Items.Clear();
+        SrItemSelectorCombo.Items.Clear();
+        SrItemsCard.Visibility = Visibility.Collapsed;
         QuickActionsPanel.Children.Clear();
 
         if (def is null)
@@ -1102,6 +1136,424 @@ public sealed partial class RuntimeControlWindow : Window
         catch
         {
         }
+    }
+
+    private static string GetSrItemTypeLabel(int type, string lang) => type switch
+    {
+        1 => Strings.T(lang, "消耗品", "Consumable", "消費"),
+        2 => Strings.T(lang, "可装备", "Equippable", "装備"),
+        3 => Strings.T(lang, "固定装备", "Fixed Equip", "固定装備"),
+        9 => Strings.T(lang, "事件物品", "Event Item", "イベント"),
+        _ => Strings.T(lang, "其他", "Other", "その他"),
+    };
+
+    private void RebuildSrItemCategoryCombo(string lang)
+    {
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            int idx = Array.IndexOf(SrItemCategoryValues, _srItemCategory);
+            if (idx < 0) idx = 0;
+            SrItemCategoryCombo.Items.Clear();
+            SrItemCategoryCombo.Items.Add(Strings.T(lang, "全部", "All", "すべて"));
+            SrItemCategoryCombo.Items.Add(Strings.T(lang, "消耗品", "Consumables", "消費アイテム"));
+            SrItemCategoryCombo.Items.Add(Strings.T(lang, "可装备", "Equippable", "装備可能"));
+            SrItemCategoryCombo.Items.Add(Strings.T(lang, "固定装备", "Fixed Equip", "固定装備"));
+            SrItemCategoryCombo.Items.Add(Strings.T(lang, "事件物品", "Event Items", "イベント"));
+            SrItemCategoryCombo.Items.Add(Strings.T(lang, "已持有", "Owned", "所持中"));
+            SrItemCategoryCombo.SelectedIndex = idx;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+    }
+
+    private void RefreshSrItemsFromState(ModifierGameDefinition def, string rawStateJson)
+    {
+        if (!string.Equals(def.GameId, "sengokurance", StringComparison.OrdinalIgnoreCase))
+        {
+            SrItemsCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawStateJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("srItems", out var arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+            {
+                SrItemsCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            var updated = new List<SrItemEntry>();
+            foreach (var el in arr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.Object ||
+                    !el.TryGetProperty("itemId", out var idProp) ||
+                    !idProp.TryGetInt32(out int id) || id < 1)
+                    continue;
+                string name = el.TryGetProperty("name", out var nProp) && nProp.ValueKind == JsonValueKind.String
+                    ? (nProp.GetString() ?? string.Empty).Trim()
+                    : string.Empty;
+                if (string.IsNullOrEmpty(name))
+                    continue;
+                string desc = el.TryGetProperty("desc", out var dProp) && dProp.ValueKind == JsonValueKind.String
+                    ? (dProp.GetString() ?? string.Empty).Trim()
+                    : string.Empty;
+                int type = el.TryGetProperty("type", out var tProp) && tProp.TryGetInt32(out int tv) ? tv : 0;
+                int count = el.TryGetProperty("count", out var cProp) && cProp.TryGetInt32(out int cv) ? cv : 0;
+                bool found = el.TryGetProperty("found", out var fProp) && fProp.ValueKind == JsonValueKind.True;
+                bool stackable = el.TryGetProperty("stackable", out var sProp)
+                    ? sProp.ValueKind == JsonValueKind.True
+                    : (type == 1 || (id == 5 && type == 9));
+                string owner = el.TryGetProperty("owner", out var oProp) && oProp.ValueKind == JsonValueKind.String
+                    ? (oProp.GetString() ?? string.Empty).Trim()
+                    : string.Empty;
+                updated.Add(new SrItemEntry(id, name, desc, type, count, found, stackable, owner));
+            }
+
+            if (updated.Count == 0)
+            {
+                SrItemsCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            bool changed = updated.Count != _liveSrItems.Count ||
+                updated.Where((item, idx) => !_liveSrItems[idx].Equals(item)).Any();
+            if (changed || SrItemsCard.Visibility != Visibility.Visible)
+            {
+                _liveSrItems.Clear();
+                _liveSrItems.AddRange(updated);
+                SrItemsCard.Visibility = Visibility.Visible;
+                RebuildFilteredSrItems(preserveFocusedCount: true);
+            }
+        }
+        catch
+        {
+            // Ignore malformed state JSON while polling.
+        }
+    }
+
+    private void RebuildFilteredSrItems(bool preserveFocusedCount)
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string q = (SrItemSearchBox.Text ?? string.Empty).Trim().ToLowerInvariant();
+        _filteredSrItems.Clear();
+        int ownedCount = 0;
+        foreach (var item in _liveSrItems)
+        {
+            if (item.Count > 0) ownedCount++;
+            bool catOk = _srItemCategory switch
+            {
+                0 => true,
+                -1 => item.Count > 0,
+                _ => item.Type == _srItemCategory,
+            };
+            if (!catOk) continue;
+            if (!string.IsNullOrEmpty(q))
+            {
+                string idStr = item.ItemId.ToString();
+                bool hit = item.Name.ToLowerInvariant().Contains(q) ||
+                    item.Desc.ToLowerInvariant().Contains(q) ||
+                    idStr == q ||
+                    ($"#{idStr}") == q;
+                if (!hit) continue;
+            }
+            _filteredSrItems.Add(item);
+        }
+
+        SrItemsSummaryText.Text = Strings.T(
+            lang,
+            $"已持有 {ownedCount}/{_liveSrItems.Count} · 显示 {_filteredSrItems.Count}",
+            $"Owned {ownedCount}/{_liveSrItems.Count} · Showing {_filteredSrItems.Count}",
+            $"所持 {ownedCount}/{_liveSrItems.Count} · 表示 {_filteredSrItems.Count}");
+
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            SrItemSelectorCombo.Items.Clear();
+            int selIdx = -1;
+            for (int i = 0; i < _filteredSrItems.Count; i++)
+            {
+                var it = _filteredSrItems[i];
+                string status = it.Count <= 0
+                    ? Strings.T(lang, "未持有", "None", "未所持")
+                    : (it.Stackable ? $"×{it.Count}" : Strings.T(lang, "已持有", "Owned", "所持中"));
+                SrItemSelectorCombo.Items.Add($"#{it.ItemId} {it.Name} · {status}");
+                if (it.ItemId == _selectedSrItemId)
+                    selIdx = i;
+            }
+            if (_filteredSrItems.Count > 0)
+            {
+                if (selIdx < 0)
+                {
+                    selIdx = 0;
+                    _selectedSrItemId = _filteredSrItems[0].ItemId;
+                }
+                SrItemSelectorCombo.SelectedIndex = selIdx;
+            }
+            else
+            {
+                _selectedSrItemId = -1;
+            }
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+
+        UpdateSelectedSrItemPanel(preserveFocusedCount);
+    }
+
+    private SrItemEntry? GetSelectedSrItem()
+    {
+        int idx = SrItemSelectorCombo.SelectedIndex;
+        if (idx >= 0 && idx < _filteredSrItems.Count)
+            return _filteredSrItems[idx];
+        return null;
+    }
+
+    private void UpdateSelectedSrItemPanel(bool preserveFocusedCount)
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        var item = GetSelectedSrItem();
+        if (item is null)
+        {
+            SrItemDetailText.Text = Strings.T(lang, "没有匹配的物品", "No matching items", "一致するアイテムがありません");
+            SrItemStackablePanel.Visibility = Visibility.Collapsed;
+            SrItemUniquePanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var parts = new List<string> { GetSrItemTypeLabel(item.Type, lang) };
+        if (item.Count > 0 && !string.IsNullOrEmpty(item.Owner))
+            parts.Add(Strings.T(lang, $"装备中：{item.Owner}", $"Equipped: {item.Owner}", $"装備中：{item.Owner}"));
+        if (!string.IsNullOrEmpty(item.Desc))
+            parts.Add(item.Desc);
+        SrItemDetailText.Text = string.Join(" · ", parts);
+
+        if (item.Stackable)
+        {
+            SrItemStackablePanel.Visibility = Visibility.Visible;
+            SrItemUniquePanel.Visibility = Visibility.Collapsed;
+            if (!preserveFocusedCount || SrItemCountBox.FocusState == FocusState.Unfocused)
+                SrItemCountBox.Text = item.Count.ToString();
+            SrItemClearButton.IsEnabled = item.Count > 0;
+            SrItemAdd1Button.IsEnabled = item.Count < 99;
+            SrItemAdd10Button.IsEnabled = item.Count < 99;
+            SrItemMax99Button.IsEnabled = item.Count < 99;
+        }
+        else
+        {
+            SrItemStackablePanel.Visibility = Visibility.Collapsed;
+            SrItemUniquePanel.Visibility = Visibility.Visible;
+            SrItemGiveButton.IsEnabled = item.Count <= 0;
+            SrItemRemoveButton.IsEnabled = item.Count > 0;
+        }
+    }
+
+    private async Task ApplySelectedSrItemCountAsync(int nextCount)
+    {
+        if (_isClosed || _session.Client is null)
+            return;
+        var item = GetSelectedSrItem();
+        if (item is null)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        int clamped = Math.Clamp(nextCount, 0, item.Stackable ? 99 : 1);
+        bool ok = await _session.Client.ApplySystem4ActionAsync(
+            new Dictionary<string, object?>
+            {
+                ["srItemEdit"] = new Dictionary<string, object?>
+                {
+                    ["itemId"] = item.ItemId,
+                    ["count"] = clamped,
+                },
+            });
+        if (_isClosed)
+            return;
+
+        if (ok)
+        {
+            int idx = _liveSrItems.FindIndex(x => x.ItemId == item.ItemId);
+            if (idx >= 0)
+            {
+                _liveSrItems[idx] = item with
+                {
+                    Count = clamped,
+                    Found = clamped > 0 || item.Found,
+                    Owner = clamped == 0 ? string.Empty : item.Owner,
+                };
+                RebuildFilteredSrItems(preserveFocusedCount: false);
+            }
+        }
+
+        ShowFeedback(
+            ok ? (clamped == 0
+                    ? Strings.T(lang, $"已移除：{item.Name}", $"Removed: {item.Name}", $"削除しました：{item.Name}")
+                    : (item.Stackable
+                        ? $"{item.Name} → ×{clamped}"
+                        : Strings.T(lang, $"已获得：{item.Name}", $"Obtained: {item.Name}", $"入手しました：{item.Name}")))
+               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+    }
+
+    private async Task ApplySrItemBatchWithConfirmAsync(string actionKey, string zhLabel, string enLabel, string jaLabel)
+    {
+        if (_isClosed || _session.Client is null || _confirmDialogOpen)
+            return;
+        XamlRoot? xamlRoot = Content?.XamlRoot ?? RootGrid.XamlRoot;
+        if (xamlRoot is null)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string title = Strings.T(lang, zhLabel, enLabel, jaLabel);
+        ContentDialogResult confirmResult;
+        _confirmDialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = xamlRoot,
+                RequestedTheme = RootGrid.RequestedTheme,
+                Title = Strings.T(lang, "确认批量获取物品", "Confirm Batch Item Grant", "アイテム一括入手の確認"),
+                Content = new TextBlock
+                {
+                    Text = Strings.T(
+                        lang,
+                        $"即将执行「{title}」，此操作会批量修改物品栏，建议先手动保存。确定继续吗？",
+                        $"Run \"{title}\"? This modifies your inventory in bulk. Continue?",
+                        $"「{title}」を実行しますか？アイテム所持数が一括変更されます。"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = Strings.T(lang, "确认执行", "Confirm", "実行"),
+                CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
+                DefaultButton = ContentDialogButton.Close,
+            };
+            confirmResult = await dialog.ShowAsync();
+        }
+        catch
+        {
+            return;
+        }
+        finally
+        {
+            _confirmDialogOpen = false;
+        }
+
+        if (confirmResult != ContentDialogResult.Primary || _isClosed || _session.Client is null)
+            return;
+
+        bool ok = await _session.Client.ApplySystem4ActionAsync(
+            new Dictionary<string, object?> { [actionKey] = true });
+        if (_isClosed)
+            return;
+        ShowFeedback(
+            ok ? Strings.T(lang, $"已执行：{title}", $"Applied: {title}", $"実行しました：{title}")
+               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        _ = PollLiveStateAsync();
+    }
+
+    private void SrItemSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        RebuildFilteredSrItems(preserveFocusedCount: false);
+    }
+
+    private void SrItemCategoryCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        int idx = SrItemCategoryCombo.SelectedIndex;
+        if (idx >= 0 && idx < SrItemCategoryValues.Length)
+        {
+            _srItemCategory = SrItemCategoryValues[idx];
+            RebuildFilteredSrItems(preserveFocusedCount: false);
+        }
+    }
+
+    private void SrItemSelectorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var item = GetSelectedSrItem();
+        _selectedSrItemId = item?.ItemId ?? -1;
+        UpdateSelectedSrItemPanel(preserveFocusedCount: false);
+    }
+
+    private async void SrItemSetCountButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (int.TryParse((SrItemCountBox.Text ?? string.Empty).Trim(), out int count))
+                await ApplySelectedSrItemCountAsync(count);
+        }
+        catch { }
+    }
+
+    private async void SrItemClearButton_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ApplySelectedSrItemCountAsync(0); } catch { }
+    }
+
+    private async void SrItemAdd1Button_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var item = GetSelectedSrItem();
+            if (item is not null) await ApplySelectedSrItemCountAsync(item.Count + 1);
+        }
+        catch { }
+    }
+
+    private async void SrItemAdd10Button_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var item = GetSelectedSrItem();
+            if (item is not null) await ApplySelectedSrItemCountAsync(item.Count + 10);
+        }
+        catch { }
+    }
+
+    private async void SrItemMax99Button_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ApplySelectedSrItemCountAsync(99); } catch { }
+    }
+
+    private async void SrItemGiveButton_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ApplySelectedSrItemCountAsync(1); } catch { }
+    }
+
+    private async void SrItemRemoveButton_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ApplySelectedSrItemCountAsync(0); } catch { }
+    }
+
+    private async void SrAllConsumablesButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ApplySrItemBatchWithConfirmAsync(
+                "srGiveAllConsumables", "全部消耗品 ×99", "All Consumables ×99", "全消費アイテム ×99");
+        }
+        catch { }
+    }
+
+    private async void SrAllEquipsButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ApplySrItemBatchWithConfirmAsync(
+                "srGiveAllEquips", "全部普通装备", "All Equippable Items", "全通常装備");
+        }
+        catch { }
     }
 
     private static string FormatLiveStateSummary(RuntimeLiveSnapshot snapshot, ModifierGameDefinition? def, string lang)

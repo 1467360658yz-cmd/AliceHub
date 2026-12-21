@@ -516,6 +516,7 @@ char *quicksave_list_json(void) {
 }
 bool quicksave_enqueue_async(bool is_load, int slot, char *err_buf, size_t err_size) { (void)is_load;(void)slot;(void)err_buf;(void)err_size; return true; }
 char *quicksave_delete_json(int slot) { (void)slot; char *c = malloc(12); strcpy(c, "{\"ok\":true}"); return c; }
+char *modifier_api_get_live_state_json(void) { return NULL; }
 int modifier_api_get_game_lock_mask(const char *g) { (void)g; return 0; }
 void modifier_api_set_game_lock_mask(const char *g, int m) { (void)g;(void)m; }
 void modifier_api_apply_live_action(const char *json) { (void)json; }

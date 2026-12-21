@@ -45,11 +45,85 @@ Kirigami.ScrollablePage {
     }
     property int pendingDeleteQuickSaveSlot: 0
     property int selectedCharId: -1
+    property int srItemCategory: 0
+    property int selectedSrItemId: -1
+    property string pendingSrBatchKind: ""
+    readonly property var srItemCategoryValues: [0, 1, 2, 3, 9, -1]
+    readonly property var srItems: (page.session && page.session.liveState && Array.isArray(page.session.liveState.srItems))
+        ? page.session.liveState.srItems : []
     property int syncedMaster: 100
     property int syncedBgm: 100
     property int syncedSe: 100
     property int syncedVoice: 100
     property int syncedMuteMask: 0
+    function srItemTypeLabel(t) {
+        if (t === 1) return I18n.tr("消耗品", "Consumable", "消費")
+        if (t === 2) return I18n.tr("可装备", "Equippable", "装備")
+        if (t === 3) return I18n.tr("固定装备", "Fixed Equip", "固定装備")
+        if (t === 9) return I18n.tr("事件物品", "Event Item", "イベント")
+        return I18n.tr("其他", "Other", "その他")
+    }
+    function srItemOwnedCount() {
+        let n = 0
+        for (let i = 0; i < page.srItems.length; ++i) {
+            if (Number(page.srItems[i].count || 0) > 0) ++n
+        }
+        return n
+    }
+    function filteredSrItems() {
+        const q = (typeof srItemSearch !== "undefined" && srItemSearch.text)
+            ? srItemSearch.text.trim().toLowerCase() : ""
+        const out = []
+        for (let i = 0; i < page.srItems.length; ++i) {
+            const it = page.srItems[i]
+            if (!it || Number(it.itemId || 0) < 1) continue
+            const cnt = Number(it.count || 0)
+            const cat = page.srItemCategory
+            const catOk = (cat === 0) ? true : (cat === -1 ? cnt > 0 : Number(it.type || 0) === cat)
+            if (!catOk) continue
+            const name = String(it.name || "")
+            const desc = String(it.desc || "")
+            const idStr = String(it.itemId)
+            if (q.length > 0 && name.toLowerCase().indexOf(q) < 0 && desc.toLowerCase().indexOf(q) < 0 && idStr !== q && ("#" + idStr) !== q)
+                continue
+            const status = cnt <= 0
+                ? I18n.tr("未持有", "None", "未所持")
+                : (it.stackable ? ("×" + cnt) : I18n.tr("已持有", "Owned", "所持中"))
+            out.push({
+                itemId: Number(it.itemId),
+                name: name,
+                desc: desc,
+                type: Number(it.type || 0),
+                count: cnt,
+                stackable: !!it.stackable,
+                owner: String(it.owner || ""),
+                label: "#" + idStr + " " + name + " · " + status
+            })
+        }
+        return out
+    }
+    function selectedSrItem() {
+        const list = page.filteredSrItems()
+        if (!list.length) return null
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].itemId === page.selectedSrItemId) return list[i]
+        }
+        return list[0]
+    }
+    function syncSelectedSrItem() {
+        const list = page.filteredSrItems()
+        if (!list.length) {
+            page.selectedSrItemId = -1
+            return
+        }
+        let idx = 0
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].itemId === page.selectedSrItemId) { idx = i; break }
+        }
+        page.selectedSrItemId = list[idx].itemId
+        if (srItemBox.currentIndex !== idx) srItemBox.currentIndex = idx
+        if (!srItemSpin.activeFocus && srItemSpin.value !== list[idx].count) srItemSpin.value = list[idx].count
+    }
     function selectedCharacter() {
         const list = page.session ? page.session.characters : []
         if (!list || charBox.currentIndex < 0 || charBox.currentIndex >= list.length) return null
@@ -172,6 +246,7 @@ Kirigami.ScrollablePage {
         function onUiScaleChanged() { page.syncUiScale() }
         function onUpscalerChanged() { page.syncUpscaler() }
         function onCharactersChanged() { page.syncSelectedCharacter() }
+        function onLiveStateChanged() { page.syncSelectedSrItem() }
         function onAudioMixerChanged() { page.syncMixer(false) }
         function onScreenshotCompleted(ok, message) {
             if (message && message.length > 0 && page.appWin)
@@ -641,6 +716,163 @@ Kirigami.ScrollablePage {
                     } }
             }
 
+            Kirigami.Separator {
+                Kirigami.FormData.isSection: true
+                Kirigami.FormData.label: I18n.tr("自选物品", "Item Picker", "アイテム選択")
+                visible: page.srItems.length > 0
+            }
+            QQC2.Label {
+                Kirigami.FormData.label: I18n.tr("持有进度", "Inventory", "所持状況")
+                visible: page.srItems.length > 0
+                opacity: 0.78
+                text: I18n.tr(
+                    "已持有 " + page.srItemOwnedCount() + " / " + page.srItems.length + " · 显示 " + page.filteredSrItems().length + " 项",
+                    "Owned " + page.srItemOwnedCount() + " / " + page.srItems.length + " · Showing " + page.filteredSrItems().length,
+                    "所持 " + page.srItemOwnedCount() + " / " + page.srItems.length + " · 表示 " + page.filteredSrItems().length + " 件")
+            }
+            QQC2.TextField {
+                id: srItemSearch
+                Kirigami.FormData.label: I18n.tr("搜索物品", "Search item", "アイテム検索")
+                visible: page.srItems.length > 0
+                placeholderText: I18n.tr("名称 / 说明 / 编号…", "Name, description, or ID…", "名前・説明・ID…")
+                implicitWidth: Kirigami.Units.gridUnit * 18
+                onTextChanged: page.syncSelectedSrItem()
+            }
+            QQC2.ComboBox {
+                id: srItemCategoryBox
+                Kirigami.FormData.label: I18n.tr("分类", "Category", "分類")
+                visible: page.srItems.length > 0
+                implicitWidth: Kirigami.Units.gridUnit * 14
+                model: [
+                    I18n.tr("全部", "All", "すべて"),
+                    I18n.tr("消耗品", "Consumables", "消費アイテム"),
+                    I18n.tr("可装备", "Equippable", "装備可能"),
+                    I18n.tr("固定装备", "Fixed Equip", "固定装備"),
+                    I18n.tr("事件物品", "Event Items", "イベント"),
+                    I18n.tr("已持有", "Owned", "所持中")
+                ]
+                onActivated: {
+                    page.srItemCategory = page.srItemCategoryValues[currentIndex] !== undefined
+                        ? page.srItemCategoryValues[currentIndex] : 0
+                    page.syncSelectedSrItem()
+                }
+            }
+            QQC2.ComboBox {
+                id: srItemBox
+                Kirigami.FormData.label: I18n.tr("选择物品", "Select item", "アイテム")
+                visible: page.srItems.length > 0
+                implicitWidth: Kirigami.Units.gridUnit * 20
+                model: page.filteredSrItems()
+                textRole: "label"
+                onActivated: {
+                    const list = page.filteredSrItems()
+                    const it = list[currentIndex]
+                    if (it) {
+                        page.selectedSrItemId = it.itemId
+                        srItemSpin.value = it.count
+                    }
+                }
+            }
+            QQC2.Label {
+                visible: page.srItems.length > 0
+                wrapMode: Text.WordWrap
+                opacity: 0.78
+                Layout.fillWidth: true
+                text: {
+                    const it = page.selectedSrItem()
+                    if (!it) return I18n.tr("没有匹配的物品", "No matching items", "一致するアイテムがありません")
+                    const parts = [page.srItemTypeLabel(it.type)]
+                    if (it.count > 0 && it.owner.length > 0)
+                        parts.push(I18n.tr("装备中：" + it.owner, "Equipped: " + it.owner, "装備中：" + it.owner))
+                    if (it.desc.length > 0)
+                        parts.push(it.desc)
+                    return parts.join(" · ")
+                }
+            }
+            RowLayout {
+                visible: page.srItems.length > 0 && !!page.selectedSrItem() && page.selectedSrItem().stackable
+                QQC2.SpinBox {
+                    id: srItemSpin
+                    from: 0
+                    to: 99
+                    editable: true
+                    value: 0
+                }
+                QQC2.Button {
+                    text: I18n.tr("应用", "Apply", "適用")
+                    icon.name: "dialog-ok-apply"
+                    onClicked: {
+                        const it = page.selectedSrItem()
+                        if (page.session && it) page.session.applySrItemEdit(it.itemId, srItemSpin.value)
+                    }
+                }
+                QQC2.Button {
+                    text: "+1"
+                    onClicked: {
+                        const it = page.selectedSrItem()
+                        if (page.session && it) page.session.applySrItemEdit(it.itemId, Math.min(99, it.count + 1))
+                    }
+                }
+                QQC2.Button {
+                    text: "99"
+                    onClicked: {
+                        const it = page.selectedSrItem()
+                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 99)
+                    }
+                }
+                QQC2.Button {
+                    text: I18n.tr("清0", "Clear", "0にする")
+                    onClicked: {
+                        const it = page.selectedSrItem()
+                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 0)
+                    }
+                }
+            }
+            RowLayout {
+                visible: page.srItems.length > 0 && !!page.selectedSrItem() && !page.selectedSrItem().stackable
+                QQC2.Button {
+                    text: I18n.tr("获得", "Give", "入手")
+                    icon.name: "list-add"
+                    enabled: {
+                        const it = page.selectedSrItem()
+                        return !!it && it.count <= 0
+                    }
+                    onClicked: {
+                        const it = page.selectedSrItem()
+                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 1)
+                    }
+                }
+                QQC2.Button {
+                    text: I18n.tr("移除", "Remove", "削除")
+                    icon.name: "list-remove"
+                    enabled: {
+                        const it = page.selectedSrItem()
+                        return !!it && it.count > 0
+                    }
+                    onClicked: {
+                        const it = page.selectedSrItem()
+                        if (page.session && it) page.session.applySrItemEdit(it.itemId, 0)
+                    }
+                }
+            }
+            RowLayout {
+                visible: page.srItems.length > 0
+                QQC2.Button {
+                    text: I18n.tr("全部消耗品 ×99", "All Consumables ×99", "全消費アイテム ×99")
+                    onClicked: {
+                        page.pendingSrBatchKind = "consumables"
+                        srBatchDialog.open()
+                    }
+                }
+                QQC2.Button {
+                    text: I18n.tr("全部普通装备", "All Equippable", "全通常装備")
+                    onClicked: {
+                        page.pendingSrBatchKind = "equips"
+                        srBatchDialog.open()
+                    }
+                }
+            }
+
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("画面超分", "Image upscaling", "画面アップスケーリング"); visible: page.supportsLiveUpscaler }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("超分模式", "Upscaling mode", "アップスケール方式")
@@ -698,6 +930,20 @@ Kirigami.ScrollablePage {
         }
     }
 
+    Kirigami.PromptDialog {
+        id: srBatchDialog
+        title: I18n.tr("确认批量获取物品", "Confirm batch item grant", "アイテム一括入手の確認")
+        subtitle: I18n.tr("此操作会批量修改物品栏，建议先手动保存。确定继续？", "This modifies your inventory in bulk. Continue?", "アイテム所持数が一括変更されます。続行しますか？")
+        standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+        onAccepted: {
+            if (!page.session) return
+            if (page.pendingSrBatchKind === "consumables")
+                page.session.applySrItemBatch(true, false)
+            else if (page.pendingSrBatchKind === "equips")
+                page.session.applySrItemBatch(false, true)
+            page.pendingSrBatchKind = ""
+        }
+    }
     Kirigami.PromptDialog {
         id: riskDialog
         property int index: -1

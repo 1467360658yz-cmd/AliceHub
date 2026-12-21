@@ -259,6 +259,10 @@ static pthread_cond_t g_mod_cond = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t g_cfg_io_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_cfg_tmp_seq = 0;
 static bool g_vm_ready_cached = false;
+#ifndef __EMSCRIPTEN__
+static pthread_t g_vm_thread;
+static bool g_vm_thread_valid = false;
+#endif
 static int g_live_lock_mask = 0;
 static bool g_has_lock_mask_init = false;
 static int g_dohna_lock_mask = 0;
@@ -6760,11 +6764,25 @@ static void vm_ev_populate_live_state_json(cJSON *root)
 #define SR_FN_SAVE_GLOBAL_GBK  "\xb9\xb2\xcd\xa8\x89\xe4\xca\xfd_\xa5\xbb\xa9\x60\xa5\xd6"
 #define SR_FN_CLEAR_FLAG_SJIS  "\x83N\x83\x8a\x83\x41\x83t\x83\x89\x83O"
 #define SR_FN_CLEAR_FLAG_GBK   "\xa5\xaf\xa5\xea\xa5\xa2\xa5\xd5\xa5\xe9\xa5\xb0"
+#define SR_G_ITEMS_SJIS        "\x83\x41\x83\x43\x83\x65\x83\x80"
+#define SR_G_ITEMS_GBK         "\xa5\xa2\xa5\xa4\xa5\xc6\xa5\xe0"
+#define SR_M_ITEM_COUNT_SJIS   "\x8c\xc2\x90\x94"
+#define SR_M_ITEM_COUNT_GBK    "\x82\x80\xca\xfd"
+#define SR_M_ITEM_NAME_SJIS    "\x96\xbc\x91\x4f"
+#define SR_M_ITEM_NAME_GBK     "\xc3\xfb\xc7\xb0"
+#define SR_M_ITEM_DESC_SJIS    "\x90\xe0\x96\xbe"
+#define SR_M_ITEM_DESC_GBK     "\xd5\x68\xc3\xf7"
+#define SR_M_ITEM_TYPE_SJIS    "\x8e\xed\x97\xde"
+#define SR_M_ITEM_TYPE_GBK     "\xb7\x4e\xee\x90"
+#define SR_M_ITEM_FOUND_SJIS   "\x94\xad\x8c\xa9"
+#define SR_M_ITEM_FOUND_GBK    "\xb0\x6b\xd2\x8a"
+#define SR_MAX_ITEMS           512
 
 static struct ain *s_sr_inspected_ain = NULL;
 static bool s_sr_compatible = false;
 static int s_sr_glob_seiryoku = -1;
 static int s_sr_glob_gs = -1;
+static int s_sr_glob_items = -1;
 static int s_sr_glob_turn = -1;
 static int s_sr_glob_sat = -1;
 static int s_sr_glob_gold = -1;
@@ -6781,6 +6799,13 @@ static int s_sr_fn_set_number = -1, s_sr_fn_set_battle_hp = -1, s_sr_fn_get_bush
 static int s_sr_fn_save_global = -1, s_sr_fn_global_data_save = -1, s_sr_fn_clear_flag = -1;
 static int s_sr_st_chara = -1;
 static int s_sr_st_seiryoku = -1;
+static int s_sr_st_item = -1;
+static int s_sr_m_item_count = -1;
+static int s_sr_m_item_name = -1;
+static int s_sr_m_item_desc = -1;
+static int s_sr_m_item_type = -1;
+static int s_sr_m_item_found = -1;
+static int s_sr_m_chara_item = -1;
 static bool s_sr_extra_gm_scanned = false;
 static uint64_t s_sr_extra_gm_lo = 0, s_sr_extra_gm_hi = 0;
 static bool s_sr_saving_global = false;
@@ -6799,6 +6824,35 @@ static int sr_find_member_idx(int st_idx, const char *sjis_name, int fallback)
 	return (fallback >= 0 && fallback < st->nr_members) ? fallback : -1;
 }
 
+static bool sr_member_matches_type(int st_idx, int m_idx, bool expect_string)
+{
+	if (!ain || st_idx < 0 || st_idx >= ain->nr_structures)
+		return false;
+	struct ain_struct *st = &ain->structures[st_idx];
+	if (m_idx < 0 || m_idx >= st->nr_members)
+		return false;
+	enum ain_data_type dt = st->members[m_idx].type.data;
+	if (expect_string)
+		return dt == AIN_STRING;
+	return dt == AIN_INT || dt == AIN_LONG_INT;
+}
+
+static int sr_find_member_idx_typed(int st_idx, const char *name1, const char *name2,
+		int fallback, bool expect_string)
+{
+	int idx = sr_find_member_idx(st_idx, name1, -1);
+	if (idx >= 0 && sr_member_matches_type(st_idx, idx, expect_string))
+		return idx;
+	if (name2) {
+		idx = sr_find_member_idx(st_idx, name2, -1);
+		if (idx >= 0 && sr_member_matches_type(st_idx, idx, expect_string))
+			return idx;
+	}
+	if (sr_member_matches_type(st_idx, fallback, expect_string))
+		return fallback;
+	return -1;
+}
+
 static void vm_inspect_sr_ain(void)
 {
 	if (!vm_globals_ready() || ain == s_sr_inspected_ain)
@@ -6808,6 +6862,14 @@ static void vm_inspect_sr_ain(void)
 	s_sr_extra_gm_scanned = false;
 	s_sr_extra_gm_lo = 0;
 	s_sr_extra_gm_hi = 0;
+	s_sr_glob_items = -1;
+	s_sr_st_item = -1;
+	s_sr_m_item_count = -1;
+	s_sr_m_item_name = -1;
+	s_sr_m_item_desc = -1;
+	s_sr_m_item_type = -1;
+	s_sr_m_item_found = -1;
+	s_sr_m_chara_item = -1;
 	s_sr_glob_gm = -1;
 	s_sr_glob_gsave = -1;
 	s_sr_glob_cg_mode = -1;
@@ -6822,6 +6884,7 @@ static void vm_inspect_sr_ain(void)
 		return;
 	s_sr_glob_seiryoku = vm_find_global_idx(SR_G_SEIRYOKU, SR_G_SEIRYOKU_GBK);
 	s_sr_glob_gs = vm_find_global_idx("gs", NULL);
+	s_sr_glob_items = vm_find_global_idx(SR_G_ITEMS_SJIS, SR_G_ITEMS_GBK);
 	s_sr_glob_turn = vm_find_global_idx(SR_G_TURN, SR_G_TURN_GBK);
 	s_sr_glob_sat = vm_find_global_idx(SR_G_SATISFACTION, SR_G_SAT_GBK);
 	s_sr_glob_gold = vm_find_global_idx(SR_G_GOLD, SR_G_GOLD_GBK);
@@ -6867,6 +6930,23 @@ static void vm_inspect_sr_ain(void)
 	s_sr_st_seiryoku = ain_get_struct(ain, "s\x90\xa8\x97\xcd");
 	if (s_sr_st_seiryoku < 0)
 		s_sr_st_seiryoku = ain_get_struct(ain, "s\x84\xdd\xc1\xa6");
+	s_sr_st_item = ain_get_struct(ain, "s" SR_G_ITEMS_SJIS);
+	if (s_sr_st_item < 0)
+		s_sr_st_item = ain_get_struct(ain, "s" SR_G_ITEMS_GBK);
+	if (s_sr_st_item < 0 && s_sr_glob_items >= 0 && s_sr_glob_items < ain->nr_globals) {
+		int st = ain->globals[s_sr_glob_items].type.struc;
+		if (st >= 0 && st < ain->nr_structures)
+			s_sr_st_item = st;
+	}
+	if (s_sr_st_item >= 0) {
+		s_sr_m_item_count = sr_find_member_idx_typed(s_sr_st_item, SR_M_ITEM_COUNT_SJIS, SR_M_ITEM_COUNT_GBK, 0, false);
+		s_sr_m_item_name = sr_find_member_idx_typed(s_sr_st_item, SR_M_ITEM_NAME_SJIS, SR_M_ITEM_NAME_GBK, 1, true);
+		s_sr_m_item_desc = sr_find_member_idx_typed(s_sr_st_item, SR_M_ITEM_DESC_SJIS, SR_M_ITEM_DESC_GBK, 2, true);
+		s_sr_m_item_type = sr_find_member_idx_typed(s_sr_st_item, SR_M_ITEM_TYPE_SJIS, SR_M_ITEM_TYPE_GBK, 3, false);
+		s_sr_m_item_found = sr_find_member_idx_typed(s_sr_st_item, SR_M_ITEM_FOUND_SJIS, SR_M_ITEM_FOUND_GBK, 4, false);
+	}
+	if (s_sr_st_chara >= 0)
+		s_sr_m_chara_item = sr_find_member_idx_typed(s_sr_st_chara, SR_G_ITEMS_SJIS, SR_G_ITEMS_GBK, 53, false);
 	if (s_sr_glob_gs >= 0 && s_sr_glob_gold >= 0 && s_sr_glob_ap >= 0 && s_sr_glob_ap_max >= 0
 			&& s_sr_st_chara >= 0
 			&& (sr_find_member_idx(s_sr_st_chara, "\x95\xba\x90\x94", 21) == 21
@@ -7259,6 +7339,150 @@ static void vm_enforce_sr_locks(int sr_mask)
 	}
 }
 
+static struct page *sr_items_array(void)
+{
+	if (s_sr_glob_items < 0 || s_sr_st_item < 0 || s_sr_m_item_count < 0 || s_sr_m_item_name < 0)
+		return NULL;
+	struct page *arr = vm_get_global_page_idx(s_sr_glob_items);
+	return (arr && arr->type == ARRAY_PAGE && arr->array.rank == 1) ? arr : NULL;
+}
+
+static void sr_clean_item_text(char *s)
+{
+	if (!s)
+		return;
+	const unsigned char *r = (const unsigned char *)s;
+	unsigned char *w = (unsigned char *)s;
+	bool prev_space = true;
+	while (*r) {
+		if (*r == ' ' || *r == '\t' || *r == '\r' || *r == '\n') {
+			if (!prev_space) {
+				*w++ = ' ';
+				prev_space = true;
+			}
+			r++;
+		} else if (r[0] == 0xE3 && r[1] == 0x80 && r[2] == 0x80) {
+			if (!prev_space) {
+				*w++ = ' ';
+				prev_space = true;
+			}
+			r += 3;
+		} else {
+			*w++ = *r++;
+			prev_space = false;
+		}
+	}
+	while (w > (unsigned char *)s && w[-1] == ' ')
+		w--;
+	*w = '\0';
+}
+
+static struct page *sr_get_item_page(int item_id)
+{
+	struct page *arr = sr_items_array();
+	if (!arr || item_id < 1 || item_id >= arr->nr_vars || item_id >= SR_MAX_ITEMS)
+		return NULL;
+	struct page *it = vm_safe_get_page(arr->values[item_id].i);
+	if (!it || it->type != STRUCT_PAGE || it->index != s_sr_st_item)
+		return NULL;
+	if (s_sr_m_item_count >= it->nr_vars || s_sr_m_item_name >= it->nr_vars)
+		return NULL;
+	if (s_sr_m_item_desc >= 0 && s_sr_m_item_desc >= it->nr_vars)
+		return NULL;
+	if (s_sr_m_item_type >= 0 && s_sr_m_item_type >= it->nr_vars)
+		return NULL;
+	if (s_sr_m_item_found >= 0 && s_sr_m_item_found >= it->nr_vars)
+		return NULL;
+	if (!string_index_valid(it->values[s_sr_m_item_name].i))
+		return NULL;
+	struct string *ns = heap_get_string(it->values[s_sr_m_item_name].i);
+	if (!ns || ns->size <= 0 || !ns->text[0])
+		return NULL;
+	return it;
+}
+
+static char *sr_item_name_utf8(struct page *it)
+{
+	if (!it || s_sr_m_item_name < 0 || s_sr_m_item_name >= it->nr_vars)
+		return NULL;
+	if (!string_index_valid(it->values[s_sr_m_item_name].i))
+		return NULL;
+	struct string *ns = heap_get_string(it->values[s_sr_m_item_name].i);
+	if (!ns || ns->size <= 0 || !ns->text[0])
+		return NULL;
+	char *u = mod_sjis2utf_safe(ns->text, (size_t)ns->size);
+	if (!u)
+		return NULL;
+	sr_clean_item_text(u);
+	if (!u[0]) {
+		free(u);
+		return NULL;
+	}
+	return u;
+}
+
+static bool sr_item_is_stackable(int item_id, int item_type)
+{
+	return item_type == 1 || (item_id == 5 && item_type == 9);
+}
+
+static void sr_item_unequip_from_faction(int pf, int item_id)
+{
+	if (s_sr_m_chara_item < 0 || item_id <= 0)
+		return;
+	struct page *row = sr_faction_char_array(pf);
+	if (!row)
+		return;
+	for (int c = 1; c < row->nr_vars; c++) {
+		struct page *ch = sr_get_chara_page(pf, c);
+		if (ch && s_sr_m_chara_item < ch->nr_vars && ch->values[s_sr_m_chara_item].i == item_id)
+			ch->values[s_sr_m_chara_item].i = 0;
+	}
+}
+
+static bool sr_apply_single_item_edit(int pf, cJSON *ie)
+{
+	if (!ie || !cJSON_IsObject(ie))
+		return false;
+	cJSON *jid = cJSON_GetObjectItem(ie, "itemId");
+	if (!jid || !cJSON_IsNumber(jid))
+		return false;
+	int item_id = jid->valueint;
+	struct page *it = sr_get_item_page(item_id);
+	if (!it)
+		return false;
+	char *name_u = sr_item_name_utf8(it);
+	if (!name_u)
+		return false;
+	free(name_u);
+
+	int item_type = (s_sr_m_item_type >= 0) ? it->values[s_sr_m_item_type].i : 1;
+	int max_cnt = sr_item_is_stackable(item_id, item_type) ? 99 : 1;
+	int32_t cur = it->values[s_sr_m_item_count].i;
+	int32_t next = cur;
+	bool has_val = false;
+	cJSON *jc = cJSON_GetObjectItem(ie, "count");
+	cJSON *ja = cJSON_GetObjectItem(ie, "add");
+	if (jc && cJSON_IsNumber(jc)) {
+		next = vm_dd_clamp(jc->valueint, 0, max_cnt);
+		has_val = true;
+	} else if (ja && cJSON_IsNumber(ja)) {
+		int64_t sum = (int64_t)cur + (int64_t)ja->valueint;
+		if (sum < 0) sum = 0;
+		if (sum > max_cnt) sum = max_cnt;
+		next = (int32_t)sum;
+		has_val = true;
+	}
+	if (!has_val)
+		return false;
+	it->values[s_sr_m_item_count].i = next;
+	if (next > 0 && s_sr_m_item_found >= 0)
+		it->values[s_sr_m_item_found].i = 1;
+	if (next == 0)
+		sr_item_unequip_from_faction(pf, item_id);
+	return true;
+}
+
 static void sr_apply_char_edit(struct page *ch, cJSON *ce)
 {
 	if (!ch || !ce)
@@ -7409,6 +7633,50 @@ static void vm_execute_sr_action(const char *json_str)
 		}
 	}
 
+	if (row) {
+		bool give_consumables = ((it = cJSON_GetObjectItem(act, "srGiveAllConsumables")) && cJSON_IsTrue(it));
+		bool give_equips = ((it = cJSON_GetObjectItem(act, "srGiveAllEquips")) && cJSON_IsTrue(it));
+		if (give_consumables || give_equips) {
+			struct page *items = sr_items_array();
+			if (items && s_sr_m_item_type >= 0) {
+				int cap = items->nr_vars < SR_MAX_ITEMS ? items->nr_vars : SR_MAX_ITEMS;
+				for (int id = 1; id < cap; id++) {
+					struct page *ip = sr_get_item_page(id);
+					if (!ip)
+						continue;
+					char *name_u = sr_item_name_utf8(ip);
+					if (!name_u)
+						continue;
+					free(name_u);
+					int item_type = ip->values[s_sr_m_item_type].i;
+					if (give_consumables && item_type == 1) {
+						if (ip->values[s_sr_m_item_count].i < 99)
+							ip->values[s_sr_m_item_count].i = 99;
+						if (s_sr_m_item_found >= 0)
+							ip->values[s_sr_m_item_found].i = 1;
+					} else if (give_equips && item_type == 2) {
+						if (ip->values[s_sr_m_item_count].i < 1)
+							ip->values[s_sr_m_item_count].i = 1;
+						if (s_sr_m_item_found >= 0)
+							ip->values[s_sr_m_item_found].i = 1;
+					}
+				}
+			}
+		}
+
+		cJSON *ie = cJSON_GetObjectItem(act, "srItemEdit");
+		if (ie && cJSON_IsObject(ie))
+			sr_apply_single_item_edit(pf, ie);
+
+		cJSON *ies = cJSON_GetObjectItem(act, "srItemEdits");
+		if (ies && cJSON_IsArray(ies)) {
+			cJSON *entry = NULL;
+			cJSON_ArrayForEach(entry, ies) {
+				sr_apply_single_item_edit(pf, entry);
+			}
+		}
+	}
+
 	cJSON_Delete(act);
 }
 
@@ -7477,6 +7745,79 @@ static void vm_sr_populate_live_state_json(cJSON *root)
 		added++;
 	}
 	cJSON_AddItemToObject(root, "srCharacters", j_chars);
+
+	struct page *items = sr_items_array();
+	if (items) {
+		int cap = items->nr_vars < SR_MAX_ITEMS ? items->nr_vars : SR_MAX_ITEMS;
+		char **owners = (cap > 1 && s_sr_m_chara_item >= 0) ? calloc((size_t)cap, sizeof(char *)) : NULL;
+		if (owners) {
+			for (int c = 1; c < row->nr_vars; c++) {
+				struct page *ch = sr_get_chara_page(pf, c);
+				if (!ch || s_sr_m_chara_item >= ch->nr_vars)
+					continue;
+				int eq_id = ch->values[s_sr_m_chara_item].i;
+				if (eq_id < 1 || eq_id >= cap || owners[eq_id])
+					continue;
+				if (!string_index_valid(ch->values[0].i))
+					continue;
+				struct string *ns = heap_get_string(ch->values[0].i);
+				if (!ns || ns->size <= 0 || !ns->text[0])
+					continue;
+				char *oname = mod_sjis2utf_safe(ns->text, (size_t)ns->size);
+				if (oname) {
+					sr_clean_item_text(oname);
+					if (oname[0])
+						owners[eq_id] = oname;
+					else
+						free(oname);
+				}
+			}
+		}
+
+		cJSON *j_items = cJSON_CreateArray();
+		for (int id = 1; id < cap; id++) {
+			struct page *ip = sr_get_item_page(id);
+			if (!ip)
+				continue;
+			char *name_u = sr_item_name_utf8(ip);
+			if (!name_u)
+				continue;
+			char *desc_u = NULL;
+			if (s_sr_m_item_desc >= 0 && string_index_valid(ip->values[s_sr_m_item_desc].i)) {
+				struct string *ds = heap_get_string(ip->values[s_sr_m_item_desc].i);
+				if (ds && ds->size > 0 && ds->text[0]) {
+					desc_u = mod_sjis2utf_safe(ds->text, (size_t)ds->size);
+					if (desc_u)
+						sr_clean_item_text(desc_u);
+				}
+			}
+			int item_type = (s_sr_m_item_type >= 0) ? ip->values[s_sr_m_item_type].i : 0;
+			int count = ip->values[s_sr_m_item_count].i;
+			bool found = (s_sr_m_item_found >= 0) ? (ip->values[s_sr_m_item_found].i != 0) : (count > 0);
+			bool stackable = sr_item_is_stackable(id, item_type);
+
+			cJSON *ji = cJSON_CreateObject();
+			cJSON_AddNumberToObject(ji, "itemId", id);
+			cJSON_AddStringToObject(ji, "name", name_u);
+			cJSON_AddStringToObject(ji, "desc", desc_u ? desc_u : "");
+			cJSON_AddNumberToObject(ji, "type", item_type);
+			cJSON_AddNumberToObject(ji, "count", count);
+			cJSON_AddBoolToObject(ji, "found", found);
+			cJSON_AddBoolToObject(ji, "stackable", stackable);
+			if (owners && owners[id])
+				cJSON_AddStringToObject(ji, "owner", owners[id]);
+			cJSON_AddItemToArray(j_items, ji);
+
+			free(name_u);
+			free(desc_u);
+		}
+		if (owners) {
+			for (int id = 1; id < cap; id++)
+				free(owners[id]);
+			free(owners);
+		}
+		cJSON_AddItemToObject(root, "srItems", j_items);
+	}
 }
 
 /* =========================================================================
@@ -8109,6 +8450,9 @@ void modifier_on_ain_init(void)
 	input_clear_force_quit_request();
 	pthread_mutex_lock(&g_mod_mutex);
 	g_vm_ready_cached = false;
+#ifndef __EMSCRIPTEN__
+	g_vm_thread_valid = false;
+#endif
 	free(g_cached_live_state_json);
 	g_cached_live_state_json = NULL;
 	modifier_clear_actions_locked();
@@ -8176,6 +8520,9 @@ void modifier_end_session(void)
 	input_clear_force_quit_request();
 	pthread_mutex_lock(&g_mod_mutex);
 	g_vm_ready_cached = false;
+#ifndef __EMSCRIPTEN__
+	g_vm_thread_valid = false;
+#endif
 	free(g_cached_live_state_json);
 	g_cached_live_state_json = NULL;
 	modifier_clear_actions_locked();
@@ -8245,6 +8592,14 @@ void modifier_end_session(void)
 	s_ev_inspected_ain = NULL;
 	s_sr_inspected_ain = NULL;
 	s_sr_compatible = false;
+	s_sr_glob_items = -1;
+	s_sr_st_item = -1;
+	s_sr_m_item_count = -1;
+	s_sr_m_item_name = -1;
+	s_sr_m_item_desc = -1;
+	s_sr_m_item_type = -1;
+	s_sr_m_item_found = -1;
+	s_sr_m_chara_item = -1;
 	s_sr_extra_gm_scanned = false;
 	s_sr_extra_gm_lo = 0;
 	s_sr_extra_gm_hi = 0;
@@ -10164,6 +10519,10 @@ static void modifier_take_frame_snapshot(bool consume_pending_sm, int *out_pendi
 	pthread_mutex_lock(&g_mod_mutex);
 	if (!s_vm_ready_published) {
 		g_vm_ready_cached = true;
+#ifndef __EMSCRIPTEN__
+		g_vm_thread = pthread_self();
+		g_vm_thread_valid = true;
+#endif
 		s_vm_ready_published = true;
 	}
 	s_mod_snap.initial_cfg_checked = g_initial_cfg_checked;
@@ -10800,24 +11159,28 @@ char *modifier_api_get_live_state_json(void)
 {
 	pthread_mutex_lock(&g_mod_mutex);
 #ifdef __EMSCRIPTEN__
-	if (g_vm_ready_cached && !s_in_modifier_frame) {
+	bool on_vm_thread = true;
+#else
+	bool on_vm_thread = g_vm_thread_valid && pthread_equal(pthread_self(), g_vm_thread);
+#endif
+	if (g_vm_ready_cached && on_vm_thread && !s_in_modifier_frame) {
 		int lock_mask = g_live_lock_mask;
 		uint32_t target_seq = ++g_live_state_req_seq;
+		s_in_modifier_frame = true;
 		pthread_mutex_unlock(&g_mod_mutex);
-		char *snap = vm_build_live_state_json(lock_mask);
+		char *snap = vm_is_ready() ? vm_build_live_state_json(lock_mask) : NULL;
+		pthread_mutex_lock(&g_mod_mutex);
+		s_in_modifier_frame = false;
 		if (snap) {
-			pthread_mutex_lock(&g_mod_mutex);
 			free(g_cached_live_state_json);
 			g_cached_live_state_json = snap;
 			g_live_state_built_seq = target_seq;
+			pthread_cond_broadcast(&g_mod_cond);
 			char *ret = strdup(g_cached_live_state_json);
 			pthread_mutex_unlock(&g_mod_mutex);
 			return ret;
 		}
-		pthread_mutex_lock(&g_mod_mutex);
-	}
-#else
-	if (g_vm_ready_cached) {
+	} else if (g_vm_ready_cached && !on_vm_thread) {
 		uint32_t target_seq = ++g_live_state_req_seq;
 		modifier_bump_state_ver();
 		struct timespec ts;
@@ -10833,7 +11196,6 @@ char *modifier_api_get_live_state_json(void)
 			}
 		}
 	}
-#endif
 	char *ret = strdup(g_cached_live_state_json ? g_cached_live_state_json : "{\"inGame\":false}");
 	pthread_mutex_unlock(&g_mod_mutex);
 	return ret;

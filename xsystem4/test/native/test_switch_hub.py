@@ -1044,7 +1044,14 @@ char *quicksave_delete_json(int slot) {
     strcpy(copy, js);
     return copy;
 }
-static char s4_last_action[128];
+static char s4_last_action[256];
+static const char *s4_live_state_json = NULL;
+char *modifier_api_get_live_state_json(void) {
+    if (!s4_live_state_json) return NULL;
+    char *copy = malloc(strlen(s4_live_state_json) + 1);
+    strcpy(copy, s4_live_state_json);
+    return copy;
+}
 int modifier_api_get_game_lock_mask(const char *g) { assert(!strcmp(g, s4_game)); return s4_mask; }
 void modifier_api_set_game_lock_mask(const char *g, int m) { assert(!strcmp(g, s4_game)); s4_mask = m; }
 void modifier_api_apply_live_action(const char *json) { snprintf(s4_last_action, sizeof(s4_last_action), "%s", json ? json : ""); }
@@ -1207,7 +1214,7 @@ int main(void)
         {"eveniclegaiden", (1u << 5), 0},
         {"evenicle2", (1u << 5), 0},
         {"evenicle2rance", (1u << 5), 0},
-        {"sengokurance", (1u << 0) | (1u << 2), 0x03u},
+        {"sengokurance", (1u << 0) | (1u << 2), 0x0Fu},
         {"rance01", (1u << 2), 0x01u},
         {"rance02", (1u << 2) | (1u << 3), 0x01u},
         {"rance03", (1u << 2), 0},
@@ -1291,15 +1298,18 @@ int main(void)
         assert(r8_rows[5].adjustable && !r8_rows[5].confirm);
     }
 
-    /* Verify Sengoku Rance one-shot NG+ and Gallery actions require confirm and dispatch JSON. */
+    /* Verify Sengoku Rance actions (NG+, Gallery, batch items) and interactive Item Picker. */
     {
         SwitchMenuRow sr_rows[SWITCH_MENU_ROWS];
         s4_game = "sengokurance";
         s4_mask = 0;
+        s4_live_state_json = NULL;
         size_t sr_n = s4->options(NULL, true, sr_rows);
-        assert(sr_n == 8);
+        assert(sr_n == 10);
         assert(!sr_rows[6].adjustable && sr_rows[6].confirm);
         assert(!sr_rows[7].adjustable && sr_rows[7].confirm);
+        assert(!sr_rows[8].adjustable && sr_rows[8].confirm);
+        assert(!sr_rows[9].adjustable && sr_rows[9].confirm);
         char status[SWITCH_MENU_STATUS] = {0};
         s4_last_action[0] = 0;
         s4->activate(NULL, sr_rows[6].action, 0, status);
@@ -1310,6 +1320,48 @@ int main(void)
         s4->activate(NULL, sr_rows[7].action, 0, status);
         assert(!strcmp(s4_last_action, "{\"srUnlockGallery\":true}"));
         assert(strstr(status, "CG") != NULL);
+        s4_last_action[0] = 0;
+        status[0] = 0;
+        s4->activate(NULL, sr_rows[8].action, 0, status);
+        assert(!strcmp(s4_last_action, "{\"srGiveAllConsumables\":true}"));
+        s4_last_action[0] = 0;
+        status[0] = 0;
+        s4->activate(NULL, sr_rows[9].action, 0, status);
+        assert(!strcmp(s4_last_action, "{\"srGiveAllEquips\":true}"));
+
+        /* In-game with live srItems: 6 locks + 4 actions + 3 item picker rows = 13. */
+        s4_live_state_json =
+            "{\"inGame\":true,\"srItems\":["
+            "{\"itemId\":11,\"name\":\"Letter\",\"type\":1,\"count\":2,\"stackable\":true},"
+            "{\"itemId\":31,\"name\":\"Katana\",\"type\":2,\"count\":0,\"stackable\":false}"
+            "]}";
+        sr_n = s4->options(NULL, true, sr_rows);
+        assert(sr_n == 13);
+        assert(sr_rows[10].adjustable && sr_rows[11].adjustable && sr_rows[12].adjustable);
+        assert(strstr(sr_rows[11].label, "#11 Letter") != NULL);
+        assert(!strcmp(sr_rows[12].value, "x2"));
+        /* Step +1 on item 11 -> single srItemEdit count 3 */
+        s4_last_action[0] = 0;
+        s4->activate(NULL, sr_rows[12].action, 1, status);
+        assert(!strcmp(s4_last_action, "{\"srItemEdit\":{\"itemId\":11,\"count\":3}}"));
+        /* Next item -> #31 Katana, press A (direction=0) -> give (count 1) batched in srItemEdits */
+        s4->activate(NULL, sr_rows[11].action, 1, status);
+        sr_n = s4->options(NULL, true, sr_rows);
+        assert(sr_n == 13 && strstr(sr_rows[11].label, "#31 Katana") != NULL);
+        s4_last_action[0] = 0;
+        s4->activate(NULL, sr_rows[12].action, 0, status);
+        assert(strstr(s4_last_action, "\"srItemEdits\"") != NULL);
+        assert(strstr(s4_last_action, "\"itemId\":11") != NULL);
+        assert(strstr(s4_last_action, "\"itemId\":31") != NULL);
+        /* Batch grant followed by 20 individual edits preserves batch grant + override in final snapshot. */
+        s4->activate(NULL, sr_rows[8].action, 0, status);
+        assert(strstr(s4_last_action, "\"srGiveAllConsumables\":true") != NULL);
+        s4->activate(NULL, sr_rows[11].action, -1, status); /* back to #11 Letter (count 99) */
+        for (int step = 0; step < 20; ++step)
+            s4->activate(NULL, sr_rows[12].action, -1, status); /* 99 -> 79 */
+        assert(strstr(s4_last_action, "\"srGiveAllConsumables\":true") != NULL);
+        assert(strstr(s4_last_action, "\"itemId\":11,\"count\":79") != NULL);
+        s4_live_state_json = NULL;
     }
 
     /* Verify System 4 Quick Save and Audio Mixer subpages. */

@@ -1,5 +1,27 @@
 import Foundation
 
+struct SengokuItem: Identifiable, Equatable {
+    let itemId: Int
+    let name: String
+    let desc: String
+    let type: Int
+    let count: Int
+    let found: Bool
+    let stackable: Bool
+    let owner: String
+    var id: Int { itemId }
+
+    var typeLabelKey: String {
+        switch type {
+        case 1: return "消耗品"
+        case 2: return "可装备"
+        case 3: return "固定装备"
+        case 9: return "事件物品"
+        default: return "其他"
+        }
+    }
+}
+
 struct ModifierCharacter: Identifiable {
     let target: [String: Int]
     let name: String
@@ -589,6 +611,31 @@ struct ModifierGamePanel {
     static let srBattleActions = [
         cheat("敌方兵力设为 1", ["srBattle1HpEnemies": true]), srHealTroops, srResetActions,
     ]
+    static let srItemBatchCheats = [
+        cheat("全部消耗品 ×99", ["srGiveAllConsumables": true], highRisk: true),
+        cheat("全部普通装备", ["srGiveAllEquips": true], highRisk: true),
+    ]
+
+    static func sengokuItems(in state: [String: Any]) -> [SengokuItem] {
+        (state["srItems"] as? [[String: Any]] ?? []).compactMap { row in
+            guard let itemId = ModifierBridge.integer(row["itemId"]), itemId >= 1 else { return nil }
+            let name = (row["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let desc = (row["desc"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let type = ModifierBridge.integer(row["type"]) ?? 0
+            let count = ModifierBridge.integer(row["count"]) ?? 0
+            let found = (row["found"] as? Bool) ?? (ModifierBridge.integer(row["found"]).map { $0 != 0 } ?? (count > 0))
+            let stackable = (row["stackable"] as? Bool) ?? (type == 1 || (itemId == 5 && type == 9))
+            let owner = (row["owner"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return SengokuItem(itemId: itemId, name: name, desc: desc, type: type, count: count,
+                               found: found, stackable: stackable, owner: owner)
+        }
+    }
+
+    static func srItemEditAction(itemId: Int, count: Int, stackable: Bool) -> [String: Any] {
+        let clamped = max(0, min(stackable ? 99 : 1, count))
+        return ["srItemEdit": ["itemId": itemId, "count": clamped]]
+    }
     static let dohnaBattleActions = [
         cheat("敌方 HP 设为 1", ["ddBattle1HpEnemies": true]),
         cheat("削弱敌方全体", ["ddBattleWeakenEnemies": true]),

@@ -63,6 +63,92 @@ interface ActionResponsePayload {
   error?: string;
 }
 
+interface RawSrItemEntry {
+  itemId?: number;
+  name?: string;
+  desc?: string;
+  type?: number;
+  count?: number;
+  found?: boolean;
+  stackable?: boolean;
+  owner?: string;
+}
+
+interface SrItemEditInner {
+  itemId: number;
+  count: number;
+}
+
+interface SrItemEditPayload {
+  srItemEdit: SrItemEditInner;
+}
+
+class SrItemCategoryTab {
+  id: number;
+  label: string;
+
+  constructor(id: number, label: string) {
+    this.id = id;
+    this.label = label;
+  }
+}
+
+class SrItemEntry {
+  itemId: number;
+  name: string;
+  desc: string;
+  type: number;
+  count: number;
+  found: boolean;
+  stackable: boolean;
+  owner: string;
+
+  constructor(
+    itemId: number,
+    name: string,
+    desc: string,
+    type: number,
+    count: number,
+    found: boolean,
+    stackable: boolean,
+    owner: string
+  ) {
+    this.itemId = itemId;
+    this.name = name;
+    this.desc = desc;
+    this.type = type;
+    this.count = count;
+    this.found = found;
+    this.stackable = stackable;
+    this.owner = owner;
+  }
+}
+
+const SR_ITEM_CATEGORIES: SrItemCategoryTab[] = [
+  new SrItemCategoryTab(0, '全部'),
+  new SrItemCategoryTab(1, '消耗品'),
+  new SrItemCategoryTab(2, '可装备'),
+  new SrItemCategoryTab(3, '固定装备'),
+  new SrItemCategoryTab(9, '事件物品'),
+  new SrItemCategoryTab(-1, '已持有')
+];
+
+function srItemTypeLabel(type: number): string {
+  if (type === 1) {
+    return '消耗品';
+  }
+  if (type === 2) {
+    return '可装备';
+  }
+  if (type === 3) {
+    return '固定装备';
+  }
+  if (type === 9) {
+    return '事件物品';
+  }
+  return '其他';
+}
+
 class ModifierLockItem {
   bit: number;
   label: string;
@@ -384,7 +470,9 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
       new ModifierActionItem('sr_heal', '我方全员补满兵力', '{"srHealAllTroops":true}'),
       new ModifierActionItem('sr_1hp', '敌方兵力设为 1', '{"srBattle1HpEnemies":true}'),
       new ModifierActionItem('sr_ap', '恢复行动次数', '{"srRefillAp":true,"srResetAllActions":true}'),
-      new ModifierActionItem('sr_boost', '全军武将超强化', '{"srBoostAllParty":true}', true)
+      new ModifierActionItem('sr_boost', '全军武将超强化', '{"srBoostAllParty":true}', true),
+      new ModifierActionItem('sr_all_cons', '全部消耗品 ×99', '{"srGiveAllConsumables":true}', true),
+      new ModifierActionItem('sr_all_eq', '全部普通装备', '{"srGiveAllEquips":true}', true)
     ];
   }
   if (isEvenicleId(id)) {
@@ -667,6 +755,9 @@ export struct ModifierPanel {
   @State numericSectionTitle: string = '';
   @State numericFields: NumericFieldSpec[] = [];
   @State numericFormRevision: number = 0;
+  @State srItems: SrItemEntry[] = [];
+  @State srItemSearch: string = '';
+  @State srItemCategory: number = 0;
   @State pendingHighRiskLabel: string = '';
   @State pendingHighRiskPayload: string = '';
   @State rawStatePreview: string = '';
@@ -1037,6 +1128,108 @@ export struct ModifierPanel {
     }
 
     this.syncNumericFormFromState(resolvedGame, parsedStateRec);
+    this.syncSrItemsFromState(parsedStateRec);
+  }
+
+  private syncSrItemsFromState(stateRec: Record<string, Object> | null): void {
+    const parsed: SrItemEntry[] = [];
+    if (stateRec !== null) {
+      const rawItems: Object | undefined = stateRec['srItems'];
+      if (rawItems !== undefined && Array.isArray(rawItems)) {
+        const list: RawSrItemEntry[] = rawItems as RawSrItemEntry[];
+        for (let i = 0; i < list.length; i++) {
+          const entry: RawSrItemEntry = list[i];
+          if (entry.itemId === undefined || entry.name === undefined) {
+            continue;
+          }
+          const name: string = entry.name.trim();
+          if (entry.itemId < 1 || name.length === 0) {
+            continue;
+          }
+          parsed.push(new SrItemEntry(
+            Math.floor(entry.itemId),
+            name,
+            entry.desc !== undefined ? entry.desc.trim() : '',
+            entry.type !== undefined ? Math.floor(entry.type) : 0,
+            entry.count !== undefined ? Math.floor(entry.count) : 0,
+            entry.found === true,
+            entry.stackable === true,
+            entry.owner !== undefined ? entry.owner.trim() : ''
+          ));
+        }
+      }
+    }
+    this.srItems = parsed;
+  }
+
+  private filteredSrItems(): SrItemEntry[] {
+    const q: string = this.srItemSearch.trim().toLowerCase();
+    const out: SrItemEntry[] = [];
+    for (let i = 0; i < this.srItems.length; i++) {
+      const it: SrItemEntry = this.srItems[i];
+      const catOk: boolean = this.srItemCategory === 0
+        ? true
+        : (this.srItemCategory === -1 ? it.count > 0 : it.type === this.srItemCategory);
+      if (!catOk) {
+        continue;
+      }
+      if (q.length > 0) {
+        const idStr: string = it.itemId.toString();
+        const hit: boolean = it.name.toLowerCase().includes(q) ||
+          it.desc.toLowerCase().includes(q) ||
+          idStr === q ||
+          ('#' + idStr) === q;
+        if (!hit) {
+          continue;
+        }
+      }
+      out.push(it);
+    }
+    return out;
+  }
+
+  private srOwnedCount(): number {
+    let cnt: number = 0;
+    for (let i = 0; i < this.srItems.length; i++) {
+      if (this.srItems[i].count > 0) {
+        cnt += 1;
+      }
+    }
+    return cnt;
+  }
+
+  private applySrItemCount(item: SrItemEntry, nextCount: number): void {
+    const maxCnt: number = item.stackable ? 99 : 1;
+    const clamped: number = Math.max(0, Math.min(maxCnt, Math.floor(nextCount)));
+    const payload: SrItemEditPayload = {
+      srItemEdit: {
+        itemId: item.itemId,
+        count: clamped
+      }
+    };
+    const updated: SrItemEntry[] = [];
+    for (let i = 0; i < this.srItems.length; i++) {
+      const cur: SrItemEntry = this.srItems[i];
+      if (cur.itemId === item.itemId) {
+        updated.push(new SrItemEntry(
+          cur.itemId,
+          cur.name,
+          cur.desc,
+          cur.type,
+          clamped,
+          clamped > 0 ? true : cur.found,
+          cur.stackable,
+          clamped === 0 ? '' : cur.owner
+        ));
+      } else {
+        updated.push(cur);
+      }
+    }
+    this.srItems = updated;
+    const actionLabel: string = clamped === 0
+      ? `移除 ${item.name}`
+      : (item.stackable ? `${item.name} ×${clamped}` : `获得 ${item.name}`);
+    this.runAction(JSON.stringify(payload), actionLabel);
   }
 
   private toggleLockBit(bit: number, enabled: boolean): void {
@@ -1327,6 +1520,209 @@ export struct ModifierPanel {
             .borderRadius(16)
             .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
             .clip(true)
+          }
+
+          // Sengoku Rance Custom Item Picker Section
+          if (this.inGame && this.srItems.length > 0) {
+            Column({ space: 8 }) {
+              Row({ space: 8 }) {
+                Text('自选物品')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.readableAccent())
+                  .layoutWeight(1)
+
+                Text(`已持有 ${this.srOwnedCount()} / ${this.srItems.length}`)
+                  .fontSize(11)
+                  .fontColor('#9AA4B8')
+              }
+              .width('100%')
+
+              TextInput({
+                text: this.srItemSearch,
+                placeholder: '搜索物品名称 / 说明 / 编号…'
+              })
+                .width('100%')
+                .height(34)
+                .fontSize(12.5)
+                .fontColor('#F2F4F8')
+                .placeholderColor('#6E778B')
+                .backgroundColor('#12151E')
+                .borderRadius(10)
+                .border({ width: 1, color: '#2EFFFFFF' })
+                .padding({ left: 10, right: 10 })
+                .onChange((val: string) => {
+                  this.srItemSearch = val;
+                })
+
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                ForEach(
+                  SR_ITEM_CATEGORIES,
+                  (cat: SrItemCategoryTab) => {
+                    Text(cat.label)
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.srItemCategory === cat.id ? this.accentInk() : '#D6DCF0')
+                      .backgroundColor(this.srItemCategory === cat.id ? this.accentColor : '#252B3B')
+                      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                      .borderRadius(12)
+                      .margin({ right: 6, bottom: 6 })
+                      .onClick(() => {
+                        this.srItemCategory = cat.id;
+                      })
+                  },
+                  (cat: SrItemCategoryTab) => cat.id.toString()
+                )
+              }
+              .width('100%')
+
+              Row({ space: 8 }) {
+                Button('全部消耗品 ×99')
+                  .type(ButtonType.Capsule)
+                  .layoutWeight(1)
+                  .height(30)
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#F2F4F8')
+                  .backgroundColor('#252B3B')
+                  .onClick(() => {
+                    this.pendingHighRiskLabel = '全部消耗品 ×99';
+                    this.pendingHighRiskPayload = '{"srGiveAllConsumables":true}';
+                  })
+
+                Button('全部普通装备')
+                  .type(ButtonType.Capsule)
+                  .layoutWeight(1)
+                  .height(30)
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#F2F4F8')
+                  .backgroundColor('#252B3B')
+                  .onClick(() => {
+                    this.pendingHighRiskLabel = '全部普通装备';
+                    this.pendingHighRiskPayload = '{"srGiveAllEquips":true}';
+                  })
+              }
+              .width('100%')
+
+              Column({ space: 6 }) {
+                ForEach(
+                  this.filteredSrItems(),
+                  (item: SrItemEntry) => {
+                    Column({ space: 4 }) {
+                      Row({ space: 6 }) {
+                        Text(`#${item.itemId} ${item.name}`)
+                          .fontSize(12.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#F2F4F8')
+                          .layoutWeight(1)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+                        Text(item.count <= 0 ? '未持有' : (item.stackable ? `×${item.count}` : '已持有'))
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(item.count > 0 ? '#7FD79A' : '#8F9AB0')
+                      }
+                      .width('100%')
+
+                      Text(
+                        srItemTypeLabel(item.type) +
+                        (item.owner.length > 0 ? ` · 装备中：${item.owner}` : '') +
+                        (item.desc.length > 0 ? ` · ${item.desc}` : '')
+                      )
+                        .fontSize(10.5)
+                        .fontColor('#9AA4B8')
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
+
+                      Row({ space: 6 }) {
+                        Blank()
+                        if (item.stackable) {
+                          Button('+1')
+                            .type(ButtonType.Capsule)
+                            .height(26)
+                            .fontSize(11)
+                            .fontColor(this.accentInk())
+                            .backgroundColor(this.accentColor)
+                            .enabled(item.count < 99)
+                            .onClick(() => {
+                              this.applySrItemCount(item, item.count + 1);
+                            })
+
+                          Button('+10')
+                            .type(ButtonType.Capsule)
+                            .height(26)
+                            .fontSize(11)
+                            .fontColor('#F2F4F8')
+                            .backgroundColor('#252B3B')
+                            .enabled(item.count < 99)
+                            .onClick(() => {
+                              this.applySrItemCount(item, item.count + 10);
+                            })
+
+                          Button('99')
+                            .type(ButtonType.Capsule)
+                            .height(26)
+                            .fontSize(11)
+                            .fontColor('#F2F4F8')
+                            .backgroundColor('#252B3B')
+                            .enabled(item.count < 99)
+                            .onClick(() => {
+                              this.applySrItemCount(item, 99);
+                            })
+
+                          Button('清0')
+                            .type(ButtonType.Capsule)
+                            .height(26)
+                            .fontSize(11)
+                            .fontColor('#FF9B9B')
+                            .backgroundColor('#3A1F25')
+                            .enabled(item.count > 0)
+                            .onClick(() => {
+                              this.applySrItemCount(item, 0);
+                            })
+                        } else if (item.count > 0) {
+                          Button('移除')
+                            .type(ButtonType.Capsule)
+                            .height(26)
+                            .fontSize(11)
+                            .fontColor('#FF9B9B')
+                            .backgroundColor('#3A1F25')
+                            .onClick(() => {
+                              this.applySrItemCount(item, 0);
+                            })
+                        } else {
+                          Button('获得')
+                            .type(ButtonType.Capsule)
+                            .height(26)
+                            .fontSize(11)
+                            .fontColor(this.accentInk())
+                            .backgroundColor(this.accentColor)
+                            .onClick(() => {
+                              this.applySrItemCount(item, 1);
+                            })
+                        }
+                      }
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .padding(10)
+                    .backgroundColor(item.count > 0 ? '#182824' : '#161923')
+                    .borderRadius(12)
+                    .border({ width: 1, color: item.count > 0 ? '#337FD79A' : '#1AFFFFFF' })
+                  },
+                  (item: SrItemEntry) => `${item.itemId}_${item.count}_${item.owner}`
+                )
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor(CARD_SURFACE_DARK)
+            .borderRadius(16)
+            .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
           }
 
           // Persistent locks

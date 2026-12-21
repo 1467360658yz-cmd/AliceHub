@@ -883,6 +883,9 @@ struct ModifierView: View {
                     .navigationTitle("战斗指令")
                     .navigationBarTitleDisplayMode(.inline)
                 }.disabled(live["inGame"] as? Bool != true)
+                NavigationLink("自选物品") {
+                    SengokuItemPickerView(live: $live) { refreshID += 1 }
+                }.disabled(live["inGame"] as? Bool != true)
             }
             if !panel.resources.isEmpty || panel.resourceAction != nil {
                 editorLink(panel.resourceTitle, fields: panel.resources, summary: resourceSummary(panel.game.id),
@@ -1129,5 +1132,185 @@ struct ModifierView: View {
             }
         }
         mask = value
+    }
+}
+
+private struct SengokuItemPickerView: View {
+    @Binding var live: [String: Any]
+    let onRefresh: () -> Void
+    @HubLocalizedText private var localized
+    @State private var searchText = ""
+    @State private var category = 0
+    @State private var optimisticCounts: [Int: Int] = [:]
+    @State private var pendingBatch: ModifierCheat?
+
+    private var rawItems: [SengokuItem] {
+        ModifierGamePanel.sengokuItems(in: live)
+    }
+
+    private func effectiveCount(for item: SengokuItem) -> Int {
+        optimisticCounts[item.itemId] ?? item.count
+    }
+
+    private var ownedCount: Int {
+        rawItems.filter { effectiveCount(for: $0) > 0 }.count
+    }
+
+    private var filteredItems: [SengokuItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return rawItems.filter { item in
+            let cnt = effectiveCount(for: item)
+            let catOk: Bool
+            switch category {
+            case 0: catOk = true
+            case -1: catOk = cnt > 0
+            default: catOk = item.type == category
+            }
+            guard catOk else { return false }
+            if q.isEmpty { return true }
+            return item.name.lowercased().contains(q)
+                || item.desc.lowercased().contains(q)
+                || "\(item.itemId)" == q
+                || "#\(item.itemId)" == q
+        }
+    }
+
+    private func applyCount(_ count: Int, to item: SengokuItem) {
+        let clamped = max(0, min(item.stackable ? 99 : 1, count))
+        optimisticCounts[item.itemId] = clamped
+        ModifierBridge.send(ModifierGamePanel.srItemEditAction(itemId: item.itemId, count: clamped, stackable: item.stackable))
+        let targetId = item.itemId
+        Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            onRefresh()
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if optimisticCounts[targetId] == clamped {
+                optimisticCounts.removeValue(forKey: targetId)
+            }
+        }
+    }
+
+    var body: some View {
+        let allItems = rawItems
+        let shown = filteredItems
+        Form {
+            Section {
+                TextField(localized("搜索物品名称、说明或编号"), text: $searchText)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                Picker(localized("分类"), selection: $category) {
+                    Text("全部").tag(0)
+                    Text("消耗品").tag(1)
+                    Text("可装备").tag(2)
+                    Text("固定装备").tag(3)
+                    Text("事件物品").tag(9)
+                    Text("已持有").tag(-1)
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section {
+                ForEach(ModifierGamePanel.srItemBatchCheats) { batch in
+                    Button(batch.label(in: localized.language)) {
+                        pendingBatch = batch
+                    }
+                }
+            } header: { Text("批量获取") }
+
+            Section {
+                if allItems.isEmpty {
+                    Text("暂无物品数据").foregroundColor(.secondary)
+                } else if shown.isEmpty {
+                    Text("没有匹配的物品").foregroundColor(.secondary)
+                } else {
+                    ForEach(shown) { item in
+                        let cnt = effectiveCount(for: item)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text("#\(item.itemId) \(item.name)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(cnt <= 0 ? localized("未持有") : (item.stackable ? "×\(cnt)" : localized("已持有")))
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(cnt > 0 ? .accentColor : .secondary)
+                                    .monospacedDigit()
+                            }
+                            let ownerText = (cnt > 0 && !item.owner.isEmpty) ? localized("装备中：%@", item.owner) : ""
+                            let subtitle = [localized(item.typeLabelKey), ownerText, item.desc]
+                                .filter { !$0.isEmpty }
+                                .joined(separator: " · ")
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                            HStack(spacing: 8) {
+                                Spacer()
+                                if item.stackable {
+                                    Button("+1") { applyCount(cnt + 1, to: item) }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(cnt >= 99)
+                                    Button("+10") { applyCount(cnt + 10, to: item) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(cnt >= 99)
+                                    Button("99") { applyCount(99, to: item) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(cnt >= 99)
+                                    Button("清0", role: .destructive) { applyCount(0, to: item) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(cnt <= 0)
+                                } else if cnt > 0 {
+                                    Button("移除", role: .destructive) { applyCount(0, to: item) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                } else {
+                                    Button("获得") { applyCount(1, to: item) }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } header: {
+                Text(localized("已持有 %lld / %lld · 显示 %lld 项", ownedCount, allItems.count, shown.count))
+            }
+        }
+        .modifier(HubListStyle())
+        .navigationTitle("自选物品")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("刷新") {
+                    optimisticCounts.removeAll()
+                    onRefresh()
+                }
+            }
+        }
+        .alert(
+            localized("确认高危修改"),
+            isPresented: Binding(get: { pendingBatch != nil }, set: { if !$0 { pendingBatch = nil } }),
+            presenting: pendingBatch
+        ) { batch in
+            Button("确认执行", role: .destructive) {
+                ModifierBridge.send(batch.action)
+                optimisticCounts.removeAll()
+                Task {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    onRefresh()
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { batch in
+            Text(localized("即将执行「%@」。此操作会大幅修改当前游戏进度或批量角色/资源数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？",
+                           batch.label(in: localized.language)))
+        }
     }
 }
