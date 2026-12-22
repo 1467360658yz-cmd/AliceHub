@@ -418,6 +418,9 @@
     <string name="update_downloading_title">Downloading AliceHub %1$s</string>
     <string name="update_downloading_preparing">Downloading update…</string>
     <string name="update_downloading_percent">Downloading… %1$d%%</string>
+    <string name="update_downloading_fallback_percent">Downloading from an alternate source… %1$d%%</string>
+    <string name="update_package_rejected">Android could not verify the APK package name or signing certificate</string>
+    <string name="update_save_failed">Could not save the update package</string>
     <string name="update_verifying_package">Verifying APK integrity…</string>
     <string name="update_download_failed_title">Update Download Failed</string>
     <string name="update_download_failed_message">Could not download or verify the update package. Please retry or download from GitHub.</string>

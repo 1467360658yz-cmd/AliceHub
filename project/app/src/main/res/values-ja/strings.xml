@@ -411,6 +411,9 @@
     <string name="update_downloading_title">AliceHub %1$s をダウンロード中</string>
     <string name="update_downloading_preparing">更新パッケージをダウンロード中…</string>
     <string name="update_downloading_percent">ダウンロード中… %1$d%%</string>
+    <string name="update_downloading_fallback_percent">別の配信元からダウンロード中… %1$d%%</string>
+    <string name="update_package_rejected">Android がパッケージ名または署名証明書を確認できませんでした</string>
+    <string name="update_save_failed">更新パッケージを保存できませんでした</string>
     <string name="update_verifying_package">APK を検証中…</string>
     <string name="update_download_failed_title">ダウンロードに失敗しました</string>
     <string name="update_download_failed_message">更新パッケージのダウンロードまたは検証に失敗しました。再試行するかリリースページから取得してください。</string>

@@ -411,6 +411,9 @@
     <string name="update_downloading_title">正在下载 AliceHub %1$s</string>
     <string name="update_downloading_preparing">正在下载更新包…</string>
     <string name="update_downloading_percent">下载中… %1$d%%</string>
+    <string name="update_downloading_fallback_percent">正在从备用源下载… %1$d%%</string>
+    <string name="update_package_rejected">Android 无法验证安装包的包名或签名证书</string>
+    <string name="update_save_failed">无法保存更新包</string>
     <string name="update_verifying_package">正在校验安装包…</string>
     <string name="update_download_failed_title">更新下载失败</string>
     <string name="update_download_failed_message">未能下载或校验更新包，请重试或前往发布页手动下载。</string>
