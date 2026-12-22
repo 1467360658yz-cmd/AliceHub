@@ -97,6 +97,7 @@ cp "$source_dir/xsystem35/licenses/mincho.txt" "$dest_dir/mincho"
 # Platform-specific components
 case "$platform" in
   android)
+    cp "$build_dir/ffmpeg-prefix/src/ffmpeg/COPYING.LGPLv2.1" "$dest_dir/FFmpeg"
     cp "$source_dir/licenses/third_party/kotlin.txt" "$dest_dir/kotlin"
     cp "$source_dir/licenses/third_party/commonmark.txt" "$dest_dir/commonmark"
     ;;

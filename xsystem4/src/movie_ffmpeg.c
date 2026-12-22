@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +31,7 @@
 #include "system4.h"
 
 #include "gfx/gfx.h"
-#include "movie.h"
+#include "movie_ffmpeg.h"
 #include "mixer.h"
 #include "sprite.h"
 #include "sts_mixer.h"
@@ -43,10 +44,10 @@ struct decoder {
 	AVCodecContext *ctx;
 	AVFrame *frame;
 	AVFifo *queue;
-	bool finished;
+	atomic_bool finished;
 };
 
-struct movie_context {
+struct ff_movie {
 	AVFormatContext *format_ctx;
 	bool format_eof;
 	SDL_mutex *format_mutex;  // also protects video.queue and audio.queue
@@ -73,15 +74,11 @@ struct movie_context {
 
 	sts_mixer_stream_t sts_stream;
 	int bytes_per_sample;
-	int voice;
-	int volume;
-	bool playing;
-	bool skipped;
-
 	// Time keeping data. Written by audio handler and referenced by video
 	// handler (i.e. we sync the video to the audio).
 	double stream_time;  // in seconds
 	uint32_t wall_time_ms;
+	uint64_t audio_samples;
 	SDL_mutex *timer_mutex;
 };
 
@@ -110,31 +107,38 @@ static bool init_decoder(struct decoder *dec, AVStream *stream)
 	if (!codec)
 		return false;
 	dec->ctx = avcodec_alloc_context3(codec);
-	if (avcodec_parameters_to_context(dec->ctx, stream->codecpar) < 0)
+	if (!dec->ctx || avcodec_parameters_to_context(dec->ctx, stream->codecpar) < 0)
 		return false;
-	dec->ctx->thread_count = 0;
+	dec->ctx->thread_count = 2;
 	if (avcodec_open2(dec->ctx, codec, NULL) != 0)
 		return false;
 	dec->frame = av_frame_alloc();
 	dec->queue = av_fifo_alloc2(0, sizeof(AVPacket*), AV_FIFO_FLAG_AUTO_GROW);
-	return true;
+	return dec->queue && dec->frame;
 }
 
-static void read_packet(struct movie_context *mc)
+static void read_packet(struct ff_movie *mc)
 {
 	if (mc->format_eof)
 		return;
 
 	AVPacket *packet = av_packet_alloc();
-	if (!packet)
+	if (!packet) {
+		mc->format_eof = true;
 		return;
+	}
 
 	while (av_read_frame(mc->format_ctx, packet) == 0) {
-		if (mc->video.stream && packet->stream_index == mc->video.stream->index) {
-			av_fifo_write(mc->video.queue, &packet, 1);
-			return;
-		} else if (mc->audio.stream && packet->stream_index == mc->audio.stream->index) {
-			av_fifo_write(mc->audio.queue, &packet, 1);
+		struct decoder *dec = NULL;
+		if (mc->video.stream && packet->stream_index == mc->video.stream->index)
+			dec = &mc->video;
+		else if (mc->audio.stream && packet->stream_index == mc->audio.stream->index)
+			dec = &mc->audio;
+		if (dec && !dec->finished) {
+			if (av_fifo_write(dec->queue, &packet, 1) < 0) {
+				av_packet_free(&packet);
+				mc->format_eof = true;
+			}
 			return;
 		}
 		av_packet_unref(packet);
@@ -148,7 +152,7 @@ static void read_packet(struct movie_context *mc)
 		av_fifo_write(mc->audio.queue, &packet, 1);
 }
 
-static void preload_packets(struct movie_context *mc)
+static void preload_packets(struct ff_movie *mc)
 {
 	SDL_LockMutex(mc->format_mutex);
 	while (!mc->format_eof) {
@@ -161,7 +165,7 @@ static void preload_packets(struct movie_context *mc)
 	SDL_UnlockMutex(mc->format_mutex);
 }
 
-static bool decode_frame(struct decoder *dec, struct movie_context *mc)
+static bool decode_frame(struct decoder *dec, struct ff_movie *mc)
 {
 	if (!dec->ctx || !dec->queue) {
 		dec->finished = true;
@@ -184,22 +188,23 @@ static bool decode_frame(struct decoder *dec, struct movie_context *mc)
 		if ((ret = avcodec_send_packet(dec->ctx, packet)) != 0) {
 			if (packet)
 				av_packet_free(&packet);
+			dec->finished = true;
 			WARNING("avcodec_send_packet failed: %d", ret);
 			return false;
 		}
 		if (packet)
 			av_packet_free(&packet);
 	}
-	if (ret == AVERROR_EOF)
+	if (ret < 0)
 		dec->finished = true;
-	else if (ret)
+	if (ret < 0 && ret != AVERROR_EOF)
 		WARNING("avcodec_receive_frame failed: %d", ret);
 	return ret == 0;
 }
 
 static int audio_callback(sts_mixer_sample_t *sample, void *data)
 {
-	struct movie_context *mc = data;
+	struct ff_movie *mc = data;
 	assert(sample == &mc->sts_stream.sample);
 
 	if (!mc->audio.ctx || mc->audio.ctx->sample_rate <= 0 || !decode_frame(&mc->audio, mc)) {
@@ -207,7 +212,6 @@ static int audio_callback(sts_mixer_sample_t *sample, void *data)
 		sample->length = 0;
 		sample->data = NULL;
 		mc->audio.finished = true;
-		mc->voice = -1;
 		return STS_STREAM_COMPLETE;
 	}
 	const int out_channels = 2;
@@ -217,14 +221,12 @@ static int audio_callback(sts_mixer_sample_t *sample, void *data)
 		sample->length = 0;
 		sample->data = NULL;
 		mc->audio.finished = true;
-		mc->voice = -1;
 		return STS_STREAM_COMPLETE;
 	}
 	unsigned samples = mc->audio.frame->nb_samples;
 	if (samples == 0) {
 		sample->length = 0;
 		mc->audio.finished = true;
-		mc->voice = -1;
 		return STS_STREAM_COMPLETE;
 	}
 	if (samples * out_channels != sample->length) {
@@ -298,23 +300,21 @@ static int audio_callback(sts_mixer_sample_t *sample, void *data)
 		}
 	}
 
-	// Update the timestamp.
+	// The mixer is about to consume the first sample in this block.
 	SDL_LockMutex(mc->timer_mutex);
-	mc->stream_time += (double)samples / mc->audio.ctx->sample_rate;
+	mc->stream_time = (double)mc->audio_samples / mc->audio.ctx->sample_rate;
+	mc->audio_samples += samples;
 	mc->wall_time_ms = SDL_GetTicks();
 	SDL_UnlockMutex(mc->timer_mutex);
 	return STS_STREAM_CONTINUE;
 }
 
-static struct movie_context **active_movies = NULL;
-static int nr_active_movies = 0;
-static int cap_active_movies = 0;
-static uint32_t movie_playback_seq = 0;
+static int nr_movies;
 static Shader movie_shader;
 
 static void prepare_movie_shader(possibly_unused struct gfx_render_job *job, void *data)
 {
-	struct movie_context *mc = data;
+	struct ff_movie *mc = data;
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, mc->yuv_textures[0]);
 	glActiveTexture(GL_TEXTURE1);
@@ -340,7 +340,7 @@ static void load_movie_shader(void)
 	gfx_register_reset_callback(movie_shader_on_gl_reset, NULL);
 }
 
-static void movie_alloc_yuv_textures(struct movie_context *mc)
+static void movie_alloc_yuv_textures(struct ff_movie *mc)
 {
 	glGenTextures(3, mc->yuv_textures);
 	for (int i = 0; i < 3; i++) {
@@ -354,7 +354,7 @@ static void movie_alloc_yuv_textures(struct movie_context *mc)
 
 static void movie_mc_on_gl_reset(void *user)
 {
-	struct movie_context *mc = user;
+	struct ff_movie *mc = user;
 	if (!mc)
 		return;
 	memset(mc->yuv_textures, 0, sizeof(mc->yuv_textures));
@@ -379,7 +379,7 @@ static bool frame_is_yuv420p(const AVFrame *frame)
 	return true;
 }
 
-static void update_yuv_plane(GLenum unit, struct movie_context *mc, int idx,
+static void update_yuv_plane(GLenum unit, struct ff_movie *mc, int idx,
 		const uint8_t *data, int w, int h, int stride)
 {
 	glActiveTexture(unit);
@@ -394,55 +394,21 @@ static void update_yuv_plane(GLenum unit, struct movie_context *mc, int idx,
 	}
 }
 
-static void register_movie(struct movie_context *mc)
+struct ff_movie *ff_movie_load(const char *path)
 {
-	if (!mc)
-		return;
-	for (int i = 0; i < nr_active_movies; i++) {
-		if (active_movies[i] == mc)
-			return;
-	}
-	if (nr_active_movies == cap_active_movies) {
-		cap_active_movies = cap_active_movies ? cap_active_movies * 2 : 4;
-		active_movies = xrealloc(active_movies, sizeof(struct movie_context*) * cap_active_movies);
-	}
-	active_movies[nr_active_movies++] = mc;
-}
-
-static void unregister_movie(struct movie_context *mc)
-{
-	for (int i = 0; i < nr_active_movies; i++) {
-		if (active_movies[i] == mc) {
-			active_movies[i] = active_movies[--nr_active_movies];
-			return;
-		}
-	}
-}
-
-struct movie_context *movie_load(const char *filename)
-{
-	if (!filename)
-		return NULL;
-	struct movie_context *mc = xcalloc(1, sizeof(struct movie_context));
-	mc->voice = -1;
-	char *path = gamedir_path_icase(filename);
-	if (!path) {
-		WARNING("%s: file does not exist", filename);
-		movie_free(mc);
-		return NULL;
-	}
+	struct ff_movie *mc = xcalloc(1, sizeof(*mc));
+	nr_movies++;
+	const AVInputFormat *asf = av_find_input_format("asf");
 	int ret;
-	if ((ret = avformat_open_input(&mc->format_ctx, path, NULL, NULL)) != 0) {
-		WARNING("%s: avformat_open_input failed: %d", path, ret);
-		free(path);
-		movie_free(mc);
+	if (!asf || avformat_open_input(&mc->format_ctx, path, asf, NULL) < 0) {
+		WARNING("%s: cannot open ASF movie", path);
+		ff_movie_free(mc);
 		return NULL;
 	}
-	free(path);
 
 	if ((ret = avformat_find_stream_info(mc->format_ctx, NULL)) < 0) {
 		WARNING("avformat_find_stream_info failed: %d", ret);
-		movie_free(mc);
+		ff_movie_free(mc);
 		return NULL;
 	}
 
@@ -462,9 +428,9 @@ struct movie_context *movie_load(const char *filename)
 			break;
 		}
 	}
-	if (!init_decoder(&mc->video, video_stream)) {
+	if (!init_decoder(&mc->video, video_stream) || mc->video.ctx->width <= 0 || mc->video.ctx->height <= 0) {
 		WARNING("Cannot initialize video decoder");
-		movie_free(mc);
+		ff_movie_free(mc);
 		return NULL;
 	}
 	if (audio_stream) {
@@ -478,28 +444,28 @@ struct movie_context *movie_load(const char *filename)
 		mc->audio.finished = true;
 	}
 
-	NOTICE("video: %d x %d, %s", mc->video.ctx->width, mc->video.ctx->height, av_get_pix_fmt_name(mc->video.ctx->pix_fmt));
+	NOTICE("ASF video: %s, %d x %d", mc->video.ctx->codec->name, mc->video.ctx->width, mc->video.ctx->height);
 	if (mc->audio.ctx) {
-		NOTICE("audio: %d hz, %d channels, %s", mc->audio.ctx->sample_rate, mc->audio.ctx->ch_layout.nb_channels, av_get_sample_fmt_name(mc->audio.ctx->sample_fmt));
+		NOTICE("ASF audio: %s, %d Hz, %d channels", mc->audio.ctx->codec->name, mc->audio.ctx->sample_rate, mc->audio.ctx->ch_layout.nb_channels);
 	} else {
 		NOTICE("audio: none");
 	}
 
 	mc->format_mutex = SDL_CreateMutex();
 	mc->timer_mutex = SDL_CreateMutex();
-	mc->volume = 100;
+	if (!mc->format_mutex || !mc->timer_mutex) {
+		ff_movie_free(mc);
+		return NULL;
+	}
 
 	preload_packets(mc);
-	register_movie(mc);
 	return mc;
 }
 
-void movie_free(struct movie_context *mc)
+void ff_movie_free(struct ff_movie *mc)
 {
 	if (!mc)
 		return;
-	unregister_movie(mc);
-	mc->voice = -1;
 	mixer_stream_stop_stream(&mc->sts_stream);
 	if (mc->sts_stream.sample.data)
 		free(mc->sts_stream.sample.data);
@@ -523,8 +489,8 @@ void movie_free(struct movie_context *mc)
 	memset(mc->yuv_textures, 0, sizeof(mc->yuv_textures));
 	memset(mc->yuv_tex_w, 0, sizeof(mc->yuv_tex_w));
 	memset(mc->yuv_tex_h, 0, sizeof(mc->yuv_tex_h));
-	if (nr_active_movies == 0 && movie_shader.program) {
-		if (SDL_GL_GetCurrentContext() && glIsProgram(movie_shader.program))
+	if (--nr_movies == 0) {
+		if (movie_shader.program && SDL_GL_GetCurrentContext() && glIsProgram(movie_shader.program))
 			glDeleteProgram(movie_shader.program);
 		gfx_unregister_reset_callback(movie_shader_on_gl_reset, NULL);
 		memset(&movie_shader, 0, sizeof(movie_shader));
@@ -542,21 +508,20 @@ void movie_free(struct movie_context *mc)
 	free(mc);
 }
 
-bool movie_play(struct movie_context *mc)
+void ff_movie_stop(struct ff_movie *mc)
 {
-	if (!mc)
-		return false;
-	mc->voice = -1;
 	mixer_stream_stop_stream(&mc->sts_stream);
-	mc->skipped = false;
-	mc->playing = true;
-	movie_playback_seq++;
+}
+
+void ff_movie_play(struct ff_movie *mc, int volume)
+{
+	ff_movie_stop(mc);
+	mc->audio_samples = 0;
 	mc->stream_time = 0.0;
 	mc->wall_time_ms = SDL_GetTicks();
 	if (!mc->audio.ctx || mc->audio.ctx->sample_rate <= 0 || mc->audio.ctx->ch_layout.nb_channels <= 0) {
 		mc->audio.finished = true;
-		mc->voice = -1;
-		return true;
+		return;
 	}
 	// Start the audio stream.
 	mc->sts_stream.userdata = mc;
@@ -585,21 +550,14 @@ bool movie_play(struct movie_context *mc)
 	default:
 		WARNING("Unsupported audio format %d; playing silently", mc->audio.ctx->sample_fmt);
 		mc->audio.finished = true;
-		mc->voice = -1;
-		return true;
+		return;
 	}
-	mc->voice = mixer_stream_play(&mc->sts_stream, mc->volume);
-	if (mc->voice < 0)
+	if (mixer_stream_play(&mc->sts_stream, volume) < 0)
 		mc->audio.finished = true;
-	return true;
 }
 
-bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
+bool ff_movie_draw(struct ff_movie *mc, struct sact_sprite *sprite)
 {
-	if (!mc)
-		return false;
-	if (mc->skipped)
-		return sprite != NULL;
 	if (!mc->video.ctx || mc->video.ctx->width <= 0 || mc->video.ctx->height <= 0)
 		return false;
 
@@ -612,27 +570,26 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 		return false;
 	}
 
-	// Decode a frame, unless we already have one.
-	if (!mc->has_pending_video_frame && !decode_frame(&mc->video, mc))
-		return mc->video.finished;
-
-	// If the frame's timestamp is in the future, save the frame and return.
-	int64_t ts = mc->video.frame->best_effort_timestamp;
-	double pts = (ts != AV_NOPTS_VALUE) ? av_q2d(mc->video.stream->time_base) * (double)ts : 0.0;
+	// The audio stream may have a short tail after the last video frame.
+	if (mc->video.finished)
+		return true;
 	SDL_LockMutex(mc->timer_mutex);
 	double now = mc->stream_time + (SDL_GetTicks() - mc->wall_time_ms) / 1000.0;
 	SDL_UnlockMutex(mc->timer_mutex);
-	if (pts > now) {
-		mc->has_pending_video_frame = true;
-		// We have spare time, let's buffer some packets.
-		preload_packets(mc);
-		return true;
-	}
-	int skipped = 0;
-	while (pts + 0.04 < now && skipped < 8 && decode_frame(&mc->video, mc)) {
-		ts = mc->video.frame->best_effort_timestamp;
-		pts = (ts != AV_NOPTS_VALUE) ? av_q2d(mc->video.stream->time_base) * (double)ts : now;
-		skipped++;
+	for (int skipped = 0; ; skipped++) {
+		// receive_frame clears its output even at EOF. Never render a cleared frame.
+		if (!mc->has_pending_video_frame && !decode_frame(&mc->video, mc))
+			return mc->video.finished;
+		int64_t ts = mc->video.frame->best_effort_timestamp;
+		double pts = ts == AV_NOPTS_VALUE ? now : av_q2d(mc->video.stream->time_base) * ts;
+		if (pts > now) {
+			mc->has_pending_video_frame = true;
+			preload_packets(mc);
+			return true;
+		}
+		mc->has_pending_video_frame = false;
+		if (pts + 0.04 >= now || skipped >= 8)
+			break;
 	}
 
 	AVFrame *frame = mc->video.frame;
@@ -692,8 +649,6 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 			.data = mc
 		};
 		gfx_render(&job);
-
-		mc->has_pending_video_frame = false;
 
 		if (sprite_tex) {
 			gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
@@ -774,7 +729,6 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 	sws_scale(mc->sws_ctx, (const uint8_t **)frame->data, frame->linesize,
 		 0, src_h, mc->sws_frame->data, mc->sws_frame->linesize);
 	gfx_update_texture_with_pixels(texture, mc->sws_buf);
-	mc->has_pending_video_frame = false;
 
 	if (sprite) {
 		sprite_dirty(sprite);
@@ -788,153 +742,38 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 	return true;
 }
 
-bool movie_is_end(struct movie_context *mc)
+bool ff_movie_is_end(struct ff_movie *mc)
 {
-	if (!mc || mc->skipped)
-		return true;
 	return mc->video.finished && mc->audio.finished;
 }
 
-int movie_get_position(struct movie_context *mc)
+int ff_movie_get_position(struct ff_movie *mc)
 {
-	if (!mc)
-		return 0;
 	SDL_LockMutex(mc->timer_mutex);
-	int ms = mc->wall_time_ms ? mc->stream_time * 1000 + SDL_GetTicks() - mc->wall_time_ms : 0;
+	int ms = mc->stream_time * 1000 + (SDL_GetTicks() - mc->wall_time_ms);
 	SDL_UnlockMutex(mc->timer_mutex);
 	return ms;
 }
 
-bool movie_set_volume(struct movie_context *mc, int volume)
+void ff_movie_set_volume(struct ff_movie *mc, int volume)
 {
-	if (!mc)
-		return false;
-	if (volume < 0)
-		volume = 0;
-	else if (volume > 100)
-		volume = 100;
-	mc->volume = volume;
 	mixer_stream_set_volume_stream(&mc->sts_stream, volume);
-	return true;
 }
 
-
-struct movie_context *movie_load_apeg(const char *filename, int sound_id, int sound_group)
-{
-	(void)filename; (void)sound_id; (void)sound_group;
-	return NULL;
-}
-
-bool movie_play_at(struct movie_context *mc, int time_ms)
-{
-	(void)time_ms;
-	return mc ? movie_play(mc) : false;
-}
-
-bool movie_set_time(struct movie_context *mc, int time_ms)
-{
-	(void)mc; (void)time_ms;
-	return false;
-}
-
-int movie_get_end_time(struct movie_context *mc)
-{
-	(void)mc;
-	return 0;
-}
-
-int movie_get_width(struct movie_context *mc)
+int ff_movie_get_width(struct ff_movie *mc)
 {
 	return mc && mc->video.ctx ? mc->video.ctx->width : 0;
 }
 
-int movie_get_height(struct movie_context *mc)
+int ff_movie_get_height(struct ff_movie *mc)
 {
 	return mc && mc->video.ctx ? mc->video.ctx->height : 0;
 }
 
-bool movie_has_active_playback(void)
+void ff_movie_resume(struct ff_movie *mc, uint32_t delta, uint32_t now)
 {
-	for (int i = 0; i < nr_active_movies; i++) {
-		struct movie_context *mc = active_movies[i];
-		if (mc && mc->playing && !mc->skipped && !movie_is_end(mc))
-			return true;
-	}
-	return false;
-}
-
-uint32_t movie_get_playback_seq(void)
-{
-	return movie_playback_seq;
-}
-
-bool movie_skip_active(void)
-{
-	bool skipped_any = false;
-	for (int i = 0; i < nr_active_movies; i++) {
-		struct movie_context *mc = active_movies[i];
-		if (mc && mc->playing && !mc->skipped && !movie_is_end(mc)) {
-			mc->skipped = true;
-			mc->playing = false;
-			mc->voice = -1;
-			mixer_stream_stop_stream(&mc->sts_stream);
-			skipped_any = true;
-		}
-	}
-	return skipped_any;
-}
-
-
-static bool movie_bg_paused = false;
-static uint32_t movie_bg_pause_tick = 0;
-
-static uint32_t shift_movie_tick_clamped(uint32_t tick, uint32_t delta, uint32_t now_ticks)
-{
-	uint32_t shifted = tick + delta;
-	if ((int32_t)(now_ticks - shifted) < 0)
-		return now_ticks;
-	return shifted;
-}
-
-void movie_on_background(bool paused)
-{
-	if (paused) {
-		if (!movie_bg_paused) {
-			movie_bg_paused = true;
-			movie_bg_pause_tick = SDL_GetTicks();
-		}
-		return;
-	}
-	if (!movie_bg_paused)
-		return;
-	uint32_t now_ticks = SDL_GetTicks();
-	uint32_t delta = now_ticks - movie_bg_pause_tick;
-	movie_bg_paused = false;
-	for (int i = 0; i < nr_active_movies; i++) {
-		struct movie_context *mc = active_movies[i];
-		if (!mc || !mc->playing || mc->skipped)
-			continue;
-		SDL_LockMutex(mc->timer_mutex);
-		if (mc->wall_time_ms) {
-			uint32_t shifted = shift_movie_tick_clamped(mc->wall_time_ms, delta, now_ticks);
-			mc->wall_time_ms = shifted ? shifted : 1;
-		}
-		SDL_UnlockMutex(mc->timer_mutex);
-	}
-}
-
-void movie_end_session(void)
-{
-	movie_bg_paused = false;
-	movie_bg_pause_tick = 0;
-	if (movie_shader.program && SDL_GL_GetCurrentContext() && glIsProgram(movie_shader.program))
-		glDeleteProgram(movie_shader.program);
-	gfx_unregister_reset_callback(movie_shader_on_gl_reset, NULL);
-	memset(&movie_shader, 0, sizeof(movie_shader));
-	movie_skip_active();
-	if (nr_active_movies == 0) {
-		free(active_movies);
-		active_movies = NULL;
-		cap_active_movies = 0;
-	}
+	SDL_LockMutex(mc->timer_mutex);
+	uint32_t shifted = mc->wall_time_ms + delta;
+	mc->wall_time_ms = (int32_t)(now - shifted) < 0 ? now : shifted;
+	SDL_UnlockMutex(mc->timer_mutex);
 }

@@ -1638,6 +1638,11 @@ int SDL_UnlockMutex(SDL_mutex *m) { (void)m; return 0; }
 Uint32 SDL_GetTicks(void) { return 0; }
 void SDL_Delay(Uint32 ms) { (void)ms; }
 
+int vm_time(void) { return SDL_GetTicks(); }
+void vm_sleep(int ms) { SDL_Delay(ms); }
+void glTexSubImage2D(GLenum t, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void *pixels) {}
+void gfx_copy_stretch_blend_amap(Texture *dst, int dx, int dy, int dw, int dh, Texture *src, int sx, int sy, int sw, int sh) {}
+
 const char *display_utf0(const char *s) { return s; }
 char *gamedir_path_icase(const char *p) { (void)p; return NULL; }
 int gfx_init(void) { g_gfx_init_calls++; return 0; }

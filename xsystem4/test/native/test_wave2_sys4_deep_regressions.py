@@ -425,7 +425,7 @@ bool kiwi_unprepare_sound(int ch) { (void)ch; return false; }
 int main(void) {
     struct movie_context *mc = xcalloc(1, sizeof(*mc));
     mc->voice = -1; // Simulate EOF / voice already cleared
-    mc->plm_playing = false;
+    mc->playing = false;
     movie_set_volume(mc, 50);
     assert(g_set_vol_stream_calls == 1);
     movie_free(mc);

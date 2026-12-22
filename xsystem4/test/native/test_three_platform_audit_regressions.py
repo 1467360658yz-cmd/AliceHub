@@ -357,7 +357,7 @@ struct apeg_context { bool playing; uint32_t start_ticks_ms; };
 struct movie_context {
 	void *plm;
 	struct apeg_context *apeg;
-	bool plm_playing;
+	bool playing;
 	bool skipped;
 	uint32_t wall_time_ms;
 	SDL_mutex *timer_mutex;
@@ -377,8 +377,8 @@ int main(void)
 	int dummy_plm = 1;
 	struct apeg_context apeg = { .playing = true, .start_ticks_ms = 900 };
 	struct movie_context m_apeg = { .apeg = &apeg };
-	struct movie_context m_plm = { .plm = &dummy_plm, .plm_playing = true, .wall_time_ms = 1200 };
-	struct movie_context m_zero = { .plm = &dummy_plm, .plm_playing = true, .wall_time_ms = 0 };
+	struct movie_context m_plm = { .plm = &dummy_plm, .playing = true, .wall_time_ms = 1200 };
+	struct movie_context m_zero = { .plm = &dummy_plm, .playing = true, .wall_time_ms = 0 };
 	active_movies[0] = &m_apeg;
 	active_movies[1] = &m_plm;
 	active_movies[2] = &m_zero;

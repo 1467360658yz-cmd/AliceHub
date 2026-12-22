@@ -29,6 +29,9 @@
 #include "gfx/gfx.h"
 #include "kiwi.h"
 #include "movie.h"
+#ifdef HAVE_FFMPEG_ASF
+#include "movie_ffmpeg.h"
+#endif
 #include "mixer.h"
 #include "sprite.h"
 #include "sts_mixer.h"
@@ -80,6 +83,9 @@ struct apeg_context {
 
 struct movie_context {
 	plm_t *plm;
+#ifdef HAVE_FFMPEG_ASF
+	struct ff_movie *ffmpeg;
+#endif
 	struct apeg_context *apeg;
 	SDL_mutex *decoder_mutex;
 
@@ -92,7 +98,7 @@ struct movie_context {
 	int voice;
 	int volume;
 
-	bool plm_playing;
+	bool playing;
 	bool skipped;
 	bool unsupported;
 
@@ -177,7 +183,7 @@ static bool movie_context_is_playing(struct movie_context *mc)
 		return false;
 	if (mc->apeg)
 		return mc->apeg->playing && !movie_is_end(mc);
-	return mc->plm_playing && !movie_is_end(mc);
+	return mc->playing && !movie_is_end(mc);
 }
 
 static void apeg_decode_block(plm_video_t *self, int block)
@@ -790,6 +796,29 @@ struct movie_context *movie_load(const char *filename)
 	struct movie_context *mc = xcalloc(1, sizeof(struct movie_context));
 	mc->voice = -1;
 	mc->volume = 100;
+#ifdef HAVE_FFMPEG_ASF
+	// MangaGamer's rance6op.mpg is an ASF file. Check its header before
+	// PL_MPEG scans the entire movie looking for an MPEG pack header.
+	static const uint8_t asf_guid[] = {
+		0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11,
+		0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c
+	};
+	uint8_t header[sizeof(asf_guid)];
+	if (fread(header, 1, sizeof(header), fp) == sizeof(header) &&
+			!memcmp(header, asf_guid, sizeof(header))) {
+		fclose(fp);
+		mc->ffmpeg = ff_movie_load(path);
+		free(path);
+		if (mc->ffmpeg) {
+			register_movie(mc);
+		} else {
+			mc->unsupported = true;
+			mc->skipped = true;
+		}
+		return mc;
+	}
+	rewind(fp);
+#endif
 	mc->plm = plm_create_with_file(fp, TRUE);
 	if (!mc->plm || !plm_has_headers(mc->plm) ||
 			plm_get_num_video_streams(mc->plm) <= 0) {
@@ -966,6 +995,13 @@ void movie_free(struct movie_context *mc)
 	if (!mc)
 		return;
 	unregister_movie(mc);
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg) {
+		ff_movie_free(mc->ffmpeg);
+		free(mc);
+		return;
+	}
+#endif
 	mc->voice = -1;
 	mixer_stream_stop_stream(&mc->sts_stream);
 
@@ -1008,11 +1044,17 @@ bool movie_play(struct movie_context *mc)
 	if (mc->apeg)
 		return movie_play_at(mc, 0);
 
+	mc->skipped = false;
+	mc->playing = true;
+	movie_playback_seq++;
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg) {
+		ff_movie_play(mc->ffmpeg, mc->volume);
+		return true;
+	}
+#endif
 	mc->voice = -1;
 	mixer_stream_stop_stream(&mc->sts_stream);
-	mc->skipped = false;
-	mc->plm_playing = true;
-	movie_playback_seq++;
 
 	// Start the audio stream.
 	mc->stream_time = 0.0;
@@ -1109,6 +1151,10 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 	if (mc->unsupported || mc->skipped)
 		return sprite != NULL;
 
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg)
+		return ff_movie_draw(mc->ffmpeg, sprite);
+#endif
 	plm_frame_t *frame = NULL;
 	if (mc->apeg) {
 		struct apeg_context *apeg = mc->apeg;
@@ -1231,6 +1277,10 @@ bool movie_is_end(struct movie_context *mc)
 {
 	if (!mc || mc->unsupported || mc->skipped)
 		return true;
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg)
+		return ff_movie_is_end(mc->ffmpeg);
+#endif
 	if (mc->apeg) {
 		struct apeg_context *apeg = mc->apeg;
 		if (apeg->has_sond_chunk) {
@@ -1252,6 +1302,10 @@ int movie_get_position(struct movie_context *mc)
 {
 	if (!mc || mc->unsupported)
 		return 0;
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg)
+		return mc->playing ? ff_movie_get_position(mc->ffmpeg) : 0;
+#endif
 	if (mc->apeg) {
 		struct apeg_context *apeg = mc->apeg;
 		if (apeg->has_manual_time)
@@ -1278,6 +1332,10 @@ int movie_get_width(struct movie_context *mc)
 {
 	if (!mc)
 		return 0;
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg)
+		return ff_movie_get_width(mc->ffmpeg);
+#endif
 	if (mc->apeg)
 		return mc->apeg->width;
 	return mc->plm ? plm_get_width(mc->plm) : 0;
@@ -1287,6 +1345,10 @@ int movie_get_height(struct movie_context *mc)
 {
 	if (!mc)
 		return 0;
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg)
+		return ff_movie_get_height(mc->ffmpeg);
+#endif
 	if (mc->apeg)
 		return mc->apeg->height;
 	return mc->plm ? plm_get_height(mc->plm) : 0;
@@ -1301,6 +1363,12 @@ bool movie_set_volume(struct movie_context *mc, int volume)
 	else if (volume > 100)
 		volume = 100;
 	mc->volume = volume;
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg) {
+		ff_movie_set_volume(mc->ffmpeg, volume);
+		return true;
+	}
+#endif
 	mixer_stream_set_volume_stream(&mc->sts_stream, volume);
 	return true;
 }
@@ -1310,6 +1378,13 @@ static void movie_skip_one(struct movie_context *mc)
 	if (!mc || mc->skipped)
 		return;
 	mc->skipped = true;
+	mc->playing = false;
+#ifdef HAVE_FFMPEG_ASF
+	if (mc->ffmpeg) {
+		ff_movie_stop(mc->ffmpeg);
+		return;
+	}
+#endif
 	mc->voice = -1;
 	mixer_stream_stop_stream(&mc->sts_stream);
 	if (mc->apeg) {
@@ -1318,8 +1393,6 @@ static void movie_skip_one(struct movie_context *mc)
 		apeg->current_time_ms = apeg->end_time_ms;
 		if (apeg->has_audio && apeg->sound_id > 0)
 			kiwi_stop_sound(apeg->sound_id);
-	} else if (mc->plm) {
-		mc->plm_playing = false;
 	}
 }
 
@@ -1378,9 +1451,15 @@ void movie_on_background(bool paused)
 		struct movie_context *mc = active_movies[i];
 		if (!mc || mc->skipped)
 			continue;
+#ifdef HAVE_FFMPEG_ASF
+		if (mc->ffmpeg && mc->playing) {
+			ff_movie_resume(mc->ffmpeg, delta, now_ticks);
+			continue;
+		}
+#endif
 		if (mc->apeg && mc->apeg->playing) {
 			mc->apeg->start_ticks_ms = shift_movie_tick_clamped(mc->apeg->start_ticks_ms, delta, now_ticks);
-		} else if (mc->plm && mc->plm_playing) {
+		} else if (mc->plm && mc->playing) {
 			SDL_LockMutex(mc->timer_mutex);
 			if (mc->wall_time_ms) {
 				uint32_t shifted = shift_movie_tick_clamped(mc->wall_time_ms, delta, now_ticks);

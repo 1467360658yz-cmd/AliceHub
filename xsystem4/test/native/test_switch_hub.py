@@ -5135,6 +5135,7 @@ class OpenSourceLicensesCompletenessTest(unittest.TestCase):
                 "libwebp-prefix/src/libwebp/COPYING": "libwebp license",
                 "libpng-prefix/src/libpng/LICENSE": "libpng license",
                 "libffi-prefix/src/libffi/LICENSE": "libffi license",
+                "ffmpeg-prefix/src/ffmpeg/COPYING.LGPLv2.1": "FFmpeg license",
                 "libsndfile-prefix/src/libsndfile/COPYING": "libsndfile license",
                 "libdeflate-prefix/src/libdeflate/COPYING": "libdeflate license",
                 "xz-prefix/src/xz/COPYING": "xz overview",

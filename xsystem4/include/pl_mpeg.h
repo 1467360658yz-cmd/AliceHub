@@ -3386,7 +3386,7 @@ void plm_video_decode_block(plm_video_t *self, int block) {
 		n++;
 
 		// Dequantize, oddify, clip
-		level <<= 1;
+		level *= 2; // DCT coefficients can be negative.
 		if (!self->macroblock_intra) {
 			level += (level < 0 ? -1 : 1);
 		}

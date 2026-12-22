@@ -326,11 +326,9 @@ int main(void) {
 
     def test_movie_set_volume_clamping_both_backends(self):
         plmpeg_src = (ROOT / "src/movie_plmpeg.c").read_text(encoding="utf-8", errors="ignore")
-        ffmpeg_src = (ROOT / "src/movie_ffmpeg.c").read_text(encoding="utf-8", errors="ignore")
         fn_plmpeg = extract_c_function(plmpeg_src, "bool movie_set_volume(")
-        fn_ffmpeg = extract_c_function(ffmpeg_src, "bool movie_set_volume(")
-        # Keep both backends identical in volume clamping/dispatch behavior.
-        self.assertEqual(fn_plmpeg.replace("\r\n", "\n"), fn_ffmpeg.replace("\r\n", "\n"))
+        ffmpeg_src = (ROOT / "src/movie_ffmpeg.c").read_text(encoding="utf-8")
+        fn_ffmpeg = extract_c_function(ffmpeg_src, "void ff_movie_set_volume(")
 
         harness = f"""
 #include <assert.h>
@@ -341,7 +339,10 @@ struct sts_mixer_stream_t {{
     int dummy;
 }};
 
+#define HAVE_FFMPEG_ASF
+struct ff_movie {{ struct sts_mixer_stream_t sts_stream; }};
 struct movie_context {{
+    struct ff_movie *ffmpeg;
     int voice;
     int volume;
     struct sts_mixer_stream_t sts_stream;
@@ -358,6 +359,7 @@ static bool mixer_stream_set_volume_stream(struct sts_mixer_stream_t *stream, in
     return true;
 }}
 
+{fn_ffmpeg}
 {fn_plmpeg}
 
 int main(void) {{
@@ -380,6 +382,13 @@ int main(void) {{
     assert(mc.volume == 100 && mixer_calls == 5 && last_stream == &mc.sts_stream && last_mixer_vol == 100);
     assert(movie_set_volume(&mc, 37) == true);
     assert(mc.volume == 37 && mixer_calls == 6 && last_stream == &mc.sts_stream && last_mixer_vol == 37);
+
+    struct ff_movie ff = {{0}};
+    mc.ffmpeg = &ff;
+    assert(movie_set_volume(&mc, 140));
+    assert(mc.volume == 100 && mixer_calls == 7 && last_stream == &ff.sts_stream && last_mixer_vol == 100);
+    assert(movie_set_volume(&mc, -1));
+    assert(mc.volume == 0 && mixer_calls == 8 && last_stream == &ff.sts_stream && last_mixer_vol == 0);
 
     puts("OK");
     return 0;

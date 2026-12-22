@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -687,7 +688,7 @@ int main(void) {{
         """movie_ffmpeg.c renders limited-range YUV420P on GPU via movie.f.glsl without sws_scale,
         handles padded linesize with GL_UNPACK_ROW_LENGTH, restores GL_UNPACK_ALIGNMENT,
         falls back to sws_scale for full-range YUVJ420P/AVCOL_RANGE_JPEG and RGB24,
-        and cleans up YUV textures + shader in movie_free."""
+        and cleans up YUV textures + shader in ff_movie_free."""
         src = (ROOT / "src/movie_ffmpeg.c").read_text(encoding="utf-8")
         self.assertIn("AV_PIX_FMT_YUV420P", src)
         self.assertIn("AVCOL_RANGE_JPEG", src)
@@ -698,7 +699,198 @@ int main(void) {{
         self.assertIn("glDeleteTextures(3, mc->yuv_textures)", src)
         self.assertIn("glDeleteProgram(movie_shader.program)", src)
 
-        ff_flags = pkg_flags("libavcodec", "libavformat", "libavutil", "libswscale")
+        main = r"""
+int main(void) {
+    // Build a synthetic FFmpeg context with a pending YUV420P frame and padded strides.
+    struct ff_movie *mc = xcalloc(1, sizeof(*mc));
+    mc->timer_mutex = SDL_CreateMutex();
+    mc->format_mutex = SDL_CreateMutex();
+    mc->stream_time = 0.0;
+    mc->wall_time_ms = SDL_GetTicks();
+    mc->video.ctx = avcodec_alloc_context3(NULL);
+    mc->video.ctx->width = 64;
+    mc->video.ctx->height = 32;
+    mc->video.ctx->pix_fmt = AV_PIX_FMT_YUV420P;
+    AVStream fake_stream = { .time_base = { 1, 1000 } };
+    mc->video.stream = &fake_stream;
+    mc->video.frame = av_frame_alloc();
+    mc->video.frame->format = AV_PIX_FMT_YUV420P;
+    mc->video.frame->width = 64;
+    mc->video.frame->height = 32;
+    mc->video.frame->best_effort_timestamp = 0;
+
+    // Padded strides: Y stride=80 (>64), U/V stride=48 (>32)
+    uint8_t y_buf[80 * 32], u_buf[48 * 16], v_buf[48 * 16];
+    memset(y_buf, 128, sizeof(y_buf));
+    memset(u_buf, 128, sizeof(u_buf));
+    memset(v_buf, 128, sizeof(v_buf));
+    mc->video.frame->data[0] = y_buf; mc->video.frame->linesize[0] = 80;
+    mc->video.frame->data[1] = u_buf; mc->video.frame->linesize[1] = 48;
+    mc->video.frame->data[2] = v_buf; mc->video.frame->linesize[2] = 48;
+    mc->has_pending_video_frame = true;
+    nr_movies++;
+
+    // 1. First YUV420P frame -> glTexImage2D (GL_R8) x3, ZERO sws_ctx, unpack state restored!
+    cur_unpack_align = 4;
+    cur_unpack_row_length = 0;
+    assert(ff_movie_draw(mc, NULL));
+    assert(shader_loads == 1);
+    assert(tex_image_r8_calls == 3);
+    assert(tex_subimage_r8_calls == 0);
+    assert(nr_row_lengths == 3 && seen_row_lengths[0] == 80 && seen_row_lengths[1] == 48 && seen_row_lengths[2] == 48);
+    assert(cur_unpack_row_length == 0);
+    assert(cur_unpack_align == 4);
+    assert(mc->sws_ctx == NULL);
+    assert(gfx_render_calls == 1 && gfx_swap_calls == 1);
+
+    // 2. Second limited-range YUV420P frame (same dims) -> glTexSubImage2D x3!
+    mc->video.frame->format = AV_PIX_FMT_YUV420P;
+    mc->video.frame->color_range = AVCOL_RANGE_MPEG;
+    mc->has_pending_video_frame = true;
+    assert(ff_movie_draw(mc, NULL));
+    assert(tex_image_r8_calls == 3);
+    assert(tex_subimage_r8_calls == 3);
+    assert(mc->sws_ctx == NULL);
+    assert(cur_unpack_row_length == 0 && cur_unpack_align == 4);
+
+    // 3. Full-range YUVJ420P and AVCOL_RANGE_JPEG must stay on sws_scale fallback
+    // so movie.f.glsl's limited-range Rec.601 matrix does not crush shadows / clip highlights.
+    mc->video.frame->format = AV_PIX_FMT_YUVJ420P;
+    mc->video.frame->color_range = AVCOL_RANGE_UNSPECIFIED;
+    mc->has_pending_video_frame = true;
+    assert(ff_movie_draw(mc, NULL));
+    assert(mc->sws_ctx != NULL);
+    assert(gfx_update_pixels_calls == 1);
+    assert(tex_subimage_r8_calls == 3);
+
+    mc->video.frame->format = AV_PIX_FMT_YUV420P;
+    mc->video.frame->color_range = AVCOL_RANGE_JPEG;
+    mc->has_pending_video_frame = true;
+    assert(ff_movie_draw(mc, NULL));
+    assert(gfx_update_pixels_calls == 2);
+    assert(tex_subimage_r8_calls == 3);
+
+    // 4. Fallback non-YUV420P frame (RGB24) -> uses sws_scale + gfx_update_texture_with_pixels!
+    uint8_t rgb_buf[64 * 3 * 32];
+    memset(rgb_buf, 64, sizeof(rgb_buf));
+    mc->video.frame->format = AV_PIX_FMT_RGB24;
+    mc->video.frame->color_range = AVCOL_RANGE_UNSPECIFIED;
+    mc->video.frame->data[0] = rgb_buf; mc->video.frame->linesize[0] = 64 * 3;
+    mc->video.frame->data[1] = NULL;    mc->video.frame->linesize[1] = 0;
+    mc->video.frame->data[2] = NULL;    mc->video.frame->linesize[2] = 0;
+    mc->has_pending_video_frame = true;
+    assert(ff_movie_draw(mc, NULL));
+    assert(mc->sws_ctx != NULL);
+    assert(gfx_update_pixels_calls == 3);
+
+    // Prevent av_frame_free from freeing stack buffers
+    mc->video.frame->data[0] = mc->video.frame->data[1] = mc->video.frame->data[2] = NULL;
+
+    // 5. The last movie releases the shader and all three YUV textures.
+    ff_movie_free(mc);
+    assert(deleted_tex_count == 3);
+    assert(deleted_prog_count == 1);
+    assert(movie_shader.program == 0);
+
+    puts("MOVIE_FFMPEG_GPU_YUV_OK");
+    return 0;
+}
+"""
+        self._run_movie_harness(main, "MOVIE_FFMPEG_GPU_YUV_OK")
+
+    def test_playmovie_asf_disguised_as_mpg(self):
+        """Use a generated ASF clip or a local VC-1/WMA Pro fixture from FFmpeg FATE."""
+        main = r"""
+#include "hll/PlayMovie.c"
+#include "kiwi.h"
+void scene_register_sprite(struct sprite *sp) {}
+void scene_unregister_sprite(struct sprite *sp) {}
+bool kiwi_prepare_from_memory(int id, uint8_t *buf, size_t size, int group) { return false; }
+bool kiwi_play_sound(int id) { return false; }
+bool kiwi_stop_sound(int id) { return false; }
+bool kiwi_seek_sound(int id, int ms) { return false; }
+bool kiwi_unprepare_sound(int id) { return false; }
+
+int main(void) {
+    struct string *s = make_string("Rance6OP.mpg", strlen("Rance6OP.mpg"));
+    uint32_t seq = movie_get_playback_seq();
+    assert(PlayMovie_Init() && PlayMovie_Load(s));
+    assert(!movie_has_active_playback());
+    assert(movie_get_width(mc) > 0 && movie_get_height(mc) > 0);
+    assert(PlayMovie_Play() && PlayMovie_IsPlay());
+    assert(movie_get_playback_seq() == seq + 1 && movie_has_active_playback());
+    assert(audio && audio->sample.frequency == 44100);
+    movie_on_background(true);
+    ticks += 5000;
+    movie_on_background(false);
+    assert(movie_get_position(mc) == 0);
+
+    unsigned blocks = 0;
+    double next_block = ticks;
+    for (int i = 0; i < 10000 && PlayMovie_IsPlay(); i++, ticks++) {
+        if (!audio || ticks < next_block)
+            continue;
+        if (audio->callback(&audio->sample, audio->userdata) == STS_STREAM_COMPLETE) {
+            audio = NULL;
+            continue;
+        }
+        assert(audio->sample.length && audio->sample.data);
+        next_block += audio->sample.length * 500.0 / audio->sample.frequency;
+        blocks++;
+    }
+    assert(blocks > 10 && gfx_swap_calls > 10);
+    assert(movie_is_end(mc) && !movie_has_active_playback());
+    PlayMovie_Release();
+
+    assert(PlayMovie_Load(s) && PlayMovie_Play());
+    assert(movie_skip_active() && !audio && !PlayMovie_IsPlay());
+    PlayMovie_Release();
+    // An ASF signature alone must not register an active movie or block the script.
+    FILE *fp = fopen(s->text, "wb");
+    assert(fp);
+    const unsigned char guid[] = {0x30,0x26,0xb2,0x75,0x8e,0x66,0xcf,0x11,
+                                  0xa6,0xd9,0x00,0xaa,0x00,0x62,0xce,0x6c};
+    assert(fwrite(guid, 1, sizeof(guid), fp) == sizeof(guid));
+    fclose(fp);
+    assert(PlayMovie_Load(s) && PlayMovie_Play() && !PlayMovie_IsPlay());
+    assert(movie_get_playback_seq() == seq + 2 && !movie_has_active_playback());
+    PlayMovie_Release();
+    free_string(s);
+
+    // A genuine MPEG program stream should still reach PL_MPEG after the header check.
+    s = make_string("original.mpg", strlen("original.mpg"));
+    assert(PlayMovie_Load(s) && movie_get_width(mc) == 64 && movie_get_height(mc) == 48);
+    assert(PlayMovie_Play() && movie_has_active_playback());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    int before = gfx_swap_calls;
+    assert(PlayMovie_IsPlay() && gfx_swap_calls > before);
+    PlayMovie_Release();
+    free_string(s);
+    movie_end_session();
+    puts("PLAYMOVIE_ASF_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "Rance6OP.mpg"
+            if not shutil.which("ffmpeg"):
+                self.skipTest("Generating movie test clips requires ffmpeg")
+            generate = [
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x48:r=25",
+                "-f", "lavfi", "-i", "sine=sample_rate=44100", "-t", "1", "-ac", "2",
+            ]
+            if sample := os.environ.get("ALICEHUB_TEST_ASF"):
+                shutil.copyfile(sample, dest)
+            else:
+                subprocess.run([*generate, "-c:v", "wmv2", "-c:a", "wmav2", "-f", "asf", str(dest)], check=True)
+            subprocess.run([*generate, "-c:v", "mpeg1video", "-c:a", "mp2", "original.mpg"], cwd=td, check=True)
+            self._run_movie_harness(main, "PLAYMOVIE_ASF_OK", cwd=td, sources=[
+                ROOT / "src/movie_plmpeg.c", LIBSYS4_SRC / "file.c",
+                LIBSYS4_SRC / "string.c", LIBSYS4_SRC / "utfsjis.c",
+            ])
+
+    def _run_movie_harness(self, main, expected, cwd=None, sources=()):
+        ff_flags = pkg_flags("libavformat", "libavcodec", "libswscale", "libavutil")
         sdl_flags = pkg_flags("sdl2")
         if ff_flags is None or sdl_flags is None:
             self.skipTest("FFmpeg or SDL2 dev libraries not installed")
@@ -806,111 +998,18 @@ GLuint gfx_set_framebuffer(GLenum tgt, Texture *t, int x, int y, int w, int h) {
 void gfx_reset_framebuffer(GLenum tgt, GLuint fbo) { (void)tgt; (void)fbo; }
 
 bool scene_is_dirty = false;
-void mixer_stream_stop_stream(sts_mixer_stream_t *s) { (void)s; }
+static uint32_t ticks = 100;
+uint32_t SDL_GetTicks(void) { return ticks; }
+static sts_mixer_stream_t *audio;
+void mixer_stream_stop_stream(sts_mixer_stream_t *s) { if (s == audio) audio = NULL; }
 bool mixer_stream_set_volume_stream(sts_mixer_stream_t *s, int v) { (void)s; (void)v; return true; }
-int mixer_stream_play(sts_mixer_stream_t *s, int v) { (void)s; (void)v; return 0; }
+int mixer_stream_play(sts_mixer_stream_t *s, int v) { audio = s; return 0; }
 struct texture *sprite_get_texture(struct sact_sprite *sp) { (void)sp; return NULL; }
-char *gamedir_path_icase(const char *p) { (void)p; return NULL; }
+char *gamedir_path_icase(const char *p) { return strdup(p); }
 
 #include "movie_ffmpeg.c"
 
-int main(void) {
-    // Build a synthetic movie_context with a pending YUV420P frame with padded linesize!
-    struct movie_context *mc = xcalloc(1, sizeof(*mc));
-    mc->voice = -1;
-    mc->timer_mutex = SDL_CreateMutex();
-    mc->format_mutex = SDL_CreateMutex();
-    mc->stream_time = 10.0;
-    mc->wall_time_ms = SDL_GetTicks();
-    mc->video.ctx = avcodec_alloc_context3(NULL);
-    mc->video.ctx->width = 64;
-    mc->video.ctx->height = 32;
-    mc->video.ctx->pix_fmt = AV_PIX_FMT_YUV420P;
-    AVStream fake_stream = { .time_base = { 1, 1000 } };
-    mc->video.stream = &fake_stream;
-    mc->video.frame = av_frame_alloc();
-    mc->video.frame->format = AV_PIX_FMT_YUV420P;
-    mc->video.frame->width = 64;
-    mc->video.frame->height = 32;
-    mc->video.frame->best_effort_timestamp = 0;
-
-    // Padded strides: Y stride=80 (>64), U/V stride=48 (>32)
-    uint8_t y_buf[80 * 32], u_buf[48 * 16], v_buf[48 * 16];
-    memset(y_buf, 128, sizeof(y_buf));
-    memset(u_buf, 128, sizeof(u_buf));
-    memset(v_buf, 128, sizeof(v_buf));
-    mc->video.frame->data[0] = y_buf; mc->video.frame->linesize[0] = 80;
-    mc->video.frame->data[1] = u_buf; mc->video.frame->linesize[1] = 48;
-    mc->video.frame->data[2] = v_buf; mc->video.frame->linesize[2] = 48;
-    mc->has_pending_video_frame = true;
-    register_movie(mc);
-
-    // 1. First YUV420P frame -> glTexImage2D (GL_R8) x3, ZERO sws_ctx, unpack state restored!
-    cur_unpack_align = 4;
-    cur_unpack_row_length = 0;
-    assert(movie_draw(mc, NULL));
-    assert(shader_loads == 1);
-    assert(tex_image_r8_calls == 3);
-    assert(tex_subimage_r8_calls == 0);
-    assert(nr_row_lengths == 3 && seen_row_lengths[0] == 80 && seen_row_lengths[1] == 48 && seen_row_lengths[2] == 48);
-    assert(cur_unpack_row_length == 0);
-    assert(cur_unpack_align == 4);
-    assert(mc->sws_ctx == NULL);
-    assert(gfx_render_calls == 1 && gfx_swap_calls == 1);
-
-    // 2. Second limited-range YUV420P frame (same dims) -> glTexSubImage2D x3!
-    mc->video.frame->format = AV_PIX_FMT_YUV420P;
-    mc->video.frame->color_range = AVCOL_RANGE_MPEG;
-    mc->has_pending_video_frame = true;
-    assert(movie_draw(mc, NULL));
-    assert(tex_image_r8_calls == 3);
-    assert(tex_subimage_r8_calls == 3);
-    assert(mc->sws_ctx == NULL);
-    assert(cur_unpack_row_length == 0 && cur_unpack_align == 4);
-
-    // 3. Full-range YUVJ420P and AVCOL_RANGE_JPEG must stay on sws_scale fallback
-    // so movie.f.glsl's limited-range Rec.601 matrix does not crush shadows / clip highlights.
-    mc->video.frame->format = AV_PIX_FMT_YUVJ420P;
-    mc->video.frame->color_range = AVCOL_RANGE_UNSPECIFIED;
-    mc->has_pending_video_frame = true;
-    assert(movie_draw(mc, NULL));
-    assert(mc->sws_ctx != NULL);
-    assert(gfx_update_pixels_calls == 1);
-    assert(tex_subimage_r8_calls == 3);
-
-    mc->video.frame->format = AV_PIX_FMT_YUV420P;
-    mc->video.frame->color_range = AVCOL_RANGE_JPEG;
-    mc->has_pending_video_frame = true;
-    assert(movie_draw(mc, NULL));
-    assert(gfx_update_pixels_calls == 2);
-    assert(tex_subimage_r8_calls == 3);
-
-    // 4. Fallback non-YUV420P frame (RGB24) -> uses sws_scale + gfx_update_texture_with_pixels!
-    uint8_t rgb_buf[64 * 3 * 32];
-    memset(rgb_buf, 64, sizeof(rgb_buf));
-    mc->video.frame->format = AV_PIX_FMT_RGB24;
-    mc->video.frame->color_range = AVCOL_RANGE_UNSPECIFIED;
-    mc->video.frame->data[0] = rgb_buf; mc->video.frame->linesize[0] = 64 * 3;
-    mc->video.frame->data[1] = NULL;    mc->video.frame->linesize[1] = 0;
-    mc->video.frame->data[2] = NULL;    mc->video.frame->linesize[2] = 0;
-    mc->has_pending_video_frame = true;
-    assert(movie_draw(mc, NULL));
-    assert(mc->sws_ctx != NULL);
-    assert(gfx_update_pixels_calls == 3);
-
-    // Prevent av_frame_free from freeing stack buffers
-    mc->video.frame->data[0] = mc->video.frame->data[1] = mc->video.frame->data[2] = NULL;
-
-    // 4. movie_free deletes 3 YUV textures + frees movie_shader when last movie ends!
-    movie_free(mc);
-    assert(deleted_tex_count == 3);
-    assert(deleted_prog_count == 1);
-    assert(movie_shader.program == 0);
-
-    puts("MOVIE_FFMPEG_GPU_YUV_OK");
-    return 0;
-}
-"""
+""" + main
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             (tdp / "gfx").mkdir()
@@ -964,13 +1063,13 @@ int main(void) {
                 CC, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
                 f"-I{tdp}", f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}",
                 f"-I{LIBSYS4_INC}", "-I/usr/include/cglm",
-                str(harness_c),
+                "-DHAVE_FFMPEG_ASF", str(harness_c), *sources,
                 str(LIBSYS4_SRC / "system.c"),
-                *ff_flags, *sdl_flags, "-lm", "-o", str(exe),
+                *ff_flags, *sdl_flags, "-lz", "-lm", "-o", str(exe),
             ]
             subprocess.run(cmd, check=True)
-            out = subprocess.check_output([str(exe)], text=True).strip()
-            self.assertEqual(out, "MOVIE_FFMPEG_GPU_YUV_OK")
+            out = subprocess.check_output([str(exe)], text=True, cwd=cwd, timeout=20)
+            self.assertEqual(out.strip().splitlines()[-1], expected)
 
 
 if __name__ == "__main__":

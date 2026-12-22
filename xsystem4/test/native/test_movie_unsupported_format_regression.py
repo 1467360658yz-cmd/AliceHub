@@ -171,10 +171,11 @@ struct movie_context {{
     SDL_mutex *decoder_mutex;
     plm_frame_t *pending_video_frame;
     GLuint textures[3];
+    unsigned tex_w[3], tex_h[3];
     sts_mixer_stream_t sts_stream;
     int voice;
     int volume;
-    bool plm_playing;
+    bool playing;
     bool skipped;
     bool unsupported;
     double stream_time;
@@ -206,6 +207,7 @@ static void unregister_movie(struct movie_context *mc) {{ (void)mc; }}
 static void init_movie_textures(struct movie_context *mc) {{ (void)mc; gl_tex_init_calls++; }}
 static void movie_mc_on_gl_reset(void *user) {{ (void)user; }}
 static void gfx_unregister_reset_callback(void (*cb)(void *), void *user) {{ (void)cb; (void)user; gl_reset_unreg_calls++; }}
+static void *SDL_GL_GetCurrentContext(void) {{ return NULL; }}
 static bool glIsTexture(GLuint t) {{ return t != 0; }}
 static void glDeleteTextures(int n, const GLuint *t) {{ (void)n; (void)t; assert(!"glDeleteTextures must not run for unsupported stub"); }}
 static SDL_mutex *SDL_CreateMutex(void) {{ mutex_create_calls++; return (SDL_mutex *)0x1; }}
@@ -228,7 +230,7 @@ static void apeg_seek_to(struct movie_context *mc, int ms) {{ (void)mc; (void)ms
 static plm_frame_t *apeg_decode_next_frame(struct apeg_context *a, int ms) {{ (void)a; (void)ms; return NULL; }}
 static void load_movie_shader(void) {{ movie_shader.program = 1; }}
 static void movie_alloc_yuv_textures(struct movie_context *mc) {{ (void)mc; }}
-static void update_texture(int unit, GLuint tex, plm_plane_t *p) {{ (void)unit; (void)tex; (void)p; }}
+static void update_texture(GLuint unit, struct movie_context *mc, int idx, plm_plane_t *p) {{}}
 static void glActiveTexture(int unit) {{ (void)unit; }}
 static struct texture *sprite_get_texture(struct sact_sprite *sp) {{ (void)sp; static struct texture t = {{ 1280, 720 }}; return &t; }}
 static GLuint gfx_set_framebuffer(int target, struct texture *t, int x, int y, float w, float h) {{ (void)target; (void)t; (void)x; (void)y; (void)w; (void)h; return 0; }}

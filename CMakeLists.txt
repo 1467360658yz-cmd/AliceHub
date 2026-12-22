@@ -108,6 +108,27 @@ ExternalProject_Add(
 
 set(TARGET_CC "${CMAKE_ANDROID_NDK_TOOLCHAIN_UNIFIED}/bin/clang -target ${CMAKE_C_COMPILER_TARGET}")
 
+# MangaGamer's Rance VI opening is ASF with VC-1 video and WMA Pro audio.
+# Build just the local-file playback components, alongside PL_MPEG and APEG.
+ExternalProject_Add(
+  ffmpeg
+  URL https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+  URL_HASH SHA256=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
+  CONFIGURE_COMMAND <SOURCE_DIR>/configure
+    --prefix=${stagingDir}
+    --enable-cross-compile --target-os=android --arch=${CMAKE_SYSTEM_PROCESSOR}
+    "--cc=${TARGET_CC}" --ar=${CMAKE_AR} --nm=${CMAKE_NM}
+    --ranlib=${CMAKE_RANLIB} --strip=${CMAKE_STRIP}
+    --disable-everything --disable-autodetect --disable-network
+    --disable-programs --disable-doc --disable-debug
+    --disable-avdevice --disable-avfilter --disable-swresample --disable-postproc
+    --enable-static --disable-shared --enable-pic --enable-small
+    --enable-protocol=file --enable-demuxer=asf --enable-parser=vc1
+    --enable-decoder=vc1,wmv3,wmv2,wmapro,wmav2
+  BUILD_COMMAND make -j4
+  INSTALL_COMMAND make install
+)
+
 ExternalProject_Add(
   libffi
   URL https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz
@@ -279,7 +300,7 @@ ExternalProject_Add(
 )
 
 ExternalProject_Add_StepDependencies(xsystem4 configure
-  SDL2 libjpeg-turbo libwebp libpng libffi libsndfile libdeflate)
+  SDL2 libjpeg-turbo libwebp libpng libffi libsndfile libdeflate ffmpeg)
 
 ExternalProject_Add(
   xsystem35
