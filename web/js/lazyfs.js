@@ -3,12 +3,12 @@
  *
  * - Files < LAZY_THRESHOLD (16 MiB) are written directly into Emscripten MEMFS for zero-latency sync I/O.
  * - Files >= LAZY_THRESHOLD (e.g. 2GB–8GB .afa / .ald / .alk / .aar / .dlf) are mounted as custom FS nodes
- *   backed by a shared 16 MiB LRU chunk cache (1 MiB chunks) reading via File.slice().arrayBuffer().
+ *   backed by a shared 48 MiB LRU chunk cache (256 KiB chunks) reading via File.slice().arrayBuffer().
  * - Strictly implements the Emscripten 7.0.5 Asyncify rewind protocol:
  *     - Cache hit: synchronous copy into WASM buffer.
  *     - Cache miss (Asyncify.state !== 2): Asyncify.handleSleep((wakeUp) => fetch().then(..., ...)) and return 0.
- *     - Rewind (Asyncify.state === 2): call Asyncify.handleSleep(() => {}) FIRST, check error flag
- *       (throw FS.ErrnoError(29) EIO on failure), copy from cache into buffer, return bytes read.
+ *     - Rewind (Asyncify.state === 2): call Asyncify.handleSleep(() => {}) FIRST, check the read result
+ *       (throw FS.ErrnoError(29) EIO on failure), copy from the retained chunks into the current buffer, return bytes read.
  */
 
 export const LAZY_THRESHOLD = 16 * 1024 * 1024; // 16 MiB
@@ -28,15 +28,19 @@ export class ChunkLruCache {
     this.maxBytes = Math.max(1, maxBytes);
     this.currentBytes = 0;
     this.map = new Map(); // key -> Uint8Array
+    this.newestKey = null;
     this.stats = { hits: 0, misses: 0, evictions: 0, prefetches: 0, promoted: 0 };
   }
 
   get(key) {
     const val = this.map.get(key);
     if (val === undefined) return undefined;
-    // Refresh recency (move to MRU end)
-    this.map.delete(key);
-    this.map.set(key, val);
+    // Consecutive small reads often stay in the same chunk.
+    if (key !== this.newestKey) {
+      this.map.delete(key);
+      this.map.set(key, val);
+      this.newestKey = key;
+    }
     this.stats.hits += 1;
     return val;
   }
@@ -52,6 +56,7 @@ export class ChunkLruCache {
       this.map.delete(key);
     }
     this.map.set(key, bytes);
+    this.newestKey = key;
     this.currentBytes += bytes.byteLength;
     while (this.currentBytes > this.maxBytes && this.map.size > 1) {
       const oldestKey = this.map.keys().next().value;
@@ -64,6 +69,7 @@ export class ChunkLruCache {
 
   clear() {
     this.map.clear();
+    this.newestKey = null;
     this.currentBytes = 0;
   }
 }
@@ -109,7 +115,7 @@ export function createLazyFs(FS, options = {}) {
 
   const cache = new ChunkLruCache(cacheBytes);
   const effectiveRemoteWindow = Math.max(0, Math.min(8, Math.floor(Number(remotePrefetchWindow ?? DEFAULT_REMOTE_PREFETCH_WINDOW))));
-  // Leave room for at least 1 extra lookahead chunk (plus unaligned boundary span) so LRU never evicts firstChunk.
+  // Bound the chunks retained across a read, including unaligned edges and lookahead.
   const maxSingleReadBytes = Math.max(
     chunkSize,
     Math.min(Math.floor(cache.maxBytes / 2), Math.max(chunkSize, cache.maxBytes - 2 * chunkSize)),
@@ -233,29 +239,41 @@ export function createLazyFs(FS, options = {}) {
       const buf = await sliced.arrayBuffer();
       return new Uint8Array(buf);
     }
-    if (file instanceof Uint8Array) {
-      return file.subarray(start, end);
-    }
     throw new Error('LAZYFS source file does not support slice().arrayBuffer()');
   }
 
-  function copyCachedRange(node, buffer, offset, readPos, toRead) {
-    let copied = 0;
-    while (copied < toRead) {
-      const absPos = readPos + copied;
-      const chunkIdx = Math.floor(absPos / chunkSize);
-      const chunk = cache.get(makeChunkKey(node._lazyId, chunkIdx));
-      if (!chunk) {
-        break;
-      }
-      const chunkOff = absPos - chunkIdx * chunkSize;
-      const avail = chunk.byteLength - chunkOff;
-      if (avail <= 0) break;
-      const take = Math.min(toRead - copied, avail);
-      buffer.set(chunk.subarray(chunkOff, chunkOff + take), offset + copied);
-      copied += take;
+  function readChunks(node, firstChunk, lastNeeded, asyncify) {
+    const chunks = new Array(lastNeeded - firstChunk + 1);
+    let misses = 0;
+    for (let idx = firstChunk; idx <= lastNeeded; idx++) {
+      const chunk = cache.get(makeChunkKey(node._lazyId, idx));
+      if (!chunk) misses++;
+      chunks[idx - firstChunk] = chunk;
     }
-    return copied;
+    if (!misses) return chunks;
+
+    cache.stats.misses += misses;
+    if (typeof asyncify?.handleSleep !== 'function') {
+      throw makeErrnoError(ERRNO_EIO);
+    }
+
+    // Keep references to hits as well as fetched chunks. Worker promotions can
+    // evict either while we sleep. The WASM destination may change on rewind.
+    asyncify.handleSleep((wakeUp) => {
+      Promise.all(chunks.map((chunk, i) => chunk || fetchChunkDedup(node, firstChunk + i))).then(
+        (ready) => {
+          if (disposed) return;
+          node._lazyRead = ready;
+          wakeUp(0);
+        },
+        () => {
+          if (disposed) return;
+          node._lazyRead = null;
+          wakeUp(0);
+        },
+      );
+    });
+    return null;
   }
 
   const lazyNodeOps = {
@@ -309,101 +327,60 @@ export function createLazyFs(FS, options = {}) {
       const asyncify = typeof Asyncify === 'function' ? Asyncify() : Asyncify;
       const isRewinding = Boolean(asyncify && asyncify.state === 2);
 
-      // Rewind path MUST stop rewinding FIRST via Asyncify.handleSleep(() => {})
+      let chunks;
       if (isRewinding) {
         asyncify.handleSleep(() => {});
-        if (node._lazyError) {
-          node._lazyError = null;
-          throw makeErrnoError(ERRNO_EIO);
-        }
-        if (readPos >= fileSize || length <= 0) {
-          return 0;
-        }
-        const toRead = Math.min(length, fileSize - readPos, maxSingleReadBytes);
-        const copied = copyCachedRange(node, buffer, offset, readPos, toRead);
-        if (copied === 0 && toRead > 0) {
-          throw makeErrnoError(ERRNO_EIO);
-        }
-        if (!hasPosition) {
-          stream.position = readPos + copied;
-        }
-        return copied;
+        chunks = node._lazyRead;
+        node._lazyRead = null;
+        if (!chunks) throw makeErrnoError(ERRNO_EIO);
       }
+      if (readPos >= fileSize || length <= 0) return 0;
 
-      // Normal path
-      if (readPos >= fileSize || length <= 0) {
-        return 0;
+      // In-memory views that exceed the MEMFS budget need neither Blob I/O nor a second cache.
+      if (node._lazyFile instanceof Uint8Array) {
+        const count = Math.min(length, fileSize - readPos);
+        buffer.set(node._lazyFile.subarray(readPos, readPos + count), offset);
+        if (!hasPosition) stream.position = readPos + count;
+        return count;
       }
 
       const toRead = Math.min(length, fileSize - readPos, maxSingleReadBytes);
       const firstChunk = Math.floor(readPos / chunkSize);
       const lastChunk = Math.floor((readPos + toRead - 1) / chunkSize);
 
-      // Check cache for all needed chunks; pin hits via get() so LRU keeps them warm
-      const missing = [];
-      for (let idx = firstChunk; idx <= lastChunk; idx++) {
-        const key = makeChunkKey(node._lazyId, idx);
-        if (!cache.has(key)) {
-          missing.push(idx);
-        } else {
-          cache.get(key);
+      if (!isRewinding) {
+        // musl fread can issue readv(userBuf, BUFSIZ). Include the next chunk
+        // before iov[0] advances stream.position, even for a numeric FS.read position.
+        const nextStart = (lastChunk + 1) * chunkSize;
+        const lookAhead =
+          (!hasPosition || readPos === (stream.position || 0)) &&
+          effectiveLookaheadBytes > 0 &&
+          typeof asyncify?.handleSleep === 'function' &&
+          nextStart < fileSize &&
+          nextStart - (readPos + toRead) <= effectiveLookaheadBytes &&
+          (lastChunk - firstChunk + 2) * chunkSize <= cache.maxBytes;
+        chunks = readChunks(node, firstChunk, lookAhead ? lastChunk + 1 : lastChunk, asyncify);
+        if (!chunks) return 0;
+      }
+
+      let copied = 0;
+      for (let i = 0; copied < toRead; i++) {
+        const chunk = chunks[i];
+        const start = i === 0 ? readPos - firstChunk * chunkSize : 0;
+        const take = Math.min(toRead - copied, chunk.byteLength - start);
+        buffer.set(chunk.subarray(start, start + take), offset + copied);
+        copied += take;
+      }
+      if (!hasPosition) stream.position = readPos + copied;
+
+      if (isRewinding) {
+        // Restore the tail and lookahead for iov[1] before prefetch checks the cache.
+        for (let i = lastChunk - firstChunk; i < chunks.length; i++) {
+          cache.set(makeChunkKey(node._lazyId, firstChunk + i), chunks[i]);
         }
       }
-
-      // Multi-iovec fd_read guard: musl stdio fread() issues readv(iov[0]=userBuf, iov[1]=BUFSIZ).
-      // Emscripten's FS.read passes numeric `stream.position` as `position` for sequential reads,
-      // so match either `position === undefined` OR `position === (stream.position || 0)`.
-      // Including lastChunk + 1 ensures Asyncify unwinds BEFORE stream.position mutates.
-      if (
-        (!hasPosition || readPos === (stream.position || 0)) &&
-        effectiveLookaheadBytes > 0 &&
-        asyncify &&
-        typeof asyncify.handleSleep === 'function'
-      ) {
-        const nextChunk = lastChunk + 1;
-        const nextChunkStart = nextChunk * chunkSize;
-        if (
-          nextChunkStart < fileSize &&
-          nextChunkStart - (readPos + toRead) <= effectiveLookaheadBytes &&
-          (nextChunk - firstChunk + 1) * chunkSize <= cache.maxBytes &&
-          !cache.has(makeChunkKey(node._lazyId, nextChunk))
-        ) {
-          missing.push(nextChunk);
-        }
-      }
-
-      if (missing.length === 0) {
-        // Fast synchronous cache hit
-        const copied = copyCachedRange(node, buffer, offset, readPos, toRead);
-        if (!hasPosition) {
-          stream.position = readPos + copied;
-        }
-        maybePrefetchNext(node, firstChunk, lastChunk, { isMiss: false });
-        return copied;
-      }
-
-      // Cache miss — suspend via Asyncify and fetch missing chunk(s)
-      cache.stats.misses += missing.length;
-      if (!asyncify || typeof asyncify.handleSleep !== 'function') {
-        throw makeErrnoError(ERRNO_EIO);
-      }
-
-      node._lazyError = null;
-      asyncify.handleSleep((wakeUp) => {
-        Promise.all(missing.map((idx) => fetchChunkDedup(node, idx))).then(
-          () => {
-            if (disposed) return;
-            maybePrefetchNext(node, firstChunk, lastChunk, { isMiss: true });
-            wakeUp(0);
-          },
-          (err) => {
-            if (disposed) return;
-            node._lazyError = err || new Error('LAZYFS slice read failed');
-            wakeUp(0);
-          },
-        );
-      });
-      return 0;
+      maybePrefetchNext(node, firstChunk, lastChunk, { isMiss: isRewinding });
+      return copied;
     },
   };
 
@@ -431,7 +408,7 @@ export function createLazyFs(FS, options = {}) {
     node._lazyFile = file;
     node._lazySize = fileSize;
     node._lazyMtime = file.lastModified ? new Date(file.lastModified) : new Date();
-    node._lazyError = null;
+    node._lazyRead = null;
 
     // Ensure MEMFS readdir() discovers this node alongside regular files
     if (parent && parent.contents && typeof parent.contents === 'object') {

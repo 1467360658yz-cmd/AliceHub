@@ -427,18 +427,15 @@ describe('lazyfs.js — sequential read-ahead prefetch & in-flight deduplication
     const dst = new Uint8Array(chunkSize);
 
     // Read chunk 0 (miss -> unwind -> rewind)
-    node.stream_ops.read(stream, dst, 0, chunkSize, 0);
+    assert.equal(node.stream_ops.read(stream, dst, 0, chunkSize, 0), 0);
     await sleepPromise;
     fakeAsyncify.state = 2;
     assert.equal(node.stream_ops.read(stream, dst, 0, chunkSize, 0), chunkSize);
     fakeAsyncify.state = 0;
 
-    // Read chunk 1 sequentially -> triggers speculative prefetch of chunk 2!
-    node.stream_ops.read(stream, dst, 0, chunkSize, chunkSize);
-    await sleepPromise;
-    fakeAsyncify.state = 2;
+    // The first read ended at a chunk boundary, so iovec lookahead already loaded
+    // chunk 1. Its synchronous hit triggers speculative prefetch of chunk 2.
     assert.equal(node.stream_ops.read(stream, dst, 0, chunkSize, chunkSize), chunkSize);
-    fakeAsyncify.state = 0;
 
     // Allow background prefetch of chunk 2 to settle
     await new Promise((r) => setTimeout(r, 30));

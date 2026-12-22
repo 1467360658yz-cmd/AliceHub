@@ -129,6 +129,93 @@ describe('lazyfs.js — ChunkLruCache', () => {
 });
 
 describe('lazyfs.js — Emscripten 7.0.5 Asyncify streaming protocol', () => {
+  it('reads Uint8Array views synchronously when size or the MEMFS budget sends them to LAZYFS', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, { Asyncify, threshold: 6, maxMemfsBytes: 0, chunkSize: 4 });
+    const bytes = Uint8Array.of(99, 10, 11, 12, 13, 14, 15, 16, 98);
+    await lazy.mountGameFiles([
+      ['large.afa', bytes.subarray(1, 8)],
+      ['small.bin', bytes.subarray(3, 6)],
+    ]);
+
+    const node = FS.lookupPath('/game/large.afa').node;
+    const stream = { node, position: 3 };
+    const dst = new Uint8Array(6);
+    assert.equal(node.stream_ops.read(stream, dst, 1, 5), 4);
+    assert.deepEqual(dst, Uint8Array.of(0, 13, 14, 15, 16, 0));
+    assert.equal(stream.position, 7);
+    assert.equal(node.stream_ops.read(stream, dst, 0, 1), 0);
+
+    const small = FS.lookupPath('/game/small.bin').node;
+    const other = { node: small, position: 0 };
+    assert.equal(small.stream_ops.read(other, dst, 0, 3, 1), 2);
+    assert.deepEqual(dst.subarray(0, 2), Uint8Array.of(13, 14));
+    assert.equal(other.position, 0);
+    assert.equal(Asyncify.sleepCalls, 0);
+    assert.equal(lazy.cache.currentBytes, 0);
+  });
+
+  it('keeps a partially cached read intact when prefetch evicts the first chunk during unwind', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, { Asyncify, chunkSize: 8, cacheBytes: 16 });
+    const bytes = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const file = makeSliceableFile(bytes);
+    const node = lazy.mountLazyFile('/game/Data.afa', file);
+    const stream = { node, position: 6 };
+    lazy.promoteChunk(file, 0, bytes.subarray(0, 8));
+
+    const dst = new Uint8Array(4);
+    assert.equal(node.stream_ops.read(stream, dst, 0, 4), 0);
+    lazy.promoteChunk(file, 2, bytes.subarray(16, 24));
+    lazy.promoteChunk(file, 3, bytes.subarray(24));
+    await Asyncify.pendingWake;
+    assert.equal(node.stream_ops.read(stream, dst, 0, 4), 4);
+    assert.deepEqual(dst, Uint8Array.of(6, 7, 8, 9));
+    assert.equal(stream.position, 10);
+    assert.equal(file.sliceCalls, 1);
+    assert.ok(lazy.cache.currentBytes <= 16);
+  });
+
+  it('keeps the next iovec synchronous when a cached lookahead chunk comes under pressure', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, { Asyncify, chunkSize: 8, cacheBytes: 16, remotePrefetchWindow: 1 });
+    const bytes = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const file = makeSliceableFile(bytes);
+    file.isRemoteRangeFile = true;
+    const node = lazy.mountLazyFile('/game/Music.afa', file);
+    const stream = { node, position: 5 };
+    lazy.promoteChunk(file, 1, bytes.subarray(8, 16));
+    const dst = new Uint8Array(6);
+    assert.equal(node.stream_ops.read(stream, dst, 0, 2), 0);
+    lazy.promoteChunk(file, 2, bytes.subarray(16, 24));
+    await Asyncify.pendingWake;
+    assert.equal(node.stream_ops.read(stream, dst, 0, 2), 2);
+    assert.equal(file.sliceCalls, 1, 'prefetch must reuse the retained lookahead chunk');
+    assert.equal(node.stream_ops.read(stream, dst, 2, 4), 4);
+    assert.deepEqual(dst, Uint8Array.of(5, 6, 7, 8, 9, 10));
+    assert.equal(Asyncify.sleepCalls, 1);
+  });
+
+  it('counts each cached chunk once and does not count a cold rewind as a hit', async () => {
+    const FS = createMockEmscriptenFS();
+    const Asyncify = createMockAsyncify();
+    const lazy = createLazyFs(FS, { Asyncify, chunkSize: 8, cacheBytes: 32 });
+    const node = lazy.mountLazyFile('/game/Test.afa', makeSliceableFile(new Uint8Array(16)));
+    const stream = { node, position: 0 };
+    const dst = new Uint8Array(8);
+    assert.equal(node.stream_ops.read(stream, dst, 0, 8, 4), 0);
+    await Asyncify.pendingWake;
+    assert.equal(node.stream_ops.read(stream, dst, 0, 8, 4), 8);
+    assert.equal(lazy.cache.stats.misses, 2);
+    assert.equal(lazy.cache.stats.hits, 0);
+    assert.equal(node.stream_ops.read(stream, dst, 0, 8, 4), 8);
+    assert.equal(node.stream_ops.read(stream, dst, 0, 4, 1), 4);
+    assert.equal(lazy.cache.stats.hits, 3);
+  });
+
   it('routes small files to MEMFS and large files to LAZYFS nodes discoverable in parent.contents', async () => {
     const FS = createMockEmscriptenFS();
     const Asyncify = createMockAsyncify();

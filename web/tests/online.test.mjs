@@ -196,6 +196,75 @@ function createFakeIdb() {
 }
 
 describe('remote_fs.js — HTTP Range streaming, chunk LRU cache & remote Stored-ZIP layout', () => {
+  for (const prefetch of [false, true]) {
+    it(`stops scheduling after a failed ${prefetch ? 'prefetch' : 'read'} without cancelling shared chunks`, async () => {
+      const chunkSize = 16 * 1024;
+      const requests = [];
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const file = createRemoteRangeFile({
+        url: 'https://example.com/stream.afa',
+        size: 24 * chunkSize,
+        chunkSize,
+        async fetchFn(url, { headers }) {
+          requests.push(headers.Range);
+          if (headers.Range.startsWith('bytes=0-')) return new Response(null, { status: 404 });
+          await gate;
+          return new Response(new Uint8Array(chunkSize).fill(42), { status: 206 });
+        },
+      });
+
+      const failed = prefetch ? file.prefetchRange() : file.arrayBuffer();
+      const shared = file.slice(chunkSize, chunkSize + 3).arrayBuffer();
+      await assert.rejects(failed, /HTTP 404/);
+      const started = requests.length;
+      release();
+      assert.deepEqual(new Uint8Array(await shared), Uint8Array.of(42, 42, 42));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(requests.length, started, 'failed ranges must not keep downloading in the background');
+      assert.equal(file.isForegroundBusy(), false);
+    });
+  }
+
+  it('rejects cancelled reads even when all requested chunks are cached', async () => {
+    const chunkSize = 16 * 1024;
+    const url = 'https://example.com/cached.afa';
+    const bytes = new Uint8Array(chunkSize * 3);
+    const { fetchFn } = createRangeMockFetch({ [url]: bytes });
+    const file = createRemoteRangeFile({
+      url, size: bytes.length, chunkSize, fetchFn,
+      chunkStore: createPersistentChunkStore({ useOpfs: false }),
+    });
+    await file.prefetchRange();
+    const controller = new AbortController();
+    controller.abort();
+    const slice = file.slice(0, bytes.length, { signal: controller.signal });
+    await assert.rejects(slice.arrayBuffer(), { name: 'AbortError' });
+
+    for (const end of [chunkSize, bytes.length]) {
+      const duringRead = new AbortController();
+      const pending = file.slice(0, end, { signal: duringRead.signal }).arrayBuffer();
+      duringRead.abort();
+      await assert.rejects(pending, { name: 'AbortError' });
+    }
+  });
+
+  it('assembles unaligned ranges by offset when the first chunk finishes last', async () => {
+    const chunkSize = 16 * 1024;
+    const bytes = Uint8Array.from({ length: chunkSize * 9 + 51 }, (_, i) => i % 251);
+    const url = 'https://example.com/music.ogg';
+    const { fetchFn } = createRangeMockFetch({ [url]: bytes });
+    const file = createRemoteRangeFile({
+      url, size: bytes.length, chunkSize,
+      async fetchFn(url, init) {
+        if (init.headers.Range.startsWith('bytes=0-')) await new Promise((resolve) => setImmediate(resolve));
+        return fetchFn(url, init);
+      },
+    });
+    const slice = file.slice(111, bytes.length - 7);
+    assert.deepEqual(new Uint8Array(await slice.arrayBuffer()), bytes.subarray(111, bytes.length - 7));
+  });
+
   it('fetches byte ranges on demand, caches chunks across slices, and supports zero-copy sub-ranges', async () => {
     const payload = new Uint8Array(64 * 1024);
     for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;

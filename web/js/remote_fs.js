@@ -806,6 +806,23 @@ export function createRemoteRangeFile({
     };
   }
 
+  async function forEachChunk(first, last, concurrency, visit, stopSignal = null) {
+    let next = first;
+    const workerCount = Math.min(concurrency, MAX_RANGE_CONCURRENCY, last - first + 1);
+    async function worker() {
+      try {
+        while (next <= last && !stopSignal?.aborted) {
+          await visit(next++);
+        }
+      } catch (err) {
+        // Stop assigning new work. Other readers may still need the in-flight chunks.
+        next = last + 1;
+        throw err;
+      }
+    }
+    await Promise.all(Array.from({ length: workerCount }, worker));
+  }
+
   async function prefetchRange(start = 0, end = fileSize, { signal = null, concurrency = 2 } = {}) {
     const s = Math.max(0, Math.min(fileSize, Math.floor(Number(start) || 0)));
     const e = Math.max(s, Math.min(fileSize, Math.floor(end === undefined ? fileSize : Number(end) || 0)));
@@ -813,28 +830,22 @@ export function createRemoteRangeFile({
 
     const firstChunk = Math.floor(s / cSize);
     const lastChunk = Math.floor((e - 1) / cSize);
-    const totalChunks = lastChunk - firstChunk + 1;
-    let nextOffset = 0;
     let bytesFetched = 0;
     let chunksWarmed = 0;
     let chunksFromCache = 0;
-    const workerCount = Math.max(1, Math.min(Number(concurrency) || 2, MAX_RANGE_CONCURRENCY, totalChunks));
+    const workerCount = Math.max(1, Number(concurrency) || 2);
 
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (nextOffset < totalChunks && !signal?.aborted) {
-          const i = nextOffset++;
-          const res = await prefetchChunk(firstChunk + i, { signal });
-          bytesFetched += res.bytesFetched || 0;
-          if (res.fromCache) chunksFromCache += 1;
-          else if (!res.aborted) chunksWarmed += 1;
-        }
-      }),
-    );
+    await forEachChunk(firstChunk, lastChunk, workerCount, async (idx) => {
+      const res = await prefetchChunk(idx, { signal });
+      bytesFetched += res.bytesFetched || 0;
+      if (res.fromCache) chunksFromCache += 1;
+      else if (!res.aborted) chunksWarmed += 1;
+    }, signal);
     return { bytesFetched, chunksWarmed, chunksFromCache };
   }
 
   async function readRange(start, end, { background = false, signal = null } = {}) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const s = Math.max(0, Math.min(fileSize, Math.floor(Number(start) || 0)));
     const e = Math.max(s, Math.min(fileSize, Math.floor(end === undefined ? fileSize : Number(end) || 0)));
     const len = e - s;
@@ -845,36 +856,22 @@ export function createRemoteRangeFile({
 
     if (firstChunk === lastChunk) {
       const chunk = await loadChunk(firstChunk, { background, signal });
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const rel = s - firstChunk * cSize;
       return chunk.buffer.slice(chunk.byteOffset + rel, chunk.byteOffset + rel + len);
     }
 
-    const totalChunks = lastChunk - firstChunk + 1;
-    const chunks = new Array(totalChunks);
-    let nextOffset = 0;
-    const workerCount = Math.min(background ? 2 : MAX_RANGE_CONCURRENCY, totalChunks);
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (nextOffset < totalChunks) {
-          const i = nextOffset++;
-          chunks[i] = await loadChunk(firstChunk + i, { background, signal });
-        }
-      }),
-    );
-
+    // Copy as chunks arrive so a large read doesn't retain a second full set of bytes.
     const out = new Uint8Array(len);
-    let dst = 0;
-    for (let i = 0; i < totalChunks; i++) {
-      const idx = firstChunk + i;
+    await forEachChunk(firstChunk, lastChunk, background ? 2 : MAX_RANGE_CONCURRENCY, async (idx) => {
+      const chunk = await loadChunk(idx, { background, signal });
       const chunkStart = idx * cSize;
-      const chunk = chunks[i];
       const copyFrom = Math.max(0, s - chunkStart);
       const copyTo = Math.min(chunk.byteLength, e - chunkStart);
-      if (copyTo > copyFrom) {
-        out.set(chunk.subarray(copyFrom, copyTo), dst);
-        dst += copyTo - copyFrom;
-      }
-    }
+      out.set(chunk.subarray(copyFrom, copyTo), Math.max(0, chunkStart - s));
+    }, signal);
+    // A stopped prefetch can report partial progress, but a read must never expose gaps.
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     return out.buffer;
   }
 

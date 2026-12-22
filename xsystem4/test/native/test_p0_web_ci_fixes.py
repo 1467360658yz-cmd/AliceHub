@@ -85,7 +85,7 @@ class P0WebAndWebsiteTests(unittest.TestCase):
 
     def test_audio_bridge_guards_pump_fm_buffer_against_asyncify_reentry(self) -> None:
         src = AUDIO_BRIDGE_JS.read_text(encoding="utf-8")
-        m = re.search(r"function pumpFmBuffer\(frames\)\s*\{(.*?)\n  \}", src, re.S)
+        m = re.search(r"function pumpFmBufferDetailed\(frames\)\s*\{(.*?)\n  \}", src, re.S)
         self.assertIsNotNone(m)
         body = m.group(1)
         self.assertIn("mod.Asyncify && mod.Asyncify.state !== 0", body)
