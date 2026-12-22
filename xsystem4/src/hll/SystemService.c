@@ -82,6 +82,8 @@ static int SystemService_GetGameVersion(void)
 
 static const char *game_version_text(void)
 {
+	if (game_version_text_override[0])
+		return game_version_text_override;
 	if (game_rance10) {
 		// This API returns a compatibility identifier, not a dotted version.
 		// Captured from the original Rance X v1.04 runtime.
@@ -95,6 +97,8 @@ static const char *game_version_text(void)
 		return "8938gohds983ogh1223fg086qirkcvn36";
 	if (game_haharanman)
 		return "bmjr78365hd5ghd2337fh2jf";
+	if (game_okusama_en)
+		return "fea00b54000004io0";
 	if (game_okusama)
 		return "0000004fn0000d6e000097tn9000";
 	if (game_night_remaster)

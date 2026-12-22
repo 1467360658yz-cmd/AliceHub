@@ -821,6 +821,7 @@ void alicehub_ios_open_manual(const char *path) {{ (void)path; }}
 
 #include "xsystem4.h"
 #include "system4/ain.h"
+#include "system4/instructions.h"
 #include "system4/string.h"
 #include "hll/hll.h"
 #include "gfx/gfx.h"
@@ -836,9 +837,10 @@ struct ain *ain;
 bool vm_reset_once = false;
 struct sdl_private sdl;
 bool game_rance10, game_dohnadohna, game_evenicle2_rance, game_evenicle2,
-     game_haharanman, game_okusama, game_night_remaster, game_ixseal,
+     game_haharanman, game_okusama, game_okusama_en, game_night_remaster, game_ixseal,
      game_tsumamigui3, game_tsumamigui3_jun, game_tsumamigui3_ntr,
      game_evenicle, game_evenicle_rance, game_evenicle_gaiden, game_bladebriders;
+char game_version_text_override[256];
 
 _Noreturn void _vm_error(const char *fmt, ...) {{ (void)fmt; abort(); }}
 void static_library_replace(struct static_library *l, const char *n, void *f) {{ (void)l; (void)n; (void)f; }}
@@ -1021,6 +1023,27 @@ int main(void) {{
     ain_free(dd_ain);
     ain = NULL;
     window_settings = window_settings_defaults();
+
+    // 2e. Okusama JP vs EN/ES (Issue #415) and dynamic version-text override precedence.
+    game_okusama = true;
+    game_okusama_en = false;
+    game_version_text_override[0] = '\\0';
+    struct string *v_jp = SystemService_GetGameVersionByText();
+    assert(v_jp && strcmp(v_jp->text, "0000004fn0000d6e000097tn9000") == 0);
+    free_string(v_jp);
+
+    game_okusama_en = true;
+    struct string *v_en = SystemService_GetGameVersionByText();
+    assert(v_en && strcmp(v_en->text, "fea00b54000004io0") == 0);
+    free_string(v_en);
+
+    strcpy(game_version_text_override, "custom_override_key_01");
+    struct string *v_ov = SystemService_GetGameVersionByText();
+    assert(v_ov && strcmp(v_ov->text, "custom_override_key_01") == 0);
+    free_string(v_ov);
+    game_version_text_override[0] = '\\0';
+    game_okusama_en = false;
+    game_okusama = false;
 
     // 3. Mutate all static states, then invoke _ModuleFini and verify full cleanup/reset.
     struct string *k = cstr_to_string("k1");
@@ -1430,6 +1453,7 @@ int main(void) {
 
 #include "xsystem4.h"
 #include "system4/ain.h"
+#include "system4/instructions.h"
 #include "system4/string.h"
 #include "system4/utfsjis.h"
 #include "vm.h"
@@ -1545,15 +1569,106 @@ int main(void) {{
     ain_add_function(oku_jp, "\\x82\\x64\\x82\\x75\\x81\\x5e\\x82\\x6d\\x82\\x73\\x82\\x71\\x81\\x5e\\x92\\x45\\x8f\\x88\\x81\\x5e\\x82\\x50");
     reset_cfg("OkusamaJP");
     apply_game_specific_hacks(oku_jp);
-    assert(game_okusama == true && game_okusama_ntr == true);
+    assert(game_okusama == true && game_okusama_en == false && game_okusama_ntr == true);
+    assert(game_version_text_override[0] == '\\0');
     ain_free(oku_jp);
 
-    // Next session with neutral AIN must reset game_okusama_ntr, game_rance01, game_rance02, game_dungeons_and_dolls.
+    // 8. Issue #415: Healing Touch - Pure Love Route (EN / ES translation based on EN):
+    //    sets game_okusama + game_okusama_en (NOT game_okusama_ntr), 1280x720, and hardcoded
+    //    "fea00b54000004io0" satisfies main()'s GetGameVersionByText check (no override needed).
+    {{
+        struct ain *oku_en = ain_new(14, 1);
+        ain_add_function(oku_en, "AdvGauge@UpdatePregnancy");
+        ain_add_struct(oku_en, "CharaStatusList");
+        ain_add_global(oku_en, "g_resources");
+        int key_idx = ain_add_string(oku_en, "b544iofea");
+        int sys_lib = ain_add_library(oku_en, "SystemService");
+        struct ain_hll_function gv_fn = {{ .name = strdup("GetGameVersionByText") }};
+        oku_en->libraries[sys_lib].nr_functions = 1;
+        oku_en->libraries[sys_lib].functions = calloc(1, sizeof(struct ain_hll_function));
+        oku_en->libraries[sys_lib].functions[0] = gv_fn;
+        int str_lib = ain_add_library(oku_en, "String");
+        // Include BOTH GetPart overloads (index 1 and 2) to match real AIN v14 layout.
+        oku_en->libraries[str_lib].nr_functions = 3;
+        oku_en->libraries[str_lib].functions = calloc(3, sizeof(struct ain_hll_function));
+        oku_en->libraries[str_lib].functions[0].name = strdup("ToInt");
+        oku_en->libraries[str_lib].functions[1].name = strdup("GetPart");
+        oku_en->libraries[str_lib].functions[2].name = strdup("GetPart");
+        int main_fno = ain_add_function(oku_en, "main");
+        oku_en->main = main_fno;
+        // Build minimal v14 main() matching healingtouch_pure_en.ain's GetGameVersionByText check
+        // calling the second GetPart overload (fn=2).
+        uint8_t code[256];
+        size_t p = 0;
+        #define W16(v) do {{ code[p++] = (uint8_t)((v) & 0xff); code[p++] = (uint8_t)(((v) >> 8) & 0xff); }} while (0)
+        #define W32(v) do {{ uint32_t _v = (uint32_t)(v); code[p++] = _v & 0xff; code[p++] = (_v >> 8) & 0xff; code[p++] = (_v >> 16) & 0xff; code[p++] = (_v >> 24) & 0xff; }} while (0)
+        oku_en->functions[main_fno].address = 0;
+        W16(CALLHLL); W32(sys_lib); W32(0); W32(0); // SystemService.GetGameVersionByText
+        W16(PUSH); W32(16); W16(PUSH); W32(1); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(16, 1)
+        W16(CALLHLL); W32(str_lib); W32(0); W32(0); // ToInt
+        W16(PUSH); W32(3);  W16(PUSH); W32(1); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(3, 1)
+        W16(CALLHLL); W32(str_lib); W32(0); W32(0); // ToInt
+        W16(NOTE);
+        W16(PUSH); W32(5);  W16(PUSH); W32(3); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(5, 3)
+        W16(PUSH); W32(13); W16(PUSH); W32(3); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(13, 3)
+        W16(S_ADD);
+        W16(PUSH); W32(0);  W16(PUSH); W32(3); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(0, 3)
+        W16(S_ADD);
+        W16(S_PUSH); W32(key_idx); // "b544iofea"
+        W16(S_NOTE);
+        W16(ENDFUNC); W32(main_fno);
+        oku_en->code = malloc(p);
+        memcpy(oku_en->code, code, p);
+        oku_en->code_size = p;
+        reset_cfg("A Housewife's Healing Touch - Pure Love Route");
+        config.view_width = 800;
+        config.view_height = 600;
+        apply_game_specific_hacks(oku_en);
+        assert(game_okusama == true && game_okusama_en == true && game_okusama_ntr == false);
+        assert(config.view_width == 1280 && config.view_height == 720);
+        // Hardcoded "fea00b54000004io0" satisfies main(), so override remains empty.
+        assert(game_version_text_override[0] == '\\0');
+
+        // 9. Unknown localized edition (e.g. different key + digit pair overlapping slice char '7'):
+        //    dynamic main() solver synthesizes an exact satisfying key into game_version_text_override.
+        free_string(oku_en->strings[key_idx]);
+        oku_en->strings[key_idx] = cstr_to_string("ab7yz9876");
+        p = 0;
+        W16(CALLHLL); W32(sys_lib); W32(0); W32(0); // SystemService.GetGameVersionByText
+        W16(PUSH); W32(6);  W16(PUSH); W32(1); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(6, 1) -> overlaps '7' at pos 6!
+        W16(CALLHLL); W32(str_lib); W32(0); W32(0); // ToInt
+        W16(PUSH); W32(19); W16(PUSH); W32(1); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(19, 1)
+        W16(CALLHLL); W32(str_lib); W32(0); W32(0); // ToInt
+        W16(NOTE);
+        W16(PUSH); W32(4);  W16(PUSH); W32(3); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(4, 3) = "ab7"
+        W16(PUSH); W32(11); W16(PUSH); W32(2); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(11, 2) = "yz"
+        W16(S_ADD);
+        W16(PUSH); W32(0);  W16(PUSH); W32(4); W16(CALLHLL); W32(str_lib); W32(2); W32(0); // GetPart(0, 4) = "9876"
+        W16(S_ADD);
+        W16(S_PUSH); W32(key_idx); // "ab7yz9876"
+        W16(S_NOTE);
+        W16(ENDFUNC); W32(main_fno);
+        memcpy(oku_en->code, code, p);
+        oku_en->code_size = p;
+        apply_game_specific_hacks(oku_en);
+        assert(game_okusama == true && game_okusama_en == false);
+        assert(strlen(game_version_text_override) == 20);
+        assert(memcmp(game_version_text_override + 4, "ab7", 3) == 0);
+        assert(memcmp(game_version_text_override + 11, "yz", 2) == 0);
+        assert(memcmp(game_version_text_override + 0, "9876", 4) == 0);
+        assert(game_version_text_override[6] == '7' && game_version_text_override[19] == '7');
+        #undef W16
+        #undef W32
+        ain_free(oku_en);
+    }}
+
+    // Next session with neutral AIN must reset game_okusama_ntr, game_okusama_en, game_version_text_override, game_rance01, game_rance02, game_dungeons_and_dolls.
     struct ain *neutral = ain_new(6, 0);
     // Also test GBK marker "粉彩铃音" enables GBK mode when text_enc is unknown.
     reset_cfg("\\xb7\\xdb\\xb2\\xca\\xc1\\xe5\\xd2\\xf4");
     apply_game_specific_hacks(neutral);
-    assert(game_okusama == false && game_okusama_ntr == false);
+    assert(game_okusama == false && game_okusama_en == false && game_okusama_ntr == false);
+    assert(game_version_text_override[0] == '\\0');
     assert(game_rance01 == false && game_rance02 == false && game_rance02_mg == false);
     assert(game_dungeons_and_dolls == false && game_evenicle_rance_cn == false);
     assert(sys4_text_is_gbk == true);
