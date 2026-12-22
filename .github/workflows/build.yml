@@ -46,9 +46,17 @@ on:
         required: false
         default: ''
 
+# Keep the latest build per PR or pushed branch. Tags and manual runs can
+# publish releases, so each must retain its own group even on the same ref.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'pull_request' && github.event.pull_request.number ||
+      github.event_name == 'push' && github.ref_type == 'branch' && github.ref ||
+      github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+        (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 permissions:
   contents: read
@@ -934,21 +942,40 @@ jobs:
 
   # Path filter for the KDE desktop client ("Linux" version): linux-test / linux-flatpak only run when the
   # client, the shared C core, the engine POSIX glue or this workflow change, and always for release tags and
-  # manual runs. Nothing depends on them, so a skip never blocks other jobs.
+  # manual runs. A cancelled push can contain Linux changes missing from the
+  # latest push, so compare against the last successful build of this branch.
   changes:
     name: Detect Linux desktop changes
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
-      linux: ${{ steps.filter.outputs.linux }}
+      # If the baseline is unavailable, include Linux for safety.
+      linux: ${{ steps.filter.outputs.linux || 'true' }}
     steps:
+      - name: Find the last successful branch build
+        id: baseline
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if sha=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs" \
+              -f branch="$GITHUB_REF_NAME" -f event=push -f status=success -F per_page=1 \
+              --jq '.workflow_runs[0].head_sha // empty') &&
+              [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" != "$GITHUB_SHA" ]]; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No usable baseline found. Running both Linux jobs."
+          fi
       - uses: actions/checkout@v5
-        if: github.event_name != 'pull_request'
+        if: steps.baseline.outputs.sha != ''
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
+        if: github.event_name == 'pull_request' || steps.baseline.outputs.sha != ''
         with:
+          base: ${{ steps.baseline.outputs.sha }}
           filters: |
             linux:
               - 'linux-desktop/**'

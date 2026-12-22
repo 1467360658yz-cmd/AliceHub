@@ -159,6 +159,42 @@ class WorkflowValidationTests(unittest.TestCase):
                     checked += 1
         self.assertGreaterEqual(checked, 4)
 
+    def test_build_concurrency_keeps_release_runs_independent(self) -> None:
+        concurrency = self.build_doc["concurrency"]
+        group = " ".join(concurrency["group"].split())
+        cancel = " ".join(concurrency["cancel-in-progress"].split())
+        branch_push = "github.event_name == 'push' && github.ref_type == 'branch'"
+        self.assertIn("github.event_name == 'pull_request' && github.event.pull_request.number", group)
+        self.assertIn(branch_push + " && github.ref || github.run_id", group)
+        self.assertEqual(cancel, "${{ github.event_name == 'pull_request' || (" + branch_push + ") }}")
+        self.assertIs(self.build_doc["jobs"]["release"]["concurrency"]["cancel-in-progress"], False)
+
+    def test_linux_filter_covers_superseded_pushes(self) -> None:
+        job = self.build_doc["jobs"]["changes"]
+        steps = {s.get("id"): s for s in job["steps"]}
+        baseline = steps["baseline"]
+        self.assertEqual(baseline["if"], "github.event_name == 'push' && github.ref_type == 'branch'")
+        self.assertIn('branch="$GITHUB_REF_NAME" -f event=push -f status=success', baseline["run"])
+        self.assertEqual(steps["filter"]["with"]["base"], "${{ steps.baseline.outputs.sha }}")
+        self.assertEqual(job["outputs"]["linux"], "${{ steps.filter.outputs.linux || 'true' }}")
+
+        # Run the actual lookup with a local gh stub. An untrusted or missing
+        # baseline must leave the filter disabled so the Linux jobs still run.
+        previous = "a" * 40
+        current = "b" * 40
+        for reply, status in [(previous, 0), (current, 0), ("", 0), ("bad", 0), (previous, 1)]:
+            with self.subTest(reply=reply, status=status), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                output.touch()
+                subprocess.run(
+                    ["bash", "-ec", 'gh() { echo "$REPLY"; return "$STATUS"; }\n' + baseline["run"]],
+                    env={"REPLY": reply, "STATUS": str(status), "GITHUB_OUTPUT": str(output),
+                         "GITHUB_SHA": current, "GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY": "org/repo"},
+                    capture_output=True, check=True,
+                )
+                expected = f"sha={previous}" if reply == previous and status == 0 else ""
+                self.assertEqual(output.read_text().strip(), expected)
+
     def test_build_yml_preserves_jobs_needs_and_artifacts(self) -> None:
         self.assertEqual(self.build_doc["name"], "Build")
         jobs = self.build_doc["jobs"]
