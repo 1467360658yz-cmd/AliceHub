@@ -203,6 +203,7 @@ static void free_activity_metadata(struct activity *a)
     free(a->keys);
     free(a);
 }
+static void limit_evenicle_backlog_width(struct activity *a) { (void)a; }
 static void clear_activities_metadata(void)
 {
     while (activities) {

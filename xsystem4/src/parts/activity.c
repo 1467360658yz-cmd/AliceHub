@@ -2204,17 +2204,27 @@ static struct activity_part *find_part_cstr(struct activity *a, const char *cstr
 	return NULL;
 }
 
+static struct activity_part *find_part_utf8(struct activity *a, const char *utf8)
+{
+	struct activity_part *p = find_part_cstr(a, parts_utf8_to_cjk_literal(utf8));
+	if (!p && sys4_text_is_gbk)
+		p = find_part_cstr(a, parts_utf8_to_cjk_literal_enc(utf8, false));
+	if (!p)
+		p = find_part_cstr(a, utf8);
+	return p;
+}
+
 // Evenicle uses the width of a hidden text sample for every backlog row.
 // With wider fonts the transparent ends of these higher-z rows intercept
 // clicks on the scrollbar and the close button. Keep the column in the
 // space the layout leaves before the scrollbar, even after a font change.
 static void limit_evenicle_backlog_width(struct activity *a)
 {
-	if (!game_evenicle)
+	if (!game_evenicle && !game_evenicle_rance && !game_evenicle_gaiden)
 		return;
-	struct activity_part *sample = find_part_cstr(a, parts_utf8_to_cjk_literal("SYS_通常テキスト"));
-	struct activity_part *scroll = find_part_cstr(a, parts_utf8_to_cjk_literal("SYS_縦スクロールバー"));
-	if (!sample || !scroll || !find_part_cstr(a, parts_utf8_to_cjk_literal("SYS_音声ありテキスト")))
+	struct activity_part *sample = find_part_utf8(a, "SYS_通常テキスト");
+	struct activity_part *scroll = find_part_utf8(a, "SYS_縦スクロールバー");
+	if (!sample || !scroll || !find_part_utf8(a, "SYS_音声ありテキスト"))
 		return;
 	struct parts *text = parts_try_get(sample->no);
 	struct parts *bar = parts_try_get(scroll->no);
@@ -3203,6 +3213,7 @@ bool PE_ReadActivityFile(struct string *name, struct string *file, bool edit)
 	for (unsigned i = 0; i < layout->tree->nr_children; i++) load_part_links(a, &layout->tree->children[i]);
 	current_pact_sjis_under_gbk = prev_sjis_under_gbk;
 	PE_UpdateComponent(0);
+	limit_evenicle_backlog_width(a);
 	ex_free(ex);
 	return true;
 }
@@ -3394,6 +3405,8 @@ void parts_activities_load(struct iarray_reader *r, int version)
 				ftail = &fn->next;
 			}
 		}
+		if (!r->error)
+			limit_evenicle_backlog_width(a);
 		*tail = a;
 		tail = &a->next;
 	}
@@ -3715,6 +3728,7 @@ static void recover_legacy_cas_activity(struct string *handle, struct string *fi
 				bind_legacy_tree(a, rt, best);
 		}
 	}
+	limit_evenicle_backlog_width(a);
 	current_pact_sjis_under_gbk = prev_sjis_under_gbk;
 	ex_free(ex);
 }
@@ -3797,6 +3811,7 @@ void parts_activities_reconcile_legacy(void)
 		} else {
 			if (a->ex_id >= 2)
 				a->ex_id = mainex_v12_register_at(a->ex_id, xcalloc(1, sizeof(struct ex)));
+			limit_evenicle_backlog_width(a);
 			at = &a->next;
 		}
 	}

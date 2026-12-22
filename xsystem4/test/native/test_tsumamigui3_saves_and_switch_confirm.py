@@ -275,6 +275,8 @@ struct vm_pointer *heap = NULL;
 size_t heap_size = 0;
 bool parts_v2 = true;
 bool game_evenicle = false;
+bool game_evenicle_rance = false;
+bool game_evenicle_gaiden = false;
 static struct parts_context ctx_storage;
 struct parts_context *parts_current = &ctx_storage;
 struct config config = { .view_width = 1280, .view_height = 720 };
@@ -1083,6 +1085,9 @@ int main(void)
         extra = r"""
 #include "system4/ex.h"
 #include "system4/utfsjis.h"
+bool game_evenicle = false;
+bool game_evenicle_rance = false;
+bool game_evenicle_gaiden = false;
 int mainex_v12_register(struct ex *e) { ex_free(e); return 2; }
 int mainex_v12_register_at(int i, struct ex *e) { ex_free(e); return i; }
 void mainex_v12_unregister_activity(int i) { (void)i; }

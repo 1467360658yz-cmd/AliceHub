@@ -437,6 +437,8 @@ struct vm_pointer *heap = NULL;
 size_t heap_size = 0;
 bool parts_v2 = true;
 bool game_evenicle = false;
+bool game_evenicle_rance = false;
+bool game_evenicle_gaiden = false;
 struct config config;
 struct parts_context *parts_current = NULL;
 bool page_index_valid(int i) {{ return false; }}
