@@ -2204,6 +2204,28 @@ static struct activity_part *find_part_cstr(struct activity *a, const char *cstr
 	return NULL;
 }
 
+// Evenicle uses the width of a hidden text sample for every backlog row.
+// With wider fonts the transparent ends of these higher-z rows intercept
+// clicks on the scrollbar and the close button. Keep the column in the
+// space the layout leaves before the scrollbar, even after a font change.
+static void limit_evenicle_backlog_width(struct activity *a)
+{
+	if (!game_evenicle)
+		return;
+	struct activity_part *sample = find_part_cstr(a, parts_utf8_to_cjk_literal("SYS_通常テキスト"));
+	struct activity_part *scroll = find_part_cstr(a, parts_utf8_to_cjk_literal("SYS_縦スクロールバー"));
+	if (!sample || !scroll || !find_part_cstr(a, parts_utf8_to_cjk_literal("SYS_音声ありテキスト")))
+		return;
+	struct parts *text = parts_try_get(sample->no);
+	struct parts *bar = parts_try_get(scroll->no);
+	if (!text || !bar || text->parent != bar->parent || !bar->scrollbar || bar->scrollbar->horizontal
+			|| text->states[0].type != PARTS_TEXT || text->position_is_ratio || bar->position_is_ratio)
+		return;
+	float width = bar->local.pos.x - text->local.pos.x;
+	if (width >= 1 && width <= config.view_width)
+		text->states[0].text.layout_width_limit = (int)width;
+}
+
 static bool parse_binary_pact_stream_impl(struct string *act_name, const uint8_t *buf, size_t size,
 		bool recover_only)
 {
@@ -3050,6 +3072,7 @@ static bool parse_binary_pact_stream_impl(struct string *act_name, const uint8_t
 	}
 	if (!recover_only)
 		PE_UpdateComponent(0);
+	limit_evenicle_backlog_width(a);
 	return true;
 }
 

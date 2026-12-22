@@ -263,6 +263,7 @@ struct parts {
     struct parts_scrollbar *scrollbar;
     bool reverse_lr, reverse_tb;
     bool dirty;
+    bool transform_dirty, subtree_dirty;
     struct parts *world_matrix_self;
     uint64_t world_matrix_gen;
     mat4 world_matrix;
@@ -278,6 +279,9 @@ static int dirty_list;
 static bool parts_v2 = true;
 static bool parts_hierarchical_matrix = true;
 static uint64_t parts_render_gen = 1;
+static struct parts_context { bool full_tree_dirty; } ctx, *parts_current = &ctx, *v2_synced_ctx;
+static int v2_synced_view_w, v2_synced_view_h;
+static struct { int view_width, view_height; } config;
 static Point root_pos = {0, 0};
 
 #define MAX_PARTS 32
@@ -470,7 +474,7 @@ static void test_monster_stand_rance03_vs_hierarchical(void) {
         assert(approx(sprite.global.pos.y, slots[i].exp_r03_y, 0.01f));
 
         parts_render_gen++;
-        parts_update_component_mat(&parent, ident);
+        parts_update_component_mat(&parent, ident, true);
         assert(approx(sprite.global.pos.x, slots[i].exp_r03_x, 0.01f));
         assert(approx(sprite.global.pos.y, slots[i].exp_r03_y, 0.01f));
 
@@ -501,7 +505,7 @@ static void test_monster_stand_rance03_vs_hierarchical(void) {
 
         // After PE_UpdateComponent / UpdateMatrix, committed_matrix holds the hierarchical world matrix.
         parts_render_gen++;
-        parts_update_component_mat(&parent, ident);
+        parts_update_component_mat(&parent, ident, true);
         assert(approx(sprite.global.pos.x, slots[i].exp_v12_x, 0.01f));
         assert(approx(sprite.global.pos.y, slots[i].exp_v12_y, 0.01f));
         assert(PE_GetPartsUpperLeftPosX(3, 1) == slots[i].exp_v12_ulx);
@@ -559,7 +563,7 @@ static void test_ixseal_full_length_create_three_enemies(void) {
 
         // Now run PE_UpdateComponent(0) / PartsEngine.UpdateMatrix().
         parts_render_gen++;
-        parts_update_component_mat(&enemy_slot, ident);
+        parts_update_component_mat(&enemy_slot, ident, true);
 
         // All 3 enemies must land on screen at (640, 740), (150, 740), (1130, 740), never Y=1480.
         assert(approx(full_length.global.pos.x, slot_xs[i], 0.01f));

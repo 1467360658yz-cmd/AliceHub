@@ -274,6 +274,7 @@ struct ain *ain = NULL;
 struct vm_pointer *heap = NULL;
 size_t heap_size = 0;
 bool parts_v2 = true;
+bool game_evenicle = false;
 static struct parts_context ctx_storage;
 struct parts_context *parts_current = &ctx_storage;
 struct config config = { .view_width = 1280, .view_height = 720 };

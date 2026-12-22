@@ -1652,6 +1652,8 @@ struct vm_pointer *heap = NULL;
 size_t heap_size = 0;
 struct parts_context *parts_current = NULL;
 bool parts_v2 = true;
+bool game_evenicle = false;
+struct config config;
 bool page_index_valid(int i) { (void)i; return false; }
 bool string_index_valid(int i) { (void)i; return false; }
 const char *parts_utf8_to_cjk_literal_enc(const char *literal, bool gbk) {

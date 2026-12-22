@@ -162,6 +162,7 @@ struct parts_text {
 	struct parts_common common;
 	int orig_w;
 	int orig_h;
+	int layout_width_limit; // Optional bound on the width reported to the script.
 	unsigned nr_lines;
 	struct parts_text_line *lines;
 	int line_space;

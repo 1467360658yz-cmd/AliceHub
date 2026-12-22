@@ -436,18 +436,27 @@ struct ain *ain = NULL;
 struct vm_pointer *heap = NULL;
 size_t heap_size = 0;
 bool parts_v2 = true;
+bool game_evenicle = false;
+struct config config;
+struct parts_context *parts_current = NULL;
+bool page_index_valid(int i) {{ return false; }}
+bool string_index_valid(int i) {{ return false; }}
 
 _Noreturn void _vm_error(const char *fmt, ...) {{ abort(); }}
 
-const char *parts_utf8_to_cjk_literal(const char *literal) {{
+const char *parts_utf8_to_cjk_literal_enc(const char *literal, bool gbk) {{
     if (!literal || !literal[0]) return "";
     static char bufs[64][256];
     static int next = 0;
-    char *enc = utf2sjis(literal, strlen(literal));
+    char *enc = utf2cjk(literal, strlen(literal), gbk);
     char *slot = bufs[next++ % 64];
     snprintf(slot, 256, "%s", enc);
     free(enc);
     return slot;
+}}
+
+const char *parts_utf8_to_cjk_literal(const char *literal) {{
+    return parts_utf8_to_cjk_literal_enc(literal, sys4_text_is_gbk);
 }}
 
 static const char *g_pact_paths[2];

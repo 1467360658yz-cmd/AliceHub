@@ -4732,7 +4732,10 @@ int PE_GetPartsWidth(int parts_no, int state)
 		parts_get_layout_size(parts, &w, &h);
 		return w;
 	}
-	return parts->states[state].common.w;
+	struct parts_state *s = &parts->states[state];
+	if (s->type == PARTS_TEXT && s->text.layout_width_limit > 0)
+		return min(s->common.w, s->text.layout_width_limit);
+	return s->common.w;
 }
 
 int PE_GetPartsHeight(int parts_no, int state)
