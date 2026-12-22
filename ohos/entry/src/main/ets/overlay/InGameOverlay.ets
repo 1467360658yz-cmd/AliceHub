@@ -17,6 +17,7 @@ import { QuickSavePanel } from './QuickSavePanel';
 import { AudioMixerPanel, AudioMixerSnapshot, MUTE_MASTER, MUTE_BGM, MUTE_SE, MUTE_VOICE } from './AudioMixerPanel';
 import { DisplaySettingsPanel, DisplaySettingsSnapshot } from './DisplaySettingsPanel';
 import { ModifierPanel } from './ModifierPanel';
+import { GameStorageService } from '../services/GameStorageService';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubInGameOverlay';
@@ -358,16 +359,20 @@ export struct InGameOverlay {
     }
     this.isTakingScreenshot = true;
     const baseDir: string = this.filesDir.length > 0 ? this.filesDir : '/data/storage/el2/base/haps/entry/files';
-    const shotDir: string = baseDir + '/screenshots';
+    let shotDir: string = baseDir + '/screenshots';
     try {
-      if (!fs.accessSync(shotDir)) {
-        fs.mkdirSync(shotDir);
-      }
-    } catch (_err) {
+      shotDir = GameStorageService.getInstance().getScreenshotsDir(baseDir);
+    } catch (_dirErr) {
       try {
-        fs.mkdirSync(shotDir);
-      } catch (_inner) {
-        // Already exists
+        if (!fs.accessSync(shotDir)) {
+          fs.mkdirSync(shotDir);
+        }
+      } catch (_err) {
+        try {
+          fs.mkdirSync(shotDir);
+        } catch (_inner) {
+          // Already exists
+        }
       }
     }
     const fileName: string = `${this.sanitizeSegment(this.gameId)}_${this.formatTimestampForFile()}.png`;
@@ -378,7 +383,10 @@ export struct InGameOverlay {
         return;
       }
       if (ok) {
-        this.showToast(`截图已保存：screenshots/${fileName}`);
+        const isPublicShot: boolean = shotDir.indexOf('/Download/') >= 0;
+        this.showToast(isPublicShot
+          ? `截图已保存：Download/screenshots/${fileName}`
+          : `截图已保存：screenshots/${fileName}`);
       } else {
         this.showToast('纯净截图失败（等待渲染帧就绪）');
       }

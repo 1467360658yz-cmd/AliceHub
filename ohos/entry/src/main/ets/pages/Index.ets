@@ -256,6 +256,7 @@ struct Index {
   private lastDefaultSort: CatalogSort = 'default';
   private hasCheckedStartupUpdate: boolean = false;
   private pageVisible: boolean = true;
+  private pageDisappeared: boolean = false;
   private iconReloadTimerId: number = -1;
 
   private palette(): ThemePalette {
@@ -268,6 +269,7 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    this.pageDisappeared = false;
     SettingsService.getInstance().ensureInit();
     const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
     this.activeFilter = gs.defaultHomeFilter;
@@ -277,6 +279,18 @@ struct Index {
 
     CatalogService.getInstance().loadCatalog();
     this.refreshLibrary();
+
+    if (gs.prefersPublicStorage) {
+      GameStorageService.getInstance().ensurePublicStorageReady(false)
+        .then((ready: boolean) => {
+          if (!this.pageDisappeared && ready) {
+            this.refreshLibrary();
+          }
+        })
+        .catch((_err: Error) => {
+          // Graceful fallback to sandbox storage
+        });
+    }
 
     if (gs.autoCheckUpdates && !this.hasCheckedStartupUpdate) {
       this.hasCheckedStartupUpdate = true;
@@ -294,6 +308,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageVisible = false;
+    this.pageDisappeared = true;
     this.cancelSearchTimer();
     if (this.iconReloadTimerId !== -1) {
       clearTimeout(this.iconReloadTimerId);
@@ -336,7 +351,7 @@ struct Index {
 
   private onSettingsRevChange(): void {
     this.syncDefaultsIfChanged();
-    this.rebuildVisibleList();
+    this.refreshLibrary();
   }
 
   private onIconEpochChange(): void {

@@ -70,6 +70,10 @@ interface RawGlobalSettings {
   aiPrefetch?: boolean;
   downloadConcurrency?: number;
   floatingMenuOrder?: string[];
+  prefersPublicStorage?: boolean;
+  publicStorageDirUri?: string;
+  publicStorageDirPath?: string;
+  savesMigratedToPublicRoot?: string;
 }
 
 interface RawUpscalerConfig {
@@ -384,7 +388,19 @@ export class SettingsService {
         aiTargetLanguage: parsed.aiTargetLanguage !== undefined ? parsed.aiTargetLanguage.trim() : defaults.aiTargetLanguage,
         aiPrefetch: parsed.aiPrefetch !== undefined ? parsed.aiPrefetch : defaults.aiPrefetch,
         downloadConcurrency: clampNumber(parsed.downloadConcurrency, 1, 16, defaults.downloadConcurrency),
-        floatingMenuOrder: normalizeFloatingMenuOrder(parsed.floatingMenuOrder)
+        floatingMenuOrder: normalizeFloatingMenuOrder(parsed.floatingMenuOrder),
+        prefersPublicStorage: parsed.prefersPublicStorage !== undefined
+          ? parsed.prefersPublicStorage === true
+          : defaults.prefersPublicStorage,
+        publicStorageDirUri: typeof parsed.publicStorageDirUri === 'string'
+          ? parsed.publicStorageDirUri.trim()
+          : '',
+        publicStorageDirPath: typeof parsed.publicStorageDirPath === 'string'
+          ? parsed.publicStorageDirPath.trim()
+          : '',
+        savesMigratedToPublicRoot: typeof parsed.savesMigratedToPublicRoot === 'string'
+          ? parsed.savesMigratedToPublicRoot.trim()
+          : ''
       };
     } catch (_err) {
       this.globalCache = createDefaultGlobalSettings();
@@ -423,6 +439,9 @@ export class SettingsService {
     next.downloadConcurrency = clampNumber(next.downloadConcurrency, 1, 16, 8);
     next.floatingMenuOrder = normalizeFloatingMenuOrder(next.floatingMenuOrder);
     next.aiTargetLanguage = next.aiTargetLanguage.trim();
+    next.publicStorageDirUri = next.publicStorageDirUri.trim();
+    next.publicStorageDirPath = next.publicStorageDirPath.trim();
+    next.savesMigratedToPublicRoot = next.savesMigratedToPublicRoot.trim();
     if (next.aiProviderPreset.trim().length === 0) {
       next.aiProviderPreset = 'deepseek';
     }
@@ -458,6 +477,25 @@ export class SettingsService {
     const next: GlobalSettings = this.getGlobalSettings();
     next.onlineDisclaimerAgreed = agreed;
     next.onlineInstallEnabled = agreed;
+    this.saveGlobalSettings(next);
+  }
+
+  public setPublicStoragePreference(prefersPublic: boolean): void {
+    const next: GlobalSettings = this.getGlobalSettings();
+    next.prefersPublicStorage = prefersPublic;
+    this.saveGlobalSettings(next);
+  }
+
+  public setPublicStorageLocation(dirUri: string, dirPath: string): void {
+    const next: GlobalSettings = this.getGlobalSettings();
+    next.publicStorageDirUri = dirUri.trim();
+    next.publicStorageDirPath = dirPath.trim();
+    this.saveGlobalSettings(next);
+  }
+
+  public setSavesMigratedToPublicRoot(rootPath: string): void {
+    const next: GlobalSettings = this.getGlobalSettings();
+    next.savesMigratedToPublicRoot = rootPath.trim();
     this.saveGlobalSettings(next);
   }
 

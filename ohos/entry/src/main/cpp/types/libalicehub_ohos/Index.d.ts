@@ -20,6 +20,7 @@ export interface AudioMixerState {
 }
 
 export const initBridge: (filesDir: string, cacheDir: string) => boolean;
+export const probeNativeDirAccess: (dirPath: string) => boolean;
 export const launchGame: (
   config: LaunchConfig,
   onExit: (exitCode: number, errorMessage: string) => void

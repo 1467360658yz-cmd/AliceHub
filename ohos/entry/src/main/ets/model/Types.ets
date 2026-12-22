@@ -158,6 +158,8 @@ export interface PerGameSettings {
   gameSpeedPercent: number;
 }
 
+export type StorageLocationStatus = 'public' | 'pending' | 'private';
+
 export interface GlobalSettings {
   language: AppLanguage;
   themeMode: ThemeMode;
@@ -180,6 +182,14 @@ export interface GlobalSettings {
   downloadConcurrency: number;
   /** Custom floating orb menu entry ID order; empty means default order. */
   floatingMenuOrder: string[];
+  /** Prefer public Download/<bundleName>/ storage over private app sandbox. */
+  prefersPublicStorage: boolean;
+  /** Last URI returned by DocumentPickerMode.DOWNLOAD (Download/<bundleName>/). */
+  publicStorageDirUri: string;
+  /** Resolved local path corresponding to publicStorageDirUri. */
+  publicStorageDirPath: string;
+  /** Public root path whose legacy sandbox saves have already been checked/migrated. */
+  savesMigratedToPublicRoot: string;
 }
 
 export interface GameDetailParams {
@@ -495,7 +505,11 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     aiTargetLanguage: '',
     aiPrefetch: true,
     downloadConcurrency: 8,
-    floatingMenuOrder: []
+    floatingMenuOrder: [],
+    prefersPublicStorage: true,
+    publicStorageDirUri: '',
+    publicStorageDirPath: '',
+    savesMigratedToPublicRoot: ''
   };
 }
 
@@ -519,7 +533,11 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     aiTargetLanguage: src.aiTargetLanguage !== undefined ? src.aiTargetLanguage : '',
     aiPrefetch: src.aiPrefetch,
     downloadConcurrency: src.downloadConcurrency,
-    floatingMenuOrder: src.floatingMenuOrder !== undefined ? src.floatingMenuOrder.slice() : []
+    floatingMenuOrder: src.floatingMenuOrder !== undefined ? src.floatingMenuOrder.slice() : [],
+    prefersPublicStorage: src.prefersPublicStorage !== undefined ? src.prefersPublicStorage : true,
+    publicStorageDirUri: src.publicStorageDirUri !== undefined ? src.publicStorageDirUri : '',
+    publicStorageDirPath: src.publicStorageDirPath !== undefined ? src.publicStorageDirPath : '',
+    savesMigratedToPublicRoot: src.savesMigratedToPublicRoot !== undefined ? src.savesMigratedToPublicRoot : ''
   };
 }
 

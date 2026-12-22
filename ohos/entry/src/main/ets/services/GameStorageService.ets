@@ -7,9 +7,11 @@ import {
   CatalogGame,
   EngineLaunchBundle,
   GameEngine,
+  GlobalSettings,
   InstalledGameInfo,
   InstalledModInfo,
   PerGameSettings,
+  StorageLocationStatus,
   TransferProgressCallback
 } from '../model/Types';
 import {
@@ -22,6 +24,7 @@ import {
   isDirectoryPath,
   isFilePath,
   joinPath,
+  pathExists,
   readTextFileSync,
   removeRecursiveAsync,
   removeRecursiveSync,
@@ -34,14 +37,30 @@ import { SettingsService } from './SettingsService';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'GameStorageService';
+const GAMES_SUBDIR: string = 'games';
+const SAVES_SUBDIR: string = 'saves';
+const SCREENSHOTS_SUBDIR: string = 'screenshots';
+const DEFAULT_BUNDLE_NAME: string = 'io.github.alicehub';
 
 interface RawModMeta {
   version?: string;
 }
 
+interface FileTreeStats {
+  fileCount: number;
+  totalBytes: number;
+}
+
 export class GameStorageService {
   private static instance: GameStorageService | null = null;
   private dirSizeCache: Map<string, number> = new Map<string, number>();
+  private activePublicRootPath: string = '';
+  private publicRootVerified: boolean = false;
+  private warmProbeAttempted: boolean = false;
+  private lastPublicStorageError: string = '';
+  private publicStorageInitPromise: Promise<boolean> | null = null;
+  private savesMigrationPromise: Promise<boolean> | null = null;
+  private activeGameSessions: number = 0;
 
   public static getInstance(): GameStorageService {
     if (GameStorageService.instance === null) {
@@ -67,23 +86,649 @@ export class GameStorageService {
     return this.getContext().cacheDir;
   }
 
+  public getAppBundleName(): string {
+    try {
+      const ctx: common.UIAbilityContext = this.getContext();
+      const name: string = ctx.applicationInfo !== undefined && ctx.applicationInfo.name !== undefined
+        ? ctx.applicationInfo.name.trim()
+        : '';
+      if (name.length > 0) {
+        return name;
+      }
+    } catch (_err) {
+      // Fallback below
+    }
+    return DEFAULT_BUNDLE_NAME;
+  }
+
+  public getExpectedPublicDisplayPath(): string {
+    const publicRoot: string = this.getActivePublicRootDir();
+    if (publicRoot.length > 0) {
+      return this.formatFriendlyPublicPath(publicRoot);
+    }
+    const savedPath: string = SettingsService.getInstance().getGlobalSettings().publicStorageDirPath;
+    if (savedPath.length > 0) {
+      return this.formatFriendlyPublicPath(savedPath);
+    }
+    return '我的手机/Download/' + this.getAppBundleName();
+  }
+
+  private formatFriendlyPublicPath(rawPath: string): string {
+    const clean: string = this.normalizeDirPath(rawPath);
+    const marker: string = '/Download/';
+    const idx: number = clean.indexOf(marker);
+    if (idx >= 0) {
+      return '我的手机' + clean.substring(idx);
+    }
+    const tail: string = baseName(clean);
+    if (tail.length > 0) {
+      return '我的手机/Download/' + tail;
+    }
+    return '我的手机/Download/' + this.getAppBundleName();
+  }
+
+  public getPrivateGamesRootDir(): string {
+    return joinPath(this.getFilesDir(), GAMES_SUBDIR);
+  }
+
+  public getPrivateSavesRootDir(): string {
+    return joinPath(this.getFilesDir(), SAVES_SUBDIR);
+  }
+
+  private verifyPublicRootWritableSync(rawRootPath: string): boolean {
+    const cleanRoot: string = this.normalizeDirPath(rawRootPath);
+    if (cleanRoot.length === 0) {
+      return false;
+    }
+    const privateFiles: string = this.normalizeDirPath(this.getFilesDir());
+    if (cleanRoot === privateFiles) {
+      return false;
+    }
+    try {
+      if (!isDirectoryPath(cleanRoot)) {
+        return false;
+      }
+      const gamesDir: string = joinPath(cleanRoot, GAMES_SUBDIR);
+      const savesDir: string = joinPath(cleanRoot, SAVES_SUBDIR);
+      ensureDirSync(gamesDir);
+      ensureDirSync(savesDir);
+      if (!isDirectoryPath(gamesDir) || !isDirectoryPath(savesDir)) {
+        return false;
+      }
+      const gamesNativeOk: boolean = alicehub.probeNativeDirAccess(gamesDir);
+      const savesNativeOk: boolean = alicehub.probeNativeDirAccess(savesDir);
+      return gamesNativeOk && savesNativeOk;
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'verifyPublicRootWritableSync failed for %{public}s: %{public}s', cleanRoot, msg);
+      return false;
+    }
+  }
+
+  private tryWarmVerifyCachedPublicRootSync(): void {
+    if (this.warmProbeAttempted) {
+      return;
+    }
+    this.warmProbeAttempted = true;
+    const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    if (!gs.prefersPublicStorage || gs.publicStorageDirPath.length === 0) {
+      return;
+    }
+    const candidate: string = this.normalizeDirPath(gs.publicStorageDirPath);
+    if (this.verifyPublicRootWritableSync(candidate)) {
+      this.activePublicRootPath = candidate;
+      this.publicRootVerified = true;
+      this.lastPublicStorageError = '';
+    }
+  }
+
+  public getActivePublicRootDir(): string {
+    const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    if (!gs.prefersPublicStorage) {
+      return '';
+    }
+    if (!this.publicRootVerified) {
+      this.tryWarmVerifyCachedPublicRootSync();
+    }
+    if (this.publicRootVerified && this.activePublicRootPath.length > 0 && isDirectoryPath(this.activePublicRootPath)) {
+      return this.activePublicRootPath;
+    }
+    return '';
+  }
+
+  public getPublicGamesRootDir(): string {
+    const root: string = this.getActivePublicRootDir();
+    if (root.length === 0) {
+      return '';
+    }
+    const gamesDir: string = joinPath(root, GAMES_SUBDIR);
+    return isDirectoryPath(gamesDir) ? gamesDir : '';
+  }
+
+  public getPublicSavesRootDir(): string {
+    const root: string = this.getActivePublicRootDir();
+    if (root.length === 0) {
+      return '';
+    }
+    const savesDir: string = joinPath(root, SAVES_SUBDIR);
+    if (!isDirectoryPath(savesDir)) {
+      try {
+        ensureDirSync(savesDir);
+      } catch (_err) {
+        return '';
+      }
+    }
+    return isDirectoryPath(savesDir) ? savesDir : '';
+  }
+
+  public getStorageModeStatus(): StorageLocationStatus {
+    const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    if (!gs.prefersPublicStorage) {
+      return 'private';
+    }
+    return this.getActivePublicRootDir().length > 0 ? 'public' : 'pending';
+  }
+
+  public getActiveDisplayPath(): string {
+    const status: StorageLocationStatus = this.getStorageModeStatus();
+    if (status === 'public') {
+      return this.getExpectedPublicDisplayPath();
+    }
+    if (status === 'pending') {
+      return '待授权 · ' + this.getExpectedPublicDisplayPath();
+    }
+    return '应用专属目录';
+  }
+
+  public getLastPublicStorageError(): string {
+    return this.lastPublicStorageError;
+  }
+
+  public beginGameSession(): void {
+    this.activeGameSessions += 1;
+  }
+
+  public endGameSession(): void {
+    if (this.activeGameSessions > 0) {
+      this.activeGameSessions -= 1;
+    }
+  }
+
+  public isGameSessionActive(): boolean {
+    if (this.activeGameSessions > 0) {
+      return true;
+    }
+    try {
+      return alicehub.isGameRunning();
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  public isStoragePreparationInFlight(): boolean {
+    return this.publicStorageInitPromise !== null || this.savesMigrationPromise !== null;
+  }
+
+  public async waitForPendingStorageReady(): Promise<void> {
+    while (this.publicStorageInitPromise !== null || this.savesMigrationPromise !== null) {
+      const initTask: Promise<boolean> | null = this.publicStorageInitPromise;
+      if (initTask !== null) {
+        try {
+          await initTask;
+        } catch (_err) {
+          // Ignore; caller falls back to currently active root
+        }
+      }
+      const migTask: Promise<boolean> | null = this.savesMigrationPromise;
+      if (migTask !== null) {
+        try {
+          await migTask;
+        } catch (_err) {
+          // Ignore; retained legacy saves remain readable
+        }
+      }
+    }
+  }
+
+  public async ensurePublicStorageReady(forceReauthorize: boolean = false): Promise<boolean> {
+    const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    if (!gs.prefersPublicStorage) {
+      this.publicRootVerified = false;
+      this.activePublicRootPath = '';
+      this.lastPublicStorageError = '';
+      return false;
+    }
+    if (this.publicStorageInitPromise !== null) {
+      const inFlightOk: boolean = await this.publicStorageInitPromise;
+      if (inFlightOk || !forceReauthorize) {
+        return inFlightOk;
+      }
+    }
+    const task: Promise<boolean> = this.ensurePublicStorageReadyInternal(forceReauthorize);
+    this.publicStorageInitPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.publicStorageInitPromise === task) {
+        this.publicStorageInitPromise = null;
+      }
+    }
+  }
+
+  private async ensurePublicStorageReadyInternal(forceReauthorize: boolean): Promise<boolean> {
+    const settingsSvc: SettingsService = SettingsService.getInstance();
+    const gs: GlobalSettings = settingsSvc.getGlobalSettings();
+    if (!gs.prefersPublicStorage) {
+      this.publicRootVerified = false;
+      this.activePublicRootPath = '';
+      this.lastPublicStorageError = '';
+      return false;
+    }
+
+    // Fast path: already verified during this session
+    if (!forceReauthorize && this.publicRootVerified && this.activePublicRootPath.length > 0) {
+      if (isDirectoryPath(this.activePublicRootPath)) {
+        await this.migrateLegacySavesIfNeededAsync(this.activePublicRootPath);
+        return true;
+      }
+      this.publicRootVerified = false;
+      this.activePublicRootPath = '';
+    }
+
+    // Warm path: previously saved Download/<bundleName> path is still writable without picker call
+    if (!forceReauthorize && gs.publicStorageDirPath.length > 0) {
+      const cachedRoot: string = this.normalizeDirPath(gs.publicStorageDirPath);
+      if (this.verifyPublicRootWritableSync(cachedRoot)) {
+        this.activePublicRootPath = cachedRoot;
+        this.publicRootVerified = true;
+        this.warmProbeAttempted = true;
+        this.lastPublicStorageError = '';
+        await this.migrateLegacySavesIfNeededAsync(cachedRoot);
+        return true;
+      }
+    }
+
+    // Acquire/reactivate Download/<bundleName> via DocumentPickerMode.DOWNLOAD (no ACL needed)
+    try {
+      const ctx: common.UIAbilityContext = this.getContext();
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const opt: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      opt.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+      const uris: string[] = await docPicker.save(opt);
+      if (uris.length === 0 || uris[0].trim().length === 0) {
+        this.publicRootVerified = false;
+        this.activePublicRootPath = '';
+        this.lastPublicStorageError = '未获取到公共下载目录授权，已暂用应用专属目录';
+        return false;
+      }
+
+      const dirUri: string = uris[0].trim();
+      const resolvedPath: string = this.normalizeDirPath(uriToLocalPath(dirUri));
+      if (!this.verifyPublicRootWritableSync(resolvedPath)) {
+        this.publicRootVerified = false;
+        this.activePublicRootPath = '';
+        this.lastPublicStorageError = '当前系统版本不支持原生引擎直接读写公共下载目录，已回退到应用专属目录';
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Public Download dir failed native POSIX probe: %{public}s', resolvedPath);
+        return false;
+      }
+
+      this.activePublicRootPath = resolvedPath;
+      this.publicRootVerified = true;
+      this.warmProbeAttempted = true;
+      this.lastPublicStorageError = '';
+      settingsSvc.setPublicStorageLocation(dirUri, resolvedPath);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'Public Download storage ready: %{public}s', resolvedPath);
+
+      // Mirror Android AppStorage.preparePublicStorage: migrate ONLY saves, NEVER game files.
+      await this.migrateLegacySavesIfNeededAsync(resolvedPath);
+      this.invalidateDirSizeCache();
+      return true;
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      this.publicRootVerified = false;
+      this.activePublicRootPath = '';
+      this.lastPublicStorageError = '获取公共下载目录失败：' + msg;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'DocumentPickerMode.DOWNLOAD failed: %{public}s', msg);
+      return false;
+    }
+  }
+
+  public async setUsePublicStorage(usePublic: boolean, forceReauthorize: boolean = true): Promise<boolean> {
+    const settingsSvc: SettingsService = SettingsService.getInstance();
+    if (!usePublic) {
+      settingsSvc.setPublicStoragePreference(false);
+      this.publicRootVerified = false;
+      this.activePublicRootPath = '';
+      this.lastPublicStorageError = '';
+      this.invalidateDirSizeCache();
+      return true;
+    }
+    settingsSvc.setPublicStoragePreference(true);
+    const ready: boolean = await this.ensurePublicStorageReady(forceReauthorize);
+    this.invalidateDirSizeCache();
+    return ready;
+  }
+
+  private hasNonEmptyDirectorySync(dirPath: string): boolean {
+    if (!isDirectoryPath(dirPath)) {
+      return false;
+    }
+    try {
+      const entries: string[] = fs.listFileSync(dirPath);
+      for (let i = 0; i < entries.length; i++) {
+        const name: string = entries[i];
+        if (name.startsWith('.') || shouldSkipImportedEntry(name)) {
+          continue;
+        }
+        const child: string = joinPath(dirPath, name);
+        try {
+          const st: fs.Stat = fs.statSync(child);
+          if (st.isFile()) {
+            return true;
+          }
+          if (st.isDirectory() && this.hasNonEmptyDirectorySync(child)) {
+            return true;
+          }
+        } catch (_e) {
+          return true;
+        }
+      }
+    } catch (_err) {
+      return true;
+    }
+    return false;
+  }
+
+  private async collectFileTreeStatsAsync(dirPath: string): Promise<FileTreeStats> {
+    let fileCount: number = 0;
+    let totalBytes: number = 0;
+    const walk = async (cur: string): Promise<void> => {
+      const entries: string[] = await fs.listFile(cur);
+      for (let i = 0; i < entries.length; i++) {
+        const name: string = entries[i];
+        if (shouldSkipImportedEntry(name)) {
+          continue;
+        }
+        const child: string = joinPath(cur, name);
+        const st: fs.Stat = await fs.stat(child);
+        if (st.isDirectory()) {
+          await walk(child);
+        } else if (st.isFile()) {
+          fileCount += 1;
+          totalBytes += st.size;
+        }
+      }
+    };
+    await walk(dirPath);
+    return { fileCount: fileCount, totalBytes: totalBytes };
+  }
+
+  /**
+   * Aligns with Android AppStorage.preparePublicStorage:
+   * Migrates ONLY legacy private saves (`filesDir/saves/*`) to `<publicRoot>/saves/*`
+   * with staging + integrity verification + conflict retention.
+   * NEVER migrates game files (`filesDir/games/*` stays in place and is scanned via dual roots).
+   */
+  public async migrateLegacySavesIfNeededAsync(publicRoot: string): Promise<boolean> {
+    if (this.savesMigrationPromise !== null) {
+      return await this.savesMigrationPromise;
+    }
+    const task: Promise<boolean> = this.runLegacySavesMigrationAsync(publicRoot);
+    this.savesMigrationPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.savesMigrationPromise === task) {
+        this.savesMigrationPromise = null;
+      }
+    }
+  }
+
+  private async runLegacySavesMigrationAsync(publicRoot: string): Promise<boolean> {
+    if (this.isGameSessionActive()) {
+      return false;
+    }
+    const cleanPublic: string = this.normalizeDirPath(publicRoot);
+    if (cleanPublic.length === 0 || !isDirectoryPath(cleanPublic)) {
+      return false;
+    }
+    const privateSavesRoot: string = this.getPrivateSavesRootDir();
+    if (!isDirectoryPath(privateSavesRoot)) {
+      SettingsService.getInstance().setSavesMigratedToPublicRoot(cleanPublic);
+      return true;
+    }
+
+    const publicSavesRoot: string = joinPath(cleanPublic, SAVES_SUBDIR);
+    try {
+      ensureDirSync(publicSavesRoot);
+    } catch (_e) {
+      return false;
+    }
+
+    let entries: string[] = [];
+    try {
+      entries = await fs.listFile(privateSavesRoot);
+    } catch (_e) {
+      return false;
+    }
+
+    let hadErrors: boolean = false;
+    for (let i = 0; i < entries.length; i++) {
+      if (this.isGameSessionActive()) {
+        hadErrors = true;
+        break;
+      }
+      const name: string = entries[i];
+      if (name.startsWith('.') || shouldSkipImportedEntry(name)) {
+        continue;
+      }
+      const srcEntry: string = joinPath(privateSavesRoot, name);
+      const dstEntry: string = joinPath(publicSavesRoot, name);
+
+      try {
+        const st: fs.Stat = await fs.stat(srcEntry);
+        if (st.isDirectory()) {
+          if (!this.hasNonEmptyDirectorySync(srcEntry)) {
+            if (!this.isGameSessionActive()) {
+              await removeRecursiveAsync(srcEntry);
+            }
+            continue;
+          }
+          // Preserve non-empty destination conflicts without overwriting (same as Android AppStorage)
+          if (pathExists(dstEntry)) {
+            if (isDirectoryPath(dstEntry) && !this.hasNonEmptyDirectorySync(dstEntry)) {
+              await removeRecursiveAsync(dstEntry);
+            } else {
+              hilog.info(LOG_DOMAIN, LOG_TAG, 'Retaining legacy save due to existing public save: %{public}s', name);
+              continue;
+            }
+          }
+          const stagingDir: string = joinPath(
+            publicSavesRoot,
+            '.migrating_' + sanitizeDirName(name) + '_' + Date.now().toString()
+          );
+          try {
+            const srcStats: FileTreeStats = await this.collectFileTreeStatsAsync(srcEntry);
+            await copyDirectoryRecursiveAsync(srcEntry, stagingDir);
+            const dstStats: FileTreeStats = await this.collectFileTreeStatsAsync(stagingDir);
+            if (srcStats.fileCount !== dstStats.fileCount || srcStats.totalBytes !== dstStats.totalBytes) {
+              throw new Error('save verification mismatch');
+            }
+            if (this.isGameSessionActive()) {
+              await removeRecursiveAsync(stagingDir);
+              hadErrors = true;
+              break;
+            }
+            fs.renameSync(stagingDir, dstEntry);
+            if (!isDirectoryPath(dstEntry)) {
+              throw new Error('migrated save directory missing after rename');
+            }
+            await removeRecursiveAsync(srcEntry);
+          } catch (moveErr) {
+            hadErrors = true;
+            await removeRecursiveAsync(stagingDir);
+            const msg: string = moveErr instanceof Error ? moveErr.message : String(moveErr);
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'Failed to migrate save dir %{public}s: %{public}s', name, msg);
+          }
+        } else if (st.isFile()) {
+          if (pathExists(dstEntry)) {
+            continue;
+          }
+          const stagingFile: string = joinPath(
+            publicSavesRoot,
+            '.migrating_file_' + Date.now().toString() + '_' + sanitizeDirName(name)
+          );
+          try {
+            const copied: number = await copyFileStreamAsync(srcEntry, stagingFile);
+            if (copied !== st.size) {
+              throw new Error('save file size mismatch');
+            }
+            if (this.isGameSessionActive()) {
+              await removeRecursiveAsync(stagingFile);
+              hadErrors = true;
+              break;
+            }
+            fs.renameSync(stagingFile, dstEntry);
+            fs.unlinkSync(srcEntry);
+          } catch (fileErr) {
+            hadErrors = true;
+            await removeRecursiveAsync(stagingFile);
+            const msg: string = fileErr instanceof Error ? fileErr.message : String(fileErr);
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'Failed to migrate save file %{public}s: %{public}s', name, msg);
+          }
+        }
+      } catch (statErr) {
+        hadErrors = true;
+        const msg: string = statErr instanceof Error ? statErr.message : String(statErr);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Skipping unreadable legacy save entry %{public}s: %{public}s', name, msg);
+      }
+    }
+
+    if (!hadErrors) {
+      SettingsService.getInstance().setSavesMigratedToPublicRoot(cleanPublic);
+    }
+    return !hadErrors;
+  }
+
+  /**
+   * Returns the active destination directory for newly downloaded/imported games.
+   * Mirrors Android AppStorage.gameRoots().first(): Download/<bundleName>/games when public
+   * storage is active, otherwise private sandbox filesDir/games.
+   */
   public getGamesRootDir(): string {
-    const dir: string = joinPath(this.getFilesDir(), 'games');
+    const publicRoot: string = this.getActivePublicRootDir();
+    if (publicRoot.length > 0) {
+      const publicGames: string = joinPath(publicRoot, GAMES_SUBDIR);
+      ensureDirSync(publicGames);
+      return publicGames;
+    }
+    const dir: string = this.getPrivateGamesRootDir();
     ensureDirSync(dir);
     return dir;
+  }
+
+  /**
+   * Returns all managed game roots in Android AppStorage.gameScanRoots() order:
+   * private sandbox first (existing games stay untouched without migration),
+   * followed by public Download/<bundleName>/games when enabled.
+   */
+  public getAllGameRoots(): string[] {
+    const roots: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const privateGames: string = this.normalizeDirPath(this.getPrivateGamesRootDir());
+    if (isDirectoryPath(privateGames)) {
+      roots.push(privateGames);
+      seen.add(privateGames);
+    }
+    const publicGames: string = this.getPublicGamesRootDir();
+    if (publicGames.length > 0) {
+      const normPublic: string = this.normalizeDirPath(publicGames);
+      if (!seen.has(normPublic)) {
+        roots.push(normPublic);
+        seen.add(normPublic);
+      }
+    }
+    return roots;
   }
 
   public getSavesRootDir(): string {
-    const dir: string = joinPath(this.getFilesDir(), 'saves');
+    const publicSaves: string = this.getPublicSavesRootDir();
+    if (publicSaves.length > 0) {
+      return publicSaves;
+    }
+    const dir: string = this.getPrivateSavesRootDir();
     ensureDirSync(dir);
     return dir;
   }
 
+  public getAllSaveRoots(): string[] {
+    const roots: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const privateSaves: string = this.normalizeDirPath(this.getPrivateSavesRootDir());
+    if (isDirectoryPath(privateSaves)) {
+      roots.push(privateSaves);
+      seen.add(privateSaves);
+    }
+    const publicSaves: string = this.getPublicSavesRootDir();
+    if (publicSaves.length > 0) {
+      const normPublic: string = this.normalizeDirPath(publicSaves);
+      if (!seen.has(normPublic)) {
+        roots.push(normPublic);
+        seen.add(normPublic);
+      }
+    }
+    return roots;
+  }
+
+  /**
+   * Mirrors Android AppStorage.saveDir / dataHome:
+   * Preserves access to any retained/non-empty legacy save in filesDir/saves/<safeId>;
+   * otherwise uses Download/<bundleName>/saves/<safeId> when public storage is active.
+   */
   public getSaveDirForGame(gameId: string): string {
     const safeId: string = sanitizeDirName(gameId);
-    const dir: string = joinPath(this.getSavesRootDir(), safeId);
-    ensureDirSync(dir);
-    return dir;
+    const legacyDir: string = joinPath(this.getPrivateSavesRootDir(), safeId);
+    const publicSaves: string = this.getPublicSavesRootDir();
+    if (publicSaves.length === 0) {
+      ensureDirSync(legacyDir);
+      return legacyDir;
+    }
+    if (this.hasNonEmptyDirectorySync(legacyDir)) {
+      return legacyDir;
+    }
+    const publicDir: string = joinPath(publicSaves, safeId);
+    if (pathExists(publicDir) && !isDirectoryPath(publicDir)) {
+      ensureDirSync(legacyDir);
+      return legacyDir;
+    }
+    ensureDirSync(publicDir);
+    return publicDir;
+  }
+
+  public getScreenshotsDir(fallbackFilesDir?: string): string {
+    const publicRoot: string = this.getActivePublicRootDir();
+    if (publicRoot.length > 0) {
+      const publicShots: string = joinPath(publicRoot, SCREENSHOTS_SUBDIR);
+      try {
+        ensureDirSync(publicShots);
+        if (isDirectoryPath(publicShots)) {
+          return publicShots;
+        }
+      } catch (_err) {
+        // Fall back to private sandbox below
+      }
+    }
+    let baseDir: string = fallbackFilesDir !== undefined && fallbackFilesDir.length > 0 ? fallbackFilesDir : '';
+    if (baseDir.length === 0) {
+      try {
+        baseDir = this.getFilesDir();
+      } catch (_e) {
+        baseDir = '/data/storage/el2/base/haps/entry/files';
+      }
+    }
+    const shotDir: string = joinPath(baseDir, SCREENSHOTS_SUBDIR);
+    ensureDirSync(shotDir);
+    return shotDir;
   }
 
   public detectEngineInDir(gameDir: string): GameEngine | null {
@@ -189,56 +834,80 @@ export class GameStorageService {
   }
 
   public scanInstalledGames(): InstalledGameInfo[] {
-    const gamesRoot: string = this.getGamesRootDir();
-    if (!isDirectoryPath(gamesRoot)) {
+    const scanRoots: string[] = this.getAllGameRoots();
+    if (scanRoots.length === 0) {
       return [];
     }
+    const publicGamesNorm: string = this.normalizeDirPath(this.getPublicGamesRootDir());
     const catalogSvc: CatalogService = CatalogService.getInstance();
     const result: InstalledGameInfo[] = [];
-    let dirNames: string[] = [];
-    try {
-      dirNames = fs.listFileSync(gamesRoot);
-    } catch (_err) {
-      return [];
-    }
+    const privateLowerNames: Set<string> = new Set<string>();
+    const seenPaths: Set<string> = new Set<string>();
 
-    for (let i = 0; i < dirNames.length; i++) {
-      const dirName: string = dirNames[i];
-      if (dirName.startsWith('.')) {
+    for (let r = 0; r < scanRoots.length; r++) {
+      const gamesRoot: string = scanRoots[r];
+      if (!isDirectoryPath(gamesRoot)) {
         continue;
       }
-      const dirPath: string = joinPath(gamesRoot, dirName);
-      if (!isDirectoryPath(dirPath)) {
+      const isPublicRoot: boolean = publicGamesNorm.length > 0 &&
+        this.normalizeDirPath(gamesRoot) === publicGamesNorm;
+      let dirNames: string[] = [];
+      try {
+        dirNames = fs.listFileSync(gamesRoot);
+      } catch (_err) {
         continue;
       }
-      const engine: GameEngine | null = this.detectEngineInDir(dirPath);
-      if (engine === null) {
-        continue;
+
+      for (let i = 0; i < dirNames.length; i++) {
+        const dirName: string = dirNames[i];
+        if (dirName.startsWith('.')) {
+          continue;
+        }
+        const dirPath: string = joinPath(gamesRoot, dirName);
+        const normPath: string = this.normalizeDirPath(dirPath);
+        if (seenPaths.has(normPath) || !isDirectoryPath(dirPath)) {
+          continue;
+        }
+        const engine: GameEngine | null = this.detectEngineInDir(dirPath);
+        if (engine === null) {
+          continue;
+        }
+        const lowerKey: string = dirName.toLowerCase();
+        // Mirrors Android GameList.scanInstalledDirectories: existing private game keeps
+        // precedence over a same-named directory in shared storage so nothing is shadowed.
+        if (isPublicRoot && privateLowerNames.has(lowerKey)) {
+          continue;
+        }
+        if (!isPublicRoot) {
+          privateLowerNames.add(lowerKey);
+        }
+        seenPaths.add(normPath);
+
+        const matchedCatalog: CatalogGame | null = this.matchCatalogGame(dirName, dirPath, catalogSvc);
+        const catalogId: string = matchedCatalog !== null ? matchedCatalog.id : '';
+        const stableId: string = catalogId.length > 0 && dirName.toLowerCase() === matchedCatalog!.defaultDirName.toLowerCase()
+          ? catalogId
+          : 'dir:' + dirName;
+        const saveDir: string = this.getSaveDirForGame(catalogId.length > 0 && stableId === catalogId ? catalogId : dirName);
+        const modMeta: InstalledModInfo | null = this.readModMetadata(dirPath);
+        const hasUncensored: boolean = this.hasUncensoredOverlay(dirPath);
+
+        const cachedSize: number | undefined = this.dirSizeCache.get(dirPath);
+
+        result.push({
+          id: stableId,
+          catalogId: catalogId,
+          dirName: dirName,
+          dirPath: dirPath,
+          saveDir: saveDir,
+          engine: engine,
+          displayName: matchedCatalog !== null ? catalogSvc.getLocalizedTitle(matchedCatalog) : dirName,
+          sizeBytes: cachedSize !== undefined ? cachedSize : 0,
+          hasMod: modMeta !== null,
+          modVersion: modMeta !== null ? modMeta.version : '',
+          hasUncensored: hasUncensored
+        });
       }
-      const matchedCatalog: CatalogGame | null = this.matchCatalogGame(dirName, dirPath, catalogSvc);
-      const catalogId: string = matchedCatalog !== null ? matchedCatalog.id : '';
-      const stableId: string = catalogId.length > 0 && dirName.toLowerCase() === matchedCatalog!.defaultDirName.toLowerCase()
-        ? catalogId
-        : 'dir:' + dirName;
-      const saveDir: string = this.getSaveDirForGame(catalogId.length > 0 && stableId === catalogId ? catalogId : dirName);
-      const modMeta: InstalledModInfo | null = this.readModMetadata(dirPath);
-      const hasUncensored: boolean = this.hasUncensoredOverlay(dirPath);
-
-      const cachedSize: number | undefined = this.dirSizeCache.get(dirPath);
-
-      result.push({
-        id: stableId,
-        catalogId: catalogId,
-        dirName: dirName,
-        dirPath: dirPath,
-        saveDir: saveDir,
-        engine: engine,
-        displayName: matchedCatalog !== null ? catalogSvc.getLocalizedTitle(matchedCatalog) : dirName,
-        sizeBytes: cachedSize !== undefined ? cachedSize : 0,
-        hasMod: modMeta !== null,
-        modVersion: modMeta !== null ? modMeta.version : '',
-        hasUncensored: hasUncensored
-      });
     }
     return result;
   }
@@ -322,13 +991,37 @@ export class GameStorageService {
 
   public allocateUniqueGameDirName(preferredBase: string): string {
     const gamesRoot: string = this.getGamesRootDir();
+    const allRoots: string[] = this.getAllGameRoots();
+    const reserved: Set<string> = new Set<string>();
+    const rootsToInspect: string[] = allRoots.slice();
+    const normActive: string = this.normalizeDirPath(gamesRoot);
+    if (rootsToInspect.indexOf(normActive) < 0) {
+      rootsToInspect.push(normActive);
+    }
+    for (let r = 0; r < rootsToInspect.length; r++) {
+      const root: string = rootsToInspect[r];
+      if (!isDirectoryPath(root)) {
+        continue;
+      }
+      try {
+        const names: string[] = fs.listFileSync(root);
+        for (let i = 0; i < names.length; i++) {
+          if (!names[i].startsWith('.')) {
+            reserved.add(names[i].toLowerCase());
+          }
+        }
+      } catch (_e) {
+        // Ignore unreadable root
+      }
+    }
+
     const clean: string = sanitizeDirName(preferredBase);
-    if (!isDirectoryPath(joinPath(gamesRoot, clean))) {
+    if (!reserved.has(clean.toLowerCase()) && !isDirectoryPath(joinPath(gamesRoot, clean))) {
       return clean;
     }
     for (let i = 2; i <= 99; i++) {
       const candidate: string = clean + '_' + i.toString();
-      if (!isDirectoryPath(joinPath(gamesRoot, candidate))) {
+      if (!reserved.has(candidate.toLowerCase()) && !isDirectoryPath(joinPath(gamesRoot, candidate))) {
         return candidate;
       }
     }
@@ -373,12 +1066,27 @@ export class GameStorageService {
       cancelToken.throwIfCancelled();
     }
 
+    await this.ensurePublicStorageReady(false);
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
+    }
     const pickedUri: string = uris[0];
     const pickedFileName: string = baseName(uriToLocalPath(pickedUri));
-    const tempBase: string = joinPath(this.getCacheDir(), 'import_archive_' + Date.now().toString());
+    const stamp: string = Date.now().toString();
+    const tempBase: string = joinPath(this.getCacheDir(), 'import_archive_' + stamp);
     const tempArchive: string = joinPath(tempBase, pickedFileName.length > 0 ? pickedFileName : 'game_archive.zip');
-    const stagingDir: string = joinPath(tempBase, 'extracted');
-    ensureDirSync(stagingDir);
+    // Prefer extracting into a hidden staging folder inside the active gamesRoot so the
+    // final move into Download/<bundleName>/games is an instant same-FS rename.
+    const activeGamesRoot: string = this.getGamesRootDir();
+    let stagingDir: string = joinPath(activeGamesRoot, '.import_staging_' + stamp);
+    let stagingOutsideTemp: boolean = true;
+    try {
+      ensureDirSync(stagingDir);
+    } catch (_stageErr) {
+      stagingDir = joinPath(tempBase, 'extracted');
+      stagingOutsideTemp = false;
+      ensureDirSync(stagingDir);
+    }
 
     const cancelNativeExtract = (): void => {
       try {
@@ -575,6 +1283,9 @@ export class GameStorageService {
       if (cancelToken !== undefined) {
         cancelToken.removeOnCancel(cancelNativeExtract);
       }
+      if (stagingOutsideTemp) {
+        await removeRecursiveAsync(stagingDir);
+      }
       await removeRecursiveAsync(tempBase);
     }
   }
@@ -600,6 +1311,10 @@ export class GameStorageService {
       cancelToken.throwIfCancelled();
     }
 
+    await this.ensurePublicStorageReady(false);
+    if (cancelToken !== undefined) {
+      cancelToken.throwIfCancelled();
+    }
     const srcPath: string = uriToLocalPath(uris[0]);
     if (!isDirectoryPath(srcPath)) {
       throw new Error('无法读取所选文件夹，请改用压缩包导入');
@@ -685,19 +1400,39 @@ export class GameStorageService {
   }
 
   public getTotalGamesSizeBytes(): number {
-    return calculateDirSizeSync(this.getGamesRootDir());
+    const roots: string[] = this.getAllGameRoots();
+    let total: number = 0;
+    for (let i = 0; i < roots.length; i++) {
+      total += calculateDirSizeSync(roots[i]);
+    }
+    return total;
   }
 
   public async getTotalGamesSizeBytesAsync(): Promise<number> {
-    return await calculateDirSizeAsync(this.getGamesRootDir());
+    const roots: string[] = this.getAllGameRoots();
+    let total: number = 0;
+    for (let i = 0; i < roots.length; i++) {
+      total += await calculateDirSizeAsync(roots[i]);
+    }
+    return total;
   }
 
   public getTotalSavesSizeBytes(): number {
-    return calculateDirSizeSync(this.getSavesRootDir());
+    const roots: string[] = this.getAllSaveRoots();
+    let total: number = 0;
+    for (let i = 0; i < roots.length; i++) {
+      total += calculateDirSizeSync(roots[i]);
+    }
+    return total;
   }
 
   public async getTotalSavesSizeBytesAsync(): Promise<number> {
-    return await calculateDirSizeAsync(this.getSavesRootDir());
+    const roots: string[] = this.getAllSaveRoots();
+    let total: number = 0;
+    for (let i = 0; i < roots.length; i++) {
+      total += await calculateDirSizeAsync(roots[i]);
+    }
+    return total;
   }
 
   private resolveSystem4Target(gameDir: string): string {

@@ -10,6 +10,7 @@ import {
   ColorPaletteKey,
   createDefaultGlobalSettings,
   GlobalSettings,
+  StorageLocationStatus,
   ThemeMode,
   themeModeLabel,
   UpdateCheckResult,
@@ -111,7 +112,7 @@ const HARMONYOS_INSTALL_GUIDE_TEXT: string =
   '2. 使用 DevEco Studio 自动签名：导入 ohos 目录，登录华为开发者账号，在 File → Project Structure → Signing Configs 勾选「Automatically generate signature」。\n' +
   '3. 命令行签名安装：使用官方签名工具对未签名 HAP (entry-default-unsigned.hap) 完成调试签名后，连接电脑执行：\n' +
   '   hdc install entry-default-signed.hap\n' +
-  '4. 游戏导入路径：应用沙箱位于应用私有目录，可直接通过首页右下角「+」使用系统文件选择器导入 ZIP/7z/RAR/ISO 或本地目录。';
+  '4. 游戏储存路径：默认保存在「我的手机/Download/<包名>/games」（可在设置 → 储存位置切换），也可通过首页右下角「+」导入压缩包或本地目录。';
 
 @Entry
 @Component
@@ -136,6 +137,12 @@ struct SettingsPage {
 
   @State private activePicker: string = '';
   @State private concurrencyDraft: number = 8;
+  @State private storageStatus: StorageLocationStatus = 'private';
+  @State private storageDisplayPath: string = '应用专属目录';
+  @State private storagePublicPathHint: string = '我的手机/Download/io.github.alicehub';
+  @State private storageLastError: string = '';
+  @State private storageDraftPublic: boolean = true;
+  @State private updatingStorage: boolean = false;
   @State private onlineInstallToggleOn: boolean = false;
   @State private onlineInstallToggleRev: number = 0;
   @State private showAiSheet: boolean = false;
@@ -172,6 +179,10 @@ struct SettingsPage {
   }
 
   onBackPress(): boolean {
+    if (this.updatingStorage) {
+      promptAction.showToast({ message: '正在准备储存目录，请稍候' });
+      return true;
+    }
     if (this.showAiSheet) {
       this.showAiSheet = false;
       this.reloadData();
@@ -201,7 +212,80 @@ struct SettingsPage {
     this.settings = SettingsService.getInstance().getGlobalSettings();
     this.concurrencyDraft = this.settings.downloadConcurrency;
     this.onlineInstallToggleOn = this.settings.onlineInstallEnabled;
+    this.refreshStorageLocationDisplay();
     this.refreshStorageStats();
+  }
+
+  private refreshStorageLocationDisplay(): void {
+    try {
+      const storage: GameStorageService = GameStorageService.getInstance();
+      this.storageStatus = storage.getStorageModeStatus();
+      this.storageDisplayPath = storage.getActiveDisplayPath();
+      this.storagePublicPathHint = storage.getExpectedPublicDisplayPath();
+      this.storageLastError = storage.getLastPublicStorageError();
+    } catch (_err) {
+      this.storageStatus = this.settings.prefersPublicStorage ? 'pending' : 'private';
+      this.storageDisplayPath = '应用专属目录';
+      this.storagePublicPathHint = '我的手机/Download/io.github.alicehub';
+      this.storageLastError = '';
+    }
+  }
+
+  private storageLocationValueText(): string {
+    if (this.storageStatus === 'public') {
+      return '公共储存';
+    }
+    if (this.storageStatus === 'pending') {
+      return '待授权';
+    }
+    return '应用专属';
+  }
+
+  private openStorageLocationDialog(): void {
+    this.refreshStorageLocationDisplay();
+    this.storageDraftPublic = this.settings.prefersPublicStorage;
+    this.activePicker = 'storage';
+  }
+
+  private applyStorageLocationSelection(): void {
+    if (this.updatingStorage) {
+      return;
+    }
+    const usePublic: boolean = this.storageDraftPublic;
+    const needForceAuth: boolean = usePublic && this.storageStatus !== 'public';
+    this.updatingStorage = true;
+    GameStorageService.getInstance().setUsePublicStorage(usePublic, needForceAuth)
+      .then((ready: boolean) => {
+        if (this.pageDisappeared) {
+          return;
+        }
+        this.updatingStorage = false;
+        this.settings = SettingsService.getInstance().getGlobalSettings();
+        this.refreshStorageLocationDisplay();
+        this.refreshStorageStats();
+        this.activePicker = '';
+        if (usePublic) {
+          if (ready) {
+            promptAction.showToast({ message: '共享储存已就绪：' + this.storagePublicPathHint });
+          } else {
+            const errHint: string = this.storageLastError.length > 0
+              ? this.storageLastError
+              : '未完成公共下载目录授权，已暂用应用专属目录';
+            promptAction.showToast({ message: errHint });
+          }
+        } else {
+          promptAction.showToast({ message: '已切换为应用专属目录（原游戏文件保留在原位）' });
+        }
+      })
+      .catch((err: Error) => {
+        if (this.pageDisappeared) {
+          return;
+        }
+        this.updatingStorage = false;
+        this.settings = SettingsService.getInstance().getGlobalSettings();
+        this.refreshStorageLocationDisplay();
+        promptAction.showToast({ message: '切换储存位置失败：' + err.message });
+      });
   }
 
   private async refreshStorageStats(): Promise<void> {
@@ -611,6 +695,19 @@ struct SettingsPage {
                 palette: this.palette(),
                 onRowClick: () => {
                   this.showAiSheet = true;
+                }
+              })
+
+              CardDivider({ palette: this.palette() })
+
+              ActionRowItem({
+                iconRes: $r('app.media.ic_folder_open'),
+                rowTitle: '储存位置',
+                rowSubtitle: this.storageDisplayPath,
+                rowValue: this.storageLocationValueText(),
+                palette: this.palette(),
+                onRowClick: () => {
+                  this.openStorageLocationDialog();
                 }
               })
 
@@ -1165,6 +1262,173 @@ struct SettingsPage {
                   next.downloadConcurrency = this.concurrencyDraft;
                   this.saveSettings(next, true);
                   this.activePicker = '';
+                })
+            }
+            .width('100%')
+          }
+          .width('90%')
+          .constraintSize({ maxWidth: 440 })
+          .padding(20)
+          .borderRadius(24)
+          .backgroundColor(this.palette().surfaceDialog)
+          .border({ width: 1, color: this.palette().cardBorder })
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      // Storage Location Picker Dialog (Android SettingsActivity.showStorageLocationDialog parity)
+      if (this.activePicker === 'storage') {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#80000000')
+            .onClick(() => {
+              if (!this.updatingStorage) {
+                this.activePicker = '';
+              }
+            })
+
+          Column({ space: 14 }) {
+            Row({ space: 12 }) {
+              TonalIconBox({ iconRes: $r('app.media.ic_folder_open'), palette: this.palette() })
+              Text('储存位置')
+                .fontSize(19)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette().textPrimary)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Column() {
+              // Option 1: Public Download/<bundleName>/ directory
+              Column({ space: 6 }) {
+                Row({ space: 10 }) {
+                  Text('公共储存目录（推荐）')
+                    .fontSize(15)
+                    .fontWeight(this.storageDraftPublic ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.storageDraftPublic ? this.palette().accent : this.palette().textPrimary)
+                    .layoutWeight(1)
+                  if (this.storageDraftPublic) {
+                    Image($r('app.media.ic_check'))
+                      .width(20)
+                      .height(20)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.palette().accent)
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Text(this.storagePublicPathHint)
+                  .fontSize(12.5)
+                  .fontColor(this.palette().accent)
+                  .width('100%')
+
+                Text('• 在系统文件管理「Download」中直接可见，方便管理游戏、补丁与备份\n• 卸载应用后仍保留此处游戏与存档\n• 自动迁移旧版存档；不迁移已安装的游戏文件，原有游戏仍可直接游玩')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(this.palette().textSecondary)
+                  .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+              .onClick(() => {
+                if (!this.updatingStorage) {
+                  this.storageDraftPublic = true;
+                }
+              })
+
+              CardDivider({ palette: this.palette(), insetHorizontal: 16 })
+
+              // Option 2: Private app sandbox directory
+              Column({ space: 6 }) {
+                Row({ space: 10 }) {
+                  Text('应用专属目录')
+                    .fontSize(15)
+                    .fontWeight(!this.storageDraftPublic ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(!this.storageDraftPublic ? this.palette().accent : this.palette().textPrimary)
+                    .layoutWeight(1)
+                  if (!this.storageDraftPublic) {
+                    Image($r('app.media.ic_check'))
+                      .width(20)
+                      .height(20)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.palette().accent)
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Text('• 仅保存在应用私有目录，无需公共目录授权\n• 卸载 AliceHub 会删除此处的游戏和存档\n• 使用文件管理器或电脑备份、转移不方便')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(this.palette().textSecondary)
+                  .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+              .onClick(() => {
+                if (!this.updatingStorage) {
+                  this.storageDraftPublic = false;
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(16)
+            .backgroundColor(this.palette().surface)
+            .border({ width: 1, color: this.palette().cardBorder })
+            .clip(true)
+
+            if (this.storageLastError.length > 0 && this.storageDraftPublic) {
+              Text(this.storageLastError)
+                .fontSize(12)
+                .lineHeight(17)
+                .fontColor(this.palette().danger)
+                .width('100%')
+            }
+
+            if (this.updatingStorage) {
+              Row({ space: 10 }) {
+                LoadingProgress()
+                  .width(20)
+                  .height(20)
+                  .color(this.palette().accent)
+                Text('正在准备共享储存并检查旧版存档…')
+                  .fontSize(13)
+                  .fontColor(this.palette().textSecondary)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
+
+            Row({ space: 10 }) {
+              Button('取消')
+                .layoutWeight(1)
+                .height(42)
+                .fontSize(14.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().textPrimary)
+                .backgroundColor(this.palette().btnTonal)
+                .borderRadius(14)
+                .enabled(!this.updatingStorage)
+                .onClick(() => {
+                  this.activePicker = '';
+                })
+
+              Button(this.updatingStorage ? '处理中…' : '确定')
+                .layoutWeight(1)
+                .height(42)
+                .fontSize(14.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().onAccent)
+                .backgroundColor(this.palette().accent)
+                .borderRadius(14)
+                .enabled(!this.updatingStorage)
+                .onClick(() => {
+                  this.applyStorageLocationSelection();
                 })
             }
             .width('100%')

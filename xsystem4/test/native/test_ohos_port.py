@@ -1889,6 +1889,76 @@ int main(void) {{
         self.assertIn("if (this.showRestartConfirm)", game_page)
         self.assertIn("showRestartConfirm: $showRestartConfirm", game_page)
 
+    def test_ohos_public_download_storage_android_alignment_and_no_game_migration(self) -> None:
+        """Verify OHOS uses Download/<bundleName> via DocumentPickerMode.DOWNLOAD without ACL or game migration."""
+        # 1. module.json5 must NOT declare phone-restricted ACL directory permissions
+        module_json = (OHOS_DIR / "entry/src/main/module.json5").read_text(encoding="utf-8")
+        for forbidden_perm in (
+            "ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY",
+            "ohos.permission.READ_WRITE_DOCUMENTS_DIRECTORY",
+            "ohos.permission.FILE_ACCESS_PERSIST",
+        ):
+            self.assertNotIn(forbidden_perm, module_json)
+
+        # 2. Native NAPI bridge exports POSIX dir probe so C++ engines never fail silently on public dir
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("#include <dirent.h>", napi_src)
+        self.assertIn("NapiProbeNativeDirAccess", napi_src)
+        self.assertIn('"probeNativeDirAccess"', napi_src)
+        self.assertIn("opendir(dir_path.c_str())", napi_src)
+        dts_src = NAPI_DTS.read_text(encoding="utf-8")
+        self.assertIn("export const probeNativeDirAccess: (dirPath: string) => boolean;", dts_src)
+
+        # 3. Types & SettingsService persist public Download storage preferences (default public)
+        types_src = (ETS_DIR / "model/Types.ets").read_text(encoding="utf-8")
+        self.assertIn("export type StorageLocationStatus = 'public' | 'pending' | 'private';", types_src)
+        self.assertIn("prefersPublicStorage: true", types_src)
+        self.assertIn("publicStorageDirUri: string;", types_src)
+        self.assertIn("publicStorageDirPath: string;", types_src)
+
+        settings_svc = (ETS_DIR / "services/SettingsService.ets").read_text(encoding="utf-8")
+        self.assertIn("public setPublicStoragePreference(", settings_svc)
+        self.assertIn("public setPublicStorageLocation(", settings_svc)
+
+        # 4. GameStorageService: DocumentPickerMode.DOWNLOAD, native POSIX probe, dual-root game scan,
+        #    saves-only migration (NEVER migrates game files), Android dataHome save fallback.
+        storage_src = (ETS_DIR / "services/GameStorageService.ets").read_text(encoding="utf-8")
+        self.assertIn("picker.DocumentPickerMode.DOWNLOAD", storage_src)
+        self.assertIn("alicehub.probeNativeDirAccess(gamesDir)", storage_src)
+        self.assertIn("alicehub.probeNativeDirAccess(savesDir)", storage_src)
+        self.assertIn("public getAllGameRoots(): string[]", storage_src)
+        self.assertIn("if (isPublicRoot && privateLowerNames.has(lowerKey))", storage_src)
+        self.assertIn("public async migrateLegacySavesIfNeededAsync(", storage_src)
+        m_mig = re.search(r"private async runLegacySavesMigrationAsync\b(.*?)^  \}", storage_src, re.S | re.M)
+        self.assertIsNotNone(m_mig)
+        self.assertIn("getPrivateSavesRootDir()", m_mig.group(1))
+        self.assertNotIn("getPrivateGamesRootDir()", m_mig.group(1), "Must NEVER migrate game files")
+        self.assertIn("srcStats.fileCount !== dstStats.fileCount", m_mig.group(1))
+        m_savedir = re.search(r"public getSaveDirForGame\b(.*?)^  \}", storage_src, re.S | re.M)
+        self.assertIsNotNone(m_savedir)
+        self.assertIn("this.hasNonEmptyDirectorySync(legacyDir)", m_savedir.group(1))
+
+        # 5. Index, OnlineInstallerService, InGameOverlay & SettingsPage wired properly
+        index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        self.assertIn("ensurePublicStorageReady(false)", index_src)
+        online_src = (ETS_DIR / "services/OnlineInstallerService.ets").read_text(encoding="utf-8")
+        self.assertIn("await storage.ensurePublicStorageReady(false)", online_src)
+        overlay_src = (ETS_DIR / "overlay/InGameOverlay.ets").read_text(encoding="utf-8")
+        self.assertIn("getScreenshotsDir(baseDir)", overlay_src)
+        settings_src = (ETS_DIR / "pages/SettingsPage.ets").read_text(encoding="utf-8")
+        for token in ("储存位置", "公共储存", "待授权", "应用专属", "不迁移已安装的游戏文件", "setUsePublicStorage"):
+            self.assertIn(token, settings_src)
+
+        # 6. Game launches wait for startup save migration & migration yields if a game session is active
+        self.assertIn("public async waitForPendingStorageReady(): Promise<void>", storage_src)
+        self.assertIn("this.isGameSessionActive()", m_mig.group(1))
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        self.assertIn("storage.waitForPendingStorageReady()", detail_src)
+        game_page_src = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("storage.waitForPendingStorageReady()", game_page_src)
+        self.assertIn("this.acquireStorageSession()", game_page_src)
+        self.assertIn("this.releaseStorageSession()", game_page_src)
+
 
 if __name__ == "__main__":
     unittest.main()

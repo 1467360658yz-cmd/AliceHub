@@ -130,6 +130,7 @@ struct GameDetailPage {
   private storeController: CustomDialogController | null = null;
   private touchGuideController: CustomDialogController | null = null;
   private pageDisappeared: boolean = false;
+  private launchingGame: boolean = false;
   private sizeLoadToken: number = 0;
 
   private palette(): ThemePalette {
@@ -484,19 +485,55 @@ struct GameDetailPage {
       promptAction.showToast({ message: '请先安装游戏本体' });
       return;
     }
-    if (this.busy) {
+    if (this.busy || this.launchingGame) {
       promptAction.showToast({ message: '正在执行下载或安装任务，请稍候' });
+      return;
+    }
+    const storage: GameStorageService = GameStorageService.getInstance();
+    if (!storage.isStoragePreparationInFlight()) {
+      this.pushGamePageNow();
+      return;
+    }
+    this.launchingGame = true;
+    promptAction.showToast({ message: '正在完成存档准备，请稍候…' });
+    storage.waitForPendingStorageReady()
+      .then(() => {
+        this.launchingGame = false;
+        if (this.pageDisappeared || this.busy) {
+          return;
+        }
+        this.reloadState();
+        this.pushGamePageNow();
+      })
+      .catch(() => {
+        this.launchingGame = false;
+        if (this.pageDisappeared || this.busy) {
+          return;
+        }
+        this.reloadState();
+        this.pushGamePageNow();
+      });
+  }
+
+  private pushGamePageNow(): void {
+    if (this.installed === null) {
+      promptAction.showToast({ message: '请先安装游戏本体' });
       return;
     }
     const key: string = this.settingsKey();
     SettingsService.getInstance().markLastPlayed(key);
+    const resolvedSaveDir: string = GameStorageService.getInstance().getSaveDirForGame(
+      this.installed.catalogId.length > 0 && this.installed.id === this.installed.catalogId
+        ? this.installed.catalogId
+        : this.installed.dirName
+    );
 
     const params: GamePageParams = {
       gameId: key,
       gameDir: this.installed.dirPath,
       gameTitle: this.displayTitle(),
       engine: this.installed.engine,
-      saveDir: this.installed.saveDir,
+      saveDir: resolvedSaveDir,
       accentColor: this.rawGameAccent()
     };
     router.pushUrl({

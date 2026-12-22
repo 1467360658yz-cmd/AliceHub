@@ -140,6 +140,8 @@ export class OnlineInstallerService {
     cancelToken.throwIfCancelled();
 
     const storage: GameStorageService = GameStorageService.getInstance();
+    await storage.ensurePublicStorageReady(false);
+    cancelToken.throwIfCancelled();
     const gamesRoot: string = storage.getGamesRootDir();
     const targetDirName: string = storage.allocateUniqueGameDirName(manifest.baseName);
     const destinationDir: string = joinPath(gamesRoot, targetDirName);

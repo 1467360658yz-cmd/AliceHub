@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <memory>
@@ -3160,6 +3161,53 @@ napi_value NapiSetAiTranslateEnabled(napi_env env, napi_callback_info info)
     return make_undefined(env);
 }
 
+napi_value NapiProbeNativeDirAccess(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value args[1] = { nullptr };
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc < 1)
+        return make_bool(env, false);
+
+    std::string dir_path;
+    if (!get_napi_string(env, args[0], &dir_path) || dir_path.empty())
+        return make_bool(env, false);
+
+    DIR *dir = opendir(dir_path.c_str());
+    if (!dir)
+        return make_bool(env, false);
+    closedir(dir);
+
+    while (dir_path.size() > 1 && dir_path.back() == '/')
+        dir_path.pop_back();
+
+    static std::atomic<uint64_t> s_probe_seq{0};
+    const uint64_t seq = s_probe_seq.fetch_add(1, std::memory_order_relaxed);
+    const std::string probe_path = dir_path + "/.alicehub_native_probe_" +
+                                   std::to_string(static_cast<long>(getpid())) + "_" +
+                                   std::to_string(seq) + ".tmp";
+
+    int fd = open(probe_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return make_bool(env, false);
+
+    static constexpr char kMarker[] = "ok";
+    const ssize_t written = write(fd, kMarker, sizeof(kMarker) - 1);
+    close(fd);
+
+    bool read_ok = false;
+    int rd = open(probe_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (rd >= 0) {
+        char buf[4] = {};
+        const ssize_t n = read(rd, buf, sizeof(kMarker) - 1);
+        read_ok = (n == static_cast<ssize_t>(sizeof(kMarker) - 1) &&
+                   std::memcmp(buf, kMarker, sizeof(kMarker) - 1) == 0);
+        close(rd);
+    }
+    unlink(probe_path.c_str());
+
+    return make_bool(env, written == static_cast<ssize_t>(sizeof(kMarker) - 1) && read_ok);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Module Init                                                               */
 /* ------------------------------------------------------------------------- */
@@ -3168,6 +3216,7 @@ napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
         { "initBridge",              nullptr, NapiInitBridge,              nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "probeNativeDirAccess",    nullptr, NapiProbeNativeDirAccess,    nullptr, nullptr, nullptr, napi_default, nullptr },
         { "launchGame",              nullptr, NapiLaunchGame,              nullptr, nullptr, nullptr, napi_default, nullptr },
         { "launchGameAsync",         nullptr, NapiLaunchGameAsync,         nullptr, nullptr, nullptr, napi_default, nullptr },
         { "stopGame",                nullptr, NapiStopGame,                nullptr, nullptr, nullptr, napi_default, nullptr },
