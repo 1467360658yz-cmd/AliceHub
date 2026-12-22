@@ -496,33 +496,39 @@
       "locks": [
         {
           "bit": 1,
-          "zh": "锁定无限行动次数",
-          "en": "Lock infinite actions",
-          "ja": "行動回数を無限に固定"
+          "zh": "无限军资金",
+          "en": "Infinite war funds",
+          "ja": "軍資金無限"
         },
         {
           "bit": 2,
-          "zh": "锁定无限军资金",
-          "en": "Lock infinite gold",
-          "ja": "軍資金を無限に固定"
+          "zh": "无限行动次数",
+          "en": "Infinite action points",
+          "ja": "行動回数無限"
         },
         {
           "bit": 4,
-          "zh": "锁定我方战斗满兵力",
-          "en": "Lock full troops in battle",
-          "ja": "戦闘中の自軍兵力を最大に固定"
+          "zh": "最大满足度",
+          "en": "Max satisfaction",
+          "ja": "満足度最大"
         },
         {
           "bit": 8,
-          "zh": "敌方战斗 1 兵秒杀",
-          "en": "Enemy 1 troop in battle",
-          "ja": "戦闘中の敵兵力を 1 に固定"
+          "zh": "我方兵力与技数全满",
+          "en": "Full troops and skill uses",
+          "ja": "味方の兵数と技回数を最大に固定"
         },
         {
           "bit": 16,
-          "zh": "锁定武将满行动",
-          "en": "Lock commander actions",
-          "ja": "武将の行動回数を最大に固定"
+          "zh": "敌方兵力锁定为 1",
+          "en": "Set enemy troops to 1",
+          "ja": "敵兵数を 1 に固定"
+        },
+        {
+          "bit": 32,
+          "zh": "武将无限行动",
+          "en": "Unlimited commander actions",
+          "ja": "武将の行動回数無限"
         }
       ],
       "actions": [],
@@ -554,6 +560,18 @@
           "zh": "锁定无限所持金",
           "en": "Lock infinite gold",
           "ja": "所持金を無限に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "宝箱与卡片必掉",
+          "en": "Guaranteed chest and card drops",
+          "ja": "宝箱とカードのドロップ率 100%"
+        },
+        {
+          "bit": 16,
+          "zh": "免疫异常状态",
+          "en": "Prevent status ailments",
+          "ja": "状態異常無効"
         }
       ],
       "actions": [],
@@ -570,21 +588,33 @@
       "locks": [
         {
           "bit": 1,
-          "zh": "锁定我方满 HP",
-          "en": "Lock full HP",
-          "ja": "味方の HP を最大に固定"
+          "zh": "我方全员满 HP 与 SP",
+          "en": "Full party HP and SP",
+          "ja": "味方全員の HP と SP を最大に固定"
         },
         {
           "bit": 2,
-          "zh": "敌方 1 血秒杀",
-          "en": "Enemies 1 HP",
-          "ja": "敵の HP を 1 に固定"
+          "zh": "敌方一击必杀",
+          "en": "One-hit kills",
+          "ja": "敵を一撃で倒す"
         },
         {
           "bit": 4,
           "zh": "锁定无限所持金",
           "en": "Lock infinite gold",
           "ja": "所持金を無限に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "无限消耗品",
+          "en": "Infinite consumables",
+          "ja": "消耗アイテム無限"
+        },
+        {
+          "bit": 16,
+          "zh": "禁止随机遇敌",
+          "en": "Disable random encounters",
+          "ja": "ランダムエンカウント無効"
         }
       ],
       "actions": [],
@@ -601,27 +631,33 @@
       "locks": [
         {
           "bit": 1,
-          "zh": "锁定我方满 HP",
-          "en": "Lock full HP",
-          "ja": "味方の HP を最大に固定"
+          "zh": "我方 HP 不减",
+          "en": "Prevent party HP loss",
+          "ja": "味方の HP が減らない"
         },
         {
           "bit": 2,
-          "zh": "锁定技能无限次数",
-          "en": "Lock infinite skills",
-          "ja": "スキル使用回数を無限に固定"
+          "zh": "技能零冷却",
+          "en": "No skill cooldowns",
+          "ja": "スキルのクールタイムなし"
         },
         {
           "bit": 4,
-          "zh": "敌方 1 血秒杀",
-          "en": "Enemies 1 HP",
-          "ja": "敵の HP を 1 に固定"
+          "zh": "无限道具",
+          "en": "Infinite items",
+          "ja": "アイテム無限"
         },
         {
           "bit": 8,
-          "zh": "锁定无限所持金",
-          "en": "Lock infinite gold",
-          "ja": "所持金を無限に固定"
+          "zh": "战利品必掉",
+          "en": "Guaranteed loot drops",
+          "ja": "ドロップ率 100%"
+        },
+        {
+          "bit": 16,
+          "zh": "敌方一击必杀",
+          "en": "One-hit kills",
+          "ja": "敵を一撃で倒す"
         }
       ],
       "actions": [],
@@ -644,21 +680,33 @@
         },
         {
           "bit": 2,
-          "zh": "锁定技能无限次数",
-          "en": "Lock infinite skills",
-          "ja": "スキル使用回数を無限に固定"
+          "zh": "敌方一击必杀",
+          "en": "One-hit kills",
+          "ja": "敵を一撃で倒す"
         },
         {
           "bit": 4,
-          "zh": "敌方 1 血秒杀",
-          "en": "Enemies 1 HP",
-          "ja": "敵の HP を 1 に固定"
+          "zh": "无限技能次数",
+          "en": "Infinite skill uses",
+          "ja": "スキル使用回数無限"
         },
         {
           "bit": 8,
+          "zh": "魔剑满蓄力",
+          "en": "Max Magnum charge",
+          "ja": "マグナム力最大"
+        },
+        {
+          "bit": 16,
           "zh": "锁定无限所持金",
           "en": "Lock infinite gold",
           "ja": "所持金を無限に固定"
+        },
+        {
+          "bit": 32,
+          "zh": "禁止随机遇敌",
+          "en": "Disable random encounters",
+          "ja": "ランダムエンカウント無効"
         }
       ],
       "actions": [],
@@ -675,27 +723,33 @@
       "locks": [
         {
           "bit": 1,
-          "zh": "锁定我方满 HP",
-          "en": "Lock full HP",
-          "ja": "味方の HP を最大に固定"
+          "zh": "我方无伤满 HP",
+          "en": "Party invulnerability and full HP",
+          "ja": "味方無敵・HP 最大"
         },
         {
           "bit": 2,
-          "zh": "锁定技能无限次数",
-          "en": "Lock infinite skills",
-          "ja": "スキル使用回数を無限に固定"
+          "zh": "敌方一击必杀",
+          "en": "One-hit kills",
+          "ja": "敵を一撃で倒す"
         },
         {
           "bit": 4,
-          "zh": "敌方 1 血秒杀",
-          "en": "Enemies 1 HP",
-          "ja": "敵の HP を 1 に固定"
+          "zh": "无限行动",
+          "en": "Unlimited actions",
+          "ja": "行動回数無限"
         },
         {
           "bit": 8,
-          "zh": "锁定无限所持金",
-          "en": "Lock infinite gold",
-          "ja": "所持金を無限に固定"
+          "zh": "金币必掉",
+          "en": "Guaranteed gold drops",
+          "ja": "ゴールドのドロップ率 100%"
+        },
+        {
+          "bit": 16,
+          "zh": "无限资源",
+          "en": "Infinite resources",
+          "ja": "資源無限"
         }
       ],
       "actions": [],

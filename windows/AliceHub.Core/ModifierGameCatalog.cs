@@ -416,11 +416,12 @@ public static class ModifierGameCatalog
             "戦国ランス",
             GameEngine.System4,
             [
-                new(1 << 0, "锁定无限行动次数", "Lock infinite actions", "行動回数を無限に固定"),
-                new(1 << 1, "锁定无限军资金", "Lock infinite gold", "軍資金を無限に固定"),
-                new(1 << 2, "锁定我方战斗满兵力", "Lock full troops in battle", "戦闘中の自軍兵力を最大に固定"),
-                new(1 << 3, "敌方战斗 1 兵秒杀", "Enemy 1 troop in battle", "戦闘中の敵兵力を 1 に固定"),
-                new(1 << 4, "锁定武将满行动", "Lock commander actions", "武将の行動回数を最大に固定"),
+                new(1 << 0, "无限军资金", "Infinite war funds", "軍資金無限"),
+                new(1 << 1, "无限行动次数", "Infinite action points", "行動回数無限"),
+                new(1 << 2, "最大满足度", "Max satisfaction", "満足度最大"),
+                new(1 << 3, "我方兵力与技数全满", "Full troops and skill uses", "味方の兵数と技回数を最大に固定"),
+                new(1 << 4, "敌方兵力锁定为 1", "Set enemy troops to 1", "敵兵数を 1 に固定"),
+                new(1 << 5, "武将无限行动", "Unlimited commander actions", "武将の行動回数無限"),
             ],
             []),
 
@@ -432,6 +433,8 @@ public static class ModifierGameCatalog
                 new(1 << 0, "锁定我方满 HP", "Lock full HP", "味方の HP を最大に固定"),
                 new(1 << 1, "敌方 1 血秒杀", "Enemies 1 HP", "敵の HP を 1 に固定"),
                 new(1 << 2, "锁定无限所持金", "Lock infinite gold", "所持金を無限に固定"),
+                new(1 << 3, "宝箱与卡片必掉", "Guaranteed chest and card drops", "宝箱とカードのドロップ率 100%"),
+                new(1 << 4, "免疫异常状态", "Prevent status ailments", "状態異常無効"),
             ],
             []),
 
@@ -440,9 +443,11 @@ public static class ModifierGameCatalog
             "Rance 02",
             GameEngine.System4,
             [
-                new(1 << 0, "锁定我方满 HP", "Lock full HP", "味方の HP を最大に固定"),
-                new(1 << 1, "敌方 1 血秒杀", "Enemies 1 HP", "敵の HP を 1 に固定"),
+                new(1 << 0, "我方全员满 HP 与 SP", "Full party HP and SP", "味方全員の HP と SP を最大に固定"),
+                new(1 << 1, "敌方一击必杀", "One-hit kills", "敵を一撃で倒す"),
                 new(1 << 2, "锁定无限所持金", "Lock infinite gold", "所持金を無限に固定"),
+                new(1 << 3, "无限消耗品", "Infinite consumables", "消耗アイテム無限"),
+                new(1 << 4, "禁止随机遇敌", "Disable random encounters", "ランダムエンカウント無効"),
             ],
             []),
 
@@ -451,10 +456,11 @@ public static class ModifierGameCatalog
             "Rance 03",
             GameEngine.System4,
             [
-                new(1 << 0, "锁定我方满 HP", "Lock full HP", "味方の HP を最大に固定"),
-                new(1 << 1, "锁定技能无限次数", "Lock infinite skills", "スキル使用回数を無限に固定"),
-                new(1 << 2, "敌方 1 血秒杀", "Enemies 1 HP", "敵の HP を 1 に固定"),
-                new(1 << 3, "锁定无限所持金", "Lock infinite gold", "所持金を無限に固定"),
+                new(1 << 0, "我方 HP 不减", "Prevent party HP loss", "味方の HP が減らない"),
+                new(1 << 1, "技能零冷却", "No skill cooldowns", "スキルのクールタイムなし"),
+                new(1 << 2, "无限道具", "Infinite items", "アイテム無限"),
+                new(1 << 3, "战利品必掉", "Guaranteed loot drops", "ドロップ率 100%"),
+                new(1 << 4, "敌方一击必杀", "One-hit kills", "敵を一撃で倒す"),
             ],
             []),
 
@@ -464,9 +470,11 @@ public static class ModifierGameCatalog
             GameEngine.System4,
             [
                 new(1 << 0, "锁定我方满 HP", "Lock full HP", "味方の HP を最大に固定"),
-                new(1 << 1, "锁定技能无限次数", "Lock infinite skills", "スキル使用回数を無限に固定"),
-                new(1 << 2, "敌方 1 血秒杀", "Enemies 1 HP", "敵の HP を 1 に固定"),
-                new(1 << 3, "锁定无限所持金", "Lock infinite gold", "所持金を無限に固定"),
+                new(1 << 1, "敌方一击必杀", "One-hit kills", "敵を一撃で倒す"),
+                new(1 << 2, "无限技能次数", "Infinite skill uses", "スキル使用回数無限"),
+                new(1 << 3, "魔剑满蓄力", "Max Magnum charge", "マグナム力最大"),
+                new(1 << 4, "锁定无限所持金", "Lock infinite gold", "所持金を無限に固定"),
+                new(1 << 5, "禁止随机遇敌", "Disable random encounters", "ランダムエンカウント無効"),
             ],
             []),
 
@@ -475,10 +483,11 @@ public static class ModifierGameCatalog
             "Rance 09",
             GameEngine.System4,
             [
-                new(1 << 0, "锁定我方满 HP", "Lock full HP", "味方の HP を最大に固定"),
-                new(1 << 1, "锁定技能无限次数", "Lock infinite skills", "スキル使用回数を無限に固定"),
-                new(1 << 2, "敌方 1 血秒杀", "Enemies 1 HP", "敵の HP を 1 に固定"),
-                new(1 << 3, "锁定无限所持金", "Lock infinite gold", "所持金を無限に固定"),
+                new(1 << 0, "我方无伤满 HP", "Party invulnerability and full HP", "味方無敵・HP 最大"),
+                new(1 << 1, "敌方一击必杀", "One-hit kills", "敵を一撃で倒す"),
+                new(1 << 2, "无限行动", "Unlimited actions", "行動回数無限"),
+                new(1 << 3, "金币必掉", "Guaranteed gold drops", "ゴールドのドロップ率 100%"),
+                new(1 << 4, "无限资源", "Infinite resources", "資源無限"),
             ],
             []),
 
