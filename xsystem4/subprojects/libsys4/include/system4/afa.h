@@ -45,6 +45,7 @@ struct afa_archive {
 	uint32_t compressed_size;
 	uint32_t uncompressed_size;
 	bool has_number;
+	bool sequential_numbers; // Explicit IDs match the entry positions.
 	uint32_t nr_files;
 	struct afa_entry *files;
 	uint32_t data_size;
@@ -56,7 +57,7 @@ struct afa_archive {
 	uint8_t *data;
 	struct hash_table *name_index;
 	struct hash_table *basename_index;
-	struct hash_table *number_index; // afa v1 only
+	struct hash_table *number_index; // Non-sequential IDs only
 };
 
 struct afa_archive *afa_open(const char *file, int flags, int *error);
