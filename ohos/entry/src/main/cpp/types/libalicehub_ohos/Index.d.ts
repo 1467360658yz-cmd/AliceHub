@@ -29,6 +29,7 @@ export const launchGameAsync: (
   onExit?: (exitCode: number, errorMessage: string) => void
 ) => Promise<boolean>;
 export const stopGame: () => void;
+export const restartGame: () => boolean;
 export const isGameRunning: () => boolean;
 export const notifyBackground: (inBackground: boolean) => void;
 

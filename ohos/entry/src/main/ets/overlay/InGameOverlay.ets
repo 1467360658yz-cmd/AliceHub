@@ -12,6 +12,7 @@ import {
   tonalButtonBg
 } from '../model/Theme';
 import { upscalerLabel, UpscalerMode } from '../model/Types';
+import { SettingsService } from '../services/SettingsService';
 import { QuickSavePanel } from './QuickSavePanel';
 import { AudioMixerPanel, AudioMixerSnapshot, MUTE_MASTER, MUTE_BGM, MUTE_SE, MUTE_VOICE } from './AudioMixerPanel';
 import { DisplaySettingsPanel, DisplaySettingsSnapshot } from './DisplaySettingsPanel';
@@ -24,6 +25,7 @@ const ORB_SIZE: number = 40;
 const ORB_WRAPPER_W: number = 48;
 const ORB_WRAPPER_H: number = 48;
 const ORB_MARGIN: number = 8;
+const MENU_ROW_HEIGHT: number = 48;
 const SPEED_MIN_PCT: number = 50;
 const SPEED_MAX_PCT: number = 500;
 const SDL_SCANCODE_LCTRL: number = 224;
@@ -31,6 +33,40 @@ const SDL_SCANCODE_LCTRL: number = 224;
 export type OverlayPage = 'menu' | 'speed' | 'quicksave' | 'audio' | 'display' | 'modifier';
 
 const SPEED_PRESETS: number[][] = [[100, 150, 200], [300, 400, 500]];
+
+function mergeMenuOrderIds(previousSaved: string[], visibleOrder: string[]): string[] {
+  const visibleSet: Set<string> = new Set<string>(visibleOrder);
+  const out: string[] = [];
+  const emitted: Set<string> = new Set<string>();
+  let visibleCursor: number = 0;
+
+  for (let i = 0; i < previousSaved.length; i++) {
+    const id: string = previousSaved[i];
+    if (visibleSet.has(id)) {
+      while (visibleCursor < visibleOrder.length && emitted.has(visibleOrder[visibleCursor])) {
+        visibleCursor += 1;
+      }
+      if (visibleCursor < visibleOrder.length) {
+        const nextId: string = visibleOrder[visibleCursor];
+        out.push(nextId);
+        emitted.add(nextId);
+        visibleCursor += 1;
+      }
+    } else if (!emitted.has(id)) {
+      out.push(id);
+      emitted.add(id);
+    }
+  }
+  while (visibleCursor < visibleOrder.length) {
+    const nextId: string = visibleOrder[visibleCursor];
+    if (!emitted.has(nextId)) {
+      out.push(nextId);
+      emitted.add(nextId);
+    }
+    visibleCursor += 1;
+  }
+  return out;
+}
 
 function formatCompactSpeed(pct: number): string {
   const clamped: number = Math.max(SPEED_MIN_PCT, Math.min(SPEED_MAX_PCT, Math.round(pct)));
@@ -70,7 +106,7 @@ export struct InGameOverlay {
   @Prop @Watch('onSafeAreaChanged') safeBottomVp: number = 0;
   @Prop @Watch('onSafeAreaChanged') safeLeftVp: number = 0;
 
-  @Link panelExpanded: boolean;
+  @Link @Watch('onPanelExpandedChanged') panelExpanded: boolean;
   @Link showGamepad: boolean;
   @Link ctrlSkipActive: boolean;
   @Link gameSpeedPct: number;
@@ -85,6 +121,8 @@ export struct InGameOverlay {
   @Link mixerVoice: number;
   @Link mixerMuteMask: number;
   @Link showExitConfirm: boolean;
+  @Link showRestartConfirm: boolean;
+  @Link @Watch('onReorderingMenuChanged') isReorderingMenu: boolean;
 
   onFloatingOrbChanged: (enabled: boolean) => void = (_enabled: boolean) => {};
   onRequestExit: () => void = () => {};
@@ -93,6 +131,8 @@ export struct InGameOverlay {
   @Link @Watch('onOverlayPageChanged') overlayPage: OverlayPage;
   @State private previewSpeedPct: number = 100;
   private previewActive: boolean = false;
+  @State private menuOrder: string[] = [];
+  @State private draggingMenuId: string = '';
   @State orbX: number = 8;
   @State orbY: number = 12;
   @State viewportW: number = 800;
@@ -101,8 +141,15 @@ export struct InGameOverlay {
 
   private dragStartX: number = 8;
   private dragStartY: number = 12;
+  private menuDragLastOffsetY: number = 0;
+  private menuDragAccumY: number = 0;
+  private reorderHintShown: boolean = false;
   private isTakingScreenshot: boolean = false;
   private isDisposed: boolean = false;
+
+  aboutToAppear(): void {
+    this.menuOrder = SettingsService.getInstance().getFloatingMenuOrder();
+  }
 
   aboutToDisappear(): void {
     this.isDisposed = true;
@@ -179,7 +226,28 @@ export struct InGameOverlay {
     return 'info';
   }
 
+  private onReorderingMenuChanged(): void {
+    if (!this.isReorderingMenu) {
+      this.endReorderDrag();
+    }
+  }
+
+  private onPanelExpandedChanged(): void {
+    if (this.panelExpanded) {
+      this.menuOrder = SettingsService.getInstance().getFloatingMenuOrder();
+    } else {
+      this.isReorderingMenu = false;
+      this.draggingMenuId = '';
+      this.menuDragLastOffsetY = 0;
+      this.menuDragAccumY = 0;
+    }
+  }
+
   private onOverlayPageChanged(): void {
+    if (this.overlayPage !== 'menu') {
+      this.isReorderingMenu = false;
+      this.draggingMenuId = '';
+    }
     if (this.overlayPage === 'speed') {
       this.previewSpeedPct = this.gameSpeedPct;
     } else if (this.previewActive) {
@@ -190,6 +258,8 @@ export struct InGameOverlay {
   }
 
   private closeMenu(): void {
+    this.isReorderingMenu = false;
+    this.draggingMenuId = '';
     this.overlayPage = 'menu';
     this.panelExpanded = false;
   }
@@ -323,80 +393,351 @@ export struct InGameOverlay {
     }
   }
 
+  private defaultMenuIds(): string[] {
+    const ids: string[] = [];
+    if (this.engine !== 'system3') {
+      ids.push('speed');
+      if (this.engine === 'xsystem4') {
+        ids.push('quicksave');
+      }
+      ids.push('audio');
+    }
+    if (this.showModifierEntry) {
+      ids.push('modifier');
+    }
+    if (this.engine !== 'system3') {
+      ids.push('restart');
+    }
+    ids.push('close');
+    ids.push('display');
+    ids.push('keep_screen_on');
+    ids.push('screenshot');
+    ids.push('ctrl_skip');
+    ids.push('gamepad');
+    ids.push('hide_orb');
+    return ids;
+  }
+
+  private orderedMenuIds(): string[] {
+    const defaults: string[] = this.defaultMenuIds();
+    if (this.menuOrder.length === 0) {
+      return defaults;
+    }
+    const available: Set<string> = new Set<string>(defaults);
+    const out: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < this.menuOrder.length; i++) {
+      const id: string = this.menuOrder[i];
+      if (available.has(id) && !seen.has(id)) {
+        out.push(id);
+        seen.add(id);
+      }
+    }
+    for (let i = 0; i < defaults.length; i++) {
+      const id: string = defaults[i];
+      if (!seen.has(id)) {
+        out.push(id);
+        seen.add(id);
+      }
+    }
+    return out;
+  }
+
+  private menuLabel(id: string): string {
+    switch (id) {
+      case 'speed':
+        return '游戏倍速 · ' + formatFullSpeed(this.gameSpeedPct) + '…';
+      case 'quicksave':
+        return '即时存档…';
+      case 'audio':
+        return '独立混音器 · ' + this.mixerBadge() + '…';
+      case 'modifier':
+        return '修改器…';
+      case 'restart':
+        return '快速重启游戏…';
+      case 'close':
+        return '快速关闭游戏…';
+      case 'display':
+        return '画面超分 · ' + upscalerLabel(this.upscalerMode as UpscalerMode) + '…';
+      case 'keep_screen_on':
+        return '屏幕常亮 · ' + (this.keepScreenOn ? '开' : '关');
+      case 'screenshot':
+        return '一键纯净截图';
+      case 'ctrl_skip':
+        return 'Ctrl 剧情快进 · ' + (this.ctrlSkipActive ? '开' : '关');
+      case 'gamepad':
+        return '虚拟手柄 · ' + (this.showGamepad ? '开' : '关');
+      case 'hide_orb':
+        return this.showFloatingOrb ? '隐藏悬浮图标' : '显示悬浮图标';
+      default:
+        return id;
+    }
+  }
+
+  private executeMenuAction(id: string): void {
+    switch (id) {
+      case 'speed':
+        this.overlayPage = 'speed';
+        break;
+      case 'quicksave':
+        this.overlayPage = 'quicksave';
+        break;
+      case 'audio':
+        this.overlayPage = 'audio';
+        break;
+      case 'modifier':
+        this.overlayPage = 'modifier';
+        break;
+      case 'restart':
+        this.showRestartConfirm = true;
+        break;
+      case 'close':
+        this.showExitConfirm = true;
+        break;
+      case 'display':
+        this.overlayPage = 'display';
+        break;
+      case 'keep_screen_on':
+        this.onKeepScreenOnChanged(!this.keepScreenOn);
+        this.closeMenu();
+        break;
+      case 'screenshot':
+        this.closeMenu();
+        this.takeCleanScreenshot();
+        break;
+      case 'ctrl_skip':
+        this.applyCtrlSkip(!this.ctrlSkipActive);
+        this.closeMenu();
+        break;
+      case 'gamepad':
+        this.showGamepad = !this.showGamepad;
+        if (!this.showGamepad) {
+          try {
+            alicehub.clearVirtualInputs();
+          } catch (_e) {
+            // The engine may have exited while the menu was open.
+          }
+        }
+        this.closeMenu();
+        break;
+      case 'hide_orb':
+        if (this.showFloatingOrb) {
+          this.showToast('已隐藏悬浮图标，可用系统返回手势打开菜单');
+        }
+        this.onFloatingOrbChanged(!this.showFloatingOrb);
+        this.closeMenu();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private performQuickRestart(): void {
+    this.showRestartConfirm = false;
+    this.applyCtrlSkip(false);
+    this.closeMenu();
+    let ok: boolean = false;
+    try {
+      ok = alicehub.restartGame();
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'restartGame failed: %{public}s', msg);
+    }
+    this.showToast(ok ? '正在重新启动游戏…' : '当前引擎暂不支持快速重启');
+  }
+
+  private moveMenuEntry(id: string, delta: number): boolean {
+    const visible: string[] = this.orderedMenuIds();
+    const idx: number = visible.indexOf(id);
+    const target: number = idx + delta;
+    if (idx < 0 || target < 0 || target >= visible.length) {
+      return false;
+    }
+    const nextVisible: string[] = visible.slice();
+    const moved: string = nextVisible[idx];
+    nextVisible[idx] = nextVisible[target];
+    nextVisible[target] = moved;
+    const merged: string[] = mergeMenuOrderIds(this.menuOrder, nextVisible);
+    this.menuOrder = merged;
+    SettingsService.getInstance().setFloatingMenuOrder(merged);
+    return true;
+  }
+
+  private resetMenuOrder(): void {
+    this.menuOrder = [];
+    SettingsService.getInstance().setFloatingMenuOrder([]);
+    this.showToast('已恢复默认排序');
+  }
+
+  private beginReorderDrag(id: string): void {
+    const entering: boolean = !this.isReorderingMenu;
+    this.isReorderingMenu = true;
+    this.draggingMenuId = id;
+    this.menuDragLastOffsetY = 0;
+    this.menuDragAccumY = 0;
+    if (entering && !this.reorderHintShown) {
+      this.reorderHintShown = true;
+      this.showToast('已进入排序模式：上下拖动或点击箭头调整顺序');
+    }
+  }
+
+  private updateReorderDrag(id: string, offsetY: number): void {
+    if (this.draggingMenuId !== id) {
+      return;
+    }
+    const stepDelta: number = offsetY - this.menuDragLastOffsetY;
+    this.menuDragLastOffsetY = offsetY;
+    this.menuDragAccumY += stepDelta;
+    while (this.menuDragAccumY >= MENU_ROW_HEIGHT) {
+      if (!this.moveMenuEntry(id, 1)) {
+        this.menuDragAccumY = 0;
+        break;
+      }
+      this.menuDragAccumY -= MENU_ROW_HEIGHT;
+    }
+    while (this.menuDragAccumY <= -MENU_ROW_HEIGHT) {
+      if (!this.moveMenuEntry(id, -1)) {
+        this.menuDragAccumY = 0;
+        break;
+      }
+      this.menuDragAccumY += MENU_ROW_HEIGHT;
+    }
+  }
+
+  private canMoveMenuUp(id: string): boolean {
+    return this.orderedMenuIds().indexOf(id) > 0;
+  }
+
+  private canMoveMenuDown(id: string): boolean {
+    const visible: string[] = this.orderedMenuIds();
+    const idx: number = visible.indexOf(id);
+    return idx >= 0 && idx < visible.length - 1;
+  }
+
+  private endReorderDrag(): void {
+    this.draggingMenuId = '';
+    this.menuDragLastOffsetY = 0;
+    this.menuDragAccumY = 0;
+  }
+
   @Builder
-  private menuItem(label: string, action: () => void) {
-    Button({ type: ButtonType.Normal }) {
-      Text(label)
+  private menuRow(id: string) {
+    Row({ space: 6 }) {
+      if (this.isReorderingMenu) {
+        Text('≡')
+          .fontSize(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.draggingMenuId === id ? this.dialogAccent() : this.palette().textSecondary)
+          .width(30)
+          .height(MENU_ROW_HEIGHT)
+          .textAlign(TextAlign.Center)
+          .priorityGesture(
+            PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 4 })
+              .onActionStart(() => {
+                this.beginReorderDrag(id);
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                this.updateReorderDrag(id, event.offsetY);
+              })
+              .onActionEnd(() => {
+                this.endReorderDrag();
+              })
+              .onActionCancel(() => {
+                this.endReorderDrag();
+              })
+          )
+      }
+      Text(this.menuLabel(id))
         .fontSize(16)
         .fontColor(this.palette().textPrimary)
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
+        .layoutWeight(1)
+      if (this.isReorderingMenu) {
+        Button('↑', { type: ButtonType.Circle })
+          .width(34)
+          .height(34)
+          .fontSize(14)
+          .fontColor(this.dialogAccent())
+          .backgroundColor(tonalButtonBg(this.accentColor, this.palette()))
+          .enabled(this.canMoveMenuUp(id))
+          .opacity(this.canMoveMenuUp(id) ? 1.0 : 0.35)
+          .onClick(() => {
+            this.moveMenuEntry(id, -1);
+          })
+        Button('↓', { type: ButtonType.Circle })
+          .width(34)
+          .height(34)
+          .fontSize(14)
+          .fontColor(this.dialogAccent())
+          .backgroundColor(tonalButtonBg(this.accentColor, this.palette()))
+          .enabled(this.canMoveMenuDown(id))
+          .opacity(this.canMoveMenuDown(id) ? 1.0 : 0.35)
+          .onClick(() => {
+            this.moveMenuEntry(id, 1);
+          })
+      }
     }
     .width('100%')
-    .height(48)
-    .padding({ left: 24, right: 24 })
-    .backgroundColor(Color.Transparent)
-    .onClick(action)
+    .height(MENU_ROW_HEIGHT)
+    .padding({
+      left: this.isReorderingMenu ? 12 : 24,
+      right: this.isReorderingMenu ? 12 : 24
+    })
+    .backgroundColor(this.draggingMenuId === id
+      ? tonalButtonBg(this.accentColor, this.palette())
+      : Color.Transparent)
+    .onClick(() => {
+      if (!this.isReorderingMenu) {
+        this.executeMenuAction(id);
+      }
+    })
+    .gesture(
+      GestureGroup(
+        GestureMode.Sequence,
+        LongPressGesture({ repeat: false, duration: 350 })
+          .onAction(() => {
+            this.beginReorderDrag(id);
+          })
+          .onActionEnd(() => {
+            if (this.draggingMenuId === id && this.menuDragLastOffsetY === 0) {
+              this.endReorderDrag();
+            }
+          }),
+        PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 4 })
+          .onActionStart(() => {
+            this.beginReorderDrag(id);
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            this.updateReorderDrag(id, event.offsetY);
+          })
+          .onActionEnd(() => {
+            this.endReorderDrag();
+          })
+          .onActionCancel(() => {
+            this.endReorderDrag();
+          })
+      )
+        .onCancel(() => {
+          this.endReorderDrag();
+        })
+    )
   }
 
   @Builder
   private buildMainMenu() {
-    Scroll() {
-      Column() {
-        if (this.engine !== 'system3') {
-          this.menuItem('游戏倍速 · ' + formatFullSpeed(this.gameSpeedPct) + '…', () => {
-            this.overlayPage = 'speed';
-          })
-          if (this.engine === 'xsystem4') {
-            this.menuItem('即时存档…', () => { this.overlayPage = 'quicksave'; })
-          }
-          this.menuItem('独立混音器 · ' + this.mixerBadge() + '…', () => { this.overlayPage = 'audio'; })
+    List() {
+      ForEach(this.orderedMenuIds(), (id: string) => {
+        ListItem() {
+          this.menuRow(id)
         }
-        if (this.showModifierEntry) {
-          this.menuItem('修改器…', () => { this.overlayPage = 'modifier'; })
-        }
-        this.menuItem('画面超分 · ' + upscalerLabel(this.upscalerMode as UpscalerMode) + '…', () => {
-          this.overlayPage = 'display';
-        })
-        this.menuItem('屏幕常亮 · ' + (this.keepScreenOn ? '开' : '关'), () => {
-          this.onKeepScreenOnChanged(!this.keepScreenOn);
-          this.closeMenu();
-        })
-        this.menuItem('一键纯净截图', () => {
-          this.closeMenu();
-          this.takeCleanScreenshot();
-        })
-        this.menuItem('Ctrl 剧情快进 · ' + (this.ctrlSkipActive ? '开' : '关'), () => {
-          this.applyCtrlSkip(!this.ctrlSkipActive);
-          this.closeMenu();
-        })
-        this.menuItem('虚拟手柄 · ' + (this.showGamepad ? '开' : '关'), () => {
-          this.showGamepad = !this.showGamepad;
-          if (!this.showGamepad) {
-            try {
-              alicehub.clearVirtualInputs();
-            } catch (_e) {
-              // The engine may have exited while the menu was open.
-            }
-          }
-          this.closeMenu();
-        })
-        this.menuItem('快速关闭游戏…', () => { this.showExitConfirm = true; })
-        this.menuItem(this.showFloatingOrb ? '隐藏悬浮图标' : '显示悬浮图标', () => {
-          if (this.showFloatingOrb) {
-            this.showToast('已隐藏悬浮图标，可用系统返回手势打开菜单');
-          }
-          this.onFloatingOrbChanged(!this.showFloatingOrb);
-          this.closeMenu();
-        })
-      }
-      .width('100%')
+      }, (id: string) => id)
     }
-    .align(Alignment.Top)
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
+    .edgeEffect(EdgeEffect.Spring)
+    .enableScrollInteraction(this.draggingMenuId.length === 0)
   }
 
   @Builder
@@ -460,7 +801,11 @@ export struct InGameOverlay {
       case 'audio': return '独立混音器';
       case 'display': return '画面超分与字体';
       case 'modifier': return '修改器';
-      default: return this.gameTitle.length > 0 ? this.gameTitle : 'AliceHub';
+      default:
+        if (this.isReorderingMenu) {
+          return '自定义菜单排序';
+        }
+        return this.gameTitle.length > 0 ? this.gameTitle : 'AliceHub';
     }
   }
 
@@ -519,10 +864,10 @@ export struct InGameOverlay {
             .layoutWeight(1)
           if (this.overlayPage === 'menu') {
             StatusChip({
-              label: this.engineBadgeLabel(),
-              tone: this.engineBadgeTone(),
+              label: this.isReorderingMenu ? '拖动/点箭头' : this.engineBadgeLabel(),
+              tone: this.isReorderingMenu ? 'primary' : this.engineBadgeTone(),
               palette: this.palette(),
-              showDot: true,
+              showDot: !this.isReorderingMenu,
               chipFontSize: 11
             })
           } else if (this.overlayPage !== 'speed') {
@@ -612,9 +957,18 @@ export struct InGameOverlay {
           Row() {
             if (this.overlayPage === 'speed') {
               this.dialogAction('恢复默认 1.0x', () => this.commitSpeed(100))
+            } else if (this.overlayPage === 'menu' && this.isReorderingMenu) {
+              this.dialogAction('恢复默认', () => this.resetMenuOrder())
             }
             Blank()
-            this.dialogAction('取消', () => this.closeMenu())
+            if (this.overlayPage === 'menu' && this.isReorderingMenu) {
+              this.dialogAction('完成', () => {
+                this.isReorderingMenu = false;
+                this.endReorderDrag();
+              })
+            } else {
+              this.dialogAction('取消', () => this.closeMenu())
+            }
             if (this.overlayPage === 'speed') {
               this.dialogAction('确定', () => this.commitSpeed(this.previewSpeedPct))
             }
@@ -641,11 +995,45 @@ export struct InGameOverlay {
 
   private dialogHeight(): number {
     if (this.overlayPage === 'menu') {
-      const engineRows: number = this.engine === 'system3' ? 0 : (this.engine === 'xsystem4' ? 3 : 2);
-      const rows: number = 7 + engineRows + (this.showModifierEntry ? 1 : 0);
-      return 60 + rows * 48 + 56;
+      const rows: number = this.defaultMenuIds().length;
+      return 60 + rows * MENU_ROW_HEIGHT + 56;
     }
     return this.overlayPage === 'speed' ? 384 : 640;
+  }
+
+  @Builder
+  private buildRestartConfirmModal(): void {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#80000000')
+        .onClick(() => { this.showRestartConfirm = false; })
+      Column({ space: 16 }) {
+        Text('重新启动游戏')
+          .fontSize(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textPrimary)
+        Text('要重新开始当前游戏吗？\n※未保存的数据将丢失')
+          .fontSize(16)
+          .fontColor(this.palette().textSecondary)
+          .lineHeight(24)
+        Row() {
+          Blank()
+          this.dialogAction('取消', () => { this.showRestartConfirm = false; })
+          this.dialogAction('确定', () => this.performQuickRestart())
+        }
+        .width('100%')
+      }
+      .width(360)
+      .constraintSize({ maxWidth: '90%' })
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 24, right: 16, top: 24, bottom: 8 })
+      .backgroundColor(this.palette().surfaceDialog)
+      .borderRadius(24)
+    }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
@@ -749,8 +1137,12 @@ export struct InGameOverlay {
         )
       }
 
-      if (this.panelExpanded && !this.showExitConfirm) {
+      if (this.panelExpanded && !this.showExitConfirm && !this.showRestartConfirm) {
         this.buildMenuDialog();
+      }
+
+      if (this.showRestartConfirm) {
+        this.buildRestartConfirmModal();
       }
 
       if (this.showExitConfirm) {
@@ -759,7 +1151,11 @@ export struct InGameOverlay {
     }
     .width('100%')
     .height('100%')
-    .hitTestBehavior(this.panelExpanded || this.showExitConfirm ? HitTestMode.Default : HitTestMode.Transparent)
+    .hitTestBehavior(
+      this.panelExpanded || this.showExitConfirm || this.showRestartConfirm
+        ? HitTestMode.Default
+        : HitTestMode.Transparent
+    )
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       const w: number = Number(newArea.width);
       const h: number = Number(newArea.height);

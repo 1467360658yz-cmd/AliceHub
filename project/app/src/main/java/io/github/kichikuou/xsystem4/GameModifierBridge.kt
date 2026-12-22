@@ -39,6 +39,7 @@ object GameModifierBridge {
         expectedConfigSeq >= 0 && diskSeq > expectedConfigSeq
     private const val KEY_FLOATING_ENABLED = "floating_enabled"
     private const val KEY_FLOATING_DEFAULT_ON_V1 = "floating_default_on_v1"
+    private const val KEY_FLOATING_MENU_ORDER = "floating_menu_order"
     private const val KEY_CTRL_OVERLAY_ENABLED = "ctrl_overlay_enabled"
     private const val KEY_CTRL_DEFAULT_ON_V1 = "ctrl_default_on_v1"
     private const val KEY_CTRL_DEFAULT_OFF_V2 = "ctrl_default_off_v2"
@@ -3737,6 +3738,102 @@ object GameModifierBridge {
 
     @JvmStatic
     external fun nativeApplyLiveAction(actionSpec: String)
+
+    fun getFloatingMenuOrder(ctx: Context): List<String> {
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_FLOATING_MENU_ORDER, null)
+            ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        for (part in raw.split(',')) {
+            val id = part.trim()
+            if (id.isNotEmpty() && seen.size < 64) {
+                seen.add(id)
+            }
+        }
+        return seen.toList()
+    }
+
+    fun setFloatingMenuOrder(ctx: Context, order: List<String>) {
+        val clean = LinkedHashSet<String>()
+        for (raw in order) {
+            val id = raw.trim()
+            if (id.isNotEmpty() && clean.size < 64) {
+                clean.add(id)
+            }
+        }
+        val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (clean.isEmpty()) {
+            prefs.edit().remove(KEY_FLOATING_MENU_ORDER).apply()
+        } else {
+            prefs.edit().putString(KEY_FLOATING_MENU_ORDER, clean.joinToString(",")).apply()
+        }
+    }
+
+    fun clearFloatingMenuOrder(ctx: Context) {
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_FLOATING_MENU_ORDER)
+            .apply()
+    }
+
+    fun <T> applyFloatingMenuOrder(
+        entries: List<T>,
+        savedOrder: List<String>,
+        idOf: (T) -> String
+    ): List<T> {
+        if (savedOrder.isEmpty() || entries.size <= 1) return entries
+        val byId = LinkedHashMap<String, T>(entries.size)
+        for (entry in entries) {
+            byId.putIfAbsent(idOf(entry), entry)
+        }
+        val out = ArrayList<T>(entries.size)
+        val emitted = HashSet<String>(entries.size)
+        for (id in savedOrder) {
+            val entry = byId[id]
+            if (entry != null && emitted.add(id)) {
+                out.add(entry)
+            }
+        }
+        for (entry in entries) {
+            val id = idOf(entry)
+            if (emitted.add(id)) {
+                out.add(entry)
+            }
+        }
+        return out
+    }
+
+    fun mergeFloatingMenuOrder(
+        previousSaved: List<String>,
+        visibleNewOrder: List<String>
+    ): List<String> {
+        val visibleSet = visibleNewOrder.toHashSet()
+        val out = ArrayList<String>(maxOf(previousSaved.size, visibleNewOrder.size))
+        val emitted = HashSet<String>()
+        var cursor = 0
+        for (id in previousSaved) {
+            if (visibleSet.contains(id)) {
+                while (cursor < visibleNewOrder.size && emitted.contains(visibleNewOrder[cursor])) {
+                    cursor++
+                }
+                if (cursor < visibleNewOrder.size) {
+                    val nextId = visibleNewOrder[cursor++]
+                    out.add(nextId)
+                    emitted.add(nextId)
+                }
+            } else if (id.isNotBlank() && emitted.add(id)) {
+                out.add(id)
+            }
+        }
+        while (cursor < visibleNewOrder.size) {
+            val nextId = visibleNewOrder[cursor++]
+            if (nextId.isNotBlank() && emitted.add(nextId)) {
+                out.add(nextId)
+            }
+        }
+        return out
+    }
 
     @JvmStatic
     external fun nativeReadStreamerMode(configPath: String): Int

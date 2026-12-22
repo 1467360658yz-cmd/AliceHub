@@ -10,9 +10,13 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -558,20 +562,21 @@ class FloatingModifierOverlay(private val activity: Activity) {
         }
 
         if (isLegacySystem3 && legacySys3Spec == null) {
-            val sys3Entries = mutableListOf<Pair<String, () -> Unit>>(
-                aiItemLabel to aiItemAction
+            val sys3Entries = mutableListOf(
+                OverlayMenuItem("ai_translate", aiItemLabel, aiItemAction)
             )
             if (showTransparentToggle || aiCfg.overlayTransparent) {
-                sys3Entries.add(transparentItemLabel to transparentItemAction)
+                sys3Entries.add(OverlayMenuItem("ai_transparent", transparentItemLabel, transparentItemAction))
             }
             if (showTransparentToggle || aiCfg.overlayLocked) {
-                sys3Entries.add(lockItemLabel to lockItemAction)
+                sys3Entries.add(OverlayMenuItem("ai_lock", lockItemLabel, lockItemAction))
             }
-            sys3Entries.add(screenshotActionLabel to screenshotAction)
-            sys3Entries.add(screenshotOverlayLabel to screenshotOverlayAction)
+            sys3Entries.add(OverlayMenuItem("quick_close", quickCloseActionLabel, quickCloseAction))
+            sys3Entries.add(OverlayMenuItem("screenshot", screenshotActionLabel, screenshotAction))
+            sys3Entries.add(OverlayMenuItem("screenshot_overlay", screenshotOverlayLabel, screenshotOverlayAction))
             sys3Entries.addAll(
                 listOf(
-                    tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
+                    OverlayMenuItem("touch_guide", tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…")) {
                         TouchControlsGuide.showDialog(
                             activity = activity,
                             initialEngine = TouchControlsGuide.resolveEngine(
@@ -583,20 +588,16 @@ class FloatingModifierOverlay(private val activity: Activity) {
                             onDialogCreated = ::trackDialog
                         )
                     },
-                    quickCloseActionLabel to quickCloseAction,
-                    tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
+                    OverlayMenuItem("hide_orb", tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon")) {
                         floatingBtn?.visibility = View.GONE
                         Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()
                     }
                 )
             )
-            dialogBuilder()
-                .setTitle(tr("修改器", "ゲームメニュー", "Menu"))
-                .setItems(sys3Entries.map { it.first }.toTypedArray()) { _, which ->
-                    sys3Entries.getOrNull(which)?.second?.invoke()
-                }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+            showReorderableMenuDialog(
+                titleText = tr("修改器", "ゲームメニュー", "Menu"),
+                defaultEntries = sys3Entries
+            )
             return
         }
 
@@ -864,18 +865,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
         } ?: FontAdjustments.effectiveFontSizePercentForPath(activity, uiScaleGameKey, activeFontPath)
         val sbPct = GameModifierBridge.getScrollbarScalePercent(activity, uiScaleGameKey)
 
-        val menuEntries = mutableListOf<Pair<String, () -> Unit>>()
+        val menuEntries = mutableListOf<OverlayMenuItem>()
         if (!isLegacySystem3) {
             menuEntries.add(
-                tr("游戏倍速 · $speedLabel…", "ゲーム速度 · $speedLabel…", "Game Speed · $speedLabel…") to { showGameSpeedDialog() }
+                OverlayMenuItem("speed", tr("游戏倍速 · $speedLabel…", "ゲーム速度 · $speedLabel…", "Game Speed · $speedLabel…")) { showGameSpeedDialog() }
             )
             if (!isSys3x) {
                 menuEntries.add(
-                    tr("即时存档…", "クイックセーブ…", "Quick Save / Load…") to { showQuickSaveDialog() }
+                    OverlayMenuItem("quicksave", tr("即时存档…", "クイックセーブ…", "Quick Save / Load…")) { showQuickSaveDialog() }
                 )
             }
             menuEntries.add(
-                tr("独立混音器 · $audioMixerBadge…", "オーディオミキサー · $audioMixerBadge…", "Audio Mixer · $audioMixerBadge…") to {
+                OverlayMenuItem("audio", tr("独立混音器 · $audioMixerBadge…", "オーディオミキサー · $audioMixerBadge…", "Audio Mixer · $audioMixerBadge…")) {
                     showAudioMixerDialog(isSys3x)
                 }
             )
@@ -883,51 +884,51 @@ class FloatingModifierOverlay(private val activity: Activity) {
         if (isRance10) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $lockCount 项…", "リアルタイムロック · $lockCount 項目…", "Live Locks · $lockCount…") to { showLocksDialog() },
-                    tr("自选卡牌（已拥有）…", "カード選択（所持済）…", "Card Picker (Owned)…") to { showSrItemsDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $lockCount 项…", "リアルタイムロック · $lockCount 項目…", "Live Locks · $lockCount…")) { showLocksDialog() },
+                    OverlayMenuItem("mod_items", tr("自选卡牌（已拥有）…", "カード選択（所持済）…", "Card Picker (Owned)…")) { showSrItemsDialog() }
                 )
             )
         } else if (isDohnaDohna) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $dohnaLockCount 项…", "リアルタイムロック · $dohnaLockCount 項目…", "Live Locks · $dohnaLockCount…") to { showDohnaLocksDialog() },
-                    tr("常用作弊…", "定番チート…", "Common Cheats…") to { showDohnaCommonCheatsDialog() },
-                    tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showDohnaBattleQuickDialog() },
-                    tr("经营与资源…", "経営・資金…", "Economy & Resources…") to { showDohnaEditEconomyDialog() },
-                    tr("战斗成员…", "戦闘メンバー…", "Party Members…") to { showDohnaSelectPlayerDialog() },
-                    tr("春销人材…", "ハルウリ人材…", "Brothel Workers…") to { showDohnaSelectWorkerDialog() },
-                    tr("自选物品与徽章…", "アイテム・バッジ選択…", "Item & Badge Picker…") to { showSrItemsDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $dohnaLockCount 项…", "リアルタイムロック · $dohnaLockCount 項目…", "Live Locks · $dohnaLockCount…")) { showDohnaLocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊…", "定番チート…", "Common Cheats…")) { showDohnaCommonCheatsDialog() },
+                    OverlayMenuItem("mod_battle", tr("战斗指令…", "戦闘クイック…", "Battle Actions…")) { showDohnaBattleQuickDialog() },
+                    OverlayMenuItem("mod_resources", tr("经营与资源…", "経営・資金…", "Economy & Resources…")) { showDohnaEditEconomyDialog() },
+                    OverlayMenuItem("mod_chars", tr("战斗成员…", "戦闘メンバー…", "Party Members…")) { showDohnaSelectPlayerDialog() },
+                    OverlayMenuItem("mod_workers", tr("春销人材…", "ハルウリ人材…", "Brothel Workers…")) { showDohnaSelectWorkerDialog() },
+                    OverlayMenuItem("mod_items", tr("自选物品与徽章…", "アイテム・バッジ選択…", "Item & Badge Picker…")) { showSrItemsDialog() }
                 )
             )
         } else if (isEvenicle) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $evenicleLockCount 项…", "リアルタイムロック · $evenicleLockCount 項目…", "Live Locks · $evenicleLockCount…") to { showEvenicleLocksDialog() },
-                    tr("常用作弊…", "定番チート…", "Common Cheats…") to { showEvenicleCommonCheatsDialog() },
-                    tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showEvenicleBattleQuickDialog() },
-                    tr("修改所持金…", "所持金変更…", "Edit Gold…") to { showEvenicleEditMoneyDialog() },
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showEvenicleSelectCharDialog() },
-                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $evenicleLockCount 项…", "リアルタイムロック · $evenicleLockCount 項目…", "Live Locks · $evenicleLockCount…")) { showEvenicleLocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊…", "定番チート…", "Common Cheats…")) { showEvenicleCommonCheatsDialog() },
+                    OverlayMenuItem("mod_battle", tr("战斗指令…", "戦闘クイック…", "Battle Actions…")) { showEvenicleBattleQuickDialog() },
+                    OverlayMenuItem("mod_resources", tr("修改所持金…", "所持金変更…", "Edit Gold…")) { showEvenicleEditMoneyDialog() },
+                    OverlayMenuItem("mod_chars", tr("角色属性…", "キャラ編集…", "Edit Characters…")) { showEvenicleSelectCharDialog() },
+                    OverlayMenuItem("mod_items", tr("自选物品…", "アイテム選択…", "Item Picker…")) { showSrItemsDialog() }
                 )
             )
         } else if (isSengokuRance) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $srLockCount 项…", "リアルタイムロック · $srLockCount 項目…", "Live Locks · $srLockCount…") to { showSrLocksDialog() },
-                    tr("常用作弊与二周目解锁…", "定番チート・2周目解放…", "Common Cheats & NG+…") to { showSrCommonCheatsDialog() },
-                    tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showSrBattleQuickDialog() },
-                    tr("资源与合战数值…", "資源・行動設定…", "Resources & AP…") to { showSrEditResourcesDialog() },
-                    tr("武将属性…", "武将編集…", "Edit Generals…") to { showSrSelectCharDialog() },
-                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $srLockCount 项…", "リアルタイムロック · $srLockCount 項目…", "Live Locks · $srLockCount…")) { showSrLocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊与二周目解锁…", "定番チート・2周目解放…", "Common Cheats & NG+…")) { showSrCommonCheatsDialog() },
+                    OverlayMenuItem("mod_battle", tr("战斗指令…", "戦闘クイック…", "Battle Actions…")) { showSrBattleQuickDialog() },
+                    OverlayMenuItem("mod_resources", tr("资源与合战数值…", "資源・行動設定…", "Resources & AP…")) { showSrEditResourcesDialog() },
+                    OverlayMenuItem("mod_chars", tr("武将属性…", "武将編集…", "Edit Generals…")) { showSrSelectCharDialog() },
+                    OverlayMenuItem("mod_items", tr("自选物品…", "アイテム選択…", "Item Picker…")) { showSrItemsDialog() }
                 )
             )
         } else if (isRance01) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $r01LockCount 项…", "リアルタイムロック · $r01LockCount 項目…", "Live Locks · $r01LockCount…") to { showR01LocksDialog() },
-                    tr("常用作弊与全CG解锁…", "定番チート・CG解放…", "Common Cheats & CG…") to { showR01CommonCheatsDialog() },
-                    tr("数值与芯片编辑…", "能力・チップ編集…", "Edit Stats & Chips…") to { showR01EditStatsDialog() },
-                    tr("自选芯片…", "チップ選択…", "Chip Picker…") to { showSrItemsDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $r01LockCount 项…", "リアルタイムロック · $r01LockCount 項目…", "Live Locks · $r01LockCount…")) { showR01LocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊与全CG解锁…", "定番チート・CG解放…", "Common Cheats & CG…")) { showR01CommonCheatsDialog() },
+                    OverlayMenuItem("mod_resources", tr("数值与芯片编辑…", "能力・チップ編集…", "Edit Stats & Chips…")) { showR01EditStatsDialog() },
+                    OverlayMenuItem("mod_items", tr("自选芯片…", "チップ選択…", "Chip Picker…")) { showSrItemsDialog() }
                 )
             )
         } else if (isRance02) {
@@ -936,84 +937,98 @@ class FloatingModifierOverlay(private val activity: Activity) {
             val encLabel = if (noEnc) "0%" else "${encRate}%"
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $r02LockCount 项…", "リアルタイムロック · $r02LockCount 項目…", "Live Locks · $r02LockCount…") to { showR02LocksDialog() },
-                    tr("遇敌率调整 · $encLabel…", "エンカウント率 · $encLabel…", "Encounter Rate · $encLabel…") to { showR02EncounterRateDialog() },
-                    tr("常用作弊与全CG解锁…", "定番チート・CG解放…", "Common Cheats & CG…") to { showR02CommonCheatsDialog() },
-                    tr("金币与因果律…", "所持金・カルマ変更…", "Edit Gold & Karma…") to { showR02EditResourcesDialog() },
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showR02SelectCharDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $r02LockCount 项…", "リアルタイムロック · $r02LockCount 項目…", "Live Locks · $r02LockCount…")) { showR02LocksDialog() },
+                    OverlayMenuItem("mod_encount", tr("遇敌率调整 · $encLabel…", "エンカウント率 · $encLabel…", "Encounter Rate · $encLabel…")) { showR02EncounterRateDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊与全CG解锁…", "定番チート・CG解放…", "Common Cheats & CG…")) { showR02CommonCheatsDialog() },
+                    OverlayMenuItem("mod_resources", tr("金币与因果律…", "所持金・カルマ変更…", "Edit Gold & Karma…")) { showR02EditResourcesDialog() },
+                    OverlayMenuItem("mod_chars", tr("角色属性…", "キャラ編集…", "Edit Characters…")) { showR02SelectCharDialog() }
                 )
             )
         } else if (isRance03) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $r03LockCount 项…", "リアルタイムロック · $r03LockCount 項目…", "Live Locks · $r03LockCount…") to { showR03LocksDialog() },
-                    tr("常用作弊…", "定番チート…", "Common Cheats…") to { showR03CommonCheatsDialog() },
-                    tr("修改所持金…", "所持金変更…", "Edit Gold…") to { showR03EditGoldDialog() },
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showR03SelectCharDialog() },
-                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $r03LockCount 项…", "リアルタイムロック · $r03LockCount 項目…", "Live Locks · $r03LockCount…")) { showR03LocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊…", "定番チート…", "Common Cheats…")) { showR03CommonCheatsDialog() },
+                    OverlayMenuItem("mod_resources", tr("修改所持金…", "所持金変更…", "Edit Gold…")) { showR03EditGoldDialog() },
+                    OverlayMenuItem("mod_chars", tr("角色属性…", "キャラ編集…", "Edit Characters…")) { showR03SelectCharDialog() },
+                    OverlayMenuItem("mod_items", tr("自选物品…", "アイテム選択…", "Item Picker…")) { showSrItemsDialog() }
                 )
             )
         } else if (isRance08) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $r08LockCount 项…", "リアルタイムロック · $r08LockCount 項目…", "Live Locks · $r08LockCount…") to { showR08LocksDialog() },
-                    tr("常用作弊…", "定番チート…", "Common Cheats…") to { showR08CommonCheatsDialog() },
-                    tr("金钱与声望…", "所持金・名声…", "Gold & Fame…") to { showR08EditResourcesDialog() },
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showR08SelectCharDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $r08LockCount 项…", "リアルタイムロック · $r08LockCount 項目…", "Live Locks · $r08LockCount…")) { showR08LocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊…", "定番チート…", "Common Cheats…")) { showR08CommonCheatsDialog() },
+                    OverlayMenuItem("mod_resources", tr("金钱与声望…", "所持金・名声…", "Gold & Fame…")) { showR08EditResourcesDialog() },
+                    OverlayMenuItem("mod_chars", tr("角色属性…", "キャラ編集…", "Edit Characters…")) { showR08SelectCharDialog() }
                 )
             )
         } else if (isRance09) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $r09LockCount 项…", "リアルタイムロック · $r09LockCount 項目…", "Live Locks · $r09LockCount…") to { showR09LocksDialog() },
-                    tr("常用作弊…", "定番チート…", "Common Cheats…") to { showR09CommonCheatsDialog() },
-                    tr("金钱与圣魔点…", "所持金・聖魔…", "Gold & Seima…") to { showR09EditResourcesDialog() },
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showR09SelectCharDialog() }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $r09LockCount 项…", "リアルタイムロック · $r09LockCount 項目…", "Live Locks · $r09LockCount…")) { showR09LocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("常用作弊…", "定番チート…", "Common Cheats…")) { showR09CommonCheatsDialog() },
+                    OverlayMenuItem("mod_resources", tr("金钱与圣魔点…", "所持金・聖魔…", "Gold & Seima…")) { showR09EditResourcesDialog() },
+                    OverlayMenuItem("mod_chars", tr("角色属性…", "キャラ編集…", "Edit Characters…")) { showR09SelectCharDialog() }
                 )
             )
         } else if (isEscalayer) {
             menuEntries.addAll(
                 listOf(
-                    tr("实时锁定 · $escLockCount 项…", "リアルタイムロック · $escLockCount 項目…", "Live Locks · $escLockCount…") to { showEscalayerLocksDialog() },
-                    tr("属性与战斗修改…", "能力・戦闘チート…", "Stats & Battle Cheats…") to { showEscalayerCheatsDialog(j) }
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $escLockCount 项…", "リアルタイムロック · $escLockCount 項目…", "Live Locks · $escLockCount…")) { showEscalayerLocksDialog() },
+                    OverlayMenuItem("mod_cheats", tr("属性与战斗修改…", "能力・戦闘チート…", "Stats & Battle Cheats…")) { showEscalayerCheatsDialog(j) }
                 )
             )
         } else if (genericSpec != null) {
             if (genericSpec.locks.isNotEmpty()) {
                 menuEntries.add(
-                    tr("实时锁定 · $genericLockCount 项…", "リアルタイムロック · $genericLockCount 項目…", "Live Locks · $genericLockCount…") to {
+                    OverlayMenuItem("mod_locks", tr("实时锁定 · $genericLockCount 项…", "リアルタイムロック · $genericLockCount 項目…", "Live Locks · $genericLockCount…")) {
                         showGenericLocksDialog(genericSpec)
                     }
                 )
             }
             if (genericSpec.cheats.isNotEmpty()) {
                 menuEntries.add(
-                    tr("常用作弊…", "定番チート…", "Common Cheats…") to { showGenericCheatsDialog(genericSpec) }
+                    OverlayMenuItem("mod_cheats", tr("常用作弊…", "定番チート…", "Common Cheats…")) { showGenericCheatsDialog(genericSpec) }
                 )
             }
             if (!genericSpec.usesStringActions && genericSpec.resources.isNotEmpty()) {
                 menuEntries.add(
-                    tr("数值与资源…", "数値・リソース…", "Edit Resources…") to { showGenericResourcesDialog(genericSpec) }
+                    OverlayMenuItem("mod_resources", tr("数值与资源…", "数値・リソース…", "Edit Resources…")) { showGenericResourcesDialog(genericSpec) }
                 )
             }
             if (!genericSpec.usesStringActions && genericSpec.charFields.isNotEmpty()) {
                 menuEntries.add(
-                    tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showGenericSelectCharDialog(genericSpec) }
+                    OverlayMenuItem("mod_chars", tr("角色属性…", "キャラ編集…", "Edit Characters…")) { showGenericSelectCharDialog(genericSpec) }
                 )
             }
             if (genericSpec.id == "evenicle2" || genericSpec.id == "evenicle2rance" || j.optJSONArray("modItems") != null) {
                 menuEntries.add(
-                    tr("自选物品…", "アイテム選択…", "Item Picker…") to { showSrItemsDialog() }
+                    OverlayMenuItem("mod_items", tr("自选物品…", "アイテム選択…", "Item Picker…")) { showSrItemsDialog() }
                 )
             }
         }
+        menuEntries.add(
+            OverlayMenuItem("quick_restart", tr("快速重启游戏…", "ゲームをリスタート…", "Quick Restart Game…")) {
+                dialogBuilder()
+                    .setTitle(R.string.game_reset_title)
+                    .setMessage(R.string.game_reset_message)
+                    .setPositiveButton(R.string.ok) { _, _ ->
+                        xsAct?.setCtrlSkipLatched(false)
+                        GameModifierBridge.restartGame()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        )
+        menuEntries.add(OverlayMenuItem("quick_close", quickCloseActionLabel, quickCloseAction))
         if (!isLegacySystem3) {
             menuEntries.add(
-                tr("字体大小 · $fontPct%…", "文字サイズ · $fontPct%…", "Font Size · $fontPct%…") to { showFontScaleDialog() }
+                OverlayMenuItem("font_scale", tr("字体大小 · $fontPct%…", "文字サイズ · $fontPct%…", "Font Size · $fontPct%…")) { showFontScaleDialog() }
             )
             if (!isSys3x) {
                 menuEntries.add(
-                    tr("滚动条 · $sbPct%…", "スクロールバー · $sbPct%…", "Scrollbar · $sbPct%…") to { showScrollbarScaleDialog() }
+                    OverlayMenuItem("scrollbar_scale", tr("滚动条 · $sbPct%…", "スクロールバー · $sbPct%…", "Scrollbar · $sbPct%…")) { showScrollbarScaleDialog() }
                 )
             }
         }
@@ -1022,24 +1037,27 @@ class FloatingModifierOverlay(private val activity: Activity) {
             val upscalingCfg = GameUpscaling.getConfig(activity, gameRootFile)
             val upscalingLabel = upscalingCfg.shortStatus(activity)
             menuEntries.add(
-                tr("画面超分 · $upscalingLabel…", "アップスケーリング · $upscalingLabel…", "Upscaling · $upscalingLabel…") to {
+                OverlayMenuItem("upscaling", tr("画面超分 · $upscalingLabel…", "アップスケーリング · $upscalingLabel…", "Upscaling · $upscalingLabel…")) {
                     showUpscalingDialog(gameRootFile, isLegacySystem3, xsAct)
                 }
             )
         }
         val keepScreenOn = GameScreenOn.isEnabled(activity)
         menuEntries.add(
-            (if (keepScreenOn) {
-                tr("屏幕常亮 · 开", "画面点灯 · ON", "Keep Screen On · ON")
-            } else {
-                tr("屏幕常亮 · 关", "画面点灯 · OFF", "Keep Screen On · OFF")
-            }) to { toggleKeepScreenOn() }
+            OverlayMenuItem(
+                "keep_screen_on",
+                if (keepScreenOn) {
+                    tr("屏幕常亮 · 开", "画面点灯 · ON", "Keep Screen On · ON")
+                } else {
+                    tr("屏幕常亮 · 关", "画面点灯 · OFF", "Keep Screen On · OFF")
+                }
+            ) { toggleKeepScreenOn() }
         )
         if (isRance10) {
-            menuEntries.add(streamerItemLabel to { triggerDisableStreamerModeInGame(inGame) })
+            menuEntries.add(OverlayMenuItem("streamer_mode", streamerItemLabel) { triggerDisableStreamerModeInGame(inGame) })
         }
         menuEntries.add(
-            tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
+            OverlayMenuItem("touch_guide", tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…")) {
                 val engine = TouchControlsGuide.resolveEngine(
                     gameDir = if (xsAct != null) null else null,
                     isSystem3x = isSys3x,
@@ -1053,18 +1071,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 )
             }
         )
-        menuEntries.add(aiItemLabel to aiItemAction)
+        menuEntries.add(OverlayMenuItem("ai_translate", aiItemLabel, aiItemAction))
         if (showTransparentToggle || aiCfg.overlayTransparent) {
-            menuEntries.add(transparentItemLabel to transparentItemAction)
+            menuEntries.add(OverlayMenuItem("ai_transparent", transparentItemLabel, transparentItemAction))
         }
         if (showTransparentToggle || aiCfg.overlayLocked) {
-            menuEntries.add(lockItemLabel to lockItemAction)
+            menuEntries.add(OverlayMenuItem("ai_lock", lockItemLabel, lockItemAction))
         }
-        menuEntries.add(screenshotActionLabel to screenshotAction)
-        menuEntries.add(screenshotOverlayLabel to screenshotOverlayAction)
+        menuEntries.add(OverlayMenuItem("screenshot", screenshotActionLabel, screenshotAction))
+        menuEntries.add(OverlayMenuItem("screenshot_overlay", screenshotOverlayLabel, screenshotOverlayAction))
         if (!isLegacySystem3) {
             menuEntries.add(
-                ctrlItemLabel to {
+                OverlayMenuItem("ctrl_toggle", ctrlItemLabel) {
                     val nextVisible = !ctrlVisible
                     if (!GameModifierBridge.isCtrlOverlayEnabled(activity) && nextVisible) {
                         GameModifierBridge.setCtrlOverlayEnabled(activity, true)
@@ -1085,7 +1103,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 }
             )
             menuEntries.add(
-                ctrlEdgeItemLabel to {
+                OverlayMenuItem("ctrl_edge", ctrlEdgeItemLabel) {
                     val nextEdgeToggle = !ctrlEdgeToggleEnabled
                     GameModifierBridge.setCtrlEdgeToggleEnabled(activity, nextEdgeToggle)
                     Toast.makeText(
@@ -1114,7 +1132,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 tr("虚拟手柄 · 关", "仮想パッド · OFF", "Virtual Pad · OFF")
             }
             menuEntries.add(
-                vpadLabel to {
+                OverlayMenuItem("vpad", vpadLabel) {
                     val shown = if (xsAct != null) {
                         xsAct.toggleVirtualGamepadEnabled()
                     } else {
@@ -1134,18 +1152,21 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 }
             )
             menuEntries.add(
-                tr(
-                    "手柄灵敏度 · ${curPadProfile.physical.cursorSpeedPct}%",
-                    "パッド感度 · ${curPadProfile.physical.cursorSpeedPct}%",
-                    "Gamepad Sensitivity · ${curPadProfile.physical.cursorSpeedPct}%"
-                ) to {
+                OverlayMenuItem(
+                    "gamepad_sens",
+                    tr(
+                        "手柄灵敏度 · ${curPadProfile.physical.cursorSpeedPct}%",
+                        "パッド感度 · ${curPadProfile.physical.cursorSpeedPct}%",
+                        "Gamepad Sensitivity · ${curPadProfile.physical.cursorSpeedPct}%"
+                    )
+                ) {
                     showGamepadSensitivityDialog(curPadProfile, xsAct)
                 }
             )
             // Keep the menu entry so players can learn where to edit, but both
             // branches refuse in-session button/layout changes (settings/hub only).
             menuEntries.add(
-                tr("手柄与按键…", "パッド設定…", "Gamepad…") to {
+                OverlayMenuItem("gamepad_cfg", tr("手柄与按键…", "パッド設定…", "Gamepad…")) {
                     if (xsAct != null) {
                         xsAct.openGamepadConfigDialog()
                     } else {
@@ -1159,46 +1180,299 @@ class FloatingModifierOverlay(private val activity: Activity) {
         if (isRance10) {
             menuEntries.addAll(
                 listOf(
-                    tr("作弊码…", "チートコード…", "Cheat Code…") to { showCheatCodeDialog() },
-                    tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showBattleQuickDialog() },
-                    tr("一键强化…", "一括強化…", "Quick Boosts…") to { showOneClickBoostDialog() },
-                    tr("资源与回合…", "リソース・ターン…", "Resources & Turn…") to { showEditResourcesDialog(j) },
-                    tr("部队与属性…", "部隊・ステータス…", "Party & Stats…") to { showEditPartyDialog(j) },
-                    tr("四国与人口…", "四国・人口…", "World & Armies…") to { showEditWorldDialog(j) },
-                    tr("卡牌与角色…", "カード・キャラ…", "Cards & Chars…") to { showEditCardsDialog() }
+                    OverlayMenuItem("mod_cheat_code", tr("作弊码…", "チートコード…", "Cheat Code…")) { showCheatCodeDialog() },
+                    OverlayMenuItem("mod_battle", tr("战斗指令…", "戦闘クイック…", "Battle Actions…")) { showBattleQuickDialog() },
+                    OverlayMenuItem("mod_boost", tr("一键强化…", "一括強化…", "Quick Boosts…")) { showOneClickBoostDialog() },
+                    OverlayMenuItem("mod_resources", tr("资源与回合…", "リソース・ターン…", "Resources & Turn…")) { showEditResourcesDialog(j) },
+                    OverlayMenuItem("mod_party", tr("部队与属性…", "部隊・ステータス…", "Party & Stats…")) { showEditPartyDialog(j) },
+                    OverlayMenuItem("mod_world", tr("四国与人口…", "四国・人口…", "World & Armies…")) { showEditWorldDialog(j) },
+                    OverlayMenuItem("mod_cards", tr("卡牌与角色…", "カード・キャラ…", "Cards & Chars…")) { showEditCardsDialog() }
                 )
             )
         }
         menuEntries.add(
-            tr("快速重启游戏…", "ゲームをリスタート…", "Quick Restart Game…") to {
-                dialogBuilder()
-                    .setTitle(R.string.game_reset_title)
-                    .setMessage(R.string.game_reset_message)
-                    .setPositiveButton(R.string.ok) { _, _ ->
-                        xsAct?.setCtrlSkipLatched(false)
-                        GameModifierBridge.restartGame()
-                    }
-                    .setNegativeButton(R.string.cancel, null)
-                    .show()
-            }
-        )
-        menuEntries.add(quickCloseActionLabel to quickCloseAction)
-        menuEntries.add(
-            tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
+            OverlayMenuItem("hide_orb", tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon")) {
                 floatingBtn?.visibility = View.GONE
                 Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()
             }
         )
 
-        val items = menuEntries.map { it.first }.toTypedArray()
+        showReorderableMenuDialog(
+            titleText = titleText,
+            defaultEntries = menuEntries
+        )
+    }
 
-        dialogBuilder()
-            .setTitle(titleText)
-            .setItems(items) { _, which ->
-                menuEntries.getOrNull(which)?.second?.invoke()
+    private data class OverlayMenuItem(
+        val id: String,
+        val label: String,
+        val action: () -> Unit
+    ) {
+        override fun toString(): String = label
+    }
+
+    private fun showReorderableMenuDialog(
+        titleText: String,
+        defaultEntries: List<OverlayMenuItem>
+    ) {
+        val ctx = AppSettings.wrapDialogContext(activity)
+        val accent = currentGameAccentColor()
+        val entries = GameModifierBridge.applyFloatingMenuOrder(
+            defaultEntries,
+            GameModifierBridge.getFloatingMenuOrder(activity)
+        ) { it.id }.toMutableList()
+
+        var reorderMode = false
+        var draggingPos = -1
+        var hintShown = false
+
+        fun persistCurrentOrder() {
+            val merged = GameModifierBridge.mergeFloatingMenuOrder(
+                GameModifierBridge.getFloatingMenuOrder(activity),
+                entries.map { it.id }
+            )
+            GameModifierBridge.setFloatingMenuOrder(activity, merged)
+        }
+
+        lateinit var adapter: ArrayAdapter<OverlayMenuItem>
+
+        fun moveEntry(from: Int, to: Int): Boolean {
+            if (from == to || from !in entries.indices || to !in entries.indices) return false
+            val moved = entries.removeAt(from)
+            entries.add(to, moved)
+            persistCurrentOrder()
+            adapter.notifyDataSetChanged()
+            return true
+        }
+
+        val highlightColor = (accent and 0x00FFFFFF) or 0x24000000
+        val textPrimary = UiKit.themeColor(ctx, android.R.attr.textColorPrimary, android.R.color.primary_text_dark)
+        val textSecondary = UiKit.themeColor(ctx, android.R.attr.textColorSecondary, android.R.color.secondary_text_dark)
+
+        adapter = object : ArrayAdapter<OverlayMenuItem>(ctx, 0, entries) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = (convertView as? LinearLayout) ?: LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    val handle = TextView(ctx).apply {
+                        tag = "handle"
+                        text = "≡"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                        gravity = Gravity.CENTER
+                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(44))
+                    }
+                    val labelView = TextView(ctx).apply {
+                        tag = "label"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            topMargin = dp(10)
+                            bottomMargin = dp(10)
+                        }
+                    }
+                    val upBtn = TextView(ctx).apply {
+                        tag = "up"
+                        text = "↑"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        gravity = Gravity.CENTER
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                            marginStart = dp(4)
+                        }
+                    }
+                    val downBtn = TextView(ctx).apply {
+                        tag = "down"
+                        text = "↓"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        gravity = Gravity.CENTER
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                            marginStart = dp(4)
+                        }
+                    }
+                    addView(handle)
+                    addView(labelView)
+                    addView(upBtn)
+                    addView(downBtn)
+                }
+
+                val item = entries.getOrNull(position) ?: return row
+                val handle = row.findViewWithTag<TextView>("handle")
+                val labelView = row.findViewWithTag<TextView>("label")
+                val upBtn = row.findViewWithTag<TextView>("up")
+                val downBtn = row.findViewWithTag<TextView>("down")
+
+                val padH = if (reorderMode) dp(12) else dp(24)
+                row.setPadding(padH, 0, padH, 0)
+                row.setBackgroundColor(if (reorderMode && position == draggingPos) highlightColor else 0x00000000)
+
+                labelView.text = item.label
+                labelView.setTextColor(textPrimary)
+
+                handle.visibility = if (reorderMode) View.VISIBLE else View.GONE
+                handle.setTextColor(if (position == draggingPos) accent else textSecondary)
+                handle.setOnTouchListener { v, ev ->
+                    if (!reorderMode) return@setOnTouchListener false
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        draggingPos = position
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        adapter.notifyDataSetChanged()
+                        return@setOnTouchListener false
+                    }
+                    false
+                }
+
+                val btnBg = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor((accent and 0x00FFFFFF) or 0x1F000000)
+                }
+                val canMoveUp = position > 0
+                upBtn.visibility = if (reorderMode) View.VISIBLE else View.GONE
+                upBtn.setTextColor(accent)
+                upBtn.background = btnBg
+                upBtn.isEnabled = canMoveUp
+                upBtn.alpha = if (canMoveUp) 1.0f else 0.32f
+                upBtn.setOnClickListener {
+                    if (reorderMode) {
+                        draggingPos = -1
+                        moveEntry(position, position - 1)
+                    }
+                }
+
+                val canMoveDown = position < entries.size - 1
+                downBtn.visibility = if (reorderMode) View.VISIBLE else View.GONE
+                downBtn.setTextColor(accent)
+                downBtn.background = btnBg.constantState?.newDrawable()?.mutate() ?: btnBg
+                downBtn.isEnabled = canMoveDown
+                downBtn.alpha = if (canMoveDown) 1.0f else 0.32f
+                downBtn.setOnClickListener {
+                    if (reorderMode) {
+                        draggingPos = -1
+                        moveEntry(position, position + 1)
+                    }
+                }
+
+                return row
             }
+        }
+
+        val dlg = dialogBuilder()
+            .setTitle(titleText)
+            .setAdapter(adapter, null)
+            .setPositiveButton(tr("完成", "完了", "Done"), null)
+            .setNeutralButton(tr("恢复默认", "初期順に戻す", "Reset"), null)
             .setNegativeButton(R.string.cancel, null)
             .show()
+
+        fun refreshDialogChrome() {
+            dlg.setTitle(
+                if (reorderMode) {
+                    tr("自定义菜单排序（拖动或点箭头）", "メニュー並替（ドラッグ／矢印）", "Reorder Menu (Drag or Arrows)")
+                } else {
+                    titleText
+                }
+            )
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.visibility = if (reorderMode) View.VISIBLE else View.GONE
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.visibility = if (reorderMode) View.VISIBLE else View.GONE
+        }
+
+        refreshDialogChrome()
+
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            reorderMode = false
+            draggingPos = -1
+            refreshDialogChrome()
+            adapter.notifyDataSetChanged()
+        }
+        dlg.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && reorderMode) {
+                if (event.action == KeyEvent.ACTION_UP) {
+                    reorderMode = false
+                    draggingPos = -1
+                    refreshDialogChrome()
+                    adapter.notifyDataSetChanged()
+                }
+                true
+            } else {
+                false
+            }
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            GameModifierBridge.clearFloatingMenuOrder(activity)
+            entries.clear()
+            entries.addAll(defaultEntries)
+            draggingPos = -1
+            adapter.notifyDataSetChanged()
+            Toast.makeText(
+                activity,
+                tr("已恢复默认排序", "初期順に戻しました", "Reset to default order"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        val listView = dlg.listView
+        listView?.setOnItemClickListener { _, _, position, _ ->
+            if (reorderMode) return@setOnItemClickListener
+            val item = entries.getOrNull(position) ?: return@setOnItemClickListener
+            dlg.dismiss()
+            item.action()
+        }
+        listView?.setOnItemLongClickListener { _, view, position, _ ->
+            if (position !in entries.indices) return@setOnItemLongClickListener false
+            val entering = !reorderMode
+            reorderMode = true
+            draggingPos = position
+            listView.requestDisallowInterceptTouchEvent(true)
+            view?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            refreshDialogChrome()
+            adapter.notifyDataSetChanged()
+            if (entering && !hintShown) {
+                hintShown = true
+                Toast.makeText(
+                    activity,
+                    tr("已进入排序模式：上下拖动或点击箭头调整顺序", "並替モード：ドラッグまたは矢印で移動", "Reorder mode: drag or tap arrows"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            true
+        }
+        listView?.setOnTouchListener { _, ev ->
+            if (draggingPos < 0) return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    listView.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val x = ev.x.toInt().coerceIn(0, maxOf(0, listView.width - 1))
+                    val y = ev.y.toInt().coerceIn(0, maxOf(0, listView.height - 1))
+                    val target = listView.pointToPosition(x, y)
+                    if (target != AdapterView.INVALID_POSITION && target != draggingPos && target in entries.indices) {
+                        if (moveEntry(draggingPos, target)) {
+                            draggingPos = target
+                        }
+                    }
+                    val edgeZone = dp(36)
+                    if (ev.y < edgeZone) {
+                        listView.smoothScrollBy(-dp(18), 60)
+                    } else if (ev.y > listView.height - edgeZone) {
+                        listView.smoothScrollBy(dp(18), 60)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    listView.requestDisallowInterceptTouchEvent(false)
+                    draggingPos = -1
+                    adapter.notifyDataSetChanged()
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun toggleKeepScreenOn() {

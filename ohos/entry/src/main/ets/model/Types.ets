@@ -178,6 +178,8 @@ export interface GlobalSettings {
   aiTargetLanguage: string;
   aiPrefetch: boolean;
   downloadConcurrency: number;
+  /** Custom floating orb menu entry ID order; empty means default order. */
+  floatingMenuOrder: string[];
 }
 
 export interface GameDetailParams {
@@ -492,7 +494,8 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     aiPrompt: '',
     aiTargetLanguage: '',
     aiPrefetch: true,
-    downloadConcurrency: 8
+    downloadConcurrency: 8,
+    floatingMenuOrder: []
   };
 }
 
@@ -515,7 +518,8 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     aiPrompt: src.aiPrompt,
     aiTargetLanguage: src.aiTargetLanguage !== undefined ? src.aiTargetLanguage : '',
     aiPrefetch: src.aiPrefetch,
-    downloadConcurrency: src.downloadConcurrency
+    downloadConcurrency: src.downloadConcurrency,
+    floatingMenuOrder: src.floatingMenuOrder !== undefined ? src.floatingMenuOrder.slice() : []
   };
 }
 

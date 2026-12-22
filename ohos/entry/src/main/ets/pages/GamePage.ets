@@ -124,6 +124,8 @@ struct GamePage {
   @State mixerMuteMask: number = 0;
 
   @State showExitConfirm: boolean = false;
+  @State showRestartConfirm: boolean = false;
+  @State isReorderingMenu: boolean = false;
   @State isExiting: boolean = false;
   @State errorDialogVisible: boolean = false;
   @State errorDialogMessage: string = '';
@@ -283,9 +285,17 @@ struct GamePage {
       this.showExitConfirm = false;
       return true;
     }
+    if (this.showRestartConfirm) {
+      this.showRestartConfirm = false;
+      return true;
+    }
     if (this.panelExpanded) {
       if (this.overlayPage !== 'menu') {
         this.overlayPage = 'menu';
+        return true;
+      }
+      if (this.isReorderingMenu) {
+        this.isReorderingMenu = false;
         return true;
       }
       this.panelExpanded = false;
@@ -1012,7 +1022,7 @@ struct GamePage {
           gamepadOpacity: this.gamepadOpacity,
           gamepadScale: this.gamepadScale,
           layoutJson: this.gamepadConfigJson,
-          temporarilyHidden: this.panelExpanded || this.showExitConfirm || this.errorDialogVisible || this.isExiting,
+          temporarilyHidden: this.panelExpanded || this.showExitConfirm || this.showRestartConfirm || this.errorDialogVisible || this.isExiting,
           exiting: this.isExiting,
           onOpenMenu: () => {
             this.panelExpanded = true;
@@ -1053,6 +1063,8 @@ struct GamePage {
         mixerVoice: $mixerVoice,
         mixerMuteMask: $mixerMuteMask,
         showExitConfirm: $showExitConfirm,
+        showRestartConfirm: $showRestartConfirm,
+        isReorderingMenu: $isReorderingMenu,
         onFloatingOrbChanged: (enabled: boolean) => {
           this.floatingOverlayEnabled = enabled;
         },

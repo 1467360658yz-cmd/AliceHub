@@ -252,6 +252,7 @@ struct EngineSession {
     get_int_fn xsys35_modifier_get_locks = nullptr;
     set_str_void_fn modifier_apply_action = nullptr;
     void_fn modifier_quit_game = nullptr;
+    void_fn modifier_restart_game = nullptr;
 
     /* Virtual gamepad */
     set_str_void_fn set_gamepad_config_json = nullptr;
@@ -959,6 +960,7 @@ void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
         eng.modifier_get_game_locks = resolve_sym<get_game_lock_fn>(handle, "modifier_api_get_game_lock_mask");
         eng.modifier_apply_action   = resolve_sym<set_str_void_fn>(handle, "modifier_api_apply_live_action");
         eng.modifier_quit_game      = resolve_sym<void_fn>(handle, "modifier_api_quit_game");
+        eng.modifier_restart_game   = resolve_sym<void_fn>(handle, "modifier_api_restart_game");
         eng.set_gamepad_config_json = resolve_sym<set_str_void_fn>(handle, "input_set_gamepad_config_json");
         eng.set_virtual_stick       = resolve_sym<set_vstick_fn>(handle, "input_set_virtual_stick");
         eng.set_virtual_dpad        = resolve_sym<set_vdpad_fn>(handle, "input_set_virtual_dpad");
@@ -1808,6 +1810,29 @@ napi_value NapiStopGame(napi_env env, napi_callback_info /*info*/)
         push_sdl_quit_event();
     }
     return make_undefined(env);
+}
+
+napi_value NapiRestartGame(napi_env env, napi_callback_info /*info*/)
+{
+    auto session = acquire_active_session();
+    if (!session)
+        return make_bool(env, false);
+    std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+    if (!session->active.load(std::memory_order_acquire))
+        return make_bool(env, false);
+    if (session->kind == EngineKind::XSystem4 && session->modifier_restart_game) {
+        if (session->clear_virtual_inputs)
+            session->clear_virtual_inputs();
+        session->modifier_restart_game();
+        return make_bool(env, true);
+    }
+    if (session->kind == EngineKind::XSystem35 && session->modifier_apply_action) {
+        if (session->clear_virtual_inputs)
+            session->clear_virtual_inputs();
+        session->modifier_apply_action("sys35_restart_game");
+        return make_bool(env, true);
+    }
+    return make_bool(env, false);
 }
 
 napi_value NapiIsGameRunning(napi_env env, napi_callback_info /*info*/)
@@ -3146,6 +3171,7 @@ napi_value Init(napi_env env, napi_value exports)
         { "launchGame",              nullptr, NapiLaunchGame,              nullptr, nullptr, nullptr, napi_default, nullptr },
         { "launchGameAsync",         nullptr, NapiLaunchGameAsync,         nullptr, nullptr, nullptr, napi_default, nullptr },
         { "stopGame",                nullptr, NapiStopGame,                nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "restartGame",             nullptr, NapiRestartGame,             nullptr, nullptr, nullptr, napi_default, nullptr },
         { "isGameRunning",           nullptr, NapiIsGameRunning,           nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyBackground",        nullptr, NapiNotifyBackground,        nullptr, nullptr, nullptr, napi_default, nullptr },
         { "extractArchive",          nullptr, NapiExtractArchive,          nullptr, nullptr, nullptr, napi_default, nullptr },

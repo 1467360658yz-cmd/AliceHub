@@ -1833,6 +1833,62 @@ int main(void) {{
             )
             self.assertIn("HitTestMode.Default", src, f"{rel} should keep HitTestMode.Default")
 
+    def test_ohos_floating_menu_restart_below_modifier_and_long_press_reorder(self):
+        """Verify OHOS exposes quick restart right below Modifier and supports long-press menu reordering."""
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn('resolve_sym<void_fn>(handle, "modifier_api_restart_game")', napi_src)
+        self.assertIn('napi_value NapiRestartGame(', napi_src)
+        self.assertIn('"sys35_restart_game"', napi_src)
+        self.assertIn('{ "restartGame",', napi_src)
+
+        dts_src = (OHOS_DIR / "entry/src/main/cpp/types/libalicehub_ohos/Index.d.ts").read_text(encoding="utf-8")
+        self.assertIn("export const restartGame: () => boolean;", dts_src)
+
+        types_src = (ETS_DIR / "model/Types.ets").read_text(encoding="utf-8")
+        self.assertIn("floatingMenuOrder: string[];", types_src)
+        self.assertIn("floatingMenuOrder: []", types_src)
+
+        settings_src = (ETS_DIR / "services/SettingsService.ets").read_text(encoding="utf-8")
+        self.assertIn("normalizeFloatingMenuOrder", settings_src)
+        self.assertIn("public getFloatingMenuOrder(): string[]", settings_src)
+        self.assertIn("public setFloatingMenuOrder(order: string[]): void", settings_src)
+
+        overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
+        # Default order puts restart right below modifier and close right below restart
+        m_def = re.search(r"private defaultMenuIds\(\): string\[\](.*?)\n  \}", overlay_src, re.S)
+        self.assertIsNotNone(m_def)
+        def_body = m_def.group(1)
+        idx_mod = def_body.index("ids.push('modifier')")
+        idx_restart = def_body.index("ids.push('restart')")
+        idx_close = def_body.index("ids.push('close')")
+        idx_display = def_body.index("ids.push('display')")
+        self.assertLess(idx_mod, idx_restart)
+        self.assertLess(idx_restart, idx_close)
+        self.assertLess(idx_close, idx_display)
+
+        # Verify restart label, confirm modal, and long-press drag + arrow reorder + reset
+        for token in (
+            "快速重启游戏…",
+            "buildRestartConfirmModal()",
+            "alicehub.restartGame()",
+            "LongPressGesture(",
+            "GestureMode.Sequence",
+            "beginReorderDrag(",
+            "updateReorderDrag(",
+            "moveMenuEntry(",
+            "resetMenuOrder()",
+            "恢复默认",
+            "SettingsService.getInstance().setFloatingMenuOrder(",
+            "(id: string) => id",
+        ):
+            self.assertIn(token, overlay_src, f"InGameOverlay.ets missing {token}")
+
+        # Verify GamePage wires showRestartConfirm and back-press dismissal
+        game_page = GAME_PAGE_ETS.read_text(encoding="utf-8")
+        self.assertIn("@State showRestartConfirm: boolean = false;", game_page)
+        self.assertIn("if (this.showRestartConfirm)", game_page)
+        self.assertIn("showRestartConfirm: $showRestartConfirm", game_page)
+
 
 if __name__ == "__main__":
     unittest.main()

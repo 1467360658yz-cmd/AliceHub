@@ -69,6 +69,7 @@ interface RawGlobalSettings {
   aiTargetLanguage?: string;
   aiPrefetch?: boolean;
   downloadConcurrency?: number;
+  floatingMenuOrder?: string[];
 }
 
 interface RawUpscalerConfig {
@@ -190,6 +191,22 @@ function normalizeUpscalerMode(raw: string | undefined): UpscalerMode {
     return raw;
   }
   return 'default';
+}
+
+function normalizeFloatingMenuOrder(raw: string[] | undefined): string[] {
+  if (raw === undefined || !Array.isArray(raw)) {
+    return [];
+  }
+  const seen: Set<string> = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < raw.length && out.length < 64; i++) {
+    const item: string = typeof raw[i] === 'string' ? raw[i].trim() : '';
+    if (item.length > 0 && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 function clampNumber(val: number | undefined, min: number, max: number, fallback: number): number {
@@ -366,7 +383,8 @@ export class SettingsService {
         aiPrompt: parsed.aiPrompt !== undefined ? parsed.aiPrompt : '',
         aiTargetLanguage: parsed.aiTargetLanguage !== undefined ? parsed.aiTargetLanguage.trim() : defaults.aiTargetLanguage,
         aiPrefetch: parsed.aiPrefetch !== undefined ? parsed.aiPrefetch : defaults.aiPrefetch,
-        downloadConcurrency: clampNumber(parsed.downloadConcurrency, 1, 16, defaults.downloadConcurrency)
+        downloadConcurrency: clampNumber(parsed.downloadConcurrency, 1, 16, defaults.downloadConcurrency),
+        floatingMenuOrder: normalizeFloatingMenuOrder(parsed.floatingMenuOrder)
       };
     } catch (_err) {
       this.globalCache = createDefaultGlobalSettings();
@@ -377,6 +395,17 @@ export class SettingsService {
   public getGlobalSettings(): GlobalSettings {
     this.ensureInit();
     return cloneGlobalSettings(this.globalCache);
+  }
+
+  public getFloatingMenuOrder(): string[] {
+    this.ensureInit();
+    return this.globalCache.floatingMenuOrder.slice();
+  }
+
+  public setFloatingMenuOrder(order: string[]): void {
+    const next: GlobalSettings = this.getGlobalSettings();
+    next.floatingMenuOrder = normalizeFloatingMenuOrder(order);
+    this.saveGlobalSettings(next);
   }
 
   public saveGlobalSettings(settings: GlobalSettings): void {
@@ -392,6 +421,7 @@ export class SettingsService {
     next.defaultSort = normalizeCatalogSort(next.defaultSort);
     next.defaultHomeFilter = normalizeCatalogFilter(next.defaultHomeFilter);
     next.downloadConcurrency = clampNumber(next.downloadConcurrency, 1, 16, 8);
+    next.floatingMenuOrder = normalizeFloatingMenuOrder(next.floatingMenuOrder);
     next.aiTargetLanguage = next.aiTargetLanguage.trim();
     if (next.aiProviderPreset.trim().length === 0) {
       next.aiProviderPreset = 'deepseek';
